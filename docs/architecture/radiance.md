@@ -1,0 +1,73 @@
+# Aether Radiance: design
+
+Status: direction accepted by the lead on 2026-12-22, to be proved or rejected in Stage 3. Evidence, sources and cost
+estimates are in `docs/research/lumen-report.md`; section numbers below refer to it. All budgets are estimates until
+measured in the engine.
+
+## Decisions
+
+| # | Decision | Reason | Reversal trigger |
+|---|---|---|---|
+| R1 | Hashed world-space irradiance cache with real albedo and emissive at the hit, not mesh cards (2.3) | Hardware hits carry UVs. No capture pass, no import step, works on skinned meshes, keeps texture detail in reflections | Leak or mirror-shadow tests fail after tuning; then cards behind the same lookup |
+| R2 | Octahedral screen probes, guided rays, filtering in probe space (2.6) | Best published indoor quality per ray | Over 8 ms in Stage 3; then the per-pixel SH gather |
+| R3 | World radiance cache for distant light (2.7) | Stable small bright sources, short screen-probe rays | none expected |
+| R4 | Dedicated reflection rays below roughness 0.4, probes above (2.10) | Published, large saving | Visible seam in the roughness ramp |
+| R5 | Own denoising; MetalFX denoiser never the baseline (2.12) | 8.6-11.0 ms measured at 720p, and it is Apple only | Re-measured far cheaper in the engine |
+| R6 | No distance fields on desktop (2.2) | Memory and update cost; hardware rays suffice | Overlap stress scene fails after proxy merging |
+| R7 | Irradiance-field Lite path sharing the world cache | Candidate for bounce light in `fast` mode, and a fallback | Too slow for `fast`; then sky plus AO only |
+
+R1 is the largest departure from Lumen. Epic still ships cards with hardware rays, so the risk is real. The lookup stays
+behind one function: `irradiance(position, normal, instance)`.
+
+## Frame
+
+```
+TLAS update -> HZB -> irradiance cache update -> world cache update
+   -> probe placement and guiding -> probe rays (screen, then hardware)
+   -> probe filter and SH -> integrate -> short-range AO -> temporal
+   -> reflections -> composite -> upscale
+```
+Budget at 1280x720 internal: about 8.4 ms (5.9-11.7), plus about 1.8 ms to upscale to 1080p, leaving about 6.5 ms for
+everything else. Each pass has a fixed work budget and its own GPU timer.
+
+## Requirements on other modules
+
+- **Materials** must provide a constant-cost hit material: base color, emissive, roughness, metallic and opacity, from
+  textures or constants. Any material graph is baked to these for ray hits. Baking reports the approximation error.
+- **Assets** track unique ray-tracing triangles and overlap, and warn when limits are exceeded. Unique geometry halved
+  the diffuse ray rate in the probe test. Ray proxies may be simplified, and are compared with the raster mesh.
+- **RHI** exposes one portable operation: an opaque inline ray in compute. Alpha testing, reordering and micromaps are
+  optional capabilities. Dispatch must be indirect-capable. Shaders must not assume a wave width.
+- **Render graph** owns aliasing, so Radiance's transient memory is shared with other passes.
+- **Scene** reports moved, added, removed and relit regions each frame, to drive cache invalidation.
+
+## Quality settings
+
+`quality`, `standard`, `reduced`, `lite`. Chosen explicitly, recorded in every capture, never changed automatically.
+`fast` mode is separate from these: it does not need ray tracing.
+
+## Stage 3 gate
+
+Scene: a two-room interior with about 1 M unique triangles, a small distant window, a door, an emissive panel, a mirror,
+a roughness ramp and one moving object, plus overlap and sealed-room variants. Passes to build are listed in section 7.
+
+Limits are fixed here before any result exists.
+
+| Criterion | Pass | Rethink |
+|---|---|---|
+| Diffuse GI passes at 720p, median of 300 frames | 5.5 ms or less | over 8 ms |
+| Ray rate with cache lookup, real scene | 200 Mrays/s or more | under 120 |
+| Mean indirect luminance against path tracer | within 10% | over 25% off |
+| Error against path tracer, by region | no worse than Lumen's | over 2x Lumen's |
+| Sealed-room leak | under 1% of outdoor luminance | visible |
+| Light switch to 90% | 15 frames or fewer | over 45 |
+| Static camera flicker | no worse than Lumen's | visible boiling |
+
+Results between the columns are reported as such and discussed with the user. The rows that need Lumen depend on one
+Unreal session, for which the user is asked first. Epic lists hardware Lumen on macOS as experimental, so both tracing
+modes are captured if hardware tracing works, and labelled.
+
+## Clean-room and licensing
+
+Study allowed: Capsaicin and FidelityFX Denoiser (MIT), Kajiya (Apache-2.0), with notices if anything is adapted.
+Documentation only: SHaRC, RTXGI, NRD, RTXDI, LuxGI. Never: Unreal source or shaders.

@@ -99,5 +99,5 @@ scene, clean and incremental build time. Limits are set from the first real meas
 |---|---|
 | Own RHI or adopt one | RHI evaluation |
 | Tracing kernels in Slang or MSL | Slang evaluation |
-| Radiance pass layout and budgets | Lumen report and ray-throughput spike |
-| Diffuse indirect method for `fast` | the same two, since it should reuse Radiance parts |
+| Radiance pass layout and budgets | decided in `radiance.md`; Stage 3 proves or rejects it |
+| Diffuse indirect method for `fast` | cost test of an irradiance field without ray-tracing hardware |
