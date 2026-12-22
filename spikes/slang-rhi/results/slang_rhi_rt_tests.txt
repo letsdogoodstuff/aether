@@ -1,0 +1,122 @@
+[doctest] doctest version is "2.5.3"
+[doctest] run with "--help" for options
+[doctest] doctest version is "2.5.3"
+[doctest] run with "--help" for options
+-------------------------------------------------------------------------------
+Checking for available devices:
+-------------------------------------------------------------------------------
+Metal: supported
+Adapter Name: Apple M4
+Adapter LUID: ac030000010000000000000000000000
+Features:
+hardware-device parameter-block surface resource-heaps resource-aliasing rasterization acceleration-structure ray-query argument-buffer-tier-2 residency-set 
+Capabilities:
+metal metallib_2_3 metallib_2_4 metallib_3_0 metallib_3_1 metallib_3_2 metallib_4_0 
+-------------------------------------------------------------------------------
+acceleration-structure-pre-transform.metal                      PASSED (0.21s)
+acceleration-structure-release-and-rebuild.metal                PASSED (0.11s)
+bind-pointers-intermediate-copy-global-barrier.metal            PASSED (0.04s)
+bind-pointers-intra-pass-rebind.metal                           PASSED (0.03s)
+bind-pointers-offset-address.metal                              PASSED (0.03s)
+bind-pointers-parameter-block-mixed.metal                       PASSED (0.03s)
+bind-pointers-parameter-block.metal                             PASSED (0.03s)
+bind-pointers-single-copy.metal                                 PASSED (0.03s)
+bind-pointers-struct-float-copy.metal                           PASSED (0.04s)
+device-lifetime-retained-shader-parameter-block.metal           PASSED (0.00s)
+nested-parameter-block-2.metal                                  PASSED (0.04s)
+nested-parameter-block.metal                                    PASSED (0.03s)
+ray-tracing-hitobject-make-hit.metal                            SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-make-miss.metal                           SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-make-motion-hit.metal                     SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-make-motion-miss.metal                    SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-hit-kind-back-face.metal            SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-hit-kind-custom.metal               SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-hit-kind-front-face.metal           SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-hit-ray-object-direction.metal      SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-hit-ray-object-origin.metal         SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-instance-id.metal                   SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-invoke-hit-ch.metal                 SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-invoke-hit-ms.metal                 SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-invoke-hit-rg.metal                 SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-invoke-miss-ch.metal                SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-invoke-miss-ms.metal                SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-invoke-miss-rg.metal                SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-invoke-nop-ch.metal                 SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-invoke-nop-ms.metal                 SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-invoke-nop-rg.metal                 SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-query-ray-desc.metal                      SKIPPED (ray tracing not supported)
+ray-tracing-hitobject-trace-motion-ray.metal                    SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-accept-hit-and-end-search.metal          SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-geometry-index.metal                     SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-hit-kind.metal                           SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-ignore-hit.metal                         SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-instance-id.metal                        SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-instance-index.metal                     SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-object-ray-direction.metal               SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-object-ray-origin.metal                  SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-ray-current-time.metal                   SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-ray-flags.metal                          SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-ray-tcurrent.metal                       SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-ray-tmin.metal                           SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-world-ray-direction.metal                SKIPPED (ray tracing not supported)
+ray-tracing-intrinsics-world-ray-origin.metal                   SKIPPED (ray tracing not supported)
+ray-tracing-lss-intersection.metal                              SKIPPED (ray tracing not supported)
+ray-tracing-lss-intrinsics-hit-object.metal                     SKIPPED (ray tracing not supported)
+ray-tracing-lss-intrinsics-inline-ray-query.metal               SKIPPED (ray tracing not supported)
+ray-tracing-lss-intrinsics.metal                                SKIPPED (ray tracing not supported)
+ray-tracing-native-primitive-flags.metal                        SKIPPED (ray tracing not supported)
+ray-tracing-raygen-entrypoint-2.metal                           SKIPPED (ray tracing not supported)
+ray-tracing-raygen-entrypoint-resources.metal                   SKIPPED (ray tracing not supported)
+ray-tracing-raygen-entrypoint.metal                             SKIPPED (ray tracing not supported)
+ray-tracing-reorder-hint.metal                                  SKIPPED (ray tracing not supported)
+ray-tracing-reorder-hit-obj-and-hint.metal                      SKIPPED (ray tracing not supported)
+ray-tracing-reorder-hit-obj.metal                               SKIPPED (ray tracing not supported)
+ray-tracing-shader-table-multi-pipeline.metal                   SKIPPED (ray tracing not supported)
+ray-tracing-sphere-intersection.metal                           SKIPPED (ray tracing not supported)
+ray-tracing-sphere-intrinsics-hit-object.metal                  SKIPPED (ray tracing not supported)
+ray-tracing-sphere-intrinsics.metal                             SKIPPED (ray tracing not supported)
+ray-tracing-transform-hitobject-object-to-world.metal           SKIPPED (ray tracing not supported)
+ray-tracing-transform-hitobject-world-to-object.metal           SKIPPED (ray tracing not supported)
+ray-tracing-transform-object-to-world-3x4.metal                 SKIPPED (ray tracing not supported)
+ray-tracing-transform-object-to-world-4x3.metal                 SKIPPED (ray tracing not supported)
+ray-tracing-transform-world-to-object-3x4.metal                 SKIPPED (ray tracing not supported)
+ray-tracing-transform-world-to-object-4x3.metal                 SKIPPED (ray tracing not supported)
+ray-tracing-triangle-index-count.metal ===============================================================================
+/Users/allen/Development/aether/.toolchain/repos/slang-rhi/tests/test-ray-tracing.cpp:541:
+TEST CASE:  ray-tracing-triangle-index-count.metal
+
+/Users/allen/Development/aether/.toolchain/repos/slang-rhi/tests/testing.cpp:240: MESSAGE: [Warning] [Slang] metal 32023.921: source_module_18430686660142451903_2(13): warning :  unused variable '_S3' [-Wunused-variable]
+    bool _S3 = ((&query_0)->next());
+         ^
+1 warning generated.
+
+
+
+===============================================================================
+/Users/allen/Development/aether/.toolchain/repos/slang-rhi/tests/test-ray-tracing.cpp:541:
+TEST CASE:  ray-tracing-triangle-index-count.metal
+
+/Users/allen/Development/aether/.toolchain/repos/slang-rhi/tests/testing.cpp:240: MESSAGE: [Warning] [Slang] metal 32023.921: source_module_18430686660142451903_2(13): warning :  unused variable '_S3' [-Wunused-variable]
+    bool _S3 = ((&query_0)->next());
+         ^
+1 warning generated.
+
+
+ray-tracing-triangle-index-count.metal                          PASSED (0.07s)
+ray-tracing-triangle-intersection-matrix-motion.metal           SKIPPED (ray tracing not supported)
+ray-tracing-triangle-intersection-nonzero-rg-idx.metal          SKIPPED (ray tracing not supported)
+ray-tracing-triangle-intersection-srt-motion.metal              SKIPPED (ray tracing not supported)
+ray-tracing-triangle-intersection-vertex-motion.metal           SKIPPED (ray tracing not supported)
+ray-tracing-triangle-intersection.metal                         SKIPPED (ray tracing not supported)
+texture-partial-parameter-block-bindings.metal                  PASSED (0.09s)
+uniform-parameter-block-bindings.metal                          PASSED (0.04s)
+===============================================================================
+[doctest] test cases:     76 |     76 passed | 0 failed | 1405 skipped
+[doctest] assertions: 115487 | 115487 passed | 0 failed |
+[doctest] Status: SUCCESS!
+-------------------------------------------------------------------------------
+Total time: 3.48s
+===============================================================================
+[doctest] test cases:     76 |     76 passed | 0 failed | 1405 skipped
+[doctest] assertions: 115487 | 115487 passed | 0 failed |
+[doctest] Status: SUCCESS!

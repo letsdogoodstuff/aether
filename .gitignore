@@ -6,3 +6,5 @@ build/
 *.gputrace
 .toolchain/
 .claude/worktrees/
+spikes/*/out/
+spikes/*/build/

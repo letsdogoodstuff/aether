@@ -1,0 +1,27 @@
+2026-12-22 15:23:26.310 run_tests[56693:63876408] Metal API Validation Enabled
+device Apple M4, raytracing 1, argbuffer tier 2
+PASS compute
+PASS compute_portable
+  paramblock: 15 1500 (sizeof host block 80)
+PASS paramblock
+PASS bindless_array
+PASS bindless_handle
+PASS pointers
+  wave: simd width 32
+PASS wave
+PASS types16
+PASS texrw
+PASS raster
+PASS mesh
+  mesh pipeline failed: Fragment input(s) `user(COLOR)` mismatching mesh shader output type(s) or not written by mesh shader
+  FAIL mesh_shared_struct (expected failure): pipeline
+XFAIL mesh_shared_struct
+  rayquery: 16/64 rays hit, 0 mismatches
+PASS rayquery
+  rayquery_full compute: 17/64 hit, 0 mismatches, 0 front-facing triangle hits
+  rayquery_full fragment: 17/64 hit, 0 mismatches
+PASS rayquery_full
+PASS rayquery_cross
+  spirv-cross full: 17/64 hit, 0 mismatches
+PASS rayquery_full_cross
+failures: 0

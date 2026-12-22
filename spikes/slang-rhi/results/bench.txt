@@ -1,0 +1,16 @@
+device Apple M4, triangles 200000, rays 1048576, threadgroup 8x8, 30 timed dispatches
+slang RayQuery closest             median   8.62 ms  min   8.50  max  13.43    121.7 Mrays/s  hits 940323  differs-from-ref 0
+MSL intersection_query closest     median   8.60 ms  min   8.49  max  16.50    121.9 Mrays/s  hits 940323  differs-from-ref 0
+MSL intersector closest            median   8.35 ms  min   8.18  max  14.23    125.6 Mrays/s  hits 940323  differs-from-ref 0
+slang RayQuery any-hit flag        median   8.75 ms  min   8.48  max   9.59    119.8 Mrays/s  hits 940323  differs-from-ref 0
+slang intrinsic any-hit            median   7.03 ms  min   6.51  max  13.25    149.2 Mrays/s  hits 940323  differs-from-ref 0
+MSL intersection_query any-hit     median   7.24 ms  min   7.01  max  13.42    144.8 Mrays/s  hits 940323  differs-from-ref 0
+MSL intersector any-hit            median   6.91 ms  min   6.78  max   8.79    151.7 Mrays/s  hits 940323  differs-from-ref 0
+device Apple M4, triangles 2000000, rays 1048576, threadgroup 8x8, 30 timed dispatches
+slang RayQuery closest             median  51.11 ms  min  50.98  max  67.96     20.5 Mrays/s  hits 1039441  differs-from-ref 0
+MSL intersection_query closest     median  51.67 ms  min  50.98  max  68.06     20.3 Mrays/s  hits 1039441  differs-from-ref 0
+MSL intersector closest            median  48.34 ms  min  48.21  max  65.24     21.7 Mrays/s  hits 1039441  differs-from-ref 0
+slang RayQuery any-hit flag        median  51.09 ms  min  50.98  max  64.83     20.5 Mrays/s  hits 1039441  differs-from-ref 0
+slang intrinsic any-hit            median  19.29 ms  min  19.22  max  26.24     54.4 Mrays/s  hits 1039441  differs-from-ref 0
+MSL intersection_query any-hit     median  19.28 ms  min  19.23  max  27.78     54.4 Mrays/s  hits 1039441  differs-from-ref 0
+MSL intersector any-hit            median  18.64 ms  min  18.61  max  22.84     56.2 Mrays/s  hits 1039441  differs-from-ref 0

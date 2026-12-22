@@ -1,0 +1,16 @@
+bindless_array valid
+bindless_handle valid
+bindless_unbounded valid
+chain valid
+compute_portable valid
+compute valid
+mesh_shared_struct valid
+mesh valid
+paramblock valid
+pointers valid
+raster valid
+rayquery_full valid
+rayquery valid
+texrw valid
+types16 valid
+wave valid

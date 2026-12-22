@@ -1,0 +1,118 @@
+bindless_array	metal	0	90	
+bindless_array	metallib	0	85	
+bindless_array	spirv	0	93	
+bindless_array	wgsl	2	92	error[E56105]: array of resource types not supported in WGSL
+bindless_array	hlsl:computeMain	0	92	
+bindless_array	dxil:computeMain	2	91	error[E00100]: failed to load downstream compiler 'dxc'
+bindless_handle	metal	0	93	
+bindless_handle	metallib	0	109	
+bindless_handle	spirv	0	96	
+bindless_handle	wgsl	0	93	
+bindless_handle	naga-validate	1	7	error: the `wgpu_binding_array` enable extension is not enabled
+bindless_handle	hlsl:computeMain	0	92	
+bindless_handle	dxil:computeMain	2	90	error[E00100]: failed to load downstream compiler 'dxc'
+bindless_unbounded	metal	0	91	
+bindless_unbounded	metallib	1	71	shaders/bindless_unbounded.slang:7:39: error: flexible array member 'textures_0' with type 'texture2d<float, access::sample>[]' is not at the end of s
+bindless_unbounded	spirv	0	93	
+bindless_unbounded	wgsl	0	92	
+bindless_unbounded	naga-validate	1	7	error: the `wgpu_binding_array` enable extension is not enabled
+bindless_unbounded	hlsl:computeMain	0	93	
+bindless_unbounded	dxil:computeMain	2	91	error[E00100]: failed to load downstream compiler 'dxc'
+chain	metal	0	98	
+chain	metallib	1	33	shaders/chain.slang:306:1048: fatal error: bracket nesting level exceeded maximum of 256
+chain	spirv	0	118	
+chain	wgsl	0	97	
+chain	naga-validate	1	8	error: internal WGSL front end error
+chain	hlsl:computeMain	0	98	
+chain	dxil:computeMain	2	94	error[E00100]: failed to load downstream compiler 'dxc'
+compute_portable	metal	0	88	
+compute_portable	metallib	0	45	
+compute_portable	spirv	0	90	
+compute_portable	wgsl	0	89	
+compute_portable	naga-validate	0	7	
+compute_portable	hlsl:computeMain	0	88	
+compute_portable	dxil:computeMain	2	89	error[E00100]: failed to load downstream compiler 'dxc'
+compute	metal	0	88	
+compute	metallib	0	44	
+compute	spirv	0	91	
+compute	wgsl	2	87	error[E36107]: unavailable features in entry point
+compute	hlsl:computeMain	0	91	
+compute	dxil:computeMain	2	89	error[E00100]: failed to load downstream compiler 'dxc'
+mesh_shared_struct	metal	0	98	
+mesh_shared_struct	metallib	0	46	
+mesh_shared_struct	spirv	0	94	
+mesh_shared_struct	wgsl	2	92	error[E36107]: unavailable features in entry point
+mesh_shared_struct	hlsl:taskMain	0	91	
+mesh_shared_struct	dxil:taskMain	2	90	error[E00100]: failed to load downstream compiler 'dxc'
+mesh_shared_struct	hlsl:meshMain	0	93	
+mesh_shared_struct	dxil:meshMain	2	91	error[E00100]: failed to load downstream compiler 'dxc'
+mesh_shared_struct	hlsl:fragmentMain	0	90	
+mesh_shared_struct	dxil:fragmentMain	2	91	error[E00100]: failed to load downstream compiler 'dxc'
+mesh	metal	0	92	
+mesh	metallib	0	45	
+mesh	spirv	0	92	
+mesh	wgsl	2	88	error[E36107]: unavailable features in entry point
+mesh	hlsl:taskMain	0	91	
+mesh	dxil:taskMain	2	91	error[E00100]: failed to load downstream compiler 'dxc'
+mesh	hlsl:meshMain	0	91	
+mesh	dxil:meshMain	2	92	error[E00100]: failed to load downstream compiler 'dxc'
+mesh	hlsl:fragmentMain	0	91	
+mesh	dxil:fragmentMain	2	92	error[E00100]: failed to load downstream compiler 'dxc'
+paramblock	metal	0	93	
+paramblock	metallib	0	81	
+paramblock	spirv	0	94	
+paramblock	wgsl	0	93	
+paramblock	naga-validate	0	7	
+paramblock	hlsl:computeMain	0	91	
+paramblock	dxil:computeMain	2	91	error[E00100]: failed to load downstream compiler 'dxc'
+pointers	metal	0	89	
+pointers	metallib	0	41	
+pointers	spirv	0	90	
+pointers	wgsl	0	89	
+pointers	naga-validate	1	7	error: expected expression, found ","
+pointers	hlsl:computeMain	0	89	
+pointers	dxil:computeMain	2	88	error[E00100]: failed to load downstream compiler 'dxc'
+raster	metal	0	93	
+raster	metallib	0	79	
+raster	spirv	0	93	
+raster	wgsl	0	92	
+raster	naga-validate	0	8	
+raster	hlsl:vertexMain	0	89	
+raster	dxil:vertexMain	2	90	error[E00100]: failed to load downstream compiler 'dxc'
+raster	hlsl:fragmentMain	0	91	
+raster	dxil:fragmentMain	2	90	error[E00100]: failed to load downstream compiler 'dxc'
+rayquery_full	metal	0	111	
+rayquery_full	metallib	0	82	
+rayquery_full	spirv	0	113	
+rayquery_full	wgsl	2	94	error[E36107]: unavailable features in entry point
+rayquery_full	hlsl:computeMain	0	104	
+rayquery_full	dxil:computeMain	2	96	error[E00100]: failed to load downstream compiler 'dxc'
+rayquery_full	hlsl:vertexMain	0	95	
+rayquery_full	dxil:vertexMain	2	95	error[E00100]: failed to load downstream compiler 'dxc'
+rayquery_full	hlsl:fragmentMain	0	101	
+rayquery_full	dxil:fragmentMain	2	95	error[E00100]: failed to load downstream compiler 'dxc'
+rayquery	metal	0	98	
+rayquery	metallib	0	54	
+rayquery	spirv	0	96	
+rayquery	wgsl	2	88	error[E36107]: unavailable features in entry point
+rayquery	hlsl:computeMain	0	98	
+rayquery	dxil:computeMain	2	97	error[E00100]: failed to load downstream compiler 'dxc'
+texrw	metal	0	95	
+texrw	metallib	0	209	
+texrw	spirv	0	100	
+texrw	wgsl	2	96	error[E36107]: unavailable features in entry point
+texrw	hlsl:computeMain	0	96	
+texrw	dxil:computeMain	2	96	error[E00100]: failed to load downstream compiler 'dxc'
+types16	metal	0	96	
+types16	metallib	0	43	
+types16	spirv	0	98	
+types16	wgsl	2	95	error[E56103]: 16-bit integers not supported in WGSL
+types16	hlsl:computeMain	0	90	
+types16	dxil:computeMain	2	89	error[E00100]: failed to load downstream compiler 'dxc'
+wave	metal	0	95	
+wave	metallib	0	41	
+wave	spirv	0	94	
+wave	wgsl	0	94	
+wave	naga-validate	1	6	error: the `subgroups` enable-extension is not yet supported
+wave	hlsl:computeMain	0	94	
+wave	dxil:computeMain	2	93	error[E00100]: failed to load downstream compiler 'dxc'

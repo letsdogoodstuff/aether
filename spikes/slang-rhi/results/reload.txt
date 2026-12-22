@@ -1,0 +1,28 @@
+slang 2026.24.2: createGlobalSession 71.7 ms
+rayquery_full.computeMain first: slang 21.6 ms, msl->lib 54.4 ms, pipeline 75.8 ms
+  param gScene   category=2 index=0
+    block argument-buffer size=2
+    field tlas       argbuf-id=0 uniform-offset=0
+    field materials  argbuf-id=1 uniform-offset=0
+  param output   category=2 index=1
+  entry computeMain threads 64 x 1 x 1
+rayquery_full.computeMain median of 10 reloads (MSL 8142 bytes): slang 14.0 ms, msl->lib 31.2 ms, pipeline 64.9 ms, total 110.1 ms
+synthetic-3k-lines first: slang 138.4 ms, msl->lib 180.6 ms, pipeline 2943.6 ms
+synthetic-3k-lines median of 10 reloads (MSL 221056 bytes): slang 132.6 ms, msl->lib 177.3 ms, pipeline 2894.6 ms, total 3204.5 ms
+broken source: ok=0, diagnostics returned in-process:
+error[E30015]: undefined identifier
+ --> m.slang:1:69
+  |
+1 | [shader("compute")][numthreads(1,1,1)] void computeMain() { int x = nope; }
+  |                                                                     ^^^^ undefined identifier 'nope'.
+--'
+
+note: did you mean 'none'?
+ --- m.slang:1:69
+  |
+1 | [shader("compute")][numthreads(1,1,1)] void computeMain() { int x = nope; }
+  |                                                                     ----
+--'
+error[E39999]: import failed due to compilation error
+fatal error[E40003]: compilation ceased
+abort compilation: fatal error[E40003]: compilation ceased

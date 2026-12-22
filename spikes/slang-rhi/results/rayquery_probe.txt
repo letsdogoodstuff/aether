@@ -1,0 +1,33 @@
+CommittedStatus: ok
+CommittedRayT: ok
+CommittedInstanceIndex: ok
+CommittedInstanceID: ok
+CommittedGeometryIndex: ok
+CommittedPrimitiveIndex: ok
+CommittedTriangleBarycentrics: ok
+CommittedTriangleFrontFace: ok
+CommittedObjectRayOrigin: ok
+CommittedObjectRayDirection: ok
+CommittedInstanceContributionToHitGroupIndex: SLANG-FAIL error[E36107]: unavailable features in entry point
+WorldRayOrigin: ok
+WorldRayDirection: ok
+RayTMin: ok
+RayFlags: ok
+CandidateType: ok
+CandidateTriangleRayT: ok
+CandidateProceduralPrimitiveNonOpaque: SLANG-FAIL error[E36107]: unavailable features in entry point
+CandidateInstanceID: ok
+CandidateGeometryIndex: ok
+CandidatePrimitiveIndex: ok
+CandidateInstanceContributionToHitGroupIndex: SLANG-FAIL error[E36107]: unavailable features in entry point
+CommittedObjectToWorld3x4: ok
+CommittedWorldToObject3x4: ok
+CommittedObjectToWorld4x3: ok
+CommittedWorldToObject4x3: ok
+CandidateObjectToWorld3x4: ok
+CandidateWorldToObject3x4: ok
+Abort: ok
+AllocateRayQueryTemplateFlags: ok
+AcceptFirstHit: ok
+--- handling of flag 0x04 / accept_any_intersection in generated MSL:
+83:    (&s_0)->reset({ (r_0.Origin_0), (r_0.Direction_0), (r_0.TMin_0), (r_0.TMax_0) }, (scene_1), (255U), _slang_ray_flags_to_intersection_params((4U)));

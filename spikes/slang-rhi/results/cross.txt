@@ -1,0 +1,7 @@
+rayquery ok
+rayquery_full ok
+compute ok
+paramblock ok
+bindless_array ok
+bindless_handle FAIL SPIRV-Cross threw an exception: Runtime sized variables must be in device storage argument buffers.
+wave ok
