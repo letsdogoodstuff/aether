@@ -18,6 +18,12 @@ AI-native C++23 game engine. Top objective: real-time GI and reflections as clos
 7. Shared interfaces (`docs/architecture/`, public engine headers) change only through the lead (main session).
 8. Third-party code: record name, version, license and purpose in `docs/dependencies.md`.
 
+## Progress updates
+- Milestone: the lead sends the user images in the conversation (SendUserFile).
+- Major milestone (end of a stage, or first working GI): also a video under 20 seconds.
+- Use real engine output only. State render mode, internal and output resolution, and measured FPS. If a video was
+  rendered offline rather than captured in real time, say so.
+
 ## Targets
 - Dev and performance target: Mac mini M4, 10-core GPU, 16 GB, macOS 26. No M3 Max claims.
 - `fast` mode: 60+ FPS at 1080p in typical scenes; default for development.
