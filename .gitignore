@@ -1,0 +1,8 @@
+build/
+.cache/
+.DS_Store
+*.metallib
+*.air
+*.gputrace
+.toolchain/
+.claude/worktrees/
