@@ -307,3 +307,13 @@ Limits:
 - Versions and dates are as the GitHub API reports them on 2026-12-22.
 
 Sources: each repository's official URL (listed per entry) and GitHub API output on the date above.
+
+## In use by the build
+
+Pinned in `cmake/dependencies.cmake` (archive of the commit, checked by SHA-256). Licenses as audited above.
+
+| Library | Version | Commit | License | Purpose |
+|---|---|---|---|---|
+| EnTT | 4.0.0 | `85c6bba01404` | MIT | entity storage inside `scene` |
+| yyjson | 0.13.0 | `6447536015f3` | MIT | JSON parse and write inside `core` |
+| doctest | 2.5.3 | `2d0a9359a60c` | MIT | tests only |

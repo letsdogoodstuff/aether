@@ -1,0 +1,18 @@
+== before Tue Dec 22 15:23:26 PST 2026
+15:23  up 31 days,  4:18, 1 user, load averages: 1.01 1.47 1.86
+112.9 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 29.3 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Helpers/Google Chrome Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome Helper (Aperitif Renderer)
+ 24.9 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+ 21.7 /System/Library/PrivateFrameworks/XprotectFramework.framework/Versions/A/XPCServices/XprotectService.xpc/Contents/MacOS/XprotectService
+  9.8 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Helpers/Google Chrome Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome Helper (Aperitif Renderer)
+  3.9 /usr/libexec/trustd
+"Device Utilization %"=10 "Device Utilization %"=7 "Device Utilization %"=7 "Device Utilization %"=16 "Device Utilization %"=0 "Device Utilization %"=11 "Device Utilization %"=2 "Device Utilization %"=23 "Device Utilization %"=23 "Device Utilization %"=20
+== after Tue Dec 22 15:27:06 PST 2026
+15:27  up 31 days,  4:22, 1 user, load averages: 0.81 1.17 1.64
+  1.2 /usr/libexec/spotlightknowledged.updater
+  0.8 /Users/allen/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/Frameworks/Steam Helper.app/Contents/MacOS/Steam Helper
+  0.8 /Users/allen/.unity/relay/relay_mac_arm64.app/Contents/MacOS/relay_mac_arm64
+  0.8 /Applications/Parsec.app/Contents/MacOS/parsecd
+  0.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  0.4 kimi-code
+"Device Utilization %"=67 "Device Utilization %"=29 "Device Utilization %"=2 "Device Utilization %"=32 "Device Utilization %"=7 "Device Utilization %"=0 "Device Utilization %"=5 "Device Utilization %"=0 "Device Utilization %"=22 "Device Utilization %"=0

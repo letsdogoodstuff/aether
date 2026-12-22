@@ -1,0 +1,18 @@
+== before Tue Dec 22 15:18:02 PST 2026
+15:18  up 31 days,  4:13, 1 user, load averages: 3.01 2.25 2.23
+ 37.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  7.8 /usr/libexec/spotlightknowledged.updater
+  1.8 /usr/libexec/locationd
+  1.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  0.7 /Users/allen/.unity/relay/relay_mac_arm64.app/Contents/MacOS/relay_mac_arm64
+  0.7 /Applications/Parsec.app/Contents/MacOS/parsecd
+"Device Utilization %"=19 "Device Utilization %"=9 "Device Utilization %"=19 "Device Utilization %"=2 "Device Utilization %"=26 "Device Utilization %"=2 "Device Utilization %"=2 "Device Utilization %"=3 "Device Utilization %"=25 "Device Utilization %"=21
+== after Tue Dec 22 15:23:18 PST 2026
+15:23  up 31 days,  4:18, 1 user, load averages: 1.09 1.49 1.87
+  3.9 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  3.1 /usr/libexec/spotlightknowledged.updater
+  0.9 /Applications/Warp.app/Contents/MacOS/stable
+  0.7 /Users/allen/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/Frameworks/Steam Helper.app/Contents/MacOS/Steam Helper
+  0.7 /Applications/Parsec.app/Contents/MacOS/parsecd
+  0.6 /Users/allen/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx
+"Device Utilization %"=97 "Device Utilization %"=8 "Device Utilization %"=2 "Device Utilization %"=6 "Device Utilization %"=16 "Device Utilization %"=3 "Device Utilization %"=7 "Device Utilization %"=4 "Device Utilization %"=12 "Device Utilization %"=0

@@ -27,6 +27,12 @@ TLAS update -> HZB -> irradiance cache update -> world cache update
    -> probe filter and SH -> integrate -> short-range AO -> temporal
    -> reflections -> composite -> upscale
 ```
+Measured ray rates (`docs/research/metal-rt-spike.md`, re-run by the lead, 294 cases within a median ratio of 1.002) put
+the planned rays at about 1.0 ms indoors and 2.0-2.6 ms in foliage, against 2.4 ms assumed in the estimate. This is
+arithmetic from isolated tracing, without cache lookups or contention, so the budget below is kept unchanged. Consequences:
+alpha-tested rays must use Metal's `intersector` (the query API took up to 5.5x as long), rays need no sorting pass, and
+probes save time through fewer rays, not faster ones.
+
 Budget at 1280x720 internal: about 8.4 ms (5.9-11.7), plus about 1.8 ms to upscale to 1080p, leaving about 6.5 ms for
 everything else. Each pass has a fixed work budget and its own GPU timer.
 

@@ -1,0 +1,152 @@
+#include "aether/scene/serialize.h"
+
+#include <algorithm>
+#include <format>
+
+#include "aether/scene/schema.h"
+
+namespace aether::scene {
+namespace {
+
+constexpr std::string_view kFormat = "aether.scene";
+
+Error invalid(std::string path, std::string message, const Json* got = nullptr) {
+    Error out{.code = ErrorCode::invalid_value, .message = std::move(message), .path = std::move(path)};
+    if (got) out.got = summarize(*got);
+    return out;
+}
+
+std::optional<EntityId> read_id(const Json& json) {
+    const std::string* text = json.as_string();
+    return text ? parse_entity_id(*text) : std::nullopt;
+}
+
+// Problems are added to `errors`; a record with an unusable ID keeps ID 0.
+EntityRecord read_record(const Json& json, const std::string& at, Errors& errors) {
+    EntityRecord out;
+    const Json::Object* object = json.as_object();
+    if (!object) {
+        add_error(errors, invalid(at, "entity must be an object", &json));
+        return out;
+    }
+    bool has_id = false;
+    for (const auto& [key, value] : *object) {
+        if (key == "id" || key == "parent") {
+            const auto id = read_id(value);
+            if (!id) add_error(errors, invalid(join_path(at, key), "not an entity ID", &value));
+            if (key == "id") {
+                has_id = true;
+                out.id = id.value_or(EntityId{});
+            } else {
+                out.parent = id.value_or(EntityId{});
+            }
+        } else if (key == "components") {
+            const std::string where = join_path(at, key);
+            const Json::Object* components = value.as_object();
+            if (!components) {
+                add_error(errors, invalid(where, "components must be an object", &value));
+                continue;
+            }
+            for (const auto& [name, fields] : *components) {
+                const ComponentSchema* schema = find_component(name);
+                if (!schema) {
+                    add_error(errors, invalid(join_path(where, name), "unknown component"));
+                    continue;
+                }
+                auto component = component_from_json(default_component(schema->type), fields, join_path(where, name));
+                if (component) {
+                    out.components.push_back(std::move(*component));
+                } else {
+                    for (Error& error : component.error()) add_error(errors, std::move(error));
+                }
+            }
+        } else {
+            add_error(errors, invalid(join_path(at, key), "unknown key"));
+        }
+    }
+    if (!has_id) add_error(errors, invalid(join_path(at, "id"), "entity has no id"));
+    return out;
+}
+
+}  // namespace
+
+Json record_to_json(const EntityRecord& record) {
+    Json::Object components;
+    components.reserve(record.components.size());
+    for (const ComponentValue& c : record.components) {
+        components.emplace_back(std::string(schema_of(type_of(c)).name), component_to_json(c));
+    }
+    Json::Object out;
+    out.emplace_back("id", to_string(record.id));
+    if (record.parent) out.emplace_back("parent", to_string(record.parent));
+    out.emplace_back("components", Json(std::move(components)));
+    return Json(std::move(out));
+}
+
+std::string save_scene(const World& world) {
+    const Snapshot snapshot = world.snapshot();
+    std::string out = std::format("{{\"format\":\"{}\",\"version\":{},\"next_id\":\"{}\",\"entities\":[", kFormat,
+                                  kSceneFormatVersion, to_string(EntityId{world.next_id()}));
+    // One entity at a time, which keeps one entity per line and avoids a second copy of the scene.
+    const char* separator = "\n";
+    for (const auto& record : snapshot.records()) {
+        out += separator;
+        out += write_json(record_to_json(*record));
+        separator = ",\n";
+    }
+    out += "\n]}\n";
+    return out;
+}
+
+Result<World> load_scene(std::string_view text, const JsonLimits& limits) {
+    auto parsed = parse_json(text, limits);
+    if (!parsed) return fail(std::move(parsed.error()));
+    const Json& root = *parsed;
+    if (!root.as_object()) return fail(invalid("", "a scene must be an object"));
+
+    // Format and version first: the rest means nothing if they are wrong.
+    const Json* format = root.find("format");
+    if (!format || !format->as_string() || *format->as_string() != kFormat) {
+        return fail(invalid("format", "not an Aether scene", format));
+    }
+    const Json* version = root.find("version");
+    if (!version || version->as_uint() != std::uint64_t{kSceneFormatVersion}) {
+        Error error = invalid("version", "unsupported scene format version", version);
+        error.hint = std::format("This build reads version {}", kSceneFormatVersion);
+        return fail(std::move(error));
+    }
+
+    Errors errors;
+    for (const auto& [key, value] : *root.as_object()) {
+        if (key != "format" && key != "version" && key != "next_id" && key != "entities") {
+            add_error(errors, invalid(join_path("", key), "unknown key"));
+        }
+    }
+    const Json* next = root.find("next_id");
+    const auto next_id = next ? read_id(*next) : std::nullopt;
+    if (!next_id) add_error(errors, invalid("next_id", "next_id must be an entity ID", next));
+    const Json* entities = root.find("entities");
+    const Json::Array* array = entities ? entities->as_array() : nullptr;
+    if (!array) add_error(errors, invalid("entities", "entities must be an array", entities));
+
+    std::vector<EntityRecord> records;
+    if (array) {
+        records.reserve(array->size());
+        for (std::size_t i = 0; i < array->size(); ++i) {
+            records.push_back(read_record((*array)[i], index_path("entities", i), errors));
+        }
+    }
+    // Structural checks run even after field errors, so that one pass reports everything.
+    auto world = World::from_records(records, next_id ? next_id->value : kMaxEntityId);
+    if (!world) {
+        // An unreadable ID was already reported while reading; do not report its path twice.
+        for (Error& error : world.error()) {
+            const bool seen = std::ranges::any_of(errors, [&](const Error& e) { return e.path == error.path; });
+            if (!seen) add_error(errors, std::move(error));
+        }
+    }
+    if (!errors.empty()) return fail(std::move(errors));
+    return std::move(*world);
+}
+
+}  // namespace aether::scene

@@ -1,0 +1,544 @@
+#include "aether/scene/schema.h"
+
+#include <array>
+#include <cfloat>
+#include <cmath>
+#include <format>
+#include <numbers>
+
+namespace aether::scene {
+namespace {
+
+constexpr std::size_t kMaxStringBytes = 4096;
+constexpr std::size_t kMaxNameBytes = 255;
+constexpr float kMaxCoordinate = 1e9f;
+constexpr float kPi = std::numbers::pi_v<float>;
+
+struct Range {
+    std::optional<float> min{};
+    std::optional<float> max{};
+};
+
+template <class T>
+struct MemberTraits;
+template <class C, class M>
+struct MemberTraits<M C::*> {
+    using Component = C;
+    using Type = M;
+};
+
+template <auto Member>
+FieldSchema field(std::string_view name, FieldType type, std::string_view unit, Range range, std::string_view doc) {
+    using C = typename MemberTraits<decltype(Member)>::Component;
+    using M = typename MemberTraits<decltype(Member)>::Type;
+    FieldSchema out;
+    out.name = name;
+    out.type = type;
+    out.unit = unit;
+    out.min = range.min;
+    out.max = range.max;
+    out.doc = doc;
+    out.get = [](const ComponentValue& value) -> FieldValue { return std::get<C>(value).*Member; };
+    out.set = [](ComponentValue& value, const FieldValue& in) { std::get<C>(value).*Member = std::get<M>(in); };
+    out.default_value = C{}.*Member;
+    return out;
+}
+
+constexpr std::array<std::string_view, 2> kProjections{"perspective", "orthographic"};
+
+FieldSchema projection_field() {
+    FieldSchema out;
+    out.name = "projection";
+    out.type = FieldType::enumeration;
+    out.enum_values = {kProjections.begin(), kProjections.end()};
+    out.doc = "Camera projection";
+    out.default_value = std::string(kProjections[0]);
+    out.get = [](const ComponentValue& value) -> FieldValue {
+        const auto index = static_cast<std::size_t>(std::get<Camera>(value).projection);
+        return std::string(index < kProjections.size() ? kProjections[index] : "invalid");
+    };
+    out.set = [](ComponentValue& value, const FieldValue& in) {
+        std::get<Camera>(value).projection =
+            std::get<std::string>(in) == kProjections[1] ? Projection::orthographic : Projection::perspective;
+    };
+    return out;
+}
+
+template <class C>
+FieldSchema color_field() {
+    return field<&C::color>("color", FieldType::color, "", {0.0f, 1.0f}, "Linear RGB");
+}
+template <class C>
+FieldSchema shadows_field() {
+    return field<&C::cast_shadows>("cast_shadows", FieldType::boolean, "", {}, "Whether it casts shadows");
+}
+template <class C>
+FieldSchema range_field() {
+    return field<&C::range>("range", FieldType::number, "m", {0.01f, 1e6f}, "Distance at which the light ends");
+}
+template <class C>
+FieldSchema lumens_field() {
+    return field<&C::lumens>("lumens", FieldType::number, "lm", {0.0f, 1e9f}, "Luminous flux");
+}
+template <class C>
+FieldSchema radius_field() {
+    return field<&C::source_radius>("source_radius", FieldType::number, "m", {0.0f, 1000.0f},
+                                    "Radius of the emitter, for soft shadows");
+}
+
+void check_camera(const ComponentValue& value, std::string_view path, Errors& errors) {
+    const auto& camera = std::get<Camera>(value);
+    if (camera.far_plane <= camera.near_plane) {
+        add_error(errors, {.code = ErrorCode::invalid_value,
+                           .message = "far_plane must be greater than near_plane",
+                           .path = join_path(path, "far_plane"),
+                           .got = Json(camera.far_plane)});
+    }
+}
+
+void check_spot(const ComponentValue& value, std::string_view path, Errors& errors) {
+    const auto& light = std::get<SpotLight>(value);
+    if (light.inner_angle > light.outer_angle) {
+        add_error(errors, {.code = ErrorCode::invalid_value,
+                           .message = "inner_angle must not exceed outer_angle",
+                           .path = join_path(path, "inner_angle"),
+                           .got = Json(light.inner_angle)});
+    }
+}
+
+void check_name(const ComponentValue& value, std::string_view path, Errors& errors) {
+    const std::string& name = std::get<Name>(value).value;
+    const char* problem = nullptr;
+    if (name.empty()) problem = "name must not be empty";
+    else if (name.size() > kMaxNameBytes) problem = "name is longer than 255 bytes";
+    else if (name.contains('/')) problem = "name must not contain '/'";
+    else if (name == "." || name == "..") problem = "name must not be '.' or '..'";
+    else {
+        for (const char c : name) {
+            const auto byte = static_cast<unsigned char>(c);
+            if (byte < 0x20 || byte == 0x7F) problem = "name must not contain control characters";
+        }
+    }
+    if (problem) {
+        add_error(errors, {.code = ErrorCode::invalid_value,
+                           .message = problem,
+                           .path = join_path(path, "value"),
+                           .got = summarize(Json(name))});
+    }
+}
+
+std::vector<ComponentSchema> build_schemas() {
+    using enum FieldType;
+    std::vector<ComponentSchema> out;
+    const auto add = [&](ComponentType type, std::string_view name, std::string_view doc,
+                         std::vector<FieldSchema> fields,
+                         void (*check)(const ComponentValue&, std::string_view, Errors&) = nullptr) {
+        out.push_back({type, name, doc, std::move(fields), check});
+    };
+
+    add(ComponentType::name, "Name", "Path segment of the entity",
+        {field<&Name::value>("value", string, "", {}, "Unique among siblings; no '/'")}, check_name);
+
+    add(ComponentType::transform, "Transform", "Placement relative to the parent",
+        {field<&Transform::position>("position", vec3, "m", {-kMaxCoordinate, kMaxCoordinate}, "Translation"),
+         field<&Transform::rotation>("rotation", rotation, "", {}, "Unit quaternion [x,y,z,w]"),
+         field<&Transform::scale>("scale", vec3, "", {-1e6f, 1e6f}, "Per-axis scale")});
+
+    add(ComponentType::camera, "Camera", "A viewpoint looking along -Z",
+        {projection_field(),
+         field<&Camera::fov_y>("fov_y", number, "rad", {0.01f, 3.1f}, "Vertical field of view"),
+         field<&Camera::ortho_height>("ortho_height", number, "m", {0.001f, 1e6f}, "Orthographic view height"),
+         field<&Camera::near_plane>("near_plane", number, "m", {0.0001f, 1e6f}, "Near clip distance"),
+         field<&Camera::far_plane>("far_plane", number, "m", {0.001f, 1e9f}, "Far clip distance"),
+         field<&Camera::exposure_ev100>("exposure_ev100", number, "EV100", {-20.0f, 30.0f}, "Manual exposure"),
+         field<&Camera::active>("active", boolean, "", {}, "Preferred camera for rendering")},
+        check_camera);
+
+    add(ComponentType::mesh_renderer, "MeshRenderer", "Draws a mesh",
+        {field<&MeshRenderer::mesh>("mesh", asset, "", {}, "Mesh asset reference"),
+         field<&MeshRenderer::material>("material", asset, "", {}, "Material asset reference"),
+         field<&MeshRenderer::visible>("visible", boolean, "", {}, "Whether it is drawn"),
+         shadows_field<MeshRenderer>()});
+
+    add(ComponentType::material, "Material", "Metallic-roughness surface parameters",
+        {field<&Material::base_color>("base_color", color, "", {0.0f, 1.0f}, "Linear RGB albedo"),
+         field<&Material::metallic>("metallic", number, "", {0.0f, 1.0f}, "0 dielectric, 1 metal"),
+         field<&Material::roughness>("roughness", number, "", {0.0f, 1.0f}, "Perceptual roughness"),
+         field<&Material::emissive_color>("emissive_color", color, "", {0.0f, 1.0f}, "Linear RGB"),
+         field<&Material::emissive_nits>("emissive_nits", number, "cd/m2", {0.0f, 1e9f}, "Emitted luminance"),
+         field<&Material::opacity>("opacity", number, "", {0.0f, 1.0f}, "1 is opaque"),
+         field<&Material::base_color_texture>("base_color_texture", asset, "", {}, "Texture asset reference"),
+         field<&Material::normal_texture>("normal_texture", asset, "", {}, "Texture asset reference"),
+         field<&Material::metallic_roughness_texture>("metallic_roughness_texture", asset, "", {},
+                                                      "Texture asset reference, glTF channel layout")});
+
+    add(ComponentType::directional_light, "DirectionalLight", "Sun-like light along -Z",
+        {color_field<DirectionalLight>(),
+         field<&DirectionalLight::lux>("lux", number, "lx", {0.0f, 1e7f}, "Illuminance on a facing surface"),
+         field<&DirectionalLight::angular_diameter>("angular_diameter", number, "rad", {0.0f, kPi},
+                                                    "Apparent size, for soft shadows"),
+         shadows_field<DirectionalLight>()});
+
+    add(ComponentType::point_light, "PointLight", "Light emitting in all directions",
+        {color_field<PointLight>(), lumens_field<PointLight>(), range_field<PointLight>(),
+         radius_field<PointLight>(), shadows_field<PointLight>()});
+
+    add(ComponentType::spot_light, "SpotLight", "Cone of light along -Z",
+        {color_field<SpotLight>(), lumens_field<SpotLight>(), range_field<SpotLight>(), radius_field<SpotLight>(),
+         field<&SpotLight::inner_angle>("inner_angle", number, "rad", {0.0f, 1.55f}, "Full-intensity half-angle"),
+         field<&SpotLight::outer_angle>("outer_angle", number, "rad", {0.001f, 1.55f}, "Cutoff half-angle"),
+         shadows_field<SpotLight>()},
+        check_spot);
+
+    add(ComponentType::rect_light, "RectLight", "Rectangular area light",
+        {color_field<RectLight>(),
+         field<&RectLight::nits>("nits", number, "cd/m2", {0.0f, 1e9f}, "Surface luminance"),
+         field<&RectLight::width>("width", number, "m", {0.001f, 1e4f}, "Size along local X"),
+         field<&RectLight::height>("height", number, "m", {0.001f, 1e4f}, "Size along local Y"),
+         range_field<RectLight>(),
+         field<&RectLight::two_sided>("two_sided", boolean, "", {}, "Emit from both faces"),
+         shadows_field<RectLight>()});
+
+    add(ComponentType::sky_light, "SkyLight", "Light from the surrounding environment",
+        {color_field<SkyLight>(),
+         field<&SkyLight::nits>("nits", number, "cd/m2", {0.0f, 1e9f}, "Average sky luminance"),
+         field<&SkyLight::environment>("environment", asset, "", {}, "Environment map asset reference"),
+         field<&SkyLight::yaw>("yaw", number, "rad", {-2 * kPi, 2 * kPi}, "Rotation about +Y")});
+
+    return out;
+}
+
+const std::vector<ComponentSchema>& schemas() {
+    static const std::vector<ComponentSchema> instance = build_schemas();
+    return instance;
+}
+
+std::string_view type_name(FieldType type) {
+    switch (type) {
+        case FieldType::boolean: return "boolean";
+        case FieldType::number: return "number";
+        case FieldType::string: return "string";
+        case FieldType::asset: return "asset";
+        case FieldType::enumeration: return "enum";
+        case FieldType::vec3: return "vec3";
+        case FieldType::color: return "color";
+        case FieldType::rotation: return "rotation";
+    }
+    return "unknown";
+}
+
+Json field_to_json(const FieldValue& value) {
+    if (const auto* v = std::get_if<bool>(&value)) return Json(*v);
+    if (const auto* v = std::get_if<float>(&value)) return Json(*v);
+    if (const auto* v = std::get_if<std::string>(&value)) return Json(*v);
+    if (const auto* v = std::get_if<Vec3>(&value)) return Json(Json::Array{v->x, v->y, v->z});
+    const Quat& q = std::get<Quat>(value);
+    return Json(Json::Array{q.x, q.y, q.z, q.w});
+}
+
+bool valid_utf8(std::string_view text) {
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const auto lead = static_cast<unsigned char>(text[i]);
+        std::size_t length = 0;
+        std::uint32_t code = 0;
+        std::uint32_t lowest = 0;
+        if (lead < 0x80) { ++i; continue; }
+        if ((lead & 0xE0) == 0xC0) { length = 2; code = lead & 0x1Fu; lowest = 0x80; }
+        else if ((lead & 0xF0) == 0xE0) { length = 3; code = lead & 0x0Fu; lowest = 0x800; }
+        else if ((lead & 0xF8) == 0xF0) { length = 4; code = lead & 0x07u; lowest = 0x10000; }
+        else return false;
+        if (length > text.size() - i) return false;
+        for (std::size_t k = 1; k < length; ++k) {
+            const auto byte = static_cast<unsigned char>(text[i + k]);
+            if ((byte & 0xC0) != 0x80) return false;
+            code = (code << 6) | (byte & 0x3Fu);
+        }
+        if (code < lowest || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) return false;
+        i += length;
+    }
+    return true;
+}
+
+std::string range_text(const FieldSchema& f) {
+    if (f.min && f.max) return std::format("between {} and {}", *f.min, *f.max);
+    if (f.min) return std::format("at least {}", *f.min);
+    if (f.max) return std::format("at most {}", *f.max);
+    return "finite";
+}
+
+bool in_range(const FieldSchema& f, float v) {
+    return std::isfinite(v) && !(f.min && v < *f.min) && !(f.max && v > *f.max);
+}
+
+void validate_field(const FieldSchema& f, const FieldValue& value, std::string_view path, Errors& errors) {
+    const auto report = [&](std::string message, std::string hint = {}) {
+        add_error(errors, {.code = ErrorCode::invalid_value,
+                           .message = std::move(message),
+                           .path = join_path(path, f.name),
+                           .got = summarize(field_to_json(value)),
+                           .hint = std::move(hint)});
+    };
+    if (const auto* v = std::get_if<float>(&value)) {
+        if (!in_range(f, *v)) report(std::format("{} must be {}", f.name, range_text(f)));
+    } else if (const auto* v3 = std::get_if<Vec3>(&value)) {
+        if (!in_range(f, v3->x) || !in_range(f, v3->y) || !in_range(f, v3->z)) {
+            report(std::format("every element of {} must be {}", f.name, range_text(f)));
+        }
+    } else if (const auto* q = std::get_if<Quat>(&value)) {
+        const float length = q->x * q->x + q->y * q->y + q->z * q->z + q->w * q->w;
+        if (!std::isfinite(length) || length < 1e-12f) report("rotation must be a finite, non-zero quaternion");
+    } else if (const auto* s = std::get_if<std::string>(&value)) {
+        if (f.type == FieldType::enumeration) {
+            bool known = false;
+            for (const std::string_view option : f.enum_values) known = known || option == *s;
+            if (!known) {
+                std::string options;
+                for (const std::string_view option : f.enum_values) {
+                    if (!options.empty()) options += ", ";
+                    options += option;
+                }
+                report(std::format("{} is not a known value", f.name), "One of: " + options);
+            }
+        } else if (s->size() > kMaxStringBytes) {
+            report(std::format("{} is longer than {} bytes", f.name, kMaxStringBytes));
+        } else if (s->contains('\0') || !valid_utf8(*s)) {
+            report(std::format("{} must be UTF-8 text without NUL", f.name));
+        }
+    }
+}
+
+// JSON number to float, refusing values a float cannot hold.
+std::optional<float> to_float(const Json& json) {
+    const auto number = json.as_number();
+    if (!number || !std::isfinite(*number) || std::fabs(*number) > static_cast<double>(FLT_MAX)) return std::nullopt;
+    return static_cast<float>(*number);
+}
+
+template <std::size_t N>
+std::optional<std::array<float, N>> to_floats(const Json& json) {
+    const Json::Array* array = json.as_array();
+    if (!array || array->size() != N) return std::nullopt;
+    std::array<float, N> out{};
+    for (std::size_t i = 0; i < N; ++i) {
+        const auto v = to_float((*array)[i]);
+        if (!v) return std::nullopt;
+        out[i] = *v;
+    }
+    return out;
+}
+
+// {"deg": x} or {"rad": x} with no other key; returns the value and the factor to radians.
+std::optional<std::pair<const Json*, float>> angle_wrapper(const Json& json) {
+    const Json::Object* object = json.as_object();
+    if (!object || object->size() != 1) return std::nullopt;
+    const auto& [key, value] = object->front();
+    if (key == "rad") return std::pair{&value, 1.0f};
+    if (key == "deg") return std::pair{&value, kPi / 180.0f};
+    return std::nullopt;
+}
+
+std::optional<Vec3> srgb_to_linear(const Json& json) {
+    const Json::Object* object = json.as_object();
+    if (!object || object->size() != 1 || object->front().first != "srgb") return std::nullopt;
+    const std::string* text = object->front().second.as_string();
+    if (!text || text->size() != 7 || (*text)[0] != '#') return std::nullopt;
+    std::array<float, 3> out{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        int byte = 0;
+        for (const char c : std::string_view(*text).substr(1 + i * 2, 2)) {
+            if (c >= '0' && c <= '9') byte = byte * 16 + (c - '0');
+            else if (c >= 'a' && c <= 'f') byte = byte * 16 + (c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') byte = byte * 16 + (c - 'A' + 10);
+            else return std::nullopt;
+        }
+        const float s = static_cast<float>(byte) / 255.0f;
+        out[i] = s <= 0.04045f ? s / 12.92f : std::pow((s + 0.055f) / 1.055f, 2.4f);
+    }
+    return Vec3{out[0], out[1], out[2]};
+}
+
+// Converts by type only; ranges are checked afterwards on the stored value.
+std::optional<FieldValue> field_from_json(const FieldSchema& f, const Json& json) {
+    switch (f.type) {
+        case FieldType::boolean:
+            if (const auto v = json.as_bool()) return FieldValue(*v);
+            return std::nullopt;
+        case FieldType::number: {
+            if (f.unit == "rad") {
+                if (const auto wrapped = angle_wrapper(json)) {
+                    if (const auto v = to_float(*wrapped->first)) return FieldValue(*v * wrapped->second);
+                    return std::nullopt;
+                }
+            }
+            if (const auto v = to_float(json)) return FieldValue(*v);
+            return std::nullopt;
+        }
+        case FieldType::string:
+        case FieldType::asset:
+        case FieldType::enumeration:
+            if (const std::string* v = json.as_string()) return FieldValue(*v);
+            return std::nullopt;
+        case FieldType::vec3:
+            if (const auto v = to_floats<3>(json)) return FieldValue(Vec3{(*v)[0], (*v)[1], (*v)[2]});
+            return std::nullopt;
+        case FieldType::color:
+            if (const auto v = to_floats<3>(json)) return FieldValue(Vec3{(*v)[0], (*v)[1], (*v)[2]});
+            if (const auto v = srgb_to_linear(json)) return FieldValue(*v);
+            return std::nullopt;
+        case FieldType::rotation: {
+            if (const auto v = to_floats<4>(json)) return FieldValue(Quat{(*v)[0], (*v)[1], (*v)[2], (*v)[3]});
+            if (const auto wrapped = angle_wrapper(json)) {
+                if (const auto v = to_floats<3>(*wrapped->first)) {
+                    const float k = wrapped->second;
+                    return FieldValue(quat_from_euler((*v)[0] * k, (*v)[1] * k, (*v)[2] * k));
+                }
+            }
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+std::string_view expected_form(const FieldSchema& f) {
+    switch (f.type) {
+        case FieldType::boolean: return "true or false";
+        case FieldType::number: return f.unit == "rad" ? "a number, {\"deg\":n} or {\"rad\":n}" : "a number";
+        case FieldType::string:
+        case FieldType::asset:
+        case FieldType::enumeration: return "a string";
+        case FieldType::vec3: return "[x,y,z]";
+        case FieldType::color: return "[r,g,b] or {\"srgb\":\"#rrggbb\"}";
+        case FieldType::rotation: return "[x,y,z,w], {\"deg\":[x,y,z]} or {\"rad\":[x,y,z]}";
+    }
+    return "another type";
+}
+
+template <std::size_t... I>
+ComponentValue make_default(std::size_t index, std::index_sequence<I...>) {
+    using Make = ComponentValue (*)();
+    static constexpr std::array<Make, sizeof...(I)> table{
+        +[]() -> ComponentValue { return std::variant_alternative_t<I, ComponentValue>{}; }...};
+    return table[index]();
+}
+
+}  // namespace
+
+std::span<const ComponentSchema> component_schemas() { return schemas(); }
+
+const ComponentSchema& schema_of(ComponentType type) { return schemas().at(static_cast<std::size_t>(type)); }
+
+const ComponentSchema* find_component(std::string_view name) {
+    for (const ComponentSchema& schema : schemas()) {
+        if (schema.name == name) return &schema;
+    }
+    return nullptr;
+}
+
+ComponentValue default_component(ComponentType type) {
+    return make_default(static_cast<std::size_t>(type), std::make_index_sequence<kComponentTypeCount>{});
+}
+
+void validate_component(const ComponentValue& value, std::string_view path, Errors& errors) {
+    const ComponentSchema& schema = schema_of(type_of(value));
+    const std::size_t before = errors.size();
+    for (const FieldSchema& f : schema.fields) validate_field(f, f.get(value), path, errors);
+    if (schema.check && errors.size() == before) schema.check(value, path, errors);
+}
+
+void canonicalize_component(ComponentValue& value) {
+    auto* transform = std::get_if<Transform>(&value);
+    if (!transform) return;
+    Quat& q = transform->rotation;
+    const float squared = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+    // The tolerance makes this idempotent, so loading a saved scene changes nothing.
+    if (std::fabs(squared - 1.0f) <= 1e-5f) return;
+    const float length = std::sqrt(squared);
+    q = {q.x / length, q.y / length, q.z / length, q.w / length};
+}
+
+Json component_to_json(const ComponentValue& value) {
+    const ComponentSchema& schema = schema_of(type_of(value));
+    Json::Object out;
+    out.reserve(schema.fields.size());
+    for (const FieldSchema& f : schema.fields) out.emplace_back(std::string(f.name), field_to_json(f.get(value)));
+    return Json(std::move(out));
+}
+
+Result<ComponentValue> component_from_json(ComponentValue base, const Json& json, std::string_view path) {
+    const ComponentSchema& schema = schema_of(type_of(base));
+    const Json::Object* object = json.as_object();
+    if (!object) {
+        return fail({.code = ErrorCode::invalid_value,
+                     .message = std::format("{} must be an object", schema.name),
+                     .path = std::string(path),
+                     .got = summarize(json)});
+    }
+    Errors errors;
+    for (const auto& [key, item] : *object) {
+        const FieldSchema* match = nullptr;
+        for (const FieldSchema& f : schema.fields) {
+            if (f.name == key) match = &f;
+        }
+        if (!match) {
+            std::string names;
+            for (const FieldSchema& f : schema.fields) {
+                if (!names.empty()) names += ", ";
+                names += f.name;
+            }
+            add_error(errors, {.code = ErrorCode::invalid_value,
+                               .message = std::format("{} has no such field", schema.name),
+                               .path = join_path(path, key),
+                               .hint = "Fields: " + names});
+            continue;
+        }
+        const auto value = field_from_json(*match, item);
+        if (!value) {
+            add_error(errors, {.code = ErrorCode::invalid_value,
+                               .message = std::format("{} has the wrong form", match->name),
+                               .path = join_path(path, key),
+                               .got = summarize(item),
+                               .hint = std::format("Expected {}", expected_form(*match))});
+            continue;
+        }
+        // Checked here so that values an enum or a range cannot hold are reported as given.
+        const std::size_t before = errors.size();
+        validate_field(*match, *value, path, errors);
+        if (errors.size() == before) match->set(base, *value);
+    }
+    if (errors.empty()) validate_component(base, path, errors);
+    if (!errors.empty()) return fail(std::move(errors));
+    canonicalize_component(base);
+    return base;
+}
+
+Json describe_component(ComponentType type) {
+    const ComponentSchema& schema = schema_of(type);
+    Json fields = Json::make_array();
+    for (const FieldSchema& f : schema.fields) {
+        Json out = Json::make_object();
+        out.set("name", f.name).set("type", type_name(f.type));
+        if (!f.unit.empty()) out.set("unit", f.unit);
+        if (f.min) out.set("min", *f.min);
+        if (f.max) out.set("max", *f.max);
+        out.set("default", field_to_json(f.default_value));
+        if (!f.enum_values.empty()) {
+            Json values = Json::make_array();
+            for (const std::string_view v : f.enum_values) values.push(v);
+            out.set("values", std::move(values));
+        }
+        out.set("doc", f.doc);
+        fields.push(std::move(out));
+    }
+    Json out = Json::make_object();
+    out.set("name", schema.name).set("doc", schema.doc).set("fields", std::move(fields));
+    return out;
+}
+
+Json describe_components() {
+    Json out = Json::make_array();
+    for (const ComponentSchema& schema : schemas()) out.push(describe_component(schema.type));
+    return out;
+}
+
+}  // namespace aether::scene

@@ -25,8 +25,9 @@ Failure:
   "code": "invalid_value", "message": "roughness must be between 0 and 1",
   "path": "ops[3].set.Material.roughness", "got": 1.7, "hint": "Use 1.0 for fully rough", "retryable": false}}
 ```
+When there are several errors, `error` holds the first and also an `errors` array with all of them, capped at 100.
 Codes: `unknown_command`, `invalid_value`, `not_found`, `ambiguous`, `conflict`, `permission_denied`, `limit_exceeded`,
-`capability_missing`, `compile_failed`, `cancelled`, `timeout`, `internal`. Validation reports all errors, not just the first.
+`capability_missing`, `compile_failed`, `cancelled`, `timeout`, `internal`.
 
 ## Identity
 

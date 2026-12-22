@@ -1,0 +1,18 @@
+== before Tue Dec 22 15:27:15 PST 2026
+15:27  up 31 days,  4:22, 1 user, load averages: 1.16 1.23 1.65
+  4.9 /System/Library/PrivateFrameworks/XprotectFramework.framework/Versions/A/XPCServices/XprotectService.xpc/Contents/MacOS/XprotectService
+  2.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  2.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  2.0 /usr/libexec/spotlightknowledged.updater
+  2.0 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+  1.8 /usr/libexec/syspolicyd
+"Device Utilization %"=12 "Device Utilization %"=2 "Device Utilization %"=18 "Device Utilization %"=0 "Device Utilization %"=19 "Device Utilization %"=20 "Device Utilization %"=23 "Device Utilization %"=16 "Device Utilization %"=3 "Device Utilization %"=24
+== after Tue Dec 22 15:30:05 PST 2026
+15:30  up 31 days,  4:25, 1 user, load averages: 1.50 1.30 1.60
+ 12.8 /usr/libexec/spotlightknowledged.updater
+ 10.8 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  2.3 /Applications/Warp.app/Contents/MacOS/stable
+  0.8 /usr/libexec/locationd
+  0.7 /usr/libexec/findmybeaconingd
+  0.7 /Users/allen/.unity/relay/relay_mac_arm64.app/Contents/MacOS/relay_mac_arm64
+"Device Utilization %"=97 "Device Utilization %"=15 "Device Utilization %"=24 "Device Utilization %"=25 "Device Utilization %"=22 "Device Utilization %"=21 "Device Utilization %"=23 "Device Utilization %"=20 "Device Utilization %"=25 "Device Utilization %"=22

@@ -13,13 +13,13 @@ The lead (main session) owns shared interfaces, integration, commits and stage s
 | Quality | Opus for lighting and RHI, Sonnet otherwise | independent review, regression tests |
 | Mechanical | Haiku | test scenes, boilerplate, formatting |
 
-## Stage 0: research (closing)
+## Stage 0: research (done, 2026-12-22)
 - [x] Lumen report, Radiance design, algorithm comparison, dependency audit
 - [x] Slang and RHI evaluation, architecture, command API, MCP design, validation method, risks
-- [ ] Ray-tracing throughput spike
+- [x] Ray-tracing throughput spike
 
 ## Stage 1: programmable core
-- [ ] Core and scene foundation
+- [x] Core and scene foundation (independent review pending)
 - [ ] RHI interface and Metal backend: device, buffers, textures, pipelines, barriers, timers, offscreen target, readback
 - [ ] Shader build, reflection, conformance tests
 - [ ] Nexus: registry, batch, transactions, socket server, generated schemas

@@ -1,0 +1,134 @@
+#pragma once
+
+// Built-in components. Field meaning, units and ranges are declared once, in the schema registry.
+// Defaults here are the schema defaults. Adding a component: add the struct, list it in
+// ComponentValue and ComponentType (same order), and describe it in schema.cpp.
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <variant>
+
+#include "aether/core/math.h"
+
+namespace aether::scene {
+
+struct Name {
+    std::string value{};  // one path segment, unique among siblings
+    friend bool operator==(const Name&, const Name&) = default;
+};
+
+struct Transform {  // relative to the parent
+    Vec3 position{};
+    Quat rotation{};
+    Vec3 scale{1, 1, 1};
+    friend bool operator==(const Transform&, const Transform&) = default;
+};
+
+enum class Projection : std::uint8_t { perspective, orthographic };
+
+struct Camera {
+    Projection projection = Projection::perspective;
+    float fov_y = 1.0471976f;
+    float ortho_height = 10.0f;
+    float near_plane = 0.1f;
+    float far_plane = 1000.0f;
+    float exposure_ev100 = 12.0f;
+    bool active = false;
+    friend bool operator==(const Camera&, const Camera&) = default;
+};
+
+struct MeshRenderer {
+    std::string mesh{};
+    std::string material{};
+    bool visible = true;
+    bool cast_shadows = true;
+    friend bool operator==(const MeshRenderer&, const MeshRenderer&) = default;
+};
+
+struct Material {
+    Vec3 base_color{0.8f, 0.8f, 0.8f};
+    float metallic = 0.0f;
+    float roughness = 0.5f;
+    Vec3 emissive_color{1, 1, 1};
+    float emissive_nits = 0.0f;
+    float opacity = 1.0f;
+    std::string base_color_texture{};
+    std::string normal_texture{};
+    std::string metallic_roughness_texture{};
+    friend bool operator==(const Material&, const Material&) = default;
+};
+
+struct DirectionalLight {  // shines along the entity's -Z
+    Vec3 color{1, 1, 1};
+    float lux = 10000.0f;
+    float angular_diameter = 0.0093f;
+    bool cast_shadows = true;
+    friend bool operator==(const DirectionalLight&, const DirectionalLight&) = default;
+};
+
+struct PointLight {
+    Vec3 color{1, 1, 1};
+    float lumens = 800.0f;
+    float range = 20.0f;
+    float source_radius = 0.05f;
+    bool cast_shadows = true;
+    friend bool operator==(const PointLight&, const PointLight&) = default;
+};
+
+struct SpotLight {  // shines along -Z; angles are half-angles from the axis
+    Vec3 color{1, 1, 1};
+    float lumens = 800.0f;
+    float range = 20.0f;
+    float source_radius = 0.05f;
+    float inner_angle = 0.35f;
+    float outer_angle = 0.52f;
+    bool cast_shadows = true;
+    friend bool operator==(const SpotLight&, const SpotLight&) = default;
+};
+
+struct RectLight {  // in the local XY plane, emitting along -Z
+    Vec3 color{1, 1, 1};
+    float nits = 1000.0f;
+    float width = 1.0f;
+    float height = 1.0f;
+    float range = 20.0f;
+    bool two_sided = false;
+    bool cast_shadows = true;
+    friend bool operator==(const RectLight&, const RectLight&) = default;
+};
+
+struct SkyLight {
+    Vec3 color{1, 1, 1};
+    float nits = 5000.0f;
+    std::string environment{};
+    float yaw = 0.0f;
+    friend bool operator==(const SkyLight&, const SkyLight&) = default;
+};
+
+using ComponentValue = std::variant<Name, Transform, Camera, MeshRenderer, Material, DirectionalLight,
+                                    PointLight, SpotLight, RectLight, SkyLight>;
+
+enum class ComponentType : std::uint8_t {
+    name, transform, camera, mesh_renderer, material, directional_light, point_light, spot_light,
+    rect_light, sky_light,
+};
+
+inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<ComponentValue>;
+static_assert(static_cast<std::size_t>(ComponentType::sky_light) + 1 == kComponentTypeCount);
+
+inline ComponentType type_of(const ComponentValue& value) { return static_cast<ComponentType>(value.index()); }
+
+namespace detail {
+template <class T, std::size_t I = 0>
+consteval std::size_t component_index() {
+    static_assert(I < kComponentTypeCount, "not a component type");
+    if constexpr (std::is_same_v<T, std::variant_alternative_t<I, ComponentValue>>) return I;
+    else return component_index<T, I + 1>();
+}
+}  // namespace detail
+
+template <class T>
+inline constexpr ComponentType component_type_v = static_cast<ComponentType>(detail::component_index<T>());
+
+}  // namespace aether::scene

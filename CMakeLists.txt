@@ -1,0 +1,43 @@
+cmake_minimum_required(VERSION 3.30)
+project(aether LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# CLAUDE.md: at most 6 build jobs, whatever invokes Ninja.
+set_property(GLOBAL PROPERTY JOB_POOLS aether_jobs=6)
+set(CMAKE_JOB_POOL_COMPILE aether_jobs)
+set(CMAKE_JOB_POOL_LINK aether_jobs)
+
+find_program(CCACHE_PROGRAM ccache)
+if(CCACHE_PROGRAM)
+  set(CMAKE_C_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
+  set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
+endif()
+
+# Sanitizers apply to third-party code too, so this precedes the dependencies.
+set(AETHER_SANITIZE "" CACHE STRING "Value for -fsanitize=, empty for none")
+if(AETHER_SANITIZE)
+  add_compile_options(-fsanitize=${AETHER_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=${AETHER_SANITIZE})
+endif()
+
+# Warnings are errors for our code only.
+add_library(aether_warnings INTERFACE)
+target_compile_options(aether_warnings INTERFACE
+  -Wall -Wextra -Wpedantic -Werror -Wshadow -Wconversion -Wsign-conversion -Wdouble-promotion
+  -Wold-style-cast -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough)
+
+include(cmake/dependencies.cmake)
+
+add_subdirectory(engine/core)
+add_subdirectory(engine/platform)
+add_subdirectory(engine/scene)
+
+include(CTest)
+if(BUILD_TESTING)
+  add_subdirectory(tests)
+endif()
