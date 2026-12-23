@@ -235,7 +235,7 @@ def main():
                 with open(os.path.join(a.out, f"{name}_{mode}{a.suffix}.json"), "w") as f:
                     json.dump(q, f, indent=1)
                 passes = " ".join(f"{k} {v:.2f}" for k, v in sorted(((p["name"], p["ms"]) for p in q["gpu"].get("passes", [])), key=lambda e: -e[1])[:14]) if isinstance(q["gpu"].get("passes"), list) else json.dumps(q["gpu"])
-                print(name, mode, q["output_size"], "frames", q["frames"], "+", q.get("frames_before"), "nan", q["nan_pixels"], "drawn", json.dumps(q["drawn"]), "|", passes, "|", round(q["total_ms"]), "ms in all")
+                print(name, mode, q["internal_size"], "drawn,", q["output_size"], "shown, frames", q["frames"], "+", q.get("frames_before"), "nan", q["nan_pixels"], "drawn", json.dumps(q["drawn"]), "|", passes, "|", round(q["total_ms"]), "ms in all")
                 if turn == 0 and warnings:
                     print("   warnings:", json.dumps(warnings)[:400])
     if client:

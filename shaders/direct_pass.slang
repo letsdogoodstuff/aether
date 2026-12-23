@@ -42,8 +42,9 @@ public void light_pixel<V : IVisibility>(DirectInputs p, V visibility, uint2 pix
     {
         Light light = p.lights[i];
         float visible;
-        sum += reflect_light(light, i, s, visibility, pixel, p.frame.index, visible);
-        if (light.type == kDirectional && sun < 0) sun = visible;
+        bool first_sun = light.type == kDirectional && sun < 0;  // its visibility is kept, so it is asked every time
+        sum += reflect_light(light, i, s, visibility, pixel, p.frame.index, p.frame.exposure, first_sun, visible);
+        if (first_sun) sun = visible;
     }
     p.target.Store(pixel, float4(min(sum * p.frame.exposure, 65000), sun < 0 ? 1 : sun));
 }

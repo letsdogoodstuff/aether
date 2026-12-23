@@ -13,6 +13,10 @@ gpu::Frame make_frame(const RenderCamera& camera, std::uint32_t width, std::uint
 // Scale from nits to stored values: white is 1.2 * 2^EV100 nits (saturation-based sensitivity, ISO 12232).
 float exposure_scale(float ev100);
 gpu::float2 frame_jitter(std::uint32_t index);  // within half a pixel; the first is the pixel centre
+// The same for a view at rest that is drawn with fewer pixels than are shown. There a pixel shown gets only the frames whose
+// jitter hits it. With the above those are every second to fourth, for which the noise of the shaders (sample_2d) hardly
+// changes, so soft shadows stayed grainy. These steps were searched for, so that noise and edges converge at any scale.
+gpu::float2 rest_jitter(std::uint32_t index);
 
 struct Frustum {
     std::array<std::array<float, 4>, 6> planes;  // inside is positive

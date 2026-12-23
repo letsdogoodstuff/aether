@@ -6,8 +6,9 @@ in nits for a sun of 100 klx on the ground when it is overhead.
 It uses the memory that the GPU uses too, and slows down whatever is being measured there. So run it by hand under
 tools/heavy.sh, in one process, and in pieces that do not keep others waiting: each argument is a direction, given as the
 elevation of the sun, the elevation of the view and its azimuth from the sun. Without arguments it makes the whole table.
+With "ground" for the view it gives the light of the sky on level ground, as a share of the sun's.
 
-    tools/heavy.sh uv run --with numpy tests/render/sky_photons.py 10,2,90 10,5,90
+    tools/heavy.sh uv run --with numpy tests/render/sky_photons.py 10,2,90 10,5,90 60,ground
 """
 import math
 import os
@@ -73,8 +74,9 @@ def turned(d, x, phi):  # a direction at an angle with cosine x to d
 
 
 def sky(view, sun, c, random):
-    """Radiance for a sun that gives 1 above the air."""
-    p, d, w = np.tile([0, GROUND + EYE, 0.0], (PHOTONS, 1)), np.tile(view, (PHOTONS, 1)), np.ones(PHOTONS)
+    """Radiance for a sun that gives 1 above the air. Without a view: the mean over the sky as level ground weighs it."""
+    p, d, w = np.tile([0, GROUND + EYE, 0.0], (PHOTONS, 1)), np.tile([0, 1.0, 0] if view is None else view, (PHOTONS, 1)), np.ones(PHOTONS)
+    if view is None: d = turned(d, np.sqrt(random.random(PHOTONS)), 2 * math.pi * random.random(PHOTONS))
     light = 0.0
     for order in range(ORDERS):
         top, ground = ends(p, d)
@@ -114,12 +116,20 @@ def sky(view, sun, c, random):
 
 def one(job):
     elevation, view, c = job
-    random = np.random.default_rng([int(10 * x) + 900 for x in (elevation, *view)] + [c])
+    random = np.random.default_rng([int(10 * x) + 900 for x in (elevation, *(view or ()))] + [c])
+    towards = view and direction(*view)
     values = []
     while len(values) < 80 or len(values) < 600 and np.std(values) / math.sqrt(len(values) - 1) > NOISE * np.mean(values):
-        values.append(sky(direction(*view), direction(elevation, 0), c, random))
+        values.append(sky(towards, direction(elevation, 0), c, random))
     overhead = passes(np.array([[0, GROUND + EYE, 0]]), np.array([[0, 1.0, 0]]), np.array([TOP - GROUND - EYE]), c, 400)[0]
     return 1e5 * np.mean(values) / overhead, np.std(values) / math.sqrt(len(values) - 1) / np.mean(values)
+
+
+def on_ground(sun):  # light of the sky over that of the sun, noise
+    got, s, p = [one((sun, None, c)) for c in range(3)], direction(sun, 0), np.array([[0, GROUND + EYE, 0]])
+    through = [passes(p, d[None], ends(p, d[None])[0], c, 400)[0] for d in (s, direction(90, 0)) for c in range(3)]
+    light = lambda x: 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2]
+    return math.pi * light([v for v, _ in got]) / (1e5 * light([a / b for a, b in zip(through[:3], through[3:])]) * s[1]), max(n for _, n in got)
 
 
 def nits(sun, view):  # (red, green, blue), noise
@@ -128,7 +138,9 @@ def nits(sun, view):  # (red, green, blue), noise
 
 
 if __name__ == "__main__":
-    given = [tuple(map(float, a.split(","))) for a in sys.argv[1:]]
-    for sun, elevation, azimuth in given or [(sun, *view) for sun in SUNS for view in VIEWS]:
+    for a in sys.argv[1:]:
+        if a.endswith(",ground"): print("sun at %s: the sky gives %.4f of the sun's light, noise %.1f %%" % (a.split(",")[0], *(x * y for x, y in zip(on_ground(float(a.split(",")[0])), (1, 100)))), flush=True)
+    given = [tuple(map(float, a.split(","))) for a in sys.argv[1:] if not a.endswith(",ground")]
+    for sun, elevation, azimuth in given or ([] if sys.argv[1:] else [(sun, *view) for sun in SUNS for view in VIEWS]):
         (r, g, b), noise = nits(sun, (elevation, azimuth))
         print(f"    {{{sun:g}, {elevation:g}, {azimuth:g}, {{{r:.0f}, {g:.0f}, {b:.0f}}}}},  // noise {100 * noise:.1f} %", flush=True)

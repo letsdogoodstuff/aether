@@ -120,6 +120,29 @@ TEST_CASE("render.settings switches the mode for what follows, and one capture c
     s.tool("aether_command", R"({"command":"render.settings","args":{"mode":"other"}})", false);
 }
 
+TEST_CASE("resolution_scale draws fewer pixels than are shown, and every answer states both sizes") {
+    Session s;
+    const auto sizes = [](const Json& c) { return write_json(*c.find("internal_size")) + write_json(*c.find("output_size")); };
+    constexpr std::string_view plain = R"({"camera":"/cam","width":320,"height":180,"frames":2})";
+    CHECK(sizes(content(s.tool("aether_capture", plain))) == "[320,180][320,180]");
+    const Json set = s.tool("aether_command", R"({"command":"render.settings","args":{"resolution_scale":0.5}})");
+    CHECK(num(content(set), "resolution_scale") == 0.5);
+    const Json r = s.tool("aether_capture", R"({"camera":"/cam","width":320,"height":180,"frames":2,"buffers":["final","depth"]})");
+    const Json& c = content(r);
+    CHECK(sizes(c) == "[160,90][320,180]");
+    CHECK(num(*c.find("settings"), "resolution_scale") == 0.5);
+    CHECK(num((*c.find("images")->as_array())[0], "width") == 320);
+    CHECK(num((*c.find("images")->as_array())[1], "width") == 160);
+    CHECK(c.find("gpu")->find("passes_ms")->find("upscale") != nullptr);
+    for (const std::string realtime : {"true", "false"}) {
+        const Json v = s.tool("aether_command", R"({"command":"capture.video","args":{"camera":"/cam","width":320,"height":180,"seconds":0.2,"fps":10,"realtime":)" + realtime + "}}");
+        CHECK(sizes(content(v)) == "[160,90][320,180]");
+    }
+    CHECK(sizes(content(s.tool("aether_capture", R"({"camera":"/cam","width":320,"height":180,"frames":1,"settings":{"resolution_scale":0.75}})"))) == "[240,135][320,180]");
+    for (const char* bad : {"0.49", "1.01", "0", "-1", "\"half\""}) s.tool("aether_command", std::format(R"({{"command":"render.settings","args":{{"resolution_scale":{}}}}})", bad), false);
+    CHECK(num(content(s.tool("aether_command", R"({"command":"render.settings"})")), "resolution_scale") == 0.5);
+}
+
 TEST_CASE("the engine answers others during a long capture, and the capture can be cancelled") {
     Session s;
     const int id = s.post("aether_capture", R"({"camera":"/cam","width":3840,"height":2160,"frames":1024})");

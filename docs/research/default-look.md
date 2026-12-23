@@ -190,19 +190,20 @@ the grey was a real error, since corrected (shaders/atmosphere.slang). Do not ch
 | Elevation | 2 | 5 | 10 | 20 | 45 | 90 | horizon (2) to zenith | CIE clear sky, type 12 [CIE] |
 |---|---|---|---|---|---|---|---|---|
 | Sun 30 degrees high | 6135 | 5469 | 4118 | 2690 | 1615 | 1325 | 4.6 | 2.5 |
-| Sun 60 degrees high | 7840 | 6843 | 5131 | 3435 | 2419 | 3229 | 2.4 | 1.1 |
+| Sun 60 degrees high | 7840 | 6843 | 5131 | 3435 | 2419 | 3208 | 2.4 | 1.1 |
 
 - **Against a real sky** [HDR sky measurements by Kider and others 2014, read off figure 7 of BRU]: at 24 directions more than 30 degrees
   from the sun, ours is 1.10 times as bright on average, from 0.87 to 1.32. It is not too dark. Twelve degrees above the horizon and away
   from the sun, the real one had 3,700 to 3,800 nits; a grey card (0.18) in the same sunlight has about 5,000.
 - **Hosek and Wilkie's model** has 10,100 and 12,100 nits 2 degrees up [computed with the authors' code, turbidity 2.5; HW], but BRU finds
   that it "overestimates the measured values, by a large factor".
-- **Sky to sun on level ground** [M]: 0.172 with the sun at 60 degrees, where the IES clear sky has 0.176 (about 1 to 6).
+- **Sky to sun on level ground** [M]: 0.157 with the sun at 60 degrees. Photons through the same air give 0.155; the IES clear sky, an
+  average of measured ones, has 0.176. This page said 0.172 before: that was calculated (sky_reference.py), not read from the renderer.
 - **Every order of scattering** [M]: tests/render/sky_photons.py follows photons through the same air. Before the correction we were
-  12 % off (root mean square) and lacked 13 to 35 % of the blue within 2 degrees of the horizon; now 5 %. sky_test.cpp fails without the correction.
-- **Still wrong: looking toward a very low sun** [M]. With the sun 2 degrees high, 5 degrees up and straight above it, we are 28 to 53 % too
-  bright (before the correction 10 to 26 % too dark). At 20 degrees up it is -3 to +14 %, away from the sun and overhead -2 to -7 %. With the sun
-  4 degrees below the horizon all four directions are within 12 % (before 31 %). The test covers suns from 10 to 70 degrees only.
+  12 % off (root mean square) and lacked 13 to 35 % of the blue within 2 degrees of the horizon; now 6 %. sky_test.cpp fails without the correction.
+- **Toward a low sun** [M]: that correction alone made the sky above a sun 2 degrees high 28 to 53 % too bright, because the narrow
+  glow around the sun has to lose what is scattered forwards again. With that, 16 directions with the sun from 4 degrees below the
+  horizon to 5 above it are at most 12.5 % off. sky_test.cpp allows 15 %.
 
 **What the display does to it** [M, default scene, fast, 1280 x 720, luminance on the screen before the correction]: the sky 5 degrees up is
 1.95 times as bright as at 20 degrees. The tone curve alone makes that 2.19, with local exposure and bloom it is 1.89.

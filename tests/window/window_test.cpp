@@ -236,6 +236,31 @@ TEST_CASE("waiting costs nothing and ends at once when woken") {
     CHECK(late < 0.05);
 }
 
+TEST_CASE("a new or loaded scene is another world to whoever shows it, an edited or running one is not") {
+    TempDir dir;
+    Engine engine{EngineOptions{.project = dir.path}};
+    const auto live = engine.live_scene();
+    const auto watching = render::LiveScene::watch(live);
+    const auto world_after = [&](std::string_view command, std::string_view args = "{}") {
+        const Json response = engine.handle(1, Json(Json::Object{{"id", 1}, {"cmd", command}, {"args", J(args)}}));
+        REQUIRE_MESSAGE(at(response, "ok") == Json(true), write_json(response));
+        engine.advance(std::chrono::steady_clock::now());
+        REQUIRE(live->get().scene);
+        return live->get().scene->world;
+    };
+    const auto first = world_after("entity.create", R"({"path":"/box","set":{"Transform":{}}})");
+    CHECK(world_after("entity.create", R"({"path":"/lamp","set":{"PointLight":{}}})") == first);
+    CHECK(world_after("scene.save", R"({"path":"a.scene"})") == first);
+    CHECK(world_after("sim.play") == first);
+    CHECK(world_after("sim.reset") == first);
+    const auto second = world_after("scene.load", R"({"path":"a.scene","discard":true})");
+    CHECK(second != first);
+    CHECK(world_after("entity.destroy", R"({"entity":"/box"})") == second);
+    const auto third = world_after("scene.new", R"({"discard":true})");
+    CHECK(third != second);
+    CHECK(third != first);
+}
+
 TEST_CASE("the window shows edits at once, and rests when nothing changes") {
     Show show;
     show.run([&] {
@@ -397,6 +422,15 @@ TEST_CASE("M and a gamepad's upper button switch the render mode, for every clie
             push(e);
             CHECK(mode_becomes("fast"));
             CHECK(show.title().contains("fast mode"));
+
+            // Fewer pixels drawn than shown: at once, and stated everywhere.
+            client("render.settings", R"({"resolution_scale":0.5})");
+            for (const double end = Window::now() + 5; Window::now() < end && !show.title().contains("160x100 drawn, 320x200 shown");) rest(0.02);
+            CHECK(show.title().contains("160x100 drawn, 320x200 shown"));
+            const Json small = at(client("window.status"), "result");
+            CHECK(number(small, "internal_size.0") == 160);
+            CHECK(number(small, "output_size.0") == 320);
+            client("render.settings", R"({"resolution_scale":1})");
 
             // A change during a recording is told, and not mixed up with the settings of the start.
             client.post("window.record", R"({"seconds":1,"video":false,"name":"switched"})");

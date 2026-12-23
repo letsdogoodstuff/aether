@@ -415,6 +415,7 @@ void Engine::Impl::replace_world(World world) {
     snapshots.clear();
     world_is_recovered = false;
     references_unread = true;  // a whole new scene: looked through once, then only what changes
+    ++worlds;
 }
 
 namespace {

@@ -22,7 +22,7 @@ enum class Limit { none, max_fps, even_pace };  // none: the display, or how lon
 constexpr std::string_view to_string(Limit l) { return l == Limit::none ? "none" : l == Limit::max_fps ? "max_fps" : "even_pace"; }
 
 struct Status {
-    Size pixels{};      // of the window, and of the pictures: the renderer draws at full size
+    Size pixels{};      // of the window, and of the pictures shown; render::drawn_size says how many are drawn
     Display display{};
     bool visible = false, focused = false, fullscreen = false;
     bool idle = false;  // nothing changes, so nothing is drawn

@@ -1,6 +1,8 @@
 // The sky against published numbers and against itself.
+#include <array>
 #include <cmath>
 #include <format>
+#include <memory>
 #include <numbers>
 
 #include "gpu.h"
@@ -13,8 +15,10 @@ std::string sun_at(double elevation) { return std::format(R"({{"rotation":{{"deg
 }  // namespace
 
 TEST_CASE("sky light relative to sunlight is that of a clear sky") {
+    // On level ground. By photons followed through the same air: tests/render/sky_photons.py 90,ground 60,ground 40,ground 20,ground
     // IES clear sky (Gillette, Treado): horizontal diffuse 0.8 + 15.5 sqrt(sin e) klx, direct normal 127.5 exp(-0.21 / sin e) klx.
-    for (const int elevation : {90, 60, 40, 20}) {
+    // It is an average of measured skies, and our air is 8 to 14 % below it.
+    for (const auto& [elevation, photons] : {std::pair(90, 0.136), std::pair(60, 0.155), std::pair(40, 0.204), std::pair(20, 0.384)}) {
         Stage s;
         const std::string turn = sun_at(elevation);
         s.add({{"DirectionalLight", R"({"cast_shadows":false,"lux":100000})"}, {"Transform", turn}});
@@ -28,9 +32,10 @@ TEST_CASE("sky light relative to sunlight is that of a clear sky") {
         const auto up = draw(scene, look({0, 5, 0}, {0, 50, 0.01f}), {Buffer::hdr}), low = draw(scene, look({0, 5, 0}, {10, 5 + 10 * std::tan(0.0349f), 0}), {Buffer::hdr}),
                    under = draw(scene, look({0, 600, 0}, {4000, 590, 0}, 10), {Buffer::hdr});
         const Vec3 z = pixel(up.images[0], 128, 128), h = pixel(low.images[0], 128, 128), g = pixel(under.images[0], 128, 250);
-        MESSAGE(elevation, " degrees: ", found, " IES ", expected, "; sky/sun rgb ", sky.x / sun.x, " ", sky.y / sun.y, " ", sky.z / sun.z, "; zenith ", z.x, " ", z.y, " ", z.z, "; 2 degrees up ",
+        MESSAGE(elevation, " degrees: ", found, " photons ", photons, " IES ", expected, "; sky/sun rgb ", sky.x / sun.x, " ", sky.y / sun.y, " ", sky.z / sun.z, "; zenith ", z.x, " ", z.y, " ", z.z, "; 2 degrees up ",
                 h.x, " ", h.y, " ", h.z, "; ground ", g.x, " ", g.y, " ", g.z);
-        CHECK(relative(found, expected) < 0.10);
+        CHECK(relative(found, photons) < 0.05);
+        CHECK(relative(found, expected) < 0.15);
         if (elevation == 40) {
             // Zenith and 2 degrees above the horizon, across from the sun, as tests/render/sky_reference.py prints them.
             for (const auto& [seen, reference] : {std::pair(z, Vec3{994, 1704, 3861}), std::pair(h, Vec3{5487, 6948, 8721})}) {
@@ -70,6 +75,25 @@ constexpr Photons kPhotons[] = {
     {70, 5, 180, {4878, 7111, 10868}}, {70, 10, 180, {3260, 5355, 9887}},
     {70, 45, 180, {1106, 2034, 4872}}, {70, 10, 30, {4059, 6485, 11399}},
 };
+// The same for suns near the horizon and below it.
+constexpr Photons kLowSun[] = {
+    {-4, 5, 0, {123, 116, 93.9f}}, {-4, 20, 0, {38.6f, 53.2f, 102}},
+    {-4, 90, 0, {5.2f, 7.93f, 22.1f}}, {-4, 20, 180, {9.71f, 12.7f, 29}},
+    {0, 5, 0, {4437, 2064, 831}}, {0, 20, 0, {822, 776, 984}},
+    {0, 5, 90, {483, 484, 462}}, {0, 20, 180, {407, 518, 749}},
+    {2, 5, 0, {20330, 11162, 2932}}, {2, 20, 0, {2820, 2420, 2099}},
+    {2, 90, 0, {184, 291, 579}}, {2, 20, 180, {781, 1122, 1649}},
+    {5, 10, 0, {25777, 21734, 11623}}, {5, 20, 0, {7039, 6872, 5772}},
+    {5, 5, 90, {1727, 2238, 2308}}, {5, 20, 180, {1206, 1954, 3189}},
+};
+// How far the engine's sky is off in red, green and blue: 0.1 is a tenth too bright.
+std::array<double, 3> off(const std::shared_ptr<const render::RenderScene>& scene, const Photons& p) {
+    const float e = static_cast<float>(p.elevation) * 0.01745329f, a = static_cast<float>(p.azimuth) * 0.01745329f;
+    const Vec3 to{100 * std::cos(e) * std::sin(a), 5 + 100 * std::sin(e), 100 * std::cos(e) * std::cos(a) + 0.001f};
+    const auto r = draw(scene, look({0, 5, 0}, to, 1), {Buffer::hdr}, [](auto& q) { q.width = q.height = 16; q.frames = 1; });
+    const Vec3 seen = mean(r.images[0], 8, 8, 3);
+    return {static_cast<double>(seen.x / p.nits.x) - 1, static_cast<double>(seen.y / p.nits.y) - 1, static_cast<double>(seen.z / p.nits.z) - 1};
+}
 }  // namespace
 
 TEST_CASE("the sky is that of photons followed through the same air") {
@@ -84,13 +108,9 @@ TEST_CASE("the sky is that of photons followed through the same air") {
         int n = 0;
         for (const Photons& p : kPhotons) {
             if (p.sun != sun) continue;
-            const float e = static_cast<float>(p.elevation) * 0.01745329f, a = static_cast<float>(p.azimuth) * 0.01745329f;
-            const Vec3 to{100 * std::cos(e) * std::sin(a), 5 + 100 * std::sin(e), 100 * std::cos(e) * std::cos(a) + 0.001f};
-            const auto r = draw(scene, look({0, 5, 0}, to, 1), {Buffer::hdr}, [](auto& q) { q.width = q.height = 16; q.frames = 1; });
-            const Vec3 seen = mean(r.images[0], 8, 8, 3);
-            const double off[] = {static_cast<double>(seen.x / p.nits.x) - 1, static_cast<double>(seen.y / p.nits.y) - 1, static_cast<double>(seen.z / p.nits.z) - 1};
-            for (const double o : off) sum += o * o, worst = std::max(worst, std::fabs(o)), ++n;
-            if (p.elevation <= 5) blue += off[2], ++low;
+            const auto miss = off(scene, p);
+            for (const double o : miss) sum += o * o, worst = std::max(worst, std::fabs(o)), ++n;
+            if (p.elevation <= 5) blue += miss[2], ++low;
         }
         MESSAGE("sun at ", sun, ": off by ", 100 * std::sqrt(sum / n), " % on average (rms), ", 100 * worst, " % at most");
         all += sum / n / 4;
@@ -99,6 +119,18 @@ TEST_CASE("the sky is that of photons followed through the same air") {
     // Without what counts as not scattered in atmosphere.slang: 11.6 % off and 18 % of the blue missing.
     CHECK(std::sqrt(all) < 0.08);
     CHECK(std::fabs(blue / low) < 0.08);
+}
+
+TEST_CASE("the sky around a low sun is that of photons too") {
+    for (const Photons& p : kLowSun) {
+        Stage s;
+        const std::string turn = sun_at(p.sun);
+        s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", turn}});
+        const auto miss = off(s.extract(), p);
+        MESSAGE("sun at ", p.sun, ", ", p.elevation, " up, ", p.azimuth, " beside it: off by ", 100 * miss[0], " ", 100 * miss[1], " ", 100 * miss[2], " %");
+        // Up to 53 % if the peak of haze's pattern does not lose what is scattered forwards: mie_peak in atmosphere.slang.
+        for (const double o : miss) CHECK(std::fabs(o) < 0.15);
+    }
 }
 
 TEST_CASE("a mirror shows the sky it reflects") {
@@ -133,7 +165,7 @@ OnGround on_ground(double elevation, std::string_view sky = {}) {
         const auto r = draw(s.extract(), look({0, 5, 0}, {0, 0, 0}, 2), {Buffer::indirect, Buffer::direct}, [](auto& q) { q.width = q.height = 32; q.ev100 = {}; q.settings.ambient_occlusion = false; });
         for (const std::size_t i : {0u, 1u}) lit[white][i] = pixel(r.images[i], 16, 16);
     }
-    constexpr double kShare = 0.9487;  // what the coat leaves for the base, from straight above; light_test.cpp has the formulas
+    constexpr double kShare = 0.9863;  // what the coat leaves for the base, from straight above
     const auto lux = [&](std::size_t i) { return (luminance(lit[1][i]) - luminance(lit[0][i])) * std::numbers::pi / kShare; };
     return {lux(0), lux(1)};
 }
@@ -167,6 +199,7 @@ TEST_CASE("light falls as published while the sun goes down, without jumps") {
         if (e > 5 ? std::fmod(e, 10) == 0 : std::fmod(e, 2) == 0)
             MESSAGE(e, " degrees: sun ", sun_lux, " lx (", sun.color.x, " ", sun.color.y, " ", sun.color.z, "), sky on level ground ", light.sky, " lx, both ", light.sky + light.sun, ", published ", published(e), ", EV100 ", ev);
 
+        if (e >= 5) CHECK(relative(light.sun, sun_lux * std::sin(e * std::numbers::pi / 180)) < 0.01);
         if (e > -0.58) {  // the lower edge of the sky, 0.32 degrees below level, and half a sun
             CHECK(sun_lux < last_sun);
             CHECK(static_cast<double>(sun.color.x / sun.color.y) > last_red);

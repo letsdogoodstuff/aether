@@ -18,9 +18,9 @@ public static const float kGround = 6360, kTop = 6460;
 public static const float kEyeHeight = 0.1;
 public static const float3 kGroundAlbedo = float3(0.20, 0.18, 0.14);  // dry grass and soil
 public static const float3 kRayleigh = float3(7.182e-3, 13.736e-3, 32.225e-3);
-// Haze with an optical depth of 0.07 at 550 nm, falling with wavelength to the power 1.3. With it, the light of the sky
-// relative to that of the sun on level ground is that of the IES clear sky: 0.154, 0.172 and 0.221 with the sun at 90,
-// 60 and 40 degrees, where IES has 0.158, 0.176 and 0.224. Clean air alone would give a third less.
+// Haze with an optical depth of 0.07 at 550 nm, falling with wavelength to the power 1.3. With it, the sky gives level ground
+// 0.136, 0.155 and 0.204 of the sun's light with the sun at 90, 60 and 40 degrees (tests/render/sky_photons.py). The IES clear
+// sky, an average of measured ones, has 0.158, 0.176 and 0.224. Clean air alone would give a third less.
 public static const float3 kMieExtinction = 0.07 / 1.2 * float3(0.821, 1.010, 1.330);
 static const float kMieAlbedo = 0.92, kMieG = 0.76;
 static const float3 kOzone = float3(2.488e-3, 1.794e-3, 0);
@@ -32,6 +32,7 @@ public struct Medium
     public float3 rayleigh, mie;  // light scattered once
     public float3 again;          // what scatters light in all directions alike, for light that arrives from everywhere
     public float3 extinction;     // without what haze scatters forwards. Things seen through the air lose all of it: air.slang
+    public float3 forward;        // the rest of it
 }
 public Medium medium(float height)
 {
@@ -41,7 +42,8 @@ public Medium medium(float height)
     x.rayleigh = kRayleigh * r;
     x.mie = kMieAlbedo * kMieExtinction * m;
     x.again = x.rayleigh + x.mie * (1 - kForward);
-    x.extinction = x.rayleigh + kMieExtinction * m - x.mie * kForward + kOzone * o;
+    x.forward = x.mie * kForward;
+    x.extinction = x.rayleigh + kMieExtinction * m - x.forward + kOzone * o;
     return x;
 }
 public float rayleigh_phase(float c) { return 3 / (16 * kPi) * (1 + c * c); }
@@ -84,6 +86,24 @@ public float3 scattering_at(Texture2D<float4> table, SamplerState clamped, float
 {
     float3 root = table.SampleLevel(clamped, texel_uv(scattering_uv(mu, height), kScatteringSize), 0).rgb;
     return root * root * root * root;
+}
+// The narrow peak of haze's pattern around the sun: what is more than the wide pattern that scaling leaves. Light in it has to
+// lose all that haze scatters, because what is scattered forwards again leaves the peak. Counting that as not scattered made
+// the sky above a sun 2 degrees high up to half too bright.
+public float mie_peak(float c)
+{
+    float g = kMieG / (1 + kMieG);
+    return max(mie_phase(c) - (1 - kForward) * (1 - g * g) / (4 * kPi * pow(1 + g * g - 2 * g * c, 1.5)), 0);
+}
+// Alpha: what haze scatters forwards on the way, in green; the other channels follow from its power of the wavelength.
+public float4 stored_transmittance(float3 depth, float forward) { return float4(exp(-depth), exp(-forward)); }
+public void sun_transmittance_parts(Texture2D<float4> table, SamplerState clamped, float r, float mu, out float3 scaled, out float3 whole)
+{
+    scaled = whole = 0;
+    if (to_ground(r, mu) >= 0) return;
+    float4 t = table.SampleLevel(clamped, texel_uv(transmittance_uv(r, mu), kTransmittanceSize), 0);
+    scaled = t.rgb;
+    whole = t.rgb * pow(max(t.a, 1e-6), kMieExtinction / kMieExtinction.y);
 }
 public float3 sun_transmittance(Texture2D<float4> table, SamplerState clamped, float r, float mu)
 {

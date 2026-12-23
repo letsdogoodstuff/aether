@@ -88,6 +88,25 @@ banded, and while the camera turns it adds flicker (window_room at 20 degrees pe
 The engine never changes mode by itself. If radiance is unsupported, the request fails with `capability_missing`.
 Each capture stores mode, resolutions, settings hash and accumulated frame count.
 
+### Fewer pixels drawn than shown
+
+`resolution_scale` in `render.settings` (0.5 to 1, default 1) is the share of the output's width and height that is drawn, in
+both modes, windows, captures and recordings. Only a user or a command changes it, never the engine. Every answer, title and
+record states `internal_size` and `output_size`.
+
+- Geometry, light, GI and ambient occlusion have the drawn size. Bloom, exposure, local exposure and the tone curve have the
+  output's, so they look the same at any scale.
+- At rest textures are read with the footprint of a pixel shown (`texel` in `shaders/gbuffer.slang`), which gives them the
+  detail of the native picture. While something moves only the mip level is that fine, because more would flicker.
+- Known limit: ambient occlusion in Fast looks through whole pixels, so its reach depends on the drawn size. At 1080 lines the
+  still picture differs from the native one by 0.33 of 255 (RMS) at 2/3 of the size and 0.60 at half, against 0.18 and 0.27
+  without it.
+- `shaders/upscale.slang` gathers the pictures at the output's size: each drawn pixel is one sample, somewhere between the pixels
+  shown, at another place in every picture. At rest a sample counts for the one pixel that it lies in, so the picture converges
+  to the native one; it needs 1 / scale² times as many pictures for it, and so long the window goes on drawing.
+- In captures, `final` and `hdr` have the output's size and all other buffers the drawn one.
+- New passes take their size from `targets.width` and `height` or `frame.size`, never from the request.
+
 ## From light to the screen
 
 Everything before the last pass is in cd/m2. A new scene must look right without settings, so these defaults belong together.

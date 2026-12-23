@@ -94,6 +94,7 @@ struct TextureModel {
 };
 
 struct RenderScene {
+    std::uint64_t world = 0;     // another number: another world, which has nothing to do with this one, not even its light
     std::uint64_t revision = 0;  // of the world, as the caller counts it
     std::uint64_t tick = 0;
     std::vector<std::shared_ptr<const Mesh>> meshes;
@@ -124,6 +125,9 @@ struct RenderScene {
     const RenderCamera* default_camera() const;
 };
 
+// A number that no world has had yet, for RenderScene::world.
+std::uint64_t new_world();
+
 // Builds snapshots of one world and remembers the last one, for motion and changes. Lives on the world's thread.
 class Extractor {
 public:
@@ -132,9 +136,12 @@ public:
     // tick, so extracting the same tick again does not lose it.
     std::shared_ptr<const RenderScene> extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick);
     void reset() { last_ = nullptr; before_.clear(); }
+    // From now on it is another world, as after loading a scene: whoever draws it forgets the light of the one before.
+    void replace(std::uint64_t world = new_world()) { reset(); world_ = world; }
 
 private:
     MeshSource* meshes_;
+    std::uint64_t world_ = new_world();
     std::shared_ptr<const RenderScene> last_;
     std::unordered_map<EntityId, Mat4> before_;  // transforms at the latest earlier tick
 };

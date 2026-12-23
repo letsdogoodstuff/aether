@@ -330,9 +330,9 @@ Result<Reply> capture_video(Call& call) {
         return fail({.code = ErrorCode::invalid_value, .message = "the command's time limit is shorter than the video", .path = "seconds", .hint = "Raise timeout_ms"});
 
     Json& out = v->result;
-    const Json size(Json::Array{v->width, v->height});
     out.set("path", "").set("how", v->realtime ? "captured in real time" : "rendered offline, not in real time").set("realtime", v->realtime);
-    out.set("mode", render::to_string(v->settings.mode)).set("indirect_light", indirect_light(v->settings)).set("output_size", size).set("internal_size", size);
+    out.set("mode", render::to_string(v->settings.mode)).set("indirect_light", indirect_light(v->settings));
+    set_sizes(out, v->settings, v->width, v->height);
     out.set("fps", v->fps).set("seconds", v->seconds).set("settings", to_json(v->settings)).set("world", running ? "running" : "authored");
     out.set("scene_revision", scene.revision).set("view", describe(*view)).set("exposure", exposed->source);
     scene_warnings(scene, v->warnings);

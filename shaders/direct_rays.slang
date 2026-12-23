@@ -18,10 +18,12 @@ Ray shadow_ray(Surface s, Path path)
 struct SolidVisibility : IVisibility
 {
     float visible(Light light, uint number, Surface s, Path path, uint2 pixel) { return rt_any_opaque(params.scene, shadow_ray(s, path)) ? 0 : 1; }
+    bool costly() { return true; }
 }
 struct AlphaVisibility : IVisibility
 {
     float visible(Light light, uint number, Surface s, Path path, uint2 pixel) { return rt_any(params.scene, shadow_ray(s, path)) ? 0 : 1; }
+    bool costly() { return true; }
 }
 
 // Without anything transparent in the scene, which is faster.

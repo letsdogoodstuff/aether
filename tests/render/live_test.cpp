@@ -290,6 +290,36 @@ TEST_CASE("after a light was switched, a still view comes to rest without the li
     }
 }
 
+TEST_CASE("another scene starts without the light of the one before") {
+    // From a white court in the sun into a room with a weak lamp, at the same place in the world and without a cut.
+    Stage court, room;
+    court.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-60,20,0]}})"}});
+    court.add({{"SkyLight", "{}"}});
+    for (const char* t : {R"({"position":[0,-0.1,0],"scale":[6.4,0.2,5.4]})", R"({"position":[0,1.5,-2.6],"scale":[6.4,3.4,0.2]})"})
+        court.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", t}, {"Material", R"({"base_color":[0.9,0.9,0.9],"roughness":1})"}});
+    room_with_two_lamps(room);
+    const auto sunny = court.extract(), dim = room.extract();
+    CHECK(sunny->world != dim->world);
+    for (const render::Mode mode : {render::Mode::radiance, render::Mode::fast}) {
+        const auto shown = [&](int before) {
+            Film out;
+            for (int i = 0; i < before + 48; ++i) {
+                render::LiveRequest q{.scene = i < before ? sunny : dim, .camera = kUpperWall, .width = kWidth, .height = kHeight, .cut = i == 0, .read_back = true};
+                as_measured(q);
+                q.settings.mode = mode;
+                out.take(ok(renderer().live(q)));  // checks that the pictures are numbered on
+            }
+            out.take(ok(renderer().finish_live()));
+            return light_in(out.pictures.back());
+        };
+        renderer().trim();
+        const double alone = shown(0), after = shown(64);
+        MESSAGE(std::string(render::to_string(mode)), ": ", after, " after the court, ", alone, " without it");
+        CHECK(std::fabs(after - alone) < 0.02 * alone + 0.0005);
+        if (mode == render::Mode::radiance) CHECK(alone > 0.01);
+    }
+}
+
 TEST_CASE("measure: noise of a still picture" * doctest::skip()) {
     Stage lamps, day;
     room_with_two_lamps(lamps);

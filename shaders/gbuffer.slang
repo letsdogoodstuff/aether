@@ -9,8 +9,19 @@ struct Params
     StructuredBuffer<Material> materials;
     StructuredBuffer<float> positions;   // 3 per vertex
     StructuredBuffer<float> attributes;  // 9 per vertex: normal, uv, tangent
+    float footprint;  // of what a texture is read for, as a share of the pixel drawn
+    float bias;       // and of the mip level
 }
 ParameterBlock<Params> params;
+
+// Where fewer pixels are drawn than shown, textures need more detail than the pixels drawn would give them. At rest it is
+// exactly that of the size shown, by the footprint: a mip bias alone still reads along the whole length of the pixel drawn,
+// if the filter is anisotropic. While something moves that would flicker, since the samples lie further apart than they reach.
+float4 texel(Texture2D<float4> map, SamplerState sampler, float2 uv)
+{
+    if (params.footprint == 1) return map.SampleBias(sampler, uv, params.bias);
+    return map.SampleGrad(sampler, uv, ddx(uv) * params.footprint, ddy(uv) * params.footprint);
+}
 
 struct Varyings
 {
@@ -63,7 +74,7 @@ float3 mapped_normal(Varyings i, Material m, float2 uv)
     Texture2D<float4> map = m.normal_texture;
     SamplerState sampler = m.normal_sampler;
     float3 v;
-    v.xy = (map.Sample(sampler, uv).xy * 2 - 1) * m.normal_scale;  // two channels are stored
+    v.xy = (texel(map, sampler, uv).xy * 2 - 1) * m.normal_scale;  // two channels are stored
     v.z = sqrt(saturate(1 - dot(v.xy, v.xy)));
     float3 t = i.tangent.xyz, b = cross(i.normal, t) * i.tangent.w;
     if (dot(t, t) < 1e-6)
@@ -96,10 +107,10 @@ Targets shade(Varyings i, Material m)
     float3 base = m.base_color.rgb, emissive = m.emissive.rgb;
     float2 rough_metal = float2(m.roughness, m.metallic);
     float open = 1;
-    if (m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; base *= t.Sample(s, uv).rgb; }
-    if (m.has(kMaterialSurface)) { Texture2D<float4> t = m.surface_texture; SamplerState s = m.surface_sampler; rough_metal *= t.Sample(s, uv).gb; }
-    if (m.has(kMaterialEmissive)) { Texture2D<float4> t = m.emissive_texture; SamplerState s = m.emissive_sampler; emissive *= t.Sample(s, uv).rgb; }
-    if (m.has(kMaterialOcclusion)) { Texture2D<float4> t = m.occlusion_texture; SamplerState s = m.occlusion_sampler; open = 1 + m.occlusion_strength * (t.Sample(s, uv).r - 1); }
+    if (m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; base *= texel(t, s, uv).rgb; }
+    if (m.has(kMaterialSurface)) { Texture2D<float4> t = m.surface_texture; SamplerState s = m.surface_sampler; rough_metal *= texel(t, s, uv).gb; }
+    if (m.has(kMaterialEmissive)) { Texture2D<float4> t = m.emissive_texture; SamplerState s = m.emissive_sampler; emissive *= texel(t, s, uv).rgb; }
+    if (m.has(kMaterialOcclusion)) { Texture2D<float4> t = m.occlusion_texture; SamplerState s = m.occlusion_sampler; open = 1 + m.occlusion_strength * (texel(t, s, uv).r - 1); }
     o.albedo = float4(base, 1);
     o.surface = float4(rough_metal, open, 0);
     o.emissive = float4(min(emissive * params.frame.exposure, 65000), 0);
@@ -118,7 +129,7 @@ Targets dithered(Varyings i)
 {
     Material m = params.materials[params.instances[i.instance].material];
     float opacity = m.base_color.a;
-    if (m.has(kMaterialReadsAlpha) && m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; opacity *= t.Sample(s, m.uv(i.uv)).a; }
+    if (m.has(kMaterialReadsAlpha) && m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; opacity *= texel(t, s, m.uv(i.uv)).a; }
     float needed = m.emissive.w >= 0 ? m.emissive.w : sample_2d(uint2(i.position.xy), 1000 + i.instance, params.frame.index).x;
     if (opacity < needed || opacity <= 0) discard;
     return shade(i, m);

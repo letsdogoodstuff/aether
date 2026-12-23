@@ -39,6 +39,8 @@ struct MapVisibility : IVisibility
 {
     uint frame;
 
+    bool costly() { return false; }  // a lookup: not worth the noise
+
     float visible(Light light, uint number, Surface s, Path path, uint2 pixel)
     {
         if (light.shadow == 0xFFFFFFFF || params.enabled == 0) return 1;

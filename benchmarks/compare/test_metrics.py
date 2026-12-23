@@ -133,5 +133,20 @@ class Files(unittest.TestCase):
             np.testing.assert_array_equal(ch["G"], v * 2)
 
 
+class Unevenness(unittest.TestCase):
+    def test_blotch_ignores_bias_and_sees_patches(self):
+        ref = np.full((64, 64, 3), 100.0)
+        self.assertAlmostEqual(M.blotch(ref * 0.8, ref)["rms"], 0.0)
+        patched = ref.copy()
+        patched[:16, :16] *= 2
+        self.assertAlmostEqual(M.blotch(patched, ref)["rms"], 0.25)
+        self.assertAlmostEqual(M.blotch(patched * 1000, ref * 1000)["rms"], 0.25)
+
+    def test_block_flicker(self):
+        still = np.full((64, 64, 3), 5.0)
+        self.assertEqual(M.block_flicker([still] * 4)["rms"], 0.0)
+        self.assertGreater(M.block_flicker([still, still * 1.2] * 4)["rms"], 0.09)
+
+
 if __name__ == "__main__":
     unittest.main()

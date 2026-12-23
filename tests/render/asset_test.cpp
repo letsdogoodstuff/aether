@@ -248,6 +248,39 @@ TEST_CASE("a live picture shows textures that arrive late as if they had always 
     CHECK(sum / static_cast<double>(shown.size()) * 4 / 3 < 0.1);
 }
 
+TEST_CASE("textures are as detailed as in the native picture, however few pixels are drawn") {
+    Project p;
+    // Stripes of 2 texels on a slanted wall: which mip level shows them depends on the size of a pixel.
+    constexpr int kSize = 512;
+    std::vector<std::uint8_t> texels(std::size_t{kSize} * kSize * 4, 255);
+    for (std::size_t i = 0; i < texels.size(); i += 4) texels[i] = texels[i + 1] = texels[i + 2] = (i / 4 % kSize / 2 + i / 4 / kSize / 2) % 2 == 0 ? 230 : 25;
+    p.file("fine.png", png(kSize, kSize, texels));
+    p.s.add({{"DirectionalLight", R"({"lux":50000})"}});
+    p.s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"rotation":{"deg":[-50,0,0]},"scale":[2,2,0.1]})"}, {"Material", R"({"base_color_texture":"fine.png"})"}});
+    const auto scene = p.s.extract();
+    REQUIRE(scene->issues.empty());
+    const auto at = [&](float scale) {
+        return draw(scene, kFront, {Buffer::hdr}, [&](auto& q) { q.width = q.height = 512; q.frames = 256; q.ev100 = 14.0f; q.settings.resolution_scale = scale; }).images[0];
+    };
+    // How strong the stripes are: the spread of the values on the wall.
+    const auto contrast = [](const render::Image& image) {
+        double sum = 0, square = 0;
+        int n = 0;
+        for (std::uint32_t y = 160; y < 352; ++y)
+            for (std::uint32_t x = 160; x < 352; ++x, ++n) {
+                const double v = static_cast<double>(pixel(image, x, y).y);
+                sum += v;
+                square += v * v;
+            }
+        return std::sqrt(std::max(square / n - sum / n * sum / n, 0.0)) / (sum / n);
+    };
+    const double native = contrast(at(1)), two_thirds = contrast(at(2.0f / 3)), half = contrast(at(0.5f));
+    MESSAGE("contrast of the stripes, values: native ", native, ", 2/3 ", two_thirds, ", 1/2 ", half);
+    CHECK(native > 0.05);  // otherwise this tests nothing
+    CHECK(relative(two_thirds, native) < 0.05);
+    CHECK(relative(half, native) < 0.05);
+}
+
 TEST_CASE("light that bounces has the colour of the texture that it bounced off, and textures give light") {
     Project p;
     Stage& s = p.s;

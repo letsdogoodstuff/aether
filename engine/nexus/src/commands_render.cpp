@@ -33,7 +33,12 @@ const std::shared_ptr<const render::RenderScene>& RenderState::authored_scene(co
 
 RenderState& render_state(Engine::Impl& engine) {
     if (!engine.rendering) engine.rendering = std::make_shared<RenderState>(engine);
-    return *engine.rendering;
+    RenderState& r = *engine.rendering;
+    if (std::exchange(r.worlds, engine.worlds) != engine.worlds) {
+        const std::uint64_t other = render::new_world();
+        for (render::Extractor* e : {&r.authored, &r.running, &r.for_live}) e->replace(other);
+    }
+    return r;
 }
 
 Json vector(Vec3 v) { return Json(Json::Array{v.x, v.y, v.z}); }
@@ -61,8 +66,13 @@ void note_what_was_used(Json& result, const render::Settings& asked, render::Sha
     result.set("settings", std::move(used)).set("indirect_light", indirect_light(asked, sees_sky));
 }
 
+void set_sizes(Json& out, const render::Settings& s, std::uint32_t width, std::uint32_t height) {
+    const render::Extent drawn = render::drawn_size(s, {width, height});
+    out.set("internal_size", Json(Json::Array{drawn.width, drawn.height})).set("output_size", Json(Json::Array{width, height}));
+}
+
 Json to_json(const render::Settings& s) {
-    return Json(Json::Object{{"mode", render::to_string(s.mode)}, {"shadows", render::to_string(s.shadows)}, {"sky_visibility", s.sky_visibility}, {"ambient_occlusion", s.ambient_occlusion},
+    return Json(Json::Object{{"mode", render::to_string(s.mode)}, {"resolution_scale", s.resolution_scale}, {"shadows", render::to_string(s.shadows)}, {"sky_visibility", s.sky_visibility}, {"ambient_occlusion", s.ambient_occlusion},
                              {"occlusion_radius", s.occlusion_radius}, {"tone_curve", render::to_string(s.tone_curve)},
                              {"exposure_compensation", s.exposure_compensation}, {"bloom", s.bloom}, {"local_exposure", s.local_exposure}, {"vignette", s.vignette}, {"aerial_perspective", s.aerial_perspective},
                              {"reflections", s.reflections}, {"fewer_rays", s.fewer_rays}});
@@ -75,6 +85,7 @@ Result<render::Settings> changed(render::Settings s, const Json& args, const std
     for (const Shadows each : {Shadows::automatic, Shadows::off, Shadows::maps, Shadows::rays})
         if (shadows == render::to_string(each)) s.shadows = each;
     if (!curve.empty()) s.tone_curve = curve == "linear" ? render::ToneCurve::linear : render::ToneCurve::filmic;
+    if (const auto v = number_in(args, "resolution_scale")) s.resolution_scale = static_cast<float>(*v);
     if (const Json* v = args.find("sky_visibility")) s.sky_visibility = *v->as_bool();
     if (const Json* v = args.find("ambient_occlusion")) s.ambient_occlusion = *v->as_bool();
     if (const Json* v = args.find("reflections")) s.reflections = *v->as_bool();
@@ -244,7 +255,7 @@ bool Engine::Impl::live_outdated() const {
 
 void Engine::Impl::publish_live() {
     if (!live_outdated()) return;
-    RenderState& r = *rendering;
+    RenderState& r = render_state(*this);
     const RenderState::Shown now{revision(), assets_version, sim.world ? sim.tick : 0, sim.world.has_value(), r.settings};
     auto scene = r.live->get().scene;
     // Settings alone leave the scene as it is.
@@ -506,8 +517,8 @@ Result<Reply> capture(Call& call) {
 
     Json& out = job->result;
     out.set("images", Json::make_array()).set("mode", render::to_string(request.settings.mode)).set("indirect_light", indirect_light(request.settings));
-    const Json size(Json::Array{request.width, request.height});
-    out.set("output_size", size).set("internal_size", size).set("frames", request.frames).set("settings", to_json(request.settings));
+    set_sizes(out, request.settings, request.width, request.height);
+    out.set("frames", request.frames).set("settings", to_json(request.settings));
     out.set("world", call.txn ? "transaction" : running ? "running" : "authored").set("scene_revision", scene.revision).set("tick", scene.tick);
     out.set("view", describe(*view)).set("exposure", Json(Json::Object{{"source", exposed->source}}));
 
@@ -535,6 +546,7 @@ Result<Reply> capture(Call& call) {
 Shape settings_shape(std::string doc) {
     using namespace shape;
     return object({{"mode", one_of({"fast", "radiance"}, "fast: direct light, shadows and sky ambient. radiance: global illumination and reflections by traced rays, also from emissive surfaces; needs a GPU that traces rays")},
+                   {"resolution_scale", number("How much of the output's width and height is drawn. Less than 1 is faster; earlier pictures add the detail, so things that move or were just uncovered look softer. Default 1. Results state internal_size and output_size", 0.5, 1)},
                    {"reflections", boolean("Radiance mode: smooth surfaces and metal show the scene. Off, they show only the sky, even indoors, which is faster. Default true")},
                    {"fewer_rays", boolean("Radiance mode: trace fewer rays for reflections, which is a little faster and adds noise to polished surfaces. Default false")},
                    {"shadows", one_of({"auto", "off", "maps", "rays"}, "auto: rays where the GPU traces them, else shadow maps")},
@@ -562,7 +574,7 @@ void register_render_commands(Registry& registry) {
     using namespace shape;
     registry.add({.name = "render.settings", .doc = "Change how captures are rendered, for all sessions, and read the settings. Without arguments it only reads.",
                   .kind = CommandKind::mutation, .args = settings_shape(""),
-                  .result = object({{"mode", string("")}, {"shadows", string("")}, {"sky_visibility", boolean("")}, {"ambient_occlusion", boolean("")}, {"occlusion_radius", number("")},
+                  .result = object({{"mode", string("")}, {"resolution_scale", number("")}, {"shadows", string("")}, {"sky_visibility", boolean("")}, {"ambient_occlusion", boolean("")}, {"occlusion_radius", number("")},
                                     {"tone_curve", string("")}, {"exposure_compensation", number("")}, {"bloom", number("")}, {"local_exposure", number("")}, {"vignette", number("")}, {"aerial_perspective", number("")}, {"reflections", boolean("")}, {"fewer_rays", boolean("")}, {"indirect_light", string("What stands in for indirect light")}}),
                   .permission = "render.settings", .dry_run = true, .handler = &render_settings});
 
@@ -577,7 +589,7 @@ void register_render_commands(Registry& registry) {
                          {"width", integer("Pixels. Default 1280", 16, render::kMaxImageSize)}, {"height", integer("Pixels. Default 720", 16, render::kMaxImageSize)},
                          {"frames", integer("Averaged for smooth edges and soft shadows. Default 16", 1, 1024)},
                          {"buffers", array(one_of(buffers, ""), "What to save. Default [\"final\"]. hdr, direct, indirect and emissive are in cd/m2, depth in metres, motion in pixels "
-                                                                "since the last captured tick", 1, 8)},
+                                                                "since the last captured tick. All but final and hdr have the size drawn, see resolution_scale", 1, 8)},
                          {"exposure", any("\"camera\" (default for a camera entity: automatic unless it has manual_exposure), \"auto\" (default for a view), or an EV100 number")},
                          {"settings", settings_shape("As render.settings, for this image only")},
                          {"world", one_of({"authored", "running"}, "running: the simulation's copy. Default authored")},

@@ -70,7 +70,8 @@ TEST_CASE("sunlight in lux and point light in lumens give the radiance of the fo
         for (const double d : {0.5, 2.0, 8.0}) {
             Stage s;
             floor_with(s, material(m.base, m.metallic, m.roughness));
-            s.add({{"PointLight", R"({"lumens":1600,"range":40,"source_radius":0})"}, {"Transform", std::format(R"({{"position":[0,{},{}]}})", d * std::cos(tilt), d * std::sin(tilt))}});
+            // Without shadows: with them, one picture gives a lamp this faint only on average (shaders/lights.slang).
+            s.add({{"PointLight", R"({"lumens":1600,"range":40,"source_radius":0,"cast_shadows":false})"}, {"Transform", std::format(R"({{"position":[0,{},{}]}})", d * std::cos(tilt), d * std::sin(tilt))}});
             CAPTURE(d);
             CHECK(relative(seen_at_origin(s), 1600 / (4 * kPi) / (d * d) * std::cos(tilt) * m.value(kEye, std::cos(tilt), kPi / 2)) < 0.01);
         }

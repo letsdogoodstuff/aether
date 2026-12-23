@@ -21,14 +21,14 @@ Result<Control*> the_window(const Engine::Impl& engine) {
     return fail({.code = ErrorCode::not_found, .message = "this engine has no window", .hint = "Start it with `aether run`, without --headless"});
 }
 
-Json size_of(window::Size s) { return Json(Json::Array{s.width, s.height}); }
 Json describe(const window::Display& d) { return Json(Json::Object{{"name", d.name}, {"hz", d.hz}, {"pixels_per_point", d.scale}, {"hdr_headroom", d.hdr_headroom}}); }
 std::string_view timed_by(bool display) { return display ? "when the display showed each picture" : "when each picture was begun; this display does not report when it shows one"; }
 
 Json describe(const window::Status& s) {
     const Mat4& t = s.camera.transform;
     Json out = Json::make_object();
-    out.set("mode", render::to_string(s.settings.mode)).set("internal_size", size_of(s.pixels)).set("output_size", size_of(s.pixels));
+    out.set("mode", render::to_string(s.settings.mode));
+    set_sizes(out, s.settings, s.pixels.width, s.pixels.height);
     out.set("display", describe(s.display)).set("visible", s.visible).set("focused", s.focused).set("fullscreen", s.fullscreen);
     Json pacing(Json::Object{{"even_pace", s.even_pace}, {"limited_by", window::to_string(s.limit)}, {"refreshes_per_picture", s.refreshes}});
     if (s.needed_ms > 0) pacing.set("needed_ms", s.needed_ms).set("possible_fps", 1000 / s.needed_ms);
@@ -240,7 +240,8 @@ Result<Reply> window_record(Call& call) {
             if (!path.empty()) out.set("path", path);
             out.set("how", path.empty() ? "the window's own pictures, measured but not recorded" : "the window's own pictures, captured in real time").set("realtime", true);
             out.set("mode", render::to_string(rec.settings.mode)).set("indirect_light", indirect_light(rec.settings));
-            out.set("internal_size", size_of(rec.pixels)).set("output_size", size_of(rec.pixels)).set("display", describe(rec.display)).set("fullscreen", rec.fullscreen).set("pacing", pacing(rec));
+            set_sizes(out, rec.settings, rec.pixels.width, rec.pixels.height);
+            out.set("display", describe(rec.display)).set("fullscreen", rec.fullscreen).set("pacing", pacing(rec));
             out.set("pictures", rec.pictures).set("measured", measured(rec));
             Json settings = to_json(rec.settings);
             settings.set("shadows", render::to_string(rec.shadows));
@@ -250,10 +251,12 @@ Result<Reply> window_record(Call& call) {
                 for (const window::Recording::Switch& s : rec.switches) {
                     Json now = to_json(s.settings);
                     now.set("shadows", render::to_string(s.shadows));
-                    switches.push_back(Json(Json::Object{{"seconds", s.time}, {"settings", std::move(now)}}));
+                    Json changed_to(Json::Object{{"seconds", s.time}, {"settings", std::move(now)}});
+                    set_sizes(changed_to, s.settings, rec.pixels.width, rec.pixels.height);
+                    switches.push_back(std::move(changed_to));
                 }
                 out.set("settings_changes", Json(std::move(switches)));
-                warnings.push_back(warning("settings_changed", "the render settings changed during the recording: `mode` and `settings` are those of the start, and the rates are of all of it"));
+                warnings.push_back(warning("settings_changed", "the render settings changed during the recording: `mode`, `internal_size` and `settings` are those of the start, and the rates are of all of it"));
             }
             out.set("scene_revision", Json(Json::Object{{"first", rec.first_revision}, {"last", rec.last_revision}})).set("view", view_json);
             out.set("ev100", Json(Json::Object{{"first", rec.first_ev100}, {"last", rec.last_ev100}})).set("gpu", rec.gpu);

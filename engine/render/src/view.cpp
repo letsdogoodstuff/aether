@@ -57,6 +57,12 @@ gpu::float2 frame_jitter(std::uint32_t index) {
     return {radical(index, 2) - 0.5f, radical(index, 3) - 0.5f};
 }
 
+gpu::float2 rest_jitter(std::uint32_t index) {
+    if (index == 0) return {0, 0};
+    const auto turn = [index](std::uint32_t step) { return static_cast<float>((index * step) >> 8) / 16777216.0f - 0.5f; };
+    return {turn(1497195729u), turn(822824255u)};
+}
+
 Frustum::Frustum(const Mat4& m) {
     const auto x = row(m, 0), y = row(m, 1), z = row(m, 2), w = row(m, 3);
     for (std::size_t i = 0; i < 4; ++i) {

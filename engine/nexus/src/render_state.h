@@ -17,6 +17,7 @@ struct RenderState {
     render::Settings settings;
     render::AssetSource source;
     render::Extractor authored{&source}, running{&source};
+    std::optional<std::uint64_t> worlds;  // Engine::Impl::worlds when the extractors were last told; they show one world
     // What the authored world looks like now. The same object while nothing changes.
     const std::shared_ptr<const render::RenderScene>& authored_scene(const Engine::Impl& engine);
     std::shared_ptr<const render::RenderScene> last_authored;
@@ -51,6 +52,8 @@ bool apart(Vec3 a, Vec3 b);  // far enough for a direction from one to the other
 Json warning(std::string_view code, std::string message);
 
 Json to_json(const render::Settings& s);
+// internal_size and output_size, of a picture of this size
+void set_sizes(Json& out, const render::Settings& s, std::uint32_t width, std::uint32_t height);
 Shape settings_shape(std::string doc);
 Shape view_shape();
 Shape point_shape(std::string doc);

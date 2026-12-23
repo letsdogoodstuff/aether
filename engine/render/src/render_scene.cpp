@@ -1,6 +1,7 @@
 #include "aether/render/render_scene.h"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <map>
 #include <numbers>
@@ -46,9 +47,15 @@ const RenderCamera* RenderScene::default_camera() const {
     return cameras.empty() ? nullptr : &cameras.front();
 }
 
+std::uint64_t new_world() {
+    static std::atomic<std::uint64_t> last = 0;
+    return ++last;
+}
+
 std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick) {
     auto scene = std::make_shared<RenderScene>();
     RenderScene& out = *scene;
+    out.world = world_;
     out.revision = revision;
     out.tick = tick;
     if (last_ && tick < last_->tick) reset();

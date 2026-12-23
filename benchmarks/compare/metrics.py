@@ -120,3 +120,28 @@ def step_response(values, initial, final, fraction):
 def ghosting(frames, references, exposure, mask):
     """Per-frame relMSE inside the mask (e.g. just behind a moving object) against per-frame references."""
     return [rel_mse(f, r, exposure, mask) for f, r in zip(frames, references)]
+
+
+def _block_luminance(img, block):
+    y = luminance(img)
+    h, w = y.shape[0] // block * block, y.shape[1] // block * block
+    return y[:h, :w].reshape(h // block, block, w // block, block).mean(axis=(1, 3))
+
+
+def blotch(test, ref, block=8):
+    """Low-frequency unevenness of HDR `test` against a converged `ref`, for lighting with small bright sources: the
+    relative error of block means, less its median (an overall bias is not a blotch). Blocks darker than a tenth of the
+    mean are judged against that tenth. No exposure or tone curve."""
+    a, b = _block_luminance(test, block), _block_luminance(ref, block)
+    error = (a - b) / np.maximum(b, max(0.1 * float(b.mean()), 1e-12))
+    spread = np.abs(error - np.median(error))
+    return {"rms": float(np.sqrt(np.mean(spread ** 2))), "p99": float(np.percentile(spread, 99))}
+
+
+def block_flicker(frames, block=8):
+    """Change over time of a static view's HDR frames: each block's standard deviation over its mean (at least a tenth of
+    the frame's mean). No exposure or tone curve."""
+    stack = np.stack([_block_luminance(f, block) for f in frames])
+    mean = stack.mean(axis=0)
+    relative = stack.std(axis=0, ddof=1) / np.maximum(mean, max(0.1 * float(mean.mean()), 1e-12))
+    return {"rms": float(np.sqrt(np.mean(relative ** 2))), "p99": float(np.percentile(relative, 99))}

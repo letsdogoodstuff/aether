@@ -22,6 +22,8 @@ struct Params
     Texture2D<float4> spread;  // see bloom.slang
     Texture2D<float4> surroundings;  // see local_exposure.slang
     SamplerState clamped;
+    uint2 drawn;  // the size of albedo, depth and emissive; that of source is `size`
+    uint2 pad;
 }
 ParameterBlock<Params> params;
 
@@ -40,14 +42,14 @@ void measure(uint3 id : SV_DispatchThreadID)
     for (uint i = 0; i < side * side; ++i)
     {
         float2 p = (float2(id.xy) + (float2(i % side, i / side) + 0.5) / side) / float2(kGrid) * float2(params.size);
-        int2 at = int2(p);
-        float emitted = luminance(params.emissive.Load(int3(at, 0)).rgb), reflected = max(luminance(params.source.Load(int3(at, 0)).rgb) - emitted, 0);
+        int2 at = int2(p * float2(params.drawn) / float2(params.size));
+        float emitted = luminance(params.emissive.Load(int3(at, 0)).rgb), reflected = max(luminance(params.source.Load(int3(int2(p), 0)).rgb) - emitted, 0);
         if (emitted > reflected) { sources += emitted; ++source_pixels; continue; }
         // The rim of a light source is part of it, as the picture is smooth there and what was emitted last is not.
         float near = 0;
         for (uint k = 0; k < 4; ++k)
         {
-            int2 beside = clamp(at + int2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0), 0, int2(params.size) - 1);
+            int2 beside = clamp(at + int2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0), 0, int2(params.drawn) - 1);
             near = max(near, luminance(params.emissive.Load(int3(beside, 0)).rgb));
         }
         if (near > reflected) continue;

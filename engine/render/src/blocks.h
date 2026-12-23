@@ -39,10 +39,10 @@ struct SkyLight {
 struct GBuffer {
     gpu::Frame frame{};
     Descriptor instances{}, visible{}, materials{}, positions{}, attributes{};
-    std::uint64_t end_padding = 0;
+    float footprint = 1, bias = 0;
     using Self = GBuffer;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(frame), F(instances), F(visible), F(materials), F(positions), F(attributes)});
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(instances), F(visible), F(materials), F(positions), F(attributes), F(footprint), F(bias)});
     }
 };
 
@@ -172,6 +172,18 @@ struct Temporal {
     }
 };
 
+struct Upscale {
+    gpu::uint2 drawn{}, shown{};
+    gpu::float2 jitter{};
+    std::uint32_t has_history = 0, still = 0;
+    float rescale = 1, least = 0;
+    Descriptor current{}, depth{}, motion{}, surface{}, history{}, clamped{}, target{};
+    using Self = Upscale;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(drawn), F(shown), F(jitter), F(has_history), F(still), F(rescale), F(least), F(current), F(depth), F(motion), F(surface), F(history), F(clamped), F(target)});
+    }
+};
+
 struct Present {
     Descriptor picture{};
     gpu::uint2 size{};
@@ -188,9 +200,10 @@ struct Display {
     float vignette = 0;
     std::uint32_t pad0 = 0, pad1 = 0, pad2 = 0;
     Descriptor source{}, albedo{}, depth{}, emissive{}, target{}, spread{}, surroundings{}, clamped{};
+    gpu::uint2 drawn{}, pad{};  // the size of albedo, depth and emissive
     using Self = Display;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(size), F(to_nits), F(gain), F(curve), F(bloom), F(local), F(middle), F(spread_texel), F(cells_per_pixel), F(vignette), F(pad0), F(pad1), F(pad2), F(source), F(albedo), F(depth), F(emissive), F(target), F(spread), F(surroundings), F(clamped)});
+        return rhi::check_block(b, sizeof(Self), {F(size), F(to_nits), F(gain), F(curve), F(bloom), F(local), F(middle), F(spread_texel), F(cells_per_pixel), F(vignette), F(pad0), F(pad1), F(pad2), F(source), F(albedo), F(depth), F(emissive), F(target), F(spread), F(surroundings), F(clamped), F(drawn), F(pad)});
     }
 };
 

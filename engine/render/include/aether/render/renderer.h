@@ -48,6 +48,9 @@ std::string_view to_string(Mode mode);
 
 struct Settings {
     Mode mode = Mode::fast;
+    // How much of the output's width and of its height is drawn, 0.5 to 1. Earlier pictures add what is missing; at rest that is all of it.
+    // Bloom, exposure and the tone curve always work at the output's size.
+    float resolution_scale = 1;
     Shadows shadows = Shadows::automatic;
     // These three only in fast mode; radiance finds what is dark by itself.
     bool sky_visibility = true;     // dims sky light in rooms, by a coarse estimate that needs a GPU that traces rays
@@ -65,13 +68,20 @@ struct Settings {
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 
+// The size that is drawn with these settings for an output of this size. Whoever reports a picture reports both.
+struct Extent {
+    std::uint32_t width = 0, height = 0;
+    friend bool operator==(const Extent&, const Extent&) = default;
+};
+Extent drawn_size(const Settings& settings, Extent output);
+
 // Automatic exposure `seconds` later, on its way from `ev100` to what metering suggests. Like eyes it gets used to more
 // light (4 stops per second) sooner than to less (2), and comes to rest gently.
 float adapted_ev100(float ev100, float metered, float seconds);
 
 struct Image {
     Buffer buffer{};
-    std::uint32_t width = 0, height = 0;
+    std::uint32_t width = 0, height = 0;   // of the output for final and hdr, of what is drawn for all others
     std::uint32_t channels = 0;            // 1 to 4
     std::vector<std::uint8_t> bytes{};     // final: RGBA
     std::vector<float> values{};           // all others, `channels` per pixel

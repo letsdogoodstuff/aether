@@ -20,12 +20,15 @@ void transmittance(uint3 id : SV_DispatchThreadID)
     const uint steps = 64;
     float dt = to_top(r, mu) / steps;
     float3 depth = 0;
+    float forward = 0;
     for (uint i = 0; i < steps; ++i)
     {
         float t = (i + 0.5) * dt;
-        depth += medium(sqrt(r * r + t * t + 2 * r * mu * t) - kGround).extinction * dt;
+        Medium m = medium(sqrt(r * r + t * t + 2 * r * mu * t) - kGround);
+        depth += m.extinction * dt;
+        forward += m.forward.y * dt;
     }
-    params.target.Store(id.xy, float4(exp(-depth), 1));
+    params.target.Store(id.xy, stored_transmittance(depth, forward));
 }
 
 struct March { float3 light; float3 transfer; float3 transmittance; }
@@ -38,8 +41,9 @@ March march(float r, float3 direction, float3 sun, uint steps, bool isotropic)
     float ground = to_ground(r, direction.y);
     float end = ground >= 0 ? ground : to_top(r, direction.y);
     float c = dot(direction, sun);
-    float phase_r = rayleigh_phase(c), phase_m = mie_phase(c);
+    float phase_r = rayleigh_phase(c), peak = mie_peak(c), rest = mie_phase(c) - peak;
     float before = 0;
+    float3 whole = 1;  // the transmittance of the way so far with all that haze scatters
     for (uint i = 0; i < steps; ++i)
     {
         // Short steps near the eye, where the air is dense.
@@ -49,14 +53,21 @@ March march(float r, float3 direction, float3 sun, uint steps, bool isotropic)
         float height = length(p);
         Medium m = medium(height - kGround);
         float mu = dot(p, sun) / height;
-        float3 light = sun_transmittance(params.transmittance, params.clamped, height, mu);
-        float3 scattered = light * (isotropic ? m.again / (4 * kPi) : m.rayleigh * phase_r + m.mie * phase_m);
+        float3 light, light_whole;
+        sun_transmittance_parts(params.transmittance, params.clamped, height, mu, light, light_whole);
+        float3 scattered = light * (isotropic ? m.again / (4 * kPi) : m.rayleigh * phase_r + m.mie * rest);
         if (!isotropic)
             scattered += m.again * scattering_at(params.scattering, params.clamped, mu, height - kGround);
         float3 passed = exp(-m.extinction * dt), gathered = (1 - passed) / max(m.extinction, 1e-9);
         o.light += o.transmittance * scattered * gathered;
         o.transfer += o.transmittance * m.again * gathered;
         o.transmittance *= passed;
+        if (!isotropic)
+        {
+            float3 all = m.extinction + m.forward, passed_all = exp(-all * dt);
+            o.light += whole * light_whole * m.mie * peak * (1 - passed_all) / max(all, 1e-9);
+            whole *= passed_all;
+        }
     }
     if (ground >= 0)
     {

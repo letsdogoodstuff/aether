@@ -19,6 +19,7 @@ struct Params  // as in display.slang
     Texture2D<float4> spread;
     Texture2D<float4> surroundings;
     SamplerState clamped;
+    uint2 drawn, pad;
 }
 ParameterBlock<Params> params;
 

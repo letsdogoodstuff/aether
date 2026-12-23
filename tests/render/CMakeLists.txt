@@ -1,6 +1,6 @@
 # GPU tests, with Metal API validation. AETHER_UPDATE_REFERENCES=1 rewrites the stored pictures: look at them afterwards.
 find_package(ZLIB REQUIRED)  # the tests read PNG and EXR files with it
-add_executable(render_tests ../support/main.cpp gpu.cpp scenes.cpp look_test.cpp sky_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp)
+add_executable(render_tests ../support/main.cpp gpu.cpp scenes.cpp look_test.cpp sky_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp)
 target_include_directories(render_tests PRIVATE ../support ${PROJECT_SOURCE_DIR}/engine/render/src)  # lens_test.cpp tests lens.h alone, and reflection_test.cpp needs ray_scene.h
 target_compile_definitions(render_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references")
@@ -24,7 +24,7 @@ add_custom_command(OUTPUT ${path_trace}
   VERBATIM)
 add_custom_target(render_test_shaders DEPENDS ${plain_display} ${path_trace})
 add_dependencies(render_tests render_test_shaders)
-foreach(group sky light geometry image live radiance openness occlusion asset tone lens air reflection)
+foreach(group sky light geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost)
   add_test(NAME render.${group} COMMAND render_tests --source-file=*${group}_test.cpp)
   set_tests_properties(render.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
 endforeach()

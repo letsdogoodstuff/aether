@@ -340,7 +340,7 @@ struct Viewer::Impl {
         auto drawn = renderer->live({.scene = now.scene, .camera = view, .width = chain.width, .height = chain.height, .ev100 = ev100, .seconds = step,
                                      .settings = now.settings, .cut = std::exchange(cut, false), .read_back = r != nullptr && r->encoder != nullptr}, swapchain);
         last_begun = begun;
-        if (now.settings.mode != shown.settings.mode) last_title = 0;  // say so at once
+        if (now.settings.mode != shown.settings.mode || now.settings.resolution_scale != shown.settings.resolution_scale) last_title = 0;  // say so at once
         if (!(now.settings == shown.settings)) even.reset();
         shown = now;
         stale = false;
@@ -601,7 +601,8 @@ struct Viewer::Impl {
         if (!edit_latencies.empty()) s.edit_ms = percentile({edit_latencies.begin(), edit_latencies.end()}, 0.5);
         s.problem = problem;
 
-        const std::string sizes = std::format("{} mode, {}x{} drawn, {}x{} shown", render::to_string(shown.settings.mode), chain.width, chain.height, chain.width, chain.height);
+        const render::Extent drawn = render::drawn_size(shown.settings, {chain.width, chain.height});
+        const std::string sizes = std::format("{} mode, {}x{} drawn, {}x{} shown", render::to_string(shown.settings.mode), drawn.width, drawn.height, chain.width, chain.height);
         if (!problem.empty()) window->set_title(std::format("{} | cannot draw: {}", desc.title, problem));
         else if (idle) window->set_title(std::format("{} | idle | {}", desc.title, sizes));
         else {

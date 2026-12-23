@@ -42,7 +42,8 @@ constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
 // at rest is 0.6 % too bright instead of 17 %, and its noise is within 6 % of what it was with a plain average of 128.
 struct Rest { std::uint32_t spreads, frames; };  // and after how many frames nothing is drawn any more
 constexpr Rest kRestOfGi{160, 256}, kRestOfOpenness{64, 128}, kRestOfTheOthers{0, 128};
-float least_weight(std::uint32_t n, const Rest& rest) { return n > rest.spreads ? 0.0f : std::min(1.0f / 8, 6.0f / static_cast<float>(n + 6)); }
+// Where fewer pixels are drawn than shown, each gets a new sample only in a `share` of the pictures.
+float least_weight(std::uint32_t n, const Rest& rest, float share) { return n > rest.spreads ? 0.0f : std::min(1.0f / 8, 6.0f / (static_cast<float>(n) * share + 6)); }
 // EV100 that metering may choose. Below the light of a dim room (about 70 lux) it follows only in part, so that
 // night looks darker than day: a lamplit street by about a stop, moonlight by two and a half, and starlight is black.
 constexpr float kDarkest = -6, kBrightest = 18, kEvening = 4, kFollowsNight = 0.7f, kLampStops = 3;
@@ -100,6 +101,12 @@ std::string_view to_string(ToneCurve c) { return c == ToneCurve::linear ? "linea
 // How many stops darker than by day a grey card is meant to look at what automatic exposure chose.
 static float night(float ev100) { return std::max(kEvening - ev100, 0.0f) * (1 / kFollowsNight - 1); }
 
+Extent drawn_size(const Settings& settings, Extent output) {
+    const float scale = std::clamp(settings.resolution_scale, 0.5f, 1.0f);
+    const auto part = [&](std::uint32_t side) { return std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<float>(side) * scale))); };
+    return {part(output.width), part(output.height)};
+}
+
 float adapted_ev100(float ev100, float metered, float seconds) {
     constexpr float kGentle = 1.5f;  // stops from the end where it begins to slow down
     const float way = metered - ev100, speed = way > 0 ? 4.0f : 2.0f;
@@ -145,6 +152,7 @@ struct Renderer::Impl {
     ShaderProgram openness_program;
     Buffers openness_cells;
     bool openness_unknown = true;      // nothing in the cells is worth keeping
+    std::optional<std::uint64_t> lit_world;  // whose light the caches hold, see RenderScene::world
     std::uint32_t openness_turn = 0;   // of the last call
     bool occlusion_known = false;      // targets.occlusion[occlusion_latest] belongs to the picture before
     bool occlusion_of_live = false;
@@ -152,7 +160,7 @@ struct Renderer::Impl {
     std::size_t occlusion_latest = 0;
     std::uint32_t occlusion_turn = 0;
     std::uint32_t openness_calm = 0;   // frames since something moved
-    Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, pick, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, present;
+    Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, pick, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
     std::optional<Lens> lens;
     Owned<SamplerHandle> clamped, compare;
     Descriptor clamped_descriptor{}, compare_descriptor{};
@@ -185,7 +193,8 @@ struct Renderer::Impl {
 
     // ---- the current image size
     struct Targets {
-        std::uint32_t width = 0, height = 0;
+        std::uint32_t width = 0, height = 0;  // drawn
+        Extent shown;                         // the output: only of `display`, the lens, and what gathers earlier pictures
         Target depth, normal, albedo, surface, emissive, motion, direct, indirect, openness, sum, display, grid;
         Target distances, raw_found, found;  // for occlusion, one texel for a block of pixels
         std::array<Target, 2> occlusion;    // of the latest frame and the one before
@@ -328,6 +337,10 @@ struct Renderer::Impl {
         AETHER_TRY(over_time, load("temporal"));
         AETHER_CHECK(blocks::check<blocks::Temporal>(over_time));
         AETHER_CHECK(compute_pipeline(temporal, over_time, "temporal"));
+
+        AETHER_TRY(larger, load("upscale"));
+        AETHER_CHECK(blocks::check<blocks::Upscale>(larger));
+        AETHER_CHECK(compute_pipeline(upscale, larger, "upscale"));
 
         AETHER_TRY(window, load("present"));
         AETHER_CHECK(blocks::check<blocks::Present>(window));
@@ -779,8 +792,9 @@ struct Renderer::Impl {
     // Surfaces that let most light through cast no shadow.
     bool casts_shadow(const RenderInstance& i) const { return i.cast_shadows && scene->materials[i.material].opacity >= 0.5f; }
 
-    Result<void> prepare_targets(std::uint32_t width, std::uint32_t height) {
-        if (targets.width == width && targets.height == height) return {};
+    Result<void> prepare_targets(Extent size, Extent shown) {
+        const auto [width, height] = size;
+        if (targets.width == width && targets.height == height && targets.shown == shown) return {};
         targets = {};
         constexpr TextureUsage drawn = TextureUsage::sampled | TextureUsage::attachment, computed = TextureUsage::sampled | TextureUsage::storage;
         const auto make = [&](Target& out, std::string label, Format format, TextureUsage usage) -> Result<void> {
@@ -806,15 +820,31 @@ struct Renderer::Impl {
         targets.distances = std::move(distances);
         occlusion_known = false;
         AETHER_CHECK(make(targets.sum, "frame average", Format::rgba32_float, computed));
-        AETHER_CHECK(make(targets.display, "display", Format::rgba8_unorm, computed));
+        AETHER_TRY(display, make_target("display", Format::rgba8_unorm, shown.width, shown.height, computed));
+        targets.display = std::move(display);
         AETHER_TRY(grid, make_target("brightness grid", Format::rg32_float, kGridWidth, kGridHeight, computed));
         targets.grid = std::move(grid);
         AETHER_TRY(openness, make_target("openness", Format::rgba16_float, (width + kOpennessTile - 1) / kOpennessTile, (height + kOpennessTile - 1) / kOpennessTile, computed));
         targets.openness = std::move(openness);
-        AETHER_CHECK(lens->resize(width, height));
+        AETHER_CHECK(lens->resize(shown.width, shown.height));
+        targets.shown = shown;
         targets.width = width;
         targets.height = height;
         return {};
+    }
+
+    bool scaled() const { return targets.shown != Extent{targets.width, targets.height}; }
+    // The part of the pixels shown that get a new sample with each picture.
+    float share() const { return static_cast<float>(targets.width) * static_cast<float>(targets.height) / (static_cast<float>(targets.shown.width) * static_cast<float>(targets.shown.height)); }
+    // The picture has the shape of the output, however the drawn size was rounded.
+    gpu::Frame frame_of(const RenderCamera& camera, std::uint32_t index, float exposure, bool still) const {
+        const Extent s = targets.shown;
+        const gpu::float2 jitter = still && scaled() ? rest_jitter(index) : frame_jitter(index);  // in drawn pixels
+        gpu::Frame frame = make_frame(camera, s.width, s.height, {jitter[0] * static_cast<float>(s.width) / static_cast<float>(targets.width), jitter[1] * static_cast<float>(s.height) / static_cast<float>(targets.height)},
+                                      exposure, index, light_count);
+        frame.size = {targets.width, targets.height};
+        frame.jitter = jitter;
+        return frame;
     }
 
     // ---- one frame
@@ -890,7 +920,10 @@ struct Renderer::Impl {
                 AETHER_TRY(materials, describe(material_buffer));
                 AETHER_TRY(p, describe(positions));
                 AETHER_TRY(a, describe(attributes));
-                const blocks::GBuffer block{.frame = frame, .instances = instances, .visible = numbers, .materials = materials, .positions = p, .attributes = a};
+                const float scale = static_cast<float>(t.width) / static_cast<float>(t.shown.width);
+                const bool rests = !way.live || way.still;
+                const blocks::GBuffer block{.frame = frame, .instances = instances, .visible = numbers, .materials = materials, .positions = p, .attributes = a,
+                                            .footprint = rests ? scale : 1, .bias = rests ? 0 : std::log2(scale)};
                 for (std::size_t kind = 0; kind < geometry.size(); ++kind) {
                     if (visible.draws[kind].empty()) continue;
                     list.bind_pipeline(geometry[kind]);
@@ -1069,12 +1102,27 @@ struct Renderer::Impl {
         return {};
     }
 
-    void record_measure(CommandList& list, Target& picture, float exposure) {
+    // Adds a picture drawn with fewer pixels than are shown to what `history` gathered, at the size shown.
+    void record_upscale(CommandList& list, const gpu::Frame& frame, Target& history, Target& next, bool has_history, bool still, float rescale, float least) {
+        const Extent s = targets.shown;
+        targets.sum.to(list, Use::compute_read);
+        if (!has_history) history.to(list, Use::compute_write);  // bound, though not read
+        history.to(list, Use::compute_read);
+        next.to(list, Use::compute_write);
+        dispatch(list, upscale, blocks::Upscale{.drawn = {targets.width, targets.height}, .shown = {s.width, s.height}, .jitter = frame.jitter, .has_history = has_history ? 1u : 0u, .still = still ? 1u : 0u,
+                                                .rescale = rescale, .least = least, .current = targets.sum.read, .depth = targets.depth.read, .motion = targets.motion.read, .surface = targets.surface.read,
+                                                .history = history.read, .clamped = clamped_descriptor, .target = next.write}, (s.width + 7) / 8, (s.height + 7) / 8);
+        next.to(list, Use::compute_read);
+    }
+
+    // `size`: of the picture.
+    void record_measure(CommandList& list, Target& picture, Extent size, float exposure) {
         const auto pass = list.pass("exposure");
         picture.to(list, Use::compute_read);
         targets.grid.to(list, Use::compute_write);
-        dispatch(list, measure, blocks::Display{.size = {targets.width, targets.height}, .to_nits = 1 / exposure, .source = picture.read,
-                                              .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.grid.write, .spread = picture.read, .surroundings = picture.read, .clamped = clamped_descriptor},
+        dispatch(list, measure, blocks::Display{.size = {size.width, size.height}, .to_nits = 1 / exposure, .source = picture.read,
+                                              .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.grid.write, .spread = picture.read, .surroundings = picture.read, .clamped = clamped_descriptor,
+                                              .drawn = {targets.width, targets.height}},
                  kGridWidth / 8, kGridHeight / 4);
     }
 
@@ -1098,10 +1146,11 @@ struct Renderer::Impl {
         }
         const auto pass = list.pass("tone map");
         targets.display.to(list, Use::compute_write);
-        dispatch(list, tone_map, blocks::Display{.size = {targets.width, targets.height}, .to_nits = 1 / exposure, .gain = 1, .curve = settings.tone_curve == ToneCurve::filmic ? 1u : 0u,
+        dispatch(list, tone_map, blocks::Display{.size = {targets.shown.width, targets.shown.height}, .to_nits = 1 / exposure, .gain = 1, .curve = settings.tone_curve == ToneCurve::filmic ? 1u : 0u,
                                                  .bloom = bloom, .local = local, .middle = middle, .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])}, .cells_per_pixel = lens->cells_per_pixel(), .vignette = std::clamp(settings.vignette, 0.0f, 1.0f), .source = picture.read, .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.display.write,
                                                  .spread = bloom > 0 ? glow.read : picture.read,
-                                                 .surroundings = local > 0 ? lens->surroundings().read : picture.read, .clamped = clamped_descriptor}, (targets.width + 7) / 8, (targets.height + 7) / 8);
+                                                 .surroundings = local > 0 ? lens->surroundings().read : picture.read, .clamped = clamped_descriptor,
+                                                 .drawn = {targets.width, targets.height}}, (targets.shown.width + 7) / 8, (targets.shown.height + 7) / 8);
     }
 
     // Copies a texture out and leaves it readable. The result is tightly packed.
@@ -1226,9 +1275,9 @@ struct Renderer::Impl {
         float ev100 = 12;
         for (int attempt = 0; attempt < 3; ++attempt) {
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "exposure"));
-            const gpu::Frame frame = make_frame(camera, targets.width, targets.height, frame_jitter(0), exposure_scale(ev100), 0, light_count);
+            const gpu::Frame frame = frame_of(camera, 0, exposure_scale(ev100), true);
             AETHER_CHECK(record_frame(list, way, frame, visible));
-            record_measure(list, targets.sum, exposure_scale(ev100));
+            record_measure(list, targets.sum, {targets.width, targets.height}, exposure_scale(ev100));
             AETHER_TRY(grid, record_readback(list, targets.grid, kGridWidth, kGridHeight));
             AETHER_TRY(submission, device.submit(std::move(list)));
             AETHER_CHECK(device.wait(submission));
@@ -1321,12 +1370,17 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
     while (live.running.size() >= 2 || (!live.running.empty() && device.finished(live.running.front().done))) AETHER_CHECK(collect(out));
 
-    const bool anew = request.cut || live.scene == nullptr || targets.width != request.width || targets.height != request.height || !live.history[0].texture;
+    const Extent shown{request.width, request.height}, drawn = drawn_size(request.settings, shown);
+    const bool other_world = lit_world != request.scene->world;
+    const bool other_size = Extent{targets.width, targets.height} != drawn || targets.shown != shown;
+    const bool anew = request.cut || other_world || other_size || live.scene == nullptr || !live.history[0].texture;
     if (anew) {
         while (!live.running.empty()) AETHER_CHECK(collect(out));
+        const std::uint64_t number = request.cut || other_size ? 0 : live.number;  // a video of a scene that is replaced goes on
         live = {};
+        live.number = number;
     }
-    AETHER_CHECK(prepare_targets(request.width, request.height));
+    AETHER_CHECK(prepare_targets(drawn, shown));
     if (anew) {
         for (Target& t : live.history) {
             // 16 bits are not enough: what each picture adds to a long average is less than their rounding error.
@@ -1341,7 +1395,9 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
 
     way.cut = anew;
     way.live = true;
-    AETHER_CHECK(prepare(request.scene, now, request.width, request.height, way, true));
+    way.forget = other_world;
+    if (other_world) openness_unknown = true;
+    AETHER_CHECK(prepare(request.scene, now, drawn.width, drawn.height, way, true));
     const bool new_look = std::exchange(look_changed, false);  // textures arrive after the scene that names them
     const bool still = !anew && same_view && live.scene == request.scene && live.settings == request.settings && !new_look;
     way.still = still;
@@ -1359,8 +1415,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     out.ev100 = *live.ev100 - compensation;
     const float exposure = exposure_scale(out.ev100);
 
-    gpu::Frame frame = make_frame(now, request.width, request.height, frame_jitter(static_cast<std::uint32_t>(live.number % 4096) + 1), exposure,
-                                  static_cast<std::uint32_t>(live.number % 4096) + 1, light_count);
+    gpu::Frame frame = frame_of(now, static_cast<std::uint32_t>(live.number % 4096) + 1, exposure, still);
     frame.previous_clip_from_world = clip_from_world(before, before.transform, request.width, request.height);
 
     std::optional<TextureHandle> back;
@@ -1372,18 +1427,22 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     AETHER_CHECK(record_frame(list, way, frame, visible, false));
     const std::uint32_t gx = (request.width + 7) / 8, gy = (request.height + 7) / 8;
     Target &history = live.history[live.latest], &next = live.history[1 - live.latest];
-    {
+    const float least = still ? least_weight(live.still + 1, rest, share()) : 0.0f;
+    if (scaled()) {
+        const auto pass = list.pass("upscale");
+        record_upscale(list, frame, history, next, !anew, still, exposure / live.stored_exposure, least);
+    } else {
         const auto pass = list.pass("temporal");
         targets.sum.to(list, Use::compute_read);
         if (anew) history.to(list, Use::compute_write);  // bound, though not read
         history.to(list, Use::compute_read);
         next.to(list, Use::compute_write);
-        dispatch(list, temporal, blocks::Temporal{.frame = frame, .has_history = anew ? 0u : 1u, .still = still ? 1u : 0u, .rescale = exposure / live.stored_exposure, .least = still ? least_weight(live.still + 1, rest) : 0.0f,
+        dispatch(list, temporal, blocks::Temporal{.frame = frame, .has_history = anew ? 0u : 1u, .still = still ? 1u : 0u, .rescale = exposure / live.stored_exposure, .least = least,
                                                   .current = targets.sum.read, .depth = targets.depth.read, .motion = targets.motion.read, .surface = targets.surface.read, .history = history.read,
                                                   .clamped = clamped_descriptor, .target = next.write}, gx, gy);
         next.to(list, Use::compute_read);
     }
-    record_measure(list, next, exposure);
+    record_measure(list, next, shown, exposure);
     record_display(list, request.settings, next, exposure, compensation - (request.ev100 ? 0 : night(*live.ev100)));
     if (back) {
         const auto pass = list.pass("window");
@@ -1417,6 +1476,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     live.running.push_back(std::move(pending));
     if (onto) AETHER_CHECK(device.present(*onto));
 
+    lit_world = request.scene->world;
     live.latest = 1 - live.latest;
     live.stored_exposure = exposure;
     live.still = still ? live.still + 1 : 0;
@@ -1429,7 +1489,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     live.settings = request.settings;
     out.number = live.number++;
     out.still = live.still;
-    out.settled = live.still >= rest.frames && !loading() && (request.ev100 || !live.measured || std::fabs(*live.measured - *live.ev100) < 0.01f);  // not measured: all is black, and the exposure stays
+    out.settled = static_cast<float>(live.still) * share() >= static_cast<float>(rest.frames) && !loading() && (request.ev100 || !live.measured || std::fabs(*live.measured - *live.ev100) < 0.01f);  // not measured: all is black, and the exposure stays
     return out;
 }
 
@@ -1448,9 +1508,17 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     way.exact_occlusion = request.exact_occlusion;
     out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
     openness_unknown = true;  // so that a capture does not depend on those before
+    lit_world.reset();        // whatever comes of it, the caches no longer hold what they held
     occlusion_known = false;
-    AETHER_CHECK(prepare_targets(request.width, request.height));
-    AETHER_TRY(preparation, prepare(request.scene, request.camera, request.width, request.height, way, false));
+    const Extent shown{request.width, request.height}, drawn = drawn_size(request.settings, shown);
+    AETHER_CHECK(prepare_targets(drawn, shown));
+    std::array<Target, 2> larger;  // what is gathered at the size shown, if that is not the size drawn
+    if (scaled())
+        for (Target& t : larger) {
+            AETHER_TRY(made, make_target("frame average, as shown", Format::rgba32_float, shown.width, shown.height, TextureUsage::sampled | TextureUsage::storage));
+            t = std::move(made);
+        }
+    AETHER_TRY(preparation, prepare(request.scene, request.camera, drawn.width, drawn.height, way, false));
     const RenderScene& s = *scene;
     out.instances = static_cast<std::uint32_t>(s.instances.size());
     out.lights = light_count;
@@ -1468,9 +1536,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     out.triangles_drawn = visible.triangles;
     out.draws = visible.draw_count;
 
-    const auto frame_at = [&](std::uint32_t index, float ev100) {
-        return make_frame(request.camera, request.width, request.height, frame_jitter(index), exposure_scale(ev100), index, light_count);
-    };
+    const auto frame_at = [&](std::uint32_t index, float ev100) { return frame_of(request.camera, index, exposure_scale(ev100), true); };
     const float compensation = request.settings.exposure_compensation;
     if (way.radiant) {
         // Each capture starts in the dark, so that it does not depend on those before. The camera stands still meanwhile.
@@ -1502,10 +1568,10 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
 
     for (const Buffer b : request.buffers) {
         if (b == Buffer::final || b == Buffer::hdr || targets.inspected.contains(b)) continue;
-        AETHER_TRY(t, make_target("inspect " + std::string(to_string(b)), Format::rgba32_float, request.width, request.height, TextureUsage::sampled | TextureUsage::storage));
+        AETHER_TRY(t, make_target("inspect " + std::string(to_string(b)), Format::rgba32_float, drawn.width, drawn.height, TextureUsage::sampled | TextureUsage::storage));
         targets.inspected.emplace(b, std::move(t));
     }
-    const std::uint32_t gx = (request.width + 7) / 8, gy = (request.height + 7) / 8;
+    const std::uint32_t gx = (drawn.width + 7) / 8, gy = (drawn.height + 7) / 8;
 
     if (out.shadows == Shadows::maps) {
         out.shadow_views = shadows.sun_views + static_cast<std::uint32_t>(shadows.views.size());
@@ -1558,7 +1624,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         }
         AETHER_TRY(list, device.begin_commands(QueueType::graphics, "frame"));
         const gpu::Frame frame = frame_at(index, ev100);
-        AETHER_CHECK(record_frame(list, way, frame, visible));
+        AETHER_CHECK(record_frame(list, way, frame, visible, !scaled()));
         way.forget = way.cut = false;
         for (auto& [buffer, target] : targets.inspected) {
             // Geometry comes from the first frame, which samples pixel centres.
@@ -1570,14 +1636,20 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
                                                     .target = target.write}, gx, gy);
         }
         // A window would show every frame, so its cost counts in every frame.
-        record_measure(list, targets.sum, frame.exposure);
-        record_display(list, request.settings, targets.sum, frame.exposure, compensation - (request.ev100 && !request.metered ? 0 : night(ev100 + compensation)));
+        Target& picture = scaled() ? larger[index % 2] : targets.sum;
+        if (scaled()) {
+            const auto pass = list.pass("upscale");
+            record_upscale(list, frame, larger[1 - index % 2], picture, index > 0, true, 1, 0);
+        }
+        record_measure(list, picture, shown, frame.exposure);
+        record_display(list, request.settings, picture, frame.exposure, compensation - (request.ev100 && !request.metered ? 0 : night(ev100 + compensation)));
         if (index + 1 == request.frames) {
             AETHER_TRY(g, record_readback(list, targets.grid, kGridWidth, kGridHeight));
             grid = std::move(g);
             for (const Buffer b : request.buffers) {
-                Target& from = b == Buffer::final ? targets.display : b == Buffer::hdr ? targets.sum : targets.inspected.at(b);
-                AETHER_TRY(r, record_readback(list, from, request.width, request.height));
+                Target& from = b == Buffer::final ? targets.display : b == Buffer::hdr ? picture : targets.inspected.at(b);
+                const Extent size = b == Buffer::final || b == Buffer::hdr ? shown : drawn;
+                AETHER_TRY(r, record_readback(list, from, size.width, size.height));
                 readbacks.emplace_back(b, std::move(r));
             }
         }
@@ -1592,6 +1664,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         if (running.size() > 2) AETHER_CHECK(finish_oldest());
     }
     AETHER_CHECK(drain());
+    lit_world = request.scene->world;
     out.frames = request.frames;
     for (const std::string& name : order) out.passes.push_back({name, median(times[name]), true});
     out.gpu_ms = median(totals);
@@ -1602,7 +1675,8 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     const float to_nits = 1 / exposure_scale(ev100);
     for (const auto& [buffer, readback] : readbacks) {
         AETHER_TRY(bytes, read(readback));
-        Image image{.buffer = buffer, .width = request.width, .height = request.height};
+        const Extent size = buffer == Buffer::final || buffer == Buffer::hdr ? shown : drawn;
+        Image image{.buffer = buffer, .width = size.width, .height = size.height};
         if (buffer == Buffer::final) {
             image.channels = 4;
             image.bytes.resize(bytes.size());

@@ -10,6 +10,21 @@ public interface IVisibility
 {
     // The visible share of the light, 0 to 1.
     float visible(Light light, uint number, Surface surface, Path path, uint2 pixel);
+    // Whether finding that out costs so much that a light which hardly shows is better asked only now and then.
+    bool costly();
+}
+
+// In stored values, 1 being the exposure's white: a light that adds less than this is asked with the probability
+// value / kAlwaysAsked, and counts divided by it (Russian roulette). So it adds 0 or kAlwaysAsked, under half of the
+// first step of an 8-bit sRGB display (1/3295): 16 such lights at once still deviate by less than a step.
+static const float kAlwaysAsked = 1.0 / 8192;
+
+// For the roulette: its own start per pixel and light, and golden-ratio steps over frames, which are independent of
+// those of sample_2d. So the choice says nothing about the point on the light.
+float roulette_number(uint2 pixel, uint number, uint frame)
+{
+    uint start = hash(pixel.x + hash(pixel.y + hash(number + 0x40000)));
+    return float((start + frame * 2654435769u) >> 8) / 16777216.0;
 }
 
 // Full intensity over most of the range, then a smooth end. Inside, inverse-square falloff is exact.
@@ -137,8 +152,10 @@ float3 rect_specular(Light light, Surface s, float area, float2 on_light, float2
 
 public struct Reflected { public float3 light; public float sun_visibility; }
 
-// Everything one light adds to the radiance leaving the surface, in nits.
-public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s, V visibility, uint2 pixel, uint frame, out float visible)
+// Everything one light adds to the radiance leaving the surface, in nits. Where `visible` is costly, this is true only on
+// average over frames for a light that hardly shows at this exposure; `always` asks for it in every frame.
+public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s, V visibility, uint2 pixel, uint frame, float exposure,
+                                             bool always, out float visible)
 {
     visible = 1;
     float2 u = sample_2d(pixel, number, frame);
@@ -193,6 +210,13 @@ public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s
             path.direction = at / max(path.distance, 1e-6);
         }
     }
-    if (light.casts_shadows != 0) visible = visibility.visible(light, number, s, path, pixel);
-    return result * visible;
+    if (light.casts_shadows == 0) return result;
+    float chance = 1;
+    if (!always && visibility.costly())
+    {
+        chance = saturate(luminance(result) * exposure / kAlwaysAsked);
+        if (chance < 1 && roulette_number(pixel, number, frame) >= chance) return 0;
+    }
+    visible = visibility.visible(light, number, s, path, pixel);
+    return result * (visible / chance);
 }
