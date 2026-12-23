@@ -44,6 +44,7 @@ if(APPLE)  # rhi has only a Metal backend
   add_subdirectory(engine/shader)
   add_subdirectory(engine/radiance/rt_scene)
   add_subdirectory(engine/radiance/realtime)
+  add_subdirectory(engine/radiance/reflections)
   add_subdirectory(engine/radiance/reference)
   add_subdirectory(engine/render)
   add_subdirectory(engine/asset_gpu)

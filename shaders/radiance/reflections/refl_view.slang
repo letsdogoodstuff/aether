@@ -1,0 +1,26 @@
+// Any intermediate buffer as an image.
+import gi_math;
+import refl;
+
+ParameterBlock<Refl> refl;
+
+float3 heat(float v) { v = saturate(v); return saturate(float3(v * 3 - 1, 1.5 - abs(v * 3 - 1.5), 1.5 - v * 3)); }
+
+[shader("compute")][numthreads(8, 8, 1)]
+void show(uint2 pixel : SV_DispatchThreadID)
+{
+    if (any(pixel >= refl.size)) return;
+    float3 o = 0;
+    bool traced = (refl.traced_ray[pixel].y >> 16 & kRayNow) == (refl.frame & kRayNow) && (refl.traced_ray[pixel].y & 0xFFFF) != 0 && refl.depth[pixel] > 0;
+    switch (refl.shown)
+    {
+    case 1: o = refl.result[pixel].rgb * refl.scale; break;
+    case 2: o = traced ? refl.traced[pixel].rgb * refl.scale : 0; break;
+    case 3: o = refl.history[pixel].rgb * refl.scale; break;
+    case 4: o = heat(refl.history[pixel].w / refl.max_history); break;
+    case 5: o = heat(refl.trend[pixel].z / 10); break;
+    case 6: o = heat(refl.trend[pixel].y / sqrt(max(refl.history[pixel].w, 1)) / max(luminance(refl.history[pixel].rgb), 1e-4) * 4); break;
+    case 7: o = float3(refl.surface[pixel].xy, 0); break;
+    }
+    refl.view_out[pixel] = float4(o, 1);
+}

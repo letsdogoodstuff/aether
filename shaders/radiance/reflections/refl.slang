@@ -1,0 +1,358 @@
+// The block all reflection passes share, and what they have in common. Matches engine/radiance/reflections/src/gpu_types.h.
+//
+// What the result means: the radiance that a surface reflects by the specular part of shaders/brdf.slang, divided by
+// Surface.reflectance, in nits. In other words the mean of the arriving radiance, weighted by the lobe. Multiply it by
+// Surface.reflectance to get the reflected light. It contains emissive surfaces, the sky and all light that surfaces send on, but
+// no analytic light as seen directly: their highlights belong to the direct pass.
+module refl;
+import gi_math;
+import gi_lookup;
+import rt_scene;
+import brdf;
+
+public static const float kFar = 60000;        // distance given for the sky; fits a half float
+
+// Surfaces smoother than kRaysOnly are seen by rays alone, rougher than kProbesOnly by screen probes alone, with a blend between.
+public static const float kRaysOnly = 0.35, kProbesOnly = 0.5;
+// Up to here every pixel traces a ray and nothing is shared between pixels, so that mirrors stay sharp.
+public static const float kSharp = 0.1;
+
+public struct View
+{
+    public float4x4 clip_from_world;           // without jitter; mul(vector, matrix)
+    public float4 eye;
+    public float4 forward;                     // w: near plane
+    public float4 right;                       // half the image's width at distance 1. w: far plane
+    public float4 up;
+
+    // Distance along the viewing direction. Depth is reversed: 1 at the near plane, 0 at the far plane and in the sky.
+    public float distance(float depth) { float n = forward.w, f = right.w; return n * f / (n + depth * (f - n)); }
+    // `at`: in pixels, the centre of the first one is (0.5, 0.5).
+    public float3 across(float2 at, uint2 size) { float2 p = at / float2(size) * 2 - 1; return forward.xyz + right.xyz * p.x - up.xyz * p.y; }
+    // xy: pixel coordinates, z: distance along the viewing direction, 0 or less if behind it.
+    public float3 pixel(float3 world, uint2 size)
+    {
+        float4 c = mul(float4(world, 1), clip_from_world);
+        return float3((float2(c.x, -c.y) / max(c.w, 1e-6) * 0.5 + 0.5) * float2(size), c.w);
+    }
+}
+
+public struct Refl
+{
+    public RtScene scene;
+    public GiLookup gi;
+    public View view, previous;
+
+    // The G-buffer, in the formats of shaders/gbuffer.slang.
+    public Texture2D<float> depth;
+    public Texture2D<uint2> normal;       // packed normal, instance + 1
+    public Texture2D<float4> albedo;
+    public Texture2D<float4> surface;     // roughness, metallic
+    public Texture2D<float2> motion;      // to the previous position, in pixels, y down
+
+    public RWStructuredBuffer<uint> rays;       // pixels that trace in this frame, x | y << 16
+    public RWStructuredBuffer<uint> counters;   // see kCount*
+    public RWStructuredBuffer<uint2> blurred;   // per screen probe a map, half4: radiance, 1 / distance
+    public RWStructuredBuffer<uint> kernel;     // per texel of a blurred map kTaps texels of the probe's map, | weight (half) << 16
+    public RWStructuredBuffer<Onward> onward;   // rays that smooth surfaces send on
+    public RWStructuredBuffer<uint> tiles;      // of 8x8 pixels, x | y << 16: those of kCountRayTiles, then those of kCountRoughTiles
+
+    public Texture2D<float4> traced;            // per ray: radiance, distance to the hit; negative: some of its light is not known yet
+    public RWTexture2D<float4> traced_out;
+    public Texture2D<uint2> traced_ray;         // direction (packed), density (half), frame << 16 and kRay*
+    public RWTexture2D<uint2> traced_ray_out;
+    public Texture2D<float2> traced_motion;     // what the hit's own motion adds to that of its image, in pixels
+    public RWTexture2D<float2> traced_motion_out;
+    public Texture2D<float4> history;           // radiance, frames in it
+    public RWTexture2D<float4> history_out;
+    public Texture2D<float4> trend;             // short average of the luminance, deviation of single frames, distance to what is reflected, frames for which the average stays short
+    public RWTexture2D<float4> trend_out;
+    public Texture2D<uint2> packed;             // depth, roughness and normal in one, to read neighbours; see Near
+    public Texture2D<uint2> old_packed;         // of the previous frame
+    public RWTexture2D<uint2> packed_out;
+    public Texture2D<float4> result;
+    public RWTexture2D<float4> result_out;
+    public RWTexture2D<float4> view_out;
+    public SamplerState linear;
+    public Texture2D<float2> table;             // see lobe_albedo
+    public RWTexture2D<float2> table_out;
+
+    public uint2 size;
+    public float2 jitter;           // of the G-buffer's sample points, in pixels, y down
+    public float2 previous_jitter;
+    public uint frame;              // from 1
+    public uint reset;              // 1: nothing on the screen before is usable
+    public uint max_rays;           // primary reflection rays per frame
+    public uint resolve_samples;    // neighbours whose rays a pixel shares
+    public uint probe_samples;      // directions per pixel read from screen probes; three times as many on metals
+    public uint flags;              // kUse*
+    public float max_history;       // frames
+    public float scale;             // of the view
+    public uint shown;              // view number
+    public uint relit;              // frames for which a change of an analytic light or the sky is still expected to show
+    public uint bounces;            // how often smooth surfaces reflect a ray on after the first
+    public uint tile_count;
+    public uint max_onward;
+    public uint moving;             // 1: some object moved, so traced_motion has something to say
+}
+public static const uint kUseShadowRays = 1, kUseFewerRays = 2, kUseResolve = 4, kUseTemporal = 8, kUseFilter = 16, kUseProbes = 32, kUseVirtualMotion = 64, kUseCacheJitter = 128, kUseEmissiveRays = 256;
+public static const uint kStillRelit = 8;     // `relit` stays at this while lights change in every frame
+public static const uint kCameraRests = 512;  // in `flags`: the view is exactly that of the frame before
+public static const uint kUnsettled = 1024;   // in `flags`: something in the scene changed not long ago, or the image is new
+
+// What a pixel's ray in traced_ray has to say.
+public static const uint kRayNow = 0x1FFF;     // the frame's lower bits, to tell rays of this frame from older ones
+public static const uint kRayAimed = 0x8000;   // it was sent to an emissive triangle, else into the lobe; its density is of both ways together
+public static const uint kRayRough = 0x2000;   // it went on from a rough surface
+
+public static const uint kCountRays = 0;       // primary rays wanted
+public static const uint kCountArgs = 4;       // 3 values: groups of 64 rays
+public static const uint kCountSecond = 8;     // rays after a second reflection
+public static const uint kCountShadow = 9;     // shadow rays
+public static const uint kCountDark = 10;      // hits whose cell had no light yet
+public static const uint kCountRayTiles = 12;    // 3 values: tiles with pixels that rays serve
+public static const uint kCountRoughTiles = 16;  // 3 values: tiles with pixels that probes serve alone, or that show the sky
+public static const uint kCountOnward = 20;      // rays to go on with
+public static const uint kCountOnwardArgs = 24;  // 3 values: groups of 64 of them
+public static const uint kCounters = 28;
+
+// What Refl.packed holds of a pixel.
+public struct Near
+{
+    public float along;        // distance along the viewing direction, 0: sky. Exact to 1 / 65536
+    public float roughness;    // to 1 / 255
+    public float3 normal;
+    public __init(uint2 v)
+    {
+        along = asfloat(v.x & ~0xFFu);
+        roughness = float(v.x & 0xFF) / 255;
+        normal = unpack_normal(v.y);
+    }
+}
+public uint2 pack_near(float along, float roughness, uint normal) { return uint2((asuint(along) & ~0xFFu) | uint(saturate(roughness) * 255 + 0.5), normal); }
+
+// A ray that goes on from a smooth surface met by a reflection ray.
+public struct Onward
+{
+    public uint pixel;                         // x | y << 16
+    public float origin_x, origin_y, origin_z;
+    public uint direction;                     // packed
+    public uint through_rg, through_b_sum_r, sum_gb;  // halves: the share of its light that reaches the pixel, the light so far
+    public float lobe_density, aimed_at;       // see Departure
+    public uint to_emissive_opening;           // halves
+    public float width;
+    public float distance;                     // negative once a surface was no mirror
+}
+
+public struct Pixel
+{
+    public float3 position, normal, view;
+    public float along;        // distance along the viewing direction, 0: sky
+    public float roughness, alpha, n_dot_v;
+    public float f0;           // luminance
+    public float albedo;       // the integral of `lobe` over all directions
+    public bool valid() { return along > 0; }
+}
+public Pixel read_pixel(Refl r, uint2 at)
+{
+    Pixel p = {};
+    float depth = r.depth[at];
+    if (depth <= 0) return p;
+    p.along = r.view.distance(depth);
+    float3 across = r.view.across(float2(at) + 0.5 + r.jitter, r.size);
+    p.position = r.view.eye.xyz + across * p.along;
+    p.view = -normalize(across);
+    p.normal = unpack_normal(r.normal[at].x);
+    float2 rm = r.surface[at].xy;
+    p.roughness = max(rm.x, kMinRoughness);
+    p.alpha = p.roughness * p.roughness;
+    p.n_dot_v = clamp(dot(p.normal, p.view), 1e-3, 1);
+    p.f0 = lerp(0.04, luminance(r.albedo[at].rgb), rm.y);
+    float2 ab = lobe_albedo(r, p.n_dot_v, p.roughness);
+    p.albedo = p.f0 * ab.x + ab.y;
+    return p;
+}
+
+// The share of a pixel's reflection that rays provide; probes give the rest.
+public float ray_share(Refl r, float roughness)
+{
+    return (r.flags & kUseProbes) == 0 ? 1 : 1 - smoothstep(kRaysOnly, kProbesOnly, roughness);
+}
+public uint2 tile_corner(uint tile) { return uint2(tile & 0xFFFF, tile >> 16) * 8; }
+
+// Whether a pixel traces a ray in this frame. Rough surfaces share rays between neighbours, so they need fewer: one per 2 pixels,
+// then one per 4, taking turns.
+public uint2 quad_pixel(uint2 quad, uint frame)
+{
+    uint turn = (frame + hash(quad.x, quad.y)) & 3;
+    return uint2(turn & 1, (turn ^ turn >> 1) & 1);  // so that opposite corners follow each other
+}
+public uint ray_interval(Refl r, float roughness)
+{
+    if ((r.flags & kUseResolve) == 0 || roughness <= kSharp) return 1;
+    return roughness <= 0.2 && (r.flags & kUseFewerRays) == 0 ? 2 : 4;
+}
+public bool traces(Refl r, uint2 pixel, float roughness)
+{
+    if (ray_share(r, roughness) <= 0) return false;
+    uint interval = ray_interval(r, roughness);
+    if (interval == 1) return true;
+    uint2 q = quad_pixel(pixel / 2, r.frame), in = pixel & 1;
+    if (interval == 2) return (in.x ^ in.y) == (q.x ^ q.y);  // a diagonal
+    return all(in == q);
+}
+
+uint scramble(uint v, uint seed)  // Owen's, of a bit-reversed value, as in gi_math
+{
+    v ^= v * 0x3d20adea;
+    v += seed;
+    v *= (seed >> 16) | 1;
+    v ^= v * 0x05526c56;
+    v ^= v * 0x53a22864;
+    return v;
+}
+// The same points as sobol() of gi_math, without its loop over 32 bits: bit k of the second dimension is the parity of all bits of
+// the index whose place contains the bits of k.
+public float2 points(uint index, uint seed)
+{
+    uint x = scramble(reversebits(index), hash(seed)), w = reversebits(x);
+    w ^= w >> 16;
+    w ^= (w >> 8) & 0x00FF00FF;
+    w ^= (w >> 4) & 0x0F0F0F0F;
+    w ^= (w >> 2) & 0x33333333;
+    w ^= (w >> 1) & 0x55555555;
+    // reversebits(y) is w, and the scramble wants its argument reversed.
+    return float2(to_unit(reversebits(scramble(reversebits(x), hash(seed + 1)))), to_unit(reversebits(scramble(w, hash(seed + 2)))));
+}
+
+// Scale and bias of f0 for the directional albedo of single scattering, the integral of `lobe`.
+public float2 lobe_albedo(Refl r, float n_dot_v, float roughness)
+{
+    return r.table.SampleLevel(r.linear, (float2(clamp(n_dot_v, 1e-3, 1), max(roughness, kMinRoughness)) * (kTableSize - 1) + 0.5) / kTableSize, 0);
+}
+// Surface.reflectance of brdf.slang.
+public float3 reflectance(Refl r, float3 f0, float n_dot_v, float roughness)
+{
+    float2 ab = lobe_albedo(r, n_dot_v, roughness);
+    return min((f0 * ab.x + ab.y) * (1 + f0 * (1 / max(ab.x + ab.y, 1e-3) - 1)), 1);
+}
+
+// A direction from the visible normals of the GGX lobe. False if it leads below the surface.
+public bool sample_lobe(Pixel p, float2 u, out float3 direction, out float density)
+{
+    float3 t, b;
+    basis(p.normal, t, b);
+    float3 v = normalize(float3(dot(p.view, t), dot(p.view, b), max(dot(p.view, p.normal), 1e-3)));
+    float3 h = sample_visible_normal(v, p.alpha, u), l = reflect(-v, h);
+    direction = normalize(t * l.x + b * l.y + p.normal * l.z);
+    float alpha2 = p.alpha * p.alpha, k = h.z * h.z * (alpha2 - 1) + 1;
+    density = visible_normal_pdf(v.z, alpha2 / (kPi * k * k), alpha2);
+    return l.z > 1e-4;
+}
+public float lobe_density(Pixel p, float3 direction)  // with which sample_lobe chooses it
+{
+    float alpha2 = p.alpha * p.alpha;
+    return visible_normal_pdf(p.n_dot_v, ggx_d(p.normal, normalize(p.view + direction), alpha2), alpha2);
+}
+// A lobe leans from the mirrored direction (1) towards the normal (0), the more the rougher the surface and the flatter the view.
+// After Lagarde and de Rousiers 2014, whose formula fits views from above with alpha and flat ones with roughness. Compared with
+// the mean direction of our own lobe for roughness 0.4 to 0.9 and 20 to 80 degrees, this blend is off by 0.07 at most.
+float lean_by(float r) { return (1 - r) * (sqrt(1 - r) + r); }
+public float lobe_lean(Pixel p) { return saturate(lerp(lean_by(p.roughness), lean_by(p.alpha), saturate(1.2 * p.n_dot_v - 0.15))); }
+
+// What light from a direction counts for in the reflection: the specular BRDF times the cosine, for the luminance of f0.
+public float lobe(Pixel p, float3 direction)
+{
+    float n_dot_l = dot(p.normal, direction);
+    if (n_dot_l <= 1e-4) return 0;
+    float3 h = normalize(p.view + direction);
+    float alpha2 = p.alpha * p.alpha;
+    float x = 1 - saturate(dot(p.view, h)), x2 = x * x;
+    return ggx_d(p.normal, h, alpha2) * smith_v(p.n_dot_v, n_dot_l, alpha2) * n_dot_l * (p.f0 + (1 - p.f0) * x2 * x2 * x);
+}
+
+// The light of a rough reflection: directions chosen from the true lobe, looked up in the maps of screen probes. refl_blur softens
+// those maps a little, or a small bright source would fill one texel and turn into noise. It must stay a little: blurring by the
+// whole lobe leaves no noise at all, but real lobes are not round, and a plate of roughness 0.6 came out 15% too bright.
+public static const uint kMapSide = 8, kMapTexels = 64;  // of a probe's map, as in the realtime GI
+public static const float kBlur = 0.2;  // radians, the deviation of the blur. Texels are 0.44 apart, so 9 of them hold all of it
+public static const uint kTaps = 9;
+
+// How far the lobe blurs what it shows at a distance, in pixels: nothing where things touch. Reuse and filters stay well within.
+public float lobe_blur(Refl r, Pixel p, float distance)
+{
+    return 2 * p.alpha * distance / (distance + p.along) * float(r.size.y) / (2 * length(r.view.up.xyz));
+}
+
+public struct Gathered
+{
+    public float3 light;
+    public float variance;  // of the luminance
+    public float nearness;  // 1 / distance
+    public bool found;
+}
+float4 look_up(Refl r, uint probe, float3 direction)  // radiance, 1 / distance
+{
+    // One texel: the maps are smooth, and mixing four would blur once more, which brightened that plate by 4%.
+    uint2 t = min(uint2(oct_encode(direction) * kMapSide), kMapSide - 1);
+    return unpack_half4(r.blurred[probe * kMapTexels + t.y * kMapSide + t.x]);
+}
+public Gathered gather_probes(Refl r, uint2 pixel, Pixel p)
+{
+    Gathered o = {};
+    uint seed = hash(pixel.x, pixel.y), probe = kNoProbe;
+    float3 t, b;
+    basis(p.normal, t, b);
+    float3 v = normalize(float3(dot(p.view, t), dot(p.view, b), max(dot(p.view, p.normal), 1e-3)));
+    float alpha2 = p.alpha * p.alpha, g1 = smith_g1(v.z, alpha2), weight = 0, weight2 = 0, square = 0;
+    // Most of what a rough metal shows is its reflection, other rough surfaces reflect little: noise would be seen on metals.
+    const uint count = p.f0 > 0.1 ? r.probe_samples * 3 : r.probe_samples;
+    for (uint i = 0; i < count; ++i)
+    {
+        if ((i & 1) == 0) probe = gi_probe_near(r.gi, pixel, p.position, p.normal, p.along, to_unit(hash(seed, r.frame, 6 + i)));
+        if (probe == kNoProbe) continue;
+        float3 h = sample_visible_normal(v, p.alpha, points(r.frame * count + i, hash(seed, 7))), l = reflect(-v, h);
+        if (l.z <= 1e-4) continue;
+        float4 light = look_up(r, probe, t * l.x + b * l.y + p.normal * l.z);
+        if (light.w < 0) continue;  // the probe did not look there
+        float x = 1 - saturate(dot(v, h)), x2 = x * x;
+        float w = (p.f0 + (1 - p.f0) * x2 * x2 * x) * 4 * v.z * l.z * smith_v(v.z, l.z, alpha2) / g1;  // the lobe over the density
+        float y = luminance(light.rgb);
+        o.light += light.rgb * w;
+        o.nearness += light.w * w;
+        weight += w;
+        weight2 += w * w;
+        square += y * y * w;
+    }
+    if (weight <= 1e-6) return o;
+    o.found = true;
+    o.light /= weight;
+    o.nearness /= weight;
+    float y = luminance(o.light);
+    o.variance = max(square / weight - y * y, 0) * weight2 / (weight * weight);
+    return o;
+}
+
+// The trend beside the long average: a short one that notices lasting changes, as in the diffuse light, and how much single frames
+// deviate from it. That is kept as a deviation, not as a variance, which half floats could not hold beyond 256 nits.
+//
+// Takes in a frame and returns how many frames still count of a long average that was `before`: few once the short one lies
+// elsewhere by more than its noise. They stay few for a while, since the change goes on for some frames and looks like noise soon.
+// Where nothing changed in the scene nothing has to be noticed, and an average that starts over loses light of rare bright rays.
+public float follow(Refl r, inout float4 trend, float brightness, float before, float frames, float confidence)
+{
+    static const float kFast = 0.25;
+    bool relit = r.relit != 0, switched = r.relit > kStillRelit;
+    float off = brightness - trend.x, usual = trend.y;
+    trend.y = sqrt(lerp(trend.y * trend.y, off * off, max(0.04, 1 / (frames + 1)) * confidence));
+    // A single frame counts only as far as its noise explains it. Else one rare bright ray would look like a lasting change.
+    trend.x += clamp(off, -2.5 * trend.y, 2.5 * trend.y) * kFast * confidence;
+    if ((r.flags & kUnsettled) == 0) { trend.w = 0; return frames; }
+    // After a light changed, the noise from before counts. If it had been steady until then, smaller differences do too. Where lights
+    // change all the time, that would only add noise.
+    float noise = (relit ? usual : trend.y) * sqrt(kFast / (2 - kFast) + 1 / frames) * (switched ? 1.75 : 2.5) + (switched ? 0.01 : 0.03) * max(before, trend.x);
+    if (abs(trend.x - before) > noise) trend.w = max(float(r.relit), 8);
+    if (trend.w <= 0) return frames;
+    trend.w = max(trend.w - 1, 0);
+    return min(frames, relit ? 1 : 3);
+}

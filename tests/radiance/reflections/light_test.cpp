@@ -1,0 +1,152 @@
+// Analytic lights in reflections, changes of light, and light of any strength.
+#include "truth.h"
+
+using namespace test;
+namespace {
+
+RtMaterial block_of(bool metallic) {
+    return metallic ? metal(0.6f) : RtMaterial{.base_color = {0, 0, 0}, .roughness = 0.7f, .specular = 1};  // black, but for its reflection
+}
+// Only the sun shines, on a block that a metal plate shows. It comes from a little below, so it does not meet the plate.
+SceneData sunlit(float plate, bool metallic) {
+    SceneData d;
+    d.add(quad({0, 0, 0}, {1.6f, 0, 0}, {0, 0, -1.6f}), metal(plate));
+    d.add(box({-1.2f, 0.5f, -2.4f}, {1.2f, 1.9f, -2}), block_of(metallic));
+    const float down = std::sqrt(1 + 0.12f * 0.12f);
+    d.light({.type = RtLightType::directional, .direction = {0, 0.12f / down, -1 / down}, .intensity = 10000, .radius = 0.0047f});
+    return d;
+}
+SceneData lamp_room(float roughness, float candela, float albedo = 0.5f) {
+    SceneData d;
+    d.add(box({-2, 0, -2}, {2, 2.6f, 2}, true), matte(albedo));
+    d.add(quad({0, 0.05f, -0.2f}, {1.5f, 0, 0}, {0, 0, -0.9f}), metal(roughness));
+    d.light({.type = RtLightType::point, .position = {0.6f, 1.9f, -0.5f}, .intensity = candela, .radius = 0.05f});
+    return d;
+}
+constexpr Vec3 kFrom{0, 1.5f, 1.8f}, kTo{0, 0.3f, -0.5f};
+
+}  // namespace
+
+TEST_CASE("surfaces that shine in the sun do so in reflections too, once") {
+    // Roughness 0: thin bundles, for which lights are sampled. 0.34: wide ones, which read the cells; those do not know in which
+    // direction a surface reflects, so only the amount is right.
+    for (const float plate : {0.0f, 0.34f})
+        for (const bool metallic : {true, false}) {
+            Stage s(sunlit(plate, metallic), {0, 1.2f, 2.2f}, {0, 0.2f, -0.6f});
+            s.frames(80);
+            const double r = ratio(reflected(s), truth(s, 512));
+            MESSAGE("plate of roughness ", plate, " shows a ", metallic ? "metal" : "black", " block in the sun: ours / reference ", r);
+            CHECK(close(r, 1, plate == 0 ? 0.1 : 0.4));
+        }
+}
+
+TEST_CASE("the last of many lights shines in reflections like the first") {
+    std::array<double, 2> light{};
+    for (const bool last : {false, true}) {
+        SceneData d = lamp_room(0, 300, 0.05f);  // the cells of the GI know 64 lights only, so what walls send to each other must not matter
+        const RtLight lamp = d.lights[0];
+        d.lights.clear();
+        if (!last) d.light(lamp);
+        for (int i = 0; i < 99; ++i) d.light({.type = RtLightType::point, .position = {-1.5f + 0.03f * static_cast<float>(i), 1, 1.5f}, .intensity = 0.001f, .radius = 0.01f});
+        if (last) d.light(lamp);
+        Stage s(std::move(d), {0, 0.6f, 0.4f}, {0, 0, -0.4f});  // close, so that the rays' bundles are thin
+        s.frames(80);
+        light[last] = s.light().mean;
+    }
+    MESSAGE("reflected light with the lamp first ", light[0], " nits, last ", light[1]);
+    CHECK(light[1] > 0.8 * light[0]);  // the little that the walls send to each other is missing
+}
+
+TEST_CASE("the noise does not depend on how bright a scene is") {
+    for (const float roughness : {0.3f, 0.7f}) {
+        std::array<double, 2> noise{};
+        for (const bool bright : {false, true}) {
+            SceneData d;  // black pillars in front of glowing walls
+            d.add(box({-2, 0, -2}, {2, 2.6f, 2}, true), matte(0, bright ? 12000 : 12));
+            for (int i = 0; i < 7; ++i) d.add(box({-1.8f + 0.55f * static_cast<float>(i), 0, -1.9f}, {-1.55f + 0.55f * static_cast<float>(i), 2.6f, -1.7f}), matte(0));
+            d.add(quad({0, 0.05f, -0.2f}, {1.5f, 0, 0}, {0, 0, -0.9f}), metal(roughness));
+            Stage s(std::move(d), kFrom, kTo);
+            s.frames(100);
+            noise[bright] = grain(s, 32, [] {});
+        }
+        MESSAGE("roughness ", roughness, ": grain ", noise[0], " at 12 nits, ", noise[1], " at 12000");
+        CHECK(close(noise[1], noise[0], 0.1));
+    }
+}
+
+TEST_CASE("reflections follow a lamp that is switched off or on within 15 frames") {
+    // Of which the GI's cells need 8 to 12 in this room before the rays find the new light.
+    for (const float roughness : {0.0f, 0.2f, 0.4f, 0.7f}) {
+        double lit = 0;
+        for (const bool on : {false, true}) {  // off first, which also tells how much light there is
+            Stage s(lamp_room(roughness, on ? 0 : 500), kFrom, kTo);
+            s.frames(100);
+            if (!on) lit = s.light().mean;
+            s.data.lights[0].intensity = on ? 500 : 0;
+            int tenth = 0;
+            for (int frame = 1; frame <= 90 && tenth == 0; ++frame) {
+                s.frames(1);
+                if (std::fabs(s.light().mean - (on ? lit : 0)) < 0.1 * lit) tenth = frame;
+            }
+            MESSAGE("roughness ", roughness, ", switched ", std::string(on ? "on" : "off"), ": 90% of the change after ", tenth, " frames");
+            CHECK(tenth > 0);
+            CHECK(tenth <= 15);
+        }
+    }
+}
+
+TEST_CASE("light that changes a little in every frame does not make reflections noisy") {
+    for (const float roughness : {0.3f, 0.7f}) {
+        Stage s(lamp_room(roughness, 500), kFrom, kTo);
+        s.frames(100);
+        const double still = grain(s, 32, [] {});
+        const double changing = grain(s, 32, [&] { s.data.lights[0].intensity *= 1.001f; });
+        MESSAGE("roughness ", roughness, ": grain ", still, " under a steady lamp, ", changing, " under one that gets 0.1% brighter per frame");
+        CHECK(changing < 1.3 * still);
+    }
+}
+
+TEST_CASE("light that no cell knows yet does not enter the averages as black") {
+    // Two closed rooms. After the cut the reflections run for 4 frames without the GI, so their rays find no light.
+    for (const float roughness : {0.2f, 0.4f}) {
+        std::array<double, 2> light{};
+        for (const bool blind : {false, true}) {
+            SceneData d;
+            for (const float x : {0.0f, 30.0f}) {
+                d.add(box({x - 2, 0, -2}, {x + 2, 2.6f, 2}, true), matte(0.3f));
+                d.add(quad({x, 0.05f, -0.2f}, {1.5f, 0, 0}, {0, 0, -0.9f}), metal(roughness));
+                d.light({.type = RtLightType::point, .position = {x + 0.6f, 1.9f, -0.5f}, .intensity = 500, .radius = 0.05f});
+            }
+            Stage s(std::move(d), kFrom, kTo);
+            s.frames(60);
+            s.eye = lab::look({kFrom.x + 30, kFrom.y, kFrom.z}, {kTo.x + 30, kTo.y, kTo.z}, Stage::kFovY, static_cast<float>(s.width) / static_cast<float>(s.height));
+            if (blind) s.frames(4, true, false);
+            s.frames(9, !blind);
+            light[blind] = s.light().mean;
+        }
+        MESSAGE("roughness ", roughness, ": light 9 frames after the cut ", light[0], " nits, and ", light[1], " if there was none for 4 frames before");
+        CHECK(light[1] / light[0] > 0.97);
+    }
+}
+
+TEST_CASE("far from the origin of the world reflections look the same") {
+    // Rounding there must not look like motion, in which the history is held to noisy values and loses light of rare bright rays.
+    // Rays that aim at the lamp would find it always, so they are off.
+    std::array<double, 2> light{};
+    for (const bool far : {false, true}) {
+        const float away = far ? 1500 : 0;
+        const auto put = [&](Mesh m) {
+            for (Vec3& p : m.positions) p = {p.x + away, p.y, p.z + away};
+            return m;
+        };
+        SceneData d;
+        d.add(put(box({-2, 0, -2}, {2, 2.6f, 2}, true)), matte(0.1f));
+        d.add(put(quad({0, 1.6f, -1.95f}, {0.06f, 0, 0}, {0, 0.06f, 0})), matte(0, 16000));
+        d.add(put(quad({0, 0.05f, -0.2f}, {1.5f, 0, 0}, {0, 0, -0.9f})), metal(0.3f));
+        Stage s(std::move(d), {kFrom.x + away, kFrom.y, kFrom.z + away}, {kTo.x + away, kTo.y, kTo.z + away}, {.emissive_rays = false}, 1280, 768);
+        s.frames(80);
+        for (int i = 0; i < 12; ++i) s.frames(8), light[far] += s.light().mean / 12;
+    }
+    MESSAGE("light at the origin ", light[0], " nits, 2 km away ", light[1]);
+    CHECK(close(light[1], light[0], 0.04));
+}
