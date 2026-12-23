@@ -228,6 +228,28 @@ overhead: 100,000 there are 121,920 above the air, and white sunlight from overh
   paper. Our sky, with the sun in its true colour, is within 0.0072 of that curve in y, the spectral calculation within 0.0071
   [computed, 20 directions].
 
+**How bright a picture is shown** [M, beside Unreal 5.8.4 with hardware Lumen, session of 2026-12-23; radiance, 1920 x 1080 internal and
+output in both]. Stops against Unreal, from the pictures as the screen shows them, so both tone curves are part of it. "Before" is
+1280 x 720.
+
+| | new project before | now | village by day before | now |
+|---|---|---|---|---|
+| ground in the sun | -0.55 | -0.03 | -0.51 | -0.17 |
+| sky, 20 and 14 degrees up | -0.52 | +0.06 | -0.47 | -0.01 |
+| sky, 10 degrees up | -0.68 | -0.20 | -0.57 | -0.16 |
+| sky, 2 and 4 degrees up | -0.69 | -0.32 | -0.64 | -0.30 |
+| ground in shadow | +0.22 | +0.98 | -0.01 | +0.66 |
+
+- **Unreal's rule** as documented (mean of the picture in stops, without the darkest and brightest 10 %) explains the exposure it chose in
+  four pictures if grey comes out 0.61 to 0.73 stops above ours. Taking out a quarter of the albedo and 0.48 stops fits the same four to 0.11.
+- **Where it was not fitted**: a very dark, a white and a black room, snow in the sun, a view with much sky and one with none, the
+  village by day and at night, in both modes. All within half a stop of the former rule or Unreal's; the black room is the
+  furthest, 0.48 brighter than before. Three slow pans have no step larger than the former rule had, or Unreal's.
+- **Exposure is set by the sunlit ground and the sky.** Shadow is a difference of its own, which exposure cannot remove: on open ground it
+  has 0.098 of the direct sun's light in Unreal and 0.211 in ours (linear, village), 1.11 stops. Unreal's air holds 13 times less haze
+  than ours, which explains 0.73 of them [computed: its air should give 0.130, ours 0.215]. For the other 0.39, its sky light brings about
+  a quarter less than its own sky should; the cause is not known, and that is not copied.
+
 ## 6.4 Plan for clouds and environment maps (nothing built yet)
 
 Costs of others, how clouds enter the light, and what is built first: [clouds.md](clouds.md). It changes the order below: a spike of the

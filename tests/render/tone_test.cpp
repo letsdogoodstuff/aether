@@ -198,8 +198,9 @@ TEST_CASE("without any settings a grey card looks the same by day and in a room,
     };
     const double usual = card(-1), day = card(100000), room = card(150), street = card(10), moon = card(0.25f), stars = card(0.001f);
     CHECK(usual == day);  // the sun as it comes
-    CHECK(std::fabs(day - 141) <= 12);
-    CHECK(std::fabs(room - day) <= 3);
+    CHECK(std::fabs(day - 165) <= 12);  // 0.48 stops above middle grey, which is 141
+    CHECK(room <= day + 1);
+    CHECK(room > day - 8);  // 100 lux on the card: a tenth of a stop darker
     CHECK(street < day - 12);
     CHECK(street > 80);
     CHECK(moon < street - 20);
@@ -226,10 +227,10 @@ TEST_CASE("white rooms are bright, dark ones dark, and a lamp in the dark looks 
         }, {160, 90})[1];
     };
     const int white = ground(0.8), grey = ground(0.18), black = ground(0.04);
-    CHECK(std::abs(grey - 142) <= 6);
-    CHECK(white > grey + 30);
+    CHECK(std::abs(grey - 165) <= 6);
+    CHECK(white > grey + 12);
     CHECK(white < 215);  // room for shape
-    CHECK(black < grey - 30);
+    CHECK(black < grey - 15);
     CHECK(black > 50);
     const auto lamp = [&](const char* color) {
         return seen([&](Stage& s) {
@@ -240,6 +241,38 @@ TEST_CASE("white rooms are bright, dark ones dark, and a lamp in the dark looks 
     const auto blue = lamp("[0.05,0.5,1]");
     CHECK(blue[2] > 235);
     CHECK(blue[0] < blue[2] - 40);  // and still blue
+}
+
+TEST_CASE("automatic exposure of an even picture stays near or between two rules, and has no step where night begins") {
+    // Ground straight below the camera under a uniform sky.
+    const auto ev = [](double albedo, double nits) {
+        Stage s;
+        s.add({{"SkyLight", std::format(R"({{"nits":{}}})", nits)}});
+        s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[100,1,100]})"}, {"Material", std::format(R"({{"base_color":[{0},{0},{0}],"roughness":1}})", albedo)}});
+        return static_cast<double>(draw(s.extract(), look({0, 2, 0.01f}, {0, 0, 0}), {Buffer::final}, [](auto& q) { q.width = 128; q.height = 72; q.ev100 = {}; }).ev100);
+    };
+    const double grey = ev(0.18, 1000);
+    double darker = -10;
+    for (const double albedo : {0.04, 0.06, 0.1, 0.18, 0.4, 0.8, 0.9}) {
+        // Stops above middle grey at which the ground is shown. Half-way between light and picture was our rule before; the picture
+        // alone, 0.68 stops brighter, is what Unreal's default pictures follow (docs/research/default-look.md).
+        const double stops = std::log2(albedo / 0.18), shown = stops - (ev(albedo, 1000) - grey) + 0.48;
+        MESSAGE("albedo ", albedo, " is shown ", shown, " stops above middle grey; half-way ", stops / 2, ", the picture alone 0.68");
+        // Black ground in daylight may lie between the two, 0.7 from the nearer one: they are 1.76 stops apart at albedo 0.04, so
+        // nothing between them is within half a stop of both. A known limit, see docs/architecture/overview.md.
+        if (albedo < 0.1) { CHECK(shown > stops / 2); CHECK(shown < 0.68); }
+        else CHECK(std::min(std::fabs(shown - stops / 2), std::fabs(shown - 0.68)) <= 0.5);
+        CHECK(shown > darker);  // what is brighter looks brighter
+        darker = shown;
+    }
+    double last = ev(0.18, 80);
+    for (double nits = 80 / std::exp2(0.125); nits > 10; nits /= std::exp2(0.125)) {
+        const double now = ev(0.18, nits);
+        CAPTURE(nits);
+        CHECK((last - now) / 0.125 > 0.65);
+        CHECK((last - now) / 0.125 < 1.05);
+        last = now;
+    }
 }
 
 TEST_CASE("a camera keeps its own exposure only if it is told to") {

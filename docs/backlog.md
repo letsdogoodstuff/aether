@@ -158,6 +158,10 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [ ] Sky with the sun between 0 and 10 degrees: at most 15 % error against the photon simulation (now 28 to 53 % at 2 degrees)
 - [ ] A new project beside Unreal's (pictures of 2026-12-23): theirs has clouds and a tiled floor, ours looks bare. First a tiled
       floor in `scene.new` (own design, 1 m tiles, no shimmer far away), then clouds as the first item after the gate
+- [ ] Shadows by day are 0.7 to 1.0 stops brighter than Unreal's on the screen, 1.1 in linear light. Two thirds of it is our hazier air,
+      which `SkyLight.visual_range` will set; the rest is light that Unreal's sky light loses and stays (`default-look.md`, 6.3)
+- [ ] No work now: bounced sunlight in the evening is too weak on the upright surfaces of the village's colonnade, 0.67 of our path
+      tracer's (radiance, 640x360, 128 frames against 1,024 samples, sun low). It is about 1 % of the light there; all light together is right to 2 %
 - [ ] After the Stage 3 gate, in this order: a thin high cloud layer, environment maps, a spike for volumetric clouds that stops above
       1 ms (`default-look.md`, 6.4); an own upscaler that keeps thin lines, as the path for systems without MetalFX
 

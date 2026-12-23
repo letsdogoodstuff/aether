@@ -28,9 +28,10 @@ struct Params
 ParameterBlock<Params> params;
 
 // The brightness of what light falls on, and that of light sources, each the mean of its pixels in a cell. The first counts
-// half-way between a hand-held meter, which measures the light itself, and a camera's, which measures the picture: white
-// rooms come out bright and dark ones dark, but neither so far that shape is lost. A clear sky is about as bright as a
-// surface of albedo 0.2 below it. The CPU sorts the cells, so no atomics are needed.
+// mostly as a camera's meter does, which measures the picture, and to a quarter as a hand-held one, which measures the light
+// itself: so white rooms still come out brighter than dark ones. A clear sky is about as bright as a surface of albedo 0.2
+// below it. The CPU sorts the cells, so no atomics are needed.
+static const float kOfTheLight = 0.25;  // 0: a camera's meter, 1: a hand-held one
 public static const uint2 kGrid = uint2(64, 36);
 [shader("compute")][numthreads(8, 4, 1)]
 void measure(uint3 id : SV_DispatchThreadID)
@@ -54,7 +55,7 @@ void measure(uint3 id : SV_DispatchThreadID)
         }
         if (near > reflected) continue;
         float reflects = params.depth.Load(int3(at, 0)) > 0 ? clamp(luminance(params.albedo.Load(int3(at, 0)).rgb), 0.04, 0.9) : 0.2;
-        lit += reflected * sqrt(0.18 / reflects);
+        lit += reflected * pow(0.18 / reflects, kOfTheLight);
         ++lit_pixels;
     }
     params.target.Store(id.xy, float4(lit / max(lit_pixels, 1), sources / max(source_pixels, 1), 0, 0) * params.to_nits);

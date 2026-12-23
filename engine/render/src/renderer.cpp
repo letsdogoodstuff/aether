@@ -57,9 +57,10 @@ constexpr float kMetalFxCounts = 8;
 constexpr std::uint32_t kFades = 4;  // pictures over which it goes back to MetalFX, which is softer
 constexpr std::uint32_t kSteady = 8;  // pictures of one size before a scaler is made for it
 constexpr std::uint32_t kWarms = 16;  // pictures that MetalFX gathers unseen if it joins a view that is already shown
-// EV100 that metering may choose. Below the light of a dim room (about 70 lux) it follows only in part, so that
-// night looks darker than day: a lamplit street by about a stop, moonlight by two and a half, and starlight is black.
-constexpr float kDarkest = -6, kBrightest = 18, kEvening = 4, kFollowsNight = 0.7f, kLampStops = 3;
+// What metering chooses from the light it finds; docs/architecture/overview.md has the reason for each number. A grey card in
+// that light is shown kBrighter stops above middle grey. Below kEvening, a dim room of about 145 lux, exposure follows only in
+// part, so that night looks darker than day: a lamplit street by a stop, moonlight by three, and starlight is black.
+constexpr float kDarkest = -6, kBrightest = 18, kBrighter = 0.48f, kEvening = 4.78f, kFollowsNight = 0.7f, kLampStops = 3;
 constexpr std::uint32_t kAttributeFloats = 9;
 
 // Returns the error of a failed Result, or names its value.
@@ -112,8 +113,8 @@ std::string_view to_string(Shadows s) {
 std::string_view to_string(Upscaler u) { return u == Upscaler::metalfx ? "metalfx" : u == Upscaler::own ? "own" : "none"; }
 std::string_view to_string(ToneCurve c) { return c == ToneCurve::linear ? "linear" : "filmic"; }
 
-// How many stops darker than by day a grey card is meant to look at what automatic exposure chose.
-static float night(float ev100) { return std::max(kEvening - ev100, 0.0f) * (1 / kFollowsNight - 1); }
+// How many stops above middle grey a grey card is meant to be at what automatic exposure chose.
+static float meant(float ev100) { return kBrighter - std::max(kEvening - ev100, 0.0f) * (1 / kFollowsNight - 1); }
 
 Extent drawn_size(const Settings& settings, Extent output) {
     const float scale = std::clamp(settings.resolution_scale, 0.5f, 1.0f);
@@ -1315,7 +1316,7 @@ struct Renderer::Impl {
         return out;
     }
 
-    // The EV100 at which a grey card in the typical light of the image becomes middle grey, or in the dark a darker one.
+    // The EV100 at which a grey card in the typical light of the image becomes a little brighter than middle grey, or in the dark darker.
     // Light sources do not count, unless there is nothing else to see: then they become as bright as a lamp should look.
     Result<std::optional<float>> read_ev100(const Readback& grid) {
         AETHER_TRY(bytes, read(grid));
@@ -1335,7 +1336,7 @@ struct Renderer::Impl {
             return static_cast<float>(sum / static_cast<double>(last - first) - std::log2(0.18 * 1.2));
         };
         const float enough = std::min(static_cast<float>(lit.size()) / (0.05f * kGridWidth * kGridHeight), 1.0f);  // to go by
-        float ev100 = lit.empty() ? 0 : exposes(lit);
+        float ev100 = lit.empty() ? 0 : exposes(lit) - kBrighter;
         if (enough < 1 && !sources.empty()) ev100 = std::lerp(exposes(sources) - kLampStops, ev100, enough);
         ev100 = std::clamp(ev100, kDarkest, kBrightest);
         return std::optional<float>(ev100 < kEvening ? kEvening + (ev100 - kEvening) * kFollowsNight : ev100);
@@ -1618,7 +1619,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         next.to(list, Use::compute_read);
     }
     record_measure(list, *picture, shown, exposure);
-    record_display(list, request.settings, *picture, exposure, compensation - (request.ev100 ? 0 : night(*live.ev100)));
+    record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : meant(*live.ev100)));
     if (back) {
         const auto pass = list.pass("window");
         targets.display.to(list, Use::fragment_read);
@@ -1831,7 +1832,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
             record_upscale(list, frame, larger[1 - index % 2], picture, index > 0, true, 1, 0);
         }
         record_measure(list, picture, shown, frame.exposure);
-        record_display(list, request.settings, picture, frame.exposure, compensation - (request.ev100 && !request.metered ? 0 : night(ev100 + compensation)));
+        record_display(list, request.settings, picture, frame.exposure, compensation + (request.ev100 && !request.metered ? 0 : meant(ev100 + compensation)));
         if (index + 1 == request.frames) {
             AETHER_TRY(g, record_readback(list, targets.grid, kGridWidth, kGridHeight));
             grid = std::move(g);

@@ -119,7 +119,7 @@ struct RenderResult {
     std::uint32_t frames = 0;
     std::uint32_t frames_before = 0;       // radiance: drawn first and not averaged, while light spreads
     float ev100 = 0;                       // used, including compensation
-    // What automatic exposure would use: half-way between the light and the picture, so that white rooms are bright, and dark scenes a little dark. Empty for a black image.
+    // What automatic exposure would use: it meters the picture and to a quarter the light, so that white rooms are brighter than dark ones, and shows night darker than day. Empty for a black image.
     std::optional<float> measured_ev100;
     std::vector<PassTime> passes;
     double gpu_ms = 0;  // one frame alone on the GPU, until its last pass ends, median
