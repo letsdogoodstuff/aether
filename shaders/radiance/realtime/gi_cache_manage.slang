@@ -55,15 +55,16 @@ void divide()
     for (int wait = int(kHistogramSize) - 1; wait >= 0; --wait)
     {
         uint count = cache.counters[kHistogram + wait];
-        if (count > room)
+        if (count > room || wait == 0)
         {
             threshold = uint(wait);
-            chance = float(room) / float(count);
+            if (count > room) chance = float(room) / float(count);
             break;
         }
         room -= count;
     }
     cache.counters[kThreshold] = threshold;
+    cache.counters[kAbove] = params.budget - room;
     cache.counters[kChance] = uint(min(chance, 0.99999994) * 4294967296.0);
     cache.counters[kListArgs] = (cache.counters[kCountWaiting] + 63) / 64;
     cache.counters[kListArgs + 1] = 1;
@@ -77,9 +78,12 @@ void choose(uint i : SV_DispatchThreadID)
     if (i >= cache.counters[kCountWaiting]) return;
     uint2 cell = params.waiting[i];
     uint threshold = cache.counters[kThreshold];
-    if (cell.y < threshold || (cell.y == threshold && hash(cell.x, cache.frame) > cache.counters[kChance])) return;
+    bool drawn = cell.y == threshold;
+    if (cell.y < threshold || (drawn && hash(cell.x, cache.frame) > cache.counters[kChance])) return;
+    // The draw may bring a few too many. They must not take the place of a cell that waited longer, such as a new one.
     uint at;
-    InterlockedAdd(cache.counters[kCountChosen], 1, at);
+    InterlockedAdd(cache.counters[drawn ? kCountDrawn : kCountChosen], 1, at);
+    if (drawn) at += cache.counters[kAbove];
     if (at < params.budget) params.chosen[at] = cell.x;
 }
 
@@ -87,7 +91,7 @@ void choose(uint i : SV_DispatchThreadID)
 void finish()
 {
     Cache cache = params.cache;
-    uint count = min(cache.counters[kCountChosen], params.budget);
+    uint count = min(cache.counters[kAbove] + cache.counters[kCountDrawn], params.budget);
     cache.counters[kCountChosen] = count;
     cache.counters[kLightArgs] = (count + 63) / 64;
     cache.counters[kLightArgs + 1] = 1;

@@ -265,6 +265,36 @@ TEST_CASE("the budget is never exceeded and nobody waits longer than necessary")
     for (const uint4& r : table.over("look", seen)) CHECK(r[1] == 1);
 }
 
+TEST_CASE("a new cell is lit at once, however many others wait") {
+    // The others are drawn by lot, in some frames a few more than there is room for.
+    constexpr std::uint32_t kBudget = 1024, kNewPerFrame = 32, kFrames = 60;
+    Table table(32768, kBudget);
+    const auto seen = floor_points(1 << 15, 3.5f);  // 56 x 56 cells
+    std::uint32_t late = 0, idle = 0;
+    for (table.frame = 1; table.frame <= kFrames; ++table.frame) {
+        table.over("touch", seen);
+        std::vector<Point> fresh(kNewPerFrame);
+        for (std::uint32_t i = 0; i < kNewPerFrame; ++i) {
+            const std::uint32_t cell = table.frame * kNewPerFrame + i;
+            fresh[i] = {{(static_cast<float>(cell % 57) - 28) * 0.125f + 0.06f, 3, (static_cast<float>(cell / 57) - 28) * 0.125f + 0.06f, 0}, {0, 1, 0, 0}};
+        }
+        const auto cells_now = table.over("touch", fresh);
+        table.manage();
+        const auto list = mapped<std::uint32_t>(table.chosen_list);
+        const std::set<std::uint32_t> lit(list.begin(), list.begin() + table.count(chosen));
+        CHECK(lit.size() == table.count(chosen));
+        CHECK(table.count(chosen) <= kBudget);
+        if (table.frame > 5) {  // the floor itself is no longer new
+            for (const uint4& r : cells_now) late += !lit.contains(r[0]);
+            idle += kBudget - table.count(chosen);
+        }
+        table.over("lit", seen);
+    }
+    MESSAGE("new cells that had to wait: ", late, " of ", (kFrames - 5) * kNewPerFrame, "; places left empty per frame ", static_cast<double>(idle) / (kFrames - 5));
+    CHECK(late == 0);
+    CHECK(idle < (kFrames - 5) * kBudget / 20);
+}
+
 TEST_CASE("every hit of a frame has the same chance to become the cell's sample") {
     Table table(2048);
     // Sorted from one side of the cell to the other, as rays are that run in the order of the image.
