@@ -222,6 +222,21 @@ ReSTIR, 2020) and lamps found through a clustered grid. 5 Jolt, ozz, TypeScript 
 all shaders compile for the first and the last, see "Other backends" in `rhi.md`; first step there: let DXC compile the HLSL, on Linux
 or Windows. Detailed when the previous stage closes.
 
+**What the first scene of the user's game showed** (its vault, 1920x1080 native, M4, built from 2bf83fc, 2026-12-23): radiance mode 34.1 FPS
+when recorded, 1 % low 22.2, GPU median 25.4 ms; fast mode 53.0 FPS, GPU 13.9 ms. Missing, the most disturbing first: 60 FPS with seven
+lamps that throw shadows (direct light 7.3 ms); grain round the torches while the camera moves; figures that move; flames and lamps that
+flicker, and embers; fog in a bounded volume; a colour variation per copy of a mesh (106 objects use one, so walls repeat).
+
+**Test of the goal "made for AI"** (after scripts and animation): an AI that has never seen this repository gets the engine's MCP server
+and one order, to build a small dungeon game. What it gets stuck on is the next list of work.
+
+**Learning from Godot** (the user's idea, 2026-12-23; its code is MIT, https://github.com/godotengine/godot/blob/master/LICENSE.txt). Before
+each of these areas is built, one look at how Godot does it: menus and text (layout by anchors and containers, right-to-left text), 2D
+(tile maps, sprite animation, drawing order), sound buses, navigation, export and packaging per system, gamepads, known faults of
+Windows drivers. What we take, in this order: the open library it uses for the job, if there is one (its list:
+`thirdparty/README.md`); its closed bug reports as a list of cases for our tests; its design; its code only where a piece stands alone, with
+the notice in `dependencies.md`. Not the lighting, and not its object system, on which most of its code rests.
+
 **2D games** (wanted by the user for later, 2026-12-23). There today: an orthographic camera, fast mode only, since radiance mode
 refuses one; textured planes with alpha cut-out. Missing: sprites and sprite sheets with animation, drawing order by layer,
 surfaces without lighting (`unlit` is imported from glTF but not drawn so), tile maps, pixel-exact scaling, physics in a
