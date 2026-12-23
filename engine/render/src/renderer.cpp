@@ -34,7 +34,7 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(Buffer::count)> 
 constexpr std::uint32_t kGridWidth = 64, kGridHeight = 36;  // of display.slang
 constexpr std::uint32_t kAirSide = 32, kAirSlices = 16;     // of air.slang
 constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
-constexpr std::uint32_t kFirstOpennessTurns = 48;  // when nothing is known yet
+constexpr std::uint32_t kFirstOpennessTurns = 16;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
 // After a change the light in the picture needs some frames to spread (GI, or the estimate of how open places are), and a
 // plain average would keep that for good. So for `spreads` frames the newest counts more: as much as while something
@@ -1067,14 +1067,14 @@ struct Renderer::Impl {
     Result<void> record_openness(CommandList& list, const gpu::Frame& frame) {
         const auto pass = list.pass("sky visibility");
         if (!openness_cells) {
-            AETHER_TRY(made, device.create_buffer({.size = std::uint64_t{kOpennessCells} * 16, .label = "openness"}));
+            AETHER_TRY(made, device.create_buffer({.size = std::uint64_t{kOpennessCells} * 20, .label = "openness"}));
             openness_cells = std::move(made);
             openness_unknown = true;
         }
         std::uint32_t turns = 1;
         if (std::exchange(openness_unknown, false)) {
             list.barrier(Use::compute_read | Use::compute_write, Use::copy_write);
-            list.fill_buffer(openness_cells, 0, std::uint64_t{kOpennessCells} * 16, 0);
+            list.fill_buffer(openness_cells, 0, std::uint64_t{kOpennessCells} * 20, 0);
             list.barrier(Use::copy_write, Use::compute_write);
             openness_turn = 0;
             turns = kFirstOpennessTurns;

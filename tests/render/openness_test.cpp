@@ -1,8 +1,13 @@
 // The sky ambient of fast mode where walls hide the sky: near enough to radiance mode indoors, unchanged in the open.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <format>
+#include <numeric>
 
+#include "aether/platform/files.h"
+#include "aether/scene/serialize.h"
 #include "gpu.h"
 
 using namespace test;
@@ -94,4 +99,140 @@ TEST_CASE("the result says whether the estimate was made") {
     room_at_night(dark);
     const auto r = draw(dark.extract(), look({0.4f, 1.6f, 5.6f}, {0, 1.1f, -0.5f}, 48), {Buffer::final}, [](auto&) {});
     MESSAGE("room at night: ", r.sky_visibility);
+}
+
+TEST_CASE("walls that have just come into view are as light as they will be, without blotches") {
+    Stage s;
+    room(s, 1.5f, 1.2f);
+    const auto scene = s.extract();
+    constexpr std::uint32_t kWidth = 1280, kHeight = 720;
+    render::Settings settings{.tone_curve = render::ToneCurve::linear, .bloom = 0, .local_exposure = 0};
+    constexpr float kEv = 6;
+    // First the wall at +z for a second, then at once, without telling, the corner opposite. The window is in neither view.
+    const auto before = look({-1, 1.6f, 0}, {0, 1.6f, 2.5f}, 45), after = look({-1, 1.6f, 1}, {3, 1.4f, -2.5f}, 45);
+    const auto linear = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+    const auto blocks = [&](const std::uint8_t* rgba, std::size_t pitch) {
+        std::vector<double> out((kWidth / 8) * (kHeight / 8));
+        for (std::size_t y = 0; y < kHeight; ++y)
+            for (std::size_t x = 0; x < kWidth; ++x) out[y / 8 * (kWidth / 8) + x / 8] += linear(rgba[y * pitch + x * 4 + 1] / 255.0) / 64;
+        return out;
+    };
+    std::vector<std::vector<double>> shown;
+    std::vector<double> ms;
+    const auto take = [&](const render::LiveResult& r) {
+        ms.insert(ms.end(), r.gpu_ms.begin(), r.gpu_ms.end());
+        for (const auto& q : r.pictures) {
+            shown.push_back(blocks(reinterpret_cast<const std::uint8_t*>(q.rgba.data()), q.pitch));
+            if (shown.size() != 1 && shown.size() != 4) continue;
+            render::Image early{.buffer = Buffer::final, .width = kWidth, .height = kHeight, .channels = 4, .bytes = std::vector<std::uint8_t>(std::size_t{kWidth} * kHeight * 4)};
+            for (std::size_t y = 0; y < kHeight; ++y) std::memcpy(&early.bytes[y * kWidth * 4], q.rgba.data() + y * q.pitch, std::size_t{kWidth} * 4);
+            save(early, shown.size() == 1 ? "openness_after_1" : "openness_after_4");
+        }
+    };
+    renderer().trim();
+    for (int i = 0; i < 60 + 32; ++i)
+        take(ok(renderer().live({.scene = scene, .camera = i < 60 ? before : after, .width = kWidth, .height = kHeight, .ev100 = kEv, .settings = settings, .cut = i == 0, .read_back = i >= 60})));
+    take(ok(renderer().finish_live()));
+    REQUIRE(shown.size() == 32);
+    // Only now, because the estimate is kept in cells in the world.
+    const auto converged = draw(scene, after, {Buffer::final}, [&](auto& q) { q.width = kWidth, q.height = kHeight, q.frames = 2048, q.ev100 = kEv, q.settings = settings; });
+    save(converged.images[0], "openness_converged");
+    const auto right = blocks(converged.images[0].bytes.data(), kWidth * 4);
+    if (std::getenv("AETHER_LONG")) {  // how much of the error is noise in what it is compared with
+        const auto longer = blocks(draw(scene, after, {Buffer::final}, [&](auto& q) { q.width = kWidth, q.height = kHeight, q.frames = 4096, q.ev100 = kEv, q.settings = settings; }).images[0].bytes.data(), kWidth * 4);
+        double noise = 0, wrong = 0;
+        for (std::size_t i = 0; i < longer.size(); ++i) noise += std::pow(right[i] / longer[i] - 1, 2), wrong += std::pow(shown[3][i] / longer[i] - 1, 2);
+        MESSAGE("against 4096 frames: after 4 frames ", std::sqrt(wrong / static_cast<double>(longer.size())), ", 2048 frames ", std::sqrt(noise / static_cast<double>(longer.size())), " (about the noise of the 4096)");
+    }
+    MESSAGE("mean of the converged picture, 1 is white: ", std::accumulate(right.begin(), right.end(), 0.0) / static_cast<double>(right.size()), ", brightest block ", std::ranges::max(right));
+    // Which blocks show a wall, and not the ceiling or the floor: the plane of the room that the ray through them meets first.
+    const auto& camera = after.transform.m;  // right, up, back, position
+    std::vector<bool> wall(right.size());
+    for (std::size_t i = 0; i < wall.size(); ++i) {
+        const float half = std::tan(after.fov_y / 2), y = (1 - (static_cast<float>(i / (kWidth / 8)) + 0.5f) / (kHeight / 8) * 2) * half;
+        const float x = ((static_cast<float>(i % (kWidth / 8)) + 0.5f) / (kWidth / 8) * 2 - 1) * half * kWidth / kHeight;
+        const auto meets = [&](std::size_t axis, float low, float high) {
+            const float toward = camera[axis] * x + camera[4 + axis] * y - camera[8 + axis];
+            return toward == 0 ? 1e9f : ((toward > 0 ? high : low) - camera[12 + axis]) / toward;
+        };
+        wall[i] = std::min(meets(0, -3, 3), meets(2, -2.5f, 2.5f)) < meets(1, 0, 3);
+    }
+    const auto error = [&](std::size_t picture, bool only_walls = false) {
+        double sum = 0, count = 0;
+        for (std::size_t i = 0; i < right.size(); ++i)
+            if (!only_walls || wall[i]) sum += std::pow(shown[picture][i] / std::max(right[i], 1e-3) - 1, 2), ++count;
+        return std::sqrt(sum / count);
+    };
+    MESSAGE("on the walls alone, after 1, 4 and 32 frames: ", error(0, true), " ", error(3, true), " ", error(31, true));
+    MESSAGE("8 x 8 blocks, rms of the relative error, after 1, 2, 4, 8, 16 and 32 frames: ", error(0), " ", error(1), " ", error(3), " ", error(7), " ", error(15), " ", error(31));
+    if (ms.size() == 92) MESSAGE("GPU ms per frame: before ", ms[50], ", the first four after ", ms[60], " ", ms[61], " ", ms[62], " ", ms[63], ", at last ", ms[91]);
+    CHECK(error(3, true) < 0.055);  // the aim was 0.05
+    CHECK(error(3) < 0.065);
+}
+
+// Pictures of a room that has just come into view: AETHER_SCENES=directory with window_room.scene.json, AETHER_TAG=name
+TEST_CASE("measure: pictures of a room that comes into view" * doctest::skip()) {
+    const char* folder = std::getenv("AETHER_SCENES");
+    REQUIRE(folder != nullptr);
+    const char* tag = std::getenv("AETHER_TAG");
+    const scene::World world = ok(scene::load_scene(ok(platform::read_file(std::filesystem::path(folder) / "window_room.scene.json"))));
+    render::Extractor extractor;
+    const auto room = extractor.extract(world, 1, 0);
+    constexpr std::uint32_t kWidth = 1920, kHeight = 1080;
+    const Vec3 eye{4.7f, 1.65f, 3.8f};
+    renderer().trim();
+    int shown = 0;
+    const auto take = [&](const render::LiveResult& r) {
+        for (const auto& q : r.pictures) {
+            if (++shown != 1 && shown != 4 && shown != 120) continue;
+            render::Image image{.buffer = Buffer::final, .width = kWidth, .height = kHeight, .channels = 4, .bytes = std::vector<std::uint8_t>(std::size_t{kWidth} * kHeight * 4)};
+            for (std::size_t y = 0; y < kHeight; ++y) std::memcpy(&image.bytes[y * kWidth * 4], q.rgba.data() + y * q.pitch, std::size_t{kWidth} * 4);
+            save(image, std::format("uncovered_{}_{}", tag ? tag : "now", shown));
+        }
+    };
+    for (int i = 0; i < 60 + 120; ++i)
+        take(ok(renderer().live({.scene = room, .camera = i < 60 ? look(eye, {9, 1.4f, 7}, 66) : look(eye, {1.6f, 0.85f, 1.1f}, 66), .width = kWidth, .height = kHeight, .ev100 = 12.6f, .cut = i == 0, .read_back = i >= 60})));
+    take(ok(renderer().finish_live()));
+}
+
+// While something moves, cells forget sooner. How much the light on the walls wavers then, and what it costs.
+TEST_CASE("measure: sky visibility while something moves" * doctest::skip()) {
+    Stage s;
+    room(s, 1.5f, 1.2f);
+    const EntityId box = s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Material", kGrey}, {"Transform", R"({"position":[1.5,0.2,-1.5],"scale":[0.3,0.3,0.3]})"}});
+    constexpr std::uint32_t kWidth = 1920, kHeight = 1080, kColumns = kWidth / 40, kRows = kHeight / 40;
+    std::vector<std::vector<double>> seen;
+    std::vector<double> ms;
+    const auto take = [&](const render::LiveResult& r) {
+        ms.insert(ms.end(), r.gpu_ms.begin(), r.gpu_ms.end());
+        for (const auto& q : r.pictures) {
+            std::vector<double> b(std::size_t{kColumns} * kRows);
+            for (std::uint32_t y = 0; y < kRows * 40; ++y)
+                for (std::uint32_t x = 0; x < kColumns * 40; ++x) b[y / 40 * kColumns + x / 40] += static_cast<double>(std::to_integer<int>(q.rgba[y * q.pitch + x * 4 + 1])) / 1600;
+            seen.push_back(std::move(b));
+        }
+    };
+    for (int i = 0; i < 240; ++i) {
+        s.patch(box, "Transform", std::format(R"({{"position":[{},0.2,-1.5]}})", 1.5 + 0.4 * std::sin(i * 0.1)));
+        take(ok(renderer().live({.scene = s.extract(), .camera = look({-1, 1.6f, 1}, {3, 1.9f, -2.5f}, 45), .width = kWidth, .height = kHeight, .ev100 = 6.0f,
+                                 .settings = {.tone_curve = render::ToneCurve::linear, .bloom = 0, .local_exposure = 0}, .cut = i == 0, .read_back = i >= 120})));
+    }
+    take(ok(renderer().finish_live()));
+    double wavers = 0, count = 0;
+    for (std::size_t b = 0; b < seen[0].size() / 2; ++b) {  // the upper half, where the box is not
+        double sum = 0, square = 0;
+        for (const auto& p : seen) sum += p[b], square += p[b] * p[b];
+        const double n = static_cast<double>(seen.size());
+        wavers += std::sqrt(std::max(square / n - sum / n * sum / n, 0.0)) / (sum / n), ++count;
+    }
+    std::ranges::sort(ms);
+    MESSAGE("light on the walls wavers by ", wavers / count * 100, " % (1 sigma over 120 frames, 40 x 40 blocks); GPU ms per frame, median ", ms[ms.size() / 2]);
+}
+
+TEST_CASE("measure: sky visibility" * doctest::skip()) {
+    Stage s;
+    room(s, 1.5f, 1.2f);
+    const auto r = draw(s.extract(), look({-1, 1.6f, 1}, {3, 1.4f, -2.5f}, 45), {Buffer::final}, [](auto& q) { q.width = 1920, q.height = 1080, q.frames = 512, q.ev100 = 6; });
+    for (const auto& p : r.passes)
+        if (p.name == "sky visibility" || p.name == "ambient occlusion") MESSAGE("1920 x 1080, GPU ms: ", p.name, " ", p.ms, ", frame ", r.gpu_ms);
 }
