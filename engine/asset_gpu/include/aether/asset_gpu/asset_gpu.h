@@ -107,6 +107,7 @@ struct Texture {
     rhi::Descriptor descriptor, sampler;
     rhi::Format format = rhi::Format::undefined;
     std::uint32_t width = 0, height = 0, mips = 0;
+    rhi::AddressModes address{};  // as in `sampler`
     // The RtTexture that append_rt gives for it. rt_version is handle.generation << 32 | handle.index.
     std::uint64_t rt_id = 0, rt_version = 0;
 };

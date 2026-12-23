@@ -46,7 +46,7 @@ struct RtTexture {
     rhi::TextureHandle handle{};     // shared with the renderer: must stay alive and readable by compute. Or else:
     rhi::Format format = rhi::Format::rgba8_unorm;
     std::vector<RtMip> mips{};       // uploaded into a texture of our own
-    rhi::AddressMode address = rhi::AddressMode::repeat;
+    rhi::AddressModes address{};
 };
 
 // The constant-cost hit material. Every value is the factor times its texture.
@@ -55,6 +55,9 @@ struct RtMaterial {
     Vec3 base_color{0.8f, 0.8f, 0.8f};
     float opacity = 1;       // below 1 without a cutoff, that share of the rays is stopped
     Vec3 emissive{};         // nits, from both sides
+    // false: seen, also in reflections, but it lights nothing. It stands for a light of its own, the lamp inside: if the instance
+    // casts no shadow either, analytic lights shine through it, and no other light does (kRtMaskSolid).
+    bool emissive_lights = true;
     float roughness = 0.5f;  // perceptual
     float metallic = 0;
     float specular = 1;      // scales the dielectric reflection; 0 is a Lambert surface
@@ -166,8 +169,9 @@ struct RtSceneDesc {
     bool compact = true;
 };
 
-// Ray masks. All rays but shadow rays use `visible`.
-inline constexpr std::uint8_t kRtMaskShadow = 1, kRtMaskVisible = 2;
+// Ray masks. All rays but shadow rays use `visible`. `solid` leaves out the glass of lamps: instances that cast no shadow and
+// whose materials all have emissive_lights off. The path tracer, for which everything else casts shadows, uses it for lights.
+inline constexpr std::uint8_t kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskSolid = 4;
 
 // Owns the acceleration structures and tables of one scene. Single-threaded; its Device must outlive it.
 class RtScene {

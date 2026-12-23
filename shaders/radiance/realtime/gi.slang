@@ -168,7 +168,7 @@ public uint pack_glow(uint material, float3 emitted, float3 full)
 }
 public float3 unpack_glow(RtScene scene, uint v)
 {
-    if (v == 0) return 0;
+    if (v == 0 || (scene.materials[(v & 0xFFFF) - 1].flags & 16) != 0) return 0;  // 16: only seen, perhaps since a moment ago
     return scene.materials[(v & 0xFFFF) - 1].emissive.rgb * float3((v >> 16 & 31) / 31.0, (v >> 21 & 63) / 63.0, (v >> 27) / 31.0);
 }
 
@@ -212,6 +212,7 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, ui
     RtSurface s = rt_surface(gi.scene, hit, direction);
     RtHitMaterial m = rt_material(gi.scene, s, spread * hit.t, abs(dot(s.geometric_normal, direction)));
     o.distance = hit.t;
+    if (m.only_seen) m.emissive = 0;
     if (any(m.emissive > 0) && density > 0)
     {
         m.emissive *= density / (density + rt_emissive_density(gi.scene, s, direction, hit.t));

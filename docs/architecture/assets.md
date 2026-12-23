@@ -30,7 +30,9 @@ never touches the file system; accessors, sparse data and views are read with ou
   `KHR_materials_emissive_strength` (drawn: it is part of `emissive_nits`), and `_ior`, `_specular`, `_clearcoat`,
   `_transmission` and `_volume`, which are **not drawn yet**: neither raster nor rays read them.
 - **Per-texture sampling.** `MaterialData` keeps each reference's UV set and transform, and each texture its wrap modes.
-  Drawing is narrower: `AssetGpu` applies the base colour's transform to all, only UV set 0, and U's wrap mode to both.
+  The camera draws each texture with its own transform and wrap modes for U and V. Rays (shadows of masked surfaces, GI,
+  reflections) place and wrap all textures of a material like its first one, and only UV set 0 exists. The scene reports an
+  issue where a second UV set is wanted or the transforms of one material differ, but not where only its wrap modes do.
 - **Materials.** Submeshes carry default materials; `MeshRenderer.material` overrides all of them.
 - **References.** `dir/file.glb`, `dir/file.glb#mesh/<name>`, `#material/`, `#texture/`; the index replaces a name that
   is empty, numeric or repeated, so renaming or reordering such items changes their references.

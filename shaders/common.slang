@@ -60,14 +60,14 @@ public struct Material
     public float metallic;
     public float normal_scale;
     public float occlusion_strength;
-    public float4 uv_u, uv_v;  // rows of the uv transform
+    public float4 uv_u[5], uv_v[5];  // rows of the uv transform of each texture
     public uint flags;         // 1 << kMaterial*
     public uint3 pad;
     public DescriptorHandle<Texture2D<float4>> base_color_texture, surface_texture, normal_texture, emissive_texture, occlusion_texture;
     public DescriptorHandle<SamplerState> base_color_sampler, surface_sampler, normal_sampler, emissive_sampler, occlusion_sampler;
 
     public bool has(uint bit) { return (flags >> bit & 1) != 0; }
-    public float2 uv(float2 at) { return float2(dot(uv_u.xyz, float3(at, 1)), dot(uv_v.xyz, float3(at, 1))); }
+    public float2 uv(uint texture, float2 at) { return float2(dot(uv_u[texture].xyz, float3(at, 1)), dot(uv_v[texture].xyz, float3(at, 1))); }  // kMaterialBase to kMaterialOcclusion
 }
 // The first five: has that texture.
 public static const uint kMaterialBase = 0, kMaterialSurface = 1, kMaterialNormal = 2, kMaterialEmissive = 3, kMaterialOcclusion = 4, kMaterialReadsAlpha = 5;

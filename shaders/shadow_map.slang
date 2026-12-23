@@ -40,6 +40,6 @@ void cut(Cut i)
 {
     Material m = params.materials[i.material];
     float opacity = m.base_color.a;
-    if (m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; opacity *= t.Sample(s, m.uv(i.uv)).a; }
+    if (m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; opacity *= t.Sample(s, m.uv(kMaterialBase, i.uv)).a; }
     if (opacity < (m.emissive.w >= 0 ? m.emissive.w : 0.5)) discard;
 }

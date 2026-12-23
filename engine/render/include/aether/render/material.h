@@ -23,17 +23,33 @@ struct SurfaceMaterial {
     Vec3 emissive{};            // nits
     float roughness = 0.5f;
     float metallic = 0;
+    bool emissive_lights = true;  // false: it is seen, also in reflections, but lights nothing
     bool double_sided = false;  // else back faces are not drawn. They cast shadows either way
     bool reads_alpha = false;   // the alpha of the base colour texture counts
     float alpha_cutoff = -1;    // 0 or more: drawn where opacity reaches it, and nowhere else
     float normal_scale = 1, occlusion_strength = 1;
     float emissive_texture_mean = 1;  // luminance, 0 to 1; only steers where rays look for light
-    std::array<float, 6> uv_transform{1, 0, 0, 0, 1, 0};  // two rows, for all textures: u' = [0] u + [1] v + [2]
     // Base colour and alpha; G roughness and B metallic; normal; emissive; R ambient occlusion.
     enum Slot : std::size_t { base, surface, normal, light, occlusion, slots };
     std::array<SurfaceTexture, slots> textures{};
+    using UvTransform = std::array<float, 6>;  // two rows: u' = [0] u + [1] v + [2]
+    std::array<UvTransform, slots> uv_transforms = same_for_all({1, 0, 0, 0, 1, 0});
+    bool wants_second_uvs = false;  // a texture was made for them; we have only the first, and draw it with those
 
+    static constexpr std::array<UvTransform, slots> same_for_all(const UvTransform& t) { return {t, t, t, t, t}; }
     bool see_through() const { return opacity < 1 || reads_alpha; }
+    // Rays have one transform for the textures they read: that of the first there is.
+    static constexpr std::array kReadByRays{base, surface, light};
+    UvTransform uv_transform_for_rays() const {
+        for (const Slot slot : kReadByRays)
+            if (textures[slot]) return uv_transforms[slot];
+        return uv_transforms[base];
+    }
+    bool exact_for_rays() const {
+        for (const Slot slot : kReadByRays)
+            if (textures[slot] && uv_transforms[slot] != uv_transform_for_rays()) return false;
+        return true;
+    }
     friend bool operator==(const SurfaceMaterial&, const SurfaceMaterial&) = default;
 };
 struct SurfaceMaterialHash {

@@ -39,7 +39,7 @@ public struct RtMaterial
     public float4 uv_v;        // w: the same for the surface texture
     public DescriptorHandle<Texture2D<float4>> base_color_texture, surface_texture, emissive_texture;
     public DescriptorHandle<SamplerState> sampler;
-    public uint flags;         // 1, 2, 4: has a base color, surface, emissive texture. 8: opaque
+    public uint flags;         // 1, 2, 4: has a base color, surface, emissive texture. 8: opaque. 16: emission is seen but lights nothing
     public float emissive_texels;  // as uv_u.w
     public uint2 pad;
 }
@@ -103,7 +103,7 @@ public struct RtScene
 
 // ---- Tracing. `t` is negative without a hit. Alpha-tested and partly transparent surfaces are resolved inside.
 
-public static const uint kRtMaskShadow = 1, kRtMaskVisible = 2;
+public static const uint kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskSolid = 4;  // solid: all but the glass of lamps
 public typealias RtHit = Hit;
 public RtHit rt_closest(RtScene scene, Ray ray, uint mask = kRtMaskVisible) { return trace_closest_alpha(scene.tlas, scene.table, ray, mask); }
 public bool rt_any(RtScene scene, Ray ray, uint mask = kRtMaskShadow) { return trace_any_alpha(scene.tlas, scene.table, ray, mask); }
@@ -214,6 +214,7 @@ public struct RtHitMaterial
     public float roughness;
     public float metallic;
     public float specular;
+    public bool only_seen;   // the emission: by the eye and in reflections, but it is no light for diffuse surfaces
 }
 
 // Ray cones (Akenine-Moeller et al., Ray Tracing Gems, chapter 20): how wide the bundle a ray stands for has become.
@@ -230,7 +231,7 @@ public struct RtCone
 public RtHitMaterial rt_material(RtScene scene, RtSurface s, float width = 0, float facing = 1)
 {
     RtMaterial m = scene.materials[s.material];
-    RtHitMaterial o = { m.base_color.rgb, m.base_color.a, m.emissive.rgb, m.roughness, m.metallic, m.specular };
+    RtHitMaterial o = { m.base_color.rgb, m.base_color.a, m.emissive.rgb, m.roughness, m.metallic, m.specular, (m.flags & 16) != 0 };
     if ((m.flags & 7) == 0) return o;
     float2 uv = float2(dot(m.uv_u.xyz, float3(s.uv, 1)), dot(m.uv_v.xyz, float3(s.uv, 1)));
     float stretch = abs(m.uv_u.x * m.uv_v.y - m.uv_u.y * m.uv_v.x);

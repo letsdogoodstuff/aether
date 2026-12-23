@@ -602,10 +602,12 @@ struct Renderer::Impl {
         if (described == scene) return {};
         std::vector<gpu::Material> materials;
         for (const SurfaceMaterial& m : scene->materials) {
-            const auto& t = m.uv_transform;
             gpu::Material out{.base_color = four(m.base_color, m.opacity), .emissive = four(m.emissive, m.alpha_cutoff), .roughness = m.roughness, .metallic = m.metallic,
-                              .normal_scale = m.normal_scale, .occlusion_strength = m.occlusion_strength, .uv_u = {t[0], t[1], t[2], 0}, .uv_v = {t[3], t[4], t[5], 0}, .flags = m.reads_alpha ? 32u : 0u};
+                              .normal_scale = m.normal_scale, .occlusion_strength = m.occlusion_strength, .uv_u = {}, .uv_v = {}, .flags = m.reads_alpha ? 32u : 0u};
             for (std::size_t slot = 0; slot < m.textures.size(); ++slot) {
+                const auto& t = m.uv_transforms[slot];
+                out.uv_u[slot] = {t[0], t[1], t[2], 0};
+                out.uv_v[slot] = {t[3], t[4], t[5], 0};
                 const auto it = bound.find({m.textures[slot].model, m.textures[slot].index});
                 if (it == bound.end()) continue;
                 out.flags |= 1u << slot;
@@ -624,7 +626,7 @@ struct Renderer::Impl {
         RayScene::Textures out;
         for (const auto& [key, t] : bound)
             out.emplace(key, radiance::RtTexture{.id = t.rt_id, .version = t.rt_version, .handle = t.handle, .format = t.format,
-                                                 .mips = {{t.width, t.height, {}}}});
+                                                 .mips = {{t.width, t.height, {}}}, .address = t.address});
         rays->set_textures(std::move(out));
     }
 

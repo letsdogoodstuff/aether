@@ -44,9 +44,12 @@ std::array<float, 6> rows_of(const assets::TextureRef& t) {
 
 SurfaceMaterial surface_of(const Found& f, const assets::MaterialData& m) {
     SurfaceMaterial out{.base_color = m.base_color, .opacity = m.opacity, .emissive = m.emissive_color * m.emissive_nits, .roughness = m.roughness, .metallic = m.metallic,
-                        .double_sided = m.double_sided, .normal_scale = m.normal_scale, .occlusion_strength = m.occlusion_strength, .uv_transform = rows_of(m.base_color_texture)};
+                        .double_sided = m.double_sided, .normal_scale = m.normal_scale, .occlusion_strength = m.occlusion_strength};
     const auto use = [&](SurfaceMaterial::Slot slot, const assets::TextureRef& t) {
-        if (t.texture >= 0 && static_cast<std::size_t>(t.texture) < f.content->textures.size()) out.textures[slot] = {f.model.value, static_cast<std::uint32_t>(t.texture)};
+        if (t.texture < 0 || static_cast<std::size_t>(t.texture) >= f.content->textures.size()) return;
+        out.textures[slot] = {f.model.value, static_cast<std::uint32_t>(t.texture)};
+        out.uv_transforms[slot] = rows_of(t);
+        out.wants_second_uvs |= t.uv_set != 0;
     };
     use(SurfaceMaterial::base, m.base_color_texture);
     use(SurfaceMaterial::surface, m.metallic_roughness_texture);

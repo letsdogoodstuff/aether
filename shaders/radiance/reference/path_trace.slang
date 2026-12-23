@@ -132,6 +132,7 @@ bool sample_direction(Bsdf b, float3 u, out float3 l)
 struct Path
 {
     float3 diffuse, specular;  // throughput, split by what the first surface did
+    float3 seen;               // the part that every surface so far reflected, and none scattered: what the eye sees in mirrors
     uint bounce;               // surfaces so far
     float3 total;
 
@@ -157,7 +158,7 @@ void add_sample(inout Path path, inout Layers sum, Bsdf b, RtLightSample s, floa
     float3 light = s.light / choice;
     if (s.density > 0 && params.sampling == kMis) light *= balance(s.density * choice, r.density);
     sum.emission.w += 1;
-    if (rt_any(params.scene, shadow, kRtMaskVisible)) return;
+    if (rt_any(params.scene, shadow, analytic ? kRtMaskSolid : kRtMaskVisible)) return;
     if (path.bounce == 0)
     {
         path.add(sum, 1, light * r.diffuse, light * r.specular);
@@ -176,7 +177,7 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
     Ray ray = { params.eye.xyz + (parallel ? across : float3(0)), 0, normalize(params.forward.xyz + (parallel ? float3(0) : across)), kRtFar };
     float along = dot(ray.direction, params.forward.xyz);
 
-    Path path = { float3(1), float3(0), 0, float3(0) };
+    Path path = { float3(1), float3(0), float3(1), 0, float3(0) };
     float density = 0;         // with which the ray's direction was sampled
     float3 leaving = 0;        // geometric normal where the ray starts
     float light_weights = 0;   // sum of the importances there
@@ -186,7 +187,20 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
         RtHit hit = rt_closest(scene, ray);
         sum.emission.w += 1;
         const bool wanted = path.bounce >= params.first_bounce;  // the loop ends before last_bounce is exceeded
-        float3 light = 0;
+        float3 light = 0, only_seen = 0;
+        RtSurface at = {};
+        RtHitMaterial material = {};
+        float reach = hit.valid() ? hit.t : 1e30;  // up to here analytic lights are met
+        if (hit.valid())
+        {
+            at = rt_surface(scene, hit, ray.direction);
+            material = rt_material(scene, at);
+            if (material.only_seen && path.bounce > 0 && scene.light_count > 0)
+            {
+                RtHit solid = rt_closest(scene, ray, kRtMaskSolid);  // a lamp shines through its glass
+                reach = solid.valid() ? solid.t : 1e30;
+            }
+        }
         if (wanted && (path.bounce == 0 || see_lights))
         {
             for (uint i = 0; i < scene.light_count; ++i)
@@ -194,7 +208,7 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
                 RtLight source = scene.lights[i];
                 if (path.bounce == 0 && source.camera_visible == 0) continue;
                 RtLightHit h = rt_hit_light(source, ray.origin, ray.direction);
-                if (h.distance < 0 || (hit.valid() && hit.t < h.distance)) continue;
+                if (h.distance < 0 || reach < h.distance) continue;
                 float weight = 1;
                 if (path.bounce > 0 && params.sampling == kMis && light_weights > 0)
                     weight = balance(density, h.density * rt_light_importance(source, ray.origin, leaving) / light_weights);
@@ -208,16 +222,13 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
             }
         }
 
-        RtSurface at = {};
-        RtHitMaterial material = {};
         if (hit.valid())
         {
-            at = rt_surface(scene, hit, ray.direction);
-            material = rt_material(scene, at);
             if (wanted && (path.bounce == 0 || see_lights) && any(material.emissive > 0))
             {
                 float weight = path.bounce > 0 && params.sampling == kMis ? balance(density, rt_emissive_density(scene, at, ray.direction, hit.t)) : 1;
-                light += material.emissive * weight;
+                if (material.only_seen) only_seen = material.emissive;  // nothing samples it as a light, so there is nothing to weigh
+                else light += material.emissive * weight;
             }
             if (path.bounce == 0)
             {
@@ -225,10 +236,10 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
                 sum.normal += float4(at.normal, hit.t * along);
             }
         }
-        if (any(light > 0))
+        if (any(light + only_seen > 0))
         {
-            if (path.bounce == 0) { sum.emission.rgb += light; path.total += light; }
-            else path.add(sum, path.bounce, light * path.diffuse, light * path.specular);
+            if (path.bounce == 0) { light += only_seen; sum.emission.rgb += light; path.total += light; }
+            else path.add(sum, path.bounce, light * path.diffuse, light * path.specular + only_seen * path.seen);
         }
         if (!hit.valid() || path.bounce >= params.last_bounce) break;
 
@@ -282,7 +293,8 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
         density = r.density;
         if (density <= 0) break;
         if (path.bounce == 0) { path.diffuse = r.diffuse / density; path.specular = r.specular / density; }
-        else
+        path.seen *= r.specular / density;
+        if (path.bounce > 0)
         {
             float3 through = (r.diffuse + r.specular) / density;
             path.diffuse *= through;
@@ -296,6 +308,7 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
             if (u.w >= survival) break;
             path.diffuse /= survival;
             path.specular /= survival;
+            path.seen /= survival;
         }
         Ray next = { start, 0, l, kRtFar };
         ray = next;

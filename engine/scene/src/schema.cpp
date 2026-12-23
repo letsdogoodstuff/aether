@@ -192,6 +192,9 @@ std::vector<ComponentSchema> build_schemas() {
          field<&Material::roughness>("roughness", number, "", {0.0f, 1.0f}, "Perceptual roughness"),
          field<&Material::emissive_color>("emissive_color", color, "", {0.0f, 1.0f}, "Linear RGB"),
          field<&Material::emissive_nits>("emissive_nits", number, "cd/m2", {0.0f, 1e9f}, "Emitted luminance"),
+         field<&Material::emissive_lights>("emissive_lights", boolean, "", {},
+                                           "false: looks bright but lights nothing, for the glass of a lamp that has a "
+                                           "light of its own"),
          field<&Material::opacity>("opacity", number, "", {0.0f, 1.0f}, "1 is opaque"),
          field<&Material::base_color_texture>("base_color_texture", asset, "", {}, "Texture asset reference"),
          field<&Material::normal_texture>("normal_texture", asset, "", {}, "Texture asset reference"),

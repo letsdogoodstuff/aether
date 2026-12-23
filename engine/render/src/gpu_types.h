@@ -34,11 +34,11 @@ static_assert(sizeof(Instance) == 112);
 struct Material {
     float4 base_color, emissive;
     float roughness, metallic, normal_scale, occlusion_strength;
-    float4 uv_u, uv_v;
+    std::array<float4, 5> uv_u, uv_v;  // these and the next in the order of SurfaceMaterial::Slot
     std::uint32_t flags = 0, pad[3]{};
-    std::array<rhi::Descriptor, 5> textures{}, samplers{};  // in the order of SurfaceMaterial::Slot
+    std::array<rhi::Descriptor, 5> textures{}, samplers{};
 };
-static_assert(sizeof(Material) == 176);
+static_assert(sizeof(Material) == 304);
 
 struct Light {
     float4 position, direction, color, right, up;

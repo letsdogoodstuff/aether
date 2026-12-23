@@ -7,7 +7,8 @@
 // - paths end after kMaxBounces;
 // - the brdf table (64 x 64, filtered) that both use for multiple scattering is an approximation, so white surfaces return
 //   the light of a uniform sky with an error of up to 0.16% (measured over roughness, angle and metallic);
-// - every surface blocks light, whatever RtInstance::cast_shadows says;
+// - every surface blocks light, whatever RtInstance::cast_shadows says, except one: the glass of a lamp, which casts no shadow
+//   and has RtMaterial::emissive_lights off, lets analytic lights through;
 // - there are no normal maps, since RtMaterial has none.
 // - roughness below 0.045 is raised to it, as in the renderer;
 // - a path that meets the very edge between two walls can start inside the other wall, and so pass it. In a sealed room

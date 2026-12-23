@@ -85,7 +85,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
     std::map<std::uint64_t, std::shared_ptr<const assets::Model>> texture_models;
     const auto own_material = [&](EntityId id, const scene::Material& own) {
         SurfaceMaterial out{.base_color = own.base_color, .opacity = own.opacity, .emissive = scaled_color(own.emissive_color, own.emissive_nits), .roughness = own.roughness,
-                            .metallic = own.metallic, .double_sided = own.double_sided};
+                            .metallic = own.metallic, .emissive_lights = own.emissive_lights, .double_sided = own.double_sided};
         const auto use = [&](SurfaceMaterial::Slot slot, const std::string& reference) {
             if (reference.empty()) return;
             const auto [known, fresh] = textures.try_emplace(reference);
@@ -147,6 +147,10 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                 for (std::uint32_t part = 0; part < mesh.data().parts.size(); ++part) {
                     const SurfaceMaterial material = whole ? *whole : part < known.materials.size() ? known.materials[part] : SurfaceMaterial{};
                     if (material.opacity <= 0) continue;  // masked away, or fully transparent
+                    if (!material_numbers.contains(material)) {  // once for all that share it
+                        if (material.wants_second_uvs) issue(id, "a texture is made for the mesh's second set of UVs, which is not supported yet; it is drawn with the first");
+                        if (!material.exact_for_rays()) issue(id, "the textures are placed differently (KHR_texture_transform); GI, reflections and shadows of this surface place all as the first");
+                    }
                     out.instances.push_back({.entity = id, .mesh = known.number, .part = part, .material = number_of(material), .cast_shadows = m->cast_shadows,
                                              .transform = transform, .previous_transform = earlier(id, transform), .bounds = bounds});
                 }

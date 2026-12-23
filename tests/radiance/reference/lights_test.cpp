@@ -168,3 +168,96 @@ TEST_CASE("surfaces do not shade themselves, whatever their size and place") {
                     CHECK(close(value, 100, 1e-5));
                 }
 }
+
+TEST_CASE("a surface that only looks bright is seen, also in mirrors, and lights nothing") {
+    SceneData data;
+    data.add(box({-2, -2, -2}, {2, 2, 2}, true), {.base_color = {0.5f, 0.5f, 0.5f}, .specular = 0});
+    const auto glass = data.material({.base_color = {0, 0, 0}, .emissive = {100, 100, 100}, .emissive_lights = false, .specular = 0});
+    data.instance(data.mesh(sphere(0.3f, 32)), {glass}, move({0, 0.2f, 0}));
+    const auto floor = data.add(quad({0, -1, 0}, {0, 0, 1.5f}, {1.5f, 0, 0}), {.base_color = {1, 1, 1}, .roughness = 0.02f, .metallic = 1});
+    RtScene scene = make_scene(data);
+    ReferenceTracer tracer = make_tracer(scene);
+    const Render r{.settings = {.width = 96, .height = 96}, .camera = {.transform = look({0, 0.6f, 1.9f}, {0, -0.4f, 0}), .fov_y = 1.3f}, .samples = 256};
+    const auto brightest = [](const std::vector<ReferenceImage::Rgb>& layer) {
+        double most = 0;
+        for (const auto& c : layer) most = std::max<double>(most, luminance(c));
+        return most;
+    };
+    CHECK(floor != 0);
+    CHECK(ok(scene.view()).emissive_count == 0);
+    const ReferenceImage only_seen = render(tracer, r);
+    CHECK(brightest(only_seen.emission) == doctest::Approx(100).epsilon(1e-3));
+    CHECK(brightest(only_seen.direct_specular) == doctest::Approx(100).epsilon(0.05));  // in the mirror
+    CHECK(brightest(only_seen.direct_diffuse) == 0);
+    CHECK(brightest(only_seen.indirect_diffuse) == 0);  // nor by way of the mirror
+    CHECK(brightest(only_seen.indirect_specular) == 0);
+
+    // Changed in place, it is a light like any other.
+    for (RtMaterial& m : data.materials)
+        if (m.id == glass) m.emissive_lights = true;
+    update(scene, data);
+    CHECK(ok(scene.view()).emissive_count > 0);
+    const ReferenceImage lights = render(tracer, r);
+    CHECK(brightest(lights.emission) == doctest::Approx(100).epsilon(1e-3));
+    CHECK(brightest(lights.direct_diffuse) > 1);
+    CHECK(brightest(lights.indirect_diffuse) > 0.1);
+}
+
+// How much a lamp's glass adds to what its own light does: a floor 1 m below a lamp of 1500 lm in a glass sphere of 0.42 m.
+TEST_CASE("a lamp shines through its own glass, and through nothing else") {
+    struct Around { const char* what; bool sphere, casts_shadows, lights; };
+    std::array<ReferenceImage, 4> images;
+    constexpr std::array<Around, 4> kCases{{{"nothing", false, false, false}, {"its glass", true, false, false}, {"a sphere that casts shadows", true, true, false}, {"a sphere that lights", true, false, true}}};
+    for (std::size_t i = 0; i < kCases.size(); ++i) {
+        SceneData data;
+        data.add(quad({0, 0, 0}, {20, 0, 0}, {0, 0, -20}), {.base_color = {0.5f, 0.5f, 0.5f}, .roughness = 0.3f});
+        data.light({.type = RtLightType::point, .position = {0, 1.21f, 0}, .intensity = 100, .radius = 0.1f});
+        data.uniform_sky(20);
+        if (kCases[i].sphere) {
+            data.add(sphere(0.21f, 32), {.base_color = {0, 0, 0}, .emissive = {850, 850, 850}, .emissive_lights = kCases[i].lights, .specular = 0}, move({0, 1.21f, 0}));
+            data.objects.back().cast_shadows = kCases[i].casts_shadows;
+        }
+        const Render r{.settings = {.width = 32, .height = 32, .first_bounce = 1, .last_bounce = 1}, .camera = {.transform = look({1.5f, 1.5f, 0}, {0.67f, 0, 0}), .fov_y = 0.3f}, .samples = 1024};
+        images[i] = render(data, r);
+    }
+    const auto average = [](const std::vector<ReferenceImage::Rgb>& layer) {
+        double sum = 0;
+        for (const auto& c : layer) sum += luminance(c);
+        return sum / static_cast<double>(layer.size());
+    };
+    const auto light = [&](std::size_t i) { return std::array{average(images[i].analytic_diffuse), average(images[i].analytic_specular)}; };
+    const auto sky = [&](std::size_t i) { return average(images[i].direct_diffuse) - light(i)[0]; };
+    const auto free = light(0), glass = light(1);
+    MESSAGE("the lamp alone: ", free[0], " and ", free[1], ", in its glass: ", glass[0], " and ", glass[1]);
+    CHECK(free[0] > 1);
+    CHECK(std::fabs(glass[0] / free[0] - 1) < 0.01);
+    CHECK(std::fabs(glass[1] / free[1] - 1) < 0.02);  // by both ways to sample it, or a part would be missing
+    MESSAGE("light of the sky: ", sky(0), ", behind the glass ", sky(1), ", behind a sphere that casts shadows ", sky(2));
+    CHECK(sky(1) < 0.995 * sky(0));  // only the lamp shines through
+    CHECK(std::fabs(sky(1) / sky(2) - 1) < 0.001);
+    for (std::size_t i = 2; i < 4; ++i) {
+        CAPTURE(kCases[i].what);
+        CHECK(light(i)[0] == 0);
+        CHECK(light(i)[1] == 0);
+    }
+}
+
+TEST_CASE("measure: glass around a lamp" * doctest::skip()) {
+    for (const auto& [what, metallic] : {std::pair{"rough metal", 1.0f}, {"plastic", 0.0f}})
+        for (const float roughness : {0.1f, 0.3f, 0.5f, 0.8f}) {
+            std::array<double, 3> light{};
+            for (int glass = 0; glass < 3; ++glass) {  // none, only seen, a light
+                SceneData data;
+                data.add(quad({0, 0, 0}, {20, 0, 0}, {0, 0, -20}), {.base_color = {0.5f, 0.5f, 0.5f}, .roughness = roughness, .metallic = metallic});
+                data.light({.type = RtLightType::point, .position = {0, 1.21f, 0}, .intensity = static_cast<float>(1500 / (4 * kPi)), .radius = 0.05f});
+                if (glass > 0) {
+                    data.add(sphere(0.21f, 48), {.base_color = {0, 0, 0}, .emissive = {850, 850, 850}, .emissive_lights = glass == 2, .specular = 0}, move({0, 1.21f, 0}));
+                    data.objects.back().cast_shadows = false;
+                }
+                // From beside it, at 45 degrees onto the place where it is mirrored.
+                const Render r{.settings = {.width = 64, .height = 64, .first_bounce = 1}, .camera = {.transform = look({1.5f, 1.5f, 0}, {0.67f, 0, 0}), .fov_y = 0.1f}, .samples = 1024};
+                light[static_cast<std::size_t>(glass)] = mean(render(data, r)).value;
+            }
+            std::printf("  %-12s roughness %.1f: %8.2f nits by the light alone, with glass that is only seen x %.2f, with glass that lights x %.2f\n", what, static_cast<double>(roughness), light[0], light[1] / light[0], light[2] / light[0]);
+        }
+}

@@ -178,7 +178,9 @@ std::size_t SurfaceMaterialHash::operator()(const SurfaceMaterial& m) const {
     for (const float f : {m.base_color.x, m.base_color.y, m.base_color.z, m.opacity, m.emissive.x, m.emissive.y, m.emissive.z, m.roughness, m.metallic, m.double_sided ? 1.0f : 0.0f,
                           m.reads_alpha ? 1.0f : 0.0f, m.alpha_cutoff, m.normal_scale, m.occlusion_strength, m.emissive_texture_mean})
         add(std::hash<float>{}(f));
-    for (const float f : m.uv_transform) add(std::hash<float>{}(f));
+    for (const auto& t : m.uv_transforms)
+        for (const float f : t) add(std::hash<float>{}(f));
+    add((m.wants_second_uvs ? 1u : 0u) | (m.emissive_lights ? 2u : 0u));
     for (const SurfaceTexture& t : m.textures) add(static_cast<std::size_t>(t.model * 31 + t.index));
     return h;
 }

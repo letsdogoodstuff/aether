@@ -135,12 +135,19 @@ struct Footprint {
 
 enum class Filter : std::uint8_t { nearest, linear };
 enum class AddressMode : std::uint8_t { repeat, mirror, clamp };
+struct AddressModes {  // what lies outside of a texture, to the sides and up and down. The depth of a volume is as v.
+    AddressMode u = AddressMode::repeat, v = AddressMode::repeat;
+    constexpr AddressModes() = default;
+    constexpr AddressModes(AddressMode both) : u(both), v(both) {}  // so `.address = AddressMode::clamp` sets both
+    constexpr AddressModes(AddressMode sides, AddressMode up_down) : u(sides), v(up_down) {}
+    friend constexpr bool operator==(const AddressModes&, const AddressModes&) = default;
+};
 enum class CompareOp : std::uint8_t { never, less, equal, less_equal, greater, not_equal, greater_equal, always };
 
 struct SamplerDesc {
     Filter min_mag = Filter::linear;
     Filter mip = Filter::linear;
-    AddressMode address = AddressMode::repeat;
+    AddressModes address{};
     std::uint32_t max_anisotropy = 1;
     CompareOp compare = CompareOp::never;  // anything else makes a comparison sampler
     std::string label{};

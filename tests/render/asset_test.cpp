@@ -319,6 +319,89 @@ TEST_CASE("light that bounces has the colour of the texture that it bounced off,
     }
 }
 
+TEST_CASE("textures repeat, mirror and end separately across and down, for the camera and for rays") {
+    constexpr int kRepeat = 10497, kMirror = 33648, kClamp = 33071;
+    struct Case { int u, v; bool right, bottom; };  // which quarter shows at (1.25, 1.25)
+    for (const Case c : {Case{kClamp, kRepeat, true, false}, Case{kRepeat, kClamp, false, true}, Case{kMirror, kRepeat, true, false}, Case{kRepeat, kMirror, false, true}}) {
+        CAPTURE(c.u);
+        CAPTURE(c.v);
+        Project p;
+        Gltf g;
+        g.add("samplers", json(std::format(R"({{"magFilter":9728,"minFilter":9728,"wrapS":{},"wrapT":{}}})", c.u, c.v)));
+        // Opaque only in the quarter that is expected, so that rays pass if they look elsewhere.
+        std::array<std::array<std::uint8_t, 4>, 4> colors{{{255, 0, 0, 0}, {0, 255, 0, 0}, {0, 0, 255, 0}, {255, 255, 255, 0}}};
+        const std::size_t expected = (c.bottom ? 2 : 0) + (c.right ? 1 : 0);
+        colors[expected][3] = 255;
+        const auto t = texture(g, quarters(colors));
+        g.add("materials", json(std::format(R"({{"alphaMode":"MASK","doubleSided":true,"pbrMetallicRoughness":{{"metallicFactor":0,"baseColorTexture":{{"index":{},"extensions":{{"KHR_texture_transform":{{"scale":[2,2]}}}}}}}}}})", t)));
+        g.add("extensionsUsed", Json("KHR_texture_transform"));
+        mesh(g, "cloth", square(g, -1, 1, 0));
+        p.file("cloth.glb", g.glb());
+        p.s.add({{"MeshRenderer", R"({"mesh":"cloth.glb#mesh/cloth"})"}});
+        p.s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,0,-1.1],"scale":[8,8,0.2]})"}, {"Material", R"({"base_color":[0.8,0.8,0.8]})"}});
+        p.s.add({{"DirectionalLight", R"({"lux":100000,"angular_diameter":{"deg":0}})"}});  // at the horizon, so little of it arrives
+        const auto scene = p.s.extract();
+        REQUIRE(scene->issues.empty());
+        const auto albedo = draw(scene, kFront, {Buffer::albedo}).images[0];
+        const Vec3 color{colors[expected][0] / 255.0f, colors[expected][1] / 255.0f, colors[expected][2] / 255.0f};
+        // The texture runs from 0 to 2 over the square: this is at (1.25, 1.25).
+        CHECK(near(pixel(albedo, static_cast<std::uint32_t>(128 + 0.25 * 256 / 2.68), static_cast<std::uint32_t>(128 + 0.25 * 256 / 2.68)), color, 0.01f));
+        // The shadow on the wall behind, seen from between the two. The sun shines along -z.
+        for (const auto shadows : {render::Shadows::maps, render::Shadows::rays}) {
+            CAPTURE(render::to_string(shadows));
+            const auto direct = draw(scene, look({0, 0, -0.1f}, {0, 0, -2}, 100), {Buffer::direct}, [&](auto& q) { q.settings.shadows = shadows; }).images[0];
+            const auto at = [&](double x, double y) { return pixel(direct, static_cast<std::uint32_t>(128 + x / 0.9 * 107.4), static_cast<std::uint32_t>(128 - y / 0.9 * 107.4)).x; };
+            const float open = at(1.05, 0);
+            CHECK(open > 1);
+            CHECK(at(0.25, -0.25) == 0);
+        }
+    }
+}
+
+TEST_CASE("each texture of a material is placed by its own transform") {
+    Project p;
+    Gltf g;
+    const auto colors = texture(g, quarters({{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 255, 255}}}));
+    const auto roughness = texture(g, quarters({{{0, 51, 0, 255}, {0, 102, 0, 255}, {0, 153, 0, 255}, {0, 204, 0, 255}}}));
+    const auto glow = texture(g, quarters({{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 255, 255}}}));
+    const auto placed = [](std::size_t index, std::string_view transform) { return std::format(R"({{"index":{}{}}})", index, transform.empty() ? std::string() : std::format(R"(,"extensions":{{"KHR_texture_transform":{}}})", transform)); };
+    // As it is, half a texture to the right, and half a texture down.
+    const auto material = [&](std::string_view base, std::string_view rough, std::string_view emissive) {
+        return json(std::format(R"({{"pbrMetallicRoughness":{{"baseColorTexture":{},"metallicRoughnessTexture":{},"metallicFactor":0}},"emissiveTexture":{},"emissiveFactor":[1,1,1]}})",
+                                placed(colors, base), placed(roughness, rough), placed(glow, emissive)));
+    };
+    g.add("materials", material("", R"({"offset":[0.5,0]})", R"({"offset":[0,0.5]})"));
+    g.add("materials", material(R"({"offset":[0.5,0]})", R"({"offset":[0.5,0]})", R"({"offset":[0.5,0]})"));
+    g.add("materials", json(std::format(R"({{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":{},"texCoord":1}}}}}})", colors)));
+    g.add("extensionsUsed", Json("KHR_texture_transform"));
+    mesh(g, "own", square(g, -1, 1, 0));
+    mesh(g, "same", square(g, -1, 1, 1));
+    mesh(g, "second", square(g, -1, 1, 2));
+    p.file("placed.glb", g.glb());
+    const EntityId id = p.s.add({{"MeshRenderer", R"({"mesh":"placed.glb#mesh/own"})"}});
+    auto scene = p.s.extract();
+    REQUIRE(scene->issues.size() == 1);  // rays can only place all alike
+    CHECK(scene->issues[0].message.contains("KHR_texture_transform"));
+    const auto r = draw(scene, kFront, {Buffer::albedo, Buffer::roughness, Buffer::emissive});
+    const auto top_left = [&](std::size_t image) { return pixel(r.images[image], 128 - 48, 128 - 48); };
+    CHECK(near(top_left(0), {1, 0, 0}, 0.01f));
+    CHECK(top_left(1).x == doctest::Approx(0.4).epsilon(0.02));
+    const Vec3 emitted = top_left(2);
+    CHECK(emitted.z > 0);
+    CHECK(emitted.x == 0);
+    CHECK(emitted.y == 0);
+
+    p.s.patch(id, "MeshRenderer", R"({"mesh":"placed.glb#mesh/same"})");
+    scene = p.s.extract();
+    CHECK(scene->issues.empty());
+    CHECK(near(pixel(draw(scene, kFront, {Buffer::albedo}).images[0], 128 - 48, 128 - 48), {0, 1, 0}, 0.01f));
+
+    p.s.patch(id, "MeshRenderer", R"({"mesh":"placed.glb#mesh/second"})");
+    scene = p.s.extract();
+    REQUIRE(scene->issues.size() == 1);
+    CHECK(scene->issues[0].message.contains("second set of UVs"));
+}
+
 // AETHER_MODELS=directory render_tests -ns -tc="measure: models"
 TEST_CASE("measure: models" * doctest::skip()) {
     const char* folder = std::getenv("AETHER_MODELS");

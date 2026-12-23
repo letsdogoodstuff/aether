@@ -95,9 +95,8 @@ float3 mapped_normal(Varyings i, Material m, float2 uv)
 Targets shade(Varyings i, Material m)
 {
     Targets o;
-    float2 uv = m.uv(i.uv);
     float3 smooth = normalize(i.normal);
-    float3 n = m.has(kMaterialNormal) ? normalize(mapped_normal(i, m, uv)) : smooth;
+    float3 n = m.has(kMaterialNormal) ? normalize(mapped_normal(i, m, m.uv(kMaterialNormal, i.uv))) : smooth;
     float3 away = params.frame.orthographic() ? params.frame.forward.xyz : i.world - params.frame.eye.xyz;
     // The geometric normal decides, or smooth normals would flip near the silhouette.
     float3 facing = cross(ddy(i.world), ddx(i.world));
@@ -107,10 +106,10 @@ Targets shade(Varyings i, Material m)
     float3 base = m.base_color.rgb, emissive = m.emissive.rgb;
     float2 rough_metal = float2(m.roughness, m.metallic);
     float open = 1;
-    if (m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; base *= texel(t, s, uv).rgb; }
-    if (m.has(kMaterialSurface)) { Texture2D<float4> t = m.surface_texture; SamplerState s = m.surface_sampler; rough_metal *= texel(t, s, uv).gb; }
-    if (m.has(kMaterialEmissive)) { Texture2D<float4> t = m.emissive_texture; SamplerState s = m.emissive_sampler; emissive *= texel(t, s, uv).rgb; }
-    if (m.has(kMaterialOcclusion)) { Texture2D<float4> t = m.occlusion_texture; SamplerState s = m.occlusion_sampler; open = 1 + m.occlusion_strength * (texel(t, s, uv).r - 1); }
+    if (m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; base *= texel(t, s, m.uv(kMaterialBase, i.uv)).rgb; }
+    if (m.has(kMaterialSurface)) { Texture2D<float4> t = m.surface_texture; SamplerState s = m.surface_sampler; rough_metal *= texel(t, s, m.uv(kMaterialSurface, i.uv)).gb; }
+    if (m.has(kMaterialEmissive)) { Texture2D<float4> t = m.emissive_texture; SamplerState s = m.emissive_sampler; emissive *= texel(t, s, m.uv(kMaterialEmissive, i.uv)).rgb; }
+    if (m.has(kMaterialOcclusion)) { Texture2D<float4> t = m.occlusion_texture; SamplerState s = m.occlusion_sampler; open = 1 + m.occlusion_strength * (texel(t, s, m.uv(kMaterialOcclusion, i.uv)).r - 1); }
     o.albedo = float4(base, 1);
     o.surface = float4(rough_metal, open, 0);
     o.emissive = float4(min(emissive * params.frame.exposure, 65000), 0);
@@ -129,7 +128,7 @@ Targets dithered(Varyings i)
 {
     Material m = params.materials[params.instances[i.instance].material];
     float opacity = m.base_color.a;
-    if (m.has(kMaterialReadsAlpha) && m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; opacity *= texel(t, s, m.uv(i.uv)).a; }
+    if (m.has(kMaterialReadsAlpha) && m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; opacity *= texel(t, s, m.uv(kMaterialBase, i.uv)).a; }
     float needed = m.emissive.w >= 0 ? m.emissive.w : sample_2d(uint2(i.position.xy), 1000 + i.instance, params.frame.index).x;
     if (opacity < needed || opacity <= 0) discard;
     return shade(i, m);

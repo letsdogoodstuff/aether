@@ -25,7 +25,7 @@ constexpr std::uint64_t kSlotRest = 64;           // updates before a freed slot
 constexpr std::size_t kMaxChanges = 4096;         // beyond this, everything counts as changed
 constexpr std::uint32_t kMaxSlots = 1u << 24;     // TlasInstance::id
 constexpr std::uint32_t kInUse = 1;
-constexpr std::uint32_t kHasBaseColor = 1, kHasSurface = 2, kHasEmissive = 4, kOpaque = 8;
+constexpr std::uint32_t kHasBaseColor = 1, kHasSurface = 2, kHasEmissive = 4, kOpaque = 8, kOnlySeen = 16;
 
 Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -85,7 +85,7 @@ struct TextureEntry {
     rhi::TextureHandle handle{};
     Texture own;
     rhi::Descriptor descriptor{};
-    rhi::AddressMode address{};
+    rhi::AddressModes address{};
     float half_log2_texels = 0;
     bool changed = true;
 };
@@ -95,7 +95,7 @@ struct MaterialEntry {
     std::uint32_t slot = 0;
     bool changed = true;
     bool opaque = true;
-    bool emits() const { return luminance(value.emissive) > 0; }
+    bool emits() const { return value.emissive_lights && luminance(value.emissive) > 0; }  // light
 };
 
 struct Resident {
@@ -214,8 +214,8 @@ struct RtScene::State {
     Table instance_table{.label = "rt instances"}, geometry_table{.label = "rt geometries"}, material_table{.label = "rt materials"}, light_table{.label = "rt lights"},
         emissive_table{.label = "rt emissive triangles"}, change_table{.label = "rt changes"}, sky_table{.label = "rt sky table"};
     Buffer alpha_tables;
-    std::array<rhi::Owned<rhi::SamplerHandle>, 3> samplers;
-    std::array<rhi::Descriptor, 3> sampler_descriptors{};
+    std::array<rhi::Owned<rhi::SamplerHandle>, 9> samplers;  // for each mode of u, those of v
+    std::array<rhi::Descriptor, 9> sampler_descriptors{};
     Accel tlas, empty_blas;
     Buffer empty_triangle;
     std::uint32_t tlas_capacity = 0;
@@ -250,8 +250,9 @@ struct RtScene::State {
 
 Result<void> RtScene::State::create() {
     constexpr std::array modes{rhi::AddressMode::repeat, rhi::AddressMode::mirror, rhi::AddressMode::clamp};
-    for (std::size_t i = 0; i < modes.size(); ++i) {
-        auto s = device->create_sampler({.address = modes[i], .label = "rt material"});
+    for (std::size_t i = 0; i < samplers.size(); ++i) {
+        const rhi::AddressModes address{modes[i / 3], modes[i % 3]};
+        auto s = device->create_sampler({.address = address, .label = "rt material"});
         if (!s) return std::unexpected(s.error());
         samplers[i] = std::move(*s);
         auto d = device->sampler_descriptor(samplers[i]);
@@ -449,14 +450,14 @@ Result<void> RtScene::State::sync_materials(rhi::CommandList& c, const RtSceneIn
         g.alpha_cutoff = m.alpha_cutoff;
         g.uv_u = {m.uv_transform[0], m.uv_transform[1], m.uv_transform[2], 0};
         g.uv_v = {m.uv_transform[3], m.uv_transform[4], m.uv_transform[5], 0};
-        g.flags = e.opaque ? kOpaque : 0;
+        g.flags = (e.opaque ? kOpaque : 0) | (m.emissive_lights ? 0 : kOnlySeen);
         const auto attach = [&](std::uint64_t id, rhi::Descriptor& descriptor, float& texels, std::uint32_t flag) {
             if (id == 0) return;
             const TextureEntry& t = textures.at(id);
             descriptor = t.descriptor;
             texels = t.half_log2_texels;
             // One sampler per material: that of the first texture.
-            if ((g.flags & 7) == 0) g.sampler = sampler_descriptors[static_cast<std::size_t>(t.address)];
+            if ((g.flags & 7) == 0) g.sampler = sampler_descriptors[static_cast<std::size_t>(t.address.u) * 3 + static_cast<std::size_t>(t.address.v)];
             g.flags |= flag;
         };
         attach(m.base_color_texture, g.base_color_texture, g.uv_u[3], kHasBaseColor);
@@ -649,11 +650,12 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
             continue;
         }
         const Resident& r = *mesh.resident;
-        bool material_changed = !same_materials, emits = false;
+        bool material_changed = !same_materials, emits = false, solid = n.cast_shadows;
         for (const std::uint64_t m : n.materials) {
             const MaterialEntry& value = materials.at(m);
             material_changed |= value.changed;
             emits |= value.emits();
+            solid |= value.value.emissive_lights;
         }
         const bool new_mesh = e.serial != r.serial, moved = !(e.transform == n.transform), deformed = e.pose != r.pose;
         const Box box = !e.visible || new_mesh || moved || deformed ? transformed(n.transform, r.bounds) : e.bounds;
@@ -677,7 +679,7 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         if (!same_materials) e.materials.assign(n.materials.begin(), n.materials.end());
         ++stats.instances;
         stats.instanced_triangles += r.triangles;
-        tlas_instances.push_back({.transform = {}, .blas = r.blas, .id = e.slot, .mask = static_cast<std::uint8_t>(kRtMaskVisible | (n.cast_shadows ? kRtMaskShadow : 0))});
+        tlas_instances.push_back({.transform = {}, .blas = r.blas, .id = e.slot, .mask = static_cast<std::uint8_t>(kRtMaskVisible | (n.cast_shadows ? kRtMaskShadow : 0) | (solid ? kRtMaskSolid : 0))});
         const auto t = rows(n.transform);
         for (std::size_t k = 0; k < 12; ++k) tlas_instances.back().transform[k] = t[k / 4][k % 4];
     }

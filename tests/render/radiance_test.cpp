@@ -96,6 +96,49 @@ TEST_CASE("an emissive panel lights a dark room, in its own colour") {
     CHECK(std::fabs(got[2] / got[0] - 0.25) < 0.02);
 }
 
+TEST_CASE("a surface that only looks bright lights nothing, and that can be changed at any time") {
+    Stage s;
+    for (const char* t : {R"({"position":[0,-2.1,0],"scale":[4.4,0.2,4.4]})", R"({"position":[0,2.1,0],"scale":[4.4,0.2,4.4]})", R"({"position":[-2.1,0,0],"scale":[0.2,4.4,4.4]})",
+                          R"({"position":[2.1,0,0],"scale":[0.2,4.4,4.4]})", R"({"position":[0,0,-2.1],"scale":[4.4,4.4,0.2]})", R"({"position":[0,0,2.1],"scale":[4.4,4.4,0.2]})"})
+        s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", t}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
+    const EntityId glass = s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"scale":[0.6,0.6,0.6]})"}, {"Material", R"({"base_color":[0,0,0],"emissive_nits":1000,"emissive_lights":false})"}});
+    const auto camera = look({0, 0, 1.95f}, {0, 0, 0}, 95);
+    const auto picture = [&] {
+        return draw(s.extract(), camera, {Buffer::indirect, Buffer::emissive}, [](auto& q) { q.settings.mode = render::Mode::radiance; q.frames = 16; });
+    };
+    const auto dark = picture();
+    CHECK(render::statistics(dark.images[0]).channels[1].max == 0);
+    CHECK(render::statistics(dark.images[1]).channels[1].max == doctest::Approx(1000).epsilon(0.01));
+    s.patch(glass, "Material", R"({"emissive_lights":true})");
+    const auto lit = picture();
+    CHECK(render::statistics(lit.images[0]).channels[1].mean > 5);
+    CHECK(render::statistics(lit.images[1]).channels[1].max == doctest::Approx(1000).epsilon(0.01));
+
+    // The same in a live view: the light comes and goes with the field.
+    std::vector<double> means;
+    const auto live = [&](int count, bool first) {
+        const auto scene = s.extract();
+        const auto take = [&](const render::LiveResult& r) {
+            for (const auto& p : r.pictures) {
+                double sum = 0;
+                for (std::size_t x = 0; x < p.width; ++x) sum += static_cast<double>(std::to_integer<int>(p.rgba[8 * p.pitch + x * 4 + 1]));  // near the upper edge: wall
+                means.push_back(sum / p.width);
+            }
+        };
+        for (int i = 0; i < count; ++i)
+            take(ok(renderer().live({.scene = scene, .camera = camera, .width = 128, .height = 128, .ev100 = 5.0f, .settings = {.mode = render::Mode::radiance, .bloom = 0, .local_exposure = 0}, .cut = first && i == 0, .read_back = true})));
+    };
+    live(60, true);
+    const std::size_t on = means.size();
+    s.patch(glass, "Material", R"({"emissive_lights":false})");
+    live(400, false);
+    ok(renderer().finish_live());
+    REQUIRE(means.size() > on);
+    MESSAGE("a wall in a live view, of 255: ", means[on - 1], " with the light, ", means.back(), " after it was taken away");
+    CHECK(means[on - 1] > 20);
+    CHECK(means.back() < 1);
+}
+
 TEST_CASE("fast mode is the same before and after radiance mode, and keeps none of its memory") {
     Stage s;
     benchmark_outdoors(s);

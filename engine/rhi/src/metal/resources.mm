@@ -285,10 +285,13 @@ Result<Owned<SamplerHandle>> Device::create_sampler(const SamplerDesc& desc) {
         d.supportArgumentBuffers = YES;
         d.minFilter = d.magFilter = desc.min_mag == Filter::linear ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
         d.mipFilter = desc.mip == Filter::linear ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNearest;
-        const MTLSamplerAddressMode mode = desc.address == AddressMode::repeat   ? MTLSamplerAddressModeRepeat
-                                           : desc.address == AddressMode::mirror ? MTLSamplerAddressModeMirrorRepeat
-                                                                                 : MTLSamplerAddressModeClampToEdge;
-        d.sAddressMode = d.tAddressMode = d.rAddressMode = mode;
+        const auto mode = [](AddressMode a) {
+            return a == AddressMode::repeat   ? MTLSamplerAddressModeRepeat
+                   : a == AddressMode::mirror ? MTLSamplerAddressModeMirrorRepeat
+                                              : MTLSamplerAddressModeClampToEdge;
+        };
+        d.sAddressMode = mode(desc.address.u);
+        d.tAddressMode = d.rAddressMode = mode(desc.address.v);
         d.maxAnisotropy = desc.max_anisotropy;
         d.compareFunction = to_metal(desc.compare);
         d.label = ns(desc.label);

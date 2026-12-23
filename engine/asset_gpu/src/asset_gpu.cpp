@@ -41,8 +41,11 @@ struct TextureResource {
     std::uint64_t bytes = 0;
     std::vector<std::string> problems;
     float mean_luminance = 1;
-    rhi::AddressMode address = rhi::AddressMode::repeat;
 };
+
+rhi::AddressMode address_of(assets::Wrap wrap) {
+    return wrap == assets::Wrap::clamp ? rhi::AddressMode::clamp : wrap == assets::Wrap::mirror ? rhi::AddressMode::mirror : rhi::AddressMode::repeat;
+}
 
 std::uint64_t texture_rt_id(std::uint64_t key, std::size_t index) {
     return kRtIdBase | key << 24 | 0x800000u | static_cast<std::uint64_t>(index + 1);
@@ -193,8 +196,8 @@ struct AssetGpu::Impl {
     rhi::Device& device;
     Config config;
     bool bc = false;
-    std::map<std::tuple<assets::Wrap, bool>, rhi::Owned<rhi::SamplerHandle>> samplers;
-    std::map<std::tuple<assets::Wrap, bool>, rhi::Descriptor> sampler_descriptors;
+    std::map<std::tuple<assets::Wrap, assets::Wrap, bool>, rhi::Owned<rhi::SamplerHandle>> samplers;
+    std::map<std::tuple<assets::Wrap, assets::Wrap, bool>, rhi::Descriptor> sampler_descriptors;
     std::map<AssetHandle, Entry> entries;
     std::unique_ptr<Version> stand_in;
     std::deque<Step> stand_in_steps;
@@ -211,14 +214,11 @@ struct AssetGpu::Impl {
         }
     }
 
-    Result<rhi::Descriptor> sampler(assets::Wrap wrap, bool nearest) {
-        const auto key = std::tuple{wrap, nearest};
+    Result<rhi::Descriptor> sampler(assets::Wrap u, assets::Wrap v, bool nearest) {
+        const auto key = std::tuple{u, v, nearest};
         if (const auto it = sampler_descriptors.find(key); it != sampler_descriptors.end()) return it->second;
         const auto filter = nearest ? rhi::Filter::nearest : rhi::Filter::linear;
-        const auto address = wrap == assets::Wrap::clamp    ? rhi::AddressMode::clamp
-                             : wrap == assets::Wrap::mirror ? rhi::AddressMode::mirror
-                                                            : rhi::AddressMode::repeat;
-        AETHER_GPU_TRY(made, device.create_sampler({.min_mag = filter, .mip = rhi::Filter::linear, .address = address,
+        AETHER_GPU_TRY(made, device.create_sampler({.min_mag = filter, .mip = rhi::Filter::linear, .address = {address_of(u), address_of(v)},
                                                     .max_anisotropy = nearest ? 1u : 8u, .label = "asset"}));
         AETHER_GPU_TRY(descriptor, device.sampler_descriptor(made.get()));
         samplers.emplace(key, std::move(made));
@@ -307,17 +307,13 @@ struct AssetGpu::Impl {
         AETHER_GPU_TRY(texture, device.create_texture({.format = format, .width = t.mips[0].width, .height = t.mips[0].height,
                                                        .mips = static_cast<std::uint32_t>(t.mips.size()), .label = t.name}));
         AETHER_GPU_TRY(descriptor, device.texture_descriptor(texture.get()));
-        if (t.wrap_u != t.wrap_v) out->problems.push_back("texture '" + t.name + "' wraps differently in U and V; U's mode is used for both");
-        AETHER_GPU_TRY(sample, sampler(t.wrap_u, t.nearest));
+        AETHER_GPU_TRY(sample, sampler(t.wrap_u, t.wrap_v, t.nearest));
         out->content_hash = t.content_hash;
-        out->address = t.wrap_u == assets::Wrap::clamp    ? rhi::AddressMode::clamp
-                       : t.wrap_u == assets::Wrap::mirror ? rhi::AddressMode::mirror
-                                                          : rhi::AddressMode::repeat;
         out->format = t.format;
         out->bytes = texture_bytes(t);
         out->mean_luminance = mean_luminance(t);
         out->view = {.handle = texture.get(), .descriptor = descriptor, .sampler = sample, .format = format,
-                     .width = t.mips[0].width, .height = t.mips[0].height, .mips = static_cast<std::uint32_t>(t.mips.size())};
+                     .width = t.mips[0].width, .height = t.mips[0].height, .mips = static_cast<std::uint32_t>(t.mips.size()), .address = {address_of(t.wrap_u), address_of(t.wrap_v)}};
         out->texture = std::move(texture);
         if (decode) ++stats.decoded_textures;
         for (std::uint32_t mip = 0; mip < t.mips.size(); ++mip) {
@@ -680,7 +676,7 @@ void AssetGpu::append_rt(std::vector<radiance::RtMesh>& meshes, std::vector<radi
             textures.push_back({.id = v.view.textures[i].rt_id,
                                 .version = v.view.textures[i].rt_version,
                                 .handle = t.view.handle, .format = t.view.format,
-                                .mips = {{t.view.width, t.view.height, {}}}, .address = t.address});
+                                .mips = {{t.view.width, t.view.height, {}}}, .address = t.view.address});
         }
         materials.insert(materials.end(), v.rt_materials.begin(), v.rt_materials.end());
     };

@@ -56,6 +56,9 @@ struct Material {
     float roughness = 0.5f;
     Vec3 emissive_color{1, 1, 1};
     float emissive_nits = 0.0f;
+    // false: looks bright but lights nothing. For the glass of a lamp that has a light of its own; with `cast_shadows` off, that
+    // light shines through it, also in the path tracer, where every other surface blocks light.
+    bool emissive_lights = true;
     float opacity = 1.0f;
     std::string base_color_texture{};
     std::string normal_texture{};

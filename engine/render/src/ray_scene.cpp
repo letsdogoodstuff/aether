@@ -40,9 +40,9 @@ void RayScene::convert(const RenderScene& s, std::size_t max_lights) {
         if (fresh) {
             const auto known = material_ids_.find(m);
             slot->second = known != material_ids_.end() ? known->second : next_material_++;
-            RtMaterial out{.id = slot->second, .base_color = m.base_color, .opacity = m.opacity, .emissive = m.emissive, .roughness = m.roughness, .metallic = m.metallic,
+            RtMaterial out{.id = slot->second, .base_color = m.base_color, .opacity = m.opacity, .emissive = m.emissive, .emissive_lights = m.emissive_lights, .roughness = m.roughness, .metallic = m.metallic,
                            .alpha_cutoff = m.alpha_cutoff, .base_color_texture = texture(m.textures[SurfaceMaterial::base]), .surface_texture = texture(m.textures[SurfaceMaterial::surface]),
-                           .emissive_texture = texture(m.textures[SurfaceMaterial::light]), .emissive_texture_mean = m.emissive_texture_mean, .uv_transform = m.uv_transform};
+                           .emissive_texture = texture(m.textures[SurfaceMaterial::light]), .emissive_texture_mean = m.emissive_texture_mean, .uv_transform = m.uv_transform_for_rays()};
             // There, a surface of full opacity without a cutoff does not look at its texture's alpha.
             if (m.reads_alpha && m.alpha_cutoff < 0 && out.base_color_texture != 0) out.opacity = std::min(m.opacity, 0.9999f);
             materials_.push_back(out);

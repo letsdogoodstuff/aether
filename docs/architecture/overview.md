@@ -82,8 +82,27 @@ material, unless the entity or its `MeshRenderer.material` names one for all of 
 frames: a window shows the material's constants until they arrive, a capture waits for them. Rays (shadows of masked
 surfaces, GI) read base colour, alpha, surface and emissive textures, but no normal or occlusion maps.
 
+A surface with `Material.emissive_lights = false` looks bright to the camera and in reflections but lights nothing: the glass
+of a lamp that has a light of its own. GI and path tracer follow the same rule. For the brightness of such a glass, a sphere of
+diameter d around a light of F lumens has F / (pi d)^2 nits: 1500 lm in 0.42 m are 860.
+
 Known limits of ambient occlusion: right beside an object that moves fast (seen at 4 m/s) its contact shadow is slightly
 banded, and while the camera turns it adds flicker (window_room at 20 degrees per second, 1920x1080: 2.3 of 255, without it 1.4).
+
+Memory, measured on 2026-12-23 on a Mac mini M4 (`phys_footprint` of the process; village with DamagedHelmet, Lantern and
+FlightHelmet, window of 1920x1080, native, before any of the savings below):
+
+| | footprint | allocated by Metal |
+|---|---|---|
+| `radiance`, 4 s after switching to it | 1,255 MB | 740 MB |
+| the same, right after recording a video | 1,304 MB | 765 MB |
+| the same, 10 s later | 967 MB | 722 MB |
+| `fast`, 10 s after switching back | 678 MB | 484 MB |
+
+In `fast` the render targets take 236 MB (100 of them two histories in rgba32_float), textures 124, CPU memory in large blocks
+108 (probably copies of the models), the heap about 50, upload memory 35. `radiance` adds 246 MB, the largest part `gi links`
+with 67. Estimate after the savings that are planned (histories, copies, upload memory): 490 MB and 780 MB. The goals are 400
+and 700 MB; the first needs textures streamed by the size at which they are seen.
 
 The engine never changes mode by itself. If radiance is unsupported, the request fails with `capability_missing`.
 Each capture stores mode, resolutions, settings hash and accumulated frame count.
