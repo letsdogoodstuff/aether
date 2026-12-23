@@ -69,9 +69,11 @@ Limits are fixed here before any result exists.
 | Light switch to 90% | 15 frames or fewer | over 45 |
 | Static camera flicker | no worse than Lumen's | visible boiling |
 
-Results between the columns are reported as such and discussed with the user. The rows that need Lumen depend on one
-Unreal session, for which the user is asked first. Epic lists hardware Lumen on macOS as experimental, so both tracing
-modes are captured if hardware tracing works, and labelled.
+Results between the columns are reported as such and discussed with the user. The user decided on 2026-12-22 that
+Stage 3 does not wait for an Unreal session: it is judged against the path tracer and Cycles, and the two rows that need
+Lumen are reported as "not measured", never as passed. A later, optional session (ask the user first) can fill them in.
+Until then no claim of matching Lumen is made. Epic lists hardware Lumen on macOS as experimental, so that session captures
+both tracing modes if hardware tracing works, and labels them.
 
 ## Clean-room and licensing
 

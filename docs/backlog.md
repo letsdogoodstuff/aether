@@ -42,7 +42,7 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
 ## Stage 3: lighting proof (stops for the user)
 - [ ] Reference path tracer, validated by furnace tests and Cycles
 - [ ] Acceleration structures with dynamic updates; irradiance cache; screen probes; world cache; temporal filter
-- [ ] Lumen reference capture (ask the user first)
+- [ ] Optional, does not block the gate: Lumen reference capture (ask the user first)
 
 Accepted against the fixed table in `radiance.md`.
 
