@@ -204,6 +204,7 @@ struct Renderer::Impl {
     struct Targets {
         std::uint32_t width = 0, height = 0;  // drawn
         Extent shown;                         // the output: only of `display`, the lens, and what gathers earlier pictures
+        bool gathers = false;                 // sum holds the average of many frames in 32 bits, else one frame in 16
         Target depth, normal, albedo, surface, emissive, motion, direct, indirect, openness, sum, display, grid;
         Target distances, raw_found, found;  // for occlusion, one texel for a block of pixels
         std::array<Target, 2> occlusion;    // of the latest frame and the one before
@@ -806,16 +807,23 @@ struct Renderer::Impl {
     // Surfaces that let most light through cast no shadow.
     bool casts_shadow(const RenderInstance& i) const { return i.cast_shadows && scene->materials[i.material].opacity >= 0.5f; }
 
-    Result<void> prepare_targets(Extent size, Extent shown) {
+    // `gathers`: targets.sum is to hold the average of many frames, not one frame at a time.
+    Result<void> prepare_targets(Extent size, Extent shown, bool gathers) {
         const auto [width, height] = size;
-        if (targets.width == width && targets.height == height && targets.shown == shown) return {};
-        targets = {};
+        const bool kept = targets.width == width && targets.height == height && targets.shown == shown;
+        if (kept && targets.gathers == gathers) return {};
+        if (!kept) targets = {};
         constexpr TextureUsage drawn = TextureUsage::sampled | TextureUsage::attachment, computed = TextureUsage::sampled | TextureUsage::storage;
         const auto make = [&](Target& out, std::string label, Format format, TextureUsage usage) -> Result<void> {
             AETHER_TRY(t, make_target(std::move(label), format, width, height, usage));
             out = std::move(t);
             return {};
         };
+        // 16 bits are enough for one frame, and MetalFX takes no more; what a frame adds to a long average is less than their
+        // rounding error.
+        AETHER_CHECK(make(targets.sum, gathers ? "frame average" : "frame", gathers ? Format::rgba32_float : Format::rgba16_float, computed));
+        targets.gathers = gathers;
+        if (kept) return {};
         AETHER_CHECK(make(targets.depth, "depth", Format::d32_float, drawn));
         AETHER_CHECK(make(targets.normal, "normal", Format::rg32_uint, drawn));
         AETHER_CHECK(make(targets.albedo, "albedo", Format::rgba8_srgb, drawn));
@@ -833,8 +841,6 @@ struct Renderer::Impl {
         AETHER_TRY(distances, make_target("distances", Format::r32_float, across, down, computed));
         targets.distances = std::move(distances);
         occlusion_known = false;
-        // Drawn smaller, it is only ever one frame, in a format that MetalFX takes.
-        AETHER_CHECK(make(targets.sum, "frame average", size == shown ? Format::rgba32_float : Format::rgba16_float, computed));
         AETHER_TRY(display, make_target("display", Format::rgba8_unorm, shown.width, shown.height, computed));
         targets.display = std::move(display);
         AETHER_TRY(grid, make_target("brightness grid", Format::rg32_float, kGridWidth, kGridHeight, computed));
@@ -1021,7 +1027,7 @@ struct Renderer::Impl {
             t.sum.to(list, Use::compute_write);
             dispatch(list, combine, blocks::Combine{.frame = frame, .sky = sky, .air = air, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor,
                                                     .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read,
-                                                    .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read, .average = average ? 1u : 0u, .half_floats = scaled() ? 1u : 0u}, gx, gy);
+                                                    .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read, .average = average ? 1u : 0u, .half_floats = targets.gathers ? 0u : scaled() ? 1u : 2u}, gx, gy);
             t.motion.to(list, Use::compute_read);
         }
         return {};
@@ -1398,7 +1404,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         live = {};
         live.number = number;
     }
-    AETHER_CHECK(prepare_targets(drawn, shown));
+    AETHER_CHECK(prepare_targets(drawn, shown, false));
     if (anew) {
         for (Target& t : live.history) {
             // 16 bits are not enough: what each picture adds to a long average is less than their rounding error.
@@ -1572,7 +1578,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     lit_world.reset();        // whatever comes of it, the caches no longer hold what they held
     occlusion_known = false;
     const Extent shown{request.width, request.height}, drawn = drawn_size(request.settings, shown);
-    AETHER_CHECK(prepare_targets(drawn, shown));
+    AETHER_CHECK(prepare_targets(drawn, shown, drawn == shown));
     std::array<Target, 2> larger;  // what is gathered at the size shown, if that is not the size drawn
     if (scaled())
         for (Target& t : larger) {
