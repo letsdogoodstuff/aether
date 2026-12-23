@@ -213,6 +213,9 @@ and made it grey, although the air reddens sunlight by itself. Suns are white; `
 
 ## 6.4 Plan for clouds and environment maps (nothing built yet)
 
+Costs of others, how clouds enter the light, and what is built first: [clouds.md](clouds.md). It changes the order below: a spike of the
+thick layer (3) comes first, and the thin one (1) is what remains if it is too dear.
+
 In this order, each a patch of its own with a setting to switch it off. Costs are for 1920 x 1080 internal and output on the M4.
 
 **1. A thin, high cloud layer.** Cirrus and small, high clouds in one sheet about 8 km up, which follows the curve of the earth to the
