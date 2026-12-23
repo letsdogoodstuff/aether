@@ -20,28 +20,41 @@ The lead (main session) owns shared interfaces, integration, commits and stage s
 
 ## Stage 1: programmable core
 - [x] Core and scene foundation (independently reviewed, defects fixed)
-- [ ] RHI interface and Metal backend: device, buffers, textures, pipelines, barriers, timers, offscreen target, readback
-- [ ] Shader build, reflection, conformance tests
+- [x] RHI interface and Metal backend: device, buffers, textures, pipelines, barriers, timers, offscreen target, readback
+- [x] Shader build, reflection, conformance tests
 - [x] Nexus: registry, batch, transactions, socket server, generated schemas, crash recovery (review pending)
 - [x] CLI and MCP bridge that survives engine restarts (review pending)
-- [ ] Minimal lit renderer, capture command, headless and SDL3 window modes
+- [x] Minimal lit renderer, capture command, headless and SDL3 window modes
 
 Accepted when the six checks in `command-api.md` pass, sanitizer runs are clean, a scene is built and captured through
 MCP by the lead, and size, startup and idle use are recorded. Deliver images and a video.
 
 ## Stage 2: raster base and Fast mode
-- [ ] Render graph with aliasing; G-buffer with motion vectors; PBR materials with a baked hit material
-- [ ] Sun cascades, local shadows, sky, ambient occlusion, HDR, exposure, tone mapping, temporal antialiasing
-- [ ] glTF and texture import, asset registry, file watching, shader hot reload
-- [ ] Fast indirect light, chosen by a cost test
-- [ ] Benchmark scene generator shared with Cycles and Unreal
+- [x] G-buffer with motion vectors, PBR materials
+- [ ] Texture memory shared between passes (1,421 MB measured in the village; goals: Radiance below 700, Fast below 400)
+- [x] Sun and lamp shadows, sky, ambient occlusion, HDR, exposure, tone mapping, temporal antialiasing
+- [x] glTF and texture import, asset registry
+- [ ] A saved scene finds its models by itself after a restart, and says which are missing
+- [ ] File watching, shader hot reload
+- [ ] Fast indirect light: sky visibility is in; walls that come into view are blotchy at first; no light from emissive surfaces
+- [x] Benchmark scene generator shared with Cycles
+- [ ] Glass, clearcoat and wrap modes of imported materials are drawn
 
 Accepted when Fast mode holds 60 FPS at 1080p on the defined typical scene, direct lighting matches Cycles within limits
 set beforehand, a broken shader edit keeps the old image and reports the error, and an unchanged paused scene uses almost no GPU.
 
 ## Stage 3: lighting proof (stops for the user)
-- [ ] Reference path tracer, validated by furnace tests and Cycles
-- [ ] Acceleration structures with dynamic updates; irradiance cache; screen probes; world cache; temporal filter
+- [x] Reference path tracer, validated by furnace tests and Cycles
+- [x] Acceleration structures with dynamic updates; irradiance cache; screen probes; temporal filter
+- [ ] Before the gate, from the independent review of the GI at ef15671:
+  - [ ] the variance of the temporal filter overflows in bright scenes, which switches the fast reaction off
+  - [ ] the live picture averages the transition in after a change of light, material or sky, and keeps a remainder
+  - [ ] foliage splits cells down to 6 cm at any distance and fills the table; refused cells are not reported
+  - [ ] lamps fall off differently in the cache than in direct light, so their bounce is too dark
+  - [ ] tests with limits on both sides: sealed room, lamp with a range, light switch on the live picture
+- [ ] After those: one changing light makes all cells noisy; changed materials and geometry are not passed on; emission
+      above 65,408 nits is cut off; objects moving towards the camera lose their history; small bright emitters are blotchy
+- [ ] Gate table measured before and after these fixes; each timing marked as quiet or disturbed by other memory traffic
 - [ ] Optional, does not block the gate: Lumen reference capture (ask the user first)
 
 Accepted against the fixed table in `radiance.md`.
@@ -56,10 +69,11 @@ A new project must look as good as Unreal does out of the box, with no tuning by
 
 Target values, sources and the gap table: `docs/research/default-look.md`. Order: automatic exposure as the camera default,
 consistent sun and sky values and a default scene; ACES-based tone curve; bloom, then local exposure; height fog and aerial
-perspective; environment maps and clouds; vignette, motion blur, upscaling.
+perspective; environment maps and clouds; vignette, motion blur, upscaling. Done up to local exposure, and the default scene.
 
 Defaults are part of the engine and are tested: a stored image set fails the build when the default look changes unintentionally.
 
 ## Later stages
-4 full Radiance: reflections, denoising, invalidation, optimization. 5 Jolt, ozz, Luau, audio, navigation, multi-agent
+4 full Radiance: reflections (written; being corrected after an independent review), denoising, invalidation,
+optimization, upscaling. 5 Jolt, ozz, Luau, audio, navigation, multi-agent
 conflicts. 6 Preview, Player packaging, village demo. 7 DX12, WebGPU, Vulkan. Detailed when the previous stage closes.
