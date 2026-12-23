@@ -1,0 +1,190 @@
+{
+ "out/analytic/an_emissive.glb": {
+  "bytes": 4472,
+  "sha256": "08991ff495f762edb50e246f9c30ccde75e59e0b50fc0c9e52c7747e7f29f3d9"
+ },
+ "out/analytic/an_emissive.json": {
+  "bytes": 1248,
+  "sha256": "0c66cf2c119084525fca3a8e261314fcefa769b110cb54e0cbfd22641787e380"
+ },
+ "out/analytic/an_furnace.glb": {
+  "bytes": 9179928,
+  "sha256": "c2f7bce93b9887569b106eac4566ccbd36c1b1f653906cc9842a3f2a244ac996"
+ },
+ "out/analytic/an_furnace.json": {
+  "bytes": 1668,
+  "sha256": "8a14ec3b72e414860b911847f9e857ada9db719b4d1feb327fd5a5f2c1f8a8ce"
+ },
+ "out/analytic/an_point.glb": {
+  "bytes": 2380,
+  "sha256": "6189730e19524564d94f94f0156676386fd882168ce473db38af053da6b1616f"
+ },
+ "out/analytic/an_point.json": {
+  "bytes": 1318,
+  "sha256": "b13c2c13cddffd138a6b7105a3353bf9b88348c0dd1d9225900c78fd30230775"
+ },
+ "out/analytic/an_rect.glb": {
+  "bytes": 2380,
+  "sha256": "6189730e19524564d94f94f0156676386fd882168ce473db38af053da6b1616f"
+ },
+ "out/analytic/an_rect.json": {
+  "bytes": 1863,
+  "sha256": "82b8ca4f8ad8d7ba4a4ba1a8a83a05e6ec6c195b6c34bd5ed25b72edacae1195"
+ },
+ "out/analytic/an_sky.glb": {
+  "bytes": 2924,
+  "sha256": "1794a8f3f859616648bc6b3f62493ae3c891d42411a0a8044d29f5a75c7f8c49"
+ },
+ "out/analytic/an_sky.hdr": {
+  "bytes": 131121,
+  "sha256": "15d29b61151d96d0986a73079b4fac4544985b56975fccde8a2e6d3a82e0bfb5"
+ },
+ "out/analytic/an_sky.json": {
+  "bytes": 1586,
+  "sha256": "5c375c8564e03058676524299e757481aab45c7dbb9f88085a7c3512de82ac4e"
+ },
+ "out/analytic/an_sun.glb": {
+  "bytes": 2380,
+  "sha256": "6189730e19524564d94f94f0156676386fd882168ce473db38af053da6b1616f"
+ },
+ "out/analytic/an_sun.json": {
+  "bytes": 1321,
+  "sha256": "94d52b3f20dfdc9cf96941ffac05d2590814e8f7f542a18c0d9c14955b9a4f98"
+ },
+ "out/reference/cornell_main.exr": {
+  "bytes": 1769652,
+  "sha256": "f0bb55fdbc945c1d9352b6b25d48d5c20bc0d84132062104c2a2bcdf5066ff3b"
+ },
+ "out/reference/cornell_main.exr.meta.json": {
+  "bytes": 439,
+  "sha256": "bbaf8883797e7008a01f901e02baecafd76d7d82167bf722444ea7eef03f891d"
+ },
+ "out/reference/stage3_main.exr": {
+  "bytes": 4306015,
+  "sha256": "ab769ed03e16fe6658e09c540ffbf2583cc55130e5c51d6ec447d0a8683d1230"
+ },
+ "out/reference/stage3_main.exr.meta.json": {
+  "bytes": 432,
+  "sha256": "97f95921b0117baca64f211c2a0b37594a7159c95d9c98fd89f2eea59a06a2a5"
+ },
+ "out/reference/stage3_room_b.exr": {
+  "bytes": 4663894,
+  "sha256": "3b6ce4c5186c00f8eb77c1fcd592ad7ee3a8cfc4c3cfe1f9c232dd4337c84ef3"
+ },
+ "out/reference/stage3_room_b.exr.meta.json": {
+  "bytes": 432,
+  "sha256": "b0fa54d780b6190329b162e8283cc5380afa7e6b8d1728312f3ee4c7133ef97f"
+ },
+ "out/scenes/cornell.glb": {
+  "bytes": 13784,
+  "sha256": "faf1b20e651a73d385fe95470d66cb51e2655a0865e9bf6b336db3b1e9b598aa"
+ },
+ "out/scenes/cornell.json": {
+  "bytes": 3740,
+  "sha256": "4cc03b76f0be03700e312419b6ced9a7d27e0946656e9d11209a332b631e5c59"
+ },
+ "out/scenes/emissive_room.glb": {
+  "bytes": 326192,
+  "sha256": "7d6bf6e8ae8e43db5a74adb723cf425a753698b69571cf87f53a4acbda1f115a"
+ },
+ "out/scenes/emissive_room.json": {
+  "bytes": 4313,
+  "sha256": "f4c161ea899b6685a88408bd14089b0d45a24857b99d5bc60220233537ea959b"
+ },
+ "out/scenes/furnace.glb": {
+  "bytes": 4596980,
+  "sha256": "4fd0bcd2d3de8732fe80f59f9f930a37b214db7f6a0cf19b2bf213553e8accea"
+ },
+ "out/scenes/furnace.json": {
+  "bytes": 4768,
+  "sha256": "c0f6e5a79e556a49e55aaccc111ffeb072e2dcb2be1efdddca8b2cc195203461"
+ },
+ "out/scenes/furniture_room.glb": {
+  "bytes": 6857680,
+  "sha256": "fd07b85dd201cf151035ab2e145d6b81508f4895d0b31ef43c23fc096384cdd7"
+ },
+ "out/scenes/furniture_room.json": {
+  "bytes": 6816,
+  "sha256": "db3c30e2afb3615c85f33df5f059d3bc140c0226121d39989acdc636ecf2d91b"
+ },
+ "out/scenes/furniture_room_sky.hdr": {
+  "bytes": 131121,
+  "sha256": "fd28cb5a7b32158da6b668a023e39730263ff79eea40c59a36f0225c35dc9930"
+ },
+ "out/scenes/glossy_room.glb": {
+  "bytes": 1764676,
+  "sha256": "fbf409baf228e3f1e327d68c69414fe79a64b12fb93a85bfd72eff90aeb35c2c"
+ },
+ "out/scenes/glossy_room.json": {
+  "bytes": 6177,
+  "sha256": "b2d45573569910cf3afbfea9340aa5e0709daa6c12e580192e22e39e048d588f"
+ },
+ "out/scenes/offscreen_emitter.glb": {
+  "bytes": 609516,
+  "sha256": "6c982c392e6e28f36899857c11f11ed7e3a0ace661ebff9336e1554dc236c9f2"
+ },
+ "out/scenes/offscreen_emitter.json": {
+  "bytes": 3619,
+  "sha256": "703ad2b34c9e69fddee8f105bc79296c4b97c007555c01f35d9c84baaf55bfca"
+ },
+ "out/scenes/outdoor.glb": {
+  "bytes": 2692232,
+  "sha256": "4a3cc956d7adc320a32ae72f6e14b2973460d0586804a3bb023d1508335df206"
+ },
+ "out/scenes/outdoor.json": {
+  "bytes": 4038,
+  "sha256": "951b08ff1b28715da15c4228a5bfcbb75fe2f61f9e9c33cd5dade947b6011e8d"
+ },
+ "out/scenes/outdoor_sky.hdr": {
+  "bytes": 131121,
+  "sha256": "2e1cad460fdc8b146203ff161d52c7b388665956f871caf2bdaab9d8af3918ae"
+ },
+ "out/scenes/stage3.glb": {
+  "bytes": 34336904,
+  "sha256": "a3799792c8584af64428cb666787628e59d554f2bd67433abb7858e69b41d026"
+ },
+ "out/scenes/stage3.json": {
+  "bytes": 9456,
+  "sha256": "6ccf7ab08f043f12819d160b3a3f22adbc65016ab0edcb7cac79cf757b7c6347"
+ },
+ "out/scenes/stage3_overlap.glb": {
+  "bytes": 34434404,
+  "sha256": "2dd1dcd7eb7fbd7c63368b5496710509671b38d7581f172bf65d8a77528c8c6e"
+ },
+ "out/scenes/stage3_overlap.json": {
+  "bytes": 9402,
+  "sha256": "d15614eba1eabb9dafb37c05489b7920a6e41bd97ec35a62b3fc22527fc2290e"
+ },
+ "out/scenes/stage3_overlap_sky.hdr": {
+  "bytes": 131121,
+  "sha256": "2e1cad460fdc8b146203ff161d52c7b388665956f871caf2bdaab9d8af3918ae"
+ },
+ "out/scenes/stage3_sealed.glb": {
+  "bytes": 34313768,
+  "sha256": "881866881dd9161e329946c48ed893605cdb440bf05d31747404e61e0f17cce3"
+ },
+ "out/scenes/stage3_sealed.json": {
+  "bytes": 6767,
+  "sha256": "e66755438496a44c39ca7cecd0e4bf6ca477a24e7c776db01e6d91f331164e4d"
+ },
+ "out/scenes/stage3_sealed_sky.hdr": {
+  "bytes": 131121,
+  "sha256": "2e1cad460fdc8b146203ff161d52c7b388665956f871caf2bdaab9d8af3918ae"
+ },
+ "out/scenes/stage3_sky.hdr": {
+  "bytes": 131121,
+  "sha256": "2e1cad460fdc8b146203ff161d52c7b388665956f871caf2bdaab9d8af3918ae"
+ },
+ "out/scenes/window_room.glb": {
+  "bytes": 345600,
+  "sha256": "16c6c48e296339f23247020580fb9af2f03190be20f919a298864205313cc7c4"
+ },
+ "out/scenes/window_room.json": {
+  "bytes": 4874,
+  "sha256": "6882da01255424efffc75a07ba50635bfbac5d15fb4edb526a66b84a95485c13"
+ },
+ "out/scenes/window_room_sky.hdr": {
+  "bytes": 131121,
+  "sha256": "2e1cad460fdc8b146203ff161d52c7b388665956f871caf2bdaab9d8af3918ae"
+ }
+}
