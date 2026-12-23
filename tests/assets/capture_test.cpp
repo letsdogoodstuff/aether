@@ -183,7 +183,12 @@ TEST_CASE("a server with a waiting command ends at once, and its caller hears of
     std::filesystem::rename(dir.path / ".aether/asset_cache", dir.path / ".aether/asset_cache_gone");
     const std::string project = dir.path.string();
     const std::string in = " --project '" + project + "'";
-    REQUIRE(std::system((std::string(AETHER_EXE) + " run --headless --scene s.scene" + in + " >'" + project + "/engine.log' 2>&1 & echo $! >'" +
+    // Ends the engine however the test ends; the alarm covers a killed test process.
+    struct Stop {
+        std::string pid;
+        ~Stop() { (void)std::system(("kill $(cat '" + pid + "') 2>/dev/null").c_str()); }
+    } const stop{project + "/engine.pid"};
+    REQUIRE(std::system(("perl -e 'alarm 110; exec @ARGV' " + std::string(AETHER_EXE) + " run --headless --scene s.scene" + in + " >'" + project + "/engine.log' 2>&1 & echo $! >'" +
                          project + "/engine.pid'").c_str()) == 0);
     const std::string call = std::string(AETHER_EXE) + " call capture '" + shot() + "'" + in;
     // Until the server answers at all.

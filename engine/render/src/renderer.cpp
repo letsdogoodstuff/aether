@@ -603,6 +603,14 @@ struct Renderer::Impl {
             AETHER_CHECK(prepare_textures(list, s));
             AETHER_TRY(submission, device.submit(std::move(list)));
             const std::uint64_t left = assets->stats().pending_bytes;
+            if (assets->stats().reading != 0) {
+                // Texel bytes are on their way from the cache. A read that fails ends the waiting too,
+                // and the problem is then in the stats and so in the picture's warnings.
+                AETHER_CHECK(device.wait(submission));
+                assets->wait_for_reads();
+                before = ~std::uint64_t{0};
+                continue;
+            }
             if (left == 0 || left >= before) return {};
             before = left;
             AETHER_CHECK(device.wait(submission));  // or the staging memory of all of them would exist at once

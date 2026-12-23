@@ -7,6 +7,7 @@
 #include <format>
 
 #include "aether/assets/database.h"
+#include "aether/assets/pixels.h"
 #include "aether/assets/scene.h"
 #include "aether/platform/files.h"
 #include "internal.h"
@@ -40,7 +41,7 @@ Result<AssetDatabase*> database(Engine::Impl& engine) {
     const auto cache = platform::resolve_within(engine.options.project, ".aether/asset_cache");
     if (!cache) return std::unexpected(cache.error());
     auto state = std::make_shared<AssetState>();
-    auto db = AssetDatabase::open({.root = engine.options.project, .cache_dir = *cache}, state->jobs, &engine.logger);
+    auto db = AssetDatabase::open({.root = engine.options.project, .cache_dir = *cache, .release_pixels = true}, state->jobs, &engine.logger);
     if (!db) return std::unexpected(std::move(db.error()));
     state->db = std::move(*db);
     engine.assets = std::move(state);
@@ -439,6 +440,10 @@ void request_files(Engine::Impl& engine, const std::vector<std::string>& referen
 
 void Engine::Impl::request_referenced(const scene::EntityRecord& record) { request_files(*this, assets::references_of(record)); }
 
+void Engine::Impl::check_pixels() {
+    if (assets) assets->db->check_pixels();
+}
+
 void Engine::Impl::note_references() {
     if (std::exchange(references_unread, false)) request_files(*this, assets::asset_references(authored.snapshot()));
 }
@@ -468,7 +473,10 @@ Json::Array Engine::Impl::asset_issues(const World& world) const {
             } else if (info->status == assets::AssetStatus::failed) {
                 message = "cannot be loaded: " + why;
             } else if (info->status == assets::AssetStatus::stale) {
-                message = "its file can no longer be loaded, so the last good version is shown: " + why;
+                const auto content = assets->db->model(*handle);
+                message = content && content->pixels && content->pixels->lost()
+                              ? "its file can no longer be loaded and its cooked textures are lost, so a renderer without them shows flat colours: " + why
+                              : "its file can no longer be loaded, so the last good version is shown: " + why;
             } else if (reference.contains('#')) {
                 std::string_view name = reference;
                 if (name.starts_with("asset:")) name.remove_prefix(6);

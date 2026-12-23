@@ -9,6 +9,7 @@
 #include <set>
 #include <tuple>
 
+#include "aether/assets/pixels.h"
 #include "aether/assets/texture.h"
 
 #define AETHER_GPU_TRY(name, expression)                              \
@@ -61,6 +62,8 @@ struct Version {
     Model view;
     std::vector<std::string> problems;  // of its materials
     std::uint64_t new_bytes = 0;  // what it does not share with the version before
+    // The texel bytes that the steps point into, where `source` does not hold them.
+    std::shared_ptr<const std::vector<assets::TextureData>> texels;
 };
 
 // Something still to be copied. Buffer steps may be split; texture steps are one mip.
@@ -81,7 +84,19 @@ struct Entry {
     std::uint64_t wanted_at = 0;
     const assets::Model* failed = nullptr;  // could not be made; not tried again
     std::string problem;                    // why the wanted content is not on its way
+    std::shared_ptr<assets::Pixels> reading;  // asked for and not here yet
+    std::uint64_t reading_bytes = 0;
 };
+
+// Models whose bytes may be read or held for upload at once, so that many of them neither move
+// memory all at once nor all sit in it.
+constexpr std::size_t kMostReads = 2;
+
+std::uint64_t mip_bytes(const assets::TextureData& t, std::size_t level, bool decode) {
+    const std::uint64_t w = t.mips[level].width, h = t.mips[level].height;
+    if (t.format == assets::TextureFormat::rgba8 || decode) return w * h * 4;
+    return (w + 3) / 4 * ((h + 3) / 4) * 16;
+}
 
 std::uint64_t pending_of(const std::deque<Step>& steps) {
     std::uint64_t total = 0;
@@ -236,7 +251,7 @@ struct AssetGpu::Impl {
     std::uint64_t texture_bytes(const assets::TextureData& t) const {
         std::uint64_t total = 0;
         const bool decode = t.format != assets::TextureFormat::rgba8 && !bc;
-        for (const assets::Mip& mip : t.mips) total += decode ? std::uint64_t{mip.width} * mip.height * 4 : mip.bytes.size();
+        for (std::size_t i = 0; i < t.mips.size(); ++i) total += mip_bytes(t, i, decode);
         return total;
     }
 
@@ -403,12 +418,15 @@ struct AssetGpu::Impl {
         return total;
     }
 
+    // `texels`: the textures with their bytes; null if `source` holds them or `old` has them all.
     Result<std::unique_ptr<Version>> make_version(std::shared_ptr<const assets::Model> source, std::uint64_t key,
-                                                  const Version* old, std::deque<Step>& steps) {
+                                                  const Version* old, std::deque<Step>& steps,
+                                                  std::shared_ptr<const std::vector<assets::TextureData>> texels = {}) {
         auto v = std::make_unique<Version>();
         v->source = source;
+        v->texels = std::move(texels);
         for (std::size_t i = 0; i < source->textures.size(); ++i) {
-            const assets::TextureData& t = source->textures[i];
+            const assets::TextureData& t = v->texels ? (*v->texels)[i] : source->textures[i];
             auto resource = kept_texture(old, t);
             if (!resource) {
                 AETHER_GPU_TRY(made, make_texture(t, steps));
@@ -567,6 +585,7 @@ Result<void> AssetGpu::update(rhi::CommandList& commands, std::span<const Wanted
     ++s.frame;
     s.stats.uploaded_bytes = 0;
     s.stats.over_budget = 0;
+    s.stats.reading = 0;
     bool wrote_buffers = false;
     // Tiny, and everything else falls back on it, so it goes outside the allowance.
     s.upload(s.stand_in_steps, commands, ~std::uint64_t{0}, wrote_buffers);
@@ -580,6 +599,10 @@ Result<void> AssetGpu::update(rhi::CommandList& commands, std::span<const Wanted
         }
         s.entries[w.model].wanted_at = s.frame;
         for (const auto& [texture, index] : w.textures) s.named[texture] = {w.model, index};
+    }
+    // A read nobody waits for any more must not keep its place among the few.
+    for (auto& [handle, entry] : s.entries) {
+        if (entry.wanted_at != s.frame) entry.reading.reset();
     }
 
     for (const Wanted& w : wanted) {
@@ -595,6 +618,7 @@ Result<void> AssetGpu::update(rhi::CommandList& commands, std::span<const Wanted
         if (entry.failed == source.get()) continue;
         entry.loading.reset();  // overtaken
         entry.steps.clear();
+        entry.reading.reset();
         const std::uint64_t need = s.bytes_needed(*source, entry.resident.get());
         if (!s.make_room(need)) {
             ++s.stats.over_budget;
@@ -603,7 +627,28 @@ Result<void> AssetGpu::update(rhi::CommandList& commands, std::span<const Wanted
             continue;
         }
         entry.problem.clear();
-        auto made = s.make_version(source, w.model.value, entry.resident.get(), entry.steps);
+        std::shared_ptr<const std::vector<assets::TextureData>> texels;
+        const bool needs = source->pixels && std::ranges::any_of(source->textures, [&](const assets::TextureData& t) {
+            return !Impl::kept_texture(entry.resident.get(), t);
+        });
+        if (needs) {
+            const auto busy = std::ranges::count_if(s.entries, [](const auto& e) {
+                return e.second.reading != nullptr || (e.second.loading && e.second.loading->texels);
+            });
+            if (static_cast<std::size_t>(busy) < kMostReads) texels = source->pixels->get();
+            if (!texels) {
+                if (const std::string why = source->pixels->failure(); !why.empty()) {
+                    entry.failed = source.get();
+                    entry.problem = std::format("textures_incomplete: the textures of {} cannot be shown, because {}", name(), why);
+                } else {
+                    if (static_cast<std::size_t>(busy) < kMostReads) entry.reading = source->pixels;
+                    entry.reading_bytes = need;
+                    ++s.stats.reading;
+                }
+                continue;
+            }
+        }
+        auto made = s.make_version(source, w.model.value, entry.resident.get(), entry.steps, std::move(texels));
         if (!made) {
             entry.steps.clear();
             entry.failed = source.get();
@@ -618,6 +663,8 @@ Result<void> AssetGpu::update(rhi::CommandList& commands, std::span<const Wanted
         s.upload(entry.steps, commands, s.config.upload_bytes_per_frame, wrote_buffers);
         if (!entry.steps.empty()) break;  // the allowance is spent
         entry.resident = std::move(entry.loading);  // releases the old version
+        entry.resident->texels.reset();
+        if (entry.resident->source->pixels) entry.resident->source->pixels->uploaded();
     }
     if (wrote_buffers) commands.barrier(Use::copy_write, kBufferReads);
 
@@ -643,8 +690,15 @@ Result<void> AssetGpu::update(rhi::CommandList& commands, std::span<const Wanted
         s.stats.resident_models += entry.resident != nullptr;
         s.stats.loading_models += entry.loading != nullptr;
         s.stats.pending_bytes += pending_of(entry.steps);
+        if (entry.wanted_at == s.frame && entry.reading) s.stats.pending_bytes += entry.reading_bytes;
     }
     return {};
+}
+
+void AssetGpu::wait_for_reads() {
+    for (auto& [handle, entry] : impl_->entries) {
+        if (entry.reading) (void)entry.reading->wait();
+    }
 }
 
 const Model& AssetGpu::model(AssetHandle handle) const {

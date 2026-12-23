@@ -91,6 +91,22 @@ together through MCP, `/usr/bin/footprint`; other agents were building and testi
 The price is the last row: the previewed images are decoded twice and compressed one model at a time (2.5 s before,
 when models that did not fit were compressed during the import and appeared only then).
 
+**Texel bytes after the upload** (`aether/assets/pixels.h`, `DatabaseConfig::release_pixels`, on in the engine). A
+final model whose cooked file is in the cache is published without its texel bytes; sizes, names, materials and all
+geometry stay. The first uploads take them from memory, and they are freed when the last renderer that holds them has
+copied them. A renderer that comes later (the capture renderer, a new device) reads them again: one thread for the
+process, one file at a time, at most 1 GB of cooked files a second (validation.md: memory traffic), at most two models
+per renderer waiting or uploading, and one read however many ask. The thread that records frames does not wait; a
+capture does. A cooked file that is gone or damaged is made again from the source (a capture that meets a damaged one
+says `textures_incomplete`); without the source too, a renderer that does not have the textures shows flat colours and
+the asset is `asset_missing`. Models that no renderer has drawn keep their bytes. Models that are not final, or have no
+cooked file (cache off, too large, not written), keep them as before.
+
+Measured (release, M4, the village with three models in a 1920x1080 window, `footprint`, 10 s after loading; other
+agents working on the machine): 705 to 594 MB in fast, 923 to 789 MB in radiance. The first capture, which reads the
+three models again, took 150 ms instead of 80 ms in fast and 339 ms instead of 275 ms in radiance; the second is
+unchanged. 100 models asked for at once: 4.3 GB of cooked files in 5.0 s.
+
 ## Commands
 `assets.import`, `scan`, `search`, `inspect`, `dependencies`, `unused`, `duplicates`, `instantiate`
 (`commands_assets.cpp`; `aether describe` is the reference). Import and scan return at once; progress and errors show

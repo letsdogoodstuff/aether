@@ -13,6 +13,7 @@
 
 #include "aether/assets/cooked.h"
 #include "aether/assets/import.h"
+#include "aether/assets/pixels.h"
 #include "aether/assets/scene.h"
 #include "aether/assets/texture.h"
 #include "aether/platform/files.h"
@@ -119,6 +120,13 @@ void write_cache(const fs::path& cached, std::uint64_t limit, const Model& model
     trim(cached.parent_path(), limit, cached);
 }
 
+// Publishes without texel bytes what the cache can give back.
+void release(Model& model, const fs::path& cached, const std::string& key) {
+    std::error_code ec;
+    if (model.textures.empty() || cached.empty() || !fs::exists(cached, ec)) return;
+    Pixels::detach(model, cached, key);
+}
+
 std::string hash_of(const Model& model) {
     Sha256 hash;
     hash.update(write_cooked(model, ""));
@@ -204,6 +212,7 @@ struct Request {
     // The key of what is published in final form, if anything: the same content again needs no encode.
     std::string published{};
     Stamp settings_stamp{};  // of "<path>.import", taken before the settings were read from it
+    bool release_pixels = false;
 };
 
 
@@ -285,6 +294,7 @@ Done run_import(const Request& r, JobSystem& jobs) {
             done.items = describe(*model);
             done.warnings = model->warnings;
             done.warnings.insert(done.warnings.end(), cache_warnings.begin(), cache_warnings.end());
+            if (r.release_pixels && done.final_form) release(*model, cached, done.key);
             done.model = std::make_shared<const Model>(std::move(*model));
         }
     }
@@ -338,6 +348,7 @@ struct AssetDatabase::Impl {
         std::string path;
         ImportSettings settings;
         std::vector<std::string> settings_problems;
+        bool recook = false;  // the texel bytes are gone from the cache: make them again, whatever the key
         AssetHandle handle{};
         std::uint64_t requested = 0, applied = 0;
         std::shared_ptr<const Model> model;
@@ -463,6 +474,7 @@ struct AssetDatabase::Impl {
         done.items = describe(model);
         done.warnings = model.warnings;
         done.warnings.insert(done.warnings.end(), cache_warnings.begin(), cache_warnings.end());
+        if (r.release_pixels) release(model, cache_file(r.cache, task.key), task.key);
         done.model = std::make_shared<const Model>(std::move(model));
         done.final_form = done.encode_result = true;
         done.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -494,6 +506,18 @@ struct AssetDatabase::Impl {
             return true;
         });
         encodes.push_back(std::move(task));
+    }
+
+    // Imports again what has lost its texel bytes; once, until that has published or the file changes.
+    void recook_lost() {
+        for (auto& [path, source] : sources) {
+            if (source.recook || source.requested > source.applied || !source.model || !source.model->pixels) continue;
+            if (!source.model->pixels->lost()) continue;
+            source.recook = true;
+            report(LogLevel::warn, "cooked textures lost; importing again",
+                   Json(Json::Object{{"source", path}, {"why", source.model->pixels->failure()}}));
+            submit(source);
+        }
     }
 
     std::vector<std::string> scan_images;  // found by a scan, waiting for the models that may use them
@@ -551,8 +575,8 @@ struct AssetDatabase::Impl {
         show_settings_problems(source);
         Request request{config.root,   config.cache_dir, source.path,      source.settings,
                         config.limits, source.requested, config.max_cache_bytes,
-                        &backlog,      config.max_uncompressed_bytes, source.final_form ? source.key : std::string(),
-                        settings_stamp};
+                        &backlog,      config.max_uncompressed_bytes, source.final_form && !source.recook ? source.key : std::string(),
+                        settings_stamp,   config.release_pixels};
         {
             const std::lock_guard lock(mutex);
             ++imports_in_flight;
@@ -604,6 +628,7 @@ struct AssetDatabase::Impl {
     void publish(Source& source, Done& done) {
         const bool image = !is_gltf(source.path);
         source.model = done.model;
+        source.recook = false;
         source.key = done.key;
         source.final_form = done.final_form;
         source.preview = done.preview && !done.final_form;
@@ -736,12 +761,20 @@ Result<AssetHandle> AssetDatabase::request_import(std::string_view path, std::op
     return source.handle;
 }
 
+void AssetDatabase::check_pixels() {
+    for (auto& [path, source] : impl_->sources) {
+        if (source.model && source.model->pixels) source.model->pixels->check();
+    }
+    impl_->recook_lost();
+}
+
 ImportSettings AssetDatabase::settings_of(std::string_view path) const {
     const std::string key = fs::path(path).lexically_normal().generic_string();
     return read_import_settings(impl_->config.root, key, impl_->config.settings).settings;
 }
 
 std::vector<ImportEvent> AssetDatabase::apply_completed() {
+    impl_->recook_lost();
     std::vector<Done> done;
     {
         const std::lock_guard lock(impl_->mutex);
@@ -772,12 +805,11 @@ std::vector<ImportEvent> AssetDatabase::apply_completed() {
         if (d.model) {
             source.errors.clear();
             // The same content, already encoded (there is no cache to say so): keep what is published.
-            if (source.model && source.key == d.key && source.final_form && !d.final_form) {
+            if (source.model && !source.recook && source.key == d.key && source.final_form && !d.final_form) {
                 d.model = source.model;
-                d.items = describe(*source.model);
                 d.final_form = true;
             }
-            event.changed = !source.model || source.key != d.key || (d.final_form && !source.final_form);
+            event.changed = !source.model || source.recook || source.key != d.key || (d.final_form && !source.final_form);
             if (event.changed) impl_->publish(source, d);
             fields.set("cache_hit", d.cache_hit);
             fields.set("seconds", d.seconds);

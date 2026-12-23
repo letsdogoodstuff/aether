@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <variant>
 #include <vector>
@@ -253,6 +254,8 @@ struct AnimationData {
     friend bool operator==(const AnimationData&, const AnimationData&) = default;
 };
 
+class Pixels;
+
 // Everything that one source file produced.
 struct Model {
     std::vector<MeshData> meshes;
@@ -264,6 +267,8 @@ struct Model {
     std::vector<SkinData> skins;
     std::vector<AnimationData> animations;
     std::vector<Warning> warnings;
+    // Set if the texel bytes are not here: the mips have their sizes only (pixels.h).
+    std::shared_ptr<Pixels> pixels{};
     friend bool operator==(const Model&, const Model&) = default;
 };
 

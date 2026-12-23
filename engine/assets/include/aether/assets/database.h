@@ -108,6 +108,9 @@ struct DatabaseConfig {
     // reduced to kPreviewTextureSize, warning "texture_preview"), and the encoder imports it again
     // later, one model at a time, so that importing many files does not pile up every uncompressed copy.
     std::size_t max_uncompressed_bytes = std::size_t{192} << 20;
+    // Publish final models without their texel bytes where the cooked file has them (pixels.h). For
+    // hosts that upload to a GPU; off, model() holds everything.
+    bool release_pixels = false;
 };
 
 class AssetDatabase {
@@ -125,6 +128,9 @@ public:
     Result<AssetHandle> request_import(std::string_view path, std::optional<ImportSettings> settings = {});
     // What an import of `path` would use now: the defaults with what its file says.
     ImportSettings settings_of(std::string_view path) const;
+    // Looks whether the cooked files that dropped texel bytes would be read from are still there.
+    // What is gone, or failed to read, is imported again from the source.
+    void check_pixels();
     // Swaps in finished imports. Call at a tick boundary.
     std::vector<ImportEvent> apply_completed();
     void wait_idle();  // until no import or encode is running; does not apply

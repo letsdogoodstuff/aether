@@ -287,6 +287,7 @@ struct Engine::Impl {
     // Imports, in the background, the files that `world` names and that no command has asked for. So a loaded or
     // recovered scene, and every way of setting a reference, shows its models without anyone importing them.
     void request_referenced(const scene::EntityRecord& record);  // of a change
+    void check_pixels();  // AssetDatabase::check_pixels, if there is a database
     void note_references();  // of the whole scene, after it has been replaced
     std::uint64_t worlds = 0;  // how often the authored world was replaced by another
     bool references_unread = true;

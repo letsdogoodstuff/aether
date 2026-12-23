@@ -52,6 +52,14 @@ if(TARGET aether_capture)
   set_tests_properties(assets_capture_tests PROPERTIES TIMEOUT 300 LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
 endif()
 
+# Texel bytes dropped after the upload and read again.
+if(TARGET aether_capture)
+  assets_test(assets_pixels_tests assets/pixels_test.cpp)
+  target_link_libraries(assets_pixels_tests PRIVATE aether_nexus aether_render aether_asset_gpu)
+  target_compile_definitions(assets_pixels_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}")
+  set_tests_properties(assets_pixels_tests PROPERTIES TIMEOUT 300 LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
+endif()
+
 # Real processes: a saved scene, restarted.
 assets_test(assets_restart_tests assets/restart_test.cpp)
 target_link_libraries(assets_restart_tests PRIVATE aether_nexus)

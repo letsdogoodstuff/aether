@@ -129,6 +129,7 @@ struct Stats {
     std::uint32_t resident_models = 0, loading_models = 0;
     std::uint32_t over_budget = 0;  // wanted models that do not fit; they keep the placeholder or the old version
     std::uint32_t decoded_textures = 0;  // BC turned back into RGBA8 because the device has no BC
+    std::uint32_t reading = 0;  // models whose texel bytes are on their way from the cache (assets/pixels.h)
     std::vector<std::string> problems;   // of the models the last update() was asked for; at most 20
 };
 
@@ -150,6 +151,8 @@ public:
     // sampler and RtTexture id. Null until its model is resident. Valid until the next update().
     const Texture* texture(assets::AssetHandle handle) const;
 
+    // Blocks until the reads that stats().reading counts have ended, well or not. For captures.
+    void wait_for_reads();
     // The model's resources, or the placeholder's. The reference and everything in it are valid until
     // the next update().
     const Model& model(assets::AssetHandle handle) const;

@@ -150,8 +150,8 @@ Result<Model> compressed(const Model& model, TextureCompression level, JobSystem
     auto encoded = encode_textures(model, level, jobs, parallelism, stop, skipped);
     if (!encoded) return std::unexpected(std::move(encoded.error()));
     // Every member by name, so that a new one cannot be forgotten.
-    const auto& [meshes, materials, textures, nodes, lights, cameras, skins, animations, warnings] = model;
-    Model out{meshes, materials, {}, nodes, lights, cameras, skins, animations, warnings};
+    const auto& [meshes, materials, textures, nodes, lights, cameras, skins, animations, warnings, pixels] = model;
+    Model out{meshes, materials, {}, nodes, lights, cameras, skins, animations, warnings, pixels};
     out.textures.reserve(textures.size());
     for (std::size_t i = 0; i < textures.size(); ++i) {
         const TextureData& from = textures[i];

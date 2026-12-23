@@ -293,6 +293,7 @@ std::vector<Field> wait_shape(bool waits_by_default) {
 
 bool waits_for_assets(const Call& call, const World& world, bool by_default) {
     const Json* wait = call.args.find("wait_for_assets");
+    call.engine.check_pixels();  // a cooked file gone since the upload is made again, and waited for
     return (wait ? *wait->as_bool() : by_default) && !call.engine.incomplete_assets(world).empty();
 }
 
@@ -433,7 +434,11 @@ Result<Reply> finish(Capture& c, Result<render::RenderResult> rendered, const st
                                        {"lights", r.lights}, {"shadow_maps", r.shadow_views}}));
     out.set("total_ms", std::chrono::duration<double, std::milli>(Clock::now() - c.started).count());
 
-    for (std::string& w : r.warnings) c.warnings.push_back(warning("render", std::move(w)));
+    for (std::string& w : r.warnings) {
+        constexpr std::string_view kIncomplete = "textures_incomplete: ";
+        if (w.starts_with(kIncomplete)) c.warnings.push_back(warning("textures_incomplete", w.substr(kIncomplete.size())));
+        else c.warnings.push_back(warning("render", std::move(w)));
+    }
     if (bad != 0) c.warnings.push_back(warning("not_finite", std::format("{} pixels are not finite numbers", bad)));
     if (r.instances_drawn == 0) c.warnings.push_back(warning("nothing_visible", r.instances == 0 ? "there is nothing to draw; add entities with a MeshRenderer" : "the camera sees none of the meshes"));
     if (c.metered_warning > 0 && r.measured_ev100 && std::fabs(*r.measured_ev100 - r.ev100) > c.metered_warning) {

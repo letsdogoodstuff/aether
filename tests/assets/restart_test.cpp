@@ -45,7 +45,8 @@ std::string output(const std::string& command) {
 struct Running {
     std::string project;
     Running(const std::filesystem::path& dir, const std::string& scene) : project(dir.string()) {
-        const std::string start = std::string(AETHER_EXE) + " run --headless --project '" + project + "' --scene " + scene + " >'" + project +
+        // The alarm ends the engine even if this process is killed and the destructor never runs.
+        const std::string start = "perl -e 'alarm 110; exec @ARGV' " + std::string(AETHER_EXE) + " run --headless --project '" + project + "' --scene " + scene + " >'" + project +
                                   "/engine.log' 2>&1 & echo $! >'" + project + "/engine.pid'";
         REQUIRE(std::system(start.c_str()) == 0);
     }
