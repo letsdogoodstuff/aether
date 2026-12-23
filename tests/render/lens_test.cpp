@@ -164,7 +164,7 @@ TEST_CASE("a picture with bloom is as bright as without, and the setting decides
     camera.ortho_height = 32;
     const auto scene = s.extract();
     const auto shown = [&](float bloom) {
-        const auto r = draw(scene, camera, {Buffer::final}, [&](auto& q) { q.width = q.height = 512; q.ev100 = std::log2(5000 / 1.2f); q.settings.tone_curve = render::ToneCurve::linear; q.settings.bloom = bloom; q.settings.local_exposure = 0; });
+        const auto r = draw(scene, camera, {Buffer::final}, [&](auto& q) { q.width = q.height = 512; q.ev100 = std::log2(5000 / 1.2f); q.settings.tone_curve = render::ToneCurve::linear; q.settings.vignette = 0; q.settings.bloom = bloom; q.settings.local_exposure = 0; });
         double all = 0, field = 0;
         for (std::size_t y = 0; y < 512; ++y)
             for (std::size_t x = 0; x < 512; ++x) {
@@ -221,6 +221,7 @@ Halves halves(float local, double left = 100, double right = 1600, float compens
         q.settings.tone_curve = render::ToneCurve::linear;
         q.settings.bloom = 0;
         q.settings.local_exposure = local;
+        q.settings.vignette = 0;
         q.settings.exposure_compensation = compensation;
     });
     Halves out;
@@ -271,7 +272,7 @@ TEST_CASE("local exposure leaves an even picture of middle grey alone, and follo
 
 namespace {
 // The picture that plain_display.slang makes of this light, as RGBA.
-std::vector<std::uint8_t> by_plain_shader(const char* entry, const Light& light, float bloom, float local) {
+std::vector<std::uint8_t> by_plain_shader(const char* entry, const Light& light, float bloom, float local, float vignette) {
     const std::uint32_t width = light.width, height = light.height;
     static const auto program = ok(shader::load_package(std::filesystem::path(AETHER_TEST_SHADER_DIR) / "plain_display.shader"));
     ok(render::blocks::check<render::blocks::Display>(program));
@@ -294,7 +295,7 @@ std::vector<std::uint8_t> by_plain_shader(const char* entry, const Light& light,
     list.barrier(target, rhi::Use::none, rhi::Use::compute_write);
     list.bind_pipeline(pipeline);
     list.bind_block(0, render::blocks::Display{.size = {width, height}, .curve = 1, .bloom = lens().bloom_share(bloom), .local = local,
-                                               .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])}, .cells_per_pixel = lens().cells_per_pixel(),
+                                               .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])}, .cells_per_pixel = lens().cells_per_pixel(), .vignette = vignette,
                                                .source = read, .albedo = read, .depth = read, .emissive = read, .target = ok(device().storage_descriptor(target)), .spread = glow.read,
                                                .surroundings = lens().surroundings().read, .clamped = ok(device().sampler_descriptor(sampler))});
     list.dispatch((width + 7) / 8, (height + 7) / 8);
@@ -320,9 +321,9 @@ TEST_CASE("an effect that is off leaves the picture byte for byte as if it did n
     s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[-2.4,1,0.5],"scale":[1,2,1]})"}, {"Material", R"({"base_color":[0,0,0],"emissive_nits":400})"}});
     s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[2.4,1,0.5],"scale":[1,2,1]})"}, {"Material", R"({"base_color":[0.02,0.02,0.03]})"}});
     const auto scene = s.extract();
-    struct Case { const char* entry; float bloom, local; };
+    struct Case { const char* entry; float bloom, local, vignette; };
     std::vector<std::vector<std::uint8_t>> pictures;
-    for (const Case& c : {Case{"plain", 0, 0}, Case{"only_bloom", 0.05f, 0}, Case{"only_local_exposure", 0, 0.2f}}) {
+    for (const Case& c : {Case{"plain", 0, 0, 0}, Case{"only_bloom", 0.05f, 0, 0}, Case{"only_local_exposure", 0, 0.2f, 0}, Case{"only_vignette", 0, 0, 0.4f}}) {
         CAPTURE(c.entry);
         const auto r = draw(scene, look({3, 2.4f, 7}, {0, 0.9f, 0}), {Buffer::final, Buffer::hdr}, [&](auto& q) {
             q.width = 641;
@@ -331,11 +332,12 @@ TEST_CASE("an effect that is off leaves the picture byte for byte as if it did n
             q.settings.mode = render::Mode::fast;
             q.settings.bloom = c.bloom;
             q.settings.local_exposure = c.local;
+            q.settings.vignette = c.vignette;
         });
         Light light(641, 360, 1);
         for (std::size_t i = 0; i < light.values.size() / 4; ++i)
             for (std::size_t k = 0; k < 3; ++k) light.values[i * 4 + k] = r.images[1].values[i * 3 + k] / 2;
-        const auto plain = by_plain_shader(c.entry, light, c.bloom, c.local);
+        const auto plain = by_plain_shader(c.entry, light, c.bloom, c.local, c.vignette);
         REQUIRE(plain.size() == r.images[0].bytes.size());
         std::size_t different = 0;
         for (std::size_t i = 0; i < plain.size(); ++i) different += plain[i] != r.images[0].bytes[i] ? 1 : 0;
@@ -348,7 +350,29 @@ TEST_CASE("an effect that is off leaves the picture byte for byte as if it did n
         CHECK(ran("half size") == (c.bloom > 0 || c.local > 0));
         pictures.push_back(r.images[0].bytes);
     }
-    // Both show in this picture, so the comparison means something.
-    CHECK(pictures[0] != pictures[1]);
-    CHECK(pictures[0] != pictures[2]);
+    // All show in this picture, so the comparison means something.
+    for (std::size_t i = 1; i < pictures.size(); ++i) CHECK(pictures[0] != pictures[i]);
+}
+
+TEST_CASE("the vignette takes a fifth of the light in the corners and none in the centre") {
+    Stage s;
+    s.add({{"SkyLight", R"({"nits":100})"}});
+    for (const auto& [width, height] : {std::pair{640u, 360u}, std::pair{360u, 360u}}) {
+        const auto shown = [&](float vignette) {
+            const auto r = draw(s.extract(), look({0, 0, 0}, {0, 0, -1}), {Buffer::final}, [&](auto& q) {
+                q.width = width;
+                q.height = height;
+                q.ev100 = std::log2(200 / 1.2f);  // shows it at half of white
+                q.settings.tone_curve = render::ToneCurve::linear;
+                q.settings.bloom = q.settings.local_exposure = 0;
+                q.settings.vignette = vignette;
+            });
+            const auto at = [&](std::size_t x, std::size_t y) { return linear(r.images[0].bytes[(y * width + x) * 4 + 1]); };
+            return std::array{at(width / 2, height / 2), at(0, 0), at(width - 1, height - 1)};
+        };
+        const auto off = shown(0), usual = shown(0.4f);
+        MESSAGE(width, " x ", height, ": centre ", usual[0] / off[0], ", corners ", usual[1] / off[1], " ", usual[2] / off[2]);
+        CHECK(std::fabs(usual[0] / off[0] - 1) < 0.015);
+        for (const std::size_t corner : {1u, 2u}) CHECK(std::fabs(usual[corner] / off[corner] - 0.81) < 0.02);
+    }
 }

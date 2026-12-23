@@ -1,4 +1,4 @@
-// The way to the screen as it was before bloom and before local exposure, and with only one of them: what lens_test.cpp holds
+// The way to the screen as it was before bloom, local exposure and vignette, and with only one of them: what lens_test.cpp holds
 // the pictures of shaders/display.slang against when an effect is off. Whoever changes the tone curve there changes it here.
 import common;
 
@@ -9,6 +9,8 @@ struct Params  // as in display.slang
     uint curve;
     float bloom, local, middle;
     float2 spread_texel, cells_per_pixel;
+    float vignette;
+    uint pad0, pad1, pad2;
     Texture2D<float4> source;
     Texture2D<float4> albedo;
     Texture2D<float> depth;
@@ -60,4 +62,13 @@ void only_local_exposure(uint3 id : SV_DispatchThreadID)
     float3 c = light(id.xy);
     float2 fit = params.surroundings.SampleLevel(params.clamped, (float2(id.xy) + 0.5) * params.cells_per_pixel, 0).rg;
     show(id.xy, c * (params.gain * exp2((params.middle - fit.x * stops_from_grey(c) - fit.y) * params.local)));
+}
+
+[shader("compute")][numthreads(8, 8, 1)]
+void only_vignette(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= params.size)) return;
+    float2 size = params.size, slope = ((float2(id.xy) + 0.5) * 2 / size - 1) * (size / length(size)) * 0.618;
+    float cos2 = 1 / (1 + dot(slope, slope));
+    show(id.xy, light(id.xy) * (params.gain * lerp(1, cos2 * cos2, params.vignette)));
 }

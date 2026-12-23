@@ -1089,7 +1089,7 @@ struct Renderer::Impl {
         const auto pass = list.pass("tone map");
         targets.display.to(list, Use::compute_write);
         dispatch(list, tone_map, blocks::Display{.size = {targets.width, targets.height}, .to_nits = 1 / exposure, .gain = 1, .curve = settings.tone_curve == ToneCurve::filmic ? 1u : 0u,
-                                                 .bloom = bloom, .local = local, .middle = middle, .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])}, .cells_per_pixel = lens->cells_per_pixel(), .source = picture.read, .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.display.write,
+                                                 .bloom = bloom, .local = local, .middle = middle, .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])}, .cells_per_pixel = lens->cells_per_pixel(), .vignette = std::clamp(settings.vignette, 0.0f, 1.0f), .source = picture.read, .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.display.write,
                                                  .spread = bloom > 0 ? glow.read : picture.read,
                                                  .surroundings = local > 0 ? lens->surroundings().read : picture.read, .clamped = clamped_descriptor}, (targets.width + 7) / 8, (targets.height + 7) / 8);
     }

@@ -12,6 +12,8 @@ struct Params
     float middle;     // stops from middle grey that the picture is meant to have
     float2 spread_texel;     // the share of `spread` that a texel is; it covers 2 x 2 pixels
     float2 cells_per_pixel;  // from pixels to the coordinates of `surroundings`
+    float vignette;          // the share of a lens's natural falloff towards the corners, or 0
+    uint pad0, pad1, pad2;
     Texture2D<float4> source;
     Texture2D<float4> albedo;
     Texture2D<float> depth;
@@ -69,6 +71,15 @@ float3 filmic(float3 c)
     c = mul(into, min(c, 1e6) * stop);
     return mul(back, c * (a * c + b) / (c * (d * c + e) + 1));
 }
+// What a lens lets through away from the centre: the fourth power of the cosine of the angle, here as for 35 mm on full frame,
+// whose corners are 32 degrees out. The angle does not follow the camera's, so that wide views do not end in the dark.
+float falloff(uint2 pixel)
+{
+    float2 p = (float2(pixel) + 0.5) * 2 / float2(params.size) - 1, shape = float2(params.size) / length(float2(params.size));
+    float2 slope = p * shape * 0.618;
+    float cos2 = 1 / (1 + dot(slope, slope));
+    return cos2 * cos2;
+}
 float3 to_srgb(float3 c) { return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 1e-6), 1 / 2.4) - 0.055); }
 
 [shader("compute")][numthreads(8, 8, 1)]
@@ -87,6 +98,7 @@ void tone_map(uint3 id : SV_DispatchThreadID)
         float3 spread = params.spread.SampleLevel(params.clamped, (float2(id.xy) + 0.5) / 2 * params.spread_texel, 0).rgb;
         c = lerp(min(c, 65000), spread, params.bloom);
     }
+    if (params.vignette > 0) exposure *= lerp(1, falloff(id.xy), params.vignette);
     c *= exposure;
     c = saturate(params.curve == 1 ? filmic(c) : c);
     // Less than one 8-bit step of noise, the same in every image, hides banding.
