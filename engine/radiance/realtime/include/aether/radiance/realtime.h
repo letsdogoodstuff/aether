@@ -75,6 +75,9 @@ struct GiDesc {
     std::function<Result<rhi::ShaderProgram>(std::string_view)> load{};
 };
 
+// GiLookup of shaders/radiance/realtime/gi_lookup.slang, for the parameter blocks of other passes. The layout is private.
+struct GiLookupView { std::array<std::uint32_t, 40> words{}; };
+
 class RealtimeGi {
 public:
     // `scene` provides the intersection functions; it must outlive this object.
@@ -91,6 +94,20 @@ public:
     // albedo for the light that leaves. rgba16_float, A unused. Stays the same handle.
     rhi::TextureHandle result() const;
 
+    // For passes that read the light where their own rays hit, such as reflections: see gi_lookup.slang.
+    // Which light: what the latest record() left, so it includes that frame's changes as far as its cells have been lit since;
+    //   a cell is lit again every few frames. Valid after the first record() until the next one; fetch it again every frame.
+    // Before: record() ends with the barrier these reads need. Use it later in the same list, or in a list submitted later.
+    // After: lookups write too. They request cells that are missing and keep those they read alive, so that places only a
+    //   reflection sees have light. End with barrier(compute_write, compute_read | compute_write | indirect_args) before the next
+    //   record(). The new cells compete for the same `lit_cells`; the cost of record() does not grow. Known fault: in a closed
+    //   room that nobody looks at any more, cells keep each other alive and go on competing.
+    // A miss returns no light and false. The next record() lights the cell, unless more new cells than `lit_cells` wait.
+    // Pipelines that use it need the scene's intersection(): it traces short rays to see walls inside cells.
+    // Probe numbers run from 0 without gaps, first one per 16x16 pixels, then at most max_adaptive_probes more. Each has a map of
+    //   8x8 directions (oct_encode of gi_math.slang).
+    GiLookupView lookup() const;
+
     // After record(), in the same or a later list: any intermediate buffer of that frame as an image. `target` is rgba16_float
     // and in Use::compute_write; radiance is multiplied by `scale`.
     Result<void> show(rhi::CommandList& commands, GiImage image, float scale, rhi::TextureHandle target);
@@ -98,6 +115,7 @@ public:
     void copy_stats(rhi::CommandList& commands);
     Result<GiStats> read_stats() const;
 
+    const GiSettings& settings() const;
     GiSettings& settings();  // stage switches, max_history and bounce_rays may change between frames; capacities may not
 
 private:

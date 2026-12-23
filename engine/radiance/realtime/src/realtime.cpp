@@ -97,6 +97,7 @@ RealtimeGi::RealtimeGi(RealtimeGi&&) noexcept = default;
 RealtimeGi& RealtimeGi::operator=(RealtimeGi&&) noexcept = default;
 RealtimeGi::~RealtimeGi() = default;
 
+const GiSettings& RealtimeGi::settings() const { return state_->desc.settings; }
 GiSettings& RealtimeGi::settings() { return state_->desc.settings; }
 rhi::TextureHandle RealtimeGi::result() const { return state_->textures.at("result"); }
 
@@ -294,6 +295,17 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     g.history = s.read(now("history"));
     full("gi.occlusion", occlusion, {"occlusion", "result"});
     return {};
+}
+
+GiLookupView RealtimeGi::lookup() const {
+    struct Lookup {  // GiLookup in gi_lookup.slang
+        gpu::Cache cache;
+        rhi::Descriptor probes, tiles, filtered;
+        gpu::uint2 unused{}, grid{}, offset{};
+    };
+    const gpu::Gi& g = state_->block;
+    static_assert(sizeof(Lookup) == sizeof(GiLookupView));
+    return std::bit_cast<GiLookupView>(Lookup{g.cache, g.probes, g.tiles, g.filtered, {}, g.grid, g.offset});
 }
 
 Result<void> RealtimeGi::show(rhi::CommandList& c, GiImage image, float scale, rhi::TextureHandle target) {
