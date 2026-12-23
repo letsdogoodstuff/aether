@@ -90,6 +90,7 @@ struct RenderRequest {
     bool metered = false;          // ev100 was: local exposure then keeps night as dark as automatic exposure means it to be
     Settings settings{};
     std::vector<Buffer> buffers{Buffer::final};
+    bool exact_occlusion = false;  // fast mode, for measurements: slow, not filtered; average many frames
     std::function<Result<void>()> checkpoint{};  // asked between frames; a failure ends the work
 };
 

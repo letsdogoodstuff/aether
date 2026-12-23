@@ -26,6 +26,7 @@ namespace {
 using namespace rhi;
 using Buffers = Owned<BufferHandle>;
 
+constexpr std::uint32_t kOcclusionBlock = 3;  // pixels in each direction; occlusion.slang has it too
 constexpr std::array<std::string_view, static_cast<std::size_t>(Buffer::count)> kBufferNames{
     "final", "hdr", "depth", "normal", "albedo", "roughness", "metallic", "emissive", "motion", "direct", "indirect", "shadow", "occlusion"};
 
@@ -135,8 +136,13 @@ struct Renderer::Impl {
     Buffers openness_cells;
     bool openness_unknown = true;      // nothing in the cells is worth keeping
     std::uint32_t openness_turn = 0;   // of the last call
+    bool occlusion_known = false;      // targets.occlusion[occlusion_latest] belongs to the picture before
+    bool occlusion_of_live = false;
+    float occlusion_radius = 0;        // with which it was made
+    std::size_t occlusion_latest = 0;
+    std::uint32_t occlusion_turn = 0;
     std::uint32_t openness_calm = 0;   // frames since something moved
-    Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, search, smooth, ambient, combine, measure, tone_map, inspect, temporal, present;
+    Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, pick, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, present;
     std::optional<Lens> lens;
     Owned<SamplerHandle> clamped, compare;
     Descriptor clamped_descriptor{}, compare_descriptor{};
@@ -170,7 +176,9 @@ struct Renderer::Impl {
     // ---- the current image size
     struct Targets {
         std::uint32_t width = 0, height = 0;
-        Target depth, normal, albedo, surface, emissive, motion, direct, indirect, raw_occlusion, occlusion, openness, sum, display, grid;
+        Target depth, normal, albedo, surface, emissive, motion, direct, indirect, openness, sum, display, grid;
+        Target distances, raw_found, found;  // for occlusion, one texel for a block of pixels
+        std::array<Target, 2> occlusion;    // of the latest frame and the one before
         std::map<Buffer, Target> inspected;
     } targets;
 
@@ -277,8 +285,11 @@ struct Renderer::Impl {
 
         AETHER_TRY(ao, load("occlusion"));
         AETHER_CHECK(blocks::check<blocks::Occlusion>(ao));
+        AETHER_CHECK(compute_pipeline(pick, ao, "pick"));
         AETHER_CHECK(compute_pipeline(search, ao, "search"));
         AETHER_CHECK(compute_pipeline(smooth, ao, "smooth"));
+        AETHER_CHECK(compute_pipeline(gather, ao, "gather"));
+        AETHER_CHECK(compute_pipeline(exact, ao, "exact"));
 
         AETHER_TRY(sky_program, load("ambient"));
         AETHER_CHECK(blocks::check<blocks::Ambient>(sky_program));
@@ -586,6 +597,9 @@ struct Renderer::Impl {
         Shadows shadows = Shadows::off;
         bool radiant = false;
         bool sees_sky = false;  // fast: the sky ambient is dimmed by openness
+        bool exact_occlusion = false;
+        bool live = false;
+        bool still = true;  // every pixel shows what it showed in the frame before
         gpu::Sky sky;
         bool cut = false;     // radiance: what was on the screen has nothing to do with this frame
         bool forget = false;  // radiance: nor has the light in the world
@@ -751,8 +765,15 @@ struct Renderer::Impl {
         AETHER_CHECK(make(targets.motion, "motion", Format::rg16_float, drawn | TextureUsage::storage));
         AETHER_CHECK(make(targets.direct, "direct light", Format::rgba16_float, computed));
         AETHER_CHECK(make(targets.indirect, "indirect light", Format::rgba16_float, computed));
-        AETHER_CHECK(make(targets.raw_occlusion, "raw occlusion", Format::r16_float, computed));
-        AETHER_CHECK(make(targets.occlusion, "occlusion", Format::r16_float, computed));
+        for (Target& t : targets.occlusion) AETHER_CHECK(make(t, "occlusion", Format::r32_uint, computed));
+        const std::uint32_t across = (width + kOcclusionBlock - 1) / kOcclusionBlock, down = (height + kOcclusionBlock - 1) / kOcclusionBlock;
+        AETHER_TRY(found, make_target("searched occlusion, smooth", Format::r32_uint, across, down, computed));
+        targets.found = std::move(found);
+        AETHER_TRY(raw_found, make_target("searched occlusion", Format::r32_uint, across, down, computed));
+        targets.raw_found = std::move(raw_found);
+        AETHER_TRY(distances, make_target("distances", Format::r32_float, across, down, computed));
+        targets.distances = std::move(distances);
+        occlusion_known = false;
         AETHER_CHECK(make(targets.sum, "frame average", Format::rgba32_float, computed));
         AETHER_CHECK(make(targets.display, "display", Format::rgba8_unorm, computed));
         AETHER_TRY(grid, make_target("brightness grid", Format::rg32_float, kGridWidth, kGridHeight, computed));
@@ -886,27 +907,21 @@ struct Renderer::Impl {
                                                     .depth = t.depth.read, .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read,
                                                     .gathered = gi_result, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.indirect.write}, gx, gy);
             t.indirect.to(list, Use::compute_read);
-        } else {
-            const auto pass = list.pass("ambient occlusion");
-            blocks::Occlusion b{.frame = frame, .radius = settings.occlusion_radius, .enabled = settings.ambient_occlusion && sky.kind != 0 ? 1u : 0u,
-                                .depth = t.depth.read, .normal = t.normal.read, .raw = t.raw_occlusion.read, .target = t.raw_occlusion.write};
-            t.raw_occlusion.to(list, Use::compute_write);
-            dispatch(list, search, b, gx, gy);
-            t.raw_occlusion.to(list, Use::compute_read);
-            t.occlusion.to(list, Use::compute_write);
-            b.target = t.occlusion.write;
-            dispatch(list, smooth, b, gx, gy);
-            t.occlusion.to(list, Use::compute_read);
         }
+        const bool occluded = !way.radiant && settings.ambient_occlusion && sky.kind != 0;
+        if (occluded) record_occlusion(list, way, frame);
+        else occlusion_known = false;
         if (way.sees_sky) AETHER_CHECK(record_openness(list, frame));
         if (!way.radiant) {
             const auto pass = list.pass("sky ambient");
-            if (t.openness.use == Use::none) t.openness.to(list, Use::compute_read);  // bound, though not read
+            for (Target* unused : {&t.openness, &t.occlusion[occlusion_latest]})  // bound, though not read
+                if (unused->use == Use::none) unused->to(list, Use::compute_read);
             t.indirect.to(list, Use::compute_write);
             dispatch(list, ambient, blocks::Ambient{.frame = frame, .sky = sky, .state = state, .panorama = panorama_target.read, .map = map_target.read,
                                                     .depth = t.depth.read, .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read,
-                                                    .occlusion = t.occlusion.read, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.indirect.write,
-                                                    .openness = t.openness.read, .turn = openness_turn, .has_openness = way.sees_sky ? 1u : 0u}, gx, gy);
+                                                    .occlusion = t.occlusion[occlusion_latest].read, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.indirect.write,
+                                                    .openness = t.openness.read, .turn = openness_turn,
+                                                    .flags = (way.sees_sky ? 1u : 0u) | (occluded ? 2u : 0u) | (way.exact_occlusion ? 4u : 0u)}, gx, gy);
             t.indirect.to(list, Use::compute_read);
         }
         {
@@ -919,6 +934,57 @@ struct Renderer::Impl {
             t.motion.to(list, Use::compute_read);
         }
         return {};
+    }
+
+    // How much nearby geometry hides. Needs the frame's depth, normals and motion.
+    void record_occlusion(CommandList& list, const Way& way, const gpu::Frame& frame) {
+        Targets& t = targets;
+        const auto pass = list.pass("ambient occlusion");
+        t.motion.to(list, Use::compute_read);
+        const std::uint32_t gx = (t.width + 7) / 8, gy = (t.height + 7) / 8, group = 8 * kOcclusionBlock,
+                            hx = (t.width + group - 1) / group, hy = (t.height + group - 1) / group;
+        occlusion_known = occlusion_known && !way.cut && !way.exact_occlusion && occlusion_of_live == way.live && occlusion_radius == way.settings.occlusion_radius;
+        blocks::Occlusion b{.frame = frame, .radius = way.settings.occlusion_radius, .depth = t.depth.read, .normal = t.normal.read, .motion = t.motion.read, .distances = t.distances.read,
+                            .found = t.found.read, .corners = clamped_descriptor, .picked = t.distances.write};
+        if (!occlusion_known) occlusion_turn = 0;  // so that a capture can be repeated exactly
+        // The first picture has nothing to go on, so it looks more often.
+        const int turns = occlusion_known || way.exact_occlusion ? 1 : way.live ? 3 : 8;
+        for (int i = 0; i < turns; ++i) {
+            b.turn = ++occlusion_turn;
+            b.has_history = occlusion_known ? 1 : 0;
+            b.still = way.still || i > 0 ? 1 : 0;
+            if (!way.exact_occlusion) {
+                t.distances.to(list, Use::compute_write);
+                dispatch(list, pick, b, hx, hy);
+                t.distances.to(list, Use::compute_read);
+                t.raw_found.to(list, Use::compute_write);
+                b.found = t.found.read;
+                if (t.found.use == Use::none) t.found.to(list, Use::compute_read);  // bound, though not read
+                b.target = t.raw_found.write;
+                dispatch(list, search, b, hx, hy);
+                t.raw_found.to(list, Use::compute_read);
+                t.found.to(list, Use::compute_write);
+                b.found = t.raw_found.read;
+                b.target = t.found.write;
+                dispatch(list, smooth, b, hx, hy);
+                t.found.to(list, Use::compute_read);
+                b.found = t.found.read;
+            } else {
+                for (Target* unused : {&t.distances, &t.found})
+                    if (unused->use == Use::none) unused->to(list, Use::compute_read);
+            }
+            Target &before = t.occlusion[occlusion_latest], &next = t.occlusion[1 - occlusion_latest];
+            if (before.use == Use::none) before.to(list, Use::compute_read);
+            next.to(list, Use::compute_write);
+            b.history = before.read;
+            b.target = next.write;
+            dispatch(list, way.exact_occlusion ? exact : gather, b, gx, gy);
+            next.to(list, Use::compute_read);
+            occlusion_latest = 1 - occlusion_latest;
+            occlusion_known = true;
+        }
+        occlusion_of_live = way.live;
+        occlusion_radius = way.settings.occlusion_radius;
     }
 
     // How open to the sky what the frame shows is. Needs its depth and normals.
@@ -1230,9 +1296,11 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
                            before.ortho_height == now.ortho_height && before.near_plane == now.near_plane && before.far_plane == now.far_plane;
 
     way.cut = anew;
+    way.live = true;
     AETHER_CHECK(prepare(request.scene, now, request.width, request.height, way, true));
     const bool new_look = std::exchange(look_changed, false);  // textures arrive after the scene that names them
     const bool still = !anew && same_view && live.scene == request.scene && live.settings == request.settings && !new_look;
+    way.still = still;
     AETHER_TRY(visible, visible_in(Frustum(clip_from_world(now, now.transform, request.width, request.height))));
 
     const float compensation = request.settings.exposure_compensation;
@@ -1332,8 +1400,10 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : out.shadows, .sky = make_sky(*request.scene)};
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;
+    way.exact_occlusion = request.exact_occlusion;
     out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
     openness_unknown = true;  // so that a capture does not depend on those before
+    occlusion_known = false;
     AETHER_CHECK(prepare_targets(request.width, request.height));
     AETHER_TRY(preparation, prepare(request.scene, request.camera, request.width, request.height, way, false));
     const RenderScene& s = *scene;
@@ -1370,7 +1440,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
             if (i % 2 == 1) AETHER_CHECK(device.wait(submission));
         }
         out.frames_before = request.frames_before;
-    } else if (way.sees_sky) {
+    } else if (way.sees_sky || (request.settings.ambient_occlusion && !request.exact_occlusion)) {
         // The first look around takes many turns, which the time of a frame should not include.
         AETHER_CHECK(device.wait(preparation));
         AETHER_TRY(list, device.begin_commands(QueueType::graphics, "first look around"));

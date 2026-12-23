@@ -39,7 +39,10 @@ everything else. Each pass has a fixed work budget and its own GPU timer.
 ## State in the renderer (2026-12-22)
 
 `engine/render` has it as render mode `radiance`: diffuse GI only. One `RtScene` serves GI and, in both modes, ray-traced
-shadows. GI replaces sky ambient and ambient occlusion. Reflections are missing: below roughness 0.3 a surface reflects
+shadows. GI replaces sky ambient and ambient occlusion: `gi_occlusion.slang` passes light on unchanged, and
+adding the occlusion of `fast` would darken twice (measured against Cycles at 640x360, places with an occluder within
+0.4 m, window_room / cornell / emissive_room: now +4 / +1 / -2 %; with a radius of 0.1 m +2 / 0 / -5 %, of 1 m -36 / -25 /
+-37 %). Reflections are missing: below roughness 0.3 a surface reflects
 only the sky, also indoors, and above 0.6 the mean light around it. Meshes are the built-in shapes, without textures.
 
 `tests/render/benchmarks.py` builds the scenes by command and also writes them as benchmark files with the same shapes.
