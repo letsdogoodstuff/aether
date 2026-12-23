@@ -219,6 +219,7 @@ struct Feedback {
     std::map<std::pair<int, std::uint64_t>, std::string> errors;
     struct Span { double start = 0, end = 0; };  // seconds on the clock of the timestamps
     std::array<std::map<std::uint64_t, Span>, 2> spans;  // of submissions whose timings were not read out yet
+    std::array<std::map<std::uint64_t, double>, 2> ends;  // of the last few, for present timings, which come later
 };
 
 struct Queue {

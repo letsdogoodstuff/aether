@@ -48,7 +48,58 @@ a refresh is not held back: that is one late picture in twenty.
 `max_fps` works the same way: the rate becomes the next whole fraction of the display's, so 50 gives 50 fps at 100 Hz and 30 at
 60 Hz.
 
-`--no-even-pace` and `window.set` with `"even_pace": false` switch this off. **Measure speed with it off.** While it holds pictures
+A picture is shown at the third refresh after it is begun if the CPU and then the GPU are done with it two refreshes after it
+was begun (or as many as each picture stays, where that is more), and else a whole number of refreshes later. Where some
+pictures are done before such a time and others after it, one stays short and the next long, however well each of the two
+alone fits the pace. So when more than one picture in twenty of the last second is done on either side of such a time, or
+within a tenth of a refresh of it, the window has each image offered a frame earlier (`rhi::SwapchainDesc::frame_latency` 2),
+which shows every picture that frame later: 10 ms at 100 Hz, 20 ms where each stays for two refreshes. It gives the frame
+back after two seconds at the earliest, once no such time is within a fifth of a refresh of them. A frame that has to return
+within half a minute of being given back is held twice as long as the time before, up to half a minute, so that a machine
+which stays at the edge does not change the delay every few seconds. Pictures that are all late by the same come evenly, and
+nothing is added for them. `window.status` and `window.record` have `pacing.frame_latency`, how long pictures take until the
+GPU is done, and why the frame was added; `input_ms` includes it.
+
+What the added frame costs a player, against the other two ways, in a 1280x720 window at 100 Hz: radiance with 48 lights,
+15.2 ms of work a picture, release, Mac mini M4, one 4 s recording each with a key pressed or let go every 37 ms (2026-12-23;
+other work moved much memory during that turn, so the GPU may have been slowed):
+
+| Median, 95th percentile | Stayed 2 refreshes | Start of picture to display | Key to display |
+|---|---|---|---|
+| `--no-even-pace` | 62% | 58.9, 69.0 ms | 65.5, 77.7 ms |
+| even pace, with the frame added | 89% | 50.0, 59.9 ms | 62.2, 75.5 ms |
+| `max_fps` 50 without even pace: no frame added | 73% | 30.0, 40.0 ms | 40.8, 55.9 ms |
+
+So here the even 50 answers no later than `--no-even-pace`, where pictures queue up, and 20 ms later than an uneven 50.
+
+When the frame is given back, one picture that was drawn is not shown; the display's beat goes on. When it is added, one
+picture stays a refresh longer.
+
+Measured at 100 Hz without an added frame, work spread from 6 to 44 ms (release, Mac mini M4, 2026-12-23):
+
+| Refreshes a picture | Done within | Shown after its start at refresh | Done later: at refresh |
+|---|---|---|---|
+| 1 | 20 ms | 3 | not measured |
+| 2 (`max_fps` 50) | 20 ms | 3 | 4 up to 30 ms, then 5 |
+| 3 (`max_fps` 34) | 30 ms | 4 | 5 |
+| 4 (`max_fps` 25) | 40 ms | 5 | 6 |
+
+At one refresh it was sometimes the fourth, for all pictures alike. In the strict test's scene a few pictures in a recording are
+shown a refresh late and the next on time, although CPU and GPU were done well before; they come about every half second, and
+their GPU time is some 2 ms longer, as with another program's redraw (assumed, not traced).
+
+Open: with even pace off and work of more than a refresh, pictures queue up, and start to display is longer than with it (58.9
+against 50.0 ms above).
+
+Open: a title that has changed costs the thread that draws 2.5 to 4.3 ms every half second (release, Mac mini M4; without a
+change under 0.2 ms). Cure: show the figures in the picture, or set the title less often; the rate stays readable somewhere. It is
+not what makes single pictures late: they were as late with no title set.
+
+`presentAtTime` and `presentAfterMinimumDuration` end the program with `CAMetalDisplayLink`, so a picture cannot be held for a
+later refresh. The time constraint policy of audio threads did not move the drawing thread to a fast core.
+
+`--no-even-pace` and `window.set` with `"even_pace": false` switch this off, the added frame of
+latency too. **Measure speed with it off.** While it holds pictures
 back, the title says so with the rate that would be possible, `window.status` has `pacing`, and `window.record` has `pacing`, a
 warning, and `needed_ms`: median, p95, p99 and longest. `possible_fps` comes from the time a picture needed, so held back it is
 rather too low.

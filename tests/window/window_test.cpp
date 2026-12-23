@@ -131,6 +131,96 @@ struct Show {
     }
 };
 
+// Records through the window itself, with CPU work of `busy` milliseconds in every picture, as a game has, and a camera
+// that moves a little, so that every picture costs the same to draw.
+Recording loaded(Show& show, double seconds, std::function<double(double time, int picture)> busy) {
+    std::promise<Result<Recording>> done;
+    int picture = 0;
+    show.viewer->record({.seconds = seconds, .camera = [&, busy](double time, const aether::render::RenderScene& scene) {
+                             const double from = Window::now(), ms = busy(time, picture);
+                             aether::render::RenderCamera camera = *scene.default_camera();
+                             camera.transform.m[12] += static_cast<float>(++picture % 2) * 0.001f;
+                             while (Window::now() < from + ms / 1000) {}
+                             return camera;
+                         }},
+                        [&](Result<Recording> r) { done.set_value(std::move(r)); });
+    return ok(done.get_future().get());
+}
+
+// Of the pictures that were begun from `from` on: the share that stayed for `refreshes` of the display.
+double share_on_time(const Recording& r, double from, long refreshes) {
+    std::vector<double> shown;
+    for (const Recording::Picture& p : r.all)
+        if (p.begun >= from && p.shown) shown.push_back(*p.shown);
+    REQUIRE(shown.size() > 50);
+    int on_time = 0;
+    for (std::size_t i = 1; i < shown.size(); ++i) on_time += std::lround((shown[i] - shown[i - 1]) * r.display.hz) == refreshes;
+    return on_time / static_cast<double>(shown.size() - 1);
+}
+
+// Half a second after the latency last changed.
+double settled_from(const Recording& r) {
+    double from = 0;
+    for (std::size_t i = 1; i < r.all.size(); ++i)
+        if (r.all[i].latency != r.all[i - 1].latency) from = r.all[i].begun + 0.5;
+    return from;
+}
+
+// The pictures around each change of the latency: for each the refreshes since the one that was shown before it, or x if the
+// display left it out.
+std::string at_changes(const Recording& r) {
+    std::string out;
+    for (std::size_t i = 1; i < r.all.size(); ++i) {
+        if (r.all[i].latency == r.all[i - 1].latency) continue;
+        out += std::format("latency {} from {:.2f} s:", r.all[i].latency, r.all[i].begun);
+        std::optional<double> before;
+        for (std::size_t j = i > 6 ? i - 6 : 0; j < std::min(i + 7, r.all.size()); ++j) {
+            const Recording::Picture& p = r.all[j];
+            if (j == i) out += " |";
+            if (p.shown && before) out += std::format(" {}", std::lround((*p.shown - *before) * r.display.hz));
+            else if (!p.shown) out += " x";
+            if (p.shown) before = p.shown;
+        }
+        out += "; ";
+    }
+    return out;
+}
+
+// From the start of a picture until the display showed it, in the median.
+// The share of the pictures begun in a stretch of a recording that were done only after `ms`.
+double share_done_after(const Recording& r, double from, double to, double ms) {
+    int all = 0, later = 0;
+    for (const Recording::Picture& p : r.all)
+        if (p.begun >= from && p.begun < to && p.to_done_ms > 0) ++all, later += p.to_done_ms > ms;
+    return all ? static_cast<double>(later) / all : 0;
+}
+
+// Each time a frame of latency is added, pictures of the second before were done after `ms`: more than one in twenty, counted
+// here from their own times. The rule hears of a picture some pictures after it was begun, hence the longer stretch and the
+// count. And no two changes come within a second.
+void check_returns(const Recording& r, double ms) {
+    double changed = -10;
+    for (std::size_t i = 1; i < r.all.size(); ++i) {
+        const Recording::Picture& p = r.all[i];
+        if (p.latency == r.all[i - 1].latency) continue;
+        CHECK(p.begun - changed >= 0.9);
+        changed = p.begun;
+        if (p.latency != 2 || p.begun < 1.2) continue;  // what came before the recording is not in it
+        int later = 0;
+        for (const Recording::Picture& q : r.all)
+            if (q.begun >= p.begun - 1.2 && q.begun < p.begun) later += q.to_done_ms > ms;
+        INFO("a frame added at ", p.begun, " s");
+        CHECK(later >= 3);
+    }
+}
+
+double start_to_display_ms(const Recording& r, std::uint32_t latency) {
+    std::vector<double> ms;
+    for (const Recording::Picture& p : r.all)
+        if (p.shown && p.latency == latency) ms.push_back((*p.shown - p.begun) * 1000);
+    return percentile(std::move(ms), 0.5);
+}
+
 double number(const Json& j, std::string_view path) {
     const auto n = at(j, path).as_number();
     REQUIRE_MESSAGE(n, path, " in ", write_json(j));
@@ -484,7 +574,8 @@ TEST_CASE("pictures that do not fit the display are held back, unless that is sw
         // More lights, each with a shadow ray for every pixel, until this GPU needs between one refresh and two.
         double status_ms = 0;
         int lights = 0;
-        while (lights < 120 && status_ms < refresh * 1.4) {
+        // A figure of many refreshes is from a picture that waited for a pipeline to be built, not from the lights.
+        while (lights < 120 && (status_ms < refresh * 1.4 || status_ms > refresh * 20)) {
             for (int i = 0; i < 6; ++i, ++lights)
                 show.done("entity.create", R"({"path":"/lamp)" + std::to_string(lights) + R"(","set":{"PointLight":{"lumens":2000},"Transform":{"position":[)" + std::to_string(lights % 8 - 4) + "," + std::to_string(lights / 8 - 3) + ",3]}}}");
             rest(1.2);
@@ -499,9 +590,22 @@ TEST_CASE("pictures that do not fit the display are held back, unless that is sw
         const double needed = number(off, "measured.needed_ms.median");
         MESSAGE("needs ", needed, " ms of ", refresh, "; without an even pace: ", write_json(at(off, "measured.pictures_by_refreshes")));
         show.done("window.set", R"({"even_pace":true})");
-        const auto [response, title_on] = show.watched(4);
+        // Recorded once it has slowed down, so that every picture that is counted was drawn at the pace that it chose.
+        double chosen = 1;
+        if (needed > refresh * 1.1) {
+            for (const double end = Window::now() + 6; chosen < 2 && Window::now() < end; rest(0.02)) {
+                const Json status = show.done("window.status");
+                chosen = number(status, "pacing.refreshes_per_picture");
+                if (chosen < 2 && at(status, "idle") == Json(true))  // no pictures, so nothing to choose from
+                    show.done("entity.patch", R"({"entity":"/wall","patch":{"Material":{"base_color":[0.6,0.02,0.02]}}})");
+            }
+            rest(1.2);
+        }
+        const auto [response, title_on] = show.watched(3);
         const Json on = at(response, "result");
         MESSAGE("with it: ", write_json(at(on, "measured.pictures_by_refreshes")), " ", write_json(at(on, "pacing")));
+        MESSAGE("to gpu done ", write_json(at(on, "measured.to_gpu_done_ms")), " cpu ", write_json(at(on, "measured.cpu_ms")), " gpu ", write_json(at(on, "measured.gpu_ms")), " input ",
+                write_json(at(on, "measured.input_ms")));
         CHECK(number(on, "measured.possible_fps") == doctest::Approx(1000 / number(on, "measured.needed_ms.median")));
         const bool held = number(on, "pacing.pictures_held_back") > 0;
         CHECK(write_json(at(response, "warnings")).contains("\"held_back\"") == held);
@@ -509,8 +613,24 @@ TEST_CASE("pictures that do not fit the display are held back, unless that is sw
             CHECK(held);
             CHECK(at(show.done("window.status"), "pacing.limited_by") == Json("even_pace"));
             // It slows down once, and stays there.
-            CHECK(at(on, "pacing.refreshes_per_picture").as_array()->size() <= 2);
-            if (needed > refresh * 1.3 && needed < refresh * 1.7) CHECK(number(on, "measured.pictures_by_refreshes.2") > number(off, "measured.pictures_by_refreshes.2"));
+            const Json::Array paces = *at(on, "pacing.refreshes_per_picture").as_array();
+            REQUIRE(paces.size() == 1);
+            CHECK(number(paces.front(), "refreshes_per_picture") == chosen);
+            // Pictures that are done on both sides of the time they are due keep the added frame all along.
+            const Json::Array latencies = *at(on, "pacing.frame_latency").as_array();
+            CHECK(latencies.size() == 1);
+            if (number(on, "measured.to_gpu_done_ms.p95") > 2 * refresh) CHECK(number(latencies.front(), "frame_latency") == 2);
+            if (needed < refresh * 1.7) {  // nearer to two refreshes, a picture may need the third by right
+                CHECK(chosen == 2);
+                double all = 0, on_time = 0;
+                const Json counts = at(on, "measured.pictures_by_refreshes");
+                for (const auto& [refreshes, pictures] : *counts.as_object()) {
+                    all += pictures.as_number().value_or(0);
+                    if (refreshes == "2") on_time = pictures.as_number().value_or(0);
+                }
+                MESSAGE("on time: ", on_time, " of ", all);
+                CHECK(on_time >= all * 0.8);
+            }
             CHECK_MESSAGE(title_on.contains("held back for an even pace"), title_on);
         } else {
             MESSAGE("this GPU is too fast for the test, or its display too slow");
@@ -519,6 +639,91 @@ TEST_CASE("pictures that do not fit the display are held back, unless that is sw
         show.done("render.settings", R"({"mode":"fast"})");
         const Json fast = show.done("window.record", R"({"seconds":1,"video":false,"orbit":{"degrees":90}})");
         if (number(fast, "measured.needed_ms.median") < refresh * 0.95) CHECK(number(fast, "pacing.pictures_held_back") == 0);
+    });
+}
+
+TEST_CASE("CPU work that brings pictures to the limit costs a frame of latency, not their evenness, and the frame comes back") {
+    Show show({1280, 720});
+    show.run([&] {
+        show.a_scene();
+        const double refresh = 1000 / number(show.done("window.status"), "display.hz"), budget = 2 * refresh;
+        const auto half = std::to_string(static_cast<int>(std::lround(500 / refresh)));
+        show.done("window.set", R"({"max_fps":)" + half + "}");  // two refreshes a picture, whatever the GPU needs
+        show.done("render.settings", R"({"mode":"radiance"})");
+        const Recording light = loaded(show, 1, [](double, int) { return 0.0; });
+        std::vector<double> to_done;
+        for (const Recording::Picture& p : light.all) to_done.push_back(p.to_done_ms);
+        const double base = percentile(to_done, 0.5);
+        MESSAGE("done ", base, " ms after the start without load, of ", budget);
+        if (!light.display_times || base <= 0 || base > budget * 0.7) {
+            MESSAGE("this GPU is too slow for the test, or its display does not say when it shows a picture");
+            return;
+        }
+
+        // Work that puts some pictures before the limit and some after it.
+        const double onto = budget - base;
+        // What the calibration did to the rule's memory is forgotten: the frame is then held no longer than at first.
+        show.done("window.set", R"({"even_pace":false})");
+        show.done("window.set", R"({"even_pace":true})");
+        const Recording heavy = loaded(show, 3, [&](double time, int i) { return time < 0.5 ? 0 : onto + (i % 5 - 2) * refresh * 0.1; });
+        MESSAGE("with load: on time ", share_on_time(heavy, settled_from(heavy), 2), ", ", at_changes(heavy));
+        MESSAGE("from the start of a picture to the display: ", start_to_display_ms(heavy, 1), " ms, and a frame later ", start_to_display_ms(heavy, 2));
+        CHECK(heavy.all.back().latency == 2);
+        check_returns(heavy, budget - refresh * 0.1);
+        CHECK(share_on_time(heavy, settled_from(heavy), 2) >= 0.8);
+        const Json status = show.done("window.status");
+        CHECK(number(status, "pacing.frame_latency") == 2);
+        CHECK(at(status, "pacing.why_a_frame_later").as_string());
+
+        // The frame is given back within three seconds of the times allowing it: from the first second after the load in which
+        // hardly a picture is done near the limit. It comes back only for a second in which pictures were. On a machine with
+        // other work there may be no such second, and then only the latter can be asked.
+        const double ends = 2;
+        const Recording after = loaded(show, 8, [&](double time, int i) { return time < ends ? onto + (i % 5 - 2) * refresh * 0.1 : 0; });
+        std::optional<double> calm, given;
+        std::vector<double> done;
+        for (std::size_t i = 0; i < after.all.size(); ++i) {
+            const Recording::Picture& p = after.all[i];
+            if (p.begun < ends) continue;
+            done.push_back(p.to_done_ms);
+            if (p.latency == 1 && !given) given = p.begun - ends;
+            if (!calm && p.begun + 1 <= after.all.back().begun && share_done_after(after, p.begun, p.begun + 1, budget - refresh * 0.2) <= 0.05) calm = p.begun - ends;
+        }
+        MESSAGE("without load: done ", percentile(done, 0.5), " ms in the median, ", percentile(done, 0.95), " at the 95th percentile; given back after ", given.value_or(-1), " s, ", at_changes(after));
+        check_returns(after, budget - refresh * 0.1);
+        if (calm && *calm + 3 < after.all.back().begun - ends) {
+            REQUIRE(given.has_value());
+            CHECK(*given <= *calm + 3);
+            CHECK(share_on_time(after, ends + *given + 0.5, 2) >= 0.8);
+        } else {
+            MESSAGE("too much else runs on this machine to say when the frame is given back: no calm second after the load");
+        }
+
+        // Switched off, nothing is added.
+        show.done("window.set", R"({"even_pace":false})");
+        const Recording off = loaded(show, 1, [&](double, int i) { return onto + (i % 5 - 2) * refresh * 0.1; });
+        for (const Recording::Picture& p : off.all) REQUIRE(p.latency == 1);
+    });
+}
+
+TEST_CASE("at one refresh a picture, CPU work of nine tenths of it leaves the pictures even") {
+    Show show({1280, 720});
+    show.run([&] {
+        show.a_scene();
+        const double refresh = 1000 / number(show.done("window.status"), "display.hz");
+        show.done("render.settings", R"({"mode":"radiance","resolution_scale":0.5})");
+        const Recording light = loaded(show, 1, [](double, int) { return 0.0; });
+        std::vector<double> cpu, gpu;
+        for (const Recording::Picture& p : light.all) cpu.push_back(p.cpu_ms), gpu.push_back(p.gpu_ms);
+        const double work = percentile(cpu, 0.5), drawing = percentile(gpu, 0.5);
+        MESSAGE("cpu ", work, " ms, gpu ", drawing, " ms of ", refresh);
+        if (!light.display_times || drawing > refresh * 0.9 || work > refresh * 0.8) {
+            MESSAGE("this GPU is too slow for the test, or its display does not say when it shows a picture");
+            return;
+        }
+        const Recording heavy = loaded(show, 2.5, [&](double, int) { return std::max(0.0, refresh * 0.9 - work); });
+        MESSAGE("with load: on time ", share_on_time(heavy, std::max(1.0, settled_from(heavy)), 1), " latency ", heavy.all.back().latency, ", ", at_changes(heavy));
+        CHECK(share_on_time(heavy, std::max(1.0, settled_from(heavy)), 1) >= 0.8);
     });
 }
 

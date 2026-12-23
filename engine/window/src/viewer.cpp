@@ -94,6 +94,8 @@ struct Drawn {
     double begun = 0;                 // Window::now() when its image was acquired
     double waited = 0, cpu = 0;       // seconds: for the image, and from then until it was submitted
     std::uint32_t refreshes = 1;      // that it is to stay
+    std::uint32_t latency = 1;
+    double to_done_ms = 0;
     std::optional<double> input, edit;  // the oldest event and the oldest edit of the scene that it is the first to show
     std::optional<double> shown;
     bool known = false;               // the display has reported, or never will
@@ -185,7 +187,7 @@ struct Viewer::Impl {
         const Size size = window->pixels();
         max_fps = desc.max_fps;
         hz = window->display().hz;
-        chain = {.native_layer = window->native_layer(), .format = rhi::Format::bgra8_unorm, .width = size.width, .height = size.height, .vsync = desc.vsync, .max_fps = rate()};
+        chain = {.native_layer = window->native_layer(), .format = rhi::Format::bgra8_unorm, .width = size.width, .height = size.height, .vsync = desc.vsync, .max_fps = rate(), .frame_latency = even.latency()};
         auto images = device->create_swapchain(chain);
         if (!images) return fail(std::move(images.error()));
         swapchain = std::move(*images);
@@ -277,6 +279,7 @@ struct Viewer::Impl {
         next.height = size.height;
         even.reset();
         next.max_fps = rate();
+        next.frame_latency = even.latency();
         configure(next);
     }
     // A display keeps only whole fractions of its rate. It is asked for one, as not every display rounds others down: one of
@@ -294,7 +297,8 @@ struct Viewer::Impl {
     void set_rate() {
         rhi::SwapchainDesc next = chain;
         next.max_fps = rate();
-        if (next.max_fps == chain.max_fps) return;
+        next.frame_latency = even.latency();
+        if (next.max_fps == chain.max_fps && next.frame_latency == chain.frame_latency) return;
         if (auto ok = device->configure_swapchain(swapchain, next); !ok) problem = ok.error().front().message;
         else chain = next;
     }
@@ -355,7 +359,7 @@ struct Viewer::Impl {
         upscaler = drawn->upscaler;
         upscaler_problem = drawn->upscaler_problem;
         ++presents;
-        Drawn mark{.present = presents, .begun = begun, .waited = begun - asked, .cpu = Window::now() - begun, .refreshes = even.refreshes(), .input = std::exchange(input, std::nullopt)};
+        Drawn mark{.present = presents, .begun = begun, .waited = begun - asked, .cpu = Window::now() - begun, .refreshes = even.refreshes(), .latency = chain.frame_latency, .input = std::exchange(input, std::nullopt)};
         if (edit > 0) mark.edit = edit;
         recent.push_back(mark);
         for (const double ms : drawn->gpu_ms) {
@@ -410,8 +414,10 @@ struct Viewer::Impl {
                 if (it == list.end()) return nullptr;
                 it->known = true;
                 if (t.shown) it->shown = it->begun + *t.shown - t.acquired;
+                if (t.finished) it->to_done_ms = (*t.finished - t.acquired) * 1000;
                 return &*it;
             };
+            if (t.finished && desc.even_pace && desc.vsync) even.took(Window::now(), (*t.finished - t.acquired) * 1000, hz > 0 ? 1000 / hz : 0, std::max(even.refreshes(), refreshes_for_max()));
             if (recording) settle(recording->drawn);
             const Drawn* d = settle(recent);
             if (!d) continue;
@@ -496,7 +502,7 @@ struct Viewer::Impl {
         while (!r.drawn.empty() && r.drawn.front().known && (!r.encoder || !r.pictures.empty())) {
             const Drawn d = r.drawn.front();
             r.drawn.pop_front();
-            r.result.all.push_back({.begun = d.begun - *r.start, .shown = d.shown, .waited_ms = d.waited * 1000, .cpu_ms = d.cpu * 1000, .refreshes = d.refreshes});
+            r.result.all.push_back({.begun = d.begun - *r.start, .shown = d.shown, .waited_ms = d.waited * 1000, .cpu_ms = d.cpu * 1000, .refreshes = d.refreshes, .latency = d.latency, .to_done_ms = d.to_done_ms});
             if (d.shown) *r.result.all.back().shown -= *r.start;
             render::LivePicture picture;
             if (r.encoder) {
@@ -591,7 +597,7 @@ struct Viewer::Impl {
     void publish() {
         Status s{.pixels = {chain.width, chain.height}, .display = window->display(), .visible = window->visible(), .focused = window->focused(), .fullscreen = window->fullscreen(),
                  .idle = idle && !(window->visible() && wanted()), .flying = flying, .camera = camera, .settings = shown.settings, .upscaler = upscaler, .upscaler_problem = upscaler_problem, .pictures = presents, .not_shown = not_shown_, .max_fps = max_fps,
-                 .even_pace = desc.even_pace, .refreshes = even.refreshes(), .limit = limit()};
+                 .even_pace = desc.even_pace, .refreshes = even.refreshes(), .latency = chain.frame_latency, .to_done_ms = even.took_ms(), .limit = limit()};
         if (first_picture_ > 0) s.first_picture = first_picture_;
         std::vector<double> times, ms;
         for (const Drawn& d : recent)

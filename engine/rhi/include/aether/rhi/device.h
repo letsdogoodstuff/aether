@@ -120,12 +120,22 @@ struct SwapchainDesc {
     bool vsync = true;
     bool hdr = false;
     std::uint32_t max_fps = 0;  // with vsync; 0 is the display's own rate. The display rounds it to a rate it can keep.
+    // With vsync, how early an image is offered before the display is to show it. 1: a picture that is begun with the image is
+    // shown at the third refresh after that if the GPU has finished it two refreshes after that, and else later. With max_fps
+    // the two refreshes are those a picture stays, where that is more, and it is shown one refresh after them. 2: the image is
+    // offered one frame of max_fps earlier (one refresh, two at half the rate), so the picture has that much longer and is
+    // shown that much later. For pictures that are else done sometimes before that time and sometimes after it. 1 and 2 are
+    // the only values: any other is an error.
+    std::uint32_t frame_latency = 1;
 };
 // What became of a presented image. Times are in seconds since the swapchain was created.
 struct PresentTiming {
     std::uint64_t frame = 0;  // what present() returned
     double acquired = 0;
     std::optional<double> shown;  // empty if it was dropped, and always on displays that do not tell (virtual ones)
+    // When the GPU was done with all that was submitted up to present(), on the same clock as `acquired` and `shown`; empty if
+    // that is not known.
+    std::optional<double> finished;
 };
 
 // Records commands for one queue. Not thread-safe; use one list per thread. Recording never fails at the call: errors

@@ -69,7 +69,8 @@ would be another source list behind the same headers.
   eight images that nobody took the link is paused, so a program that draws nothing is not woken.
 - Measured in a 640x360 window at 100 Hz, from `acquire` to the display: 30 ms, against 39 ms with `nextDrawable` and three
   images. With two images `nextDrawable` took 29 ms, but fell to half the rate when a frame took 4 ms of CPU and most of a
-  refresh of GPU time. `preferredFrameLatency` 1 or 2 made no difference in a window, as Apple's documentation warns [M2].
+  refresh of GPU time. `frame_latency` sets `preferredFrameLatency` [M2]. With 2, at half the display's rate, the time at which a
+  picture is shown was 50 ms after the offer instead of 30 ms.
 - `present_timings` says when each image was shown, from `presentedTime`. A dropped image has none, and a virtual display
   (seen with a streaming one) never reports it.
 - `hdr` needs `rgba16_float` (linear, 1 is SDR white) or `rgb10a2_unorm` (HDR10). The layer's settings are tested, but no

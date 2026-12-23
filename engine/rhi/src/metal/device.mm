@@ -455,6 +455,9 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
         [options addFeedbackHandler:^(id<MTL4CommitFeedback> result) {
           const std::lock_guard guard(feedback->mutex);
           feedback->spans[static_cast<std::size_t>(queue_index)][value] = {result.GPUStartTime, result.GPUEndTime};
+          auto& ends = feedback->ends[static_cast<std::size_t>(queue_index)];
+          ends[value] = result.GPUEndTime;
+          while (ends.size() > 64) ends.erase(ends.begin());
           if (result.error != nil) feedback->errors[{queue_index, value}] = result.error.localizedDescription.UTF8String;
           auto& reported = feedback->reported[static_cast<std::size_t>(queue_index)];
           auto& early = feedback->early[static_cast<std::size_t>(queue_index)];

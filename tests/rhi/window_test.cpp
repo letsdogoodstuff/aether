@@ -158,6 +158,8 @@ TEST_CASE("swapchains reject what they cannot show") {
     CHECK(path([](auto& d) { d.height = 0; }) == "width");
     CHECK(path([](auto& d) { d.format = rhi::Format::rgba8_unorm; }) == "format");
     CHECK(path([](auto& d) { d.hdr = true; }) == "format");
+    CHECK(path([](auto& d) { d.frame_latency = 0; }) == "frame_latency");
+    CHECK(path([](auto& d) { d.frame_latency = 3; }) == "frame_latency");
     const auto swapchain = ok(device().create_swapchain(good));
     rhi::SwapchainDesc moved = good;
     moved.native_layer = other.get();

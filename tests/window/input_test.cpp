@@ -8,6 +8,7 @@
 #include "aether/window/fly_camera.h"
 #include "aether/window/pace.h"
 #include "support.h"
+#include "window/pace_recorded.h"
 
 using namespace aether;
 using namespace aether::window;
@@ -232,6 +233,122 @@ TEST_CASE("around one refresh the pace does not flip back and forth") {
         const int most = std::ranges::max_element(stayed, {}, &std::pair<const long, int>::second)->second;
         CHECK(most > 0.94 * total(stayed));
     }
+}
+
+TEST_CASE("a frame of latency is added where pictures are done about when they are to be shown, and given back") {
+    // 100 pictures a second at 10 ms per refresh: 20 ms to be done in. Returns when the latency changed, and to what.
+    const auto run = [](const std::function<double(double, int)>& to_done, std::uint32_t stay = 2) {
+        EvenPace pace;
+        std::vector<std::pair<double, std::uint32_t>> changes;
+        std::uint32_t last = 1;
+        for (int i = 0; i < 2000; ++i) {
+            const double now = i * 0.01;
+            if (const std::uint32_t latency = pace.took(now, to_done(now, i), 10, stay); latency != last) changes.emplace_back(now, last = latency);
+        }
+        return changes;
+    };
+    CHECK(run([](double, int) { return 17.0; }).empty());
+    CHECK(run([](double, int) { return 25.0; }).empty());  // all a refresh late, and so evenly
+    CHECK(run([](double, int i) { return i % 10 == 0 ? 33.0 : 25.0; }).size() == 1);  // on both sides of the refresh after
+    CHECK(run([](double, int i) { return i % 10 == 0 ? 33.0 : 25.0; }, 1).empty());   // which a frame of one refresh cannot help
+    // Four refreshes a picture: all have four to be done in.
+    CHECK(run([](double, int i) { return i % 10 == 0 ? 33.0 : 18.0; }, 4).empty());
+    CHECK(run([](double, int i) { return i % 10 == 0 ? 43.0 : 35.0; }, 4).size() == 1);
+    CHECK(run([](double, int i) { return i % 50 == 0 ? 35.0 : 12.0; }).empty());  // a long one now and then
+    // One in ten on the far side, while the load lasts.
+    const auto changes = run([](double t, int i) { return t > 5 && t < 10 ? (i % 10 == 0 ? 21.0 : 18.5) : 14.0; });
+    REQUIRE(changes.size() == 2);
+    CHECK(changes[0].second == 2);
+    CHECK(changes[0].first < 6.5);
+    CHECK(changes[1].second == 1);
+    CHECK(changes[1].first > 10);
+    CHECK(changes[1].first < 12);
+    // Between the two limits nothing goes back and forth.
+    std::mt19937 random(7);
+    std::uniform_real_distribution<double> noise(17.5, 19.5);
+    CHECK(run([&](double, int) { return noise(random); }).size() == 1);
+    // Never more than one change a second.
+    const auto swinging = run([](double t, int) { return std::fmod(t, 2.0) < 1 ? 25.0 : 5.0; });
+    for (std::size_t i = 1; i < swinging.size(); ++i) CHECK(swinging[i].first - swinging[i - 1].first >= 0.99);
+}
+
+namespace {
+// Every picture's time to be done, told to a new EvenPace at two refreshes of 10 ms a picture. The changes: when, and to what.
+struct Change {
+    std::size_t picture;
+    double at;
+    std::uint32_t latency;
+};
+std::vector<Change> changes_over(const std::vector<double>& to_done, double step) {
+    EvenPace pace;
+    std::vector<Change> out;
+    std::uint32_t last = 1;
+    for (std::size_t i = 0; i < to_done.size(); ++i)
+        if (const std::uint32_t latency = pace.took(static_cast<double>(i) * step, to_done[i], 10, 2); latency != last) out.push_back({i, static_cast<double>(i) * step, last = latency});
+    return out;
+}
+// The share of the second up to a picture in which pictures were done after `ms`.
+double later_than(const std::vector<double>& to_done, double step, std::size_t picture, double ms) {
+    int all = 0, later = 0;
+    for (std::size_t i = picture + 1; i-- > 0 && static_cast<double>(picture - i) * step <= 1;) ++all, later += to_done[i] > ms;
+    return static_cast<double>(later) / all;
+}
+std::vector<double> milliseconds(const std::vector<int>& tenths) {
+    std::vector<double> out;
+    for (const int v : tenths) out.push_back(v / 10.0);
+    return out;
+}
+}  // namespace
+
+TEST_CASE("on recorded times the added frame returns only for a second in which pictures were late, and on a quiet machine not at all") {
+    for (const std::vector<int>& recording : recorded::quiet) {
+        const auto changes = changes_over(milliseconds(recording), 0.02);
+        int returns = 0;
+        for (std::size_t i = 1; i < changes.size(); ++i) returns += changes[i].latency == 2 && changes[i - 1].latency == 1;
+        CHECK(returns == 0);
+        REQUIRE(!changes.empty());
+        CHECK(changes.back().latency == 1);
+        CHECK(changes.back().at < 2 + 3);  // within three seconds of the load's end
+    }
+    int returns = 0;
+    for (const std::vector<int>& recording : recorded::busy) {
+        const std::vector<double> ms = milliseconds(recording);
+        bool before = false;
+        for (const Change& c : changes_over(ms, 0.02))
+            if (c.latency == 2) {
+                returns += std::exchange(before, true);
+                CHECK(later_than(ms, 0.02, c.picture, 19) > 0.05);
+            }
+    }
+    CHECK(returns > 0);  // there it does come back
+}
+
+TEST_CASE("the added frame has a limit on both sides, and is held longer each time it has to return") {
+    const auto at = [](const std::function<double(double, int)>& to_done, double seconds) {
+        std::vector<double> ms;
+        for (int i = 0; i < static_cast<int>(seconds * 100); ++i) ms.push_back(to_done(i * 0.01, i));
+        return changes_over(ms, 0.01);
+    };
+    // Due after 20 ms, and a tenth of a refresh before that counts.
+    CHECK(at([](double, int) { return 18.9; }, 10).empty());
+    CHECK(at([](double, int) { return 19.1; }, 10).size() == 1);
+    CHECK(at([](double, int i) { return i == 500 ? 25.0 : 14.0; }, 10).empty());
+
+    // A load that comes and goes for five minutes, then none for long, then once more.
+    const auto changes = at([](double t, int i) { return (t < 300 ? std::fmod(t, 6.0) < 2 : t > 400 && t < 402) ? (i % 10 == 0 ? 21.0 : 18.5) : 14.0; }, 420);
+    std::vector<double> held;
+    int late = 0;
+    for (std::size_t i = 1; i < changes.size(); ++i)
+        if (changes[i].latency == 1) {
+            if (changes[i].at < 300) held.push_back(changes[i].at - changes[i - 1].at);
+            late += changes[i].at > 60 && changes[i].at < 300;
+        }
+    REQUIRE(held.size() >= 6);
+    for (std::size_t i = 0; i < held.size(); ++i) CHECK(held[i] >= std::min(2.0 * std::pow(2.0, static_cast<double>(i)), 30.0) - 0.011);
+    CHECK(late <= 8);  // at most once in half a minute, where the load comes ten times
+    // After the long quiet stretch it is as quick as at first.
+    CHECK(changes.back().latency == 1);
+    CHECK(changes.back().at < 402 + 3);
 }
 
 TEST_CASE("one long picture does not change the pace") {

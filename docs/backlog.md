@@ -97,6 +97,8 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
   - [ ] open: drawn at half size with reflections, a still view stays 1.003 to 1.009 RMS (of 255) away from the native picture; the
         limit is 1 and stays (night room, 480x270). Causes: rays shared between neighbours (metal box too dark), and the choice between
         shadow rays and the GI's cells, which depends on the size of a drawn pixel (floor below it)
+- [ ] Window: with even pace off and work of more than a refresh, pictures queue up: start to display 58.9 ms against 50.0 ms with
+      the even pace (`window.md`, Pace). Whoever turns the pace off to answer sooner gets the opposite.
 - [ ] After those: with 16 or more emitters false alarms make the cells noisier; dim emissive textures change colour; one changing light
       makes all cells noisy; changed materials and geometry are not passed on; emission above 65,408 nits is cut off;
       objects moving towards the camera lose their history; small bright emitters are blotchy

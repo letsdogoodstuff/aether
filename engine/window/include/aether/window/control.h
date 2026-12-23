@@ -37,6 +37,8 @@ struct Status {
     std::uint32_t max_fps = 0;  // asked for; 0: as fast as the display
     bool even_pace = true;      // asked for: see ViewerDesc
     std::uint32_t refreshes = 1;  // of the display that each picture is to stay for, because of even_pace
+    std::uint32_t latency = 1;    // 2: pictures are begun a frame earlier, because of even_pace (see EvenPace)
+    double to_done_ms = 0;        // from the start of a picture until the GPU was done, 95th percentile; 0: not known
     Limit limit = Limit::none;
     double needed_ms = 0;       // for a picture on the CPU or the GPU, whichever took longer: median of the last second
     Pace pace{};        // of the last second in which it drew
@@ -71,6 +73,8 @@ struct Recording {
         std::optional<double> shown{};    // empty: the system did not show it, or does not say
         double waited_ms = 0, cpu_ms = 0, gpu_ms = 0;  // for the image; from then until all was submitted; on the GPU
         std::uint32_t refreshes = 1;      // as in Status, when it was begun
+        std::uint32_t latency = 1;        // as in Status, when it was begun
+        double to_done_ms = 0;            // from then until the GPU was done; 0: not known
     };
     struct Switch {
         double time = 0;

@@ -38,10 +38,10 @@ namespace aether::rhi::detail {
 // link needs a run loop, which gets a thread of its own because the caller's thread waits for the images.
 class Pacer {
 public:
-    Pacer(CAMetalLayer* layer, std::uint32_t max_fps) : link_([[CAMetalDisplayLink alloc] initWithMetalLayer:layer]) {
+    Pacer(CAMetalLayer* layer, std::uint32_t max_fps, std::uint32_t latency) : link_([[CAMetalDisplayLink alloc] initWithMetalLayer:layer]) {
         CAMetalDisplayLink* const link = link_;
         link.delegate = target_;
-        link.preferredFrameLatency = 1;
+        link.preferredFrameLatency = static_cast<float>(latency);
         if (max_fps > 0) link.preferredFrameRateRange = range(max_fps);
         timeout_ = timeout(max_fps);
         std::promise<CFRunLoopRef> started;
@@ -65,9 +65,12 @@ public:
         thread_.join();
     }
 
-    void limit(std::uint32_t max_fps) {
+    void limit(std::uint32_t max_fps, std::uint32_t latency) {
         timeout_ = timeout(max_fps);
-        CFRunLoopPerformBlock(loop_, kCFRunLoopDefaultMode, ^{ link_.preferredFrameRateRange = range(max_fps); });
+        CFRunLoopPerformBlock(loop_, kCFRunLoopDefaultMode, ^{
+            link_.preferredFrameRateRange = range(max_fps);
+            link_.preferredFrameLatency = static_cast<float>(latency);
+        });
         CFRunLoopWakeUp(loop_);
     }
 
@@ -132,6 +135,7 @@ Result<void> check(const SwapchainDesc& d) {
         return fail(Error{.code = ErrorCode::invalid_value, .message = std::move(message), .path = std::string(path)});
     };
     if (d.native_layer == nullptr || ![(__bridge id)d.native_layer isKindOfClass:[CAMetalLayer class]]) return bad("native_layer", "native_layer is not a CAMetalLayer");
+    if (d.frame_latency != 1 && d.frame_latency != 2) return bad("frame_latency", std::format("an image is offered 1 or 2 frames ahead, not {}", d.frame_latency));
     if (d.width == 0 || d.height == 0) return bad("width", std::format("a swapchain cannot be {}x{}", d.width, d.height));
     const bool wide = d.format == Format::rgba16_float || d.format == Format::rgb10a2_unorm;
     if (!wide && d.format != Format::bgra8_srgb && d.format != Format::bgra8_unorm) return bad("format", std::format("a layer cannot show {}", to_string(d.format)));
@@ -156,7 +160,7 @@ void apply(Swapchain& s, const SwapchainDesc& d) {
     [CATransaction commit];
     CGColorSpaceRelease(space);
     s.desc = d;
-    if (d.vsync) s.pacer = std::make_unique<Pacer>(layer, d.max_fps);
+    if (d.vsync) s.pacer = std::make_unique<Pacer>(layer, d.max_fps, d.frame_latency);
 }
 
 }  // namespace
@@ -197,7 +201,7 @@ Result<void> Device::configure_swapchain(SwapchainHandle handle, const Swapchain
         if (swapchain->pacer) {
             const SwapchainDesc& now = swapchain->desc;
             if (desc.vsync && desc.format == now.format && desc.width == now.width && desc.height == now.height && desc.hdr == now.hdr) {
-                if (desc.max_fps != now.max_fps) swapchain->pacer->limit(desc.max_fps);
+                if (desc.max_fps != now.max_fps || desc.frame_latency != now.frame_latency) swapchain->pacer->limit(desc.max_fps, desc.frame_latency);
                 swapchain->desc = desc;
                 return {};
             }
@@ -250,9 +254,18 @@ Result<std::uint64_t> Device::present(SwapchainHandle handle) {
             [state_->queues[0].metal signalDrawable:swapchain->drawable];
         }
         const std::uint64_t frame = ++swapchain->frames;
-        [swapchain->drawable addPresentedHandler:[log = swapchain->log, frame, created = swapchain->created, acquired = swapchain->acquired](id<MTLDrawable> d) {
+        std::uint64_t last = 0;  // the submission that the picture waits for, or a later one
+        {
+            const std::lock_guard lock(state_->submit_mutex);
+            last = state_->queues[0].submitted;
+        }
+        [swapchain->drawable addPresentedHandler:[log = swapchain->log, frame, created = swapchain->created, acquired = swapchain->acquired, feedback = state_->feedback, last](id<MTLDrawable> d) {
             PresentTiming timing{.frame = frame, .acquired = acquired - created};
             if (d.presentedTime > 0) timing.shown = d.presentedTime - created;
+            {
+                const std::lock_guard guard(feedback->mutex);
+                if (const auto it = feedback->ends[0].find(last); it != feedback->ends[0].end()) timing.finished = it->second - created;
+            }
             const std::lock_guard lock(log->mutex);
             log->done.emplace(frame, timing);
             if (log->done.size() > 256) log->done.erase(log->done.begin());

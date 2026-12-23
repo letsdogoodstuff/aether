@@ -12,7 +12,13 @@ constexpr std::size_t kFewest = 8;        // pictures, if they are slow
 constexpr double kOver = 1.05;            // up to this many refreshes count as one: a late picture in twenty
 constexpr double kHeldBack = 1.3;         // at most this much longer does a picture take when it is held back
 constexpr double kLess = 0.95;            // of what did not fit: worth a try
+constexpr std::uint32_t kBudget = 2;      // refreshes from the start of a picture until it must be done, at a latency of 1
+constexpr double kNear = 0.1;             // of a refresh: pictures this near to such a time count as on its other side too
+constexpr double kClear = 0.2;            // and so much is left on both sides before the added frame is given back
+constexpr std::size_t kEnough = 20;       // pictures, so that one long one is not a twentieth of them
 constexpr double kRest = 2;               // seconds at least before it goes back
+constexpr double kLongestRest = 30;       // the most that the added frame is held for after it has had to return again and again
+constexpr double kCalm = 30;              // seconds without the frame after which its return is no longer "again"
 constexpr double kFirstWait = 15, kLongestWait = 120;
 constexpr double kProven = 10;            // seconds without trouble after which a try has worked
 }  // namespace
@@ -48,6 +54,37 @@ void EvenPace::set(std::uint32_t refreshes, double now) {
     changed_ = now;
     too_long_ = 0;
     recent_.clear();
+}
+
+std::uint32_t EvenPace::took(double now, double to_done_ms, double refresh_ms, std::uint32_t stay) {
+    if (refresh_ms <= 0) return latency_;
+    done_.emplace_back(now, to_done_ms);
+    while (done_.size() > kEnough && done_.front().first < now - kWindow) done_.pop_front();
+    if (done_.size() < kEnough) return latency_;
+    std::vector<double> ms;
+    for (const auto& [when, value] : done_) ms.push_back(value);
+    const double least = percentile(ms, 0.05);
+    took_ms_ = percentile(std::move(ms), 0.95);
+    // Whether more than one picture in twenty is on either side of a time at which pictures are due, of those that a frame
+    // more would reach.
+    const auto apart = [&](double margin) {
+        // The first is two refreshes after the start, or as many as a picture stays where that is more.
+        const std::uint32_t first = std::max(kBudget, stay);
+        for (std::uint32_t due = first; due < first + stay; ++due) {
+            const double at = due * refresh_ms;
+            if (took_ms_ > at - margin * refresh_ms && least < at + margin * refresh_ms) return true;
+        }
+        return false;
+    };
+    // One change a second at most, and longer before the frame is given back. Each change is a step in the delay that can be
+    // felt: a frame that has to return soon after it was given back is held twice as long as the time before.
+    if (latency_ == 1 && apart(kNear) && now - latency_changed_ >= kWindow) {
+        held_for_ = given_back_ && now - latency_changed_ < kCalm ? std::min(held_for_ * 2, kLongestRest) : kRest;
+        latency_ = 2, latency_changed_ = now;
+    } else if (latency_ == 2 && !apart(kClear) && now - latency_changed_ >= held_for_) {
+        latency_ = 1, latency_changed_ = now, given_back_ = true;
+    }
+    return latency_;
 }
 
 std::uint32_t EvenPace::add(double now, double needed_ms, double refresh_ms) {
