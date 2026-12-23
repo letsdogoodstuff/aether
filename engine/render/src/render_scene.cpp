@@ -151,7 +151,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                         if (material.wants_second_uvs) issue(id, "a texture is made for the mesh's second set of UVs, which is not supported yet; it is drawn with the first");
                         if (!material.exact_for_rays()) issue(id, "the textures are placed differently (KHR_texture_transform); GI, reflections and shadows of this surface place all as the first");
                     }
-                    out.instances.push_back({.entity = id, .mesh = known.number, .part = part, .material = number_of(material), .cast_shadows = m->cast_shadows,
+                    out.instances.push_back({.entity = id, .mesh = known.number, .part = part, .material = number_of(material), .cast_shadows = m->cast_shadows, .camera_visible = m->camera_visible,
                                              .transform = transform, .previous_transform = earlier(id, transform), .bounds = bounds});
                 }
             }

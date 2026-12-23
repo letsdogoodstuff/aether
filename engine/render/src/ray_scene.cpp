@@ -97,7 +97,7 @@ void RayScene::convert(const RenderScene& s, std::size_t max_lights) {
     part_materials_.reserve(wholes.size());
     for (Whole& w : wholes) {
         part_materials_.push_back(std::move(w.materials));
-        instances_.push_back({.id = w.first->entity.value, .mesh = mesh_id(w.first->mesh, w.see_through), .materials = part_materials_.back(), .transform = w.first->transform, .cast_shadows = w.first->cast_shadows});
+        instances_.push_back({.id = w.first->entity.value, .mesh = mesh_id(w.first->mesh, w.see_through), .materials = part_materials_.back(), .transform = w.first->transform, .cast_shadows = w.first->cast_shadows, .camera_visible = w.first->camera_visible});
     }
     lights_.clear();
     for (const RenderLight& l : s.lights) {

@@ -69,6 +69,38 @@ TEST_CASE("inside a white room, bounces add up as in an integrating sphere") {
     CHECK(render::statistics(p.fast.images[1]).channels[1].max == 0);  // fast mode has nothing to show there
 }
 
+TEST_CASE("a wall that the camera looks through still keeps light out and in") {
+    // A closed room with a lamp, and the sun on the outside of its front wall. Seen from outside through that wall, the back wall
+    // must look as it does from inside the closed room.
+    Stage s;
+    const auto wall = [&](const std::string& transform) {
+        return s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", transform}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
+    };
+    for (const char* t : {R"({"position":[0,-2.1,0],"scale":[4.4,0.2,4.4]})", R"({"position":[0,2.1,0],"scale":[4.4,0.2,4.4]})", R"({"position":[-2.1,0,0],"scale":[0.2,4.4,4.4]})",
+                          R"({"position":[2.1,0,0],"scale":[0.2,4.4,4.4]})", R"({"position":[0,0,-2.1],"scale":[4.4,4.4,0.2]})"})
+        wall(t);
+    const EntityId front = wall(R"({"position":[0,0,2.1],"scale":[4.4,4.4,0.2]})");
+    s.add({{"PointLight", R"({"lumens":10000,"range":50})"}});
+    s.add({{"DirectionalLight", R"({"lux":20000})"}, {"Transform", R"({"rotation":{"deg":[-20,0,0]}})"}});  // along -z and down, onto the back wall if the front is open
+    // The same part of the back wall, at z = -2, from two distances.
+    const auto inside = look({0, 0, 1.9f}, {0, 0, -2}, 39.8f), outside = look({0, 0, 6}, {0, 0, -2}, 20);
+    const auto seen = [&](const render::RenderCamera& from) { return both(s.extract(), from, {Buffer::direct, Buffer::indirect}, [](auto& q) { q.frames = 64; }); };
+    const Pair closed = seen(inside);
+    const auto lit = s.extract(1);
+    s.patch(front, "MeshRenderer", R"({"camera_visible":false})");
+    CHECK(s.extract(2)->changes.empty());  // nothing for the light to learn
+    const Pair through = seen(outside);
+    s.patch(front, "MeshRenderer", R"({"visible":false})");
+    const Pair open = seen(outside);
+    const double direct = middle(closed.radiance.images[0]), bounced = middle(closed.radiance.images[1]);
+    MESSAGE("nits, closed / looked through / open: direct ", direct, " / ", middle(through.radiance.images[0]), " / ", middle(open.radiance.images[0]), ", bounced ", bounced, " / ",
+            middle(through.radiance.images[1]), " / ", middle(open.radiance.images[1]));
+    CHECK(relative(middle(through.radiance.images[0]), direct) < 0.01);
+    CHECK(relative(middle(through.fast.images[0]), middle(closed.fast.images[0])) < 0.01);
+    CHECK(relative(middle(through.radiance.images[1]), bounced) < 0.05);
+    CHECK(middle(open.radiance.images[0]) > 2 * direct);  // the sun comes in
+}
+
 TEST_CASE("an emissive panel lights a dark room, in its own colour") {
     Stage s;
     s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[20,1,20]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});

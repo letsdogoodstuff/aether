@@ -24,6 +24,7 @@ struct RenderInstance {
     std::uint32_t part = 0;      // into MeshData::parts
     std::uint32_t material = 0;  // into RenderScene::materials
     bool cast_shadows = true;
+    bool camera_visible = true;  // false: only light meets it
     Mat4 transform{};            // object to world
     Mat4 previous_transform{};   // at the previous tick that was extracted; equal if the entity is new
     Bounds bounds{};             // world space

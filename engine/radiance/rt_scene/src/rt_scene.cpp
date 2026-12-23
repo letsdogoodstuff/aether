@@ -706,7 +706,7 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         if (!same_materials) e.materials.assign(n.materials.begin(), n.materials.end());
         ++stats.instances;
         stats.instanced_triangles += r.triangles;
-        tlas_instances.push_back({.transform = {}, .blas = r.blas, .id = e.slot, .mask = static_cast<std::uint8_t>(kRtMaskVisible | (n.cast_shadows ? kRtMaskShadow : 0) | (solid ? kRtMaskSolid : 0))});
+        tlas_instances.push_back({.transform = {}, .blas = r.blas, .id = e.slot, .mask = static_cast<std::uint8_t>(kRtMaskVisible | (n.cast_shadows ? kRtMaskShadow : 0) | (solid ? kRtMaskSolid : 0) | (n.camera_visible ? kRtMaskCamera : 0))});
         const auto t = rows(n.transform);
         for (std::size_t k = 0; k < 12; ++k) tlas_instances.back().transform[k] = t[k / 4][k % 4];
     }

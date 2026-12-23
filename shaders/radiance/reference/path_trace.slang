@@ -184,7 +184,7 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
     const bool see_lights = params.sampling != kLightOnly;
     for (;; ++path.bounce)
     {
-        RtHit hit = rt_closest(scene, ray);
+        RtHit hit = rt_closest(scene, ray, path.bounce == 0 ? kRtMaskCamera : kRtMaskVisible);
         sum.emission.w += 1;
         const bool wanted = path.bounce >= params.first_bounce;  // the loop ends before last_bounce is exceeded
         float3 light = 0, only_seen = 0;

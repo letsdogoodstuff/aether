@@ -183,7 +183,10 @@ std::vector<ComponentSchema> build_schemas() {
     add(ComponentType::mesh_renderer, "MeshRenderer", "Draws a mesh",
         {field<&MeshRenderer::mesh>("mesh", asset, "", {}, "Mesh asset reference"),
          field<&MeshRenderer::material>("material", asset, "", {}, "Material asset reference"),
-         field<&MeshRenderer::visible>("visible", boolean, "", {}, "Whether it is drawn"),
+         field<&MeshRenderer::visible>("visible", boolean, "", {}, "Whether it is there; false takes it out of the picture and the light"),
+         field<&MeshRenderer::camera_visible>("camera_visible", boolean, "", {},
+                                              "false: the camera looks through it, but it still blocks and reflects light, "
+                                              "for the near walls and the roof of a room seen from outside"),
          shadows_field<MeshRenderer>()});
 
     add(ComponentType::material, "Material", "Metallic-roughness surface parameters",

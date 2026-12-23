@@ -76,6 +76,7 @@ struct RtInstance {
     std::span<const std::uint64_t> materials{};  // one per geometry of the mesh, or one for all
     Mat4 transform{};                            // object to world
     bool cast_shadows = true;
+    bool camera_visible = true;                  // false: primary rays pass through it, all others meet it
 };
 
 enum class RtLightType : std::uint32_t { directional, point, spot, rect };
@@ -190,7 +191,8 @@ struct RtSceneDesc {
 
 // Ray masks. All rays but shadow rays use `visible`. `solid` leaves out the glass of lamps: instances that cast no shadow and
 // whose materials all have emissive_lights off. The path tracer, for which everything else casts shadows, uses it for lights.
-inline constexpr std::uint8_t kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskSolid = 4;
+// `camera` is for primary rays: it leaves out what the camera looks through.
+inline constexpr std::uint8_t kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskSolid = 4, kRtMaskCamera = 8;
 
 // Owns the acceleration structures and tables of one scene. Single-threaded; its Device must outlive it.
 class RtScene {

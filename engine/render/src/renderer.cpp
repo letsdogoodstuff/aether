@@ -1028,7 +1028,7 @@ struct Renderer::Impl {
         std::vector<std::uint32_t> numbers;
         for (std::size_t kind = 0; kind < out.draws.size(); ++kind) {
             if (!kinds_present[kind]) continue;
-            cull(frustum, numbers, out.draws[kind], [&](const RenderInstance& n) { return kinds[static_cast<std::size_t>(&n - scene->instances.data())] == kind; });
+            cull(frustum, numbers, out.draws[kind], [&](const RenderInstance& n) { return n.camera_visible && kinds[static_cast<std::size_t>(&n - scene->instances.data())] == kind; });
             for (const Draw& d : out.draws[kind]) out.triangles += std::uint64_t{d.index_count / 3} * d.count;
             out.draw_count += static_cast<std::uint32_t>(out.draws[kind].size());
         }

@@ -35,10 +35,11 @@ RenderCamera frame(const Bounds& b, Vec3 direction, float fov_y, float aspect) {
 }
 
 std::optional<Bounds> subject(const RenderScene& scene) {
-    if (scene.instances.empty()) return std::nullopt;
     const auto extent = [](const Bounds& b) { return length(b.max - b.min); };
     std::vector<Bounds> all;
-    for (const RenderInstance& i : scene.instances) all.push_back(i.bounds);
+    for (const RenderInstance& i : scene.instances)
+        if (i.camera_visible) all.push_back(i.bounds);
+    if (all.empty()) return std::nullopt;
     std::ranges::sort(all, {}, extent);
     Bounds out = all.front();
     float extent_so_far = extent(out);
