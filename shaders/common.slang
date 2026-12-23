@@ -118,6 +118,8 @@ public float3 unpack_normal(uint v)
 }
 
 public float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+// Of light on the scale of the display, where a grey card is 0.18. Within what a screen can show, and never broken.
+public float stops_from_grey(float3 c) { return clamp(log2(max(luminance(c), 1e-6) / 0.18), -8, 8); }
 
 public uint hash(uint v)
 {

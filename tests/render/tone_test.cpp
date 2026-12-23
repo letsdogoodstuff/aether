@@ -179,7 +179,7 @@ TEST_CASE("a grey card, bright colours and extreme light look as they should") {
 
 TEST_CASE("without any settings a grey card looks the same by day and in a room, and darker at night") {
     // Level ground of albedo 0.18 under the sun at 45 degrees and its sky, with a camera as it comes.
-    const auto card = [](float lux) {
+    const auto card = [](float lux, float local = render::Settings{}.local_exposure) {
         Stage s;
         s.add({{"DirectionalLight", lux < 0 ? std::string("{}") : std::format(R"({{"lux":{}}})", lux)}, {"Transform", R"({"rotation":{"deg":[-45,30,0]}})"}});
         s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"}, {"Material", R"({"base_color":[0.18,0.18,0.18],"roughness":1})"}});
@@ -187,7 +187,7 @@ TEST_CASE("without any settings a grey card looks the same by day and in a room,
         const auto scene = s.extract();
         CHECK(scene->issues.empty());
         CHECK_FALSE(scene->default_camera()->ev100);
-        const auto r = draw(scene, *scene->default_camera(), {Buffer::final}, [&](auto& q) { q.width = 320; q.height = 180; q.frames = 8; q.ev100 = q.camera.ev100; });
+        const auto r = draw(scene, *scene->default_camera(), {Buffer::final}, [&](auto& q) { q.width = 320; q.height = 180; q.frames = 8; q.ev100 = q.camera.ev100; q.settings.local_exposure = local; });
         const auto& b = r.images[0].bytes;
         double sum = 0;  // near the lower edge
         for (std::size_t y = 150; y < 170; ++y)
@@ -205,6 +205,7 @@ TEST_CASE("without any settings a grey card looks the same by day and in a room,
     CHECK(moon < street - 20);
     CHECK(moon > 20);
     CHECK(stars < 5);
+    CHECK(std::fabs(card(0.25f, 0) - moon) <= 2);  // local exposure knows that night is meant to be dark
 }
 
 TEST_CASE("white rooms are bright, dark ones dark, and a lamp in the dark looks like a lamp") {
@@ -238,7 +239,7 @@ TEST_CASE("white rooms are bright, dark ones dark, and a lamp in the dark looks 
     CHECK(std::ranges::min(lamp("[1,1,1]")) > 225);
     const auto blue = lamp("[0.05,0.5,1]");
     CHECK(blue[2] > 235);
-    CHECK(blue[0] < blue[2] - 25);  // and still blue
+    CHECK(blue[0] < blue[2] - 40);  // and still blue
 }
 
 TEST_CASE("a camera keeps its own exposure only if it is told to") {
@@ -270,7 +271,7 @@ TEST_CASE("the shader shows what the CPU copy of the curve computes") {
     camera.ortho_height = kRows;
     const auto scene = s.extract();
     for (const auto curve : {render::ToneCurve::filmic, render::ToneCurve::linear}) {
-        const auto r = draw(scene, camera, {Buffer::final, Buffer::hdr}, [&](auto& q) { q.width = kColumns * 16; q.height = kRows * 16; q.ev100 = 10.0f; q.settings.tone_curve = curve; q.settings.bloom = 0; });
+        const auto r = draw(scene, camera, {Buffer::final, Buffer::hdr}, [&](auto& q) { q.width = kColumns * 16; q.height = kRows * 16; q.ev100 = 10.0f; q.settings.tone_curve = curve; q.settings.bloom = q.settings.local_exposure = 0; });
         const auto expected = render::to_display(r.images[1], r.ev100, curve);
         double sum = 0;
         int most = 0;

@@ -56,6 +56,7 @@ struct Settings {
     ToneCurve tone_curve = ToneCurve::filmic;
     float exposure_compensation = 0;  // stops, added to manual and automatic exposure
     float bloom = 0.05f;              // the share of all light that spreads around where it comes from. 0: off
+    float local_exposure = 0.2f;      // how much closer dark and bright areas come to middle grey, in stops; the contrast within them stays. 0: off
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 
@@ -86,6 +87,7 @@ struct RenderRequest {
     // 0.5 and 0.8, 32 left it 3 % and 64 left it 1 % short of the final brightness (radiance_test.cpp measures it).
     std::uint32_t frames_before = 64;
     std::optional<float> ev100{};  // empty: measured from the image
+    bool metered = false;          // ev100 was: local exposure then keeps night as dark as automatic exposure means it to be
     Settings settings{};
     std::vector<Buffer> buffers{Buffer::final};
     std::function<Result<void>()> checkpoint{};  // asked between frames; a failure ends the work

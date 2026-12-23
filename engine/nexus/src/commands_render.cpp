@@ -61,7 +61,7 @@ void note_what_was_used(Json& result, const render::Settings& asked, render::Sha
 Json to_json(const render::Settings& s) {
     return Json(Json::Object{{"mode", render::to_string(s.mode)}, {"shadows", render::to_string(s.shadows)}, {"sky_visibility", s.sky_visibility}, {"ambient_occlusion", s.ambient_occlusion},
                              {"occlusion_radius", s.occlusion_radius}, {"tone_curve", render::to_string(s.tone_curve)},
-                             {"exposure_compensation", s.exposure_compensation}, {"bloom", s.bloom}});
+                             {"exposure_compensation", s.exposure_compensation}, {"bloom", s.bloom}, {"local_exposure", s.local_exposure}});
 }
 
 Result<render::Settings> changed(render::Settings s, const Json& args, const std::string&) {
@@ -76,6 +76,7 @@ Result<render::Settings> changed(render::Settings s, const Json& args, const std
     if (const auto v = number_in(args, "occlusion_radius")) s.occlusion_radius = static_cast<float>(*v);
     if (const auto v = number_in(args, "exposure_compensation")) s.exposure_compensation = static_cast<float>(*v);
     if (const auto v = number_in(args, "bloom")) s.bloom = static_cast<float>(*v);
+    if (const auto v = number_in(args, "local_exposure")) s.local_exposure = static_cast<float>(*v);
     return s;
 }
 
@@ -456,7 +457,8 @@ Shape settings_shape(std::string doc) {
                    {"occlusion_radius", number("How far it looks, in metres. Default 1", 0.01, 100)},
                    {"tone_curve", one_of({"filmic", "linear"}, "For the final image")},
                    {"exposure_compensation", number("Stops; positive is brighter", -10, 10)},
-                   {"bloom", number("The share of all light that spreads around bright things, as in a lens or an eye. Default 0.05; 0: off", 0, 1)}}, std::move(doc));
+                   {"bloom", number("The share of all light that spreads around bright things, as in a lens or an eye. Default 0.05; 0: off", 0, 1)},
+                   {"local_exposure", number("How much closer dark and bright areas come to middle grey, as a share of the stops between; the contrast within them stays. Default 0.2; 0: off", 0, 1)}}, std::move(doc));
 }
 Shape point_shape(std::string doc) { return shape::array(shape::number("", -1e7, 1e7), std::move(doc), 3, 3); }
 Shape view_shape() {
@@ -473,7 +475,7 @@ void register_render_commands(Registry& registry) {
     registry.add({.name = "render.settings", .doc = "Change how captures are rendered, for all sessions, and read the settings. Without arguments it only reads.",
                   .kind = CommandKind::mutation, .args = settings_shape(""),
                   .result = object({{"mode", string("")}, {"shadows", string("")}, {"sky_visibility", boolean("")}, {"ambient_occlusion", boolean("")}, {"occlusion_radius", number("")},
-                                    {"tone_curve", string("")}, {"exposure_compensation", number("")}, {"bloom", number("")}, {"indirect_light", string("What stands in for indirect light")}}),
+                                    {"tone_curve", string("")}, {"exposure_compensation", number("")}, {"bloom", number("")}, {"local_exposure", number("")}, {"indirect_light", string("What stands in for indirect light")}}),
                   .permission = "render.settings", .dry_run = true, .handler = &render_settings});
 
     std::vector<std::string> buffers;

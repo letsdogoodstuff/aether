@@ -99,6 +99,9 @@ Everything before the last pass is in cd/m2. A new scene must look right without
 - **Bloom** (`bloom`, 0.05; 0 is off) spreads that share of all light around where it comes from, over seven octaves of
   distance at 1080p. There is no threshold and no clamp on bright pixels: the filters pass on the light they get, so the picture
   is as bright as without, and what is small and bright moves smoothly. `shaders/bloom.slang`, `engine/render/src/lens.h`.
+- **Local exposure** (`local_exposure`, 0.2; 0 is off) takes back that share of the stops between an area and middle grey, so
+  that a dim room and its sunny window both show detail; contrast within an area stays. A guided filter on cells of 12 pixels at
+  1080p finds the areas and follows their borders. `shaders/local_exposure.slang`.
 - **Sun** 100,000 lux. `scene.new {"content":"default"}` makes a floor, a sun with its sky, and a camera.
 
 ## Live reload

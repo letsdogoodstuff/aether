@@ -87,6 +87,9 @@ std::string_view to_string(Shadows s) {
 }
 std::string_view to_string(ToneCurve c) { return c == ToneCurve::linear ? "linear" : "filmic"; }
 
+// How many stops darker than by day a grey card is meant to look at what automatic exposure chose.
+static float night(float ev100) { return std::max(kEvening - ev100, 0.0f) * (1 / kFollowsNight - 1); }
+
 float adapted_ev100(float ev100, float metered, float seconds) {
     constexpr float kGentle = 1.5f;  // stops from the end where it begins to slow down
     const float way = metered - ev100, speed = way > 0 ? 4.0f : 2.0f;
@@ -962,22 +965,34 @@ struct Renderer::Impl {
         picture.to(list, Use::compute_read);
         targets.grid.to(list, Use::compute_write);
         dispatch(list, measure, blocks::Display{.size = {targets.width, targets.height}, .to_nits = 1 / exposure, .source = picture.read,
-                                              .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.grid.write, .spread = picture.read, .clamped = clamped_descriptor},
+                                              .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.grid.write, .spread = picture.read, .surroundings = picture.read, .clamped = clamped_descriptor},
                  kGridWidth / 8, kGridHeight / 4);
     }
 
-    // From the finished light in `picture` to targets.display.
-    void record_display(CommandList& list, const Settings& settings, Target& picture, float exposure) {
+    // From the finished light in `picture` to targets.display. `middle`: stops from middle grey that a grey card is meant to have.
+    void record_display(CommandList& list, const Settings& settings, Target& picture, float exposure, float middle) {
         picture.to(list, Use::compute_read);
         const float bloom = lens->bloom_share(settings.bloom);
         const Lens::Layer& glow = lens->bloom();
-        if (bloom > 0) lens->spread(list, picture.read);
+        const float local = std::clamp(settings.local_exposure, 0.0f, 1.0f);
+        if (bloom > 0 || local > 0) {
+            const auto pass = list.pass("half size");  // for both
+            lens->begin(list, picture.read);
+        }
+        if (local > 0) {
+            const auto pass = list.pass("local exposure");
+            lens->look_around(list);
+        }
+        if (bloom > 0) {
+            const auto pass = list.pass("bloom");
+            lens->spread(list);
+        }
         const auto pass = list.pass("tone map");
         targets.display.to(list, Use::compute_write);
         dispatch(list, tone_map, blocks::Display{.size = {targets.width, targets.height}, .to_nits = 1 / exposure, .gain = 1, .curve = settings.tone_curve == ToneCurve::filmic ? 1u : 0u,
-                                                 .bloom = bloom, .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])},
-                                                 .source = picture.read, .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.display.write,
-                                                 .spread = bloom > 0 ? glow.read : picture.read, .clamped = clamped_descriptor}, (targets.width + 7) / 8, (targets.height + 7) / 8);
+                                                 .bloom = bloom, .local = local, .middle = middle, .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])}, .cells_per_pixel = lens->cells_per_pixel(), .source = picture.read, .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.display.write,
+                                                 .spread = bloom > 0 ? glow.read : picture.read,
+                                                 .surroundings = local > 0 ? lens->surroundings().read : picture.read, .clamped = clamped_descriptor}, (targets.width + 7) / 8, (targets.height + 7) / 8);
     }
 
     // Copies a texture out and leaves it readable. The result is tightly packed.
@@ -1256,7 +1271,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         next.to(list, Use::compute_read);
     }
     record_measure(list, next, exposure);
-    record_display(list, request.settings, next, exposure);
+    record_display(list, request.settings, next, exposure, compensation - (request.ev100 ? 0 : night(*live.ev100)));
     if (back) {
         const auto pass = list.pass("window");
         targets.display.to(list, Use::fragment_read);
@@ -1441,7 +1456,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         }
         // A window would show every frame, so its cost counts in every frame.
         record_measure(list, targets.sum, frame.exposure);
-        record_display(list, request.settings, targets.sum, frame.exposure);
+        record_display(list, request.settings, targets.sum, frame.exposure, compensation - (request.ev100 && !request.metered ? 0 : night(ev100 + compensation)));
         if (index + 1 == request.frames) {
             AETHER_TRY(g, record_readback(list, targets.grid, kGridWidth, kGridHeight));
             grid = std::move(g);

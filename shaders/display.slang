@@ -8,13 +8,17 @@ struct Params
     float gain;       // from stored values to display-referred values, 1 being the exposure's white
     uint curve;       // 0: clip, 1: filmic
     float bloom;      // the share of the light that `spread` replaces, or 0
-    float2 spread_texel;  // the share of `spread` that a texel is; it covers 2 x 2 pixels
+    float local;      // how much of the surroundings' distance from middle grey is taken back, or 0
+    float middle;     // stops from middle grey that the picture is meant to have
+    float2 spread_texel;     // the share of `spread` that a texel is; it covers 2 x 2 pixels
+    float2 cells_per_pixel;  // from pixels to the coordinates of `surroundings`
     Texture2D<float4> source;
     Texture2D<float4> albedo;
     Texture2D<float> depth;
     Texture2D<float4> emissive;
     WTexture2D<float4> target;
     Texture2D<float4> spread;  // see bloom.slang
+    Texture2D<float4> surroundings;  // see local_exposure.slang
     SamplerState clamped;
 }
 ParameterBlock<Params> params;
@@ -72,12 +76,18 @@ void tone_map(uint3 id : SV_DispatchThreadID)
 {
     if (any(id.xy >= params.size)) return;
     float3 c = max(params.source.Load(int3(id.xy, 0)).rgb, 0);
+    float exposure = params.gain;
+    if (params.local > 0)
+    {
+        float2 fit = params.surroundings.SampleLevel(params.clamped, (float2(id.xy) + 0.5) * params.cells_per_pixel, 0).rg;
+        exposure *= exp2((params.middle - fit.x * stops_from_grey(c) - fit.y) * params.local);
+    }
     if (params.bloom > 0)
     {
         float3 spread = params.spread.SampleLevel(params.clamped, (float2(id.xy) + 0.5) / 2 * params.spread_texel, 0).rgb;
         c = lerp(min(c, 65000), spread, params.bloom);
     }
-    c *= params.gain;
+    c *= exposure;
     c = saturate(params.curve == 1 ? filmic(c) : c);
     // Less than one 8-bit step of noise, the same in every image, hides banding.
     float2 noise = sample_2d(id.xy, 77, 0);

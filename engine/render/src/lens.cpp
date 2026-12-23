@@ -16,18 +16,26 @@ using namespace rhi;
 namespace {
 constexpr float kWidest = 8;    // height in pixels of the last level, about: glare reaches across the whole picture
 constexpr float kOctaves = 7;   // of a picture 1080 pixels high, which gets the bloom that was asked for
+constexpr float kCells = 90;    // along the shorter side, at most about: 12 pixels at 1080p
+constexpr float kWindow = 17;   // of these make the radius of what counts as surroundings: 6 % of the side
 }  // namespace
 
 Result<Lens> Lens::create(Device& device, const std::filesystem::path& shaders) {
     Lens out(device);
-    auto program = shader::load_package(shaders / "bloom.shader");
-    if (!program) return fail(std::move(program.error()));
-    if (auto ok = blocks::check<blocks::Bloom>(*program); !ok) return fail(std::move(ok.error()));
-    for (const auto& [name, pipeline] : {std::pair{"halve", &out.halve_}, std::pair{"widen", &out.widen_}}) {
-        auto made = device.create_compute_pipeline(*program, {.entry = name, .label = name});
-        if (!made) return fail(std::move(made.error()));
-        *pipeline = std::move(*made);
-    }
+    const auto load = [&](const char* file, Result<void> (*check)(const ShaderBinding&), std::initializer_list<std::pair<const char*, Owned<PipelineHandle>*>> entries) -> Result<void> {
+        auto program = shader::load_package(shaders / file);
+        if (!program) return fail(std::move(program.error()));
+        for (const ShaderBinding& binding : program->bindings)
+            if (auto same = check(binding); !same) return same;
+        for (const auto& [name, pipeline] : entries) {
+            auto made = device.create_compute_pipeline(*program, {.entry = name, .label = name});
+            if (!made) return fail(std::move(made.error()));
+            *pipeline = std::move(*made);
+        }
+        return {};
+    };
+    if (auto ok = load("bloom.shader", blocks::Bloom::check, {{"halve", &out.halve_}, {"widen", &out.widen_}}); !ok) return fail(std::move(ok.error()));
+    if (auto ok = load("local_exposure.shader", blocks::LocalExposure::check, {{"reduce", &out.reduce_}, {"blur", &out.blur_}}); !ok) return fail(std::move(ok.error()));
     auto sampler = device.create_sampler({.mip = Filter::nearest, .address = AddressMode::clamp, .label = "lens"});
     if (!sampler) return fail(std::move(sampler.error()));
     out.clamped_ = std::move(*sampler);
@@ -63,7 +71,17 @@ Result<void> Lens::resize(std::uint32_t width, std::uint32_t height) {
         if (!level) return fail(std::move(level.error()));
         levels.push_back(std::move(*level));
     }
+    const gpu::uint2 half = levels[0].size;
+    const auto cell = std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<float>(std::min(half[0], half[1])) / kCells)));
+    std::array<Layer, 2> cells;
+    for (Layer& layer : cells) {
+        auto made = make("surroundings", Format::rg16_float, (half[0] + cell - 1) / cell, (half[1] + cell - 1) / cell);
+        if (!made) return fail(std::move(made.error()));
+        layer = std::move(*made);
+    }
     levels_ = std::move(levels);
+    cells_ = std::move(cells);
+    cell_ = 2 * cell;
     size_ = {width, height};
     return {};
 }
@@ -75,24 +93,43 @@ void Lens::to(CommandList& list, Layer& layer, Use next) {
     layer.use = next;
 }
 
-void Lens::spread(CommandList& list, Descriptor picture) {
-    const auto pass = list.pass("bloom");
-    const auto run = [&](const PipelineHandle pipeline, Layer& target, Descriptor source, gpu::uint2 from, float own) {
+void Lens::step(CommandList& list, PipelineHandle pipeline, Layer& target, Descriptor source, gpu::uint2 from, float own) {
+    to(list, target, Use::compute_write);
+    list.bind_pipeline(pipeline);
+    list.bind_block(0, blocks::Bloom{.size = target.size, .texel = {1 / static_cast<float>(from[0]), 1 / static_cast<float>(from[1])}, .own = own, .source = source,
+                                     .clamped = clamped_descriptor_, .target = target.write});
+    list.dispatch((target.size[0] + 7) / 8, (target.size[1] + 7) / 8);
+    to(list, target, Use::compute_read);
+}
+
+void Lens::begin(CommandList& list, Descriptor picture) { step(list, halve_, levels_[0], picture, size_, 0); }
+
+void Lens::spread(CommandList& list) {
+    for (std::size_t i = 1; i < levels_.size(); ++i) step(list, halve_, levels_[i], levels_[i - 1].read, levels_[i - 1].size, 0);
+    // From the widest inwards, so that each ends as the mean of its own light and that of all wider ones.
+    for (std::size_t i = levels_.size() - 1; i-- > 0;) step(list, widen_, levels_[i], levels_[i + 1].read, levels_[i + 1].size, 1 / static_cast<float>(levels_.size() - i));
+}
+
+gpu::float2 Lens::cells_per_pixel() const {
+    return {1 / static_cast<float>(cell_ * cells_[0].size[0]), 1 / static_cast<float>(cell_ * cells_[0].size[1])};
+}
+
+void Lens::look_around(CommandList& list) {
+    const gpu::uint2 size = cells_[0].size;
+    const int radius = std::max(1, static_cast<int>(std::lround(static_cast<float>(std::min(size[0], size[1])) / kWindow)));
+    const auto run = [&](const PipelineHandle pipeline, Descriptor source, Layer& target, std::uint32_t down, std::uint32_t fit) {
+        to(list, target, Use::compute_write);
         list.bind_pipeline(pipeline);
-        list.bind_block(0, blocks::Bloom{.size = target.size, .texel = {1 / static_cast<float>(from[0]), 1 / static_cast<float>(from[1])}, .own = own, .source = source,
-                                         .clamped = clamped_descriptor_, .target = target.write});
-        list.dispatch((target.size[0] + 7) / 8, (target.size[1] + 7) / 8);
+        list.bind_block(0, blocks::LocalExposure{.size = size, .from = levels_[0].size, .cell = cell_ / 2, .radius = radius, .down = down, .fit = fit, .source = source, .target = target.write, .clamped = clamped_descriptor_});
+        list.dispatch((size[0] + 7) / 8, (size[1] + 7) / 8);
         to(list, target, Use::compute_read);
     };
-    for (std::size_t i = 0; i < levels_.size(); ++i) {
-        to(list, levels_[i], Use::compute_write);
-        run(halve_, levels_[i], i == 0 ? picture : levels_[i - 1].read, i == 0 ? size_ : levels_[i - 1].size, 0);
-    }
-    // From the widest inwards, so that each ends as the mean of its own light and that of all wider ones.
-    for (std::size_t i = levels_.size() - 1; i-- > 0;) {
-        to(list, levels_[i], Use::compute_write);
-        run(widen_, levels_[i], levels_[i + 1].read, levels_[i + 1].size, 1 / static_cast<float>(levels_.size() - i));
-    }
+    run(reduce_, levels_[0].read, cells_[0], 0, 0);
+    run(blur_, cells_[0].read, cells_[1], 0, 0);
+    run(blur_, cells_[1].read, cells_[0], 1, 1);
+    // The lines of all windows that a cell is in, averaged.
+    run(blur_, cells_[0].read, cells_[1], 0, 0);
+    run(blur_, cells_[1].read, cells_[0], 1, 0);
 }
 
 }  // namespace aether::render

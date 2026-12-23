@@ -1,4 +1,4 @@
-// Bloom: on pictures made here, and as part of a frame.
+// Bloom and local exposure: on pictures made here, and as parts of a frame.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -6,8 +6,12 @@
 #include <format>
 #include <limits>
 
+#include "aether/radiance/rt_scene.h"
+#include "aether/shader/package.h"
+#include "blocks.h"
 #include "gpu.h"
 #include "lens.h"
+#include "view.h"
 
 using namespace test;
 
@@ -46,7 +50,8 @@ Light spread(const Light& picture) {
     list.barrier(texture, rhi::Use::none, rhi::Use::copy_write);
     list.upload_texture(texture, 0, 0, std::as_bytes(std::span(picture.values)));
     list.barrier(texture, rhi::Use::copy_write, rhi::Use::compute_read);
-    lens().spread(list, ok(device().texture_descriptor(texture)));
+    lens().begin(list, ok(device().texture_descriptor(texture)));
+    lens().spread(list);
     const render::Lens::Layer& bloom = lens().bloom();
     Light out(bloom.size[0], bloom.size[1]);
     const std::uint32_t pitch = rhi::copy_row_pitch(rhi::Format::rgba16_float, out.width);
@@ -146,8 +151,7 @@ TEST_CASE("broken and extreme pixels do not spread through bloom") {
 }
 
 TEST_CASE("a picture with bloom is as bright as without, and the setting decides how much spreads") {
-    // A dim wall with a bright field, shown without a curve so that light can be added up. Off must be exactly as before,
-    // which "the shader shows what the CPU copy of the curve computes" checks.
+    // A dim wall with a bright field, shown without a curve so that light can be added up.
     Stage s;
     const auto wall = [&](double size, double z, double nits) {
         s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", std::format(R"({{"position":[0,0,{1}],"scale":[{0},{0},0.1]}})", size, z)},
@@ -160,7 +164,7 @@ TEST_CASE("a picture with bloom is as bright as without, and the setting decides
     camera.ortho_height = 32;
     const auto scene = s.extract();
     const auto shown = [&](float bloom) {
-        const auto r = draw(scene, camera, {Buffer::final}, [&](auto& q) { q.width = q.height = 512; q.ev100 = std::log2(5000 / 1.2f); q.settings.tone_curve = render::ToneCurve::linear; q.settings.bloom = bloom; });
+        const auto r = draw(scene, camera, {Buffer::final}, [&](auto& q) { q.width = q.height = 512; q.ev100 = std::log2(5000 / 1.2f); q.settings.tone_curve = render::ToneCurve::linear; q.settings.bloom = bloom; q.settings.local_exposure = 0; });
         double all = 0, field = 0;
         for (std::size_t y = 0; y < 512; ++y)
             for (std::size_t x = 0; x < 512; ++x) {
@@ -177,4 +181,174 @@ TEST_CASE("a picture with bloom is as bright as without, and the setting decides
     CHECK(usual.second < off.second);
     CHECK(usual.second > 0.94 * off.second);
     CHECK(strong.second < 0.8 * off.second);
+}
+
+namespace {
+// A dim half and a bright half with fine stripes on both, seen at an exposure between them. In stops from middle grey.
+struct Halves {
+    std::array<std::array<double, 512>, 2> light{};  // of darker and brighter stripes, by column
+    double middle(std::size_t from, std::size_t to) const {
+        double sum = 0;
+        for (std::size_t x = from; x < to; ++x) sum += (light[0][x] + light[1][x]) / 2 / static_cast<double>(to - from);
+        return sum;
+    }
+    double stripes(std::size_t from, std::size_t to) const {
+        double sum = 0;
+        for (std::size_t x = from; x < to; ++x) sum += (light[1][x] - light[0][x]) / static_cast<double>(to - from);
+        return sum;
+    }
+};
+Halves halves(float local, double left = 100, double right = 1600, float compensation = 0) {
+    Stage s;
+    const auto panel = [&](double x, double y, double w, double h, double z, double nits) {
+        s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", std::format(R"({{"position":[{},{},{}],"scale":[{},{},0.01]}})", x, y, z, w, h)},
+               {"Material", std::format(R"({{"base_color":[0,0,0],"emissive_nits":{}}})", nits)}});
+    };
+    panel(-16, 0, 32, 64, 0, left);
+    panel(16, 0, 32, 64, 0, right);
+    for (int i = -16; i < 16; ++i) {  // 16 of 512 pixels each
+        panel(-16, 2 * i + 0.5, 32, 1, 0.1, left * 1.4142);
+        panel(16, 2 * i + 0.5, 32, 1, 0.1, right * 1.4142);
+    }
+    render::RenderCamera camera = look({0, 0, 5}, {0, 0, 0});
+    camera.orthographic = true;
+    camera.ortho_height = 32;
+    // The mean of both, in stops, is shown as middle grey.
+    const double grey = std::sqrt(left * right) * std::pow(2, 0.25);
+    const auto r = draw(s.extract(), camera, {Buffer::final}, [&](auto& q) {
+        q.width = q.height = 512;
+        q.ev100 = static_cast<float>(std::log2(grey / 0.18 / 1.2)) ;
+        q.settings.tone_curve = render::ToneCurve::linear;
+        q.settings.bloom = 0;
+        q.settings.local_exposure = local;
+        q.settings.exposure_compensation = compensation;
+    });
+    Halves out;
+    for (std::size_t x = 0; x < 512; ++x) {
+        std::array<double, 2> sum{};
+        std::array<int, 2> rows{};
+        for (std::size_t y = 128; y < 384; ++y) {
+            if (y % 16 < 4 || y % 16 >= 12) continue;  // away from the stripes' borders
+            const std::size_t brighter = (y / 16) % 2;
+            sum[brighter] += linear(r.images[0].bytes[(y * 512 + x) * 4 + 1]);
+            ++rows[brighter];
+        }
+        const double a = sum[0] / rows[0], b = sum[1] / rows[1];
+        out.light[0][x] = std::log2(std::max(std::min(a, b), 1e-5) / 0.18);
+        out.light[1][x] = std::log2(std::max(std::max(a, b), 1e-5) / 0.18);
+    }
+    return out;
+}
+}  // namespace
+
+TEST_CASE("local exposure brings dark and bright areas together and keeps the detail within them") {
+    const Halves off = halves(0), usual = halves(0.2f), strong = halves(0.5f);
+    const auto apart = [](const Halves& h) { return h.middle(400, 500) - h.middle(12, 112); };
+    MESSAGE("stops between the halves: ", apart(off), ", ", apart(usual), " at 0.2, ", apart(strong), " at 0.5; stripes ", off.stripes(12, 112), ", ", usual.stripes(12, 112), ", ", strong.stripes(12, 112));
+    CHECK(std::fabs(apart(off) - 4) < 0.1);
+    CHECK(std::fabs(apart(usual) - 3.2) < 0.15);
+    CHECK(std::fabs(apart(strong) - 2) < 0.25);
+    CHECK(std::fabs(usual.stripes(12, 112) / off.stripes(12, 112) - 1) < 0.06);
+    CHECK(std::fabs(usual.stripes(400, 500) / off.stripes(400, 500) - 1) < 0.06);
+    // No halo: along each half, up to three pixels from the border, the light stays as it is far away.
+    double halo = 0;
+    for (std::size_t x = 12; x < 500; ++x) {
+        if (x > 252 && x < 260) continue;
+        const double far = x < 256 ? usual.middle(12, 60) : usual.middle(452, 500);
+        halo = std::max(halo, std::fabs(usual.middle(x, x + 1) - far));
+    }
+    MESSAGE("largest halo at 0.2: ", halo, " stops");
+    CHECK(halo < 0.12);
+}
+
+TEST_CASE("local exposure leaves an even picture of middle grey alone, and follows the compensation") {
+    const Halves off = halves(0, 400, 400), usual = halves(0.2f, 400, 400);
+    CHECK(std::fabs(usual.middle(12, 500) - off.middle(12, 500)) < 0.02);
+    const Halves darker = halves(0, 400, 400, -1), both = halves(0.2f, 400, 400, -1);
+    CHECK(std::fabs(darker.middle(12, 500) - off.middle(12, 500) + 1) < 0.05);
+    CHECK(std::fabs(both.middle(12, 500) - darker.middle(12, 500)) < 0.03);
+}
+
+namespace {
+// The picture that plain_display.slang makes of this light, as RGBA.
+std::vector<std::uint8_t> by_plain_shader(const char* entry, const Light& light, float bloom, float local) {
+    const std::uint32_t width = light.width, height = light.height;
+    static const auto program = ok(shader::load_package(std::filesystem::path(AETHER_TEST_SHADER_DIR) / "plain_display.shader"));
+    ok(render::blocks::check<render::blocks::Display>(program));
+    const auto pipeline = ok(device().create_compute_pipeline(program, {.entry = entry, .label = entry}));
+    const auto sampler = ok(device().create_sampler({.mip = rhi::Filter::nearest, .address = rhi::AddressMode::clamp, .label = "plain"}));
+    const auto source = ok(device().create_texture({.format = rhi::Format::rgba32_float, .width = width, .height = height, .usage = rhi::TextureUsage::sampled, .label = "light"}));
+    const auto target = ok(device().create_texture({.format = rhi::Format::rgba8_unorm, .width = width, .height = height, .usage = rhi::TextureUsage::storage, .label = "shown"}));
+    const auto read = ok(device().texture_descriptor(source));
+    const std::uint32_t pitch = rhi::copy_row_pitch(rhi::Format::rgba8_unorm, width);
+    const auto buffer = ok(device().create_buffer({.size = std::uint64_t{pitch} * height, .memory = rhi::MemoryType::readback, .label = "shown"}));
+    ok(lens().resize(width, height));
+    auto list = ok(device().begin_commands(rhi::QueueType::graphics, "plain"));
+    list.barrier(source, rhi::Use::none, rhi::Use::copy_write);
+    list.upload_texture(source, 0, 0, std::as_bytes(std::span(light.values)));
+    list.barrier(source, rhi::Use::copy_write, rhi::Use::compute_read);
+    lens().begin(list, read);
+    lens().look_around(list);
+    lens().spread(list);
+    const render::Lens::Layer& glow = lens().bloom();
+    list.barrier(target, rhi::Use::none, rhi::Use::compute_write);
+    list.bind_pipeline(pipeline);
+    list.bind_block(0, render::blocks::Display{.size = {width, height}, .curve = 1, .bloom = lens().bloom_share(bloom), .local = local,
+                                               .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])}, .cells_per_pixel = lens().cells_per_pixel(),
+                                               .source = read, .albedo = read, .depth = read, .emissive = read, .target = ok(device().storage_descriptor(target)), .spread = glow.read,
+                                               .surroundings = lens().surroundings().read, .clamped = ok(device().sampler_descriptor(sampler))});
+    list.dispatch((width + 7) / 8, (height + 7) / 8);
+    list.barrier(target, rhi::Use::compute_write, rhi::Use::copy_read);
+    list.copy_texture_to_buffer(target, 0, 0, buffer, 0);
+    ok(device().wait(ok(device().submit(std::move(list)))));
+    const auto bytes = ok(device().map(buffer));
+    std::vector<std::uint8_t> out(std::size_t{width} * height * 4);
+    for (std::size_t y = 0; y < height; ++y) std::memcpy(out.data() + y * width * 4, bytes.data() + y * pitch, std::size_t{width} * 4);
+    return out;
+}
+}  // namespace
+
+TEST_CASE("an effect that is off leaves the picture byte for byte as if it did not exist") {
+    // Dim enough for an exposure of exactly one half, so that the light that is read back is what the shader saw.
+    float ev100 = std::log2(2 / 1.2f);
+    for (int i = 0; i < 8 && render::exposure_scale(ev100) != 0.5f; ++i) ev100 = std::nextafter(ev100, render::exposure_scale(ev100) > 0.5f ? 10.0f : 0.0f);
+    REQUIRE(render::exposure_scale(ev100) == 0.5f);
+    Stage s;
+    s.add({{"DirectionalLight", R"({"lux":12})"}, {"Transform", R"({"rotation":{"deg":[-40,35,0]}})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[40,1,40]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":0.9})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"position":[0,1,0],"scale":[2,2,2]})"}, {"Material", R"({"base_color":[0.8,0.1,0.05],"roughness":0.2})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[-2.4,1,0.5],"scale":[1,2,1]})"}, {"Material", R"({"base_color":[0,0,0],"emissive_nits":400})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[2.4,1,0.5],"scale":[1,2,1]})"}, {"Material", R"({"base_color":[0.02,0.02,0.03]})"}});
+    const auto scene = s.extract();
+    struct Case { const char* entry; float bloom, local; };
+    std::vector<std::vector<std::uint8_t>> pictures;
+    for (const Case& c : {Case{"plain", 0, 0}, Case{"only_bloom", 0.05f, 0}, Case{"only_local_exposure", 0, 0.2f}}) {
+        CAPTURE(c.entry);
+        const auto r = draw(scene, look({3, 2.4f, 7}, {0, 0.9f, 0}), {Buffer::final, Buffer::hdr}, [&](auto& q) {
+            q.width = 641;
+            q.height = 360;
+            q.ev100 = ev100;
+            q.settings.mode = render::Mode::fast;
+            q.settings.bloom = c.bloom;
+            q.settings.local_exposure = c.local;
+        });
+        Light light(641, 360, 1);
+        for (std::size_t i = 0; i < light.values.size() / 4; ++i)
+            for (std::size_t k = 0; k < 3; ++k) light.values[i * 4 + k] = r.images[1].values[i * 3 + k] / 2;
+        const auto plain = by_plain_shader(c.entry, light, c.bloom, c.local);
+        REQUIRE(plain.size() == r.images[0].bytes.size());
+        std::size_t different = 0;
+        for (std::size_t i = 0; i < plain.size(); ++i) different += plain[i] != r.images[0].bytes[i] ? 1 : 0;
+        CHECK(different == 0);
+        // Nor does it cost anything.
+        const auto ran = [&](std::string_view name) { return std::ranges::any_of(r.passes, [&](const auto& p) { return p.name == name; }); };
+        CHECK(ran("tone map"));
+        CHECK(ran("bloom") == (c.bloom > 0));
+        CHECK(ran("local exposure") == (c.local > 0));
+        CHECK(ran("half size") == (c.bloom > 0 || c.local > 0));
+        pictures.push_back(r.images[0].bytes);
+    }
+    // Both show in this picture, so the comparison means something.
+    CHECK(pictures[0] != pictures[1]);
+    CHECK(pictures[0] != pictures[2]);
 }

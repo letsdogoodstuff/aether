@@ -238,6 +238,7 @@ Result<void> render_offline(Video& v, render::Renderer& renderer, const std::ato
         request.camera.previous_transform = before.transform;
         before = request.camera;
         request.ev100 = v.ev100 ? v.ev100 : metered;
+        request.metered = !v.ev100;
         request.settings = v.settings;
         request.buffers = {render::Buffer::final, render::Buffer::hdr};
         request.checkpoint = [&] { return v.go_on(stopping); };
