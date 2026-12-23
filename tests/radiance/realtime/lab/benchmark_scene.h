@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@ public:
     std::vector<Camera> cameras;
     std::vector<Region> regions;
     int frames = 1;
+    std::optional<int> hold;                   // moving objects stay where they are in this frame, while lights are switched
     std::map<std::string, float> light_scale;  // by light name; for switching lights by hand
     std::map<std::string, Vec3> offset;        // by object name, metres; for moving objects by hand
 

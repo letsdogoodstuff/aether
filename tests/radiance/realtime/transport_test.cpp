@@ -1,6 +1,7 @@
 // The whole realtime GI in scenes whose light is known exactly.
 #include <array>
 #include <cmath>
+#include <vector>
 
 #include "stage.h"
 
@@ -151,4 +152,45 @@ TEST_CASE("how fast light is followed and how much it varies do not depend on it
     }
     CHECK(std::abs(frames[0] - frames[1]) <= 1);
     CHECK(close(noise[1], noise[0], 0.05));
+}
+
+TEST_CASE("a glowing surface gives its light however many materials there are") {
+    SceneData d;
+    for (int i = 0; i < 0x10000; ++i) d.material(matte(0.5f));  // links have 16 bits for the index
+    d.add(box({-2, 0, -2}, {2, 3, 2}, true), matte(0.5f, 100));
+    Stage s(std::move(d), {-1.5f, 1.6f, 1.5f}, {1, 0.8f, -1});
+    s.frames(400);  // links to such surfaces do not follow, so light spreads only with new rays
+    MESSAGE("mean ", s.light().mean, " of 200");
+    CHECK(close(s.light().mean, 200, 0.01));
+}
+
+TEST_CASE("where one lamp of two is switched, the light follows within 15 frames") {
+    // The view is of what the lamps do not reach. Only a part of the light there changes, which noise statistics notice late.
+    for (const bool off : {true, false}) {
+        SceneData d;
+        d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.6f));
+        for (const float x : {-1.6f, 1.6f})
+            d.light({.type = RtLightType::spot, .position = {x, 2.8f, 0}, .direction = {0, -1, 0}, .intensity = 4000, .range = 10, .cos_inner = std::cos(0.35f), .cos_outer = std::cos(0.52f)});
+        if (!off) d.lights[1].intensity = 0;
+        Stage s(std::move(d), {0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f});
+        s.frames(150);
+        const auto average = [&](int frames) {
+            double sum = 0;
+            for (int i = 0; i < frames; ++i) s.frames(1), sum += s.light().mean / frames;
+            return sum;
+        };
+        const double before = average(10);
+        s.data.lights[1].intensity = off ? 0 : 4000;
+        std::vector<double> light;
+        for (int i = 0; i < 120; ++i) s.frames(1), light.push_back(s.light().mean);
+        const double after = average(20);
+        const auto until = [&](double part) {
+            for (std::size_t i = 0; i < light.size(); ++i)
+                if (std::abs(light[i] - before) >= part * std::abs(after - before)) return static_cast<int>(i) + 1;
+            return 1000;
+        };
+        MESSAGE("a lamp goes ", std::string(off ? "off" : "on"), ": light from ", before, " to ", after, " nits; 90% after ", until(0.9), " frames, 98% after ", until(0.98));
+        CHECK(std::abs(before / after - 1) > 0.25);
+        CHECK(until(0.9) <= 15);
+    }
 }

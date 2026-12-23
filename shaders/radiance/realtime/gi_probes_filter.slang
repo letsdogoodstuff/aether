@@ -100,5 +100,5 @@ void project(uint number : SV_DispatchThreadID)
     gi.harmonics[number * 4] = uint4(h[0], h[1], h[2], h[3]);
     gi.harmonics[number * 4 + 1] = uint4(h[4], h[5], h[6], h[7]);
     gi.harmonics[number * 4 + 2] = uint4(h[8], h[9], h[10], h[11]);
-    gi.harmonics[number * 4 + 3] = uint4(h[12], h[13] | f32tof16(correction.x) << 16, f32tof16(correction.y) | f32tof16(correction.z) << 16, 0);
+    gi.harmonics[number * 4 + 3] = uint4(h[12], h[13] | f32tof16(correction.x) << 16, f32tof16(correction.y) | f32tof16(correction.z) << 16, pack_rgb9e5(max(exact, 0)));
 }

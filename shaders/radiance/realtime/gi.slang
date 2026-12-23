@@ -82,12 +82,16 @@ public struct Gi
     public RWStructuredBuffer<uint2> radiance;          // per probe kRays texels, half4: radiance, hit distance
     public RWStructuredBuffer<uint2> filtered;
     public RWStructuredBuffer<uint2> previous_radiance; // of the last frame, filtered
-    public RWStructuredBuffer<uint4> harmonics;         // 4 per probe: 27 half floats, then 3 for the correction, see `project`
+    public RWStructuredBuffer<uint4> harmonics;         // 4 per probe: 27 half floats, 3 for the correction, see `project`, then irradiance / pi for the probe's own normal in rgb9e5
     public RWStructuredBuffer<float> texel_basis;       // 9 per texel: the harmonics' mean over its solid angle
-    public uint2 unused;
+    public RWStructuredBuffer<float2> changes;          // per probe: luminance of its light now, of the light the image remembers there or -1
+    public RWStructuredBuffer<float> agreed;            // per probe, 0 to 1: how far the probes around agree that these differ
 
     public Texture2D<float4> gathered;            // irradiance / pi before the temporal filter, confidence
     public RWTexture2D<float4> gathered_out;
+    public Texture2D<float> change;               // how far the light has changed here lately, 0 to 1; 0 without flag 32
+    public RWTexture2D<float> change_out;
+    public Texture2D<float> old_change;           // of the previous frame
     public Texture2D<float4> history;             // irradiance / pi, sum of the confidence of the frames in it
     public RWTexture2D<float4> history_out;
     public Texture2D<float2> trend;               // short average of the luminance, standard deviation around it
@@ -108,11 +112,11 @@ public struct Gi
     public uint max_adaptive;
     public uint bounce_rays;       // per lit cell
     public uint shown;             // view number
-    public uint flags;             // 1: guide by light, 2: filter, 4: jitter integration, 8: occlusion, 16: temporal
+    public uint flags;             // 1: guide by light, 2: filter, 4: jitter integration, 8: occlusion, 16: temporal, 32: `switched` is recent
     public float scale;            // of the view
     public float max_history;      // frames
-    public uint relit;             // 1: an analytic light or the sky changed
-    public uint pad;
+    public uint relit;             // frame of the last change of a light, the sky or a material. 0: never
+    public uint switched;          // frame in which light changed after it had been at rest. 0: never
 
     public uint grid_count() { return grid.x * grid.y; }
 }
@@ -152,9 +156,13 @@ public float3 hit_albedo(RtHitMaterial m, float cosine)
 
 // What a bounce ray's link needs to read a surface's emission again later: its material, and the share of the material's
 // emission that counted, by its texture and by the ray's weight against the direct sampling of emitters. 0: does not emit.
+// kFixedGlow: a scene with more than 65534 materials has some whose index does not fit. Their light counts as the ray found it, and
+// the link is not read again.
+public static const uint kFixedGlow = ~0u;
 public uint pack_glow(uint material, float3 emitted, float3 full)
 {
-    if (all(emitted <= 0) || material >= 0xFFFF) return 0;
+    if (all(emitted <= 0)) return 0;
+    if (material >= 0xFFFE) return kFixedGlow;
     float3 share = saturate(emitted / max(full, 1e-6));
     return material + 1 | uint(round(share.x * 31)) << 16 | uint(round(share.y * 63)) << 21 | uint(round(share.z * 31)) << 27;
 }
@@ -208,7 +216,7 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, ui
     {
         m.emissive *= density / (density + rt_emissive_density(gi.scene, s, direction, hit.t));
         glow = pack_glow(s.material, m.emissive, gi.scene.materials[s.material].emissive.rgb);
-        m.emissive = unpack_glow(gi.scene, glow);  // rounded like every later reading
+        if (glow != kFixedGlow) m.emissive = unpack_glow(gi.scene, glow);  // rounded like every later reading
     }
     o.emitted = pack_rgb9e5(m.emissive);
     o.albedo = pack_unorm10(hit_albedo(m, abs(dot(s.normal, direction))));

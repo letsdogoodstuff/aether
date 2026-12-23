@@ -21,7 +21,7 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
 {
     if (any(pixel >= gi.view.size)) return;
     float depth = gi.depth[pixel];
-    if (depth <= 0) { gi.gathered_out[pixel] = 0; return; }
+    if (depth <= 0) { gi.gathered_out[pixel] = 0; gi.change_out[pixel] = 0; return; }
     float along = gi.view.distance(depth);
     float3 position = gi.view.position(pixel, along), normal = unpack_normal(gi.normal[pixel].x);
     float basis_scaled[9];
@@ -34,7 +34,8 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
     if ((gi.flags & 4) != 0) shift = (float2(gradient_noise(pixel, gi.frame), gradient_noise(pixel.yx + 71, gi.frame)) - 0.5) * kSpacing;
     float2 at = (float2(pixel) + shift - float2(gi.offset)) / kSpacing, corner = floor(at), f = at - corner;
     float3 sum = 0, any_sum = 0;
-    float weight = 0, any_weight = 0;
+    float weight = 0, any_weight = 0, change = 0;
+    bool recent = (gi.flags & 32) != 0;
     for (uint i = 0; i < 4; ++i)
     {
         int2 step = int2(i & 1, i >> 1), tile = clamp(int2(corner) + step, 0, int2(gi.grid) - 1);
@@ -46,6 +47,7 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
         float3 e = irradiance_of(number, basis_scaled);
         sum += e * (w * same);
         weight += w * same;
+        if (recent) change += gi.agreed[number] * (w * same);
         float near = w / (1e-3 + length(p.position.xyz - position) / along);  // for pixels no probe stands for
         any_sum += e * near;
         any_weight += near;
@@ -61,6 +63,7 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
         float3 e = irradiance_of(number, basis_scaled);
         sum += e * (w * same);
         weight += w * same;
+        if (recent) change += gi.agreed[number] * (w * same);
         float near = w / (1e-3 + length(p.position.xyz - position) / along);
         any_sum += e * near;
         any_weight += near;
@@ -94,5 +97,14 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
             known = 1;
         }
     }
+    change = weight > 1e-3 ? change / weight : 0;
+    if (recent && gi.reset == 0)
+    {
+        // A change once noticed counts for some more frames. Towards its end the difference is too small to notice, but if the
+        // history grew long again right then, the rest of the old light would stay for half a second.
+        int2 before = int2(round(float2(pixel) + gi.motion[pixel]));
+        if (all(before >= 0) && all(before < int2(gi.view.size))) change = max(change, gi.old_change[before] - 1.0 / 12);
+    }
+    gi.change_out[pixel] = change;
     gi.gathered_out[pixel] = float4(e, known);
 }

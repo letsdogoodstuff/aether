@@ -1,6 +1,8 @@
 // Averages the gathered light over frames. A pixel's history counts if the same surface was there: its distance from the plane
-// of today's surface and its normal decide. A second, short average notices lasting changes: when it leaves the range that noise
-// explains, the long one follows it at once. Work: full resolution, 4 history samples.
+// of today's surface and its normal decide. After a change of a light, the sky or a material, it is short where the probes agree
+// that the light is different now (gi_probes_change). What is not announced, or only a few pixels see, such as a small shadow that
+// moves, shows in a second, short average: the farther it is from the long one compared with the noise, the shorter the history.
+// Work: full resolution, 4 history samples.
 //
 // The images are half floats, which end at 65504: they hold the standard deviation, since a variance in nits squared would leave
 // that range where the light varies by 256 nits.
@@ -10,6 +12,7 @@ import gi;
 ParameterBlock<Gi> gi;
 
 static const float kMost = 65504;
+static const float kShort = 4;  // frames averaged while the light changes
 
 [shader("compute")][numthreads(8, 8, 1)]
 void accumulate(uint2 pixel : SV_DispatchThreadID)
@@ -59,21 +62,19 @@ void accumulate(uint2 pixel : SV_DispatchThreadID)
     float2 trend = weight > 0.01 ? trends / weight : 0;  // y: the variance
     // Frames count by their confidence, so that a pixel no probe stood for keeps what it knew.
     static const float kFast = 0.25;
-    float v = luminance(now.rgb);
+    float v = luminance(now.rgb), longest = gi.max_history;
     if (old.w < 0.5) trend = float2(v, 0);
     else
     {
+        if ((gi.flags & 32) != 0) longest *= pow(min(kShort / longest, 1), gi.change[pixel]);
         float off = v - trend.x, before = luminance(old.rgb);
         trend.x += off * kFast * now.w;
         trend.y = lerp(trend.y, off * off, max(0.1, 1 / (old.w + 1)) * now.w);
-        float noise = sqrt(trend.y * (kFast / (2 - kFast) + 1 / old.w)) * 2.5 + 0.03 * max(before, trend.x), lead = trend.x - before;
-        if (old.w >= 3 && abs(lead) > noise)
-        {
-            old.rgb *= trend.x / max(before, 1e-6);
-            old.w = 3;
-        }
+        float noise = sqrt(trend.y * (kFast / (2 - kFast) + 1 / old.w)) * 2.5 + 0.03 * max(before, trend.x);
+        longest = min(longest, max(kShort, gi.max_history * noise / max(abs(trend.x - before), 1e-6)));
+        old.w = min(old.w, longest);
     }
-    float count = min(old.w + now.w, gi.max_history);
+    float count = min(old.w + now.w, max(longest, 1));
     float3 mean = lerp(old.rgb, now.rgb, count > 0 ? saturate(now.w / count) : 1);
     gi.history_out[pixel] = float4(min(round_to_half(mean, to_unit(hash(pixel.x, pixel.y, gi.frame))), kMost), count);
     gi.trend_out[pixel] = min(float2(trend.x, sqrt(trend.y)), kMost);

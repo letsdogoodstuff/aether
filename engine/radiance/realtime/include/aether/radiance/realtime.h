@@ -51,7 +51,7 @@ struct GiSettings {
 
 enum class GiImage : std::uint32_t {
     none, result, gathered, history_length, depth, normal, albedo, probe_radiance, probe_filtered, probe_distance, probe_rays,
-    probe_places, cache_light, cache_cells, cache_updates, cache_levels, occlusion, count,
+    probe_places, cache_light, cache_cells, cache_updates, cache_levels, occlusion, change, count,
 };
 std::string_view to_string(GiImage image);
 
@@ -87,7 +87,8 @@ public:
     ~RealtimeGi();
 
     // Records one frame. Passes are named "gi.*". Ends with result() in Use::compute_read. `frame` is what the scene's latest
-    // update() returned; changes of lights, materials and geometry are taken from it. If updates went by without a record(),
+    // update() returned; changes of lights, materials and geometry are taken from it. The
+    // cache reads changed emission again for the first 65534 materials; for others it follows as new rays find it. If updates went by without a record(),
     // as after switching the render mode, their changes are unknown: then all light is examined anew, as after a cut.
     Result<void> record(rhi::CommandList& commands, const RtFrame& frame, const GiInputs& inputs);
     // Light arriving at each pixel's surface except directly from RtLights, as irradiance / pi in nits: multiply by the diffuse

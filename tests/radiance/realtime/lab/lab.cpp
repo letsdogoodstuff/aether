@@ -102,11 +102,15 @@ struct Options {
     int jitter = 0;               // jitter the sample points like temporal anti-aliasing, and average the final image over so many frames
     int react = 0;                // animation frame in which something is switched; reports how fast the light follows
     float sun = 0;                // degrees per frame by which directional lights turn. A day of 10 minutes at 60 FPS: 0.01
+    float flicker = 0;            // local lights get brighter and darker by this share, once in kFlicker frames
+    float glow = 0;               // the same for glowing materials
+    std::optional<int> hold;      // moving objects stay where they are in this frame, so that --react sees only the light change
+    bool torch = false;           // one more lamp that flickers and lights nothing here: far away and with a range of 1 m
 };
 
 void usage() {
     std::cerr << "gi_lab <scene.json> [--camera name] [--size WxH] [--frames n] [--at animation_frame] [--animate]\n"
-                 "       [--reference spp [--bounces n]] [--views all|name,...] [--set key=value] [--sequence n] [--react frame] [--sun degrees_per_frame] [--jitter n] [--stats n] [--bench] [--dump] [--out prefix]\n"
+                 "       [--reference spp [--bounces n]] [--views all|name,...] [--set key=value] [--sequence n] [--react frame] [--sun degrees_per_frame] [--flicker share] [--glow share] [--torch] [--hold frame] [--jitter n] [--stats n] [--bench] [--dump] [--out prefix]\n"
                  "--dump writes <prefix>.exr: light (ours), direct (analytic lights), emissive, and with --reference: truth (as light, by the path tracer)\n"
                  "keys: guide filter jitter occlusion temporal bounce_rays lit_cells adaptive max_history cell_size cells active level_distance\n";
     std::exit(2);
@@ -128,6 +132,10 @@ Options parse(int argc, char** argv) {
         else if (a == "--bounces") o.bounces = static_cast<std::uint32_t>(std::stoul(next()));
         else if (a == "--react") o.react = std::stoi(next()), o.animate = true;
         else if (a == "--sun") o.sun = std::stof(next());
+        else if (a == "--flicker") o.flicker = std::stof(next());
+        else if (a == "--glow") o.glow = std::stof(next());
+        else if (a == "--torch") o.torch = true;
+        else if (a == "--hold") o.hold = std::stoi(next());
         else if (a == "--sequence") o.sequence = std::stoi(next());
         else if (a == "--stats") o.stats = std::stoi(next());
         else if (a == "--jitter") o.jitter = std::stoi(next());
@@ -146,7 +154,7 @@ Options parse(int argc, char** argv) {
         else usage();
     }
     if (o.scene.empty()) usage();
-    if (o.sun != 0 && o.reference > 0) stop("--reference shows the scene as written, so it cannot be compared with --sun");
+    if ((o.sun != 0 || o.flicker != 0 || o.glow != 0) && o.reference > 0) stop("--reference shows the scene as written, so it cannot be compared with --sun, --flicker or --glow");
     return o;
 }
 
@@ -154,6 +162,12 @@ double median(std::vector<double> v, double at = 0.5) {
     if (v.empty()) return 0;
     std::ranges::sort(v);
     return v[std::min(v.size() - 1, static_cast<std::size_t>(at * static_cast<double>(v.size())))];
+}
+
+constexpr int kFlicker = 10;  // frames per wave: 6 Hz at 60 FPS
+std::array<float, 2> flicker_at(int frame) {
+    const float a = 2 * std::numbers::pi_v<float> * static_cast<float>(frame % kFlicker) / kFlicker;
+    return {std::sin(a), std::cos(a)};
 }
 
 class Lab {
@@ -180,13 +194,23 @@ public:
         {
             const auto pass = c.pass("scene");
             RtSceneInput input = source.at(animation_frame);
-            if (o.sun != 0) {
+            if (o.sun != 0 || o.flicker != 0 || o.glow != 0 || o.torch) {
                 // Around the vertical axis, so that it never sets.
                 lights.assign(input.lights.begin(), input.lights.end());
-                const float angle = o.sun * static_cast<float>(sun_frame++) * std::numbers::pi_v<float> / 180, s = std::sin(angle), k = std::cos(angle);
-                for (RtLight& l : lights)
+                const float angle = o.sun * static_cast<float>(light_frame) * std::numbers::pi_v<float> / 180, s = std::sin(angle), k = std::cos(angle), wave = flicker_at(light_frame)[0];
+                for (RtLight& l : lights) {
                     if (l.type == RtLightType::directional) l.direction = {l.direction.x * k + l.direction.z * s, l.direction.y, l.direction.z * k - l.direction.x * s};
+                    else l.intensity *= 1 + o.flicker * wave;
+                }
+                if (o.torch) lights.push_back({.id = ~std::uint64_t{0}, .type = RtLightType::point, .position = {eye.view.eye.x + 100, eye.view.eye.y + 500, eye.view.eye.z}, .intensity = 100 * (1 + 0.3f * wave), .range = 1});
                 input.lights = lights;
+                if (o.glow != 0) {
+                    materials.assign(input.materials.begin(), input.materials.end());
+                    for (RtMaterial& m : materials)
+                        for (float* e : {&m.emissive.x, &m.emissive.y, &m.emissive.z}) *e *= 1 + o.glow * wave;
+                    input.materials = materials;
+                }
+                ++light_frame;
             }
             changes = must(scene.update(c, input));
         }
@@ -229,8 +253,9 @@ public:
     std::optional<lab::Runner> runner;
     lab::Camera camera;
     lab::Eye eye;
-    std::vector<RtLight> lights;  // with --sun: what the scene was last given
-    int number = 0, sun_frame = 0;
+    std::vector<RtLight> lights;  // with --sun, --flicker, --glow and --torch: what the scene was last given
+    std::vector<RtMaterial> materials;
+    int number = 0, light_frame = 0;
 };
 
 bool inside(const std::vector<std::array<float, 2>>& polygon, float x, float y) {
@@ -282,19 +307,21 @@ class Reaction {
 public:
     static constexpr std::uint32_t kBlock = 16;   // pixels
     static constexpr std::uint32_t kWindow = 16;  // half pixels: evenness is judged in 32x32 pixels of one flat surface
-    Reaction(std::uint32_t width, std::uint32_t height, int at) : width_(width), height_(height), at_(at), mean_(std::size_t{width} * height), square_(mean_.size()) {}
+    // `flickers`: the light itself comes and goes with kFlicker. That wave is taken out of the variation at rest, whatever its delay.
+    Reaction(std::uint32_t width, std::uint32_t height, int at, bool flickers) : width_(width), height_(height), at_(at), flickers_(flickers), mean_(std::size_t{width} * height), square_(mean_.size()), wave_(mean_.size()) {}
 
     void add(int frame, const Image& light) {
         std::vector<double> blocks(std::size_t{(width_ + kBlock - 1) / kBlock} * ((height_ + kBlock - 1) / kBlock));
         std::vector<_Float16> half(std::size_t{width_ / 2} * (height_ / 2));
         const bool still = frame >= at_ - kStill && frame < at_;
+        const auto wave = flicker_at(frame);
         for (std::uint32_t y = 0; y < height_; ++y)
             for (std::uint32_t x = 0; x < width_; ++x) {
                 const std::size_t i = std::size_t{y} * width_ + x;
                 const float v = luminance(light.pixels[i]);
                 blocks[std::size_t{y / kBlock} * ((width_ + kBlock - 1) / kBlock) + x / kBlock] += static_cast<double>(v) / (kBlock * kBlock);
                 if (x / 2 < width_ / 2 && y / 2 < height_ / 2) half[std::size_t{y / 2} * (width_ / 2) + x / 2] += static_cast<_Float16>(v / 4);
-                if (still) mean_[i] += v / kStill, square_[i] += v * v / kStill;
+                if (still) mean_[i] += v / kStill, square_[i] += v * v / kStill, wave_[i][0] += v * wave[0] / kStill, wave_[i][1] += v * wave[1] / kStill;
             }
         blocks_.push_back(std::move(blocks));
         half_.push_back(std::move(half));
@@ -307,14 +334,19 @@ public:
         // At rest: standard deviation over time, relative to the mean.
         double pixels = 0, pixel_count = 0, large = 0, large_count = 0;
         for (std::size_t i = 0; i < mean_.size(); ++i)
-            if (mean_[i] > 0) pixels += static_cast<double>(std::sqrt(std::max(0.0f, square_[i] - mean_[i] * mean_[i])) / mean_[i]), pixel_count += 1;
+            if (mean_[i] > 0) pixels += static_cast<double>(std::sqrt(std::max(0.0f, square_[i] - mean_[i] * mean_[i] - true_variance(wave_[i]))) / mean_[i]), pixel_count += 1;
         const auto mean = [&](std::size_t block, int from, int to) { double sum = 0; for (int f = from; f < to; ++f) sum += blocks_[static_cast<std::size_t>(f)][block] / (to - from); return sum; };
         for (std::size_t b = 0; b < blocks_[0].size(); ++b) {
             const double m = mean(b, at_ - kStill, at_);
             if (m <= 0) continue;
             double sum = 0;
-            for (int f = at_ - kStill; f < at_; ++f) sum += (blocks_[static_cast<std::size_t>(f)][b] - m) * (blocks_[static_cast<std::size_t>(f)][b] - m) / kStill;
-            large += std::sqrt(sum) / m, large_count += 1;
+            std::array<float, 2> wave{};
+            for (int f = at_ - kStill; f < at_; ++f) {
+                const double off = blocks_[static_cast<std::size_t>(f)][b] - m;
+                sum += off * off / kStill;
+                for (std::size_t k = 0; k < 2; ++k) wave[k] += static_cast<float>(off) * flicker_at(f)[k] / kStill;
+            }
+            large += std::sqrt(std::max(0.0, sum - static_cast<double>(true_variance(wave)))) / m, large_count += 1;
         }
         std::cout << std::format("still for {} frames: light varies over time by {:.2f}% per pixel, {:.2f}% per block of 16x16\n", kStill, 100 * share(pixels, pixel_count), 100 * share(large, large_count));
 
@@ -387,17 +419,21 @@ public:
     }
 
 private:
-    static constexpr int kStill = 40;
+    static constexpr int kStill = 40;  // whole waves of kFlicker
+    float true_variance(const std::array<float, 2>& wave) const { return flickers_ ? 2 * (wave[0] * wave[0] + wave[1] * wave[1]) : 0; }
     std::uint32_t width_, height_;
     int at_;
+    bool flickers_;
     std::vector<std::vector<double>> blocks_;
     std::vector<std::vector<_Float16>> half_;
     std::vector<float> mean_, square_;
+    std::vector<std::array<float, 2>> wave_;
 };
 
 int run(const Options& o) {
     if (o.react > 0 && (o.react < 40 || o.frames < o.react + 80)) stop("--react needs 40 frames before the switch and 80 after it");
     Lab lab(o);
+    lab.source.hold = o.hold;
     fs::create_directories(fs::path(o.out).parent_path());
     // The scene's structures first, so that no frame of the GI misses geometry.
     for (int i = 0; i < 64; ++i) {
@@ -414,7 +450,7 @@ int run(const Options& o) {
     std::vector<std::string> order;
     std::vector<double> totals;
     std::vector<rhi::Submission> flight;
-    Reaction reaction(o.width, o.height, o.react);
+    Reaction reaction(o.width, o.height, o.react, o.flicker != 0 || o.glow != 0);
     const auto collect = [&](rhi::Submission s) {
         must(lab.device.wait(s));
         double total = 0;

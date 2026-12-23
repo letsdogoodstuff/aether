@@ -151,7 +151,7 @@ const Camera* BenchmarkScene::camera(std::string_view wanted) const {
 }
 
 RtSceneInput BenchmarkScene::at(int frame) {
-    const auto time = static_cast<float>(frame);
+    const auto time = static_cast<float>(frame), moving = static_cast<float>(hold.value_or(frame));
     mesh_views_.clear();
     instance_views_.clear();
     light_views_ = lights_;
@@ -166,9 +166,9 @@ RtSceneInput BenchmarkScene::at(int frame) {
         if (const auto move = moves_.find(o.name); move != moves_.end()) {
             const auto& keys = move->second;
             std::size_t k = 0;
-            while (k + 2 < keys.size() && keys[k + 1].frame <= time) ++k;
+            while (k + 2 < keys.size() && keys[k + 1].frame <= moving) ++k;
             const Key &a = keys[k], &b = keys[std::min(k + 1, keys.size() - 1)];
-            const float t = b.frame > a.frame ? std::clamp((time - a.frame) / (b.frame - a.frame), 0.0f, 1.0f) : 0;
+            const float t = b.frame > a.frame ? std::clamp((moving - a.frame) / (b.frame - a.frame), 0.0f, 1.0f) : 0;
             const auto mix = [t](float x, float y) { return x * (1 - t) + y * t; };
             position = {mix(a.position.x, b.position.x), mix(a.position.y, b.position.y), mix(a.position.z, b.position.z)};
             rotation = a.rotation;

@@ -103,6 +103,26 @@ which are not fixed:
 - **Wide lobes show highlights only on average.** Where a ray's bundle is wider than a cell of the irradiance cache, light of
   RtLights on what it hits comes from the cell, which does not know from where it came.
 
+## How the light gets into the cache, and out of it again
+
+- **Emitters are sampled directly.** Every cell that is lit in a frame sends one shadow ray to a triangle of the scene's list of
+  emissive triangles, picked by power. Its bounce rays can hit the same triangles, so both are weighted by the balance heuristic and
+  nothing counts twice. A link to a cell stores the material it hit and the share that counted, not the light itself: a lamp whose
+  material is dimmed reaches all cells that see it with their next update.
+- **Who keeps a cell alive.** Only rays that matter to the image do: those of probes, of pixels without a probe, and of passes that
+  read through `gi_lookup`. Rays of cells pass on the time stamp of the cell they come from. If each cell kept others alive by
+  itself, cells that light each other would stay forever and fill the table.
+- **Pixels without a probe** read the cell at their own place. That happens at small things and where the 900 additional probes
+  are used up. Such a pixel is as coarse as the cell, but not dark, as long as the table has room for the cell.
+- **After a change of light** the image must forget what it averaged. `RtFrame` announces changes of lights, the sky and materials.
+  For 24 frames from then on, probes compare their light with what the image remembers; where neighbours on the same surface agree
+  that it differs, the image averages 4 frames instead of 24. Each pixel deciding for itself would be faster to write, but the
+  change would then run over the walls in patches. In the same 24 frames, a cell's average of the bounces starts over already when
+  its links change by 2 %, in full from 10 % on. Otherwise that takes 10 and 40 %, so that noise does not do it.
+- **Light that never rests** opens these 24 frames only once. They open again after 8 frames without a change. Under a turning sun
+  or a flickering lamp the image therefore keeps its long average and stays calm. The price: a lamp that is switched while another
+  one flickers is followed only as slowly as the long average allows. `RtFrame` says that light changed, but not yet by how much.
+
 ## Requirements on other modules
 
 - **Materials** must provide a constant-cost hit material: base color, emissive, roughness, metallic and opacity, from

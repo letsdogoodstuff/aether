@@ -284,7 +284,9 @@ TEST_CASE("after a light was switched, a still view comes to rest without the li
         MESSAGE("a lamp goes ", std::string(off ? "off" : "on"), ": light ", old, " to ", expected, "; 90 % after ", itself, " frames, in a still picture ", picture, "; off by ", percent(still, 129), " % in picture 129 (the light itself ",
                 percent(trembling, 129), " %) and by ", percent(still, rested), " % in picture ", rested, ", when it is at rest (", percent(trembling, rested), " %)");
         CHECK(std::fabs(old / expected - 1) > 0.3);
+        CHECK(itself <= 15);
         CHECK(picture <= itself + 15);
+        CHECK(std::fabs(percent(still, 129)) < 1);
         CHECK(std::fabs(percent(still, 129) - percent(trembling, 129)) < 2);
         CHECK(std::fabs(percent(still, rested)) < 1.5);
     }

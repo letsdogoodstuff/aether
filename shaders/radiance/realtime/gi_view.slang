@@ -73,6 +73,7 @@ void show(uint2 pixel : SV_DispatchThreadID)
         break;
     }
     case 16: color = gi.occlusion[pixel].x; break;
+    case 17: if ((gi.flags & 32) != 0) color = heat(gi.change[pixel]) * saturate(gi.change[pixel] * 100); break;
     }
     gi.view_out[pixel] = float4(color, 1);
 }
