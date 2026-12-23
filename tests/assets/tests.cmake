@@ -42,3 +42,17 @@ if(TARGET aether_asset_gpu)
   target_link_libraries(assets_gpu_bench PRIVATE aether_asset_gpu aether_warnings)
   target_compile_definitions(assets_gpu_bench PRIVATE AETHER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 endif()
+
+# Pictures taken while textures are not final: needs the renderer.
+if(TARGET aether_capture)
+  assets_test(assets_capture_tests assets/capture_test.cpp)
+  target_link_libraries(assets_capture_tests PRIVATE aether_nexus)
+  set_tests_properties(assets_capture_tests PROPERTIES TIMEOUT 300 LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
+endif()
+
+# Real processes: a saved scene, restarted.
+assets_test(assets_restart_tests assets/restart_test.cpp)
+target_link_libraries(assets_restart_tests PRIVATE aether_nexus)
+add_dependencies(assets_restart_tests aether)
+target_compile_definitions(assets_restart_tests PRIVATE AETHER_EXE="$<TARGET_FILE:aether>")
+set_tests_properties(assets_restart_tests PROPERTIES TIMEOUT 120)

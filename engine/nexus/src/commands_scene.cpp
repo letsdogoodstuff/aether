@@ -945,6 +945,9 @@ Result<Reply> scene_validate(Call& call) {
     if (world.size() && !lights) reply.warnings.emplace_back("the scene has no lights");
     if (world.size() && !cameras) reply.warnings.emplace_back("the scene has no camera");
     if (active > 1) reply.warnings.emplace_back("more than one camera is marked active");
+    Json::Array issues = engine.asset_issues(world);
+    if (!issues.empty()) reply.warnings.emplace_back("some asset references show nothing, or not yet; see issues");
+    reply.result.set("issues", Json(std::move(issues)));
     reply.result.set("valid", true).set("entities", world.size()).set("lights", lights).set("cameras", cameras);
     // May be meant, so it is no warning.
     const ComponentType sun = ComponentType::directional_light, sky = ComponentType::sky_light;
@@ -1025,10 +1028,11 @@ void register_scene_commands(Registry& registry) {
                   .result = object({{"path", string("")}, {"bytes", integer("")}, {"entities", integer("")}}),
                   .permission = "project.write", .handler = &scene_save});
     registry.add({.name = "scene.validate",
-                  .doc = "Check a scene file, or the current world, and warn about missing lights or cameras.",
+                  .doc = "Check a scene file, or the current world: missing lights or cameras, and referenced assets that are missing or still loading.",
                   .args = object({{"path", string("File to check; default: the current world")}}),
                   .result = object({{"valid", boolean("")}, {"entities", integer("")}, {"lights", integer("")},
                                     {"cameras", integer("")}, {"errors", array(map(""), "")},
+                                    {"issues", array(map("code, entity, reference, message"), "Asset references that show nothing, or not yet")},
                                     {"hints", array(string(""), "What may be meant, but often is not")}}),
                   .handler = &scene_validate});
 }

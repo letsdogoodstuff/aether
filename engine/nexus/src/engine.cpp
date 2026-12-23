@@ -548,6 +548,14 @@ void Engine::Impl::drop_recovery_if_clean() {
     captured_revision = 0;
 }
 
+void Engine::Impl::note_references(const Txn* txn) {
+    if (referenced_revision != revision()) {
+        referenced_revision = revision();
+        request_referenced(authored);
+    }
+    if (txn) request_referenced(txn->overlay);
+}
+
 void Engine::Impl::shutdown() {
     if (!recovery) return;
     recovery->wait();
@@ -779,6 +787,7 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
               .dry_run = dry_run, .cancel_flag = cancelled, .deadline = Clock::now() + timeout};
     if (auto live = call.checkpoint(); !live) return failure(live.error());
 
+    note_references(txn);
     Result<Reply> reply = fail(ErrorCode::internal, "no handler");
     try {
         reply = spec->handler(call);
@@ -796,6 +805,9 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
         return failure(reply.error());
     }
 
+    // What the command brought in. A commit or a rollback has closed the transaction.
+    const auto still_open = transactions.find(txn_id);
+    note_references(still_open == transactions.end() ? nullptr : still_open->second.get());
     later = std::move(reply->later);
     Json out = Json::make_object();
     out.set("id", id).set("ok", true).set("result", std::move(reply->result));
@@ -823,7 +835,10 @@ Engine::~Engine() = default;
 Json Engine::handle(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled) {
     std::promise<Json> response;
     submit(connection, request, cancelled, [&](Json r) { response.set_value(std::move(r)); });
-    return response.get_future().get();
+    std::future<Json> answer = response.get_future();
+    // There is no loop of a server here, so ticks that an answer waits for happen here.
+    while (!impl_->waiting.empty() && answer.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) advance(Clock::now());
+    return answer.get();
 }
 
 void Engine::submit(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled,
@@ -859,7 +874,10 @@ void Engine::disconnect(std::uint64_t connection) {
 void Engine::advance(Clock::time_point now) {
     Impl& w = *impl_;
     w.recovery_tick(now);
+    w.note_references(nullptr);  // a recovered scene arrives without a command
     w.assets_tick(now);
+    for (auto& step : std::exchange(w.waiting, {}))
+        if (!step(now)) w.waiting.push_back(std::move(step));
     if (w.sim.state == Simulation::State::playing) {
         const auto step = std::chrono::duration_cast<Clock::duration>(
             std::chrono::duration<double>(1.0 / w.options.tick_hz));
@@ -889,6 +907,7 @@ std::optional<Clock::time_point> Engine::next_wakeup() const {
     };
     if (impl_->sim.state == Simulation::State::playing) consider(impl_->sim.next_tick);
     if (const auto busy = impl_->assets_wakeup()) consider(*busy);
+    if (!impl_->waiting.empty()) consider(Clock::now() + std::chrono::milliseconds(20));
     for (const auto& [id, txn] : impl_->transactions) consider(txn->last_used + impl_->options.txn_timeout);
     // While a write is in progress an overdue capture must not spin the loop.
     if (impl_->capture_due) consider(std::max(*impl_->capture_due, Clock::now() + std::chrono::milliseconds(20)));

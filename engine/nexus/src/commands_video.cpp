@@ -282,6 +282,8 @@ Result<Reply> capture_video(Call& call) {
         return fail({.code = ErrorCode::not_found, .message = "simulation is stopped, so there is no running world", .path = "world", .hint = "Use sim.play first"});
     if (running && !v->realtime) return fail(ErrorCode::invalid_value, "the simulation runs in real time, so its video must too", "realtime");
     if (v->realtime && v->png) return fail({.code = ErrorCode::invalid_value, .message = "PNG files cannot be written in real time", .path = "format", .hint = "Use realtime=false, or format mp4"});
+    // A simulation goes on while one waits, so its video starts at once unless asked otherwise.
+    if (waits_for_assets(call, running ? *engine.sim.world : engine.authored, !running)) return after_assets(call, &capture_video);
     if (v->realtime && args.find("frames")) return fail(ErrorCode::invalid_value, "in real time there is one sample per picture; frames needs realtime=false", "frames");
     v->width = static_cast<std::uint32_t>(number_in(args, "width").value_or(1280));
     v->height = static_cast<std::uint32_t>(number_in(args, "height").value_or(720));
@@ -334,6 +336,8 @@ Result<Reply> capture_video(Call& call) {
     out.set("fps", v->fps).set("seconds", v->seconds).set("settings", to_json(v->settings)).set("world", running ? "running" : "authored");
     out.set("scene_revision", scene.revision).set("view", describe(*view)).set("exposure", exposed->source);
     scene_warnings(scene, v->warnings);
+    incomplete_warning(engine.incomplete_assets(running ? *engine.sim.world : engine.authored), v->warnings);
+    for (Json& issue : engine.asset_issues(running ? *engine.sim.world : engine.authored)) v->warnings.push_back(std::move(issue));
 
     Reply reply;
     reply.later = [service = &r.service, v](std::function<void(Result<Reply>)> done) {
@@ -387,6 +391,7 @@ void register_video_commands(Registry& registry) {
                            {"exposure", string("")}, {"ev100", map("")}, {"nan_pixels", integer("Only with realtime=false; pictures in real time are not checked")}, {"gpu", string("")}}),
          .handler = &capture_video};
     for (Field& f : movement_shape()) spec.args.fields.push_back(std::move(f));
+    for (Field& f : wait_shape(true)) spec.args.fields.push_back(std::move(f));
     registry.add(std::move(spec));
 }
 

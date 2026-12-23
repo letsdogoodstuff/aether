@@ -344,6 +344,7 @@ struct AssetDatabase::Impl {
         Errors errors;
         std::vector<AssetHandle> items;  // sub-assets of the current content
         bool final_form = false;         // the published textures are not waiting for an encode
+        bool preview = false;            // they are reduced
     };
     struct EncodeTask {
         Request request;
@@ -572,6 +573,7 @@ struct AssetDatabase::Impl {
         else out.status = s.errors.empty() ? AssetStatus::ready : AssetStatus::stale;
         out.importing = s.requested > s.applied;
         out.encoding = !e.removed && s.model && !s.final_form;
+        out.preview = !e.removed && s.model && s.preview;
         out.errors = s.errors;
         return out;
     }
@@ -581,6 +583,7 @@ struct AssetDatabase::Impl {
         source.model = done.model;
         source.key = done.key;
         source.final_form = done.final_form;
+        source.preview = done.preview && !done.final_form;
         source.dependencies = done.dependencies;
 
         Entry& model = entry_for(source.path);
@@ -781,6 +784,10 @@ std::size_t AssetDatabase::pending() const {
 }
 
 void AssetDatabase::wait_idle() { impl_->wait_all(); }
+
+std::size_t AssetDatabase::previews() const {
+    return static_cast<std::size_t>(std::ranges::count_if(impl_->sources, [](const auto& entry) { return entry.second.preview; }));
+}
 
 std::size_t AssetDatabase::encoding() const {
     const std::lock_guard lock(impl_->mutex);

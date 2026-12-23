@@ -249,6 +249,79 @@ void Engine::Impl::publish_live() {
     r.live->set({std::move(scene), r.settings});
 }
 
+// ---- waiting for assets
+
+namespace {
+constexpr double kLongestWait = 30;
+
+const World* world_of(const Engine::Impl& engine, const Txn* txn, const Json& args) {
+    if (txn) return &txn->overlay;
+    return text_of(args, "world") == "running" && engine.sim.world ? &*engine.sim.world : &engine.authored;
+}
+}  // namespace
+
+std::vector<Field> wait_shape(bool waits_by_default) {
+    using namespace shape;
+    return {{"wait_for_assets", boolean(std::string("Wait, without holding up other commands, until the textures of everything the scene uses are final. Default ") +
+                                        (waits_by_default ? "true" : "false"))},
+            {"wait_limit_s", number("How long at most; then it goes on with the warning textures_incomplete. Default 30", 0, kLongestWait)}};
+}
+
+bool waits_for_assets(const Call& call, const World& world, bool by_default) {
+    const Json* wait = call.args.find("wait_for_assets");
+    return (wait ? *wait->as_bool() : by_default) && !call.engine.incomplete_assets(world).empty();
+}
+
+void incomplete_warning(const std::vector<std::string>& paths, Json::Array& out, std::optional<double> until) {
+    if (paths.empty()) return;
+    Json list = Json::make_array();
+    for (const std::string& path : paths) list.push(path);
+    std::string message = std::to_string(paths.size()) + " assets were still loading, or their textures reduced or not yet compressed, so this looks worse than it will";
+    Json out_warning = warning("textures_incomplete", until ? std::format("{}: until about second {:.1f} of the recording", message, *until) : std::move(message));
+    out_warning.set("paths", std::move(list));
+    if (until) out_warning.set("until_seconds", *until);
+    out.push_back(std::move(out_warning));
+}
+
+Reply after_assets(Call& call, Result<Reply> (*handler)(Call&)) {
+    Json args = call.args;
+    args.set("wait_for_assets", false);
+    const Clock::time_point now = Clock::now();
+    const auto limit = std::chrono::duration<double>(number_in(args, "wait_limit_s").value_or(kLongestWait));
+    // Some of the command's own time must be left for the picture.
+    const Clock::time_point until = std::min(now + std::chrono::duration_cast<Clock::duration>(limit), now + (call.deadline - now) * 3 / 4);
+    Reply reply;
+    reply.later = [&engine = call.engine, args = std::move(args), handler, until, connection = call.connection, session = call.session,
+                   txn = call.txn ? call.txn->id : std::string(), cancel = call.cancel_flag, deadline = call.deadline](std::function<void(Result<Reply>)> done) {
+        engine.waiting.push_back([&engine, args, handler, until, connection, session, txn, cancel, deadline, done = std::move(done)](Clock::time_point tick) mutable {
+            const bool cancelled = cancel && cancel->load(std::memory_order_relaxed);
+            Txn* open = nullptr;
+            if (!txn.empty()) {
+                const auto found = engine.transactions.find(txn);
+                if (found == engine.transactions.end()) {
+                    done(fail(ErrorCode::not_found, "the transaction ended while the command waited for assets", "txn"));
+                    return true;
+                }
+                open = found->second.get();
+                open->last_used = tick;
+            }
+            if (!cancelled && tick < until && !engine.incomplete_assets(*world_of(engine, open, args)).empty()) return false;
+            Call again{.engine = engine, .args = args, .connection = connection, .session = session, .txn = open, .cancel_flag = cancel, .deadline = deadline};
+            Result<Reply> reply = fail(ErrorCode::internal, "no answer");
+            try {
+                if (auto live = again.checkpoint(); !live) reply = fail(std::move(live.error()));
+                else reply = handler(again);
+            } catch (const std::exception& e) {
+                reply = fail(ErrorCode::internal, std::format("the command failed: {}", e.what()));
+            }
+            if (reply && reply->later) reply->later(std::move(done));
+            else done(std::move(reply));
+            return true;
+        });
+    };
+    return reply;
+}
+
 // ---- capture
 
 namespace {
@@ -371,6 +444,7 @@ Result<Reply> capture(Call& call) {
         return fail({.code = ErrorCode::not_found, .message = "simulation is stopped, so there is no running world", .path = "world", .hint = "Use sim.play or sim.step first"});
     }
     if (running && call.txn) return fail(ErrorCode::invalid_value, "a transaction shows its own scene, not the running world", "world");
+    if (waits_for_assets(call, *world_of(engine, call.txn, args), true)) return after_assets(call, &capture);
 
     render::RenderRequest request;
     request.width = static_cast<std::uint32_t>(number_in(args, "width").value_or(1280));
@@ -431,6 +505,8 @@ Result<Reply> capture(Call& call) {
     out.set("view", describe(*view)).set("exposure", Json(Json::Object{{"source", exposed->source}}));
 
     scene_warnings(scene, job->warnings);
+    incomplete_warning(engine.incomplete_assets(world), job->warnings);
+    for (Json& issue : engine.asset_issues(world)) job->warnings.push_back(std::move(issue));
 
     // The flag outlives the work: whoever waits for the answer holds it.
     request.checkpoint = [cancel = call.cancel_flag, deadline = call.deadline]() -> Result<void> {
@@ -482,8 +558,8 @@ void register_render_commands(Registry& registry) {
 
     std::vector<std::string> buffers;
     for (std::size_t i = 0; i < static_cast<std::size_t>(Buffer::count); ++i) buffers.emplace_back(render::to_string(static_cast<Buffer>(i)));
-    registry.add(
-        {.name = "capture",
+    CommandSpec still{
+        .name = "capture",
          .doc = "Render the scene to image files under .aether/captures, with statistics, GPU times and all settings used. Shows a camera entity, a given view, or "
                 "by default the active camera, or a view of the whole scene if there is no camera. Inside a transaction it shows the transaction's scene.",
          .args = object({{"camera", string("ID or /path of an entity with a Camera")},
@@ -503,7 +579,9 @@ void register_render_commands(Registry& registry) {
                            {"frames_before", integer("Radiance mode: drawn first and not averaged, while light spreads")}, {"settings", map("As used")}, {"world", string("")}, {"scene_revision", integer("")}, {"tick", integer("")}, {"view", map("")},
                            {"exposure", map("source, ev100 and what metering suggests")}, {"nan_pixels", integer("Not finite, in any buffer")},
                            {"gpu", map("Time of one frame and of each pass, in milliseconds")}, {"drawn", map("")}, {"total_ms", number("From the request to the files")}}),
-         .in_txn = true, .handler = &capture});
+         .in_txn = true, .handler = &capture};
+    for (Field& f : wait_shape(true)) still.args.fields.push_back(std::move(f));
+    registry.add(std::move(still));
     register_video_commands(registry);
 }
 

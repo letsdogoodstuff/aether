@@ -70,8 +70,11 @@ on) and `DatabaseConfig::max_uncompressed_bytes` (192 MiB of RGBA8 waiting for t
 published at full size. One that does not fit while others are held is published as a **preview**: each image is
 halved to at most 512 px as soon as it is decoded, the model carries the warning `texture_preview` and `encoding`
 stays true. The encoder starts when no import is running; it first compresses what is held as RGBA8, then imports the
-previewed sources again, smallest first, one at a time, and publishes the full textures. Captures and benchmarks should
-wait for `encoding` 0.
+previewed sources again, smallest first, one at a time, and publishes the full textures. Pictures say so: `capture` and
+`capture.video` wait for what the scene uses to be final (`wait_for_assets`, default true; false for
+`window.record` and for a video of the running world), at most 30 s (`wait_limit_s`), without holding up other
+commands; a picture or video taken before that carries the warning `textures_incomplete` with the paths.
+`assets.search`, `status` and `window.status` count the `previews`.
 
 Measured (release, M4, three runs; DamagedHelmet twice, Lantern, FlightHelmet, LightsPunctualLamp imported
 together through MCP, `/usr/bin/footprint`; other agents were building and testing on the machine):
@@ -92,7 +95,13 @@ when models that did not fit were compressed during the import and appeared only
 in `assets.inspect` and `status`. Results are swapped in at the tick boundary and files are polled there twice a
 second. The asset root is the project directory, the cache `.aether/asset_cache`; import needs `asset.write`
 (optionally `asset.write:dir/**`). `instantiate` is one undoable commit. Asset IDs last as long as the engine,
-references are stable; after `scene.load`, run `assets.scan`.
+references are stable.
+
+Nobody has to import what a scene names: a loaded or recovered scene, and any command, undo or transaction that sets
+a reference, imports the referenced files (only those, only inside the project, from the cooked cache where it fits)
+in the background, while the window draws what it has. A reference that shows nothing, or not yet, is a warning
+`asset_missing` or `asset_loading` with entity and reference in captures and videos, and listed by `window.status` and
+`scene.validate`. Import settings other than the defaults are not remembered across restarts.
 
 ## GPU upload (`engine/asset_gpu`)
 

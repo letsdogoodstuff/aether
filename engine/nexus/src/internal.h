@@ -279,6 +279,18 @@ struct Engine::Impl {
     Json handle(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled);
 
     std::function<void(std::function<void(Result<Reply>)>)> later;  // of the request being handled, see Reply
+    // Work that waits for something without holding up other commands: each is called at every tick until it
+    // returns true. Whoever adds one answers through its own Reply::later.
+    std::vector<std::function<bool(Clock::time_point)>> waiting;
+    // Sources of the assets that `world` names whose textures are not final, sorted. In commands_assets.cpp.
+    std::vector<std::string> incomplete_assets(const World& world) const;
+    // Imports, in the background, the files that `world` names and that no command has asked for. So a loaded or
+    // recovered scene, and every way of setting a reference, shows its models without anyone importing them.
+    void request_referenced(const World& world);
+    void note_references(const Txn* txn);  // the authored world if it has changed, and the transaction's
+    std::optional<std::uint64_t> referenced_revision;
+    // References that show nothing, or not yet: warnings with code asset_missing or asset_loading, entity and reference.
+    Json::Array asset_issues(const World& world) const;
     window::Control* window = nullptr;                              // not ours
     std::shared_ptr<struct AssetState> assets;                      // commands_assets.cpp, as the next five
     void assets_tick(Clock::time_point now);

@@ -61,6 +61,7 @@ struct AssetInfo {
     std::uint32_t materials = 0, textures = 0;
     std::uint64_t memory_bytes = 0;
     bool importing = false;  // an import of its source is queued or running
+    bool preview = false;  // the published textures are reduced; full ones are on the way
     bool encoding = false;  // textures are still rgba8 and a background encode will replace them
     std::vector<Warning> warnings;
     std::vector<Error> errors;  // of the last failed import
@@ -124,6 +125,7 @@ public:
     std::vector<ImportEvent> apply_completed();
     void wait_idle();  // until no import or encode is running; does not apply
     std::size_t pending() const;   // imports not applied yet, including images a scan has yet to request
+    std::size_t previews() const;  // published models and images whose textures are still reduced
     std::size_t encoding() const;  // background encodes queued, running or not applied yet
     // request_import, wait for the import (not the encode), apply. For tools and tests.
     Result<AssetHandle> import_now(std::string_view path, std::optional<ImportSettings> settings = {});

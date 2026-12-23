@@ -1,6 +1,7 @@
 // assets.*: import, registry queries and placing imported models in the scene. The work is engine/assets; imports
 // run as its jobs, and their results are swapped in at the tick boundary (assets_tick).
 
+#include "aether/assets/import.h"
 #include <algorithm>
 #include <charconv>
 #include <format>
@@ -116,7 +117,7 @@ Json row(const AssetInfo& a) {
     Json out = Json::make_object();
     out.set("id", id_of(a.handle)).set("ref", a.ref).set("type", to_string(a.type)).set("status", to_string(a.status));
     out.set("triangles", a.triangles).set("memory_bytes", a.memory_bytes).set("warnings", a.warnings.size());
-    out.set("importing", a.importing).set("encoding", a.encoding);
+    out.set("importing", a.importing).set("encoding", a.encoding).set("preview", a.preview);
     return out;
 }
 
@@ -199,7 +200,7 @@ Result<Reply> asset_search(Call& call) {
     Json list = Json::make_array();
     for (const AssetInfo& a : page.items) list.push(row(a));
     Reply reply;
-    reply.result.set("assets", std::move(list)).set("total", page.total).set("pending", (*db)->pending()).set("encoding", (*db)->encoding());
+    reply.result.set("assets", std::move(list)).set("total", page.total).set("pending", (*db)->pending()).set("encoding", (*db)->encoding()).set("previews", (*db)->previews());
     return reply;
 }
 
@@ -411,6 +412,85 @@ void Engine::Impl::assets_tick(Clock::time_point now) {
 
 const AssetDatabase* Engine::Impl::asset_database() const { return assets ? assets->db.get() : nullptr; }
 
+namespace {
+// The file a reference names ("asset:models/a.glb#mesh/x"), or empty if it names none, such as a built-in shape.
+std::string source_file(std::string_view reference) {
+    if (reference.starts_with("asset:")) reference.remove_prefix(6);
+    std::string path = std::filesystem::path(reference.substr(0, reference.find('#'))).lexically_normal().generic_string();
+    return assets::is_importable(path) ? path : std::string();
+}
+}  // namespace
+
+void Engine::Impl::request_referenced(const World& world) {
+    for (const std::string& reference : assets::asset_references(world.snapshot())) {
+        const std::string path = source_file(reference);
+        if (path.empty()) continue;
+        const auto db = database(*this);
+        if (!db) return;
+        // A path that leaves the project is refused here; asset_issues says so.
+        if (!(*db)->find(path)) (void)(*db)->request_import(path);
+    }
+}
+
+Json::Array Engine::Impl::asset_issues(const World& world) const {
+    constexpr std::size_t kMost = 100;
+    Json::Array out;
+    std::size_t more = 0;
+    for (const auto& record : world.snapshot().records()) {
+        for (const std::string& reference : assets::references_of(*record)) {
+            const std::string path = source_file(reference);
+            if (path.empty()) continue;
+            const auto handle = assets ? assets->db->find(path) : std::nullopt;
+            const auto info = handle ? assets->db->info(*handle) : std::nullopt;
+            const std::string why = info && !info->errors.empty() ? info->errors.front().message : std::string();
+            std::string message;
+            bool loading = false;
+            if (!info) {
+                const auto inside = platform::resolve_within(options.project, path);
+                std::error_code ec;
+                if (!inside) message = "is outside the project, so it is not loaded";
+                else if (!std::filesystem::is_regular_file(*inside, ec)) message = "there is no such file";
+            } else if (info->status == assets::AssetStatus::pending) {
+                loading = true;
+                message = "is still loading";
+            } else if (info->status == assets::AssetStatus::failed) {
+                message = "cannot be loaded: " + why;
+            } else if (info->status == assets::AssetStatus::stale) {
+                message = "its file can no longer be loaded, so the last good version is shown: " + why;
+            } else if (reference.contains('#')) {
+                std::string_view name = reference;
+                if (name.starts_with("asset:")) name.remove_prefix(6);
+                const auto part = assets->db->find(name);
+                const auto found = part ? assets->db->info(*part) : std::nullopt;
+                if (!found || found->status == assets::AssetStatus::removed) message = "the file has no such part";
+            }
+            if (message.empty()) continue;
+            if (out.size() == kMost) {
+                ++more;
+                continue;
+            }
+            out.push_back(Json(Json::Object{{"code", loading ? "asset_loading" : "asset_missing"}, {"entity", to_string(record->id)},
+                                            {"reference", reference}, {"message", reference.substr(0, 200) + ": " + message}}));
+        }
+    }
+    if (more != 0) out.push_back(Json(Json::Object{{"code", "asset_missing"}, {"message", std::format("and {} more references", more)}}));
+    return out;
+}
+
+std::vector<std::string> Engine::Impl::incomplete_assets(const World& world) const {
+    std::set<std::string> found;
+    if (!assets) return {};
+    for (const std::string& reference : assets::asset_references(world.snapshot())) {
+        std::string_view source = reference;
+        if (source.starts_with("asset:")) source.remove_prefix(6);
+        source = source.substr(0, source.find('#'));
+        const auto handle = assets->db->find(source);
+        const auto info = handle ? assets->db->info(*handle) : std::nullopt;
+        if (info && (info->importing || info->encoding)) found.emplace(source);
+    }
+    return {found.begin(), found.end()};
+}
+
 std::optional<Clock::time_point> Engine::Impl::assets_wakeup() const {
     // Only while there is something to swap in; watching files rides on the server's own slow wake.
     if (!assets || (assets->db->pending() == 0 && assets->db->encoding() == 0)) return std::nullopt;
@@ -419,9 +499,9 @@ std::optional<Clock::time_point> Engine::Impl::assets_wakeup() const {
 
 Json Engine::Impl::assets_status() const {
     Json out = Json::make_object();
-    if (!assets) return out.set("registered", 0).set("pending", 0).set("encoding", 0).set("failed", Json::make_array()), out;
+    if (!assets) return out.set("registered", 0).set("pending", 0).set("encoding", 0).set("previews", 0).set("failed", Json::make_array()), out;
     out.set("registered", assets->db->search({.limit = 0}).total);
-    out.set("pending", assets->db->pending()).set("encoding", assets->db->encoding());
+    out.set("pending", assets->db->pending()).set("encoding", assets->db->encoding()).set("previews", assets->db->previews());
     Json failed = Json::make_array();
     for (const auto status : {assets::AssetStatus::failed, assets::AssetStatus::stale}) {
         for (const AssetInfo& a : assets->db->search({.status = status, .limit = 10}).items) {
@@ -436,7 +516,7 @@ Json Engine::Impl::assets_status() const {
 void register_asset_commands(Registry& registry) {
     using namespace shape;
     const Shape asset = string("Asset ID (a_3) or reference: \"models/lamp.glb\", \"models/lamp.glb#mesh/shade\"", 1024);
-    const Shape rows = array(map("id, ref, type, status, triangles, memory_bytes, warnings, importing, encoding"), "");
+    const Shape rows = array(map("id, ref, type, status, triangles, memory_bytes, warnings, importing, encoding, preview"), "");
 
     registry.add({.name = "assets.import",
                   .doc = "Import a model (.gltf, .glb) or image (.png, .jpg) from the project directory, or import it again "
@@ -452,7 +532,7 @@ void register_asset_commands(Registry& registry) {
                   .permission = "asset.write", .handler = &asset_import});
     registry.add({.name = "assets.scan",
                   .doc = "Import every model and unreferenced image under a directory that is not registered yet, in the "
-                         "background. Run it after scene.load so that the scene's asset references are known again.",
+                         "background. What a scene references needs no scan: it is imported by itself.",
                   .kind = CommandKind::job,
                   .args = object({{"path", string("Directory, relative to the project; default: the whole project", 1024)}}),
                   .result = object({{"queued", array(string(""), "First 100 files queued now")}, {"queued_total", integer("")},
@@ -466,13 +546,14 @@ void register_asset_commands(Registry& registry) {
                                   {"min_triangles", integer("", 0)}, {"max_triangles", integer("", 0)},
                                   {"with_warnings", boolean("Only those with warnings")},
                                   {"offset", integer("", 0)}, {"limit", integer("Default 50", 0)}}),
-                  .result = object({{"assets", rows}, {"total", integer("")}, {"pending", integer("")}, {"encoding", integer("")}}),
+                  .result = object({{"assets", rows}, {"total", integer("")}, {"pending", integer("")}, {"encoding", integer("")}, {"previews", integer("Models whose textures are still reduced")}}),
                   .handler = &asset_search});
     registry.add({.name = "assets.inspect",
                   .doc = "Everything about one asset: status, progress, errors and warnings, size, memory, what it depends on.",
                   .args = object({{"asset", asset, true}}),
                   .result = object({{"id", string("")}, {"ref", string("")}, {"status", string("pending, ready, failed, stale or removed")},
                                     {"importing", boolean("An import is queued or running")},
+                                    {"preview", boolean("The textures are reduced; full ones are on the way")},
                                     {"encoding", boolean("Textures are not final (uncompressed, or a reduced preview); it is usable meanwhile")},
                                     {"version", integer("Raised by every change of content")}, {"triangles", integer("")},
                                     {"memory_bytes", integer("")}, {"warnings", array(map(""), "")}, {"error", map("Of a failed import")},

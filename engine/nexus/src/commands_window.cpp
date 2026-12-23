@@ -1,8 +1,11 @@
 #include <algorithm>
+#include <mutex>
+#include <set>
 #include <cmath>
 #include <format>
 #include <map>
 
+#include "aether/assets/database.h"
 #include "aether/platform/files.h"
 #include "aether/window/control.h"
 #include "render_state.h"
@@ -55,7 +58,16 @@ Reply when_changed(Control* control, window::Change change) {
 Result<Reply> window_status(Call& call) {
     auto control = the_window(call.engine);
     if (!control) return fail(std::move(control.error()));
-    return when_changed(*control, {});
+    Reply reply = when_changed(*control, {});
+    const auto* database = call.engine.asset_database();
+    Json issues(call.engine.asset_issues(call.engine.sim.world ? *call.engine.sim.world : call.engine.authored));
+    reply.later = [ask = std::move(reply.later), previews = database ? database->previews() : 0, issues = std::move(issues)](std::function<void(Result<Reply>)> done) {
+        ask([done = std::move(done), previews, issues](Result<Reply> status) {
+            if (status) status->result.set("previews", previews).set("issues", issues);
+            done(std::move(status));
+        });
+    };
+    return reply;
 }
 
 Result<View> asked_view(Call& call, const window::Status& now) {
@@ -133,11 +145,36 @@ Json measured(const window::Recording& r) {
     return out;
 }
 
+// Which assets were not final during a recording, and until when. Filled at ticks, read when the window is done.
+struct Watch {
+    std::mutex mutex;
+    std::set<std::string> paths;
+    double until = 0;  // seconds after the recording was asked for
+    bool over = false;
+};
+
+std::shared_ptr<Watch> watch_assets(Engine::Impl& engine) {
+    auto watch = std::make_shared<Watch>();
+    const Clock::time_point start = Clock::now();
+    const auto look = [&engine, watch, start](Clock::time_point now) {
+        const std::lock_guard lock(watch->mutex);
+        if (watch->over) return true;
+        const auto paths = engine.incomplete_assets(engine.sim.world ? *engine.sim.world : engine.authored);
+        watch->paths.insert(paths.begin(), paths.end());
+        if (!paths.empty()) watch->until = std::chrono::duration<double>(now - start).count();
+        return false;
+    };
+    look(start);
+    engine.waiting.push_back(look);
+    return watch;
+}
+
 Result<Reply> window_record(Call& call) {
     Engine::Impl& engine = call.engine;
     const Json& args = call.args;
     auto control = the_window(engine);
     if (!control) return fail(std::move(control.error()));
+    if (waits_for_assets(call, engine.sim.world ? *engine.sim.world : engine.authored, false)) return after_assets(call, &window_record);
     RenderState& r = render_state(engine);
     auto name = capture_name(args, r);
     if (!name) return fail(std::move(name.error()));
@@ -183,14 +220,20 @@ Result<Reply> window_record(Call& call) {
 
     Json::Array warnings;
     if (const auto scene = r.live->get().scene) scene_warnings(*scene, warnings);
+    for (Json& issue : engine.asset_issues(engine.sim.world ? *engine.sim.world : engine.authored)) warnings.push_back(std::move(issue));
     Reply reply;
-    reply.later = [control = *control, desc = std::move(desc), flag = call.cancel_flag, file = *directory / (*name + ".json"), view_json, warnings](std::function<void(Result<Reply>)> done) mutable {
+    reply.later = [&engine, control = *control, desc = std::move(desc), flag = call.cancel_flag, file = *directory / (*name + ".json"), view_json, warnings](std::function<void(Result<Reply>)> done) mutable {
         // Whoever waits for the answer holds the flag, so it lives as long as `done`.
         const auto kept = std::make_shared<std::function<void(Result<Reply>)>>(std::move(done));
         if (flag) desc.cancelled = std::shared_ptr<const std::atomic<bool>>(kept, flag);
         const std::string path = desc.path.string();
         const double hz = desc.fps;
-        control->record(std::move(desc), [kept, file, path, hz, view_json, warnings](Result<window::Recording> ended) mutable {
+        const auto watch = watch_assets(engine);
+        control->record(std::move(desc), [watch, kept, file, path, hz, view_json, warnings](Result<window::Recording> ended) mutable {
+            {
+                const std::lock_guard lock(watch->mutex);
+                watch->over = true;
+            }
             if (!ended) return (*kept)(fail(std::move(ended.error())));
             const window::Recording& rec = *ended;
             Json out = Json::make_object();
@@ -219,6 +262,10 @@ Result<Reply> window_record(Call& call) {
             if (std::ranges::any_of(rec.all, [](const auto& p) { return p.refreshes > 1; }))
                 warnings.push_back(warning("held_back", "pictures were held back for an even pace, so fps is not the engine's speed: see measured.needed_ms, or measure with window.set even_pace false"));
             if (rec.pace.fps < 0.95 * hz) warnings.push_back(warning("below_display_rate", std::format("{:.1f} pictures per second on a display of {:.0f} Hz; the video shows the real pace", rec.pace.fps, hz)));
+            {
+                const std::lock_guard lock(watch->mutex);
+                incomplete_warning({watch->paths.begin(), watch->paths.end()}, warnings, std::min(watch->until, rec.pace.seconds));
+            }
             Json record_ = out;
             record_.set("warnings", Json(warnings));
             if (auto ok = platform::write_file_atomic(file, write_json(record_, JsonStyle::pretty) + "\n"); !ok) return (*kept)(fail(std::move(ok.error())));
@@ -243,7 +290,7 @@ void register_window_commands(Registry& registry) {
                                 {"pacing", map("even_pace (as asked for), limited_by (none, max_fps or even_pace: what holds the rate back), refreshes_per_picture, needed_ms (for a picture on the CPU or the GPU, whichever took longer), possible_fps (what that would allow; a GPU that is held back clocks down, so without it there may be more)")}, {"idle", boolean("Nothing changes, so nothing is drawn")},
                                 {"pictures", integer("Drawn since the start")}, {"not_shown", integer("Of those, dropped by the system")}, {"fps", number("During the last second in which it drew")}, {"frame_ms", map("")}, {"gpu_ms", number("")},
                                 {"timed_by", string("What fps and frame_ms are measured from")}, {"camera", map("What the window looks from; not an entity once it was flown")}, {"first_picture_ms", number("From the start of the process to the first picture on the display")},
-                                {"input_ms", number("Median from an input event to the display showing its effect")}, {"edit_ms", number("The same from a change of the scene")}, {"problem", string("Why nothing is drawn")}});
+                                {"input_ms", number("Median from an input event to the display showing its effect")}, {"edit_ms", number("The same from a change of the scene")}, {"problem", string("Why nothing is drawn")}, {"previews", integer("Models whose textures are still reduced")}, {"issues", array(map("code, entity, reference, message"), "Asset references that show nothing, or not yet")}});
     registry.add({.name = "window.status", .doc = "What the engine's window shows, and how fast.", .result = status, .handler = &window_status});
     registry.add({.name = "window.set", .doc = "Change the window: its size, display, or where its camera is. The scene and its cameras stay as they are.",
                   .args = object({{"width", integer("Pixels", 16, 8192)}, {"height", integer("Pixels", 16, 8192)}, {"fullscreen", boolean("")}, {"display", integer("0 is the main one", 0, 63)},
@@ -262,6 +309,7 @@ void register_window_commands(Registry& registry) {
                                          {"settings", map("As used, at the start")}, {"settings_changes", array(map("seconds, settings"), "If they were changed meanwhile")}, {"samples_per_picture", any("")}, {"scene_revision", map("")}, {"view", map("At the start")}, {"ev100", map("")}, {"gpu", string("")}}),
                        .handler = &window_record};
     for (Field& f : movement_shape()) record.args.fields.push_back(std::move(f));
+    for (Field& f : wait_shape(false)) record.args.fields.push_back(std::move(f));
     registry.add(std::move(record));
 }
 

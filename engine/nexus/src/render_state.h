@@ -92,6 +92,15 @@ Result<std::filesystem::path> capture_directory(const Engine::Impl& engine);
 // What keeps the picture from being what the author expects.
 void scene_warnings(const render::RenderScene& scene, Json::Array& out);
 
+// wait_for_assets and wait_limit_s, the arguments of commands that take pictures.
+std::vector<Field> wait_shape(bool waits_by_default);
+// Whether the call should be put off: it asks to wait, and `world` names assets that are not final.
+bool waits_for_assets(const Call& call, const World& world, bool by_default);
+// Answers later: runs `handler` again, without waiting, once they are final or the limit has passed.
+Reply after_assets(Call& call, Result<Reply> (*handler)(Call&));
+// The textures_incomplete warning, if `paths` has any. `until`: seconds into a recording.
+void incomplete_warning(const std::vector<std::string>& paths, Json::Array& out, std::optional<double> until = {});
+
 void register_video_commands(Registry& registry);
 void register_window_commands(Registry& registry);
 
