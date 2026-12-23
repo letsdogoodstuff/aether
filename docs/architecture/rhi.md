@@ -170,6 +170,9 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
   (measured on macOS 26.6.1, also without the engine; without validation nothing throws). What switches the flag on is a
   guess: it was on after a recording with Instruments had ended. `upscale` turns whatever MetalFX throws into an error of the
   list, and that upscaler cannot be used again. The tests add the missing method to the validation layer.
+- Creating a MetalFX upscaler takes 0.1 to 0.35 s of the CPU, so programs do it on another thread while pictures go on.
+- An upscaler must be gone before the program's static objects go: MetalFX uses a framework that has static objects of its own,
+  and destroying an upscaler after them ends the process ("mutex lock failed: Invalid argument"). So no static object may own one.
 - No ASTC formats, multisampling, sparse resources, GPU-supplied draw counts or fragment-stage intersection functions.
 - The backend holds one global lock per submit.
 

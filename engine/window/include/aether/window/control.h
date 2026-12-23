@@ -29,6 +29,8 @@ struct Status {
     bool flying = false;  // the camera was flown away from the scene's
     render::RenderCamera camera{};
     render::Settings settings{};
+    render::Upscaler upscaler{};  // of the last picture
+    std::string upscaler_problem;  // why there is no MetalFX, though the system has it
     std::uint64_t pictures = 0;  // drawn since the start
     std::uint64_t not_shown = 0;  // of those, dropped by the system
     std::optional<double> first_picture;  // seconds after start_time
@@ -88,6 +90,7 @@ struct Recording {
     bool even_pace = true;
     std::string gpu;
     render::Settings settings{};  // at the start
+    render::Upscaler upscaler{};
     render::Shadows shadows{};
     std::vector<Switch> switches{};  // of the settings, meanwhile
     std::vector<Picture> all{};      // drawn, in order

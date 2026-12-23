@@ -5,6 +5,7 @@
 
 #include "aether/platform/files.h"
 #include "aether/render/image.h"
+#include "aether/window/control.h"
 #include "render_state.h"
 
 namespace aether::nexus {
@@ -71,6 +72,10 @@ void set_sizes(Json& out, const render::Settings& s, std::uint32_t width, std::u
     out.set("internal_size", Json(Json::Array{drawn.width, drawn.height})).set("output_size", Json(Json::Array{width, height}));
 }
 
+void upscaler_warning(const std::string& problem, Json::Array& out) {
+    if (!problem.empty()) out.push_back(warning("metalfx_unavailable", "our own upscaler also draws what moves, which is less sharp, because MetalFX cannot: " + problem));
+}
+
 Json to_json(const render::Settings& s) {
     return Json(Json::Object{{"mode", render::to_string(s.mode)}, {"resolution_scale", s.resolution_scale}, {"shadows", render::to_string(s.shadows)}, {"sky_visibility", s.sky_visibility}, {"ambient_occlusion", s.ambient_occlusion},
                              {"occlusion_radius", s.occlusion_radius}, {"tone_curve", render::to_string(s.tone_curve)},
@@ -108,6 +113,7 @@ Result<Reply> render_settings(Call& call) {
     Reply reply;
     reply.result = to_json(*next);
     reply.result.set("indirect_light", indirect_light(*next));
+    if (next->resolution_scale < 1 && call.engine.window) upscaler_warning(call.engine.window->status().upscaler_problem, reply.warnings);
     return reply;
 }
 }  // namespace
@@ -416,7 +422,7 @@ Result<Reply> finish(Capture& c, Result<render::RenderResult> rendered, const st
     Json& out = c.result;
     out.set("images", std::move(images));
     note_what_was_used(out, c.settings, r.shadows, r.sky_visibility);
-    out.set("frames", r.frames).set("frames_before", r.frames_before).set("nan_pixels", bad);
+    out.set("upscaler", render::to_string(r.upscaler)).set("frames", r.frames).set("frames_before", r.frames_before).set("nan_pixels", bad);
     Json exposure = *out.find("exposure");
     exposure.set("ev100", r.ev100).set("metered_ev100", r.measured_ev100 ? Json(*r.measured_ev100) : Json());
     out.set("exposure", std::move(exposure));
@@ -597,7 +603,7 @@ void register_render_commands(Registry& registry) {
                          {"exr", boolean("Also write buffers other than final as linear 32-bit EXR. Default true")},
                          {"inline_size", integer("Also return PNGs in the answer, no larger than this. Default 0: none", 0, 2048)}}),
          .result = object({{"images", array(any(""), "Per buffer: path, exr, unit, statistics")}, {"record", string("File with this result")}, {"mode", string("")},
-                           {"indirect_light", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"output_size", array(integer(""), "")}, {"frames", integer("")},
+                           {"indirect_light", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, or own: our accumulation")}, {"output_size", array(integer(""), "")}, {"frames", integer("")},
                            {"frames_before", integer("Radiance mode: drawn first and not averaged, while light spreads")}, {"settings", map("As used")}, {"world", string("")}, {"scene_revision", integer("")}, {"tick", integer("")}, {"view", map("")},
                            {"exposure", map("source, ev100 and what metering suggests")}, {"nan_pixels", integer("Not finite, in any buffer")},
                            {"gpu", map("Time of one frame and of each pass, in milliseconds")}, {"drawn", map("")}, {"total_ms", number("From the request to the files")}}),

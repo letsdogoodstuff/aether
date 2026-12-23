@@ -4,7 +4,7 @@
 #import <MetalFX/MetalFX.h>
 #import <objc/runtime.h>
 
-#include "gpu.h"
+#include "support.h"
 
 namespace test {
 

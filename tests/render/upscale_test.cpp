@@ -1,8 +1,10 @@
 // Pictures drawn with fewer pixels than are shown: at rest they become the native ones, and nothing but detail may depend on the scale.
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <format>
 
+#include "../rhi/metalfx.h"
 #include "gpu.h"
 
 using namespace test;
@@ -11,8 +13,17 @@ namespace {
 constexpr std::uint32_t kWidth = 480, kHeight = 270;
 using Bytes = std::vector<std::uint8_t>;
 
+// As on a Mac without MetalFX.
+render::Renderer& without_metalfx() {
+    static const auto r = ok(render::Renderer::create(device(), {.shaders = AETHER_SHADER_DIR, .metalfx = false}));
+    return *r;
+}
+bool has_metalfx() { return device().has(rhi::Capability::temporal_upscaler); }
+
 struct Live {
+    render::Renderer* by = &renderer();
     Bytes last;
+    std::vector<Bytes> all;
     render::LiveResult state;
     int pictures = 0;
     void show(render::LiveRequest q) {
@@ -20,10 +31,10 @@ struct Live {
         q.height = kHeight;
         q.cut = pictures++ == 0;
         q.read_back = true;
-        state = ok(renderer().live(q));
+        state = ok(by->live(q));
         take(state);
     }
-    void finish() { take(ok(renderer().finish_live())); }
+    void finish() { take(ok(by->finish_live())); }
 
 private:
     void take(const render::LiveResult& r) {
@@ -32,6 +43,7 @@ private:
             CHECK(p.height == kHeight);
             last.resize(std::size_t{p.width} * p.height * 4);
             for (std::size_t y = 0; y < p.height; ++y) std::memcpy(&last[y * p.width * 4], p.rgba.data() + y * p.pitch, std::size_t{p.width} * 4);
+            all.push_back(last);
         }
     }
 };
@@ -95,7 +107,7 @@ TEST_CASE("soft shadows at rest are as smooth as in a native picture with as man
     };
     double full = 0;
     for (const float scale : {1.0f, 2.0f / 3, 0.5f}) {
-        Live live;
+        Live live{.by = &without_metalfx()};
         render::Settings settings{.ambient_occlusion = false};
         settings.resolution_scale = scale;
         for (int i = 0; i <= static_cast<int>(32 / (scale * scale)); ++i) live.show({.scene = scene, .camera = camera, .ev100 = 6.0f, .settings = settings});
@@ -120,18 +132,19 @@ TEST_CASE("a still view converges to the native picture at any scale, and says w
             q.width = kWidth, q.height = kHeight, q.frames = 512, q.frames_before = 256, q.ev100 = ev100;
             q.settings = settings;
         }).images[0].bytes;
-        for (const float scale : {1.0f, 2.0f / 3, 0.5f}) {
+        for (const auto& [scale, metalfx] : {std::pair{1.0f, true}, std::pair{2.0f / 3, true}, std::pair{2.0f / 3, false}, std::pair{0.5f, true}, std::pair{0.5f, false}}) {
             settings.resolution_scale = scale;
             render::LiveRequest q{.scene = scene, .camera = camera, .ev100 = ev100, .settings = settings};
-            Live live;
+            Live live{.by = metalfx ? &renderer() : &without_metalfx()};
             const int needed = static_cast<int>((radiant ? 256 : 128) / (scale * scale)) + 8;
             for (int i = 0; i < needed / 2; ++i) live.show(q);
             CHECK_FALSE(live.state.settled);
             for (int i = needed / 2; i < needed; ++i) live.show(q);
             CHECK(live.state.settled);
+            CHECK(live.state.upscaler == (scale == 1 ? render::Upscaler::none : metalfx && has_metalfx() ? render::Upscaler::metalfx : render::Upscaler::own));
             live.finish();
             const double error = rms(live.last, native);
-            MESSAGE(std::string(radiant ? "radiance" : "fast"), ", scale ", scale, ", values: ", error, " of 255 after ", needed, " pictures");
+            MESSAGE(std::string(radiant ? "radiance" : "fast"), ", scale ", scale, std::string(metalfx ? "" : ", without MetalFX"), ", values: ", error, " of 255 after ", needed, " pictures");
             keep(live.last, std::format("upscale_still_{}_{}", radiant ? "radiance" : "fast", static_cast<int>(scale * 100)));
             // Open (docs/backlog.md): with reflections at half size it ends at 1.00 to 1.02. The limit stays 1 for all; until the cause
             // is found this one case only warns, and must not grow.
@@ -207,12 +220,12 @@ TEST_CASE("a moving view drawn smaller is closer to the native picture than its 
         return draw(scene, camera(40), {Buffer::final}, [&](auto& q) { q.width = kWidth, q.height = kHeight, q.frames = frames, q.ev100 = 14.0f, q.settings.resolution_scale = scale; }).images[0].bytes;
     };
     const auto right = still(1, 256);
-    for (const float scale : {1.0f, 2.0f / 3, 0.5f}) {
-        Live live;
+    for (const auto& [scale, metalfx] : {std::pair{1.0f, true}, std::pair{2.0f / 3, true}, std::pair{2.0f / 3, false}, std::pair{0.5f, true}, std::pair{0.5f, false}}) {
+        Live live{.by = metalfx ? &renderer() : &without_metalfx()};
         for (int i = 0; i <= 40; ++i) live.show({.scene = scene, .camera = camera(i), .ev100 = 14.0f, .settings = {.resolution_scale = scale}});
         live.finish();
         const double moving = rms(live.last, right), single = rms(still(scale, 1), right);
-        MESSAGE("scale ", scale, ", values: ", moving, " of 255, a single frame ", single);
+        MESSAGE("scale ", scale, std::string(metalfx ? "" : ", without MetalFX"), ", values: ", moving, " of 255, a single frame ", single);
         keep(live.last, std::format("upscale_moving_{}", static_cast<int>(scale * 100)));
         CHECK(moving < 0.85 * single);
     }
@@ -262,4 +275,122 @@ TEST_CASE("measure: what depends on the size drawn" * doctest::skip()) {
                 MESSAGE(height, " lines, scale ", scale, ", occlusion ", occlusion, ", sky ", sky, ", values: ", error, " of 255, brighter by ", mean / static_cast<double>(small.bytes.size()) * 4 / 3);
             }
         }
+}
+
+// MetalFX draws what moves and our own accumulation what rests. Neither the way from one to the other nor back may show.
+double largest_patch(const Bytes& a, const Bytes& b) {
+    double most = 0;
+    for (std::size_t y = 0; y + 16 <= kHeight; y += 16)
+        for (std::size_t x = 0; x + 16 <= kWidth; x += 16)
+            for (std::size_t c = 0; c < 3; ++c) {
+                int sum = 0;
+                for (std::size_t j = 0; j < 256; ++j) {
+                    const std::size_t i = ((y + j / 16) * kWidth + x + j % 16) * 4 + c;
+                    sum += int{a[i]} - int{b[i]};
+                }
+                most = std::max(most, std::fabs(sum / 256.0));
+            }
+    return most;
+}
+TEST_CASE("the change between moving and resting shows no more than in the native picture") {
+    for (const bool radiant : {false, true}) {
+        Stage s;
+        if (radiant) room_at_night(s);
+        else benchmark_outdoors(s);
+        const auto scene = s.extract(), same = s.extract(1);  // the same things as another scene count as a change
+        const auto camera = [&](int i) {
+            const float a = 0.6f + static_cast<float>(std::min(i, 30) - 30) * 0.004f;
+            return radiant ? look({0.4f + (a - 0.6f) * 5, 1.6f, 5.6f}, {0, 1.1f, -0.5f}, 48) : look({7.2f * std::sin(a), 1.7f, 7.2f * std::cos(a)}, {0, 0.9f, 0}, 45);
+        };
+        // In the pictures after the last that moved, and after the scene was replaced: how much each differs from the one before.
+        // `patch`: the most that the mean of 16 x 16 pixels changed, which a jump in brightness would show in.
+        struct Steps { double comes = 0, rests = 0, goes = 0, patch = 0; };
+        const auto steps = [&](float scale, render::Renderer& by) {
+            Live live{.by = &by};
+            for (int i = 0; i < 140; ++i)
+                live.show({.scene = i < 100 ? scene : i % 2 == 0 ? same : scene, .camera = camera(i), .ev100 = radiant ? 6.0f : 14.0f, .settings = {.mode = radiant ? render::Mode::radiance : render::Mode::fast, .resolution_scale = scale}});
+            live.finish();
+            Steps out;
+            std::string list;
+            for (int i = 31; i < 140; ++i) {
+                const double step = rms(live.all[static_cast<std::size_t>(i)], live.all[static_cast<std::size_t>(i - 1)]);
+                double& most = i < 60 ? out.comes : i < 100 ? out.rests : out.goes;
+                most = std::max(most, step);
+                out.patch = std::max(out.patch, largest_patch(live.all[static_cast<std::size_t>(i)], live.all[static_cast<std::size_t>(i - 1)]));
+                if (i < 48 || (i >= 98 && i < 106)) list += std::format(" {:.2f}", step);
+            }
+            MESSAGE(std::string(radiant ? "radiance" : "fast"), ", scale ", scale, ", values: ", out.comes, " coming to rest, ", out.rests, " at rest, ", out.goes, " moving again, largest patch ", out.patch, ":", list);
+            return out;
+        };
+        const Steps native = steps(1, renderer());
+        for (const float scale : {2.0f / 3, 0.5f}) {
+            const Steps mixed = steps(scale, renderer()), own = steps(scale, without_metalfx());
+            for (const Steps& s2 : {mixed, own}) {
+                CHECK(s2.comes < 1.1 * native.comes);
+                CHECK(s2.rests < 1.1 * native.rests);
+                CHECK(s2.goes < 1.1 * native.goes);
+                CHECK(s2.patch < 1.2 * native.patch + 0.2);
+            }
+        }
+    }
+}
+
+TEST_CASE("our own upscaler draws while the size changes, until there is a scaler for the last size") {
+    if (!has_metalfx()) return;
+    Stage s;
+    benchmark_outdoors(s);
+    const auto scene = s.extract();
+    const auto by = ok(render::Renderer::create(device(), {.shaders = AETHER_SHADER_DIR}));
+    double slowest = 0;
+    const auto show = [&](std::uint32_t width, bool cut) {
+        const auto begun = std::chrono::steady_clock::now();
+        const auto r = ok(by->live({.scene = scene, .camera = look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45), .width = width, .height = 270, .ev100 = 14.0f, .settings = {.resolution_scale = 0.5f}, .cut = cut, .read_back = true}));
+        slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count());
+        CHECK(r.upscaler_problem.empty());
+        return r.upscaler;
+    };
+    const auto becomes_metalfx = [&](std::uint32_t width) {
+        for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20); std::chrono::steady_clock::now() < end;)
+            if (show(width, false) == render::Upscaler::metalfx) return true;
+        return false;
+    };
+    // A cut waits for it.
+    CHECK(show(480, true) == render::Upscaler::metalfx);
+    slowest = 0;
+    // Too short for each size.
+    for (std::uint32_t width = 482; width < 520; width += 2)
+        for (int i = 0; i < 3; ++i) CHECK(show(width, false) == render::Upscaler::own);
+    // Long enough for one to be begun, which is then not wanted any more.
+    for (int i = 0; i < 12; ++i) CHECK(show(600, false) == render::Upscaler::own);
+    CHECK(show(640, false) == render::Upscaler::own);
+    CHECK(becomes_metalfx(640));
+    MESSAGE("slowest picture meanwhile, values: ", slowest, " ms");
+    // A picture of another size in between costs nothing: the scaler is still there.
+    ok(by->render({.scene = scene, .camera = look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45), .width = 200, .height = 100, .frames = 1, .ev100 = 14.0f, .buffers = {Buffer::final}}));
+    CHECK(show(640, false) == render::Upscaler::metalfx);
+    // The renderer may go while one is being made.
+    for (int i = 0; i < 10; ++i) show(700, false);
+    ok(by->finish_live());
+}
+
+TEST_CASE("where MetalFX does not work, our own upscaler draws every picture") {
+    if (!has_metalfx()) return;
+    Stage s;
+    benchmark_outdoors(s);
+    const render::LiveRequest q{.scene = s.extract(), .camera = look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45), .ev100 = 14.0f, .settings = {.resolution_scale = 0.5f}};
+    for (const int works : {0, 5}) {  // so many pictures, before it breaks
+        const auto by = ok(render::Renderer::create(device(), {.shaders = AETHER_SHADER_DIR}));
+        Live live{.by = by.get()};
+        for (int i = 0; i < works; ++i) live.show(q);
+        CHECK(live.state.upscaler == (works == 0 ? render::Upscaler::none : render::Upscaler::metalfx));
+        {
+            const BrokenMetalFX broken;
+            for (int i = 0; i < 3; ++i) live.show(q);
+        }
+        for (int i = 0; i < 3; ++i) live.show(q);  // and not again
+        CHECK(live.state.upscaler == render::Upscaler::own);
+        CHECK(live.state.upscaler_problem.find("broken for a test") != std::string::npos);
+        live.finish();
+        CHECK(live.all.size() == static_cast<std::size_t>(works) + 6);
+    }
 }

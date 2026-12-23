@@ -144,6 +144,8 @@ struct Viewer::Impl {
     bool cut = true;
 
     render::LiveScene::View shown;  // what the last picture was drawn from
+    render::Upscaler upscaler{};       // of the last picture
+    std::string upscaler_problem;
     bool settled = false, stale = true;
     bool idle = false;
     std::string problem;
@@ -350,6 +352,8 @@ struct Viewer::Impl {
         }
         problem.clear();
         settled = drawn->settled;
+        upscaler = drawn->upscaler;
+        upscaler_problem = drawn->upscaler_problem;
         ++presents;
         Drawn mark{.present = presents, .begun = begun, .waited = begun - asked, .cpu = Window::now() - begun, .refreshes = even.refreshes(), .input = std::exchange(input, std::nullopt)};
         if (edit > 0) mark.edit = edit;
@@ -371,6 +375,7 @@ struct Viewer::Impl {
                     r->result.first_revision = now.scene->revision;
                     r->result.shadows = drawn->shadows;
                     r->result.settings = now.settings;
+                    r->result.upscaler = drawn->upscaler;
                 } else if (!(now.settings == (r->result.switches.empty() ? r->result.settings : r->result.switches.back().settings))) {
                     r->result.switches.push_back({begun - *r->start, now.settings, drawn->shadows});
                 }
@@ -585,7 +590,7 @@ struct Viewer::Impl {
     }
     void publish() {
         Status s{.pixels = {chain.width, chain.height}, .display = window->display(), .visible = window->visible(), .focused = window->focused(), .fullscreen = window->fullscreen(),
-                 .idle = idle && !(window->visible() && wanted()), .flying = flying, .camera = camera, .settings = shown.settings, .pictures = presents, .not_shown = not_shown_, .max_fps = max_fps,
+                 .idle = idle && !(window->visible() && wanted()), .flying = flying, .camera = camera, .settings = shown.settings, .upscaler = upscaler, .upscaler_problem = upscaler_problem, .pictures = presents, .not_shown = not_shown_, .max_fps = max_fps,
                  .even_pace = desc.even_pace, .refreshes = even.refreshes(), .limit = limit()};
         if (first_picture_ > 0) s.first_picture = first_picture_;
         std::vector<double> times, ms;

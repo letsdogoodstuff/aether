@@ -15,6 +15,7 @@
 #include "blocks.h"
 #include "aether/asset_gpu/asset_gpu.h"
 #include "lens.h"
+#include "metalfx.h"
 #include "ray_scene.h"
 #include "reflected.h"
 #include "shadow_views.h"
@@ -44,6 +45,13 @@ struct Rest { std::uint32_t spreads, frames; };  // and after how many frames no
 constexpr Rest kRestOfGi{160, 256}, kRestOfOpenness{64, 128}, kRestOfTheOthers{0, 128};
 // Where fewer pixels are drawn than shown, each gets a new sample only in a `share` of the pictures.
 float least_weight(std::uint32_t n, const Rest& rest, float share) { return n > rest.spreads ? 0.0f : std::min(1.0f / 8, 6.0f / (static_cast<float>(n) * share + 6)); }
+// Pictures that show the same before our own accumulation takes over from MetalFX. Were it fewer, a scene that changes in
+// every second picture would go back and forth between the two. What MetalFX made then counts for some samples.
+constexpr std::uint32_t kRestsAfter = 8;
+constexpr float kMetalFxCounts = 8;
+constexpr std::uint32_t kFades = 4;  // pictures over which it goes back to MetalFX, which is softer
+constexpr std::uint32_t kSteady = 8;  // pictures of one size before a scaler is made for it
+constexpr std::uint32_t kWarms = 16;  // pictures that MetalFX gathers unseen if it joins a view that is already shown
 // EV100 that metering may choose. Below the light of a dim room (about 70 lux) it follows only in part, so that
 // night looks darker than day: a lamplit street by about a stop, moonlight by two and a half, and starlight is black.
 constexpr float kDarkest = -6, kBrightest = 18, kEvening = 4, kFollowsNight = 0.7f, kLampStops = 3;
@@ -96,6 +104,7 @@ std::string_view to_string(Shadows s) {
     constexpr std::array<std::string_view, 4> kNames{"auto", "off", "maps", "rays"};
     return kNames[static_cast<std::size_t>(s)];
 }
+std::string_view to_string(Upscaler u) { return u == Upscaler::metalfx ? "metalfx" : u == Upscaler::own ? "own" : "none"; }
 std::string_view to_string(ToneCurve c) { return c == ToneCurve::linear ? "linear" : "filmic"; }
 
 // How many stops darker than by day a grey card is meant to look at what automatic exposure chose.
@@ -201,7 +210,8 @@ struct Renderer::Impl {
         std::map<Buffer, Target> inspected;
     } targets;
 
-    explicit Impl(Device& d) : device(d) {}
+    explicit Impl(Device& d) : device(d), metalfx(d) {}
+    MetalFx metalfx;
 
     // ---- creation
 
@@ -821,7 +831,8 @@ struct Renderer::Impl {
         AETHER_TRY(distances, make_target("distances", Format::r32_float, across, down, computed));
         targets.distances = std::move(distances);
         occlusion_known = false;
-        AETHER_CHECK(make(targets.sum, "frame average", Format::rgba32_float, computed));
+        // Drawn smaller, it is only ever one frame, in a format that MetalFX takes.
+        AETHER_CHECK(make(targets.sum, "frame average", size == shown ? Format::rgba32_float : Format::rgba16_float, computed));
         AETHER_TRY(display, make_target("display", Format::rgba8_unorm, shown.width, shown.height, computed));
         targets.display = std::move(display);
         AETHER_TRY(grid, make_target("brightness grid", Format::rg32_float, kGridWidth, kGridHeight, computed));
@@ -1008,7 +1019,7 @@ struct Renderer::Impl {
             t.sum.to(list, Use::compute_write);
             dispatch(list, combine, blocks::Combine{.frame = frame, .sky = sky, .air = air, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor,
                                                     .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read,
-                                                    .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read, .average = average ? 1u : 0u}, gx, gy);
+                                                    .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read, .average = average ? 1u : 0u, .half_floats = scaled() ? 1u : 0u}, gx, gy);
             t.motion.to(list, Use::compute_read);
         }
         return {};
@@ -1105,15 +1116,16 @@ struct Renderer::Impl {
     }
 
     // Adds a picture drawn with fewer pixels than are shown to what `history` gathered, at the size shown.
-    void record_upscale(CommandList& list, const gpu::Frame& frame, Target& history, Target& next, bool has_history, bool still, float rescale, float least) {
+    // `counts`: how many samples a history stands for that does not say so itself. `other`: a picture to mix in, by `toward`.
+    void record_upscale(CommandList& list, const gpu::Frame& frame, Target& history, Target& next, bool has_history, bool still, float rescale, float least, float counts = 0, const Target* other = nullptr, float toward = 0) {
         const Extent s = targets.shown;
         targets.sum.to(list, Use::compute_read);
         if (!has_history) history.to(list, Use::compute_write);  // bound, though not read
         history.to(list, Use::compute_read);
         next.to(list, Use::compute_write);
         dispatch(list, upscale, blocks::Upscale{.drawn = {targets.width, targets.height}, .shown = {s.width, s.height}, .jitter = frame.jitter, .has_history = has_history ? 1u : 0u, .still = still ? 1u : 0u,
-                                                .rescale = rescale, .least = least, .current = targets.sum.read, .depth = targets.depth.read, .motion = targets.motion.read, .surface = targets.surface.read,
-                                                .history = history.read, .clamped = clamped_descriptor, .target = next.write}, (s.width + 7) / 8, (s.height + 7) / 8);
+                                                .rescale = rescale, .least = least, .counts = counts, .toward = other != nullptr ? toward : 0, .current = targets.sum.read, .depth = targets.depth.read, .motion = targets.motion.read, .surface = targets.surface.read,
+                                                .history = history.read, .other = other != nullptr ? other->read : history.read, .clamped = clamped_descriptor, .target = next.write}, (s.width + 7) / 8, (s.height + 7) / 8);
         next.to(list, Use::compute_read);
     }
 
@@ -1250,9 +1262,14 @@ struct Renderer::Impl {
             AETHER_CHECK(take_rt_sky(*seen, sky));
         }
         if (prepared) return *prepared;
-        // Nothing recorded has happened, so nothing may count as ready.
         tables_ready = had_tables;
         sky_ready = old_sky;
+        forget();
+        return fail(prepared.error());
+    }
+
+    // Nothing recorded has happened, so nothing may count as ready.
+    void forget() {
         meshes.clear();
         vertex_capacity = index_capacity = 0;
         scene = described = nullptr;
@@ -1268,7 +1285,6 @@ struct Renderer::Impl {
         sun_maps = {};
         local_maps = {};
         sun_layers = local_layers = 0;
-        return fail(prepared.error());
     }
 
     // The EV100 that metering suggests. Measures one frame, and again if the first guess was so far off that stored values
@@ -1318,6 +1334,11 @@ struct Renderer::Impl {
         std::uint32_t still = 0;
         std::array<Target, 2> history;
         std::size_t latest = 0;
+        UpscalerHandle scaler;    // MetalFX's. It has a history of its own, so it also goes on while something else is shown
+        Target moving;            // what it made
+        bool alone = false;       // that was the last picture
+        std::uint32_t warms = 0;  // pictures until it may be shown
+        std::uint32_t fades = 0;  // pictures until only it is shown
         std::shared_ptr<const RenderScene> scene;  // of the last picture, with its camera, settings and exposure
         RenderCamera camera;
         Settings settings;
@@ -1390,6 +1411,17 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
             t = std::move(made);
         }
     }
+    bool joins = false;
+    if (scaled() && !live.scaler) {
+        // A cut waits for the scaler, so that the same pictures come out every time. Else our own upscaler draws meanwhile.
+        live.scaler = metalfx.scaler(drawn, shown, request.cut ? MetalFx::Need::now : live.number >= kSteady ? MetalFx::Need::soon : MetalFx::Need::if_made);
+        if (live.scaler) {
+            joins = true;
+            if (!anew) live.warms = kWarms;
+            AETHER_TRY(made, make_target("moving picture", Format::rgba16_float, shown.width, shown.height, TextureUsage::sampled | TextureUsage::storage | TextureUsage::attachment));
+            live.moving = std::move(made);
+        }
+    }
     const RenderCamera& now = request.camera;
     const RenderCamera before = anew ? now : live.camera;
     const bool same_view = before.transform == now.transform && before.orthographic == now.orthographic && before.fov_y == now.fov_y &&
@@ -1430,7 +1462,26 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     const std::uint32_t gx = (request.width + 7) / 8, gy = (request.height + 7) / 8;
     Target &history = live.history[live.latest], &next = live.history[1 - live.latest];
     const float least = still ? least_weight(live.still + 1, rest, share()) : 0.0f;
-    if (scaled()) {
+    Target* picture = &next;
+    if (live.scaler) {
+        const auto pass = list.pass("upscale");
+        for (Target* t : {&targets.sum, &targets.depth, &targets.motion}) t->to(list, Use::compute_read);
+        live.moving.to(list, Use::compute_write);
+        list.upscale(live.scaler, {.color = targets.sum.texture, .depth = targets.depth.texture, .motion = targets.motion.texture, .output = live.moving.texture, .jitter = frame.jitter, .reset = joins});
+        live.moving.to(list, Use::compute_read);
+        const float rescale = exposure / live.stored_exposure;
+        if (live.warms > 0 || (still && live.still + 1 >= kRestsAfter)) {
+            if (live.alone) record_upscale(list, frame, live.moving, next, true, still, 1, least, kMetalFxCounts);
+            else record_upscale(list, frame, history, next, true, still, rescale, least);
+            live.warms -= std::min(live.warms, 1u);
+            live.fades = kFades;
+        } else if (live.fades > 1) {
+            record_upscale(list, frame, history, next, true, still, rescale, least, 0, &live.moving, 1 / static_cast<float>(live.fades--));
+        } else {
+            picture = &live.moving;
+        }
+        live.alone = picture == &live.moving;
+    } else if (scaled()) {
         const auto pass = list.pass("upscale");
         record_upscale(list, frame, history, next, !anew, still, exposure / live.stored_exposure, least);
     } else {
@@ -1444,8 +1495,8 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
                                                   .clamped = clamped_descriptor, .target = next.write}, gx, gy);
         next.to(list, Use::compute_read);
     }
-    record_measure(list, next, shown, exposure);
-    record_display(list, request.settings, next, exposure, compensation - (request.ev100 ? 0 : night(*live.ev100)));
+    record_measure(list, *picture, shown, exposure);
+    record_display(list, request.settings, *picture, exposure, compensation - (request.ev100 ? 0 : night(*live.ev100)));
     if (back) {
         const auto pass = list.pass("window");
         targets.display.to(list, Use::fragment_read);
@@ -1473,7 +1524,18 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
             pending.picture = *unused;
         }
     }
-    AETHER_TRY(submission, device.submit(std::move(list)));
+    auto submitted = device.submit(std::move(list));
+    if (!submitted && live.scaler) {
+        // Whatever MetalFX has, it would have it again: the picture is drawn once more, without it.
+        metalfx.give_up(submitted.error().empty() ? "it failed" : submitted.error().front().message);
+        while (!live.running.empty()) AETHER_CHECK(collect(out));
+        forget();
+        AETHER_TRY(again, draw_live(request, onto));
+        again.pictures.insert(again.pictures.begin(), std::make_move_iterator(out.pictures.begin()), std::make_move_iterator(out.pictures.end()));
+        again.gpu_ms.insert(again.gpu_ms.begin(), out.gpu_ms.begin(), out.gpu_ms.end());
+        return again;
+    }
+    AETHER_TRY(submission, std::move(submitted));
     pending.done = submission;
     live.running.push_back(std::move(pending));
     if (onto) AETHER_CHECK(device.present(*onto));
@@ -1491,6 +1553,8 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     live.settings = request.settings;
     out.number = live.number++;
     out.still = live.still;
+    out.upscaler = !scaled() ? Upscaler::none : live.scaler && live.warms == 0 ? Upscaler::metalfx : Upscaler::own;
+    if (scaled()) out.upscaler_problem = metalfx.problem();
     out.settled = static_cast<float>(live.still) * share() >= static_cast<float>(rest.frames) && !loading() && (request.ev100 || !live.measured || std::fabs(*live.measured - *live.ev100) < 0.01f);  // not measured: all is black, and the exposure stays
     return out;
 }
@@ -1520,6 +1584,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
             AETHER_TRY(made, make_target("frame average, as shown", Format::rgba32_float, shown.width, shown.height, TextureUsage::sampled | TextureUsage::storage));
             t = std::move(made);
         }
+    out.upscaler = scaled() ? Upscaler::own : Upscaler::none;
     AETHER_TRY(preparation, prepare(request.scene, request.camera, drawn.width, drawn.height, way, false));
     const RenderScene& s = *scene;
     out.instances = static_cast<std::uint32_t>(s.instances.size());
@@ -1705,6 +1770,7 @@ Renderer::~Renderer() { (void)impl_->device.wait_idle(); }
 
 Result<std::unique_ptr<Renderer>> Renderer::create(rhi::Device& device, const RendererDesc& desc) {
     auto impl = std::make_unique<Impl>(device);
+    impl->metalfx.allow(desc.metalfx);
     impl->shaders = desc.shaders;
     AETHER_CHECK(impl->create());
     return std::unique_ptr<Renderer>(new Renderer(std::move(impl)));

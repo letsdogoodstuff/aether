@@ -29,6 +29,7 @@ Json describe(const window::Status& s) {
     Json out = Json::make_object();
     out.set("mode", render::to_string(s.settings.mode));
     set_sizes(out, s.settings, s.pixels.width, s.pixels.height);
+    out.set("upscaler", render::to_string(s.upscaler));
     out.set("display", describe(s.display)).set("visible", s.visible).set("focused", s.focused).set("fullscreen", s.fullscreen);
     Json pacing(Json::Object{{"even_pace", s.even_pace}, {"limited_by", window::to_string(s.limit)}, {"refreshes_per_picture", s.refreshes}});
     if (s.needed_ms > 0) pacing.set("needed_ms", s.needed_ms).set("possible_fps", 1000 / s.needed_ms);
@@ -39,6 +40,7 @@ Json describe(const window::Status& s) {
     if (s.input_ms) out.set("input_ms", *s.input_ms);
     if (s.edit_ms) out.set("edit_ms", *s.edit_ms);
     if (!s.problem.empty()) out.set("problem", s.problem);
+    if (!s.upscaler_problem.empty()) out.set("upscaler_problem", s.upscaler_problem);
     return out;
 }
 
@@ -241,7 +243,7 @@ Result<Reply> window_record(Call& call) {
             out.set("how", path.empty() ? "the window's own pictures, measured but not recorded" : "the window's own pictures, captured in real time").set("realtime", true);
             out.set("mode", render::to_string(rec.settings.mode)).set("indirect_light", indirect_light(rec.settings));
             set_sizes(out, rec.settings, rec.pixels.width, rec.pixels.height);
-            out.set("display", describe(rec.display)).set("fullscreen", rec.fullscreen).set("pacing", pacing(rec));
+            out.set("upscaler", render::to_string(rec.upscaler)).set("display", describe(rec.display)).set("fullscreen", rec.fullscreen).set("pacing", pacing(rec));
             out.set("pictures", rec.pictures).set("measured", measured(rec));
             Json settings = to_json(rec.settings);
             settings.set("shadows", render::to_string(rec.shadows));
@@ -288,7 +290,7 @@ void Engine::set_window(window::Control* window) { impl_->window = window; }
 
 void register_window_commands(Registry& registry) {
     using namespace shape;
-    const auto status = object({{"mode", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"output_size", array(integer(""), "Pixels of the window")}, {"display", map("Name, refresh rate, scale, HDR headroom")},
+    const auto status = object({{"mode", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, own, or metalfx: Apple's while something moves, and our own accumulation at rest")}, {"output_size", array(integer(""), "Pixels of the window")}, {"display", map("Name, refresh rate, scale, HDR headroom")},
                                 {"visible", boolean("false: hidden, minimised or covered; nothing is drawn then")}, {"focused", boolean("Has the keyboard")}, {"fullscreen", boolean("")}, {"max_fps", integer("As asked for; 0: as fast as the display")},
                                 {"pacing", map("even_pace (as asked for), limited_by (none, max_fps or even_pace: what holds the rate back), refreshes_per_picture, needed_ms (for a picture on the CPU or the GPU, whichever took longer), possible_fps (what that would allow; a GPU that is held back clocks down, so without it there may be more)")}, {"idle", boolean("Nothing changes, so nothing is drawn")},
                                 {"pictures", integer("Drawn since the start")}, {"not_shown", integer("Of those, dropped by the system")}, {"fps", number("During the last second in which it drew")}, {"frame_ms", map("")}, {"gpu_ms", number("")},
@@ -307,7 +309,7 @@ void register_window_commands(Registry& registry) {
                        .args = object({{"camera", string("ID or /path of an entity with a Camera")}, {"view", view_shape()}, {"video", boolean("false: only measure, and write the result file. Default true")},
                                        {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)}}),
                        .result = object({{"path", string("The video")}, {"record", string("File with this result")}, {"how", string("")}, {"realtime", boolean("")}, {"mode", string("")}, {"indirect_light", string("")},
-                                         {"internal_size", array(integer(""), "Pixels rendered")}, {"output_size", array(integer(""), "")}, {"display", map("")}, {"fullscreen", boolean("")}, {"pacing", map("even_pace and max_fps as asked for, pictures_held_back, and refreshes_per_picture from when on")}, {"pictures", integer("In the video, or measured")},
+                                         {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, own, or metalfx: Apple's while something moves, and our own accumulation at rest")}, {"output_size", array(integer(""), "")}, {"display", map("")}, {"fullscreen", boolean("")}, {"pacing", map("even_pace and max_fps as asked for, pictures_held_back, and refreshes_per_picture from when on")}, {"pictures", integer("In the video, or measured")},
                                          {"measured", map("fps, low_1_percent_fps (the rate during the slowest hundredth of the frames), frame_ms (between two pictures on the display, in whole refreshes), needed_ms (for one picture, on the CPU or the GPU, whichever took longer), possible_fps (what the median of that would allow), cpu_ms, gpu_ms, encode_ms, input_ms, pictures_by_refreshes (how many stayed for one, two, ... refreshes of the display), pictures lost, and what they are timed by")},
                                          {"settings", map("As used, at the start")}, {"settings_changes", array(map("seconds, settings"), "If they were changed meanwhile")}, {"samples_per_picture", any("")}, {"scene_revision", map("")}, {"view", map("At the start")}, {"ev100", map("")}, {"gpu", string("")}}),
                        .handler = &window_record};

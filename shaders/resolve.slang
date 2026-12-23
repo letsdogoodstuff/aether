@@ -20,7 +20,7 @@ struct Combine
     RWTexture2D<float4> sum;  // the average of the frames so far
     Texture2DArray<float4> air_light;  // see air.slang
     uint average;             // else only this frame
-    uint pad;
+    uint half_floats;         // are in sum: fewer pixels are drawn than shown
 }
 ParameterBlock<Combine> combine_params;
 
@@ -55,6 +55,7 @@ void combine(uint3 id : SV_DispatchThreadID)
         float4 now = mul(float4(d, 0), frame.clip_from_world_still), before = mul(float4(d, 0), frame.previous_clip_from_world);
         combine_params.motion[pixel] = before.w > 1e-6 && now.w > 1e-6 ? (before.xy / before.w - now.xy / now.w) * float2(0.5, -0.5) * float2(frame.size) : float2(0);
     }
+    if (combine_params.half_floats != 0) color = min(color, 65000);
     if (combine_params.average != 0 && frame.index > 0) color = lerp(combine_params.sum[pixel].rgb, color, 1.0 / (frame.index + 1));
     combine_params.sum[pixel] = float4(color, 1);
 }

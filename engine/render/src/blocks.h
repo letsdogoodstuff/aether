@@ -151,12 +151,12 @@ struct Combine {
     gpu::Sky sky{};
     gpu::Air air{};
     Descriptor state{}, panorama{}, clamped{}, depth{}, direct{}, indirect{}, emissive{}, motion{}, sum{}, air_light{};
-    std::uint32_t average = 1, pad = 0;
+    std::uint32_t average = 1, half_floats = 0;
     std::uint64_t end_padding = 0;
     using Self = Combine;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(air), F(state), F(panorama), F(clamped), F(depth), F(direct), F(indirect), F(emissive),
-                                                  F(motion), F(sum), F(air_light), F(average), F(pad)});
+                                                  F(motion), F(sum), F(air_light), F(average), F(half_floats)});
     }
 };
 
@@ -176,11 +176,11 @@ struct Upscale {
     gpu::uint2 drawn{}, shown{};
     gpu::float2 jitter{};
     std::uint32_t has_history = 0, still = 0;
-    float rescale = 1, least = 0;
-    Descriptor current{}, depth{}, motion{}, surface{}, history{}, clamped{}, target{};
+    float rescale = 1, least = 0, counts = 0, toward = 0;
+    Descriptor current{}, depth{}, motion{}, surface{}, history{}, other{}, clamped{}, target{};
     using Self = Upscale;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(drawn), F(shown), F(jitter), F(has_history), F(still), F(rescale), F(least), F(current), F(depth), F(motion), F(surface), F(history), F(clamped), F(target)});
+        return rhi::check_block(b, sizeof(Self), {F(drawn), F(shown), F(jitter), F(has_history), F(still), F(rescale), F(least), F(counts), F(toward), F(current), F(depth), F(motion), F(surface), F(history), F(other), F(clamped), F(target)});
     }
 };
 

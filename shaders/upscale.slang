@@ -12,11 +12,14 @@ struct Params
     uint still;      // nothing moved: a pixel is the plain mean of the samples in it, as when drawn at full size
     float rescale;   // of the history, whose exposure may differ
     float least;     // weight of a new sample while still, as in temporal.slang
+    float counts;    // how many samples a history without a count stands for, or 0
+    float toward;    // the share of `other` in the result
     Texture2D<float4> current;
     Texture2D<float> depth;
     Texture2D<float2> motion;   // in drawn pixels
     Texture2D<float2> surface;  // roughness, metallic
     Texture2D<float4> history;  // alpha: how many samples are in it
+    Texture2D<float4> other;    // made by another upscaler
     SamplerState clamped;
     WTexture2D<float4> target;
 }
@@ -52,27 +55,25 @@ float3 sharp(float2 p)
     return max(sum.rgb / sum.a, 0);
 }
 
-[shader("compute")][numthreads(8, 8, 1)]
-void upscale(uint3 id : SV_DispatchThreadID)
+float4 gathered(uint2 id)
 {
-    if (any(id.xy >= params.shown)) return;
     int2 last = int2(params.drawn) - 1;
     float2 ratio = float2(params.drawn) / float2(params.shown);
-    float2 centre = (float2(id.xy) + 0.5) * ratio - params.jitter;  // on the grid of samples, which lie at 0.5, 1.5, ...
+    float2 centre = (float2(id) + 0.5) * ratio - params.jitter;  // on the grid of samples, which lie at 0.5, 1.5, ...
     int2 pixel = clamp(int2(floor(centre)), 0, last);  // the nearest
     if (params.still != 0 && params.has_history != 0)
     {
-        float4 before = params.history.Load(int3(id.xy, 0));
+        float4 before = params.history.Load(int3(id, 0));
         before.rgb *= params.rescale;
+        if (params.counts > 0) before.a = params.counts;
         // A sample counts for the one pixel that it lies in.
         float2 lies = (float2(pixel) + 0.5 + params.jitter) / ratio;
-        if (all(uint2(lies) == id.xy))
+        if (all(uint2(lies) == id))
         {
             float share = max(1 / (before.a + 1), params.least);
             before = float4(lerp(before.rgb, params.current.Load(int3(pixel, 0)).rgb, share), min(1 / share, 4096));
         }
-        params.target.Store(id.xy, before);
-        return;
+        return before;
     }
     float3 mean = 0, square = 0, sum = 0;
     float weight = 0, nearest = -1;
@@ -93,12 +94,9 @@ void upscale(uint3 id : SV_DispatchThreadID)
         }
     float3 color = sum / max(weight, 1e-6);
     weight = clamp(weight, 0.02, 1);
-    float2 from = float2(id.xy) + 0.5 + params.motion.Load(int3(found, 0)) / ratio;
+    float2 from = float2(id) + 0.5 + params.motion.Load(int3(found, 0)) / ratio;
     if (params.has_history == 0 || any(from < 0) || any(from > float2(params.shown)))
-    {
-        params.target.Store(id.xy, float4(unpack(color), params.still != 0 ? kGuess : weight));
-        return;
-    }
+        return float4(unpack(color), params.still != 0 ? kGuess : weight);
     float3 history = pack(sharp(from) * params.rescale);
     float3 extent = sqrt(max(square - mean * mean, 0)) * kBounds + 1e-5;
     float3 off = abs(history - mean) / extent;
@@ -109,5 +107,14 @@ void upscale(uint3 id : SV_DispatchThreadID)
     float longest = lerp(kLongest, kLongestMirror, mirror);
     float count = min(params.history.Load(int3(clamp(int2(from), 0, int2(params.shown) - 1), 0)).a, longest);
     if (outside > 1) count = min(count, max(longest / outside, 4));
-    params.target.Store(id.xy, float4(unpack(lerp(history, color, weight / (count + weight))), count + weight));
+    return float4(unpack(lerp(history, color, weight / (count + weight))), count + weight);
+}
+
+[shader("compute")][numthreads(8, 8, 1)]
+void upscale(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= params.shown)) return;
+    float4 color = gathered(id.xy);
+    if (params.toward > 0) color.rgb = lerp(color.rgb, params.other.Load(int3(id.xy, 0)).rgb, params.toward);
+    params.target.Store(id.xy, color);
 }

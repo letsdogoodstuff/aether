@@ -75,6 +75,11 @@ struct Extent {
 };
 Extent drawn_size(const Settings& settings, Extent output);
 
+// What makes up for pixels that were not drawn. metalfx: Apple's, while something moves, and our own accumulation at rest,
+// where every sample goes to the pixel that it lies in. own: ours for both, where there is no MetalFX.
+enum class Upscaler : std::uint8_t { none, own, metalfx };
+std::string_view to_string(Upscaler upscaler);
+
 // Automatic exposure `seconds` later, on its way from `ev100` to what metering suggests. Like eyes it gets used to more
 // light (4 stops per second) sooner than to less (2), and comes to rest gently.
 float adapted_ev100(float ev100, float metered, float seconds);
@@ -124,6 +129,7 @@ struct RenderResult {
     std::uint32_t lights = 0, lights_dropped = 0;
     Shadows shadows{};  // as used, never automatic
     bool sky_visibility = false;  // whether the sky ambient knew about walls
+    Upscaler upscaler{};          // as used: ours, if any, since the view stands still
     std::uint32_t shadow_views = 0, local_shadow_size = 0;  // maps in use, and the size of those of local lights
     std::vector<std::string> warnings;
 };
@@ -149,6 +155,8 @@ struct LiveResult {
     std::uint64_t number = 0;
     std::uint32_t still = 0;     // pictures since anything moved; what is gathered over them converges
     bool settled = false;        // drawing the same again would show no difference
+    Upscaler upscaler{};         // as used
+    std::string upscaler_problem;  // why there is no MetalFX, though the system has it
     float ev100 = 0;
     Shadows shadows{};
     bool sky_visibility = false;
@@ -158,6 +166,7 @@ struct LiveResult {
 
 struct RendererDesc {
     std::filesystem::path shaders;  // directory with the compiled packages
+    bool metalfx = true;            // where the system has it
 };
 
 // Records and runs whole frames, in either mode. Use from one thread, which may block on the GPU.

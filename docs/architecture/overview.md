@@ -120,9 +120,30 @@ record states `internal_size` and `output_size`.
 - Known limit: ambient occlusion in Fast looks through whole pixels, so its reach depends on the drawn size. At 1080 lines the
   still picture differs from the native one by 0.33 of 255 (RMS) at 2/3 of the size and 0.60 at half, against 0.18 and 0.27
   without it.
+- What moves is upscaled by MetalFX, what rests by our own accumulation, and every record names the `upscaler`: `metalfx`, `own`
+  or `none`. Captures only use ours. Where there is no MetalFX, ours does both.
 - `shaders/upscale.slang` gathers the pictures at the output's size: each drawn pixel is one sample, somewhere between the pixels
   shown, at another place in every picture. At rest a sample counts for the one pixel that it lies in, so the picture converges
   to the native one; it needs 1 / scale² times as many pictures for it, and so long the window goes on drawing.
+- Ours takes over with the 8th picture that shows the same, starting from MetalFX's, and gives way over 4 pictures when something
+  moves. `upscale_test.cpp` holds the largest step from one picture to the next to at most 1.1 times native's.
+- MetalFX has a scaler for each size, and making one takes 0.1 to 0.35 s. While a window changes its size ours draws, and the
+  scaler is made on another thread (`metalfx.h`). After a cut the first picture waits for it, so whoever needs the same pictures
+  every time begins with a cut. If MetalFX fails, ours goes on, and `window.status` and `render.settings` say why.
+- Why both: camera and objects in motion, Radiance, 1280x720 to 1920x1080, error against supersampled pictures (RMS of 255):
+
+  | | native | MetalFX | ours |
+  |---|---|---|---|
+  | thin lines | 3.46 | 3.63 | 5.30 |
+  | leaves | 5.57 | 6.13 | 7.91 |
+  | fast object | 2.90 | 4.28 | 5.49 |
+  | small glossy things | 2.13 | 2.70 | 2.78 |
+  | outdoors, camera turning | 1.41 | 2.08 | 2.05 |
+  | lit room, camera turning | 1.07 | 1.44 | 1.28 |
+  | glowing edges | 2.96 | 6.15 | 4.81 |
+
+- Known limits in motion: glowing edges have twice the error of native; very fine shadow lines break into false dashes.
+  From 1600x900 MetalFX takes 2.0 ms, from 1280x720 1.8 ms and ours 1.0 ms from either, so 1600x900 saves little.
 - In captures, `final` and `hdr` have the output's size and all other buffers the drawn one.
 - New passes take their size from `targets.width` and `height` or `frame.size`, never from the request.
 

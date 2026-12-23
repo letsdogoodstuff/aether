@@ -120,6 +120,11 @@ struct Video {
             return fail(Error{.code = ErrorCode::timeout, .message = "the video ran out of time", .hint = "Raise timeout_ms, or ask for less", .retryable = true});
         return {};
     }
+    void draws_with(const render::LiveResult& drawn) {
+        result.set("upscaler", render::to_string(drawn.upscaler));
+        if (!drawn.upscaler_problem.empty() && std::exchange(upscaler_problem, drawn.upscaler_problem).empty()) upscaler_warning(drawn.upscaler_problem, warnings);
+    }
+    std::string upscaler_problem;
 };
 
 double percentile(std::vector<double> v, double share) {
@@ -165,6 +170,7 @@ Result<void> record(Video& v, render::Renderer& renderer, const std::atomic<bool
         if (!drawn) return fail(std::move(drawn.error()));
         shadows = drawn->shadows;
         v.sky_visibility = drawn->sky_visibility;
+        v.draws_with(*drawn);
         ev.push_back(drawn->ev100);
         if (!times.empty()) gpu.insert(gpu.end(), drawn->gpu_ms.begin(), drawn->gpu_ms.end());
         return take(*drawn);
@@ -251,6 +257,7 @@ Result<void> render_offline(Video& v, render::Renderer& renderer, const std::ato
         ev.push_back(drawn->ev100);
         shadows = drawn->shadows;
         v.sky_visibility = drawn->sky_visibility;
+        v.result.set("upscaler", render::to_string(drawn->upscaler));
         const auto numbers = render::statistics(drawn->images[1]);
         bad += numbers.nan_count + numbers.infinite_count;
         const render::Image& image = drawn->images[0];
@@ -385,7 +392,7 @@ void register_video_commands(Registry& registry) {
                          {"world", one_of({"authored", "running"}, "running: the simulation, as it goes on. Default authored")},
                          {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)}}),
          .result = object({{"path", string("The video, or the folder of images")}, {"record", string("File with this result")}, {"how", string("Whether in real time")}, {"realtime", boolean("")},
-                           {"mode", string("")}, {"indirect_light", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"output_size", array(integer(""), "")},
+                           {"mode", string("")}, {"indirect_light", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, own, or metalfx: Apple's while something moves, and our own accumulation at rest")}, {"output_size", array(integer(""), "")},
                            {"fps", number("As asked for")}, {"measured", map("In real time: fps reached, missed pictures, times per frame, GPU and encoder")}, {"offline", map("")}, {"pictures", integer("")},
                            {"samples_per_picture", any("")}, {"seconds", number("")}, {"settings", map("As used")}, {"world", string("")}, {"scene_revision", integer("")}, {"view", map("At the start")},
                            {"exposure", string("")}, {"ev100", map("")}, {"nan_pixels", integer("Only with realtime=false; pictures in real time are not checked")}, {"gpu", string("")}}),

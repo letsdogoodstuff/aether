@@ -7,18 +7,41 @@
 #include <cstring>
 
 #include "aether/platform/files.h"
+#include "validation_layer.h"
 
 namespace test {
 namespace {
 struct Context {
+    Context() { complete_validation_layer(); }  // after the device, which loads that layer
     Logger logger;
     rhi::Device device = ok(rhi::Device::create({.logger = &logger, .label = "render tests"}));
     std::unique_ptr<render::Renderer> renderer = ok(render::Renderer::create(device, {.shaders = AETHER_SHADER_DIR}));
 };
+Context* made = nullptr;
 Context& context() {
     static Context c;
+    made = &c;
     return c;
 }
+// A static object goes too late for a renderer that has used MetalFX (docs/architecture/rhi.md).
+struct End : doctest::IReporter {
+    explicit End(const doctest::ContextOptions&) {}
+    void test_run_end(const doctest::TestRunStats&) override {
+        if (made != nullptr) made->renderer.reset();
+    }
+    void report_query(const doctest::QueryData&) override {}
+    void test_run_start() override {}
+    void test_case_start(const doctest::TestCaseData&) override {}
+    void test_case_reenter(const doctest::TestCaseData&) override {}
+    void test_case_end(const doctest::CurrentTestCaseStats&) override {}
+    void test_case_exception(const doctest::TestCaseException&) override {}
+    void subcase_start(const doctest::SubcaseSignature&) override {}
+    void subcase_end() override {}
+    void log_assert(const doctest::AssertData&) override {}
+    void log_message(const doctest::MessageData&) override {}
+    void test_case_skipped(const doctest::TestCaseData&) override {}
+};
+REGISTER_LISTENER("end", 1, End);
 Vec3 minus(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 Vec3 unit(Vec3 a) {

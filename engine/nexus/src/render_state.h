@@ -54,6 +54,8 @@ Json warning(std::string_view code, std::string message);
 Json to_json(const render::Settings& s);
 // internal_size and output_size, of a picture of this size
 void set_sizes(Json& out, const render::Settings& s, std::uint32_t width, std::uint32_t height);
+// Adds that our own upscaler stands in for MetalFX, if there is a `problem` with it.
+void upscaler_warning(const std::string& problem, Json::Array& out);
 Shape settings_shape(std::string doc);
 Shape view_shape();
 Shape point_shape(std::string doc);
