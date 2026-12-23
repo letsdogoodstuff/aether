@@ -227,6 +227,11 @@ when recorded, 1 % low 22.2, GPU median 25.4 ms; fast mode 53.0 FPS, GPU 13.9 ms
 lamps that throw shadows (direct light 7.3 ms); grain round the torches while the camera moves; figures that move; flames and lamps that
 flicker, and embers; fog in a bounded volume; a colour variation per copy of a mesh (106 objects use one, so walls repeat).
 
+**Next milestone: a small playable piece of the user's game** (decided by the lead, 2026-12-23, after the user asked what a real game gets
+out of an engine). Its vault, in a project outside the engine: walk a knight around, a door that opens, skeletons that move, torches that
+flicker, in radiance mode with a switch to fast. Needs: physics, scripts, skinned animation, input. What it lacks is built before 2D and
+large worlds. Accepted when it runs from one command, holds the frame rate measured then, and every step was made through the command API.
+
 **Test of the goal "made for AI"** (after scripts and animation): an AI that has never seen this repository gets the engine's MCP server
 and one order, to build a small dungeon game. What it gets stuck on is the next list of work.
 
