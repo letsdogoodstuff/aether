@@ -60,9 +60,9 @@ rather too low.
 | fast, even pace off | 99.6, 74.8 fps | 994, 3, 0 | 9.7, 13.3, 14.3 ms | 30.0 ms |
 | fast, even pace on: it fits, so nothing is held back | 99.3, 59.9 fps | 988, 6, 0 | 9.7, 13.4, 14.0 ms | 30.0 ms |
 
-About 2 to 3% of the pictures held back still come one refresh late, and the next one makes up for it. Many of them are a second
-apart, in both modes. They take the GPU longer, not the CPU. The window's title is not the cause: without any change of it, 11 of
-364 were late. What is, is not known.
+About 2 to 3% of the pictures held back still come one refresh late, and the next one makes up for it. The cause is other programs'
+work on the GPU: a system trace of 341 pictures shows a terminal window that redraws itself, for up to 6.8 ms each time, during 55
+of the 57 that took more than 2.5 ms longer, and during 56 of the 284 others.
 
 ## How it works
 

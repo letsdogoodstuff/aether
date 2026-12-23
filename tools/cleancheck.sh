@@ -23,31 +23,40 @@ heavy="$repo/tools/heavy.sh"; logs="$folder/build/logs"; mkdir -p "$logs"; faile
 fail() { echo "$1"; failed=1; }
 
 for p in "$@"; do cmake --preset "$p" > "$logs/configure_$p.txt" 2>&1 & done; wait
-for p in "$@"; do
-  begun=$SECONDS
-  if "$heavy" bash -c "s=\$SECONDS; cmake --build --preset $p > '$logs/build_$p.txt' 2>&1; r=\$?; echo \$((SECONDS - s)) > '$logs/seconds_$p.txt'; exit \$r"
-  then echo "$p: built in $(cat "$logs/seconds_$p.txt") s, after $((SECONDS - begun - $(cat "$logs/seconds_$p.txt"))) s of waiting"
+# All builds take one turn at the lock, and none if this very tree was built here before.
+stale=(); for p in "$@"; do [ "$(cat "build/$p/.built_tree" 2>/dev/null)" = "$tree" ] || { stale+=("$p"); rm -f "build/$p/.built_tree"; }; done
+begun=$SECONDS; rm -f "$logs"/built_*.txt
+[ ${#stale[@]} -eq 0 ] || "$heavy" bash -c 'logs=$1; shift; for p in "$@"; do s=$SECONDS; cmake --build --preset "$p" > "$logs/build_$p.txt" 2>&1; echo $? $((SECONDS - s)) > "$logs/built_$p.txt"; done' builds "$logs" "${stale[@]}"
+for p in ${stale[@]+"${stale[@]}"}; do
+  code=none seconds=0; [ -f "$logs/built_$p.txt" ] && read -r code seconds < "$logs/built_$p.txt"
+  if [ "$code" = 0 ]; then echo "$p: built in $seconds s"; echo "$tree" > "build/$p/.built_tree"
   else fail "$p: BUILD FAILED"; grep -E "error:|FAILED|CMake Error" "$logs/build_$p.txt" "$logs/configure_$p.txt" | head -6 | cut -c1-240; fi
 done
+echo "builds done after $((SECONDS - begun)) s, waiting included"
 [ $failed = 0 ] || exit 1
 
 report() {  # name, log
   local line; line=$(grep -E "tests passed|No tests were found" "$2")
   case "$line" in 100%*) echo "$1: $line";; *) fail "$1: ${line:-NO RESULT}"; grep -E "\*\*\*" "$2";; esac
 }
-for p in "$@"; do ctest --preset "$p" -LE gpu -j3 > "$logs/cpu_$p.txt" 2>&1 & done; wait
-for p in "$@"; do report "$p, without GPU" "$logs/cpu_$p.txt"; done
 gpu_presets=(); for p in "$@"; do case "$p" in asan|tsan) ;; *) gpu_presets+=("$p");; esac; done
 # These check how long something takes, so nothing else may use the GPU meanwhile. The others compare results.
 timed='^(rhi\.(sync|raytracing|images|window|chain)|window\.|render\.(live|bridge)|shader\.|reference\.transport)'
-if [ "${GPU:-}" != none ] && [ ${#gpu_presets[@]} -gt 0 ]; then
-  if [ -n "${GPU:-}" ]; then
-    for p in "${gpu_presets[@]}"; do "$heavy" ctest --preset "$p" -L gpu -R "$GPU" -j1 > "$logs/gpu_$p.txt" 2>&1; report "$p, GPU, only $GPU" "$logs/gpu_$p.txt"; done
-  else
-    "$heavy" bash -c 'logs=$1 timed=$2; shift 2; for p in "$@"; do ctest --preset "$p" -L gpu -E "$timed" -j1 > "$logs/gpu_$p.txt" 2>&1 & done; wait' gpu-tests "$logs" "$timed" "${gpu_presets[@]}"
-    for p in "${gpu_presets[@]}"; do report "$p, GPU, results" "$logs/gpu_$p.txt"; done
-    for p in "${gpu_presets[@]}"; do "$heavy" ctest --preset "$p" -L gpu -R "$timed" -j1 > "$logs/timed_$p.txt" 2>&1; report "$p, GPU, timing" "$logs/timed_$p.txt"; done
-  fi
+rm -f "$logs"/cpu_*.txt "$logs"/gpu_*.txt "$logs"/timed_*.txt  # nothing old can pass for a result of this run
+# Waiting for the lock takes longest, so every step queues at once and waits side by side; each still runs alone.
+kind=${GPU:-all}; [ ${#gpu_presets[@]} -gt 0 ] || kind=none
+if [ "$kind" = all ]; then
+  "$heavy" bash -c 'logs=$1 timed=$2; shift 2; for p in "$@"; do ctest --preset "$p" -L gpu -E "$timed" -j1 > "$logs/gpu_$p.txt" 2>&1 & done; wait' gpu-tests "$logs" "$timed" "${gpu_presets[@]}" &
+elif [ "$kind" != none ]; then
+  for p in "${gpu_presets[@]}"; do "$heavy" ctest --preset "$p" -L gpu -R "$GPU" -j1 > "$logs/gpu_$p.txt" 2>&1 & done
+fi
+cpu=(); for p in "$@"; do ctest --preset "$p" -LE gpu -j3 > "$logs/cpu_$p.txt" 2>&1 & cpu+=($!); done; wait "${cpu[@]}"
+for p in "$@"; do report "$p, without GPU" "$logs/cpu_$p.txt"; done
+if [ "$kind" = all ]; then for p in "${gpu_presets[@]}"; do "$heavy" ctest --preset "$p" -L gpu -R "$timed" -j1 > "$logs/timed_$p.txt" 2>&1 & done; fi
+wait
+if [ "$kind" != none ]; then
+  for p in "${gpu_presets[@]}"; do report "$p, GPU, $([ "$kind" = all ] && echo results || echo "only $kind")" "$logs/gpu_$p.txt"; done
+  if [ "$kind" = all ]; then for p in "${gpu_presets[@]}"; do report "$p, GPU, timing" "$logs/timed_$p.txt"; done; fi
 fi
 [ $failed = 0 ] && echo "ALL PASSED: tree $tree in $folder"
 exit $failed
