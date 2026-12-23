@@ -26,6 +26,9 @@ struct Error {
     std::optional<Json> got{};          // offending value, summarised if large
     std::string hint{};
     bool retryable = false;
+    // Structured facts the engine itself built, such as what a conflict found. Written as "got" in
+    // place of it, whole. Never put request input here unbounded: nothing summarises it.
+    std::optional<Json> detail{};
 };
 
 // fail(), add_error() and to_json() bound every text (kMaxErrorText bytes) and summarise `got`, so

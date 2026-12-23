@@ -26,12 +26,14 @@ struct RecoveryImage {
     std::uint64_t next_id = 0;
     std::uint64_t revision = 0;
     std::string scene_path;
+    std::uint64_t scene_hash = 0;
     std::chrono::system_clock::time_point time;
 };
 
 struct RecoveredScene {
     scene::World world;
     std::string scene_path;
+    std::uint64_t scene_hash = 0;
     std::chrono::system_clock::time_point saved_at;
 };
 
@@ -41,6 +43,9 @@ struct RecoveryWrite {
     std::chrono::system_clock::time_point time;
     double write_ms = 0;  // serialise, write and sync, off the world thread
 };
+
+// FNV-1a: tells files apart, against accidents rather than attackers.
+std::uint64_t checksum(std::string_view text);
 
 class RecoveryStore {
 public:

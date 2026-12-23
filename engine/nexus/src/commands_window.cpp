@@ -1,0 +1,228 @@
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <map>
+
+#include "aether/platform/files.h"
+#include "aether/window/control.h"
+#include "render_state.h"
+
+namespace aether::nexus {
+namespace {
+
+using render::RenderCamera;
+using window::Control;
+
+Result<Control*> the_window(const Engine::Impl& engine) {
+    if (engine.window) return engine.window;
+    return fail({.code = ErrorCode::not_found, .message = "this engine has no window", .hint = "Start it with `aether run`, without --headless"});
+}
+
+Json size_of(window::Size s) { return Json(Json::Array{s.width, s.height}); }
+Json describe(const window::Display& d) { return Json(Json::Object{{"name", d.name}, {"hz", d.hz}, {"pixels_per_point", d.scale}, {"hdr_headroom", d.hdr_headroom}}); }
+std::string_view timed_by(bool display) { return display ? "when the display showed each picture" : "when each picture was begun; this display does not report when it shows one"; }
+
+Json describe(const window::Status& s) {
+    const Mat4& t = s.camera.transform;
+    Json out = Json::make_object();
+    out.set("mode", render::to_string(s.settings.mode)).set("internal_size", size_of(s.pixels)).set("output_size", size_of(s.pixels));
+    out.set("display", describe(s.display)).set("visible", s.visible).set("focused", s.focused).set("fullscreen", s.fullscreen);
+    out.set("idle", s.idle).set("pictures", s.pictures).set("not_shown", s.not_shown);
+    out.set("fps", s.pace.fps).set("frame_ms", Json(Json::Object{{"median", s.pace.median_ms}, {"max", s.pace.max_ms}})).set("gpu_ms", s.gpu_ms).set("timed_by", timed_by(s.display_times));
+    out.set("camera", Json(Json::Object{{"follows_scene", !s.flying}, {"position", vector(Vec3{t.m[12], t.m[13], t.m[14]})}, {"direction", vector(Vec3{-t.m[8], -t.m[9], -t.m[10]})}, {"fov_y", s.camera.fov_y}}));
+    if (s.first_picture) out.set("first_picture_ms", *s.first_picture * 1000);
+    if (s.input_ms) out.set("input_ms", *s.input_ms);
+    if (s.edit_ms) out.set("edit_ms", *s.edit_ms);
+    if (!s.problem.empty()) out.set("problem", s.problem);
+    return out;
+}
+
+Reply when_changed(Control* control, window::Change change) {
+    Reply reply;
+    reply.later = [control, change = std::move(change)](std::function<void(Result<Reply>)> done) {
+        control->change(change, [done](Result<window::Status> status) {
+            if (!status) return done(fail(std::move(status.error())));
+            Reply answer;
+            answer.result = describe(*status);
+            done(std::move(answer));
+        });
+    };
+    return reply;
+}
+
+Result<Reply> window_status(Call& call) {
+    auto control = the_window(call.engine);
+    if (!control) return fail(std::move(control.error()));
+    return when_changed(*control, {});
+}
+
+Result<View> asked_view(Call& call, const window::Status& now) {
+    call.engine.publish_live();
+    const auto scene = render_state(call.engine).live->get().scene;
+    if (!scene) return fail(ErrorCode::not_found, "there is no scene");
+    const World& world = call.engine.sim.world ? *call.engine.sim.world : call.engine.authored;
+    return viewpoint(call.args, world, *scene, static_cast<float>(now.pixels.width) / static_cast<float>(std::max(1u, now.pixels.height)));
+}
+
+Result<Reply> window_set(Call& call) {
+    const Json& args = call.args;
+    auto control = the_window(call.engine);
+    if (!control) return fail(std::move(control.error()));
+    window::Change change;
+    const auto width = number_in(args, "width"), height = number_in(args, "height");
+    if (width.has_value() != height.has_value()) return fail(ErrorCode::invalid_value, "give width and height together", width ? "height" : "width");
+    if (width) change.pixels = window::Size{static_cast<std::uint32_t>(*width), static_cast<std::uint32_t>(*height)};
+    if (const Json* v = args.find("fullscreen")) change.fullscreen = *v->as_bool();
+    if (change.pixels && change.fullscreen.value_or(false)) return fail(ErrorCode::invalid_value, "a full screen has the size of its display", "width");
+    if (const auto v = number_in(args, "display")) change.display = static_cast<std::uint32_t>(*v);
+    const bool place = args.find("view") || args.find("camera");
+    if (const Json* v = args.find("follow_scene")) change.scene_camera = *v->as_bool();
+    if (place && change.scene_camera) return fail(ErrorCode::invalid_value, "either follow the scene's camera or go to a view", "follow_scene");
+    if (place) {
+        auto view = asked_view(call, (*control)->status());
+        if (!view) return fail(std::move(view.error()));
+        change.camera = view->camera;
+    }
+    return when_changed(*control, std::move(change));
+}
+
+// How many refreshes of the display each picture stayed: {"1": 5990, "2": 4} is nearly even.
+Json refreshes(const window::Recording& r) {
+    std::map<long, std::uint64_t> count;
+    for (const double ms : r.frame_ms) ++count[std::max(1L, std::lround(ms * r.display.hz / 1000))];
+    Json out = Json::make_object();
+    for (const auto& [n, pictures] : count) out.set(std::to_string(n), pictures);
+    return out;
+}
+
+Json measured(const window::Recording& r) {
+    const auto times = [](const std::vector<double>& ms) {
+        return Json(Json::Object{{"median", window::percentile(ms, 0.5)}, {"p95", window::percentile(ms, 0.95)}, {"max", window::percentile(ms, 1)}});
+    };
+    Json out(Json::Object{{"fps", r.pace.fps}, {"low_1_percent_fps", r.pace.low_1_fps}, {"seconds", r.pace.seconds},
+                          {"frame_ms", Json(Json::Object{{"median", r.pace.median_ms}, {"p95", r.pace.p95_ms}, {"p99", r.pace.p99_ms}, {"max", r.pace.max_ms}})},
+                          {"gpu_ms", times(r.gpu_ms)}, {"not_shown", r.not_shown}, {"not_encoded", r.not_encoded}, {"timed_by", timed_by(r.display_times)}});
+    if (r.display_times && r.display.hz > 0) out.set("pictures_by_refreshes", refreshes(r));
+    if (!r.encode_ms.empty()) out.set("encode_ms", times(r.encode_ms));
+    if (!r.input_ms.empty()) out.set("input_ms", times(r.input_ms));
+    return out;
+}
+
+Result<Reply> window_record(Call& call) {
+    Engine::Impl& engine = call.engine;
+    const Json& args = call.args;
+    auto control = the_window(engine);
+    if (!control) return fail(std::move(control.error()));
+    RenderState& r = render_state(engine);
+    auto name = capture_name(args, r);
+    if (!name) return fail(std::move(name.error()));
+    auto directory = capture_directory(engine);
+    if (!directory) return fail(std::move(directory.error()));
+    std::error_code error;
+    std::filesystem::create_directories(*directory, error);
+    if (error) return fail(ErrorCode::permission_denied, "cannot create " + directory->string() + ": " + error.message());
+
+    const window::Status now = (*control)->status();
+    const Json* const video = args.find("video");
+    const bool film = !video || *video->as_bool();
+    window::RecordDesc desc{.path = film ? *directory / (*name + ".mp4") : std::filesystem::path{}, .fps = now.display.hz > 0 ? now.display.hz : 60};
+    const bool moves = args.find("path") || args.find("orbit");
+    Json view_json = *describe(now).find("camera");
+    Movement movement_;
+    if (moves || args.find("view") || args.find("camera")) {
+        // Without a view of its own the movement starts where the window's camera is.
+        View view{.camera = now.camera, .source = "window", .center = {}};
+        if (args.find("view") || args.find("camera")) {
+            auto asked = asked_view(call, now);
+            if (!asked) return fail(std::move(asked.error()));
+            view = std::move(*asked);
+        }
+        const auto scene = r.live->get().scene;
+        if (!scene) return fail(ErrorCode::not_found, "there is no scene");
+        auto path = movement(args, view, *scene);
+        if (!path) return fail(std::move(path.error()));
+        movement_ = std::move(*path);
+        desc.seconds = movement_.seconds(args);
+        view_json = describe(view);
+        const std::optional<EntityId> follow = view.source == "camera" ? std::optional(view.camera.entity) : std::nullopt;
+        desc.camera = [movement_, view, follow, seconds = desc.seconds](double t, const render::RenderScene& latest) {
+            RenderCamera base = view.camera;
+            if (follow)
+                if (const RenderCamera* c = latest.camera(*follow)) base = *c;
+            return movement_.at(base, t, seconds);
+        };
+    }
+    desc.seconds = movement_.seconds(args);
+    if (Clock::now() + std::chrono::duration<double>(desc.seconds) > call.deadline)
+        return fail({.code = ErrorCode::invalid_value, .message = "the command's time limit is shorter than the video", .path = "seconds", .hint = "Raise timeout_ms"});
+
+    Json::Array warnings;
+    if (const auto scene = r.live->get().scene) scene_warnings(*scene, warnings);
+    Reply reply;
+    reply.later = [control = *control, desc = std::move(desc), flag = call.cancel_flag, file = *directory / (*name + ".json"), view_json, warnings](std::function<void(Result<Reply>)> done) mutable {
+        // Whoever waits for the answer holds the flag, so it lives as long as `done`.
+        const auto kept = std::make_shared<std::function<void(Result<Reply>)>>(std::move(done));
+        if (flag) desc.cancelled = std::shared_ptr<const std::atomic<bool>>(kept, flag);
+        const std::string path = desc.path.string();
+        const double hz = desc.fps;
+        control->record(std::move(desc), [kept, file, path, hz, view_json, warnings](Result<window::Recording> ended) mutable {
+            if (!ended) return (*kept)(fail(std::move(ended.error())));
+            const window::Recording& rec = *ended;
+            Json out = Json::make_object();
+            if (!path.empty()) out.set("path", path);
+            out.set("how", path.empty() ? "the window's own pictures, measured but not recorded" : "the window's own pictures, captured in real time").set("realtime", true);
+            out.set("mode", render::to_string(rec.settings.mode)).set("indirect_light", indirect_light(rec.settings));
+            out.set("internal_size", size_of(rec.pixels)).set("output_size", size_of(rec.pixels)).set("display", describe(rec.display)).set("fullscreen", rec.fullscreen);
+            out.set("pictures", rec.pictures).set("measured", measured(rec));
+            Json settings = to_json(rec.settings);
+            settings.set("shadows", render::to_string(rec.shadows));
+            out.set("settings", std::move(settings)).set("samples_per_picture", "1, with earlier pictures reprojected");
+            out.set("scene_revision", Json(Json::Object{{"first", rec.first_revision}, {"last", rec.last_revision}})).set("view", view_json);
+            out.set("ev100", Json(Json::Object{{"first", rec.first_ev100}, {"last", rec.last_ev100}})).set("gpu", rec.gpu);
+            const auto lost = rec.not_shown + rec.not_encoded;
+            if (lost > 0) warnings.push_back(warning("pictures_lost", std::format("{} pictures are not in the video: {} the system did not show, {} the encoder was too slow for", lost, rec.not_shown, rec.not_encoded)));
+            if (rec.pace.fps < 0.95 * hz) warnings.push_back(warning("below_display_rate", std::format("{:.1f} pictures per second on a display of {:.0f} Hz; the video shows the real pace", rec.pace.fps, hz)));
+            Json record_ = out;
+            record_.set("warnings", Json(warnings));
+            if (auto ok = platform::write_file_atomic(file, write_json(record_, JsonStyle::pretty) + "\n"); !ok) return (*kept)(fail(std::move(ok.error())));
+            Reply answer;
+            answer.result = std::move(out);
+            answer.result.set("record", file.string());
+            answer.warnings = std::move(warnings);
+            (*kept)(std::move(answer));
+        });
+    };
+    return reply;
+}
+
+}  // namespace
+
+void Engine::set_window(window::Control* window) { impl_->window = window; }
+
+void register_window_commands(Registry& registry) {
+    using namespace shape;
+    const auto status = object({{"mode", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"output_size", array(integer(""), "Pixels of the window")}, {"display", map("Name, refresh rate, scale, HDR headroom")},
+                                {"visible", boolean("false: hidden, minimised or covered; nothing is drawn then")}, {"focused", boolean("Has the keyboard")}, {"fullscreen", boolean("")}, {"idle", boolean("Nothing changes, so nothing is drawn")},
+                                {"pictures", integer("Drawn since the start")}, {"not_shown", integer("Of those, dropped by the system")}, {"fps", number("During the last second in which it drew")}, {"frame_ms", map("")}, {"gpu_ms", number("")},
+                                {"timed_by", string("What fps and frame_ms are measured from")}, {"camera", map("What the window looks from; not an entity once it was flown")}, {"first_picture_ms", number("From the start of the process to the first picture on the display")},
+                                {"input_ms", number("Median from an input event to the display showing its effect")}, {"edit_ms", number("The same from a change of the scene")}, {"problem", string("Why nothing is drawn")}});
+    registry.add({.name = "window.status", .doc = "What the engine's window shows, and how fast.", .result = status, .handler = &window_status});
+    registry.add({.name = "window.set", .doc = "Change the window: its size, display, or where its camera is. The scene and its cameras stay as they are.",
+                  .args = object({{"width", integer("Pixels", 16, 8192)}, {"height", integer("Pixels", 16, 8192)}, {"fullscreen", boolean("")}, {"display", integer("0 is the main one", 0, 63)},
+                                  {"camera", string("ID or /path of a camera to go to")}, {"view", view_shape()}, {"follow_scene", boolean("true: back to the scene's own camera")}}),
+                  .result = status, .handler = &window_set});
+    CommandSpec record{.name = "window.record",
+                       .doc = "Record what the window shows, as it shows it, to an MP4 file under .aether/captures, with the measured frame rate beside it. For a video that is truly real time; "
+                              "capture.video needs no window. The window keeps following its camera unless view, camera, path or orbit is given.",
+                       .args = object({{"camera", string("ID or /path of an entity with a Camera")}, {"view", view_shape()}, {"video", boolean("false: only measure, and write the result file. Default true")},
+                                       {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)}}),
+                       .result = object({{"path", string("The video")}, {"record", string("File with this result")}, {"how", string("")}, {"realtime", boolean("")}, {"mode", string("")}, {"indirect_light", string("")},
+                                         {"internal_size", array(integer(""), "Pixels rendered")}, {"output_size", array(integer(""), "")}, {"display", map("")}, {"fullscreen", boolean("")}, {"pictures", integer("In the video, or measured")},
+                                         {"measured", map("fps, low_1_percent_fps (the rate during the slowest hundredth of the frames), frame_ms, gpu_ms, encode_ms, input_ms, pictures_by_refreshes (how many stayed for one, two, ... refreshes of the display), pictures lost, and what they are timed by")},
+                                         {"settings", map("As used")}, {"samples_per_picture", any("")}, {"scene_revision", map("")}, {"view", map("At the start")}, {"ev100", map("")}, {"gpu", string("")}}),
+                       .handler = &window_record};
+    for (Field& f : movement_shape()) record.args.fields.push_back(std::move(f));
+    registry.add(std::move(record));
+}
+
+}  // namespace aether::nexus

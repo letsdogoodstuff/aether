@@ -3,6 +3,7 @@
 
 #include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <chrono>
 #include <fstream>
@@ -10,6 +11,7 @@
 #include <optional>
 
 #include "aether/mcp/bridge.h"
+#include "aether/nexus/project.h"
 #include "harness.h"
 #include "process.h"
 
@@ -481,7 +483,7 @@ TEST_CASE("t13: protocol points") {
     REQUIRE(batch.as_array());
     CHECK(batch.as_array()->size() == 2);
     const Json unreadable = bridge.exchange("nonsense");
-    CHECK(unreadable.find("id"));
+    CHECK(unreadable.find("id"));  // the version-specific shapes are below
 }
 
 TEST_CASE("t16: a request of very many values is refused before it is built") {
@@ -494,4 +496,149 @@ TEST_CASE("t16: a request of very many values is refused before it is built") {
     const Json reply = rpc.receive();
     CHECK_FALSE(ok(reply));
     CHECK(str(reply, "error.code") == "limit_exceeded");
+}
+
+TEST_CASE("one engine holds a project, whatever leads to it, and a killed one does not keep it") {
+    TempDir dir, links;
+    const fs::path alias = links.path / "alias";
+    fs::create_directory_symlink(dir.path, alias);
+    const auto run = [&](const fs::path& project, const std::string& socket) {
+        return std::vector<std::string>{AETHER_EXE, "run", "--headless", "--project", project.string(),
+                                        "--socket", (links.path / socket).string()};
+    };
+    const auto listening = [&](const std::string& socket) {
+        for (int i = 0; i < 1000; ++i) {
+            if (Client::connect(links.path / socket)) return true;
+            std::this_thread::sleep_for(10ms);
+        }
+        return false;
+    };
+    Process first(run(dir.path, "one"));
+    REQUIRE(listening("one"));
+    for (const fs::path& project : {dir.path, alias}) {
+        Process second(run(project, "two"));
+        const int status = second.wait();
+        CHECK(WIFEXITED(status));
+        CHECK(WEXITSTATUS(status) == 3);
+        CHECK_FALSE(Client::connect(links.path / "two"));
+    }
+    const auto holder = project_holder(alias);
+    REQUIRE(holder);
+    CHECK(holder->pid == first.pid);
+    CHECK(holder->socket == (links.path / "one").string());
+    {
+        // A bridge pointed elsewhere says who has it, and does not wait out its start timeout.
+        Process bridge({AETHER_EXE, "mcp", "--project", alias.string(), "--socket", (links.path / "two").string()});
+        const Json r = bridge.exchange(
+            R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aether_status","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}})");
+        CHECK(at(r, "result.isError").as_bool() == true);
+        CHECK(str(r, "result.structuredContent.error.message").find("another engine") != std::string::npos);
+    }
+    {
+        // An engine in this process, refused the project, cannot save over the holder's files.
+        Engine engine({.project = alias});
+        engine.enable_recovery();
+        Caller a{engine, 1};
+        created(a, "/e");
+        const Json saved = a("scene.save", R"({"path":"main"})");
+        CHECK_FALSE(ok(saved));
+        CHECK(str(saved, "error.code") == "conflict");
+        CHECK_FALSE(fs::exists(dir.path / "main.scene"));
+    }
+    ::kill(first.pid, SIGKILL);
+    first.wait();
+    CHECK_FALSE(project_holder(dir.path));
+    Process next(run(alias, "two"));
+    CHECK(listening("two"));
+}
+
+TEST_CASE("scene.save does not overwrite what something else changed") {
+    TempDir dir;
+    const fs::path file = dir.path / "main.scene";
+    std::string theirs;
+    const auto change = [&] {
+        theirs = slurp(file) + "\n";  // still a scene, not the bytes this engine wrote
+        spit(file, theirs);
+    };
+    {
+        Engine engine({.project = dir.path});
+        engine.enable_recovery();
+        Caller a{engine, 1};
+        created(a, "/e");
+        REQUIRE_OK(a("scene.save", R"({"path":"main"})"));
+        REQUIRE_OK(a("scene.save"));
+        change();
+        const Json refused = a("scene.save");
+        CHECK_FALSE(ok(refused));
+        CHECK(str(refused, "error.code") == "conflict");
+        CHECK(str(refused, "error.hint").find("overwrite") != std::string::npos);
+        CHECK(slurp(file) == theirs);
+        REQUIRE_OK(a("scene.save", R"({"overwrite":true})"));
+        CHECK(slurp(file) != theirs);
+        REQUIRE_OK(a("scene.load", R"({"path":"main"})"));
+        change();
+        CHECK_FALSE(ok(a("scene.save")));
+        // Unsaved work survives a restart, and so does the knowledge of what it was loaded from.
+        REQUIRE_OK(a("scene.load", R"({"path":"main"})"));
+        created(a, "/unsaved");
+        engine.shutdown();
+    }
+    change();
+    Engine engine({.project = dir.path});
+    engine.enable_recovery();
+    Caller a{engine, 1};
+    CHECK_FALSE(ok(a("scene.save")));
+    CHECK(slurp(file) == theirs);
+    fs::remove(file);
+    CHECK(ok(a("scene.save")));  // nothing there to lose
+}
+
+TEST_CASE("a session limited to part of the scene cannot take what is others'") {
+    World2 w;
+    created(w.a, "/village");
+    REQUIRE_OK(w.a("session.open", R"({"name":"owner"})"));
+    REQUIRE_OK(w.b("session.open", R"({"name":"narrow","scopes":["scene.write:/village/**"]})"));
+    REQUIRE_OK(w.a("snapshot.create", R"({"name":"keep"})"));
+    CHECK(str(w.b("snapshot.delete", R"({"name":"keep"})"), "error.code") == "permission_denied");
+    // Taking the owner's name is not enough.
+    Caller impostor{w.engine, 3};
+    REQUIRE_OK(impostor("session.open", R"({"name":"owner","scopes":["scene.write:/village/**"]})"));
+    CHECK_FALSE(ok(impostor("snapshot.delete", R"({"name":"keep"})")));
+    REQUIRE_OK(w.b("snapshot.create", R"({"name":"mine"})"));
+    REQUIRE_OK(w.b("snapshot.delete", R"({"name":"mine"})"));
+    int kept = 0;
+    while (ok(w.b("snapshot.create", R"({"name":"n)" + std::to_string(kept) + R"("})"))) ++kept;
+    CHECK(kept == 8);
+    CHECK(ok(w.a("snapshot.delete", R"({"name":"n0"})")));
+
+    int mine = 0;
+    while (ok(w.b("txn.begin"))) ++mine;
+    CHECK(mine == 4);
+    int theirs = 0;
+    for (std::uint64_t connection = 10; connection < 16; ++connection) {
+        Caller another{w.engine, connection};
+        REQUIRE_OK(another("session.open", R"({"name":"n)" + std::to_string(connection) +
+                                               R"(","scopes":["scene.write:/village/**"]})"));
+        while (ok(another("txn.begin"))) ++theirs;
+    }
+    CHECK(mine + theirs == 8);
+    int owners = 0;
+    while (ok(w.a("txn.begin"))) ++owners;
+    CHECK(owners == 8);
+}
+
+TEST_CASE("a parse error follows the negotiated revision's schema") {
+    TestServer server;
+    for (const std::string version : {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}) {
+        CAPTURE(version);
+        Process bridge({AETHER_EXE, "mcp", "--no-autostart", "--socket", server.socket().string()});
+        REQUIRE(bridge.exchange(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":")" + version +
+                                R"(","capabilities":{}}})")
+                    .find("result"));
+        const Json reply = bridge.exchange("nonsense");
+        CHECK(num(reply, "error.code") == -32700);
+        // Before 2025-11-25 `id` is required and a string or number; from then on it may be left out.
+        if (version == "2025-11-25") CHECK_FALSE(reply.find("id"));
+        else CHECK((reply.find("id") && reply.find("id")->as_string()));
+    }
 }

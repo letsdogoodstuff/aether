@@ -55,19 +55,20 @@ struct Conflicts {
         if (const auto path = engine.authored.path(id)) got.set("path", *path);
         got.set("base", std::move(base)).set("current", std::move(current)).set("proposed", std::move(proposed));
         std::string at = std::format("{}.{}", to_string(id), slot_name(slot));
-        if (engine.error_details.size() < kMaxErrors) engine.error_details.emplace_back(at, std::move(got));
         add_error(errors, {.code = ErrorCode::conflict,
                            .message = std::move(message),
                            .path = std::move(at),
                            .hint = hint,
-                           .retryable = retryable});
+                           .retryable = retryable,
+                           .detail = std::move(got)});
     }
 
     // Something the transaction was told is no longer so.
     void stale(std::string message, std::string path, Json got = {}) {
-        if (!got.is_null() && engine.error_details.size() < kMaxErrors) engine.error_details.emplace_back(path, got);
-        add_error(errors, {.code = ErrorCode::conflict, .message = std::move(message), .path = std::move(path),
-                           .hint = hint, .retryable = retryable});
+        Error error{.code = ErrorCode::conflict, .message = std::move(message), .path = std::move(path),
+                    .hint = hint, .retryable = retryable};
+        if (!got.is_null()) error.detail = std::move(got);
+        add_error(errors, std::move(error));
     }
 };
 
@@ -122,7 +123,24 @@ Result<Reply> begin(Call& call) {
                      .message = std::format("at most {} transactions may be open", engine.options.max_transactions),
                      .retryable = true});
     }
+    const bool narrow = !unrestricted(call.session.scopes);
+    if (narrow) {
+        // Narrow sessions, whatever names they take, leave half the slots to the others.
+        std::size_t theirs = 0, mine = 0;
+        for (const auto& [id, t] : engine.transactions) {
+            theirs += t->by_narrow;
+            mine += t->by_narrow && t->session == call.session.session;
+        }
+        if (theirs >= engine.options.max_transactions / 2 || mine >= engine.options.max_transactions / 4) {
+            return fail({.code = ErrorCode::limit_exceeded,
+                         .message = std::format("a session limited to part of the scene may have {} transactions open, "
+                                                "and all such sessions together {}",
+                                                engine.options.max_transactions / 4, engine.options.max_transactions / 2),
+                         .retryable = true});
+        }
+    }
     auto txn = std::make_unique<Txn>();
+    txn->by_narrow = narrow;
     txn->id = std::format("t_{}", engine.next_txn++);
     txn->session = call.session.session;
     txn->label = text_of(call.args, "label");
@@ -559,7 +577,7 @@ Result<scene::Snapshot> snapshot_named(Call& call, const std::string& name, cons
     if (name == "current") return call.engine.authored.snapshot();
     const auto it = call.engine.snapshots.find(name);
     if (it == call.engine.snapshots.end()) return fail(ErrorCode::not_found, "no such snapshot", path);
-    return it->second;
+    return it->second.snapshot;
 }
 
 Result<Reply> snapshot_create(Call& call) {
@@ -572,7 +590,22 @@ Result<Reply> snapshot_create(Call& call) {
     if (engine.snapshots.size() >= engine.options.max_snapshots) {
         return fail(ErrorCode::limit_exceeded, "too many snapshots; delete one", "name");
     }
-    engine.snapshots.emplace(name, engine.authored.snapshot());
+    const bool narrow = !unrestricted(call.session.scopes);
+    if (narrow) {
+        std::size_t theirs = 0, mine = 0;
+        for (const auto& [each, kept] : engine.snapshots) {
+            theirs += kept.by_narrow;
+            mine += kept.by_narrow && kept.owner == call.session.session;
+        }
+        if (theirs >= engine.options.max_snapshots / 2 || mine >= engine.options.max_snapshots / 8) {
+            return fail(ErrorCode::limit_exceeded,
+                        std::format("a session limited to part of the scene may keep {} snapshots, and all such sessions "
+                                    "together {}; delete one of yours",
+                                    engine.options.max_snapshots / 8, engine.options.max_snapshots / 2),
+                        "name");
+        }
+    }
+    engine.snapshots.emplace(name, Engine::Impl::Kept{engine.authored.snapshot(), call.session.session, narrow});
     Reply reply;
     reply.result.set("name", name).set("entities", engine.authored.size());
     return reply;
@@ -580,8 +613,8 @@ Result<Reply> snapshot_create(Call& call) {
 
 Result<Reply> snapshot_list(Call& call) {
     Json list = Json::make_array();
-    for (const auto& [name, snapshot] : call.engine.snapshots) {
-        list.push(Json(Json::Object{{"name", name}, {"entities", snapshot.size()}}));
+    for (const auto& [name, kept] : call.engine.snapshots) {
+        list.push(Json(Json::Object{{"name", name}, {"entities", kept.snapshot.size()}, {"session", kept.owner}}));
     }
     Reply reply;
     reply.result.set("snapshots", std::move(list));
@@ -589,9 +622,16 @@ Result<Reply> snapshot_list(Call& call) {
 }
 
 Result<Reply> snapshot_delete(Call& call) {
-    if (!call.engine.snapshots.erase(text_of(call.args, "name"))) {
-        return fail(ErrorCode::not_found, "no such snapshot", "name");
+    const auto it = call.engine.snapshots.find(text_of(call.args, "name"));
+    if (it == call.engine.snapshots.end()) return fail(ErrorCode::not_found, "no such snapshot", "name");
+    // A name can be claimed by anyone, so it is not enough to reach what the unrestricted made.
+    if (!unrestricted(call.session.scopes) && !(it->second.by_narrow && it->second.owner == call.session.session)) {
+        return fail(ErrorCode::permission_denied,
+                    "a session limited to part of the scene may delete only its own snapshots; this one is " +
+                        it->second.owner + "'s",
+                    "name");
     }
+    call.engine.snapshots.erase(it);
     return Reply{};
 }
 

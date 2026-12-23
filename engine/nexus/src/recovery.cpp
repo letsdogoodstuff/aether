@@ -17,16 +17,17 @@
 // and checksum of the document, so that truncation and damage are detected.
 
 namespace aether::nexus {
-namespace {
 
-namespace fs = std::filesystem;
-constexpr std::size_t kMaxHeader = 8192;
-
-std::uint64_t checksum(std::string_view text) {  // FNV-1a: against accidents, not attackers
+std::uint64_t checksum(std::string_view text) {
     std::uint64_t hash = 0xcbf29ce484222325ull;
     for (const char c : text) hash = (hash ^ static_cast<unsigned char>(c)) * 0x100000001b3ull;
     return hash;
 }
+
+namespace {
+
+namespace fs = std::filesystem;
+constexpr std::size_t kMaxHeader = 8192;
 
 bool linked(const fs::path& path) {
     std::error_code error;
@@ -209,6 +210,7 @@ Result<RecoveredScene> RecoveryStore::load() const {
     auto world = scene::load_scene(body);
     if (!world) return fail(std::move(world.error()));
     return RecoveredScene{.world = std::move(*world), .scene_path = *path->as_string(),
+                          .scene_hash = number("scene_hash").value_or(0),
                           .saved_at = std::chrono::system_clock::time_point(std::chrono::milliseconds(
                               static_cast<std::int64_t>(*number("saved_at_ms"))))};
 }
@@ -312,6 +314,7 @@ Result<void> RecoveryStore::write_now(const RecoveryImage& image) {
                                    {"saved_at_ms", to_ms(image.time)},
                                    {"revision", image.revision},
                                    {"scene_path", image.scene_path},
+                                   {"scene_hash", image.scene_hash},
                                    {"entities", image.snapshot.size()},
                                    {"bytes", body.size()},
                                    {"checksum", std::format("{:016x}", checksum(body))}});

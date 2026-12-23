@@ -327,3 +327,4 @@ commit or release file, checked by SHA-256). Licenses as audited above.
 | stb_image, stb_image_write | 2.34 | `21866938dc82` | public domain or MIT | PNG and JPEG decode; write in tests only |
 | bc7enc_rdo (bc7enc, rgbcx, bc7decomp) | none | `b9438627eef7` | MIT or public domain | BC7 and BC5 encoding and decoding inside `assets` |
 | zlib | 1.2.12 | part of macOS, not bundled | Zlib | PNG and EXR compression of captures in `render`; the render tests read them with it |
+| SDL3 | 3.4.22 | `4efb4a0d95e8` | Zlib; its `src/video/yuv2rgb` is BSD-3-Clause and linked in | windows, input and displays in `window`. HIDAPI (GPL-3, BSD or its original licence) is switched off and not built, so no choice among them is needed |

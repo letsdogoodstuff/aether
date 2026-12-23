@@ -62,7 +62,8 @@ Json to_json(const Error& unbounded) {
     out.set("code", to_string(error.code));
     out.set("message", error.message);
     if (!error.path.empty()) out.set("path", error.path);
-    if (error.got) out.set("got", *error.got);
+    if (error.detail) out.set("got", *error.detail);
+    else if (error.got) out.set("got", *error.got);
     if (!error.hint.empty()) out.set("hint", error.hint);
     out.set("retryable", error.retryable);
     return out;

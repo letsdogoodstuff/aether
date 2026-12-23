@@ -19,6 +19,13 @@
 #include "aether/nexus/registry.h"
 #include "aether/nexus/server.h"
 #include "aether/scene/schema.h"
+#ifdef AETHER_WINDOW
+#include <sys/sysctl.h>
+
+#include <thread>
+
+#include "aether/window/viewer.h"
+#endif
 
 namespace {
 
@@ -27,7 +34,8 @@ namespace fs = std::filesystem;
 
 constexpr const char* kUsage =
     "usage:\n"
-    "  aether run --headless [--project DIR] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
+    "  aether run [--headless] [--project DIR] [--scene FILE] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
+    "             [--size WIDTHxHEIGHT] [--display N] [--fullscreen] [--no-focus]\n"
     "  aether call <command> [json | -] [--socket PATH] [--session NAME] [--scope S]...\n"
     "                                   [--dry-run] [--txn ID] [--timeout-ms N] [--project DIR]\n"
     "  aether describe [command | component] [--json]\n"
@@ -41,6 +49,9 @@ int usage(const std::string& problem) {
 struct Options {
     std::vector<std::string> words;  // positional
     fs::path socket, project = ".";
+    std::string scene, size;
+    long display = -1;
+    bool fullscreen = false, focus = true;
     std::string session, txn;
     std::vector<std::string> scopes;
     bool project_given = false;
@@ -59,12 +70,12 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
             target = argv[++i];
             return true;
         };
-        const auto number = [&](long& target) {
+        const auto number = [&](long& target, long least = 1) {
             std::string text;
             if (!value(text)) return false;
             const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), target);
-            if (error != std::errc{} || end != text.data() + text.size() || target <= 0) {
-                problem = arg + " needs a positive number";
+            if (error != std::errc{} || end != text.data() + text.size() || target < least) {
+                problem = arg + (least > 0 ? " needs a positive number" : " needs a number");
                 return false;
             }
             return true;
@@ -75,6 +86,11 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
         else if (arg == "--json") out.json = true;
         else if (arg == "--discard-recovery") out.discard_recovery = true;
         else if (arg == "--no-autostart") out.autostart = false;
+        else if (arg == "--fullscreen") out.fullscreen = true;
+        else if (arg == "--no-focus") out.focus = false;
+        else if (arg == "--scene") { if (!value(out.scene)) return false; }
+        else if (arg == "--size") { if (!value(out.size)) return false; }
+        else if (arg == "--display") { if (!number(out.display, 0)) return false; }
         else if (arg == "--socket") { if (!value(text)) return false; out.socket = text; }
         else if (arg == "--project") { if (!value(text)) return false; out.project = text; out.project_given = true; }
         else if (arg == "--session") { if (!value(out.session)) return false; }
@@ -93,8 +109,53 @@ extern "C" void on_signal(int) {
     if (g_server) g_server->stop();  // only stores a flag and writes to a pipe
 }
 
+#ifdef AETHER_WINDOW
+// When the system started this process, before any of its code ran.
+std::chrono::system_clock::time_point process_start() {
+    int name[]{CTL_KERN, KERN_PROC, KERN_PROC_PID, ::getpid()};
+    kinfo_proc info{};
+    std::size_t size = sizeof info;
+    if (::sysctl(name, 4, &info, &size, nullptr, 0) != 0) return std::chrono::system_clock::now();
+    const timeval t = info.kp_proc.p_starttime;
+    return std::chrono::system_clock::time_point(std::chrono::seconds(t.tv_sec) + std::chrono::microseconds(t.tv_usec));
+}
+
+// The window needs the main thread, so the engine and its server work on another. Returns when either ends.
+int show(const Options& options, window::Size size, nexus::Engine& engine, nexus::Server& server) {
+    window::ViewerDesc desc{.window = {.pixels = size, .focus = options.focus}, .fullscreen = options.fullscreen, .shaders = AETHER_SHADER_DIR, .start_time = process_start()};
+    if (options.display >= 0) desc.window.display = static_cast<std::uint32_t>(options.display);
+    if (!options.scene.empty()) desc.title = "Aether | " + fs::path(options.scene).filename().string();
+    desc.window.title = desc.title;
+    auto viewer = window::Viewer::create(desc, engine.live_scene(), engine.log());
+    if (!viewer) {
+        std::fprintf(stderr, "aether: %s\n", viewer.error().front().message.c_str());
+        return 1;
+    }
+    engine.set_window(viewer->get());
+    std::thread work([&] {
+        server.run();
+        (*viewer)->stop();
+    });
+    const auto ended = (*viewer)->run();
+    server.stop();
+    work.join();
+    engine.bind_thread();
+    engine.set_window(nullptr);
+    return ended ? 0 : 1;
+}
+#endif
+
 int run(const Options& options) {
-    if (!options.headless) return usage("only --headless is available; there is no renderer yet");
+#ifdef AETHER_WINDOW
+    window::Size size{1280, 720};
+    if (!options.size.empty()) {
+        int read = 0;
+        if (std::sscanf(options.size.c_str(), "%ux%u%n", &size.width, &size.height, &read) != 2 || static_cast<std::size_t>(read) != options.size.size() || size.width < 16 || size.height < 16)
+            return usage("--size needs pixels, as in 1920x1080");
+    }
+#else
+    if (!options.headless) return usage("this build has no window; use --headless");
+#endif
     std::error_code error;
     if (!fs::is_directory(options.project, error)) return usage("--project must be a directory");
     nexus::EngineOptions engine_options;
@@ -106,6 +167,11 @@ int run(const Options& options) {
     });
     const fs::path socket = options.socket.empty() ? nexus::default_socket_path(engine_options.project)
                                                    : options.socket;
+    // One engine per project, whatever socket or path it was started with.
+    if (auto claimed = engine.claim_project(socket); !claimed) {
+        std::fprintf(stderr, "aether: %s\n", claimed.error().front().message.c_str());
+        return 3;
+    }
     auto server = nexus::Server::start(engine, {.socket = socket});
     if (!server) {
         std::fprintf(stderr, "aether: %s\n", server.error().front().message.c_str());
@@ -113,15 +179,32 @@ int run(const Options& options) {
     }
     // After the socket is ours and before any request runs.
     engine.enable_recovery(options.discard_recovery);
+    if (!options.scene.empty()) {
+        const Json loaded = engine.handle(0, Json(Json::Object{{"id", 0}, {"cmd", "scene.load"}, {"args", Json(Json::Object{{"path", options.scene}})}}));
+        if (!loaded.find("ok") || !loaded.find("ok")->as_bool().value_or(false)) {
+            const Json* const problem = loaded.find("error");
+            std::fprintf(stderr, "aether: cannot load %s: %s\n", options.scene.c_str(), write_json(problem ? *problem : loaded).c_str());
+            const Json* const code = problem ? problem->find("code") : nullptr;
+            if (!options.discard_recovery && code && code->as_string() && *code->as_string() == "conflict")
+                std::fputs("The last run ended with unsaved changes, and they were restored. Start without --scene to go on with them, "
+                           "or add --discard-recovery to drop them.\n", stderr);
+            return 1;
+        }
+    }
     g_server = server->get();
     ::signal(SIGPIPE, SIG_IGN);
     ::signal(SIGINT, on_signal);
     ::signal(SIGTERM, on_signal);
     engine.log().log(LogLevel::info, "server", "listening on " + (*server)->socket().string());
-    (*server)->run();
+    int code = 0;
+#ifdef AETHER_WINDOW
+    if (!options.headless) code = show(options, size, engine, **server);
+    else
+#endif
+        (*server)->run();
     g_server = nullptr;
     engine.shutdown();
-    return 0;
+    return code;
 }
 
 int call(const Options& options) {
@@ -134,7 +217,7 @@ int call(const Options& options) {
     auto client = nexus::Client::connect(options.socket.empty() ? nexus::default_socket_path(options.project)
                                                                 : options.socket);
     if (!client) {
-        std::fprintf(stderr, "aether: %s\nStart one with: aether run --headless\n",
+        std::fprintf(stderr, "aether: %s\nStart one with: aether run\n",
                      client.error().front().message.c_str());
         return 2;
     }

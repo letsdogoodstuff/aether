@@ -1,0 +1,16 @@
+#pragma once
+
+#include <array>
+#include <filesystem>
+#include <vector>
+
+namespace test {
+
+struct Frame {
+    double time = 0;                  // seconds
+    std::array<float, 3> center{};    // mean colour of the middle, 0 to 255
+};
+// Decodes a video with the system's own reader.
+std::vector<Frame> decode(const std::filesystem::path& file);
+
+}  // namespace test

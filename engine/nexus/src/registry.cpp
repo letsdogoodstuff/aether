@@ -4,6 +4,10 @@
 
 namespace aether::nexus {
 
+#ifdef AETHER_WINDOW
+void register_window_commands(Registry& registry);  // commands_window.cpp
+#endif
+
 void Registry::add(CommandSpec spec) { specs_.push_back(std::move(spec)); }
 
 const CommandSpec* Registry::find(std::string_view name) const {
@@ -22,6 +26,9 @@ const Registry& builtin_registry() {
         register_sim_commands(out);
 #ifdef AETHER_RENDER
         register_render_commands(out);
+#endif
+#ifdef AETHER_WINDOW
+        register_window_commands(out);
 #endif
         return out;
     }();

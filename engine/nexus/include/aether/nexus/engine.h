@@ -19,6 +19,7 @@
 #include "aether/scene/world.h"
 
 namespace aether::render { class LiveScene; }
+namespace aether::window { class Control; }
 
 namespace aether::nexus {
 
@@ -61,6 +62,9 @@ public:
     // Keeps <project>/.aether/recovery.scene while there are unsaved changes, and first restores the
     // scene an earlier engine left there (unless `discard`). Call once, on the owning thread, before
     // handling requests. Problems are reported in `status` and as warnings; the engine works on.
+    // Makes this the one engine of its project, or fails naming the one that is. Call before serving;
+    // enable_recovery does it too, and an engine refused there cannot save.
+    Result<void> claim_project(const std::filesystem::path& socket);
     void enable_recovery(bool discard = false);
     // A clean exit: writes unsaved changes out, or removes the recovery file when there are none.
     // Destroying an engine without this looks like a crash to the next one.
@@ -69,6 +73,9 @@ public:
     // The scene for a window: the running world, or else the authored one. advance() keeps it current while it is
     // watched. Exists only in builds with the renderer (AETHER_RENDER).
     std::shared_ptr<render::LiveScene> live_scene();
+    // What the window.* commands act on. Must live until no more commands run; null: there is no window. Exists only in
+    // builds with a window (AETHER_WINDOW).
+    void set_window(window::Control* window);
 
     void add_system(std::unique_ptr<SimSystem> system);
     void bind_thread();

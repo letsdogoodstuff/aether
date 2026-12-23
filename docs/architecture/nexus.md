@@ -23,7 +23,8 @@ One `CommandSpec` registration (`registry.h`) yields validation, CLI help and MC
 
 A frame is a 4-byte big-endian length and that many bytes of UTF-8 JSON, over a Unix socket. The path is
 `$AETHER_SOCKET`, else `/tmp/aether-<uid>/<hash of the canonical project path>.sock`; mode 0600, peer uid checked,
-one engine per path (lock file). `session.open` with `project` is refused by an engine serving another one. The bridge
+one engine per socket and per project: `run` locks the project directory
+itself, so any path or socket to it is refused (exit 3, naming the holder) until the holder exits. `session.open` with `project` is refused by an engine serving another one. The bridge
 always sends it; `aether call` does unless given `--socket` without `--project`. A refused `session.open` stops both.
 
     request  {id, cmd, args, session, txn, dry_run, timeout_ms, request_key}
@@ -31,9 +32,8 @@ always sends it; `aether call` does unless given `--socket` without `--project`.
     failure  {id, ok: false, error, revision}
 
 A change carrying a `request_key` already used by its session gets the first answer again (`replayed: true`); the
-last 256 are remembered, until the engine exits. `affected` lists at most 1,000 IDs. A request of more than 4M JSON
-values is refused. A client is disconnected for a frame over 32 MiB, over 256 MiB of unread
-responses, or 30 s without progress; 32 clients at most, 64 requests queued per client.
+last 256 are remembered. `affected` lists at most 1,000 IDs. A request of more than 4M JSON values is refused. A
+client is disconnected for a frame over 32 MiB, 256 MiB of unread responses, or 30 s stalled; 32 clients, 64 queued.
 
 ## Commits, transactions, undo
 
@@ -52,14 +52,16 @@ responses, or 30 s without progress; 32 clients at most, 64 requests queued per 
   agents sharing one pass `entry`.
 - Entity IDs never repeat within a project, across `scene.new`, `scene.load` and restarts (`.aether/state`; after a
   crash they skip ahead by up to 2M). Other sessions get a `scene_replaced` warning when the scene is replaced.
-- `scene.save` writes only new files and existing Aether scenes, never under a hidden name; it adds `.scene`.
+- `scene.save` writes only new files and existing Aether scenes, never under a hidden name; it adds `.scene`. A file
+  changed on disk since this engine loaded or saved it is a conflict unless `overwrite: true`.
 - Transactions expire after 600 s idle (16 open at most) and roll back when their connection closes. So
   `aether call --txn` cannot span separate invocations.
 - Journal: 1,000 entries or 250,000 entity changes, oldest dropped first. Snapshots: 64, copy-on-write.
 - `scene.load` and `scene.new` clear journal, undo, snapshots and transactions; with unsaved changes or open
   transactions they require `discard: true`.
 - Scopes (`session.open`): `scene.write[:/path/**]`, `project.write`, `sim.control`; default everything.
-  Session names attribute changes; they are not a security boundary.
+  Session names attribute changes; they are not a security boundary. Sessions limited to a subtree delete only their
+  own snapshots and together hold at most half the transaction and snapshot slots (each 4 transactions, 8 snapshots).
 
 ## Recovery after a crash
 
@@ -77,9 +79,8 @@ Symbolic links in `.aether` are not followed: recovery is off and says why.
 - On start the file is loaded as the authored world, marked unsaved. One that cannot be read is renamed to
   `recovery.unreadable-<time>.scene` and the scene starts empty. `recovery.discard` or `run --discard-recovery`
   throws recovered work away.
-- One engine per project holds the file (`.aether/lock`); a second runs without recovery and says so. An unwritable
-  project is reported the same way and the engine carries on.
-- `recovery_problem` is sent once per session for each new spell of failed writes.
+- An engine refused the project (possible only when embedded) keeps no recovery file and cannot save. An unwritable
+  project is reported and the engine carries on. `recovery_problem` is sent once per session per new failure spell.
 - Each session gets `engine_restarted` once in `warnings` (after a crash, a restored file, or when its client saw
   another instance): what was recovered and its age, and that history, snapshots, transactions and simulation are
   gone. The bridge repeats it in words. `status.recovery` shows the state.
@@ -100,7 +101,7 @@ Tools: `aether_status`, `aether_describe`, `aether_query`, `aether_apply`, `aeth
 The bridge starts the engine when none answers (log in `<socket>.log`); the engine outlives it. If the connection is
 lost mid-request, queries are retried. A change is not: the error is not retryable, says it may have been applied, and
 gives the `request_key` to repeat it under. Writes to a stalled engine time out too. JSON-RPC batches are accepted for
-2025-03-26. A parse error to a legacy client has `"id": null` (JSON-RPC), which the old MCP schemas do not allow.
+2025-03-26. A parse error omits `id` from 2025-11-25 on; older schemas require one, so those clients get `""`.
 
 ## Measured
 
@@ -112,8 +113,7 @@ Release build, Apple M4, macOS 26.6.1, Apple clang 21, 2026-12-22, other agents 
 | `status` round trip, small scene | median 0.022 ms, p99 0.041 ms |
 | `entity.create` round trip, small scene | median 0.016 ms, p99 0.022 ms |
 | `scene.apply`, 100,000 creates (10.9 MiB request) | 257 ms |
-| `scene.apply`, 100,000 patches | 260 ms |
-| `txn.undo` of those patches | 267 ms |
+| `scene.apply`, 100,000 patches / `txn.undo` of them | 260 / 267 ms |
 | `entity.patch` round trip, 101k entities | median 0.017 ms, p99 0.024 ms |
 | `txn.begin`, 101k entities | 18.0 ms |
 | `txn.commit`, 100k, nothing else changed | 2.7 ms (2.9 before reads were checked) |
@@ -123,6 +123,7 @@ Release build, Apple M4, macOS 26.6.1, Apple clang 21, 2026-12-22, other agents 
 | recovery write on its own thread (26 MiB) | 124 ms (70 ms on a quieter machine) |
 | edit round trip for 6 s, recovery off / on | p99 0.146 / 0.158 ms, max 0.98 / 1.77 ms |
 | restore at start, 100k entities | 203 ms |
+
 ## Tests
 
 `ctest -R 'nexus|player'`; `review_test.cpp` holds one test per review defect, `mcp_room_transcript.jsonl` a recorded
@@ -133,8 +134,7 @@ bridge session. Fuzzing: `AETHER_FUZZ_SEED`, `AETHER_FUZZ_ITERATIONS`. No leak c
 - Journal and snapshots are in memory only. Recovery covers the authored scene, not a running simulation. It does
   not survive power loss better than the file system's own `fsync` does. An engine started by the bridge stays until
   killed.
-- A second engine on a project (another socket) keeps no recovery file, shares no ID record and can save over the
-  first's scene. A session limited to a subtree can still delete snapshots and use up the transaction slots.
+- The project lock does not stop an engine started on a directory inside or around the project.
 - Memory: a scratch copy doubles the scene, each open transaction adds up to two forks. Not measured.
 - No job IDs, progress, Luau or profiling; POSIX sockets, macOS only. Acceptance 1 is tested in two parts (`tests/nexus/mcp_test.cpp`,
   `tests/render/bridge_test.cpp`), and acceptance 6 has no Player to inspect: a test only checks that the runtime modules do not depend on nexus.
@@ -142,7 +142,8 @@ bridge session. Fuzzing: `AETHER_FUZZ_SEED`, `AETHER_FUZZ_ITERATIONS`. No leak c
 ## For the lead to confirm
 
 - Public additions: `World::reserve_ids`, `JsonLimits::max_values`, `default_socket_path(project)`, a send timeout on
-  `Client`, the `project` argument of `session.open`, `request_key`.
+  `Client`, the `project` argument of `session.open`, `request_key`, `Error::detail`, `Engine::claim_project`,
+  `nexus/project.h`, `overwrite` on `scene.save`.
 - `set` replaces a component (absent fields take defaults), `patch` merges; `create` makes missing ancestors and
   always adds `Transform`; `sim.step` from stopped starts a paused run.
-- `core` flattens nested `Error::got`, so nexus reattaches conflict values when it writes the response.
+- `request_key` is forgotten when the engine exits.

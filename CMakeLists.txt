@@ -47,6 +47,7 @@ if(APPLE)  # rhi has only a Metal backend
   add_subdirectory(engine/radiance/reference)
   add_subdirectory(engine/render)
   add_subdirectory(engine/video)
+  add_subdirectory(engine/window)
 endif()
 add_subdirectory(engine/nexus)
 add_subdirectory(engine/mcp)

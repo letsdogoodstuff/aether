@@ -1,3 +1,7 @@
 add_executable(aether main.cpp)
 target_link_libraries(aether PRIVATE aether_nexus aether_mcp aether_warnings)
+if(TARGET aether_viewer)
+  target_link_libraries(aether PRIVATE aether_viewer)
+  target_compile_definitions(aether PRIVATE AETHER_WINDOW AETHER_SHADER_DIR="${AETHER_SHADER_DIR}")
+endif()
 set_target_properties(aether PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)

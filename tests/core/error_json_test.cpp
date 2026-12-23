@@ -86,3 +86,11 @@ TEST_CASE("numbers compare by exact value and NaN equals nothing") {
     CHECK_FALSE(Json(std::uint64_t{9007199254740993}) == Json(9007199254740992.0));
     CHECK_FALSE(Json(std::numeric_limits<std::int64_t>::max()) == Json(9223372036854775808.0));
 }
+
+TEST_CASE("structured details the engine built replace `got` and are not summarised") {
+    using namespace aether;
+    Json list = Json::make_array();
+    for (int i = 0; i < 100; ++i) list.push(Json(Json::Object{{"nested", Json(Json::Array{i})}}));
+    const Errors errors = fail({.code = ErrorCode::conflict, .message = "x", .got = Json("short"), .detail = list}).error();
+    CHECK(*to_json(errors).find("got") == list);
+}

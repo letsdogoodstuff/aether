@@ -12,6 +12,7 @@
 
 #include "aether/core/json.h"
 #include "aether/nexus/engine.h"
+#include "aether/nexus/project.h"
 #include "aether/nexus/registry.h"
 #include "aether/scene/schema.h"
 #include "recovery.h"
@@ -35,6 +36,8 @@ inline constexpr std::size_t kMaxRecordedPaths = 100'000;
 // Changed entities times recorded queries that commit will evaluate before giving up likewise.
 inline constexpr std::size_t kMaxQueryChecks = 1'000'000;
 using SessionName = std::shared_ptr<const std::string>;
+// Whether these scopes reach the whole scene.
+bool unrestricted(const std::vector<std::string>& scopes);
 constexpr std::uint32_t bit(std::size_t slot) { return 1u << slot; }
 constexpr std::uint32_t bit(ComponentType type) { return bit(static_cast<std::size_t>(type)); }
 
@@ -112,6 +115,7 @@ struct Txn {
     World base;
     World overlay;
     Touched touched;
+    bool by_narrow = false;
     std::uint64_t base_revision = 0;
     Clock::time_point last_used;
 
@@ -182,7 +186,6 @@ struct Engine::Impl {
 
     // Structured `got` values for this request's errors, by error path. Error::got is flattened by
     // core so that client input is never echoed back; these are scene values, built here.
-    std::vector<std::pair<std::string, Json>> error_details;
 
     EngineOptions options;
     std::thread::id owner = std::this_thread::get_id();
@@ -195,6 +198,11 @@ struct Engine::Impl {
     std::uint64_t revision_offset = 0;
     std::uint64_t saved_revision = 0;
     std::string scene_path;
+    // What each scene file held when this engine last read or wrote it, to notice other writers.
+    std::map<std::string, std::uint64_t> seen_files;
+    std::uint64_t scene_hash = 0;  // of scene_path's file; 0 if unknown
+    std::optional<ProjectClaim> claim;
+    std::string held_elsewhere;  // why this engine may not save: another one has the project
 
     std::unordered_map<std::uint64_t, Connection> connections;
     std::map<std::string, SessionHistory> histories;
@@ -210,7 +218,12 @@ struct Engine::Impl {
     std::map<std::string, SessionName> writer_names;
     SessionName writer_name(const std::string& session);
     void prune_writers();
-    std::map<std::string, scene::Snapshot> snapshots;
+    struct Kept {
+        scene::Snapshot snapshot;
+        std::string owner;
+        bool by_narrow = false;  // a session limited to part of the scene
+    };
+    std::map<std::string, Kept> snapshots;
 
     Simulation sim;
     std::vector<std::unique_ptr<SimSystem>> systems;
@@ -264,6 +277,7 @@ struct Engine::Impl {
     Json handle(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled);
 
     std::function<void(std::function<void(Result<Reply>)>)> later;  // of the request being handled, see Reply
+    window::Control* window = nullptr;                              // not ours
     std::shared_ptr<struct RenderState> rendering;                  // commands_render.cpp; last, so that it stops first
 };
 

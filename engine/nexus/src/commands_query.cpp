@@ -36,7 +36,7 @@ Result<Reply> status(Call& call) {
     Engine::Impl& e = call.engine;
     Reply reply;
     Json& out = reply.result;
-    out.set("engine", "aether").set("mode", "headless").set("instance", e.instance).set("pid", ::getpid());
+    out.set("engine", "aether").set("mode", e.window ? "window" : "headless").set("instance", e.instance).set("pid", ::getpid());
     Json build = Json::make_object();
     build.set("version", "0.1.0").set("compiler", __VERSION__);
 #ifdef NDEBUG

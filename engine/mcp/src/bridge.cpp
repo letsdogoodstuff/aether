@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "aether/core/json.h"
+#include "aether/nexus/project.h"
 #include "aether/nexus/protocol.h"
 #include "aether/nexus/registry.h"
 #include "tools.h"
@@ -112,8 +113,10 @@ private:
         if (!data.is_null()) detail.set("data", std::move(data));
         Json out = Json::make_object();
         out.set("jsonrpc", "2.0");
-        // JSON-RPC 2.0 answers an unreadable request with a null id; the current revision omits it.
-        if (!id.is_null() || legacy_) out.set("id", id);
+        // An unreadable request has no id. 2025-11-25 and later omit it; the schemas before that require
+        // a string or number, so it is the empty string, which answers no request.
+        if (!id.is_null()) out.set("id", id);
+        else if (legacy_ && agreed_ != "2025-11-25") out.set("id", "");
         out.set("error", std::move(detail));
         write(out);
     }
@@ -324,6 +327,7 @@ private:
             if (v == wanted) agreed = v;
         }
         batches_ = agreed == "2025-03-26";
+        agreed_ = agreed;
         if (const Json* info = params.find("clientInfo")) note_client(*info);
         Json result = Json::make_object();
         result.set("protocolVersion", agreed);
@@ -398,6 +402,16 @@ private:
             if (auto problem = spawn_engine()) return *problem;
             const auto deadline = Clock::now() + options_.start_timeout;
             while (!(client = nexus::Client::connect(options_.socket)) && Clock::now() < deadline) {
+                // Ours gave up because an engine on another socket has the project: waiting is no use.
+                if (::waitpid(-1, nullptr, WNOHANG) > 0) {
+                    const auto holder = nexus::project_holder(options_.project);
+                    if (holder && !holder->socket.empty() && holder->socket != options_.socket.string()) {
+                        refused_ = std::format("another engine (pid {}) has this project open on socket {}; use "
+                                               "--socket {} or stop it",
+                                               holder->pid, holder->socket, holder->socket);
+                        return refused_;
+                    }
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             if (!client) {
@@ -605,6 +619,7 @@ private:
     bool broken_ = false;
     bool legacy_ = false;
     bool batches_ = false;
+    std::string_view agreed_;  // the legacy revision, if initialized
     std::optional<Json::Array> batch_;  // responses being collected
     std::string key_prefix_;
     std::string refused_;  // why the engine would not open our session

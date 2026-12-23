@@ -776,6 +776,7 @@ Result<Reply> scene_new(Call& call) {
     if (auto ok = may_replace(call); !ok) return fail(std::move(ok.error()));
     call.engine.replace_world(World());
     call.engine.scene_path.clear();
+    call.engine.scene_hash = 0;
     call.engine.saved_revision = call.engine.revision();
     call.engine.scene_replaced(call.session.session, "");
     return Reply{};
@@ -803,6 +804,7 @@ Result<Reply> scene_load(Call& call) {
     }
     engine.replace_world(std::move(*world));
     engine.scene_path = given;
+    engine.scene_hash = engine.seen_files[path->string()] = checksum(*text);
     engine.saved_revision = engine.revision();
     engine.scene_replaced(call.session.session, given);
     Reply reply;
@@ -847,7 +849,24 @@ Result<Reply> scene_save(Call& call) {
     if (!given.empty() && !std::filesystem::path(given).has_extension()) given += ".scene";
     const auto path = scene_file(engine, given);
     if (!path) return fail(path.error());
+    if (!engine.held_elsewhere.empty()) return fail(ErrorCode::conflict, engine.held_elsewhere);
     if (auto allowed = may_write_scene(engine, *path); !allowed) return fail(std::move(allowed.error()));
+    const Json* overwrite = call.args.find("overwrite");
+    if (const auto seen = engine.seen_files.find(path->string());
+        seen != engine.seen_files.end() && !(overwrite && *overwrite->as_bool())) {
+        std::error_code gone;
+        if (std::filesystem::exists(*path, gone)) {
+            const auto now = platform::read_file(*path, scene::kSceneLimits.max_bytes);
+            if (!now || checksum(*now) != seen->second) {
+                return fail({.code = ErrorCode::conflict,
+                             .message = given + " has changed on disk since this engine loaded or saved it (a checkout or "
+                                                "another tool); nothing was written",
+                             .path = "path",
+                             .hint = "scene.load it to take those changes, save under another name, or pass "
+                                     "overwrite: true to replace them"});
+            }
+        }
+    }
     std::error_code ignored;
     std::filesystem::create_directories(path->parent_path(), ignored);
     auto saved = scene::save_scene(engine.authored);
@@ -857,6 +876,7 @@ Result<Reply> scene_save(Call& call) {
     if (engine.recovery) engine.recovery->supersede(engine.revision(), given, text);
     if (auto written = platform::write_file_atomic(*path, text); !written) return fail(std::move(written.error()));
     engine.scene_path = given;
+    engine.scene_hash = engine.seen_files[path->string()] = checksum(text);
     engine.saved_revision = engine.revision();
     Reply reply;
     reply.result.set("path", path->string()).set("bytes", text.size()).set("entities", engine.authored.size());
@@ -959,7 +979,8 @@ void register_scene_commands(Registry& registry) {
                   .permission = "project.write", .handler = &scene_load});
     registry.add({.name = "scene.save", .doc = "Save the authored world to a scene file in the project.",
                   .kind = CommandKind::mutation,
-                  .args = object({{"path", string("Relative to the project directory; default: the current file")}}),
+                  .args = object({{"path", string("Relative to the project directory; default: the current file")},
+                                  {"overwrite", boolean("Replace the file even if something else changed it since it was loaded")}}),
                   .result = object({{"path", string("")}, {"bytes", integer("")}, {"entities", integer("")}}),
                   .permission = "project.write", .handler = &scene_save});
     registry.add({.name = "scene.validate",

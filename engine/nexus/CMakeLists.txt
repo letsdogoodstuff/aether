@@ -1,5 +1,5 @@
 # The client side of the socket: what the CLI, MCP bridge and Preview need.
-add_library(aether_protocol STATIC src/protocol.cpp)
+add_library(aether_protocol STATIC src/protocol.cpp src/project.cpp)
 target_include_directories(aether_protocol PUBLIC include)
 target_link_libraries(aether_protocol PUBLIC aether_core PRIVATE aether_warnings)
 
@@ -12,4 +12,9 @@ if(TARGET aether_capture)
   target_sources(aether_nexus PRIVATE src/commands_render.cpp src/commands_video.cpp)
   target_link_libraries(aether_nexus PRIVATE aether_capture aether_video)
   target_compile_definitions(aether_nexus PRIVATE AETHER_RENDER AETHER_SHADER_DIR="${AETHER_SHADER_DIR}")
+endif()
+if(TARGET aether_viewer)
+  target_sources(aether_nexus PRIVATE src/commands_window.cpp)
+  target_link_libraries(aether_nexus PRIVATE aether_viewer)
+  target_compile_definitions(aether_nexus PRIVATE AETHER_WINDOW)
 endif()

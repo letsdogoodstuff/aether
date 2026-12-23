@@ -6,17 +6,19 @@
 #include <unistd.h>
 
 #include "internal.h"
+#include "aether/platform/files.h"
 
 namespace aether::nexus {
-namespace {
-
-constexpr std::size_t kMaxAffected = 1000;
 
 bool unrestricted(const std::vector<std::string>& scopes) {
     return std::ranges::any_of(scopes, [](const std::string& s) {
         return s == "*" || s == "scene.write" || s == "scene.write:/**";
     });
 }
+
+namespace {
+
+constexpr std::size_t kMaxAffected = 1000;
 
 bool path_allowed(const std::vector<std::string>& scopes, std::string_view path) {
     for (const std::string& scope : scopes) {
@@ -435,6 +437,17 @@ double seconds_since(std::chrono::system_clock::time_point then) {
 }  // namespace
 
 void Engine::Impl::enable_recovery(bool discard) {
+    if (!claim) {
+        if (auto taken = ProjectClaim::take(options.project, {})) {
+            claim = std::move(*taken);
+        } else {
+            held_elsewhere = taken.error().front().message;
+            recovery_problem = held_elsewhere + ". This engine cannot save and keeps no recovery file";
+            logger.log(LogLevel::warn, "recovery", recovery_problem);
+            reserve_ids(clock_ids());
+            return;
+        }
+    }
     auto opened = RecoveryStore::open(options.project);
     if (!opened) {
         recovery_problem = opened.error().front().message;
@@ -467,6 +480,10 @@ void Engine::Impl::enable_recovery(bool discard) {
     }
     replace_world(std::move(found->world));
     scene_path = found->scene_path;
+    scene_hash = found->scene_hash;
+    if (scene_hash && !scene_path.empty()) {
+        if (const auto file = platform::resolve_within(options.project, scene_path)) seen_files[file->string()] = scene_hash;
+    }
     saved_revision = revision() - 1;  // unsaved
     captured_revision = revision();   // the file already holds it
     world_is_recovered = true;
@@ -477,7 +494,7 @@ void Engine::Impl::enable_recovery(bool discard) {
 RecoveryImage Engine::Impl::capture() {
     const auto begin = Clock::now();
     RecoveryImage image{.snapshot = authored.snapshot(), .next_id = authored.next_id(), .revision = revision(),
-                        .scene_path = scene_path, .time = std::chrono::system_clock::now()};
+                        .scene_path = scene_path, .scene_hash = scene_hash, .time = std::chrono::system_clock::now()};
     capture_ms = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
     return image;
 }
@@ -636,21 +653,8 @@ Json Engine::Impl::handle(std::uint64_t connection_id, const Json& request, cons
 Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& request,
                                  const std::atomic<bool>* cancelled) {
     Json id;
-    error_details.clear();
-    const auto detailed = [&](const Error& error) {
-        Json out = to_json(error);
-        for (const auto& [path, got] : error_details) {
-            if (path == error.path) out.set("got", got);
-        }
-        return out;
-    };
     const auto failure = [&](const Errors& errors) {
-        Json body = errors.empty() ? to_json(errors) : detailed(errors.front());
-        if (errors.size() > 1) {
-            Json all = Json::make_array();
-            for (const Error& e : errors) all.push(detailed(e));
-            body.set("errors", std::move(all));
-        }
+        Json body = to_json(errors);
         Json out = Json::make_object();
         out.set("id", id).set("ok", false).set("error", std::move(body)).set("revision", revision());
         return out;
@@ -872,6 +876,12 @@ std::optional<Clock::time_point> Engine::next_wakeup() const {
 }
 
 void Engine::enable_recovery(bool discard) { impl_->enable_recovery(discard); }
+Result<void> Engine::claim_project(const std::filesystem::path& socket) {
+    auto taken = ProjectClaim::take(impl_->options.project, socket);
+    if (!taken) return fail(std::move(taken.error()));
+    impl_->claim = std::move(*taken);
+    return {};
+}
 void Engine::shutdown() { impl_->shutdown(); }
 void Engine::add_system(std::unique_ptr<SimSystem> system) { impl_->systems.push_back(std::move(system)); }
 void Engine::bind_thread() { impl_->owner = std::this_thread::get_id(); }
