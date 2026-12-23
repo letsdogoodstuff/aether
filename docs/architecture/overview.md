@@ -144,6 +144,22 @@ record states `internal_size` and `output_size`.
 
 - Known limits in motion: glowing edges have twice the error of native; very fine shadow lines break into false dashes.
   From 1600x900 MetalFX takes 2.0 ms, from 1280x720 1.8 ms and ours 1.0 ms from either, so 1600x900 saves little.
+- What it saves: the village by day with the camera orbiting, Radiance with reflections, shown at 1920x1080 on a 100 Hz
+  display. Mac mini M4, release, even pace off, 2026-12-23, engine code of d2ae486 (tree 0a4a441, before 1f37d22). Median of 3
+  rounds of 1.5 s by turns, each upscaler in a process of its own. Native was measured in both processes as a control. CPU
+  memory traffic at most 4.9 GB/s.
+
+  | Drawn | Upscaler | GPU time | Rounds | Rate | 1% low |
+  |---|---|---|---|---|---|
+  | 1280x720 | MetalFX | 9.73 ms | 9.76, 9.65, 9.73 | 91.3 fps | 49.9 fps |
+  | 1280x720 | ours | 9.35 ms | 9.35, 9.48, 9.32 | 99.9 fps | 99.7 fps |
+  | 1920x1080 | none, process of MetalFX | 15.00 ms | 15.81, 14.82, 15.00 | 62.9 fps | 33.3 fps |
+  | 1920x1080 | none, process of ours | 14.90 ms | 14.90, 14.77, 14.93 | 66.0 fps | 49.9 fps |
+
+  So MetalFX costs 0.4 ms more here and stays the upscaler of what moves, for its sharper picture. Assumption, not measured: its
+  rate is that much lower because its frames are closer to the 10 ms of a refresh, so that more of them miss it.
+  Not measured again since. The rays aimed at small lamps (1482248) came later and cost the village 0.22 ms by day and 0.21 ms
+  at night, measured at 1280x720.
 - In captures, `final` and `hdr` have the output's size and all other buffers the drawn one.
 - New passes take their size from `targets.width` and `height` or `frame.size`, never from the request.
 

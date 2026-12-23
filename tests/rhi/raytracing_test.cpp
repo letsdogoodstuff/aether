@@ -177,43 +177,52 @@ TEST_CASE("only a submitted query changes the compacted size") {
 
 TEST_CASE("GPU timers include the building of structures") {
     constexpr std::uint32_t kTriangles = 100000, kInstances = 50000;
-    const Buffer triangles = random_triangles(kTriangles, 0.05f), after = gpu_buffer(256);
-    const Accel blas = ok(device().create_blas({.triangles = {{.vertices = triangles, .vertex_count = kTriangles * 3, .triangle_count = kTriangles}}, .allow_refit = true}));
+    const Buffer triangles = random_triangles(kTriangles, 0.05f);
+    const rhi::BlasDesc desc{.triangles = {{.vertices = triangles, .vertex_count = kTriangles * 3, .triangle_count = kTriangles}}, .allow_refit = true};
+    const Accel blas = ok(device().create_blas(desc)), other = ok(device().create_blas(desc));
     const Accel tlas = ok(device().create_tlas({.max_instances = kInstances, .allow_refit = true}));
     const std::vector<rhi::TlasInstance> instances(kInstances, {.blas = blas});
-    run([&](rhi::CommandList& c) { c.build_blas(blas); c.barrier(Use::accel_write, Use::accel_read); c.build_tlas(tlas, instances); });
+    const auto wait = [](rhi::CommandList& c) { c.barrier(Use::accel_write, Use::accel_write | Use::accel_read); };
+    run([&](rhi::CommandList& c) { c.build_blas(blas); wait(c); c.build_tlas(tlas, instances); wait(c); });
     const std::pair<std::string, std::function<void(rhi::CommandList&)>> kinds[] = {
         {"build BLAS", [&](rhi::CommandList& c) { c.build_blas(blas); }},
         {"refit BLAS", [&](rhi::CommandList& c) { c.refit_blas(blas); }},
         {"build TLAS", [&](rhi::CommandList& c) { c.build_tlas(tlas, instances); }},
         {"refit TLAS", [&](rhi::CommandList& c) { c.refit_tlas(tlas, instances); }}};
-    // A timestamp that did not wait for the build would come early. Other programs on the GPU can make the times longer, but
-    // none shorter, so no pass may take less than the fastest list that has only this work, by Metal's times for the list.
+    const auto neighbour = [&](rhi::CommandList& c) { wait(c); c.build_blas(other); };
+    // Each step runs between two builds of 2 ms: all three in lists of their own, timed by Metal, and as the passes of one
+    // list. A timer that does not wait for a build reads next to nothing for the first pass and then the time of the pass
+    // before. One that takes in a neighbour reads 2 ms too much. Between the two there is room, since the same step of
+    // 0.15 ms does not always take the same time.
     for (const auto& [name, record] : kinds) {
-        std::vector<double> alone, passes, gaps;
+        const std::function<void(rhi::CommandList&)> steps[] = {neighbour, [&](rhi::CommandList& c) { wait(c); record(c); }, neighbour};
+        const std::string labels[] = {"before", name, "after"};
+        std::array<double, 3> alone, passes;
+        alone.fill(1e9);
+        passes.fill(1e9);
         for (int i = 0; i < 20; ++i) {
-            const rhi::Submission only = submit(record);
-            ok(device().wait(only));
-            const rhi::Submission two = submit([&](rhi::CommandList& c) {
-                { const auto p = c.pass(name); record(c); }
-                c.barrier(Use::accel_write, Use::copy_write);
-                const auto p = c.pass("next");
-                c.fill_buffer(after, 0, 4, 0);
+            std::array<rhi::Submission, 3> lists;
+            for (std::size_t n = 0; n < 3; ++n) lists[n] = submit(steps[n]);
+            const rhi::Submission together = submit([&](rhi::CommandList& c) {
+                for (std::size_t n = 0; n < 3; ++n) {
+                    const auto p = c.pass(labels[n]);
+                    steps[n](c);
+                }
             });
-            ok(device().wait(two));
-            alone.push_back(ok(device().gpu_time(only)));
-            const auto t = ok(device().timings(two));
-            CHECK(t[0].measured);
-            if (!t[0].measured || !t[1].measured) continue;
-            passes.push_back(t[0].duration_ms);
-            gaps.push_back(t[1].start_ms + t[1].duration_ms - t[0].duration_ms);
+            ok(device().wait(together));
+            const auto t = ok(device().timings(together));
+            for (std::size_t n = 0; n < 3; ++n) {
+                alone[n] = std::min(alone[n], ok(device().gpu_time(lists[n])));
+                CHECK(t[n].measured);
+                if (t[n].measured) passes[n] = std::min(passes[n], t[n].duration_ms);
+            }
         }
-        REQUIRE(!passes.empty());
-        const double least = std::ranges::min(alone);
-        INFO(name);
-        MESSAGE(name, ": ", std::ranges::min(passes), " to ", std::ranges::max(passes), " ms, alone in a list at least ", least, " ms; the next pass ends ", std::ranges::min(gaps), " ms later or more");
-        CHECK(std::ranges::min(passes) > least * 0.5);  // without waiting it is next to nothing
-        CHECK(std::ranges::min(passes) < least * 1.5);
+        for (std::size_t n = 0; n < 3; ++n) {
+            INFO(name, ", pass '", labels[n], "'");
+            MESSAGE(name, ", pass '", labels[n], "': at least ", passes[n], " ms, alone in a list ", alone[n], " ms");
+            CHECK(passes[n] > alone[n] * 0.5);
+            CHECK(passes[n] < alone[n] * 1.5 + 0.3);
+        }
     }
 }
 
