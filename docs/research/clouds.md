@@ -1,7 +1,7 @@
 # Clouds: costs, how they enter the light, and a first version
 
-Nothing here is built. Decided on 2026-12-23: a spike of the thick layer comes first, beside the way to the Stage 3 gate and after its work
-in the queue. Labels: [S] sourced, with the page of the source; [E] estimate; [M] measured on the M4; [C] read in our code. Only public talks,
+Nothing here is in the engine. A spike of the thick layer ran on 2026-12-23, see its section below. Decided after it: clouds are the first item after
+the Stage 3 gate, on by default only if 60 pictures per second hold with them; fast mode may get them first. Labels: [S] sourced, with the page of the source; [E] estimate; [M] measured on the M4; [C] read in our code. Only public talks,
 papers and documentation were used. Target: 1920 x 1080 on the M4 with 10 GPU cores, at most 1 ms.
 
 ## What others paid
@@ -77,6 +77,67 @@ cloud that absorbs nothing: in even light it sends out just that light.
 **What decides [limits set before building]:** `cover` 0 is the picture without clouds to the byte; sunlight plus sky light on the ground is within
 3 % of a very fine march; no steps from picture to picture while they drift, by the measure of `live_test.cpp`; no ghosts at roofs and trees
 against the sky in a slow pan; flicker of a GI-lit wall no higher than without them.
+
+## The spike: what it cost and how it looks (2026-12-23)
+
+Shape, light inside, the air in front, and rebuilding, in a copy of the engine (1f37d22 with d20a8c7); nothing of it is on main. The code and
+the pictures are kept on this Mac in `build/cloud_spike`, outside git. The clouds are in the background only: sky light, reflections, rays and the ground do not know them. Everything at 1920 x 1080, internal and output. One
+ray per 4 x 4 pixels (480 x 270), four pictures fill 960 x 540, combined with the pictures before. Layer from 1.5 to 3.5 km, noises of 128^3
+and 32^3, a map of 512 x 512, cover 0.45 unless stated; 12 MB in all [calculated]. "4+1" are density reads towards the sun and behind the
+point.
+
+**Measured: the whole picture, by which the budget is judged.** GPU ms more than without clouds, median of the differences of six ABAB pairs,
+24 steps, 4+1:
+
+| | 3/5 of the picture sky | only sky |
+|---|---|---|
+| Fast, camera stands, clouds drift | **+0.73** | **+0.80** |
+| Fast, slow pan, 10 degrees per second | +0.51 | +0.64 |
+| Radiance, camera stands, clouds drift | **+0.71** | not measured |
+
+**Measured: tracing and rebuilding alone**, GPU ms, camera stands unless stated. The limit of the spike was 0.75 with 3/5 sky.
+
+| | 3/5 sky | only sky |
+|---|---|---|
+| 24 steps, 4+1 | 0.54 (tracing 0.33, rebuilding 0.21) | 0.60 (0.38, 0.22) |
+| the same in the pan | 0.54 | 0.60 |
+| 16 steps, 3+1 | 0.47 | 0.51 |
+| 32 steps, 5+1 | 0.61 | 0.69 |
+| 24 steps, cover 0.3 / 0.8 | 0.47 / 0.50 | 0.49 / 0.56 |
+| 24 steps, radiance mode | 0.52 | not measured |
+
+Each picture waited for the one before. Memory traffic of the CPU: 0.9 GB/s, 2.3 at most.
+
+**Estimated, not measured:** sky light, reflections and rays that follow, and the shadow, 0.25 ms more. With the +0.71 to +0.80 above that is
+about 1 ms for a camera that stands.
+
+**Why standing costs more than panning** [concluded from the code, not measured apart]: without clouds a view that stands takes the cheaper
+way of a picture at rest; clouds that drift take that away from every pixel. The gap between both rows is 0.16 to 0.22 ms. *An idea, not
+built:* when nothing but clouds moves, keep the way at rest for everything else and make only the sky's pixels anew. Then the long averages on
+the ground would stay as well. It holds only as long as light and shadow of the clouds do not move on the ground, or are taken as slow
+changes.
+
+**How it looks**, in pictures of the running renderer. Differences are root mean squares of display values, of 255:
+
+- **Good [by eye]:** white tops, soft grey undersides and depth towards the horizon, by day and with the sun 4 degrees up.
+- **No ghosts at roofs and trees**, by eye and measured at the end of one pan: within 16 pixels of them the sky is 1.4 from the picture at rest,
+  elsewhere in the same rows 2.3. Without clouds it is 0.8.
+- **Beside Unreal's new project [by eye]:** about as much cloud and contrast. Ours are lumpier and more separate, theirs fray into thin
+  veils. Detail that wears away more than the edges, and thinner clouds between the thick ones, would help more than more steps. Brightness
+  cannot be compared there yet (exposure), nor how fast clouds fade far away (our air is hazier). No picture of Unreal has clouds
+  with a low sun.
+- **24 steps against 192 (with 24+1 reads):** by day 2.2 above 30 degrees, 4.6 to 7.4 between 5 and 30, 4.0 below; the mean is within 1.0.
+  With a low sun up to 8.7, and 3.3 too bright on average between 5 and 10 degrees. With 16 steps 4.4 to 9.2, and grain that one sees,
+  so 24 is the least that will do. The exposure was automatic and came out 0.01 to 0.04 stops apart.
+- **Fault 1, new sky in a pan:** where the picture uncovers sky, clouds are made of dots until enough rays have come: 4.7 in the last
+  60 columns, 2.2 to 2.5 elsewhere. It needs more rays there, or a smooth guess for longer.
+- **Fault 2, a mistake of the spike:** after a cut the first ray still counts 18 % in the average at rest after 150 pictures, where 3 % would be
+  even, so fine grain stays. To be counted from the cut.
+- **Noise while drifting:** 1.4 from one picture to the next. It does not grow over three pictures, so it is noise, not motion. Nobody has
+  judged it in motion yet.
+
+**Of the limits above** only the ghosts are checked. Cover 0, light on the ground, steps while drifting and the GI's flicker need the clouds
+in the engine.
 
 ## Beside Unreal
 
