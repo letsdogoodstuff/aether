@@ -52,14 +52,43 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
   - [x] the variance of the temporal filter overflows in bright scenes, which switches the fast reaction off
   - [x] the live picture averages the transition in after a change of light, material or sky, and keeps a remainder
   - [x] the light itself took 14 to 58 frames to follow a switch; now 11 to 13, goal 15
-  - [ ] light leaks through walls of 4 cm into single cells: in ten runs with different random numbers up to 0.17 % of
-        the light outside, 3 above the limit of 0.1 % (1 of 10 before the faster reaction to switches; that may be chance). In full
-        sun that is about 17 nits on average, 50 at most (calculated), so it shows in a closed dark room. The test warns above the limit and fails above 0.5 %. Cause: a cell
-        keeps its point rounded, which can put it inside the wall. A fix with exact points held in 30 of 30 runs, not checked in full yet
+  - [ ] in stage3 (camera main, 1280x720, lamp off) it is slower: 39 frames in the median of five starts and 89 at worst, by the sum of what is
+        left in all blocks (1f37d22). A single run beside Lumen had 36 against 41, which decides nothing. The gate asks for 15. The
+        light in this room wanders by itself, by 4 % of the change before the switch and 8 % after it; what is left sits on the left
+        wall and the floor in front of the camera. To be found out: bounces, how often cells are lit, or the picture's own history
+  - [x] light leaks through walls of 4 cm into single cells: cells keep exact points now, a little back along the ray. 100 runs with
+        4 cm and 30 with 1 cm, none above the limit of 0.1 % (before: 14 of 30)
+  - [x] rays that find no place in the cache: buckets of 16, in the village 154 to 313 per frame instead of 1,196 to 1,498
+  - [ ] the ceiling of the second room in stage3 is too bright near the window wall: 18 / 21 / 26 % (red, green, blue) in the gate's region,
+        5 to 45 cm from the wall; Lumen with hardware tracing 3 %. Decides a line of the gate. Causes, measured on 2026-12-23: probes
+        stand 37 cm apart there while the light changes within 10 cm (3 to 6 points); the filter between probes and the cells carry
+        light too far (3 to 8, and 3 to 4 with cells of half the size); harmonics are not the cause. Order: the filter shares less
+        between probes far apart in the room, then more probes at flat angles, then smaller cells close by
+  - [ ] the second room in stage3 is too bright at rest. Found on 2026-12-23: a cell starts its average over when its light changes by more than
+        10 %, and at rest that happens mostly while it remembers bright rays (5 to 6.5 % of the lit cells there, 2.3 % in the first room).
+        Came with 62ebd01. Light / path tracer, frames 240 to 640, 1f37d22 -> without that at rest: floor 1.055 -> 1.016, ceiling 1.179 ->
+        1.126, far wall 1.084 -> 1.023 (three starts each). Two cures are being measured: only after an announced change, or only when many
+        rays agree. The same rule seems to keep light in the room after a lamp switch
+  - [ ] render.default_look fails in two of five runs since 1f37d22: window_room in radiance mode is 0.58 of 255 darker than its stored picture
+        (five runs, -0.45 to -0.68, limit 0.6; before last night's fixes 0.0 to 0.2). To be done with the cure for the cells: compare with
+        the path tracer which of the two is right, and only then store a new picture. The limit stays
+  - [ ] geometry that moves does not reach the cache: after a shutter closed the window of that room, about a fifth of the light was still
+        there after 140 frames; when it opened, 90 % took 53 to 58 frames (one run each, 1280x720). A light that is switched there: 16 to 21
+  - [ ] the cache settles in patches of the size of a cell that differ from run to run and stay: the light in the mirror of stage3
+        is 0.93 to 1.07 of the path tracer's (12 runs, mean 1.01, scatter 4.4 %), and exactly 0.990 with the bounced light traced.
+        Comparisons need several runs with different random numbers (`GiSettings::first_frame`). Main cause found: a cell shortens
+        its memory when the light at its 16 remembered rays changes by 10 %, and in room B one or two rays carry nearly all of it, so
+        noise does that again and again. Without the shortening the scatter over time falls from 0.19 to 0.09. A fix, several rays
+        have to agree, was tried and left out: strip in the mirror 14.6 to 17.9 % scatter before, 8.4 to 15.2 % after (4 runs each), but
+        neither room B (2.9 % in blocks of 32) nor the village at night gets calmer
+  - [ ] a strong lamp that a cell cannot see still gets most of its samples: with a hidden lamp 30 or 300 times as strong
+        the light varies by 4.6 and 6.4 % (goal 3). The mean is right within 3 %
   - [ ] foliage splits cells down to 6 cm at any distance and fills the table; refused cells are not reported
   - [x] lamps fall off differently in the cache than in direct light, so their bounce is too dark (`truth_test.cpp`)
   - [x] tests with limits on both sides: sealed room, lamp with a range, light switch on the live picture
 - [x] Reflections connected to the renderer. Known limits: `radiance.md`
+  - [ ] specks in nearly smooth metal: the plate of roughness 0.02 in `glossy_room` shows 13, the path tracer 2 (1920x1080, 64
+        frames); cause unknown. Those in the mirror (50) come from the tail of the lobe; roughness 0 gets one exact direction
   - [ ] they lose 1 to 9 % of the light of lamps, by roughness and number: the filter judges neighbours only by a pixel's own noise, and
         rays are weighted wrongly; both corrections go in together, with a test against the exact value
 - [x] Shadow rays of lamps only where the lamp shows
@@ -68,8 +97,9 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
   - [ ] open: drawn at half size with reflections, a still view stays 1.003 to 1.009 RMS (of 255) away from the native picture; the
         limit is 1 and stays (night room, 480x270). Causes: rays shared between neighbours (metal box too dark), and the choice between
         shadow rays and the GI's cells, which depends on the size of a drawn pixel (floor below it)
-- [ ] After those: with 16 or more emitters false alarms make the cells noisier; dim emissive textures change colour; one changing light makes all cells noisy; changed materials and geometry are not passed on; emission
-      above 65,408 nits is cut off; objects moving towards the camera lose their history; small bright emitters are blotchy
+- [ ] After those: with 16 or more emitters false alarms make the cells noisier; dim emissive textures change colour; one changing light
+      makes all cells noisy; changed materials and geometry are not passed on; emission above 65,408 nits is cut off;
+      objects moving towards the camera lose their history; small bright emitters are blotchy
 - [ ] Gate table measured before and after these fixes; each timing marked as quiet or disturbed by other memory traffic
 - [ ] Side by side with Unreal 5.8 on this Mac (agreed by the user on 2026-12-23, for one session): same geometry, materials, lights
       and cameras; rows 4 and 7 of the gate table, stills by day, in the evening and at night, a camera path, speed and memory.
@@ -80,15 +110,14 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
 - [ ] First after the open candidate: lamps at night without blotches on ground and walls and without bright specks in windows. Beside
       Lumen this is the most visible weakness (village at night, 2026-12-23: Unreal's ground is smooth, ours is cloudy)
 - [ ] Exposure at night that does not wash out what is near the lamps
-- [ ] A sky that changes (sun in motion, later clouds) makes the renderer wait every frame for a copy on the CPU that the rays read.
-      Measured with a sun that moves by 1 degree per second (village by day, 1920x1080, radiance): 21.1 ms per picture, 14.8 with a
-      sun at rest; fast 9.2 and 7.1. 3 to 4 ms are the wait, 2.1 the sky pass. Goal: within 1 ms of a sun at rest
+- [ ] A sky that changes (sun in motion, later clouds): the rays read it on the GPU now, without a wait (village by day, 1920x1080,
+      radiance, sun moving by 1 degree per second: 18.0 to 17.0 ms per picture, 14.9 with a sun at rest). Next: the sky drawn in parts,
+      measured at 15.3 ms, not tested in full yet
 - [ ] The fast reaction to a changed light has one rest period for all lights: a sun that turns all the time, or a lamp that flickers,
       hides the switch of another lamp. One per light, with a test for both
-- [ ] `window.window` fails in debug: the even pace is not even there. In the run of 2026-12-23 (15.4 ms per picture at 100 Hz)
-      only about 28 % of the pictures stayed for two refreshes after it had slowed down, 35 % for three and 37 % for one
-      (calculated from the counts); release passes. Suspected: only the beginning of a picture is timed, not when it is
-      shown, so a game with much CPU work would have it in release too. The test stays as strict as it is
+- [ ] `window.window` fails in debug: a picture must be finished on the GPU two refreshes after it was begun, but the pacing looks only at
+      the longer of the CPU's and the GPU's time. Where both together come near 20 ms at 100 Hz, pictures stay for one and three
+      refreshes in turn; in release 5 to 8 % of them do. A fix is written and being tested. The test stays as strict as it is
 - [ ] The time shown for the GPU leaves out what is prepared before the picture (the sky drawn anew): show it, and count it in benchmarks
 
 Accepted against the fixed table in `radiance.md`.
