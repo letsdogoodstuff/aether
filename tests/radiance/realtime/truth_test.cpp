@@ -35,24 +35,28 @@ SceneData room_with_window() {
 constexpr std::uint32_t kAcross = 5, kDown = 3, kTile = 64;
 struct Regions {
     std::array<double, kAcross * kDown> ratio{};  // ours / truth
-    double whole = 0;
+    double whole = 0, truth = 0;                  // the whole image: ours / truth, and the sum of the truth
 };
-// The light that surfaces send on at every pixel, after 250 frames, and the path tracer's.
+// The light that surfaces send on at every pixel, from the GI's result.
+std::vector<double> sent_on(Stage& s, const lab::Image& ours) {
+    const lab::Image layer = ok(s.runner.diffuse_layer(s.eye));
+    std::vector<double> light;
+    for (std::size_t i = 0; i < ours.pixels.size(); ++i)
+        light.push_back(static_cast<double>(lab::luminance({ours.pixels[i][0] * layer.pixels[i][0], ours.pixels[i][1] * layer.pixels[i][1], ours.pixels[i][2] * layer.pixels[i][2]})));
+    return light;
+}
+// The same after 250 frames, and the path tracer's.
 struct Light {
     std::vector<double> ours, exact;
 };
 Light light_and_truth(Stage& s, std::uint32_t samples) {
     s.frames(250);
     const lab::Image ours = ok(s.runner.read("result"));
-    const lab::Image layer = ok(s.runner.diffuse_layer(s.eye));
+    Light light{.ours = sent_on(s, ours), .exact = {}};
     ReferenceTracer tracer = make_tracer(s.scene);
     const ReferenceImage truth = render(tracer, {.settings = {.width = ours.width, .height = ours.height}, .camera = {.transform = s.eye.camera_to_world, .fov_y = 1.2f}, .samples = samples});
-    Light light;
-    for (std::size_t i = 0; i < ours.pixels.size(); ++i) {
-        // What lights send straight to the surface is not the GI's business.
+    for (std::size_t i = 0; i < light.ours.size(); ++i)  // what lights send straight to the surface is not the GI's business
         light.exact.push_back(luminance(truth.direct_diffuse[i]) - luminance(truth.analytic_diffuse[i]) + luminance(truth.indirect_diffuse[i]));
-        light.ours.push_back(static_cast<double>(lab::luminance({ours.pixels[i][0] * layer.pixels[i][0], ours.pixels[i][1] * layer.pixels[i][1], ours.pixels[i][2] * layer.pixels[i][2]})));
-    }
     return light;
 }
 Regions compare(Stage& s, const std::string& name, std::uint32_t samples = 1024) {
@@ -70,7 +74,7 @@ Regions compare(Stage& s, const std::string& name, std::uint32_t samples = 1024)
         r.ratio[i] = a[i] / b[i];
         text += std::format("{}{:.3f}", i % kAcross == 0 ? "\n    " : " ", r.ratio[i]);
     }
-    r.whole = all_a / all_b;
+    r.whole = all_a / all_b, r.truth = all_b;
     MESSAGE(name, ": GI light / path tracer's, whole image ", r.whole, " (", all_a / static_cast<double>(light.ours.size()), " / ", all_b / static_cast<double>(light.ours.size()), " nits), by region", text);
     return r;
 }
@@ -96,18 +100,21 @@ TEST_CASE("the light of small lamps is the path tracer's and lies still, however
     for (const Case k : {Case{5, 0}, Case{64, 0}, Case{500, 0}, Case{5, 1}, Case{5, 30}, Case{5, 300}, Case{0, 30}}) {
         CAPTURE(k.lamps);
         CAPTURE(k.hidden);
-        SceneData d = room_with_window();
-        const float half = k.lamps > 100 ? 0.02f : 0.05f, nits = 9000 * 5 * 0.0025f / (static_cast<float>(std::max(k.lamps, 1)) * half * half);
-        for (int i = 0; i < k.lamps; ++i) {  // points of the R3 sequence in the upper half of the room
-            const auto part = [&](double step) { const double v = 0.5 + step * (i + 1); return static_cast<float>(v - std::floor(v)); };
-            const Vec3 at{-2.8f + 5.6f * part(0.8191725134), 1.9f + 0.9f * part(0.6710436067), -2.3f + 4 * part(0.5497004779)};
-            d.add(box({at.x - half, at.y - half, at.z - half}, {at.x + half, at.y + half, at.z + half}), matte(0.5f, nits));
-        }
-        if (k.hidden > 0) {
-            d.add(box({-5.4f, 0.4f, -1.2f}, {-3.25f, 2.6f, 1.2f}, true), matte(0.5f));
-            d.add(box({-4.4f, 1.4f, -0.1f}, {-4.2f, 1.6f, 0.1f}), matte(0.5f, 9000 * 5 * k.hidden / 4.0f));
-        }
-        Stage s(std::move(d), {-2.6f, 1.5f, 2.1f}, {0.6f, 0.7f, -1});
+        const auto stage = [&](std::uint32_t first_frame) {
+            SceneData d = room_with_window();
+            const float half = k.lamps > 100 ? 0.02f : 0.05f, nits = 9000 * 5 * 0.0025f / (static_cast<float>(std::max(k.lamps, 1)) * half * half);
+            for (int i = 0; i < k.lamps; ++i) {  // points of the R3 sequence in the upper half of the room
+                const auto part = [&](double step) { const double v = 0.5 + step * (i + 1); return static_cast<float>(v - std::floor(v)); };
+                const Vec3 at{-2.8f + 5.6f * part(0.8191725134), 1.9f + 0.9f * part(0.6710436067), -2.3f + 4 * part(0.5497004779)};
+                d.add(box({at.x - half, at.y - half, at.z - half}, {at.x + half, at.y + half, at.z + half}), matte(0.5f, nits));
+            }
+            if (k.hidden > 0) {
+                d.add(box({-5.4f, 0.4f, -1.2f}, {-3.25f, 2.6f, 1.2f}, true), matte(0.5f));
+                d.add(box({-4.4f, 1.4f, -0.1f}, {-4.2f, 1.6f, 0.1f}), matte(0.5f, 9000 * 5 * k.hidden / 4.0f));
+            }
+            return Stage(std::move(d), {-2.6f, 1.5f, 2.1f}, {0.6f, 0.7f, -1}, {.first_frame = first_frame});
+        };
+        Stage s = stage(0);
         if (k.lamps == 0) {  // nothing else is lit
             s.frames(250);
             const auto light = s.light();
@@ -129,7 +136,22 @@ TEST_CASE("the light of small lamps is the path tracer's and lies still, however
         }
         const double flicker = variation(sum, squares);
         MESSAGE("blocks vary by ", flicker * 100, " % on average");
-        CHECK(close(r.whole, 1, 0.05));
+        // With a strong hidden lamp one frame of one start says little about the mean: with 300 times the light, single starts gave 0.96 to
+        // 1.04 of the path tracer's, scatter about 2 %, mean 1.00 (49 starts on 2026-12-23). So the mean of eight starts counts there.
+        double whole = r.whole;
+        if (k.hidden >= 30) {
+            constexpr std::uint32_t kStarts = 8;
+            for (std::uint32_t start = 1; start < kStarts; ++start) {
+                Stage again = stage(1000 * start);
+                again.frames(250);
+                double total = 0;
+                for (const double v : sent_on(again, ok(again.runner.read("result")))) total += v;
+                whole += total / r.truth;
+            }
+            whole /= kStarts;
+            MESSAGE("mean of ", kStarts, " starts: ", whole);
+        }
+        CHECK(close(whole, 1, 0.05));
         // Aimed rays go by what a lamp would give if nothing stood in the way. Most then go to a strong lamp that a wall hides, and few
         // to those that light the room. The mean stays right, but 3 % is not met: 4.2 % were measured with a hidden lamp of 30 times
         // the light and 5.9 % with 300 times. The cure is a cell that learns which lamps it cannot see.
@@ -139,7 +161,7 @@ TEST_CASE("the light of small lamps is the path tracer's and lies still, however
         } else {
             CHECK(flicker < 0.03);
         }
-        all.push_back(r.whole);
+        all.push_back(whole);
     }
     for (const double v : all) CHECK(close(v, all[0], 0.03));
 }
