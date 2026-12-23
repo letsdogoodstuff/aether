@@ -170,6 +170,11 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   corners, nothing in the centre. Metering looks at the picture before it.
 - **Sun** 100,000 lux, and with it a computed sky. `SkyLight {}` changes nothing: `intensity` scales that sky, and `nits` puts a
   uniform one in its place. `scene.new {"content":"default"}` makes a floor, a sun with its sky, and a camera.
+- **A sun that moves** by up to 0.1 degrees from one live picture to the next (6 degrees per second at 60 FPS) takes its light and
+  shadows along at once. The tables of the sky follow in parts: background, sky light and reflections of the sky are 12 pictures
+  behind (0.2 s at 60 FPS), move without steps, and end at exactly what is made at once. That costs 0.45 ms per picture on the GPU
+  instead of 2.1 (M4). All at once is made for a sun that moves faster, another time of day, a cut, and every capture.
+  `prepare_sky` in `engine/render/src/renderer.cpp`, `shaders/sky_blend.slang`.
 - **Air** (`aerial_perspective`, 1; 0 is off) is that of the computed sky, now also in front of surfaces: distant ones take on
   the sky's colour, 6 % at 1 km. The component `HeightFog` adds haze or fog that thins with height, lit by the sun and the sky.
   What passes is computed exactly for each pixel, and the light that the air sends comes from a grid of 32 x 32 directions and

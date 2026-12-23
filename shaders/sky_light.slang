@@ -11,11 +11,15 @@ struct Params
     SamplerState clamped;
     RWStructuredBuffer<float4> state;
     WTexture2DArray<float4> map;
+    // Both may be made in parts, one after the other.
+    uint first_layer;         // of the reflections
+    uint first_row, end_row;  // of those that `integrate` adds up
 }
 ParameterBlock<Params> params;
 
 // `state`: 0 factor on the panorama, w: average nits above the horizon; 1 to 9 harmonics; 10 the average radiance above
-// the horizon under a sun overhead of 1 lux above the air.
+// the horizon under a sun overhead of 1 lux above the air. From kSums on, the sums of an integration that is not complete.
+static const uint kSums = 11;
 
 [shader("compute")][numthreads(1, 1, 1)]
 void overhead()
@@ -46,7 +50,14 @@ void integrate()
     for (uint k = 0; k < 9; ++k) sum[k] = 0;
     float3 above = 0;
     float weight_above = 0, weight_all = 0;
-    for (uint y = 0; y < size.y; ++y)
+    if (params.first_row > 0)
+    {
+        for (uint k = 0; k < 9; ++k) sum[k] = params.state[kSums + k].rgb;
+        above = params.state[kSums + 9].rgb;
+        weight_above = params.state[kSums].w;
+        weight_all = params.state[kSums + 1].w;
+    }
+    for (uint y = params.first_row; y < params.end_row; ++y)
     {
         // Exact solid angle of the row, so that a constant sky integrates exactly.
         float weight = (cos(kPi * y / size.y) - cos(kPi * (y + 1) / size.y)) * 2 * kPi / size.x;
@@ -69,6 +80,12 @@ void integrate()
             if (y < size.y / 2) { above += l * weight; weight_above += weight; }
         }
     }
+    if (params.end_row < size.y)
+    {
+        for (uint k = 0; k < 9; ++k) params.state[kSums + k] = float4(sum[k], k == 0 ? weight_above : k == 1 ? weight_all : 0);
+        params.state[kSums + 9] = float4(above, 0);
+        return;
+    }
     params.state[0] = float4(factor, max(luminance(above) / weight_above, 1e-20));
     for (uint k = 0; k < 9; ++k) params.state[1 + k] = float4(sum[k] * (4 * kPi / weight_all), 0);
 }
@@ -76,6 +93,7 @@ void integrate()
 [shader("compute")][numthreads(8, 8, 1)]
 void reflections(uint3 id : SV_DispatchThreadID)
 {
+    id.z += params.first_layer;
     float3 factor = params.state[0].rgb;
     float3 n = map_direction((id.xy + 0.5) / kMapSize);
     float roughness = id.z / float(kMapLayers - 1);

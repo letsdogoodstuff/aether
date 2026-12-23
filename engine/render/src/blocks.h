@@ -2,6 +2,7 @@
 
 // The parameter block of each shader file, checked against its reflection when it is loaded.
 
+#include <array>
 #include <string_view>
 
 #include "aether/rhi/device.h"
@@ -21,18 +22,32 @@ struct BrdfTable {
 struct SkyTables {
     gpu::float4 sun{};
     Descriptor transmittance{}, scattering{}, clamped{}, target{};
+    std::uint32_t first_row = 0;
+    std::array<std::uint32_t, 3> end_padding{};
     using Self = SkyTables;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(sun), F(transmittance), F(scattering), F(clamped), F(target)});
+        return rhi::check_block(b, sizeof(Self), {F(sun), F(transmittance), F(scattering), F(clamped), F(target), F(first_row)});
     }
 };
 
 struct SkyLight {
     gpu::Sky sky{};
-    Descriptor panorama{}, clamped{}, state{}, map{};  // blocks end at a multiple of 16 bytes
+    Descriptor panorama{}, clamped{}, state{}, map{};
+    std::uint32_t first_layer = 0, first_row = 0, end_row = 32;  // all rows
+    std::uint32_t end_padding = 0;  // blocks end at a multiple of 16 bytes
     using Self = SkyLight;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(sky), F(panorama), F(clamped), F(state), F(map)});
+        return rhi::check_block(b, sizeof(Self), {F(sky), F(panorama), F(clamped), F(state), F(map), F(first_layer), F(first_row), F(end_row)});
+    }
+};
+
+struct SkyBlend {
+    Descriptor from_panorama{}, from_map{}, from_state{}, to_panorama{}, to_map{}, to_state{}, panorama{}, map{}, state{};
+    float share = 1;
+    std::uint32_t end_padding = 0;
+    using Self = SkyBlend;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(from_panorama), F(from_map), F(from_state), F(to_panorama), F(to_map), F(to_state), F(panorama), F(map), F(state), F(share)});
     }
 };
 

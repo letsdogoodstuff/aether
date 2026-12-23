@@ -37,6 +37,11 @@ constexpr std::uint32_t kAirSide = 32, kAirSlices = 16;     // of air.slang
 constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
 constexpr std::uint32_t kFirstOpennessTurns = 16;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
+constexpr std::uint32_t kPanoramaGroups = 64, kSkyLayers = 8;  // rows of thread groups, and layers, of sky_tables.slang and sky.slang
+// While the sun moves, each picture makes a part of the sky's tables. The steps, which cost about the same, are the panorama, its
+// scale and harmonics, and the reflections by roughness.
+constexpr std::uint32_t kPartsOfStep = 2, kSkyParts = 3 * kPartsOfStep;
+constexpr float kSkyFollows = 0.0018f;  // the most that the sun may move from one picture to the next for that: 0.1 degrees
 // After a change the light in the picture needs some frames to spread (GI, or the estimate of how open places are), and a
 // plain average would keep that for good. So for `spreads` frames the newest counts more: as much as while something
 // moves, then 6 / (n + 6) for the n-th frame that shows the same. Measured in live_test.cpp: after a lamp went off, a picture
@@ -156,7 +161,7 @@ struct Renderer::Impl {
     Reflected reflected;  // refers to `rays` and `gi`: goes when they do
     Pipeline bounced, bounced_and_reflected, rt_sky;
     Target rt_sky_target;
-    std::optional<gpu::Sky> rt_sky_ready;
+    std::optional<std::uint64_t> rt_sky_ready;  // the sky_version that rays see
     Pipeline wander_solid, wander_alpha, settle, spread;  // see openness.slang
     ShaderProgram openness_program;
     Buffers openness_cells;
@@ -178,7 +183,19 @@ struct Renderer::Impl {
     Target brdf_target, transmittance_target, scattering_target, panorama_target, map_target, air_target;
     Buffers sky_state;
     bool tables_ready = false;
-    std::optional<gpu::Sky> sky_ready;
+    std::optional<gpu::Sky> sky_ready;  // the sky of the last picture. Its tables are those above, unless sky_way is not at its end
+    std::uint64_t sky_version = 0;      // counts changes of those tables, or of the sun that they are read with
+    Pipeline blend_panorama, blend_map, blend_state;
+    // The way of the tables behind a moving sun. A set is made in kSkyParts pictures, while those that every pass reads go from
+    // the set before last to the last one in as many steps. So they are 2 * kSkyParts pictures late, and never jump. When the sun
+    // has come to rest they arrive at exactly what would have been made at once.
+    struct SkySet { Target panorama, map; Buffers state; gpu::Sky sky; };
+    struct SkyWay {
+        SkySet from, to, next;
+        std::uint32_t part = 0;
+        bool makes = false, goes = false;  // `next` is being made; the tables go from `from` to `to`
+        bool ended() const { return !makes && !goes; }
+    } sky_way;
 
     // ---- geometry: all meshes in shared buffers
     struct Placed {
@@ -278,6 +295,12 @@ struct Renderer::Impl {
         AETHER_CHECK(compute_pipeline(overhead, light, "overhead"));
         AETHER_CHECK(compute_pipeline(integrate, light, "integrate"));
         AETHER_CHECK(compute_pipeline(reflections, light, "reflections"));
+
+        AETHER_TRY(between, load("sky_blend"));
+        AETHER_CHECK(blocks::check<blocks::SkyBlend>(between));
+        AETHER_CHECK(compute_pipeline(blend_panorama, between, "blend_panorama"));
+        AETHER_CHECK(compute_pipeline(blend_map, between, "blend_map"));
+        AETHER_CHECK(compute_pipeline(blend_state, between, "blend_state"));
 
         AETHER_TRY(way_through, load("aerial"));
         AETHER_CHECK(blocks::check<blocks::Aerial>(way_through));
@@ -402,22 +425,22 @@ struct Renderer::Impl {
         dispatch(list, scattering, b, 8, 4);
         scattering_target.to(list, Use::compute_read);
         // The sky under a sun overhead, to which authored skies refer.
-        AETHER_CHECK(draw_panorama(list, {0, 1, 0, 1}));
+        draw_panorama(list, panorama_target, {0, 1, 0, 1});
         AETHER_TRY(state, describe(sky_state));
         list.barrier(Use::compute_read, Use::compute_write);
         dispatch(list, overhead, blocks::SkyLight{.panorama = panorama_target.read, .clamped = clamped_descriptor, .state = state, .map = map_target.write}, 1, 1);
         list.barrier(Use::compute_write, Use::compute_read);
         tables_ready = true;
+        drop_sky();  // it was made with other tables, and the panorama shows another sun
         return {};
     }
 
     // `sun`: direction towards it; w: factor on what is stored.
-    Result<void> draw_panorama(CommandList& list, const gpu::float4& sun) {
-        panorama_target.to(list, Use::compute_write);
+    void draw_panorama(CommandList& list, Target& onto, const gpu::float4& sun, std::uint32_t from = 0, std::uint32_t to = kPanoramaGroups) {
+        onto.to(list, Use::compute_write);
         dispatch(list, panorama, blocks::SkyTables{.sun = sun, .transmittance = transmittance_target.read, .scattering = scattering_target.read,
-                                                   .clamped = clamped_descriptor, .target = panorama_target.write}, 32, 64);
-        panorama_target.to(list, Use::compute_read);
-        return {};
+                                                   .clamped = clamped_descriptor, .target = onto.write, .first_row = from * 8}, 32, to - from);
+        onto.to(list, Use::compute_read);
     }
 
     gpu::Sky make_sky(const RenderScene& s) const {
@@ -455,13 +478,35 @@ struct Renderer::Impl {
         return out;
     }
 
-    Result<void> prepare_sky(CommandList& list, const gpu::Sky& sky) {
-        if (sky_ready && std::memcmp(&*sky_ready, &sky, sizeof(sky)) == 0) return {};
-        const auto pass = list.pass("sky");
-        const bool new_sun = !sky_ready || sky_ready->sun != sky.sun;
-        if (panorama_target.use == Use::none || (sky.kind == 2 && new_sun)) {
-            AETHER_CHECK(draw_panorama(list, {sky.sun[0], sky.sun[1], sky.sun[2], sky.stored}));
+    // The next picture makes all of the sky at once.
+    void drop_sky() {
+        sky_ready.reset();
+        sky_way.makes = sky_way.goes = false;
+    }
+    static bool same(const gpu::Sky& a, const gpu::Sky& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; }
+    // Whether `b` may follow `a` in small steps. All else, such as another time of day, is shown at once.
+    static bool follows(const gpu::Sky& a, const gpu::Sky& b) {
+        if (a.kind != 2 || b.kind != 2) return false;
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto near = [](float x, float y) { return std::fabs(x - y) <= 0.02f * std::max(x, y); };
+            if (!near(a.light[i], b.light[i]) || !near(a.scale[i], b.scale[i])) return false;
         }
+        return length(Vec3{a.sun[0] - b.sun[0], a.sun[1] - b.sun[1], a.sun[2] - b.sun[2]}) <= kSkyFollows;
+    }
+    // `follow`: this is the next picture of a live view.
+    Result<void> prepare_sky(CommandList& list, const gpu::Sky& sky, bool follow) {
+        const bool known = sky_ready && same(*sky_ready, sky);
+        if (known && sky_way.ended()) return {};
+        const auto pass = list.pass("sky");
+        ++sky_version;
+        if (follow && sky_ready && follows(*sky_ready, sky)) {
+            AETHER_CHECK(follow_sky(list, sky));
+            sky_ready = sky;
+            return {};
+        }
+        const bool new_sun = !sky_ready || !sky_way.ended() || sky_ready->sun != sky.sun;
+        sky_way.makes = sky_way.goes = false;
+        if (panorama_target.use == Use::none || (sky.kind == 2 && new_sun)) draw_panorama(list, panorama_target, {sky.sun[0], sky.sun[1], sky.sun[2], sky.stored});
         AETHER_TRY(state, describe(sky_state));
         blocks::SkyLight b{.sky = sky, .panorama = panorama_target.read, .clamped = clamped_descriptor, .state = state, .map = map_target.write};
         list.barrier(Use::compute_read, Use::compute_write);
@@ -471,6 +516,81 @@ struct Renderer::Impl {
         dispatch(list, reflections, b, 16, 8, 8);
         map_target.to(list, Use::compute_read);
         sky_ready = sky;
+        return {};
+    }
+    // Makes part of a set of tables, and takes those that are shown a step further.
+    Result<void> follow_sky(CommandList& list, const gpu::Sky& sky) {
+        SkyWay& way = sky_way;
+        const TextureUsage usage = TextureUsage::sampled | TextureUsage::storage;
+        for (SkySet* s : {&way.from, &way.to, &way.next}) {
+            if (s->state) continue;
+            AETHER_TRY(a, make_target("sky panorama on its way", Format::rgba16_float, 256, 512, usage, 1, MemoryCategory::texture));
+            AETHER_TRY(b, make_target("sky reflections on their way", Format::rgba16_float, 128, 64, usage, kSkyLayers, MemoryCategory::texture));
+            AETHER_TRY(c, device.create_buffer({.size = 512, .label = "sky state on its way"}));
+            s->panorama = std::move(a);
+            s->map = std::move(b);
+            s->state = std::move(c);
+        }
+        // From one set to another, by `share`.
+        const auto mix = [&](const Target& panorama_a, const Target& map_a, BufferHandle state_a, const Target& panorama_b, const Target& map_b, BufferHandle state_b, Target& panorama_out,
+                             Target& map_out, BufferHandle state_out, float share) -> Result<void> {
+            AETHER_TRY(from, describe(state_a));
+            AETHER_TRY(to, describe(state_b));
+            AETHER_TRY(out, describe(state_out));
+            const blocks::SkyBlend b{.from_panorama = panorama_a.read, .from_map = map_a.read, .from_state = from, .to_panorama = panorama_b.read, .to_map = map_b.read, .to_state = to,
+                                     .panorama = panorama_out.write, .map = map_out.write, .state = out, .share = share};
+            list.barrier(Use::compute_read, Use::compute_write);
+            panorama_out.to(list, Use::compute_write);
+            map_out.to(list, Use::compute_write);
+            dispatch(list, blend_panorama, b, 32, 64);
+            dispatch(list, blend_map, b, 16, 8, kSkyLayers);
+            dispatch(list, blend_state, b, 1, 1);
+            list.barrier(Use::compute_write, Use::compute_read);
+            panorama_out.to(list, Use::compute_read);
+            map_out.to(list, Use::compute_read);
+            return {};
+        };
+        if (way.ended()) {
+            AETHER_CHECK(mix(panorama_target, map_target, sky_state, panorama_target, map_target, sky_state, way.from.panorama, way.from.map, way.from.state, 1));
+            way.from.sky = *sky_ready;
+            way.next.sky = sky;
+            way.makes = true;
+            way.part = 0;
+        }
+        if (way.goes) {
+            AETHER_CHECK(mix(way.from.panorama, way.from.map, way.from.state, way.to.panorama, way.to.map, way.to.state, panorama_target, map_target, sky_state,
+                             static_cast<float>(way.part + 1) / static_cast<float>(kSkyParts)));
+        }
+        if (way.makes) {
+            SkySet& s = way.next;
+            AETHER_TRY(state, describe(s.state));
+            blocks::SkyLight b{.sky = s.sky, .panorama = s.panorama.read, .clamped = clamped_descriptor, .state = state, .map = s.map.write};
+            const std::uint32_t step = way.part / kPartsOfStep, part = way.part % kPartsOfStep;
+            const auto from = [&](std::uint32_t whole) { return whole * part / kPartsOfStep; };
+            const auto to = [&](std::uint32_t whole) { return whole * (part + 1) / kPartsOfStep; };
+            if (step == 0) {
+                draw_panorama(list, s.panorama, {s.sky.sun[0], s.sky.sun[1], s.sky.sun[2], s.sky.stored}, from(kPanoramaGroups), to(kPanoramaGroups));
+            } else if (step == 1) {
+                const std::uint32_t rows = b.end_row;
+                b.first_row = from(rows);
+                b.end_row = to(rows);
+                list.barrier(Use::compute_read, Use::compute_write);
+                dispatch(list, integrate, b, 1, 1);
+                list.barrier(Use::compute_write, Use::compute_read);
+            } else {
+                b.first_layer = from(kSkyLayers);
+                s.map.to(list, Use::compute_write);
+                dispatch(list, reflections, b, 16, 8, to(kSkyLayers) - b.first_layer);
+                s.map.to(list, Use::compute_read);
+            }
+        }
+        if (++way.part < kSkyParts) return {};
+        way.part = 0;
+        if (way.goes) std::swap(way.from, way.to);  // what is shown
+        way.goes = way.makes;
+        if (way.goes) std::swap(way.to, way.next);
+        way.makes = !same(way.goes ? way.to.sky : way.from.sky, sky);
+        way.next.sky = sky;
         return {};
     }
 
@@ -713,10 +833,10 @@ struct Renderer::Impl {
     }
     // Draws the sky that rays see. They read it on the GPU, so nobody waits for it: a sun that moves changes it every frame.
     Result<void> record_rt_sky(CommandList& list, const gpu::Sky& sky) {
-        if (rt_sky_ready && std::memcmp(&*rt_sky_ready, &sky, sizeof(sky)) == 0) return {};
+        if (rt_sky_ready == sky_version) return {};
         if (sky.kind != 2) {
             rays->set_sky(sky.kind == 1 ? radiance::RtSky::Kind::uniform : radiance::RtSky::Kind::none, {sky.scale[0], sky.scale[1], sky.scale[2]});
-            rt_sky_ready = sky;
+            rt_sky_ready = sky_version;
             return {};
         }
         if (!rt_sky_target.texture) {
@@ -730,7 +850,7 @@ struct Renderer::Impl {
                                              .size = {kRtSkyWidth, kRtSkyHeight}}, kRtSkyWidth / 8, kRtSkyHeight / 8);
         rt_sky_target.to(list, Use::compute_read);
         rays->set_sky(rt_sky_target.texture, kRtSkyWidth, kRtSkyHeight);
-        rt_sky_ready = sky;
+        rt_sky_ready = sky_version;
         return {};
     }
 
@@ -1230,7 +1350,6 @@ struct Renderer::Impl {
         const gpu::Sky& sky = way.sky;
         if (radiant) openness_unknown = true;  // changes are not followed meanwhile
         const bool had_tables = tables_ready;
-        const auto old_sky = sky_ready;
         const auto prepared = [&]() -> Result<Submission> {
             if (traces) AETHER_CHECK(need_rays());
             if (radiant) {
@@ -1243,7 +1362,7 @@ struct Renderer::Impl {
             if (is_live) AETHER_CHECK(prepare_textures(list, *next));
             tell_rays_of_textures();
             AETHER_CHECK(prepare_tables(list));
-            AETHER_CHECK(prepare_sky(list, sky));
+            AETHER_CHECK(prepare_sky(list, sky, is_live && !way.cut && !way.forget));
             AETHER_CHECK(prepare_geometry(list, *next));
             AETHER_CHECK(prepare_scene(next, is_live));
             AETHER_CHECK(prepare_materials());
@@ -1264,7 +1383,7 @@ struct Renderer::Impl {
         }();
         if (prepared) return *prepared;
         tables_ready = had_tables;
-        sky_ready = old_sky;
+        drop_sky();
         forget();
         return fail(prepared.error());
     }
@@ -1432,9 +1551,11 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     way.live = true;
     way.forget = other_world;
     if (other_world) openness_unknown = true;
+    const std::uint64_t sky_before = sky_version;
     AETHER_CHECK(prepare(request.scene, now, drawn.width, drawn.height, way, true));
     const bool new_look = std::exchange(look_changed, false);  // textures arrive after the scene that names them
-    const bool still = !anew && same_view && live.scene == request.scene && live.settings == request.settings && !new_look;
+    const bool still = !anew && same_view && live.scene == request.scene && live.settings == request.settings && !new_look &&
+                       sky_version == sky_before;  // it may still follow a sun that has come to rest
     way.still = still;
     const Rest& rest = way.radiant ? kRestOfGi : way.sees_sky ? kRestOfOpenness : kRestOfTheOthers;
     AETHER_TRY(visible, visible_in(Frustum(clip_from_world(now, now.transform, request.width, request.height))));
@@ -1793,6 +1914,8 @@ void Renderer::trim() {
     impl_->rays.reset();
     impl_->rt_sky_target = {};
     impl_->rt_sky_ready.reset();
+    if (!impl_->sky_way.ended()) impl_->drop_sky();
+    impl_->sky_way = {};
     impl_->local_ready = false;
     impl_->sun_ready.clear();
     impl_->sun_maps = {};

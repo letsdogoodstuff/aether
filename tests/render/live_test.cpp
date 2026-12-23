@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <numeric>
 
 #include "gpu.h"
 
@@ -322,26 +323,39 @@ TEST_CASE("another scene starts without the light of the one before") {
     }
 }
 
-TEST_CASE("a sun that moved leaves the light of a sun that never did") {
-    // Every frame has another sky, which the rays read on the GPU, with two pictures under way.
+namespace {
+// Ground, a red block and a metal ball under an open sky, which fills the upper third of the view.
+struct SunnyYard {
     Stage s;
-    s.add({{"SkyLight", "{}"}});
-    const EntityId sun = s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", "{}"}});
-    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,-0.1,0],"scale":[30,0.2,30]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
-    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[-1.4,1.5,-1],"scale":[1,3,4]})"}, {"Material", R"({"base_color":[0.8,0.3,0.2],"roughness":1})"}});
-    s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"position":[1,0.8,0],"scale":[1.6,1.6,1.6]})"}, {"Material", R"({"base_color":[0.9,0.9,0.9],"metallic":1,"roughness":0.1})"}});
+    EntityId sun;
     std::uint64_t tick = 0;
-    const auto under = [&](double height) {
+    const render::RenderCamera camera = look({0.5f, 1.7f, 6}, {0, 1.6f, 0}, 50);
+
+    SunnyYard() {
+        s.add({{"SkyLight", "{}"}});
+        sun = s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", "{}"}});
+        s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,-0.1,0],"scale":[30,0.2,30]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
+        s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[-1.4,1.5,-1],"scale":[1,3,4]})"}, {"Material", R"({"base_color":[0.8,0.3,0.2],"roughness":1})"}});
+        s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"position":[1,0.8,0],"scale":[1.6,1.6,1.6]})"}, {"Material", R"({"base_color":[0.9,0.9,0.9],"metallic":1,"roughness":0.1})"}});
+    }
+    std::shared_ptr<const render::RenderScene> under(double height) {
         s.patch(sun, "Transform", std::format(R"({{"rotation":{{"deg":[{},-52,0]}}}})", -height));
         return s.extract(++tick);
-    };
+    }
+};
+}  // namespace
+
+TEST_CASE("a sun that moved leaves the light of a sun that never did") {
+    // Every frame has another sky, which the rays read on the GPU, with two pictures under way.
+    SunnyYard yard;
+    const auto under = [&](double height) { return yard.under(height); };
     constexpr int kMoving = 240, kResting = 260;
     constexpr double kFrom = 10, kTo = 60;
     const auto last = under(kTo);
     const auto shown = [&](int moving) {
         return film(moving + kResting, [&](int i, auto& q) {
             q.scene = i < moving ? under(kFrom + (kTo - kFrom) * i / moving) : last;
-            q.camera = look({0.5f, 1.7f, 6}, {0, 1, 0}, 50);
+            q.camera = yard.camera;
             q.settings.mode = render::Mode::radiance;
         });
     };
@@ -353,6 +367,142 @@ TEST_CASE("a sun that moved leaves the light of a sun that never did") {
     keep(a, "live_sun_moved");
     CHECK(whole > 5);
     CHECK(off < noise + 0.15);
+}
+
+namespace {
+// Means of 10 x 10 pixels, over which the noise of single pixels averages out. Green, of 255.
+std::vector<double> blocks_of(const std::vector<std::uint8_t>& p) {
+    std::vector<double> out(std::size_t{kWidth / 10} * (kHeight / 10));
+    for (std::size_t y = 0; y < kHeight; ++y)
+        for (std::size_t x = 0; x < kWidth; ++x) out[y / 10 * (kWidth / 10) + x / 10] += p[(y * kWidth + x) * 4 + 1] / 100.0;
+    return out;
+}
+// The largest change of a block from one picture to the next: in the upper third, which is sky, and below it.
+std::array<double, 2> largest_steps(const Film& f, std::size_t from, std::size_t to) {
+    std::array<double, 2> out{};
+    auto before = blocks_of(f.pictures[from]);
+    for (std::size_t i = from + 1; i < to; ++i) {
+        const auto now = blocks_of(f.pictures[i]);
+        for (std::size_t k = 0; k < now.size(); ++k) {
+            double& most = out[k < now.size() / 3 ? 0 : 1];
+            most = std::max(most, std::fabs(now[k] - before[k]));
+        }
+        before = now;
+    }
+    return out;
+}
+// The same for the mean of all of the sky, and of all below it, in which noise cannot hide a jump: the largest change, and the median.
+struct Change { double largest = 0, usual = 0; };
+std::array<Change, 2> area_steps(const Film& f, std::size_t from, std::size_t to) {
+    const auto means = [&](std::size_t i) {
+        const auto blocks = blocks_of(f.pictures[i]);
+        const auto sky = blocks.begin() + static_cast<std::ptrdiff_t>(blocks.size() / 3);
+        return std::array{std::accumulate(blocks.begin(), sky, 0.0) / static_cast<double>(sky - blocks.begin()), std::accumulate(sky, blocks.end(), 0.0) / static_cast<double>(blocks.end() - sky)};
+    };
+    std::array<std::vector<double>, 2> steps;
+    auto before = means(from);
+    for (std::size_t i = from + 1; i < to; ++i) {
+        const auto now = means(i);
+        for (std::size_t k = 0; k < 2; ++k) steps[k].push_back(std::fabs(now[k] - before[k]));
+        before = now;
+    }
+    std::array<Change, 2> out;
+    for (std::size_t k = 0; k < 2; ++k) {
+        std::ranges::sort(steps[k]);
+        out[k] = {steps[k].back(), steps[k][steps[k].size() / 2]};
+    }
+    return out;
+}
+constexpr double kDegree = 1.0 / 60;  // per picture: one per second
+}  // namespace
+
+TEST_CASE("the sky follows a moving sun without jumps, and arrives at exactly the sky that is made at once") {
+    SunnyYard yard;
+    const auto in_fast_mode = [](auto& q) { q.settings.mode = render::Mode::fast; q.ev100 = 13.0f; };
+    const auto capture = [&](const auto& scene) {
+        return draw(scene, yard.camera, {Buffer::final}, [&](auto& q) { in_fast_mode(q); q.width = kWidth; q.height = kHeight; q.frames = 16; });
+    };
+    constexpr int kMoving = 90;
+    constexpr double kFrom = 8;
+    const auto last = yard.under(kFrom + kMoving * kDegree);
+    const Film f = film(kMoving + 200, [&](int i, auto& q) {
+        in_fast_mode(q);
+        q.scene = i < kMoving ? yard.under(kFrom + i * kDegree) : last;
+        q.camera = yard.camera;
+    });
+    CHECK(f.last.settled);
+    const auto resting = film(kMoving + 60, [&](int i, auto& q) {
+        in_fast_mode(q);
+        q.scene = last;
+        q.camera = yard.camera;
+        q.camera.transform.m[12] += i % 2 == 0 ? 1e-5f : 0.0f;  // so that no long average is made of it either
+    });
+    const auto blocks = largest_steps(f, 20, kMoving + 60), noise = largest_steps(resting, 20, kMoving + 60);
+    MESSAGE("largest step of a block, of 255: ", blocks[0], " in the sky, ", blocks[1], " below; with a sun at rest ", noise[0], " and ", noise[1]);
+    CHECK(blocks[0] < noise[0] + 0.5);
+    CHECK(blocks[1] < noise[1] + 1.5);  // shadows move there
+    const auto moving = area_steps(f, 20, kMoving), arriving = area_steps(f, kMoving, kMoving + 60);
+    for (std::size_t k = 0; k < 2; ++k) {
+        MESSAGE(std::string(k == 0 ? "the mean of the sky" : "the mean below it"), ", of 255 per picture: ", moving[k].usual, " usually, ", moving[k].largest, " at most, ", arriving[k].largest, " at most after the sun has stopped");
+        CHECK(moving[k].largest < 3 * moving[k].usual + 0.03);  // a set of tables shown at once is a step of six
+        CHECK(arriving[k].largest < 3 * moving[k].usual + 0.03);
+    }
+    // The way has ended, so this capture finds the tables ready. After a capture of another sky they are made at once.
+    const auto arrived = capture(last);
+    CHECK(std::ranges::none_of(arrived.passes, [](const render::PassTime& p) { return p.name == "sky"; }));
+    (void)capture(yard.under(60));  // another sky
+    const auto at_once = capture(last);
+    CHECK(std::ranges::any_of(at_once.passes, [](const render::PassTime& p) { return p.name == "sky"; }));
+    CHECK(arrived.images[0].bytes == at_once.images[0].bytes);
+}
+
+TEST_CASE("another time of day is shown at once") {
+    SunnyYard yard;
+    const auto morning = yard.under(4), noon = yard.under(60);
+    const auto shown = [&](int before) {
+        return film(before + 12, [&](int i, auto& q) {
+            q.scene = i < before ? morning : noon;
+            q.camera = yard.camera;
+            q.settings.mode = render::Mode::fast;
+            q.ev100 = 14.0f;
+        });
+    };
+    const Film jumped = shown(30), fresh = shown(0);
+    // The mean of the upper third. At the edges of the box the filter over time keeps a little of the light of before.
+    const auto sky = [](const std::vector<std::uint8_t>& p) {
+        const auto blocks = blocks_of(p);
+        return std::accumulate(blocks.begin(), blocks.begin() + static_cast<std::ptrdiff_t>(blocks.size() / 3), 0.0) / static_cast<double>(blocks.size() / 3);
+    };
+    const double before = sky(jumped.pictures[29]);
+    for (const std::size_t n : {0u, 1u}) {
+        const double off = sky(jumped.pictures[30 + n]) - sky(fresh.pictures[n]), whole = sky(fresh.pictures[n]) - before;
+        MESSAGE("of 255, ", n, " pictures after the jump: the sky is off by ", off, "; the time of day changes it by ", whole);
+        CHECK(std::fabs(whole) > 10);
+        CHECK(std::fabs(off) < 0.5);
+    }
+}
+
+TEST_CASE("measure: steps of the picture while the sun moves" * doctest::skip()) {
+    for (const render::Mode mode : {render::Mode::fast, render::Mode::radiance})
+        for (const auto& [height, ev] : {std::pair{45.0, 14.5f}, {8.0, 13.0f}, {1.0, 10.0f}}) {
+            SunnyYard yard;
+            constexpr int kMoving = 240;
+            const auto still = yard.under(height);
+            const auto shown = [&](bool moves) {
+                return film(kMoving, [&](int i, auto& q) {
+                    q.scene = moves ? yard.under(height + i * kDegree) : still;
+                    q.camera = yard.camera;
+                    q.camera.transform.m[12] += i % 2 == 0 ? 1e-5f : 0.0f;  // so that no long average is made of either
+                    q.settings.mode = mode;
+                    q.ev100 = ev;
+                });
+            };
+            const Film with = shown(true), without = shown(false);
+            const auto moving = largest_steps(with, 60, kMoving), noise = largest_steps(without, 60, kMoving);
+            const auto area = area_steps(with, 60, kMoving), rest = area_steps(without, 60, kMoving);
+            MESSAGE(std::string(render::to_string(mode)), ", sun ", height, " degrees high, 1 degree per second: largest step of a block ", moving[0], " of 255 in the sky, ", moving[1], " below; with a sun at rest ", noise[0], " and ", noise[1]);
+            MESSAGE("   the means of both, usual and largest step: sky ", area[0].usual, " ", area[0].largest, ", below ", area[1].usual, " ", area[1].largest, "; at rest sky ", rest[0].usual, " ", rest[0].largest, ", below ", rest[1].usual, " ", rest[1].largest);
+        }
 }
 
 TEST_CASE("measure: noise of a still picture" * doctest::skip()) {

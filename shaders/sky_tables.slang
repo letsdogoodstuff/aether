@@ -9,6 +9,7 @@ struct Params
     Texture2D<float4> scattering;
     SamplerState clamped;
     WTexture2D<float4> target;
+    uint first_row;  // of the panorama, which may be made in parts
 }
 ParameterBlock<Params> params;
 
@@ -102,6 +103,7 @@ void scattering(uint3 id : SV_DispatchThreadID)
 void panorama(uint3 id : SV_DispatchThreadID)
 {
     float azimuth, elevation;
+    id.y += params.first_row;
     panorama_direction(id.xy / (kPanoramaSize - 1), azimuth, elevation);
     float3 sun = float3(length(params.sun.xz), params.sun.y, 0);
     float3 direction = float3(cos(elevation) * cos(azimuth), sin(elevation), cos(elevation) * sin(azimuth));
