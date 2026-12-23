@@ -252,12 +252,13 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         out.sky.kind = RenderSky::Kind::atmosphere;
     }
     if (out.sky.kind == RenderSky::Kind::atmosphere) {
-        // What is authored holds with the sun overhead. Without a computed atmosphere it holds as it is.
+        // The authored colour is that above the air, and the authored lux are what a white sun brings to the ground from
+        // overhead. Without a computed atmosphere the light is taken as it is.
         RenderLight& sun = out.lights.front();
         const float sine = -sun.direction.y;
         const atmosphere::Sunlight light = atmosphere::sunlight(sine, sun.radius);
-        const Vec3 overhead = atmosphere::transmittance(1), lux = sun.color * sun.intensity;
-        out.sky.above_air = {lux.x / overhead.x, lux.y / overhead.y, lux.z / overhead.z};
+        const Vec3 lux = sun.color * sun.intensity;
+        out.sky.above_air = lux * (1 / atmosphere::overhead());
         out.sky.disk = {lux.x * light.whole.x, lux.y * light.whole.y, lux.z * light.whole.z};
         sun.color = {sun.color.x * light.visible.x, sun.color.y * light.visible.y, sun.color.z * light.visible.z};
         if (luminance(sun.color) <= 0) sun.cast_shadows = false;

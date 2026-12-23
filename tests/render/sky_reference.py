@@ -94,9 +94,10 @@ def show(name,sun,E,views,el):
     s=math.sin(math.radians(el)); r=[a/(b*s) for a,b in zip(E,sun)]
     # luminance ratio uses channel values themselves
     print(f"{name:26s} el {el}: sky/sun horizontal lum {lum(E)/(lum(sun)*s):.3f}  rgb {[round(x,3) for x in r]}  zenith at 100 klux (sun white) {[round(1e5*v/b) for v,b in zip(views[0],sun)]}  10deg {[round(1e5*v/b) for v,b in zip(views[4],sun)]} 2deg {[round(1e5*v/b) for v,b in zip(views[5],sun)]}")
-def spectral(el,aod,step=2):
+def soil(l): return .14+.04*min(max((l-450)/100,0),1)+.02*min(max((l-550)/60,0),1)  # the shader's ground, .20 .18 .14, as a spectrum
+def spectral(el,aod,step=2,alb=None):
     idx=list(range(2,38,step)); ch=[(beta_r[i],beta_o[i],aod/1.2*(lam[i]/550)**-1.3) for i in idx]
-    res=run(ch,el,aod)
+    res=run(ch,el,aod,alb=alb and tuple(alb(lam[i]) for i in idx) or .3)
     def conv(vals):
         spec=[0]*48
         for i in range(48):  # linear interpolation over the computed wavelengths
@@ -113,7 +114,7 @@ if __name__=='__main__':
     for el in (90,60,40,20):
         e=math.radians(el);ies=(.8+15.5*math.sqrt(math.sin(e)))/(127.5*math.exp(-.21/math.sin(e))*math.sin(e))
         print(f'IES {ies:.3f}'); show('three channels',*three(el,.07,br,bo,mie),el); show('spectral',*spectral(el,.07),el)
-    # The air's share of sunlight at one elevation, relative to a sun overhead, seen from 100 m.
+    # Sunlight at the ground, seen from 100 m, for a sun that is white above the air, relative to its luminance from overhead.
     def path(h,R=6360,r=6360.1):
         mu=math.sin(math.radians(h));top=-r*mu+math.sqrt(r*r*(mu*mu-1)+6460**2);n=20000;a=[0,0,0]
         for i in range(n):
@@ -128,10 +129,17 @@ if __name__=='__main__':
     def usno(h):
         u=math.sin(math.radians(h));X=753.66156;z=math.asin(X*math.cos(math.radians(h))/(X+1));M=X*(math.cos(z)-u)+math.cos(z)
         direct=math.exp(-.21*M);return direct/math.exp(-.21),133775*(direct*u+.0289*math.exp(-.042*M)*(1+(h+90)*u/57.2957795))
-    for h in (60,40,20,10,5,3,2,1,0):
-        a=[x/y for x,y in zip(beam3(path(h)),top3)];b=[x/y for x,y in zip(beam(path(h)),top)]
+    for h in (90,60,45,40,20,10,5,3,2,1,0):
+        a=[x/lum(top3) for x in beam3(path(h))];b=[x/lum(top) for x in beam(path(h))]
         print(f'sun at {h}: three channels',[round(x,4) for x in a],round(lum(a),4),'spectral',[round(x,4) for x in b],round(lum(b),4),'USNO',round(usno(h)[0],4))
     print('USNO, lux on level ground',[(h,float('%.3g'%usno(h)[1])) for h in (60,40,20,10,5,2,0,-3,-6,-9,-12)])
-    # With the shader's ground, for sunlight that is white when the sun is overhead.
+    # With the shader's ground.
     sun,E,v=three(40,.07,br,bo,mie,(.20,.18,.14))
-    print('sun at 40 degrees, 100 klx overhead, nits at',((90,0),(45,0),(45,90),(45,180),(10,90),(2,90)),[[round(1e5*c/t) for c,t in zip(x,top3)] for x in v])
+    print('sun at 40 degrees, 100 klx overhead, nits at',((90,0),(45,0),(45,90),(45,180),(10,90),(2,90)),[[round(1e5*c/lum(top3)) for c in x] for x in v])
+    # How far the three channels are off with the same ground: sunlight, the whole sky and six directions of it.
+    off=[[],[],[]]
+    for el in (5,10,20,40,60,90):
+        a,b=spectral(el,.07,alb=soil),three(el,.07,br,bo,mie,(.20,.18,.14))
+        for x,y in [(a[0],b[0]),(a[1],b[1]),*zip(a[2],b[2])]:
+            for k in range(3): off[k].append(math.log(y[k]/(x[k]/s0[k])))
+    print('three channels off by, rms %',[round(100*math.sqrt(sum(x*x for x in o)/len(o)),1) for o in off],'mean %',[round(100*sum(o)/len(o),1) for o in off])

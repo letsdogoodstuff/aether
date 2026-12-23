@@ -12,8 +12,12 @@ float horizon();
 // Light at the ground relative to that above the air, from a sun at this sine of elevation, down to the horizon.
 Vec3 transmittance(float sine);
 
+// The luminance of what reaches the ground from a white sun overhead, relative to that above the air. Suns are authored
+// as they shine down from there, so this is what an authored light is divided by above the air.
+float overhead();
+
 struct Sunlight {
-    Vec3 whole;    // from the whole disk, relative to a sun overhead
+    Vec3 whole;    // at the ground from the whole disk, relative to the authored light: reddish even from overhead, luminance 1
     Vec3 visible;  // from the part of the disk above the horizon
 };
 Sunlight sunlight(float sine, float angular_radius);

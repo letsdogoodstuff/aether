@@ -1,10 +1,12 @@
 # The default look: what a new project must match
 
 Date: 2026-12-22. Status: research input, not a design decision. Goal: docs/backlog.md, "Finish requirement: the default look".
-No Unreal session, no Unreal source. Nothing was built or rendered.
+No Unreal source. Nothing was built or rendered for sections 1 to 6; the values marked [R] were read later, from a new project.
 
 **Labels.** **[S]** sourced from Epic's public documentation. **[S3]** sourced from a third party, so weaker.
 **[M]** read in, or computed from, Aether's code. **[E]** estimate. **NF** not found (do not fill from memory).
+**[R]** read on 2026-12-23 from the installed editor 5.8.4 by its Python interface: a new project's Basic level, and a new
+`PostProcessSettings`, which holds the defaults of the type; a project's own settings may differ from those.
 Short keys such as [CV] are listed in section 7.
 
 ## 0. What matters most
@@ -23,18 +25,16 @@ Short keys such as [CV] are listed in section 7.
 | "Basic" level actors | Directional Light, Sky Atmosphere, Sky Light, Exponential Height Fog, Volumetric Clouds | [S3] [ALGO] |
 | Same, plus | Player Start, Post Process Volume ("standard template") | [S3] [WOLD] |
 | "Open World" level | editable terrain, directional sun light, sky and atmosphere, volumetric clouds; World Partition on | [S] [OWL], [WP] |
-| Directional light intensity | 10 lux (an engine default said to be physically wrong; not confirmed by Epic) | [S3] [80LV] |
-| Sun angular diameter | 0.5357 degrees | [S] [PY-DL] |
+| Directional light intensity | 6 lux in the Basic level, above the air (a third party said 10 [S3] [80LV]) | [R] |
+| Sun angular diameter | 0.7357 degrees in the Basic level; 0.5357 is the default of the type [S] [PY-DL] | [R] |
 | Sun colour without temperature | white, D65 | [S] [PY-DL] |
-| Sun rotation (elevation, azimuth) | NF | |
-| Colour temperature value, and whether it is on | NF | |
-| Sky light intensity (a scale factor) | NF. "Real-time capture" is used when the template is recreated [S3] [WOLD]; template value NF | |
-| Height fog density, falloff, colour | NF | |
-| Cloud layer altitude and height | NF (property names only [PY-VC]) | |
-| Sky atmosphere | documented defaults "mimic an Earth-like atmosphere"; Rayleigh scale height 8 km | [S] [SKYATM] |
+| Sun elevation | 49.5 degrees | [R] |
+| Colour temperature | 6500 K, on; the colour itself is white | [R] |
+| Sky light | intensity 1 (a factor), real-time capture on | [R] |
+| Height fog | density 0.0436, falloff 0.2, own colour black (it takes the light of the sky), opacity up to 1, from distance 0 | [R] |
+| Cloud layer | from 5 km up, 10 km high | [R] |
+| Sky atmosphere | per km at the ground: Rayleigh 0.00580, 0.01356, 0.0331; haze scatters 0.003996 and absorbs 0.000444, anisotropy 0.8; ozone absorbs 0.00065, 0.00188, 0.00009. Ground albedo sRGB 170, which is 0.40. Rayleigh scale height 8 km [S] [SKYATM] | [R] |
 | Floor size and material | NF | |
-
-The NF rows need a look at a new level in the installed editor (needs the owner's agreement).
 
 ## 2. Post-processing
 
@@ -44,24 +44,24 @@ The NF rows need a look at a new level in the installed editor (needs the owner'
 | Meaning of the metered value | average scene luminance is treated as middle grey (18 %) | [S] [AE] |
 | Exposure compensation | +1 stop (project setting `AutoExposure.Bias`) | [S] [CV] |
 | Range units | EV100 ("extended luminance range" on) | [S] [CV] |
-| Min / max EV100 values | NF | |
-| Adaptation speed up / down (f-stops per second) | NF (property documented, no default) | [PY-EXP] |
+| Min / max EV100 values | -10 and 20 | [R] |
+| Adaptation speed up / down (f-stops per second) | 3 and 1 | [R] |
 | Adaptation shape | linear, then exponential within 1.5 stops of the target | [S] [CV], [AE] |
-| Histogram low / high percent | NF. Suggested ranges 70-80 and 80-95 | [S] [AE] |
+| Histogram low / high percent | 10 and 90 [R]. Suggested ranges 70-80 and 80-95 [S] [AE] | |
 | Metering mask | none stated | |
 | Black pixels in the histogram | weight 0 | [S] [CV] |
-| Local exposure | highlight and shadow contrast 0.8 each | [S] [CV] |
+| Local exposure | highlight and shadow contrast 0.8 each as project settings [S] [CV]; 1, which is none, in the type [R] | |
 | Tone mapper | filmic, "matches the industry standard set by ACES" | [S] [TM] |
 | Slope / toe / shoulder / black clip / white clip | 0.88 / 0.55 / 0.26 / 0 / 0.04 | [S] [TM] |
-| Blue correction, expand gamut values | NF | |
+| Blue correction, expand gamut values | 0.6 and 1, so saturated colours leave Rec. 709 | [R] |
 | Bloom | on; quality 5; "standard" (sum of Gaussians) is the game method | [S] [CV], [BLOOM] |
-| Bloom intensity | **sources disagree**: 0.675 [S3] [OWL-L]; the API text reads "1 (default)" [S] [PY-PP] | |
-| Bloom threshold | -1, so every pixel blooms (meaning of -1 [S] [BLOOM]; as default [S3] [ALGO]) | |
-| Vignette intensity | 0.4 | [S3] [ALGO] |
+| Bloom intensity | 0.675 | [R], [S3] [OWL-L] |
+| Bloom threshold | -1, so every pixel blooms (meaning of -1 [S] [BLOOM]) | [R] |
+| Vignette intensity | 0.4 | [R] |
 | Lens flare | off | [S] [CV] |
-| Chromatic aberration intensity | NF | |
-| Film grain | NF | |
-| Motion blur | on [S] [CV]; amount 0.5 [S3] [ALGO]; maximum length NF | |
+| Chromatic aberration intensity | 0 | [R] |
+| Film grain | 0 | [R] |
+| Motion blur | on [S] [CV]; amount 0.5 [R]; maximum length NF | |
 | Ambient occlusion (screen space) | on | [S] [CV] |
 | Colour grading and white balance values | neutral [S3] [ALGO]; method "White Balance" [S] [TM]; numbers NF | |
 | Output | SDR, sRGB / Rec. 709 transfer, HDR output off, 10-bit back buffer | [S] [CV] |
@@ -150,7 +150,7 @@ it again, so adding the stop to today's curve alone would overshoot [E, to be co
 | Item | Proposed |
 |---|---|
 | New scene | floor 100 x 100 m, sun, computed sky, one camera; no SkyLight entity (the sun creates the sky [M]) |
-| Sun | 100,000 lux overhead (top of the 32,000-100,000 lux range for direct sunlight [S3] [LUX]), elevation 35 degrees, 100 degrees to the left of the camera's view (so that things have a lit and a shaded side and their shadows show; chosen from six pictures), white, 0.0093 rad |
+| Sun | 100,000 lux at the ground from overhead (top of the 32,000-100,000 lux range for direct sunlight [S3] [LUX]), elevation 35 degrees, 100 degrees to the left of the camera's view (so that things have a lit and a shaded side and their shadows show; chosen from six pictures), white above the air, 0.0093 rad |
 | SkyLight component default | so that, with a computed sky, adding it changes nothing; do not keep a fixed 5,000 |
 | Camera exposure | automatic by default; manual EV100 only when asked. Fallback manual value 15 |
 | Compensation | +1 stop [S for Unreal's value], confirmed by the grey card test |
@@ -189,15 +189,18 @@ the grey was a real error, since corrected (shaders/atmosphere.slang). Do not ch
 
 | Elevation | 2 | 5 | 10 | 20 | 45 | 90 | horizon (2) to zenith | CIE clear sky, type 12 [CIE] |
 |---|---|---|---|---|---|---|---|---|
-| Sun 30 degrees high | 6135 | 5469 | 4118 | 2690 | 1615 | 1325 | 4.6 | 2.5 |
-| Sun 60 degrees high | 7840 | 6843 | 5131 | 3435 | 2419 | 3208 | 2.4 | 1.1 |
+| Sun 30 degrees high | 6108 | 5423 | 4066 | 2646 | 1586 | 1301 | 4.7 | 2.5 |
+| Sun 60 degrees high | 7800 | 6782 | 5065 | 3381 | 2379 | 3166 | 2.5 | 1.1 |
+
+Read before the sun was white above the air (see below), then multiplied in each channel by the change of its light, which is exact.
+The zenith at 60 degrees was read again afterwards: 3166. The comparisons that follow used the values before, 0.5 to 1.8 % higher.
 
 - **Against a real sky** [HDR sky measurements by Kider and others 2014, read off figure 7 of BRU]: at 24 directions more than 30 degrees
   from the sun, ours is 1.10 times as bright on average, from 0.87 to 1.32. It is not too dark. Twelve degrees above the horizon and away
   from the sun, the real one had 3,700 to 3,800 nits; a grey card (0.18) in the same sunlight has about 5,000.
 - **Hosek and Wilkie's model** has 10,100 and 12,100 nits 2 degrees up [computed with the authors' code, turbidity 2.5; HW], but BRU finds
   that it "overestimates the measured values, by a large factor".
-- **Sky to sun on level ground** [M]: 0.157 with the sun at 60 degrees. Photons through the same air give 0.155; the IES clear sky, an
+- **Sky to sun on level ground** [M]: 0.155 with the sun at 60 degrees. Photons through the same air give 0.153; the IES clear sky, an
   average of measured ones, has 0.176. This page said 0.172 before: that was calculated (sky_reference.py), not read from the renderer.
 - **Every order of scattering** [M]: tests/render/sky_photons.py follows photons through the same air. Before the correction we were
   12 % off (root mean square) and lacked 13 to 35 % of the blue within 2 degrees of the horizon; now 6 %. sky_test.cpp fails without the correction.
@@ -210,6 +213,20 @@ the grey was a real error, since corrected (shaders/atmosphere.slang). Do not ch
 
 **Why it still looks plain.** A sky without clouds has no detail. And a tinted sun tints the sky: the village's #fff1de took 27 % of its blue
 and made it grey, although the air reddens sunlight by itself. Suns are white; `scene.validate` gives a hint about others.
+
+**White is the sun above the air.** Until 2026-12-23 sunlight counted as white on the ground from overhead, which made everything
+the air had touched too blue. `color` is now that above the air, as in Unreal, and `lux` still what reaches the ground from
+overhead: 100,000 there are 121,920 above the air, and white sunlight from overhead arrives as (1.053, 0.998, 0.868) [M].
+
+- **Our three channels hold against the spectral calculation** [computed by sky_reference.py with the same ground in both: sun
+  at 5 to 90 degrees; sunlight, the whole sky and six directions]: 1.4, 1.3 and 2.0 % off in red, green and blue (root mean square).
+- **Unreal's coefficients**, taken at 680, 550 and 440 nm, give 9 % less red in the sky than the spectral calculation with the same
+  haze and ground, and 2 % (sun at 60 degrees) to 21 % (at 10) more red in sunlight [computed from the values in section 1]. So its
+  clear sky is more cyan than ours, and ours looks a little violet beside it. Ours is the closer one; it stays.
+- **Measured clear skies** (Granada, sun and view at many heights) have 3800 K to infinity and lie close to, but not on, the CIE
+  daylight locus [abstract of GRA]. Its fit, y = -0.24770 + 2.72203 x - 2.77935 x^2, is known only from a search extract of the
+  paper. Our sky, with the sun in its true colour, is within 0.0072 of that curve in y, the spectral calculation within 0.0071
+  [computed, 20 directions].
 
 ## 6.4 Plan for clouds and environment maps (nothing built yet)
 
@@ -274,6 +291,7 @@ E = https://dev.epicgames.com/documentation/en-us/unreal-engine
 - [PY-PP] E/python-api/class/PostProcessSettings; [PY-EXP] .../CameraExposureSettings; [PY-DL] .../DirectionalLightComponent; [PY-VC] .../VolumetricCloudComponent
 - [CIE] ISO 15469:2004 / CIE S 011, relative luminance of 15 skies; its parameters as in https://colour.readthedocs.io/en/latest/generated/colour.phenomena.SkyType_CIE2003.html
 - [BRU] Bruneton, A Qualitative and Quantitative Evaluation of 8 Clear Sky Models, 2017: https://arxiv.org/abs/1612.04336
+- [GRA] Hernandez-Andres, Romero and Lee, Colorimetric and spectroradiometric characteristics of narrow-field-of-view clear skylight in Granada, Spain, 2001: https://opg.optica.org/josaa/abstract.cfm?uri=josaa-18-2-412
 - [HW] Hosek and Wilkie, An Analytic Model for Full Spectral Sky-Dome Radiance, 2012: https://cgg.mff.cuni.cz/projects/SkylightModelling/
 - [NUBIS] Schneider, The Real-time Volumetric Cloudscapes of Horizon Zero Dawn, SIGGRAPH 2015: https://www.advances.realtimerendering.com/s2015/The%20Real-time%20Volumetric%20Cloudscapes%20of%20Horizon%20-%20Zero%20Dawn%20-%20ARTR.pdf
 - [FROST] Hillaire, Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite, SIGGRAPH 2016, table 4: https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/s2016_pbs_frostbite_sky_clouds.pdf

@@ -1,7 +1,7 @@
 """The sky by counting: photons followed backwards from the eye through the air of shaders/atmosphere.slang, with every order of
 scattering, the exact phase functions and the ground. No approximation but noise, printed with the values. It shares nothing
 with the shader or with sky_reference.py except the coefficients. Prints the table that sky_test.cpp holds the engine against,
-in nits for a sun of 100 klx on the ground when it is overhead.
+in nits for a sun that is white above the air and gives 100 klx on the ground when it is overhead.
 
 It uses the memory that the GPU uses too, and slows down whatever is being measured there. So run it by hand under
 tools/heavy.sh, in one process, and in pieces that do not keep others waiting: each argument is a direction, given as the
@@ -121,20 +121,25 @@ def one(job):
     values = []
     while len(values) < 80 or len(values) < 600 and np.std(values) / math.sqrt(len(values) - 1) > NOISE * np.mean(values):
         values.append(sky(towards, direction(elevation, 0), c, random))
-    overhead = passes(np.array([[0, GROUND + EYE, 0]]), np.array([[0, 1.0, 0]]), np.array([TOP - GROUND - EYE]), c, 400)[0]
-    return 1e5 * np.mean(values) / overhead, np.std(values) / math.sqrt(len(values) - 1) / np.mean(values)
+    return np.mean(values), np.std(values) / math.sqrt(len(values) - 1) / np.mean(values)
+
+
+def luminance(x): return 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2]
+
+
+def sunlight(sun):  # what the air lets through
+    p, d = np.array([[0, GROUND + EYE, 0]]), direction(sun, 0)[None]
+    return [passes(p, d, ends(p, d)[0], c, 400)[0] for c in range(3)]
 
 
 def on_ground(sun):  # light of the sky over that of the sun, noise
-    got, s, p = [one((sun, None, c)) for c in range(3)], direction(sun, 0), np.array([[0, GROUND + EYE, 0]])
-    through = [passes(p, d[None], ends(p, d[None])[0], c, 400)[0] for d in (s, direction(90, 0)) for c in range(3)]
-    light = lambda x: 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2]
-    return math.pi * light([v for v, _ in got]) / (1e5 * light([a / b for a, b in zip(through[:3], through[3:])]) * s[1]), max(n for _, n in got)
+    got = [one((sun, None, c)) for c in range(3)]
+    return math.pi * luminance([v for v, _ in got]) / (luminance(sunlight(sun)) * math.sin(math.radians(sun))), max(n for _, n in got)
 
 
 def nits(sun, view):  # (red, green, blue), noise
     got = [one((sun, view, c)) for c in range(3)]
-    return [v for v, _ in got], max(n for _, n in got)
+    return [1e5 * v / luminance(sunlight(90)) for v, _ in got], max(n for _, n in got)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ TEST_CASE("sky light relative to sunlight is that of a clear sky") {
     // On level ground. By photons followed through the same air: tests/render/sky_photons.py 90,ground 60,ground 40,ground 20,ground
     // IES clear sky (Gillette, Treado): horizontal diffuse 0.8 + 15.5 sqrt(sin e) klx, direct normal 127.5 exp(-0.21 / sin e) klx.
     // It is an average of measured skies, and our air is 8 to 14 % below it.
-    for (const auto& [elevation, photons] : {std::pair(90, 0.136), std::pair(60, 0.155), std::pair(40, 0.204), std::pair(20, 0.384)}) {
+    for (const auto& [elevation, photons] : {std::pair(90, 0.134), std::pair(60, 0.153), std::pair(40, 0.201), std::pair(20, 0.379)}) {
         Stage s;
         const std::string turn = sun_at(elevation);
         s.add({{"DirectionalLight", R"({"cast_shadows":false,"lux":100000})"}, {"Transform", turn}});
@@ -38,7 +38,7 @@ TEST_CASE("sky light relative to sunlight is that of a clear sky") {
         CHECK(relative(found, expected) < 0.15);
         if (elevation == 40) {
             // Zenith and 2 degrees above the horizon, across from the sun, as tests/render/sky_reference.py prints them.
-            for (const auto& [seen, reference] : {std::pair(z, Vec3{994, 1704, 3861}), std::pair(h, Vec3{5487, 6948, 8721})}) {
+            for (const auto& [seen, reference] : {std::pair(z, Vec3{1045, 1699, 3348}), std::pair(h, Vec3{5776, 6932, 7566})}) {
                 CHECK(relative(static_cast<double>(seen.x), static_cast<double>(reference.x)) < 0.05);
                 CHECK(relative(static_cast<double>(seen.y), static_cast<double>(reference.y)) < 0.05);
                 CHECK(relative(static_cast<double>(seen.z), static_cast<double>(reference.z)) < 0.05);
@@ -48,43 +48,43 @@ TEST_CASE("sky light relative to sunlight is that of a clear sky") {
 }
 
 namespace {
-// Nits for a sun of 100 klx overhead: its elevation, then elevation and azimuth from it. tests/render/sky_photons.py prints this:
-// photons followed through the same air with every order of scattering.
+// Nits for a sun that is white above the air and brings 100 klx to the ground from overhead: its elevation, then elevation and
+// azimuth from it. tests/render/sky_photons.py prints this: photons followed through the same air with every order of scattering.
 struct Photons { int sun, elevation, azimuth; Vec3 nits; };
 constexpr Photons kPhotons[] = {
-    {10, 2, 90, {2889, 3409, 3649}}, {10, 5, 90, {2593, 3631, 4388}},
-    {10, 10, 90, {1840, 2894, 4647}}, {10, 20, 90, {1112, 1944, 3694}},
-    {10, 45, 90, {568, 1045, 2261}}, {10, 90, 90, {400, 737, 1686}},
-    {10, 2, 180, {3995, 4731, 4676}}, {10, 5, 180, {3845, 5211, 6050}},
-    {10, 10, 180, {2751, 4394, 6520}}, {10, 45, 180, {657, 1227, 2707}},
-    {10, 10, 30, {7259, 8828, 9466}}, {20, 2, 90, {3950, 4996, 6277}},
-    {20, 5, 90, {3376, 4881, 6937}}, {20, 10, 90, {2375, 3928, 6972}},
-    {20, 20, 90, {1388, 2512, 5470}}, {20, 45, 90, {739, 1397, 3302}},
-    {20, 90, 90, {555, 1036, 2532}}, {20, 2, 180, {5210, 6576, 8083}},
-    {20, 5, 180, {4673, 6856, 9456}}, {20, 10, 180, {3310, 5494, 9532}},
-    {20, 45, 180, {748, 1442, 3449}}, {20, 10, 30, {8667, 11540, 15251}},
-    {45, 2, 90, {5471, 6879, 8971}}, {45, 5, 90, {4455, 6494, 9954}},
-    {45, 10, 90, {3016, 4965, 9060}}, {45, 20, 90, {1813, 3258, 7140}},
-    {45, 45, 90, {1112, 2027, 4782}}, {45, 90, 90, {1104, 1895, 4265}},
-    {45, 2, 180, {5981, 7403, 10301}}, {45, 5, 180, {5017, 7284, 11301}},
-    {45, 10, 180, {3395, 5612, 10465}}, {45, 45, 180, {846, 1615, 4040}},
-    {45, 10, 30, {5901, 8792, 14236}}, {70, 2, 90, {6060, 7667, 10256}},
-    {70, 5, 90, {4944, 7103, 10889}}, {70, 10, 90, {3411, 5514, 10166}},
-    {70, 20, 90, {2069, 3671, 7896}}, {70, 45, 90, {1518, 2654, 5885}},
-    {70, 90, 90, {4076, 5565, 9570}}, {70, 2, 180, {6098, 7604, 9985}},
-    {70, 5, 180, {4878, 7111, 10868}}, {70, 10, 180, {3260, 5355, 9887}},
-    {70, 45, 180, {1106, 2034, 4872}}, {70, 10, 30, {4059, 6485, 11399}},
+    {10, 2, 90, {3041, 3401, 3166}}, {10, 5, 90, {2729, 3623, 3807}},
+    {10, 10, 90, {1937, 2887, 4032}}, {10, 20, 90, {1171, 1940, 3205}},
+    {10, 45, 90, {598, 1043, 1962}}, {10, 90, 90, {421, 735, 1463}},
+    {10, 2, 180, {4205, 4720, 4057}}, {10, 5, 180, {4047, 5199, 5249}},
+    {10, 10, 180, {2896, 4384, 5657}}, {10, 45, 180, {692, 1224, 2349}},
+    {10, 10, 30, {7641, 8808, 8213}}, {20, 2, 90, {4158, 4985, 5446}},
+    {20, 5, 90, {3554, 4870, 6019}}, {20, 10, 90, {2500, 3919, 6049}},
+    {20, 20, 90, {1461, 2506, 4746}}, {20, 45, 90, {778, 1394, 2865}},
+    {20, 90, 90, {584, 1034, 2197}}, {20, 2, 180, {5484, 6561, 7013}},
+    {20, 5, 180, {4919, 6840, 8204}}, {20, 10, 180, {3484, 5481, 8270}},
+    {20, 45, 180, {787, 1439, 2992}}, {20, 10, 30, {9123, 11514, 13232}},
+    {45, 2, 90, {5759, 6863, 7783}}, {45, 5, 90, {4690, 6479, 8636}},
+    {45, 10, 90, {3175, 4954, 7860}}, {45, 20, 90, {1908, 3251, 6195}},
+    {45, 45, 90, {1171, 2022, 4149}}, {45, 90, 90, {1162, 1891, 3700}},
+    {45, 2, 180, {6296, 7386, 8937}}, {45, 5, 180, {5281, 7267, 9805}},
+    {45, 10, 180, {3574, 5599, 9079}}, {45, 45, 180, {891, 1611, 3505}},
+    {45, 10, 30, {6212, 8772, 12351}}, {70, 2, 90, {6379, 7650, 8898}},
+    {70, 5, 90, {5204, 7087, 9447}}, {70, 10, 90, {3591, 5501, 8820}},
+    {70, 20, 90, {2178, 3663, 6851}}, {70, 45, 90, {1598, 2648, 5106}},
+    {70, 90, 90, {4291, 5552, 8303}}, {70, 2, 180, {6419, 7587, 8663}},
+    {70, 5, 180, {5135, 7095, 9429}}, {70, 10, 180, {3432, 5343, 8578}},
+    {70, 45, 180, {1164, 2029, 4227}}, {70, 10, 30, {4273, 6470, 9890}},
 };
 // The same for suns near the horizon and below it.
 constexpr Photons kLowSun[] = {
-    {-4, 5, 0, {123, 116, 93.9f}}, {-4, 20, 0, {38.6f, 53.2f, 102}},
-    {-4, 90, 0, {5.2f, 7.93f, 22.1f}}, {-4, 20, 180, {9.71f, 12.7f, 29}},
-    {0, 5, 0, {4437, 2064, 831}}, {0, 20, 0, {822, 776, 984}},
-    {0, 5, 90, {483, 484, 462}}, {0, 20, 180, {407, 518, 749}},
-    {2, 5, 0, {20330, 11162, 2932}}, {2, 20, 0, {2820, 2420, 2099}},
-    {2, 90, 0, {184, 291, 579}}, {2, 20, 180, {781, 1122, 1649}},
-    {5, 10, 0, {25777, 21734, 11623}}, {5, 20, 0, {7039, 6872, 5772}},
-    {5, 5, 90, {1727, 2238, 2308}}, {5, 20, 180, {1206, 1954, 3189}},
+    {-4, 5, 0, {129, 116, 81.5f}}, {-4, 20, 0, {40.6f, 53.1f, 88}},
+    {-4, 90, 0, {5.47f, 7.91f, 19.2f}}, {-4, 20, 180, {10.2f, 12.7f, 25.2f}},
+    {0, 5, 0, {4671, 2059, 721}}, {0, 20, 0, {865, 774, 854}},
+    {0, 5, 90, {508, 483, 401}}, {0, 20, 180, {428, 517, 650}},
+    {2, 5, 0, {21400, 11137, 2544}}, {2, 20, 0, {2968, 2414, 1821}},
+    {2, 90, 0, {194, 290, 502}}, {2, 20, 180, {822, 1119, 1431}},
+    {5, 10, 0, {27134, 21684, 10084}}, {5, 20, 0, {7410, 6856, 5008}},
+    {5, 5, 90, {1818, 2233, 2002}}, {5, 20, 180, {1269, 1950, 2767}},
 };
 // How far the engine's sky is off in red, green and blue: 0.1 is a tenth too bright.
 std::array<double, 3> off(const std::shared_ptr<const render::RenderScene>& scene, const Photons& p) {
@@ -224,13 +224,20 @@ TEST_CASE("light falls as published while the sun goes down, without jumps") {
 }
 
 TEST_CASE("the sun's colour is that of the spectral calculation") {
-    // tests/render/sky_reference.py, relative to a sun overhead.
-    for (const auto& [e, expected] : {std::pair(60.0, Vec3{0.9777f, 0.9693f, 0.9489f}), std::pair(20.0, Vec3{0.7592f, 0.6801f, 0.5233f}), std::pair(5.0, Vec3{0.2669f, 0.1498f, 0.0359f}), std::pair(2.0, Vec3{0.0668f, 0.0204f, 0})}) {
+    // tests/render/sky_reference.py: a sun that is white above the air, relative to its luminance on the ground from overhead.
+    for (const auto& [e, expected] : {std::pair(90.0, Vec3{1.0536f, 0.9974f, 0.8684f}), std::pair(60.0, Vec3{1.0301f, 0.9667f, 0.8241f}), std::pair(45.0, Vec3{0.9921f, 0.9175f, 0.7548f}),
+                                      std::pair(20.0, Vec3{0.7999f, 0.6783f, 0.4544f}), std::pair(10.0, Vec3{0.5461f, 0.3930f, 0.1800f}), std::pair(5.0, Vec3{0.2812f, 0.1494f, 0.0312f}), std::pair(2.0, Vec3{0.0704f, 0.0203f, 0})}) {
         CAPTURE(e);
         Stage s;
         const std::string turn = sun_at(e);
         s.add({{"DirectionalLight", R"({"lux":100000,"color":[1,1,1]})"}, {"Transform", turn}});
-        const Vec3 c = s.extract()->sun()->color;
+        const auto scene = s.extract();
+        const Vec3 c = scene->sun()->color, above = scene->sky.above_air;
+        MESSAGE(e, " degrees: ", c.x, " ", c.y, " ", c.z, ", luminance ", luminance(c), ", above the air ", above.x, " ", above.y, " ", above.z);
+        CHECK(above.x == above.y);
+        CHECK(above.y == above.z);
+        CHECK(relative(static_cast<double>(above.y), 121920) < 0.005);
+        if (e == 90) CHECK(relative(luminance(c) * static_cast<double>(scene->sun()->intensity), 100000) < 0.001);
         CHECK(std::fabs(c.x - expected.x) < 0.01f);
         CHECK(std::fabs(c.y - expected.y) < 0.01f);
         CHECK(std::fabs(c.z - expected.z) < 0.01f);

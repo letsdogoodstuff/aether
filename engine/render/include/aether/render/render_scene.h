@@ -117,8 +117,8 @@ struct RenderScene {
     std::vector<Issue> issues;  // what could not be shown as authored; at most 20
     std::size_t issue_count = 0;
 
-    // The strongest directional light as authored, which shapes the atmosphere. Under an atmosphere its colour already
-    // includes what the air takes, relative to a sun overhead, and is black once the sun has set.
+    // The strongest directional light, which shapes the atmosphere. Under an atmosphere its colour already includes what the
+    // air takes: a white sun has luminance 1 and a warm tint overhead, less and redder light below, and is black once it has set.
     const RenderLight* sun() const { return !lights.empty() && lights.front().type == LightType::directional ? &lights.front() : nullptr; }
     const RenderCamera* camera(EntityId entity) const;
     // The active camera with the lowest ID, or else the first one; null if there is none.

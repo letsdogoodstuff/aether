@@ -5,6 +5,8 @@
 #include <cmath>
 #include <numbers>
 
+#include "vec.h"
+
 namespace aether::render::atmosphere {
 namespace {
 
@@ -37,9 +39,13 @@ Vec3 transmittance(float sine) {
     return {passes(0), passes(1), passes(2)};
 }
 
+float overhead() {
+    static const float passes = luminance(transmittance(1));
+    return passes;
+}
+
 Sunlight sunlight(float sine, float angular_radius) {
-    const Vec3 now = transmittance(sine), overhead = transmittance(1);
-    const Vec3 whole{now.x / overhead.x, now.y / overhead.y, now.z / overhead.z};
+    const Vec3 whole = transmittance(sine) * (1 / overhead());
     // The share of a disk above a straight horizon.
     const float above = std::asin(std::clamp(sine, -1.0f, 1.0f)) - std::asin(horizon());
     const float x = std::clamp(above / std::max(angular_radius, 1e-5f), -1.0f, 1.0f);

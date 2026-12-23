@@ -209,12 +209,13 @@ std::vector<ComponentSchema> build_schemas() {
 
     add(ComponentType::directional_light, "DirectionalLight", "Sun-like light along -Z",
         {field<&DirectionalLight::color>("color", FieldType::color, "", {0.0f, 1.0f},
-                                         "Linear RGB. Leave it white for the sun: a computed sky already reddens sunlight, and a "
-                                         "tint colours the sky as well"),
+                                         "Linear RGB. Leave it white for the sun: a computed sky takes it as the colour above the "
+                                         "air, which already reddens sunlight, and a tint colours the sky as well"),
          field<&DirectionalLight::lux>("lux", number, "lx", {0.0f, 1e7f},
                                        "Illuminance on a facing surface; the sun has about 100000. Where the sky is computed (no "
                                        "SkyLight.nits), the strongest light is its sun, and lux is what it "
-                                       "delivers overhead: lower down the air dims and reddens it, to nothing as it sets"),
+                                       "delivers to the ground from overhead, 82 % of what it has above the air: lower down the "
+                                       "air dims and reddens it, to nothing as it sets"),
          field<&DirectionalLight::angular_diameter>("angular_diameter", number, "rad", {0.0f, kPi},
                                                     "Apparent size, for soft shadows"),
          shadows_field<DirectionalLight>()});
