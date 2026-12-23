@@ -52,10 +52,12 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
   - [x] the variance of the temporal filter overflows in bright scenes, which switches the fast reaction off
   - [x] the live picture averages the transition in after a change of light, material or sky, and keeps a remainder
   - [x] the light itself took 14 to 58 frames to follow a switch; now 11 to 13, goal 15
-  - [ ] in stage3 (camera main, 1280x720, lamp off) it is slower: 39 frames in the median of five starts and 89 at worst, by the sum of what is
-        left in all blocks (1f37d22). A single run beside Lumen had 36 against 41, which decides nothing. The gate asks for 15. The
-        light in this room wanders by itself, by 4 % of the change before the switch and 8 % after it; what is left sits on the left
-        wall and the floor in front of the camera. To be found out: bounces, how often cells are lit, or the picture's own history
+  - [ ] in stage3 (camera main, 1280x720, lamp off) it is much slower, and the old count hid it: 39 frames in the median of five starts was
+        measured against each run's own last 20 frames. Against the end state (five starts of 640 frames) 24 +- 5 % of the change are
+        still there 20 frames after the switch, and 12 +- 2 % after 118 (1f37d22). Lumen's 41 frames are by the old count, too. The gate
+        asks for 90 % in 15 frames. Cause found: which cells start over after a switch is chosen by what they see, and that adds light. In
+        the lab all cells losing weight once, whatever they see, gives 90 % after 15 frames in the median, worst of five starts 108;
+        still to come: the same for geometry that moves
   - [x] light leaks through walls of 4 cm into single cells: cells keep exact points now, a little back along the ray. 100 runs with
         4 cm and 30 with 1 cm, none above the limit of 0.1 % (before: 14 of 30)
   - [x] rays that find no place in the cache: buckets of 16, in the village 154 to 313 per frame instead of 1,196 to 1,498
@@ -69,9 +71,13 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
         Came with 62ebd01. Light / path tracer, frames 240 to 640, 1f37d22 -> without that at rest: floor 1.055 -> 1.016, ceiling 1.179 ->
         1.126, far wall 1.084 -> 1.023 (three starts each). Two cures are being measured: only after an announced change, or only when many
         rays agree. The same rule seems to keep light in the room after a lamp switch
-  - [ ] render.default_look fails in two of five runs since 1f37d22: window_room in radiance mode is 0.58 of 255 darker than its stored picture
-        (five runs, -0.45 to -0.68, limit 0.6; before last night's fixes 0.0 to 0.2). To be done with the cure for the cells: compare with
-        the path tracer which of the two is right, and only then store a new picture. The limit stays
+  - [ ] narrow shadows of small glowing lamps are too light: behind posts of 20 cm the GI leaves 24 % of the light that would be there without
+        them, the path tracer 3.4 % (new test, 320x192). Sharing aimed rays between probes adds only 0.2 points to it; the rest comes from
+        probes 16 pixels apart. Lamps that are lights of their own have sharp shadows and are not concerned
+  - [x] render.default_look failed in window_room, radiance mode, since 1f37d22: 0.6 to 0.74 of 255 darker than its stored picture, limit
+        0.6. The light is right in both: 0.999 to 1.005 of the path tracer at commit 6d0c4a6, which made the stored picture, and 1.001 to
+        1.005 now (320x180; at 1280x720 1.000 to 1.002 and 0.995 to 1.002). What moved is the automatic exposure, by 0.01 to 0.02 stops,
+        evenly over the picture. New picture stored, the limit stays. Open: why the exposure settles higher since 8ce8b5d or 1f37d22
   - [ ] geometry that moves does not reach the cache: after a shutter closed the window of that room, about a fifth of the light was still
         there after 140 frames; when it opened, 90 % took 53 to 58 frames (one run each, 1280x720). A light that is switched there: 16 to 21
   - [ ] the cache settles in patches of the size of a cell that differ from run to run and stay: the light in the mirror of stage3

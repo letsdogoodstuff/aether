@@ -190,10 +190,12 @@ Measured on an M4 at 1280x720 in `radiance` mode:
   | with a record of its own for every light | 35, worst 96 | 34, worst 95 |
 
 **All three counts are too kind.** They take the last frames of the same run for the end, and the light still falls then. Against a fixed end,
-which is the mean of frames 240 to 640 of a run with the lamp off from the start, commit 1f37d22 still has 28 ± 5 % of the change to go
-after 20 frames and 16 ± 2 % after 118 (`gi_lab`, stage 3, camera `main`, the lamp of room A goes off 60 frames after the start, sum with
-its sign, five starts). Only one start of five gets to 90 % within 120 frames. So the numbers above serve to compare versions with each
-other. They are not the time the light takes, and the gate's 15 frames are far from met. Fixed ends are the measure from here on.
+which is the mean of frames 240 to 640 of runs with the lamp off from the start, commit 1f37d22 still has 24 ± 5 % of the change to go after
+20 frames and 12 ± 2 % after 118 (`gi_lab`, stage 3, camera `main`, the lamp of room A goes off 60 frames after the start, sum with its sign,
+five starts, five more for the end). It does not get to 90 % within 117 frames in the median. When the lamp goes on, the room gets too bright
+first: 13 ± 4 % of the change above the end after 20 frames, 12 ± 2 % after 118. A room whose lamp is never switched is 6 ± 1 % of that
+change too bright at the later frame, too, so about half of the 12 % does not come from the switch. The numbers above serve to compare
+versions with each other. They are not the time the light takes. Fixed ends are the measure from here on.
 
   **The gate's 15 frames are not met.** Part of the remainder is light that wanders from start to start by 2 to 3 %, before the switch too.
 - Gate count, the same switch, one recording each: 36 frames at commit d2ae486, Lumen with hardware tracing 41. With a spread as above, one
