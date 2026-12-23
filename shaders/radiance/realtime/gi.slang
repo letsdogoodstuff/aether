@@ -3,6 +3,7 @@ module gi;
 import gi_math;
 import gi_cache;
 import rt_scene;
+import rt_lights;
 import aether.trace;
 
 public static const uint kSpacing = 16;        // pixels between screen probes
@@ -89,7 +90,7 @@ public struct Gi
     public RWTexture2D<float4> gathered_out;
     public Texture2D<float4> history;             // irradiance / pi, sum of the confidence of the frames in it
     public RWTexture2D<float4> history_out;
-    public Texture2D<float2> trend;               // short average of the luminance, variance around it
+    public Texture2D<float2> trend;               // short average of the luminance, standard deviation around it
     public RWTexture2D<float2> trend_out;
     public Texture2D<uint2> old_surface;          // of the previous frame: distance, normal
     public RWTexture2D<uint2> surface_out;
@@ -129,7 +130,7 @@ public static const uint kProbeMissing = 12;   // cells that could not be lit wh
 public float similarity(float3 probe_position, float3 probe_normal, float3 position, float3 normal, float along)
 {
     float off = max(abs(dot(probe_position - position, normal)), abs(dot(probe_position - position, probe_normal)));
-    float relative = off / (0.012 * along);
+    float relative = off / (0.004 * along);
     return exp2(-relative * relative) * square(saturate(dot(probe_normal, normal) * 1.2 - 0.2));
 }
 
@@ -149,8 +150,50 @@ public float3 hit_albedo(RtHitMaterial m, float cosine)
     return min(lerp(m.base_color, 1, share), 0.98);
 }
 
+// What a bounce ray's link needs to read a surface's emission again later: its material, and the share of the material's
+// emission that counted, by its texture and by the ray's weight against the direct sampling of emitters. 0: does not emit.
+public uint pack_glow(uint material, float3 emitted, float3 full)
+{
+    if (all(emitted <= 0) || material >= 0xFFFF) return 0;
+    float3 share = saturate(emitted / max(full, 1e-6));
+    return material + 1 | uint(round(share.x * 31)) << 16 | uint(round(share.y * 63)) << 21 | uint(round(share.z * 31)) << 27;
+}
+public float3 unpack_glow(RtScene scene, uint v)
+{
+    if (v == 0) return 0;
+    return scene.materials[(v & 0xFFFF) - 1].emissive.rgb * float3((v >> 16 & 31) / 31.0, (v >> 21 & 63) / 63.0, (v >> 27) / 31.0);
+}
+
+// The cell that holds the light at a surface point; requests it if it is missing. kNoCell if the light there stays unknown.
+// A cell's light belongs to its sample point. Where a wall may stand between the two, this looks, with at most 4 short rays.
+public uint cell_at(Cache cache, RtScene scene, float3 position, float3 normal, uint stamp)
+{
+    uint cell = cache.touch(position, normal, stamp);
+    for (uint i = 0; i < 4 && cell != kNoCell && cache.doubtful(cell); ++i)
+    {
+        uint2 key = cache.keys[cell], point = cache.points[cell * 2];
+        float lift = cache.size_of(Cache.level_of(key)) * 0.25;  // or bumps would count as walls
+        float3 a = position + normal * lift, b = cache.unpack_point(point.x, key) + unpack_normal(point.y) * lift;
+        float apart = length(b - a);
+        if (apart < 0.2 * lift || !rt_any(scene, { a, 0, (b - a) / apart, apart })) break;
+        if (Cache.level_of(key) <= kSmallestLevel) return kNoCell;  // no smaller cells
+        cache.split(cell);
+        cell = cache.touch(position, normal, stamp);
+    }
+    return cell;
+}
+
 public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, bool from_probe)
 {
+    uint glow;
+    return trace_light(gi, origin, direction, spread, gi.cache.stamp_now(from_probe), 0, glow);
+}
+// `stamp`: how long the cells it touches stay alive, see gi_cache.slang.
+// `density`: with which rays like this one are sent this way, all of the cell's together, if emitters are sampled directly as
+// well; 0 if they are not.
+public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, uint stamp, float density, out uint glow)
+{
+    glow = 0;
     Hit3 o = { kNoCell, 0, 0, kFar };
     RtHit hit = rt_closest(gi.scene, { origin, 0, direction, 1e5 });
     if (!hit.valid())
@@ -161,24 +204,15 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, bo
     RtSurface s = rt_surface(gi.scene, hit, direction);
     RtHitMaterial m = rt_material(gi.scene, s, spread * hit.t, abs(dot(s.geometric_normal, direction)));
     o.distance = hit.t;
+    if (any(m.emissive > 0) && density > 0)
+    {
+        m.emissive *= density / (density + rt_emissive_density(gi.scene, s, direction, hit.t));
+        glow = pack_glow(s.material, m.emissive, gi.scene.materials[s.material].emissive.rgb);
+        m.emissive = unpack_glow(gi.scene, glow);  // rounded like every later reading
+    }
     o.emitted = pack_rgb9e5(m.emissive);
     o.albedo = pack_unorm10(hit_albedo(m, abs(dot(s.normal, direction))));
-    o.cell = gi.cache.touch(s.position, s.geometric_normal, from_probe);
-    // The cell's light belongs to its sample point. Where a wall may stand in between, look.
-    for (uint i = 0; i < 4 && o.cell != kNoCell && gi.cache.doubtful(o.cell); ++i)
-    {
-        uint2 key = gi.cache.keys[o.cell], point = gi.cache.points[o.cell * 2];
-        float lift = gi.cache.size_of(Cache.level_of(key)) * 0.25;  // or bumps would count as walls
-        float3 a = s.position + s.geometric_normal * lift, b = gi.cache.unpack_point(point.x, key) + unpack_normal(point.y) * lift;
-        float apart = length(b - a);
-        if (apart < 0.2 * lift || !rt_any(gi.scene, { a, 0, (b - a) / apart, apart })) break;
-        if (Cache.level_of(key) <= kSmallestLevel) o.cell = kNoCell;  // no smaller cells: the light here stays unknown
-        else
-        {
-            gi.cache.split(o.cell);
-            o.cell = gi.cache.touch(s.position, s.geometric_normal, from_probe);
-        }
-    }
+    o.cell = cell_at(gi.cache, gi.scene, s.position, s.geometric_normal, stamp);
     return o;
 }
 // Radiance leaving the hit towards the ray's origin. False if the cell has no light yet.

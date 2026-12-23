@@ -6,6 +6,10 @@
 // drops cells nobody touched for a while and picks a fixed number for lighting, oldest first. `light` (gi_cache_light)
 // traces rays from their sample points and updates the average.
 //
+// Who keeps a cell alive: rays that matter to the image stamp cells with the current frame, rays of cells only with the stamp of
+// the cell they come from. Otherwise cells would keep each other alive. A single ray that gets inside a closed solid, as
+// happens where books touch, would fill it with cells that light each other forever.
+//
 // Thin walls: a cell can straddle a wall that is thinner than the cell. With every update the lighting pass sends one ray along
 // the surface to the cell's edge. A cell where such a ray ever hit something is crowded, and one where many passed is clear.
 // A sample point that cannot see the one before it is behind a wall too.
@@ -22,21 +26,24 @@ public static const uint kMaxLevel = 15;
 public static const uint kValid = 1, kSplit = 2, kCrowded = 4;
 public static const uint kPassed = 8, kPassedMask = 15 * kPassed;  // counts rays along the surface that met nothing
 public static const uint kClearAfter = 8;                          // of them
+public static const uint kAge = 128, kAgeMask = 15 * kAge;          // counts updates. The flags travel as a half float, which holds 11 bits
+public static const uint kSettledAfter = 12;                       // of them
 public static const uint kLinks = 16;
+public static const uint kHistory = 4;
 
 public struct Cache
 {
     public RWStructuredBuffer<uint> tags;       // checksum of the key, 0: empty
     public RWStructuredBuffer<uint2> keys;
-    public RWStructuredBuffer<uint> touched;    // frame * 2 + 1 if a screen probe's ray did it
+    public RWStructuredBuffer<uint> touched;    // stamp: the frame in which it last mattered to the image, * 2, + 1 if a screen probe sees it
     public RWStructuredBuffer<uint> updated;    // frame of the last lighting update, 0: never
     public RWStructuredBuffer<uint2> points;    // 2 per cell: the point being lit, and the newest hit. pack_point, normal
     public RWStructuredBuffer<uint2> light;     // what rays read. half4: irradiance / pi, flags
     public RWStructuredBuffer<uint> counters;   // see kCount*
-    public RWStructuredBuffer<float4> history;  // 3 per cell, only for the lighting pass, see gi_cache_light
+    public RWStructuredBuffer<float4> history;  // kHistory per cell, for the lighting pass and gi_lookup, see gi_cache_light
     public RWStructuredBuffer<uint4> links;     // kLinks per cell, likewise
-    public uint2 unused;
-    public float4 eye;                          // w: size of a kBaseLevel cell in metres
+    public RWStructuredBuffer<uint> lots;       // the highest lot drawn for the cell since the last `scan`, see `touch`
+    public float4 eye;                         // w: size of a kBaseLevel cell in metres
     public float level_distance;                // up to here kBaseLevel is used; every doubling adds a level
     public uint bucket_mask;
     public uint frame;                          // starts at 1
@@ -104,9 +111,9 @@ public struct Cache
     public uint locate(float3 p, float3 n, bool insert)
     {
         uint2 key;
-        return locate(p, n, insert, key);
+        return locate(p, n, insert, 0, key);
     }
-    uint locate(float3 p, float3 n, bool insert, out uint2 key)
+    uint locate(float3 p, float3 n, bool insert, uint stamp, out uint2 key)
     {
         uint level = level_at(p);
         key = 0;
@@ -116,33 +123,40 @@ public struct Cache
             uint cell = insert ? find_or_insert(key) : find(key);
             if (cell == kNoCell || level == 0 || (flags(cell) & kSplit) == 0) return cell;
             // A split cell holds the knowledge that there is a wall, so it must live as long as the cells in it.
-            if (insert && touched[cell] < frame * 2) touched[cell] = frame * 2;
+            if (insert) keep(cell, stamp & ~1u);
             --level;
         }
         return kNoCell;
     }
-    // Finds or inserts the cell, marks it as used in this frame and leaves the point as a sample of its surface.
-    public uint touch(float3 p, float3 n, bool from_probe)
+    public uint stamp_now(bool from_probe) { return frame * 2 + (from_probe ? 1 : 0); }
+    void keep(uint cell, uint stamp) { if (touched[cell] < stamp) InterlockedMax(touched[cell], stamp); }
+    // Finds or inserts the cell, keeps it alive and offers the point as the next sample of its surface. All hits of a frame draw
+    // lots for that, and those of probes go before those of cells. Taking the first or the last hit instead would not be fair:
+    // rays run in the order of the image, so the same part of it would always decide, and light may vary a lot within a cell.
+    public uint touch(float3 p, float3 n, bool from_probe) { return touch(p, n, stamp_now(from_probe)); }
+    public uint touch(float3 p, float3 n, uint stamp)
     {
         uint2 key;  // not keys[cell]: the thread that inserted the cell may not have written it yet
-        uint cell = locate(p, n, true, key);
+        uint cell = locate(p, n, true, stamp, key);
         if (cell == kNoCell) return cell;
-        uint now = frame * 2 + (from_probe ? 1 : 0), before = touched[cell];
-        if (before < now)
+        keep(cell, stamp);
+        uint lot = hash(asuint(p.x), asuint(p.y), hash(asuint(p.z), frame)) >> 1 | stamp << 31 | 1, before = lots[cell];
+        if (before < lot) InterlockedMax(lots[cell], lot, before);
+        if (before < lot)
         {
-            InterlockedMax(touched[cell], now, before);
-            if (before < now) points[cell * 2 + 1] = uint2(pack_point(p, key), pack_normal(n));
+            InterlockedMax(lots[cell], lot, before);  // a higher one may have come since, and its point must stay
+            if (before == lot) points[cell * 2 + 1] = uint2(pack_point(p, key), pack_normal(n));
         }
         return cell;
     }
     // A reference to a cell that notices when the table has given its place to another one.
     public uint link_to(uint cell) { return cell == kNoCell ? kNoCell : cell | (tags[cell] & 0xFFF) << 20; }
-    // kNoCell if it is gone. Keeps the cell in use otherwise.
-    public uint follow(uint link)
+    // kNoCell if it is gone. Keeps the cell alive otherwise.
+    public uint follow(uint link, uint stamp)
     {
         uint cell = link & 0xFFFFF;
         if (link == kNoCell || (tags[cell] & 0xFFF) != link >> 20) return kNoCell;
-        if (touched[cell] < frame * 2) touched[cell] = frame * 2;
+        keep(cell, stamp);
         return cell;
     }
     public uint flags(uint cell) { return uint(f16tof32(light[cell].y >> 16)); }
@@ -152,6 +166,8 @@ public struct Cache
         uint f = flags(cell);
         return (f & kValid) != 0 && ((f & kCrowded) != 0 || (f & kPassedMask) < kClearAfter * kPassed);
     }
+    // A new cell gains light for a while only because everything around it is new too.
+    public bool settled(uint cell) { return (flags(cell) & kAgeMask) >= kSettledAfter * kAge; }
     public void split(uint cell) { light[cell] = pack_half4(float4(0, 0, 0, kSplit)); }
     // How far a cell reaches from a point in it, along its surface.
     public float reach(float3 p, float3 direction, uint2 key)

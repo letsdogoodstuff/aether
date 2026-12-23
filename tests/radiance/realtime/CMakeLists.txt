@@ -3,7 +3,7 @@ set(gpu_helper "${CMAKE_CURRENT_SOURCE_DIR}/../../rhi")
 if(DEFINED AETHER_RHI_DIR)
   set(gpu_helper "${AETHER_RHI_DIR}/../../tests/rhi")  # the one that belongs to that copy
 endif()
-add_executable(realtime_tests ../../support/main.cpp ${gpu_helper}/gpu.cpp blocks_test.cpp cache_test.cpp placement_test.cpp transport_test.cpp lookup_test.cpp
+add_executable(realtime_tests ../../support/main.cpp ${gpu_helper}/gpu.cpp blocks_test.cpp cache_test.cpp placement_test.cpp transport_test.cpp lookup_test.cpp truth_test.cpp
   lab/runner.cpp ../reference/scenes.cpp)
 target_include_directories(realtime_tests PRIVATE ../../support ${gpu_helper} ${PROJECT_SOURCE_DIR}/engine/radiance/realtime/src)
 target_compile_definitions(realtime_tests PRIVATE
@@ -23,6 +23,10 @@ foreach(group blocks cache placement transport lookup)
   set_tests_properties(realtime.${group}.shader_validation PROPERTIES LABELS "gpu;shader-validation" RESOURCE_LOCK gpu
     ENVIRONMENT "${shader_validation}" FAIL_REGULAR_EXPRESSION "executing [a-z]+ function")
 endforeach()
+
+# Minutes under shader validation, which the groups above already give the same passes.
+add_test(NAME realtime.truth COMMAND realtime_tests --source-file=*truth_test.cpp)
+set_tests_properties(realtime.truth PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
 
 # Runs the GI on the scenes of benchmarks/, with images, timings and a comparison with the reference path tracer.
 add_executable(gi_lab lab/lab.cpp lab/runner.cpp lab/benchmark_scene.cpp)

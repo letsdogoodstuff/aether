@@ -117,4 +117,6 @@ TEST_CASE("a lookup where no ray of the GI goes misses once, then has light for 
     CHECK(known(settled) == 1);
     CHECK(close(mean(settled), 200, 0.03));
     CHECK(close(s.light().mean, before, 0.01));
+    s.frames(130);  // nobody asks
+    CHECK(known(reader.read(there)) == 0);
 }

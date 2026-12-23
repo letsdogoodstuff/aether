@@ -14,18 +14,22 @@ struct Stage {
     RtScene scene;
     lab::Runner runner;
     lab::Eye eye;
+    std::uint32_t refused = 0;  // rays of one frame that found no room for a cell, at most
 
     Stage(SceneData d, Vec3 from, Vec3 to, GiSettings settings = {}, std::uint32_t width = 320, std::uint32_t height = 192)
         : data(std::move(d)), scene(make_scene(data)), runner(ok(lab::Runner::create(device(), compiler(), scene, width, height, settings))),
           eye(lab::look(from, to, 1.2f, static_cast<float>(width) / static_cast<float>(height))) {}
     void frames(int count, bool cut = false) {
+        const std::uint32_t before = refused;
         for (int i = 0; i < count; ++i) {
             auto c = ok(device().begin_commands());
             const RtFrame changes = ok(scene.update(c, data.input()));
             ok(runner.frame(c, eye, changes, cut && i == 0));
             runner.gi().copy_stats(c);
             ok(device().wait(ok(device().submit(std::move(c)))));
+            refused = std::max(refused, ok(runner.gi().read_stats()).cells_refused);
         }
+        if (refused > before) CHECK(refused == 0);  // such rays bring no light, and nothing in an image shows why
     }
     struct Range { double low = 1e30, mean = 0, high = 0; std::size_t low_x = 0, low_y = 0; };
     Range light() {  // irradiance / pi over the visible surfaces

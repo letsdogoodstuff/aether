@@ -115,3 +115,40 @@ TEST_CASE("no light gets through thin walls, although cells of both sides are in
         CHECK(worst / bright < 1e-2);
     }
 }
+
+TEST_CASE("how fast light is followed and how much it varies do not depend on its brightness") {
+    std::array<int, 2> frames{};
+    std::array<double, 2> noise{};
+    for (const std::size_t bright : {0u, 1u}) {
+        const float nits = bright == 1 ? 10'000 : 10;
+        SceneData d;  // a room open to the sky on one side
+        d.add(box({-8, -0.5f, -8}, {8, 0, 8}), matte(0.5f));
+        d.add(box({-2, 2, -2}, {2, 2.2f, 2}), matte(0.5f));
+        d.add(box({-2.2f, -0.1f, -2}, {-2, 2.2f, 2}), matte(0.5f));
+        d.add(box({2, -0.1f, -2}, {2.2f, 2.2f, 2}), matte(0.5f));
+        d.add(box({-2.2f, -0.1f, -2.2f}, {2.2f, 2.2f, -2}), matte(0.5f));
+        d.uniform_sky(nits);
+        Stage s(std::move(d), {0, 1.2f, 4}, {0, 0.8f, -2});
+        s.frames(100);
+        constexpr int kFrames = 32;
+        std::vector<double> sum(std::size_t{320} * 192), squares(sum.size());
+        for (int f = 0; f < kFrames; ++f) {
+            s.frames(1);
+            const lab::Image now = ok(s.runner.read("result"));
+            for (std::size_t i = 0; i < sum.size(); ++i) {
+                const double v = static_cast<double>(lab::luminance(now.pixels[i]));
+                sum[i] += v / kFrames, squares[i] += v * v / kFrames;
+            }
+        }
+        double count = 0;
+        for (std::size_t i = 0; i < sum.size(); ++i)
+            if (sum[i] > 0) noise[bright] += std::sqrt(std::max(0.0, squares[i] - sum[i] * sum[i])) / sum[i], count += 1;
+        noise[bright] /= count;
+        const double before = s.light().mean;
+        s.data.uniform_sky(nits * 0.02f);
+        while (frames[bright] < 100 && s.light().mean > before * (0.02 + 0.1 * 0.98)) s.frames(1), ++frames[bright];
+        MESSAGE("sky of ", nits, " nits, mean light ", before, ": varies by ", noise[bright] * 100, "% over time; falls to 2% within a tenth of the way after ", frames[bright], " frames");
+    }
+    CHECK(std::abs(frames[0] - frames[1]) <= 1);
+    CHECK(close(noise[1], noise[0], 0.05));
+}

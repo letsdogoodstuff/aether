@@ -1,5 +1,6 @@
-// Lights the chosen cells of the irradiance cache. Work per cell: one ray to the last sample point and one along the surface to find walls, one shadow ray to a directional
-// light, one to a local light picked by its contribution, and `bounce_rays` rays that read the cache where they hit.
+// Lights the chosen cells of the irradiance cache. Work per cell: one ray to the last sample point and one along the surface to
+// find walls, one shadow ray to a directional light, one to a local light picked by its contribution, one to an emissive triangle
+// picked by its power, and `bounce_rays` rays that read the cache where they hit.
 //
 // Why feedback cannot gain energy: a cell's bounce light is a mean of radiances, and each is an emission plus an albedo below 1
 // times the irradiance / pi of another cell. A mean never exceeds its largest member, so every trip around loses light.
@@ -7,6 +8,7 @@ import gi_math;
 import gi_cache;
 import gi;
 import rt_scene;
+import rt_lights;
 import aether.trace;
 
 ParameterBlock<Gi> gi;
@@ -16,22 +18,34 @@ ParameterBlock<Gi> gi;
 // without tracing, and adds what they changed by to the average. Light then moves one bounce per update, and where nothing
 // changes nothing is added.
 //
-// history, 3 per cell:
-//   0: direct light, number of updates averaged    1: bounce light, the same
-//   2: short averages of the luminance and variances: direct, its variance, bounce, its variance
-// links, kLinks per cell: link_to(cell hit), albedo, emission, radiance when last read. The last two in rgb9e5.
+// The links stand for the whole average, so what they changed by counts in full. That is wrong for a ray that hit a cell while it
+// was new: such a cell gains light only because its own surroundings were new as well, and rays find new cells all the time where
+// a scene is cluttered. Counted in full, that gain would never end. So these links correct only their own share of the average.
+//
+// Emitters are sampled directly and found by bounce rays, weighted by the balance heuristic (Veach 1997). A lamp's surface that
+// is switched or moved then reaches a cell like any other light does.
+//
+// history, kHistory per cell:
+//   0: light from lights, number of updates averaged    3: light from sampled emitters, averaged over the same updates
+//   1: light found by bounce rays, number of updates
+//   2: short averages of the luminance and variances: of 0 and 3 together, then of 1
+// links, kLinks per cell: link_to(cell hit), albedo and flags, what it emits (pack_glow; for the sky rgb9e5), radiance when last
+// read in rgb9e5.
+
+static const uint kNew = 1u << 30;  // flag of a link: its cell was new
+static const uint kSky = 1u << 31;
 
 static const float kFast = 0.3;
 
-// Averages with a growing window, and starts over when a short average leaves the range that noise explains.
-void accumulate(inout float4 slow, inout float2 fast, float3 value, float longest)
+// Averages with a growing window. True if a short average leaves the range that noise explains: then the caller starts over.
+bool accumulate(inout float4 slow, inout float2 fast, float3 value, float longest)
 {
     float v = luminance(value);
     if (slow.w == 0)
     {
         slow = float4(value, 1);
         fast = float2(v, 0);
-        return;
+        return false;
     }
     // The variance is taken around the short average. Around the long one a lasting change would look like noise forever.
     float before = luminance(slow.rgb), off = v - fast.x;
@@ -39,14 +53,10 @@ void accumulate(inout float4 slow, inout float2 fast, float3 value, float longes
     fast.y = lerp(fast.y, off * off, max(0.1, 1 / (slow.w + 1)));
     // The standard deviation of the short average, and of the long one while it is young. The first updates know neither.
     float noise = sqrt(fast.y * (kFast / (2 - kFast) + 1 / slow.w)) * 2.5 + 0.03 * max(before, fast.x);
-    if (slow.w >= 4 && abs(fast.x - before) > noise)
-    {
-        slow = float4(value, 1);
-        fast = float2(v, 0);
-        return;
-    }
+    bool changed = slow.w >= 4 && abs(fast.x - before) > noise;
     float count = min(slow.w + 1, longest);
     slow = float4(lerp(slow.rgb, value, 1 / count), count);
+    return changed;
 }
 
 struct CellPoint { float3 position, normal, origin; float size; }
@@ -60,40 +70,14 @@ CellPoint cell_point(uint2 v, uint2 key)
     return c;
 }
 
-// Irradiance / pi of one light at a point if nothing is in the way, and where to look for obstacles.
-float3 arriving(RtLight light, float3 position, float3 normal, float2 u, out float3 direction, out float reach)
+bool visible(CellPoint c, RtLight light, RtLightSample s)
 {
-    reach = 1e5;
-    if (light.type == kRtDirectional)
-    {
-        direction = sample_cone(-light.direction.xyz, cos(light.direction.w), u);
-        return light.color.rgb * (saturate(dot(normal, direction)) / kPi);
-    }
-    float3 target = light.position.xyz;
-    if (light.type == kRtRect) target += light.right.xyz * (u.x * 2 - 1) + light.up.xyz * (u.y * 2 - 1);
-    float3 to = target - position;
-    float squared = max(dot(to, to), 1e-6), away = sqrt(squared);
-    direction = to / away;
-    reach = away * 0.999;
-    float facing = saturate(dot(normal, direction)) / (kPi * squared);
-    float window = light.position.w > 0 ? square(saturate(1 - square(squared / square(light.position.w)))) : 1;
-    if (light.type == kRtRect)
-    {
-        float leaving = -dot(direction, light.direction.xyz);
-        if (light.two_sided != 0) leaving = abs(leaving);
-        return light.color.rgb * (facing * window * max(leaving, 0) * 4 * length(light.right.xyz) * length(light.up.xyz));
-    }
-    if (light.type == kRtSpot) window *= square(saturate((dot(-direction, light.direction.xyz) - light.right.w) * light.up.w));
-    return light.color.rgb * (facing * window);
-}
-bool visible(CellPoint c, RtLight light, float3 direction, float reach)
-{
-    return light.casts_shadows == 0 || !rt_any(gi.scene, { c.origin, 0, direction, reach });
+    return light.casts_shadows == 0 || !rt_any(gi.scene, { c.origin, 0, s.direction, s.distance * 0.999 });
 }
 
 void publish(uint cell, uint flags)
 {
-    float3 sum = gi.cache.history[cell * 3].rgb + gi.cache.history[cell * 3 + 1].rgb;
+    float3 sum = gi.cache.history[cell * kHistory].rgb + gi.cache.history[cell * kHistory + 1].rgb + gi.cache.history[cell * kHistory + 3].rgb;
     if ((gi.cache.flags(cell) & kSplit) != 0) return;  // by a ray of another cell, in this pass
     gi.cache.light[cell] = pack_half4(float4(sum, flags));
 }
@@ -109,7 +93,7 @@ void direct(uint i : SV_DispatchThreadID)
     uint flags = gi.cache.flags(cell);
     if (gi.cache.updated[cell] == 0)
     {
-        for (uint k = 0; k < 3; ++k) gi.cache.history[cell * 3 + k] = 0;
+        for (uint k = 0; k < kHistory; ++k) gi.cache.history[cell * kHistory + k] = 0;
         flags = 0;
     }
     else if (any(point != before))
@@ -139,44 +123,67 @@ void direct(uint i : SV_DispatchThreadID)
     bool met = rt_any(gi.scene, { c.position + c.normal * (c.size * 0.25), 0, across, max(gi.cache.reach(c.position, across, key), 1e-4) });
     if (met) flags |= kCrowded;
     else if ((flags & kPassedMask) != kPassedMask) flags += kPassed;
+    if ((flags & kAgeMask) != kAgeMask) flags += kAge;
     // Kept with the old light until `bounce` publishes the new.
     float4 published = unpack_half4(gi.cache.light[cell]);
     gi.cache.light[cell] = pack_half4(float4(published.rgb, flags));
     gi.cache.points[cell * 2] = point;
 
-    float3 sum = 0, direction;
-    float reach;
+    float3 sum = 0;
     uint seed = hash(cell, 1);
     float2 u = sobol(gi.frame, seed);
     float pick = to_unit(hash(cell, gi.frame, 2)), total = 0;
-    float3 chosen_light = 0, chosen_direction = 0;
-    float chosen_reach = 0, chosen_weight = 0;
+    RtLightSample chosen_sample = {};
+    float3 chosen_light = 0;
     uint chosen = kRtNone;
     for (uint k = 0; k < min(gi.scene.light_count, 64u); ++k)
     {
         RtLight light = gi.scene.lights[k];
-        float3 e = arriving(light, c.position, c.normal, u, direction, reach);
-        if (light.type == kRtDirectional)
-        {
-            if (any(e > 0) && visible(c, light, direction, reach)) sum += e;
-            continue;
-        }
+        RtLightSample s = rt_sample_light(light, c.origin, u);
+        float3 e = s.light * (saturate(dot(c.normal, s.direction)) / kPi);  // irradiance / pi if nothing is in the way
         float weight = luminance(e);
         if (weight <= 0) continue;
+        if (light.type == kRtDirectional)
+        {
+            if (visible(c, light, s)) sum += e;
+            continue;
+        }
         total += weight;
         // Reservoir sampling with one random number, stretched again after every decision.
         float keep = weight / total;
-        if (pick < keep) { chosen = k; chosen_light = e; chosen_direction = direction; chosen_reach = reach; chosen_weight = weight; pick /= keep; }
+        if (pick < keep) { chosen = k; chosen_sample = s; chosen_light = e / weight; pick /= keep; }
         else pick = (pick - keep) / (1 - keep);
     }
-    if (chosen != kRtNone && visible(c, gi.scene.lights[chosen], chosen_direction, chosen_reach)) sum += chosen_light * (total / chosen_weight);
+    if (chosen != kRtNone && visible(c, gi.scene.lights[chosen], chosen_sample)) sum += chosen_light * total;
 
-    float4 slow = gi.cache.history[cell * 3], both = gi.cache.history[cell * 3 + 2];
+    float3 glow = 0;
+    if (gi.scene.emissive_count > 0)
+    {
+        RtEmissiveSample e = rt_sample_emissive(gi.scene, c.origin, float4(sobol(gi.frame, hash(cell, 5)), sobol(gi.frame, hash(cell, 6))));
+        float cosine = dot(c.normal, e.sample.direction);
+        if (e.sample.density > 0 && cosine > 0)
+        {
+            float weight = e.sample.density / (e.sample.density + cosine / kPi * float(gi.bounce_rays));
+            float3 to = rt_offset(e.position, e.normal, e.extent) - c.origin;  // just before the triangle itself
+            float away = length(to);
+            if (!rt_any(gi.scene, { c.origin, 0, to / max(away, 1e-20), away })) glow = e.sample.light * (cosine / kPi * weight);
+        }
+    }
+
+    float4 slow = gi.cache.history[cell * kHistory], both = gi.cache.history[cell * kHistory + 2];
+    float3 emitters = gi.cache.history[cell * kHistory + 3].rgb;
     float2 fast = both.xy;
     if (gi.relit != 0) slow.w = min(slow.w, 1);  // a light changed: what was averaged before means little
-    accumulate(slow, fast, sum, 32);
-    gi.cache.history[cell * 3] = slow;
-    gi.cache.history[cell * 3 + 2] = float4(fast, both.zw);
+    float4 all = float4(slow.rgb + emitters, slow.w);
+    bool changed = accumulate(all, fast, sum + glow, 32);
+    if (changed)
+    {
+        all.w = 1;
+        fast = float2(luminance(sum + glow), 0);
+    }
+    gi.cache.history[cell * kHistory] = float4(lerp(slow.rgb, sum, 1 / all.w), all.w);
+    gi.cache.history[cell * kHistory + 3] = float4(lerp(emitters, glow, 1 / all.w), 0);
+    gi.cache.history[cell * kHistory + 2] = float4(fast, both.zw);
 }
 
 [shader("compute")][numthreads(64, 1, 1)]
@@ -186,37 +193,42 @@ void bounce(uint i : SV_DispatchThreadID)
     uint cell = gi.chosen[i];
     if ((gi.cache.flags(cell) & kSplit) != 0) return;
     CellPoint c = cell_point(gi.cache.points[cell * 2], gi.cache.keys[cell]);
-    float4 slow = gi.cache.history[cell * 3 + 1], both = gi.cache.history[cell * 3 + 2];
+    float4 slow = gi.cache.history[cell * kHistory + 1], both = gi.cache.history[cell * kHistory + 2];
     float2 fast = both.zw;
-    uint first = cell * kLinks, updated = gi.cache.updated[cell];
-    if (updated == 0)
-        for (uint k = 0; k < kLinks; ++k) gi.cache.links[first + k] = uint4(0, 0, 0, ~0u);  // no link
-    else
+    uint first = cell * kLinks, updated = gi.cache.updated[cell], stamp = gi.cache.touched[cell] & ~1u;
+    float3 seen[kLinks];  // radiance of every link as of now
+    bool known[kLinks];
+    float3 change = 0, gain = 0;
+    float links = 0;
+    for (uint k = 0; k < kLinks; ++k)
     {
-        float3 change = 0;
-        float links = 0;
-        for (uint k = 0; k < kLinks; ++k)
-        {
-            uint4 link = gi.cache.links[first + k];
-            if (link.w == ~0u) continue;
-            links += 1;
-            uint other = gi.cache.follow(link.x);
-            if (other == kNoCell) continue;  // the sky does not change, and a cell that is gone tells nothing
-            float3 irradiance;
-            if (!gi.cache.read(other, irradiance)) continue;  // not lit yet, or split: new rays will find the smaller cells
-            // Both sides are rounded the same way, so the errors cancel over time instead of adding up.
-            uint now = pack_rgb9e5(unpack_rgb9e5(link.z) + unpack_unorm10(link.y) * irradiance);
-            if (now == link.w) continue;
-            change += unpack_rgb9e5(now) - unpack_rgb9e5(link.w);
-            gi.cache.links[first + k].w = now;
-        }
-        change /= max(links, 1.0);
-        float before = luminance(slow.rgb);
-        slow.rgb = max(slow.rgb + change, 0);
+        known[k] = false;
+        seen[k] = 0;
+        if (updated == 0) gi.cache.links[first + k] = uint4(0, 0, 0, ~0u);  // no link
+        uint4 link = gi.cache.links[first + k];
+        if (link.w == ~0u) continue;
+        links += 1;
+        known[k] = true;
+        seen[k] = unpack_rgb9e5(link.w);
+        if ((link.y & kSky) != 0) continue;
+        uint other = gi.cache.follow(link.x, stamp);
+        float3 irradiance;
+        // A cell that is gone tells nothing. One that is not lit yet, or split: new rays will find the smaller cells.
+        if (other == kNoCell || !gi.cache.read(other, irradiance)) continue;
+        // Both sides are rounded the same way, so the errors cancel over time instead of adding up.
+        uint now = pack_rgb9e5(unpack_glow(gi.scene, link.z) + unpack_unorm10(link.y) * irradiance);
+        if (now == link.w) continue;
+        float3 difference = unpack_rgb9e5(now) - seen[k];
+        if ((link.y & kNew) != 0) gain += difference;
+        else change += difference;
+        seen[k] += difference;
+        gi.cache.links[first + k].w = now;
+    }
+    if (links > 0)
+    {
+        change /= links;
+        slow.rgb = max(slow.rgb + change + gain / max(slow.w * float(gi.bounce_rays), links), 0);
         fast.x = max(fast.x + luminance(change), 0);
-        // The links are few, so after a large change the average needs new rays more than it needs its past.
-        float relative = abs(luminance(change)) / max(max(before, luminance(slow.rgb)), 1e-6);
-        slow.w = max(min(slow.w, 4), slow.w * (1 - relative));
     }
 
     float3 sum = 0;
@@ -224,24 +236,38 @@ void bounce(uint i : SV_DispatchThreadID)
     uint seed = hash(cell, 3), oldest = gi.frame * gi.bounce_rays;
     for (uint k = 0; k < gi.bounce_rays; ++k)
     {
-        Hit3 hit = trace_light(gi, c.origin, sample_cosine(c.normal, sobol(gi.frame * gi.bounce_rays + k, seed)), 0.5, false);
+        float3 direction = sample_cosine(c.normal, sobol(gi.frame * gi.bounce_rays + k, seed));
+        uint glow, slot = (oldest + k) % kLinks;
+        Hit3 hit = trace_light(gi, c.origin, direction, 0.5, stamp, max(dot(c.normal, direction), 1e-4) / kPi * float(gi.bounce_rays), glow);
         // A cell without light yet counts as dark here. Its link adds the light when it comes. Where there is no cell at all, the
         // light is unknown for good and the ray says nothing.
-        if (hit.cell == kNoCell && hit.distance < kFar)
+        bool sky = hit.distance >= kFar;
+        known[slot] = hit.cell != kNoCell || sky;
+        if (!known[slot])
         {
-            gi.cache.links[first + (oldest + k) % kLinks].w = ~0u;
+            gi.cache.links[first + slot].w = ~0u;
             continue;
         }
         float3 radiance;
         shade(gi, hit, radiance);
         uint rounded = pack_rgb9e5(radiance);
-        sum += unpack_rgb9e5(rounded);
+        seen[slot] = unpack_rgb9e5(rounded);
+        sum += seen[slot];
         count += 1;
-        gi.cache.links[first + (oldest + k) % kLinks] = uint4(gi.cache.link_to(hit.cell), hit.albedo, hit.emitted, rounded);
+        uint flags = sky ? kSky : gi.cache.settled(hit.cell) ? 0 : kNew;
+        gi.cache.links[first + slot] = uint4(gi.cache.link_to(hit.cell), hit.albedo | flags, sky ? hit.emitted : glow, rounded);
     }
-    if (count > 0) accumulate(slow, fast, sum / count, 64);
-    gi.cache.history[cell * 3 + 1] = slow;
-    gi.cache.history[cell * 3 + 2] = float4(both.xy, fast);
+    if (count > 0 && accumulate(slow, fast, sum / count, 64))
+    {
+        // Start over from all rays remembered, with the light they see now.
+        sum = 0;
+        count = 0;
+        for (uint k = 0; k < kLinks; ++k) if (known[k]) { sum += seen[k]; count += 1; }
+        slow = float4(sum / count, max(count / float(gi.bounce_rays), 1));
+        fast = float2(luminance(slow.rgb), 0);
+    }
+    gi.cache.history[cell * kHistory + 1] = slow;
+    gi.cache.history[cell * kHistory + 2] = float4(both.xy, fast);
     gi.cache.updated[cell] = gi.frame;
     publish(cell, gi.cache.flags(cell) | kValid);
 }

@@ -26,6 +26,7 @@ void begin()
     gi.probe_counters[kProbeWanted4] = 0;
     gi.probe_counters[kProbeAdaptive] = 0;
     gi.probe_counters[kProbeMissing] = 0;
+    gi.cache.counters[kCountFull] = 0;
 }
 
 [shader("compute")][numthreads(8, 8, 1)]

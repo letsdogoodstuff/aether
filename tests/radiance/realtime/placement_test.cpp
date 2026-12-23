@@ -54,12 +54,13 @@ public:
         }
         const Texture depth_image = filled(rhi::Format::r32_float, std::as_bytes(std::span(depth))), normal_image = filled(rhi::Format::rg32_uint, std::as_bytes(std::span(normal)));
         const std::uint32_t capacity = kGrid + max_adaptive;
-        const Buffer probes = readback(std::uint64_t{capacity} * sizeof(ProbeData)), tiles = readback(kGrid * 17 * 4), counters = readback(64);
+        const Buffer probes = readback(std::uint64_t{capacity} * sizeof(ProbeData)), tiles = readback(kGrid * 17 * 4), counters = readback(64), cache_counters = readback(gpu::kCacheCounters * 4);
         gpu::Gi g{};
         g.view = {kEye.view.clip_from_world, kEye.view.clip_from_world, {}, four(kEye.view.forward, n), four(kEye.view.right, f), four(kEye.view.up, 0), {kWidth, kHeight}, {}};
         g.depth = ok(device().texture_descriptor(depth_image)), g.normal = ok(device().texture_descriptor(normal_image));
         const auto d = [](const Buffer& b) { return ok(device().buffer_descriptor(b)); };
         g.probes = d(probes), g.tiles = d(tiles), g.probe_counters = d(counters);
+        g.cache.counters = d(cache_counters);  // `begin` resets one of them
         g.grid = {kAcross, kDown}, g.offset = offset, g.max_adaptive = max_adaptive;
         for (g.frame = 1; g.frame <= 2; ++g.frame)
             for (const auto& [entry, x, y] : {std::tuple{"begin", 1u, 1u}, {"place", (kAcross + 7) / 8, (kDown + 7) / 8}, {"refine_8", kWidth / 64, kHeight / 64}, {"refine_4", kWidth / 32, kHeight / 32}, {"finish", 1u, 1u}}) {

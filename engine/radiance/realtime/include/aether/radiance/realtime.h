@@ -36,8 +36,8 @@ struct GiView {
 // Fixed work per frame. Costs follow from these numbers, never from the scene's content.
 struct GiSettings {
     std::uint32_t max_adaptive_probes = 900;  // on top of one probe per 16x16 pixels; each traces 64 rays
-    std::uint32_t cache_cells = 1u << 18;     // capacity, a power of two up to 2^20; 348 bytes each
-    std::uint32_t lit_cells = 16384;          // per frame; each traces 2 short rays, shadow rays to directional lights and one local light, and `bounce_rays`
+    std::uint32_t cache_cells = 1u << 18;     // capacity, a power of two up to 2^20; 368 bytes each
+    std::uint32_t lit_cells = 16384;          // per frame; each traces 2 short rays, shadow rays to directional lights, one local light and one emissive triangle, and `bounce_rays`
     std::uint32_t bounce_rays = 4;
     std::uint32_t keep_frames = 120;          // cells unused for longer are dropped
     std::uint32_t active_frames = 32;         // cells that have not mattered for longer are not lit. Light takes up to 10 frames per bounce to pass this on
@@ -64,7 +64,7 @@ struct GiInputs {
 // Counters of a finished frame.
 struct GiStats {
     std::uint32_t probes = 0, adaptive_wanted = 0;
-    std::uint32_t cells = 0, cells_waiting = 0, cells_lit = 0, cells_split = 0, cells_evicted = 0, cells_refused = 0;
+    std::uint32_t cells = 0, cells_waiting = 0, cells_lit = 0, cells_split = 0, cells_evicted = 0, cells_refused = 0;  // refused: rays that found no room for a cell
     std::uint32_t rays_unlit = 0;  // probe rays that hit a cell without light
 };
 
@@ -100,8 +100,8 @@ public:
     // Before: record() ends with the barrier these reads need. Use it later in the same list, or in a list submitted later.
     // After: lookups write too. They request cells that are missing and keep those they read alive, so that places only a
     //   reflection sees have light. End with barrier(compute_write, compute_read | compute_write | indirect_args) before the next
-    //   record(). The new cells compete for the same `lit_cells`; the cost of record() does not grow. Known fault: in a closed
-    //   room that nobody looks at any more, cells keep each other alive and go on competing.
+    //   record(). The new cells compete for the same `lit_cells`; the cost of record() does not grow. Cells that
+    //   nobody asks for any more are forgotten after `keep_frames`.
     // A miss returns no light and false. The next record() lights the cell, unless more new cells than `lit_cells` wait.
     // Pipelines that use it need the scene's intersection(): it traces short rays to see walls inside cells.
     // Probe numbers run from 0 without gaps, first one per 16x16 pixels, then at most max_adaptive_probes more. Each has a map of

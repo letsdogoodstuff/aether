@@ -39,7 +39,7 @@ constexpr std::array<Kernel, kernel_count> kKernels{{
     {"gi_probes_place", "finish"}, {"gi_probes_guide", "guide"}, {"gi_probes_trace", "trace", true}, {"gi_probes_resolve", "resolve"},
     {"gi_probes_filter", "filter"}, {"gi_probes_filter", "project"}, {"gi_probes_filter", "tabulate"}, {"gi_cache_manage", "begin"}, {"gi_cache_manage", "scan"},
     {"gi_cache_manage", "divide"}, {"gi_cache_manage", "choose"}, {"gi_cache_manage", "finish"}, {"gi_cache_light", "direct", true},
-    {"gi_cache_light", "bounce", true}, {"gi_integrate", "integrate"}, {"gi_temporal", "accumulate"}, {"gi_occlusion", "occlude"}, {"gi_view", "show"},
+    {"gi_cache_light", "bounce", true}, {"gi_integrate", "integrate", true}, {"gi_temporal", "accumulate"}, {"gi_occlusion", "occlude"}, {"gi_view", "show"},
 }};
 
 #define F(member) AETHER_HOST_FIELD(gpu::Gi, member)
@@ -136,7 +136,7 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
     const std::uint64_t cells = desc.settings.cache_cells, tiles = std::uint64_t{across} * down, probes = tiles + desc.settings.max_adaptive_probes;
     s->block.grid = {across, down};
     const std::initializer_list<std::pair<const char*, std::uint64_t>> buffers{
-        {"tags", cells * 4}, {"keys", cells * 8}, {"touched", cells * 4}, {"updated", cells * 4}, {"points", cells * 16}, {"light", cells * 8}, {"cells", cells * 48}, {"links", cells * 256},
+        {"tags", cells * 4}, {"keys", cells * 8}, {"touched", cells * 4}, {"updated", cells * 4}, {"points", cells * 16}, {"light", cells * 8}, {"cells", cells * 64}, {"links", cells * 256}, {"lots", cells * 4},
         {"counters", gpu::kCacheCounters * 4}, {"waiting", cells * 8}, {"chosen", std::uint64_t{desc.settings.lit_cells} * 4},
         {"probes_a", probes * 32}, {"probes_b", probes * 32}, {"tiles", tiles * (gpu::kTileSlots + 1) * 4}, {"probe_counters", gpu::kProbeCounters * 4},
         {"rays", probes * gpu::kRays * 4}, {"hits", probes * gpu::kRays * 16}, {"radiance", probes * gpu::kRays * 8},
@@ -180,7 +180,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
 
     gpu::Gi& g = s.block;
     g.scene = *scene;
-    g.cache = {s.buffer("tags"), s.buffer("keys"), s.buffer("touched"), s.buffer("updated"), s.buffer("points"), s.buffer("light"), s.buffer("counters"), s.buffer("cells"), s.buffer("links"), {},
+    g.cache = {s.buffer("tags"), s.buffer("keys"), s.buffer("touched"), s.buffer("updated"), s.buffer("points"), s.buffer("light"), s.buffer("counters"), s.buffer("cells"), s.buffer("links"), s.buffer("lots"),
                {in.view.eye.x, in.view.eye.y, in.view.eye.z, set.cell_size}, set.level_distance, set.cache_cells / 8 - 1, s.frame, 0};
     const auto four = [](Vec3 v, float w) { return gpu::float4{v.x, v.y, v.z, w}; };
     g.view = {in.view.clip_from_world, in.view.previous_clip_from_world, four(in.view.eye, 0), four(in.view.forward, in.view.near_plane),
@@ -215,7 +215,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     if (reset) {
         const auto pass = c.pass("gi.clear");
         c.barrier(kShared, Use::copy_write);
-        for (const char* name : {"tags", "touched", "updated", "light", "counters", "probe_counters", "probes_a", "probes_b"})
+        for (const char* name : {"tags", "touched", "updated", "light", "lots", "counters", "probe_counters", "probes_a", "probes_b"})
             c.fill_buffer(s.buffers.at(name), 0, s.sizes.at(name), 0);
         c.barrier(Use::copy_write, kShared);
         s.bind(c, tabulate);
@@ -291,6 +291,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
         for (const std::string& t : outputs) c.barrier(texture(t), Use::compute_write, Use::compute_read);
     };
     full("gi.integrate", integrate, {"gathered"});
+    State::sync(c);  // it requests cells, which lookups and the next frame read
     full("gi.temporal", temporal, {now("history"), now("trend"), now("surface")});
     g.history = s.read(now("history"));
     full("gi.occlusion", occlusion, {"occlusion", "result"});

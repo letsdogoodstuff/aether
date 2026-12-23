@@ -68,7 +68,7 @@ void show(uint2 pixel : SV_DispatchThreadID)
         bool lit = gi.cache.read(cell, e);
         if (gi.shown == 12) color = lit ? e * gi.scale : float3(1, 0, 1);
         else if (gi.shown == 13) color = random_color(cell);
-        else if (gi.shown == 14) color = heat(gi.cache.history[cell * 3 + 1].w / 64);
+        else if (gi.shown == 14) color = heat(gi.cache.history[cell * kHistory + 1].w / 64);
         else color = heat(Cache.level_of(gi.cache.keys[cell]) / 6.0);
         break;
     }

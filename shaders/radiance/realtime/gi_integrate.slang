@@ -1,5 +1,5 @@
 // Light at every pixel: interpolates the probes around it and evaluates their harmonics for its normal. Work: full resolution, 4
-// probes of the grid and at most kTileSlots adaptive ones.
+// probes of the grid and at most kTileSlots adaptive ones; for the few pixels they do not stand for, a cell of the cache.
 import gi_math;
 import gi_cache;
 import gi;
@@ -81,5 +81,18 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
             }
     // The confidence tells the temporal filter how much this frame knows about the pixel.
     float3 e = weight > 1e-3 ? sum / weight : any_sum / max(any_weight, 1e-6);
-    gi.gathered_out[pixel] = float4(e, weight > 1e-3 ? saturate(weight * 4) : any_weight > 0 ? 0.01 : 0);
+    float known = weight > 1e-3 ? saturate(weight * 4) : any_weight > 0 ? 0.01 : 0;
+    if (known < 1)
+    {
+        // Thin parts, such as a lintel far away, have no probe. The cell of their surface knows the light on them, without what
+        // comes straight from the analytic lights.
+        uint cell = cell_at(gi.cache, gi.scene, position, normal, gi.cache.stamp_now(false));
+        if (cell != kNoCell && (gi.cache.flags(cell) & kValid) != 0)
+        {
+            float3 own = gi.cache.history[cell * kHistory + 1].rgb + gi.cache.history[cell * kHistory + 3].rgb;
+            e = lerp(own, e, weight > 1e-3 ? known : 0);
+            known = 1;
+        }
+    }
+    gi.gathered_out[pixel] = float4(e, known);
 }

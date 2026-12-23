@@ -8,6 +8,7 @@
 #include <format>
 #include <iostream>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -100,13 +101,14 @@ struct Options {
     int stats = 0;                // print the counters every n-th frame
     int jitter = 0;               // jitter the sample points like temporal anti-aliasing, and average the final image over so many frames
     int react = 0;                // animation frame in which something is switched; reports how fast the light follows
+    float sun = 0;                // degrees per frame by which directional lights turn. A day of 10 minutes at 60 FPS: 0.01
 };
 
 void usage() {
     std::cerr << "gi_lab <scene.json> [--camera name] [--size WxH] [--frames n] [--at animation_frame] [--animate]\n"
-                 "       [--reference spp [--bounces n]] [--views all|name,...] [--set key=value] [--sequence n] [--react frame] [--jitter n] [--stats n] [--bench] [--dump] [--out prefix]\n"
+                 "       [--reference spp [--bounces n]] [--views all|name,...] [--set key=value] [--sequence n] [--react frame] [--sun degrees_per_frame] [--jitter n] [--stats n] [--bench] [--dump] [--out prefix]\n"
                  "--dump writes <prefix>.exr: light (ours), direct (analytic lights), emissive, and with --reference: truth (as light, by the path tracer)\n"
-                 "keys: guide filter jitter occlusion temporal bounce_rays lit_cells adaptive max_history cell_size cells level_distance\n";
+                 "keys: guide filter jitter occlusion temporal bounce_rays lit_cells adaptive max_history cell_size cells active level_distance\n";
     std::exit(2);
 }
 Options parse(int argc, char** argv) {
@@ -125,6 +127,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--reference") o.reference = static_cast<std::uint32_t>(std::stoul(next()));
         else if (a == "--bounces") o.bounces = static_cast<std::uint32_t>(std::stoul(next()));
         else if (a == "--react") o.react = std::stoi(next()), o.animate = true;
+        else if (a == "--sun") o.sun = std::stof(next());
         else if (a == "--sequence") o.sequence = std::stoi(next());
         else if (a == "--stats") o.stats = std::stoi(next());
         else if (a == "--jitter") o.jitter = std::stoi(next());
@@ -143,6 +146,7 @@ Options parse(int argc, char** argv) {
         else usage();
     }
     if (o.scene.empty()) usage();
+    if (o.sun != 0 && o.reference > 0) stop("--reference shows the scene as written, so it cannot be compared with --sun");
     return o;
 }
 
@@ -166,7 +170,7 @@ public:
         const auto flag = [&](const char* key, bool& out) { if (const auto at = o.set.find(key); at != o.set.end()) out = at->second != 0; };
         flag("guide", set.guide_by_light), flag("filter", set.filter), flag("jitter", set.jitter), flag("occlusion", set.occlusion), flag("temporal", set.temporal);
         value("bounce_rays", set.bounce_rays), value("lit_cells", set.lit_cells), value("adaptive", set.max_adaptive_probes), value("max_history", set.max_history);
-        value("cells", set.cache_cells), value("cell_size", set.cell_size), value("level_distance", set.level_distance);
+        value("cells", set.cache_cells), value("active", set.active_frames), value("cell_size", set.cell_size), value("level_distance", set.level_distance);
         runner.emplace(must(lab::Runner::create(device, compiler, scene, o.width, o.height, set)));
     }
 
@@ -175,7 +179,16 @@ public:
         RtFrame changes;
         {
             const auto pass = c.pass("scene");
-            changes = must(scene.update(c, source.at(animation_frame)));
+            RtSceneInput input = source.at(animation_frame);
+            if (o.sun != 0) {
+                // Around the vertical axis, so that it never sets.
+                lights.assign(input.lights.begin(), input.lights.end());
+                const float angle = o.sun * static_cast<float>(sun_frame++) * std::numbers::pi_v<float> / 180, s = std::sin(angle), k = std::cos(angle);
+                for (RtLight& l : lights)
+                    if (l.type == RtLightType::directional) l.direction = {l.direction.x * k + l.direction.z * s, l.direction.y, l.direction.z * k - l.direction.x * s};
+                input.lights = lights;
+            }
+            changes = must(scene.update(c, input));
         }
         if (o.jitter > 0) eye.view.jitter = lab::jitter_of(number++);
         must(runner->frame(c, eye, changes));
@@ -216,7 +229,8 @@ public:
     std::optional<lab::Runner> runner;
     lab::Camera camera;
     lab::Eye eye;
-    int number = 0;
+    std::vector<RtLight> lights;  // with --sun: what the scene was last given
+    int number = 0, sun_frame = 0;
 };
 
 bool inside(const std::vector<std::array<float, 2>>& polygon, float x, float y) {
@@ -263,7 +277,126 @@ void compare(const Image& ours, const Image& truth, const std::vector<lab::Regio
     }
 }
 
+// Judges how the light follows a switch: how fast, how evenly, and how still it is when nothing changes.
+class Reaction {
+public:
+    static constexpr std::uint32_t kBlock = 16;   // pixels
+    static constexpr std::uint32_t kWindow = 16;  // half pixels: evenness is judged in 32x32 pixels of one flat surface
+    Reaction(std::uint32_t width, std::uint32_t height, int at) : width_(width), height_(height), at_(at), mean_(std::size_t{width} * height), square_(mean_.size()) {}
+
+    void add(int frame, const Image& light) {
+        std::vector<double> blocks(std::size_t{(width_ + kBlock - 1) / kBlock} * ((height_ + kBlock - 1) / kBlock));
+        std::vector<_Float16> half(std::size_t{width_ / 2} * (height_ / 2));
+        const bool still = frame >= at_ - kStill && frame < at_;
+        for (std::uint32_t y = 0; y < height_; ++y)
+            for (std::uint32_t x = 0; x < width_; ++x) {
+                const std::size_t i = std::size_t{y} * width_ + x;
+                const float v = luminance(light.pixels[i]);
+                blocks[std::size_t{y / kBlock} * ((width_ + kBlock - 1) / kBlock) + x / kBlock] += static_cast<double>(v) / (kBlock * kBlock);
+                if (x / 2 < width_ / 2 && y / 2 < height_ / 2) half[std::size_t{y / 2} * (width_ / 2) + x / 2] += static_cast<_Float16>(v / 4);
+                if (still) mean_[i] += v / kStill, square_[i] += v * v / kStill;
+            }
+        blocks_.push_back(std::move(blocks));
+        half_.push_back(std::move(half));
+    }
+
+    // `surface`: the packed normal and instance of every pixel.
+    void report(const Image& surface) const {
+        const int frames = static_cast<int>(blocks_.size());
+        const auto share = [](double part, double whole) { return whole > 0 ? part / whole : 0; };
+        // At rest: standard deviation over time, relative to the mean.
+        double pixels = 0, pixel_count = 0, large = 0, large_count = 0;
+        for (std::size_t i = 0; i < mean_.size(); ++i)
+            if (mean_[i] > 0) pixels += static_cast<double>(std::sqrt(std::max(0.0f, square_[i] - mean_[i] * mean_[i])) / mean_[i]), pixel_count += 1;
+        const auto mean = [&](std::size_t block, int from, int to) { double sum = 0; for (int f = from; f < to; ++f) sum += blocks_[static_cast<std::size_t>(f)][block] / (to - from); return sum; };
+        for (std::size_t b = 0; b < blocks_[0].size(); ++b) {
+            const double m = mean(b, at_ - kStill, at_);
+            if (m <= 0) continue;
+            double sum = 0;
+            for (int f = at_ - kStill; f < at_; ++f) sum += (blocks_[static_cast<std::size_t>(f)][b] - m) * (blocks_[static_cast<std::size_t>(f)][b] - m) / kStill;
+            large += std::sqrt(sum) / m, large_count += 1;
+        }
+        std::cout << std::format("still for {} frames: light varies over time by {:.2f}% per pixel, {:.2f}% per block of 16x16\n", kStill, 100 * share(pixels, pixel_count), 100 * share(large, large_count));
+
+        // Speed, in blocks where the switch changes the light by more than a fifth.
+        double before = 0, after = 0;
+        std::vector<std::size_t> chosen;
+        for (std::size_t i = 0; i < blocks_[0].size(); ++i) {
+            const double was = mean(i, at_ - 10, at_), is = mean(i, frames - 20, frames);
+            if (std::abs(is - was) > 0.2 * std::max(is, was)) chosen.push_back(i), before += was, after += is;
+        }
+        const auto until = [&](double part) {  // the frame of the switch counts as 1
+            for (int f = at_; f < frames; ++f) {
+                double now = 0;
+                for (const std::size_t i : chosen) now += blocks_[static_cast<std::size_t>(f)][i];
+                if (std::abs(now - before) >= part * std::abs(after - before)) return f - at_ + 1;
+            }
+            return -1;
+        };
+        const double count = std::max<double>(1, static_cast<double>(chosen.size()));
+        std::cout << std::format("switched in frame {}: {:.0f}% of the image changes, there from {:.4g} to {:.4g} nits; half of the change after {} frames, 90% after {}, 98% after {}\n", at_,
+                                 100 * static_cast<double>(chosen.size()) / static_cast<double>(blocks_[0].size()), before / count, after / count, until(0.5), until(0.9), until(0.98));
+
+        // Evenness: light divided by its settled value, less its slope over the window. What is left are patches.
+        const std::uint32_t across = width_ / 2, down = height_ / 2;
+        std::vector<float> settled(std::size_t{across} * down);
+        for (int f = frames - 20; f < frames; ++f)
+            for (std::size_t i = 0; i < settled.size(); ++i) settled[i] += static_cast<float>(half_[static_cast<std::size_t>(f)][i]) / 20;
+        std::vector<std::array<std::uint32_t, 2>> windows;
+        for (std::uint32_t y = 0; y + kWindow <= down; y += kWindow)
+            for (std::uint32_t x = 0; x + kWindow <= across; x += kWindow) {
+                const auto key = [&](std::uint32_t px, std::uint32_t py) { std::array<std::uint32_t, 2> k{}; std::memcpy(k.data(), surface.pixels[std::size_t{py} * width_ + px].data(), sizeof k); return k; };
+                const auto first = key(x * 2, y * 2);
+                bool flat = first[1] != 0;
+                for (std::uint32_t py = y * 2; flat && py < (y + kWindow) * 2; ++py)
+                    for (std::uint32_t px = x * 2; flat && px < (x + kWindow) * 2; ++px) flat = key(px, py) == first;
+                if (flat) windows.push_back({x, y});
+            }
+        const auto patches = [&](int f) {
+            const auto& light = half_[static_cast<std::size_t>(f)];
+            double total = 0;
+            for (const auto& [x0, y0] : windows) {
+                constexpr double n = kWindow * kWindow, middle = (kWindow - 1) / 2.0, spread = (kWindow * kWindow - 1) / 12.0;
+                double sum = 0, sx = 0, sy = 0, squares = 0;
+                for (std::uint32_t y = 0; y < kWindow; ++y)
+                    for (std::uint32_t x = 0; x < kWindow; ++x) {
+                        const std::size_t i = std::size_t{y0 + y} * across + x0 + x;
+                        const double v = static_cast<double>(light[i]) / std::max(static_cast<double>(settled[i]), 1e-6);
+                        sum += v, sx += v * (x - middle), sy += v * (y - middle), squares += v * v;
+                    }
+                const double average = sum / n;
+                const double rest = squares / n - average * average - (sx * sx + sy * sy) / (n * n * spread);
+                total += std::sqrt(std::max(0.0, rest)) / std::max(average, 1e-6) / static_cast<double>(windows.size());
+            }
+            return total * 100;
+        };
+        if (windows.empty()) return;
+        double peak = 0, first60 = 0, end = 0, start = 0;
+        int peak_at = 0;
+        std::string line;
+        for (int f = at_; f < std::min(frames, at_ + 60); ++f) {
+            const double p = patches(f);
+            if (p > peak) peak = p, peak_at = f - at_ + 1;
+            first60 += p / 60;
+            const int k = f - at_ + 1;
+            if (k == 1 || k == 3 || k == 5 || k == 8 || k == 12 || k == 16 || k == 24 || k == 32 || k == 48) line += std::format(" {}:{:.1f}", k, p);
+        }
+        for (int i = 1; i <= 10; ++i) end += patches(frames - i) / 10, start += patches(at_ - i) / 10;
+        std::cout << std::format("evenness on {} flat windows of 32x32 pixels, patches in %: before the switch {:.2f}, peak {:.2f} after {} frames, mean of 60 frames {:.2f}, settled {:.2f}; by frame{}\n", windows.size(), start, peak, peak_at,
+                                 first60, end, line);
+    }
+
+private:
+    static constexpr int kStill = 40;
+    std::uint32_t width_, height_;
+    int at_;
+    std::vector<std::vector<double>> blocks_;
+    std::vector<std::vector<_Float16>> half_;
+    std::vector<float> mean_, square_;
+};
+
 int run(const Options& o) {
+    if (o.react > 0 && (o.react < 40 || o.frames < o.react + 80)) stop("--react needs 40 frames before the switch and 80 after it");
     Lab lab(o);
     fs::create_directories(fs::path(o.out).parent_path());
     // The scene's structures first, so that no frame of the GI misses geometry.
@@ -281,7 +414,7 @@ int run(const Options& o) {
     std::vector<std::string> order;
     std::vector<double> totals;
     std::vector<rhi::Submission> flight;
-    std::vector<std::vector<double>> level;  // light per frame and block of 16x16 pixels
+    Reaction reaction(o.width, o.height, o.react);
     const auto collect = [&](rhi::Submission s) {
         must(lab.device.wait(s));
         double total = 0;
@@ -306,11 +439,7 @@ int run(const Options& o) {
         }
         if (o.react > 0) {
             must(lab.device.wait_idle());
-            const Image light = must(lab.runner->read("result"));
-            std::vector<double> blocks(std::size_t{(o.width + 15) / 16} * ((o.height + 15) / 16));
-            for (std::uint32_t y = 0; y < o.height; ++y)
-                for (std::uint32_t x = 0; x < o.width; ++x) blocks[std::size_t{y / 16} * ((o.width + 15) / 16) + x / 16] += static_cast<double>(luminance(light.pixels[std::size_t{y} * o.width + x])) / 256;
-            level.push_back(std::move(blocks));
+            reaction.add(f, must(lab.runner->read("result")));
         }
         if (o.sequence > 0 && f % o.sequence == 0) {
             must(lab.device.wait_idle());
@@ -318,27 +447,7 @@ int run(const Options& o) {
         }
     }
     for (const auto s : flight) collect(s);
-    if (o.react > 0 && o.frames > o.react + 40) {
-        // Only blocks where the switch changes the light by more than a fifth.
-        const auto mean = [&](std::size_t block, int from, int to) { double sum = 0; for (int f = from; f < to; ++f) sum += level[static_cast<std::size_t>(f)][block] / (to - from); return sum; };
-        double before = 0, after = 0;
-        std::vector<std::size_t> chosen;
-        for (std::size_t i = 0; i < level[0].size(); ++i) {
-            const double was = mean(i, o.react - 10, o.react), is = mean(i, o.frames - 10, o.frames);
-            if (std::abs(is - was) > 0.2 * std::max(is, was)) chosen.push_back(i), before += was, after += is;
-        }
-        const auto until = [&](double share) {  // the frame of the switch counts as 1
-            for (int f = o.react; f < o.frames; ++f) {
-                double now = 0;
-                for (const std::size_t i : chosen) now += level[static_cast<std::size_t>(f)][i];
-                if (std::abs(now - before) >= share * std::abs(after - before)) return f - o.react + 1;
-            }
-            return -1;
-        };
-        const double count = std::max<double>(1, static_cast<double>(chosen.size()));
-        std::cout << std::format("switched in frame {}: {:.0f}% of the image changes, there from {:.4g} to {:.4g} nits; half of the change after {} frames, 90% after {}, 98% after {}\n", o.react,
-                                 100 * static_cast<double>(chosen.size()) / static_cast<double>(level[0].size()), before / count, after / count, until(0.5), until(0.9), until(0.98));
-    }
+    if (o.react > 0) reaction.report(must(lab.runner->read("normal")));
     const auto stats = must(lab.runner->gi().read_stats());
     std::cout << std::format("probes {} (adaptive wanted {}), cells {}, waiting {}, lit {}, split {}, evicted {}, refused {}, rays on unlit cells {}\n", stats.probes, stats.adaptive_wanted, stats.cells,
                              stats.cells_waiting, stats.cells_lit, stats.cells_split, stats.cells_evicted, stats.cells_refused, stats.rays_unlit);

@@ -26,26 +26,9 @@ bool read(GiLookup gi, uint cell, out float3 direct, out float3 bounce)
 {
     direct = bounce = 0;
     if (cell == kNoCell || (gi.cache.flags(cell) & kValid) == 0) return false;
-    direct = gi.cache.history[cell * 3].rgb;
-    bounce = gi.cache.history[cell * 3 + 1].rgb;
+    direct = gi.cache.history[cell * kHistory].rgb;
+    bounce = gi.cache.history[cell * kHistory + 1].rgb + gi.cache.history[cell * kHistory + 3].rgb;
     return true;
-}
-// The cell for a point, as trace_light finds it: where a wall may stand between the point and the cell's sample point, it looks.
-uint cell_at(GiLookup gi, RtScene scene, float3 position, float3 normal)
-{
-    uint cell = gi.cache.touch(position, normal, false);
-    for (uint i = 0; i < 4 && cell != kNoCell && gi.cache.doubtful(cell); ++i)
-    {
-        uint2 key = gi.cache.keys[cell], point = gi.cache.points[cell * 2];
-        float lift = gi.cache.size_of(Cache.level_of(key)) * 0.25;
-        float3 a = position + normal * lift, b = gi.cache.unpack_point(point.x, key) + unpack_normal(point.y) * lift;
-        float apart = length(b - a);
-        if (apart < 0.2 * lift || !rt_any(scene, { a, 0, (b - a) / apart, apart })) break;
-        if (Cache.level_of(key) <= kSmallestLevel) return kNoCell;
-        gi.cache.split(cell);
-        cell = gi.cache.touch(position, normal, false);
-    }
-    return cell;
 }
 // Irradiance / pi in nits at a ray's hit, on the side the ray came from: `direct` from RtLights, `bounce` everything else.
 //
@@ -56,7 +39,7 @@ uint cell_at(GiLookup gi, RtScene scene, float3 position, float3 normal)
 public bool gi_irradiance(GiLookup gi, RtScene scene, RtSurface s, float2 jitter, out float3 direct, out float3 bounce)
 {
     float3 n = s.geometric_normal;
-    uint cell = cell_at(gi, scene, s.position, n);
+    uint cell = cell_at(gi.cache, scene, s.position, n, gi.cache.stamp_now(false));
     if (any(jitter != 0) && cell != kNoCell && !gi.cache.doubtful(cell))
     {
         float3 t, b;

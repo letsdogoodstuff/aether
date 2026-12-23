@@ -16,8 +16,7 @@ using float4 = std::array<float, 4>;
 using uint2 = std::array<std::uint32_t, 2>;
 
 struct Cache {
-    rhi::Descriptor tags, keys, touched, updated, points, light, counters, history, links;
-    uint2 unused{};
+    rhi::Descriptor tags, keys, touched, updated, points, light, counters, history, links, lots;
     float4 eye{};
     float level_distance = 0;
     std::uint32_t bucket_mask = 0, frame = 0, pad = 0;

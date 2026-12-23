@@ -15,8 +15,7 @@ constexpr std::uint32_t kNoCell = ~0u, kValid = 1, kSplit = 2;
 enum Counter : std::size_t { full, cells, waiting, chosen, evicted, split };
 
 struct CacheBlock {
-    rhi::Descriptor tags, keys, touched, updated, points, light, counters, history, links;
-    std::array<std::uint32_t, 2> unused{};
+    rhi::Descriptor tags, keys, touched, updated, points, light, counters, history, links, lots;
     float4 eye;
     float level_distance;
     std::uint32_t bucket_mask, frame, pad = 0;
@@ -28,7 +27,7 @@ public:
     explicit Table(std::uint32_t buckets, std::uint32_t budget = 1024) : cells_(buckets * 8), budget_(budget) {
         const auto make = [&](std::uint64_t stride, const char* label) { return readback(cells_ * stride, label); };
         tags = make(4, "tags"), keys = make(8, "keys"), touched = make(4, "touched"), updated = make(4, "updated");
-        points = make(16, "points"), light = make(8, "light"), waiting_list = make(8, "waiting"), chosen_list = make(4, "chosen");
+        points = make(16, "points"), light = make(8, "light"), waiting_list = make(8, "waiting"), chosen_list = make(4, "chosen"), lots = make(4, "lots");
         counters = readback(80 * 4, "counters");
     }
     // Runs one kernel of the test program over the points.
@@ -54,14 +53,16 @@ public:
         step("finish", [](rhi::CommandList& c) { c.dispatch(1); });
     }
     std::uint32_t count(Counter c) const { return mapped<std::uint32_t>(counters)[c]; }
+    // The newest sample point's x, for a cell of 0.125 m that begins at x = 0.
+    float sample_x(std::uint32_t cell) const { return (static_cast<float>(mapped<std::uint32_t>(points)[cell * 4 + 2] & 1023) / 511.5f - 0.5f) * 0.125f; }
 
-    Buffer tags, keys, touched, updated, points, light, waiting_list, chosen_list, counters;
+    Buffer tags, keys, touched, updated, points, light, waiting_list, chosen_list, lots, counters;
     std::uint32_t frame = 1, keep_frames = 20, active_frames = 8;
 
 private:
     CacheBlock block() const {
         const auto d = [](const Buffer& b) { return ok(device().buffer_descriptor(b)); };
-        return {d(tags), d(keys), d(touched), d(updated), d(points), d(light), d(counters), d(counters), d(counters), {}, {0, 0, 0, 0.125f}, 8, cells_ / 8 - 1, frame};
+        return {d(tags), d(keys), d(touched), d(updated), d(points), d(light), d(counters), d(counters), d(counters), d(lots), {0, 0, 0, 0.125f}, 8, cells_ / 8 - 1, frame};
     }
     template <class Head, class Tail, class F>
     static void run_block(const rhi::ShaderProgram& program, const std::string& entry, const Head& head, const Tail& tail, F dispatch) {
@@ -202,6 +203,39 @@ TEST_CASE("the budget is never exceeded and nobody waits longer than necessary")
     CHECK(longest_seen <= 5);
     CHECK(longest_behind <= 10);
     for (const uint4& r : table.over("look", seen)) CHECK(r[1] == 1);
+}
+
+TEST_CASE("every hit of a frame has the same chance to become the cell's sample") {
+    Table table(256);
+    // Sorted from one side of the cell to the other, as rays are that run in the order of the image.
+    constexpr std::uint32_t kPoints = 4096, kFrames = 300;
+    std::vector<Point> seen(kPoints), other(kPoints);
+    for (std::uint32_t i = 0; i < kPoints; ++i) {
+        const float t = (static_cast<float>(i) + 0.5f) / kPoints;
+        seen[i] = {{0.01f + 0.06f * t, 0, 0.05f, 0}, {0, 1, 0, 0}};
+        other[i] = {{0.09f + 0.02f * t, 0, 0.05f, 0}, {0, 1, 0, 0}};
+    }
+    double sum = 0, squares = 0, alone = 0;
+    for (table.frame = 1; table.frame <= kFrames; ++table.frame) {
+        const std::uint32_t cell = table.over("touch", seen)[0][0];
+        // Rays of cells leave the sample alone where a probe's ray hit in the same frame.
+        REQUIRE(table.over("touch", other, false)[0][0] == cell);
+        const double x = static_cast<double>(table.sample_x(cell));
+        CHECK(x < 0.071);
+        sum += x / kFrames, squares += x * x / kFrames;
+        table.manage();
+        // Where none did, they decide.
+        table.over("touch", other, false);
+        CHECK(static_cast<double>(table.sample_x(cell)) > 0.089);
+        alone += static_cast<double>(table.sample_x(cell)) / kFrames;
+        table.manage();
+    }
+    const double spread = std::sqrt(squares - sum * sum);
+    MESSAGE("mean of the samples ", sum, " m, spread ", spread, " m; of cells' rays alone ", alone, " m");
+    // Even over 6 cm: mean 0.04, spread 0.0173. The mean of 300 of them is off by 0.001.
+    CHECK(std::abs(sum - 0.04) < 0.004);
+    CHECK(std::abs(spread - 0.0173) < 0.002);
+    CHECK(std::abs(alone - 0.1) < 0.0015);
 }
 
 TEST_CASE("points in a split cell use smaller cells") {

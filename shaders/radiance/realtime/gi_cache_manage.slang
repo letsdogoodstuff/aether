@@ -25,6 +25,7 @@ void scan(uint cell : SV_DispatchThreadID)
 {
     Cache cache = params.cache;
     if (cache.tags[cell] == 0) return;
+    cache.lots[cell] = 0;
     uint touched = cache.touched[cell], unused = cache.frame - (touched >> 1);
     if (unused > params.keep_frames)
     {
