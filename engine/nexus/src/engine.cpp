@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <future>
 #include <random>
 #include <unistd.h>
 
@@ -158,19 +159,20 @@ Result<std::uint64_t> Engine::Impl::commit(std::vector<Delta> deltas, const std:
         if (!scratch.apply(upserts, removals)) scratch = authored.fork();
     }
 
+    const SessionName name = writer_name(session);
     for (const Delta& d : deltas) {
         auto& slots = writers[d.id];
-        if (!d.before || !d.after) slots[kEntitySlot] = session;
+        if (!d.before || !d.after) slots[kEntitySlot] = name;
         if (d.before && d.after) {
-            if (d.before->parent != d.after->parent) slots[kParentSlot] = session;
+            if (d.before->parent != d.after->parent) slots[kParentSlot] = name;
             for (std::size_t i = 0; i < kComponentTypeCount; ++i) {
                 const auto type = static_cast<ComponentType>(i);
                 const ComponentValue* a = component_in(*d.before, type);
                 const ComponentValue* b = component_in(*d.after, type);
-                if ((a == nullptr) != (b == nullptr) || (a && *a != *b)) slots[i] = session;
+                if ((a == nullptr) != (b == nullptr) || (a && *a != *b)) slots[i] = name;
             }
         } else if (d.after) {
-            for (std::size_t i = 0; i < kComponentTypeCount; ++i) slots[i] = session;
+            for (std::size_t i = 0; i < kComponentTypeCount; ++i) slots[i] = name;
         }
         reply.affected.push_back(d.id);
     }
@@ -187,11 +189,14 @@ Result<std::uint64_t> Engine::Impl::commit(std::vector<Delta> deltas, const std:
         const std::uint64_t gone = journal.front().number;
         journal_deltas -= journal.front().deltas.size();
         journal.pop_front();
-        for (auto& [name, history] : histories) {
+        for (auto& [who, history] : histories) {
             std::erase(history.undo, gone);
             std::erase(history.redo, gone);
         }
+        // Sessions with nothing left to undo are forgotten, however many there have been.
+        std::erase_if(histories, [](const auto& h) { return h.second.undo.empty() && h.second.redo.empty(); });
     }
+    prune_writers();
     logger.log(LogLevel::debug, "commit", session, Json(Json::Object{{"entry", number}, {"revision", revision()}}));
     return number;
 }
@@ -356,7 +361,41 @@ void Engine::Impl::run_tick() {
     }
 }
 
+SessionName Engine::Impl::writer_name(const std::string& session) {
+    SessionName& slot = writer_names[session];
+    if (!slot) slot = std::make_shared<const std::string>(session);
+    return slot;
+}
+
+void Engine::Impl::prune_writers() {
+    if (writers.size() <= 2 * authored.size() + 4096) return;
+    // Entities an open transaction saw must keep theirs: its conflict report names them.
+    std::erase_if(writers, [&](const auto& entry) {
+        return !authored.alive(entry.first) &&
+               std::ranges::none_of(transactions, [&](const auto& t) { return t.second->base.alive(entry.first); });
+    });
+    std::erase_if(writer_names, [](const auto& entry) { return entry.second.use_count() == 1; });
+}
+
+void Engine::Impl::reserve_ids(std::uint64_t next) {
+    authored.reserve_ids(next);
+    scratch = authored.fork();
+}
+
+void Engine::Impl::scene_replaced(const std::string& by, const std::string& scene) {
+    if (recovery) recovery->supersede(revision(), "", "");
+    for (const auto& [id, c] : connections) {
+        if (c.session != by) replaced[c.session] = {by, scene};
+    }
+    for (const auto& [session, history] : histories) {
+        if (session != by) replaced[session] = {by, scene};
+    }
+    replaced.erase(by);
+}
+
 void Engine::Impl::replace_world(World world) {
+    // IDs go on from where they were: one held by a session must never come to mean something else.
+    world.reserve_ids(authored.next_id());
     const std::uint64_t previous = revision();
     authored = std::move(world);
     scratch = authored.fork();
@@ -382,6 +421,12 @@ std::chrono::milliseconds recovery_delay(const std::optional<RecoveryWrite>& las
 }
 constexpr std::chrono::milliseconds kRecoveryRetry{5000};
 
+std::uint64_t clock_ids() {
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return static_cast<std::uint64_t>(ms) << 10;
+}
+
 double seconds_since(std::chrono::system_clock::time_point then) {
     const std::chrono::duration<double> age = std::chrono::system_clock::now() - then;
     return std::max(0.0, std::round(age.count() * 10) / 10);
@@ -394,10 +439,13 @@ void Engine::Impl::enable_recovery(bool discard) {
     if (!opened) {
         recovery_problem = opened.error().front().message;
         logger.log(LogLevel::warn, "recovery", recovery_problem);
+        // Nothing can be recorded, so start far above anything an earlier engine will have reached.
+        reserve_ids(clock_ids());
         return;
     }
     recovery = std::move(*opened);
     interrupted = recovery->interrupted();
+    reserve_ids(recovery->id_floor());
     if (discard) recovery->remove();
     if (!recovery->has_file()) return;
 
@@ -410,6 +458,11 @@ void Engine::Impl::enable_recovery(bool discard) {
         const auto moved = recovery->set_aside();
         recovery_problem += moved ? ". It was kept as " + moved->string() : ". " + moved.error().front().message;
         logger.log(LogLevel::warn, "recovery", recovery_problem);
+        return;
+    }
+    // A save or a discard came after this file was written: it would bring back older work.
+    if (recovery->superseded()) {
+        recovery->remove();
         return;
     }
     replace_world(std::move(found->world));
@@ -470,7 +523,7 @@ void Engine::Impl::shutdown() {
     } else {
         recovery->remove();
     }
-    recovery->close_cleanly();
+    recovery->close_cleanly(authored.next_id());
     recovery.reset();
 }
 
@@ -542,10 +595,25 @@ void Engine::Impl::add_notices(const Json& request, std::uint64_t connection_id,
         notice.set("lost", std::move(lost));
         notices.push_back(std::move(notice));
     }
-    if (const std::string trouble = recovery_trouble(); !trouble.empty() && !told_problem.contains(session)) {
-        told_problem.insert(session);
+    // Each time writing starts to fail anew is news.
+    const std::uint64_t episode = 1 + (recovery ? recovery->episodes() : 0);
+    if (const std::string trouble = recovery_trouble(); !trouble.empty() && told_problem[session] != episode) {
+        told_problem[session] = episode;
         notices.push_back(Json(Json::Object{{"code", "recovery_problem"}, {"message", trouble}}));
     }
+    if (const auto it = replaced.find(session); it != replaced.end()) {
+        const std::string now_open = it->second.scene.empty() ? "an empty scene" : it->second.scene;
+        notices.push_back(Json(Json::Object{
+            {"code", "scene_replaced"},
+            {"message", std::format("Session '{}' replaced the whole scene with {}. IDs and query results from before "
+                                    "no longer apply, and undo history and transactions are gone.",
+                                    it->second.by, now_open)},
+            {"by", it->second.by}}));
+        replaced.erase(it);
+    }
+    // Names are the client's to choose, so these cannot be allowed to grow without end.
+    if (told_restart.size() > 10'000) told_restart.clear();
+    if (told_problem.size() > 10'000) told_problem.clear();
     if (notices.empty()) return;
     Json warnings = Json::make_array();
     for (Json& notice : notices) warnings.push(std::move(notice));
@@ -558,6 +626,8 @@ void Engine::Impl::add_notices(const Json& request, std::uint64_t connection_id,
 Json Engine::Impl::handle(std::uint64_t connection_id, const Json& request, const std::atomic<bool>* cancelled) {
     Json response = handle_request(connection_id, request, cancelled);
     if (std::this_thread::get_id() != owner) return response;
+    // Before the response leaves: every ID it can mention is then on record.
+    if (recovery) recovery->cover_ids(authored.next_id());
     drop_recovery_if_clean();
     if (request.as_object()) add_notices(request, connection_id, response);
     return response;
@@ -594,7 +664,7 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
     const Json::Object* envelope = request.as_object();
     if (!envelope) return bad("a request must be a JSON object");
 
-    std::string cmd, session_name, txn_id;
+    std::string cmd, session_name, txn_id, request_key;
     Json args = Json::make_object();
     bool dry_run = false;
     std::optional<std::uint64_t> timeout_ms;
@@ -612,10 +682,11 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
         else if (key == "args" && value.is_null()) continue;
         else if (key == "session" && text && !text->empty() && text->size() <= 128) session_name = *text;
         else if (key == "txn" && text) txn_id = *text;
+        else if (key == "request_key" && text && !text->empty() && text->size() <= 128) request_key = *text;
         else if (key == "dry_run" && value.as_bool()) dry_run = *value.as_bool();
         else if (key == "timeout_ms" && value.as_uint()) timeout_ms = value.as_uint();
         else if (key == "cmd" || key == "args" || key == "session" || key == "txn" || key == "dry_run" ||
-                 key == "timeout_ms") {
+                 key == "timeout_ms" || key == "request_key") {
             return bad("wrong type for an envelope key", key);
         } else {
             return bad("unknown envelope key", join_path("", key));
@@ -644,6 +715,20 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
     validate(spec->args, args, "", errors);
     if (!errors.empty()) return failure(errors);
     if (dry_run && !spec->dry_run) return bad(spec->name + " does not support dry_run", "dry_run");
+
+    // A change retried under the same key is answered as it was, not made again. This comes before the
+    // transaction is looked up, because a commit that worked has closed it.
+    std::string done_key, what;
+    if (!request_key.empty() && spec->kind != CommandKind::query && !dry_run) {
+        done_key = effective.session + '\n' + request_key;
+        what = cmd + '\n' + txn_id + '\n' + write_json(args);
+        if (const auto it = done.find(done_key); it != done.end()) {
+            if (it->second.what != what) return bad("this request_key was used for a different request", "request_key");
+            Json again = it->second.response;
+            again.set("id", id).set("replayed", true);
+            return again;
+        }
+    }
 
     Txn* txn = nullptr;
     if (!txn_id.empty()) {
@@ -686,6 +771,7 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
         return failure(reply.error());
     }
 
+    later = std::move(reply->later);
     Json out = Json::make_object();
     out.set("id", id).set("ok", true).set("result", std::move(reply->result));
     if (!reply->affected.empty()) {
@@ -695,6 +781,14 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
         out.set("affected", std::move(affected)).set("affected_total", reply->affected.size());
     }
     out.set("revision", revision()).set("warnings", Json(std::move(reply->warnings)));
+    if (!done_key.empty()) {
+        done.emplace(done_key, Done{.what = std::move(what), .response = out});
+        done_order.push_back(done_key);
+        if (done_order.size() > 256) {
+            done.erase(done_order.front());
+            done_order.pop_front();
+        }
+    }
     return out;
 }
 
@@ -702,7 +796,30 @@ Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>(std::move(o
 Engine::~Engine() = default;
 
 Json Engine::handle(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled) {
-    return impl_->handle(connection, request, cancelled);
+    std::promise<Json> response;
+    submit(connection, request, cancelled, [&](Json r) { response.set_value(std::move(r)); });
+    return response.get_future().get();
+}
+
+void Engine::submit(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled,
+                    std::function<void(Json)> respond) {
+    impl_->later = nullptr;
+    Json response = impl_->handle(connection, request, cancelled);
+    const auto later = std::exchange(impl_->later, nullptr);
+    if (!later) return respond(std::move(response));
+    later([response = std::move(response), respond = std::move(respond)](Result<Reply> reply) {
+        Json out = response;
+        if (reply) {
+            Json::Array warnings = *out.find("warnings")->as_array();
+            for (Json& w : reply->warnings) warnings.push_back(std::move(w));
+            out.set("result", std::move(reply->result)).set("warnings", Json(std::move(warnings)));
+        } else {
+            out = Json::make_object();
+            out.set("id", *response.find("id")).set("ok", false).set("error", to_json(reply.error()));
+            out.set("revision", *response.find("revision")).set("warnings", *response.find("warnings"));
+        }
+        respond(std::move(out));
+    });
 }
 
 void Engine::disconnect(std::uint64_t connection) {

@@ -134,6 +134,8 @@ public:
     // Revision of the last creation or reparenting (renames are versions of Name); 0 if not alive.
     std::uint64_t structure_version(EntityId id) const;
     std::uint64_t next_id() const;
+    // Makes every ID issued from now on (here and in forks) at least `next`. Never lowers it.
+    void reserve_ids(std::uint64_t next);
 
     Snapshot snapshot() const noexcept;
     // Makes the content equal to the snapshot's. Versions change only where content does, the

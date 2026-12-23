@@ -4,11 +4,13 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
 
+#include "aether/core/json.h"
 #include "aether/nexus/engine.h"
 #include "aether/nexus/registry.h"
 #include "aether/scene/schema.h"
@@ -27,6 +29,12 @@ using Clock = std::chrono::steady_clock;
 inline constexpr std::size_t kParentSlot = kComponentTypeCount;
 inline constexpr std::size_t kEntitySlot = kComponentTypeCount + 1;
 inline constexpr std::size_t kSlotCount = kComponentTypeCount + 2;
+// Per transaction. Past either, commit conflicts if anything at all has changed.
+inline constexpr std::size_t kMaxRecordedQueries = 64;
+inline constexpr std::size_t kMaxRecordedPaths = 100'000;
+// Changed entities times recorded queries that commit will evaluate before giving up likewise.
+inline constexpr std::size_t kMaxQueryChecks = 1'000'000;
+using SessionName = std::shared_ptr<const std::string>;
 constexpr std::uint32_t bit(std::size_t slot) { return 1u << slot; }
 constexpr std::uint32_t bit(ComponentType type) { return bit(static_cast<std::size_t>(type)); }
 
@@ -106,6 +114,33 @@ struct Txn {
     Touched touched;
     std::uint64_t base_revision = 0;
     Clock::time_point last_used;
+
+    // What the transaction was told, to be asked again at commit: queries (as their arguments),
+    // the paths its operations named, the subtrees it copied and the placements it computed from.
+    std::set<std::string> queries{};
+    std::set<std::string> paths{};
+    std::set<EntityId> subtrees{}, placements{};
+    bool too_many = false;  // more than can be checked: any change at all then conflicts
+
+    void record_query(const Json& args) {
+        if (queries.size() < kMaxRecordedQueries) queries.insert(write_json(args));
+        else if (!queries.contains(write_json(args))) too_many = true;
+    }
+    void record_path(const std::string& path) {
+        if (paths.size() < kMaxRecordedPaths) paths.insert(path);
+        else if (!paths.contains(path)) too_many = true;
+    }
+};
+
+// A scene write by another session, as a warning owed to everybody who saw the old scene.
+struct Replaced {
+    std::string by, scene;
+};
+
+// A change already made under a client's request key.
+struct Done {
+    std::string what;  // command and arguments, so that a key cannot stand for two things
+    Json response;
 };
 
 struct JournalEntry {
@@ -170,7 +205,11 @@ struct Engine::Impl {
     std::deque<JournalEntry> journal;
     std::size_t journal_deltas = 0;
     std::uint64_t next_entry = 1;
-    std::unordered_map<EntityId, std::array<std::string, kSlotCount>> writers;
+    // Who last changed each slot. Names are shared; entries for entities long gone are pruned.
+    std::unordered_map<EntityId, std::array<SessionName, kSlotCount>> writers;
+    std::map<std::string, SessionName> writer_names;
+    SessionName writer_name(const std::string& session);
+    void prune_writers();
     std::map<std::string, scene::Snapshot> snapshots;
 
     Simulation sim;
@@ -185,7 +224,14 @@ struct Engine::Impl {
     std::uint64_t seen_failures = 0;
     std::optional<Clock::time_point> capture_due;
     double capture_ms = 0;  // the latest snapshot, on this thread
-    std::set<std::string> told_restart, told_problem;
+    std::set<std::string> told_restart;
+    std::map<std::string, std::uint64_t> told_problem;  // session to the last trouble it heard of
+    std::map<std::string, Replaced> replaced;           // sessions not yet told
+    std::map<std::string, Done> done;                   // by session and request key
+    std::deque<std::string> done_order;
+    // After a command has replaced the scene: tell the others, and keep the old one from coming back.
+    void scene_replaced(const std::string& by, const std::string& scene);
+    void reserve_ids(std::uint64_t next);
 
     void enable_recovery(bool discard);
     void recovery_tick(Clock::time_point now);
@@ -214,6 +260,9 @@ struct Engine::Impl {
     void replace_world(World world);
 
     Json handle(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled);
+
+    std::function<void(std::function<void(Result<Reply>)>)> later;  // of the request being handled, see Reply
+    std::shared_ptr<struct RenderState> rendering;                  // commands_render.cpp; last, so that it stops first
 };
 
 // Runs `body` as one atomic change: inside the call's transaction, or as its own commit.
@@ -224,5 +273,6 @@ void register_scene_commands(Registry& registry);
 void register_query_commands(Registry& registry);
 void register_txn_commands(Registry& registry);
 void register_sim_commands(Registry& registry);
+void register_render_commands(Registry& registry);
 
 }  // namespace aether::nexus

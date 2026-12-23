@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -25,6 +26,20 @@ std::unexpected<Errors> socket_error(std::string_view what, int code) {
 }
 
 std::string default_directory() { return std::format("/tmp/aether-{}", ::getuid()); }
+
+struct Nonblocking {
+    int fd, flags = 0;
+    explicit Nonblocking(int socket) : fd(socket) {
+        if (fd < 0) return;
+        flags = ::fcntl(fd, F_GETFL);
+        ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+    Nonblocking(const Nonblocking&) = delete;
+    Nonblocking& operator=(const Nonblocking&) = delete;
+    ~Nonblocking() {
+        if (fd >= 0) ::fcntl(fd, F_SETFL, flags);
+    }
+};
 
 }  // namespace
 
@@ -62,9 +77,14 @@ Result<std::optional<std::string>> FrameBuffer::next() {
     return std::optional<std::string>(std::move(frame));
 }
 
-std::filesystem::path default_socket_path() {
+std::filesystem::path default_socket_path(const std::filesystem::path& project) {
     if (const char* env = std::getenv("AETHER_SOCKET"); env && *env) return env;
-    return default_directory() + "/engine.sock";
+    std::error_code error;
+    auto canonical = std::filesystem::weakly_canonical(std::filesystem::absolute(project, error), error).string();
+    while (canonical.size() > 1 && canonical.ends_with('/')) canonical.pop_back();
+    std::uint64_t hash = 0xcbf29ce484222325u;  // FNV-1a
+    for (const char c : canonical) hash = (hash ^ static_cast<unsigned char>(c)) * 0x100000001b3u;
+    return std::format("{}/{:016x}.sock", default_directory(), hash);
 }
 
 Result<void> prepare_socket_directory(const std::filesystem::path& socket) {
@@ -121,24 +141,37 @@ Client::~Client() {
     if (fd_ >= 0) ::close(fd_);
 }
 
-Result<void> Client::send_raw(std::string_view bytes) {
+Result<void> Client::send_raw(std::string_view bytes, std::chrono::milliseconds timeout,
+                              const std::function<void()>& waiting) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const bool bounded = timeout.count() >= 0;
+    // The socket itself must not block: macOS does so despite MSG_DONTWAIT.
+    const Nonblocking nonblocking(bounded ? fd_ : -1);
     while (!bytes.empty()) {
         const ssize_t n = ::send(fd_, bytes.data(), bytes.size(), MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
-            return socket_error("cannot send to the engine", errno);
+            if (!bounded || (errno != EAGAIN && errno != EWOULDBLOCK)) return socket_error("cannot send to the engine", errno);
+            if (std::chrono::steady_clock::now() >= deadline) {
+                return fail(Error{.code = ErrorCode::timeout, .message = "the engine is not reading"});
+            }
+            if (waiting) waiting();
+            pollfd entry{fd_, POLLOUT, 0};
+            ::poll(&entry, 1, 20);
+            continue;
         }
         bytes.remove_prefix(static_cast<std::size_t>(n));
     }
     return {};
 }
 
-Result<void> Client::send(std::string_view payload) {
+Result<void> Client::send(std::string_view payload, std::chrono::milliseconds timeout,
+                          const std::function<void()>& waiting) {
     if (payload.size() > kMaxRequestBytes) {
         return fail(ErrorCode::limit_exceeded, std::format("request is {} bytes; the limit is {}", payload.size(),
                                                            kMaxRequestBytes));
     }
-    return send_raw(encode_frame(payload));
+    return send_raw(encode_frame(payload), timeout, waiting);
 }
 
 Result<std::string> Client::receive(std::chrono::milliseconds timeout) {

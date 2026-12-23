@@ -22,6 +22,10 @@ Json typed(std::string_view type, std::string doc) {
     return Json(Json::Object{{"type", type}, {"description", std::move(doc)}});
 }
 
+Json key_property() {
+    return typed("string", "Repeat an earlier change safely: the key from its \"may have been applied\" error");
+}
+
 Json txn_property() { return typed("string", "Run inside this transaction (from aether_txn action=begin)"); }
 
 // The args schema of a command, with envelope fields added.
@@ -61,6 +65,7 @@ Json action_schema(const std::vector<ActionRoute>& routes) {
         schema.set("description", std::format("{}{}For: {}", doc, doc.empty() ? "" : ". ", users[i]));
         properties.set(fields[i].first, std::move(schema));
     }
+    properties.set("request_key", key_property());
     return object_schema(std::move(properties), Json(Json::Array{"action"}));
 }
 
@@ -115,7 +120,8 @@ Json apply_schema() {
                                       {"description", "Applied in order, all or nothing"}})},
             {"label", typed("string", "Shown in the history")},
             {"dry_run", typed("boolean", "Check and report without changing anything")},
-            {"txn", txn_property()}}),
+            {"txn", txn_property()},
+            {"request_key", key_property()}}),
         Json(Json::Array{"ops"}));
     out.set("$defs", std::move(definitions));
     return out;
@@ -177,7 +183,8 @@ Json tool_list() {
         "{\"deg\":45}; colours are linear [r,g,b] or {\"srgb\":\"#ffb070\"}. Lights: directional lux, point and "
         "spot lumens, rect and sky nits; directional, spot and rect lights and cameras face their -Z, so "
         "{\"deg\":[-90,0,0]} points straight down. Surfaces use the Material component. Meshes are asset "
-        "references in MeshRenderer.mesh; asset import and rendering do not exist yet, so they are stored only.\n"
+        "references in MeshRenderer.mesh: asset:box, sphere, plane, cylinder, cone and capsule are built in and 1 m in "
+        "size, so scale is the size in metres; assets cannot be imported yet. A DirectionalLight also makes a sky.\n"
         "Example: {\"ops\":[{\"op\":\"create\",\"path\":\"/room\",\"as\":\"$room\"},{\"op\":\"create\","
         "\"parent\":\"$room\",\"path\":\"lamp\",\"set\":{\"Transform\":{\"position\":[0,2.5,0]},"
         "\"PointLight\":{\"lumens\":800}}}]}",
@@ -187,7 +194,8 @@ Json tool_list() {
         "Transactions, history and snapshots. begin returns a txn id: pass it to aether_apply and aether_query to "
         "work privately, then commit (fails with code conflict, changing nothing, if others changed what you read "
         "or wrote; the report gives base, current and proposed values and the session responsible) or rollback. "
-        "undo and redo act on your session's latest change, or on a given entry from history. snapshot names the "
+        "undo and redo act on your session's latest change, or on a given entry from history (agents sharing one "
+        "connection are one session: pass the entry your apply returned). snapshot names the "
         "current scene; diff compares two names (or \"current\"); restore goes back, as an undoable change.",
         action_schema(txn_actions()), false));
     out.push(tool(
@@ -198,6 +206,19 @@ Json tool_list() {
         "This build has no physics or animation systems yet, so nothing moves by itself.",
         action_schema(sim_actions()), false));
 
+    if (nexus::builtin_registry().find("capture")) {
+        out.push(tool(
+            "aether_capture",
+            "See the scene: renders an image, returned inline and saved to the path in the result, with statistics, GPU "
+            "times and the settings used. With no arguments it shows the active camera, or the whole scene if there is "
+            "no camera. Examples: {\"camera\":\"/cam\"}; {\"view\":{\"frame\":\"/room/table\"}}; {\"view\":"
+            "{\"position\":[4,2,6],\"look_at\":[0,1,0]},\"exposure\":\"auto\"}. Look at the warnings and at "
+            "exposure: a night scene needs a lower Camera.exposure_ev100 or exposure=\"auto\". To find faults ask for "
+            "other buffers, such as normal, albedo, direct or shadow, and compare their statistics. Indirect light is "
+            "only a sky ambient term so far, not global illumination, so closed rooms have black shadows.",
+            from_command("capture", true), true));
+    }
+
     Json commands = Json::make_array();
     for (const CommandSpec& spec : nexus::builtin_registry().all()) {
         if (spec.name != "cancel" && spec.name != "session.open") commands.push(spec.name);
@@ -205,13 +226,14 @@ Json tool_list() {
     out.push(tool(
         "aether_command",
         "Run any engine command by name, for those without their own tool: scene.new, scene.load, scene.save, "
-        "scene.validate, log.query and the single-entity forms entity.create, .set, .patch, .remove, .destroy, "
+        "scene.validate, render.settings, log.query and the single-entity forms entity.create, .set, .patch, .remove, .destroy, "
         ".reparent, .duplicate. Get a command's arguments from aether_describe first.",
         object_schema(Json(Json::Object{
                           {"command", Json(Json::Object{{"type", "string"}, {"enum", std::move(commands)}})},
                           {"args", typed("object", "The command's arguments")},
                           {"dry_run", typed("boolean", "For commands that support it")},
-                          {"txn", txn_property()}}),
+                          {"txn", txn_property()},
+                          {"request_key", key_property()}}),
                       Json(Json::Array{"command"})),
         false));
     return out;

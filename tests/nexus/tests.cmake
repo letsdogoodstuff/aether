@@ -16,6 +16,11 @@ target_compile_definitions(nexus_mcp_tests PRIVATE
   AETHER_TRANSCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/nexus/mcp_room_transcript.jsonl"
   AETHER_TRANSCRIPT_OUT="${CMAKE_CURRENT_BINARY_DIR}/mcp_room_actual.jsonl")
 
+nexus_test(nexus_review_tests nexus/review_test.cpp)
+target_link_libraries(nexus_review_tests PRIVATE aether_mcp)
+add_dependencies(nexus_review_tests aether)
+target_compile_definitions(nexus_review_tests PRIVATE AETHER_EXE="$<TARGET_FILE:aether>")
+
 # One binary, several CTest entries, so that `ctest -j` runs the slow parts side by side. The kill
 # tests are one per seed; everything else is in the first entry.
 add_executable(nexus_recovery_tests nexus/recovery_test.cpp support/main.cpp)

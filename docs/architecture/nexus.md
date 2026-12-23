@@ -1,6 +1,6 @@
 # Nexus: command server, client protocol, CLI and MCP bridge
 
-Implements [command-api.md](command-api.md) on the scene core. Confirmed by the lead on 2026-12-22, independent review pending (see the end).
+Implements [command-api.md](command-api.md) on the scene core. Confirmed by the lead on 2026-12-22; defects from an independent review fixed since.
 
 | Target | Contents |
 |---|---|
@@ -8,7 +8,6 @@ Implements [command-api.md](command-api.md) on the scene core. Confirmed by the 
 | `aether_nexus` | registry, engine (commands, transactions, journal, simulation control), server |
 | `aether_mcp` | the stdio MCP bridge; a client of the engine, not part of it |
 | `aether` | `run --headless`, `call <command> <json>`, `describe`, `mcp` |
-
 One `CommandSpec` registration (`registry.h`) yields validation, CLI help and MCP-facing JSON Schema.
 
 ## Threading
@@ -23,13 +22,17 @@ One `CommandSpec` registration (`registry.h`) yields validation, CLI help and MC
 ## Protocol
 
 A frame is a 4-byte big-endian length and that many bytes of UTF-8 JSON, over a Unix socket. The path is
-`$AETHER_SOCKET`, else `/tmp/aether-<uid>/engine.sock`; mode 0600, peer uid checked, one engine per path (lock file).
+`$AETHER_SOCKET`, else `/tmp/aether-<uid>/<hash of the canonical project path>.sock`; mode 0600, peer uid checked,
+one engine per path (lock file). `session.open` with `project` is refused by an engine serving another one. The bridge
+always sends it; `aether call` does unless given `--socket` without `--project`. A refused `session.open` stops both.
 
-    request  {id, cmd, args, session, txn, dry_run, timeout_ms}
+    request  {id, cmd, args, session, txn, dry_run, timeout_ms, request_key}
     success  {id, ok: true, result, affected, affected_total, revision, warnings}
     failure  {id, ok: false, error, revision}
 
-`affected` lists at most 1,000 IDs. A client is disconnected for a frame over 32 MiB, over 256 MiB of unread
+A change carrying a `request_key` already used by its session gets the first answer again (`replayed: true`); the
+last 256 are remembered, until the engine exits. `affected` lists at most 1,000 IDs. A request of more than 4M JSON
+values is refused. A client is disconnected for a frame over 32 MiB, over 256 MiB of unread
 responses, or 30 s without progress; 32 clients at most, 64 requests queued per client.
 
 ## Commits, transactions, undo
@@ -37,13 +40,19 @@ responses, or 30 s without progress; 32 clients at most, 64 requests queued per 
 - Every change (direct command, commit, undo, redo, restore, `sim.keep`) becomes per-entity before/after records
   applied by one `World::apply`. A failed or dry-run batch leaves content and revision alone, but uses up entity IDs.
 - A transaction holds two forks of the scene: an untouched base and a private overlay. Commit compares the authored
-  world's versions with the base's, per component, parent link and entity, for everything read or written; version
-  numbers of the overlay are never compared. Structure is checked by applying the result to a scratch copy.
-- A conflict reports base, current, proposed and the writing session, and **closes the transaction** (rolled back).
-  Queries do not protect against entities created afterwards that would have matched (phantoms).
-  Closing it is accepted for now; Stage 5 should let an agent keep the transaction and resolve only the conflicting
-  components.
-- Undo and redo are new commits, refused if a value they would replace has changed since. Stacks are per session.
+  world's versions with the base's, per component, parent link and entity, for everything written, including writes
+  that changed nothing. Structure is checked by applying the result to a scratch copy.
+- **Reads:** commit asks every recorded `scene.query` again, of the current scene and of the base; a different answer
+  (count, or any row on the page, which includes path and parent) is a conflict. So are a path used by an operation
+  that now means something else, a changed copy source, and a moved `keep: world` anchor. Past 64 distinct queries,
+  100,000 paths, or 1,000,000 (changed entity, query) pairs, any doubt is a conflict.
+- A conflict reports base, current, proposed and the writing session, and **closes the transaction** (not retryable).
+  Stage 5 should let an agent keep it and resolve only what conflicts.
+- Undo and redo are new commits, refused if a value they would replace has changed since. Stacks are per session;
+  agents sharing one pass `entry`.
+- Entity IDs never repeat within a project, across `scene.new`, `scene.load` and restarts (`.aether/state`; after a
+  crash they skip ahead by up to 2M). Other sessions get a `scene_replaced` warning when the scene is replaced.
+- `scene.save` writes only new files and existing Aether scenes, never under a hidden name; it adds `.scene`.
 - Transactions expire after 600 s idle (16 open at most) and roll back when their connection closes. So
   `aether call --txn` cannot span separate invocations.
 - Journal: 1,000 entries or 250,000 entity changes, oldest dropped first. Snapshots: 64, copy-on-write.
@@ -57,7 +66,9 @@ responses, or 30 s without progress; 32 clients at most, 64 requests queued per 
 While the authored scene has unsaved changes, a copy is kept in `<project>/.aether/recovery.scene`: one header line
 (revision, time, scene path, entity count, length, checksum), then a scene document. A writer thread builds it from an
 immutable `Snapshot` and replaces it atomically; it is removed once the scene is saved, discarded, or the engine exits
-cleanly with nothing unsaved. The user's scene files are never written except by `scene.save`.
+cleanly with nothing unsaved. The user's scene files are never written except by `scene.save`. Before a save,
+`scene.new` or `scene.load`, `.aether/state` records what it supersedes, so a kill never brings older work back.
+Symbolic links in `.aether` are not followed: recovery is off and says why.
 
 - **What a kill can lose:** the changes of the last `max(delay, write) + write`, where `write` is the time to write
   one copy and `delay` is 1 s, shrinking to 0.1 s as writes slow down. That is at most 2 s while a write takes under
@@ -68,6 +79,7 @@ cleanly with nothing unsaved. The user's scene files are never written except by
   throws recovered work away.
 - One engine per project holds the file (`.aether/lock`); a second runs without recovery and says so. An unwritable
   project is reported the same way and the engine carries on.
+- `recovery_problem` is sent once per session for each new spell of failed writes.
 - Each session gets `engine_restarted` once in `warnings` (after a crash, a restored file, or when its client saw
   another instance): what was recovered and its age, and that history, snapshots, transactions and simulation are
   gone. The bridge repeats it in words. `status.recovery` shows the state.
@@ -86,12 +98,14 @@ Tools: `aether_status`, `aether_describe`, `aether_query`, `aether_apply`, `aeth
 `aether_command`. Tools for features that do not exist are not listed.
 
 The bridge starts the engine when none answers (log in `<socket>.log`); the engine outlives it. If the connection is
-lost mid-request, queries are retried; a change is not, and the error says it may or may not have been applied.
+lost mid-request, queries are retried. A change is not: the error is not retryable, says it may have been applied, and
+gives the `request_key` to repeat it under. Writes to a stalled engine time out too. JSON-RPC batches are accepted for
+2025-03-26. A parse error to a legacy client has `"id": null` (JSON-RPC), which the old MCP schemas do not allow.
 
 ## Measured
 
 Release build, Apple M4, macOS 26.6.1, Apple clang 21, 2026-12-22, other agents building (load average 4–7):
-`tools/heavy.sh build/release/tests/nexus_bench`. One run; round trips are over the socket.
+`tools/heavy.sh build/release/tests/nexus_bench`. One run; round trips are over the socket, simulation stopped.
 
 | Operation | Time |
 |---|---|
@@ -102,32 +116,33 @@ Release build, Apple M4, macOS 26.6.1, Apple clang 21, 2026-12-22, other agents 
 | `txn.undo` of those patches | 267 ms |
 | `entity.patch` round trip, 101k entities | median 0.017 ms, p99 0.024 ms |
 | `txn.begin`, 101k entities | 18.0 ms |
+| `txn.commit`, 100k, nothing else changed | 2.7 ms (2.9 before reads were checked) |
+| `txn.commit`, 100k, others changed 1–10 entities, 1–64 queries | 5.4–5.8 ms (2.6–2.7 before) |
+| `txn.commit`, 100k, a parent of all renamed | 18 ms |
 | recovery snapshot on the world thread, 100k entities | 1.5–1.7 ms |
 | recovery write on its own thread (26 MiB) | 124 ms (70 ms on a quieter machine) |
 | edit round trip for 6 s, recovery off / on | p99 0.146 / 0.158 ms, max 0.98 / 1.77 ms |
 | restore at start, 100k entities | 203 ms |
-
-Round trips are with simulation stopped.
-
 ## Tests
 
-`ctest -R 'nexus|player'`. `tests/nexus/mcp_room_transcript.jsonl` is the recorded session of the real `aether mcp`
-process. Fuzzing: `AETHER_FUZZ_SEED`, `AETHER_FUZZ_ITERATIONS`. No leak checking (no LeakSanitizer here).
+`ctest -R 'nexus|player'`; `review_test.cpp` holds one test per review defect, `mcp_room_transcript.jsonl` a recorded
+bridge session. Fuzzing: `AETHER_FUZZ_SEED`, `AETHER_FUZZ_ITERATIONS`. No leak checking (no LeakSanitizer here).
 
 ## Known limits
 
 - Journal and snapshots are in memory only. Recovery covers the authored scene, not a running simulation. It does
   not survive power loss better than the file system's own `fsync` does. An engine started by the bridge stays until
   killed.
+- A second engine on a project (another socket) keeps no recovery file, shares no ID record and can save over the
+  first's scene. A session limited to a subtree can still delete snapshots and use up the transaction slots.
 - Memory: a scratch copy doubles the scene, each open transaction adds up to two forks. Not measured.
-- No job IDs, progress, Luau, assets, capture or profiling. POSIX sockets; tested on macOS only.
-- Acceptance 1 is covered without the image. Acceptance 6 has no Player target to inspect: a test only checks that
-  the runtime modules do not depend on nexus.
+- No job IDs, progress, Luau or profiling; POSIX sockets, macOS only. Acceptance 1 lacks the image, and acceptance 6
+  has no Player to inspect: a test only checks that the runtime modules do not depend on nexus.
 
 ## For the lead to confirm
 
-- `scene::World::apply`, added for atomic commits, and the public nexus headers.
+- Public additions: `World::reserve_ids`, `JsonLimits::max_values`, `default_socket_path(project)`, a send timeout on
+  `Client`, the `project` argument of `session.open`, `request_key`.
 - `set` replaces a component (absent fields take defaults), `patch` merges; `create` makes missing ancestors and
-  always adds `Transform`; a conflict closes the transaction; `sim.step` from stopped starts a paused run.
-- `core` flattens nested `Error::got`, so nexus reattaches conflict values when it writes the response. An
-  `Error` field for trusted structured details would remove that side channel.
+  always adds `Transform`; `sim.step` from stopped starts a paused run.
+- `core` flattens nested `Error::got`, so nexus reattaches conflict values when it writes the response.

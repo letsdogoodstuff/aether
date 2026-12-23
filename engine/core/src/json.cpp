@@ -191,6 +191,10 @@ Result<Json> parse_json(std::string_view text, const JsonLimits& limits) {
         return fail({.code = ErrorCode::invalid_value,
                      .message = std::format("malformed JSON at byte {}: {}", read_error.pos, read_error.msg)});
     }
+    if (yyjson_doc_get_val_count(doc.get()) > limits.max_values) {
+        return fail(ErrorCode::limit_exceeded,
+                    std::format("JSON holds more than {} values", limits.max_values));
+    }
     Json out;
     Error error;
     if (!convert(yyjson_doc_get_root(doc.get()), out, limits.max_depth, error)) return fail(std::move(error));

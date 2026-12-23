@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <fstream>
 #include <numbers>
 
 #include "aether/platform/files.h"
@@ -127,6 +128,8 @@ struct Batch {
             }
             return std::nullopt;
         }
+        // A path stands for whatever it named; commit checks that it still does.
+        if (call.txn && !parse_entity_id(text)) call.txn->record_path(text);
         auto id = world().resolve(text);
         if (id) return *id;
         Error error = std::move(id.error().front());
@@ -243,6 +246,14 @@ std::optional<EntityId> do_create(Batch& batch, const Json& args, const std::str
             problems.front().path = where;
             add_error(batch.errors, std::move(problems.front()));
             return std::nullopt;
+        }
+        // The place the caller asked for must still be the same place at commit.
+        if (batch.call.txn && (path.starts_with('/') || parent)) {
+            std::optional<std::string> under = parent ? world.path(parent) : std::optional<std::string>("");
+            if (under) {
+                for (std::size_t i = 0; i + 1 < segments.size(); ++i) *under += "/" + segments[i];
+                if (!under->empty()) batch.call.txn->record_path(*under);
+            }
         }
         // Walk the ancestors, creating the ones that are missing. Children are searched by the
         // parent's path when it has one, which is constant time.
@@ -361,6 +372,10 @@ void do_reparent(Batch& batch, const Json& args, const std::string& at) {
     }
     if (!id) return;
     std::optional<scene::Transform> kept;
+    if (text_of(args, "keep") == "world" && batch.call.txn) {
+        batch.call.txn->placements.insert(*id);
+        if (parent) batch.call.txn->placements.insert(parent);
+    }
     if (text_of(args, "keep") == "world" && world.parent(*id) != parent) {
         bool uniform = true;
         const Pose child = world_pose(world, *id, uniform);
@@ -435,6 +450,7 @@ std::optional<EntityId> do_duplicate(Batch& batch, const Json& args, const std::
         if (!found) return std::nullopt;
         parent = *found;
     }
+    if (batch.call.txn) batch.call.txn->subtrees.insert(*source);
     const std::vector<EntityRecord> records = records_of(world, *source);
     if (!usable_name(batch, args, at)) return std::nullopt;
     if (!batch.spend(records.size() - 1, at) || !batch.room(records.size(), at)) return std::nullopt;
@@ -506,6 +522,7 @@ std::optional<EntityId> do_scatter(Batch& batch, const Json& args, const std::st
             batch.add(join_path(at, "set"), "give source or set, not both");
             return std::nullopt;
         }
+        if (batch.call.txn) batch.call.txn->subtrees.insert(*found);
         source = records_of(world, *found);
         if (name.empty()) {
             if (const auto* n = world.get<scene::Name>(*found)) name = n->value;
@@ -712,6 +729,34 @@ Result<std::filesystem::path> scene_file(const Engine::Impl& engine, const std::
     return resolved;
 }
 
+// scene.save writes new files and existing scene files, and nothing else in the project: not build
+// files, not what is in hidden directories such as .git, and not the engine's own .aether.
+Result<void> may_write_scene(const Engine::Impl& engine, const std::filesystem::path& target) {
+    std::error_code error;
+    const auto root = std::filesystem::weakly_canonical(std::filesystem::absolute(engine.options.project, error), error);
+    for (const auto& part : target.lexically_relative(root)) {
+        if (part.string().starts_with('.')) {
+            return fail(ErrorCode::permission_denied, "scenes are not written into hidden files or directories", "path");
+        }
+    }
+    if (!std::filesystem::exists(target, error)) return {};
+    if (std::filesystem::is_regular_file(target, error)) {
+        constexpr std::string_view kStart = "{\"format\":\"aether.scene\"";
+        std::ifstream in(target, std::ios::binary);
+        std::string start(kStart.size(), '\0');
+        in.read(start.data(), static_cast<std::streamsize>(start.size()));
+        if (in && start == kStart) return {};
+        // Perhaps written by hand, with other spacing.
+        if (const auto text = platform::read_file(target, scene::kSceneLimits.max_bytes)) {
+            if (const auto json = parse_json(*text, scene::kSceneLimits)) {
+                const Json* format = json->find("format");
+                if (format && format->as_string() && *format->as_string() == "aether.scene") return {};
+            }
+        }
+    }
+    return fail(ErrorCode::permission_denied, "the file exists and is not an Aether scene; it was left alone", "path");
+}
+
 Result<void> may_replace(const Call& call) {
     Engine::Impl& engine = call.engine;
     const Json* discard = call.args.find("discard");
@@ -732,14 +777,23 @@ Result<Reply> scene_new(Call& call) {
     call.engine.replace_world(World());
     call.engine.scene_path.clear();
     call.engine.saved_revision = call.engine.revision();
+    call.engine.scene_replaced(call.session.session, "");
     return Reply{};
 }
 
 Result<Reply> scene_load(Call& call) {
     Engine::Impl& engine = call.engine;
     if (auto ok = may_replace(call); !ok) return fail(std::move(ok.error()));
-    const auto path = scene_file(engine, text_of(call.args, "path"));
+    std::string given = text_of(call.args, "path");
+    auto path = scene_file(engine, given);
     if (!path) return fail(path.error());
+    // scene.save adds the extension, so loading the same name has to find the file.
+    std::error_code ignored;
+    if (!std::filesystem::path(given).has_extension() && !std::filesystem::exists(*path, ignored)) {
+        given += ".scene";
+        path = scene_file(engine, given);
+        if (!path) return fail(path.error());
+    }
     auto text = platform::read_file(*path, scene::kSceneLimits.max_bytes);
     if (!text) return fail(std::move(text.error()));
     auto world = scene::load_scene(*text);
@@ -748,8 +802,9 @@ Result<Reply> scene_load(Call& call) {
         return fail(ErrorCode::limit_exceeded, "the scene has too many entities", "path");
     }
     engine.replace_world(std::move(*world));
-    engine.scene_path = text_of(call.args, "path");
+    engine.scene_path = given;
     engine.saved_revision = engine.revision();
+    engine.scene_replaced(call.session.session, given);
     Reply reply;
     reply.result.set("path", path->string()).set("entities", engine.authored.size());
     return reply;
@@ -777,6 +832,7 @@ Result<Reply> recovery_discard(Call& call) {
         engine.replace_world(saved ? std::move(*saved) : World());
         engine.scene_path = from;
         engine.saved_revision = engine.revision();
+        engine.scene_replaced(call.session.session, from);
         reply.result.set("scene", from.empty() ? Json() : Json(from)).set("entities", engine.authored.size());
     }
     reply.result.set("discarded", true);
@@ -788,13 +844,17 @@ Result<Reply> scene_save(Call& call) {
     Engine::Impl& engine = call.engine;
     std::string given = text_of(call.args, "path");
     if (given.empty()) given = engine.scene_path;
+    if (!given.empty() && !std::filesystem::path(given).has_extension()) given += ".scene";
     const auto path = scene_file(engine, given);
     if (!path) return fail(path.error());
+    if (auto allowed = may_write_scene(engine, *path); !allowed) return fail(std::move(allowed.error()));
     std::error_code ignored;
     std::filesystem::create_directories(path->parent_path(), ignored);
     auto saved = scene::save_scene(engine.authored);
     if (!saved) return fail(std::move(saved.error()));
     const std::string& text = *saved;
+    // Recorded first, so that a kill between the two writes cannot restore older work over this.
+    if (engine.recovery) engine.recovery->supersede(engine.revision(), given, text);
     if (auto written = platform::write_file_atomic(*path, text); !written) return fail(std::move(written.error()));
     engine.scene_path = given;
     engine.saved_revision = engine.revision();

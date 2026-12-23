@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -44,6 +45,10 @@ public:
     // identifies the caller: its session, scopes and open transactions. `cancelled`, if given,
     // may be set from any thread.
     Json handle(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled = nullptr);
+    // The same without waiting for work that goes on in another thread, such as rendering: `respond` is called once,
+    // before this returns or later from another thread. It must keep `cancelled` alive.
+    void submit(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled,
+                std::function<void(Json)> respond);
     // Rolls back the connection's open transactions.
     void disconnect(std::uint64_t connection);
     // The tick boundary: runs due simulation ticks and expires idle transactions.

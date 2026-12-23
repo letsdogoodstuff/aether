@@ -5,6 +5,11 @@ target_link_libraries(aether_protocol PUBLIC aether_core PRIVATE aether_warnings
 
 # The engine side. The player must not link this.
 add_library(aether_nexus STATIC
-  src/shape.cpp src/registry.cpp src/editor.cpp src/engine.cpp src/commands_query.cpp src/commands_scene.cpp
+  src/shape.cpp src/registry.cpp src/editor.cpp src/engine.cpp src/query.cpp src/commands_query.cpp src/commands_scene.cpp
   src/commands_txn.cpp src/commands_sim.cpp src/recovery.cpp src/server.cpp)
 target_link_libraries(aether_nexus PUBLIC aether_protocol aether_scene PRIVATE aether_platform aether_warnings)
+if(TARGET aether_capture)
+  target_sources(aether_nexus PRIVATE src/commands_render.cpp)
+  target_link_libraries(aether_nexus PRIVATE aether_capture)
+  target_compile_definitions(aether_nexus PRIVATE AETHER_RENDER AETHER_SHADER_DIR="${AETHER_SHADER_DIR}")
+endif()

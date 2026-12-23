@@ -78,9 +78,9 @@ Result<void> Editor::destroy(EntityId id) {
 
 Result<void> Editor::set_parent(EntityId id, EntityId parent) {
     Touch& t = touch(id);
-    const bool moves = world_.parent(id) != parent;
     auto result = world_.set_parent(id, parent);
-    if (result && moves) t.written |= bit(kParentSlot);
+    // Even when it is already there: the caller was told it is, and will rely on it.
+    if (result) t.written |= bit(kParentSlot);
     return result;
 }
 

@@ -20,6 +20,9 @@ const Registry& builtin_registry() {
         register_scene_commands(out);
         register_txn_commands(out);
         register_sim_commands(out);
+#ifdef AETHER_RENDER
+        register_render_commands(out);
+#endif
         return out;
     }();
     return instance;

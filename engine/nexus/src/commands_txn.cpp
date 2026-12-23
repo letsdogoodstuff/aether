@@ -4,6 +4,7 @@
 #include "aether/scene/diff.h"
 #include "aether/scene/serialize.h"
 #include "internal.h"
+#include "query.h"
 
 namespace aether::nexus {
 namespace {
@@ -28,16 +29,24 @@ Json slot_value(const std::optional<EntityRecord>& record, std::size_t slot) {
     return c ? scene::component_to_json(*c) : Json();
 }
 
+constexpr const char* kClosed =
+    "Nothing was changed, and the transaction is closed: begin a new one, read the current values and try again";
+
 struct Conflicts {
     Engine::Impl& engine;
+    const char* hint = "Nothing was changed. Read the current values and try again";
+    bool retryable = true;
     Errors errors{};
 
+    std::string writer(EntityId id, std::size_t slot) const {
+        const auto it = engine.writers.find(id);
+        if (it == engine.writers.end()) return {};
+        const SessionName& name = it->second[slot] ? it->second[slot] : it->second[kEntitySlot];
+        return name ? *name : std::string();
+    }
+
     void add(EntityId id, std::size_t slot, Json base, Json current, Json proposed, std::string message = {}) {
-        std::string by;
-        if (const auto it = engine.writers.find(id); it != engine.writers.end()) {
-            by = it->second[slot];
-            if (by.empty()) by = it->second[kEntitySlot];
-        }
+        const std::string by = writer(id, slot);
         if (message.empty()) {
             message = std::format("{} of {} was changed by session '{}'", slot_name(slot), to_string(id), by);
         }
@@ -50,8 +59,15 @@ struct Conflicts {
         add_error(errors, {.code = ErrorCode::conflict,
                            .message = std::move(message),
                            .path = std::move(at),
-                           .hint = "Nothing was changed. Read the current values and try again",
-                           .retryable = true});
+                           .hint = hint,
+                           .retryable = retryable});
+    }
+
+    // Something the transaction was told is no longer so.
+    void stale(std::string message, std::string path, Json got = {}) {
+        if (!got.is_null() && engine.error_details.size() < kMaxErrors) engine.error_details.emplace_back(path, got);
+        add_error(errors, {.code = ErrorCode::conflict, .message = std::move(message), .path = std::move(path),
+                           .hint = hint, .retryable = retryable});
     }
 };
 
@@ -143,16 +159,179 @@ Result<Reply> rollback(Call& call) {
     return Reply{};
 }
 
+// An entity the two worlds give different answers about, and what each says.
+void report_change(Conflicts& conflicts, const World& now, const Query& query, const std::string& args, EntityId id,
+                   const World& base, bool was, bool is) {
+    std::string by;
+    for (EntityId at = id; at && by.empty(); at = now.alive(at) ? now.parent(at) : base.parent(at)) {
+        for (std::size_t slot = 0; slot < kSlotCount && by.empty(); ++slot) by = conflicts.writer(at, slot);
+    }
+    Json got = Json::make_object();
+    got.set("entity", to_string(id)).set("component", "query").set("session", by);
+    got.set("base", was ? query.row(base, id) : Json()).set("current", is ? query.row(now, id) : Json());
+    got.set("proposed", Json()).set("query", *parse_json(args));
+    conflicts.stale(std::format("a query this transaction made now answers differently: {} was changed by session '{}'",
+                                to_string(id), by),
+                    to_string(id) + ".query", std::move(got));
+}
+
+// Asks the current world everything the transaction was told, and compares with the world it began on.
+Result<void> verify_reads(Call& call, Txn& txn, Conflicts& conflicts) {
+    Engine::Impl& engine = call.engine;
+    const World& base = txn.base;
+    const World& now = engine.authored;
+    if (now.revision() == base.revision()) return {};  // nothing has happened since
+    if (txn.too_many) {
+        conflicts.stale("the transaction read more than can be checked, and the scene has changed since it began", "txn");
+        return {};
+    }
+    for (const std::string& path : txn.paths) {
+        if (base.find_path(path) != now.find_path(path)) {
+            conflicts.stale(std::format("the path {} no longer names what it did when the transaction used it",
+                                        path.substr(0, 200)),
+                            "path");
+        }
+    }
+    if (txn.queries.empty() && txn.subtrees.empty() && txn.placements.empty()) return {};
+
+    const scene::SceneDiff difference = scene::diff(base.snapshot(), now.snapshot());
+    std::set<EntityId> changed, affected;
+    // Whose answers can differ: the changed entities; everything below one whose name, place or
+    // transform changed (paths, world positions); and parents whose list of children changed.
+    const auto below = [&](const World& world, EntityId id) {
+        if (!world.alive(id) || affected.size() >= now.size() + base.size()) return;
+        for (const EntityId each : subtree(world, id)) affected.insert(each);
+    };
+    const auto note = [&](EntityId id, const EntityRecord* before, const EntityRecord* after) {
+        changed.insert(id);
+        affected.insert(id);
+        const EntityId from = before ? before->parent : EntityId{}, to = after ? after->parent : EntityId{};
+        if (from != to || !before || !after) {
+            if (from) affected.insert(from);
+            if (to) affected.insert(to);
+        }
+        const auto differs = [&](ComponentType type) {
+            const ComponentValue* a = before ? component_in(*before, type) : nullptr;
+            const ComponentValue* b = after ? component_in(*after, type) : nullptr;
+            return (a == nullptr) != (b == nullptr) || (a && *a != *b);
+        };
+        if (from != to || differs(ComponentType::name) || differs(ComponentType::transform)) {
+            below(base, id);
+            below(now, id);
+        }
+    };
+    for (const EntityRecord& r : difference.added) note(r.id, nullptr, &r);
+    for (const EntityRecord& r : difference.removed) note(r.id, &r, nullptr);
+    const scene::Snapshot before = base.snapshot(), after = now.snapshot();
+    for (const scene::EntityChange& c : difference.changed) note(c.id, before.find(c.id), after.find(c.id));
+    if (affected.empty()) return {};
+
+    for (const EntityId root : txn.subtrees) {
+        for (const World* world : {&base, &now}) {
+            if (!world->alive(root)) continue;
+            for (const EntityId each : subtree(*world, root)) {
+                if (changed.contains(each)) {
+                    conflicts.stale(std::format("{}, which this transaction copied, has since changed", to_string(each)),
+                                    to_string(each));
+                    break;
+                }
+            }
+        }
+    }
+    for (const EntityId id : txn.placements) {
+        const auto was = base.world_transform(id), is = now.world_transform(id);
+        if (was.has_value() != is.has_value() || (was && !std::equal(std::begin(was->m), std::end(was->m),
+                                                                      std::begin(is->m)))) {
+            conflicts.stale(std::format("{} has moved since this transaction placed something relative to it",
+                                        to_string(id)),
+                            to_string(id) + ".Transform");
+        }
+    }
+
+    if (affected.size() * txn.queries.size() > kMaxQueryChecks) {
+        conflicts.stale("too much has changed since the transaction began to check what it read", "txn");
+        return {};
+    }
+    std::size_t checked = 0;
+    for (const std::string& text : txn.queries) {
+        const auto args = parse_json(text);
+        if (!args) continue;
+        const auto parsed = Query::parse(*args, engine.options.max_page);
+        if (!parsed) continue;  // it was refused then, so it told nothing
+        const Query& q = *parsed;
+        const auto resolved = [&](const World& world) {
+            std::set<EntityId> out;
+            for (const std::string& each : q.ids) {
+                if (auto id = world.resolve(each)) out.insert(*id);
+            }
+            return out;
+        };
+        const std::set<EntityId> then_ids = resolved(base), now_ids = resolved(now);
+        const auto in = [&](const World& world, const std::set<EntityId>& ids, EntityId id) {
+            return world.alive(id) && (!q.by_id || ids.contains(id)) && q.matches(world, id);
+        };
+        // The answer is a count and a page. It differs if the count of matches does, before or
+        // after the cursor, or if anything on the page does.
+        std::vector<std::pair<EntityId, std::pair<bool, bool>>> suspects;
+        std::ptrdiff_t balance = 0, balance_after = 0;
+        for (const EntityId id : affected) {
+            if (++checked % 1024 == 0) {
+                if (auto live = call.checkpoint(); !live) return live;
+            }
+            const bool was = in(base, then_ids, id), is = in(now, now_ids, id);
+            if (!was && !is) continue;
+            balance += (is ? 1 : 0) - (was ? 1 : 0);
+            if (id > q.after) balance_after += (is ? 1 : 0) - (was ? 1 : 0);
+            if (!q.count_only && id > q.after && (was != is || q.row(base, id) != q.row(now, id))) {
+                suspects.push_back({id, {was, is}});
+            }
+        }
+        if (balance != 0 || balance_after != 0) {
+            for (const EntityId id : affected) {
+                const bool was = in(base, then_ids, id), is = in(now, now_ids, id);
+                if (was != is) {
+                    report_change(conflicts, now, q, text, id, base, was, is);
+                    break;
+                }
+            }
+            continue;
+        }
+        if (suspects.empty()) continue;
+        // Find where the page ended. Rows past it were never shown.
+        std::vector<EntityId> candidates = q.by_id ? std::vector<EntityId>(then_ids.begin(), then_ids.end())
+                                                   : base.query(q.with);
+        std::size_t shown = 0;
+        EntityId last{UINT64_MAX};
+        for (const EntityId id : candidates) {
+            if (id <= q.after || !q.matches(base, id)) continue;
+            if (++shown == q.limit) {
+                last = id;
+                break;
+            }
+        }
+        for (const auto& [id, state] : suspects) {
+            if (id <= last) {
+                report_change(conflicts, now, q, text, id, base, state.first, state.second);
+                break;
+            }
+        }
+    }
+    return {};
+}
+
 Result<Reply> commit(Call& call) {
     Engine::Impl& engine = call.engine;
     auto it = owned(call);
     if (!it) return fail(std::move(it.error()));
+    Conflicts conflicts{.engine = engine, .hint = kClosed, .retryable = false};
+    Conflicts reads = conflicts;  // reported after the writes, which say more
+    // A commit that runs out of time or is cancelled while checking leaves the transaction open.
+    if (auto checked = verify_reads(call, *(*it)->second, reads); !checked) return fail(std::move(checked.error()));
     // Whatever happens next, this transaction is finished.
     const std::unique_ptr<Txn> txn = std::move((*it)->second);
     engine.transactions.erase(*it);
 
     const World& now = engine.authored;
-    Conflicts conflicts{engine};
     std::vector<Delta> deltas;
     const auto created_here = [&](EntityId id) {
         const auto found = txn->touched.find(id);
@@ -217,13 +396,21 @@ Result<Reply> commit(Call& call) {
         }
         deltas.push_back({id, std::move(current), std::move(merged)});
     }
+    std::ranges::move(reads.errors, std::back_inserter(conflicts.errors));
     if (!conflicts.errors.empty()) return fail(std::move(conflicts.errors));
 
     Reply reply;
     std::string label = text_of(call.args, "label");
     if (label.empty()) label = txn->label.empty() ? "transaction " + txn->id : txn->label;
     auto entry = apply_deltas(call, std::move(deltas), label, "commit", reply);
-    if (!entry) return fail(std::move(entry.error()));
+    if (!entry) {
+        for (Error& e : entry.error()) {
+            if (e.code != ErrorCode::conflict) continue;
+            e.hint = kClosed;
+            e.retryable = false;
+        }
+        return fail(std::move(entry.error()));
+    }
     if (*entry) {
         engine.histories[call.session.session].undo.push_back(*entry);
         engine.histories[call.session.session].redo.clear();
@@ -259,7 +446,7 @@ Result<Reply> replay(Call& call, bool redo) {
     }
 
     const World& now = engine.authored;
-    Conflicts conflicts{engine};
+    Conflicts conflicts{.engine = engine};
     std::vector<Delta> deltas;
     std::set<EntityId> involved;
     for (const Delta& d : entry->deltas) involved.insert(d.id);

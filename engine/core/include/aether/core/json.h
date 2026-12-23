@@ -12,6 +12,8 @@ namespace aether {
 struct JsonLimits {
     std::size_t max_bytes = std::size_t{32} << 20;
     std::size_t max_depth = 128;  // nested arrays and objects
+    // Values and object keys together. Memory grows with their number far faster than with bytes.
+    std::size_t max_values = std::size_t(-1);
 };
 
 // Strict RFC 8259. Rejects comments, NaN and Infinity, invalid UTF-8, duplicate object keys,

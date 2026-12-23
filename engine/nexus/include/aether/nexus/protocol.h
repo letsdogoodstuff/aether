@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -37,8 +38,9 @@ private:
     std::size_t max_frame_;
 };
 
-// $AETHER_SOCKET, else /tmp/aether-<uid>/engine.sock.
-std::filesystem::path default_socket_path();
+// $AETHER_SOCKET, else /tmp/aether-<uid>/<hash of the canonical project directory>.sock, so that each
+// project has its own engine.
+std::filesystem::path default_socket_path(const std::filesystem::path& project = ".");
 // Creates the parent directory (mode 0700) and, for the default location, checks its owner and mode.
 Result<void> prepare_socket_directory(const std::filesystem::path& socket);
 
@@ -52,8 +54,13 @@ public:
     Client& operator=(const Client&) = delete;
     ~Client();
 
-    Result<void> send(std::string_view payload);
-    Result<void> send_raw(std::string_view bytes);  // unframed, for tests
+    // With a timeout, gives up (ErrorCode::timeout) if the engine does not take the whole request in
+    // time; the connection is then unusable. `waiting` runs while it blocks.
+    Result<void> send(std::string_view payload, std::chrono::milliseconds timeout = std::chrono::milliseconds(-1),
+                      const std::function<void()>& waiting = {});
+    // Unframed, for tests.
+    Result<void> send_raw(std::string_view bytes, std::chrono::milliseconds timeout = std::chrono::milliseconds(-1),
+                          const std::function<void()>& waiting = {});
     // The next frame, waiting at most `timeout`; negative waits for ever.
     Result<std::string> receive(std::chrono::milliseconds timeout = std::chrono::milliseconds(-1));
     // False once the engine has closed the connection.

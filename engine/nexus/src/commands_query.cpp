@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include "internal.h"
+#include "query.h"
 
 namespace aether::nexus {
 namespace {
@@ -147,104 +148,6 @@ Result<Reply> log_query(Call& call) {
     return reply;
 }
 
-// '*' matches any run of characters, '?' any one.
-bool glob(std::string_view pattern, std::string_view text) {
-    std::size_t p = 0, t = 0, star = std::string_view::npos, resume = 0;
-    while (t < text.size()) {
-        if (p < pattern.size() && pattern[p] == '*') {
-            star = p++;
-            resume = t;
-        } else if (p < pattern.size() && (pattern[p] == '?' || pattern[p] == text[t])) {
-            ++p;
-            ++t;
-        } else if (star != std::string_view::npos) {
-            p = star + 1;
-            t = ++resume;
-        } else {
-            return false;
-        }
-    }
-    while (p < pattern.size() && pattern[p] == '*') ++p;
-    return p == pattern.size();
-}
-
-struct Condition {
-    ComponentType type{};
-    std::string field;
-    int element = -1;  // .x .y .z
-    std::string op;
-    Json value;
-};
-
-// "Component" or "Component.field" (and, for conditions, ".x", ".y", ".z").
-Result<std::pair<const scene::ComponentSchema*, std::vector<std::string>>> split_field(const std::string& text,
-                                                                                      const std::string& path) {
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    for (;;) {
-        const std::size_t end = text.find('.', start);
-        parts.push_back(text.substr(start, end - start));
-        if (end == std::string::npos) break;
-        start = end + 1;
-    }
-    const scene::ComponentSchema* schema = scene::find_component(parts[0]);
-    if (!schema) return fail(ErrorCode::invalid_value, "unknown component in '" + text.substr(0, 100) + "'", path);
-    if (parts.size() > 1 && std::ranges::none_of(schema->fields, [&](const auto& f) { return f.name == parts[1]; })) {
-        return fail(ErrorCode::invalid_value, "unknown field in '" + text.substr(0, 100) + "'", path);
-    }
-    parts.erase(parts.begin());
-    return std::pair{schema, parts};
-}
-
-bool compare(const Condition& c, const Json& actual) {
-    const bool equal = actual == c.value;
-    if (c.op == "eq") return equal;
-    if (c.op == "ne") return !equal;
-    if (c.op == "contains") {
-        const std::string* a = actual.as_string();
-        const std::string* b = c.value.as_string();
-        return a && b && a->contains(*b);
-    }
-    const auto a = actual.as_number();
-    const auto b = c.value.as_number();
-    if (!a || !b) return false;
-    // Fields are floats; compare in float so that "eq 0.1" and "le 0.1" agree.
-    const float x = static_cast<float>(*a), y = static_cast<float>(*b);
-    if (c.op == "lt") return x < y;
-    if (c.op == "le") return x <= y;
-    if (c.op == "gt") return x > y;
-    return x >= y;
-}
-
-bool matches(const World& world, EntityId id, const Condition& c) {
-    const auto value = world.component(id, c.type);
-    if (!value) return false;
-    const Json fields = scene::component_to_json(*value);
-    const Json* field = fields.find(c.field);
-    if (c.element >= 0) {
-        const Json::Array* array = field->as_array();
-        if (!array || static_cast<std::size_t>(c.element) >= array->size()) return false;
-        field = &(*array)[static_cast<std::size_t>(c.element)];
-    }
-    // Vectors compare element by element, in float.
-    if (const Json::Array* a = field->as_array()) {
-        const Json::Array* b = c.value.as_array();
-        bool equal = b && a->size() == b->size();
-        for (std::size_t i = 0; equal && i < a->size(); ++i) {
-            const auto x = (*a)[i].as_number(), y = (*b)[i].as_number();
-            equal = x && y && !(static_cast<float>(*x) < static_cast<float>(*y)) &&
-                    !(static_cast<float>(*y) < static_cast<float>(*x));
-        }
-        return c.op == "eq" ? equal : c.op == "ne" && !equal;
-    }
-    if (field->as_number() && c.value.as_number() && (c.op == "eq" || c.op == "ne")) {
-        const bool equal = static_cast<float>(*field->as_number()) >= static_cast<float>(*c.value.as_number()) &&
-                           static_cast<float>(*field->as_number()) <= static_cast<float>(*c.value.as_number());
-        return equal == (c.op == "eq");
-    }
-    return compare(c, *field);
-}
-
 Result<Reply> query(Call& call) {
     Engine::Impl& engine = call.engine;
     const Json& args = call.args;
@@ -255,58 +158,18 @@ Result<Reply> query(Call& call) {
                      .path = "world", .hint = "Use sim.play or sim.step first"});
     }
     const World& world = call.txn ? call.txn->overlay : running ? *engine.sim.world : engine.authored;
+    // Recorded even if it fails below: "no such entity" is an answer too.
+    if (call.txn) call.txn->record_query(args);
 
-    Errors errors;
-    std::vector<ComponentType> with;
-    if (const Json* v = args.find("with")) {
-        for (const Json& name : *v->as_array()) with.push_back(scene::find_component(*name.as_string())->type);
-    }
-    std::vector<Condition> conditions;
-    if (const Json* v = args.find("where")) {
-        const Json::Array& list = *v->as_array();
-        for (std::size_t i = 0; i < list.size(); ++i) {
-            const std::string at = index_path("where", i);
-            auto split = split_field(text_of(list[i], "field"), at + ".field");
-            if (!split) {
-                add_error(errors, std::move(split.error().front()));
-                continue;
-            }
-            auto& [schema, parts] = *split;
-            int element = -1;
-            if (parts.size() == 2) {
-                element = parts[1] == "x" ? 0 : parts[1] == "y" ? 1 : parts[1] == "z" ? 2 : parts[1] == "w" ? 3 : -1;
-            }
-            if (parts.empty() || parts.size() > 2 || (parts.size() == 2 && element < 0)) {
-                add_error(errors, {.code = ErrorCode::invalid_value, .message = "expected Component.field",
-                                   .path = at + ".field"});
-                continue;
-            }
-            conditions.push_back({schema->type, parts[0], element, text_of(list[i], "op"), *list[i].find("value")});
-        }
-    }
-    std::vector<std::string> fields;
-    if (const Json* v = args.find("fields")) {
-        for (std::size_t i = 0; i < v->as_array()->size(); ++i) {
-            const std::string& name = *(*v->as_array())[i].as_string();
-            if (name != "path" && name != "parent" && name != "children" && name != "world_position") {
-                auto split = split_field(name, index_path("fields", i));
-                if (!split || split->second.size() > 1) {
-                    add_error(errors, {.code = ErrorCode::invalid_value,
-                                       .message = "expected path, parent, children, world_position, Component or "
-                                                  "Component.field",
-                                       .path = index_path("fields", i), .got = summarize(Json(name))});
-                    continue;
-                }
-            }
-            fields.push_back(name);
-        }
-    }
+    auto parsed = Query::parse(args, engine.options.max_page);
+    if (!parsed) return fail(std::move(parsed.error()));
+    const Query& q = *parsed;
 
     std::vector<EntityId> candidates;
-    if (const Json* v = args.find("ids")) {
-        const Json::Array& list = *v->as_array();
-        for (std::size_t i = 0; i < list.size(); ++i) {
-            auto id = world.resolve(*list[i].as_string());
+    if (q.by_id) {
+        Errors errors;
+        for (std::size_t i = 0; i < q.ids.size(); ++i) {
+            auto id = world.resolve(q.ids[i]);
             if (!id) {
                 Error e = std::move(id.error().front());
                 e.path = index_path("ids", i);
@@ -315,60 +178,13 @@ Result<Reply> query(Call& call) {
                 candidates.push_back(*id);
             }
         }
+        if (!errors.empty()) return fail(std::move(errors));
         std::ranges::sort(candidates);
         const auto [first, last] = std::ranges::unique(candidates);
         candidates.erase(first, last);
-        std::erase_if(candidates, [&](EntityId id) {
-            return std::ranges::any_of(with, [&](ComponentType t) { return !world.component(id, t); });
-        });
     } else {
-        candidates = world.query(with);
+        candidates = world.query(q.with);
     }
-    if (!errors.empty()) return fail(std::move(errors));
-
-    const std::string name = text_of(args, "name");
-    std::string prefix = text_of(args, "path_prefix");
-    while (prefix.ends_with('/')) prefix.pop_back();
-    const Json* region = args.find("region");
-    Vec3 low{}, high{};
-    float radius = -1;
-    Vec3 center{};
-    if (region) {
-        const auto vec = [&](const Json& v) {
-            const Json::Array& a = *v.as_array();
-            return Vec3{static_cast<float>(*a[0].as_number()), static_cast<float>(*a[1].as_number()),
-                        static_cast<float>(*a[2].as_number())};
-        };
-        if (region->find("center") && region->find("radius") && !region->find("min") && !region->find("max")) {
-            center = vec(*region->find("center"));
-            radius = static_cast<float>(*region->find("radius")->as_number());
-        } else if (region->find("min") && region->find("max") && !region->find("center") && !region->find("radius")) {
-            low = vec(*region->find("min"));
-            high = vec(*region->find("max"));
-        } else {
-            return fail(ErrorCode::invalid_value, "give center and radius, or min and max", "region");
-        }
-    }
-    const auto inside = [&](EntityId id) {
-        const Mat4 m = *world.world_transform(id);
-        const Vec3 p{m.m[12], m.m[13], m.m[14]};
-        if (radius >= 0) {
-            const float x = p.x - center.x, y = p.y - center.y, z = p.z - center.z;
-            return x * x + y * y + z * z <= radius * radius;
-        }
-        return p.x >= low.x && p.x <= high.x && p.y >= low.y && p.y <= high.y && p.z >= low.z && p.z <= high.z;
-    };
-
-    std::size_t limit = 50;
-    if (const Json* v = args.find("limit")) limit = static_cast<std::size_t>(*v->as_number());
-    limit = std::min(limit, engine.options.max_page);
-    EntityId after{};
-    if (const Json* v = args.find("after")) {
-        const auto parsed = parse_entity_id(*v->as_string());
-        if (!parsed) return fail(ErrorCode::invalid_value, "after is the next_after of the previous page", "after");
-        after = *parsed;
-    }
-    const bool count_only = args.find("count_only") && *args.find("count_only")->as_bool();
 
     std::size_t total = 0, remaining = 0, seen = 0;
     std::vector<EntityId> page;
@@ -376,83 +192,18 @@ Result<Reply> query(Call& call) {
         if (++seen % 1024 == 0) {
             if (auto live = call.checkpoint(); !live) return fail(std::move(live.error()));
         }
-        if (!name.empty()) {
-            const auto* n = world.get<scene::Name>(id);
-            if (!n || !glob(name, n->value)) continue;
-        }
-        if (!prefix.empty()) {
-            const auto path = world.path(id);
-            if (!path || !path->starts_with(prefix) || (path->size() > prefix.size() && (*path)[prefix.size()] != '/')) {
-                continue;
-            }
-        }
-        if (region && !inside(id)) continue;
-        if (!std::ranges::all_of(conditions, [&](const Condition& c) { return matches(world, id, c); })) continue;
+        if (!q.matches(world, id)) continue;
         ++total;
-        if (id <= after) continue;
+        if (id <= q.after) continue;
         ++remaining;
-        if (!count_only && page.size() < limit) page.push_back(id);
+        if (!q.count_only && page.size() < q.limit) page.push_back(id);
     }
 
-    // Components a transaction reads here must not change before it commits.
-    std::uint32_t read = 0;
-    for (const ComponentType t : with) read |= bit(t);
-    for (const Condition& c : conditions) read |= bit(c.type);
-
-    Json entities = Json::make_array();
-    for (const EntityId id : page) {
-        const EntityRecord record = *world.record(id);
-        Json out = Json::make_object();
-        out.set("id", to_string(id));
-        if (const auto path = world.path(id)) out.set("path", *path);
-        if (record.parent) out.set("parent", to_string(record.parent));
-        std::uint32_t slots = read;
-        Json components = Json::make_object();
-        if (fields.empty()) {
-            Json has = Json::make_array();
-            for (const ComponentValue& c : record.components) has.push(scene::schema_of(scene::type_of(c)).name);
-            out.set("has", std::move(has));
-        }
-        for (const std::string& field : fields) {
-            if (field == "path" || field == "parent") continue;
-            if (field == "children") {
-                Json children = Json::make_array();
-                for (const EntityId child : world.children(id)) children.push(to_string(child));
-                out.set("children", std::move(children));
-                continue;
-            }
-            if (field == "world_position") {
-                const Mat4 m = *world.world_transform(id);
-                out.set("world_position", Json(Json::Array{m.m[12], m.m[13], m.m[14]}));
-                slots |= bit(ComponentType::transform) | bit(kParentSlot);
-                continue;
-            }
-            const std::size_t dot = field.find('.');
-            const std::string component = field.substr(0, dot);
-            const ComponentType type = scene::find_component(component)->type;
-            slots |= bit(type);
-            const ComponentValue* value = component_in(record, type);
-            if (!value) continue;
-            const Json full = scene::component_to_json(*value);
-            if (dot == std::string::npos) {
-                components.set(component, full);
-            } else {
-                Json part = components.find(component) ? *components.find(component) : Json::make_object();
-                part.set(field.substr(dot + 1), *full.find(field.substr(dot + 1)));
-                components.set(component, std::move(part));
-            }
-        }
-        if (!fields.empty()) out.set("components", std::move(components));
-        entities.push(std::move(out));
-        if (call.txn && slots) {
-            const auto [it, fresh] = call.txn->touched.try_emplace(id);
-            if (fresh) it->second.before = record;
-            it->second.read |= slots;
-        }
-    }
     Reply reply;
     reply.result.set("total", total);
-    if (!count_only) {
+    if (!q.count_only) {
+        Json entities = Json::make_array();
+        for (const EntityId id : page) entities.push(q.row(world, id));
         reply.result.set("entities", std::move(entities));
         if (remaining > page.size() && !page.empty()) reply.result.set("next_after", to_string(page.back()));
     }
@@ -463,13 +214,25 @@ Result<Reply> session_open(Call& call) {
     if (call.session.opened) {
         return fail(ErrorCode::permission_denied, "this connection already has a session");
     }
-    call.session.session = text_of(call.args, "name");
+    if (call.args.find("name")) call.session.session = text_of(call.args, "name");
     if (call.session.session.empty() || call.session.session.size() > 128) {
         return fail(ErrorCode::invalid_value, "a session name is 1 to 128 bytes", "name");
     }
     if (const Json* v = call.args.find("scopes")) {
         call.session.scopes.clear();
         for (const Json& s : *v->as_array()) call.session.scopes.push_back(*s.as_string());
+    }
+    if (const std::string wanted = text_of(call.args, "project"); !wanted.empty()) {
+        std::error_code error;
+        const auto theirs = std::filesystem::weakly_canonical(std::filesystem::absolute(wanted, error), error);
+        const auto ours = std::filesystem::weakly_canonical(std::filesystem::absolute(call.engine.options.project, error),
+                                                            error);
+        if (theirs != ours) {
+            return fail({.code = ErrorCode::conflict,
+                         .message = "this engine serves another project: " + ours.string() +
+                                    ". Nothing was done; use that project's directory or another socket",
+                         .path = "project"});
+        }
     }
     call.session.opened = true;
     const std::string previous = text_of(call.args, "previous_instance");
@@ -535,8 +298,9 @@ void register_query_commands(Registry& registry) {
 
     registry.add({.name = "session.open",
                   .doc = "Name this connection's session, optionally limiting its scopes. Once per connection.",
-                  .args = object({{"name", string("Shown in history and conflicts"), true},
+                  .args = object({{"name", string("Shown in history and conflicts; omit to keep the current one")},
                                   {"previous_instance", string("The engine instance last connected to", 64)},
+                                  {"project", string("Refuse unless the engine serves this project directory", 4096)},
                                   {"scopes", array(string("e.g. scene.write:/village/**", 1024), "Default: everything", 0, 32)}}),
                   .result = object({{"session", string("")}, {"instance", string("")}}), .handler = &session_open});
     registry.add({.name = "cancel", .doc = "Cancel an earlier request of this connection that has not finished.",

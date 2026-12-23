@@ -67,7 +67,22 @@ public:
     // Deletes the file now, and again after a write in progress.
     void remove();
     void wait();
-    void close_cleanly();  // after wait(): no engine was interrupted
+    void close_cleanly(std::uint64_t next_id);  // after wait(): no engine was interrupted
+
+    // Entity IDs for the life of the project. Everything an earlier engine may have issued is below
+    // id_floor(). cover_ids() records, before anybody hears of them, that IDs below `next` exist;
+    // it writes rarely, keeping far ahead. False if nothing can be recorded here.
+    std::uint64_t id_floor() const { return id_floor_; }
+    bool ids_persist() const { return ids_persist_; }
+    void cover_ids(std::uint64_t next);
+
+    // Records, before it happens, that everything up to `revision` of this engine is superseded: by
+    // the scene file `path` once it reads `text`, or unconditionally if `path` is empty. A recovery
+    // file this covers is never restored, whenever the engine is killed.
+    void supersede(std::uint64_t revision, const std::string& path, std::string_view text);
+    bool superseded() const;  // only if has_file()
+    // Raised each time writing starts to fail anew.
+    std::uint64_t episodes() const;
 
     std::optional<RecoveryWrite> last_write() const;
     std::uint64_t failures() const;
@@ -77,8 +92,18 @@ public:
 private:
     RecoveryStore() = default;
     void serve();
+    bool write_state();
     Result<void> write_now(const RecoveryImage& image);
 
+    struct State {
+        std::uint64_t generation = 0, id_ceiling = 1;
+        std::uint64_t stamp_generation = 0, stamp_revision = 0;
+        std::string stamp_path, stamp_hash;
+    };
+    State state_;  // world thread only, except generation, which never changes once open
+    std::uint64_t id_floor_ = 1;
+    bool ids_persist_ = false;
+    std::filesystem::path project_;
     std::filesystem::path directory_;
     int lock_ = -1;
     bool interrupted_ = false;
@@ -92,6 +117,7 @@ private:
     bool stopping_ = false;
     std::optional<RecoveryWrite> last_;
     std::uint64_t failures_ = 0;
+    std::uint64_t episodes_ = 0;
     std::string error_;
     std::thread thread_;
 };

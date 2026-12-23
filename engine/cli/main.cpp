@@ -29,7 +29,7 @@ constexpr const char* kUsage =
     "usage:\n"
     "  aether run --headless [--project DIR] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
     "  aether call <command> [json | -] [--socket PATH] [--session NAME] [--scope S]...\n"
-    "                                   [--dry-run] [--txn ID] [--timeout-ms N]\n"
+    "                                   [--dry-run] [--txn ID] [--timeout-ms N] [--project DIR]\n"
     "  aether describe [command | component] [--json]\n"
     "  aether mcp [--project DIR] [--socket PATH] [--session NAME] [--scope S]... [--no-autostart]\n";
 
@@ -43,6 +43,7 @@ struct Options {
     fs::path socket, project = ".";
     std::string session, txn;
     std::vector<std::string> scopes;
+    bool project_given = false;
     bool headless = false, dry_run = false, json = false, autostart = true, discard_recovery = false;
     long txn_timeout = 0, timeout_ms = 0;
 };
@@ -75,7 +76,7 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
         else if (arg == "--discard-recovery") out.discard_recovery = true;
         else if (arg == "--no-autostart") out.autostart = false;
         else if (arg == "--socket") { if (!value(text)) return false; out.socket = text; }
-        else if (arg == "--project") { if (!value(text)) return false; out.project = text; }
+        else if (arg == "--project") { if (!value(text)) return false; out.project = text; out.project_given = true; }
         else if (arg == "--session") { if (!value(out.session)) return false; }
         else if (arg == "--txn") { if (!value(out.txn)) return false; }
         else if (arg == "--scope") { if (!value(text)) return false; out.scopes.push_back(text); }
@@ -103,7 +104,9 @@ int run(const Options& options) {
     engine.log().set_sink([](const LogRecord& r) {
         if (r.level >= LogLevel::info) std::fprintf(stderr, "[%s] %s\n", r.category.c_str(), r.message.c_str());
     });
-    auto server = nexus::Server::start(engine, {.socket = options.socket});
+    const fs::path socket = options.socket.empty() ? nexus::default_socket_path(engine_options.project)
+                                                   : options.socket;
+    auto server = nexus::Server::start(engine, {.socket = socket});
     if (!server) {
         std::fprintf(stderr, "aether: %s\n", server.error().front().message.c_str());
         return 1;
@@ -128,7 +131,8 @@ int call(const Options& options) {
     auto args = parse_json(text);
     if (!args) return usage("arguments are not valid JSON: " + args.error().front().message);
 
-    auto client = nexus::Client::connect(options.socket.empty() ? nexus::default_socket_path() : options.socket);
+    auto client = nexus::Client::connect(options.socket.empty() ? nexus::default_socket_path(options.project)
+                                                                : options.socket);
     if (!client) {
         std::fprintf(stderr, "aether: %s\nStart one with: aether run --headless\n",
                      client.error().front().message.c_str());
@@ -140,16 +144,33 @@ int call(const Options& options) {
         if (!reply) return fail(std::move(reply.error()));
         return parse_json(*reply, {.max_bytes = nexus::kMaxResponseBytes});
     };
-    if (!options.session.empty() || !options.scopes.empty()) {
+    // An engine named by --socket alone is whichever one the caller says. Otherwise it must be this project's.
+    const bool check_project = options.project_given || options.socket.empty();
+    if (check_project || !options.session.empty() || !options.scopes.empty()) {
         Json open_args = Json::make_object();
-        open_args.set("name", options.session.empty() ? "cli" : options.session);
+        if (!options.session.empty()) open_args.set("name", options.session);
+        else if (!options.scopes.empty()) open_args.set("name", "cli");
+        if (check_project) {
+            std::error_code error;
+            open_args.set("project", fs::absolute(options.project, error).string());
+        }
         if (!options.scopes.empty()) {
             Json scopes = Json::make_array();
             for (const std::string& s : options.scopes) scopes.push(s);
             open_args.set("scopes", std::move(scopes));
         }
         auto opened = exchange(Json(Json::Object{{"id", 0}, {"cmd", "session.open"}, {"args", open_args}}));
-        if (!opened) return usage(opened.error().front().message);
+        if (!opened) {
+            std::fprintf(stderr, "aether: %s\n", opened.error().front().message.c_str());
+            return 2;
+        }
+        // Refused means nothing is run: going on would be without the session and scopes asked for.
+        const Json* accepted = opened->find("ok");
+        if (!accepted || !accepted->as_bool().value_or(false)) {
+            std::printf("%s\n", write_json(*opened, JsonStyle::pretty).c_str());
+            std::fprintf(stderr, "aether: the engine refused the session; nothing was run\n");
+            return 1;
+        }
     }
     Json request = Json::make_object();
     request.set("id", 1).set("cmd", options.words[0]).set("args", std::move(*args));

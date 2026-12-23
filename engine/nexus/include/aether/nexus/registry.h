@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +19,9 @@ struct Reply {
     Json result = Json::make_object();
     std::vector<EntityId> affected{};
     Json::Array warnings{};
+    // Set by queries whose work goes on elsewhere, such as rendering: starts it, and calls back once, from any
+    // thread, with the result and further warnings. Nothing may touch the engine then.
+    std::function<void(std::function<void(Result<Reply>)>)> later{};
 };
 
 struct CommandSpec {

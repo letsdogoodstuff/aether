@@ -467,6 +467,9 @@ void World::set_entity_limit(std::size_t limit) { impl_->limit = std::min(limit,
 std::size_t World::entity_limit() const { return impl_->limit; }
 std::uint64_t World::revision() const { return impl_->revision; }
 std::uint64_t World::next_id() const { return impl_->allocator->next(); }
+void World::reserve_ids(std::uint64_t next) {
+    if (next > 1) impl_->allocator->reserve_through(EntityId{std::min(next, kMaxEntityId) - 1});
+}
 
 std::vector<EntityId> World::entities() const {
     std::vector<EntityId> out;

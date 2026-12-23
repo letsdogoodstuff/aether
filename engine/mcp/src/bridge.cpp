@@ -10,6 +10,7 @@
 #include <deque>
 #include <format>
 #include <optional>
+#include <random>
 #include <thread>
 
 #include "aether/core/json.h"
@@ -39,7 +40,7 @@ constexpr const char* kInstructions =
     "Aether is a game engine; these tools build and inspect a 3D scene in a running headless engine. Start with "
     "aether_status, then aether_apply to create many things at once and aether_query to read them back. "
     "aether_describe lists commands, components, fields and units. Changes are kept in memory until "
-    "scene.save (via aether_command). There is no rendering yet, so there are no images to capture.";
+    "scene.save (via aether_command). aether_capture shows what the scene looks like: use it after changes.";
 
 std::string text_of(const Json& object, std::string_view key) {
     const Json* v = object.find(key);
@@ -51,9 +52,11 @@ Json server_info() { return Json(Json::Object{{"name", "aether"}, {"version", "0
 class Bridge {
 public:
     Bridge(BridgeOptions options, int input, int output) : options_(std::move(options)), in_(input), out_(output) {
-        if (options_.socket.empty()) options_.socket = nexus::default_socket_path();
+        if (options_.socket.empty()) options_.socket = nexus::default_socket_path(options_.project);
         // Built once: the list must not vary between requests.
         tools_ = tool_list();
+        std::random_device random;
+        key_prefix_ = std::format("{:08x}{:08x}", random(), random());
     }
 
     int run() {
@@ -61,7 +64,8 @@ public:
             while (!queue_.empty()) {
                 const Json message = std::move(queue_.front());
                 queue_.pop_front();
-                process(message);
+                if (batches_ && message.as_array() && !message.as_array()->empty()) process_batch(message);
+                else process(message);
                 if (broken_) return 1;
             }
             if (ended_) return 0;
@@ -75,6 +79,10 @@ private:
     // ---- stdio ----
 
     void write(const Json& message) {
+        if (batch_) {
+            batch_->push_back(message);
+            return;
+        }
         std::string line = write_json(message);
         line += '\n';
         std::string_view rest = line;
@@ -104,7 +112,8 @@ private:
         if (!data.is_null()) detail.set("data", std::move(data));
         Json out = Json::make_object();
         out.set("jsonrpc", "2.0");
-        if (!id.is_null()) out.set("id", id);
+        // JSON-RPC 2.0 answers an unreadable request with a null id; the current revision omits it.
+        if (!id.is_null() || legacy_) out.set("id", id);
         out.set("error", std::move(detail));
         write(out);
     }
@@ -168,6 +177,16 @@ private:
 
     // ---- protocol ----
 
+    // Revision 2025-03-26 alone allows JSON-RPC batches, answered as one.
+    void process_batch(const Json& messages) {
+        if (messages.as_array()->size() > 256) return error({}, kInvalidRequest, "the batch is too long");
+        batch_.emplace();
+        for (const Json& each : *messages.as_array()) process(each);
+        Json::Array out = std::move(*batch_);
+        batch_.reset();
+        if (!out.empty()) write(Json(std::move(out)));
+    }
+
     void process(const Json& message) {
         if (!message.as_object() || text_of(message, "jsonrpc") != "2.0") {
             return error({}, kInvalidRequest, "expected one JSON-RPC 2.0 message per line");
@@ -179,8 +198,8 @@ private:
             return error(id ? *id : Json(), kInvalidRequest, "no method");
         }
         if (!id) return;  // notifications need no answer
-        if (!id->as_number() && (!id->as_string() || id->as_string()->size() > 256)) {
-            return error({}, kInvalidRequest, "id must be a number or a short string");
+        if (!id->as_int64() && !id->as_uint64() && (!id->as_string() || id->as_string()->size() > 256)) {
+            return error({}, kInvalidRequest, "id must be an integer or a short string");
         }
         const std::string method = text_of(message, "method");
         const Json empty = Json::make_object();
@@ -189,11 +208,11 @@ private:
         if (!params.as_object()) return error(*id, kInvalidParams, "params must be an object");
 
         if (method == "initialize") return initialize(*id, params);
-        if (method == "ping" && !params.find("_meta")) return respond(*id, Json::make_object());  // legacy only
-
         const Json* meta = params.find("_meta");
         const Json* version = meta ? meta->find("io.modelcontextprotocol/protocolVersion") : nullptr;
         const bool modern = version != nullptr;
+        // Ping is legacy only, where _meta may carry things such as a progress token.
+        if (method == "ping" && !modern && (legacy_ || !meta)) return respond(*id, Json::make_object());
         if (modern) {
             if (!version->as_string() || *version->as_string() != kProtocolVersion) {
                 Json supported = Json::make_array();
@@ -253,7 +272,10 @@ private:
                 shown.set("warnings", std::move(warnings));
                 notices_.clear();
             }
+            // Pictures go to the client as images, not as text.
+            Json::Array pictures = take_pictures(shown);
             content.push(Json(Json::Object{{"type", "text"}, {"text", write_json(shown)}}));
+            for (Json& picture : pictures) content.push(std::move(picture));
             result.set("content", std::move(content));
             result.set("structuredContent", std::move(shown));
             result.set("isError", !outcome.first);
@@ -267,6 +289,33 @@ private:
         respond(*id, std::move(result));
     }
 
+    // Moves result.images[].inline out of an answer, as MCP image blocks.
+    static Json::Array take_pictures(Json& body) {
+        Json::Array pictures;
+        const Json* result = body.find("result");
+        const Json* images = result ? result->find("images") : nullptr;
+        if (!images || !images->as_array()) return pictures;
+        Json rest = Json::make_array();
+        for (const Json& image : *images->as_array()) {
+            const Json* data = image.find("inline");
+            if (!data || !image.as_object()) {
+                rest.push(image);
+                continue;
+            }
+            pictures.push_back(Json(Json::Object{{"type", "image"}, {"data", text_of(*data, "base64")},
+                                                 {"mimeType", text_of(*data, "mime_type")}}));
+            Json bare = Json::make_object();
+            for (const auto& [key, value] : *image.as_object()) {
+                if (key != "inline") bare.set(key, value);
+            }
+            rest.push(std::move(bare));
+        }
+        Json changed = *result;
+        changed.set("images", std::move(rest));
+        body.set("result", std::move(changed));
+        return pictures;
+    }
+
     void initialize(const Json& id, const Json& params) {
         legacy_ = true;
         const std::string wanted = text_of(params, "protocolVersion");
@@ -274,6 +323,7 @@ private:
         for (const std::string_view v : kLegacyVersions) {
             if (v == wanted) agreed = v;
         }
+        batches_ = agreed == "2025-03-26";
         if (const Json* info = params.find("clientInfo")) note_client(*info);
         Json result = Json::make_object();
         result.set("protocolVersion", agreed);
@@ -284,7 +334,11 @@ private:
 
     void note_client(const Json& info) {
         const std::string name = text_of(info, "name");
-        if (!name.empty() && client_name_.empty()) client_name_ = name.substr(0, 64);
+        if (name.empty() || !client_name_.empty()) return;
+        std::size_t end = std::min<std::size_t>(name.size(), 64);
+        // Never through the middle of a UTF-8 character, which would make the session name invalid.
+        while (end < name.size() && end > 0 && (static_cast<unsigned char>(name[end]) & 0xC0) == 0x80) --end;
+        client_name_ = name.substr(0, end);
     }
 
     // ---- engine ----
@@ -322,6 +376,18 @@ private:
 
     // Empty on success, otherwise why there is no connection.
     std::string connect() {
+        const auto deadline = Clock::now() + options_.start_timeout;
+        for (;;) {
+            std::string problem = connect_once();
+            // An engine that is being killed can still take a connection, which then drops. Look for the next one.
+            if (problem.empty() || !dropped_ || Clock::now() >= deadline) return problem;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
+    std::string connect_once() {
+        refused_.clear();
+        dropped_ = false;
         if (engine_ && engine_->alive()) return {};
         engine_.reset();
         while (::waitpid(-1, nullptr, WNOHANG) > 0) {
@@ -344,6 +410,8 @@ private:
                                         : std::format("{}-{}", client_name_.empty() ? "mcp" : client_name_, ::getpid());
         Json args = Json::make_object();
         args.set("name", session);
+        std::error_code ignored;
+        args.set("project", std::filesystem::absolute(options_.project, ignored).string());
         if (!options_.scopes.empty()) {
             Json scopes = Json::make_array();
             for (const std::string& s : options_.scopes) scopes.push(s);
@@ -353,17 +421,29 @@ private:
         // The engine answers a change of instance with the restart warning.
         if (!instance_.empty()) args.set("previous_instance", instance_);
         const Json open(Json::Object{{"id", id}, {"cmd", "session.open"}, {"args", std::move(args)}});
-        if (engine_->send(write_json(open))) {
-            if (auto frame = engine_->receive(options_.start_timeout)) {
+        std::string problem = "the engine did not accept the session";
+        if (auto sent = engine_->send(write_json(open), options_.start_timeout); !sent) {
+            dropped_ = sent.error().front().code != ErrorCode::timeout;
+        } else {
+            if (auto frame = engine_->receive(options_.start_timeout); !frame) {
+                dropped_ = frame.error().front().code != ErrorCode::timeout;
+            } else {
                 if (const auto response = parse_json(*frame)) {
+                    const Json* ok = response->find("ok");
                     const Json* result = response->find("result");
-                    if (result && !text_of(*result, "instance").empty()) instance_ = text_of(*result, "instance");
+                    if (ok && ok->as_bool().value_or(false) && result) {
+                        instance_ = text_of(*result, "instance");
+                        return {};
+                    }
+                    // Going on would be without the session and scopes this bridge was started with.
+                    const Json* errors = response->find("error");
+                    refused_ = errors ? write_json(*errors) : "refused";
+                    problem = "the engine refused the session, so nothing was run: " + refused_;
                 }
-                return {};
             }
         }
         engine_.reset();
-        return "the engine did not accept the session";
+        return problem;
     }
 
     static std::pair<bool, Json> tool_error(std::string_view code, std::string message, bool retryable) {
@@ -372,30 +452,47 @@ private:
                                                                     {"retryable", retryable}})}})};
     }
 
+    // Not to be repeated blindly. The key makes a repeat safe while the same engine is running.
+    static std::pair<bool, Json> uncertain(std::string_view code, std::string message, const Json& envelope) {
+        const std::string key = text_of(envelope, "request_key");
+        message += ". Check with aether_status or aether_query, or repeat the call with request_key \"" + key +
+                   "\" to get the original result instead of applying it twice (not after an engine restart)";
+        return tool_error(code, std::move(message), false);
+    }
+
     // Sends one command and waits, still serving cancellations and pings from the client.
     std::pair<bool, Json> run_command(Json envelope, bool safe_to_repeat) {
         for (int attempt = 0; attempt < 2; ++attempt) {
             if (const std::string problem = connect(); !problem.empty()) {
+                if (!refused_.empty()) return tool_error("permission_denied", problem, false);
                 return tool_error("internal", "no engine: " + problem, true);
             }
             const std::int64_t id = next_request_++;
             envelope.set("id", id);
-            if (auto sent = engine_->send(write_json(envelope)); !sent) {
+            const auto deadline = Clock::now() + options_.call_timeout;
+            const auto serve_client = [&] {
+                pollfd entry{ended_ ? -1 : in_, POLLIN, 0};
+                if (::poll(&entry, 1, 0) > 0) read_input();
+            };
+            if (auto sent = engine_->send(write_json(envelope), options_.call_timeout, serve_client); !sent) {
                 engine_.reset();
+                // The engine runs only whole requests.
+                if (sent.error().front().code == ErrorCode::timeout) {
+                    return tool_error("timeout", "the engine did not take the request in time; nothing was applied", true);
+                }
                 // A request the engine never got whole is safe to send again.
                 if (sent.error().front().code == ErrorCode::limit_exceeded) {
                     return tool_error("limit_exceeded", sent.error().front().message, false);
                 }
                 continue;
             }
-            const auto deadline = Clock::now() + options_.call_timeout;
             bool cancel_sent = false;
             for (;;) {
                 if (cancel_current_ && !cancel_sent) {
                     cancel_sent = true;
                     const Json cancel(Json::Object{{"id", "c"}, {"cmd", "cancel"},
                                                    {"args", Json(Json::Object{{"id", id}})}});
-                    (void)engine_->send(write_json(cancel));
+                    (void)engine_->send(write_json(cancel), std::chrono::seconds(1));
                 }
                 std::array<pollfd, 2> fds{pollfd{engine_->fd(), POLLIN, 0}, pollfd{ended_ ? -1 : in_, POLLIN, 0}};
                 ::poll(fds.data(), 2, 50);
@@ -433,16 +530,18 @@ private:
                 if (frame.error().front().code == ErrorCode::timeout) {
                     if (Clock::now() < deadline) continue;
                     engine_.reset();
-                    return tool_error("timeout", "the engine did not answer in time; the change may still apply", true);
+                    if (safe_to_repeat) return tool_error("timeout", "the engine did not answer in time", true);
+                    return uncertain("timeout", "the engine did not answer in time; the change may have been applied",
+                                     envelope);
                 }
                 break;  // the connection is gone
             }
             engine_.reset();
             if (!safe_to_repeat) {
-                return tool_error("internal",
-                                  "the engine connection was lost while running this; it may or may not have been "
-                                  "applied. Check with aether_status; a restarted engine has only what was saved",
-                                  true);
+                return uncertain("internal",
+                                 "the engine connection was lost while running this; the change may have been "
+                                 "applied. A restarted engine has only what was saved and recovered",
+                                 envelope);
             }
         }
         return tool_error("internal", "cannot reach the engine", true);
@@ -454,7 +553,7 @@ private:
         Json args = Json::make_object();
         const auto lift = [&](const Json& source, bool keep_rest) {
             for (const auto& [key, value] : *source.as_object()) {
-                if (key == "txn" || key == "dry_run") envelope.set(key, value);
+                if (key == "txn" || key == "dry_run" || key == "request_key") envelope.set(key, value);
                 else if (keep_rest) args.set(key, value);
             }
         };
@@ -462,6 +561,10 @@ private:
         else if (name == "aether_describe") command = "describe", lift(arguments, true);
         else if (name == "aether_query") command = "scene.query", lift(arguments, true);
         else if (name == "aether_apply") command = "scene.apply", lift(arguments, true);
+        else if (name == "aether_capture") {
+            command = "capture", lift(arguments, true);
+            if (!args.find("inline_size")) args.set("inline_size", 1024);
+        }
         else if (name == "aether_txn" || name == "aether_sim") {
             const std::vector<ActionRoute>& routes = name == "aether_txn" ? txn_actions() : sim_actions();
             const std::string action = text_of(arguments, "action");
@@ -472,19 +575,23 @@ private:
                 return tool_error("invalid_value", "action is missing or unknown; see the tool's schema", false);
             }
             for (const auto& [key, value] : *arguments.as_object()) {
-                if (key != "action") args.set(key, value);
+                if (key == "request_key") envelope.set(key, value);
+                else if (key != "action") args.set(key, value);
             }
         } else {
             command = text_of(arguments, "command");
             if (command.empty()) return tool_error("invalid_value", "command is required", false);
             for (const auto& [key, value] : *arguments.as_object()) {
                 if (key == "args") args = value;
-                else if (key == "txn" || key == "dry_run") envelope.set(key, value);
+                else if (key == "txn" || key == "dry_run" || key == "request_key") envelope.set(key, value);
                 else if (key != "command") return tool_error("invalid_value", "unknown key: " + key.substr(0, 64), false);
             }
         }
         const nexus::CommandSpec* spec = nexus::builtin_registry().find(command);
         envelope.set("cmd", command).set("args", std::move(args));
+        if (spec && spec->kind != nexus::CommandKind::query && !envelope.find("request_key")) {
+            envelope.set("request_key", std::format("{}-{}", key_prefix_, next_request_));
+        }
         return run_command(std::move(envelope), spec && spec->kind == nexus::CommandKind::query);
     }
 
@@ -497,6 +604,11 @@ private:
     bool ended_ = false;
     bool broken_ = false;
     bool legacy_ = false;
+    bool batches_ = false;
+    std::optional<Json::Array> batch_;  // responses being collected
+    std::string key_prefix_;
+    std::string refused_;  // why the engine would not open our session
+    bool dropped_ = false;  // the connection ended during the handshake
     std::deque<Json> queue_;
     std::optional<Json> current_id_;
     bool cancel_current_ = false;

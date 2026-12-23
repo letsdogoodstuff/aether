@@ -28,6 +28,17 @@ std::uint64_t checksum(std::string_view text) {  // FNV-1a: against accidents, n
     return hash;
 }
 
+bool linked(const fs::path& path) {
+    std::error_code error;
+    return fs::is_symlink(fs::symlink_status(path, error));
+}
+
+// IDs are promised this far ahead of those issued, and the promise renewed at half. One command
+// issues far fewer than half, so a killed engine never issued an ID at or above the record.
+constexpr std::uint64_t kIdStep = std::uint64_t{1} << 21;
+
+std::string hex(std::uint64_t value) { return std::format("{:016x}", value); }
+
 std::int64_t to_ms(std::chrono::system_clock::time_point time) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count();
 }
@@ -35,6 +46,15 @@ std::int64_t to_ms(std::chrono::system_clock::time_point time) {
 }  // namespace
 
 Result<std::unique_ptr<RecoveryStore>> RecoveryStore::open(const fs::path& project) {
+    // Whatever is a link could make the engine read or write outside the project.
+    const fs::path named = project / ".aether";
+    for (const char* name : {"", "lock", "running", "state", "recovery.scene", ".gitignore"}) {
+        const fs::path entry = *name ? named / name : named;
+        if (linked(entry)) {
+            return fail(ErrorCode::permission_denied,
+                        entry.string() + " is a symbolic link, which is not followed; remove it");
+        }
+    }
     auto directory = platform::resolve_within(project, ".aether");
     if (!directory) return fail(std::move(directory.error()));
     std::error_code error;
@@ -43,6 +63,7 @@ Result<std::unique_ptr<RecoveryStore>> RecoveryStore::open(const fs::path& proje
 
     std::unique_ptr<RecoveryStore> store(new RecoveryStore);
     store->directory_ = *directory;
+    store->project_ = project;
     const fs::path lock = *directory / "lock";
     store->lock_ = ::open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     // Without a lock file (a read-only directory) nothing can be written, but a file can be read.
@@ -57,6 +78,34 @@ Result<std::unique_ptr<RecoveryStore>> RecoveryStore::open(const fs::path& proje
     } else {
         (void)platform::write_file_atomic(*directory / ".gitignore", "*\n");
     }
+    bool damaged = false;
+    if (const auto text = platform::read_file(*directory / "state", 1 << 16)) {
+        const auto parsed = parse_json(*text);
+        State& s = store->state_;
+        const auto number = [&](const char* key, std::uint64_t& out) {
+            const Json* v = parsed ? parsed->find(key) : nullptr;
+            if (v && v->as_uint()) out = *v->as_uint();
+            else damaged = true;
+        };
+        const auto string = [&](const char* key, std::string& out) {
+            const Json* v = parsed ? parsed->find(key) : nullptr;
+            if (v && v->as_string()) out = *v->as_string();
+            else damaged = true;
+        };
+        number("generation", s.generation);
+        number("id_ceiling", s.id_ceiling);
+        number("stamp_generation", s.stamp_generation);
+        number("stamp_revision", s.stamp_revision);
+        string("stamp_path", s.stamp_path);
+        string("stamp_hash", s.stamp_hash);
+    }
+    // Without a readable record, the clock is the one thing known to be ahead of the past.
+    const auto now = static_cast<std::uint64_t>(to_ms(std::chrono::system_clock::now()));
+    if (damaged) store->state_ = State{.generation = now, .id_ceiling = now << 10};
+    ++store->state_.generation;
+    store->id_floor_ = store->state_.id_ceiling;
+    store->ids_persist_ = store->write_state();
+    if (!store->ids_persist_) store->id_floor_ = std::max(store->id_floor_, now << 10);
     // Left behind by an engine killed in the middle of a write.
     for (fs::directory_iterator it(*directory, error), end; !error && it != end; it.increment(error)) {
         std::error_code ignored;
@@ -76,12 +125,63 @@ RecoveryStore::~RecoveryStore() {
     if (lock_ >= 0) ::close(lock_);
 }
 
+bool RecoveryStore::write_state() {
+    const State& s = state_;
+    const Json out(Json::Object{{"generation", s.generation},
+                                {"id_ceiling", s.id_ceiling},
+                                {"stamp_generation", s.stamp_generation},
+                                {"stamp_revision", s.stamp_revision},
+                                {"stamp_path", s.stamp_path},
+                                {"stamp_hash", s.stamp_hash}});
+    const fs::path file = directory_ / "state";
+    return !linked(file) && platform::write_file_atomic(file, write_json(out)).has_value();
+}
+
+void RecoveryStore::cover_ids(std::uint64_t next) {
+    if (next + kIdStep / 2 <= state_.id_ceiling) return;
+    state_.id_ceiling = next + kIdStep;
+    ids_persist_ = write_state();
+}
+
+void RecoveryStore::supersede(std::uint64_t revision, const std::string& path, std::string_view text) {
+    state_.stamp_generation = state_.generation;
+    state_.stamp_revision = revision;
+    state_.stamp_path = path;
+    state_.stamp_hash = path.empty() ? std::string() : hex(checksum(text));
+    (void)write_state();
+}
+
+bool RecoveryStore::superseded() const {
+    const auto text = platform::read_file(file(), scene::kSceneLimits.max_bytes + kMaxHeader);
+    if (!text) return false;
+    const auto header = parse_json(std::string_view(*text).substr(0, std::string_view(*text).substr(0, kMaxHeader).find('\n')));
+    if (!header) return false;
+    const Json* generation = header->find("generation");
+    const Json* revision = header->find("revision");
+    if (!generation || !generation->as_uint() || !revision || !revision->as_uint()) return false;
+    if (std::pair{*generation->as_uint(), *revision->as_uint()} >
+        std::pair{state_.stamp_generation, state_.stamp_revision}) {
+        return false;
+    }
+    if (state_.stamp_path.empty()) return true;
+    const auto resolved = platform::resolve_within(project_, state_.stamp_path);
+    if (!resolved) return false;
+    const auto saved = platform::read_file(*resolved, scene::kSceneLimits.max_bytes);
+    return saved && hex(checksum(*saved)) == state_.stamp_hash;
+}
+
+std::uint64_t RecoveryStore::episodes() const {
+    const std::lock_guard guard(mutex_);
+    return episodes_;
+}
+
 bool RecoveryStore::has_file() const {
     std::error_code error;
     return fs::exists(file(), error);
 }
 
 Result<RecoveredScene> RecoveryStore::load() const {
+    if (linked(file())) return fail(ErrorCode::permission_denied, "the recovery file is a symbolic link");
     auto text = platform::read_file(file(), scene::kSceneLimits.max_bytes + kMaxHeader);
     if (!text) return fail(std::move(text.error()));
     const std::string_view all = *text;
@@ -171,7 +271,9 @@ void RecoveryStore::wait() {
     changed_.wait(guard, [&] { return !busy_ && !pending_; });
 }
 
-void RecoveryStore::close_cleanly() {
+void RecoveryStore::close_cleanly(std::uint64_t next_id) {
+    state_.id_ceiling = std::max(next_id, id_floor_);
+    (void)write_state();
     std::error_code ignored;
     fs::remove(directory_ / "running", ignored);
 }
@@ -206,12 +308,14 @@ Result<void> RecoveryStore::write_now(const RecoveryImage& image) {
     }
     body += "\n]}\n";
     const Json header(Json::Object{{"recovery", 1},
+                                   {"generation", state_.generation},
                                    {"saved_at_ms", to_ms(image.time)},
                                    {"revision", image.revision},
                                    {"scene_path", image.scene_path},
                                    {"entities", image.snapshot.size()},
                                    {"bytes", body.size()},
                                    {"checksum", std::format("{:016x}", checksum(body))}});
+    if (linked(file())) return fail(ErrorCode::permission_denied, file().string() + " is a symbolic link");
     std::string data = write_json(header);
     data += '\n';
     data += body;
@@ -240,6 +344,7 @@ void RecoveryStore::serve() {
             error_.clear();
         } else {
             ++failures_;
+            if (error_.empty()) ++episodes_;
             error_ = written.error().front().message;
         }
         if (remove_after_) {

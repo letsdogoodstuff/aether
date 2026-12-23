@@ -4,12 +4,16 @@
 
 #include <poll.h>
 #include <signal.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include <cmath>
 #include <fstream>
 
 #include "aether/mcp/bridge.h"
+#include "aether/nexus/registry.h"
 #include "harness.h"
 #include "process.h"
 
@@ -74,6 +78,9 @@ struct EngineGuard {
 const std::string kMeta =
     R"("_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}})";
 
+// Builds without a renderer have no aether_capture.
+bool can_capture() { return aether::nexus::builtin_registry().find("capture") != nullptr; }
+
 }  // namespace
 
 TEST_CASE("a scripted MCP client builds a room, queries it, conflicts, undoes, and survives a restart") {
@@ -87,6 +94,8 @@ TEST_CASE("a scripted MCP client builds a room, queries it, conflicts, undoes, a
     int number = 0, restarts = 0;
     while (std::getline(transcript, line)) {
         ++number;
+        const std::string capture_tool = R"({"name":"aether_capture"},)";
+        if (const auto at = line.find(capture_tool); at != std::string::npos && !can_capture()) line.erase(at, capture_tool.size());
         const Json step = J(line);
         CAPTURE(number);
         if (step.find("note")) {
@@ -139,7 +148,7 @@ TEST_CASE("protocol errors, the legacy handshake, tool errors and cancellation")
     CHECK(str(old, "error.data.supported.0") == "2026-07-28");
     CHECK(num(bridge.exchange(R"({"jsonrpc":"2.0","id":4,"method":"resources/list","params":{)" + kMeta + "}}"),
               "error.code") == -32601);
-    CHECK(num(bridge.exchange(R"({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aether_capture",)" +
+    CHECK(num(bridge.exchange(R"({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aether_teleport",)" +
                               kMeta + "}}"),
               "error.code") == -32602);
 
@@ -151,7 +160,7 @@ TEST_CASE("protocol errors, the legacy handshake, tool errors and cancellation")
     bridge.write_line(R"({"jsonrpc":"2.0","method":"notifications/initialized"})");
     CHECK(at(bridge.exchange(R"({"jsonrpc":"2.0","id":7,"method":"ping"})"), "result").as_object());
     const Json list = bridge.exchange(R"({"jsonrpc":"2.0","id":8,"method":"tools/list"})");
-    CHECK(at(list, "result.tools").as_array()->size() == 7);
+    CHECK(at(list, "result.tools").as_array()->size() == (can_capture() ? 8 : 7));
     CHECK(at(list, "result.resultType").is_null());
 
     const auto call = [&](int id, const std::string& name, const std::string& arguments) {
@@ -177,7 +186,8 @@ TEST_CASE("protocol errors, the legacy handshake, tool errors and cancellation")
     const Json lost = J(bridge.read_line());
     CHECK(num(lost, "id") == 20);
     CHECK(at(lost, "result.isError").as_bool().value_or(false));
-    CHECK(str(lost, "result.structuredContent.error.message").find("may or may not") != std::string::npos);
+    CHECK(str(lost, "result.structuredContent.error.message").find("may have been applied") != std::string::npos);
+    CHECK_FALSE(at(lost, "result.structuredContent.error.retryable").as_bool().value_or(true));
     CHECK(num(call(21, "aether_status", "{}"), "result.structuredContent.result.scene.entities") == 0);
 
     // A cancelled request gets no response and changes nothing.
@@ -189,6 +199,31 @@ TEST_CASE("protocol errors, the legacy handshake, tool errors and cancellation")
     const Json after = call(14, "aether_status", "{}");
     CHECK(num(after, "id") == 14);
     CHECK(num(after, "result.structuredContent.result.scene.entities") == 0);
+}
+
+TEST_CASE("an engine that dies during the handshake is replaced, not reported") {
+    // A process being killed can still take a connection, which then drops.
+    TempDir dir;
+    EngineGuard guard{dir};
+    const std::string path = (dir.path / "s").string();
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    REQUIRE(path.size() < sizeof address.sun_path);
+    path.copy(address.sun_path, path.size());
+    const int listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    REQUIRE(::bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0);
+    REQUIRE(::listen(listener, 4) == 0);
+    std::thread dying([&] {
+        const int taken = ::accept(listener, nullptr, nullptr);
+        ::close(listener);
+        ::unlink(path.c_str());
+        ::close(taken);
+    });
+    Process bridge(bridge_words(dir));
+    const Json status = bridge.exchange(
+        R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aether_status","arguments":{},)" + kMeta + "}}");
+    dying.join();
+    CHECK_MESSAGE(num(status, "result.structuredContent.result.scene.entities") == 0, write_json(status).substr(0, 600));
 }
 
 TEST_CASE("the CLI prints generated help and says when there is no engine") {

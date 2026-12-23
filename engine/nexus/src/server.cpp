@@ -27,7 +27,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr JsonLimits kRequestLimits{.max_bytes = kMaxRequestBytes, .max_depth = 64};
+constexpr JsonLimits kRequestLimits{.max_bytes = kMaxRequestBytes, .max_depth = 64, .max_values = std::size_t{4} << 20};
 // Stop reading from a client that has this much unread output.
 constexpr std::size_t kPauseUnsent = std::size_t{8} << 20;
 
@@ -99,6 +99,12 @@ struct Peer {
 }  // namespace
 
 struct Server::Impl {
+    // How answers that come later, from another thread, find the server while it exists.
+    struct Mailbox {
+        std::mutex mutex;
+        Impl* server = nullptr;  // guarded by mutex
+    };
+
     Engine& engine;
     ServerOptions options;
     int listener = -1;
@@ -117,8 +123,14 @@ struct Server::Impl {
     std::uint64_t next_connection = 1;
     std::size_t pending_bytes = 0;
 
-    Impl(Engine& target, ServerOptions opts) : engine(target), options(std::move(opts)) {}
+    std::shared_ptr<Mailbox> mailbox = std::make_shared<Mailbox>();
+
+    Impl(Engine& target, ServerOptions opts) : engine(target), options(std::move(opts)) { mailbox->server = this; }
     ~Impl() {
+        {
+            const std::lock_guard guard(mailbox->mutex);
+            mailbox->server = nullptr;
+        }
         stopping = true;
         poke();
         if (io.joinable()) io.join();
@@ -323,6 +335,7 @@ struct Server::Impl {
                 continue;
             }
             ::close(peer.fd);
+            for (const auto& [key, cancel] : peer.cancels) cancel->store(true);  // nobody waits for it
             {
                 const std::lock_guard guard(mutex);
                 work.push({.connection = it->first, .disconnect = true});
@@ -444,14 +457,19 @@ void Server::run() {
                 s.engine.disconnect(item.connection);
                 continue;
             }
-            Response response{.connection = item.connection,
-                              .body = s.engine.handle(item.connection, item.request, item.cancel.get()),
-                              .key = std::move(item.key), .bytes = item.bytes};
-            {
-                const std::lock_guard guard(s.mutex);
-                s.responses.push_back(std::move(response));
-            }
-            s.poke();
+            // Rendering answers later, from its own thread, and meanwhile the next command runs.
+            s.engine.submit(item.connection, item.request, item.cancel.get(),
+                            [mailbox = s.mailbox, connection = item.connection, cancel = item.cancel, key = item.key,
+                             bytes = item.bytes](Json body) {
+                const std::lock_guard open(mailbox->mutex);
+                if (!mailbox->server) return;
+                {
+                    const std::lock_guard guard(mailbox->server->mutex);
+                    mailbox->server->responses.push_back(
+                        {.connection = connection, .body = std::move(body), .key = key, .bytes = bytes});
+                }
+                mailbox->server->poke();
+            });
         } while (Clock::now() < slice && !s.stopping);
     }
 }
