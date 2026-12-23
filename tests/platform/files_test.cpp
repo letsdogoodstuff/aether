@@ -1,3 +1,4 @@
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <filesystem>
@@ -61,4 +62,52 @@ TEST_CASE("resolve_within stays inside the root through dots and symlinks") {
     }
     CHECK(errors(resolve_within(root, "loop")).front().code == ErrorCode::invalid_value);
     CHECK_FALSE(resolve_within(dir.path / "absent", "x"));
+}
+
+TEST_CASE("atomic write replaces the file rather than rewriting it") {
+    const TempDir dir;
+    ok(write_file_atomic(dir.path / "file", "old"));
+    fs::create_hard_link(dir.path / "file", dir.path / "witness");
+    ok(write_file_atomic(dir.path / "file", "new"));
+    CHECK(ok(read_file(dir.path / "witness")) == "old");  // the old bytes were never touched
+    CHECK(ok(read_file(dir.path / "file")) == "new");
+}
+
+TEST_CASE("atomic write keeps the mode, follows links and takes long names") {
+    const TempDir dir;
+    const fs::path real = dir.path / "real";
+    ok(write_file_atomic(real, "a"));
+    REQUIRE(::chmod(real.c_str(), 0600) == 0);
+    fs::create_symlink("real", dir.path / "link");
+    fs::create_symlink("link", dir.path / "chain");
+    ok(write_file_atomic(dir.path / "chain", "b"));
+    CHECK(fs::is_symlink(dir.path / "chain"));
+    CHECK(fs::is_symlink(dir.path / "link"));
+    CHECK(ok(read_file(real)) == "b");
+    CHECK(fs::status(real).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
+
+    fs::create_symlink("later", dir.path / "dangling");
+    ok(write_file_atomic(dir.path / "dangling", "c"));
+    CHECK(ok(read_file(dir.path / "later")) == "c");
+    fs::create_symlink("loop", dir.path / "loop");
+    CHECK_FALSE(write_file_atomic(dir.path / "loop", "x"));
+    CHECK(errors(write_file_atomic(dir.path, "x")).front().code == ErrorCode::invalid_value);
+
+    ok(write_file_atomic(dir.path / std::string(255, 'n'), "x"));
+    // A failed replace leaves no temporary file behind.
+    const auto count = [&] { return std::distance(fs::directory_iterator(dir.path), fs::directory_iterator()); };
+    const auto before = count();
+    CHECK_FALSE(write_file_atomic(dir.path / std::string(256, 'n'), "x"));
+    CHECK(count() == before);
+}
+
+TEST_CASE("a replace that fails at the last step removes its temporary file") {
+    const TempDir dir;
+    const fs::path file = dir.path / "locked";
+    ok(write_file_atomic(file, "old"));
+    REQUIRE(::chflags(file.c_str(), UF_IMMUTABLE) == 0);  // rename over it is refused
+    CHECK_FALSE(write_file_atomic(file, "new"));
+    REQUIRE(::chflags(file.c_str(), 0) == 0);
+    CHECK(ok(read_file(file)) == "old");
+    CHECK(std::distance(fs::directory_iterator(dir.path), fs::directory_iterator()) == 1);
 }

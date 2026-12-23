@@ -20,7 +20,7 @@ Result<Json> parse_json(std::string_view text, const JsonLimits& limits = {});
 
 enum class JsonStyle { compact, pretty };
 
-// Never fails: NaN and Infinity are written as null.
+// Never fails: NaN and Infinity are written as null. Running out of memory terminates.
 std::string write_json(const Json& value, JsonStyle style = JsonStyle::compact);
 
 }  // namespace aether

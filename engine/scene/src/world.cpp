@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <entt/entt.hpp>
+#include <exception>
 #include <format>
 #include <unordered_map>
 #include <unordered_set>
@@ -11,6 +12,10 @@
 
 namespace aether::scene {
 namespace {
+
+// 64-bit: EnTT's default 32-bit handles alias beyond 1,048,575 live entities.
+enum class Handle : std::uint64_t {};
+using Registry = entt::basic_registry<Handle>;
 
 struct Node {
     EntityId id{};
@@ -79,7 +84,7 @@ Error duplicate_path(std::string path, const std::string& name, EntityId other) 
     return {.code = ErrorCode::invalid_value,
             .message = std::format("a sibling is already named '{}'", name.substr(0, 255)),
             .path = std::move(path),
-            .got = Json(name),
+            .got = summarize(Json(name)),
             .hint = other ? "It is " + to_string(other) : "Names must be unique among siblings"};
 }
 
@@ -87,6 +92,12 @@ Error too_deep(std::string path) {
     return {.code = ErrorCode::limit_exceeded,
             .message = std::format("hierarchy would be deeper than {}", kMaxHierarchyDepth),
             .path = std::move(path)};
+}
+
+Error over_limit(std::size_t limit) {
+    return {.code = ErrorCode::limit_exceeded,
+            .message = std::format("a world holds at most {} entities", limit),
+            .path = "entities"};
 }
 
 Error no_entity(EntityId id, std::string path = {}) {
@@ -97,18 +108,19 @@ Error no_entity(EntityId id, std::string path = {}) {
 }  // namespace
 
 struct World::Impl {
-    entt::registry registry;
-    std::unordered_map<EntityId, entt::entity> ids;
+    Registry registry;
+    std::unordered_map<EntityId, Handle> ids;
     NameIndex names;
     std::vector<EntityId> roots;
     std::uint64_t revision = 0;
+    std::size_t limit = kMaxEntities;
     std::shared_ptr<IdAllocator> allocator = std::make_shared<IdAllocator>();
 
     Node* node(EntityId id) {
         const auto it = ids.find(id);
         return it == ids.end() ? nullptr : &registry.get<Node>(it->second);
     }
-    entt::entity handle(EntityId id) const { return ids.at(id); }
+    Handle handle(EntityId id) const { return ids.at(id); }
 
     const std::string* name_of(EntityId id) const {
         const Name* name = registry.try_get<Name>(handle(id));
@@ -137,7 +149,7 @@ struct World::Impl {
     }
 
     Node& add_node(EntityId id, EntityId parent) {
-        const entt::entity e = registry.create();
+        const Handle e = registry.create();
         ids.emplace(id, e);
         Node& n = registry.emplace<Node>(e);
         n.id = id;
@@ -152,23 +164,23 @@ struct World::Impl {
         ids.erase(it);
     }
 
-    void put(entt::entity e, const ComponentValue& value) {
+    void put(Handle e, const ComponentValue& value) {
         std::visit([&](const auto& c) { registry.emplace_or_replace<std::decay_t<decltype(c)>>(e, c); }, value);
     }
-    void erase(entt::entity e, ComponentType type) {
+    void erase(Handle e, ComponentType type) {
         with_type(type, [&]<class T>(std::type_identity<T>) { registry.remove<T>(e); });
     }
-    const void* raw(entt::entity e, ComponentType type) const {
+    const void* raw(Handle e, ComponentType type) const {
         return with_type(type, [&]<class T>(std::type_identity<T>) -> const void* { return registry.try_get<T>(e); });
     }
-    std::optional<ComponentValue> value(entt::entity e, ComponentType type) const {
+    std::optional<ComponentValue> value(Handle e, ComponentType type) const {
         return with_type(type, [&]<class T>(std::type_identity<T>) -> std::optional<ComponentValue> {
             if (const T* c = registry.try_get<T>(e)) return ComponentValue(*c);
             return std::nullopt;
         });
     }
 
-    EntityRecord build_record(entt::entity e) const {
+    EntityRecord build_record(Handle e) const {
         const Node& n = registry.get<Node>(e);
         EntityRecord out{.id = n.id, .parent = n.parent, .components = {}};
         for (std::size_t i = 0; i < kComponentTypeCount; ++i) {
@@ -290,13 +302,52 @@ struct World::Impl {
         if (records.size() > 1) ids.reserve(ids.size() + records.size());
         for (const EntityRecord& r : records) {
             Node& n = add_node(r.id, r.parent);
-            const entt::entity e = handle(r.id);
+            const Handle e = handle(r.id);
             for (const ComponentValue& c : r.components) {
                 put(e, c);
                 touch(n, type_of(c));
             }
         }
         for (const EntityRecord& r : records) attach(r.id);
+    }
+    // Removes `extra` and makes the entities in `changed` equal to their records, as one revision.
+    // The caller has checked that the result is a valid world.
+    void replace(const std::vector<std::shared_ptr<const EntityRecord>>& changed, const std::vector<EntityId>& extra) {
+        if (changed.empty() && extra.empty()) return;
+        ++revision;
+
+        // Unlink everything that moves before relinking, so no intermediate name clash can occur.
+        for (const EntityId id : extra) detach(id);
+        for (const auto& target : changed) {
+            if (node(target->id)) detach(target->id);
+        }
+        for (const EntityId id : extra) erase_node(id);
+        for (const auto& target : changed) {
+            if (!node(target->id)) add_node(target->id, target->parent);
+            allocator->reserve_through(target->id);
+        }
+        for (const auto& target : changed) {
+            Node& n = *node(target->id);
+            const Handle e = handle(target->id);
+            if (n.parent != target->parent) {
+                n.parent = target->parent;
+                n.structure = revision;
+            }
+            for (std::size_t i = 0; i < kComponentTypeCount; ++i) {
+                const ComponentType type = type_at(i);
+                const ComponentValue* wanted = find_in(*target, type);
+                const auto current = value(e, type);
+                if (wanted && (!current || *current != *wanted)) {
+                    put(e, *wanted);
+                    touch(n, type);
+                } else if (!wanted && current) {
+                    erase(e, type);
+                    touch(n, type);
+                }
+            }
+            n.cache = target;
+        }
+        for (const auto& target : changed) attach(target->id);
     }
 };
 
@@ -316,10 +367,11 @@ World::World(World&&) noexcept = default;
 World& World::operator=(World&&) noexcept = default;
 World::~World() = default;
 
-Result<World> World::from_records(std::span<const EntityRecord> records, std::uint64_t next_id) {
+Result<World> World::from_records(std::span<const EntityRecord> records, std::uint64_t next_id) noexcept {
     if (next_id == 0 || next_id > kMaxEntityId) {
         return fail(ErrorCode::invalid_value, "next_id is out of range", "next_id");
     }
+    if (records.size() > kMaxEntities) return fail(over_limit(kMaxEntities));
     World world;
     Errors errors;
     const auto checked = world.impl_->check_records(records, next_id, errors);
@@ -330,28 +382,30 @@ Result<World> World::from_records(std::span<const EntityRecord> records, std::ui
     return world;
 }
 
-World World::fork() const {
+World World::fork() const noexcept {
     World out;
     Impl& to = *out.impl_;
     to.allocator = impl_->allocator;
     to.revision = impl_->revision;
-    to.ids.reserve(impl_->ids.size());
-    for (const auto& [id, e] : impl_->ids) {
-        const entt::entity copy = to.registry.create();
-        to.ids.emplace(id, copy);
-        to.registry.emplace<Node>(copy, impl_->registry.get<Node>(e));
+    to.limit = impl_->limit;
+    // Same handles in the new registry, so the index can be copied whole.
+    for (auto [e, n] : impl_->registry.view<Node>().each()) {
+        const Handle copy = to.registry.create(e);
+        to.registry.emplace<Node>(copy, n);
         for (std::size_t i = 0; i < kComponentTypeCount; ++i) {
             with_type(type_at(i), [&]<class T>(std::type_identity<T>) {
                 if (const T* c = impl_->registry.try_get<T>(e)) to.registry.emplace<T>(copy, *c);
             });
         }
+        if (copy != e) std::terminate();  // a fresh registry always honours the requested handle
     }
+    to.ids = impl_->ids;
     to.names = impl_->names;
     to.roots = impl_->roots;
     return out;
 }
 
-Result<EntityId> World::create(std::vector<ComponentValue> components, EntityId parent) {
+Result<EntityId> World::create(std::vector<ComponentValue> components, EntityId parent) noexcept {
     Impl& w = *impl_;
     Errors errors;
     prepare(components, {}, errors);
@@ -364,14 +418,15 @@ Result<EntityId> World::create(std::vector<ComponentValue> components, EntityId 
             return fail(duplicate_path("Name.value", *name, it->second));
         }
     }
-    if (w.allocator->next() > kMaxEntityId) return fail(ErrorCode::limit_exceeded, "entity IDs are exhausted");
+    if (w.ids.size() >= w.limit) return fail(over_limit(w.limit));
     record.id = w.allocator->allocate();
+    if (!record.id) return fail(ErrorCode::limit_exceeded, "entity IDs are exhausted");
     ++w.revision;
     w.insert({record});
     return record.id;
 }
 
-Result<std::vector<EntityRecord>> World::destroy(EntityId id) {
+Result<std::vector<EntityRecord>> World::destroy(EntityId id) noexcept {
     Impl& w = *impl_;
     if (!w.node(id)) return fail(no_entity(id));
     std::vector<EntityRecord> removed;
@@ -394,9 +449,10 @@ Result<std::vector<EntityRecord>> World::destroy(EntityId id) {
     return removed;
 }
 
-Result<void> World::revive(std::span<const EntityRecord> records) {
+Result<void> World::revive(std::span<const EntityRecord> records) noexcept {
     Impl& w = *impl_;
     if (records.empty()) return {};
+    if (w.ids.size() > w.limit || records.size() > w.limit - w.ids.size()) return fail(over_limit(w.limit));
     Errors errors;
     const auto checked = w.check_records(records, w.allocator->next(), errors);
     if (!errors.empty()) return fail(std::move(errors));
@@ -407,6 +463,8 @@ Result<void> World::revive(std::span<const EntityRecord> records) {
 
 bool World::alive(EntityId id) const { return impl_->ids.contains(id); }
 std::size_t World::size() const { return impl_->ids.size(); }
+void World::set_entity_limit(std::size_t limit) { impl_->limit = std::min(limit, kMaxEntities); }
+std::size_t World::entity_limit() const { return impl_->limit; }
 std::uint64_t World::revision() const { return impl_->revision; }
 std::uint64_t World::next_id() const { return impl_->allocator->next(); }
 
@@ -418,7 +476,7 @@ std::vector<EntityId> World::entities() const {
     return out;
 }
 
-Result<void> World::set(EntityId id, ComponentValue value, std::string_view path) {
+Result<void> World::set(EntityId id, ComponentValue value, std::string_view path) noexcept {
     Impl& w = *impl_;
     Node* n = w.node(id);
     if (!n) return fail(no_entity(id));
@@ -428,7 +486,7 @@ Result<void> World::set(EntityId id, ComponentValue value, std::string_view path
     validate_component(value, prefix, errors);
     if (!errors.empty()) return fail(std::move(errors));
     canonicalize_component(value);
-    const entt::entity e = w.handle(id);
+    const Handle e = w.handle(id);
     if (const auto* name = std::get_if<Name>(&value)) {
         const auto it = w.names.find({n->parent, name->value});
         if (it != w.names.end() && it->second != id) {
@@ -443,7 +501,7 @@ Result<void> World::set(EntityId id, ComponentValue value, std::string_view path
     return {};
 }
 
-Result<void> World::patch(EntityId id, std::string_view component, const Json& fields, std::string_view path) {
+Result<void> World::patch(EntityId id, std::string_view component, const Json& fields, std::string_view path) noexcept {
     Impl& w = *impl_;
     if (!w.node(id)) return fail(no_entity(id));
     const std::string prefix(path.empty() ? component : path);
@@ -458,11 +516,11 @@ Result<void> World::patch(EntityId id, std::string_view component, const Json& f
     return set(id, std::move(*value), prefix);
 }
 
-Result<void> World::remove(EntityId id, ComponentType type) {
+Result<void> World::remove(EntityId id, ComponentType type) noexcept {
     Impl& w = *impl_;
     Node* n = w.node(id);
     if (!n) return fail(no_entity(id));
-    const entt::entity e = w.handle(id);
+    const Handle e = w.handle(id);
     if (!w.raw(e, type)) {
         return fail(ErrorCode::not_found, "entity has no such component", std::string(schema_of(type).name));
     }
@@ -488,7 +546,7 @@ std::optional<EntityRecord> World::record(EntityId id) const {
     return impl_->build_record(impl_->handle(id));
 }
 
-Result<void> World::set_parent(EntityId child, EntityId parent) {
+Result<void> World::set_parent(EntityId child, EntityId parent) noexcept {
     Impl& w = *impl_;
     Node* n = w.node(child);
     if (!n) return fail(no_entity(child));
@@ -604,7 +662,7 @@ std::vector<std::pair<EntityId, Mat4>> World::world_transforms() const {
 
 std::vector<EntityId> World::query(std::span<const ComponentType> all_of) const {
     if (all_of.empty()) return entities();
-    const entt::registry& registry = impl_->registry;
+    const Registry& registry = impl_->registry;
     // Walk the rarest storage and test the rest.
     ComponentType rarest = all_of.front();
     std::size_t fewest = SIZE_MAX;
@@ -621,7 +679,7 @@ std::vector<EntityId> World::query(std::span<const ComponentType> all_of) const 
     std::vector<EntityId> out;
     out.reserve(fewest);
     with_type(rarest, [&]<class T>(std::type_identity<T>) {
-        for (const entt::entity e : registry.view<const T>()) {
+        for (const Handle e : registry.view<const T>()) {
             const bool match = std::ranges::all_of(
                 all_of, [&](ComponentType type) { return type == rarest || impl_->raw(e, type) != nullptr; });
             if (match) out.push_back(registry.get<Node>(e).id);
@@ -641,7 +699,7 @@ std::uint64_t World::structure_version(EntityId id) const {
     return n ? n->structure : 0;
 }
 
-Snapshot World::snapshot() const {
+Snapshot World::snapshot() const noexcept {
     Impl& w = *impl_;
     auto records = std::make_shared<Snapshot::Records>();
     records->reserve(w.ids.size());
@@ -656,9 +714,11 @@ Snapshot World::snapshot() const {
     return out;
 }
 
-Result<void> World::restore(const Snapshot& snapshot) {
+Result<void> World::restore(const Snapshot& snapshot) noexcept {
     Impl& w = *impl_;
-    // A snapshot only ever holds a valid world, so no validation is needed.
+    // A snapshot only ever holds a valid world, so only this world's limit needs checking. An
+    // unchanged size is always allowed, so lowering the limit does not strand existing content.
+    if (snapshot.size() > std::max(w.limit, w.ids.size())) return fail(over_limit(w.limit));
     std::vector<std::shared_ptr<const EntityRecord>> changed;
     for (const auto& target : snapshot.records()) {
         Node* n = w.node(target->id);
@@ -675,41 +735,105 @@ Result<void> World::restore(const Snapshot& snapshot) {
     for (const auto& entry : w.ids) {
         if (!snapshot.find(entry.first)) extra.push_back(entry.first);
     }
-    if (changed.empty() && extra.empty()) return {};
-    ++w.revision;
+    std::ranges::sort(extra);  // the hash is seeded; keep internal order the same from run to run
+    w.replace(changed, extra);
+    return {};
+}
 
-    // Unlink everything that moves before relinking, so no intermediate name clash can occur.
-    for (const EntityId id : extra) w.detach(id);
-    for (const auto& target : changed) {
-        if (w.node(target->id)) w.detach(target->id);
+Result<void> World::apply(std::span<const EntityRecord> upserts, std::span<const EntityId> removals) noexcept {
+    Impl& w = *impl_;
+    Errors errors;
+    if (upserts.size() > kMaxEntities) return fail(over_limit(w.limit));
+    std::unordered_set<EntityId> gone;
+    std::vector<EntityId> removed;  // `gone` in the caller's order, for repeatable results
+    for (const EntityId id : removals) {
+        if (!w.ids.contains(id)) add_error(errors, no_entity(id));
+        if (gone.insert(id).second) removed.push_back(id);
     }
-    for (const EntityId id : extra) w.erase_node(id);
-    for (const auto& target : changed) {
-        if (!w.node(target->id)) w.add_node(target->id, target->parent);
-        w.allocator->reserve_through(target->id);
-    }
-    for (const auto& target : changed) {
-        Node& n = *w.node(target->id);
-        const entt::entity e = w.handle(target->id);
-        if (n.parent != target->parent) {
-            n.parent = target->parent;
-            n.structure = w.revision;
+    std::vector<EntityRecord> records(upserts.begin(), upserts.end());
+    std::unordered_map<EntityId, const EntityRecord*> index;
+    index.reserve(records.size());
+    for (std::size_t i = 0; i < records.size(); ++i) {
+        EntityRecord& r = records[i];
+        const std::string at = index_path("entities", i);
+        prepare(r.components, at + ".components", errors);
+        if (!r.id || r.id.value >= w.allocator->next() || gone.contains(r.id) || !index.emplace(r.id, &r).second) {
+            add_error(errors, {.code = ErrorCode::invalid_value, .message = "invalid or repeated entity ID",
+                               .path = at + ".id", .got = Json(to_string(r.id))});
         }
-        for (std::size_t i = 0; i < kComponentTypeCount; ++i) {
-            const ComponentType type = type_at(i);
-            const ComponentValue* wanted = find_in(*target, type);
-            const auto current = w.value(e, type);
-            if (wanted && (!current || *current != *wanted)) {
-                w.put(e, *wanted);
-                w.touch(n, type);
-            } else if (!wanted && current) {
-                w.erase(e, type);
-                w.touch(n, type);
+    }
+    if (!errors.empty()) return fail(std::move(errors));
+
+    const auto created = static_cast<std::size_t>(
+        std::ranges::count_if(records, [&](const EntityRecord& r) { return !w.ids.contains(r.id); }));
+    if (created > 0 && w.ids.size() - gone.size() + created > w.limit) return fail(over_limit(w.limit));
+
+    for (const EntityRecord& r : records) {
+        if (r.parent && !index.contains(r.parent) && (!w.ids.contains(r.parent) || gone.contains(r.parent))) {
+            add_error(errors, no_entity(r.parent, "parent"));
+        }
+    }
+    for (const EntityId id : removed) {
+        for (const EntityId child : w.node(id)->children) {
+            if (!gone.contains(child) && !index.contains(child)) {
+                add_error(errors, {.code = ErrorCode::invalid_value, .message = "a removed entity still has children",
+                                   .path = "parent", .got = Json(to_string(child))});
             }
         }
-        n.cache = target;
     }
-    for (const auto& target : changed) w.attach(target->id);
+    NameIndex claimed;
+    for (const EntityRecord& r : records) {
+        const std::string* name = name_in(r);
+        if (!name) continue;
+        const NameKey key{r.parent, *name};
+        EntityId other{};
+        if (const auto [slot, fresh] = claimed.emplace(key, r.id); !fresh) other = slot->second;
+        else if (const auto it = w.names.find(key);
+                 it != w.names.end() && !gone.contains(it->second) && !index.contains(it->second)) {
+            other = it->second;
+        }
+        if (other) add_error(errors, duplicate_path("Name.value", *name, other));
+    }
+    if (!errors.empty()) return fail(std::move(errors));
+
+    const auto final_parent = [&](EntityId id) {
+        const auto it = index.find(id);
+        return it != index.end() ? it->second->parent : w.node(id)->parent;
+    };
+    const auto moved = [&](EntityId id) {
+        const auto it = index.find(id);
+        return it != index.end() && w.ids.contains(id) && it->second->parent != w.node(id)->parent;
+    };
+    for (const EntityRecord& r : records) {
+        std::size_t depth = 0;
+        for (EntityId at = r.id; at && depth <= kMaxHierarchyDepth; at = final_parent(at)) ++depth;
+        // A moved entity carries the descendants that stay with it; other moved ones are checked themselves.
+        std::size_t below = 0;
+        if (depth <= kMaxHierarchyDepth && moved(r.id)) {
+            std::vector<std::pair<EntityId, std::size_t>> stack{{r.id, 0}};
+            while (!stack.empty()) {
+                const auto [current, level] = stack.back();
+                stack.pop_back();
+                below = std::max(below, level);
+                for (const EntityId child : w.node(current)->children) {
+                    if (!gone.contains(child) && !moved(child)) stack.emplace_back(child, level + 1);
+                }
+            }
+        }
+        if (depth + below > kMaxHierarchyDepth) {
+            // An endless walk up is a cycle.
+            add_error(errors, too_deep("parent"));
+            break;
+        }
+    }
+    if (!errors.empty()) return fail(std::move(errors));
+
+    std::vector<std::shared_ptr<const EntityRecord>> changed;
+    for (EntityRecord& r : records) {
+        if (w.ids.contains(r.id) && w.build_record(w.handle(r.id)) == r) continue;
+        changed.push_back(std::make_shared<const EntityRecord>(std::move(r)));
+    }
+    w.replace(changed, removed);
     return {};
 }
 

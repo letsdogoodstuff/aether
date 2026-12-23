@@ -83,7 +83,7 @@ Json record_to_json(const EntityRecord& record) {
     return Json(std::move(out));
 }
 
-std::string save_scene(const World& world) {
+Result<std::string> save_scene(const World& world, const JsonLimits& limits) {
     const Snapshot snapshot = world.snapshot();
     std::string out = std::format("{{\"format\":\"{}\",\"version\":{},\"next_id\":\"{}\",\"entities\":[", kFormat,
                                   kSceneFormatVersion, to_string(EntityId{world.next_id()}));
@@ -93,8 +93,13 @@ std::string save_scene(const World& world) {
         out += separator;
         out += write_json(record_to_json(*record));
         separator = ",\n";
+        if (out.size() > limits.max_bytes) break;
     }
     out += "\n]}\n";
+    if (out.size() > limits.max_bytes) {
+        return fail(ErrorCode::limit_exceeded,
+                    std::format("the saved scene would exceed {} bytes and could not be loaded", limits.max_bytes));
+    }
     return out;
 }
 
@@ -128,6 +133,13 @@ Result<World> load_scene(std::string_view text, const JsonLimits& limits) {
     const Json* entities = root.find("entities");
     const Json::Array* array = entities ? entities->as_array() : nullptr;
     if (!array) add_error(errors, invalid("entities", "entities must be an array", entities));
+
+    // Refused before reading the records, which is the expensive part.
+    if (array && array->size() > kMaxEntities) {
+        return fail({.code = ErrorCode::limit_exceeded,
+                     .message = std::format("a world holds at most {} entities", kMaxEntities),
+                     .path = "entities"});
+    }
 
     std::vector<EntityRecord> records;
     if (array) {

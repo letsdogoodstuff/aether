@@ -28,6 +28,10 @@ struct Error {
     bool retryable = false;
 };
 
+// fail(), add_error() and to_json() bound every text (kMaxErrorText bytes) and summarise `got`, so
+// errors never echo unbounded input.
+inline constexpr std::size_t kMaxErrorText = 512;
+
 // Never empty when returned as a failure.
 using Errors = std::vector<Error>;
 

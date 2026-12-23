@@ -480,6 +480,7 @@ Result<ComponentValue> component_from_json(ComponentValue base, const Json& json
         for (const FieldSchema& f : schema.fields) {
             if (f.name == key) match = &f;
         }
+        if (errors.size() >= kMaxErrors) break;
         if (!match) {
             std::string names;
             for (const FieldSchema& f : schema.fields) {

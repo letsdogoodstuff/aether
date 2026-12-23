@@ -71,3 +71,18 @@ TEST_CASE("random bytes never crash the parser") {
         if (const auto value = parse_json(text)) CHECK(parse_json(write_json(*value)));
     }
 }
+
+TEST_CASE("numbers compare by exact value and NaN equals nothing") {
+    const Json nan(std::nan(""));
+    CHECK_FALSE(nan == nan);
+    CHECK_FALSE(Json(5) == nan);
+    CHECK_FALSE(nan == Json(5u));
+    CHECK(Json(5) == Json(5u));
+    CHECK(Json(5) == Json(5.0f));
+    CHECK(Json(0.5) == Json(0.5f));
+    CHECK_FALSE(Json(5) == Json(5.5));
+    CHECK_FALSE(Json(-1) == Json(std::numeric_limits<std::uint64_t>::max()));
+    CHECK_FALSE(Json(std::int64_t{-9007199254740993}) == Json(std::int64_t{-9007199254740992}));
+    CHECK_FALSE(Json(std::uint64_t{9007199254740993}) == Json(9007199254740992.0));
+    CHECK_FALSE(Json(std::numeric_limits<std::int64_t>::max()) == Json(9223372036854775808.0));
+}

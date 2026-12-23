@@ -18,7 +18,7 @@ struct EntityId {
     friend auto operator<=>(EntityId, EntityId) = default;
 };
 
-// Largest ID accepted from outside, which keeps the allocator far from overflow.
+// Bounds both IDs and next_id. IDs are issued below it, so a saved next_id is always loadable.
 inline constexpr std::uint64_t kMaxEntityId = (std::uint64_t{1} << 63) - 1;
 
 std::string to_string(EntityId id);
@@ -28,7 +28,7 @@ std::optional<EntityId> parse_entity_id(std::string_view text);  // exact form o
 class IdAllocator {
 public:
     explicit IdAllocator(std::uint64_t next = 1) : next_(next) {}
-    EntityId allocate() { return EntityId{next_.fetch_add(1)}; }
+    EntityId allocate();  // 0 once IDs are exhausted
     // Guarantees that `id` and everything below it is never handed out again.
     void reserve_through(EntityId id);
     std::uint64_t next() const { return next_.load(); }
@@ -37,9 +37,12 @@ private:
     std::atomic<std::uint64_t> next_;
 };
 
+// Mixes the ID with a per-process random seed, so chosen IDs cannot be made to collide.
+std::size_t hash_id(EntityId id) noexcept;
+
 }  // namespace aether
 
 template <>
 struct std::hash<aether::EntityId> {
-    std::size_t operator()(aether::EntityId id) const noexcept { return std::hash<std::uint64_t>{}(id.value); }
+    std::size_t operator()(aether::EntityId id) const noexcept { return aether::hash_id(id); }
 };

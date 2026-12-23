@@ -56,7 +56,7 @@ public:
     // Array append; turns a non-array into an empty array first.
     Json& push(Json value);
 
-    // Numbers compare by value whatever their kind.
+    // Numbers compare by exact value whatever their kind; NaN equals nothing.
     friend bool operator==(const Json& a, const Json& b);
 
 private:

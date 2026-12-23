@@ -32,6 +32,7 @@ T must(Result<T> result) {
 void must(const Result<void>& result) {
     if (!result) std::exit(1);
 }
+std::string text_of(const World& world) { return must(save_scene(world)); }
 
 double time_once(const std::function<void()>& work) {
     const auto start = std::chrono::steady_clock::now();
@@ -80,7 +81,7 @@ int main() {
     });
 
     std::string text;
-    measure("save, records cached", [&] { text = save_scene(world); });
+    measure("save, records cached", [&] { text = text_of(world); });
     std::printf("scene file: %.1f MiB\n", static_cast<double>(text.size()) / (1 << 20));
     const auto file = std::filesystem::temp_directory_path() / "aether-bench.scene.json";
     measure("write file (atomic)", [&] { must(platform::write_file_atomic(file, text)); });
@@ -97,7 +98,7 @@ int main() {
         fresh = must(load_scene(text));
     };
     measure("snapshot, nothing cached", [&] { base = fresh.snapshot(); }, reload);
-    measure("save, nothing cached", [&] { found += save_scene(fresh).size(); }, reload);
+    measure("save, nothing cached", [&] { found += text_of(fresh).size(); }, reload);
     Snapshot later;
     const auto edit = [&] {
         const auto ids = world.entities();

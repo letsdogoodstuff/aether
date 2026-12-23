@@ -7,9 +7,11 @@ endfunction()
 
 aether_test(core_tests core/error_json_test.cpp core/id_log_jobs_test.cpp)
 aether_test(platform_tests platform/files_test.cpp)
-aether_test(scene_tests scene/schema_test.cpp scene/world_test.cpp scene/snapshot_test.cpp scene/serialize_test.cpp)
+aether_test(scene_tests scene/schema_test.cpp scene/world_test.cpp scene/snapshot_test.cpp scene/serialize_test.cpp scene/apply_test.cpp
+  scene/model_test.cpp scene/limits_test.cpp)
 
 # Built everywhere so it cannot rot; run by hand: cmake --build --preset release --target bench
 add_executable(scene_bench bench/scene_bench.cpp)
 target_link_libraries(scene_bench PRIVATE aether_scene aether_platform aether_warnings)
 add_custom_target(bench COMMAND scene_bench DEPENDS scene_bench USES_TERMINAL)
+

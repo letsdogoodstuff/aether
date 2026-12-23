@@ -72,7 +72,27 @@ Result<std::string> read_file(const fs::path& path, std::size_t max_bytes) {
 
 Result<void> write_file_atomic(const fs::path& path, std::string_view data) {
     if (has_nul(path)) return fail(ErrorCode::invalid_value, "path contains a NUL byte");
-    std::string temp = path.string() + ".XXXXXX";
+    // Follow links by hand so that the file they name is replaced, not the link.
+    fs::path target = path;
+    for (int links = 0;; ++links) {
+        std::error_code ec;
+        if (fs::symlink_status(target, ec).type() != fs::file_type::symlink) break;
+        if (links == 40) return fail(ErrorCode::invalid_value, "too many symbolic links", path.string());
+        const fs::path next = fs::read_symlink(target, ec);
+        if (ec) return io_error("cannot read link", target, ec.value());
+        target = next.is_absolute() ? next : target.parent_path() / next;
+    }
+    mode_t mode = 0644;
+    struct stat existing {};
+    if (::stat(target.c_str(), &existing) == 0) {
+        if (!S_ISREG(existing.st_mode)) return fail(ErrorCode::invalid_value, "not a regular file", path.string());
+        mode = existing.st_mode & 07777;
+    } else if (errno != ENOENT) {
+        return io_error("cannot stat", path, errno);
+    }
+    // A short name of its own, so that a target near the name length limit still works.
+    const fs::path directory = target.has_parent_path() ? target.parent_path() : fs::path(".");
+    std::string temp = (directory / ".aether-XXXXXX").string();
     Fd fd(::mkstemp(temp.data()));
     if (fd.get() < 0) return io_error("cannot create a temporary file", path, errno);
     const auto abandon = [&](std::string_view what) {
@@ -81,17 +101,18 @@ Result<void> write_file_atomic(const fs::path& path, std::string_view data) {
         return io_error(what, path, code);
     };
     while (!data.empty()) {
-        const ssize_t n = ::write(fd.get(), data.data(), data.size());
+        // macOS refuses a single write of 2 GiB or more.
+        const ssize_t n = ::write(fd.get(), data.data(), std::min(data.size(), std::size_t{1} << 30));
         if (n < 0) {
             if (errno == EINTR) continue;
             return abandon("cannot write");
         }
         data.remove_prefix(static_cast<std::size_t>(n));
     }
-    if (::fchmod(fd.get(), 0644) != 0) return abandon("cannot set permissions");
+    if (::fchmod(fd.get(), mode) != 0) return abandon("cannot set permissions");
     if (::fsync(fd.get()) != 0) return abandon("cannot sync");
     if (fd.close() != 0) return abandon("cannot close");
-    if (::rename(temp.c_str(), path.c_str()) != 0) return abandon("cannot replace");
+    if (::rename(temp.c_str(), target.c_str()) != 0) return abandon("cannot replace");
     return {};
 }
 

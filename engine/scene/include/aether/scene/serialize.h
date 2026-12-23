@@ -14,8 +14,9 @@ inline constexpr JsonLimits kSceneLimits{.max_bytes = std::size_t{512} << 20, .m
 Json record_to_json(const EntityRecord& record);  // {"id", "parent"?, "components"}
 
 // Deterministic: entities ascending by ID, components and fields in schema order, one entity per
-// line. Equal content and next_id give identical bytes.
-std::string save_scene(const World& world);
+// line. Equal content and next_id give identical bytes. Fails with limit_exceeded rather than
+// produce a scene over limits.max_bytes, which load_scene would refuse.
+Result<std::string> save_scene(const World& world, const JsonLimits& limits = kSceneLimits);
 
 // All or nothing; reports every error found (up to kMaxErrors). Absent component fields take
 // their defaults; unknown fields, components and versions are errors.

@@ -14,6 +14,7 @@ using test::has_path;
 using test::ok;
 
 namespace {
+std::string text_of(const World& world) { return ok(save_scene(world)); }
 std::string scene_text(const std::string& entities, const std::string& next = "e_0000000000000064") {
     return R"({"format":"aether.scene","version":1,"next_id":")" + next + R"(","entities":[)" + entities + "]}";
 }
@@ -37,21 +38,21 @@ TEST_CASE("every component survives save and load, byte for byte") {
     ok(world.set_parent(late, early));  // child listed before its parent
     ok(world.destroy(ok(world.create())));  // next_id is ahead of the largest ID
 
-    const std::string text = save_scene(world);
+    const std::string text = text_of(world);
     const World loaded = ok(load_scene(text));
-    CHECK(save_scene(loaded) == text);
+    CHECK(text_of(loaded) == text);
     CHECK(loaded.next_id() == world.next_id());
     CHECK(diff(world.snapshot(), loaded.snapshot()).empty());
     CHECK(loaded.parent(late) == early);
     CHECK(loaded.revision() == 1);
-    CHECK(save_scene(ok(load_scene(save_scene(World{})))) == save_scene(World{}));
+    CHECK(text_of(ok(load_scene(text_of(World{})))) == text_of(World{}));
 }
 
 TEST_CASE("save to disk and load back") {
     World world;
     ok(world.create({Name{"a"}}));
     const auto file = std::filesystem::temp_directory_path() / ("aether-scene-" + std::to_string(::getpid()));
-    ok(platform::write_file_atomic(file, save_scene(world)));
+    ok(platform::write_file_atomic(file, text_of(world)));
     CHECK(ok(load_scene(ok(platform::read_file(file)))).find_path("/a"));
     std::filesystem::remove(file);
 }
@@ -136,7 +137,7 @@ TEST_CASE("damaged files never crash the loader") {
     World world;
     ok(world.create({Name{"a"}, Transform{}, Material{}}));
     ok(world.create({Name{"b"}, SpotLight{}}, EntityId{1}));
-    const std::string good = save_scene(world);
+    const std::string good = text_of(world);
     std::uint64_t state = 99;
     for (int round = 0; round < 3000; ++round) {
         std::string bad = good;
@@ -144,6 +145,6 @@ TEST_CASE("damaged files never crash the loader") {
             state = state * 6364136223846793005ull + 1442695040888963407ull;
             bad[(state >> 33) % bad.size()] = "{}[],:\"0919ae-. "[(state >> 20) % 16];
         }
-        if (const auto loaded = load_scene(bad)) CHECK(load_scene(save_scene(*loaded)));
+        if (const auto loaded = load_scene(bad)) CHECK(load_scene(text_of(*loaded)));
     }
 }

@@ -17,13 +17,13 @@ and `engine/scene`.
 | `core/json_value.h`, `json.h` | `Json` owning value; `parse_json` with limits; `write_json` |
 | `core/id.h` | `EntityId`, `e_%016x` form, `IdAllocator` |
 | `core/log.h` | `Logger`: ring of structured records, `query`, sink |
-| `core/jobs.h` | `JobSystem`: `submit`, `wait`, `parallel_for` |
+| `core/jobs.h` | `JobSystem`: `submit`, `wait` (runs only the awaited job), `parallel_for` |
 | `core/math.h` | `Vec3`, `Quat`, `Mat4`, `compose` |
 | `platform/files.h` | `read_file`, `write_file_atomic`, `resolve_within` |
 | `scene/components.h` | component structs, `ComponentValue` variant, `ComponentType` |
 | `scene/schema.h` | registry (type, unit, range, default, enum, doc), validate, JSON read/write, describe |
 | `scene/world.h` | `World`, `EntityRecord`, `Snapshot` |
-| `scene/diff.h`, `serialize.h` | `diff`, `save_scene`, `load_scene` |
+| `scene/diff.h`, `serialize.h` | `diff`, `save_scene` (returns `Result`), `load_scene` |
 
 ## Invariants
 
@@ -31,10 +31,20 @@ and `engine/scene`.
 - IDs are never reused: the counter is saved as `next_id`, survives restore, and is shared by forked worlds.
   Only `revive` and `restore` bring an ID back, and then for the same entity.
 - A path is the chain of `Name` components. Sibling names are unique. An unnamed ancestor means no path.
+- At most `kMaxEntities` (1,048,576) entities live in a world; `set_entity_limit` lowers it. `create`, `revive`,
+  `from_records`, load, `restore` and `apply` fail with `limit_exceeded` before changing anything.
+- IDs are below `kMaxEntityId` and `next_id` never exceeds it, so what is saved loads. `save_scene` fails rather
+  than exceed the load size limit.
+- Allocation failure terminates: World mutators are `noexcept`, and a job that throws `bad_alloc` terminates too.
+- ID hashing is seeded per process, so chosen IDs cannot be made to collide.
+- Error texts are cut at 512 bytes and `got` is summarised.
+- `wait` cannot deadlock on an acyclic graph; a chain of waits nests on one stack.
 - The hierarchy is acyclic and at most 256 deep. `destroy` removes the subtree and returns records for `revive`.
 - `set_parent` keeps the local transform.
 - Versions: one per entity and component (removal counts), plus a structure version for creation and reparenting.
   A dead entity reports 0, so conflict checks must test `alive` too. `restore` touches only what differs.
+  Versions and revisions count within one `World`: forks count independently and loads restart at 1, so numbers
+  from two worlds cannot be compared. An overlay must check against the versions it recorded in the base world.
 - Component storage is only reachable as `const`; every write goes through validation.
 - The schema is the only place ranges and field names are declared. Defaults are the struct initializers.
 - Rotations are stored normalised. Degrees, sRGB and Euler forms are input only.
@@ -48,21 +58,22 @@ unknown keys, components, fields or versions are errors. There is no migration y
 ## Measured
 
 Command: `tools/heavy.sh ./build/release/tests/scene_bench` on 2026-12-22. Apple M4, macOS 26.6.1, Apple clang 21,
-`-O3`, single thread, load average about 2. 100,000 entities (100 groups of 999 named mesh entities). Median of 5.
+`-O3`, single thread. 100,000 entities (100 groups of 999 named mesh entities). "Before" is commit a67609b, built
+and run alternately with "after" in one session (load average 4 to 7); middle of 3 runs, each a median of 5.
 
-| Operation | ms |
-|---|---|
-| create (one call each) | 38 |
-| query Transform + MeshRenderer | 0.6 |
-| world transforms, all | 1.8 |
-| 100,000 path lookups | 2.8 |
-| save to string (records cached / not) | 81 / 89 |
-| write file atomically / read it (27.6 MiB) | 5.7 / 2.8 |
-| load from string | 150 |
-| snapshot (nothing cached / 1% changed) | 9.9 / 0.8 |
-| diff / restore, 1% changed | 0.3 / 4.1 |
-| fork | 7.7 |
-| destroy all, by group | 23 |
+| Operation | before ms | after ms |
+|---|---|---|
+| create (one call each) | 38 | 41 |
+| query Transform + MeshRenderer | 0.6 | 0.7 |
+| world transforms, all | 1.8 | 2.3 |
+| 100,000 path lookups | 2.6 | 2.6 |
+| save to string (records cached / not) | 83 / 88 | 83 / 89 |
+| write file atomically / read it (27.6 MiB) | 5.7 / 2.5 | 5.7 / 2.4 |
+| load from string | 150 | 151 |
+| snapshot (nothing cached / 1% changed) | 9.5 / 0.7 | 9.5 / 0.8 |
+| diff / restore, 1% changed | 0.25 / 3.7 | 0.25 / 4.8 |
+| fork | 7.6 | 7.0 |
+| destroy all, by group | 22 | 23 |
 
 The reads are from the OS file cache, and `fsync` on macOS does not force the drive to flush.
 
@@ -79,6 +90,10 @@ The reads are from the OS file cache, and `fsync` on macOS does not force the dr
 - Components are a closed, compile-time list. Script or plugin components are not supported.
 - World transforms are recomputed on each call. Extreme scales down a deep chain can overflow to infinity.
 - `resolve_within` checks at call time only (no protection against a concurrent link swap). POSIX only.
+- `write_file_atomic` keeps permission bits but not owner, ACLs, extended attributes or hard links.
+- One finite float (±7.038531e-26) reloads as its neighbour.
+- Hashes of sibling names and JSON keys are not seeded.
+- A component removed and then revived with its entity reports version 0 again.
 - LeakSanitizer is not available with Apple clang on arm64, so `asan` did not check for leaks.
 
 ## Lead decisions, 2026-12-22

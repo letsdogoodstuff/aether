@@ -22,7 +22,25 @@ std::string_view to_string(ErrorCode code) {
     return "internal";
 }
 
+namespace {
+// Truncates on a UTF-8 boundary.
+std::string clip(std::string_view text, std::size_t max) {
+    if (text.size() <= max) return std::string(text);
+    std::size_t end = max;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
+    return std::string(text.substr(0, end)) + "...";
+}
+
+void bound(Error& error) {
+    for (std::string* text : {&error.message, &error.path, &error.hint}) {
+        if (text->size() > kMaxErrorText) *text = clip(*text, kMaxErrorText - 3);
+    }
+    if (error.got) error.got = summarize(*error.got);
+}
+}  // namespace
+
 std::unexpected<Errors> fail(Error error) {
+    bound(error);
     Errors errors;
     errors.push_back(std::move(error));
     return std::unexpected(std::move(errors));
@@ -32,9 +50,14 @@ std::unexpected<Errors> fail(ErrorCode code, std::string message, std::string pa
     return fail(Error{.code = code, .message = std::move(message), .path = std::move(path)});
 }
 
-std::unexpected<Errors> fail(Errors errors) { return std::unexpected(std::move(errors)); }
+std::unexpected<Errors> fail(Errors errors) {
+    for (Error& error : errors) bound(error);
+    return std::unexpected(std::move(errors));
+}
 
-Json to_json(const Error& error) {
+Json to_json(const Error& unbounded) {
+    Error error = unbounded;
+    bound(error);
     Json out = Json::make_object();
     out.set("code", to_string(error.code));
     out.set("message", error.message);
@@ -57,22 +80,13 @@ Json to_json(const Errors& errors) {
 }
 
 void add_error(Errors& errors, Error error) {
+    bound(error);
     if (errors.size() + 1 < kMaxErrors) {
         errors.push_back(std::move(error));
     } else if (errors.size() + 1 == kMaxErrors) {
         errors.push_back({.code = ErrorCode::limit_exceeded, .message = "further errors omitted"});
     }
 }
-
-namespace {
-// Truncates on a UTF-8 boundary.
-std::string clip(std::string_view text, std::size_t max) {
-    if (text.size() <= max) return std::string(text);
-    std::size_t end = max;
-    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
-    return std::string(text.substr(0, end)) + "...";
-}
-}  // namespace
 
 std::string join_path(std::string_view prefix, std::string_view key) {
     if (prefix.empty()) return clip(key, 64);

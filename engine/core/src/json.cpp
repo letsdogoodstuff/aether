@@ -3,10 +3,13 @@
 #include <yyjson.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <format>
 #include <memory>
 #include <unordered_set>
+#include <utility>
 
 namespace aether {
 
@@ -57,16 +60,34 @@ Json& Json::push(Json value) {
     return *this;
 }
 
+namespace {
+
+// Exact: a floating value equals an integer only if it holds exactly that integer.
+bool equals_integer(double real, const Json& integer) {
+    if (std::trunc(real) != real) return false;  // also NaN
+    if (const auto* v = integer.as_int64()) {
+        return real >= -0x1p63 && real < 0x1p63 && static_cast<std::int64_t>(real) == *v;
+    }
+    return real >= 0 && real < 0x1p64 && static_cast<std::uint64_t>(real) == *integer.as_uint64();
+}
+
+}  // namespace
+
 bool operator==(const Json& a, const Json& b) {
     const auto x = a.as_number();
     const auto y = b.as_number();
-    if (x && y) {
-        const auto ux = a.as_uint();
-        const auto uy = b.as_uint();
-        if (ux && uy) return *ux == *uy;
-        return !(*x < *y) && !(*y < *x);
+    if (!x || !y) return a.value_ == b.value_;
+    const bool a_integer = a.as_int64() || a.as_uint64();
+    const bool b_integer = b.as_int64() || b.as_uint64();
+    if (a_integer && b_integer) {
+        if (const auto* i = a.as_int64()) {
+            return b.as_int64() ? *i == *b.as_int64() : std::cmp_equal(*i, *b.as_uint64());
+        }
+        return b.as_uint64() ? *a.as_uint64() == *b.as_uint64() : std::cmp_equal(*a.as_uint64(), *b.as_int64());
     }
-    return a.value_ == b.value_;
+    if (a_integer) return equals_integer(*y, a);
+    if (b_integer) return equals_integer(*x, b);
+    return *x == *y;
 }
 
 namespace {
@@ -166,6 +187,7 @@ Result<Json> parse_json(std::string_view text, const JsonLimits& limits) {
     const std::unique_ptr<yyjson_doc, FreeDoc> doc(yyjson_read_opts(
         const_cast<char*>(text.data()), text.size(), YYJSON_READ_NOFLAG, nullptr, &read_error));
     if (!doc) {
+        if (read_error.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION) std::terminate();
         return fail({.code = ErrorCode::invalid_value,
                      .message = std::format("malformed JSON at byte {}: {}", read_error.pos, read_error.msg)});
     }
@@ -177,13 +199,15 @@ Result<Json> parse_json(std::string_view text, const JsonLimits& limits) {
 
 std::string write_json(const Json& value, JsonStyle style) {
     const std::unique_ptr<yyjson_mut_doc, FreeDoc> doc(yyjson_mut_doc_new(nullptr));
-    if (!doc) return "null";
+    if (!doc) std::terminate();  // out of memory
     yyjson_mut_doc_set_root(doc.get(), build(doc.get(), value));
     yyjson_write_flag flags = YYJSON_WRITE_INF_AND_NAN_AS_NULL | YYJSON_WRITE_ALLOW_INVALID_UNICODE;
     if (style == JsonStyle::pretty) flags |= YYJSON_WRITE_PRETTY_TWO_SPACES;
     std::size_t length = 0;
     const std::unique_ptr<char, void (*)(void*)> text(yyjson_mut_write(doc.get(), flags, &length), std::free);
-    return text ? std::string(text.get(), length) : std::string("null");
+    // With these flags writing can only fail for lack of memory.
+    if (!text) std::terminate();
+    return std::string(text.get(), length);
 }
 
 }  // namespace aether

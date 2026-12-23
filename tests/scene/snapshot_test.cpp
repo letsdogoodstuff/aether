@@ -9,6 +9,10 @@ using namespace aether;
 using namespace aether::scene;
 using test::ok;
 
+namespace {
+std::string text_of(const World& world) { return ok(save_scene(world)); }
+}  // namespace
+
 TEST_CASE("snapshots are immutable and share unchanged entities") {
     World world;
     const EntityId a = ok(world.create({Name{"a"}}));
@@ -58,7 +62,7 @@ TEST_CASE("restore handles swapped names and inverted hierarchies") {
     const EntityId x = ok(world.create({Name{"x"}}));
     const EntityId y = ok(world.create({Name{"y"}}));
     const Snapshot before = world.snapshot();
-    const std::string text = save_scene(world);
+    const std::string text = text_of(world);
 
     ok(world.set_parent(b, {}));
     ok(world.set_parent(a, b));
@@ -81,7 +85,7 @@ TEST_CASE("restore handles swapped names and inverted hierarchies") {
     // Restoring what is already there changes nothing.
     ok(world.restore(before));
     CHECK(world.revision() == moved + 1);
-    CHECK(save_scene(world) == text);
+    CHECK(text_of(world) == text);
 }
 
 TEST_CASE("restore after many random edits") {
@@ -112,7 +116,7 @@ TEST_CASE("restore after many random edits") {
     std::uint64_t highest = 0;
     for (int round = 0; round < 8; ++round) {
         for (int i = 0; i < 400; ++i) edit();
-        saved.emplace_back(world.snapshot(), save_scene(world));
+        saved.emplace_back(world.snapshot(), text_of(world));
     }
     highest = world.next_id();
     for (const std::size_t pick : {0u, 7u, 3u, 3u, 6u, 1u}) {
@@ -124,7 +128,7 @@ TEST_CASE("restore after many random edits") {
         CHECK(diff(saved[pick].first, world.snapshot()).empty());
         // Same bytes apart from next_id, which only moves forward.
         const auto body = [](const std::string& s) { return s.substr(s.find("\"entities\"")); };
-        CHECK(body(save_scene(world)) == body(saved[pick].second));
+        CHECK(body(text_of(world)) == body(saved[pick].second));
         for (const EntityId id : world.entities()) {
             if (const auto path = world.path(id)) CHECK(world.find_path(*path) == id);
             for (const EntityId child : world.children(id)) CHECK(world.parent(child) == id);

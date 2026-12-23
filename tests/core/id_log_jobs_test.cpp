@@ -1,4 +1,11 @@
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <exception>
+#include <new>
 #include <stdexcept>
 #include <thread>
 
@@ -100,4 +107,111 @@ TEST_CASE("destroying the job system runs what is queued") {
         for (int i = 0; i < 50; ++i) jobs.submit([&] { ++count; });
     }
     CHECK(count == 50);
+}
+
+using namespace std::chrono_literals;
+
+namespace {
+template <class F>
+bool eventually(F done) {
+    for (int i = 0; i < 5000 && !done(); ++i) std::this_thread::sleep_for(1ms);
+    return done();
+}
+}  // namespace
+
+TEST_CASE("submitted jobs start without anyone waiting, and waiting for a running job returns") {
+    JobSystem jobs(2);
+    std::this_thread::sleep_for(20ms);  // let the workers go to sleep
+    std::atomic<bool> started = false;
+    const auto job = jobs.submit([&] {
+        started = true;
+        std::this_thread::sleep_for(50ms);
+    });
+    REQUIRE(eventually([&] { return started.load(); }));
+    test::ok(jobs.wait(job));
+}
+
+TEST_CASE("a busy worker's queue still runs when the system is destroyed") {
+    std::atomic<int> count = 0;
+    {
+        JobSystem jobs(1);
+        jobs.submit([] { std::this_thread::sleep_for(50ms); });
+        for (int i = 0; i < 10; ++i) jobs.submit([&] { ++count; });
+    }
+    CHECK(count == 10);
+}
+
+TEST_CASE("an acyclic wait graph does not deadlock") {
+    // The one worker runs a, which waits for b while c, which waits for a, is queued before b.
+    auto jobs = std::make_unique<JobSystem>(1);
+    std::atomic<bool> c_queued = false;
+    std::atomic<int> done = 0;
+    const auto a = jobs->submit([&] {
+        while (!c_queued) std::this_thread::yield();
+        const auto b = jobs->submit([&] { ++done; });
+        CHECK(jobs->wait(b));
+        ++done;
+    });
+    jobs->submit([&] {
+        CHECK(jobs->wait(a));
+        ++done;
+    });
+    c_queued = true;
+    const bool finished = eventually([&] { return done == 3; });
+    CHECK(finished);
+    if (!finished) (void)jobs.release();  // joining would hang
+}
+
+TEST_CASE("waiting does not nest unrelated jobs") {
+    JobSystem jobs(2);
+    static thread_local int depth = 0;
+    std::atomic<int> deepest = 0;
+    std::vector<JobSystem::Handle> all;
+    for (int i = 0; i < 2000; ++i) {
+        all.push_back(jobs.submit([&] {
+            ++depth;
+            int seen = deepest;
+            while (seen < depth && !deepest.compare_exchange_weak(seen, depth)) {
+            }
+            CHECK(jobs.wait(jobs.submit([] {})));
+            --depth;
+        }));
+    }
+    for (const auto& h : all) test::ok(jobs.wait(h));
+    CHECK(deepest == 1);
+}
+
+TEST_CASE("wait survives the job dropping its handle, and refuses foreign jobs") {
+    JobSystem jobs(1);
+    JobSystem other(1);
+    std::atomic<bool> release = false;
+    jobs.submit([&] {
+        while (!release) std::this_thread::yield();
+    });
+    JobSystem::Handle only;
+    only = jobs.submit([&] { only.reset(); });  // runs on the waiting thread
+    test::ok(jobs.wait(only));
+    release = true;
+    CHECK_FALSE(other.wait(jobs.submit([] {})));
+}
+
+TEST_CASE("allocation failure inside a job terminates the process") {
+    for (const bool parallel : {false, true}) {
+        const pid_t child = ::fork();
+        REQUIRE(child >= 0);
+        if (child == 0) {
+            std::set_terminate([] { std::_Exit(42); });
+            JobSystem jobs(1);
+            if (parallel) {
+                (void)jobs.parallel_for(4, 1, [](std::size_t, std::size_t) { throw std::bad_alloc(); });
+            } else {
+                (void)jobs.wait(jobs.submit([] { throw std::bad_alloc(); }));
+            }
+            std::_Exit(0);
+        }
+        int status = 0;
+        REQUIRE(::waitpid(child, &status, 0) == child);
+        CHECK(WIFEXITED(status));
+        CHECK(WEXITSTATUS(status) == 42);
+    }
 }

@@ -12,8 +12,11 @@ namespace aether::platform {
 // Reads a regular file. Fails with limit_exceeded above max_bytes.
 Result<std::string> read_file(const std::filesystem::path& path, std::size_t max_bytes = std::size_t{1} << 30);
 
-// Writes to a temporary file beside `path`, syncs it, then renames it over `path`, so readers see
-// the old or the new content and never a partial one. The parent directory must exist.
+// Writes to a temporary file beside the target, syncs it, then renames it over the target, so
+// readers see the old or the new content and never a partial one. The parent directory must exist.
+// A symbolic link is followed and its target replaced (confine untrusted paths with
+// resolve_within first). An existing file keeps its permission bits, but not its owner, ACLs,
+// extended attributes or hard links; a new file gets mode 0644.
 Result<void> write_file_atomic(const std::filesystem::path& path, std::string_view data);
 
 // Resolves `path` (relative to `root`, or absolute) following every symlink, including dangling
