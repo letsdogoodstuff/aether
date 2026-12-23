@@ -211,3 +211,111 @@ TEST_CASE("a live view switches between the modes without a cut") {
     CHECK(difference(f.pictures[259], radiance) < 0.3);
     CHECK(difference(f.pictures[359], fast) < 0.3);
 }
+
+namespace {
+// A closed room of 6 x 3 x 5 m with a lamp in each half, both of which shine at the floor. The view is of what they do not reach.
+std::array<EntityId, 2> room_with_two_lamps(Stage& s) {
+    for (const char* t : {R"({"position":[0,-0.1,0],"scale":[6.4,0.2,5.4]})", R"({"position":[0,3.1,0],"scale":[6.4,0.2,5.4]})", R"({"position":[-3.1,1.5,0],"scale":[0.2,3.4,5.4]})",
+                          R"({"position":[3.1,1.5,0],"scale":[0.2,3.4,5.4]})", R"({"position":[0,1.5,-2.6],"scale":[6.4,3.4,0.2]})", R"({"position":[0,1.5,2.6],"scale":[6.4,3.4,0.2]})"})
+        s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", t}, {"Material", R"({"base_color":[0.6,0.6,0.6],"roughness":1})"}});
+    std::array<EntityId, 2> lamps{};
+    for (int i = 0; i < 2; ++i)
+        lamps[static_cast<std::size_t>(i)] = s.add({{"SpotLight", R"({"lumens":4000,"range":10,"inner_angle":{"deg":20},"outer_angle":{"deg":30},"source_radius":0.05})"},
+                                                    {"Transform", std::format(R"({{"position":[{},2.8,0],"rotation":{{"deg":[-90,0,0]}}}})", i == 0 ? -1.6 : 1.6)}});
+    return lamps;
+}
+const render::RenderCamera kUpperWall = look({0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f}, 40);
+constexpr float kRoomEv = 5;
+void as_measured(render::LiveRequest& q) {
+    q.ev100 = kRoomEv;
+    q.settings = {.mode = render::Mode::radiance, .tone_curve = render::ToneCurve::linear, .bloom = 0, .local_exposure = 0};
+}
+std::vector<std::uint8_t> fresh(const std::shared_ptr<const render::RenderScene>& scene, const render::RenderCamera& camera, std::uint32_t frames) {
+    render::LiveRequest like;
+    as_measured(like);
+    return draw(scene, camera, {Buffer::final}, [&](auto& q) { q.width = kWidth; q.height = kHeight; q.frames_before = 256; q.frames = frames; q.ev100 = like.ev100; q.settings = like.settings; }).images[0].bytes;
+}
+double light_in(const std::vector<std::uint8_t>& p) {
+    double sum = 0;
+    for (std::size_t i = 1; i < p.size(); i += 4) {
+        const double v = p[i] / 255.0;
+        sum += v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    }
+    return sum / static_cast<double>(p.size() / 4);
+}
+}  // namespace
+
+TEST_CASE("after a light was switched, a still view comes to rest without the light of before") {
+    Stage s;
+    const auto lamps = room_with_two_lamps(s);
+    const auto both = s.extract();
+    s.patch(lamps[1], "SpotLight", R"({"lumens":0})");
+    const auto one = s.extract();
+    constexpr int kBefore = 200, kAfter = 280;
+    // `trembling`: the camera moves by a hundredth of a millimetre, so that no long average is made. This is how fast the light itself is.
+    const auto switched = [&](const auto& from, const auto& to, bool trembling, int& rested) {
+        Film out;
+        for (int i = 0; i < kBefore + kAfter; ++i) {
+            render::LiveRequest q{.scene = i < kBefore ? from : to, .camera = kUpperWall, .width = kWidth, .height = kHeight, .cut = i == 0, .read_back = true};
+            as_measured(q);
+            if (trembling && i >= kBefore) q.camera.transform.m[12] += i % 2 == 0 ? 1e-5f : 0.0f;
+            out.take(ok(renderer().live(q)));
+            if (rested == 0 && i > kBefore && out.last.settled) rested = i - kBefore + 1;
+        }
+        out.take(ok(renderer().finish_live()));
+        return out;
+    };
+    for (const bool off : {true, false}) {
+        CAPTURE(off);
+        const auto &from = off ? both : one, &to = off ? one : both;
+        const double old = light_in(fresh(from, kUpperWall, 64)), expected = light_in(fresh(to, kUpperWall, 512));
+        int rested = 0, never = 0;
+        const Film still = switched(from, to, false, rested), trembling = switched(from, to, true, never);
+        REQUIRE(rested > 0);
+        CHECK(never == 0);
+        const auto at = [&](const Film& f, int picture) { return light_in(f.pictures[static_cast<std::size_t>(kBefore + picture - 1)]); };
+        const auto reaches = [&](const Film& f) {
+            for (int i = 1; i <= kAfter; ++i)
+                if (std::fabs(at(f, i) - expected) < 0.1 * std::fabs(old - expected)) return i;
+            return kAfter + 1;
+        };
+        const auto percent = [&](const Film& f, int picture) { return (at(f, picture) / expected - 1) * 100; };
+        const int itself = reaches(trembling), picture = reaches(still);
+        MESSAGE("a lamp goes ", std::string(off ? "off" : "on"), ": light ", old, " to ", expected, "; 90 % after ", itself, " frames, in a still picture ", picture, "; off by ", percent(still, 129), " % in picture 129 (the light itself ",
+                percent(trembling, 129), " %) and by ", percent(still, rested), " % in picture ", rested, ", when it is at rest (", percent(trembling, rested), " %)");
+        CHECK(std::fabs(old / expected - 1) > 0.3);
+        CHECK(picture <= itself + 15);
+        CHECK(std::fabs(percent(still, 129) - percent(trembling, 129)) < 2);
+        CHECK(std::fabs(percent(still, rested)) < 1.5);
+    }
+}
+
+TEST_CASE("measure: noise of a still picture" * doctest::skip()) {
+    Stage lamps, day;
+    room_with_two_lamps(lamps);
+    benchmark_outdoors(day);
+    struct Case { const char* name; std::shared_ptr<const render::RenderScene> scene; render::RenderCamera camera; float ev100; render::Mode mode; };
+    for (const Case& c : {Case{"lamps, radiance", lamps.extract(), kUpperWall, kRoomEv, render::Mode::radiance}, Case{"outdoors, radiance", day.extract(), look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45), 14, render::Mode::radiance},
+                          Case{"outdoors, fast", day.extract(), look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45), 14, render::Mode::fast}}) {
+        const auto set = [&](auto& q) { as_measured(q); q.ev100 = c.ev100; q.settings.mode = c.mode; };
+        render::LiveRequest like;
+        set(like);
+        const auto right = draw(c.scene, c.camera, {Buffer::final}, [&](auto& q) { q.width = kWidth; q.height = kHeight; q.frames_before = 256; q.frames = 2048; q.ev100 = like.ev100; q.settings = like.settings; }).images[0].bytes;
+        for (const bool cut : {false, true}) {  // or the camera, which had looked a little to the side, comes to rest
+            const int before = cut ? 0 : 200;
+            auto aside = c.camera;
+            aside.transform.m[12] += 0.05f;
+            const Film f = film(before + 257, [&](int i, auto& q) { set(q); q.scene = c.scene; q.camera = i < before ? aside : c.camera; });
+            std::string text;
+            for (const int n : {4, 16, 64, 128, 256}) {
+                const auto& p = f.pictures[static_cast<std::size_t>(before + n)];
+                double square = 0, fine = 0;
+                std::vector<double> d(std::size_t{kWidth} * kHeight);
+                for (std::size_t i = 0; i < d.size(); ++i) d[i] = int{p[i * 4 + 1]} - int{right[i * 4 + 1]}, square += d[i] * d[i];
+                for (std::size_t i = 1; i < d.size(); ++i) fine += (d[i] - d[i - 1]) * (d[i] - d[i - 1]) / 2;
+                text += std::format("  {}: {:.3f} / {:.3f}", n, std::sqrt(square / static_cast<double>(d.size())), std::sqrt(fine / static_cast<double>(d.size())));
+            }
+            MESSAGE(std::string(c.name), std::string(cut ? ", after a cut" : ", after a move"), ", rms of 255, all / from pixel to pixel, frame", text);
+        }
+    }
+}

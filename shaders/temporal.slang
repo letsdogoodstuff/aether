@@ -6,9 +6,9 @@ struct Params
 {
     Frame frame;
     uint has_history;
-    uint still;      // nothing moved, so every frame counts the same and the picture converges
+    uint still;      // nothing moved, so the picture converges: every frame counts the same, but the newest at least `least`
     float rescale;   // of the history, whose exposure may differ
-    uint pad;
+    float least;
     Texture2D<float4> current;
     Texture2D<float> depth;
     Texture2D<float2> motion;
@@ -63,7 +63,8 @@ void temporal(uint3 id : SV_DispatchThreadID)
     if (params.still != 0)
     {
         float4 before = params.history.Load(int3(pixel, 0));
-        params.target.Store(pixel, float4(lerp(before.rgb * params.rescale, color, 1 / (before.a + 1)), min(before.a + 1, 4096)));
+        float weight = max(1 / (before.a + 1), params.least);
+        params.target.Store(pixel, float4(lerp(before.rgb * params.rescale, color, weight), min(1 / weight, 4096)));
         return;
     }
     // Colours around the pixel bound what the history may be. An edge moves with whatever is nearest.

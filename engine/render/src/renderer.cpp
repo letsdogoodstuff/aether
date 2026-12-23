@@ -35,6 +35,13 @@ constexpr std::uint32_t kAirSide = 32, kAirSlices = 16;     // of air.slang
 constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
 constexpr std::uint32_t kFirstOpennessTurns = 48;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
+// After a change the light in the picture needs some frames to spread (GI, or the estimate of how open places are), and a
+// plain average would keep that for good. So for `spreads` frames the newest counts more: as much as while something
+// moves, then 6 / (n + 6) for the n-th frame that shows the same. Measured in live_test.cpp: after a lamp went off, a picture
+// at rest is 0.6 % too bright instead of 17 %, and its noise is within 6 % of what it was with a plain average of 128.
+struct Rest { std::uint32_t spreads, frames; };  // and after how many frames nothing is drawn any more
+constexpr Rest kRestOfGi{160, 256}, kRestOfOpenness{64, 128}, kRestOfTheOthers{0, 128};
+float least_weight(std::uint32_t n, const Rest& rest) { return n > rest.spreads ? 0.0f : std::min(1.0f / 8, 6.0f / static_cast<float>(n + 6)); }
 // EV100 that metering may choose. Below the light of a dim room (about 70 lux) it follows only in part, so that
 // night looks darker than day: a lamplit street by about a stop, moonlight by two and a half, and starlight is black.
 constexpr float kDarkest = -6, kBrightest = 18, kEvening = 4, kFollowsNight = 0.7f, kLampStops = 3;
@@ -1327,6 +1334,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     const bool new_look = std::exchange(look_changed, false);  // textures arrive after the scene that names them
     const bool still = !anew && same_view && live.scene == request.scene && live.settings == request.settings && !new_look;
     way.still = still;
+    const Rest& rest = way.radiant ? kRestOfGi : way.sees_sky ? kRestOfOpenness : kRestOfTheOthers;
     AETHER_TRY(visible, visible_in(Frustum(clip_from_world(now, now.transform, request.width, request.height))));
 
     const float compensation = request.settings.exposure_compensation;
@@ -1359,7 +1367,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         if (anew) history.to(list, Use::compute_write);  // bound, though not read
         history.to(list, Use::compute_read);
         next.to(list, Use::compute_write);
-        dispatch(list, temporal, blocks::Temporal{.frame = frame, .has_history = anew ? 0u : 1u, .still = still ? 1u : 0u, .rescale = exposure / live.stored_exposure,
+        dispatch(list, temporal, blocks::Temporal{.frame = frame, .has_history = anew ? 0u : 1u, .still = still ? 1u : 0u, .rescale = exposure / live.stored_exposure, .least = still ? least_weight(live.still + 1, rest) : 0.0f,
                                                   .current = targets.sum.read, .depth = targets.depth.read, .motion = targets.motion.read, .surface = targets.surface.read, .history = history.read,
                                                   .clamped = clamped_descriptor, .target = next.write}, gx, gy);
         next.to(list, Use::compute_read);
@@ -1410,7 +1418,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     live.settings = request.settings;
     out.number = live.number++;
     out.still = live.still;
-    out.settled = live.still >= 128 && !loading() && (request.ev100 || !live.measured || std::fabs(*live.measured - *live.ev100) < 0.01f);  // not measured: all is black, and the exposure stays
+    out.settled = live.still >= rest.frames && !loading() && (request.ev100 || !live.measured || std::fabs(*live.measured - *live.ev100) < 0.01f);  // not measured: all is black, and the exposure stays
     return out;
 }
 

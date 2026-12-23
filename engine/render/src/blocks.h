@@ -164,13 +164,12 @@ struct Combine {
 struct Temporal {
     gpu::Frame frame{};
     std::uint32_t has_history = 0, still = 0;
-    float rescale = 1;
-    std::uint32_t pad = 0;
+    float rescale = 1, least = 0;
     Descriptor current{}, depth{}, motion{}, surface{}, history{}, clamped{}, target{};
     std::uint64_t end_padding = 0;
     using Self = Temporal;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(frame), F(has_history), F(still), F(rescale), F(pad), F(current), F(depth), F(motion), F(surface), F(history), F(clamped), F(target)});
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(has_history), F(still), F(rescale), F(least), F(current), F(depth), F(motion), F(surface), F(history), F(clamped), F(target)});
     }
 };
 

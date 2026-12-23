@@ -62,7 +62,8 @@ Play and owned by simulation. Reset discards the running world.
 - The render thread consumes an immutable `RenderScene`. It never touches ECS storage.
 - Imports, shader compiles and pipeline creation run as jobs and are swapped in at a boundary.
 - Simulation uses a fixed step. `sim.step` advances exactly N ticks, independent of rendering, for repeatable tests.
-- When paused and unchanged, the engine stops rendering. `radiance` first runs until its history converges.
+- When paused and unchanged, the engine stops rendering: `fast` after 128 pictures that show the same, `radiance` after 256,
+  because its light needs time to spread. Newer pictures count more at first, so that the light of before does not stay.
 
 ## Render modes
 
@@ -80,6 +81,9 @@ Imported models are drawn at full detail only; their LODs and meshlets are not u
 material, unless the entity or its `MeshRenderer.material` names one for all of it. Textures are uploaded over several
 frames: a window shows the material's constants until they arrive, a capture waits for them. Rays (shadows of masked
 surfaces, GI) read base colour, alpha, surface and emissive textures, but no normal or occlusion maps.
+
+Known limits of ambient occlusion: right beside an object that moves fast (seen at 4 m/s) its contact shadow is slightly
+banded, and while the camera turns it adds flicker (window_room at 20 degrees per second, 1920x1080: 2.3 of 255, without it 1.4).
 
 The engine never changes mode by itself. If radiance is unsupported, the request fails with `capability_missing`.
 Each capture stores mode, resolutions, settings hash and accumulated frame count.
