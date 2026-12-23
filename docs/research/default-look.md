@@ -210,6 +210,47 @@ the grey was a real error, since corrected (shaders/atmosphere.slang). Do not ch
 **Why it still looks plain.** A sky without clouds has no detail. And a tinted sun tints the sky: the village's #fff1de took 27 % of its blue
 and made it grey, although the air reddens sunlight by itself. Suns are white; `scene.validate` gives a hint about others.
 
+## 6.4 Plan for clouds and environment maps (nothing built yet)
+
+In this order, each a patch of its own with a setting to switch it off. Costs are for 1920 x 1080 internal and output on the M4.
+
+**1. A thin, high cloud layer.** Cirrus and small, high clouds in one sheet about 8 km up, which follows the curve of the earth to the
+horizon, sunlit, drifting slowly. This is also how the makers of Horizon draw their high clouds: scrolling textures above the
+volumetric ones [NUBIS].
+
+- Shape: tiling noise, made once at the start, read at two scales that drift apart; `cover`, `height`, `wind`, `optical_depth`.
+- Light: the sun through the sheet with a forward-peaked phase function, plus the light of the sky. Air in front of it comes from the
+  tables that exist, so that it fades and turns bluish at the horizon by itself.
+- Everything has to see the same clouds: background, reflections, sky light, sunlight on the ground. The panorama of the sky
+  cannot hold them, because it is the same on both sides of the sun, so they need a map of their own (512 x 512 over the upper
+  half, 2 MB), of which a small part is renewed in each frame. Only the background reads the noise at full sharpness.
+- Shadows: large and soft, one read of the sheet where the sun's ray crosses it. A first version may leave them out and say so.
+- Cost: 0.1 to 0.2 ms [E]: four texture reads in the pixels that show sky, one in lit pixels, and the map's share.
+- Tests: `cover` 0 is today's picture byte for byte; light on the ground from sun and sky together changes as the sheet's
+  transmittance says, within 3 %; nothing shimmers when it drifts; captures hold the clouds still, so averaging stays sharp.
+
+**2. Environment maps.** `SkyLight.map` names an imported .hdr or .exr file; `intensity` and a rotation apply to it.
+
+- It takes the place of the panorama, and everything behind that works as it does now: background, reflections by roughness, harmonics,
+  sky for rays.
+- The sun in such a picture is the hard part: a few pixels hold most of the light, which makes traced light noisy and shadows
+  wrong. On import, take it out, put its direction and lux into a DirectionalLight that the user sees, and keep the sum of both the same.
+- Cost: nothing in a frame [E: one read in place of another]; once at loading about what the sky costs now when the sun moves, 2.5 to
+  3.7 ms [M]. 2048 x 1024 in rgb9e5 is 8 MB.
+- Tests: a constant map passes the white furnace; light from a known map against its integral; sun plus the rest equals the original within 1 %.
+
+**3. Volumetric clouds.** Thick cumulus, seen from below, lit through.
+
+- Published costs: Frostbite 1.60 ms at 1080p and 0.91 ms at 720p on Xbox One, worst case, 3/5 of the screen covered, half resolution,
+  16 samples [FROST]. Horizon: about 20 ms as first written, about 2 ms and 20 MB on PlayStation 4 after updating one pixel in 16 per
+  frame and carrying the others over [NUBIS].
+- Here: 0.5 to 1.5 ms [E, from the ratio of the machines' arithmetic; not reliable]. A spike has to measure it before any promise. It should
+  stop if it needs more than 1 ms.
+- Risks: ghosts and blur from carrying pixels over, at roofs and trees against the sky; shadows, light of the sky and air have to
+  follow the clouds (both sources do that with extra maps); one more thing that changes traced light over time.
+
+**Suggestion:** build 1, then 2. Decide about 3 after its spike. Put layer 1 into the default scene only if the picture is better with it.
+
 ## 7. Sources
 
 E = https://dev.epicgames.com/documentation/en-us/unreal-engine
@@ -230,6 +271,8 @@ E = https://dev.epicgames.com/documentation/en-us/unreal-engine
 - [CIE] ISO 15469:2004 / CIE S 011, relative luminance of 15 skies; its parameters as in https://colour.readthedocs.io/en/latest/generated/colour.phenomena.SkyType_CIE2003.html
 - [BRU] Bruneton, A Qualitative and Quantitative Evaluation of 8 Clear Sky Models, 2017: https://arxiv.org/abs/1612.04336
 - [HW] Hosek and Wilkie, An Analytic Model for Full Spectral Sky-Dome Radiance, 2012: https://cgg.mff.cuni.cz/projects/SkylightModelling/
+- [NUBIS] Schneider, The Real-time Volumetric Cloudscapes of Horizon Zero Dawn, SIGGRAPH 2015: https://www.advances.realtimerendering.com/s2015/The%20Real-time%20Volumetric%20Cloudscapes%20of%20Horizon%20-%20Zero%20Dawn%20-%20ARTR.pdf
+- [FROST] Hillaire, Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite, SIGGRAPH 2016, table 4: https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/s2016_pbs_frostbite_sky_clouds.pdf
 - [ALGO] https://store.algosyntax.com/blog/get-rid-of-the-unreal-look/
 - [WOLD] https://worldofleveldesign.com/categories/ue5/recreate-map-template-disable-auto-exposure.php
 - [80LV] https://80.lv/articles/breakdown-the-science-of-lighting
