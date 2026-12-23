@@ -193,7 +193,8 @@ struct PassRecord {
 struct Feedback {
     std::mutex mutex;
     std::condition_variable changed;
-    std::array<std::uint64_t, 2> reported{};
+    std::array<std::uint64_t, 2> reported{};          // per queue: these and all before them are over
+    std::array<std::set<std::uint64_t>, 2> early{};  // reported out of turn
     std::map<std::pair<int, std::uint64_t>, std::string> errors;
 };
 
@@ -312,7 +313,8 @@ public:
     bool use(const std::shared_ptr<Texture>& texture, std::string_view command, Use use, std::uint32_t mip = 0,
              std::uint32_t count = kAllMips);
 
-    id<MTL4ComputeCommandEncoder> compute(std::string_view command);  // null (and an error) inside a rendering
+    // Null (and an error) inside a rendering. `stage` is where the command runs, 0 if that is not sure.
+    id<MTL4ComputeCommandEncoder> compute(std::string_view command, MTLStages stage);
     id<MTL4ComputeCommandEncoder> accel_encoder(std::string_view command);  // the same, for building structures
     void add_barrier(MTLStages from, MTLStages to, bool alias = false);
     void flush_barrier(id<MTL4CommandEncoder> encoder, MTLStages own_stages);
@@ -368,6 +370,11 @@ public:
     Format target_depth = Format::undefined;
     bool target_depth_read_only = false;
     std::uint32_t target_width = 0, target_height = 0;
+    // Metal's barriers do not chain: waiting for a stage without commands is waiting for nothing, though that stage itself
+    // was made to wait. So this keeps, for each of kStageGroups, what it waits for since its last command, and a barrier
+    // from it passes that on. At the start of a list this is everything, as nobody knows how the list before will end.
+    std::array<MTLStages, 5> owed{MTLStageAll, MTLStageAll, MTLStageAll, MTLStageAll, MTLStageAll};
+    void worked(MTLStages stages);  // after a command that surely runs in these stages
 
     std::unordered_map<std::shared_ptr<Texture>, UseTracker> texture_uses;
     // Applied on submit.

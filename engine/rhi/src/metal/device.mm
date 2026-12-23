@@ -117,9 +117,10 @@ Result<void> DeviceState::init(const DeviceDesc& d) {
 
 DeviceState::~DeviceState() {
     @autoreleasepool {
-        for (const Queue& queue : queues)
-            if (queue.event != nil && queue.submitted > 0)
-                [queue.event waitUntilSignaledValue:queue.submitted timeoutMS:10000];
+        // Until Metal has reported the last one: before that it still uses the command allocators.
+        std::unique_lock lock(feedback->mutex);
+        feedback->changed.wait_for(lock, std::chrono::seconds(10), [&] { return feedback->reported[0] >= queues[0].submitted && feedback->reported[1] >= queues[1].submitted; });
+        lock.unlock();
         pending.clear();
         retired.clear();
         recorders.clear();
@@ -251,7 +252,12 @@ void DeviceState::collect() {
     bool released = false;
     @autoreleasepool {
         const std::lock_guard lock(lifetime_mutex);
-        std::array<std::uint64_t, 2> done{queues[0].event.signaledValue, queues[1].event.signaledValue};
+        // The event is signalled before Metal is through with a submission; recycling its allocator then crashes later.
+        std::array<std::uint64_t, 2> done;
+        {
+            const std::lock_guard guard(feedback->mutex);
+            done = feedback->reported;
+        }
         for (auto it = pending.begin(); it != pending.end();) {
             const auto queue = static_cast<std::size_t>(it->submission.queue);
             if (it->submission.value > done[queue]) {
@@ -400,7 +406,9 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
           const std::lock_guard guard(feedback->mutex);
           if (result.error != nil) feedback->errors[{queue_index, value}] = result.error.localizedDescription.UTF8String;
           auto& reported = feedback->reported[static_cast<std::size_t>(queue_index)];
-          reported = std::max(reported, value);
+          auto& early = feedback->early[static_cast<std::size_t>(queue_index)];
+          early.insert(value);
+          while (early.erase(reported + 1) != 0) ++reported;
           feedback->changed.notify_all();
         }];
         const id<MTL4CommandBuffer> buffer = commands.recorder->buffer;
@@ -420,7 +428,8 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
 }
 
 bool Device::finished(Submission submission) const {
-    return state_->queues[static_cast<std::size_t>(submission.queue)].event.signaledValue >= submission.value;
+    const std::lock_guard lock(state_->feedback->mutex);
+    return state_->feedback->reported[static_cast<std::size_t>(submission.queue)] >= submission.value;
 }
 
 Result<void> Device::wait(Submission submission, std::chrono::milliseconds timeout) {

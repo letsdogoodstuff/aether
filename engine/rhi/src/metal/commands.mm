@@ -11,6 +11,7 @@ namespace {
 constexpr MTLStages kComputeStages = MTLStageDispatch | MTLStageBlit | MTLStageAccelerationStructure;
 constexpr MTLStages kGeometryStages = MTLStageVertex | MTLStageObject | MTLStageMesh;
 constexpr MTLStages kRenderStages = kGeometryStages | MTLStageFragment | MTLStageTile;
+constexpr std::array<MTLStages, 5> kStageGroups{kGeometryStages, MTLStageFragment | MTLStageTile, MTLStageDispatch, MTLStageBlit, MTLStageAccelerationStructure};
 constexpr std::uint32_t kMaxGroups = 65535;  // per dimension, a D3D12 limit
 constexpr std::uint64_t kMaxMeshGroups = 1u << 22;  // in total, a D3D12 limit
 constexpr std::uint64_t kBlockAlignment = 256;
@@ -133,6 +134,11 @@ void CommandState::add_barrier(MTLStages from, MTLStages to, bool alias) {
 // separate barrier for each pair that crosses this point.
 void CommandState::flush_barrier(id<MTL4CommandEncoder> encoder, MTLStages own) {
     if (barrier_from == 0) return;
+    const MTLStages direct = barrier_from;
+    for (std::size_t i = 0; i < owed.size(); ++i)
+        if ((direct & kStageGroups[i]) != 0) barrier_from |= owed[i];
+    for (std::size_t i = 0; i < owed.size(); ++i)
+        if ((barrier_to & kStageGroups[i]) != 0) owed[i] |= barrier_from;
     const MTL4VisibilityOptions visibility = MTL4VisibilityOptionDevice | (barrier_alias ? MTL4VisibilityOptionResourceAlias : MTL4VisibilityOptionNone);
     if (encoder_used && (barrier_from & own) != 0 && (barrier_to & own) != 0)
         [encoder barrierAfterEncoderStages:barrier_from & own beforeEncoderStages:barrier_to & own visibilityOptions:visibility];
@@ -140,6 +146,11 @@ void CommandState::flush_barrier(id<MTL4CommandEncoder> encoder, MTLStages own) 
     [encoder barrierAfterStages:barrier_from beforeQueueStages:barrier_to visibilityOptions:visibility];
     barrier_from = barrier_to = 0;
     barrier_alias = false;
+}
+
+void CommandState::worked(MTLStages stages) {
+    for (std::size_t i = 0; i < owed.size(); ++i)
+        if ((stages & kStageGroups[i]) != 0) owed[i] = 0;
 }
 
 void CommandState::close_encoder() {
@@ -152,10 +163,10 @@ void CommandState::close_encoder() {
 
 id<MTL4ComputeCommandEncoder> CommandState::accel_encoder(std::string_view command) {
     accel_work = true;
-    return compute(command);
+    return compute(command, MTLStageAccelerationStructure);
 }
 
-id<MTL4ComputeCommandEncoder> CommandState::compute(std::string_view command) {
+id<MTL4ComputeCommandEncoder> CommandState::compute(std::string_view command, MTLStages stage) {
     if (rendering) {
         error(ErrorCode::conflict, command, "not allowed inside a rendering");
         return nil;
@@ -167,6 +178,7 @@ id<MTL4ComputeCommandEncoder> CommandState::compute(std::string_view command) {
         [compute_encoder setArgumentTable:recorder->table];
     }
     flush_barrier(compute_encoder, kComputeStages);
+    worked(stage);
     start_passes();
     encoder_used = true;
     return compute_encoder;
@@ -213,7 +225,7 @@ bool CommandState::finish() {
     if (rendering) error(ErrorCode::conflict, "submit", "a rendering was not ended");
     if (!open_passes.empty()) error(ErrorCode::conflict, "submit", std::format("pass '{}' was not ended", passes[open_passes.back()].name));
     rendering = false;
-    if (errors.empty() && barrier_from != 0) compute("submit");
+    if (errors.empty() && barrier_from != 0) compute("submit", 0);
     close_encoder();
     [recorder->buffer endCommandBuffer];
     finished = true;
@@ -387,10 +399,10 @@ void CommandList::end_pass() {
             // A timestamp does not wait for the acceleration structure stage, not even behind a barrier in its encoder.
             s.close_encoder();
             s.add_barrier(MTLStageAll, kComputeStages);
-            if (s.compute("end_pass") == nil || !s.wait_here()) return;
+            if (s.compute("end_pass", 0) == nil || !s.wait_here()) return;
             s.accel_work = false;
         } else if (s.compute_encoder == nil && s.render_encoder == nil) {
-            s.compute("end_pass");
+            s.compute("end_pass", 0);
         }
         s.passes[index].ended = s.timestamp(index * 2 + 1);
         if (s.passes[index].ended) s.last_ended = static_cast<int>(index);
@@ -512,7 +524,7 @@ void CommandList::dispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z) {
         CommandState& s = *state_;
         if (!s.prepare_dispatch("dispatch") || x == 0 || y == 0 || z == 0) return;
         if (std::max({x, y, z}) > kMaxGroups) return s.error(ErrorCode::limit_exceeded, "dispatch", std::format("{}x{}x{} groups, at most {} per dimension", x, y, z, kMaxGroups));
-        const id<MTL4ComputeCommandEncoder> encoder = s.compute("dispatch");
+        const id<MTL4ComputeCommandEncoder> encoder = s.compute("dispatch", MTLStageDispatch);
         if (encoder == nil) return;
         [encoder setComputePipelineState:s.pipeline->compute];
         [encoder dispatchThreadgroups:MTLSizeMake(x, y, z) threadsPerThreadgroup:s.pipeline->group_size];
@@ -524,7 +536,7 @@ void CommandList::dispatch_indirect(BufferHandle args, std::uint64_t offset) {
         CommandState& s = *state_;
         const auto buffer = s.buffer(args, "dispatch_indirect", offset, sizeof(DispatchArgs));
         if (!buffer || !s.prepare_dispatch("dispatch_indirect")) return;
-        const id<MTL4ComputeCommandEncoder> encoder = s.compute("dispatch_indirect");
+        const id<MTL4ComputeCommandEncoder> encoder = s.compute("dispatch_indirect", 0);  // there may be no groups
         if (encoder == nil) return;
         [encoder setComputePipelineState:s.pipeline->compute];
         [encoder dispatchThreadgroupsWithIndirectBuffer:buffer->metal.gpuAddress + offset threadsPerThreadgroup:s.pipeline->group_size];
@@ -676,6 +688,7 @@ std::optional<Indices> indices(CommandState& s, std::string_view command) {
 void CommandList::draw(const DrawArgs& a) {
     CommandState& s = *state_;
     if (!s.prepare_draw("draw", false) || a.vertex_count == 0 || a.instance_count == 0) return;
+    s.worked(kRenderStages);
     [s.render_encoder drawPrimitives:primitive(*s.pipeline) vertexStart:a.first_vertex vertexCount:a.vertex_count
                        instanceCount:a.instance_count baseInstance:a.first_instance];
 }
@@ -687,6 +700,7 @@ void CommandList::draw_indexed(const DrawIndexedArgs& a) {
     if (!i) return;
     const std::uint64_t offset = a.first_index * i->size;
     if (offset + a.index_count * i->size > i->length) return s.error(ErrorCode::invalid_value, "draw_indexed", "indices outside the index buffer");
+    s.worked(kRenderStages);
     [s.render_encoder drawIndexedPrimitives:primitive(*s.pipeline) indexCount:a.index_count indexType:i->type indexBuffer:i->address + offset
                           indexBufferLength:i->length - offset instanceCount:a.instance_count baseVertex:a.vertex_offset baseInstance:a.first_instance];
 }
@@ -696,6 +710,7 @@ void CommandList::draw_mesh(std::uint32_t x, std::uint32_t y, std::uint32_t z) {
     if (!s.prepare_draw("draw_mesh", true) || x == 0 || y == 0 || z == 0) return;
     if (std::max({x, y, z}) > kMaxGroups || std::uint64_t{x} * y * z > kMaxMeshGroups)
         return s.error(ErrorCode::limit_exceeded, "draw_mesh", std::format("{}x{}x{} groups, at most {} per dimension and {} in total", x, y, z, kMaxGroups, kMaxMeshGroups));
+    s.worked(kRenderStages);
     [s.render_encoder drawMeshThreadgroups:MTLSizeMake(x, y, z) threadsPerObjectThreadgroup:s.pipeline->object_group_size threadsPerMeshThreadgroup:s.pipeline->group_size];
 }
 
@@ -733,7 +748,7 @@ void CommandList::copy_buffer(BufferHandle from, std::uint64_t from_offset, Buff
         CommandState& s = *state_;
         const auto source = s.buffer(from, "copy_buffer", from_offset, size), target = s.buffer(to, "copy_buffer", to_offset, size);
         if (!source || !target || size == 0) return;
-        [s.compute("copy_buffer") copyFromBuffer:source->metal sourceOffset:from_offset toBuffer:target->metal destinationOffset:to_offset size:size];
+        [s.compute("copy_buffer", MTLStageBlit) copyFromBuffer:source->metal sourceOffset:from_offset toBuffer:target->metal destinationOffset:to_offset size:size];
     }
 }
 
@@ -742,7 +757,7 @@ void CommandList::fill_buffer(BufferHandle handle, std::uint64_t offset, std::ui
         CommandState& s = *state_;
         const auto buffer = s.buffer(handle, "fill_buffer", offset, size);
         if (!buffer || size == 0) return;
-        [s.compute("fill_buffer") fillBuffer:buffer->metal range:NSMakeRange(offset, size) value:value];
+        [s.compute("fill_buffer", MTLStageBlit) fillBuffer:buffer->metal range:NSMakeRange(offset, size) value:value];
     }
 }
 
@@ -754,7 +769,7 @@ void CommandList::update_buffer(BufferHandle to, std::uint64_t offset, std::span
         const BumpAllocator::Slice slice = s.upload(data.size(), "update_buffer");
         if (!slice.buffer) return;
         std::memcpy(slice.data(), data.data(), data.size());
-        [s.compute("update_buffer") copyFromBuffer:slice.buffer->metal sourceOffset:slice.offset toBuffer:buffer->metal destinationOffset:offset size:data.size()];
+        [s.compute("update_buffer", MTLStageBlit) copyFromBuffer:slice.buffer->metal sourceOffset:slice.offset toBuffer:buffer->metal destinationOffset:offset size:data.size()];
     }
 }
 
@@ -789,7 +804,7 @@ void CommandList::upload_texture(TextureHandle to, std::uint32_t mip, std::uint3
         const BumpAllocator::Slice staging = s.upload(data.size(), command);
         if (!staging.buffer) return;
         std::memcpy(staging.data(), data.data(), data.size());
-        [s.compute(command) copyFromBuffer:staging.buffer->metal sourceOffset:staging.offset sourceBytesPerRow:row sourceBytesPerImage:0 sourceSize:r->size
+        [s.compute(command, MTLStageBlit) copyFromBuffer:staging.buffer->metal sourceOffset:staging.offset sourceBytesPerRow:row sourceBytesPerImage:0 sourceSize:r->size
                                  toTexture:texture->metal destinationSlice:r->slice destinationLevel:mip destinationOrigin:r->origin];
     }
 }
@@ -803,7 +818,7 @@ void CommandList::copy_texture(TextureHandle from, TextureHandle to) {
         if (a.kind != b.kind || a.format != b.format || a.width != b.width || a.height != b.height || a.depth_or_layers != b.depth_or_layers || a.mips != b.mips)
             return s.error(ErrorCode::invalid_value, "copy_texture", std::format("'{}' and '{}' differ in size or format", a.label, b.label));
         if (!s.use(source, "copy_texture", Use::copy_read) || !s.use(target, "copy_texture", Use::copy_write)) return;
-        [s.compute("copy_texture") copyFromTexture:source->metal toTexture:target->metal];
+        [s.compute("copy_texture", MTLStageBlit) copyFromTexture:source->metal toTexture:target->metal];
     }
 }
 
@@ -819,7 +834,7 @@ void CommandList::copy_texture_to_buffer(TextureHandle from, std::uint32_t mip, 
         const auto buffer = s.buffer(to, command, offset, std::uint64_t{pitch} * r->size.height);
         if (!buffer) return;
         if (offset % 512 != 0) return s.error(ErrorCode::invalid_value, command, "the buffer offset must be a multiple of 512");  // a D3D12 rule
-        [s.compute(command) copyFromTexture:texture->metal sourceSlice:r->slice sourceLevel:mip sourceOrigin:r->origin sourceSize:r->size toBuffer:buffer->metal
+        [s.compute(command, MTLStageBlit) copyFromTexture:texture->metal sourceSlice:r->slice sourceLevel:mip sourceOrigin:r->origin sourceSize:r->size toBuffer:buffer->metal
                           destinationOffset:offset destinationBytesPerRow:pitch destinationBytesPerImage:0];
     }
 }
@@ -935,7 +950,7 @@ void CommandList::upscale(UpscalerHandle handle, const UpscaleInputs& in) {
         // MetalFX encodes its own passes. Its fence is the documented way to order them (the validation layer rejects a
         // scaler without one), and the barriers extend that order to everything before and after.
         s.add_barrier(MTLStageAll, MTLStageAll);
-        const id<MTL4ComputeCommandEncoder> before = s.compute(command);
+        const id<MTL4ComputeCommandEncoder> before = s.compute(command, 0);
         if (before == nil) return;
         if (!s.wait_here()) return;
         [before updateFence:upscaler->fence afterEncoderStages:kComputeStages];
@@ -957,7 +972,7 @@ void CommandList::upscale(UpscalerHandle handle, const UpscaleInputs& in) {
         scaler.fence = upscaler->fence;
         [scaler encodeToCommandBuffer:s.recorder->buffer];
         s.add_barrier(MTLStageAll, MTLStageAll);
-        const id<MTL4ComputeCommandEncoder> after = s.compute(command);
+        const id<MTL4ComputeCommandEncoder> after = s.compute(command, 0);
         [after waitForFence:upscaler->fence beforeEncoderStages:kComputeStages];
         if (!s.wait_here()) return;
         s.add_barrier(MTLStageAll, MTLStageAll);
