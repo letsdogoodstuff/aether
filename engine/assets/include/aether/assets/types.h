@@ -169,6 +169,27 @@ struct MaterialData {
     TextureRef occlusion_texture;           // R
     float normal_scale = 1;
     float occlusion_strength = 1;
+
+    // KHR_materials_ior, _specular, _clearcoat, _transmission and _volume, with the extensions' defaults.
+    // Imported and kept; not drawn yet (docs/architecture/assets.md).
+    float ior = 1.5f;
+    float specular = 1;
+    Vec3 specular_color{1, 1, 1};  // may exceed 1
+    TextureRef specular_texture;        // A: scales specular
+    TextureRef specular_color_texture;  // RGB, sRGB: scales specular_color
+    float clearcoat = 0;
+    float clearcoat_roughness = 0;
+    TextureRef clearcoat_texture;            // R
+    TextureRef clearcoat_roughness_texture;  // G
+    TextureRef clearcoat_normal_texture;
+    float clearcoat_normal_scale = 1;
+    float transmission = 0;
+    TextureRef transmission_texture;  // R
+    float thickness = 0;              // of the volume, in the mesh's units; 0 is a thin surface
+    TextureRef thickness_texture;     // G
+    float attenuation_distance = 0;   // metres; 0 is no attenuation (glTF's infinity)
+    Vec3 attenuation_color{1, 1, 1};
+
     AlphaMode alpha_mode = AlphaMode::opaque;
     float alpha_cutoff = 0.5f;
     bool double_sided = false;
@@ -176,6 +197,15 @@ struct MaterialData {
     HitMaterial hit{};
     friend bool operator==(const MaterialData&, const MaterialData&) = default;
 };
+
+// Every texture reference of a material, for code that must not miss one.
+template <class Material>
+auto texture_refs(Material& m) {
+    return std::array{&m.base_color_texture,     &m.metallic_roughness_texture,  &m.normal_texture,
+                      &m.emissive_texture,       &m.occlusion_texture,           &m.specular_texture,
+                      &m.specular_color_texture, &m.clearcoat_texture,           &m.clearcoat_roughness_texture,
+                      &m.clearcoat_normal_texture, &m.transmission_texture,      &m.thickness_texture};
+}
 
 struct Node {
     std::string name;

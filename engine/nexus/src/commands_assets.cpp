@@ -203,6 +203,47 @@ Result<Reply> asset_search(Call& call) {
     return reply;
 }
 
+// A material's values, with each texture it uses as the asset it is and how this material samples it.
+Json material_json(const AssetDatabase& db, const AssetInfo& info, const assets::Model& model, const assets::MaterialData& m) {
+    const auto color = [](const Vec3& v) { return Json(Json::Array{v.x, v.y, v.z}); };
+    const auto pair = [](const auto& v) { return Json(Json::Array{v.x, v.y}); };
+    constexpr std::string_view alpha[] = {"opaque", "mask", "blend"};
+    constexpr std::string_view wraps[] = {"repeat", "clamp", "mirror"};
+    Json out = Json::make_object();
+    out.set("base_color", color(m.base_color)).set("opacity", m.opacity).set("metallic", m.metallic).set("roughness", m.roughness);
+    out.set("emissive_color", color(m.emissive_color)).set("emissive_nits", m.emissive_nits);
+    out.set("normal_scale", m.normal_scale).set("occlusion_strength", m.occlusion_strength);
+    out.set("alpha_mode", alpha[static_cast<std::size_t>(m.alpha_mode)]).set("alpha_cutoff", m.alpha_cutoff);
+    out.set("double_sided", m.double_sided).set("unlit", m.unlit).set("ior", m.ior);
+    out.set("specular", m.specular).set("specular_color", color(m.specular_color));
+    out.set("clearcoat", m.clearcoat).set("clearcoat_roughness", m.clearcoat_roughness);
+    out.set("clearcoat_normal_scale", m.clearcoat_normal_scale).set("transmission", m.transmission);
+    out.set("thickness", m.thickness).set("attenuation_distance", m.attenuation_distance);
+    out.set("attenuation_color", color(m.attenuation_color));
+    constexpr std::string_view slots[] = {"base_color", "metallic_roughness", "normal", "emissive", "occlusion", "specular",
+                                          "specular_color", "clearcoat", "clearcoat_roughness", "clearcoat_normal",
+                                          "transmission", "thickness"};
+    Json textures = Json::make_object();
+    const auto refs = assets::texture_refs(m);
+    static_assert(std::size(slots) == std::tuple_size_v<decltype(refs)>);
+    for (std::size_t i = 0; i < refs.size(); ++i) {
+        const assets::TextureRef& r = *refs[i];
+        if (r.texture < 0 || static_cast<std::size_t>(r.texture) >= model.textures.size()) continue;
+        const assets::TextureData& t = model.textures[static_cast<std::size_t>(r.texture)];
+        Json entry = Json::make_object();
+        for (const std::string& dependency : info.dependencies) {
+            const auto handle = db.find(dependency);
+            if (handle && db.index_of(*handle) == static_cast<std::uint32_t>(r.texture)) entry.set("ref", dependency);
+        }
+        entry.set("uv_set", r.uv_set).set("offset", pair(r.offset)).set("scale", pair(r.scale)).set("rotation", r.rotation);
+        entry.set("wrap_u", wraps[static_cast<std::size_t>(t.wrap_u)]).set("wrap_v", wraps[static_cast<std::size_t>(t.wrap_v)]);
+        entry.set("nearest", t.nearest);
+        textures.set(std::string(slots[i]), std::move(entry));
+    }
+    out.set("textures", std::move(textures));
+    return out;
+}
+
 Result<Reply> asset_inspect(Call& call) {
     auto found = requested_asset(call);
     if (!found) return fail(std::move(found.error()));
@@ -220,6 +261,9 @@ Result<Reply> asset_inspect(Call& call) {
                                                       {"height", t.mips.empty() ? 0 : t.mips[0].height},
                                                       {"mips", t.mips.size()},
                                                       {"srgb", t.srgb}}));
+    }
+    if (model && index && info.type == assets::AssetType::material && *index < model->materials.size()) {
+        reply.result.set("material", material_json(*db, info, *model, model->materials[*index]));
     }
     return reply;
 }
@@ -429,9 +473,11 @@ void register_asset_commands(Registry& registry) {
                   .args = object({{"asset", asset, true}}),
                   .result = object({{"id", string("")}, {"ref", string("")}, {"status", string("pending, ready, failed, stale or removed")},
                                     {"importing", boolean("An import is queued or running")},
-                                    {"encoding", boolean("Textures are still uncompressed; it is usable meanwhile")},
+                                    {"encoding", boolean("Textures are not final (uncompressed, or a reduced preview); it is usable meanwhile")},
                                     {"version", integer("Raised by every change of content")}, {"triangles", integer("")},
-                                    {"memory_bytes", integer("")}, {"warnings", array(map(""), "")}, {"error", map("Of a failed import")}}),
+                                    {"memory_bytes", integer("")}, {"warnings", array(map(""), "")}, {"error", map("Of a failed import")},
+                                    {"texture", map("Of a texture: format, size, mips")},
+                                    {"material", map("Of a material: its values and, under textures, ref, uv_set, transform and wrap of each")}}),
                   .handler = &asset_inspect});
     registry.add({.name = "assets.dependencies",
                   .doc = "What an asset is made of (files, meshes, materials, textures) and which entities reference it.",

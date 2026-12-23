@@ -250,9 +250,9 @@ TEST_CASE("the ray-triangle budget is reported, and many imports run together") 
 
 namespace {
 
-std::string textured(std::uint8_t shade) {
+std::string textured(std::uint8_t shade, int size = 64) {
     Gltf g;
-    const std::string image = test::png(64, 64, std::vector<std::uint8_t>(64 * 64 * 4, shade));
+    const std::string image = test::png(size, size, std::vector<std::uint8_t>(static_cast<std::size_t>(size) * static_cast<std::size_t>(size) * 4, shade));
     Json ref = Json::make_object();
     ref.set("uri", "data:image/png;base64," + test::base64(image));
     g.add("images", ref);
@@ -442,13 +442,16 @@ TEST_CASE("the cache is evicted least recently used first, and deleted sources a
     CHECK(ok(db->import_now("m0.glb")) != m0);  // handles are not reused
 }
 
-TEST_CASE("past the uncompressed limit a model arrives compressed, with the same content") {
+TEST_CASE("past the uncompressed limit a model is a reduced preview until the encoder gets to it") {
     test::TempDir dir;
     dir.write("a.glb", textured(10));
-    dir.write("b.glb", textured(200));
+    dir.write("b.glb", textured(200, 1024));
     JobSystem jobs{1};
     const auto open = [&](std::size_t limit) {
         return ok(AssetDatabase::open({.root = dir.path, .cache_dir = {}, .max_uncompressed_bytes = limit}, jobs));
+    };
+    const auto warned = [](const AssetInfo& info) {
+        return std::ranges::any_of(info.warnings, [](const Warning& w) { return w.code == "texture_preview"; });
     };
     // What the usual way gives for b in the end.
     auto usual = open(std::size_t{1} << 30);
@@ -457,14 +460,43 @@ TEST_CASE("past the uncompressed limit a model arrives compressed, with the same
     usual->apply_completed();
 
     auto tight = open(1);
-    Gate gate(jobs);
-    // a is alone and kept as RGBA8; while it waits for the encoder, b does not fit.
-    const AssetHandle a = ok(tight->import_now("a.glb"));
-    const AssetHandle b = ok(tight->import_now("b.glb"));
-    CHECK(tight->model(a)->textures[0].format == TextureFormat::rgba8);
-    CHECK(tight->info(a)->encoding);
-    CHECK_FALSE(tight->info(b)->encoding);
-    CHECK(tight->model(b)->textures == usual->model(expected)->textures);
-    gate.release();
-    tight->wait_idle();
+    {
+        Gate gate(jobs);
+        // a is alone and kept as RGBA8; while it waits for the encoder, b does not fit.
+        const AssetHandle a = ok(tight->import_now("a.glb"));
+        const AssetHandle b = ok(tight->import_now("b.glb"));
+        CHECK(tight->model(a)->textures[0].mips[0].width == 64);
+        CHECK(tight->model(b)->textures[0].mips[0].width == 512);
+        CHECK(tight->model(b)->textures[0].format == TextureFormat::rgba8);
+        CHECK(tight->info(b)->encoding);
+        CHECK(warned(*tight->info(b)));
+        CHECK_FALSE(warned(*tight->info(a)));
+        gate.release();
+        tight->wait_idle();
+        CHECK(tight->apply_completed().size() == 2);
+        CHECK(tight->model(b)->textures == usual->model(expected)->textures);
+        CHECK(tight->info(b)->version == 2);
+        CHECK_FALSE(tight->info(b)->encoding);
+        CHECK_FALSE(warned(*tight->info(b)));
+    }
+    // A source that changed after its preview is not finished from the new file; the next poll takes it.
+    {
+        auto again = open(1);
+        Gate gate(jobs);
+        ok(again->import_now("a.glb"));
+        const AssetHandle b = ok(again->import_now("b.glb"));
+        dir.write("b.glb", textured(90, 1024));
+        gate.release();
+        again->wait_idle();
+        CHECK(again->apply_completed().size() == 1);
+        CHECK(again->model(b)->textures[0].mips[0].width == 512);
+        CHECK(again->encoding() == 0);
+        again->poll_files();
+        again->poll_files();
+        again->wait_idle();
+        again->apply_completed();
+        again->wait_idle();
+        again->apply_completed();
+        CHECK(again->model(b)->textures[0].mips[0].width == 1024);
+    }
 }

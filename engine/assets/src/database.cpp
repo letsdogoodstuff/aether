@@ -68,6 +68,7 @@ struct Done {
     bool final_form = false;  // nothing left to encode
     bool encode_result = false;
     std::size_t held = 0;  // of the backlog, until the encoder is done with the model
+    bool preview = false;  // the textures are reduced: the encoder has to import the source again
 };
 
 // Removes the least recently used cooked files until at most `limit` bytes remain (0: no limit).
@@ -147,9 +148,7 @@ std::vector<Item> describe(const Model& model) {
         one.materials.push_back(m);
         one.materials[0].name.clear();
         std::string textures;
-        for (TextureRef* ref : {&one.materials[0].base_color_texture, &one.materials[0].metallic_roughness_texture,
-                                &one.materials[0].normal_texture, &one.materials[0].emissive_texture,
-                                &one.materials[0].occlusion_texture}) {
+        for (TextureRef* ref : texture_refs(one.materials[0])) {
             if (ref->texture >= 0) {
                 const auto t = static_cast<std::size_t>(ref->texture);
                 textures += model.textures[t].content_hash;
@@ -201,6 +200,8 @@ struct Request {
     // The RGBA8 bytes held for the encoder, shared by all imports of a database.
     std::atomic<std::size_t>* backlog = nullptr;
     std::size_t backlog_limit = 0;
+    // The key of what is published in final form, if anything: the same content again needs no encode.
+    std::string published{};
 };
 
 
@@ -232,7 +233,7 @@ Done run_import(const Request& r, JobSystem& jobs) {
         done.stamps[dependency] = s;
     }
     std::optional<Model> model;
-    bool compressed_now = false;  // import_source left nothing for the encoder
+    bool preview = false;  // import_source reduced the textures; the full ones are a second import
     if (!bundle) {
         done.errors = std::move(bundle.error());
     } else {
@@ -261,7 +262,7 @@ Done run_import(const Request& r, JobSystem& jobs) {
                     return true;
                 }
                 r.backlog->fetch_sub(bytes);
-                compressed_now = true;
+                preview = true;
                 return false;
             };
             auto imported = import_source(*bundle, r.settings, r.limits, &jobs, keep);
@@ -269,16 +270,13 @@ Done run_import(const Request& r, JobSystem& jobs) {
                 done.errors = std::move(imported.error());
             } else {
                 model = std::move(*imported);
-                if (r.settings.compression == TextureCompression::none || compressed_now) {
-                    write_cache(cached, r.cache_limit, *model, done.key, cache_warnings);
-                }
             }
         }
         if (model) {
-            done.final_form = compressed_now || done.cache_hit || r.settings.compression == TextureCompression::none ||
-                              model->textures.empty();
+            done.preview = preview && !model->textures.empty();
+            done.final_form = done.cache_hit || r.settings.compression == TextureCompression::none || model->textures.empty();
             // Nothing to encode, so the cooked file is already final.
-            if (!done.cache_hit && r.settings.compression != TextureCompression::none && model->textures.empty()) {
+            if (!done.cache_hit && done.final_form) {
                 write_cache(cached, r.cache_limit, *model, done.key, cache_warnings);
             }
             done.items = describe(*model);
@@ -351,8 +349,9 @@ struct AssetDatabase::Impl {
         Request request;
         std::string key;
         std::vector<std::string> dependencies;
-        std::shared_ptr<const Model> model;
+        std::shared_ptr<const Model> model;  // null: only a preview was published, so import the source first
         std::size_t held = 0;
+        std::size_t size = 0;  // bytes of the preview, to finish small models first
     };
     struct Entry {
         AssetInfo info;  // status, errors and source are filled from the Source when read
@@ -375,7 +374,9 @@ struct AssetDatabase::Impl {
     std::mutex mutex;  // guards completed and the encode queue
     std::vector<Done> completed;
     // One encode at a time, on a job of its own that resubmits itself, so that imports keep running.
+    // It waits until no import is running, so that every model is seen before anyone's textures are finished.
     std::deque<EncodeTask> encodes;
+    std::size_t imports_in_flight = 0;
     JobSystem::Handle encoder;
     bool encoder_running = false;
     bool encode_active = false;  // a task has left the queue and is being encoded
@@ -388,13 +389,20 @@ struct AssetDatabase::Impl {
         encoder = jobs->submit([this] { encode_one(); });
     }
 
+    // Call with `mutex` held.
+    bool encoder_has_work() const { return !encodes.empty() && !stopping && imports_in_flight == 0; }
+
     void encode_one() {
         std::optional<EncodeTask> task;
         {
             const std::lock_guard lock(mutex);
-            if (!encodes.empty() && !stopping) {
-                task = std::move(encodes.front());
-                encodes.pop_front();
+            if (encoder_has_work()) {
+                // Held RGBA8 first, to free it; then the previews, smallest first.
+                const auto next = std::ranges::min_element(encodes, {}, [](const EncodeTask& t) {
+                    return std::pair(t.model == nullptr, t.size);
+                });
+                task = std::move(*next);
+                encodes.erase(next);
                 encode_active = true;
             }
         }
@@ -412,16 +420,29 @@ struct AssetDatabase::Impl {
         const std::lock_guard lock(mutex);
         if (done) completed.push_back(std::move(*done));
         encode_active = false;
-        if (!encodes.empty() && !stopping) start_encoder();
+        if (encoder_has_work()) start_encoder();
         else encoder_running = false;
     }
 
     std::optional<Done> encode(const EncodeTask& task) {
         const auto start = std::chrono::steady_clock::now();
         const Request& r = task.request;
+        std::shared_ptr<const Model> source = task.model;
+        if (!source) {
+            std::vector<std::string> dependencies;
+            auto bundle = read_source(r.root, r.path, r.limits, &dependencies);
+            // Changed or gone since the preview: the next poll imports it again.
+            if (!bundle || cache_key(*bundle, r.settings) != task.key) return std::nullopt;
+            auto full = import_source(*bundle, r.settings, r.limits, jobs);
+            if (!full) {
+                report(LogLevel::error, "full texture import failed", Json(full.error().front().message));
+                return std::nullopt;
+            }
+            source = std::make_shared<const Model>(std::move(*full));
+        }
         // Two workers stay free for imports.
         const unsigned workers = jobs->worker_count() > 2 ? jobs->worker_count() - 2 : 1;
-        auto encoded = compressed(*task.model, r.settings.compression, jobs, workers, &stopping);
+        auto encoded = compressed(*source, r.settings.compression, jobs, workers, &stopping);
         if (!encoded) {
             if (!stopping) report(LogLevel::error, "texture encode failed", Json(encoded.error().front().message));
             return std::nullopt;
@@ -446,21 +467,28 @@ struct AssetDatabase::Impl {
     // Posts an import's result and, under the same lock so that it cannot overtake it, queues the encode.
     void post(const Request& request, Done done) {
         const std::lock_guard lock(mutex);
+        --imports_in_flight;
         std::optional<EncodeTask> task;
-        if (done.model && !done.final_form) {
-            task = EncodeTask{request, done.key, done.dependencies, done.model, done.held};
+        if (done.model && !done.final_form && done.key != request.published) {
+            std::size_t size = 0;
+            for (const Item& item : done.items) size += static_cast<std::size_t>(item.memory);
+            task = EncodeTask{request, done.key, done.dependencies, done.preview ? nullptr : done.model, done.held, size};
         } else {
             backlog.fetch_sub(done.held);
         }
         completed.push_back(std::move(done));
-        if (!task) return;
+        if (task) queue(std::move(*task));
+        if (!encoder_running && encoder_has_work()) start_encoder();
+    }
+
+    // Call with `mutex` held. Replaces what was queued for the same source.
+    void queue(EncodeTask task) {
         std::erase_if(encodes, [&](const EncodeTask& t) {
-            if (t.request.path != request.path) return false;
+            if (t.request.path != task.request.path) return false;
             backlog.fetch_sub(t.held);
             return true;
         });
-        encodes.push_back(std::move(*task));
-        if (!encoder_running) start_encoder();
+        encodes.push_back(std::move(task));
     }
 
     std::vector<std::string> scan_images;  // found by a scan, waiting for the models that may use them
@@ -500,7 +528,11 @@ struct AssetDatabase::Impl {
         source.requested = next_sequence++;
         Request request{config.root,   config.cache_dir, source.path,      source.settings,
                         config.limits, source.requested, config.max_cache_bytes,
-                        &backlog,      config.max_uncompressed_bytes};
+                        &backlog,      config.max_uncompressed_bytes, source.final_form ? source.key : std::string()};
+        {
+            const std::lock_guard lock(mutex);
+            ++imports_in_flight;
+        }
         running.push_back(jobs->submit([this, request = std::move(request)] {
             Done done;
             // A result must always arrive, or the source would stay pending.

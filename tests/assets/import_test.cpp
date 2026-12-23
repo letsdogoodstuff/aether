@@ -120,8 +120,8 @@ TEST_CASE("materials, textures and the hit material") {
         "metallicFactor":0.5,"metallicRoughnessTexture":{"index":1}},
       "emissiveFactor":[1,0.5,0],"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":4}}})"));
     g.add("materials", json(R"({"name":"flat","pbrMetallicRoughness":{"baseColorFactor":[0.25,0.5,1,1],
-      "roughnessFactor":0.3,"metallicFactor":0},"extensions":{"KHR_materials_clearcoat":{"clearcoatFactor":1}}})"));
-    g.doc.set("extensionsUsed", json(R"(["KHR_texture_transform","KHR_materials_emissive_strength","KHR_materials_clearcoat"])"));
+      "roughnessFactor":0.3,"metallicFactor":0},"extensions":{"KHR_materials_sheen":{"sheenRoughnessFactor":1}}})"));
+    g.doc.set("extensionsUsed", json(R"(["KHR_texture_transform","KHR_materials_emissive_strength","KHR_materials_sheen"])"));
     test::add_grid(g, test::grid(2), 0);
     const Model m = import_text(g.embedded());
 
@@ -162,6 +162,95 @@ TEST_CASE("materials, textures and the hit material") {
     CHECK(hit.metallic == doctest::Approx(0.5));
     const HitSample hole = sample_hit_material(leaf, m.textures, {0.375f, 0.375f}, {});
     CHECK(hole.opacity == 0);
+}
+
+TEST_CASE("material extensions arrive with their textures, each sampled and transformed its own way") {
+    Gltf g;
+    Json image = Json::make_object();
+    image.set("uri", "data:image/png;base64," + test::base64(test::png(2, 2, std::vector<std::uint8_t>(16, 128))));
+    g.add("images", image);
+    g.add("samplers", json(R"({"wrapS":33071,"wrapT":33071})"));
+    g.add("samplers", json(R"({"wrapS":33648,"wrapT":10497,"magFilter":9728})"));
+    g.add("textures", json(R"({"source":0})"));
+    g.add("textures", json(R"({"source":0,"sampler":0})"));
+    g.add("textures", json(R"({"source":0,"sampler":1})"));
+    g.add("materials", json(R"({"name":"glass",
+      "pbrMetallicRoughness":{"baseColorTexture":{"index":0,"extensions":{"KHR_texture_transform":{"scale":[2,3]}}}},
+      "normalTexture":{"index":1,"extensions":{"KHR_texture_transform":{"offset":[0.5,0.25],"rotation":1}}},
+      "emissiveFactor":[0,0.5,0],
+      "extensions":{
+        "KHR_materials_emissive_strength":{"emissiveStrength":8},
+        "KHR_materials_ior":{"ior":1.33},
+        "KHR_materials_specular":{"specularFactor":0.5,"specularColorFactor":[2,1,0.5],
+          "specularTexture":{"index":1},"specularColorTexture":{"index":2}},
+        "KHR_materials_clearcoat":{"clearcoatFactor":0.75,"clearcoatRoughnessFactor":0.25,"clearcoatTexture":{"index":1},
+          "clearcoatRoughnessTexture":{"index":2,"extensions":{"KHR_texture_transform":{"scale":[4,4]}}},
+          "clearcoatNormalTexture":{"index":0,"scale":0.5}},
+        "KHR_materials_transmission":{"transmissionFactor":0.9,"transmissionTexture":{"index":2}},
+        "KHR_materials_volume":{"thicknessFactor":0.2,"thicknessTexture":{"index":0},"attenuationDistance":3,
+          "attenuationColor":[0.5,0.75,1]}}})"));
+    g.add("materials", json(R"({"name":"plain"})"));
+    g.doc.set("extensionsUsed", json(R"(["KHR_texture_transform","KHR_materials_emissive_strength","KHR_materials_ior",
+      "KHR_materials_specular","KHR_materials_clearcoat","KHR_materials_transmission","KHR_materials_volume"])"));
+    g.doc.set("extensionsRequired", json(R"(["KHR_materials_transmission","KHR_materials_volume","KHR_materials_ior",
+      "KHR_materials_specular","KHR_materials_clearcoat"])"));
+    test::add_grid(g, test::grid(2), 0);
+    const Model m = import_text(g.embedded());
+    CHECK_FALSE(has_warning(m, "unsupported_extension"));
+    REQUIRE(m.materials.size() == 2);
+    const MaterialData& glass = m.materials[0];
+    CHECK(glass.emissive_nits == doctest::Approx(4000));  // 0.5 * 8 * 1000
+    CHECK(glass.ior == doctest::Approx(1.33));
+    CHECK(glass.specular == 0.5f);
+    CHECK(glass.specular_color == Vec3{2, 1, 0.5f});
+    CHECK(glass.clearcoat == 0.75f);
+    CHECK(glass.clearcoat_roughness == 0.25f);
+    CHECK(glass.clearcoat_normal_scale == 0.5f);
+    CHECK(glass.transmission == doctest::Approx(0.9));
+    CHECK(glass.thickness == doctest::Approx(0.2));
+    CHECK(glass.attenuation_distance == 3);
+    CHECK(glass.attenuation_color == Vec3{0.5f, 0.75f, 1});
+    for (const TextureRef* r : texture_refs(glass)) {
+        const bool absent = r == &glass.metallic_roughness_texture || r == &glass.emissive_texture || r == &glass.occlusion_texture;
+        CHECK((r->texture >= 0) != absent);
+    }
+    const auto sampled = [&](const TextureRef& r) -> const TextureData& { return m.textures.at(static_cast<std::size_t>(r.texture)); };
+    CHECK(glass.base_color_texture.scale.y == 3);
+    CHECK(glass.normal_texture.offset.x == 0.5f);
+    CHECK(glass.normal_texture.rotation == 1);
+    CHECK(glass.normal_texture.scale.x == 1);
+    CHECK(glass.clearcoat_roughness_texture.scale.x == 4);
+    CHECK(glass.transmission_texture.scale.x == 1);
+    CHECK(sampled(glass.base_color_texture).wrap_u == Wrap::repeat);
+    CHECK(sampled(glass.normal_texture).wrap_u == Wrap::clamp);
+    CHECK(sampled(glass.transmission_texture).wrap_u == Wrap::mirror);
+    CHECK(sampled(glass.transmission_texture).wrap_v == Wrap::repeat);
+    CHECK(sampled(glass.transmission_texture).nearest);
+    CHECK(sampled(glass.specular_color_texture).srgb);
+    CHECK_FALSE(sampled(glass.specular_texture).srgb);
+    CHECK(sampled(glass.clearcoat_normal_texture).usage == TextureUsage::normal);
+
+    const MaterialData& plain = m.materials[1];
+    CHECK(plain.ior == 1.5f);
+    CHECK(plain.specular == 1);
+    CHECK(plain.transmission == 0);
+    CHECK(plain.clearcoat == 0);
+    CHECK(plain.attenuation_distance == 0);
+
+    const auto cooked = write_cooked(m, "k");
+    const auto back = read_cooked(cooked);
+    REQUIRE(back.has_value());
+    CHECK(back->model.materials == m.materials);
+}
+
+TEST_CASE("a file that is not glTF is called that") {
+    const auto message = [](std::string_view content) {
+        const auto made = import_source({.path = "junk.glb", .bytes = platform::LargeString(content)});
+        REQUIRE_FALSE(made.has_value());
+        return made.error().front().message;
+    };
+    for (const std::string_view junk : {"hello there", "", "\x89PNG\r\n", "[1,2]"}) CHECK(message(junk) == "not a glTF file");
+    CHECK(message(" \r\n{broken") != "not a glTF file");  // damaged JSON says where
 }
 
 TEST_CASE("hierarchy, matrix nodes, lights and cameras convert and instantiate") {

@@ -79,6 +79,10 @@ Result<Json> gltf_document(std::string_view bytes, const ImportLimits& limits) {
             return bad("GLB ends inside a chunk header");
         }
     }
+    // A .gltf file is a JSON object; anything else is not a damaged one, just something else.
+    std::string_view start = json.starts_with("\xEF\xBB\xBF") ? json.substr(3) : json;
+    start.remove_prefix(std::min(start.find_first_not_of(" \t\r\n"), start.size()));
+    if (!bytes.starts_with("glTF") && !start.starts_with('{')) return fail(ErrorCode::invalid_value, "not a glTF file");
     auto document = parse_json(json, {limits.max_json_bytes, 64});
     if (document && !document->as_object()) return fail(ErrorCode::invalid_value, "not a glTF document");
     return document;

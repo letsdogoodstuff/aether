@@ -26,6 +26,11 @@ never touches the file system; accessors, sparse data and views are read with ou
   Cones under 0.02 rad are widened (warning). Without a range: to 0.01 lx, capped 10 km.
 - **Emissive.** `nits = largest factor × strength × emissive_nits_per_unit`, a setting, default 1000. Benchmark scenes
   store nits and are imported with 1.
+- **Material extensions.** Imported into `MaterialData`, cooked, shown by `assets.inspect` (`material`) and reloaded:
+  `KHR_materials_emissive_strength` (drawn: it is part of `emissive_nits`), and `_ior`, `_specular`, `_clearcoat`,
+  `_transmission` and `_volume`, which are **not drawn yet**: neither raster nor rays read them.
+- **Per-texture sampling.** `MaterialData` keeps each reference's UV set and transform, and each texture its wrap modes.
+  Drawing is narrower: `AssetGpu` applies the base colour's transform to all, only UV set 0, and U's wrap mode to both.
 - **Materials.** Submeshes carry default materials; `MeshRenderer.material` overrides all of them.
 - **References.** `dir/file.glb`, `dir/file.glb#mesh/<name>`, `#material/`, `#texture/`; the index replaces a name that
   is empty, numeric or repeated, so renaming or reordering such items changes their references.
@@ -40,7 +45,7 @@ never touches the file system; accessors, sparse data and views are read with ou
   coverage preserved by rescaling alpha.
 - **Compression.** Cook step: BC7 for colour and data, BC5 for normals (Z rebuilt when sampled).
   `ImportSettings::compression` is `fast` (default, editing), `slow` (packaging) or `none`. A new import is published
-  as RGBA8; one background encode at a time then publishes BC under the same handles with a higher version. Only the
+  as RGBA8 (or as a preview, see Memory); one background encode at a time then publishes BC under the same handles with a higher version. Only the
   final form is cached. A top size not divisible by 4 stays RGBA8 (warning). Needs BC formats in the RHI; until the
   device reports BC support the host sets `none` and uploads RGBA8.
 - **Cooked file.** Magic, version, size, XXH64, then key and Model, little-endian. Counts are checked before allocating
@@ -61,21 +66,25 @@ and unmapped on their own (`aether/platform/pages.h`: `LargeVector`, `LargeStrin
 for file contents, pixels, mips, geometry, cooked files, and through their hooks stb, meshoptimizer and MikkTSpace;
 fastgltf reads from and decodes into such buffers. Its own tables, bc7enc and yyjson stay on the heap. Sanitizer
 builds use malloc throughout. Peak is bounded by `ImportLimits::max_decoding_bytes` (256 MiB of images being worked
-on) and `DatabaseConfig::max_uncompressed_bytes` (192 MiB of RGBA8 waiting for the encoder): a model that does not
-fit while others are held compresses each texture as it is built and is published compressed. A model alone is
-always published as RGBA8 first.
+on) and `DatabaseConfig::max_uncompressed_bytes` (192 MiB of RGBA8 waiting for the encoder). A model alone is always
+published at full size. One that does not fit while others are held is published as a **preview**: each image is
+halved to at most 512 px as soon as it is decoded, the model carries the warning `texture_preview` and `encoding`
+stays true. The encoder starts when no import is running; it first compresses what is held as RGBA8, then imports the
+previewed sources again, smallest first, one at a time, and publishes the full textures. Captures and benchmarks should
+wait for `encoding` 0.
 
-Measured (`assets_memory_tests --test-case="samples*" --no-skip`, release, M4, five runs; DamagedHelmet twice,
-Lantern, FlightHelmet, LightsPunctualLamp imported together, footprint from `task_info`; load average about 2):
+Measured (release, M4, three runs; DamagedHelmet twice, Lantern, FlightHelmet, LightsPunctualLamp imported
+together through MCP, `/usr/bin/footprint`; other agents were building and testing on the machine):
 
-| | before | after |
+| | first import | all five again, cache deleted |
 |---|---|---|
-| footprint after the encodes (183 MB live) | 1127-1166 MB | 213-216 MB |
-| peak footprint | 1587-1782 MB | 674-717 MB |
-| until every model is visible | 0.98 s | 2.5 s |
-| until every model is compressed | 3.6 s | 2.5 s |
+| peak footprint | 580-595 MB | 618-644 MB |
+| footprint afterwards | 220-225 MB | 228-230 MB |
+| until every model is visible | 0.53-0.74 s | 0.53-0.73 s |
+| until every texture is full and compressed | 4.4-6.4 s | unchanged content is kept |
 
-The later visibility is the price of the second limit: with it off, visible stays at 0.97 s and the peak is 825-890 MB.
+The price is the last row: the previewed images are decoded twice and compressed one model at a time (2.5 s before,
+when models that did not fit were compressed during the import and appeared only then).
 
 ## Commands
 `assets.import`, `scan`, `search`, `inspect`, `dependencies`, `unused`, `duplicates`, `instantiate`
@@ -106,7 +115,7 @@ opacity, metallic-roughness and emissive, not normal or occlusion maps (`RtMater
 ## Not imported
 
 Morph targets, `TEXCOORD_2+`, `JOINTS_1`, points and lines, GPU instancing, Draco, meshopt compression, KTX2 and WebP,
-transmission, clearcoat, sheen, IOR and other material extensions (warnings; specular-glossiness is approximated).
+sheen, iridescence, anisotropy and other material extensions (warnings; specular-glossiness is approximated).
 16-bit images become 8-bit. Skins and animations are data only.
 
 ## Measured import and cook times

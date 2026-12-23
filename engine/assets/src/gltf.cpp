@@ -36,11 +36,16 @@ inline constexpr float kPi = std::numbers::pi_v<float>;
 constexpr std::string_view kSupported[] = {
     "KHR_lights_punctual",           "KHR_materials_emissive_strength", "KHR_materials_pbrSpecularGlossiness",
     "KHR_materials_unlit",           "KHR_mesh_quantization",           "KHR_texture_transform",
+    "KHR_materials_clearcoat",       "KHR_materials_ior",               "KHR_materials_specular",
+    "KHR_materials_transmission",    "KHR_materials_volume",
 };
 constexpr auto kParserExtensions =
     fg::Extensions::KHR_lights_punctual | fg::Extensions::KHR_materials_emissive_strength |
     fg::Extensions::KHR_materials_pbrSpecularGlossiness | fg::Extensions::KHR_materials_unlit |
-    fg::Extensions::KHR_mesh_quantization | fg::Extensions::KHR_texture_transform;
+    fg::Extensions::KHR_mesh_quantization | fg::Extensions::KHR_texture_transform |
+    fg::Extensions::KHR_materials_clearcoat | fg::Extensions::KHR_materials_ior |
+    fg::Extensions::KHR_materials_specular | fg::Extensions::KHR_materials_transmission |
+    fg::Extensions::KHR_materials_volume;
 
 inline constexpr float kNarrowestCone = 0.02f;  // radians, half angle
 
@@ -93,6 +98,39 @@ private:
     std::size_t size_, at_ = 0;
     LargeVector<std::byte> bytes_;
 };
+
+// A rough, quick reduction (2x2 averages of the stored bytes) for textures that are decoded again later.
+bool shrink_to_preview(Mip& mip, const ImportSettings& settings) {
+    const std::uint32_t limit = std::min(kPreviewTextureSize, settings.max_texture_size);
+    bool shrunk = false;
+    while (mip.width > limit || mip.height > limit) {
+        Mip half;
+        half.width = std::max(1u, mip.width / 2);
+        half.height = std::max(1u, mip.height / 2);
+        half.bytes.resize(std::size_t{half.width} * half.height * 4);
+        for (std::uint32_t y = 0; y < half.height; ++y) {
+            const std::size_t rows[2] = {std::size_t{std::min(y * 2, mip.height - 1)} * mip.width,
+                                         std::size_t{std::min(y * 2 + 1, mip.height - 1)} * mip.width};
+            for (std::uint32_t x = 0; x < half.width; ++x) {
+                const std::size_t columns[2] = {std::min(x * 2, mip.width - 1), std::min(x * 2 + 1, mip.width - 1)};
+                for (std::size_t c = 0; c < 4; ++c) {
+                    unsigned sum = 2;
+                    for (const std::size_t row : rows) {
+                        for (const std::size_t column : columns) sum += static_cast<unsigned>(mip.bytes[(row + column) * 4 + c]);
+                    }
+                    half.bytes[(std::size_t{y} * half.width + x) * 4 + c] = static_cast<decltype(half.bytes)::value_type>(sum / 4);
+                }
+            }
+        }
+        mip = std::move(half);
+        shrunk = true;
+    }
+    return shrunk;
+}
+
+Warning preview_warning() {
+    return {"texture_preview", "textures are shown reduced until the full ones are ready", ""};
+}
 
 struct Importer {
     const SourceBundle& bundle;
@@ -419,6 +457,56 @@ struct Importer {
                                       m.emissive_texture); !r) return r;
                 }
             }
+            m.ior = clamped(in.ior, 0, 100, 1.5f);
+            const TextureRequest data{.usage = TextureUsage::data};
+            if (in.specular) {
+                const auto& s = *in.specular;
+                m.specular = unit(s.specularFactor, 1);
+                m.specular_color = {clamped(s.specularColorFactor.x(), 0, 1e6f, 1), clamped(s.specularColorFactor.y(), 0, 1e6f, 1),
+                                    clamped(s.specularColorFactor.z(), 0, 1e6f, 1)};
+                if (s.specularTexture) {
+                    if (auto r = take(*s.specularTexture, data, "specularTexture", m.specular_texture); !r) return r;
+                }
+                if (s.specularColorTexture) {
+                    if (auto r = take(*s.specularColorTexture, {.usage = TextureUsage::color, .srgb = true}, "specularColorTexture",
+                                      m.specular_color_texture); !r) return r;
+                }
+            }
+            if (in.clearcoat) {
+                const auto& c = *in.clearcoat;
+                m.clearcoat = unit(c.clearcoatFactor, 0);
+                m.clearcoat_roughness = unit(c.clearcoatRoughnessFactor, 0);
+                if (c.clearcoatTexture) {
+                    if (auto r = take(*c.clearcoatTexture, data, "clearcoatTexture", m.clearcoat_texture); !r) return r;
+                }
+                if (c.clearcoatRoughnessTexture) {
+                    if (auto r = take(*c.clearcoatRoughnessTexture, data, "clearcoatRoughnessTexture",
+                                      m.clearcoat_roughness_texture); !r) return r;
+                }
+                if (c.clearcoatNormalTexture) {
+                    m.clearcoat_normal_scale = clamped(c.clearcoatNormalTexture->scale, -100, 100, 1);
+                    if (auto r = take(*c.clearcoatNormalTexture, {.usage = TextureUsage::normal}, "clearcoatNormalTexture",
+                                      m.clearcoat_normal_texture); !r) return r;
+                }
+            }
+            if (in.transmission) {
+                m.transmission = unit(in.transmission->transmissionFactor, 0);
+                if (in.transmission->transmissionTexture) {
+                    if (auto r = take(*in.transmission->transmissionTexture, data, "transmissionTexture",
+                                      m.transmission_texture); !r) return r;
+                }
+            }
+            if (in.volume) {
+                const auto& v = *in.volume;
+                m.thickness = clamped(v.thicknessFactor, 0, 1e9f, 0);
+                // Infinity, the default, is stored as 0.
+                m.attenuation_distance = clamped(v.attenuationDistance, 0, 1e30f, 0);
+                m.attenuation_color = {unit(v.attenuationColor.x(), 1), unit(v.attenuationColor.y(), 1),
+                                       unit(v.attenuationColor.z(), 1)};
+                if (v.thicknessTexture) {
+                    if (auto r = take(*v.thicknessTexture, data, "thicknessTexture", m.thickness_texture); !r) return r;
+                }
+            }
             if (m.unlit) {
                 // An unlit surface shows its colour and reflects nothing.
                 m.emissive_color = m.base_color;
@@ -489,7 +577,10 @@ struct Importer {
             std::array<std::uint32_t, 2> size{};
             Errors errors;
             bool reduced = false;
+            bool previewed = false;
         };
+        const bool preview = keep_uncompressed && settings.compression != TextureCompression::none &&
+                             !keep_uncompressed(total + total / 3);
         std::vector<Slot> slots;
         for (auto& [index, mip] : images) slots.push_back({index, &mip, *image_bytes(index), sizes.at(index), {}});
         auto decode = for_each(slots.size(), [&](std::size_t i) {
@@ -499,8 +590,12 @@ struct Importer {
             const DecodeBudget::Hold hold(texels * 10, limits.max_decoding_bytes);
             const std::string_view text(reinterpret_cast<const char*>(s.bytes.data()), s.bytes.size());
             auto mip = decode_image(text, limits, &s.reduced);
-            if (mip) *s.mip = std::move(*mip);
-            else s.errors = std::move(mip.error());
+            if (!mip) {
+                s.errors = std::move(mip.error());
+                return;
+            }
+            if (preview) s.previewed = shrink_to_preview(*mip, settings);
+            *s.mip = std::move(*mip);
         });
         if (!decode) return decode;
         for (Slot& s : slots) {
@@ -510,6 +605,7 @@ struct Importer {
             }
             if (s.reduced) warn("reduced_precision", "16-bit image was reduced to 8 bits", index_path("images", s.image));
         }
+        if (std::ranges::any_of(slots, &Slot::previewed)) model.warnings.push_back(preview_warning());
         // Pixels that several variants use are copied for all but the last of them, which takes them.
         std::map<std::size_t, std::size_t> uses;
         for (const TextureRequest& r : requests) ++uses[r.image];
@@ -517,10 +613,7 @@ struct Importer {
         for (const TextureRequest& r : requests) {
             tops.push_back(--uses.at(r.image) == 0 ? std::move(images.at(r.image)) : images.at(r.image));
         }
-        const bool compress_now = keep_uncompressed && settings.compression != TextureCompression::none &&
-                                  !keep_uncompressed(total + total / 3);
         std::vector<TextureStatistics> statistics(requests.size());
-        std::vector<char> left_uncompressed(requests.size());
         model.textures.resize(requests.size());
         auto built = for_each(requests.size(), [&](std::size_t i) {
             const TextureRequest& r = requests[i];
@@ -537,13 +630,9 @@ struct Importer {
             const DecodeBudget::Hold hold(std::size_t{tops[i].width} * tops[i].height * 8, limits.max_decoding_bytes);
             t.mips.push_back(std::move(tops[i]));
             build_mips(t, r.weighted, settings.max_texture_size);
-            statistics[i] = texture_statistics(t);  // from the texels, before they are compressed
-            if (compress_now) left_uncompressed[i] = !compress_texture(t, settings.compression);
+            statistics[i] = texture_statistics(t);
         });
         if (!built) return built;
-        for (std::size_t i = 0; i < left_uncompressed.size(); ++i) {
-            if (left_uncompressed[i]) model.warnings.push_back(uncompressed_warning(i));
-        }
         return for_each(model.materials.size(), [&](std::size_t i) {
             bake_hit_material(model.materials[i], model.textures, statistics);
         });
@@ -1005,14 +1094,13 @@ Result<Model> import_image(const SourceBundle& bundle, const ImportSettings& set
     if (stem.ends_with("_normal") || stem.ends_with("_n")) t.usage = TextureUsage::normal;
     else if (stem.ends_with("_data") || stem.ends_with("_orm")) t.usage = TextureUsage::data;
     t.srgb = t.usage == TextureUsage::color;
+    const std::size_t full = mip->bytes.size();
+    const bool previewed = keep_uncompressed && settings.compression != TextureCompression::none &&
+                           !keep_uncompressed(full + full / 3) && shrink_to_preview(*mip, settings);
     t.mips.push_back(std::move(*mip));
     build_mips(t, false, settings.max_texture_size);
-    bool left = false;
-    if (keep_uncompressed && settings.compression != TextureCompression::none && !keep_uncompressed(t.byte_size())) {
-        left = !compress_texture(t, settings.compression);
-    }
     model.textures.push_back(std::move(t));
-    if (left) model.warnings.push_back(uncompressed_warning(0));
+    if (previewed) model.warnings.push_back(preview_warning());
     if (reduced) model.warnings.push_back({"reduced_precision", "16-bit image was reduced to 8 bits", ""});
     return model;
 }

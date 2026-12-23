@@ -10,7 +10,7 @@
 
 namespace aether::assets {
 
-inline constexpr std::uint32_t kCookedVersion = 3;
+inline constexpr std::uint32_t kCookedVersion = 4;
 
 struct Cooked {
     std::string key;  // the cache key it was written with

@@ -8,7 +8,7 @@
 
 namespace aether::assets {
 
-inline constexpr std::uint32_t kImporterVersion = 1;  // raise when the same input cooks differently
+inline constexpr std::uint32_t kImporterVersion = 2;  // raise when the same input cooks differently
 
 // The JSON document of a .gltf or .glb, after checking the GLB framing and the JSON strictly.
 Result<Json> gltf_document(std::string_view bytes, const ImportLimits& limits);

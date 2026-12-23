@@ -167,3 +167,32 @@ TEST_CASE("asset commands respect scopes; a scan returns at once; a changed file
         CHECK(succeeded(owner("describe", std::string(R"({"command":")") + name + R"("})")));
     }
 }
+
+TEST_CASE("inspect shows a material's extensions, and a changed file changes them") {
+    const auto pane = [](double transmission) {
+        test::Gltf g;
+        g.add("materials", json(R"({"name":"pane","extensions":{"KHR_materials_transmission":{"transmissionFactor":)" +
+                                std::to_string(transmission) + R"(},"KHR_materials_ior":{"ior":1.25}}})"));
+        g.doc.set("extensionsUsed", json(R"(["KHR_materials_transmission","KHR_materials_ior"])"));
+        test::add_grid(g, test::grid(2), 0);
+        return g.glb();
+    };
+    test::TempDir dir;
+    dir.write("pane.glb", pane(0.5));
+    nexus::Engine engine({.project = dir.path});
+    const Client call{engine};
+    REQUIRE(succeeded(call("assets.import", R"({"path":"pane.glb"})")));
+    settle(call);
+    const std::string material = R"({"asset":"pane.glb#material/pane"})";
+    const Json before = call("assets.inspect", material);
+    CHECK(number(before, {"result", "material", "transmission"}) == 0.5);
+    CHECK(number(before, {"result", "material", "ior"}) == 1.25);
+    CHECK(number(before, {"result", "material", "clearcoat"}) == 0);
+
+    dir.write("pane.glb", pane(0.875));
+    REQUIRE(succeeded(call("assets.import", R"({"path":"pane.glb"})")));
+    settle(call);
+    const Json after = call("assets.inspect", material);
+    CHECK(number(after, {"result", "material", "transmission"}) == 0.875);
+    CHECK(number(after, {"result", "version"}) == number(before, {"result", "version"}) + 1);
+}

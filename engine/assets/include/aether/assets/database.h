@@ -103,8 +103,9 @@ struct DatabaseConfig {
     // Least recently used cooked files are removed above this; 0 is no limit.
     std::uint64_t max_cache_bytes = std::uint64_t{4} << 30;
     // RGBA8 texture bytes that imports may hold while the background encode has not reached them. A
-    // model that would go over it, while others are held, compresses each texture as soon as it is built and is published
-    // compressed: it appears later, but importing many files does not pile up every uncompressed copy.
+    // model that would go over it, while others are held, is published at once as a preview (textures
+    // reduced to kPreviewTextureSize, warning "texture_preview"), and the encoder imports it again
+    // later, one model at a time, so that importing many files does not pile up every uncompressed copy.
     std::size_t max_uncompressed_bytes = std::size_t{192} << 20;
 };
 

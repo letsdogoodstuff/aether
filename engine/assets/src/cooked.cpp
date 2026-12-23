@@ -174,6 +174,10 @@ void io(A& a, MaterialData& v) {
     io(a, v.name, v.base_color, v.opacity, v.metallic, v.roughness, v.emissive_color, v.emissive_nits,
        v.base_color_texture, v.metallic_roughness_texture, v.normal_texture, v.emissive_texture, v.occlusion_texture,
        v.normal_scale, v.occlusion_strength);
+    io(a, v.ior, v.specular, v.specular_color, v.specular_texture, v.specular_color_texture, v.clearcoat,
+       v.clearcoat_roughness, v.clearcoat_texture, v.clearcoat_roughness_texture, v.clearcoat_normal_texture,
+       v.clearcoat_normal_scale, v.transmission, v.transmission_texture, v.thickness, v.thickness_texture,
+       v.attenuation_distance, v.attenuation_color);
     io_enum(a, v.alpha_mode, AlphaMode::blend);
     io(a, v.alpha_cutoff, v.double_sided, v.unlit, v.hit);
 }
@@ -307,8 +311,7 @@ Result<void> check_model(const Model& model) {
     }
     for (std::size_t i = 0; i < model.materials.size(); ++i) {
         const MaterialData& m = model.materials[i];
-        for (const TextureRef* ref : {&m.base_color_texture, &m.metallic_roughness_texture, &m.normal_texture,
-                                      &m.emissive_texture, &m.occlusion_texture}) {
+        for (const TextureRef* ref : texture_refs(m)) {
             if (!index_or_none(ref->texture, model.textures.size()) || ref->uv_set > 1) {
                 return bad("a texture reference is out of range", index_path("materials", i));
             }
