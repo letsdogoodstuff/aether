@@ -238,7 +238,9 @@ public float rt_emissive_density(RtScene scene, RtSurface s, float3 direction, f
 
 // ---- Sky
 
-// By radiance for a panorama; by cosine around `normal`, the geometric one, for a uniform sky.
+// By radiance for a panorama; by cosine around `normal`, the geometric one, for a uniform sky. A panorama without a table is a
+// mistake of the caller (kRtNoSkyTable), and shows as one: light and density are NaN.
+static const float kRtMistake = asfloat(0x7FC00000u);
 public RtLightSample rt_sample_sky(RtScene scene, float3 normal, float4 u)
 {
     RtLightSample s = { normal, kRtFar, float3(0), 0 };
@@ -250,6 +252,12 @@ public RtLightSample rt_sample_sky(RtScene scene, float3 normal, float4 u)
         if (z <= 0) return s;
         s.direction = normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + normal * z);
         s.density = z / kPi;
+    }
+    else if (scene.sky_kind == kRtSkyPanorama && (scene.flags & kRtNoSkyTable) != 0)
+    {
+        s.light = kRtMistake;
+        s.density = kRtMistake;
+        return s;
     }
     else if (scene.sky_kind == kRtSkyPanorama && scene.sky_radiance.w > 0)
     {
@@ -273,6 +281,7 @@ public RtLightSample rt_sample_sky(RtScene scene, float3 normal, float4 u)
 public float rt_sky_density(RtScene scene, float3 normal, float3 direction)
 {
     if (scene.sky_kind == kRtSkyUniform) return max(dot(normal, direction), 0) / kPi;
+    if (scene.sky_kind == kRtSkyPanorama && (scene.flags & kRtNoSkyTable) != 0) return kRtMistake;
     if (scene.sky_kind != kRtSkyPanorama || scene.sky_radiance.w <= 0) return 0;
     float2 uv = rt_sky_uv(direction);
     uint2 at = min(uint2(uv * float2(scene.sky_width, scene.sky_height)), uint2(scene.sky_width, scene.sky_height) - 1);

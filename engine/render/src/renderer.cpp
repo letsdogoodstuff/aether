@@ -710,13 +710,13 @@ struct Renderer::Impl {
         rt_sky_ready.reset();
         if (rays) rays->set_sky(radiance::RtSky::Kind::none, {});
     }
-    // Records what rays need of the sky; take_rt_sky brings it over when that has finished.
-    Result<std::optional<Readback>> record_rt_sky(CommandList& list, const gpu::Sky& sky) {
-        if (rt_sky_ready && std::memcmp(&*rt_sky_ready, &sky, sizeof(sky)) == 0) return std::optional<Readback>();
+    // Draws the sky that rays see. They read it on the GPU, so nobody waits for it: a sun that moves changes it every frame.
+    Result<void> record_rt_sky(CommandList& list, const gpu::Sky& sky) {
+        if (rt_sky_ready && std::memcmp(&*rt_sky_ready, &sky, sizeof(sky)) == 0) return {};
         if (sky.kind != 2) {
             rays->set_sky(sky.kind == 1 ? radiance::RtSky::Kind::uniform : radiance::RtSky::Kind::none, {sky.scale[0], sky.scale[1], sky.scale[2]});
             rt_sky_ready = sky;
-            return std::optional<Readback>();
+            return {};
         }
         if (!rt_sky_target.texture) {
             AETHER_TRY(t, make_target("sky for rays", Format::rgba32_float, kRtSkyWidth, kRtSkyHeight, TextureUsage::sampled | TextureUsage::storage));
@@ -727,14 +727,8 @@ struct Renderer::Impl {
         rt_sky_target.to(list, Use::compute_write);
         dispatch(list, rt_sky, blocks::RtSky{.sky = sky, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor, .target = rt_sky_target.write,
                                              .size = {kRtSkyWidth, kRtSkyHeight}}, kRtSkyWidth / 8, kRtSkyHeight / 8);
-        AETHER_TRY(readback, record_readback(list, rt_sky_target, kRtSkyWidth, kRtSkyHeight));
-        return std::optional<Readback>(std::move(readback));
-    }
-    Result<void> take_rt_sky(const Readback& from, const gpu::Sky& sky) {
-        AETHER_TRY(bytes, read(from));
-        std::vector<std::array<float, 4>> texels(std::size_t{kRtSkyWidth} * kRtSkyHeight);
-        std::memcpy(texels.data(), bytes.data(), bytes.size());
-        rays->set_sky(radiance::RtSky::Kind::panorama, {1, 1, 1}, kRtSkyWidth, kRtSkyHeight, std::move(texels));
+        rt_sky_target.to(list, Use::compute_read);
+        rays->set_sky(rt_sky_target.texture, kRtSkyWidth, kRtSkyHeight);
         rt_sky_ready = sky;
         return {};
     }
@@ -1231,7 +1225,6 @@ struct Renderer::Impl {
         if (radiant) openness_unknown = true;  // changes are not followed meanwhile
         const bool had_tables = tables_ready;
         const auto old_sky = sky_ready;
-        std::optional<Readback> seen;
         const auto prepared = [&]() -> Result<Submission> {
             if (traces) AETHER_CHECK(need_rays());
             if (radiant) {
@@ -1249,10 +1242,6 @@ struct Renderer::Impl {
             AETHER_CHECK(prepare_scene(next, is_live));
             AETHER_CHECK(prepare_materials());
             if (how != Shadows::rays) AETHER_CHECK(prepare_shadows(list, how == Shadows::maps, camera, static_cast<float>(width) / static_cast<float>(height)));
-            if (radiant) {
-                AETHER_TRY(readback, record_rt_sky(list, sky));
-                seen = std::move(readback);
-            }
             // In radiance mode every frame updates the rays' scene, see record_frame. A capture still needs all of it at once.
             if (traces && !(radiant && is_live) && !rays->holds(next)) {
                 const auto pass = list.pass("acceleration structures");
@@ -1263,12 +1252,10 @@ struct Renderer::Impl {
                         if (c.kind != radiance::RtChangeKind::light) openness_calm = 0;
                 } while (rays->waiting() && !is_live);
             }
+            // After that update, so that the one in record_frame tells the GI of the new sky.
+            if (radiant) AETHER_CHECK(record_rt_sky(list, sky));
             return device.submit(std::move(list));
         }();
-        if (prepared && seen) {
-            AETHER_CHECK(device.wait(*prepared));
-            AETHER_CHECK(take_rt_sky(*seen, sky));
-        }
         if (prepared) return *prepared;
         tables_ready = had_tables;
         sky_ready = old_sky;

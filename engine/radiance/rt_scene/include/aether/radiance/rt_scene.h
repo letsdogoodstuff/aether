@@ -102,9 +102,15 @@ struct RtSky {
     Kind kind = Kind::none;
     Vec3 radiance{1, 1, 1};  // nits of a uniform sky, or the factor for the panorama
     // Longitude and latitude, row 0 at the zenith: u = 0.5 + atan2(x, -z) / 2 pi, v = acos(y) / pi. Linear RGB, A unused.
-    std::uint64_t version = 0;  // raise it when the texels change
-    std::uint32_t width = 0, height = 0;
-    std::span<const std::array<float, 4>> texels{};
+    std::uint64_t version = 0;  // raise it when the texels change, also those of a handle
+    std::uint32_t width = 0, height = 0;             // also with a handle
+    std::span<const std::array<float, 4>> texels{};  // copied. Or else:
+    // A texture that holds the same: rgba32_float, width x height, one mip, laid out as above. It stays the caller's, who keeps
+    // it alive and readable by compute for as long as an update names it and submissions made meanwhile run, and who records the
+    // barrier from writing to Use::compute_read before anything traces. Rays then see what it holds, without a copy. But there is
+    // no table to pick directions by its light: the view has kRtNoSkyTable set, the reference path tracer refuses the scene, and
+    // rt_sample_sky and rt_sky_density return NaN. Whoever needs those gives texels.
+    rhi::TextureHandle handle{};
 };
 
 // Everything that exists this frame. What is no longer listed is removed.
@@ -148,6 +154,9 @@ struct RtFrame {
     RtStats stats{};
 };
 
+// In RtSceneView::flags: the sky is a panorama given as a texture, so its light cannot be sampled by a table.
+inline constexpr std::uint32_t kRtNoSkyTable = 8;
+
 // What a shader block holds: `RtScene` of rt_scene.slang, field for field. Changes with every update.
 struct RtSceneView {
     rhi::Descriptor tlas, table;
@@ -158,7 +167,7 @@ struct RtSceneView {
     std::uint32_t sky_kind = 0, sky_width = 0, sky_height = 0, frame = 0;
     std::uint32_t instance_slots = 0, light_count = 0, emissive_count = 0, change_count = 0;
     float emissive_power = 0;             // sum of area times mean luminance over the emissive list
-    std::uint32_t flags = 0;              // 1: all_changed, 2: distant_light_changed, 4: some geometry needs alpha tests
+    std::uint32_t flags = 0;              // 1: all_changed, 2: distant_light_changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable
     std::array<std::uint32_t, 2> pad{};
 };
 

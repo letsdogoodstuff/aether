@@ -79,6 +79,7 @@ public struct RtChange
 public struct RtSkyTexel { public float keep; public uint alias; public float density; public uint pad; }  // per unit of (u, v)
 
 public static const uint kRtSkyNone = 0, kRtSkyUniform = 1, kRtSkyPanorama = 2;
+public static const uint kRtNoSkyTable = 8;  // in RtScene.flags: the panorama is the caller's texture, see RtSky::handle
 public struct RtScene
 {
     public RaytracingAccelerationStructure tlas;
@@ -97,7 +98,7 @@ public struct RtScene
     public uint sky_kind, sky_width, sky_height, frame;
     public uint instance_slots, light_count, emissive_count, change_count;
     public float emissive_power;
-    public uint flags;  // 1: everything changed, 2: a distant light changed, 4: some geometry needs alpha tests
+    public uint flags;  // 1: everything changed, 2: a distant light changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable
     public uint2 pad;
 }
 

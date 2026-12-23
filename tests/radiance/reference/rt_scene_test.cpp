@@ -1,5 +1,6 @@
 // RtScene against a brute-force tracer on the CPU, and its behaviour from frame to frame.
 #include <cmath>
+#include <deque>
 
 #include "scenes.h"
 
@@ -119,6 +120,45 @@ const RtChange* change_of(const RtFrame& frame, std::uint64_t id) {
     const auto at = std::ranges::find(frame.changes, id, &RtChange::id);
     return at == frame.changes.end() ? nullptr : &*at;
 }
+
+struct SkySeen {
+    std::array<float, 4> sky;      // [3]: rt_sky_density
+    std::array<float, 4> sampled;  // rt_sample_sky: light, [3]: density
+};
+class SkyProbe {
+public:
+    explicit SkyProbe(std::uint32_t count) : pipeline_(compute_pipeline(compile_radiance(shader_path("sky.slang")), "sky")) {
+        std::vector<std::array<float, 4>> directions;
+        for (const Ray& r : rays_through(5, count, 3)) directions.push_back({r.direction.x, r.direction.y, r.direction.z, 0});
+        directions_ = upload(directions);
+        count_ = count;
+    }
+    void record(rhi::CommandList& c, const RtScene& scene, const Buffer& out) const {
+        struct { RtSceneView scene; rhi::Descriptor directions, seen; std::uint32_t count; std::array<std::uint32_t, 3> pad{}; } const block{ok(scene.view()), {address(directions_)}, {address(out)}, count_};
+        c.bind_pipeline(pipeline_);
+        c.bind_block(0, block);
+        c.dispatch((count_ + 63) / 64);
+    }
+    Buffer output() const { return readback(count_ * sizeof(SkySeen)); }
+    std::vector<SkySeen> look(const RtScene& scene) const {
+        const Buffer out = output();
+        run([&](rhi::CommandList& c) { record(c, scene, out); });
+        const auto seen = mapped<SkySeen>(out);
+        return {seen.begin(), seen.end()};
+    }
+
+private:
+    Pipeline pipeline_;
+    Buffer directions_;
+    std::uint32_t count_ = 0;
+};
+Texture sky_texture(std::uint32_t width, std::uint32_t height) { return texture({.format = rhi::Format::rgba32_float, .width = width, .height = height, .label = "the caller's sky"}); }
+void write_sky(rhi::CommandList& c, const Texture& to, Use before, const std::vector<std::array<float, 4>>& texels) {
+    c.barrier(to, before, Use::copy_write);
+    c.upload_texture(to, 0, 0, std::as_bytes(std::span(texels)));
+    c.barrier(to, Use::copy_write, Use::compute_read);
+}
+
 Mesh floor_tile() { return quad({0, 0, 0}, {0.5f, 0, 0}, {0, 0, -0.5f}); }  // faces up
 
 }  // namespace
@@ -449,4 +489,105 @@ TEST_CASE("invalid input is refused and changes nothing") {
     SceneData none;
     CHECK(update(scene, none).changes.size() == 1);
     CHECK(Probe(scene).trace({down(0, 0)})[0].position[3] < 0);
+}
+
+TEST_CASE("a sky in a texture of the caller looks the same to rays, and whoever samples it by a table is told that there is none") {
+    SceneData data;
+    data.add(floor_tile(), {});
+    data.panorama(64, 32, [](Vec3 d) { return Vec3{100 + 90 * d.x, 100 + 90 * d.y, 3000.0f * (d.z > 0.9f ? 1.0f : 0.01f)}; });
+    Texture mine = sky_texture(64, 32), other = sky_texture(64, 32);
+    run([&](rhi::CommandList& c) { write_sky(c, mine, Use::none, data.sky_texels), write_sky(c, other, Use::none, data.sky_texels); });
+    SceneData shared = data;
+    shared.sky_texels.clear();
+    shared.sky.handle = mine;
+
+    RtScene copied = make_scene(data), direct = make_scene(shared);
+    const SkyProbe probe(1000);
+    const auto a = probe.look(copied), b = probe.look(direct);
+    std::size_t differing = 0, unsampled = 0, silent = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        differing += std::memcmp(a[i].sky.data(), b[i].sky.data(), 3 * sizeof(float)) != 0;
+        unsampled += !(a[i].sky[3] > 0 && a[i].sampled[3] > 0 && a[i].sampled[0] > 0 && std::isfinite(a[i].sampled[0]));
+        silent += !(std::isnan(b[i].sky[3]) && std::isnan(b[i].sampled[0]) && std::isnan(b[i].sampled[1]) && std::isnan(b[i].sampled[2]) && std::isnan(b[i].sampled[3]));
+    }
+    CHECK(differing == 0);
+    CHECK(unsampled == 0);
+    CHECK(silent == 0);
+    CHECK((ok(copied.view()).flags & kRtNoSkyTable) == 0);
+    CHECK((ok(direct.view()).flags & kRtNoSkyTable) != 0);
+
+    // The path tracer refuses it, also when the scene changes under its hands.
+    const ReferenceSettings small{.width = 16, .height = 16};
+    ReferenceTracer refused = make_tracer(direct), surprised = make_tracer(copied);
+    CHECK(has_path(errors(refused.start(small, kView)), "sky"));
+    ok(surprised.start(small, kView));
+    CHECK(update(copied, shared).distant_light_changed);
+    CHECK(has_path(errors(surprised.advance(1)), "sky"));
+    CHECK(update(copied, data).distant_light_changed);
+    ok(surprised.start(small, kView));
+    ok(surprised.advance(1));
+
+    CHECK_FALSE(update(direct, shared).distant_light_changed);
+    ++shared.sky.version;
+    CHECK(update(direct, shared).distant_light_changed);
+    CHECK_FALSE(update(direct, shared).distant_light_changed);
+    shared.sky.handle = other;
+    CHECK(update(direct, shared).distant_light_changed);
+
+    auto list = ok(device().begin_commands());
+    SceneData bad = shared;
+    bad.sky_texels = data.sky_texels;
+    CHECK(has_path(errors(direct.update(list, bad.input())), "sky"));  // both
+    bad = shared;
+    bad.sky.width = 0;
+    CHECK(has_path(errors(direct.update(list, bad.input())), "sky"));
+
+    // Once the scene names it no longer, the texture may go.
+    shared.uniform_sky(5);
+    CHECK(update(direct, shared).distant_light_changed);
+    mine = {}, other = {};
+    for (const SkySeen& s : probe.look(direct)) REQUIRE(s.sky[0] == 5);
+}
+
+TEST_CASE("rays see a sky that changes every frame as it is in that frame, without anybody waiting") {
+    SceneData data;
+    data.add(floor_tile(), {});
+    const Texture mine = sky_texture(256, 128);
+    data.sky = {.kind = RtSky::Kind::panorama, .width = 256, .height = 128, .handle = mine};
+    const SkyProbe probe(64);
+    auto made = RtScene::create(device());
+    RtScene scene = ok(std::move(made));
+    constexpr std::uint32_t kFrames = 240;
+    std::vector<Buffer> seen;
+    std::deque<rhi::Submission> running;
+    std::uint32_t untold = 0, false_alarms = 0;
+    for (std::uint32_t i = 0; i < kFrames; ++i) {
+        // Every fourth frame keeps the sky. One submission writes it and the next one traces, as in the renderer.
+        const bool changes = i % 4 != 3;
+        if (changes) {
+            const float value = static_cast<float>(i + 1);
+            auto prepare = ok(device().begin_commands());
+            write_sky(prepare, mine, i == 0 ? Use::none : Use::compute_read, std::vector<std::array<float, 4>>(std::size_t{256} * 128, {value, value, value, 1}));
+            ++data.sky.version;
+            ok(device().submit(std::move(prepare)));
+        }
+        auto list = ok(device().begin_commands());
+        const RtFrame frame = ok(scene.update(list, data.input()));
+        untold += changes && !frame.distant_light_changed;
+        false_alarms += !changes && frame.distant_light_changed;
+        seen.push_back(probe.output());
+        probe.record(list, scene, seen.back());
+        running.push_back(ok(device().submit(std::move(list))));
+        if (running.size() > 2) {
+            ok(device().wait(running.front()));
+            running.pop_front();
+        }
+    }
+    ok(device().wait(running.back()));
+    CHECK(untold == 0);
+    CHECK(false_alarms == 0);
+    std::uint32_t wrong = 0;
+    for (std::uint32_t i = 0; i < kFrames; ++i)
+        for (const SkySeen& s : mapped<SkySeen>(seen[i])) wrong += s.sky[0] != static_cast<float>(i % 4 == 3 ? i : i + 1);
+    CHECK(wrong == 0);
 }

@@ -93,7 +93,7 @@ public:
     ReferenceTracer& operator=(ReferenceTracer&&) noexcept;
     ~ReferenceTracer();
 
-    // Starts an image. The scene must not change until it is finished.
+    // Starts an image. The scene must not change until it is finished. Its sky must have texels, not only RtSky::handle.
     Result<void> start(const ReferenceSettings& settings, const ReferenceCamera& camera);
     // Adds samples until every pixel has `target`, or `seconds` have passed. Blocks. The work is cut into submissions of
     // about `submission_ms` of GPU time, so that the machine stays usable; call it again to continue.

@@ -369,8 +369,11 @@ Result<void> RtScene::State::check(const RtSceneInput& in) const {
         if (!finite(l.position) || !finite(l.color) || !(std::fabs(length(l.direction) - 1) < 1e-2f) || !std::isfinite(l.intensity) || l.intensity < 0)
             bad(index_path("lights", i), "values must be finite, light not negative, and the direction of unit length");
     }
-    if (in.sky.kind == RtSky::Kind::panorama && (in.sky.width == 0 || in.sky.height == 0 || in.sky.texels.size() != std::size_t{in.sky.width} * in.sky.height))
-        bad("sky", "the panorama's texels do not match its size");
+    if (in.sky.kind == RtSky::Kind::panorama) {
+        if (in.sky.width == 0 || in.sky.height == 0) bad("sky", "a panorama needs its width and height, even with a handle");
+        else if (in.sky.handle && !in.sky.texels.empty()) bad("sky", "a panorama has texels or a handle, not both");
+        else if (!in.sky.handle && in.sky.texels.size() != std::size_t{in.sky.width} * in.sky.height) bad("sky", "the panorama's texels do not match its size");
+    }
     if (!errors.empty()) return fail(std::move(errors));
     return {};
 }
@@ -800,9 +803,19 @@ Result<void> RtScene::State::sync_lights(rhi::CommandList& c, const RtSceneInput
 }
 
 Result<void> RtScene::State::sync_sky(rhi::CommandList& c, const RtSky& next) {
-    const bool image = next.kind != sky.kind || next.version != sky.version || next.width != sky.width || next.height != sky.height || resynchronise;
+    const bool image = next.kind != sky.kind || next.version != sky.version || next.width != sky.width || next.height != sky.height || next.handle != sky.handle || resynchronise;
     if (image || !(next.radiance == sky.radiance)) distant_changed = true;
-    if (image && next.kind == RtSky::Kind::panorama) {
+    if (image && next.kind == RtSky::Kind::panorama && next.handle) {
+        auto descriptor = device->texture_descriptor(next.handle);
+        if (!descriptor) return std::unexpected(descriptor.error());
+        sky_descriptor = *descriptor;
+        sky_mean = 0;
+    } else if (image && next.kind != RtSky::Kind::panorama) {
+        // Not that of a handle, which may be gone now.
+        auto descriptor = device->texture_descriptor(sky_texture);
+        if (!descriptor) return std::unexpected(descriptor.error());
+        sky_descriptor = *descriptor;
+    } else if (image) {
         const std::uint32_t w = next.width, h = next.height;
         auto texture = device->create_texture({.format = rhi::Format::rgba32_float, .width = w, .height = h, .label = "rt sky"});
         if (!texture) return std::unexpected(texture.error());
@@ -972,7 +985,7 @@ Result<RtSceneView> RtScene::view(rhi::PipelineHandle pipeline) const {
     v.emissive_count = s.emissive_power > 0 ? static_cast<std::uint32_t>(s.emissive.size()) : 0;
     v.change_count = static_cast<std::uint32_t>(s.changes.size());
     v.emissive_power = static_cast<float>(s.emissive_power);
-    v.flags = (s.all_changed ? 1u : 0u) | (s.distant_changed ? 2u : 0u) | (s.needs_alpha ? 4u : 0u);
+    v.flags = (s.all_changed ? 1u : 0u) | (s.distant_changed ? 2u : 0u) | (s.needs_alpha ? 4u : 0u) | (s.sky.kind == RtSky::Kind::panorama && s.sky.handle ? kRtNoSkyTable : 0u);
     return v;
 }
 

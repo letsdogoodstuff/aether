@@ -23,6 +23,8 @@ public:
 
     // The sky that rays see when they hit nothing. Texels as in radiance::RtSky; may be empty for a uniform sky.
     void set_sky(radiance::RtSky::Kind kind, Vec3 nits, std::uint32_t width = 0, std::uint32_t height = 0, std::vector<std::array<float, 4>> texels = {});
+    // The same from a texture, as RtSky::handle says. Call it whenever the content has changed.
+    void set_sky(rhi::TextureHandle panorama, std::uint32_t width, std::uint32_t height);
 
     // Once per frame in which rays are traced; cheap if nothing changed. Submit the list. With `forget`, whoever keeps
     // light over time is told to start over.

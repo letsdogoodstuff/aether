@@ -322,6 +322,39 @@ TEST_CASE("another scene starts without the light of the one before") {
     }
 }
 
+TEST_CASE("a sun that moved leaves the light of a sun that never did") {
+    // Every frame has another sky, which the rays read on the GPU, with two pictures under way.
+    Stage s;
+    s.add({{"SkyLight", "{}"}});
+    const EntityId sun = s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", "{}"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,-0.1,0],"scale":[30,0.2,30]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[-1.4,1.5,-1],"scale":[1,3,4]})"}, {"Material", R"({"base_color":[0.8,0.3,0.2],"roughness":1})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"position":[1,0.8,0],"scale":[1.6,1.6,1.6]})"}, {"Material", R"({"base_color":[0.9,0.9,0.9],"metallic":1,"roughness":0.1})"}});
+    std::uint64_t tick = 0;
+    const auto under = [&](double height) {
+        s.patch(sun, "Transform", std::format(R"({{"rotation":{{"deg":[{},-52,0]}}}})", -height));
+        return s.extract(++tick);
+    };
+    constexpr int kMoving = 240, kResting = 260;
+    constexpr double kFrom = 10, kTo = 60;
+    const auto last = under(kTo);
+    const auto shown = [&](int moving) {
+        return film(moving + kResting, [&](int i, auto& q) {
+            q.scene = i < moving ? under(kFrom + (kTo - kFrom) * i / moving) : last;
+            q.camera = look({0.5f, 1.7f, 6}, {0, 1, 0}, 50);
+            q.settings.mode = render::Mode::radiance;
+        });
+    };
+    const Film moved = shown(kMoving), still = shown(0), again = shown(0);
+    const auto &a = moved.pictures.back(), &b = still.pictures.back(), &c = again.pictures.back();
+    const double off = difference(a, b), noise = difference(b, c), whole = difference(moved.pictures[kMoving - 1], moved.pictures[0]);
+    MESSAGE("of 255: ", off, " from a sun that stood there all the time, two runs of which differ by ", noise, "; the way of the sun changed the picture by ", whole);
+    keep(moved.pictures[kMoving - 1], "live_sun_moving");
+    keep(a, "live_sun_moved");
+    CHECK(whole > 5);
+    CHECK(off < noise + 0.15);
+}
+
 TEST_CASE("measure: noise of a still picture" * doctest::skip()) {
     Stage lamps, day;
     room_with_two_lamps(lamps);

@@ -121,11 +121,19 @@ ReferenceTracer::ReferenceTracer(ReferenceTracer&&) noexcept = default;
 ReferenceTracer& ReferenceTracer::operator=(ReferenceTracer&&) noexcept = default;
 ReferenceTracer::~ReferenceTracer() = default;
 
+// Without the table the sky would be dark, or noisy, and nothing would say why.
+static Result<void> can_sample(const RtSceneView& view) {
+    if ((view.flags & kRtNoSkyTable) == 0) return {};
+    return fail(ErrorCode::invalid_value, "the path tracer samples the sky by a table, which a sky given as a texture handle does not have; give the scene the sky's texels", "sky");
+}
+
 Result<void> ReferenceTracer::start(const ReferenceSettings& settings, const ReferenceCamera& camera) {
     State& s = *state_;
     if (settings.width == 0 || settings.height == 0 || settings.width > 16384 || settings.height > 16384) return fail(ErrorCode::invalid_value, "the image size must be 1 to 16384", "width");
     if (settings.last_bounce > kMaxBounces || settings.first_bounce > settings.last_bounce)
         return fail(ErrorCode::invalid_value, std::format("bounces must satisfy first <= last <= {}", kMaxBounces), "last_bounce");
+    if (const auto view = s.scene->view(s.pipeline); view)
+        if (auto ok = can_sample(*view); !ok) return ok;
     s.started = false;
     s.settings = settings;
     s.camera = camera;
@@ -148,6 +156,7 @@ Result<ReferenceProgress> ReferenceTracer::advance(std::uint32_t target, double 
     const ReferenceSettings& set = s.settings;
     const auto view = s.scene->view(s.pipeline);
     if (!view) return std::unexpected(view.error());
+    if (auto ok = can_sample(*view); !ok) return std::unexpected(ok.error());
     const auto sums = s.device->buffer_descriptor(s.sums);
     if (!sums) return std::unexpected(sums.error());
 
