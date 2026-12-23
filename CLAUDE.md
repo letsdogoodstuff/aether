@@ -7,7 +7,7 @@ AI-native C++23 game engine. Top objective: real-time GI and reflections as clos
 1. **Clean room.** Never open, grep, list or copy anything under `/Users/Shared/Epic Games/UE_5.8/Engine/Source`,
    `Engine/Shaders`, or plugin `Source`/`Shaders` directories, nor UE source on GitHub or in reposts. Allowed:
    public docs, talks, papers, and images rendered by the installed editor.
-2. **No Unreal session without asking the user first.** This Mac has 16 GB; Unreal runs alone.
+2. **Only the lead starts Unreal**, without asking (the user's word, 2026-12-23). This Mac has 16 GB; Unreal runs alone.
 3. **Heavy local work is serialized.** One full build or GPU benchmark at a time. Use `tools/heavy.sh <cmd>`.
    Limit build parallelism to 6 jobs.
 4. **Local commits only.** Never push. Never create a remote.
@@ -31,7 +31,7 @@ AI-native C++23 game engine. Top objective: real-time GI and reflections as clos
 - Modes share scenes, materials and gameplay, and switch live at runtime.
 
 ## Stages
-0 research and spikes; 1 programmable core; 2 raster base and Fast mode; 3 lighting proof (STOP for user review);
+0 research and spikes; 1 programmable core; 2 raster base and Fast mode; 3 lighting proof (the lead decides, 2026-12-23);
 4 full Radiance; 5 AI and gameplay; 6 Preview, Player, village demo; 7 DX12, WebGPU, Vulkan.
 
 ## Language and style
