@@ -218,9 +218,9 @@ Json tool_list() {
             "exposure: it follows the light, unless a camera has manual_exposure; then a night scene needs a lower "
             "exposure_ev100. To find faults ask for "
             "other buffers, such as normal, albedo, direct or indirect, and compare their statistics. "
-            "settings {\"mode\":\"radiance\"} adds diffuse global illumination: light that bounces, and light from "
-            "emissive surfaces. The default mode, fast, only estimates how much sky light reaches a place: closed rooms "
-            "have black shadows, light does not bounce off sunlit walls, and emissive surfaces light nothing. In both modes mirrors and metal reflect only the sky so far.",
+            "settings {\"mode\":\"radiance\"} adds global illumination, which is light that bounces and light from "
+            "emissive surfaces, and reflections of the scene. The default mode, fast, only estimates how much sky light reaches a place: closed rooms "
+            "have black shadows, light does not bounce off sunlit walls, and emissive surfaces light nothing, and mirrors and metal reflect only the sky.",
             from_command("capture", true), true));
     }
 

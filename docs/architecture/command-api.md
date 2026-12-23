@@ -97,7 +97,8 @@ detail is found through discovery.
 Captures return a downscaled image inline plus the path of the full file. Buffers include `final`, `hdr`, `depth`, `normal`,
 `albedo`, `roughness`, `metallic`, `emissive`, `motion`, `direct`, `indirect`, `shadow` and `occlusion` (planned: `reflections`,
 `surface_cache` and `probes`). `settings.mode` chooses `fast` or `radiance` for one capture,
-`render.settings` for all that follow. The result names the mode and says in `indirect_light` what the picture lacks. Any buffer can
+`render.settings` for all that follow. In radiance mode, `settings.reflections` (default true) and `settings.fewer_rays` (default
+false) control reflections; the `settings` of a result say what was used. The result names the mode and says in `indirect_light` what the picture lacks. Any buffer can
 also return statistics (minimum, maximum, mean, NaN count), often better than an image for finding faults.
 
 Long work returns a job ID with progress, cancellation and a final structured result.

@@ -22,8 +22,8 @@ struct ReflectionSettings {
     float max_history = 32;              // frames averaged per pixel; mirrors at most 16
     std::uint32_t bounces = 2;           // reflections in reflections: how often a ray is sent on by smooth surfaces
     // Trades quality for time; nothing turns it on by itself. Roughness 0.1 to 0.2 traces one pixel in 4 instead of one in 2, and
-    // glossy pixels share the rays of at most 4 neighbours. Measured by turns at 1280x720 on an M4: in glossy_room 0.50 ms less of
-    // 5.55 (middle half of 15 rounds: 0.37 to 0.67), in stage3, where few surfaces are that smooth, no difference.
+    // glossy pixels share the rays of at most 4 neighbours. Measured by turns at 1280x720 on an M4: in glossy_room 0.60 ms less of
+    // 4.17 (middle half of 15 rounds: 0.54 to 0.69), in stage3, where few surfaces are that smooth, no difference.
     bool fewer_rays = false;
 
     // Stages that can be left out, to judge what each contributes.

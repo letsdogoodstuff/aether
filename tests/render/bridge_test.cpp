@@ -85,6 +85,29 @@ TEST_CASE("aether_capture returns the picture and a true account of it, in both 
     }
 }
 
+TEST_CASE("reflections can be turned off, and every capture tells whether it has them") {
+    Session s;
+    const auto capture = [&](std::string_view settings) { return s.tool("aether_capture", std::format(R"({{"camera":"/cam","width":64,"height":64,"frames":1,"settings":{}}})", settings)); };
+    struct Case { const char* asked; bool reflections, fewer_rays; };
+    for (const Case& c : {Case{R"({"mode":"radiance"})", true, false}, Case{R"({"mode":"radiance","fewer_rays":true})", true, true},
+                          Case{R"({"mode":"radiance","reflections":false})", false, false}, Case{R"({"mode":"fast"})", false, false}}) {
+        CAPTURE(c.asked);
+        const Json r = capture(c.asked);
+        const Json& used = *content(r).find("settings");
+        CHECK(used.find("reflections")->as_bool() == c.reflections);
+        CHECK(used.find("fewer_rays")->as_bool() == c.fewer_rays);
+        bool traced = false;
+        for (const auto& [name, ms] : *content(r).find("gpu")->find("passes_ms")->as_object()) traced |= name.starts_with("refl.");
+        CHECK(traced == c.reflections);
+        CHECK(content(r).find("indirect_light")->as_string()->contains("traced reflections") == c.reflections);
+    }
+    const auto lasting = [&](std::string_view args) { return *content(s.tool("aether_command", std::format(R"({{"command":"render.settings","args":{}}})", args))).find("reflections")->as_bool(); };
+    CHECK(lasting("{}"));
+    CHECK_FALSE(lasting(R"({"reflections":false})"));
+    CHECK_FALSE(lasting("{}"));
+    CHECK(lasting(R"({"reflections":true})"));
+}
+
 TEST_CASE("render.settings switches the mode for what follows, and one capture can differ") {
     Session s;
     const auto mode_of = [&](std::string_view args) { return *content(s.tool("aether_capture", args)).find("mode")->as_string(); };

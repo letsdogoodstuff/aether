@@ -16,6 +16,7 @@
 #include "aether/asset_gpu/asset_gpu.h"
 #include "lens.h"
 #include "ray_scene.h"
+#include "reflected.h"
 #include "shadow_views.h"
 #include "vec.h"
 #include "view.h"
@@ -136,7 +137,8 @@ struct Renderer::Impl {
     std::optional<radiance::RealtimeGi> gi;  // after `rays`, which it refers to. Only in radiance mode
     std::uint32_t gi_width = 0, gi_height = 0;
     Descriptor gi_result{};
-    Pipeline bounced, rt_sky;
+    Reflected reflected;  // refers to `rays` and `gi`: goes when they do
+    Pipeline bounced, bounced_and_reflected, rt_sky;
     Target rt_sky_target;
     std::optional<gpu::Sky> rt_sky_ready;
     Pipeline wander_solid, wander_alpha, settle, spread;  // see openness.slang
@@ -645,26 +647,31 @@ struct Renderer::Impl {
         return {};
     }
     // Everything that radiance mode needs beyond fast mode. Made when it is first used.
-    Result<void> need_radiance(std::uint32_t width, std::uint32_t height) {
+    Result<void> need_radiance(std::uint32_t width, std::uint32_t height, const Settings& settings) {
         if (!bounced) {
             AETHER_TRY(program, load("bounced"));
             AETHER_CHECK(blocks::check<blocks::Bounced>(program));
+            AETHER_CHECK(compute_pipeline(bounced_and_reflected, program, "bounced_and_reflected"));
             AETHER_CHECK(compute_pipeline(bounced, program, "bounced"));
             AETHER_TRY(for_rays, load("rt_sky"));
             AETHER_CHECK(blocks::check<blocks::RtSky>(for_rays));
             AETHER_CHECK(compute_pipeline(rt_sky, for_rays, "rt_sky"));
         }
-        if (gi && gi_width == width && gi_height == height) return {};
-        gi.reset();
-        AETHER_TRY(made, radiance::RealtimeGi::create(device, rays->rt(), {.width = width, .height = height, .load = [this](std::string_view name) { return load(name); }}));
-        gi.emplace(std::move(made));
-        gi_width = width;
-        gi_height = height;
-        AETHER_TRY(result, device.texture_descriptor(gi->result()));
-        gi_result = result;
-        return {};
+        const auto from_package = [this](std::string_view name) { return load(name); };
+        if (!gi || gi_width != width || gi_height != height) {
+            reflected.reset();
+            gi.reset();
+            AETHER_TRY(made, radiance::RealtimeGi::create(device, rays->rt(), {.width = width, .height = height, .load = from_package}));
+            gi.emplace(std::move(made));
+            gi_width = width;
+            gi_height = height;
+            AETHER_TRY(result, device.texture_descriptor(gi->result()));
+            gi_result = result;
+        }
+        return reflected.prepare(device, rays->rt(), *gi, width, height, settings, from_package);
     }
     void drop_radiance() {
+        reflected.reset();
         gi.reset();
         rt_sky_target = {};
         rt_sky_ready.reset();
@@ -920,16 +927,19 @@ struct Renderer::Impl {
         if (way.radiant) {
             t.motion.to(list, Use::compute_read);
             const auto three = [](const gpu::float4& v) { return Vec3{v[0], v[1], v[2]}; };
-            AETHER_CHECK(gi->record(list, *traced, {.surfaces = {t.depth.texture, t.normal.texture, t.albedo.texture, t.surface.texture, t.motion.texture},
-                                                    .view = {.clip_from_world = frame.clip_from_world_still, .previous_clip_from_world = frame.previous_clip_from_world,
-                                                             .eye = three(frame.eye), .forward = three(frame.forward), .right = three(frame.right), .up = three(frame.up),
-                                                             .near_plane = frame.forward[3], .far_plane = frame.right[3], .jitter = frame.jitter},
-                                                    .cut = way.cut}));
+            const radiance::GiInputs inputs{.surfaces = {t.depth.texture, t.normal.texture, t.albedo.texture, t.surface.texture, t.motion.texture},
+                                            .view = {.clip_from_world = frame.clip_from_world_still, .previous_clip_from_world = frame.previous_clip_from_world,
+                                                     .eye = three(frame.eye), .forward = three(frame.forward), .right = three(frame.right), .up = three(frame.up),
+                                                     .near_plane = frame.forward[3], .far_plane = frame.right[3], .jitter = frame.jitter},
+                                            .cut = way.cut};
+            AETHER_CHECK(gi->record(list, *traced, inputs));
+            if (reflected.on()) AETHER_CHECK(reflected.record(list, *traced, inputs, settings));
             const auto pass = list.pass("bounced light");
             t.indirect.to(list, Use::compute_write);
-            dispatch(list, bounced, blocks::Bounced{.frame = frame, .sky = sky, .state = state, .panorama = panorama_target.read, .map = map_target.read,
+            dispatch(list, reflected.on() ? bounced_and_reflected : bounced, blocks::Bounced{.frame = frame, .sky = sky, .state = state, .panorama = panorama_target.read, .map = map_target.read,
                                                     .depth = t.depth.read, .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read,
-                                                    .gathered = gi_result, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.indirect.write}, gx, gy);
+                                                    .gathered = gi_result, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.indirect.write,
+                                                    .reflected = reflected.on() ? reflected.result() : gi_result}, gx, gy);
             t.indirect.to(list, Use::compute_read);
         }
         const bool occluded = !way.radiant && settings.ambient_occlusion && sky.kind != 0;
@@ -1154,7 +1164,7 @@ struct Renderer::Impl {
         const auto prepared = [&]() -> Result<Submission> {
             if (traces) AETHER_CHECK(need_rays());
             if (radiant) {
-                AETHER_CHECK(need_radiance(width, height));
+                AETHER_CHECK(need_radiance(width, height, way.settings));
             } else if (gi || rt_sky_ready) {
                 drop_radiance();
             }
@@ -1197,6 +1207,7 @@ struct Renderer::Impl {
         scene = described = nullptr;
         targets = {};
         live = {};
+        reflected.reset();
         gi.reset();
         rays.reset();
         assets.reset();
@@ -1634,6 +1645,7 @@ void Renderer::trim() {
     impl_->instance_buffer = {};
     impl_->material_buffer = {};
     impl_->light_buffer = {};
+    impl_->reflected.reset();
     impl_->gi.reset();
     impl_->rays.reset();
     impl_->rt_sky_target = {};

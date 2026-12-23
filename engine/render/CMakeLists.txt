@@ -1,7 +1,7 @@
 # The renderer: scene snapshots, the fast mode, and captures. Loads compiled shaders, so the Player can link it.
-add_library(aether_render STATIC src/mesh.cpp src/render_scene.cpp src/atmosphere.cpp src/view.cpp src/shadow_views.cpp src/framing.cpp src/camera_path.cpp src/asset_source.cpp src/ray_scene.cpp src/lens.cpp src/renderer.cpp)
+add_library(aether_render STATIC src/mesh.cpp src/render_scene.cpp src/atmosphere.cpp src/view.cpp src/shadow_views.cpp src/framing.cpp src/camera_path.cpp src/asset_source.cpp src/ray_scene.cpp src/reflected.cpp src/lens.cpp src/renderer.cpp)
 target_include_directories(aether_render PUBLIC include PRIVATE src)
-target_link_libraries(aether_render PUBLIC aether_scene aether_rhi aether_shader_package PRIVATE aether_assets aether_asset_gpu aether_realtime_gi aether_rt_scene aether_platform aether_warnings)
+target_link_libraries(aether_render PUBLIC aether_scene aether_rhi aether_shader_package PRIVATE aether_assets aether_asset_gpu aether_reflections aether_realtime_gi aether_rt_scene aether_platform aether_warnings)
 
 set(AETHER_SHADER_DIR ${PROJECT_BINARY_DIR}/shaders CACHE INTERNAL "Compiled shader packages")
 set(shader_dir ${PROJECT_SOURCE_DIR}/shaders)
@@ -12,8 +12,8 @@ foreach(source brdf_table sky_tables sky_light aerial gbuffer direct_rays direct
         rt_sky bounced)
   list(APPEND packages ${shader_dir}/${source}.slang)
 endforeach()
-file(GLOB gi_programs CONFIGURE_DEPENDS ${radiance_dir}/realtime/gi_*.slang)
-foreach(source IN LISTS gi_programs)
+file(GLOB traced_programs CONFIGURE_DEPENDS ${radiance_dir}/realtime/gi_*.slang ${radiance_dir}/reflections/refl*.slang)
+foreach(source IN LISTS traced_programs)
   file(STRINGS ${source} entries REGEX "\\[shader\\(")  # the others are only imported
   if(entries)
     list(APPEND packages ${source})
@@ -26,12 +26,12 @@ foreach(source IN LISTS packages)
   # As Metal source: for a precompiled library, aether_shaderc takes warnings about temporaries that Slang generated in
   # these for errors. The cost is that Metal compiles them when radiance mode is first used.
   set(form)
-  if(name MATCHES "^gi_")
+  if(name MATCHES "^(gi|refl)_")
     set(form --msl)
   endif()
   add_custom_command(OUTPUT ${output}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${AETHER_SHADER_DIR}
-    COMMAND aether_shaderc ${source} -o ${output} --depfile ${output}.d -I ${radiance_dir}/realtime -I ${radiance_dir}/rt_scene -I ${shader_dir} ${form}
+    COMMAND aether_shaderc ${source} -o ${output} --depfile ${output}.d -I ${radiance_dir}/reflections -I ${radiance_dir}/realtime -I ${radiance_dir}/rt_scene -I ${shader_dir} ${form}
     DEPENDS aether_shaderc ${source}
     DEPFILE ${output}.d
     COMMENT "Compiling shader ${name}"

@@ -38,12 +38,11 @@ everything else. Each pass has a fixed work budget and its own GPU timer.
 
 ## State in the renderer (2026-12-22)
 
-`engine/render` has it as render mode `radiance`: diffuse GI only. One `RtScene` serves GI and, in both modes, ray-traced
+`engine/render` has it as render mode `radiance`: diffuse GI and, since 2026-12-23, reflections (see below). One `RtScene` serves GI and, in both modes, ray-traced
 shadows. GI replaces sky ambient and ambient occlusion: `gi_occlusion.slang` passes light on unchanged, and
 adding the occlusion of `fast` would darken twice (measured against Cycles at 640x360, places with an occluder within
 0.4 m, window_room / cornell / emissive_room: now +4 / +1 / -2 %; with a radius of 0.1 m +2 / 0 / -5 %, of 1 m -36 / -25 /
--37 %). Reflections are missing: below roughness 0.3 a surface reflects
-only the sky, also indoors, and above 0.6 the mean light around it. Meshes are the built-in shapes, without textures.
+-37 %). Meshes are the built-in shapes, without textures.
 
 `tests/render/benchmarks.py` builds the scenes by command and also writes them as benchmark files with the same shapes.
 Measured against Cycles (1024 spp, 640x360, Principled material, which like ours takes the reflected share out of the
@@ -63,9 +62,34 @@ GPU time of a frame on the M4, native, no upscaling, ms:
 
 These scenes draw about 17,000 triangles at most. They say nothing about the Stage 3 gate, which has a million.
 
+## Reflections in the renderer (2026-12-23)
+
+`engine/render/src/reflected.h` owns them. In radiance mode each frame records `RealtimeGi`, then `Reflections`, both at the size
+drawn, and `bounced.slang` adds the light once:
+
+    indirect = diffuse * gathered * occlusion + reflectance * reflections * (what the material's cavities leave of the lobe)
+
+- `reflections` holds emissive surfaces, the sky without the sun's disk, and what surfaces send on. The highlights of lights are not
+  in it; the direct pass adds them. With reflections on, neither the sky map nor the GI's mean light stands in for reflected light.
+- `render.settings` has `reflections` (default true) and `fewer_rays` (default false); captures and videos record both. Without
+  reflections the picture and the memory are as before: below roughness 0.3 a surface reflects only the sky, also indoors, and
+  above 0.6 the mean light around it. Fast mode knows neither.
+- If they cannot be made, for lack of memory or a shader, the capture or the window reports an error that names the setting. Nothing
+  falls back silently.
+- Haze and height fog are missing between a mirror and what it shows. Normal maps turn the mirror itself, but not surfaces seen in it.
+- Cost, measured on the Mac mini M4 in the live window at 1920x1080 internal and output, camera turning, by turns with the setting
+  off (medians of 3 to 4 rounds, release):
+
+  | scene | without | with | `fewer_rays` | reflections cost |
+  |---|---|---|---|---|
+  | village by day | 14.1 ms, 69 FPS | 17.1 ms, 57 FPS | no gain | 3.0 ms |
+  | glossy_room | 10.2 ms, 86 FPS | 18.7 ms, 52 FPS | 17.5 ms, 56 FPS | 8.5 ms |
+
+  Memory: 186 MB more at 1920x1080 (557 instead of 372 MB in the category `radiance`, by tests/render/reflection_test.cpp).
+
 ## Reflections: known limits (2026-12-23)
 
-`engine/radiance/reflections` is not connected to the renderer yet. An independent review and its CPU models found these limits,
+An independent review and its CPU models found these limits,
 which are not fixed:
 
 - **Small, very bright emissive surfaces.** The density of an aimed ray is stored as a half float of at most 60,000 per

@@ -41,8 +41,8 @@ std::string_view to_string(Shadows shadows);
 enum class ToneCurve : std::uint8_t { linear, filmic };
 std::string_view to_string(ToneCurve curve);
 
-// `fast`: direct light and sky ambient, without global illumination. `radiance`: diffuse global illumination by traced rays;
-// smooth surfaces still reflect only the sky.
+// `fast`: direct light and sky ambient, without global illumination. `radiance`: diffuse global illumination and reflections by
+// traced rays.
 enum class Mode : std::uint8_t { fast, radiance };
 std::string_view to_string(Mode mode);
 
@@ -53,6 +53,9 @@ struct Settings {
     bool sky_visibility = true;     // dims sky light in rooms, by a coarse estimate that needs a GPU that traces rays
     bool ambient_occlusion = true;  // and close to other surfaces
     float occlusion_radius = 1.0f;  // metres
+    // These two only in radiance mode.
+    bool reflections = true;  // of the scene. Off: smooth surfaces show the sky, even indoors, and rough ones the mean light around them
+    bool fewer_rays = false;  // for reflections: a little faster, with more noise on polish. Nothing turns it on by itself
     float aerial_perspective = 1;     // how dense the air of the computed sky is in front of surfaces, compared with the sky's own. 0: off
     ToneCurve tone_curve = ToneCurve::filmic;
     float exposure_compensation = 0;  // stops, added to manual and automatic exposure

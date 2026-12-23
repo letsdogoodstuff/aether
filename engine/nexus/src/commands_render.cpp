@@ -45,7 +45,8 @@ Vec3 vector(const Json& v) {
 // ---- settings
 
 std::string_view indirect_light(const render::Settings& s, std::optional<bool> sees_sky) {
-    return s.mode == render::Mode::radiance ? "global illumination for diffuse light. Reflections of the scene do not exist yet: mirrors, metal and polish reflect only the sky, even indoors"
+    return s.mode == render::Mode::radiance && s.reflections ? "global illumination for diffuse light, and traced reflections. In them, haze is missing"
+           : s.mode == render::Mode::radiance ? "global illumination for diffuse light. Reflections of the scene are turned off: mirrors, metal and polish reflect only the sky, even indoors"
            : sees_sky.value_or(s.sky_visibility) ? "an approximation, not global illumination: sky ambient, dimmed by a coarse traced estimate of how open each place is to the sky, and by ambient occlusion. "
                         "Light that sunlit, lamplit or emissive surfaces give off is missing"
                       : "an approximation, not global illumination: sky ambient with ambient occlusion. It ignores walls, so rooms are far too bright under a sky";
@@ -55,13 +56,16 @@ void note_what_was_used(Json& result, const render::Settings& asked, render::Sha
     Json used = to_json(asked);
     used.set("shadows", render::to_string(shadows));
     if (asked.mode == render::Mode::fast) used.set("sky_visibility", sees_sky);
+    const bool reflects = asked.mode == render::Mode::radiance && asked.reflections;
+    used.set("reflections", reflects).set("fewer_rays", reflects && asked.fewer_rays);
     result.set("settings", std::move(used)).set("indirect_light", indirect_light(asked, sees_sky));
 }
 
 Json to_json(const render::Settings& s) {
     return Json(Json::Object{{"mode", render::to_string(s.mode)}, {"shadows", render::to_string(s.shadows)}, {"sky_visibility", s.sky_visibility}, {"ambient_occlusion", s.ambient_occlusion},
                              {"occlusion_radius", s.occlusion_radius}, {"tone_curve", render::to_string(s.tone_curve)},
-                             {"exposure_compensation", s.exposure_compensation}, {"bloom", s.bloom}, {"local_exposure", s.local_exposure}, {"vignette", s.vignette}, {"aerial_perspective", s.aerial_perspective}});
+                             {"exposure_compensation", s.exposure_compensation}, {"bloom", s.bloom}, {"local_exposure", s.local_exposure}, {"vignette", s.vignette}, {"aerial_perspective", s.aerial_perspective},
+                             {"reflections", s.reflections}, {"fewer_rays", s.fewer_rays}});
 }
 
 Result<render::Settings> changed(render::Settings s, const Json& args, const std::string&) {
@@ -73,6 +77,8 @@ Result<render::Settings> changed(render::Settings s, const Json& args, const std
     if (!curve.empty()) s.tone_curve = curve == "linear" ? render::ToneCurve::linear : render::ToneCurve::filmic;
     if (const Json* v = args.find("sky_visibility")) s.sky_visibility = *v->as_bool();
     if (const Json* v = args.find("ambient_occlusion")) s.ambient_occlusion = *v->as_bool();
+    if (const Json* v = args.find("reflections")) s.reflections = *v->as_bool();
+    if (const Json* v = args.find("fewer_rays")) s.fewer_rays = *v->as_bool();
     if (const auto v = number_in(args, "occlusion_radius")) s.occlusion_radius = static_cast<float>(*v);
     if (const auto v = number_in(args, "exposure_compensation")) s.exposure_compensation = static_cast<float>(*v);
     if (const auto v = number_in(args, "bloom")) s.bloom = static_cast<float>(*v);
@@ -528,7 +534,9 @@ Result<Reply> capture(Call& call) {
 
 Shape settings_shape(std::string doc) {
     using namespace shape;
-    return object({{"mode", one_of({"fast", "radiance"}, "fast: direct light, shadows and sky ambient. radiance: diffuse global illumination by traced rays, also from emissive surfaces; needs a GPU that traces rays")},
+    return object({{"mode", one_of({"fast", "radiance"}, "fast: direct light, shadows and sky ambient. radiance: global illumination and reflections by traced rays, also from emissive surfaces; needs a GPU that traces rays")},
+                   {"reflections", boolean("Radiance mode: smooth surfaces and metal show the scene. Off, they show only the sky, even indoors, which is faster. Default true")},
+                   {"fewer_rays", boolean("Radiance mode: trace fewer rays for reflections, which is a little faster and adds noise to polished surfaces. Default false")},
                    {"shadows", one_of({"auto", "off", "maps", "rays"}, "auto: rays where the GPU traces them, else shadow maps")},
                    {"sky_visibility", boolean("Fast mode: dim sky light where little sky can be reached, as in rooms, by a coarse estimate; needs a GPU that traces rays. Default true")},
                    {"ambient_occlusion", boolean("Fast mode: darken sky light in corners")},
@@ -555,7 +563,7 @@ void register_render_commands(Registry& registry) {
     registry.add({.name = "render.settings", .doc = "Change how captures are rendered, for all sessions, and read the settings. Without arguments it only reads.",
                   .kind = CommandKind::mutation, .args = settings_shape(""),
                   .result = object({{"mode", string("")}, {"shadows", string("")}, {"sky_visibility", boolean("")}, {"ambient_occlusion", boolean("")}, {"occlusion_radius", number("")},
-                                    {"tone_curve", string("")}, {"exposure_compensation", number("")}, {"bloom", number("")}, {"local_exposure", number("")}, {"vignette", number("")}, {"aerial_perspective", number("")}, {"indirect_light", string("What stands in for indirect light")}}),
+                                    {"tone_curve", string("")}, {"exposure_compensation", number("")}, {"bloom", number("")}, {"local_exposure", number("")}, {"vignette", number("")}, {"aerial_perspective", number("")}, {"reflections", boolean("")}, {"fewer_rays", boolean("")}, {"indirect_light", string("What stands in for indirect light")}}),
                   .permission = "render.settings", .dry_run = true, .handler = &render_settings});
 
     std::vector<std::string> buffers;

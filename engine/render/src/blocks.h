@@ -127,12 +127,11 @@ struct Ambient {
 struct Bounced {
     gpu::Frame frame{};
     gpu::Sky sky{};
-    Descriptor state{}, panorama{}, map{}, depth{}, normal{}, albedo{}, surface{}, gathered{}, brdf_table{}, clamped{}, target{};
-    std::uint64_t end_padding = 0;
+    Descriptor state{}, panorama{}, map{}, depth{}, normal{}, albedo{}, surface{}, gathered{}, brdf_table{}, clamped{}, target{}, reflected{};
     using Self = Bounced;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(state), F(panorama), F(map), F(depth), F(normal), F(albedo), F(surface),
-                                                  F(gathered), F(brdf_table), F(clamped), F(target)});
+                                                  F(gathered), F(brdf_table), F(clamped), F(target), F(reflected)});
     }
 };
 
