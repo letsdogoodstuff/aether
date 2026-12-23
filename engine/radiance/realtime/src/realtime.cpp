@@ -8,6 +8,7 @@
 #include <string>
 
 #include "gpu_types.h"
+#include "moves.h"
 #include "unrest.h"
 
 namespace aether::radiance {
@@ -56,7 +57,7 @@ Result<void> check_layout(const rhi::ShaderProgram& program) {
         return rhi::check_block(*block, sizeof(gpu::Gi), {F(scene), F(cache), F(view), F(depth), F(normal), F(albedo), F(surface), F(motion), F(waiting), F(chosen),
             F(probes), F(previous_probes), F(tiles), F(probe_counters), F(rays), F(hits), F(radiance), F(filtered), F(previous_radiance), F(harmonics), F(aimed), F(texel_basis), F(changes), F(agreed),
             F(gathered), F(gathered_out), F(change), F(change_out), F(old_change), F(history), F(history_out), F(trend), F(trend_out), F(old_surface), F(surface_out), F(occlusion), F(occlusion_out), F(result), F(result_out),
-            F(view_out), F(frame), F(reset), F(grid), F(offset), F(previous_offset), F(max_adaptive), F(bounce_rays), F(shown), F(flags), F(scale), F(max_history), F(relit), F(sky_changed), F(relit_lights), F(relit_emitters), F(relits)});
+            F(view_out), F(frame), F(reset), F(grid), F(offset), F(previous_offset), F(max_adaptive), F(bounce_rays), F(shown), F(flags), F(scale), F(max_history), F(relit), F(sky_changed), F(relit_lights), F(relit_emitters), F(switched), F(swept_count), F(unswept), F(unused), F(relits), F(swept)});
     return {};
 }
 #undef F
@@ -105,10 +106,24 @@ struct RealtimeGi::State {
     };
     std::vector<Relit> relits;
     Unrest unrest;
+    Moves moves;
     std::uint32_t switched = 0;  // the last frame with a switch
     void note(const RtFrame& changed, bool unknown);
+    void sweep(const RtFrame& changed, bool unknown);
     static void sync(rhi::CommandList& c) { c.barrier(Use::compute_write, kShared); }
 };
+
+void RealtimeGi::State::sweep(const RtFrame& changed, bool unknown) {
+    static_assert(Moves::kMost == gpu::kMaxSwept);
+    moves.begin(frame);
+    if (unknown) moves.lose(frame);
+    else
+        for (const RtChange& e : changed.changes)
+            if (e.kind != RtChangeKind::light && e.kind != RtChangeKind::material) moves.stir(e.slot, {{e.min.x, e.min.y, e.min.z}, {e.max.x, e.max.y, e.max.z}}, frame, e.kind == RtChangeKind::moved);
+    block.unswept = moves.forgotten();
+    block.swept_count = static_cast<std::uint32_t>(moves.sweeps().size());
+    std::ranges::transform(moves.sweeps(), block.swept.begin(), [](const Moves::Sweep& s) { return gpu::Swept{s.box.low, s.reach, s.box.high, s.last}; });
+}
 
 void RealtimeGi::State::note(const RtFrame& changed, bool unknown) {
     std::erase_if(relits, [&](const Relit& r) {
@@ -261,6 +276,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
         s.block.relit = s.block.sky_changed = 0;
         s.relits.clear();
         s.unrest.clear();
+        s.moves.clear();
     }
     ++s.frame;
     const bool even = s.frame % 2 == 0;
@@ -294,6 +310,8 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     g.frame = s.frame;
     g.reset = reset || in.cut || gap ? 1 : 0;
     s.note(changed, reset || gap);
+    s.sweep(changed, reset || gap);
+    g.switched = s.switched;
     const bool recent = s.switched != 0 && s.frame - s.switched < kRelitFrames;
     g.previous_offset = probe_offset(s.frame - 1), g.offset = probe_offset(s.frame);
     const bool aims = set.aim_at_emitters && g.scene.emissive_count > 0;

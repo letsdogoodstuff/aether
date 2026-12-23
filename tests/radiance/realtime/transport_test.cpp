@@ -242,35 +242,125 @@ TEST_CASE("where one lamp of two is switched, the light follows within 15 frames
     }
 }
 
+TEST_CASE("when a board slides in front of a window or away, the light in the room follows, also beside something that never rests") {
+    // Nobody tells the cells that the light changes. Remembered rays that went through the window must not keep the light in the room. If
+    // cells did not start over after a movement near by, it would take 48 frames to close, and 52 to open with 4 % missing after 90.
+    constexpr int kSlide = 30;
+    const auto room = [](bool shut, bool restless) {
+        SceneData d;
+        const auto wall = [&](Vec3 low, Vec3 high) { d.add(box(low, high), matte(0.6f)); };
+        wall({-3.2f, -0.2f, -2.7f}, {3.2f, 0, 2.7f}), wall({-3.2f, 3, -2.7f}, {3.2f, 3.2f, 2.7f});
+        wall({-3.2f, 0, -2.7f}, {-3, 3, 2.7f}), wall({-3, 0, -2.7f}, {3, 3, -2.5f}), wall({-3, 0, 2.5f}, {3, 3, 2.7f});
+        wall({3, 0, -2.7f}, {3.2f, 0.8f, 2.7f}), wall({3, 2.2f, -2.7f}, {3.2f, 3, 2.7f}), wall({3, 0.8f, -2.7f}, {3.2f, 2.2f, -0.8f}), wall({3, 0.8f, 0.8f}, {3.2f, 2.2f, 2.7f});
+        d.uniform_sky(5000);
+        d.add(box({3.21f, 0.6f, -1}, {3.26f, 2.4f, 1}), matte(0.6f), move({0, shut ? 0 : -3.0f, 0}));  // the board
+        if (restless) d.add(box({-0.2f, 0.01f, -0.2f}, {0.2f, 0.41f, 0.2f}), matte(0.6f), move({-1, 0, 0}));
+        return d;
+    };
+    for (const bool closes : {true, false})
+        for (const bool restless : {false, true}) {
+            int number = 0;
+            const auto pass = [&](Stage& s, int frames) {
+                double sum = 0;
+                for (int i = 0; i < frames; ++i, ++number) {
+                    if (restless) s.data.objects.back().transform = move({-1 + 0.3f * std::sin(static_cast<float>(number) * 0.05f), 0, 0});
+                    s.frames(1);
+                    sum += s.light().mean / frames;
+                }
+                return sum;
+            };
+            const Vec3 eye{2.4f, 1.6f, 2}, target{-3, 1.2f, -1.5f};
+            Stage end(room(closes, restless), eye, target);
+            pass(end, 300);
+            const double after = pass(end, 40);
+            Stage s(room(!closes, restless), eye, target);
+            pass(s, 300);
+            const double before = pass(s, 40);
+            auto& board = s.data.objects[s.data.objects.size() - (restless ? 2 : 1)];
+            for (int i = 1; i <= kSlide; ++i) {
+                const float part = static_cast<float>(i) / kSlide;
+                board.transform = move({0, -3 * (closes ? 1 - part : part), 0});
+                pass(s, 1);
+            }
+            std::vector<double> left;  // in % of the change, by frames after the end of the slide
+            for (int i = 0; i < 118; ++i) left.push_back(100 * (pass(s, 1) - after) / (before - after));
+            int until = 1000;
+            for (int i = 117; i >= 0 && std::abs(left[static_cast<std::size_t>(i)]) <= 10; --i) until = i + 1;
+            double late = 0;
+            for (int i = 85; i < 95; ++i) late += left[static_cast<std::size_t>(i)] / 10;
+            MESSAGE("the board ", std::string(closes ? "closes" : "opens"), std::string(restless ? ", something never rests" : ""), ": light from ", before, " to ", after, " nits; 90 % after ", until, " frames, ", late, " % left after 90");
+            CHECK(std::abs(before - after) > 0.8 * std::max(before, after));
+            CHECK(until <= 40);
+            CHECK(std::abs(late) < 2);
+        }
+}
+
+// How much blocks of 16 x 16 pixels vary over 64 frames, after 150 to settle, relative to their light. `before(frame)` changes the scene.
+template <class F>
+double restless(Stage& s, F before) {
+    constexpr std::size_t kBlock = 16;
+    constexpr int kFrames = 64;
+    std::vector<double> sum, squares;
+    for (int f = 0; f < 150 + kFrames; ++f) {
+        before(f);
+        s.frames(1);
+        if (f < 150) continue;
+        const lab::Image image = ok(s.runner.read("result"));
+        const std::size_t across = image.width / kBlock;
+        std::vector<double> block(across * (image.height / kBlock));
+        for (std::size_t i = 0; i < image.pixels.size(); ++i) block[i / image.width / kBlock * across + i % image.width / kBlock] += static_cast<double>(lab::luminance(image.pixels[i])) / (kBlock * kBlock);
+        sum.resize(block.size()), squares.resize(block.size());
+        for (std::size_t b = 0; b < block.size(); ++b) sum[b] += block[b] / kFrames, squares[b] += block[b] * block[b] / kFrames;
+    }
+    double noise = 0;
+    for (std::size_t b = 0; b < sum.size(); ++b) noise += std::sqrt(std::max(0.0, squares[b] - sum[b] * sum[b])) / sum[b] / static_cast<double>(sum.size());
+    return noise;
+}
+
+// Two lamps light small patches, which the probes' rays find only now and then. In such noisy light, an image that never stops looking for a
+// change keeps a short average, and varies three times as much.
+SceneData patches() {
+    SceneData d;
+    d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.6f));
+    for (const float x : {-1.6f, 1.6f})
+        d.light({.type = RtLightType::spot, .position = {x, 2.8f, 0}, .direction = {0, -1, 0}, .intensity = 4000, .range = 10, .cos_inner = std::cos(0.14f), .cos_outer = std::cos(0.2f)});
+    return d;
+}
+
 TEST_CASE("under a sun that turns the image lies as still as under one that rests") {
-    // The sun gives no light here. All it does is change in every frame. The lamps light small patches, which the probes' rays find only now
-    // and then: in such noisy light, an image that never stops looking for a change keeps a short average, and varies three times as much.
+    // The sun gives no light here. All it does is change in every frame.
     std::array<double, 2> noise{};
     for (const bool turns : {false, true}) {
-        SceneData d;
-        d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.6f));
-        for (const float x : {-1.6f, 1.6f})
-            d.light({.type = RtLightType::spot, .position = {x, 2.8f, 0}, .direction = {0, -1, 0}, .intensity = 4000, .range = 10, .cos_inner = std::cos(0.14f), .cos_outer = std::cos(0.2f)});
+        SceneData d = patches();
         d.light({.type = RtLightType::directional, .direction = {0, -1, 0}, .intensity = 100000, .radius = 0.0047f});
         Stage s(std::move(d), {0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f});
-        constexpr std::size_t kBlock = 16;
-        constexpr int kFrames = 64;
-        std::vector<double> sum, squares;
-        for (int f = 0; f < 150 + kFrames; ++f) {
+        noise[turns ? 1 : 0] = restless(s, [&](int f) {
             if (turns) s.data.lights[2].direction = {std::sin(static_cast<float>(f) * 0.001f), -std::cos(static_cast<float>(f) * 0.001f), 0};
-            s.frames(1);
-            if (f < 150) continue;
-            const lab::Image image = ok(s.runner.read("result"));
-            const std::size_t across = image.width / kBlock;
-            std::vector<double> block(across * (image.height / kBlock));
-            for (std::size_t i = 0; i < image.pixels.size(); ++i) block[i / image.width / kBlock * across + i % image.width / kBlock] += static_cast<double>(lab::luminance(image.pixels[i])) / (kBlock * kBlock);
-            sum.resize(block.size()), squares.resize(block.size());
-            for (std::size_t b = 0; b < block.size(); ++b) sum[b] += block[b] / kFrames, squares[b] += block[b] * block[b] / kFrames;
-        }
-        for (std::size_t b = 0; b < sum.size(); ++b) noise[turns ? 1 : 0] += std::sqrt(std::max(0.0, squares[b] - sum[b] * sum[b])) / sum[b] / static_cast<double>(sum.size());
+        });
     }
     MESSAGE("blocks vary by ", 100 * noise[0], " % while the sun rests, by ", 100 * noise[1], " % while it turns");
     CHECK(noise[1] < 1.5 * noise[0]);
+}
+
+TEST_CASE("a figure that stands still leaves the light as still, also if its place is written anew in every frame") {
+    // Animation and physics do that, and the last bit of the place changes now and then. The scene reports that as a movement. It comes
+    // seldom enough here that it is a new movement each time, and never falls silent. That such a movement is not announced at all is held
+    // by moves_test.cpp: the light here stays as still if it is.
+    std::array<double, 2> noise{};
+    for (const bool trembles : {false, true}) {
+        SceneData d = patches();
+        d.add(box({-0.25f, 0, -0.25f}, {0.25f, 1.8f, 0.25f}), matte(0.35f), move({0.7f, 0, -1}));
+        Stage s(std::move(d), {0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f});
+        int moves = 0;
+        noise[trembles ? 1 : 0] = restless(s, [&](int f) {
+            const float x = trembles && f / 13 % 2 == 1 ? std::nextafter(0.7f, 1.0f) : 0.7f;
+            moves += s.data.objects.back().transform == move({x, 0, -1}) ? 0 : 1;
+            s.data.objects.back().transform = move({x, 0, -1});
+        });
+        CHECK((moves > 10) == trembles);
+    }
+    MESSAGE("blocks vary by ", 100 * noise[0], " % beside a figure at rest, by ", 100 * noise[1], " % if its place changes in the last bit");
+    CHECK(noise[1] < 1.1 * noise[0]);
 }
 
 TEST_CASE("a lamp that flickers and then goes out for good is followed as fast as one that was at rest, and so is a lamp while the sun turns") {

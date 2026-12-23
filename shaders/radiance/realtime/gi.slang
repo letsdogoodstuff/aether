@@ -49,6 +49,12 @@ public struct Relit
     public uint first, last;   // frames in which it changed
 }
 
+// A box in which geometry moved lately, see moves.h.
+public struct Swept
+{
+    public float4 low, high;  // w: how far from it cells notice, and the last frame of that as bits
+}
+
 public struct Probe
 {
     public float4 position;  // w: distance along the viewing direction, 0: no surface here
@@ -129,7 +135,12 @@ public struct Gi
     public uint sky_changed;       // frame
     public uint relit_lights;      // so many of `relits` are lights,
     public uint relit_emitters;    // and so many after them glowing materials
+    public uint switched;          // the last frame in which a light changed that had been at rest. 0: none
+    public uint swept_count;       // boxes in `swept`
+    public uint unswept;           // of what moved up to this frame, some boxes are forgotten
+    public uint unused;
     public Relit relits[32];
+    public Swept swept[16];
 
     public uint grid_count() { return grid.x * grid.y; }
 }

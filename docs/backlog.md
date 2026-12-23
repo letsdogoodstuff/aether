@@ -52,12 +52,20 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
   - [x] the variance of the temporal filter overflows in bright scenes, which switches the fast reaction off
   - [x] the live picture averages the transition in after a change of light, material or sky, and keeps a remainder
   - [x] the light itself took 14 to 58 frames to follow a switch; now 11 to 13, goal 15
-  - [ ] in stage3 (camera main, 1280x720, lamp off) it is much slower, and the old count hid it: 39 frames in the median of five starts was
-        measured against each run's own last 20 frames. Against the end state (five starts of 640 frames) 24 +- 5 % of the change are
-        still there 20 frames after the switch, and 12 +- 2 % after 118 (1f37d22). Lumen's 41 frames are by the old count, too. The gate
-        asks for 90 % in 15 frames. Cause found: which cells start over after a switch is chosen by what they see, and that adds light. In
-        the lab all cells losing weight once, whatever they see, gives 90 % after 15 frames in the median, worst of five starts 108;
-        still to come: the same for geometry that moves
+  - [ ] in stage3 (camera main, 1280x720, lamp off) it is slower than the gate's 15 frames, and the old count hid it. Cause found and removed:
+        which cells started over after a switch was chosen by what they saw, and that added light. Now every cell loses weight once, whatever
+        it sees. Three counts, frames until 90 % of the change, median / worst of five starts, main badd069 -> now (2026-12-23). The first
+        two are against the end state (mean of frames 240 to 640 of rooms that were never switched), the third against each run's own last
+        20 frames; Lumen's one recording (41 frames) can only be counted the third way
+
+        | lamp | 1. switched at frame 60 | 2. switched at frame 300 | 3. old count, at 60 | 3. old count, at 300 |
+        |---|---|---|---|---|
+        | off | never / never -> 44 / 112 | 90 / never -> 40 / 84 | 66 / 71 -> 19 / 24 | 52 / 82 -> 20 / 55 |
+        | on | 11 / 12 -> 12 / 17 | 10 / 12 -> 14 / 23 | 14 / 15 -> 12 / 18 | 13 / 16 -> 18 / 22 |
+        | on, and not too bright afterwards | 114 / never -> 14 / 78 | never / never -> 15 / 86 | | |
+
+        20 frames after the lamp goes out, 11.8 +- 2.3 % of the change are left instead of 25.8 +- 2.9 (switched at 60). After it goes on, main
+        was too bright by up to 22 % of the change for two seconds, now by up to 7 %
   - [x] light leaks through walls of 4 cm into single cells: cells keep exact points now, a little back along the ray. 100 runs with
         4 cm and 30 with 1 cm, none above the limit of 0.1 % (before: 14 of 30)
   - [x] rays that find no place in the cache: buckets of 16, in the village 154 to 313 per frame instead of 1,196 to 1,498
@@ -66,11 +74,13 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
         stand 37 cm apart there while the light changes within 10 cm (3 to 6 points); the filter between probes and the cells carry
         light too far (3 to 8, and 3 to 4 with cells of half the size); harmonics are not the cause. Order: the filter shares less
         between probes far apart in the room, then more probes at flat angles, then smaller cells close by
-  - [ ] the second room in stage3 is too bright at rest. Found on 2026-12-23: a cell starts its average over when its light changes by more than
-        10 %, and at rest that happens mostly while it remembers bright rays (5 to 6.5 % of the lit cells there, 2.3 % in the first room).
-        Came with 62ebd01. Light / path tracer, frames 240 to 640, 1f37d22 -> without that at rest: floor 1.055 -> 1.016, ceiling 1.179 ->
-        1.126, far wall 1.084 -> 1.023 (three starts each). Two cures are being measured: only after an announced change, or only when many
-        rays agree. The same rule seems to keep light in the room after a lamp switch
+  - [x] the second room in stage3 was too bright at rest: a cell started its average over when its light changed by more than 10 %, and at rest
+        that happened mostly while it remembered bright rays. Came with 62ebd01. Now many rays have to agree, and the average keeps its value.
+        Light / path tracer, frames 240 to 640, two starts, badd069 -> now: floor 1.054 -> 1.030, ceiling 1.169 -> 1.137, far wall 1.076 ->
+        1.035. The rest of the ceiling is the item above
+  - [ ] the first room in stage3 is a little too dark now that the item above adds no light any more: whole picture 0.996 -> 0.976 of the path
+        tracer's, floor 1.040 -> 1.020, front of the sideboard 1.009 -> 0.967, second room through the doorway 0.880 -> 0.862 (three starts,
+        scatter up to 0.008). Cause unknown
   - [ ] narrow shadows of small glowing lamps are too light: behind posts of 20 cm the GI leaves 24 % of the light that would be there without
         them, the path tracer 3.4 % (new test, 320x192). Sharing aimed rays between probes adds only 0.2 points to it; the rest comes from
         probes 16 pixels apart. Lamps that are lights of their own have sharp shadows and are not concerned
@@ -78,8 +88,26 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
         0.6. The light is right in both: 0.999 to 1.005 of the path tracer at commit 6d0c4a6, which made the stored picture, and 1.001 to
         1.005 now (320x180; at 1280x720 1.000 to 1.002 and 0.995 to 1.002). What moved is the automatic exposure, by 0.01 to 0.02 stops,
         evenly over the picture. New picture stored, the limit stays. Open: why the exposure settles higher since 8ce8b5d or 1f37d22
-  - [ ] geometry that moves does not reach the cache: after a shutter closed the window of that room, about a fifth of the light was still
-        there after 140 frames; when it opened, 90 % took 53 to 58 frames (one run each, 1280x720). A light that is switched there: 16 to 21
+  - [x] geometry that moves did not reach the cache: after a shutter closed the window of that room, a fifth of the light stayed. Cells
+        start over now from their 16 remembered rays, once all of them are newer than the movement. This misses the limit set beforehand
+        (no slower than main) by 3 frames when sliding open; accepted by the lead for what closing gains. Measured on 2026-12-23,
+        1280x720, radiance, release, M4. Shutter of the second room: frames until 90 % of the change, median/worst of three starts.
+        Village at night with a person who walks and stands: variation of blocks of 16x16 in %, median / 90th percentile
+
+        | rule | never moves | walks | just stopped, or stands | slide closes, opens | jump closes, opens |
+        |---|---|---|---|---|---|
+        | main badd069 | 2.10 / 3.48 | 2.15 / 3.78 | 2.11 / 3.40 | never, 36/36 | never, 54/55 |
+        | taken: cells start over | 2.11 / 3.49 | 2.17 / 3.82 | 2.13 / 3.45 | 44/45, 39/42 | 51/51, 53/54 |
+        | and the image forgets where probes agree | 2.11 / 3.47 | 2.17 / 3.82 | 2.67 / 5.52 | 23/23, 20/22 | 25/26, 25/29 |
+        | and the image forgets as after a lamp | 2.10 / 3.49 | 2.17 / 3.81 | 7.52 / 12.13 | 23/23, 16/16 | 25/25, 21/21 |
+        | the same, from a change of 19 % on | 2.12 / 3.50 | 2.17 / 3.83 | 5.77 / 10.40 | 23/23, 21/21 | 25/25, 24/26 |
+        | cells as on main near what moved | 2.10 / 3.48 | 2.16 / 3.78 | 2.11 / 3.40 | never, 32/33 | never, 52/53 |
+  - [ ] a switched lamp makes the whole picture restless at night for 24 frames. Village at night, the farthest lantern switched three times,
+        1,055 to 1,084 blocks of 16x16 whose light it changes by less than 2 %: they vary by 7.85 % (median; 90th percentile 11.7) in the 24
+        frames after a switch, by 1.52 % (2.3) without one. Same with the rules of 2026-12-23. The comparison that shortens the image's
+        average there takes noise for a change. Counting a change only as far as neighbouring probes agree brought it from 7.5 to 2.7 % after
+        movements. Cured, a shutter would open and close in 20 to 25 frames as well. To try next: cells that started over tell the probes,
+        instead of probes guessing
   - [ ] the cache settles in patches of the size of a cell that differ from run to run and stay: the light in the mirror of stage3
         is 0.93 to 1.07 of the path tracer's (12 runs, mean 1.01, scatter 4.4 %), and exactly 0.990 with the bounced light traced.
         Comparisons need several runs with different random numbers (`GiSettings::first_frame`). Main cause found: a cell shortens
@@ -90,6 +118,14 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
   - [ ] a strong lamp that a cell cannot see still gets most of its samples: with a hidden lamp 30 or 300 times as strong
         the light varies by 4.6 and 6.4 % (goal 3). The mean is right within 3 %
   - [ ] foliage splits cells down to 6 cm at any distance and fills the table; refused cells are not reported
+  - [ ] rays aimed at lamps cost the village 0.22 ms by day too (1280x720), where its lamps give next to nothing beside the sun. The power of
+        all emitters is known on the CPU: leave the pass out where it is far below what sun and sky bring in, with a clear gap between on and off
+  - [ ] a scene that was just loaded is too bright for a while: in stage3 (camera main, 1280x720, five starts, lamp not switched) by up to 4 % of
+        what the lamp changes, which is 1 % of the light, at frames 60 to 180 after the start; gone by about frame 400. Cause unknown
+  - [ ] a lamp that goes out: could 15 frames be reached at all with 16,384 of 72,000 cells per frame? By albedo yes: the rooms of stage3 have a mean
+        albedo of 0.5 to 0.58 (estimate from the materials), so 6 to 11 % of the light sits beyond the 4th bounce, and cells lit every 4.4 frames
+        lose 90 % in 8 to 10 frames (estimate), plus about 4 frames for the image. In a room with a mean albedo of 0.75 it would be 18. More cells per
+        frame just after a switch would help there: twice as many halve the time and, for as long as it lasts, double the cost of lighting cells
   - [x] lamps fall off differently in the cache than in direct light, so their bounce is too dark (`truth_test.cpp`)
   - [x] tests with limits on both sides: sealed room, lamp with a range, light switch on the live picture
 - [x] Reflections connected to the renderer. Known limits: `radiance.md`

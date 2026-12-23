@@ -37,6 +37,14 @@ struct Relit {
     std::uint32_t first = 0, last = 0;
 };
 constexpr std::size_t kMaxRelit = 32;
+struct Swept {
+    std::array<float, 3> low{};
+    float reach = 0;
+    std::array<float, 3> high{};
+    std::uint32_t last = 0;
+};
+static_assert(sizeof(Swept) == 32);
+constexpr std::size_t kMaxSwept = 16;
 
 struct Gi {
     RtSceneView scene;
@@ -51,7 +59,9 @@ struct Gi {
     std::uint32_t max_adaptive = 0, bounce_rays = 0, shown = 0, flags = 0;
     float scale = 1, max_history = 0;
     std::uint32_t relit = 0, sky_changed = 0, relit_lights = 0, relit_emitters = 0;
+    std::uint32_t switched = 0, swept_count = 0, unswept = 0, unused = 0;
     std::array<Relit, kMaxRelit> relits{};
+    std::array<Swept, kMaxSwept> swept{};
 };
 static_assert(offsetof(Gi, relits) % 16 == 0);  // as the shader places an array of blocks with a float4
 

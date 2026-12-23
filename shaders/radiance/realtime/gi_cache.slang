@@ -50,7 +50,8 @@ public struct Cache
     public RWStructuredBuffer<float4> history;  // kHistory per cell, for the lighting pass and gi_lookup, see gi_cache_light
     public RWStructuredBuffer<uint4> links;     // kLinks per cell, likewise
     public RWStructuredBuffer<uint> lots;       // the highest lot drawn for the cell since the last `scan`, see `touch`. After those of
-                                                // all cells: how often each place in the table was given up, see `link_to`
+                                                // all cells, for each: how often its place in the table was given up, see `link_to` (12 bits),
+                                                // `renewing` (4) and `times_lit` (16)
     public float4 eye;                         // w: size of a kBaseLevel cell in metres
     public float level_distance;                // up to here kBaseLevel is used; every doubling adds a level
     public uint bucket_mask;
@@ -165,20 +166,28 @@ public struct Cache
     // anywhere, also from behind a wall.
     public uint link_to(uint cell) { return cell == kNoCell ? kNoCell : cell | turn_of(cell) << 20; }
     uint turn_of(uint cell) { return lots[(bucket_mask + 1) * kSlots + cell] & 0xFFF; }
-    // How often the cell was lit, in the upper half of the same word. What the cell before left there does no harm.
+    // How often the cell was lit.
     // Its rays go by this and not by the frame. A cell that is lit every fourth frame would else put its new rays in the same places
     // among the remembered ones for as long as the rhythm lasts, and never renew the others. And only rays that follow each other
     // in the sequence are spread evenly over the hemisphere.
     public uint times_lit(uint cell) { return lots[(bucket_mask + 1) * kSlots + cell] >> 16; }
     public uint next_ray(uint cell, uint rays) { return times_lit(cell) * rays; }  // number of the first of its next `rays`
     public void count_lit(uint cell) { lots[(bucket_mask + 1) * kSlots + cell] += 1u << 16; }
+    // So many times it must still be lit until all its remembered rays are younger than the last movement near it. 0: they are
+    public uint renewing(uint cell) { return lots[(bucket_mask + 1) * kSlots + cell] >> 12 & 15; }
+    public void renew(uint cell, uint times)
+    {
+        uint at = (bucket_mask + 1) * kSlots + cell;
+        lots[at] = lots[at] & ~0xF000u | min(times, 15) << 12;
+    }
     public void give_up(uint cell)
     {
         tags[cell] = 0;
         touched[cell] = 0;
         updated[cell] = 0;
         light[cell] = 0;
-        lots[(bucket_mask + 1) * kSlots + cell] += 1;
+        uint at = (bucket_mask + 1) * kSlots + cell;
+        lots[at] = lots[at] + 1 & 0xFFF;
     }
     // kNoCell if it is gone. Keeps the cell alive otherwise.
     public uint follow(uint link, uint stamp)

@@ -170,8 +170,20 @@ which are not fixed:
 - **After a change of light** the image must forget what it averaged. `RtFrame` announces changes of lights, the sky and materials.
   For 24 frames from then on, probes compare their light with what the image remembers; where neighbours on the same surface agree
   that it differs, the image averages 4 frames instead of 24. Each pixel deciding for itself would be faster to write, but the
-  change would then run over the walls in patches. In the same 24 frames, a cell's average of the bounces starts over already when
-  its links change by 2 %, in full from 10 % on. Otherwise that takes 10 and 40 %, so that noise does not do it.
+  change would then run over the walls in patches.
+- **When cells forget.** Which cells start over must not depend on the light they see. Rays that happened to find much light look
+  like a change more often than rays that found little, so choosing by them adds light: 5 to 20 % in a room behind a doorway. So
+  after a switch every cell loses weight once, whatever it sees, and keeps its value, since its rays are still true. At rest an
+  average loses weight only if its links changed by more than they differ among each other, and keeps its value as well.
+- **Geometry that moved** makes remembered rays wrong: they go through a door that is closed now. While something moves, nothing is
+  lost, because short averages would make the light restless for as long. A cell that was near counts how often it is lit after the
+  last movement, and when all its 16 remembered rays are newer it starts over from them. Near means that what moved can fill 0.5 % of
+  the cell's directions, weighted by the cosine: a box of 1 m counts up to 10 m away. One box covers a whole movement, so that its
+  end reaches every cell that was near on the way; there are 16, and what finds no room joins the one that grows least by it.
+  Something that moves for more than two seconds without a rest falls silent, and is heard once more where it comes to rest. Movement
+  below 1 mm does not count, since animation and physics change the last bit of things at rest, but it adds up. What turns in place
+  without changing its box is not noticed after its first frame. The image does not look for changes after a movement: at night it
+  would take noise for one.
 - **Light that never rests** opens these 24 frames at its first change, and once more when it has been at rest for 8 frames, since
   the image is behind then. In between the image keeps its long average and stays calm. This is counted for each light by itself, the
   sun, the sky and glowing materials included, and `RtFrame` says by how much a light changed: a lamp that is switched while another

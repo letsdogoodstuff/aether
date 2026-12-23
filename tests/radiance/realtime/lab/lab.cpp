@@ -1,6 +1,8 @@
 // Runs the realtime GI on a benchmark scene and judges it: images of every buffer, GPU time per pass, and the difference from the
 // reference path tracer. See usage().
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -99,8 +101,11 @@ struct Options {
     std::uint32_t bounces = kMaxBounces;  // of the reference: 1 is direct light only
     std::vector<GiImage> views;
     std::map<std::string, float> set;
-    int sequence = 0;             // write every n-th frame
-    int drift = 0;                // judge the light over time by every n-th frame from frame 240 on
+    int sequence = 0;             // write every n-th frame: the light that arrives, and the finished picture (-full)
+    int sequence_from = 0;        // from this one on
+    int drift = 0;                // judge the light over time by every n-th frame from frame `drift_from` on, and show its mean
+    int drift_from = 240;
+    fs::path blocks;              // of --react: the light of blocks of 16 x 16 pixels as 32-bit floats, frame after frame
     int stats = 0;                // print the counters every n-th frame
     int jitter = 0;               // jitter the sample points like temporal anti-aliasing, and average the final image over so many frames
     int react = 0;                // animation frame in which something is switched; reports how fast the light follows
@@ -116,7 +121,7 @@ struct Options {
 
 void usage() {
     std::cerr << "gi_lab <scene.json> [--camera name] [--size WxH] [--frames n] [--at animation_frame] [--animate]\n"
-                 "       [--reference spp [--bounces n]] [--views all|name,...] [--set key=value] [--sequence n] [--react frame] [--sun degrees_per_frame] [--sun-from degrees] [--sky n] [--flicker share] [--glow share] [--swing frame] [--torch] [--hold frame] [--jitter n] [--stats n] [--drift n] [--bench] [--dump] [--no-png] [--out prefix]\n"
+                 "       [--reference spp [--bounces n]] [--views all|name,...] [--set key=value] [--sequence n [--sequence-from frame]] [--react frame [--blocks file]] [--sun degrees_per_frame] [--sun-from degrees] [--sky n] [--flicker share] [--glow share] [--swing frame] [--torch] [--hold frame] [--jitter n] [--stats n] [--drift n [--drift-from frame]] [--bench] [--dump] [--no-png] [--out prefix]\n"
                  "--dump writes <prefix>.exr: light (ours), direct (analytic lights), emissive, and with --reference: truth (as light, by the path tracer)\n"
                  "keys: guide filter jitter occlusion temporal bounce_rays lit_cells adaptive max_history cell_size cells active level_distance\n";
     std::exit(2);
@@ -146,8 +151,11 @@ Options parse(int argc, char** argv) {
         else if (a == "--swing") o.swing = std::stoi(next());
         else if (a == "--hold") o.hold = std::stoi(next());
         else if (a == "--sequence") o.sequence = std::stoi(next());
+        else if (a == "--sequence-from") o.sequence_from = std::stoi(next());
         else if (a == "--stats") o.stats = std::stoi(next());
         else if (a == "--drift") o.drift = std::stoi(next());
+        else if (a == "--drift-from") o.drift_from = std::stoi(next());
+        else if (a == "--blocks") o.blocks = next();
         else if (a == "--jitter") o.jitter = std::stoi(next());
         else if (a == "--out") o.out = next();
         else if (a == "--no-png") pictures = false;
@@ -349,6 +357,15 @@ public:
         blocks_.push_back(std::move(blocks));
         half_.push_back(std::move(half));
     }
+    void write(const fs::path& file) const {
+        std::string bytes;
+        for (const auto& blocks : blocks_)
+            for (const double v : blocks) {
+                const auto one = std::bit_cast<std::array<char, 4>>(static_cast<float>(v));
+                bytes.append(one.data(), one.size());
+            }
+        must(platform::write_file_atomic(file, bytes));
+    }
 
     // `surface`: the packed normal and instance of every pixel.
     void report(const Image& surface) const {
@@ -545,7 +562,7 @@ int run(const Options& o) {
             std::cout << std::format("frame {:4}: probes {} wanted {} cells {} waiting {} lit {} split {} evicted {} refused {} unlit {}\n", f, t.probes, t.adaptive_wanted, t.cells, t.cells_waiting, t.cells_lit, t.cells_split,
                                      t.cells_evicted, t.cells_refused, t.rays_unlit);
         }
-        if (o.drift > 0 && f >= 240 && f % o.drift == 0) {
+        if (o.drift > 0 && f >= o.drift_from && f % o.drift == 0) {
             must(lab.device.wait_idle());
             drift.add(must(lab.runner->read("result")));
         }
@@ -553,13 +570,22 @@ int run(const Options& o) {
             must(lab.device.wait_idle());
             reaction.add(f, must(lab.runner->read("result")));
         }
-        if (o.sequence > 0 && f % o.sequence == 0) {
+        if (o.sequence > 0 && f >= o.sequence_from && f % o.sequence == 0) {
             must(lab.device.wait_idle());
-            write_png(std::format("{}-{:04}.png", o.out, f), must(lab.runner->read("result")), lab.camera.exposure);
+            const Image light = must(lab.runner->read("result")), layer = must(lab.runner->diffuse_layer(lab.eye)), emissive = must(lab.runner->read("emissive")),
+                        direct = must(lab.runner->direct_light(lab.eye, 8));
+            Image full = light;
+            for (std::size_t i = 0; i < full.pixels.size(); ++i)
+                for (std::size_t n = 0; n < 3; ++n) full.pixels[i][n] = light.pixels[i][n] * layer.pixels[i][n] + direct.pixels[i][n] + emissive.pixels[i][n];
+            write_png(std::format("{}-{:04}.png", o.out, f), light, lab.camera.exposure);
+            write_png(std::format("{}-{:04}-full.png", o.out, f), full, lab.camera.exposure);
         }
     }
     for (const auto s : flight) collect(s);
-    if (o.react > 0) reaction.report(must(lab.runner->read("normal")));
+    if (o.react > 0) {
+        if (!o.blocks.empty()) reaction.write(o.blocks);
+        reaction.report(must(lab.runner->read("normal")));
+    }
     const auto stats = must(lab.runner->gi().read_stats());
     std::cout << std::format("probes {} (adaptive wanted {}), cells {}, waiting {}, lit {}, split {}, evicted {}, refused {}, rays on unlit cells {}\n", stats.probes, stats.adaptive_wanted, stats.cells,
                              stats.cells_waiting, stats.cells_lit, stats.cells_split, stats.cells_evicted, stats.cells_refused, stats.rays_unlit);

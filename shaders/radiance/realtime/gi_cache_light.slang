@@ -22,6 +22,14 @@ ParameterBlock<Gi> gi;
 // was new: such a cell gains light only because its own surroundings were new as well, and rays find new cells all the time where
 // a scene is cluttered. Counted in full, that gain would never end. So these links correct only their own share of the average.
 //
+// When averages forget. Which cells start over must not depend on the light they see: rays that happened to find much light look
+// like a change more often than rays that found little, so choosing by them adds light, 5 to 20 % in a room behind a doorway.
+// - At rest, an average loses weight only if its links changed by more than they differ among each other. It keeps its value.
+// - After a switch of a light every cell loses weight once, whatever it sees, and keeps its value: its rays are still true.
+// - Where geometry moved, remembered rays are wrong: they go through a door that is closed now. While it moves nothing is lost,
+//   since a short average would make the light restless for as long. When a cell near by was lit often enough after the last
+//   movement that all its links are new, it starts over from them.
+//
 // Emitters are sampled directly and found by bounce rays, weighted by the balance heuristic (Veach 1997). A lamp's surface that
 // is switched or moved then reaches a cell like any other light does.
 //
@@ -86,6 +94,18 @@ CellPoint cell_point(uint cell, uint which)
     c.size = gi.cache.size_of(Cache.level_of(gi.cache.keys[cell]));
     c.origin = c.position + c.normal * max(0.001, c.size * 0.01);
     return c;
+}
+
+// Whether geometry has moved near the cell since it was lit.
+bool shaken(CellPoint c, uint updated)
+{
+    if (updated < gi.unswept) return true;
+    for (uint i = 0; i < gi.swept_count; ++i)
+    {
+        Swept box = gi.swept[i];
+        if (asuint(box.high.w) > updated && length(max(max(box.low.xyz - c.position, c.position - box.high.xyz), 0)) < box.low.w) return true;
+    }
+    return false;
 }
 
 bool visible(CellPoint c, RtLight light, RtLightSample s)
@@ -224,20 +244,23 @@ void direct(uint i : SV_DispatchThreadID)
     bool lost = updated < gi.relit;
     slow.w = lost ? 0 : shorten(slow.w, changed_since(c, updated, 0, gi.relit_lights));
     emitters.w = lost ? 0 : shorten(emitters.w, changed_since(c, updated, gi.relit_lights, gi.relit_emitters));
+    if (gi.cache.renewing(cell) == 1) { slow.w = min(slow.w, 1); emitters.w = min(emitters.w, 1); }  // as `bounce` will do
     slow = float4(slow.w > 0 ? slow.rgb : sum, slow.w);
     emitters = float4(emitters.w > 0 ? emitters.rgb : glow, emitters.w);
     // The two are averaged apart, since a lamp that flickers must not make the light of the sun noisy. Only that of lights is
     // watched: samples of emitters that are hidden most of the time are rare and strong, and would look like a change when they come.
     float4 all = slow;
-    if (accumulate(all, fast, sum, 32))
+    // Just after a switch it is known that light changes. Then a change that is seen may lower the weight, but not drop the value.
+    bool changed = accumulate(all, fast, sum, 32), keeps = changed && (gi.flags & 32) != 0;
+    if (changed && !keeps)
     {
         slow.w = emitters.w = 0;
         fast = float2(luminance(sum), 0);
     }
     slow.w = min(slow.w + 1, 32);
     emitters.w = min(emitters.w + 1, 32);
-    gi.cache.history[cell * kHistory] = float4(lerp(slow.rgb, sum, 1 / slow.w), slow.w);
-    gi.cache.history[cell * kHistory + 3] = float4(lerp(emitters.rgb, glow, 1 / emitters.w), emitters.w);
+    gi.cache.history[cell * kHistory] = float4(lerp(slow.rgb, sum, 1 / slow.w), keeps ? 1 : slow.w);
+    gi.cache.history[cell * kHistory + 3] = float4(lerp(emitters.rgb, glow, 1 / emitters.w), keeps ? 1 : emitters.w);
     gi.cache.history[cell * kHistory + 2] = float4(fast, both.zw);
 }
 
@@ -254,6 +277,7 @@ void bounce(uint i : SV_DispatchThreadID)
     float3 seen[kLinks];  // radiance of every link as of now
     bool known[kLinks];
     float3 change = 0, gain = 0;
+    float squares = 0;
     float links = 0;
     float3 lost = 0;
     float lost_rays = 0;
@@ -302,7 +326,7 @@ void bounce(uint i : SV_DispatchThreadID)
         if (now == link.w) continue;
         float3 difference = unpack_rgb9e5(now) - seen[k];
         if ((link.y & kNew) != 0) gain += difference;
-        else change += difference;
+        else { change += difference; squares += square(luminance(difference)); }
         seen[k] += difference;
         gi.cache.links[first + k].w = now;
     }
@@ -317,22 +341,19 @@ void bounce(uint i : SV_DispatchThreadID)
         change /= links;
         slow.rgb = max(slow.rgb + change + gain / max(slow.w * float(gi.bounce_rays), links), 0);
         fast.x = max(fast.x + luminance(change), 0);
-        // The change is known from few rays, so after a large one its error is large too. The more the light changed, the more the
-        // average starts over from the light that the remembered rays see now, and the more the next rays count. Noise alone moves
-        // the light by a few percent and must not do this: a window that shortens with the noise would favour bright moments.
+        // The change is known from few rays, so after a large one its error is large too: the more the light changed, the more the
+        // next rays count. But only as far as the rays agree. One lamp found by one ray of 16 is no change of the light.
         float after = luminance(slow.rgb), size = abs(luminance(change)) / max(max(after, after - luminance(change)), 1e-6);
-        // Just after a switch it is known that light changes. Then small changes count as well: what is left of the old light
-        // after a few bounces would else stay for as long as the average is.
-        bool recent = (gi.flags & 32) != 0;
-        float part = saturate((size - (recent ? 0.02 : 0.1)) / (recent ? 0.08 : 0.3));
+        float whole = abs(luminance(change)), error = sqrt(max(squares / links - whole * whole, 0) / links), part;
+        if ((gi.flags & 32) != 0) part = updated < gi.switched ? 1 : 0;
+        else part = saturate((size - 0.1) / 0.3) * saturate(whole / max(2 * error, 1e-12) - 1);
         if (part > 0)
         {
-            float3 mean = 0;
-            for (uint k = 0; k < kLinks; ++k) mean += seen[k] / links;
-            slow.rgb = lerp(slow.rgb, mean, part);
             slow.w = min(slow.w, 1 / (part * float(gi.bounce_rays) / links + (1 - part) / max(slow.w, 1)));
         }
     }
+
+    uint renewing = shaken(c, updated) ? (kLinks + gi.bounce_rays - 1) / gi.bounce_rays : gi.cache.renewing(cell);
 
     float3 sum = 0;
     float count = 0;
@@ -361,7 +382,10 @@ void bounce(uint i : SV_DispatchThreadID)
         uint flags = sky || glow == kFixedGlow ? kFixed : (hit.cell & kUnlit) != 0 ? kDark : gi.cache.settled(other) ? 0 : kNew;
         gi.cache.links[first + slot] = uint4(sky ? pack_normal(direction) : gi.cache.link_to(other), hit.albedo | flags, sky ? 0 : glow, rounded);
     }
-    if (count > 0 && accumulate(slow, fast, sum / count, 64))
+    bool changed = count > 0 && accumulate(slow, fast, sum / count, 64), renewed = false;
+    if (count > 0 && renewing > 0) renewed = --renewing == 0;
+    gi.cache.renew(cell, renewing);
+    if (renewed || changed && (gi.flags & 32) == 0)
     {
         // Start over from all rays remembered, with the light they see now.
         sum = 0;
