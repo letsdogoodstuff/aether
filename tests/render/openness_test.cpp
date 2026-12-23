@@ -7,7 +7,10 @@
 #include <numeric>
 
 #include "aether/platform/files.h"
+#include "aether/radiance/rt_scene.h"
 #include "aether/scene/serialize.h"
+#include "aether/shader/package.h"
+#include "blocks.h"
 #include "gpu.h"
 
 using namespace test;
@@ -78,6 +81,45 @@ TEST_CASE("in the open the estimate changes nothing") {
         const double with = indirect(scene, camera), without = indirect(scene, camera, [](auto& q) { q.settings.sky_visibility = false; });
         MESSAGE("nits: ", with, ", without the estimate ", without);
         CHECK(relative(with, without) < 0.01);
+    }
+}
+
+TEST_CASE("samples never go to a cell without a key") {
+    // They would stay there until another place gets the cell, which then starts with foreign light.
+    constexpr std::uint32_t kCells = 32768, kWords = 5, kWanted = 64, kCalls = 50, kThreads = 1 << 16;  // as in openness.slang and openness_crowd.slang
+    static const auto program = ok(shader::load_package(std::filesystem::path(AETHER_TEST_SHADER_DIR) / "openness_crowd.shader"));
+    ok(render::blocks::check<render::blocks::Openness>(program));
+    const auto pipeline = ok(device().create_compute_pipeline(program, {.entry = "crowd", .label = "crowd"}));
+    for (const std::uint32_t together : {0u, 1u}) {
+        constexpr std::uint64_t kSize = std::uint64_t{kCells} * kWords * 4;
+        const auto cells = ok(device().create_buffer({.size = kSize, .label = "cells"}));
+        const auto copy = ok(device().create_buffer({.size = kSize, .memory = rhi::MemoryType::readback, .label = "copy of cells"}));
+        auto list = ok(device().begin_commands(rhi::QueueType::graphics, "crowd"));
+        list.fill_buffer(cells, 0, kSize, 0);
+        list.barrier(rhi::Use::copy_write, rhi::Use::compute_write);
+        list.bind_pipeline(pipeline);
+        for (std::uint32_t call = 0; call < kCalls; ++call) {
+            list.bind_block(0, render::blocks::Openness{.cells = ok(device().buffer_descriptor(cells)), .turn = call, .limit = together});
+            list.dispatch(kThreads / 64, 1);
+            list.barrier(rhi::Use::compute_write, rhi::Use::compute_write);
+        }
+        list.barrier(rhi::Use::compute_write, rhi::Use::copy_read);
+        list.copy_buffer(cells, 0, copy, 0, kSize);
+        ok(device().wait(ok(device().submit(std::move(list)))));
+        const auto bytes = ok(device().map(copy));
+        std::vector<std::uint32_t> words(std::size_t{kCells} * kWords);
+        std::memcpy(words.data(), bytes.data(), words.size() * 4);
+        std::uint32_t used = 0, without_key = 0;
+        std::uint64_t samples = 0;
+        for (std::size_t at = 0; at < words.size(); at += kWords) {
+            used += words[at] != 0;
+            without_key += words[at] == 0 && (words[at + 1] != 0 || words[at + 2] != 0);
+            samples += words[at + 1];
+        }
+        MESSAGE((together != 0 ? "threads of a group together: " : "threads of a group apart: "), used, " cells for ", kCalls * kWanted, " places, ", without_key, " with samples but no key, ", samples, " of ", kCalls * kThreads, " samples kept");
+        CHECK(used == kCalls * kWanted);
+        CHECK(without_key == 0);
+        CHECK(samples == std::uint64_t{kCalls} * kThreads);
     }
 }
 

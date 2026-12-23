@@ -8,6 +8,7 @@
 // eye. Every ray counts for cells of four sizes: indoors, where few rays get out, the small ones need seconds to learn how
 // many, and until then the large ones have to do.
 import aether.trace;
+import atomic;
 import rt_scene;
 import common;
 import openness_view;
@@ -59,6 +60,8 @@ bool place_at(uint2 tile, out Place p)
 // In cells. Off the surface, so that a floor on the border between two layers is always in the same one.
 float3 cell_position(Place p, int level) { return p.position * exp2(-float(level)) + p.normal * 0.25; }
 
+// `make`: adds the cell if it is missing. kNone if there is no room, or none could be had: samples for a cell without a key would
+// stay in it until it belongs to another place.
 uint find(int3 q, int level, uint side, bool make)
 {
     uint tag = uint(level + 64) * 6 + side;
@@ -67,10 +70,8 @@ uint find(int3 q, int level, uint side, bool make)
     uint key = hash(u.z + hash(u.x + hash(tag + hash(u.y + 77)))) | 1;
     for (uint i = 0; i < kTries; ++i)
     {
-        uint cell = (start + i) % kCells, held;
-        if (make) InterlockedCompareExchange(params.cells[cell * kWords], 0, key, held);
-        else held = params.cells[cell * kWords];
-        if (held == key || (make && held == 0)) return cell;
+        uint cell = (start + i) % kCells, held = make ? fill_empty(params.cells, cell * kWords, key) : params.cells[cell * kWords];
+        if (held == key) return cell;
         if (held == 0) return kNone;
     }
     return kNone;

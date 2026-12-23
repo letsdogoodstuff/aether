@@ -24,7 +24,16 @@ add_custom_command(OUTPUT ${path_trace}
   DEPFILE ${path_trace}.d
   COMMENT "Compiling shader path_trace"
   VERBATIM)
-add_custom_target(render_test_shaders DEPENDS ${plain_display} ${path_trace})
+# Threads that openness_test.cpp lets loose on the cells of openness.slang.
+set(openness_crowd ${CMAKE_CURRENT_BINARY_DIR}/openness_crowd.shader)
+add_custom_command(OUTPUT ${openness_crowd}
+  COMMAND aether_shaderc ${CMAKE_CURRENT_SOURCE_DIR}/openness_crowd.slang -o ${openness_crowd} --depfile ${openness_crowd}.d
+    -I ${PROJECT_SOURCE_DIR}/shaders/radiance/rt_scene -I ${PROJECT_SOURCE_DIR}/shaders --msl
+  DEPENDS aether_shaderc openness_crowd.slang
+  DEPFILE ${openness_crowd}.d
+  COMMENT "Compiling shader openness_crowd"
+  VERBATIM)
+add_custom_target(render_test_shaders DEPENDS ${plain_display} ${path_trace} ${openness_crowd})
 add_dependencies(render_tests render_test_shaders)
 foreach(group sky light geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost)
   add_test(NAME render.${group} COMMAND render_tests --source-file=*${group}_test.cpp)
