@@ -90,7 +90,8 @@ Each capture stores mode, resolutions, settings hash and accumulated frame count
 
 ## From light to the screen
 
-Everything before the last pass is in cd/m2. A new scene must look right without settings, so these defaults belong together:
+Everything before the last pass is in cd/m2. A new scene must look right without settings, so these defaults belong together.
+`tests/render/default_look_test.cpp` holds pictures of five scenes in both modes (the night only in fast mode so far) against stored ones and fails when any changes:
 
 - **Exposure** is automatic. It meters half-way between the light and the picture (`measure` in `shaders/display.slang`): white
   rooms are bright and keep their shape. Light sources only count where nothing else is lit, and then show as lamps.
