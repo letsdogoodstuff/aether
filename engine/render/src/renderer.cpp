@@ -35,7 +35,7 @@ constexpr std::uint32_t kFirstOpennessTurns = 48;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
 // EV100 that metering may choose. Below the light of a dim room (about 70 lux) it follows only in part, so that
 // night looks darker than day: a lamplit street by about a stop, moonlight by two and a half, and starlight is black.
-constexpr float kDarkest = -6, kBrightest = 18, kEvening = 4, kFollowsNight = 0.7f;
+constexpr float kDarkest = -6, kBrightest = 18, kEvening = 4, kFollowsNight = 0.7f, kLampStops = 3;
 constexpr std::uint32_t kAttributeFloats = 9;
 
 // Returns the error of a failed Result, or names its value.
@@ -752,7 +752,7 @@ struct Renderer::Impl {
         AETHER_CHECK(make(targets.occlusion, "occlusion", Format::r16_float, computed));
         AETHER_CHECK(make(targets.sum, "frame average", Format::rgba32_float, computed));
         AETHER_CHECK(make(targets.display, "display", Format::rgba8_unorm, computed));
-        AETHER_TRY(grid, make_target("brightness grid", Format::r32_float, kGridWidth, kGridHeight, computed));
+        AETHER_TRY(grid, make_target("brightness grid", Format::rg32_float, kGridWidth, kGridHeight, computed));
         targets.grid = std::move(grid);
         AETHER_TRY(openness, make_target("openness", Format::rgba16_float, (width + kOpennessTile - 1) / kOpennessTile, (height + kOpennessTile - 1) / kOpennessTile, computed));
         targets.openness = std::move(openness);
@@ -962,7 +962,7 @@ struct Renderer::Impl {
         picture.to(list, Use::compute_read);
         targets.grid.to(list, Use::compute_write);
         dispatch(list, measure, blocks::Display{.size = {targets.width, targets.height}, .to_nits = 1 / exposure, .source = picture.read,
-                                              .albedo = targets.albedo.read, .depth = targets.depth.read, .target = targets.grid.write, .spread = picture.read, .clamped = clamped_descriptor},
+                                              .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.grid.write, .spread = picture.read, .clamped = clamped_descriptor},
                  kGridWidth / 8, kGridHeight / 4);
     }
 
@@ -976,7 +976,7 @@ struct Renderer::Impl {
         targets.display.to(list, Use::compute_write);
         dispatch(list, tone_map, blocks::Display{.size = {targets.width, targets.height}, .to_nits = 1 / exposure, .gain = 1, .curve = settings.tone_curve == ToneCurve::filmic ? 1u : 0u,
                                                  .bloom = bloom, .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])},
-                                                 .source = picture.read, .albedo = targets.albedo.read, .depth = targets.depth.read, .target = targets.display.write,
+                                                 .source = picture.read, .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.display.write,
                                                  .spread = bloom > 0 ? glow.read : picture.read, .clamped = clamped_descriptor}, (targets.width + 7) / 8, (targets.height + 7) / 8);
     }
 
@@ -1001,18 +1001,28 @@ struct Renderer::Impl {
     }
 
     // The EV100 at which a grey card in the typical light of the image becomes middle grey, or in the dark a darker one.
+    // Light sources do not count, unless there is nothing else to see: then they become as bright as a lamp should look.
     Result<std::optional<float>> read_ev100(const Readback& grid) {
         AETHER_TRY(bytes, read(grid));
-        std::vector<float> cells = as_floats(bytes);
-        std::erase_if(cells, [](float v) { return !(v > 1e-6f) || !std::isfinite(v); });
-        if (cells.empty()) return std::optional<float>();
-        std::ranges::sort(cells);
-        // Deep shadows and light sources do not count.
-        const std::size_t first = cells.size() / 10, last = std::max(cells.size() * 19 / 20, first + 1);
-        double sum = 0;
-        for (std::size_t i = first; i < last; ++i) sum += std::log2(static_cast<double>(cells[i]));
-        const double typical = std::exp2(sum / static_cast<double>(last - first));
-        const float ev100 = std::clamp(static_cast<float>(std::log2(typical / (0.18 * 1.2))), kDarkest, kBrightest);
+        const std::vector<float> cells = as_floats(bytes);
+        std::vector<float> lit, sources;
+        for (std::size_t i = 0; i + 1 < cells.size(); i += 2) {
+            if (cells[i] > 1e-6f && std::isfinite(cells[i])) lit.push_back(cells[i]);
+            if (cells[i + 1] > 1e-6f && std::isfinite(cells[i + 1])) sources.push_back(cells[i + 1]);
+        }
+        if (lit.empty() && sources.empty()) return std::optional<float>();
+        // The mean in stops, without the lowest tenth and the highest twentieth.
+        const auto exposes = [](std::vector<float>& nits) {
+            std::ranges::sort(nits);
+            const std::size_t first = nits.size() / 10, last = std::max(nits.size() * 19 / 20, first + 1);
+            double sum = 0;
+            for (std::size_t i = first; i < last; ++i) sum += std::log2(static_cast<double>(nits[i]));
+            return static_cast<float>(sum / static_cast<double>(last - first) - std::log2(0.18 * 1.2));
+        };
+        const float enough = std::min(static_cast<float>(lit.size()) / (0.05f * kGridWidth * kGridHeight), 1.0f);  // to go by
+        float ev100 = lit.empty() ? 0 : exposes(lit);
+        if (enough < 1 && !sources.empty()) ev100 = std::lerp(exposes(sources) - kLampStops, ev100, enough);
+        ev100 = std::clamp(ev100, kDarkest, kBrightest);
         return std::optional<float>(ev100 < kEvening ? kEvening + (ev100 - kEvening) * kFollowsNight : ev100);
     }
 

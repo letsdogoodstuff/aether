@@ -12,14 +12,16 @@ struct Params
     Texture2D<float4> source;
     Texture2D<float4> albedo;
     Texture2D<float> depth;
+    Texture2D<float4> emissive;
     WTexture2D<float4> target;
     Texture2D<float4> spread;  // see bloom.slang
     SamplerState clamped;
 }
 ParameterBlock<Params> params;
 
-// The brightness that a grey card would have in place of what is seen: like a hand-held light meter, this measures the
-// light and not the surfaces, so a white room stays white and a dark one dark. A clear sky is about as bright as a
+// The brightness of what light falls on, and that of light sources, each the mean of its pixels in a cell. The first counts
+// half-way between a hand-held meter, which measures the light itself, and a camera's, which measures the picture: white
+// rooms come out bright and dark ones dark, but neither so far that shape is lost. A clear sky is about as bright as a
 // surface of albedo 0.2 below it. The CPU sorts the cells, so no atomics are needed.
 public static const uint2 kGrid = uint2(64, 36);
 [shader("compute")][numthreads(8, 4, 1)]
@@ -27,15 +29,27 @@ void measure(uint3 id : SV_DispatchThreadID)
 {
     if (any(id.xy >= kGrid)) return;
     const uint side = 8;
-    float sum = 0;
+    float lit = 0, sources = 0;
+    uint lit_pixels = 0, source_pixels = 0;
     for (uint i = 0; i < side * side; ++i)
     {
         float2 p = (float2(id.xy) + (float2(i % side, i / side) + 0.5) / side) / float2(kGrid) * float2(params.size);
-        int3 at = int3(int2(p), 0);
-        float reflects = params.depth.Load(at) > 0 ? clamp(luminance(params.albedo.Load(at).rgb), 0.04, 0.9) : 0.2;
-        sum += luminance(params.source.Load(at).rgb) * 0.18 / reflects;
+        int2 at = int2(p);
+        float emitted = luminance(params.emissive.Load(int3(at, 0)).rgb), reflected = max(luminance(params.source.Load(int3(at, 0)).rgb) - emitted, 0);
+        if (emitted > reflected) { sources += emitted; ++source_pixels; continue; }
+        // The rim of a light source is part of it, as the picture is smooth there and what was emitted last is not.
+        float near = 0;
+        for (uint k = 0; k < 4; ++k)
+        {
+            int2 beside = clamp(at + int2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0), 0, int2(params.size) - 1);
+            near = max(near, luminance(params.emissive.Load(int3(beside, 0)).rgb));
+        }
+        if (near > reflected) continue;
+        float reflects = params.depth.Load(int3(at, 0)) > 0 ? clamp(luminance(params.albedo.Load(int3(at, 0)).rgb), 0.04, 0.9) : 0.2;
+        lit += reflected * sqrt(0.18 / reflects);
+        ++lit_pixels;
     }
-    params.target.Store(id.xy, float4(sum / (side * side) * params.to_nits, 0, 0, 0));
+    params.target.Store(id.xy, float4(lit / max(lit_pixels, 1), sources / max(source_pixels, 1), 0, 0) * params.to_nits);
 }
 
 // The look of film as ACES defines it for SDR screens: deep shadows, a long shoulder, and bright colours that fade to white.

@@ -88,8 +88,9 @@ Each capture stores mode, resolutions, settings hash and accumulated frame count
 
 Everything before the last pass is in cd/m2. A new scene must look right without settings, so these defaults belong together:
 
-- **Exposure** is automatic. It meters the light and not the surfaces (`measure` in `shaders/display.slang`), so white rooms stay
-  white. It adapts at 4 stops per second towards more light and 2 towards less, chooses EV100 -6 to 18, and below about 70 lux
+- **Exposure** is automatic. It meters half-way between the light and the picture (`measure` in `shaders/display.slang`): white
+  rooms are bright and keep their shape. Light sources only count where nothing else is lit, and then show as lamps.
+  It adapts at 4 stops per second towards more light and 2 towards less, chooses EV100 -6 to 18, and below about 70 lux
   follows only 70 % of the way, so that night stays darker than day. `Camera.manual_exposure` keeps `exposure_ev100` instead.
 - **Tone curve** `filmic`: our own fit of the Academy's ACES 1.3 SDR transform, except that blue keeps its hue, and one stop
   brighter, as Unreal is by default. The stop is part of the curve, so `exposure_compensation` stays 0 and EV100 keeps its

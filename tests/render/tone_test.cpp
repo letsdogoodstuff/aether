@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <format>
+#include <functional>
 #include <limits>
 
 #include "gpu.h"
@@ -204,6 +205,40 @@ TEST_CASE("without any settings a grey card looks the same by day and in a room,
     CHECK(moon < street - 20);
     CHECK(moon > 20);
     CHECK(stars < 5);
+}
+
+TEST_CASE("white rooms are bright, dark ones dark, and a lamp in the dark looks like a lamp") {
+    // Ground of one colour in even light, and lamps in a black room: in fast mode they light nothing.
+    const auto seen = [](const std::function<void(Stage&)>& build, std::array<std::size_t, 2> at) {
+        Stage s;
+        build(s);
+        const auto r = draw(s.extract(), look({0, 2, 4}, {0, 0, 0}), {Buffer::final}, [&](auto& q) { q.width = 320; q.height = 180; q.frames = 8; q.ev100 = {}; });
+        std::array<int, 3> out{};
+        for (std::size_t c = 0; c < 3; ++c) out[c] = r.images[0].bytes[(at[1] * 320 + at[0]) * 4 + c];
+        MESSAGE("EV100 ", r.ev100, " shows ", out[0], " ", out[1], " ", out[2]);
+        return out;
+    };
+    const auto ground = [&](double albedo) {
+        return seen([&](Stage& s) {
+            s.add({{"SkyLight", R"({"nits":100,"environment":"asset:uniform"})"}});
+            s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"}, {"Material", std::format(R"({{"base_color":[{0},{0},{0}],"roughness":1}})", albedo)}});
+        }, {160, 90})[1];
+    };
+    const int white = ground(0.8), grey = ground(0.18), black = ground(0.04);
+    CHECK(std::abs(grey - 142) <= 6);
+    CHECK(white > grey + 30);
+    CHECK(white < 215);  // room for shape
+    CHECK(black < grey - 30);
+    CHECK(black > 50);
+    const auto lamp = [&](const char* color) {
+        return seen([&](Stage& s) {
+            s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"scale":[2,2,2]})"}, {"Material", std::format(R"({{"base_color":[0.1,0.1,0.1],"emissive_color":{},"emissive_nits":3000}})", color)}});
+        }, {160, 90});
+    };
+    CHECK(std::ranges::min(lamp("[1,1,1]")) > 225);
+    const auto blue = lamp("[0.05,0.5,1]");
+    CHECK(blue[2] > 235);
+    CHECK(blue[0] < blue[2] - 25);  // and still blue
 }
 
 TEST_CASE("a camera keeps its own exposure only if it is told to") {

@@ -173,10 +173,10 @@ struct Display {
     std::uint32_t curve = 0;
     float bloom = 0;
     gpu::float2 spread_texel{};
-    Descriptor source{}, albedo{}, depth{}, target{}, spread{}, clamped{};
+    Descriptor source{}, albedo{}, depth{}, emissive{}, target{}, spread{}, clamped{};
     using Self = Display;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(size), F(to_nits), F(gain), F(curve), F(bloom), F(spread_texel), F(source), F(albedo), F(depth), F(target), F(spread), F(clamped)});
+        return rhi::check_block(b, sizeof(Self), {F(size), F(to_nits), F(gain), F(curve), F(bloom), F(spread_texel), F(source), F(albedo), F(depth), F(emissive), F(target), F(spread), F(clamped)});
     }
 };
 
