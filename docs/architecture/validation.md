@@ -44,6 +44,10 @@ One generator script writes each scene as glTF plus a small lighting file. Aethe
 Each states machine, OS, power and thermal state, mode, internal and output resolution, warm-up, frame count, median,
 p95 and p99, GPU time per pass and memory. Quality and speed always come from the same settings.
 
+Budgets and gates are judged by the wall clock, not by GPU timers: run the scene for N and for N + 1500 frames with three
+frames in flight, and divide the difference by 1500. Timers per pass show where the time goes, but miss some of it:
+2026-12-22, realtime GI in stage3 at 720p, timers 4.1 ms, wall clock up to 4.6 ms.
+
 ## Unreal sessions
 
 Only with the user's agreement and other apps closed. Everything needed is prepared as one batch, captured to disk,
