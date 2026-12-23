@@ -113,14 +113,20 @@ Result<BumpAllocator::Slice> BumpAllocator::allocate(DeviceState& device, std::u
     return Slice{std::move(*buffer), 0};
 }
 
-std::uint64_t BumpAllocator::recycle(std::uint64_t budget) {
+std::uint64_t BumpAllocator::recycle(std::uint64_t budget, std::uint64_t serial) {
     budget = std::min(budget, keep_size_);
+    // Those of the usual size first: allocate() takes the first that has room, so what is small stays out of the large ones.
+    std::ranges::stable_partition(blocks_, [this](const Block& block) { return block.buffer->desc.size <= block_size_; });
     std::uint64_t kept = 0;
     std::vector<Block> keep;
     for (Block& block : blocks_) {
-        if (kept + block.buffer->desc.size > budget) continue;
-        kept += block.buffer->desc.size;
-        keep.push_back({std::move(block.buffer), 0});
+        const std::uint64_t size = block.buffer->desc.size;
+        // A large block that only took what a usual one holds was not needed: it must not stay for the sake of small uploads.
+        if (block.used > 0 && (size <= block_size_ || block.used > block_size_)) block.last_used = serial;
+        const bool first_of_usual_size = keep.empty() && size <= block_size_;
+        if (kept + size > budget || (!first_of_usual_size && serial - block.last_used > kBlockAge)) continue;
+        kept += size;
+        keep.push_back({std::move(block.buffer), 0, block.last_used});
     }
     blocks_ = std::move(keep);
     return kept;

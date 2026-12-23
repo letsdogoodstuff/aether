@@ -157,16 +157,19 @@ public:
         std::uint64_t address() const { return buffer->metal.gpuAddress + offset; }
         std::byte* data() const { return static_cast<std::byte*>(buffer->metal.contents) + offset; }
     };
-    // Recycling keeps at most `keep_size` bytes, so one large upload does not hold its memory forever.
+    // Recycling keeps at most `keep_size` bytes, so one large upload does not hold its memory forever. A block that no list
+    // used for kBlockAge lists goes too, so what loading needed does not stay; only one block of the usual size is kept.
     BumpAllocator(MemoryType memory, std::uint64_t block_size, std::uint64_t keep_size)
         : memory_(memory), block_size_(block_size), keep_size_(keep_size) {}
     Result<Slice> allocate(DeviceState& device, std::uint64_t size, std::uint64_t alignment);
-    std::uint64_t recycle(std::uint64_t budget);  // keeps at most this much, too; returns how much
+    // Called when the list that had it is done. Keeps at most `budget` bytes, too; returns how much is kept.
+    std::uint64_t recycle(std::uint64_t budget, std::uint64_t serial);
 
 private:
     struct Block {
         std::shared_ptr<Buffer> buffer;
         std::uint64_t used = 0;
+        std::uint64_t last_used = 0;  // serial of the list that last put something into it
     };
     MemoryType memory_;
     std::uint64_t block_size_, keep_size_;
@@ -198,6 +201,8 @@ struct Recorder {
 inline constexpr std::size_t kMaxPooledRecorders = 64;
 inline constexpr std::uint64_t kMaxPooledBytes = 128u << 20;
 inline constexpr std::uint64_t kRecorderAge = 256;
+// What streaming or the next frames need again within this many lists is not made anew.
+inline constexpr std::uint64_t kBlockAge = 64;
 
 // Timestamps 2n and 2n+1 of a list belong to pass n. They are only taken after work, never before it: a timestamp waits for
 // the work before it but does not hold back the work after it, so on a busy GPU one at the start of a pass may be taken when

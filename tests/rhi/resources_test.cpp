@@ -264,6 +264,39 @@ TEST_CASE("a large upload does not keep its staging memory") {
     CHECK(device().memory()[rhi::MemoryCategory::staging].bytes <= before + (17 << 20));
 }
 
+TEST_CASE("what loading needed for uploads goes back, and what keeps coming is not made anew") {
+    rhi::Device d = ok(rhi::Device::create({}));
+    const auto staging = [&] { return d.memory()[rhi::MemoryCategory::staging].bytes; };
+    auto target = ok(d.create_buffer({.size = 4 << 20}));
+    const std::vector<std::byte> large(4 << 20, std::byte{7}), small(256, std::byte{1});
+    const auto send = [&](const std::vector<std::byte>& data, int times) {
+        auto list = ok(d.begin_commands());
+        for (int i = 0; i < times; ++i) {
+            list.update_buffer(target, 0, data);
+            list.barrier(Use::copy_write, Use::copy_write);
+        }
+        ok(d.wait(ok(d.submit(std::move(list)))));
+    };
+    send(large, 3);  // loading
+    ok(d.wait_idle());
+    CHECK(staging() >= 12 << 20);
+    for (int i = 0; i < 100; ++i) send(small, 1);  // frames
+    ok(d.wait_idle());
+    CHECK(staging() <= 1 << 20);
+    // Streaming: one large upload every few frames keeps its block.
+    send(large, 1);
+    for (int i = 0; i < 10; ++i) send(small, 1);
+    ok(d.wait_idle());
+    const std::uint64_t with_block = staging();
+    CHECK(with_block >= 5 << 20);
+    for (int round = 0; round < 10; ++round) {
+        send(large, 1);
+        for (int i = 0; i < 10; ++i) send(small, 1);
+    }
+    ok(d.wait_idle());
+    CHECK(staging() == with_block);
+}
+
 TEST_CASE("memory is counted by category") {
     ok(device().wait_idle());
     const rhi::MemoryReport before = device().memory();

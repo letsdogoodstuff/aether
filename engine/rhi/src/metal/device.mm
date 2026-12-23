@@ -197,8 +197,8 @@ void DeviceState::return_recorder(std::unique_ptr<Recorder> recorder, std::uint6
     [recorder->allocator reset];
     recorder->last_used = serial;
     const std::uint64_t budget = kMaxPooledBytes - std::min(kMaxPooledBytes, pooled_bytes);
-    recorder->kept = recorder->upload.recycle(budget);
-    recorder->kept += recorder->scratch.recycle(budget - recorder->kept);
+    recorder->kept = recorder->upload.recycle(budget, serial);
+    recorder->kept += recorder->scratch.recycle(budget - recorder->kept, serial);
     pooled_bytes += recorder->kept;
     recorders.push_back(std::move(recorder));
 }

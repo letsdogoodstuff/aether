@@ -534,3 +534,18 @@ TEST_CASE("measure: noise of a still picture" * doctest::skip()) {
         }
     }
 }
+
+TEST_CASE("a window that only draws live has its picture in 16 bits, and no 32-bit average") {
+    auto device = ok(rhi::Device::create({}));
+    auto own = ok(render::Renderer::create(device, {.shaders = AETHER_SHADER_DIR}));
+    Stage s;
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}});
+    const auto scene = s.extract();
+    constexpr std::uint32_t width = 1920, height = 1080;
+    for (int i = 0; i < 4; ++i)
+        ok(own->live({.scene = scene, .camera = look({0, 1, 5}, {0, 0, 0}), .width = width, .height = height, .ev100 = 14.0f, .cut = i == 0}));
+    ok(own->finish_live());
+    const double per_pixel = static_cast<double>(device.memory()[rhi::MemoryCategory::render_target].bytes) / (width * height);
+    MESSAGE("render targets, bytes per pixel: ", per_pixel);
+    CHECK(per_pixel < 108);  // a second average of 16 bytes per pixel would not fit
+}
