@@ -165,6 +165,13 @@ public struct Cache
     // anywhere, also from behind a wall.
     public uint link_to(uint cell) { return cell == kNoCell ? kNoCell : cell | turn_of(cell) << 20; }
     uint turn_of(uint cell) { return lots[(bucket_mask + 1) * kSlots + cell] & 0xFFF; }
+    // How often the cell was lit, in the upper half of the same word. What the cell before left there does no harm.
+    // Its rays go by this and not by the frame. A cell that is lit every fourth frame would else put its new rays in the same places
+    // among the remembered ones for as long as the rhythm lasts, and never renew the others. And only rays that follow each other
+    // in the sequence are spread evenly over the hemisphere.
+    public uint times_lit(uint cell) { return lots[(bucket_mask + 1) * kSlots + cell] >> 16; }
+    public uint next_ray(uint cell, uint rays) { return times_lit(cell) * rays; }  // number of the first of its next `rays`
+    public void count_lit(uint cell) { lots[(bucket_mask + 1) * kSlots + cell] += 1u << 16; }
     public void give_up(uint cell)
     {
         tags[cell] = 0;

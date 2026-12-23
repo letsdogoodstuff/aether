@@ -134,7 +134,8 @@ void direct(uint i : SV_DispatchThreadID)
         }
     }
     // Does anything stand on this cell?
-    float2 v = sobol(gi.frame, hash(cell, 4));
+    uint times = gi.cache.times_lit(cell);
+    float2 v = sobol(times, hash(cell, 4));
     float3 along_x, along_y;
     basis(c.normal, along_x, along_y);
     bool first = gi.cache.updated[cell] == 0;
@@ -159,7 +160,7 @@ void direct(uint i : SV_DispatchThreadID)
 
     float3 sum = 0;
     uint seed = hash(cell, 1);
-    float2 u = sobol(gi.frame, seed);
+    float2 u = sobol(times, seed);
     float pick = to_unit(hash(cell, gi.frame, 2)), total = 0;
     RtLightSample chosen_sample = {};
     float3 chosen_light = 0;
@@ -194,7 +195,7 @@ void direct(uint i : SV_DispatchThreadID)
         float3 to = 0;
         for (uint k = 0; k < kGlowTries; ++k)
         {
-            uint index = gi.frame * kGlowTries + k;
+            uint index = times * kGlowTries + k;
             RtEmissiveSample e = rt_sample_emissive(gi.scene, c.origin, float4(sobol(index, hash(cell, 5)), sobol(index, hash(cell, 6))));
             float cosine = dot(c.normal, e.sample.direction);
             if (e.sample.density <= 0 || cosine <= 0) continue;
@@ -335,11 +336,11 @@ void bounce(uint i : SV_DispatchThreadID)
 
     float3 sum = 0;
     float count = 0;
-    uint seed = hash(cell, 3), oldest = gi.frame * gi.bounce_rays;
+    uint seed = hash(cell, 3), ray = gi.cache.next_ray(cell, gi.bounce_rays);
     for (uint k = 0; k < gi.bounce_rays; ++k)
     {
-        float3 direction = sample_cosine(c.normal, sobol(gi.frame * gi.bounce_rays + k, seed));
-        uint glow, slot = (oldest + k) % kLinks;
+        float3 direction = sample_cosine(c.normal, sobol(ray + k, seed));
+        uint glow, slot = (ray + k) % kLinks;
         Hit3 hit = trace_light(gi, c.origin, direction, 0.5, stamp, max(dot(c.normal, direction), 1e-4) / kPi * float(gi.bounce_rays), true, glow);
         // A cell without light yet counts as dark here. Its link adds the light when it comes. Where there is no cell at all, the
         // light is unknown for good and the ray says nothing.
@@ -372,5 +373,6 @@ void bounce(uint i : SV_DispatchThreadID)
     gi.cache.history[cell * kHistory + 1] = slow;
     gi.cache.history[cell * kHistory + 2] = float4(both.xy, fast);
     gi.cache.updated[cell] = gi.frame;
+    gi.cache.count_lit(cell);
     publish(cell, gi.cache.flags(cell) | kValid);
 }

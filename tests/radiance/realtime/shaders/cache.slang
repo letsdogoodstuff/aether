@@ -65,3 +65,21 @@ void lit(uint i : SV_DispatchThreadID)
     cache.updated[cell] = cache.frame;
     cache.light[cell] = pack_half4(float4(1, 2, 3, params.mark));
 }
+// The next kRays rays of each point's cell, as the lighting pass sends them, then counts the cell as lit. A byte for each ray: its
+// place among the remembered ones, and in which of 4 x 4 parts of the hemisphere it goes.
+[shader("compute")][numthreads(64, 1, 1)]
+void aim(uint i : SV_DispatchThreadID)
+{
+    static const uint kRays = 4;
+    if (i >= params.count) return;
+    Cache cache = params.cache;
+    Point p = params.points[i];
+    uint cell = cache.locate(p.position.xyz, p.normal.xyz, false), ray = cache.next_ray(cell, kRays), rays = 0;
+    for (uint k = 0; k < kRays; ++k)
+    {
+        uint2 part = min(uint2(sobol(ray + k, hash(cell, 3)) * 4), 3);
+        rays |= ((ray + k) % kLinks | (part.y * 4 + part.x) << 4) << (8 * k);
+    }
+    cache.count_lit(cell);
+    params.result[i] = uint4(rays, cell, 0, 0);
+}

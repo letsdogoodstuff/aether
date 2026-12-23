@@ -1,5 +1,6 @@
 // The irradiance cache's table: insertion under contention, eviction, waiting times, split cells.
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <map>
 #include <random>
@@ -293,6 +294,37 @@ TEST_CASE("a new cell is lit at once, however many others wait") {
     MESSAGE("new cells that had to wait: ", late, " of ", (kFrames - 5) * kNewPerFrame, "; places left empty per frame ", static_cast<double>(idle) / (kFrames - 5));
     CHECK(late == 0);
     CHECK(idle < (kFrames - 5) * kBudget / 20);
+}
+
+TEST_CASE("a cell replaces its oldest rays first and spreads the new ones evenly, however many frames lie between its turns") {
+    for (const std::uint32_t apart : {1u, 2u, 3u, 4u, 5u, 8u}) {
+        Table table(1024);
+        std::vector<Point> points(64);
+        for (std::size_t i = 0; i < points.size(); ++i)
+            points[i] = {{static_cast<float>(i % 8) * 0.125f + 0.06f, 0, static_cast<float>(i / 8) * 0.125f + 0.06f, 0}, {0, 1, 0, 0}};
+        table.over("touch", points);
+        std::vector<std::array<int, 16>> parts(points.size());  // rays of each cell that went to each part of its hemisphere
+        std::vector<std::uint32_t> places(points.size());
+        int skipped = 0, uneven = 0;
+        for (int turn = 1; turn <= 16; ++turn) {
+            table.frame += apart;
+            const auto rays = table.over("aim", points);
+            for (std::size_t i = 0; i < points.size(); ++i) {
+                REQUIRE(rays[i][1] != kNoCell);
+                for (int k = 0; k < 4; ++k) {
+                    const std::uint32_t ray = rays[i][0] >> (8 * k) & 0xFF;
+                    places[i] |= 1u << (ray & 15);
+                    ++parts[i][ray >> 4];
+                }
+                if (turn % 4 == 0) skipped += std::popcount(~places[i] & 0xFFFFu), places[i] = 0;  // 4 turns of 4 rays fill all 16
+            }
+        }
+        for (const auto& cell : parts)
+            for (const int rays : cell) uneven += rays != 4;
+        CAPTURE(apart);
+        CHECK(skipped == 0);
+        CHECK(uneven == 0);
+    }
 }
 
 TEST_CASE("every hit of a frame has the same chance to become the cell's sample") {
