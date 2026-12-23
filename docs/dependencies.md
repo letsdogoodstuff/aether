@@ -328,3 +328,4 @@ commit or release file, checked by SHA-256). Licenses as audited above.
 | bc7enc_rdo (bc7enc, rgbcx, bc7decomp) | none | `b9438627eef7` | MIT or public domain | BC7 and BC5 encoding and decoding inside `assets` |
 | zlib | 1.2.12 | part of macOS, not bundled | Zlib | PNG and EXR compression of captures in `render`; the render tests read them with it |
 | SDL3 | 3.4.22 | `4efb4a0d95e8` | Zlib; its `src/video/yuv2rgb` is BSD-3-Clause and linked in | windows, input and displays in `window`. HIDAPI (GPL-3, BSD or its original licence) is switched off and not built, so no choice among them is needed |
+| ACES (aces-dev) | 1.3 | `1256fee50ee3` | Academy licence, permissive; its text is in `tests/render/references/ACES_LICENSE.md` | development only: `tests/render/tone_reference.py` is a port of the published SDR transform, and `tone_test.cpp` holds values from it. The engine's tone curve is our own fit and contains none of it |

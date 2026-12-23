@@ -1,0 +1,228 @@
+// From light to the screen: the tone curve against the Academy's published transform, and the shader against its CPU copy.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <format>
+#include <limits>
+
+#include "gpu.h"
+
+using namespace test;
+
+namespace {
+
+// Light with the exposure's middle grey at 0.18, and what ACES 1.3 shows for twice as much, as 8-bit sRGB. By
+// tests/render/tone_reference.py --cpp, which stands under the licence in references/ACES_LICENSE.md.
+struct Point {
+    const char* color;
+    int stops;  // of the strongest channel from 0.18, as ACES sees it
+    std::array<float, 3> light;
+    std::array<double, 3> shown;
+};
+constexpr Point kPoints[] = {
+    {"white", -8, {0.000351562f, 0.000351562f, 0.000351562f}, {0.0, 0.0, 0.0}},
+    {"white", -7, {0.000703125f, 0.000703125f, 0.000703125f}, {0.0, 0.0, 0.0}},
+    {"white", -6, {0.00140625f, 0.00140625f, 0.00140625f}, {0.1, 0.1, 0.1}},
+    {"white", -5, {0.0028125f, 0.0028125f, 0.0028125f}, {1.2, 1.2, 1.2}},
+    {"white", -4, {0.005625f, 0.005625f, 0.005625f}, {4.0, 4.0, 4.0}},
+    {"white", -3, {0.01125f, 0.01125f, 0.01125f}, {12.6, 12.6, 12.6}},
+    {"white", -2, {0.0225f, 0.0225f, 0.0225f}, {28.6, 28.6, 28.6}},
+    {"white", -1, {0.045f, 0.045f, 0.045f}, {53.3, 53.3, 53.3}},
+    {"white", 0, {0.09f, 0.09f, 0.09f}, {90.8, 90.8, 90.8}},
+    {"white", 1, {0.18f, 0.18f, 0.18f}, {140.3, 140.3, 140.3}},
+    {"white", 2, {0.36f, 0.36f, 0.36f}, {190.0, 190.0, 190.0}},
+    {"white", 3, {0.72f, 0.72f, 0.72f}, {221.2, 221.2, 221.2}},
+    {"white", 4, {1.44f, 1.44f, 1.44f}, {238.3, 238.3, 238.3}},
+    {"white", 5, {2.88f, 2.88f, 2.88f}, {248.1, 248.1, 248.1}},
+    {"white", 6, {5.76f, 5.76f, 5.76f}, {253.4, 253.4, 253.4}},
+    {"white", 7, {11.52f, 11.52f, 11.52f}, {255.0, 255.0, 255.0}},
+    {"white", 8, {23.04f, 23.04f, 23.04f}, {255.0, 255.0, 255.0}},
+    {"red", -4, {0.005625f, 0, 0}, {5.1, 0.0, 0.0}},
+    {"red", -2, {0.0225f, 0, 0}, {25.9, 0.0, 0.0}},
+    {"red", 0, {0.09f, 0, 0}, {73.7, 0.0, 0.0}},
+    {"red", 2, {0.36f, 0, 0}, {175.7, 0.0, 3.1}},
+    {"red", 4, {1.44f, 0, 0}, {255.0, 83.5, 34.5}},
+    {"red", 6, {5.76f, 0, 0}, {255.0, 198.0, 119.3}},
+    {"green", -4, {0, 0.005625f, 0}, {0.0, 4.1, 0.0}},
+    {"green", -2, {0, 0.0225f, 0}, {0.0, 28.8, 0.0}},
+    {"green", 0, {0, 0.09f, 0}, {0.0, 88.4, 0.0}},
+    {"green", 2, {0, 0.36f, 0}, {29.4, 190.2, 17.1}},
+    {"green", 4, {0, 1.44f, 0}, {194.0, 239.8, 133.8}},
+    {"green", 6, {0, 5.76f, 0}, {240.2, 254.0, 220.5}},
+    {"blue", -4, {0, 0, 0.005625f}, {0.0, 0.0, 3.7}},
+    {"blue", -2, {0, 0, 0.0225f}, {0.0, 0.0, 27.2}},
+    {"blue", 0, {0, 0, 0.09f}, {0.0, 0.0, 84.9}},
+    {"blue", 2, {0, 0, 0.36f}, {0.0, 0.0, 189.0}},
+    {"blue", 4, {0, 0, 1.44f}, {57.9, 1.6, 247.4}},
+    {"blue", 6, {0, 0, 5.76f}, {195.4, 72.0, 255.0}},
+    {"yellow", -4, {0.005625f, 0.005625f, 0}, {4.2, 4.3, 0.0}},
+    {"yellow", -2, {0.0225f, 0.0225f, 0}, {29.3, 29.8, 0.0}},
+    {"yellow", 0, {0.09f, 0.09f, 0}, {89.2, 90.2, 0.0}},
+    {"yellow", 2, {0.36f, 0.36f, 0}, {191.4, 189.8, 34.9}},
+    {"yellow", 4, {1.44f, 1.44f, 0}, {241.6, 238.5, 150.4}},
+    {"yellow", 6, {5.76f, 5.76f, 0}, {254.8, 253.5, 226.3}},
+    {"cyan", -4, {0, 0.005625f, 0.005625f}, {0.0, 4.0, 4.1}},
+    {"cyan", -2, {0, 0.0225f, 0.0225f}, {0.0, 28.5, 28.8}},
+    {"cyan", 0, {0, 0.09f, 0.09f}, {0.0, 88.8, 89.4}},
+    {"cyan", 2, {0, 0.36f, 0.36f}, {43.4, 190.3, 189.0}},
+    {"cyan", 4, {0, 1.44f, 1.44f}, {196.6, 239.2, 238.0}},
+    {"cyan", 6, {0, 5.76f, 5.76f}, {240.7, 253.8, 253.4}},
+    {"magenta", -4, {0.005625f, 0, 0.005625f}, {3.1, 0.0, 3.8}},
+    {"magenta", -2, {0.0225f, 0, 0.0225f}, {24.7, 0.0, 27.6}},
+    {"magenta", 0, {0.09f, 0, 0.09f}, {79.7, 0.0, 85.5}},
+    {"magenta", 2, {0.36f, 0, 0.36f}, {191.6, 0.0, 188.4}},
+    {"magenta", 4, {1.44f, 0, 1.44f}, {255.0, 93.2, 243.0}},
+    {"magenta", 6, {5.76f, 0, 5.76f}, {255.0, 203.9, 255.0}},
+    {"dark skin", -4, {0.005625f, 0.00276839f, 0.0018966f}, {4.4, 1.2, 0.5}},
+    {"dark skin", -2, {0.0225f, 0.0110736f, 0.00758641f}, {27.5, 13.0, 7.8}},
+    {"dark skin", 0, {0.09f, 0.0442943f, 0.0303456f}, {84.6, 53.7, 40.5}},
+    {"dark skin", 2, {0.36f, 0.177177f, 0.121383f}, {187.6, 141.4, 116.4}},
+    {"dark skin", 4, {1.44f, 0.708708f, 0.48553f}, {239.1, 222.1, 209.2}},
+    {"dark skin", 6, {5.76f, 2.83483f, 1.94212f}, {253.9, 248.4, 244.3}},
+    {"light skin", -4, {0.005625f, 0.00318002f, 0.00232753f}, {4.3, 1.5, 0.9}},
+    {"light skin", -2, {0.0225f, 0.0127201f, 0.00931014f}, {27.6, 15.6, 10.5}},
+    {"light skin", 0, {0.09f, 0.0508803f, 0.0372406f}, {85.8, 59.6, 47.6}},
+    {"light skin", 2, {0.36f, 0.203521f, 0.148962f}, {188.1, 151.2, 130.2}},
+    {"light skin", 4, {1.44f, 0.814084f, 0.595849f}, {238.6, 225.8, 216.7}},
+    {"light skin", 6, {5.76f, 3.25634f, 2.3834f}, {253.6, 249.6, 246.6}},
+    {"foliage", -4, {0.00357499f, 0.005625f, 0.00210538f}, {2.0, 4.1, 0.8}},
+    {"foliage", -2, {0.0143f, 0.0225f, 0.00842153f}, {18.2, 29.2, 9.7}},
+    {"foliage", 0, {0.0571998f, 0.09f, 0.0336861f}, {65.1, 89.9, 45.4}},
+    {"foliage", 2, {0.228799f, 0.36f, 0.134744f}, {163.3, 189.7, 129.0}},
+    {"foliage", 4, {0.915197f, 1.44f, 0.538978f}, {230.4, 238.3, 217.0}},
+    {"foliage", 6, {3.66079f, 5.76f, 2.15591f}, {251.1, 253.4, 246.7}},
+    {"sky", -4, {0.00203768f, 0.00324687f, 0.005625f}, {0.6, 1.6, 3.9}},
+    {"sky", -2, {0.00815071f, 0.0129875f, 0.0225f}, {7.7, 15.7, 28.1}},
+    {"sky", 0, {0.0326028f, 0.0519499f, 0.09f}, {40.8, 59.6, 88.0}},
+    {"sky", 2, {0.130411f, 0.207799f, 0.36f}, {121.6, 151.0, 188.4}},
+    {"sky", 4, {0.521645f, 0.831198f, 1.44f}, {214.2, 225.7, 238.0}},
+    {"sky", 6, {2.08658f, 3.32479f, 5.76f}, {245.9, 249.5, 253.4}},
+    {"lamp", -4, {0.005625f, 0.00309375f, 0.001125f}, {4.0, 1.5, 0.1}},
+    {"lamp", -2, {0.0225f, 0.012375f, 0.0045f}, {28.0, 15.4, 3.8}},
+    {"lamp", 0, {0.09f, 0.0495f, 0.018f}, {86.5, 58.2, 26.8}},
+    {"lamp", 2, {0.36f, 0.198f, 0.072f}, {190.1, 148.8, 88.5}},
+    {"lamp", 4, {1.44f, 0.792f, 0.288f}, {240.3, 225.0, 191.1}},
+    {"lamp", 6, {5.76f, 3.168f, 1.152f}, {254.2, 249.3, 238.7}},
+    {"deep sky", -4, {0.00075f, 0.001875f, 0.005625f}, {0.0, 0.4, 3.9}},
+    {"deep sky", -2, {0.003f, 0.0075f, 0.0225f}, {0.4, 6.9, 27.9}},
+    {"deep sky", 0, {0.012f, 0.03f, 0.09f}, {7.0, 37.5, 86.6}},
+    {"deep sky", 2, {0.048f, 0.12f, 0.36f}, {59.3, 110.8, 188.3}},
+    {"deep sky", 4, {0.192f, 0.48f, 1.44f}, {175.2, 205.9, 238.9}},
+    {"deep sky", 6, {0.768f, 1.92f, 5.76f}, {234.1, 243.2, 253.7}},
+};
+
+// Exposed so that a stored value of 1 is 1.
+const float kEv100 = std::log2(1 / 1.2f);
+std::array<int, 3> shown(std::array<float, 3> light, render::ToneCurve curve = render::ToneCurve::filmic) {
+    const render::Image image{.buffer = Buffer::hdr, .width = 1, .height = 1, .channels = 3, .values = {light[0], light[1], light[2]}};
+    const auto rgba = render::to_display(image, kEv100, curve);
+    return {rgba[0], rgba[1], rgba[2]};
+}
+
+}  // namespace
+
+TEST_CASE("the tone curve comes close to ACES, one stop brighter") {
+    double greys = 0, natural = 0, strong = 0, weak = 0;
+    for (const Point& p : kPoints) {
+        const std::string name = p.color;
+        const auto is = shown(p.light);
+        double off = 0;
+        for (std::size_t c = 0; c < 3; ++c) off = std::max(off, std::fabs(static_cast<double>(is[c]) - p.shown[c]));
+        CAPTURE(name);
+        CAPTURE(p.stops);
+        if (name == "white") {
+            greys = std::max(greys, off);
+            CHECK(off <= 2.5);
+            CHECK(is[0] == is[1]);
+            CHECK(is[1] == is[2]);
+        } else if (name.contains("skin") || name == "foliage" || name == "sky" || name == "lamp") {
+            natural = std::max(natural, off);
+            CHECK(off <= 6);
+        } else if (name != "blue" && name != "deep sky") {  // these keep their hue instead, see below
+            // Weak channels that ACES clips at 0 come back earlier here, so such colours fade to white a little sooner.
+            for (std::size_t c = 0; c < 3; ++c) {
+                double& most = p.shown[c] > 64 ? strong : weak;
+                most = std::max(most, std::fabs(static_cast<double>(is[c]) - p.shown[c]));
+            }
+        }
+    }
+    MESSAGE("largest difference, of 255: greys ", greys, ", skin, foliage, sky and lamplight ", natural, ", saturated colours ", strong, ", their channels below a quarter of white ", weak);
+    CHECK(strong <= 12);
+    CHECK(weak <= 32);
+}
+
+TEST_CASE("a grey card, bright colours and extreme light look as they should") {
+    CHECK(std::abs(shown({0.18f, 0.18f, 0.18f})[0] - 141) <= 1);  // what the default look promises
+    CHECK(std::abs(shown({0.18f, 0.18f, 0.18f}, render::ToneCurve::linear)[0] - 118) <= 1);
+    CHECK(shown({0, 0, 0}) == std::array{0, 0, 0});
+    // Blue light never turns violet: red stays below green once either is seen.
+    for (float light = 0.1f; light < 1000; light *= 1.2f) {
+        const auto is = shown({0, 0, light});
+        CAPTURE(light);
+        CHECK((is[0] <= is[1] || is[0] <= 30));
+    }
+    // More light never makes any channel darker, except that a channel at 0 may wait there.
+    for (const auto& c : {std::array{1.0f, 1.0f, 1.0f}, std::array{1.0f, 0.0f, 0.0f}, std::array{0.0f, 1.0f, 0.0f}, std::array{0.0f, 0.0f, 1.0f}, std::array{1.0f, 0.55f, 0.2f}, std::array{0.12f, 0.3f, 0.9f}}) {
+        std::array<int, 3> before{};
+        for (float light = 1e-3f; light < 1e5f; light *= 1.1f) {
+            const auto is = shown({c[0] * light, c[1] * light, c[2] * light});
+            CAPTURE(light);
+            for (std::size_t i = 0; i < 3; ++i) CHECK((is[i] >= before[i] - 1 || is[i] <= 30));
+            before = is;
+        }
+        CHECK(std::ranges::min(before) >= 250);  // white in the end
+    }
+    for (const float huge : {1e6f, 1e20f, std::numeric_limits<float>::max(), std::numeric_limits<float>::infinity()}) CHECK(shown({huge, huge, huge}) == std::array{255, 255, 255});
+    CHECK(std::ranges::min(shown({0, 0, std::numeric_limits<float>::infinity()})) >= 250);
+}
+
+TEST_CASE("the shader shows what the CPU copy of the curve computes") {
+    // Glowing boxes in the dark, each with a colour of its own.
+    constexpr int kColumns = 24, kRows = 12;
+    constexpr std::array<std::array<float, 3>, kRows> kColors{{{1, 1, 1}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 1, 0}, {0, 1, 1}, {1, 0, 1}, {1, 0.25f, 0.02f}, {0.17f, 0.08f, 0.05f}, {0.54f, 0.3f, 0.22f}, {0.12f, 0.2f, 0.33f}, {0.12f, 0.3f, 0.9f}}};
+    Stage s;
+    for (int y = 0; y < kRows; ++y)
+        for (int x = 0; x < kColumns; ++x) {
+            const auto& c = kColors[static_cast<std::size_t>(y)];
+            s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", std::format(R"({{"position":[{},{},0],"scale":[1,1,0.1]}})", x + 0.5 - kColumns / 2, y + 0.5 - kRows / 2)},
+                   {"Material", std::format(R"({{"base_color":[0,0,0],"emissive_color":[{},{},{}],"emissive_nits":{}}})", c[0], c[1], c[2], 1000 * std::exp2(x * 0.6 - 8))}});
+        }
+    render::RenderCamera camera = look({0, 0, 5}, {0, 0, 0});
+    camera.orthographic = true;
+    camera.ortho_height = kRows;
+    const auto scene = s.extract();
+    for (const auto curve : {render::ToneCurve::filmic, render::ToneCurve::linear}) {
+        const auto r = draw(scene, camera, {Buffer::final, Buffer::hdr}, [&](auto& q) { q.width = kColumns * 16; q.height = kRows * 16; q.ev100 = 10.0f; q.settings.tone_curve = curve; });
+        const auto expected = render::to_display(r.images[1], r.ev100, curve);
+        double sum = 0;
+        int most = 0;
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            const int d = int{r.images[0].bytes[i]} - int{expected[i]};
+            most = std::max(most, std::abs(d));
+            sum += d;
+        }
+        CAPTURE(render::to_string(curve));
+        CHECK(most <= 1);  // the shader's dither
+        CHECK(std::fabs(sum / static_cast<double>(expected.size())) < 0.05);
+        CHECK(std::ranges::max(expected) == 255);
+    }
+}
+
+TEST_CASE("extreme light and exposure leave no broken pixels") {
+    Stage s;
+    s.add({{"DirectionalLight", R"({"lux":10000000})"}, {"Transform", R"({"rotation":{"deg":[-60,20,0]}})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[40,1,40]})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"position":[0,1,0]})"}, {"Material", R"({"emissive_nits":1000000000,"emissive_color":[1,0.2,0]})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"position":[1.5,1,0]})"}, {"Material", R"({"metallic":1,"roughness":0})"}});
+    const auto scene = s.extract();
+    for (const std::optional<float> ev100 : {std::optional<float>(-20.0f), std::optional<float>(30.0f), std::optional<float>()}) {
+        const auto r = draw(scene, look({0, 2, 5}, {0, 1, 0}), {Buffer::final, Buffer::hdr}, [&](auto& q) { q.ev100 = ev100; q.frames = 4; });
+        const auto numbers = render::statistics(r.images[1]);
+        CAPTURE(r.ev100);
+        CHECK(numbers.nan_count + numbers.infinite_count == 0);
+        const auto& b = r.images[0].bytes;  // the glowing sphere in the middle
+        const std::size_t at = (std::size_t{128} * 256 + 128) * 4;
+        if (!ev100 || *ev100 < 0) CHECK(b[at] >= 250);
+        if (ev100 == -20.0f) CHECK(std::ranges::min(b) >= 250);
+    }
+}

@@ -35,16 +35,18 @@ void measure(uint3 id : SV_DispatchThreadID)
     params.target.Store(id.xy, float4(sum / (side * side) * params.to_nits, 0, 0, 0));
 }
 
-// A film-like curve: a power law in the shadows (contrast) and a soft shoulder. Middle grey comes out a little lighter,
-// at 0.24, white in the same light at 0.75, and three stops below grey at 0.02. Channels
-// are first mixed a little, so that very bright colours fade to white, and separated again afterwards.
+// The look of film as ACES defines it for SDR screens: deep shadows, a long shoulder, and bright colours that fade to white.
+// Our own small curve, fitted to the Academy's published transform by tests/render/tone_reference.py, which also shows how
+// close it comes; blue keeps its hue, where ACES turns it violet. Channels are mixed into wider primaries, bent, and mixed
+// back. It shows everything one stop brighter than ACES does, as Unreal does by default: ACES is made for cinema exposure,
+// and alone puts middle grey at 0.10 of white. Here 0.18 comes out at 0.26 (140 of 255), and white paper in that light at 0.7.
 float3 filmic(float3 c)
 {
-    const float contrast = 1.3, grey = 0.18, shown = 0.24, mix = 0.1;
-    c = max(lerp(c, luminance(c), mix), 0);
-    float3 p = pow(c, contrast);
-    c = p / (p + pow(grey, contrast) * (1 / shown - 1));
-    return max((c - luminance(c) * mix) / (1 - mix), 0);
+    const float3x3 into = float3x3(0.6039, 0.3777, 0.0184, 0.0741, 0.8993, 0.0266, 0.0267, 0.1438, 0.8295);
+    const float3x3 back = float3x3(1.5238, -0.5262, 0.0024, -0.0999, 1.1249, -0.0250, -0.0046, -0.1109, 1.1155);
+    const float a = 4.6507, b = 0.0654, d = 4.5555, e = 2.0889, stop = 2;
+    c = mul(into, min(c, 1e6) * stop);
+    return mul(back, c * (a * c + b) / (c * (d * c + e) + 1));
 }
 float3 to_srgb(float3 c) { return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 1e-6), 1 / 2.4) - 0.055); }
 

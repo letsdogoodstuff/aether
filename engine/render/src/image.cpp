@@ -47,19 +47,14 @@ float to_srgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow
 float from_srgb(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
 std::uint8_t to_byte(float v) { return static_cast<std::uint8_t>(std::lround(std::clamp(std::isfinite(v) ? v : 0.0f, 0.0f, 1.0f) * 255)); }
 
-// The same curve as shaders/display.slang.
+// The same curve as shaders/display.slang; tests/render/tone_test.cpp compares them.
 Vec3 filmic(Vec3 c) {
-    constexpr float kContrast = 1.3f, kGrey = 0.18f, kShown = 0.24f, kMix = 0.1f;
-    const auto toward = [](Vec3 v, float l, float t) { return Vec3{v.x + (l - v.x) * t, v.y + (l - v.y) * t, v.z + (l - v.z) * t}; };
-    c = toward(c, luminance(c), kMix);
-    const float k = std::pow(kGrey, kContrast) * (1 / kShown - 1);
-    const auto curve = [&](float v) {
-        const float p = std::pow(std::max(v, 0.0f), kContrast);
-        return p / (p + k);
-    };
+    constexpr float kA = 4.6507f, kB = 0.0654f, kD = 4.5555f, kE = 2.0889f, kStop = 2, kMost = 1e6f;
+    c = Vec3{std::min(c.x, kMost), std::min(c.y, kMost), std::min(c.z, kMost)} * kStop;
+    c = {dot({0.6039f, 0.3777f, 0.0184f}, c), dot({0.0741f, 0.8993f, 0.0266f}, c), dot({0.0267f, 0.1438f, 0.8295f}, c)};
+    const auto curve = [](float v) { return v * (kA * v + kB) / (v * (kD * v + kE) + 1); };
     c = {curve(c.x), curve(c.y), curve(c.z)};
-    const float l = luminance(c) * kMix;
-    return {std::max((c.x - l) / (1 - kMix), 0.0f), std::max((c.y - l) / (1 - kMix), 0.0f), std::max((c.z - l) / (1 - kMix), 0.0f)};
+    return {dot({1.5238f, -0.5262f, 0.0024f}, c), dot({-0.0999f, 1.1249f, -0.0250f}, c), dot({-0.0046f, -0.1109f, 1.1155f}, c)};
 }
 
 }  // namespace
@@ -109,7 +104,7 @@ Bytes to_display(const Image& image, float ev100, ToneCurve curve) {
         Vec3 c;
         switch (image.buffer) {
             case Buffer::hdr: case Buffer::direct: case Buffer::indirect: case Buffer::emissive: {
-                c = {v[0] * exposure, v[1] * exposure, v[2] * exposure};
+                c = {std::max(v[0] * exposure, 0.0f), std::max(v[1] * exposure, 0.0f), std::max(v[2] * exposure, 0.0f)};
                 if (curve == ToneCurve::filmic) c = filmic(c);
                 c = {to_srgb(std::clamp(c.x, 0.0f, 1.0f)), to_srgb(std::clamp(c.y, 0.0f, 1.0f)), to_srgb(std::clamp(c.z, 0.0f, 1.0f))};
                 break;
