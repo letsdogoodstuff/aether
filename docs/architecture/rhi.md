@@ -23,9 +23,16 @@ would be another source list behind the same headers.
 - **Binding** is by slot, in the order the shader declares its globals. A global is a `ParameterBlock`, a buffer or an
   acceleration structure. Everything else sits in a block as an 8-byte `Descriptor`, or anywhere in memory (bindless).
   `check_block` compares a C++ struct with the reflected block, byte by byte.
-- **Timers** cover each named pass up to the end of its last command, counted from the end of the pass before it if nothing
-  ran in between, so the passes of a frame add up. The first pass of a list has no such reference: with other processes on
-  the GPU, its start was recorded late in 4% of the frames, so use medians.
+- **Timers** cover each named pass from the end of what ran before it in the list to the end of its last command, so the passes
+  of a frame add up. A Metal timestamp waits for the dispatches and draws before it and does not hold back the work after it:
+  at the start of a pass, 11 of 135 were taken late, and passes of 3.6 ms read as little as 0.2 ms. So timestamps are only
+  taken after work, and the first pass starts when Metal's commit feedback says that the list did. A timestamp does not wait
+  for copies, fills and structure builds: a pass with only a 16 MB fill read as 0 ms or not at all in 54 of 60 lists. After
+  those it gets an encoder of its own behind a barrier, so a pass that ends with them does not overlap the next one while
+  timers are on. With many lists in flight Metal sometimes returns 0 for the timestamp of a finished list. A time that
+  cannot be right, 0 ms included, has `measured = false`. `gpu_time` gives the feedback's own time for a list, without
+  timestamps. Compute work that is all of a list takes longer than the same work with more behind it, by both measures: 2.5 to
+  2.9 ms instead of 2.4 to 2.5 ms; why is not known, and fills do not show it.
 - **Capabilities** are listed by `Device::capabilities()`; using a missing one is a `capability_missing` error.
   `DeviceDesc::disable` hides them for tests.
 
@@ -84,6 +91,8 @@ BC7 match exactly, the others within 2.0 to 2.6 of 255, which is inside the tole
 - `import aether.trace;` gives `trace_any` and `trace_closest` (all triangles opaque). `import aether.trace_alpha;` gives the
   `_alpha` variants, which run `aether_alpha_accept` through the one intersection function a pipeline can have.
   `RayQuery` still works, but is slower for alpha tests and does not stop at the first hit.
+- The GPU has stack for `IntersectionDesc::call_depth` calls in the alpha test, 4 unless told otherwise. Shader validation
+  leaves more functions as calls than a normal run.
 
 Rules, each from a failure seen here with Slang 2026.24.2:
 
@@ -129,7 +138,10 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
 
 - Metal: the synchronous `MTL4Compiler` calls return a freed `NSError` under API validation, so the backend uses the
   asynchronous ones. The system has 32 timestamp heaps in total, so a device shares one: 64 lists of up to 32 passes; a pass
-  beyond that has `measured = false`. Heaps are never freed under shader validation, which crashes otherwise.
+  beyond that has `measured = false`. Heaps are never freed under shader validation, which crashes otherwise. Neither is
+  the asynchronous call used there for a pipeline with an intersection function: it frees its own copy of the linking
+  descriptor twice (macOS 26.6.1, reproduced without the engine). The synchronous one does not, but gives no reason if the
+  pipeline fails.
 - MetalFX reads memory out of bounds with 48 uses in flight (none at 40), so more than 8 is an error.
 - No ASTC formats, multisampling, sparse resources, GPU-supplied draw counts or fragment-stage intersection functions.
 - The shader cache is never trimmed. The backend holds one global lock per submit.

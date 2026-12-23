@@ -190,16 +190,15 @@ struct Recorder {
     BumpAllocator scratch{MemoryType::gpu, 1u << 20, 8u << 20};
 };
 
-// Timestamps 2n and 2n+1 of a list belong to pass n. A pass that starts or ends together with a pass inside it
-// takes that one's timestamp, since a render encoder keeps only one per stage.
+// Timestamps 2n and 2n+1 of a list belong to pass n. They are only taken after work, never before it: a timestamp waits for
+// the work before it but does not hold back the work after it, so on a busy GPU one at the start of a pass may be taken when
+// the pass is nearly over (measured: 11 of 135 passes of 3.6 ms, the worst read as 0.2 ms). So a pass starts at the last
+// timestamp before it, or with its list.
+inline constexpr int kListStart = -1, kNoTimestamp = -2;
 struct PassRecord {
     std::string name;
     std::uint32_t depth = 0;
-    int parent = -1;
-    bool started = false, ended = false;  // has a timestamp of its own
-    bool renders_first = false;           // `started` is from a render encoder
-    int previous = -1;                    // the last pass with an end of its own before this one started
-    bool follows = false;                 // nothing ran between the two
+    int start = kNoTimestamp, end = kNoTimestamp;  // indices; a pass without commands has none
 };
 
 // Outcome of submissions, filled from Metal's callback thread, which may run after the event was signalled.
@@ -209,6 +208,8 @@ struct Feedback {
     std::array<std::uint64_t, 2> reported{};          // per queue: these and all before them are over
     std::array<std::set<std::uint64_t>, 2> early{};  // reported out of turn
     std::map<std::pair<int, std::uint64_t>, std::string> errors;
+    struct Span { double start = 0, end = 0; };  // seconds on the clock of the timestamps
+    std::array<std::map<std::uint64_t, Span>, 2> spans;  // of submissions whose timings were not read out yet
 };
 
 struct Queue {
@@ -278,8 +279,10 @@ public:
     };
     struct Timings {
         std::uint64_t value = 0;
+        double milliseconds = 0;  // of the whole list
         std::vector<PassTiming> passes;
     };
+    Result<Timings> timings_of(Submission submission);
     std::mutex lifetime_mutex;
     std::uint64_t next_serial = 0;
     std::set<std::uint64_t> live_serials;  // command lists being recorded or running
@@ -289,7 +292,7 @@ public:
     id<MTL4CounterHeap> counters;  // null without timers
     std::vector<std::uint32_t> free_chunks;
     std::array<std::deque<Timings>, 2> timings;
-    std::array<std::uint64_t, 2> last_timestamps{};  // per queue
+    std::array<double, 2> last_ends{};  // per queue, in milliseconds
 
     // Last, so that objects go before what they refer to.
     HandleTable<BufferHandle, Buffer> buffers;
@@ -333,6 +336,7 @@ public:
     void add_barrier(MTLStages from, MTLStages to, bool alias = false);
     void flush_barrier(id<MTL4CommandEncoder> encoder, MTLStages own_stages);
     void start_passes();
+    void take_timestamp(std::uint32_t index);  // after everything recorded so far
     // Records an error if `accel` is still not built when this list is submitted.
     void expect_built(const std::shared_ptr<Accel>& accel);
     bool inputs_resident(const Accel& blas, std::string_view command);
@@ -361,8 +365,9 @@ public:
     id<MTL4ComputeCommandEncoder> compute_encoder;
     id<MTL4RenderCommandEncoder> render_encoder;
     bool rendering = false;     // between begin_rendering and end_rendering
-    int last_ended = -1;        // the last pass with an end timestamp of its own
-    bool accel_work = false;    // structures were built since the last encoder that waited for everything
+    int last_timestamp = kListStart;
+    // Structures were built, or memory copied or filled, since the last encoder that waited for everything.
+    bool accel_work = false, blit_work = false;
     bool encoder_done = false;  // only a timestamp may still be added; the next command opens a new encoder
     bool encoder_used = false;
     MTLStages barrier_from = 0, barrier_to = 0;  // recorded, not yet encoded
@@ -377,7 +382,8 @@ public:
     std::vector<std::uint32_t> chunks;  // of the timestamp heap, one per kPassesPerChunk passes
     std::vector<std::uint32_t> open_passes;
     std::vector<std::uint32_t> unstarted;  // passes without a command so far
-    bool commands_since_end = false;       // since the last end_pass
+    bool drawn = false;                    // something in this rendering, surely
+    bool untimed = false;                  // there were commands since last_timestamp
 
     std::shared_ptr<Pipeline> pipeline;
     std::uint32_t bound_slots = 0;

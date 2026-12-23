@@ -1,6 +1,10 @@
 // Barriers, queues, indirect commands, timers and recording errors.
+#include <format>
+#include <map>
+#include <chrono>
 #include <cmath>
 #include <numeric>
+#include <thread>
 
 #include "gpu.h"
 
@@ -351,6 +355,173 @@ TEST_CASE("GPU timers include the fragment work of a render pass") {
     }
     MESSAGE("passes add up to at most ", worst * 100, "% of their frame");
     CHECK(worst < 1.02);
+}
+
+TEST_CASE("no pass reads shorter than it was by the clock") {
+    // Timestamps before the work were taken late in some lists, up to when the work was nearly over.
+    const Pipeline busy = compute_pipeline("busy.slang", "busy");
+    const Buffer sink = gpu_buffer(65536 * 4);
+    const auto work = [&](rhi::CommandList& c, std::uint32_t iterations) {
+        c.bind_pipeline(busy);
+        c.bind_block(0, BusyParams{.iterations = iterations, .result = address(sink)});
+        c.dispatch(1024);
+        c.barrier(Use::compute_write, Use::compute_write);
+    };
+    constexpr std::uint32_t kMemory = 32u << 20;
+    const Buffer from = gpu_buffer(kMemory), to = gpu_buffer(kMemory);
+    const rhi::TextureDesc image{.format = rhi::Format::rgba16_float, .width = 2048, .height = 2048, .usage = rhi::TextureUsage::sampled};
+    const Texture source = texture(image), target = texture(image);
+    run([&](rhi::CommandList& c) {
+        c.barrier(source, Use::none, Use::copy_read);
+        c.barrier(target, Use::none, Use::copy_write);
+    });
+    // Copies and fills run in a stage of their own, for which a timestamp does not wait by itself.
+    const auto fill = [&](rhi::CommandList& c) {
+        for (int i = 0; i < 6; ++i) {
+            c.fill_buffer(to, 0, kMemory, 0);
+            c.barrier(Use::copy_write, Use::copy_write);
+        }
+    };
+    const auto copy = [&](rhi::CommandList& c) {
+        for (int i = 0; i < 6; ++i) {
+            c.copy_buffer(from, 0, to, 0, kMemory);
+            c.barrier(Use::copy_write, Use::copy_write);
+        }
+    };
+    const auto copy_image = [&](rhi::CommandList& c) {
+        for (int i = 0; i < 24; ++i) {
+            c.copy_texture(source, target);
+            c.barrier(target, Use::copy_write, Use::copy_write);
+        }
+    };
+    struct Shape {
+        std::string name;
+        std::size_t pass;     // the one that is judged
+        std::string work;     // what it does, which is timed alone as well
+        std::function<void(rhi::CommandList&)> record;
+    };
+    constexpr std::uint32_t kLong = 6000;
+    const std::vector<Shape> shapes{
+        {"compute", 0, "compute", [&](auto& c) { const auto p = c.pass("p"); work(c, kLong); }},
+        {"nested", 1, "compute", [&](auto& c) { const auto o = c.pass("outer"); const auto p = c.pass("p"); work(c, kLong); }},
+        {"after a pass", 1, "compute", [&](auto& c) { { const auto o = c.pass("first"); work(c, kLong); } const auto p = c.pass("p"); work(c, kLong); }},
+        {"after work without a name", 0, "compute", [&](auto& c) { work(c, kLong); const auto p = c.pass("p"); work(c, kLong); }},
+        {"before work without a name", 0, "compute", [&](auto& c) { { const auto p = c.pass("p"); work(c, kLong); } work(c, kLong); }},
+        {"after a pass and work without a name", 1, "compute", [&](auto& c) { { const auto o = c.pass("first"); work(c, kLong); } work(c, kLong); const auto p = c.pass("p"); work(c, kLong); }},
+        {"fill", 0, "fill", [&](auto& c) { const auto p = c.pass("p"); fill(c); }},
+        {"copy", 0, "copy", [&](auto& c) { const auto p = c.pass("p"); copy(c); }},
+        {"copy of a texture", 0, "copy of a texture", [&](auto& c) { const auto p = c.pass("p"); copy_image(c); }},
+        {"a fill after a fill", 1, "fill", [&](auto& c) { { const auto o = c.pass("first"); fill(c); } const auto p = c.pass("p"); fill(c); }},
+        {"a fill after a fill without a name", 0, "fill", [&](auto& c) { fill(c); const auto p = c.pass("p"); fill(c); }},
+    };
+    // Other programs on the GPU can make any of these times longer, but none shorter. So the fastest ones are compared, and
+    // no pass may take less than the fastest list that has only its work. The shapes take turns, to meet the same load.
+    struct Reading { std::string name, work; std::size_t in_flight; std::vector<rhi::Submission> lists; std::vector<double> passes, wall; int unmeasured = 0; };
+    std::map<std::size_t, std::map<std::string, double>> alone;  // by the number of lists in flight
+    std::vector<Reading> readings;
+    for (const std::size_t in_flight : {1u, 3u}) {
+        const std::size_t first = readings.size();
+        for (const Shape& shape : shapes) readings.emplace_back(std::format("{}, {} in flight", shape.name, in_flight), shape.work, in_flight);
+        std::vector<rhi::Submission> all;
+        auto start = std::chrono::steady_clock::now();
+        double sum = 0;
+        for (int round = 0; round < 55; ++round) {
+            if (round == 1) {  // the first raises the GPU's clock
+                ok(device().wait(all.back()));
+                start = std::chrono::steady_clock::now();
+            }
+            ok(device().wait(submit([&](rhi::CommandList& c) { work(c, kLong); })));  // raises the clock again, which fell in between
+            for (std::size_t i = 0; i < shapes.size(); ++i) {
+                Reading& r = readings[first + i];
+                const auto begin = std::chrono::steady_clock::now();
+                all.push_back(submit([&](rhi::CommandList& c) {
+                    c.barrier(Use::compute_write | Use::copy_write, Use::compute_write | Use::copy_write);  // no overlap with the list before
+                    shapes[i].record(c);
+                }));
+                if (all.size() >= in_flight) ok(device().wait(all[all.size() - in_flight]));
+                r.wall.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+                r.lists.push_back(all.back());
+            }
+            ok(device().wait(all.back()));  // only the last 64 are kept
+            for (std::size_t i = 0; i < shapes.size() && round > 0; ++i) {
+                Reading& r = readings[first + i];
+                const double list = ok(device().gpu_time(r.lists.back()));
+                const rhi::PassTiming pass = ok(device().timings(r.lists.back()))[shapes[i].pass];
+                sum += list;
+                if (shapes[i].name == shapes[i].work) {
+                    double& least = alone[in_flight].try_emplace(shapes[i].work, list).first->second;
+                    least = std::min(least, list);
+                }
+                if (!pass.measured) { ++r.unmeasured; continue; }
+                r.passes.push_back(pass.duration_ms);
+                CHECK(pass.start_ms + pass.duration_ms <= list + 0.01);
+            }
+        }
+        const double whole = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        CHECK(sum <= whole);
+        if (in_flight == 1)
+            for (std::size_t i = 0; i < shapes.size(); ++i)
+                if (shapes[i].name == shapes[i].work) CHECK(alone.at(1).at(shapes[i].work) > std::ranges::min(readings[first + i].wall) * 0.6);
+    }
+    for (const Reading& r : readings) {
+        const double now = alone.at(r.in_flight).at(r.work), least = std::min(alone.at(1).at(r.work), alone.at(3).at(r.work));
+        INFO(r.name);
+        REQUIRE(!r.passes.empty());
+        MESSAGE(r.name, ": the pass took ", std::ranges::min(r.passes), " to ", std::ranges::max(r.passes), " ms, its work alone ", now, " ms; ", r.unmeasured, " unmeasured");
+        // Compute work that is all of a list takes up to 16% longer than with more work behind it, by Metal's times as well.
+        CHECK(std::ranges::count_if(r.passes, [&](double ms) { return ms < least * 0.75; }) == 0);
+        CHECK(std::ranges::min(r.passes) < now * 1.5);  // twice as long, if it counted the work next to it
+        CHECK(r.unmeasured == 0);
+    }
+}
+
+TEST_CASE("the time of a list leaves out a GPU at rest before it") {
+    const Pipeline busy = compute_pipeline("busy.slang", "busy");
+    const Buffer sink = gpu_buffer(65536 * 4);
+    std::vector<double> lists, passes, wall;
+    for (int i = 0; i < 20; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const auto begin = std::chrono::steady_clock::now();
+        const rhi::Submission s = submit([&](rhi::CommandList& c) {
+            const auto pass = c.pass("p");
+            c.bind_pipeline(busy);
+            c.bind_block(0, BusyParams{.iterations = 1000, .result = address(sink)});
+            c.dispatch(1024);
+        });
+        ok(device().wait(s));
+        wall.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+        lists.push_back(ok(device().gpu_time(s)));
+        passes.push_back(ok(device().timings(s))[0].duration_ms);
+        CHECK(lists.back() <= wall.back() + 0.1);
+        CHECK(passes.back() <= lists.back() + 0.001);
+    }
+    MESSAGE("after 20 ms of rest: pass ", median(passes), " ms, list ", median(lists), " ms, wall ", median(wall), " ms");
+}
+
+TEST_CASE("the time of a pass leaves out waiting for the other queue") {
+    if (!device().has(rhi::Capability::compute_queue)) return;
+    const Pipeline busy = compute_pipeline("busy.slang", "busy");
+    const Buffer sink = gpu_buffer(65536 * 4);
+    const auto work = [&](rhi::CommandList& c, std::uint32_t iterations) {
+        const auto pass = c.pass("p");
+        c.bind_pipeline(busy);
+        c.bind_block(0, BusyParams{.iterations = iterations, .result = address(sink)});
+        c.dispatch(1024);
+    };
+    std::vector<double> alone, waiting;
+    for (int i = 0; i < 20; ++i) {
+        const rhi::Submission s = submit([&](rhi::CommandList& c) { work(c, 1000); });
+        ok(device().wait(s));
+        alone.push_back(ok(device().timings(s))[0].duration_ms);
+        const rhi::Submission other = submit([&](rhi::CommandList& c) { work(c, 10000); }, rhi::QueueType::compute);
+        auto list = ok(device().begin_commands());
+        work(list, 1000);
+        const rhi::Submission after = ok(device().submit(std::move(list), std::array{other}));
+        ok(device().wait(after));
+        waiting.push_back(ok(device().timings(after))[0].duration_ms);
+    }
+    MESSAGE("alone ", median(alone), " ms, after ten times as much on the compute queue ", median(waiting), " ms");
+    CHECK(median(waiting) < median(alone) * 3);
 }
 
 TEST_CASE("many command lists in flight, more than the driver has timestamp heaps") {

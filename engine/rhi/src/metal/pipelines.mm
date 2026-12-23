@@ -229,17 +229,28 @@ Result<std::shared_ptr<Pipeline>> make_compute(DeviceState& device, const Shader
     d.label = ns(desc.label);
     d.computeFunctionDescriptor = function(*library, desc.entry);
     d.requiredThreadsPerThreadgroup = pipeline->group_size;
+    MTL4PipelineStageDynamicLinkingDescriptor* linking = nil;
     if (!intersection.function.empty()) {
         if (![(*library).functionNames containsObject:ns(intersection.function)])
             return bad("intersection.function", std::format("shader '{}' has no intersection function '{}'", program.name, intersection.function));
         d.staticLinkingDescriptor = [MTL4StaticLinkingDescriptor new];
         d.staticLinkingDescriptor.functionDescriptors = @[ function(*library, intersection.function) ];
+        if (intersection.call_depth == 0 || intersection.call_depth > 16) return bad("intersection.call_depth", std::format("{} is not from 1 to 16", intersection.call_depth));
+        linking = [MTL4PipelineStageDynamicLinkingDescriptor new];
+        linking.maxCallStackDepth = intersection.call_depth;
     }
-    const auto compiled = await<id<MTLComputePipelineState>>([&](auto handler) {
-        [device.compiler newComputePipelineStateWithDescriptor:d compilerTaskOptions:nil completionHandler:handler];
-    });
-    pipeline->compute = compiled.object;
-    if (pipeline->compute == nil) return fail(metal_errors(compiled.error, std::format("pipeline '{}'", desc.label)));
+    if (linking != nil && device.kept_heaps != nil) {
+        // With GPU validation on, the asynchronous call frees a copy of the linking descriptor twice, and the process ends
+        // (macOS 26.6.1). The synchronous one does not, but its error may be freed already, so that is not asked for.
+        pipeline->compute = [device.compiler newComputePipelineStateWithDescriptor:d dynamicLinkingDescriptor:linking compilerTaskOptions:nil error:nil];
+        if (pipeline->compute == nil) return fail(ErrorCode::internal, std::format("pipeline '{}': Metal refused it; run without GPU validation to see why", desc.label));
+    } else {
+        const auto compiled = await<id<MTLComputePipelineState>>([&](auto handler) {
+            [device.compiler newComputePipelineStateWithDescriptor:d dynamicLinkingDescriptor:linking compilerTaskOptions:nil completionHandler:handler];
+        });
+        pipeline->compute = compiled.object;
+        if (pipeline->compute == nil) return fail(metal_errors(compiled.error, std::format("pipeline '{}'", desc.label)));
+    }
 
     if (!intersection.function.empty()) {
         MTLIntersectionFunctionTableDescriptor* t = [MTLIntersectionFunctionTableDescriptor new];

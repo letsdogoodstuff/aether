@@ -176,7 +176,7 @@ TEST_CASE("only a submitted query changes the compacted size") {
 }
 
 TEST_CASE("GPU timers include the building of structures") {
-    constexpr std::uint32_t kTriangles = 100000, kInstances = 5000;
+    constexpr std::uint32_t kTriangles = 100000, kInstances = 50000;
     const Buffer triangles = random_triangles(kTriangles, 0.05f), after = gpu_buffer(256);
     const Accel blas = ok(device().create_blas({.triangles = {{.vertices = triangles, .vertex_count = kTriangles * 3, .triangle_count = kTriangles}}, .allow_refit = true}));
     const Accel tlas = ok(device().create_tlas({.max_instances = kInstances, .allow_refit = true}));
@@ -187,23 +187,33 @@ TEST_CASE("GPU timers include the building of structures") {
         {"refit BLAS", [&](rhi::CommandList& c) { c.refit_blas(blas); }},
         {"build TLAS", [&](rhi::CommandList& c) { c.build_tlas(tlas, instances); }},
         {"refit TLAS", [&](rhi::CommandList& c) { c.refit_tlas(tlas, instances); }}};
+    // A timestamp that did not wait for the build would come early. Other programs on the GPU can make the times longer, but
+    // none shorter, so no pass may take less than the fastest list that has only this work, by Metal's times for the list.
     for (const auto& [name, record] : kinds) {
-        // The next pass waits for this one and does next to nothing, so its end shows how long this one took.
-        double measured = 0, end = 0;
-        for (int attempt = 0; attempt < 5 && measured <= 0.8 * end; ++attempt) {  // another process may use the GPU in between
-            const rhi::Submission s = submit([&](rhi::CommandList& c) {
+        std::vector<double> alone, passes, gaps;
+        for (int i = 0; i < 20; ++i) {
+            const rhi::Submission only = submit(record);
+            ok(device().wait(only));
+            const rhi::Submission two = submit([&](rhi::CommandList& c) {
                 { const auto p = c.pass(name); record(c); }
                 c.barrier(Use::accel_write, Use::copy_write);
                 const auto p = c.pass("next");
                 c.fill_buffer(after, 0, 4, 0);
             });
-            ok(device().wait(s));
-            const auto t = ok(device().timings(s));
-            measured = t[0].duration_ms;
-            end = t[1].start_ms + t[1].duration_ms;
+            ok(device().wait(two));
+            alone.push_back(ok(device().gpu_time(only)));
+            const auto t = ok(device().timings(two));
+            CHECK(t[0].measured);
+            if (!t[0].measured || !t[1].measured) continue;
+            passes.push_back(t[0].duration_ms);
+            gaps.push_back(t[1].start_ms + t[1].duration_ms - t[0].duration_ms);
         }
-        MESSAGE(name, ": ", measured, " ms, the next pass ends at ", end, " ms");
-        CHECK(measured > 0.8 * end);
+        REQUIRE(!passes.empty());
+        const double least = std::ranges::min(alone);
+        INFO(name);
+        MESSAGE(name, ": ", std::ranges::min(passes), " to ", std::ranges::max(passes), " ms, alone in a list at least ", least, " ms; the next pass ends ", std::ranges::min(gaps), " ms later or more");
+        CHECK(std::ranges::min(passes) > least * 0.5);  // without waiting it is next to nothing
+        CHECK(std::ranges::min(passes) < least * 1.5);
     }
 }
 
@@ -284,6 +294,18 @@ TEST_CASE("trace_closest and trace_any agree with RayQuery") {
     const auto any = tracer.trace("any", tlas), any_query = tracer.trace("any_query", tlas);
     for (std::size_t i = 0; i < any.size(); ++i) different += (any[i].t != 0) != (expected[i].valid != 0) || (any_query[i].t != 0) != (expected[i].valid != 0);
     CHECK(different == 0);
+}
+
+TEST_CASE("an alpha test may call functions") {
+    if (!device().has(rhi::Capability::intersection_functions)) return;
+    const Buffer soup = random_triangles(5000, 0.1f);
+    const Accel blas = ok(device().create_blas({.triangles = {{.vertices = soup, .vertex_count = 15000, .triangle_count = 5000, .opaque = false}}})), tlas = ok(device().create_tlas({.max_instances = 1}));
+    build(blas, tlas, std::array{rhi::TlasInstance{.blas = blas, .id = 1}});
+    const Tracer tracer(random_rays(8192), {{"NESTED", "1"}});
+    const Comparison c = compare(tracer.trace("closest_alpha", tlas), tracer.trace("closest_alpha_query", tlas));
+    MESSAGE(c.hits, " hits, ", c.different, " different");
+    CHECK(c.hits > 1000);
+    CHECK(c.different == 0);
 }
 
 TEST_CASE("alpha-tested traces agree with a RayQuery candidate loop") {

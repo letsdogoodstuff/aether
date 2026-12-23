@@ -295,9 +295,11 @@ struct Submission {
 struct PassTiming {
     std::string name;
     std::uint32_t depth = 0;  // nesting level
-    bool measured = false;    // false: no commands, or no timestamps were free. The times are then 0.
-    double start_ms = 0;      // from the start of the first pass in the submission
-    double duration_ms = 0;
+    // False: no commands, no timestamps were free, or what Metal reported cannot be right, as for a pass that was over
+    // before an older submission. The duration is then 0.
+    bool measured = false;
+    double start_ms = 0;     // from the start of the submission
+    double duration_ms = 0;  // from the end of what ran before it, so passes one after the other add up
 };
 
 struct MemoryUse {

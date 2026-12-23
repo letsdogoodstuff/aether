@@ -201,9 +201,9 @@ void DeviceState::return_chunks(const std::vector<std::uint32_t>& chunks) {
 }
 
 namespace {
-// `last_end` is the latest timestamp of the lists submitted to this queue before.
+// `list` is when Metal says that this submission ran, `last_end` the end of those before it on this queue.
 std::vector<PassTiming> resolve(id<MTL4CounterHeap> heap, const std::vector<std::uint32_t>& chunks, const std::vector<PassRecord>& passes, double ms_per_tick,
-                                std::uint64_t& last_end) {
+                                Feedback::Span list, double& last_end) {
     std::vector<PassTiming> out;
     std::vector<MTL4TimestampHeapEntry> entries(chunks.size() * kPassesPerChunk * 2);
     for (std::size_t i = 0; i < chunks.size(); ++i) {
@@ -211,38 +211,23 @@ std::vector<PassTiming> resolve(id<MTL4CounterHeap> heap, const std::vector<std:
         NSData* data = [heap resolveCounterRange:NSMakeRange(chunks[i] * kPassesPerChunk * 2, kPassesPerChunk * 2)];
         [data getBytes:entries.data() + i * kPassesPerChunk * 2 length:kPassesPerChunk * 2 * sizeof(MTL4TimestampHeapEntry)];
     }
-    constexpr std::uint64_t none = std::numeric_limits<std::uint64_t>::max();
-    struct Span { std::uint64_t start = none, end = 0; };
-    std::vector<Span> spans(passes.size());
-    std::uint64_t first = none, latest = last_end;
-    for (std::size_t i = passes.size(); i-- > 0;) {  // children come after their parents
-        Span& s = spans[i];
-        if (passes[i].started) {
-            // Metal delays no work for a timestamp, so on a busy GPU a start may be recorded late (measured: by up to the
-            // whole pass, in 4% of the frames). An end waits for the work before it, so a pass counts from the previous end.
-            // And vertex work may run early, beside earlier passes and lists, which is not the cost of this pass.
-            std::uint64_t start = entries[i * 2].timestamp;
-            const std::uint64_t end_before = passes[i].previous < 0 ? last_end : entries[static_cast<std::size_t>(passes[i].previous) * 2 + 1].timestamp;
-            if (passes[i].follows) start = end_before;
-            else if (passes[i].renders_first) start = std::max(start, end_before);
-            s.start = std::min(s.start, start);
-        }
-        if (passes[i].ended) s.end = std::max(s.end, entries[i * 2 + 1].timestamp);
-        if (s.start == none) continue;  // no commands
-        s.end = std::max(s.start, s.end);
-        first = std::min(first, s.start);
-        latest = std::max(latest, s.end);
-        if (passes[i].parent < 0) continue;
-        Span& parent = spans[static_cast<std::size_t>(passes[i].parent)];
-        parent = {std::min(parent.start, s.start), std::max(parent.end, s.end)};
-    }
-    last_end = latest;
-    std::uint64_t previous = first;
-    for (std::size_t i = 0; i < passes.size(); ++i) {
-        const Span s = spans[i].start == none ? Span{previous, previous} : spans[i];
-        previous = s.end;
-        const auto ms = [&](std::uint64_t ticks) { return static_cast<double>(ticks) * ms_per_tick; };
-        out.push_back({.name = passes[i].name, .depth = passes[i].depth, .measured = spans[i].start != none, .start_ms = ms(s.start - first), .duration_ms = ms(s.end - s.start)});
+    // Lists overlap where no barrier forbids it. What ran while an older list did counts for that one.
+    const bool known = list.start > 0 && list.end >= list.start;
+    const double start = std::max(list.start * 1000, last_end), end = list.end * 1000;
+    if (known) last_end = std::max(last_end, end);
+    double previous = 0;
+    for (const PassRecord& pass : passes) {
+        const auto at = [&](int index) -> std::optional<double> {
+            if (index == kNoTimestamp || !known) return std::nullopt;
+            if (index == kListStart) return start;
+            return static_cast<double>(entries[static_cast<std::size_t>(index)].timestamp) * ms_per_tick;
+        };
+        const auto from = at(pass.start), to = at(pass.end);
+        // Metal wrote no timestamp, or one that cannot be, as a pass with work takes some time: rather no time than a wrong
+        // one. The two clocks agree to a microsecond.
+        const bool sound = from && to && *from >= start - 0.001 && *to > *from && *to <= end + 0.001;
+        out.push_back({.name = pass.name, .depth = pass.depth, .measured = sound, .start_ms = sound ? std::max(0.0, *from - start) : previous, .duration_ms = sound ? *to - *from : 0});
+        if (sound) previous = *to - start;
     }
     return out;
 }
@@ -255,9 +240,12 @@ void DeviceState::collect() {
         const std::lock_guard lock(lifetime_mutex);
         // The event is signalled before Metal is through with a submission; recycling its allocator then crashes later.
         std::array<std::uint64_t, 2> done;
+        std::array<std::map<std::uint64_t, Feedback::Span>, 2> spans;
         {
             const std::lock_guard guard(feedback->mutex);
             done = feedback->reported;
+            for (std::size_t i = 0; i < spans.size(); ++i)  // one reported early stays for later
+                while (!feedback->spans[i].empty() && feedback->spans[i].begin()->first <= done[i]) spans[i].insert(feedback->spans[i].extract(feedback->spans[i].begin()));
         }
         for (auto it = pending.begin(); it != pending.end();) {
             const auto queue = static_cast<std::size_t>(it->submission.queue);
@@ -265,7 +253,9 @@ void DeviceState::collect() {
                 ++it;
                 continue;
             }
-            timings[queue].push_back({it->submission.value, resolve(counters, it->chunks, it->passes, ms_per_tick, last_timestamps[queue])});
+            const Feedback::Span span = spans[queue][it->submission.value];
+            const double before = std::max(last_ends[queue], span.start * 1000);
+            timings[queue].push_back({it->submission.value, std::max(0.0, span.end * 1000 - before), resolve(counters, it->chunks, it->passes, ms_per_tick, span, last_ends[queue])});
             if (timings[queue].size() > 64) timings[queue].pop_front();
             Recorder& recorder = *it->recorder;
             [recorder.allocator reset];
@@ -293,6 +283,16 @@ void DeviceState::collect() {
     // The residency set holds on to what left it until the next commit, which may be far away if rendering is paused.
     const std::lock_guard lock(submit_mutex);
     commit_residency();
+}
+
+Result<DeviceState::Timings> DeviceState::timings_of(Submission submission) {
+    collect();
+    const std::lock_guard lock(lifetime_mutex);
+    for (const Timings& t : timings[static_cast<std::size_t>(submission.queue)])
+        if (t.value == submission.value) return t;
+    const std::lock_guard guard(feedback->mutex);
+    return fail(Error{.code = ErrorCode::not_found, .message = "the submission is not finished, or its timings were dropped",
+                      .retryable = feedback->reported[static_cast<std::size_t>(submission.queue)] < submission.value});
 }
 
 void DeviceState::commit_residency() {
@@ -422,6 +422,7 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
         const int queue_index = static_cast<int>(commands.queue);
         [options addFeedbackHandler:^(id<MTL4CommitFeedback> result) {
           const std::lock_guard guard(feedback->mutex);
+          feedback->spans[static_cast<std::size_t>(queue_index)][value] = {result.GPUStartTime, result.GPUEndTime};
           if (result.error != nil) feedback->errors[{queue_index, value}] = result.error.localizedDescription.UTF8String;
           auto& reported = feedback->reported[static_cast<std::size_t>(queue_index)];
           auto& early = feedback->early[static_cast<std::size_t>(queue_index)];
@@ -498,12 +499,15 @@ Result<void> Device::wait_idle(std::chrono::milliseconds timeout) {
 Result<std::vector<PassTiming>> Device::timings(Submission submission) {
     if (!state_->desc.gpu_timers)
         return state_->failure("timings", Error{.code = ErrorCode::invalid_value, .message = "DeviceDesc::gpu_timers is off"});
-    state_->collect();
-    const std::lock_guard lock(state_->lifetime_mutex);
-    for (const auto& t : state_->timings[static_cast<std::size_t>(submission.queue)])
-        if (t.value == submission.value) return t.passes;
-    return fail(Error{.code = ErrorCode::not_found, .message = "the submission is not finished, or its timings were dropped",
-                      .retryable = !finished(submission)});
+    auto found = state_->timings_of(submission);
+    if (!found) return std::unexpected(std::move(found.error()));
+    return std::move(found->passes);
+}
+
+Result<double> Device::gpu_time(Submission submission) {
+    auto found = state_->timings_of(submission);
+    if (!found) return std::unexpected(std::move(found.error()));
+    return found->milliseconds;
 }
 
 }  // namespace aether::rhi

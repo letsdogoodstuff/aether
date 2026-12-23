@@ -97,6 +97,9 @@ struct IntersectionDesc {
     std::string function{};
     BufferHandle arguments{};
     std::uint64_t arguments_offset = 0;
+    // How deep `function` calls others that the compiler may leave as calls, itself included. The GPU has stack for this
+    // many only, and shader validation hardly inlines anything.
+    std::uint32_t call_depth = 4;
 };
 struct ComputePipelineDesc {
     std::string entry = "main";
@@ -271,6 +274,9 @@ public:
     Result<void> wait_idle(std::chrono::milliseconds timeout = std::chrono::seconds(10));
     // Passes of a finished submission, in begin order. Kept for the last 64 submissions of each queue.
     Result<std::vector<PassTiming>> timings(Submission submission);
+    // Milliseconds on the GPU for all of a finished submission, beyond the end of those before it on the same queue. Comes
+    // from Metal's report on the list and not from the timers, so it can judge them. Kept as long.
+    Result<double> gpu_time(Submission submission);
 
     // Swapchains are to be created, configured and used on the thread that runs the window's events.
     Result<Owned<SwapchainHandle>> create_swapchain(const SwapchainDesc& desc);

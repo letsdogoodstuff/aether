@@ -149,6 +149,8 @@ void CommandState::flush_barrier(id<MTL4CommandEncoder> encoder, MTLStages own) 
 }
 
 void CommandState::worked(MTLStages stages) {
+    if ((stages & kRenderStages) != 0) drawn = true;
+    if ((stages & MTLStageBlit) != 0) blit_work = true;
     for (std::size_t i = 0; i < owed.size(); ++i)
         if ((stages & kStageGroups[i]) != 0) owed[i] = 0;
 }
@@ -185,16 +187,25 @@ id<MTL4ComputeCommandEncoder> CommandState::compute(std::string_view command, MT
 }
 
 void CommandState::start_passes() {
-    const bool follows = last_ended >= 0 && !commands_since_end;
-    commands_since_end = true;
-    if (unstarted.empty()) return;
-    // The innermost starts here, and with it the passes around it.
-    PassRecord& pass = passes[unstarted.back()];
-    pass.started = timestamp(unstarted.back() * 2);
-    pass.renders_first = render_encoder != nil;
-    pass.previous = last_ended;
-    pass.follows = follows;
+    for (const std::uint32_t index : unstarted) passes[index].start = last_timestamp;
     unstarted.clear();
+    untimed = true;
+}
+
+void CommandState::take_timestamp(std::uint32_t index) {
+    if (device->counters == nil) return;
+    if (accel_work || blit_work || (render_encoder != nil && !drawn)) {
+        // It waits for dispatches, but not for the stages of copies and of acceleration structures; for the latter not even
+        // behind a barrier in its encoder. And in a render encoder without a draw Metal writes none.
+        close_encoder();
+        add_barrier(MTLStageAll, kComputeStages);
+        if (compute("end_pass", 0) == nil || !wait_here()) return;
+        accel_work = blit_work = false;
+    } else if (compute_encoder == nil && render_encoder == nil) {
+        compute("end_pass", 0);
+    }
+    last_timestamp = timestamp(index) ? static_cast<int>(index) : kNoTimestamp;
+    untimed = false;
 }
 
 // In-encoder timestamps: in the Metal 4 probe, command-buffer ones misplaced pass boundaries by over 10%. Each pass has
@@ -377,11 +388,13 @@ void CommandList::begin_pass(std::string_view name) {
     CommandState& s = *state_;
     if (s.rendering) return s.error(ErrorCode::conflict, "begin_pass", "not allowed inside a rendering");
     if (s.passes.size() >= kMaxPasses) return s.error(ErrorCode::limit_exceeded, "begin_pass", std::format("more than {} passes", kMaxPasses));
-    s.encoder_done = true;  // each pass gets encoders of its own, labelled with its name
     const auto index = static_cast<std::uint32_t>(s.passes.size());
-    s.passes.push_back({.name = std::string(name), .depth = static_cast<std::uint32_t>(s.open_passes.size()),
-                        .parent = s.open_passes.empty() ? -1 : static_cast<int>(s.open_passes.back())});
+    s.passes.push_back({.name = std::string(name), .depth = static_cast<std::uint32_t>(s.open_passes.size())});
     if (index % kPassesPerChunk == 0) s.chunks.push_back(s.device->take_chunk());
+    @autoreleasepool {
+        if (s.untimed) s.take_timestamp(index * 2);  // what ran since the last pass is not part of this one
+    }
+    s.encoder_done = true;  // each pass gets encoders of its own, labelled with its name
     s.open_passes.push_back(index);
     s.unstarted.push_back(index);
 }
@@ -394,19 +407,9 @@ void CommandList::end_pass() {
         const std::uint32_t index = s.open_passes.back();
         s.open_passes.pop_back();
         s.encoder_done = true;
-        if (std::erase(s.unstarted, index) != 0 || !s.commands_since_end) return;  // empty, or ends with its last child
-        if (s.accel_work) {
-            // A timestamp does not wait for the acceleration structure stage, not even behind a barrier in its encoder.
-            s.close_encoder();
-            s.add_barrier(MTLStageAll, kComputeStages);
-            if (s.compute("end_pass", 0) == nil || !s.wait_here()) return;
-            s.accel_work = false;
-        } else if (s.compute_encoder == nil && s.render_encoder == nil) {
-            s.compute("end_pass", 0);
-        }
-        s.passes[index].ended = s.timestamp(index * 2 + 1);
-        if (s.passes[index].ended) s.last_ended = static_cast<int>(index);
-        s.commands_since_end = false;
+        if (std::erase(s.unstarted, index) != 0) return;  // empty
+        if (s.untimed) s.take_timestamp(index * 2 + 1);   // otherwise it ends with a pass inside it
+        s.passes[index].end = s.last_timestamp;
         s.encoder_done = true;
     }
 }
@@ -611,6 +614,7 @@ void CommandList::begin_rendering(const RenderingDesc& desc) {
         s.start_passes();
         s.encoder_used = true;
         s.rendering = true;
+        s.drawn = false;
         s.pipeline = nullptr;
         s.bound_slots = 0;
         s.vertex_bound = false;

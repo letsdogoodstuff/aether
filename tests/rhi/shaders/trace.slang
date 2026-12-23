@@ -14,11 +14,31 @@ struct Params
 }
 ParameterBlock<Params> params;
 
+#ifndef NESTED
+#define NESTED 0
+#endif
+#if NESTED
+// Two calls deep, and the compiler has to leave them as calls.
+uint nested(uint cell, uint* args)
+{
+    __target_switch
+    {
+    case metal:
+        __requirePrelude("static __attribute__((noinline)) uint test_inner(uint x, device uint* args) { return x & args[0]; } static __attribute__((noinline)) uint test_outer(uint x, device uint* args) { return test_inner(x + 2, args) + test_inner(x, args); }");
+        __intrinsic_asm "test_outer($0, $1)";
+    }
+}
+#endif
+
 // Accepts a checkerboard of 16x16 cells per triangle, by barycentrics, and more on some primitives than on others.
 export __extern_cpp bool aether_alpha_accept(uint instance, uint geometry, uint primitive, float2 barycentrics, uint* args)
 {
     uint2 cell = uint2(barycentrics * 16);
+#if NESTED
+    return nested(cell.x + cell.y + primitive + instance, args) != 0;
+#else
     return ((cell.x + cell.y + primitive + instance) & args[0]) != 0;
+#endif
 }
 
 void store(uint index, Hit h)

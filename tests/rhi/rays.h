@@ -44,12 +44,13 @@ inline std::vector<Ray> random_rays(std::uint32_t count, unsigned seed = 2) {
 
 class Tracer {
 public:
-    explicit Tracer(std::vector<Ray> rays) : count(static_cast<std::uint32_t>(rays.size())), rays_(upload(rays, "rays")) {}
+    explicit Tracer(std::vector<Ray> rays, std::vector<std::pair<std::string, std::string>> defines = {})
+        : count(static_cast<std::uint32_t>(rays.size())), program_(compile("trace.slang", std::move(defines))), rays_(upload(rays, "rays")) {}
 
     // `entry` may name a *_alpha kernel, which gets the intersection function.
     Pipeline pipeline(const std::string& entry) const {
         rhi::IntersectionDesc functions;
-        if (entry.ends_with("_alpha")) functions = {.function = "aether_alpha_intersection", .arguments = alpha_};
+        if (entry.ends_with("_alpha")) functions = {.function = "aether_alpha_intersection", .arguments = alpha_, .call_depth = call_depth};
         return compute_pipeline(program_, entry, std::move(functions));
     }
     void dispatch(rhi::CommandList& c, rhi::PipelineHandle pipeline, bool alpha, rhi::AccelHandle tlas, rhi::BufferHandle out, std::uint32_t mask = 0xFF) const {
@@ -70,9 +71,10 @@ public:
     const rhi::ShaderProgram& program() const { return program_; }
 
     std::uint32_t count;
+    std::uint32_t call_depth = rhi::IntersectionDesc{}.call_depth;
 
 private:
-    rhi::ShaderProgram program_ = compile("trace.slang");
+    rhi::ShaderProgram program_;
     Buffer rays_;
     Buffer alpha_ = upload(std::vector<std::uint32_t>{1, 0}, "alpha arguments");
 };
