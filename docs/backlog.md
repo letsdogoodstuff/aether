@@ -37,10 +37,10 @@ MCP by the lead, and size, startup and idle use are recorded. Deliver images and
 - [x] A saved scene finds its models by itself after a restart, and says which are missing
 - [x] Import settings other than the defaults survive a restart (`<file>.import` beside the source)
 - [ ] File watching, shader hot reload
-- [ ] Fast indirect light: sky visibility is in; walls that come into view are blotchy at first; no light from emissive surfaces
+- [ ] Fast indirect light: sky visibility is in; no light from emissive surfaces
       (idea, to be measured after the gate: a small share of the Radiance caches in fast mode)
 - [x] Benchmark scene generator shared with Cycles
-- [ ] Glass, clearcoat and wrap modes of imported materials are drawn
+- [ ] Glass and clearcoat of imported materials are drawn (wrap modes and a transform per texture are)
 
 Accepted when Fast mode holds 60 FPS at 1080p on the defined typical scene, direct lighting matches Cycles within limits
 set beforehand, a broken shader edit keeps the old image and reports the error, and an unchanged paused scene uses almost no GPU.
@@ -49,20 +49,25 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
 - [x] Reference path tracer, validated by furnace tests and Cycles
 - [x] Acceleration structures with dynamic updates; irradiance cache; screen probes; temporal filter
 - [ ] Before the gate, from the independent review of the GI at ef15671:
-  - [ ] the variance of the temporal filter overflows in bright scenes, which switches the fast reaction off
+  - [x] the variance of the temporal filter overflows in bright scenes, which switches the fast reaction off
   - [x] the live picture averages the transition in after a change of light, material or sky, and keeps a remainder
-  - [ ] the light itself takes 14 to 58 frames to follow a switch; goal 15 (not caused by the overflow above)
-  - [ ] light leaks through walls of 4 cm into single cells: "no light gets through thin walls" now and then exceeds its limit
-        (0.11 % at a limit of 0.1 % in one of two runs, 2026-12-23)
+  - [x] the light itself took 14 to 58 frames to follow a switch; now 11 to 13, goal 15
+  - [ ] light leaks through walls of 4 cm into single cells: in ten runs with different random numbers up to 0.17 % of
+        the light outside, 3 above the limit of 0.1 % (1 of 10 before the faster reaction to switches; that may be chance). In full
+        sun that is about 17 nits on average, 50 at most (calculated), so it shows in a closed dark room. The test warns above the limit and fails above 0.5 %. A first fix ends it in half of
+        the runs only (2026-12-23)
   - [ ] foliage splits cells down to 6 cm at any distance and fills the table; refused cells are not reported
-  - [ ] lamps fall off differently in the cache than in direct light, so their bounce is too dark
-  - [ ] tests with limits on both sides: sealed room, lamp with a range, light switch on the live picture
-- [ ] Reflections connected to the renderer; until then metals show only the sky. Known limits: `radiance.md`
-- [ ] Shadow rays of lamps only where the lamp shows
-- [ ] `resolution_scale`: 1 by default, never changed by the engine itself. MetalFX in motion, own accumulation at rest; the gate
+  - [x] lamps fall off differently in the cache than in direct light, so their bounce is too dark (`truth_test.cpp`)
+  - [x] tests with limits on both sides: sealed room, lamp with a range, light switch on the live picture
+- [x] Reflections connected to the renderer. Known limits: `radiance.md`
+  - [ ] they lose 1 to 9 % of the light of lamps, by roughness and number: the filter judges neighbours only by a pixel's own noise, and
+        rays are weighted wrongly; both corrections go in together, with a test against the exact value
+- [x] Shadow rays of lamps only where the lamp shows
+- [x] `resolution_scale`: 1 by default, never changed by the engine itself. MetalFX in motion, own accumulation at rest; the gate
       reports native and upscaled separately
   - [ ] open: drawn at half size with reflections, a still view stays 1.003 to 1.009 RMS (of 255) away from the native picture; the
-        limit is 1 and stays (night room, 480x270). Most of it is a metal box that is too dark; cause not proven
+        limit is 1 and stays (night room, 480x270). Causes: rays shared between neighbours (metal box too dark), and the choice between
+        shadow rays and the GI's cells, which depends on the size of a drawn pixel (floor below it)
 - [ ] After those: with 16 or more emitters false alarms make the cells noisier; dim emissive textures change colour; one changing light makes all cells noisy; changed materials and geometry are not passed on; emission
       above 65,408 nits is cut off; objects moving towards the camera lose their history; small bright emitters are blotchy
 - [ ] Gate table measured before and after these fixes; each timing marked as quiet or disturbed by other memory traffic
