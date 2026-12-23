@@ -1,6 +1,6 @@
 #pragma once
 
-// The layout of shaders/common.slang and sky.slang.
+// The layout of shaders/common.slang, sky.slang and air.slang.
 
 #include <array>
 #include <cstdint>
@@ -60,5 +60,10 @@ struct Sky {
     uint2 pad{};
 };
 static_assert(sizeof(Sky) == 80);
+
+struct Air {
+    float4 fog{0, 1, 0, 0}, fog_color{}, sun{};
+};
+static_assert(sizeof(Air) == 48);
 
 }  // namespace aether::render::gpu

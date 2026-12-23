@@ -115,16 +115,25 @@ struct SkyLight {
     friend bool operator==(const SkyLight&, const SkyLight&) = default;
 };
 
+// Fog that is densest at the height of its entity and below, and thins upwards. It shows what the sun and the sky send into it.
+struct HeightFog {
+    Vec3 color{1, 1, 1};
+    float visual_range = 20000.0f;  // metres at which 2 % of the contrast is left, at the height of the entity
+    float falloff = 500.0f;         // metres upwards to 1/e of the density
+    float start = 100.0f;           // metres from the eye that stay clear, so that rooms do
+    friend bool operator==(const HeightFog&, const HeightFog&) = default;
+};
+
 using ComponentValue = std::variant<Name, Transform, Camera, MeshRenderer, Material, DirectionalLight,
-                                    PointLight, SpotLight, RectLight, SkyLight>;
+                                    PointLight, SpotLight, RectLight, SkyLight, HeightFog>;
 
 enum class ComponentType : std::uint8_t {
     name, transform, camera, mesh_renderer, material, directional_light, point_light, spot_light,
-    rect_light, sky_light,
+    rect_light, sky_light, height_fog,
 };
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<ComponentValue>;
-static_assert(static_cast<std::size_t>(ComponentType::sky_light) + 1 == kComponentTypeCount);
+static_assert(static_cast<std::size_t>(ComponentType::height_fog) + 1 == kComponentTypeCount);
 
 inline ComponentType type_of(const ComponentValue& value) { return static_cast<ComponentType>(value.index()); }
 

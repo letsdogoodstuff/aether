@@ -136,15 +136,28 @@ struct Bounced {
     }
 };
 
+struct Aerial {
+    gpu::Frame frame{};
+    gpu::Sky sky{};
+    gpu::Air air{};
+    Descriptor transmittance{}, scattering{}, clamped{}, target{};
+    using Self = Aerial;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(air), F(transmittance), F(scattering), F(clamped), F(target)});
+    }
+};
+
 struct Combine {
     gpu::Frame frame{};
     gpu::Sky sky{};
-    Descriptor state{}, panorama{}, clamped{}, depth{}, direct{}, indirect{}, emissive{}, motion{}, sum{};
+    gpu::Air air{};
+    Descriptor state{}, panorama{}, clamped{}, depth{}, direct{}, indirect{}, emissive{}, motion{}, sum{}, air_light{};
     std::uint32_t average = 1, pad = 0;
+    std::uint64_t end_padding = 0;
     using Self = Combine;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(state), F(panorama), F(clamped), F(depth), F(direct), F(indirect), F(emissive),
-                                                  F(motion), F(sum), F(average), F(pad)});
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(air), F(state), F(panorama), F(clamped), F(depth), F(direct), F(indirect), F(emissive),
+                                                  F(motion), F(sum), F(air_light), F(average), F(pad)});
     }
 };
 

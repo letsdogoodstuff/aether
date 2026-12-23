@@ -72,6 +72,13 @@ struct RenderSky {
     friend bool operator==(const RenderSky&, const RenderSky&) = default;
 };
 
+struct RenderFog {  // lengths in kilometres
+    Vec3 color{1, 1, 1};
+    float extinction = 0;  // at its base
+    float falloff = 0.5f, base = 0, start = 0;
+    friend bool operator==(const RenderFog&, const RenderFog&) = default;
+};
+
 // For caches of lighting: where something changed since the previous extraction.
 struct ChangedRegion {
     enum class Kind : std::uint8_t { added, removed, moved, surface, light };
@@ -96,6 +103,7 @@ struct RenderScene {
     std::vector<RenderLight> lights;        // directional ones first, the brightest leading
     std::vector<RenderCamera> cameras;      // ascending by entity
     RenderSky sky;
+    std::optional<RenderFog> fog;  // rays do not know it: neither reflections nor bounced light have it
 
     std::vector<ChangedRegion> changes;
     bool all_changed = true;          // nothing is known about the time before; `changes` is empty

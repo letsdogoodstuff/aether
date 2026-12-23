@@ -12,11 +12,11 @@ public static const float kGround = 6360, kTop = 6460;
 // real land, with hills and trees, is seen as far as here, and fades into the haze.
 public static const float kEyeHeight = 0.1;
 public static const float3 kGroundAlbedo = float3(0.20, 0.18, 0.14);  // dry grass and soil
-static const float3 kRayleigh = float3(7.182e-3, 13.736e-3, 32.225e-3);
+public static const float3 kRayleigh = float3(7.182e-3, 13.736e-3, 32.225e-3);
 // Haze with an optical depth of 0.07 at 550 nm, falling with wavelength to the power 1.3. With it, the light of the sky
 // relative to that of the sun on level ground is that of the IES clear sky: 0.160, 0.177 and 0.224 with the sun at 90,
 // 60 and 40 degrees, where IES has 0.158, 0.176 and 0.224. Clean air alone would give a third less.
-static const float3 kMieExtinction = 0.07 / 1.2 * float3(0.821, 1.010, 1.330);
+public static const float3 kMieExtinction = 0.07 / 1.2 * float3(0.821, 1.010, 1.330);
 static const float kMieAlbedo = 0.92, kMieG = 0.76;
 static const float3 kOzone = float3(2.488e-3, 1.794e-3, 0);
 

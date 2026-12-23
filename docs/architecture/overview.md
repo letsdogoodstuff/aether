@@ -104,6 +104,24 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   1080p finds the areas and follows their borders. `shaders/local_exposure.slang`.
 - **Sun** 100,000 lux, and with it a computed sky. `SkyLight {}` changes nothing: `intensity` scales that sky, and `nits` puts a
   uniform one in its place. `scene.new {"content":"default"}` makes a floor, a sun with its sky, and a camera.
+- **Air** (`aerial_perspective`, 1; 0 is off) is that of the computed sky, now also in front of surfaces: distant ones take on
+  the sky's colour, 6 % at 1 km. The component `HeightFog` adds haze or fog that thins with height, lit by the sun and the sky.
+  What passes is computed exactly for each pixel, and the light that the air sends comes from a grid of 32 x 32 directions and
+  16 distances (after Hillaire, EGSR 2020): `shaders/air.slang`, `shaders/aerial.slang`. The first 100 m stay clear, so that dark
+  rooms do not glow; `HeightFog.start` sets that for fog.
+
+  ![The default scene with towers at 60, 120, 250, 500, 1000, 2000 and 3000 m, without and with fog](images/height-fog.jpg)
+
+  Not there yet: shadows and lamps in the air, and air for rays. A reflection, or light that bounces, comes without the haze
+  between the two surfaces. By the same model, at the horizon of the default scene, as display values of 255:
+
+  | Reflected | distance | no fog | visual range 20 km | 8 km |
+  |---|---|---|---|---|
+  | black surface | 100 m | 0 | 0 (4 if `start` is 0) | 0 (12) |
+  | black surface | 1 km | 14 too dark | 53 | 88 |
+  | grey card in the sun | 1 km | 1 too dark | 3 | 5 |
+
+  The air is seen as from 100 m above the ground, as the sky is, wherever the camera is: from an aeroplane there is too much of it.
 
 ## Live reload
 

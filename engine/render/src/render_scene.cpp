@@ -205,6 +205,11 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             l.cast_shadows = r->cast_shadows;
             if (l.intensity > 0) local.push_back(l);
         }
+        if (const auto* f = world.get<scene::HeightFog>(id)) {
+            // Koschmieder: 2 % of the contrast is left after an optical depth of 3.912.
+            if (out.fog) issue(id, "there is already a HeightFog; this one is ignored");
+            else out.fog = RenderFog{.color = f->color, .extinction = 3912 / f->visual_range, .falloff = f->falloff / 1000, .base = transform_point(transform, {}).y / 1000, .start = f->start / 1000};
+        }
         if (const auto* s = world.get<scene::SkyLight>(id)) {
             if (sky) issue(id, "there is already a SkyLight; this one is ignored");
             else {

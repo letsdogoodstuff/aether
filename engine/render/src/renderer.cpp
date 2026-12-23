@@ -31,6 +31,7 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(Buffer::count)> 
     "final", "hdr", "depth", "normal", "albedo", "roughness", "metallic", "emissive", "motion", "direct", "indirect", "shadow", "occlusion"};
 
 constexpr std::uint32_t kGridWidth = 64, kGridHeight = 36;  // of display.slang
+constexpr std::uint32_t kAirSide = 32, kAirSlices = 16;     // of air.slang
 constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
 constexpr std::uint32_t kFirstOpennessTurns = 48;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
@@ -109,7 +110,7 @@ struct Renderer::Impl {
     std::filesystem::path shaders;
 
     using Pipeline = Owned<PipelineHandle>;
-    Pipeline brdf_table, transmittance, scattering, panorama, overhead, integrate, reflections;
+    Pipeline brdf_table, transmittance, scattering, panorama, overhead, integrate, reflections, aerial;
     std::array<Pipeline, 6> geometry;  // by kind_of an instance
     std::vector<std::uint8_t> kinds;   // of the scene's instances
     std::array<bool, 6> kinds_present{};
@@ -148,7 +149,7 @@ struct Renderer::Impl {
     Descriptor clamped_descriptor{}, compare_descriptor{};
 
     // ---- lives as long as the renderer
-    Target brdf_target, transmittance_target, scattering_target, panorama_target, map_target;
+    Target brdf_target, transmittance_target, scattering_target, panorama_target, map_target, air_target;
     Buffers sky_state;
     bool tables_ready = false;
     std::optional<gpu::Sky> sky_ready;
@@ -249,6 +250,10 @@ struct Renderer::Impl {
         AETHER_CHECK(compute_pipeline(integrate, light, "integrate"));
         AETHER_CHECK(compute_pipeline(reflections, light, "reflections"));
 
+        AETHER_TRY(way_through, load("aerial"));
+        AETHER_CHECK(blocks::check<blocks::Aerial>(way_through));
+        AETHER_CHECK(compute_pipeline(aerial, way_through, "aerial"));
+
         AETHER_TRY(surfaces, load("gbuffer"));
         AETHER_CHECK(blocks::check<blocks::GBuffer>(surfaces));
         for (std::size_t kind = 0; kind < geometry.size(); ++kind) {
@@ -330,6 +335,7 @@ struct Renderer::Impl {
         AETHER_CHECK(table(scattering_target, "multiple scattering", Format::rgba16_float, 64, 32));
         AETHER_CHECK(table(panorama_target, "sky panorama", Format::rgba16_float, 256, 512));
         AETHER_CHECK(table(map_target, "sky reflections", Format::rgba16_float, 128, 64, 8));
+        AETHER_CHECK(table(air_target, "light in the air", Format::rgba16_float, kAirSide, kAirSide, kAirSlices + 1));
         AETHER_TRY(state, device.create_buffer({.size = 256, .label = "sky state"}));
         sky_state = std::move(state);
         return {};
@@ -403,6 +409,16 @@ struct Renderer::Impl {
         out.light = four(s.sky.above_air);
         out.scale = four(s.sky.color);
         out.stored = atmosphere::stored_scale(to_sun.y);
+        return out;
+    }
+
+    gpu::Air make_air(const RenderScene& s, const Settings& settings) const {
+        gpu::Air out;
+        out.fog_color[3] = s.sky.kind == RenderSky::Kind::atmosphere ? std::max(settings.aerial_perspective, 0.0f) : 0;
+        if (!s.fog) return out;
+        out.fog = {s.fog->extinction, s.fog->falloff, -s.fog->base, s.fog->start};
+        out.fog_color = four(s.fog->color, out.fog_color[3]);
+        if (const RenderLight* sun = s.sun()) out.sun = four(sun->color * sun->intensity);
         return out;
     }
 
@@ -601,6 +617,7 @@ struct Renderer::Impl {
         bool live = false;
         bool still = true;  // every pixel shows what it showed in the frame before
         gpu::Sky sky;
+        gpu::Air air;  // without the height of the eye
         bool cut = false;     // radiance: what was on the screen has nothing to do with this frame
         bool forget = false;  // radiance: nor has the light in the world
     };
@@ -924,13 +941,22 @@ struct Renderer::Impl {
                                                     .flags = (way.sees_sky ? 1u : 0u) | (occluded ? 2u : 0u) | (way.exact_occlusion ? 4u : 0u)}, gx, gy);
             t.indirect.to(list, Use::compute_read);
         }
+        gpu::Air air = way.air;
+        air.fog[2] += frame.eye[1] / 1000;
+        if (air.fog[0] > 0 || air.fog_color[3] > 0) {
+            const auto pass = list.pass("air");
+            air_target.to(list, Use::compute_write);
+            dispatch(list, aerial, blocks::Aerial{.frame = frame, .sky = sky, .air = air, .transmittance = transmittance_target.read, .scattering = scattering_target.read,
+                                                  .clamped = clamped_descriptor, .target = air_target.write}, kAirSide / 8, kAirSide / 8);
+        }
+        if (air_target.use != Use::compute_read) air_target.to(list, Use::compute_read);
         {
             const auto pass = list.pass("combine");
             t.motion.to(list, Use::compute_write);
             t.sum.to(list, Use::compute_write);
-            dispatch(list, combine, blocks::Combine{.frame = frame, .sky = sky, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor,
+            dispatch(list, combine, blocks::Combine{.frame = frame, .sky = sky, .air = air, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor,
                                                     .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read,
-                                                    .motion = t.motion.write, .sum = t.sum.write, .average = average ? 1u : 0u}, gx, gy);
+                                                    .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read, .average = average ? 1u : 0u}, gx, gy);
             t.motion.to(list, Use::compute_read);
         }
         return {};
@@ -1271,7 +1297,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     LiveResult out;
     AETHER_TRY(wanted, shadows_for(request.settings));
     out.shadows = wanted;
-    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : wanted, .sky = make_sky(*request.scene)};
+    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : wanted, .sky = make_sky(*request.scene), .air = make_air(*request.scene, request.settings)};
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;
     out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
@@ -1397,7 +1423,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     AETHER_TRY(wanted, shadows_for(request.settings));
     out.shadows = wanted;
     // Without meshes nothing casts a shadow, and an acceleration structure cannot be empty.
-    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : out.shadows, .sky = make_sky(*request.scene)};
+    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : out.shadows, .sky = make_sky(*request.scene), .air = make_air(*request.scene, request.settings)};
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;
     way.exact_occlusion = request.exact_occlusion;

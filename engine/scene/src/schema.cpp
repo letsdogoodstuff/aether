@@ -247,6 +247,13 @@ std::vector<ComponentSchema> build_schemas() {
          field<&SkyLight::environment>("environment", asset, "", {}, "Environment map asset reference"),
          field<&SkyLight::yaw>("yaw", number, "rad", {-2 * kPi, 2 * kPi}, "Rotation about +Y")});
 
+    add(ComponentType::height_fog, "HeightFog", "Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it",
+        {color_field<HeightFog>(),
+         field<&HeightFog::visual_range>("visual_range", number, "m", {1.0f, 1e6f},
+                                         "Distance at which 2 % of the contrast is left, at the height of the entity: 20000 on a clear day, 5000 in haze, below 1000 in fog"),
+         field<&HeightFog::falloff>("falloff", number, "m", {1.0f, 1e6f}, "Height above the entity over which the density falls to 37 %"),
+         field<&HeightFog::start>("start", number, "m", {0.0f, 1e6f}, "What is nearer to the camera stays clear, so that rooms do; 0 for thick fog")});
+
     return out;
 }
 

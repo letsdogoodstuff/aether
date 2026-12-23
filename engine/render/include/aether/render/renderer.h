@@ -53,6 +53,7 @@ struct Settings {
     bool sky_visibility = true;     // dims sky light in rooms, by a coarse estimate that needs a GPU that traces rays
     bool ambient_occlusion = true;  // and close to other surfaces
     float occlusion_radius = 1.0f;  // metres
+    float aerial_perspective = 1;     // how dense the air of the computed sky is in front of surfaces, compared with the sky's own. 0: off
     ToneCurve tone_curve = ToneCurve::filmic;
     float exposure_compensation = 0;  // stops, added to manual and automatic exposure
     float bloom = 0.05f;              // the share of all light that spreads around where it comes from. 0: off
