@@ -38,7 +38,7 @@ March march(float r, float3 direction, float3 sun, uint steps, bool isotropic)
     float ground = to_ground(r, direction.y);
     float end = ground >= 0 ? ground : to_top(r, direction.y);
     float c = dot(direction, sun);
-    float phase_r = isotropic ? 1 / (4 * kPi) : rayleigh_phase(c), phase_m = isotropic ? 1 / (4 * kPi) : mie_phase(c);
+    float phase_r = rayleigh_phase(c), phase_m = mie_phase(c);
     float before = 0;
     for (uint i = 0; i < steps; ++i)
     {
@@ -50,12 +50,12 @@ March march(float r, float3 direction, float3 sun, uint steps, bool isotropic)
         Medium m = medium(height - kGround);
         float mu = dot(p, sun) / height;
         float3 light = sun_transmittance(params.transmittance, params.clamped, height, mu);
-        float3 scattered = light * (m.rayleigh * phase_r + m.mie * phase_m);
+        float3 scattered = light * (isotropic ? m.again / (4 * kPi) : m.rayleigh * phase_r + m.mie * phase_m);
         if (!isotropic)
-            scattered += (m.rayleigh + m.mie) * scattering_at(params.scattering, params.clamped, mu, height - kGround);
+            scattered += m.again * scattering_at(params.scattering, params.clamped, mu, height - kGround);
         float3 passed = exp(-m.extinction * dt), gathered = (1 - passed) / max(m.extinction, 1e-9);
         o.light += o.transmittance * scattered * gathered;
-        o.transfer += o.transmittance * (m.rayleigh + m.mie) * gathered;
+        o.transfer += o.transmittance * m.again * gathered;
         o.transmittance *= passed;
     }
     if (ground >= 0)

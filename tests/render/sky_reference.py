@@ -4,6 +4,7 @@ A sky with single and approximate multiple scattering (Hillaire 2020), computed 
 Rec. 709, and the same with the three coefficients per effect that the shader uses. The air is that of the shader; the code
 is independent of it. Spectra: ASTM E490 sunlight and Serdyuchenko ozone as published with Bruneton 2017, 360 to 830 nm by
 10; CIE 1931 observer by the fits of Wyman 2013. IES: the clear-sky illuminance model of Gillette and Treado.
+What the haze scatters nearly straight on counts as not scattered, as in the shader; sky_photons.py checks that.
 """
 import math, sys
 SUN=[1.11776,1.14259,1.01249,1.14716,1.72765,1.73054,1.6887,1.61253,1.91198,2.03474,2.02042,2.02212,1.93377,1.95809,1.91686,1.8298,1.8685,1.8931,1.85149,1.8504,1.8341,1.8345,1.8147,1.78158,1.7533,1.6965,1.68194,1.64654,1.6048,1.52143,1.55622,1.5113,1.474,1.4482,1.41018,1.36775,1.34188,1.31429,1.28303,1.26758,1.2367,1.2082,1.18737,1.14683,1.12362,1.1058,1.07124,1.04992]
@@ -30,13 +31,14 @@ def run(channels, el, aod, ang=1.3, ssa=.92, gm=.76, alb=.3, views=((90,0),(45,0
     out=[]
     for number,(br,bo,bm) in enumerate(channels):
         ground=alb[number] if isinstance(alb,tuple) else alb
-        def ext(h): return br*math.exp(-h/8)+bo*max(0,1-abs(h-25)/15)+bm*math.exp(-h/1.2)
+        fwd=gm*gm; beam=bm*(1-ssa*fwd)
+        def ext(h,haze=beam): return br*math.exp(-h/8)+bo*max(0,1-abs(h-25)/15)+haze*math.exp(-h/1.2)
         N=40
-        def trans(r,mu):
+        def trans(r,mu,haze=beam):
             if mu<0 and r*r*(mu*mu-1)+G*G>=0: return 0.
             end=-r*mu+math.sqrt(r*r*(mu*mu-1)+T*T); d=0;b=0
             for i in range(N):
-                n=end*((i+1)/N)**2; t=(b+n)/2; d+=ext(math.sqrt(r*r+t*t+2*r*mu*t)-G)*(n-b); b=n
+                n=end*((i+1)/N)**2; t=(b+n)/2; d+=ext(math.sqrt(r*r+t*t+2*r*mu*t)-G,haze)*(n-b); b=n
             return math.exp(-d)
         hs=[0.01+ (100-.02)*(i/11)**2.5 for i in range(12)]; mus=[-.2+1.2*i/15 for i in range(16)]
         tab=[[trans(G+h,m) for m in mus] for h in hs]
@@ -47,14 +49,14 @@ def run(channels, el, aod, ang=1.3, ssa=.92, gm=.76, alb=.3, views=((90,0),(45,0
             mu=d[1]; disc=r*r*(mu*mu-1)+G*G; gr=mu<0 and disc>=0
             end=(-r*mu-math.sqrt(disc)) if gr else -r*mu+math.sqrt(r*r*(mu*mu-1)+T*T)
             c=sum(a*b for a,b in zip(d,s)); pr=1/(4*math.pi) if iso else 3/(16*math.pi)*(1+c*c)
-            pm=1/(4*math.pi) if iso else 3/(8*math.pi)*(1-gm*gm)*(1+c*c)/((2+gm*gm)*(1+gm*gm-2*gm*c)**1.5)
+            pm=(1-fwd)/(4*math.pi) if iso else 3/(8*math.pi)*(1-gm*gm)*(1+c*c)/((2+gm*gm)*(1+gm*gm-2*gm*c)**1.5)
             L=F=0;tr=1;b=0
             for i in range(steps):
                 n=end*((i+1)/steps)**2;dt=n-b;t=(b+n)/2;b=n
                 p=(d[0]*t,r+d[1]*t,d[2]*t);R=math.sqrt(sum(q*q for q in p));h=R-G;m=sum(a*q for a,q in zip(p,s))/R
                 sr=br*math.exp(-h/8);sm=bm*ssa*math.exp(-max(h,0)/1.2);e=ext(h);q=look(tab,h,m)*(sr*pr+sm*pm)
-                if ms: q+=(sr+sm)*look(ms,h,m)
-                k=math.exp(-e*dt);ga=(1-k)/max(e,1e-12);L+=tr*q*ga;F+=tr*(sr+sm)*ga;tr*=k
+                if ms: q+=(sr+sm*(1-fwd))*look(ms,h,m)
+                k=math.exp(-e*dt);ga=(1-k)/max(e,1e-12);L+=tr*q*ga;F+=tr*(sr+sm*(1-fwd))*ga;tr*=k
             if gr:
                 p=(d[0]*end,r+d[1]*end,d[2]*end);R=math.sqrt(sum(q*q for q in p));m=sum(a*q for a,q in zip(p,s))/R
                 L+=tr*ground/math.pi*max(m,0)*look(tab,.01,m)+(tr*ground*look(ms,.01,m) if ms else 0)
@@ -80,7 +82,7 @@ def run(channels, el, aod, ang=1.3, ssa=.92, gm=.76, alb=.3, views=((90,0),(45,0
         vs=[]
         for v,az in views:
             a,b=math.radians(v),math.radians(az);vs.append(march(G+.002,(math.cos(a)*math.cos(b),math.sin(a),math.cos(a)*math.sin(b)),s,24,False,ms)[0])
-        out.append((look(tab,.01,math.sin(e)),E,vs))
+        out.append((trans(G+.01,math.sin(e),bm),E,vs))
     return out
 lum=lambda c:.2126*c[0]+.7152*c[1]+.0722*c[2]
 def show(name,sun,E,views,el):

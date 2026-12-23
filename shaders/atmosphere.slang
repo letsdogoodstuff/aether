@@ -4,6 +4,11 @@
 // The papers' coefficients are for 680, 550 and 440 nm. These are for linear Rec. 709 instead: the spectra weighted by
 // sunlight and the colour matching functions, relative to sunlight. tests/render/sky_reference.py derives them and
 // compares the result with a spectral calculation: 3 % at most in any channel, for a sun from 20 to 60 degrees.
+//
+// Haze scatters mostly forwards, and light that it only turns a little is not lost to the beam. The part g^2 of what it
+// scatters counts as not scattered (Joseph, Wiscombe and Weinman 1976), while light scattered once keeps its exact pattern
+// (Nakajima and Tanaka 1988). tests/render/sky_photons.py follows photons through the same air: this sky is 6 % off on
+// average (root mean square), against 12 % without, which had up to a third too little blue near the horizon.
 module atmosphere;
 import common;
 
@@ -14,13 +19,20 @@ public static const float kEyeHeight = 0.1;
 public static const float3 kGroundAlbedo = float3(0.20, 0.18, 0.14);  // dry grass and soil
 public static const float3 kRayleigh = float3(7.182e-3, 13.736e-3, 32.225e-3);
 // Haze with an optical depth of 0.07 at 550 nm, falling with wavelength to the power 1.3. With it, the light of the sky
-// relative to that of the sun on level ground is that of the IES clear sky: 0.160, 0.177 and 0.224 with the sun at 90,
+// relative to that of the sun on level ground is that of the IES clear sky: 0.154, 0.172 and 0.221 with the sun at 90,
 // 60 and 40 degrees, where IES has 0.158, 0.176 and 0.224. Clean air alone would give a third less.
 public static const float3 kMieExtinction = 0.07 / 1.2 * float3(0.821, 1.010, 1.330);
 static const float kMieAlbedo = 0.92, kMieG = 0.76;
 static const float3 kOzone = float3(2.488e-3, 1.794e-3, 0);
 
-public struct Medium { public float3 rayleigh; public float3 mie; public float3 extinction; }
+static const float kForward = kMieG * kMieG;  // the share that counts as not scattered
+
+public struct Medium
+{
+    public float3 rayleigh, mie;  // light scattered once
+    public float3 again;          // what scatters light in all directions alike, for light that arrives from everywhere
+    public float3 extinction;     // without what haze scatters forwards. Things seen through the air lose all of it: air.slang
+}
 public Medium medium(float height)
 {
     height = max(height, 0);
@@ -28,7 +40,8 @@ public Medium medium(float height)
     Medium x;
     x.rayleigh = kRayleigh * r;
     x.mie = kMieAlbedo * kMieExtinction * m;
-    x.extinction = x.rayleigh + kMieExtinction * m + kOzone * o;
+    x.again = x.rayleigh + x.mie * (1 - kForward);
+    x.extinction = x.rayleigh + kMieExtinction * m - x.mie * kForward + kOzone * o;
     return x;
 }
 public float rayleigh_phase(float c) { return 3 / (16 * kPi) * (1 + c * c); }

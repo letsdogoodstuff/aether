@@ -75,5 +75,9 @@ public float3 sky_through_fog(Air air, Texture2DArray<float4> light, SamplerStat
     if (air.fog.x <= 0) return color;
     float ground = to_ground(kGround + kEyeHeight, slope);
     float passes = exp(-fog_depth(air, slope, ground >= 0 ? ground : kBeyond));
-    return color * passes + light.SampleLevel(clamped, float3(texel_uv(uv, float2(kAirSide)), kAirSlices), 0).rgb * (1 - passes);
+    // Behind thin fog all the air is in `color`. Where fog is thick, what is seen is fog and air mixed, as in front of a distant
+    // mountain, and the two have to meet without an edge.
+    float2 p = texel_uv(uv, float2(kAirSide));
+    float3 mixed = light.SampleLevel(clamped, float3(p, kAirSlices - 1), 0).rgb, fog = light.SampleLevel(clamped, float3(p, kAirSlices), 0).rgb;
+    return color * passes + lerp(mixed, fog, passes) * (1 - passes);
 }

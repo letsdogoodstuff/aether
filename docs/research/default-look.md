@@ -180,6 +180,35 @@ it again, so adding the stop to today's curve alone would overshoot [E, to be co
 7. Vignette, motion blur, upscaling and antialiasing quality.
 8. Side-by-side showcase stills and video.
 
+## 6.3 Is the clear sky bright enough?
+
+It was judged too dull by eye: hardly brighter than the grey floor, and grey at the horizon. Measured, the brightness is right and
+the grey was a real error, since corrected (shaders/atmosphere.slang). Do not change the sky's light by eye.
+
+**Our sky** [M, nits, read from the renderer; a sun of 100,000 lux, looking 90 degrees to its side]:
+
+| Elevation | 2 | 5 | 10 | 20 | 45 | 90 | horizon (2) to zenith | CIE clear sky, type 12 [CIE] |
+|---|---|---|---|---|---|---|---|---|
+| Sun 30 degrees high | 6135 | 5469 | 4118 | 2690 | 1615 | 1325 | 4.6 | 2.5 |
+| Sun 60 degrees high | 7840 | 6843 | 5131 | 3435 | 2419 | 3229 | 2.4 | 1.1 |
+
+- **Against a real sky** [HDR sky measurements by Kider and others 2014, read off figure 7 of BRU]: at 24 directions more than 30 degrees
+  from the sun, ours is 1.10 times as bright on average, from 0.87 to 1.32. It is not too dark. Twelve degrees above the horizon and away
+  from the sun, the real one had 3,700 to 3,800 nits; a grey card (0.18) in the same sunlight has about 5,000.
+- **Hosek and Wilkie's model** has 10,100 and 12,100 nits 2 degrees up [computed with the authors' code, turbidity 2.5; HW], but BRU finds
+  that it "overestimates the measured values, by a large factor".
+- **Sky to sun on level ground** [M]: 0.172 with the sun at 60 degrees, where the IES clear sky has 0.176 (about 1 to 6).
+- **Every order of scattering** [M]: tests/render/sky_photons.py follows photons through the same air. Before the correction we were
+  12 % off (root mean square) and lacked 13 to 35 % of the blue within 2 degrees of the horizon; now 5 %. sky_test.cpp fails without the correction.
+- **Still wrong: looking toward a very low sun** [M]. With the sun 2 degrees high, 5 degrees up and straight above it, we are 28 to 53 % too
+  bright (before the correction 10 to 26 % too dark). At 20 degrees up it is -3 to +14 %, away from the sun and overhead -2 to -7 %. With the sun
+  4 degrees below the horizon all four directions are within 12 % (before 31 %). The test covers suns from 10 to 70 degrees only.
+
+**What the display does to it** [M, default scene, fast, 1280 x 720, luminance on the screen before the correction]: the sky 5 degrees up is
+1.95 times as bright as at 20 degrees. The tone curve alone makes that 2.19, with local exposure and bloom it is 1.89.
+
+**Why it still looks plain.** A camera with the sun behind it sees the darkest part of the sky, and a sky without clouds has no detail.
+
 ## 7. Sources
 
 E = https://dev.epicgames.com/documentation/en-us/unreal-engine
@@ -197,6 +226,9 @@ E = https://dev.epicgames.com/documentation/en-us/unreal-engine
 - [VSM] E/virtual-shadow-maps-in-unreal-engine
 - [LUMEN-FR] https://dev.epicgames.com/documentation/fr-fr/unreal-engine/lumen-global-illumination-and-reflections-in-unreal-engine
 - [PY-PP] E/python-api/class/PostProcessSettings; [PY-EXP] .../CameraExposureSettings; [PY-DL] .../DirectionalLightComponent; [PY-VC] .../VolumetricCloudComponent
+- [CIE] ISO 15469:2004 / CIE S 011, relative luminance of 15 skies; its parameters as in https://colour.readthedocs.io/en/latest/generated/colour.phenomena.SkyType_CIE2003.html
+- [BRU] Bruneton, A Qualitative and Quantitative Evaluation of 8 Clear Sky Models, 2017: https://arxiv.org/abs/1612.04336
+- [HW] Hosek and Wilkie, An Analytic Model for Full Spectral Sky-Dome Radiance, 2012: https://cgg.mff.cuni.cz/projects/SkylightModelling/
 - [ALGO] https://store.algosyntax.com/blog/get-rid-of-the-unreal-look/
 - [WOLD] https://worldofleveldesign.com/categories/ue5/recreate-map-template-disable-auto-exposure.php
 - [80LV] https://80.lv/articles/breakdown-the-science-of-lighting

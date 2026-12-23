@@ -1,0 +1,128 @@
+"""The sky by counting: photons followed backwards from the eye through the air of shaders/atmosphere.slang, with every order of
+scattering, the exact phase functions and the ground. No approximation but noise, printed with the values. It shares nothing
+with the shader or with sky_reference.py except the coefficients. Prints the table that sky_test.cpp holds the engine against,
+in nits for a sun of 100 klx on the ground when it is overhead. Run by hand, about five minutes:
+
+    uv run --with numpy tests/render/sky_photons.py
+"""
+import math
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
+
+GROUND, TOP, EYE = 6360.0, 6460.0, 0.1  # km
+ALBEDO = (0.20, 0.18, 0.14)
+RAYLEIGH, OZONE = (7.182e-3, 13.736e-3, 32.225e-3), (2.488e-3, 1.794e-3, 0)
+HAZE = tuple(0.07 / 1.2 * x for x in (0.821, 1.010, 1.330))
+HAZE_ALBEDO, G = 0.92, 0.76
+SUNS = (10, 20, 45, 70)
+VIEWS = ((2, 90), (5, 90), (10, 90), (20, 90), (45, 90), (90, 90), (2, 180), (5, 180), (10, 180), (45, 180), (10, 30))  # elevation, azimuth from the sun
+PHOTONS, ORDERS, NOISE = 10000, 12, 0.012  # in a batch; batches follow until their mean is this sure, or 60 of them
+
+
+def direction(elevation, azimuth):
+    e, a = math.radians(elevation), math.radians(azimuth)
+    return np.array([math.cos(e) * math.cos(a), math.sin(e), math.cos(e) * math.sin(a)])
+
+
+def extinction(h, c):
+    return RAYLEIGH[c] * np.exp(-h / 8) + OZONE[c] * np.maximum(0, 1 - np.abs(h - 25) / 15) + HAZE[c] * np.exp(-h / 1.2)
+
+
+def passes(p, d, end, c, steps=48):  # what comes through from p along d; short steps near p
+    x = (np.arange(steps) + 0.5) / steps
+    t, dt = end[:, None] * x**2, end[:, None] * 2 * x / steps
+    q = p[:, None, :] + d[:, None, :] * t[..., None]
+    return np.exp(-(extinction(np.maximum(np.linalg.norm(q, axis=2) - GROUND, 0), c) * dt).sum(1))
+
+
+def ends(p, d):  # distances to space and to the ground
+    r2, b = (p * p).sum(1), (p * d).sum(1)
+    inside = b * b - r2 + GROUND**2
+    return -b + np.sqrt(b * b - r2 + TOP**2), np.where((b < 0) & (inside >= 0), -b - np.sqrt(np.maximum(inside, 0)), np.inf)
+
+
+def rayleigh(x): return 3 / (16 * math.pi) * (1 + x * x)
+def haze(x): return 3 / (8 * math.pi) * (1 - G * G) * (1 + x * x) / ((2 + G * G) * (1 + G * G - 2 * G * x) ** 1.5)
+
+
+def lift(p):  # a little above the ground
+    r = np.linalg.norm(p, axis=1)
+    return p * (np.maximum(r, GROUND + 1e-3) / r)[:, None]
+
+
+def sunlit(p, sun, c):
+    p = lift(p)
+    s = np.tile(sun, (len(p), 1))
+    top, ground = ends(p, s)
+    return np.where(np.isfinite(ground), 0, passes(p, s, top, c))
+
+
+def turned(d, x, phi):  # a direction at an angle with cosine x to d
+    side = np.where(np.abs(d[:, 1:2]) < 0.9, [[0, 1.0, 0]], [[1.0, 0, 0]])
+    u = np.cross(side, d)
+    u /= np.linalg.norm(u, axis=1)[:, None]
+    v = np.cross(d, u)
+    return d * x[:, None] + (u * np.cos(phi)[:, None] + v * np.sin(phi)[:, None]) * np.sqrt(np.maximum(0, 1 - x * x))[:, None]
+
+
+def sky(view, sun, c, random):
+    """Radiance for a sun that gives 1 above the air."""
+    p, d, w = np.tile([0, GROUND + EYE, 0.0], (PHOTONS, 1)), np.tile(view, (PHOTONS, 1)), np.ones(PHOTONS)
+    light = 0.0
+    for order in range(ORDERS):
+        top, ground = ends(p, d)
+        end, down = np.minimum(top, ground), ground < top
+        x = random.random(PHOTONS)
+        t, density = end * x * x, 1 / (2 * end * np.maximum(x, 1e-9))
+        q = p + d * t[:, None]
+        h = np.maximum(np.linalg.norm(q, axis=1) - GROUND, 0)
+        air, dust = RAYLEIGH[c] * np.exp(-h / 8), HAZE_ALBEDO * HAZE[c] * np.exp(-h / 1.2)
+        reaches = w * passes(p, d, t, c) / density
+        light += (reaches * (air * rayleigh(d @ sun) + dust * haze(d @ sun)) * sunlit(q, sun, c)).mean()
+        onward, on_ground = reaches * (air + dust), np.zeros(PHOTONS)
+        if down.any():
+            hit = p[down] + d[down] * ground[down][:, None]
+            up = hit / np.linalg.norm(hit, axis=1)[:, None]
+            on_ground[down] = w[down] * passes(p[down], d[down], ground[down], c) * ALBEDO[c]
+            light += (on_ground[down] / math.pi * np.maximum(up @ sun, 0) * sunlit(hit, sun, c)).sum() / PHOTONS
+        # On from the air or from the ground, one of them, in proportion.
+        share = on_ground / np.maximum(on_ground + onward, 1e-30)
+        bounce = random.random(PHOTONS) < share
+        u, phi = random.random(PHOTONS), 2 * math.pi * random.random(PHOTONS)
+        a = 4 * u - 2
+        cos_air = np.cbrt(a + np.sqrt(a * a + 1)) + np.cbrt(a - np.sqrt(a * a + 1))
+        cos_dust = (1 + G * G - ((1 - G * G) / (1 - G + 2 * G * u)) ** 2) / (2 * G)  # Henyey-Greenstein, weighted below
+        by_air = random.random(PHOTONS) < air / np.maximum(air + dust, 1e-30)
+        x = np.clip(np.where(by_air, cos_air, cos_dust), -1, 1)
+        d_next = turned(d, x, phi)
+        weight = np.where(by_air, 1, haze(x) * 4 * math.pi * (1 + G * G - 2 * G * x) ** 1.5 / (1 - G * G))
+        w_next, p_next = onward / np.maximum(1 - share, 1e-30) * weight, lift(q)
+        if bounce.any():
+            hit = p[bounce] + d[bounce] * ground[bounce][:, None]
+            up = hit / np.linalg.norm(hit, axis=1)[:, None]
+            d_next[bounce], w_next[bounce], p_next[bounce] = turned(up, np.sqrt(u[bounce]), phi[bounce]), on_ground[bounce] / share[bounce], up * (GROUND + 1e-3)
+        p, d, w = p_next, d_next, w_next
+    return light
+
+
+def one(job):
+    elevation, view, c = job
+    random = np.random.default_rng((elevation, *view, c))
+    values = []
+    while len(values) < 8 or len(values) < 60 and np.std(values) / math.sqrt(len(values) - 1) > NOISE * np.mean(values):
+        values.append(sky(direction(*view), direction(elevation, 0), c, random))
+    overhead = passes(np.array([[0, GROUND + EYE, 0]]), np.array([[0, 1.0, 0]]), np.array([TOP - GROUND - EYE]), c, 400)[0]
+    return 1e5 * np.mean(values) / overhead, np.std(values) / math.sqrt(len(values) - 1) / np.mean(values)
+
+
+def nits(places):  # [(sun's elevation, (elevation, azimuth))] -> [(red, green, blue)], largest noise
+    with ProcessPoolExecutor(4) as pool: got = list(pool.map(one, [(sun, view, c) for sun, view in places for c in range(3)], chunksize=3))
+    return [tuple(got[3 * i + c][0] for c in range(3)) for i in range(len(places))], max(n for _, n in got)
+
+
+if __name__ == "__main__":
+    places = [(sun, view) for sun in SUNS for view in VIEWS]
+    values, noise = nits(places)
+    for (sun, (elevation, azimuth)), v in zip(places, values): print(f"    {{{sun}, {elevation}, {azimuth}, {{{v[0]:.0f}, {v[1]:.0f}, {v[2]:.0f}}}}},")
+    print(f"noise at most {100 * noise:.1f} %")

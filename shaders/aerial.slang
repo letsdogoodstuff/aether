@@ -48,7 +48,7 @@ void aerial(uint3 id : SV_DispatchThreadID)
             if (computed && air.fog_color.w > 0)
             {
                 light = lux * (sun_transmittance(params.transmittance, params.clamped, r, mu) * (m.rayleigh * phase_r + m.mie * phase_m)
-                               + (m.rayleigh + m.mie) * scattering_at(params.scattering, params.clamped, mu, r - kGround)) * air.fog_color.w;
+                               + m.again * scattering_at(params.scattering, params.clamped, mu, r - kGround)) * air.fog_color.w;
                 extinction = m.extinction * air.fog_color.w;
             }
             float fog = air.fog.x * density(air.fog.z + d.y * t, air.fog.y);
