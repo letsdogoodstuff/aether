@@ -25,7 +25,7 @@ void filter(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
     float weight = 1;
     if (radius >= 1)
     {
-        float turn = 2 * kPi * gradient_noise(pixel, refl.frame + 17), tolerance = 2.5 * noise + 0.01 * brightness;
+        float turn = 2 * kPi * gradient_noise(pixel, refl.frame + 17);
         static const uint kTaps = 8;
         for (uint i = 0; i < kTaps; ++i)
         {
@@ -38,7 +38,9 @@ void filter(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
             float off = abs(dot(position - p.position, p.normal)) / (0.005 * p.along);
             float4 v = refl.history[q];
             float w = exp2(-off * off) * square(saturate(dot(n.normal, p.normal) * 10 - 9)) * saturate(1 - abs(n.roughness - p.roughness) * 8);
-            w *= exp2(-square((luminance(v.rgb) - brightness) / tolerance)) * saturate(v.w / max(own.w, 1));
+            // The noisier of the two decides, so that both take from each other alike: else rare bright pixels only lose light.
+            float there = luminance(v.rgb), tolerance = 2.5 * max(noise, refl.trend[q].y / sqrt(max(v.w, 1))) + 0.01 * max(brightness, there);
+            w *= exp2(-square((there - brightness) / tolerance)) * saturate(v.w / max(own.w, 1));
             sum += v.rgb * w;
             weight += w;
         }

@@ -18,8 +18,8 @@ struct Sum
     // Light by rays that follow the lobe: a weighted mean, exact where the light is even.
     float3 radiance, square;
     float weight, weight2;
-    // Light by rays aimed at emissive surfaces: against the integral of the lobe. Few of them fit into it, so their weights say
-    // nothing about it.
+    // Light of emissive surfaces that aimed rays find often: against the integral of the lobe. Few of these rays fit into it, so
+    // their weights say nothing about it.
     float3 glow, glow_square;
     float expected;
     float nearness, near_weight;  // of 1 / distance
@@ -74,8 +74,8 @@ void add_ray(inout Sum sum, Pixel p, uint2 at, bool own)
         turned = clamp(v.w * v.w / away2, 0.25, 4);
     }
     float w = lobe(p, to) / density * turned;
-    bool aimed = (tag & kRayAimed) != 0;
-    if (!own) w = min(w, aimed ? 4 : 1.5) * alike;  // limits the noise of rays that suit this lobe badly
+    bool aimed = (tag & kRayAimed) != 0, glows = (tag & kRayGlows) != 0;
+    if (!own) w = (glows ? w : min(w, 4)) * alike;  // limits the noise of rays that suit this lobe badly
     if (w > 0)
     {
         sum.nearness += w / max(v.w, 0.01);
@@ -83,7 +83,10 @@ void add_ray(inout Sum sum, Pixel p, uint2 at, bool own)
         if (refl.moving != 0) sum.motion += refl.traced_motion[at] * w;
     }
     if (w <= 0) return;
-    if (!aimed) { sum.add(v.rgb, w); return; }
+    // Light that aimed rays and the lobe's rays share is counted by the number of rays on both sides, as the shares assume. Divided
+    // by the weights that happened to be found, the lobe's part would be wrong by up to 10 %.
+    if (!aimed) sum.add(glows ? float3(0) : v.rgb, w);
+    if (!aimed && !glows) return;
     float3 l = v.rgb * w;
     sum.glow += l;
     sum.glow_square += l * l;

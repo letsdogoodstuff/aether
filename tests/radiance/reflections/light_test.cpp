@@ -40,6 +40,26 @@ TEST_CASE("surfaces that shine in the sun do so in reflections too, once") {
         }
 }
 
+TEST_CASE("a plate reflects as much light of small lamps as there is, of one alone and of one among many") {
+    // Three errors of 3 to 10% each once hid each other here, so the limits hold on both sides. One run scatters by 0.3 to 0.8% at
+    // roughness 0.42, and by 2% at 0.12 with one lamp.
+    struct Case { int others; float roughness; double limit; };
+    for (const Case& c : {Case{0, 0.12f, 0.06}, Case{0, 0.42f, 0.03}, Case{7, 0.42f, 0.03}}) {
+        SceneData d;
+        d.add(box({-1.6f, 0, -1.6f}, {1.6f, 2.6f, 2}, true), matte(0));
+        d.add(quad({0, 0.02f, 0}, {1.5f, 0, 0}, {0, 0, -1.5f}), metal(c.roughness));
+        d.add(quad({0.1f, 1.1f, -1.58f}, {0.06f, 0, 0}, {0, 0.06f, 0}), matte(0, 5000));
+        for (int i = 0; i < c.others; ++i) d.add(quad({-1.2f + 0.4f * static_cast<float>(i), 2.3f, 1.98f}, {-0.06f, 0, 0}, {0, 0.06f, 0}), matte(0, 5000));
+        Stage s(std::move(d), {0, 1.5f, 1.8f}, {0, 0.1f, -0.2f}, {.probes = false});
+        s.frames(80);
+        const Truth exact = truth(s, 2048);
+        double r = 0;
+        for (int i = 0; i < 16; ++i) s.frames(4), r += ratio(reflected(s), exact) / 16;
+        MESSAGE("roughness ", c.roughness, ", ", c.others, " other lamps: ours / reference ", r);
+        CHECK(close(r, 1, c.limit));
+    }
+}
+
 TEST_CASE("the last of many lights shines in reflections like the first") {
     std::array<double, 2> light{};
     for (const bool last : {false, true}) {
@@ -150,4 +170,25 @@ TEST_CASE("far from the origin of the world reflections look the same") {
     }
     MESSAGE("light at the origin ", light[0], " nits, 2 km away ", light[1]);
     CHECK(close(light[1], light[0], 0.04));
+}
+
+TEST_CASE("a pixel that gets a single ray shows its light and not its weight") {
+    // On the rim of a plate only one ray of the lobe may fit a pixel, and its weight says nothing about the light: it lies between 0
+    // and 4. That happens in some pictures only, so several are looked at. The glowing walls send 100 from everywhere.
+    for (const float roughness : {0.3f, 0.42f}) {
+        SceneData d;
+        d.add(box({-2, 0, -2}, {2, 3, 2}, true), matte(0, 100));
+        d.add(quad({0, 0.3f, 0}, {1.2f, 0, 0}, {0, 0, -1.2f}), metal(roughness));
+        Stage s(std::move(d), {0, 1.8f, 1.9f}, {0, 0.3f, 0});
+        s.frames(59);
+        double low = 1e30, high = 0;
+        for (int i = 0; i < 16; ++i) {
+            s.frames(1);
+            const auto r = s.light();
+            low = std::min(low, r.low), high = std::max(high, r.high);
+        }
+        MESSAGE("roughness ", roughness, ": from ", low, " to ", high, " in 16 pictures");
+        CHECK(low > 65);  // also a lone ray may lack the share that aimed ones find
+        CHECK(high < 125);
+    }
 }

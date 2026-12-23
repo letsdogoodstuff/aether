@@ -6,6 +6,11 @@
   compare.py grain <frame.exr> <average.exr> [name x0 y0 x1 y1]...
       Noise of single pixels, which the blocks above average away: a frame against the mean of its neighbourhood, less the same
       in the average image. The 99.9th percentile shows speckle.
+  compare.py specks <frame.exr> <average.exr> --exposure e [name x0 y0 x1 y1]...
+      Pixels of the picture that stand out from their eight neighbours by more than 25 of 255 and do not in the average image, all
+      over it and within boxes. For frames out of a motion, as in glossy_room, whose lamp shows in metal balls and those on the
+      floor: refl_lab glossy_room.json --camera main --turn 0.5 --frames 41 --average 1, against the same with --hold 40
+      --frames 200. Compare versions with several --first-frame.
   compare.py strip <out.png> <exposure> <layer> <file.exr>... [--crop x0 y0 x1 y1]
   compare.py view <in.exr> <out.png> [exposure]
 
@@ -131,6 +136,18 @@ def grain(args):
         v = e[seen] if box is None else crop(e, box).ravel()
         print(f"  grain {name:12} mean {v.mean() * 100:5.2f}%  99.9th percentile {np.percentile(v, 99.9) * 100:6.1f}%")
 
+def specks(args):
+    exposure = float(option(args, "--exposure", 1)[0])
+    def stands_out(path):
+        f = read(path)
+        v = tone(f("specular") + f("gi") + f("emission") + f("lights") + f("highlights"), exposure).mean(-1) * 255
+        p = np.pad(v, 1, mode="edge")
+        around = sum(p[1 + y:p.shape[0] - 1 + y, 1 + x:p.shape[1] - 1 + x] for y in (-1, 0, 1) for x in (-1, 0, 1) if x or y) / 8
+        return v - around > 25
+    new = stands_out(args[0]) & ~stands_out(args[1])
+    for name, box in [("picture", None)] + [(args[i], args[i + 1:i + 5]) for i in range(2, len(args), 5)]:
+        print(f"  specks {name:12} {int(crop(new, box).sum())}")
+
 def strip(args):
     box = option(args, "--crop", 4)
     exposure, layer = float(args[1]), args[2]
@@ -147,6 +164,7 @@ if __name__ == "__main__":
     elif command == "strip": strip(args)
     elif command == "moved": moved(args)
     elif command == "grain": grain(args)
+    elif command == "specks": specks(args)
     else:
         v = read(args[0])("")
         save(args[1], tone(v, float(args[2])) if len(args) > 2 else np.clip(v, 0, 1))

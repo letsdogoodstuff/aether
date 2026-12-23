@@ -226,6 +226,10 @@ float usual_light(uint2 pixel)
     return all(before >= 0) && all(before < int2(refl.size)) && refl.reset == 0 ? refl.trend[before].x : 0;
 }
 
+// Light of emissive triangles that the lobe's rays find with less than this share of all finds is counted by the number of rays
+// (kRayGlows): small lamps. What fills the lobe has less noise in the mean of the lobe's rays.
+static const float kOwnFinds = 0.9;
+
 [shader("compute")][numthreads(64, 1, 1)]
 void trace(uint i : SV_DispatchThreadID)
 {
@@ -249,13 +253,21 @@ void trace(uint i : SV_DispatchThreadID)
     float lobe_density = a.next.lobe_density, unaimed = 1 - a.next.to_emissive;
     bool more = follow(a, 0, seed, first);
     if (first.density <= 0) return;
-    if (first.glows && !aimed)
+    bool counted = false;
+    if (!aimed)
     {
-        // Aimed rays find this light too. Each way brings the share in which it is the better one, and both add up to all of it.
-        float share = unaimed * lobe_density / first.density;
-        a.sum *= share;
-        a.through *= share;
-        first.density = lobe_density;
+        // How often the lobe was followed in this direction. That differs from ray to ray, so all of them have to know it: else light
+        // that aimed rays leave to the lobe would count too little against theirs.
+        float followed = unaimed * lobe_density;
+        if (first.glows)
+        {
+            // Aimed rays find this light too. Each way brings the share in which it is the better one, and both add up to all of it.
+            float share = followed / first.density;
+            counted = share < kOwnFinds;
+            a.sum *= share;
+            a.through *= share;
+        }
+        first.density = followed;
     }
     float2 motion = 0;
     if (first.hit.valid() && any(first.moved != 0))
@@ -265,7 +277,7 @@ void trace(uint i : SV_DispatchThreadID)
         float3 then = refl.previous.pixel(image + first.moved - 2 * dot(first.moved, p.normal) * p.normal, refl.size), still = refl.previous.pixel(image, refl.size);
         if (then.z > 0 && still.z > 0) motion = then.xy - still.xy;
     }
-    refl.traced_ray_out[pixel] = uint2(pack_normal(direction), f32tof16(min(first.density, 60000)) | ((refl.frame & kRayNow) | (first.rough ? kRayRough : 0) | (aimed ? kRayAimed : 0)) << 16);
+    refl.traced_ray_out[pixel] = uint2(pack_normal(direction), f32tof16(min(first.density, 60000)) | ((refl.frame & kRayNow) | (first.rough ? kRayRough : 0) | (aimed ? kRayAimed : counted ? kRayGlows : 0)) << 16);
     refl.traced_motion_out[pixel] = motion;
     if (more)
     {

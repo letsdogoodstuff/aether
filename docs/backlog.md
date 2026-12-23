@@ -95,13 +95,17 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
 - [x] Reflections connected to the renderer. Known limits: `radiance.md`
   - [ ] specks in nearly smooth metal: the plate of roughness 0.02 in `glossy_room` shows 13, the path tracer 2 (1920x1080, 64
         frames); cause unknown. Those in the mirror (50) come from the tail of the lobe; roughness 0 gets one exact direction
-  - [ ] they lose 1 to 9 % of the light of lamps, by roughness and number: the filter judges neighbours only by a pixel's own noise, and
-        rays are weighted wrongly; both corrections go in together, with a test against the exact value
+  - [x] they lost or added up to 9 % of the light of lamps, by roughness and number: now right within 2.5 %, but for the next item
+  - [ ] 8 small lamps in a narrow lobe (roughness 0.12 to 0.15) are 5 to 6 % too bright, cause not proven (`radiance.md`)
+  - [ ] a guess from the other rays makes the glossy floor of `glossy_room` better at rest (5.0 instead of 6.5 % in blocks), but breaks
+        lamps in metal balls into dots in motion (`radiance.md`). To try: it counts only as far as the pixel's history is long, and a
+        fresh pixel takes the weighted mean
 - [x] Shadow rays of lamps only where the lamp shows
 - [x] `resolution_scale`: 1 by default, never changed by the engine itself. MetalFX in motion, own accumulation at rest; the gate
       reports native and upscaled separately
-  - [ ] open: drawn at half size with reflections, a still view stays 1.003 to 1.009 RMS (of 255) away from the native picture; the
-        limit is 1 and stays (night room, 480x270). Causes: rays shared between neighbours (metal box too dark), and the choice between
+  - [x] drawn at half size with reflections, a still view ends 0.968 RMS (of 255) from the native picture, 0.970 without MetalFX;
+        the limit of 1 holds without an exception (night room, 480x270). It is close. Causes of what is left: rays shared between
+        neighbours (metal box too dark), and the choice between
         shadow rays and the GI's cells, which depends on the size of a drawn pixel (floor below it)
 - [ ] Window: with even pace off and work of more than a refresh, pictures queue up: start to display 58.9 ms against 50.0 ms with
       the even pace (`window.md`, Pace). Whoever turns the pace off to answer sooner gets the opposite.

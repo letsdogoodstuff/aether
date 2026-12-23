@@ -88,6 +88,48 @@ drawn, and `bounced.slang` adds the light once:
 
   Memory: 186 MB more at 1920x1080 (557 instead of 372 MB in the category `radiance`, by tests/render/reflection_test.cpp).
 
+## Reflections: how the rays of a pixel are added up (2026-12-23)
+
+A glossy pixel shares the rays of up to 8 neighbours. Rays follow the lobe, or are aimed at emissive triangles. The light is a
+weighted mean of what the lobe's rays found, plus the light of aimed rays over the number of all rays. Three rules in
+`refl_trace.slang`, `refl_gather.slang` and `refl_filter.slang` keep it right:
+
+- **Small lamps are counted, by all rays alike.** Aimed rays and the lobe's rays share the light of an emissive triangle, and the
+  shares only fit if both sides are divided by the number of rays. That holds for triangles that the lobe's rays find with less than
+  90 % of all finds (`kOwnFinds`). Light that fills the lobe has less noise in the weighted mean.
+- **Each ray knows how often the lobe was followed.** Where other rays are aimed, the lobe is followed less often, by a share that
+  differs from pixel to pixel. Without it, light that aimed rays leave to the lobe counted too little.
+- **The filter goes by the larger noise of two pixels**, so that both take from each other alike. By its own noise alone, a bright
+  pixel took in dark neighbours that did not take it, and light was lost.
+
+Light found / exact on a metal plate, against the path tracer (320x192, release, M4, three runs with other random numbers; the
+standard error is at most 0.02, at 0.42 at most 0.003):
+
+| | before | now | noise before | now |
+|---|---|---|---|---|
+| 1 lamp of 12 cm, roughness 0.12 | 1.054 | 0.988 | 5.4 % | 5.5 % |
+| 0.2 | 0.974 | 1.004 | 5.3 % | 5.0 % |
+| 0.3 | 0.971 | 1.000 | 4.8 % | 4.6 % |
+| 0.42 | 0.970 | 0.999 | 4.5 % | 4.3 % |
+| 8 lamps, roughness 0.12 | 1.014 | **1.056** | 11.1 % | 9.5 % |
+| 0.15 | 1.018 | **1.055** | 12.5 % | 10.8 % |
+| 0.2 | 0.992 | 1.025 | 13.7 % | 11.1 % |
+| 0.3 | 0.951 | 1.016 | 13.0 % | 9.8 % |
+| 0.42 | 0.906 | 0.985 | 10.7 % | 8.4 % |
+| panel about as wide as the lobe, 0.15 | 0.994 | 1.014 | 3.2 % | 3.3 % |
+| 0.3 | 0.997 | 1.010 | 4.2 % | 3.7 % |
+| large panel close by, 0.15 | 0.973 | 0.976 | 1.5 % | 1.5 % |
+| 0.3 | 0.975 | 0.995 | 2.2 % | 2.2 % |
+| 0.42 | 0.970 | 0.999 | 3.2 % | 3.0 % |
+
+What it costs in `glossy_room` (1920x1080): in motion 2.8 % more specks, 1192 +- 4 instead of 1160 +- 10 in four starts, while the
+strongest get weaker (99.9th percentile of the grain 91.0 instead of 92.2 %); the glossy floor at rest is off by 6.5 instead of 6.1 %
+in blocks (one start). `compare.py specks` counts them; its help has the calls.
+
+**Tried and left out:** dividing all light by the number of rays, where each ray only says how far it is off a guess, the mean c of
+the other rays: c + sum of w * (L - c) / N. The floor at rest came to 5.0 %, but in motion the lamp's image in metal balls broke up
+into dots on that floor: 1281 +- 1 specks, 99.9th percentile 109 %. Two stricter guesses did not cure it (1248 and 1274).
+
 ## Reflections: known limits (2026-12-23)
 
 An independent review and its CPU models found these limits,
@@ -99,6 +141,8 @@ which are not fixed:
   where rays sample them. Way out: store the square root of the density, and radiance times the exposure.
 - **3840x2160 internal.** Indirect dispatches there reach 129,600 groups in one dimension. D3D12 allows 65,535; Metal took
   such dispatches so far. 2560x1440 fits, with 57,600. Way out: spread the groups over two dimensions.
+- **Several small lamps in a narrow lobe** come out too bright: 8 lamps at roughness 0.12 and 0.15 by 5 to 6 % (table above), one lamp
+  by nothing. The cause is not proven.
 - **Pixels that can use a single ray,** as on very thin things and with `resolve` off, are up to 20 % too dark near lamps, by the
   model: if that ray was aimed at the lamp, all other light counts as none.
 - **Wide lobes show highlights only on average.** Where a ray's bundle is wider than a cell of the irradiance cache, light of

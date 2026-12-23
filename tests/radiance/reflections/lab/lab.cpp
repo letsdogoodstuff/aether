@@ -39,9 +39,10 @@ T must(Result<T> r) {
 void usage() {
     std::cerr << "refl_lab <scene.json> [--camera name] [--size WxH] [--at animation_frame] [--animate] [--turn degrees_per_frame] [--slide metres_per_frame] [--hold n]\n"
                  "         [--frames n] [--average n] [--sequence n] [--views name,...] [--set key=value]... [--lights samples] [--bench frames] [--gate frames] [--passes rounds]\n"
-                 "         [--versus rounds] [--with key=value]... [--out prefix]\n"
+                 "         [--versus rounds] [--with key=value]... [--first-frame n] [--out prefix]\n"
                  "After --frames frames, the average of --average frames goes to <prefix>.exr, each with its own jitter. --sequence n also writes every n-th\n"
                  "frame before that to <prefix>-<frame>.exr. Motion starts from a settled image. --hold n stands still at the n-th frame of the motion.\n"
+                 "Runs with another --first-frame have other random numbers in the GI, whose light scatters by several percent from run to run.\n"
                  "--versus times what is given by --with, or by the shaders in AETHER_LAB_VERSUS_REFL_SHADERS and AETHER_LAB_VERSUS_GI_SHADERS, against\n"
                  "the rest of the options, by turns in one run.\n"
                  "keys: shadow bounces stages resolve temporal filter probes virtual jitter emissive fewer samples probe_samples history rays\n";
@@ -50,7 +51,7 @@ void usage() {
 struct Options {
     fs::path scene;
     std::string camera = "main", out = "out/refl";
-    std::uint32_t width = 1280, height = 720, light_samples = 4;
+    std::uint32_t width = 1280, height = 720, light_samples = 4, first_frame = 0;
     int at = 0, frames = 120, average = 32, sequence = 0, bench = 0, gate = 0, passes = 0, versus = 0, hold = -1;
     bool animate = false;
     float turn = 0, slide = 0;
@@ -77,6 +78,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--gate") o.gate = std::stoi(next());
         else if (a == "--passes") o.passes = std::stoi(next());
         else if (a == "--versus") o.versus = std::stoi(next());
+        else if (a == "--first-frame") o.first_frame = static_cast<std::uint32_t>(std::stoul(next()));
         else if (a == "--lights") o.light_samples = static_cast<std::uint32_t>(std::stoul(next()));
         else if (a == "--out") o.out = next();
         else if (a == "--set" || a == "--with") {
@@ -161,7 +163,7 @@ public:
             return std::move(*out.program);
         };
         const auto compile = [&](const fs::path& path) { return compile_with(path, shaders, gi_shaders); };
-        gi = std::make_unique<RealtimeGi>(must(RealtimeGi::create(device, scene, {.width = o.width, .height = o.height, .load = [&](std::string_view name) { return compile(gi_shaders / (std::string(name) + ".slang")); }})));
+        gi = std::make_unique<RealtimeGi>(must(RealtimeGi::create(device, scene, {.width = o.width, .height = o.height, .settings = {.first_frame = o.first_frame}, .load = [&](std::string_view name) { return compile(gi_shaders / (std::string(name) + ".slang")); }})));
         const auto make = [&](const std::map<std::string, float>& keys, const fs::path& own, const fs::path& of_gi) {
             return std::make_unique<Reflections>(must(Reflections::create(device, scene, *gi, {.width = o.width, .height = o.height, .settings = settings(keys), .load = [&](std::string_view name) {
                 return compile_with(own / (std::string(name) + ".slang"), own, of_gi); }})));
