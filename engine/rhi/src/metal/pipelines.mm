@@ -141,7 +141,9 @@ Result<std::shared_ptr<Pipeline>> make_graphics(DeviceState& device, const Shade
     }
     const auto set_colors = [&](MTL4RenderPipelineColorAttachmentDescriptorArray* colors) -> Result<void> {
         for (std::size_t i = 0; i < desc.colors.size(); ++i) {
-            if (is_depth(desc.colors[i].format) || desc.colors[i].format == Format::undefined) return bad("colors", "not a color format");
+            const Format format = desc.colors[i].format;
+            if (is_depth(format) || is_block(format) || to_metal(format) == MTLPixelFormatInvalid) return bad("colors", std::format("{} is not a color format to render to", to_string(format)));
+            if (is_integer(format) && desc.colors[i].blend != BlendMode::opaque) return bad("colors", std::format("{} cannot be blended", to_string(format)));
             colors[i].pixelFormat = to_metal(desc.colors[i].format);
             set_blend(colors[i], desc.colors[i].blend);
         }
@@ -171,13 +173,17 @@ Result<std::shared_ptr<Pipeline>> make_graphics(DeviceState& device, const Shade
         if (auto entry = find(program, desc.vertex, ShaderStage::vertex); !entry) return std::unexpected(std::move(entry.error()));
         d.vertexFunctionDescriptor = function(*library, desc.vertex);
         d.fragmentFunctionDescriptor = fragment;
+        if (desc.vertex_attributes.size() > kMaxVertexAttributes) return bad("vertex_attributes", std::format("{} vertex attributes, at most {} are possible", desc.vertex_attributes.size(), kMaxVertexAttributes));
         if (!desc.vertex_attributes.empty()) {
+            if (desc.vertex_stride % 4 != 0 || desc.vertex_stride > kMaxVertexStride)
+                return bad("vertex_stride", std::format("{} is not a multiple of 4 up to {}", desc.vertex_stride, kMaxVertexStride));
             MTLVertexDescriptor* v = [MTLVertexDescriptor vertexDescriptor];
             for (std::size_t i = 0; i < desc.vertex_attributes.size(); ++i) {
                 const VertexAttribute& a = desc.vertex_attributes[i];
                 const auto format = vertex_format(a.format);
                 if (!format) return std::unexpected(format.error());
-                if (a.offset + bytes_per_pixel(a.format) > desc.vertex_stride) return bad("vertex_stride", "an attribute lies outside the stride");
+                if (a.offset % 4 != 0) return bad("vertex_attributes", std::format("offset {} is not a multiple of 4", a.offset));
+                if (std::uint64_t{a.offset} + bytes_per_pixel(a.format) > desc.vertex_stride) return bad("vertex_stride", "an attribute lies outside the stride");
                 v.attributes[i].format = *format;
                 v.attributes[i].offset = a.offset;
                 v.attributes[i].bufferIndex = kVertexBufferIndex;
@@ -229,28 +235,17 @@ Result<std::shared_ptr<Pipeline>> make_compute(DeviceState& device, const Shader
     d.label = ns(desc.label);
     d.computeFunctionDescriptor = function(*library, desc.entry);
     d.requiredThreadsPerThreadgroup = pipeline->group_size;
-    MTL4PipelineStageDynamicLinkingDescriptor* linking = nil;
     if (!intersection.function.empty()) {
         if (![(*library).functionNames containsObject:ns(intersection.function)])
             return bad("intersection.function", std::format("shader '{}' has no intersection function '{}'", program.name, intersection.function));
         d.staticLinkingDescriptor = [MTL4StaticLinkingDescriptor new];
         d.staticLinkingDescriptor.functionDescriptors = @[ function(*library, intersection.function) ];
-        if (intersection.call_depth == 0 || intersection.call_depth > 16) return bad("intersection.call_depth", std::format("{} is not from 1 to 16", intersection.call_depth));
-        linking = [MTL4PipelineStageDynamicLinkingDescriptor new];
-        linking.maxCallStackDepth = intersection.call_depth;
     }
-    if (linking != nil && device.kept_heaps != nil) {
-        // With GPU validation on, the asynchronous call frees a copy of the linking descriptor twice, and the process ends
-        // (macOS 26.6.1). The synchronous one does not, but its error may be freed already, so that is not asked for.
-        pipeline->compute = [device.compiler newComputePipelineStateWithDescriptor:d dynamicLinkingDescriptor:linking compilerTaskOptions:nil error:nil];
-        if (pipeline->compute == nil) return fail(ErrorCode::internal, std::format("pipeline '{}': Metal refused it; run without GPU validation to see why", desc.label));
-    } else {
-        const auto compiled = await<id<MTLComputePipelineState>>([&](auto handler) {
-            [device.compiler newComputePipelineStateWithDescriptor:d dynamicLinkingDescriptor:linking compilerTaskOptions:nil completionHandler:handler];
-        });
-        pipeline->compute = compiled.object;
-        if (pipeline->compute == nil) return fail(metal_errors(compiled.error, std::format("pipeline '{}'", desc.label)));
-    }
+    const auto compiled = await<id<MTLComputePipelineState>>([&](auto handler) {
+        [device.compiler newComputePipelineStateWithDescriptor:d compilerTaskOptions:nil completionHandler:handler];
+    });
+    pipeline->compute = compiled.object;
+    if (pipeline->compute == nil) return fail(metal_errors(compiled.error, std::format("pipeline '{}'", desc.label)));
 
     if (!intersection.function.empty()) {
         MTLIntersectionFunctionTableDescriptor* t = [MTLIntersectionFunctionTableDescriptor new];
@@ -261,8 +256,9 @@ Result<std::shared_ptr<Pipeline>> make_compute(DeviceState& device, const Shader
         [pipeline->table setFunction:handle atIndex:0];
         if (intersection.arguments) {
             pipeline->table_arguments = device.buffers.get(intersection.arguments);
-            if (!pipeline->table_arguments || intersection.arguments_offset >= pipeline->table_arguments->desc.size)
-                return bad("intersection.arguments", "stale buffer handle or offset outside the buffer");
+            if (!pipeline->table_arguments || intersection.arguments_offset >= pipeline->table_arguments->desc.size || intersection.arguments_offset % 4 != 0)
+                return bad("intersection.arguments", "stale buffer handle, or offset unaligned or outside the buffer");
+            if (pipeline->table_arguments->desc.memory == MemoryType::readback) return bad("intersection.arguments", "shaders cannot use a readback buffer");
             [pipeline->table setBuffer:pipeline->table_arguments->metal offset:intersection.arguments_offset atIndex:0];
         }
         pipeline->table_allocation = std::make_unique<Allocation>(device, pipeline->table, MemoryCategory::acceleration_structure, pipeline->table.allocatedSize);
@@ -274,7 +270,8 @@ Result<std::shared_ptr<Pipeline>> make_compute(DeviceState& device, const Shader
 Result<std::shared_ptr<Buffer>> input(DeviceState& device, BufferHandle handle, std::uint64_t offset, std::uint64_t size, std::string_view path) {
     auto buffer = device.buffers.get(handle);
     if (!buffer) return fail(Error{.code = ErrorCode::not_found, .message = "stale or invalid buffer handle", .path = std::string(path)});
-    if (offset % 4 != 0 || offset + size > buffer->desc.size)
+    if (buffer->desc.memory == MemoryType::readback) return bad(path, std::format("buffer '{}' is only for reading back", buffer->desc.label));
+    if (offset % 4 != 0 || offset > buffer->desc.size || size > buffer->desc.size - offset)
         return bad(path, std::format("range {}+{} is unaligned or outside buffer '{}' of {} bytes", offset, size, buffer->desc.label, buffer->desc.size));
     return buffer;
 }

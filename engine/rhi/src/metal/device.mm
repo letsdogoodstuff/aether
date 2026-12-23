@@ -116,12 +116,19 @@ Result<void> DeviceState::init(const DeviceDesc& d) {
     return {};
 }
 
+void DeviceState::wait_reported() {
+    std::array<std::uint64_t, 2> values;
+    {
+        const std::lock_guard lock(submit_mutex);
+        values = {queues[0].submitted, queues[1].submitted};
+    }
+    std::unique_lock lock(feedback->mutex);
+    feedback->changed.wait_for(lock, std::chrono::seconds(10), [&] { return feedback->reported[0] >= values[0] && feedback->reported[1] >= values[1]; });
+}
+
 DeviceState::~DeviceState() {
     @autoreleasepool {
-        // Until Metal has reported the last one: before that it still uses the command allocators.
-        std::unique_lock lock(feedback->mutex);
-        feedback->changed.wait_for(lock, std::chrono::seconds(10), [&] { return feedback->reported[0] >= queues[0].submitted && feedback->reported[1] >= queues[1].submitted; });
-        lock.unlock();
+        wait_reported();  // before that, Metal still uses the command allocators
         pending.clear();
         retired.clear();
         recorders.clear();
@@ -170,6 +177,7 @@ std::unique_ptr<Recorder> DeviceState::take_recorder() {
         if (!recorders.empty()) {
             auto recorder = std::move(recorders.back());
             recorders.pop_back();
+            pooled_bytes -= recorder->kept;
             return recorder;
         }
     }
@@ -182,6 +190,17 @@ std::unique_ptr<Recorder> DeviceState::take_recorder() {
     recorder->table = [metal newArgumentTableWithDescriptor:table error:nil];
     if (recorder->allocator == nil || recorder->buffer == nil || recorder->table == nil) return nullptr;
     return recorder;
+}
+
+void DeviceState::return_recorder(std::unique_ptr<Recorder> recorder, std::uint64_t serial) {
+    if (recorders.size() >= kMaxPooledRecorders) return;
+    [recorder->allocator reset];
+    recorder->last_used = serial;
+    const std::uint64_t budget = kMaxPooledBytes - std::min(kMaxPooledBytes, pooled_bytes);
+    recorder->kept = recorder->upload.recycle(budget);
+    recorder->kept += recorder->scratch.recycle(budget - recorder->kept);
+    pooled_bytes += recorder->kept;
+    recorders.push_back(std::move(recorder));
 }
 
 std::uint32_t DeviceState::take_chunk() {
@@ -257,16 +276,18 @@ void DeviceState::collect() {
             const double before = std::max(last_ends[queue], span.start * 1000);
             timings[queue].push_back({it->submission.value, std::max(0.0, span.end * 1000 - before), resolve(counters, it->chunks, it->passes, ms_per_tick, span, last_ends[queue])});
             if (timings[queue].size() > 64) timings[queue].pop_front();
-            Recorder& recorder = *it->recorder;
-            [recorder.allocator reset];
             return_chunks(it->chunks);
-            recorder.upload.recycle();
-            recorder.scratch.recycle();
-            recorders.push_back(std::move(it->recorder));
+            return_recorder(std::move(it->recorder), it->serial);
             live_serials.erase(it->serial);
             it = pending.erase(it);
             released = true;
         }
+        // Those of a burst are at the bottom of the pile, and nobody comes to take them.
+        std::erase_if(recorders, [&](const std::unique_ptr<Recorder>& r) {
+            if (r->last_used + kRecorderAge >= next_serial) return false;
+            pooled_bytes -= r->kept;
+            return released = true;
+        });
         const std::uint64_t oldest = live_serials.empty() ? std::numeric_limits<std::uint64_t>::max() : *live_serials.begin();
         while (!retired.empty() && retired.front().serial < oldest) {
             dead.push_back(std::move(retired.front()));
@@ -308,8 +329,19 @@ using detail::DeviceState;
 
 Device::Device(std::shared_ptr<DeviceState> state) : state_(std::move(state)) {}
 Device::Device(Device&&) noexcept = default;
-Device& Device::operator=(Device&&) noexcept = default;
-Device::~Device() = default;
+Device& Device::operator=(Device&& other) noexcept {
+    if (this == &other) return *this;
+    const Device old(std::move(*this));  // ends as if it had gone out of scope
+    state_ = std::move(other.state_);
+    return *this;
+}
+// A command list that is still open keeps the state alive, but the GPU's work and the use of the logger end here.
+Device::~Device() {
+    if (!state_) return;
+    state_->wait_reported();
+    state_->collect();
+    state_->desc.logger = nullptr;
+}
 
 Result<Device> Device::create(const DeviceDesc& desc) {
     @autoreleasepool {

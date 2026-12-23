@@ -235,8 +235,8 @@ TEST_CASE("an eviction waits for uses recorded after an earlier one was undone")
     WARN_FALSE(device().finished(second));
     if (!device().finished(second)) CHECK(resident >= size * 2);
     ok(device().wait(second));
-    CHECK(std::ranges::all_of(mapped<std::uint8_t>(out), [](std::uint8_t v) { return v == 0x5A; }));
     CHECK(device().memory().resident < resident);
+    CHECK(std::ranges::all_of(mapped<std::uint8_t>(out), [](std::uint8_t v) { return v == 0x5A; }));
 }
 
 TEST_CASE("memory goes back to the system without another submit") {
@@ -326,19 +326,21 @@ TEST_CASE("several threads create, record, submit and destroy") {
         threads.emplace_back([&, id] {
             rhi::Device& d = device();
             for (std::uint32_t round = 0; round < 40; ++round) {
-                auto a = d.create_buffer({.size = 4096}), b = d.create_buffer({.size = 4096, .memory = rhi::MemoryType::readback});
+                auto a = d.create_buffer({.size = 4096}), b = d.create_buffer({.size = 4096}), out = d.create_buffer({.size = 4096, .memory = rhi::MemoryType::readback});
                 auto list = d.begin_commands(id % 2 == 0 ? rhi::QueueType::graphics : rhi::QueueType::compute);
-                if (!a || !b || !list) { ++wrong; return; }
+                if (!a || !b || !out || !list) { ++wrong; return; }
                 struct { rhi::Descriptor from, to; std::uint32_t count = 1024, pad = 0; } block{d.buffer_descriptor(*a).value_or(rhi::Descriptor{}), d.buffer_descriptor(*b).value_or(rhi::Descriptor{})};
                 list->fill_buffer(*a, 0, 4096, static_cast<std::uint8_t>(id + 1));
                 list->barrier(Use::copy_write, Use::compute_read);
                 list->bind_pipeline(step);
                 list->bind_block(0, block);
                 list->dispatch(16);
+                list->barrier(Use::compute_write, Use::copy_read);
+                list->copy_buffer(*b, 0, *out, 0, 4096);
                 const auto s = d.submit(std::move(*list));
                 a->reset();  // still in use
                 if (!s || !d.wait(*s)) { ++wrong; return; }
-                const auto data = d.map(*b);
+                const auto data = d.map(*out);
                 std::uint32_t value = 0;
                 if (data) std::memcpy(&value, data->data() + 400, 4);
                 wrong += value != (id + 1) * 0x01010101u + 1;

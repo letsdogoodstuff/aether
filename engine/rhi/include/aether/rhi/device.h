@@ -97,9 +97,6 @@ struct IntersectionDesc {
     std::string function{};
     BufferHandle arguments{};
     std::uint64_t arguments_offset = 0;
-    // How deep `function` calls others that the compiler may leave as calls, itself included. The GPU has stack for this
-    // many only, and shader validation hardly inlines anything.
-    std::uint32_t call_depth = 4;
 };
 struct ComputePipelineDesc {
     std::string entry = "main";

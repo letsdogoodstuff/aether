@@ -113,15 +113,17 @@ Result<BumpAllocator::Slice> BumpAllocator::allocate(DeviceState& device, std::u
     return Slice{std::move(*buffer), 0};
 }
 
-void BumpAllocator::recycle() {
+std::uint64_t BumpAllocator::recycle(std::uint64_t budget) {
+    budget = std::min(budget, keep_size_);
     std::uint64_t kept = 0;
     std::vector<Block> keep;
     for (Block& block : blocks_) {
-        if (kept + block.buffer->desc.size > keep_size_) continue;
+        if (kept + block.buffer->desc.size > budget) continue;
         kept += block.buffer->desc.size;
         keep.push_back({std::move(block.buffer), 0});
     }
     blocks_ = std::move(keep);
+    return kept;
 }
 
 std::shared_ptr<Texture> wrap(id<MTLTexture> metal, const TextureDesc& desc) {
@@ -158,6 +160,7 @@ Result<void> check(const TextureDesc& d, const DeviceState& device) {
     const std::uint32_t largest = std::max({d.width, d.height, d.kind == TextureKind::d3 ? d.depth_or_layers : 1u});
     if (d.mips == 0 || d.mips > static_cast<std::uint32_t>(std::bit_width(largest))) return bad("mips", std::format("{} mips do not fit", d.mips));
     if (static_cast<unsigned>(d.usage) == 0) return bad("usage", "no usage");
+    if (is_depth(d.format) && d.kind == TextureKind::d3) return bad("kind", "a volume cannot hold depth");
     if (is_block(d.format)) {
         if (auto ok = device.need(Capability::bc_textures, std::format("texture '{}' in {}", d.label, to_string(d.format))); !ok) return ok;
         if (d.usage != TextureUsage::sampled) return bad("usage", std::format("{} can only be sampled", to_string(d.format)));
@@ -262,7 +265,7 @@ Result<Owned<TextureHandle>> Device::create_placed_texture(const TextureDesc& de
         if (!heap) return state_->failure("create placed texture", stale(heap_handle, "heap"));
         const auto size = footprint(desc);
         if (!size) return std::unexpected(size.error());
-        if (offset % size->alignment != 0 || offset + size->size > heap->desc.size)
+        if (offset % size->alignment != 0 || offset > heap->desc.size || size->size > heap->desc.size - offset)
             return state_->failure("create placed texture",
                 Error{.code = ErrorCode::invalid_value, .message = std::format("texture '{}' needs {} bytes aligned to {}; offset {} does not fit heap '{}' of {}", desc.label,
                                              size->size, size->alignment, offset, heap->desc.label, heap->desc.size), .path = "offset"});
@@ -299,6 +302,9 @@ Result<Owned<SamplerHandle>> Device::create_sampler(const SamplerDesc& desc) {
 Result<Descriptor> Device::buffer_descriptor(BufferHandle handle, std::uint64_t offset) {
     const auto buffer = state_->buffers.get(handle);
     if (!buffer) return state_->failure("buffer descriptor", stale(handle, "buffer"));
+    if (buffer->desc.memory == MemoryType::readback)
+        return state_->failure("buffer descriptor", Error{.code = ErrorCode::invalid_value, .message = std::format("shaders cannot use readback buffer '{}'", buffer->desc.label), .path = "memory",
+                                                          .hint = "write to a buffer in GPU memory and copy it"});
     if (offset >= buffer->desc.size || offset % 4 != 0)
         return state_->failure("buffer descriptor", Error{.code = ErrorCode::invalid_value, .message = std::format("offset {} is unaligned or outside buffer '{}'", offset, buffer->desc.label), .path = "offset"});
     return Descriptor{buffer->metal.gpuAddress + offset};
@@ -366,6 +372,10 @@ Result<void> Device::set_resident(TextureHandle handle, bool resident) {
 Result<Owned<UpscalerHandle>> Device::create_upscaler(const UpscalerDesc& desc) {
     @autoreleasepool {
         if (auto ok = state_->need(Capability::temporal_upscaler, "an upscaler"); !ok) return state_->failure("create upscaler", std::move(ok.error()));
+        const auto plain = [](Format f) { return f != Format::undefined && f < Format::count && !is_depth(f) && !is_block(f) && !is_integer(f); };
+        if (!plain(desc.color) || !plain(desc.output) || !plain(desc.motion) || !(is_depth(desc.depth) || desc.depth == Format::r32_float))
+            return state_->failure("create upscaler", Error{.code = ErrorCode::invalid_value, .message = std::format("cannot scale {} with depth {} and motion {} to {}", to_string(desc.color), to_string(desc.depth),
+                                                                                                              to_string(desc.motion), to_string(desc.output)), .path = "color"});
         const bool sized = desc.input_width > 0 && desc.input_height > 0 && desc.output_width >= desc.input_width && desc.output_height >= desc.input_height;
         MTLFXTemporalScalerDescriptor* d = [MTLFXTemporalScalerDescriptor new];
         d.colorTextureFormat = to_metal(desc.color);

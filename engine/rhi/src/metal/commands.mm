@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <format>
+#include <tuple>
 
 #include "internal.h"
 
@@ -54,12 +56,9 @@ CommandState::~CommandState() {
             close_encoder();
             [recorder->buffer endCommandBuffer];
         }
-        [recorder->allocator reset];
-        recorder->upload.recycle();
-        recorder->scratch.recycle();
         const std::lock_guard lock(device->lifetime_mutex);
         device->return_chunks(chunks);
-        device->recorders.push_back(std::move(recorder));
+        device->return_recorder(std::move(recorder), serial);
     }
 }
 
@@ -69,12 +68,16 @@ void CommandState::error(ErrorCode code, std::string_view command, std::string m
     add_error(errors, {.code = code, .message = std::format("{}: {}", command, message), .path = std::move(path)});
 }
 
-std::shared_ptr<Buffer> CommandState::buffer(BufferHandle handle, std::string_view command, std::uint64_t offset, std::uint64_t size) {
+std::shared_ptr<Buffer> CommandState::buffer(BufferHandle handle, std::string_view command, Access access, std::uint64_t offset, std::uint64_t size) {
     auto found = device->buffers.get(handle);
     if (!found) {
         error(ErrorCode::not_found, command, std::format("stale or invalid buffer handle (index {}, generation {})", handle.index, handle.generation));
     } else if (!found->allocation->resident()) {
         error(ErrorCode::conflict, command, std::format("buffer '{}' was evicted", found->desc.label));
+    } else if (found->desc.memory == MemoryType::readback && access != Access::copy_to) {
+        error(ErrorCode::invalid_value, command, std::format("readback buffer '{}' can only be the target of a copy", found->desc.label));
+    } else if (found->desc.memory == MemoryType::upload && access != Access::read) {
+        error(ErrorCode::invalid_value, command, std::format("the GPU cannot write upload buffer '{}'", found->desc.label));
     } else if (offset % 4 != 0 || size % 4 != 0) {
         error(ErrorCode::invalid_value, command, std::format("offset {} and size {} must be multiples of 4", offset, size));
     } else if (offset > found->desc.size || size > found->desc.size - offset) {
@@ -83,6 +86,33 @@ std::shared_ptr<Buffer> CommandState::buffer(BufferHandle handle, std::string_vi
         return found;
     }
     return nullptr;
+}
+
+bool CommandState::allowed(Use uses, std::string_view command) {
+    constexpr Use graphics_only = Use::vertex_input | Use::vertex_read | Use::fragment_read | Use::fragment_write | Use::color_target | Use::depth_target | Use::depth_read;
+    if (queue == QueueType::graphics || !any(uses & graphics_only)) return true;
+    error(ErrorCode::invalid_value, command, std::format("the compute queue does not know {}; put this barrier on the graphics queue", to_string(uses & graphics_only)));
+    return false;
+}
+
+bool CommandState::allowed(Use uses, const Texture& t, std::string_view command) {
+    if (!allowed(uses, command)) return false;
+    constexpr Use shader_writes = Use::compute_write | Use::fragment_write, reads = Use::vertex_read | Use::fragment_read | Use::compute_read;
+    constexpr Use never = Use::indirect_args | Use::vertex_input | Use::accel_input | Use::accel_read | Use::accel_write;
+    const bool writes = static_cast<std::uint32_t>(uses) >= static_cast<std::uint32_t>(Use::compute_write);
+    const bool stored = has(t.desc.usage, TextureUsage::storage | TextureUsage::storage_atomic);
+    std::string problem;
+    if (any(uses & never)) problem = "is not a use of a texture";
+    // One layout has to serve all of them.
+    else if (writes && (uses & shader_writes) != uses && !std::has_single_bit(static_cast<std::uint32_t>(uses))) problem = "cannot be combined";
+    else if (any(uses & (Use::color_target | Use::depth_target | Use::depth_read)) && !has(t.desc.usage, TextureUsage::attachment)) problem = "needs the usage attachment";
+    else if (any(uses & (Use::depth_target | Use::depth_read)) && !is_depth(t.desc.format)) problem = "needs a depth format";
+    else if (any(uses & Use::color_target) && is_depth(t.desc.format)) problem = "needs a color format";
+    else if (any(uses & shader_writes) && !stored) problem = "needs the usage storage";
+    else if (any(uses & reads) && !has(t.desc.usage, TextureUsage::sampled) && !stored) problem = "needs the usage sampled or storage";
+    if (problem.empty()) return true;
+    error(ErrorCode::invalid_value, command, std::format("texture '{}': {} {}", t.desc.label, to_string(uses), problem));
+    return false;
 }
 
 std::shared_ptr<Texture> CommandState::texture(TextureHandle handle, std::string_view command) {
@@ -296,7 +326,7 @@ bool CommandState::prepare_draw(std::string_view command, bool mesh) {
         error(ErrorCode::conflict, command, std::format("pipeline '{}' writes depth, but the depth attachment is in depth_read", pipeline->label));
         return false;
     }
-    if (!d.vertex_attributes.empty() && !vertex_bound) {
+    if (!d.vertex_attributes.empty() && vertex_bytes == 0) {
         error(ErrorCode::invalid_value, command, "no vertex buffer is set");
         return false;
     }
@@ -416,6 +446,7 @@ void CommandList::end_pass() {
 
 void CommandList::barrier(Use before, Use after) {
     if (state_->rendering) return state_->error(ErrorCode::conflict, "barrier", "not allowed inside a rendering");
+    if (!state_->allowed(before | after, "barrier")) return;
     state_->add_barrier(before == Use::none ? MTLStageAll : to_metal(before), to_metal(after));
 }
 
@@ -428,6 +459,7 @@ void CommandList::barrier(TextureHandle handle, Use before, Use after, std::uint
     if (mip_count == kAllMips && first_mip < mips) mip_count = mips - first_mip;
     if (first_mip >= mips || mip_count == 0 || mip_count > mips - first_mip)
         return s.error(ErrorCode::invalid_value, "barrier", std::format("mips {}+{} are outside texture '{}'", first_mip, mip_count, texture->desc.label));
+    if (!s.allowed(before, *texture, "barrier") || !s.allowed(after, *texture, "barrier")) return;
     if (const auto problem = s.texture_uses.try_emplace(texture, mips).first->second.transition(first_mip, mip_count, before, after))
         return s.error(ErrorCode::conflict, "barrier", std::format("texture '{}': {}", texture->desc.label, *problem));
     s.add_barrier(before == Use::none ? MTLStageAll : to_metal(before), to_metal(after));
@@ -437,7 +469,7 @@ void CommandList::activate(TextureHandle handle, Use previous, Use after) {
     CommandState& s = *state_;
     if (s.rendering) return s.error(ErrorCode::conflict, "activate", "not allowed inside a rendering");
     const auto texture = s.texture(handle, "activate");
-    if (!texture) return;
+    if (!texture || !s.allowed(previous, "activate") || !s.allowed(after, *texture, "activate")) return;
     s.texture_uses.try_emplace(texture, texture->desc.mips).first->second.transition(0, texture->desc.mips, Use::none, after);
     s.add_barrier(previous == Use::none ? MTLStageAll : to_metal(previous), to_metal(after), true);
 }
@@ -500,7 +532,7 @@ void CommandList::bind_buffer(std::uint32_t slot, BufferHandle handle, std::uint
     if (b == nullptr) return;
     if (b->kind == BindingKind::acceleration_structure) return wrong_kind(s, *b, "bind_buffer");
     const bool block = b->kind == BindingKind::block;
-    const auto buffer = s.buffer(handle, "bind_buffer", offset, block ? (b->size + 3) / 4 * 4 : 4);
+    const auto buffer = s.buffer(handle, "bind_buffer", Access::read, offset, block ? (b->size + 3) / 4 * 4 : 4);
     if (!buffer) return;
     if (block && offset % kBlockAlignment != 0)
         return s.error(ErrorCode::invalid_value, "bind_buffer", std::format("a block needs an offset that is a multiple of {}", kBlockAlignment));
@@ -537,7 +569,7 @@ void CommandList::dispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z) {
 void CommandList::dispatch_indirect(BufferHandle args, std::uint64_t offset) {
     @autoreleasepool {
         CommandState& s = *state_;
-        const auto buffer = s.buffer(args, "dispatch_indirect", offset, sizeof(DispatchArgs));
+        const auto buffer = s.buffer(args, "dispatch_indirect", Access::read, offset, sizeof(DispatchArgs));
         if (!buffer || !s.prepare_dispatch("dispatch_indirect")) return;
         const id<MTL4ComputeCommandEncoder> encoder = s.compute("dispatch_indirect", 0);  // there may be no groups
         if (encoder == nil) return;
@@ -557,6 +589,7 @@ void CommandList::begin_rendering(const RenderingDesc& desc) {
         if (desc.colors.size() > 8 || (desc.colors.empty() && !desc.depth.texture)) return s.error(ErrorCode::invalid_value, command, "needs 1 to 8 color attachments, or depth");
         MTL4RenderPassDescriptor* pass = [MTL4RenderPassDescriptor new];
         std::uint32_t width = 0, height = 0;
+        std::vector<std::tuple<const Texture*, std::uint32_t, std::uint32_t>> attached;
         const auto attach = [&](MTLRenderPassAttachmentDescriptor* a, TextureHandle handle, std::uint32_t mip, std::uint32_t layer, LoadOp load, StoreOp store,
                                 Use wanted, Format* format) {
             const auto texture = s.texture(handle, command);
@@ -568,6 +601,11 @@ void CommandList::begin_rendering(const RenderingDesc& desc) {
                 s.error(ErrorCode::invalid_value, command, std::format("texture '{}' cannot be attached this way", t.label));
                 return false;
             }
+            if (std::ranges::contains(attached, std::tuple(texture.get(), mip, layer))) {
+                s.error(ErrorCode::invalid_value, command, std::format("mip {} layer {} of texture '{}' is attached twice", mip, layer, t.label));
+                return false;
+            }
+            attached.emplace_back(texture.get(), mip, layer);
             const std::uint32_t w = mip_size(t.width, mip), h = mip_size(t.height, mip);
             if (width != 0 && (w != width || h != height)) {
                 s.error(ErrorCode::invalid_value, command, std::format("attachment '{}' is {}x{}, others are {}x{}", t.label, w, h, width, height));
@@ -597,10 +635,11 @@ void CommandList::begin_rendering(const RenderingDesc& desc) {
         }
         if (const DepthAttachment& d = desc.depth; d.texture) {
             // Read-only depth may be sampled by the same pass.
-            const auto texture = s.device->textures.get(d.texture);
-            if (texture) {
+            if (d.read_only && d.load != LoadOp::load) return s.error(ErrorCode::invalid_value, command, "read-only depth must be loaded");
+            s.target_depth_read_only = d.read_only;
+            if (const auto texture = s.device->textures.get(d.texture); texture && d.load == LoadOp::load) {
                 const auto it = s.texture_uses.find(texture);
-                s.target_depth_read_only = d.load == LoadOp::load && it != s.texture_uses.end() && it->second.is(d.mip, Use::depth_read);
+                s.target_depth_read_only |= it != s.texture_uses.end() && it->second.is(d.mip, Use::depth_read);
             }
             if (!attach(pass.depthAttachment, d.texture, d.mip, d.layer, d.load, d.store, s.target_depth_read_only ? Use::depth_read : Use::depth_target, &s.target_depth)) return;
             pass.depthAttachment.clearDepth = static_cast<double>(d.clear);
@@ -617,7 +656,7 @@ void CommandList::begin_rendering(const RenderingDesc& desc) {
         s.drawn = false;
         s.pipeline = nullptr;
         s.bound_slots = 0;
-        s.vertex_bound = false;
+        s.vertex_bytes = 0;
         s.index_buffer = nullptr;
         s.target_width = width;
         s.target_height = height;
@@ -652,16 +691,16 @@ void CommandList::set_scissor(const Rect& r) {
 void CommandList::set_vertex_buffer(BufferHandle handle, std::uint64_t offset) {
     CommandState& s = *state_;
     if (!s.rendering) return s.error(ErrorCode::conflict, "set_vertex_buffer", "not inside a rendering");
-    const auto buffer = s.buffer(handle, "set_vertex_buffer", offset, 4);
+    const auto buffer = s.buffer(handle, "set_vertex_buffer", Access::read, offset, 4);
     if (!buffer) return;
     [s.recorder->table setAddress:buffer->metal.gpuAddress + offset atIndex:kVertexBufferIndex];
-    s.vertex_bound = true;
+    s.vertex_bytes = buffer->desc.size - offset;
 }
 
 void CommandList::set_index_buffer(BufferHandle handle, std::uint64_t offset, IndexType type) {
     CommandState& s = *state_;
     if (!s.rendering) return s.error(ErrorCode::conflict, "set_index_buffer", "not inside a rendering");
-    s.index_buffer = s.buffer(handle, "set_index_buffer", offset, 4);
+    s.index_buffer = s.buffer(handle, "set_index_buffer", Access::read, offset, 4);
     s.index_offset = offset;
     s.index_type = type;
 }
@@ -692,6 +731,13 @@ std::optional<Indices> indices(CommandState& s, std::string_view command) {
 void CommandList::draw(const DrawArgs& a) {
     CommandState& s = *state_;
     if (!s.prepare_draw("draw", false) || a.vertex_count == 0 || a.instance_count == 0) return;
+    if (const auto& d = s.pipeline->graphics; !d.vertex_attributes.empty()) {
+        std::uint64_t end = 0;  // of the last vertex
+        for (const VertexAttribute& v : d.vertex_attributes) end = std::max<std::uint64_t>(end, v.offset + bytes_per_pixel(v.format));
+        end += (std::uint64_t{a.first_vertex} + a.vertex_count - 1) * d.vertex_stride;
+        if (end > s.vertex_bytes)
+            return s.error(ErrorCode::invalid_value, "draw", std::format("vertices {}+{} need {} bytes, the vertex buffer has {}", a.first_vertex, a.vertex_count, end, s.vertex_bytes));
+    }
     s.worked(kRenderStages);
     [s.render_encoder drawPrimitives:primitive(*s.pipeline) vertexStart:a.first_vertex vertexCount:a.vertex_count
                        instanceCount:a.instance_count baseInstance:a.first_instance];
@@ -720,7 +766,7 @@ void CommandList::draw_mesh(std::uint32_t x, std::uint32_t y, std::uint32_t z) {
 
 void CommandList::draw_indirect(BufferHandle args, std::uint64_t offset, std::uint32_t count) {
     CommandState& s = *state_;
-    const auto buffer = s.buffer(args, "draw_indirect", offset, std::uint64_t{count} * sizeof(DrawArgs));
+    const auto buffer = s.buffer(args, "draw_indirect", Access::read, offset, std::uint64_t{count} * sizeof(DrawArgs));
     if (!buffer || !s.prepare_draw("draw_indirect", false)) return;
     for (std::uint32_t i = 0; i < count; ++i)
         [s.render_encoder drawPrimitives:primitive(*s.pipeline) indirectBuffer:buffer->metal.gpuAddress + offset + i * sizeof(DrawArgs)];
@@ -728,7 +774,7 @@ void CommandList::draw_indirect(BufferHandle args, std::uint64_t offset, std::ui
 
 void CommandList::draw_indexed_indirect(BufferHandle args, std::uint64_t offset, std::uint32_t count) {
     CommandState& s = *state_;
-    const auto buffer = s.buffer(args, "draw_indexed_indirect", offset, std::uint64_t{count} * sizeof(DrawIndexedArgs));
+    const auto buffer = s.buffer(args, "draw_indexed_indirect", Access::read, offset, std::uint64_t{count} * sizeof(DrawIndexedArgs));
     if (!buffer || !s.prepare_draw("draw_indexed_indirect", false)) return;
     const auto i = indices(s, "draw_indexed_indirect");
     if (!i) return;
@@ -739,7 +785,7 @@ void CommandList::draw_indexed_indirect(BufferHandle args, std::uint64_t offset,
 
 void CommandList::draw_mesh_indirect(BufferHandle args, std::uint64_t offset) {
     CommandState& s = *state_;
-    const auto buffer = s.buffer(args, "draw_mesh_indirect", offset, sizeof(DispatchArgs));
+    const auto buffer = s.buffer(args, "draw_mesh_indirect", Access::read, offset, sizeof(DispatchArgs));
     if (!buffer || !s.prepare_draw("draw_mesh_indirect", true)) return;
     [s.render_encoder drawMeshThreadgroupsWithIndirectBuffer:buffer->metal.gpuAddress + offset threadsPerObjectThreadgroup:s.pipeline->object_group_size
                                    threadsPerMeshThreadgroup:s.pipeline->group_size];
@@ -750,8 +796,10 @@ void CommandList::draw_mesh_indirect(BufferHandle args, std::uint64_t offset) {
 void CommandList::copy_buffer(BufferHandle from, std::uint64_t from_offset, BufferHandle to, std::uint64_t to_offset, std::uint64_t size) {
     @autoreleasepool {
         CommandState& s = *state_;
-        const auto source = s.buffer(from, "copy_buffer", from_offset, size), target = s.buffer(to, "copy_buffer", to_offset, size);
+        const auto source = s.buffer(from, "copy_buffer", Access::read, from_offset, size), target = s.buffer(to, "copy_buffer", Access::copy_to, to_offset, size);
         if (!source || !target || size == 0) return;
+        if (source == target && from_offset < to_offset + size && to_offset < from_offset + size)
+            return s.error(ErrorCode::invalid_value, "copy_buffer", std::format("the ranges {}+{} and {}+{} of buffer '{}' overlap", from_offset, size, to_offset, size, source->desc.label));
         [s.compute("copy_buffer", MTLStageBlit) copyFromBuffer:source->metal sourceOffset:from_offset toBuffer:target->metal destinationOffset:to_offset size:size];
     }
 }
@@ -759,7 +807,7 @@ void CommandList::copy_buffer(BufferHandle from, std::uint64_t from_offset, Buff
 void CommandList::fill_buffer(BufferHandle handle, std::uint64_t offset, std::uint64_t size, std::uint8_t value) {
     @autoreleasepool {
         CommandState& s = *state_;
-        const auto buffer = s.buffer(handle, "fill_buffer", offset, size);
+        const auto buffer = s.buffer(handle, "fill_buffer", Access::fill, offset, size);
         if (!buffer || size == 0) return;
         [s.compute("fill_buffer", MTLStageBlit) fillBuffer:buffer->metal range:NSMakeRange(offset, size) value:value];
     }
@@ -768,7 +816,7 @@ void CommandList::fill_buffer(BufferHandle handle, std::uint64_t offset, std::ui
 void CommandList::update_buffer(BufferHandle to, std::uint64_t offset, std::span<const std::byte> data) {
     @autoreleasepool {
         CommandState& s = *state_;
-        const auto buffer = s.buffer(to, "update_buffer", offset, data.size());
+        const auto buffer = s.buffer(to, "update_buffer", Access::copy_to, offset, data.size());
         if (!buffer || data.empty()) return;
         const BumpAllocator::Slice slice = s.upload(data.size(), "update_buffer");
         if (!slice.buffer) return;
@@ -836,7 +884,7 @@ void CommandList::copy_texture_to_buffer(TextureHandle from, std::uint32_t mip, 
         const auto r = region(s, *texture, mip, slice, command);
         if (!r || !s.use(texture, command, Use::copy_read, mip, 1)) return;
         const std::uint32_t pitch = copy_row_pitch(texture->desc.format, static_cast<std::uint32_t>(r->size.width));
-        const auto buffer = s.buffer(to, command, offset, std::uint64_t{pitch} * row_count(texture->desc.format, static_cast<std::uint32_t>(r->size.height)));
+        const auto buffer = s.buffer(to, command, Access::copy_to, offset, std::uint64_t{pitch} * row_count(texture->desc.format, static_cast<std::uint32_t>(r->size.height)));
         if (!buffer) return;
         if (offset % 512 != 0) return s.error(ErrorCode::invalid_value, command, "the buffer offset must be a multiple of 512");  // a D3D12 rule
         [s.compute(command, MTLStageBlit) copyFromTexture:texture->metal sourceSlice:r->slice sourceLevel:mip sourceOrigin:r->origin sourceSize:r->size toBuffer:buffer->metal

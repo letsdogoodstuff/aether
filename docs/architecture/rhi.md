@@ -24,7 +24,9 @@ would be another source list behind the same headers.
   acceleration structure. Everything else sits in a block as an 8-byte `Descriptor`, or anywhere in memory (bindless).
   `check_block` compares a C++ struct with the reflected block: the members by name, and inside nested structs, arrays and
   matrices the place and size of every number. It cannot see names there, so two exchanged floats pass, and padding between
-  members must be declared on both sides. A `ConstantBuffer` may not contain resources, since nothing would bind them.
+  members must be declared on both sides. Looking into a struct needs Clang's structured binding packs; another
+  compiler would refuse every nested struct, so the Windows stage needs clang-cl, or a "not checked" there. A `ConstantBuffer`
+  may not contain resources, since nothing would bind them.
 - **Timers** cover each named pass from the end of what ran before it in the list to the end of its last command, so the passes
   of a frame add up. A Metal timestamp waits for the dispatches and draws before it and does not hold back the work after it:
   at the start of a pass, 11 of 135 were taken late, and passes of 3.6 ms read as little as 0.2 ms. So timestamps are only
@@ -48,7 +50,13 @@ would be another source list behind the same headers.
 - Whether a texture has the right use, and whether an acceleration structure was built, is decided by the order of `submit`,
   so lists may be recorded in parallel and in any order.
 - `activate` starts using a placed texture over memory that others used. Its contents are undefined.
-- Queues: graphics and compute. `submit(list, waits)` orders across them.
+- Queues: graphics and compute. `submit(list, waits)` orders across them. Barriers on the compute queue cannot name vertex,
+  fragment or attachment uses.
+- A texture is in read uses or in one write use, never in both, and only in uses that its usage flags allow. Compute and fragment
+  writes go together. Depth that is tested and not written needs `DepthAttachment::read_only`, unless the same list brought it to
+  `Use::depth_read`.
+- Upload memory is never written by the GPU. Readback memory is only written, by copies: a shader writes to a buffer in GPU
+  memory, and a copy follows.
 - A barrier also passes on what its first stage was made to wait for, as in D3D12, even if nothing ran in that stage. Metal
   does not do that by itself, so each list tracks it. At the start of a list the earlier ones are unknown, and the first barrier
   from a stage waits for all of them. This cost nothing measurable in fast mode and about 0.1 of 12.7 ms in radiance mode.
@@ -81,7 +89,9 @@ BC7 match exactly, the others within 2.0 to 2.6 of 255, which is inside the tole
 - A TLAS keeps its BLASes alive, a BLAS its vertex and index buffers for rebuilds (a compacted one only with
   `allow_refit`), a placed texture its heap, a pipeline its intersection arguments. Descriptors in memory keep nothing alive.
 - Everything is resident until `set_resident(false)`; `MemoryReport::resident` counts it. Upload and scratch memory
-  belongs to the list and is reused; what a list needed beyond its keep size is freed when it finishes.
+  belongs to the list and is reused; what a list needed beyond its keep size is freed when it finishes. Unused lists keep at
+  most 128 MiB together, there are at most 64 of them, and one that was not needed for 256 lists goes.
+- Destroying the `Device` waits for the GPU, up to ten seconds, also if a list is still open. The logger is not used after that.
 
 ## Shaders
 
@@ -94,8 +104,6 @@ BC7 match exactly, the others within 2.0 to 2.6 of 255, which is inside the tole
 - `import aether.trace;` gives `trace_any` and `trace_closest` (all triangles opaque). `import aether.trace_alpha;` gives the
   `_alpha` variants, which run `aether_alpha_accept` through the one intersection function a pipeline can have.
   `RayQuery` still works, but is slower for alpha tests and does not stop at the first hit.
-- The GPU has stack for `IntersectionDesc::call_depth` calls in the alpha test, 4 unless told otherwise. Shader validation
-  leaves more functions as calls than a normal run.
 
 Rules, each from a failure seen here with Slang 2026.24.2:
 
@@ -134,17 +142,28 @@ A frame of 40 passes therefore pays about 0.7 ms for pass boundaries: put small 
 `ctest -L gpu` in `tests/rhi` and `tests/shader`. Every RHI group runs twice: with API validation, and with shader
 validation added (`-L shader-validation`), where any logged GPU error fails the test. One test writes out of bounds on
 purpose to prove that this works. The asan and tsan presets pass both ways too, but they see only our CPU code: Metal, the
-driver, Slang and the GPU are not instrumented. Images go to `tests/rhi/output/`. `rhi_bench` prints the costs above.
+driver, Slang and the GPU are not instrumented. The group `misuse` has the calls that must fail with an error.
+
+The tests of barriers around acceleration structures are weaker than they look. Each chain also runs with one barrier left out,
+in one encoder and in several, to see whether that gives wrong hits. It does for the barrier between moving the geometry and the
+build (shader or copy, build or refit), and for the one between a build and overwriting its geometry. It does not for those before
+a trace, before a rebuild of what is being traced, and between a shader and a copy: this GPU gives the right hits without them, so
+a passing test says nothing about these. Leaving out the one between two builds could hang the GPU and is only tried with
+`AETHER_TEST_MISSING_BARRIERS`.
+
+Images go to `tests/rhi/output/`. `rhi_bench` prints the costs above.
 Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without any of them, configuring stops with a message.
 
 ## Known limits
 
 - Metal: the synchronous `MTL4Compiler` calls return a freed `NSError` under API validation, so the backend uses the
   asynchronous ones. The system has 32 timestamp heaps in total, so a device shares one: 64 lists of up to 32 passes; a pass
-  beyond that has `measured = false`. Heaps are never freed under shader validation, which crashes otherwise. Neither is
-  the asynchronous call used there for a pipeline with an intersection function: it frees its own copy of the linking
-  descriptor twice (macOS 26.6.1, reproduced without the engine). The synchronous one does not, but gives no reason if the
-  pipeline fails.
+  beyond that has `measured = false`. Heaps are never freed under shader validation, which crashes otherwise.
+- Under shader validation, 5,000 lists that were recorded but never submitted do no harm, and after 10,000 all later work of the
+  process fails with a GPU timeout, on every device. Without it, 100,000 did no harm.
+- Nothing here uses `MTL4PipelineStageDynamicLinkingDescriptor`. Whoever needs it: under shader validation, the asynchronous
+  calls free their own copy of it twice and the process ends (macOS 26.6.1, reproduced without the engine); the synchronous
+  ones do not. Its `maxCallStackDepth` is for calls through function pointers only, so alpha tests do not need it.
 - MetalFX reads memory out of bounds with 48 uses in flight (none at 40), so more than 8 is an error.
 - No ASTC formats, multisampling, sparse resources, GPU-supplied draw counts or fragment-stage intersection functions.
 - The backend holds one global lock per submit.
@@ -171,7 +190,9 @@ From Microsoft's documentation, read 2026-12-22. Nothing was run. The last list 
   `ResizeBuffers` that of `configure_swapchain`, `SetColorSpace1` that of `hdr`, and `GetFrameStatistics` that of `present_timings`.
 - **Upscaling.** MetalFX would be another upscaler behind the same capability.
 - **Limits already enforced:** copies with rows aligned to 256 bytes at offsets aligned to 512, 65535 groups per dimension [10],
-  2^22 mesh groups in total [11], 24-bit instance ids and 3x4 row-major transforms [12].
+  2^22 mesh groups in total [11], 24-bit instance ids and 3x4 row-major transforms [12], vertices of up to 2048 bytes [10],
+  no vertex, fragment or attachment uses on the compute queue [8], no reads of a texture in a layout for writes [8], and nothing
+  but copies into readback memory and nothing at all into upload memory [16].
 
 [1]: https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html
 [2]: https://docs.shader-slang.org/en/latest/external/slang/docs/user-guide/03-convenience-features.html
@@ -188,5 +209,6 @@ From Microsoft's documentation, read 2026-12-22. Nothing was run. The last list 
 [13]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_d3d12_options8
 [14]: https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm (19.5.2, 3.2.3.7)
 [15]: https://learn.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains
+[16]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_heap_type
 [M1]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink
 [M2]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink/preferredframelatency

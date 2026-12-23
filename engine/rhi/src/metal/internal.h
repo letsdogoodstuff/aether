@@ -160,7 +160,7 @@ public:
     BumpAllocator(MemoryType memory, std::uint64_t block_size, std::uint64_t keep_size)
         : memory_(memory), block_size_(block_size), keep_size_(keep_size) {}
     Result<Slice> allocate(DeviceState& device, std::uint64_t size, std::uint64_t alignment);
-    void recycle();
+    std::uint64_t recycle(std::uint64_t budget);  // keeps at most this much, too; returns how much
 
 private:
     struct Block {
@@ -180,6 +180,8 @@ inline constexpr std::uint32_t kPassesPerChunk = 32;
 inline constexpr std::uint32_t kNoChunk = ~0u;
 inline constexpr std::uint32_t kVertexBufferIndex = 30;
 inline constexpr std::uint32_t kMaxBindings = 16;
+inline constexpr std::uint32_t kMaxVertexAttributes = 31;   // Metal's limit
+inline constexpr std::uint32_t kMaxVertexStride = 2048;     // a D3D12 limit
 
 // Everything a command list needs from Metal, pooled because creating it is slow.
 struct Recorder {
@@ -188,7 +190,13 @@ struct Recorder {
     id<MTL4ArgumentTable> table;
     BumpAllocator upload{MemoryType::upload, 1u << 20, 16u << 20};
     BumpAllocator scratch{MemoryType::gpu, 1u << 20, 8u << 20};
+    std::uint64_t kept = 0;       // bytes of both, while it is in the pool
+    std::uint64_t last_used = 0;  // serial of the list that had it
 };
+// Unused recorders and their memory. One that was not needed for the last kRecorderAge lists goes, too.
+inline constexpr std::size_t kMaxPooledRecorders = 64;
+inline constexpr std::uint64_t kMaxPooledBytes = 128u << 20;
+inline constexpr std::uint64_t kRecorderAge = 256;
 
 // Timestamps 2n and 2n+1 of a list belong to pass n. They are only taken after work, never before it: a timestamp waits for
 // the work before it but does not hold back the work after it, so on a busy GPU one at the start of a pass may be taken when
@@ -234,6 +242,8 @@ public:
     std::uint64_t begin_serial();
     void drop_serial(std::uint64_t serial);
     std::unique_ptr<Recorder> take_recorder();
+    void return_recorder(std::unique_ptr<Recorder> recorder, std::uint64_t serial);  // needs lifetime_mutex
+    void wait_reported();  // until Metal is through with everything submitted, or ten seconds have passed
     std::uint32_t take_chunk();                                     // kNoChunk if all are in use
     void return_chunks(const std::vector<std::uint32_t>& chunks);  // needs lifetime_mutex
     void collect();  // recycles finished submissions and releases retired objects; takes submit_mutex
@@ -289,6 +299,7 @@ public:
     std::deque<Pending> pending;
     std::deque<Retired> retired;
     std::vector<std::unique_ptr<Recorder>> recorders;
+    std::uint64_t pooled_bytes = 0;
     id<MTL4CounterHeap> counters;  // null without timers
     std::vector<std::uint32_t> free_chunks;
     std::array<std::deque<Timings>, 2> timings;
@@ -313,6 +324,8 @@ std::unexpected<Errors> DeviceState::failure(std::string_view operation, T error
     return result;
 }
 
+enum class Access : std::uint8_t { read, copy_to, fill };  // of a buffer, by the GPU
+
 class CommandState {
 public:
     CommandState(std::shared_ptr<DeviceState> device, QueueType queue, std::string_view label);
@@ -322,8 +335,10 @@ public:
 
     void error(ErrorCode code, std::string_view command, std::string message);
     // Resolve a handle for a command, or record an error and return null.
-    std::shared_ptr<Buffer> buffer(BufferHandle handle, std::string_view command, std::uint64_t offset = 0,
+    std::shared_ptr<Buffer> buffer(BufferHandle handle, std::string_view command, Access access, std::uint64_t offset = 0,
                                    std::uint64_t size = 0);
+    bool allowed(Use uses, std::string_view command);  // on this queue
+    bool allowed(Use uses, const Texture& texture, std::string_view command);  // and for this texture
     std::shared_ptr<Texture> texture(TextureHandle handle, std::string_view command);
     std::shared_ptr<Accel> accel(AccelHandle handle, std::string_view command, bool top_level);
     // Also checks the use the texture is in. A mip or count out of range is an error.
@@ -387,7 +402,7 @@ public:
 
     std::shared_ptr<Pipeline> pipeline;
     std::uint32_t bound_slots = 0;
-    bool vertex_bound = false;
+    std::uint64_t vertex_bytes = 0;  // of the vertex buffer, from the offset on; 0: none is set
     std::shared_ptr<Buffer> index_buffer;
     std::uint64_t index_offset = 0;
     IndexType index_type = IndexType::u32;

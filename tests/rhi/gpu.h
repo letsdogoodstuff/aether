@@ -38,10 +38,13 @@ Buffer upload(const std::vector<T>& data, std::string label = "input") {
     return upload(std::as_bytes(std::span(data)), std::move(label));
 }
 Buffer gpu_buffer(std::uint64_t size, std::string label = "gpu");
-Buffer readback(std::uint64_t size, std::string label = "output");  // zeroed; shaders may write it
+// Zeroed GPU memory that shaders and copies may write. mapped() then copies it to memory the CPU can read.
+Buffer readback(std::uint64_t size, std::string label = "output");
+std::span<std::byte> contents(const Buffer& buffer);
+// Waits for a copy if the buffer is from readback(). That span shows the state at the last call for this buffer.
 template <class T>
 std::span<T> mapped(const Buffer& buffer) {
-    const auto bytes = ok(device().map(buffer));
+    const auto bytes = contents(buffer);
     return {reinterpret_cast<T*>(bytes.data()), bytes.size() / sizeof(T)};
 }
 Texture texture(rhi::TextureDesc desc);

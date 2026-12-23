@@ -214,8 +214,9 @@ TEST_CASE("indirect dispatch and draws use arguments the GPU wrote") {
     const rhi::TextureDesc desc{.format = rhi::Format::rgba8_unorm, .width = 32, .height = 32, .usage = rhi::TextureUsage::attachment, .label = "target"};
     for (const bool indexed : {false, true}) {
         const Texture target = texture(desc);
-        std::ranges::fill(mapped<std::uint32_t>(counter), 0u);
         run([&](rhi::CommandList& c) {
+            c.fill_buffer(counter, 0, 16, 0);
+            c.barrier(Use::copy_write, Use::compute_write);
             c.bind_pipeline(write);
             c.bind_block(0, params);
             c.dispatch(1);

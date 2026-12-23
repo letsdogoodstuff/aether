@@ -1,7 +1,7 @@
 # GPU tests, split by source file so each holds the shared lock briefly. Every group runs with Metal API validation;
 # the label "shader-validation" selects a second pass that adds GPU-side checks.
 add_executable(rhi_tests ../support/main.cpp gpu.cpp layer.mm
-  conformance_test.cpp resources_test.cpp sync_test.cpp raytracing_test.cpp images_test.cpp bc_test.cpp window_test.cpp chain_test.cpp)
+  conformance_test.cpp resources_test.cpp sync_test.cpp raytracing_test.cpp images_test.cpp bc_test.cpp window_test.cpp chain_test.cpp misuse_test.cpp)
 target_include_directories(rhi_tests PRIVATE ../support)
 target_compile_options(rhi_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 target_compile_definitions(rhi_tests PRIVATE
@@ -15,7 +15,7 @@ target_link_libraries(rhi_tests PRIVATE aether_shader aether_rhi aether_platform
 # Shader validation only logs what it finds and fills in zeros, so the log decides.
 set(shader_validation "MTL_DEBUG_LAYER=1;MTL_SHADER_VALIDATION=1;MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1")
 set(shader_errors "executing [a-z]+ function")
-foreach(group conformance resources sync raytracing images bc window chain)
+foreach(group conformance resources sync raytracing images bc window chain misuse)
   add_test(NAME rhi.${group} COMMAND rhi_tests --source-file=*${group}_test.cpp)
   set_tests_properties(rhi.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
   add_test(NAME rhi.${group}.shader_validation COMMAND rhi_tests --source-file=*${group}_test.cpp)

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <map>
 
 #include "aether/platform/files.h"
 
@@ -13,6 +14,12 @@ struct Context {
     aether::Logger logger;
     aether::shader::Compiler compiler{{.cache_dir = std::filesystem::path(AETHER_TEST_BUILD_DIR) / "shader-cache", .module_dir = {}, .logger = &logger}};
     rhi::Device device = ok(rhi::Device::create({.logger = &logger}));
+    struct Output {
+        rhi::BufferHandle buffer;
+        std::uint64_t size = 0;
+        Buffer copy;
+    };
+    std::map<std::uint32_t, Output> outputs;  // of readback(), by the index of the handle, which is used again
 };
 Context& context() {
     static Context c;
@@ -68,9 +75,21 @@ Buffer upload(std::span<const std::byte> data, std::string label) {
 }
 Buffer gpu_buffer(std::uint64_t size, std::string label) { return ok(device().create_buffer({.size = size, .label = std::move(label)})); }
 Buffer readback(std::uint64_t size, std::string label) {
-    Buffer b = ok(device().create_buffer({.size = size, .memory = rhi::MemoryType::readback, .label = std::move(label)}));
-    std::ranges::fill(ok(device().map(b)), std::byte{0});
+    Buffer b = gpu_buffer(size, std::move(label));
+    run([&](rhi::CommandList& c) { c.fill_buffer(b, 0, (size + 3) / 4 * 4, 0); });
+    context().outputs.insert_or_assign(b.get().index, Context::Output{b.get(), size, {}});
     return b;
+}
+std::span<std::byte> contents(const Buffer& buffer) {
+    const auto it = context().outputs.find(buffer.get().index);
+    if (it == context().outputs.end() || it->second.buffer != buffer.get()) return ok(device().map(buffer));
+    Context::Output& out = it->second;
+    if (!out.copy) out.copy = ok(device().create_buffer({.size = out.size, .memory = rhi::MemoryType::readback, .label = "copy of an output"}));
+    run([&](rhi::CommandList& c) {
+        c.barrier(Use::none, Use::copy_read);
+        c.copy_buffer(buffer, 0, out.copy, 0, out.size);
+    });
+    return ok(device().map(out.copy));
 }
 Texture texture(rhi::TextureDesc desc) { return ok(device().create_texture(desc)); }
 std::uint64_t address(rhi::BufferHandle buffer, std::uint64_t offset) { return ok(device().buffer_descriptor(buffer, offset)).value; }
@@ -90,7 +109,7 @@ aether::Errors rejected(const std::function<void(rhi::CommandList&)>& record) {
 std::vector<std::byte> read_texture(rhi::TextureHandle handle, const rhi::TextureDesc& desc, Use use, std::uint32_t mip, std::uint32_t slice) {
     const std::uint32_t width = std::max(1u, desc.width >> mip), rows = rhi::row_count(desc.format, std::max(1u, desc.height >> mip));
     const std::uint32_t pitch = rhi::copy_row_pitch(desc.format, width), row = rhi::row_bytes(desc.format, width);
-    const Buffer staging = readback(std::uint64_t{pitch} * rows, "texture readback");
+    const Buffer staging = ok(device().create_buffer({.size = std::uint64_t{pitch} * rows, .memory = rhi::MemoryType::readback, .label = "texture readback"}));
     run([&](rhi::CommandList& c) {
         c.barrier(handle, use, Use::copy_read, mip, 1);
         c.copy_texture_to_buffer(handle, mip, slice, staging, 0);

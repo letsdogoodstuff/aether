@@ -69,6 +69,7 @@ enum class Format : std::uint8_t {
 std::string_view to_string(Format format);
 std::uint32_t bytes_per_pixel(Format format);  // 0 for block formats
 inline bool is_depth(Format format) { return format == Format::d32_float; }
+inline bool is_integer(Format format) { return format >= Format::r8_uint && format <= Format::rgba32_uint; }
 inline bool is_block(Format format) { return format >= Format::bc1_unorm && format <= Format::bc7_srgb; }
 // Memory layout of a mip for all formats: `row_count` rows of `row_bytes`, where a row is one of blocks for block
 // formats. Mips smaller than a block still take a whole one.
@@ -83,8 +84,8 @@ std::string_view to_string(MemoryCategory category);
 
 enum class MemoryType : std::uint8_t {
     gpu,       // not mapped
-    upload,    // mapped, written by the CPU and read by the GPU
-    readback,  // mapped, written by the GPU and read by the CPU
+    upload,    // mapped, written by the CPU and read by the GPU, which must not write it
+    readback,  // mapped, written by copy commands and read by the CPU; nothing else can use it (a D3D12 rule)
 };
 
 struct BufferDesc {
@@ -145,8 +146,9 @@ struct SamplerDesc {
     std::string label{};
 };
 
-// How a resource is used: pipeline stage, access and texture layout in one value. Read uses may be combined. They come
-// before all write uses.
+// How a resource is used: pipeline stage, access and texture layout in one value. Read uses may be combined; a texture can
+// only be in one write use, and in no other then. Reads come before all writes. The compute queue knows no vertex, fragment
+// or target uses (a D3D12 rule).
 enum class Use : std::uint32_t {
     none = 0,  // as `before`: contents may be discarded
     indirect_args = 1u << 0,
@@ -202,6 +204,8 @@ struct DepthAttachment {
     float clear = 0;  // reversed depth: 0 is far
     std::uint32_t mip = 0;
     std::uint32_t layer = 0;
+    // The texture is in Use::depth_read, which shaders may share: only tested. Implied if this list brought it there.
+    bool read_only = false;
 };
 struct RenderingDesc {
     std::vector<ColorAttachment> colors{};

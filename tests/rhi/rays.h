@@ -50,7 +50,7 @@ public:
     // `entry` may name a *_alpha kernel, which gets the intersection function.
     Pipeline pipeline(const std::string& entry) const {
         rhi::IntersectionDesc functions;
-        if (entry.ends_with("_alpha")) functions = {.function = "aether_alpha_intersection", .arguments = alpha_, .call_depth = call_depth};
+        if (entry.ends_with("_alpha")) functions = {.function = "aether_alpha_intersection", .arguments = alpha_};
         return compute_pipeline(program_, entry, std::move(functions));
     }
     void dispatch(rhi::CommandList& c, rhi::PipelineHandle pipeline, bool alpha, rhi::AccelHandle tlas, rhi::BufferHandle out, std::uint32_t mask = 0xFF) const {
@@ -71,7 +71,6 @@ public:
     const rhi::ShaderProgram& program() const { return program_; }
 
     std::uint32_t count;
-    std::uint32_t call_depth = rhi::IntersectionDesc{}.call_depth;
 
 private:
     rhi::ShaderProgram program_;
