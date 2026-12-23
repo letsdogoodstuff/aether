@@ -168,8 +168,10 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
 - [ ] A sky that changes (sun in motion, later clouds): the rays read it on the GPU now, without a wait (village by day, 1920x1080,
       radiance, sun moving by 1 degree per second: 18.0 to 17.0 ms per picture, 14.9 with a sun at rest). Next: the sky drawn in parts,
       measured at 15.3 ms, not tested in full yet
-- [ ] The fast reaction to a changed light has one rest period for all lights: a sun that turns all the time, or a lamp that flickers,
-      hides the switch of another lamp. One per light, with a test for both
+- [x] The fast reaction to a changed light has one rest period per light (`unrest.h`, `unrest_test.cpp`): a sun that turns all the time no
+      longer hides the switch of a lamp
+- [ ] `emissive_room`: the region floor_cyan is 18 to 19 % too bright against the path tracer (2026-12-23, before and after the rules of
+      that day). Cause unknown
 - [x] `window.window` failed in debug, and in release 5 to 8 % of the pictures stayed for one and three refreshes in turn: the pacing
       now adds a frame of latency when pictures are done about when they are due (4ac05fa, `window.md`)
 - [ ] The time shown for the GPU leaves out what is prepared before the picture (the sky drawn anew): show it, and count it in benchmarks
