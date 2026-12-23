@@ -54,6 +54,8 @@ struct Manage {
 static_assert(sizeof(Manage) == 144);
 
 constexpr std::uint32_t kSpacing = 16, kRays = 64, kTileSlots = 16;
+// Places per bucket of the cache. With 8, a table that is 55 % full, as in a village, had no room for 1 cell in 70.
+constexpr std::uint32_t kSlots = 16;
 constexpr std::uint32_t kCacheCounters = 80, kListArgs = 8 * 4, kLightArgs = 12 * 4;
 constexpr std::uint32_t kProbeCounters = 16, kProbeArgs = 8 * 4;
 

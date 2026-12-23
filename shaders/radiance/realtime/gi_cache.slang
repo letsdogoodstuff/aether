@@ -24,7 +24,7 @@ module gi_cache;
 import atomic;
 import gi_math;
 
-public static const uint kSlots = 8;          // per bucket; a lookup reads one bucket and nothing else
+public static const uint kSlots = 16;         // per bucket, as in gpu_types.h; a lookup reads one bucket, 64 bytes, and nothing else
 public static const uint kNoCell = ~0u;
 public static const uint kUnlit = 1u << 31;   // on the number of a cell, see `cell_at` in gi.slang
 public static const uint kBaseLevel = 3;      // levels below it exist only inside split cells

@@ -12,7 +12,7 @@ namespace {
 
 struct Point { float4 position, normal; };
 using uint4 = std::array<std::uint32_t, 4>;
-constexpr std::uint32_t kNoCell = ~0u, kValid = 1, kSplit = 2;
+constexpr std::uint32_t kNoCell = ~0u, kValid = 1, kSplit = 2, kSlots = 16;  // as in gi_cache.slang
 enum Counter : std::size_t { full, cells, waiting, chosen, evicted, split };
 
 struct CacheBlock {
@@ -25,7 +25,7 @@ static_assert(sizeof(CacheBlock) == 112);
 
 class Table {
 public:
-    explicit Table(std::uint32_t buckets, std::uint32_t budget = 1024) : cells_(buckets * 8), budget_(budget) {
+    explicit Table(std::uint32_t cells, std::uint32_t budget = 1024) : cells_(cells), budget_(budget) {
         const auto make = [&](std::uint64_t stride, const char* label) { return readback(cells_ * stride, label); };
         tags = make(4, "tags"), keys = make(8, "keys"), touched = make(4, "touched"), updated = make(4, "updated");
         points = make(32, "points"), light = make(8, "light"), waiting_list = make(8, "waiting"), chosen_list = make(4, "chosen"), lots = make(8, "lots");
@@ -63,7 +63,7 @@ public:
 private:
     CacheBlock block() const {
         const auto d = [](const Buffer& b) { return ok(device().buffer_descriptor(b)); };
-        return {d(tags), d(keys), d(touched), d(updated), d(points), d(light), d(counters), d(counters), d(counters), d(lots), {0, 0, 0, 0.125f}, 8, cells_ / 8 - 1, frame};
+        return {d(tags), d(keys), d(touched), d(updated), d(points), d(light), d(counters), d(counters), d(counters), d(lots), {0, 0, 0, 0.125f}, 8, cells_ / kSlots - 1, frame};
     }
     template <class Head, class Tail, class F>
     static void run_block(const rhi::ShaderProgram& program, const std::string& entry, const Head& head, const Tail& tail, F dispatch) {
@@ -96,7 +96,7 @@ std::vector<Point> floor_points(std::uint32_t count, float extent, unsigned seed
 }  // namespace
 
 TEST_CASE("every cell is inserted once, however many threads touch it") {
-    Table table(4096);
+    Table table(32768);
     // 65536 points on a floor of 64 x 64 cells: about 16 threads race for each.
     const auto points = floor_points(1 << 16, 4);
     const auto first = table.over("touch", points);
@@ -125,7 +125,7 @@ TEST_CASE("a crowd of threads that wants the same new cells inserts each once") 
     // Copies fill the bucket, and rays that then find no room bring no light.
     for (const bool together : {false, true}) {  // whether the threads of a group want the same cell
         constexpr std::uint32_t kRounds = 50, kCells = 64, kPoints = 1 << 16;
-        Table table(4096);
+        Table table(32768);
         std::uint32_t refused = 0, strange = 0;
         for (std::uint32_t round = 0; round < kRounds; ++round) {
             std::vector<Point> points(kPoints);
@@ -140,7 +140,7 @@ TEST_CASE("a crowd of threads that wants the same new cells inserts each once") 
         const auto tags = mapped<std::uint32_t>(table.tags);
         std::uint32_t used = 0, copies = 0;
         for (std::size_t i = 0; i < tags.size(); ++i) {
-            const auto bucket = tags.begin() + static_cast<std::ptrdiff_t>(i / 8 * 8), here = tags.begin() + static_cast<std::ptrdiff_t>(i);
+            const auto bucket = tags.begin() + static_cast<std::ptrdiff_t>(i / kSlots * kSlots), here = tags.begin() + static_cast<std::ptrdiff_t>(i);
             if (*here != 0) ++used, copies += std::find(bucket, here, *here) != here;
         }
         MESSAGE((together ? "threads of a group together" : "threads of a group apart"), ": ", kRounds * kCells, " cells took ", used, " places, ", copies, " of them copies; of ", kRounds * kPoints, " points ", refused, " found no room and ", strange, " a cell with another key");
@@ -152,7 +152,7 @@ TEST_CASE("a crowd of threads that wants the same new cells inserts each once") 
 }
 
 TEST_CASE("sides and distances use different cells") {
-    Table table(256);
+    Table table(2048);
     const auto r = table.over("touch", {{{1, 1, 1, 0}, {0, 1, 0, 0}}, {{1, 1, 1, 0}, {0, -1, 0, 0}}, {{1, 1, 1, 0}, {1, 0, 0, 0}}, {{1, 1, 1, 0}, {0, 0.9f, 0.43589f, 0}},
                                         {{20, 0, 0, 0}, {0, 1, 0, 0}}, {{20.4f, 0, 0.4f, 0}, {0, 1, 0, 0}}, {{-1, 1, 1, 0}, {0, 1, 0, 0}}});
     CHECK(r[0][0] != r[1][0]);
@@ -163,7 +163,7 @@ TEST_CASE("sides and distances use different cells") {
 }
 
 TEST_CASE("a full table refuses insertions, counts them and stays intact") {
-    Table table(16);  // 128 cells
+    Table table(128);
     const auto points = floor_points(4096, 4);
     const auto r = table.over("touch", points);
     std::set<std::uint32_t> cells;
@@ -177,7 +177,7 @@ TEST_CASE("a full table refuses insertions, counts them and stays intact") {
 }
 
 TEST_CASE("unused cells are evicted and their room is used again") {
-    Table table(256);
+    Table table(2048);
     const auto keep = floor_points(500, 1, 1), drop = floor_points(500, 1, 2);
     std::vector<Point> away = drop;
     for (Point& p : away) p.position[1] = 1;  // on another floor
@@ -200,7 +200,7 @@ TEST_CASE("unused cells are evicted and their room is used again") {
 }
 
 TEST_CASE("links notice when their cell is gone, whatever took its place") {
-    Table table(4096);
+    Table table(32768);
     std::uint32_t followed = 0, places = 0;
     for (int round = 0; round < 4; ++round) {
         // A floor in another height every time, with nearly as many cells as the table has places.
@@ -230,7 +230,7 @@ TEST_CASE("links notice when their cell is gone, whatever took its place") {
 
 TEST_CASE("the budget is never exceeded and nobody waits longer than necessary") {
     constexpr std::uint32_t budget = 1024;
-    Table table(4096, budget);
+    Table table(32768, budget);
     const auto seen = floor_points(1 << 15, 2.5f);  // 40 x 40 cells
     auto behind = floor_points(1 << 15, 2.5f, 9);
     for (Point& p : behind) p.position[1] = 3;
@@ -266,7 +266,7 @@ TEST_CASE("the budget is never exceeded and nobody waits longer than necessary")
 }
 
 TEST_CASE("every hit of a frame has the same chance to become the cell's sample") {
-    Table table(256);
+    Table table(2048);
     // Sorted from one side of the cell to the other, as rays are that run in the order of the image.
     constexpr std::uint32_t kPoints = 4096, kFrames = 300;
     std::vector<Point> seen(kPoints), other(kPoints);
@@ -299,7 +299,7 @@ TEST_CASE("every hit of a frame has the same chance to become the cell's sample"
 }
 
 TEST_CASE("points in a split cell use smaller cells") {
-    Table table(256);
+    Table table(2048);
     const std::vector<Point> points{{{0.02f, 0, 0.02f, 0}, {0, 1, 0, 0}}, {{0.1f, 0, 0.02f, 0}, {0, 1, 0, 0}}};
     auto r = table.over("touch", points);
     CHECK(r[0][0] == r[1][0]);

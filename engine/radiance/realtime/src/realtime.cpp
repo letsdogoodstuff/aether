@@ -187,7 +187,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     gpu::Gi& g = s.block;
     g.scene = *scene;
     g.cache = {s.buffer("tags"), s.buffer("keys"), s.buffer("touched"), s.buffer("updated"), s.buffer("points"), s.buffer("light"), s.buffer("counters"), s.buffer("cells"), s.buffer("links"), s.buffer("lots"),
-               {in.view.eye.x, in.view.eye.y, in.view.eye.z, set.cell_size}, set.level_distance, set.cache_cells / 8 - 1, s.frame, 0};
+               {in.view.eye.x, in.view.eye.y, in.view.eye.z, set.cell_size}, set.level_distance, set.cache_cells / gpu::kSlots - 1, s.frame, 0};
     const auto four = [](Vec3 v, float w) { return gpu::float4{v.x, v.y, v.z, w}; };
     g.view = {in.view.clip_from_world, in.view.previous_clip_from_world, four(in.view.eye, 0), four(in.view.forward, in.view.near_plane),
               four(in.view.right, in.view.far_plane), four(in.view.up, 0), {s.desc.width, s.desc.height}, in.view.jitter};
