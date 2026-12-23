@@ -19,6 +19,7 @@ struct BridgeOptions {
     std::filesystem::path socket;      // empty: the per-user default
     std::filesystem::path project = ".";
     std::filesystem::path executable;  // `aether`, to start an engine; empty: never start one
+    bool empty = false;                // an engine started here opens no default scene
     std::string session;               // empty: derived from the client's name
     std::vector<std::string> scopes;   // empty: everything
     std::chrono::milliseconds call_timeout{120'000};

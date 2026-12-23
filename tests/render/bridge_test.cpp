@@ -12,7 +12,7 @@ namespace {
 
 struct Session {
     TempDir dir;
-    Process bridge{{AETHER_EXE, "mcp", "--socket", (dir.path / "s").string(), "--project", dir.path.string(), "--session", "eye"}};
+    Process bridge{{AETHER_EXE, "mcp", "--empty", "--socket", (dir.path / "s").string(), "--project", dir.path.string(), "--session", "eye"}};
     int next = 1;
     std::vector<int> answered;
 

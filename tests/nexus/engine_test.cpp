@@ -466,6 +466,41 @@ TEST_CASE("a new scene is empty, or has a floor, a sun and a camera as they come
     CHECK(str(call("scene.new", R"({"content":"other"})"), "error.path") == "content");
 }
 
+TEST_CASE("a project without scenes opens the default scene, any other stays as it is") {
+    TempDir dir;
+    {
+        Engine engine({.project = dir.path});
+        Caller call{engine};
+        engine.enable_recovery();
+        engine.open_default_scene();
+        CHECK(engine.authored().size() == 3);
+        CHECK_FALSE(at(call("status"), "result.scene.dirty").as_bool().value());
+        // Creating what is there says what to do instead.
+        const Json reply = call("entity.create", R"({"path":"/sun","set":{"DirectionalLight":{}}})");
+        CHECK(str(reply, "error.path") == "path");
+        CHECK(str(reply, "error.hint").contains("entity.set"));
+        CHECK(str(reply, "error.hint").contains("--empty"));
+        REQUIRE_OK(call("entity.create", R"({"path":"/house"})"));
+        CHECK_FALSE(str(call("entity.create", R"({"path":"/house"})"), "error.hint").contains("--empty"));
+        engine.shutdown();  // keeps the unsaved work
+    }
+    {
+        Engine engine({.project = dir.path});
+        engine.enable_recovery();
+        CHECK(engine.authored().size() == 4);
+        engine.open_default_scene();
+        CHECK(engine.authored().size() == 4);
+        Caller call{engine};
+        REQUIRE_OK(call("scene.new", R"({"discard":true})"));
+        REQUIRE_OK(call("scene.save", R"({"path":"levels/first"})"));
+        engine.shutdown();
+    }
+    Engine engine({.project = dir.path});
+    engine.enable_recovery();
+    engine.open_default_scene();
+    CHECK(engine.authored().size() == 0);  // there is a scene to load
+}
+
 TEST_CASE("the entity limit is reported before any work, and echoes stay small") {
     Engine engine({.max_entities = 10});
     Caller call{engine};

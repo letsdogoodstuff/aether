@@ -85,7 +85,7 @@ Error duplicate_path(std::string path, const std::string& name, EntityId other) 
             .message = std::format("a sibling is already named '{}'", name.substr(0, 255)),
             .path = std::move(path),
             .got = summarize(Json(name)),
-            .hint = other ? "It is " + to_string(other) : "Names must be unique among siblings"};
+            .hint = other ? "It is " + to_string(other) + ". Change that one with entity.set or entity.patch, or choose another name" : "Names must be unique among siblings"};
 }
 
 Error too_deep(std::string path) {

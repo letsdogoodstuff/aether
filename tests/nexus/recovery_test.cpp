@@ -253,10 +253,14 @@ namespace {
 struct Running {
     fs::path socket;
     Process process;
-    Running(const TempDir& dir, const std::string& name = "s")
-        : socket(dir.path / name),
-          process({AETHER_EXE, "run", "--headless", "--project", dir.path.string(), "--socket", socket.string()}) {
+    Running(const TempDir& dir, const std::string& name = "s", const std::vector<std::string>& options = {"--empty"})
+        : socket(dir.path / name), process(words(dir, options)) {
         for (int i = 0; i < 6000 && !Client::connect(socket); ++i) std::this_thread::sleep_for(10ms);
+    }
+    std::vector<std::string> words(const TempDir& dir, const std::vector<std::string>& options) const {
+        std::vector<std::string> out{AETHER_EXE, "run", "--headless", "--project", dir.path.string(), "--socket", socket.string()};
+        out.insert(out.end(), options.begin(), options.end());
+        return out;
     }
     void stop(int signal) {
         ::kill(process.pid, signal);
@@ -386,10 +390,17 @@ TEST_CASE("kill -9 during continuous edits, seed 2") { kill_during_edits(2); }
 TEST_CASE("kill -9 during continuous edits, seed 3") { kill_during_edits(3); }
 TEST_CASE("kill -9 during continuous edits, seed 4") { kill_during_edits(4); }
 
+TEST_CASE("aether run opens the default scene in a new project, unless told to start empty") {
+    TempDir fresh, bare;
+    Running furnished(fresh, "s", {}), empty(bare);
+    CHECK(entities(Rpc(furnished.socket)("status")) == 3);
+    CHECK(entities(Rpc(empty.socket)("status")) == 0);
+}
+
 TEST_CASE("an MCP client is told in words that the engine restarted") {
     TempDir dir;
     const std::string socket = (dir.path / "s").string();
-    Process bridge({AETHER_EXE, "mcp", "--socket", socket, "--project", dir.path.string()});
+    Process bridge({AETHER_EXE, "mcp", "--empty", "--socket", socket, "--project", dir.path.string()});
     const std::string meta =
         R"("_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}})";
     int id = 0;

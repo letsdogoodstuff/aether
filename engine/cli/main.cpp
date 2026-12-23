@@ -35,12 +35,13 @@ namespace fs = std::filesystem;
 
 constexpr const char* kUsage =
     "usage:\n"
-    "  aether run [--headless] [--project DIR] [--scene FILE] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
+    "  aether run [--headless] [--project DIR] [--scene FILE | --empty] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
     "             [--size WIDTHxHEIGHT] [--display N] [--max-fps N] [--no-even-pace] [--fullscreen] [--no-focus]\n"
     "  aether call <command> [json | -] [--socket PATH] [--session NAME] [--scope S]...\n"
     "                                   [--dry-run] [--txn ID] [--timeout-ms N] [--project DIR]\n"
     "  aether describe [command | component] [--json]\n"
-    "  aether mcp [--project DIR] [--socket PATH] [--session NAME] [--scope S]... [--no-autostart]\n";
+    "  aether mcp [--project DIR] [--socket PATH] [--session NAME] [--scope S]... [--no-autostart] [--empty]\n"
+    "  A project without scenes starts with a floor, a sun and a camera, or with --empty without them.\n";
 
 int usage(const std::string& problem) {
     std::fprintf(stderr, "aether: %s\n%s", problem.c_str(), kUsage);
@@ -56,7 +57,7 @@ struct Options {
     std::string session, txn;
     std::vector<std::string> scopes;
     bool project_given = false;
-    bool headless = false, dry_run = false, json = false, autostart = true, discard_recovery = false;
+    bool headless = false, dry_run = false, json = false, autostart = true, discard_recovery = false, empty = false;
     long txn_timeout = 0, timeout_ms = 0;
 };
 
@@ -86,6 +87,7 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
         else if (arg == "--dry-run") out.dry_run = true;
         else if (arg == "--json") out.json = true;
         else if (arg == "--discard-recovery") out.discard_recovery = true;
+        else if (arg == "--empty") out.empty = true;
         else if (arg == "--no-autostart") out.autostart = false;
         else if (arg == "--fullscreen") out.fullscreen = true;
         else if (arg == "--no-focus") out.focus = false;
@@ -162,6 +164,7 @@ int run(const Options& options) {
 #else
     if (!options.headless) return usage("this build has no window; use --headless");
 #endif
+    if (options.empty && !options.scene.empty()) return usage("--scene and --empty exclude each other");
     std::error_code error;
     if (!fs::is_directory(options.project, error)) return usage("--project must be a directory");
     nexus::EngineOptions engine_options;
@@ -196,6 +199,8 @@ int run(const Options& options) {
                            "or add --discard-recovery to drop them.\n", stderr);
             return 1;
         }
+    } else if (!options.empty) {
+        engine.open_default_scene();
     }
     g_server = server->get();
     ::signal(SIGPIPE, SIG_IGN);
@@ -333,6 +338,7 @@ int bridge_mode(const Options& options, const char* argv0) {
     if (options.autostart) bridge.executable = self(argv0);
     bridge.session = options.session;
     bridge.scopes = options.scopes;
+    bridge.empty = options.empty;
     return mcp::run_bridge(std::move(bridge), STDIN_FILENO, STDOUT_FILENO);
 }
 

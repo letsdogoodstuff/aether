@@ -40,6 +40,8 @@ constexpr int kUnsupportedVersion = -32022;
 constexpr const char* kInstructions =
     "Aether is a game engine; these tools build and inspect a 3D scene in a running headless engine. Start with "
     "aether_status, then aether_apply to create many things at once and aether_query to read them back. "
+    "Look at what exists before you create: a new project already has a floor (/floor), a sun that also makes the sky "
+    "(/sun) and a camera (/camera), so patch those. "
     "aether_describe lists commands, components, fields and units. Changes are kept in memory until "
     "scene.save (via aether_command). aether_capture shows what the scene looks like: use it after changes.";
 
@@ -367,6 +369,7 @@ private:
         std::vector<std::string> words{options_.executable.string(), "run",     "--headless",
                                        "--socket",                   options_.socket.string(),
                                        "--project",                  options_.project.string()};
+        if (options_.empty) words.emplace_back("--empty");
         std::vector<char*> argv;
         for (std::string& word : words) argv.push_back(word.data());
         argv.push_back(nullptr);

@@ -66,6 +66,9 @@ public:
     // enable_recovery does it too, and an engine refused there cannot save.
     Result<void> claim_project(const std::filesystem::path& socket);
     void enable_recovery(bool discard = false);
+    // After enable_recovery, for a project without any scene file and without recovered work: opens what scene.new makes
+    // with content "default". Does nothing for other projects.
+    void open_default_scene();
     // A clean exit: writes unsaved changes out, or removes the recovery file when there are none.
     // Destroying an engine without this looks like a crash to the next one.
     void shutdown();

@@ -165,7 +165,7 @@ class Client:
         self.n = 0
         # An engine of its own: one that still runs for the project may be of an older build.
         self.folder = tempfile.TemporaryDirectory()
-        self.p = subprocess.Popen([binary, "mcp", "--project", project, "--socket", os.path.join(self.folder.name, "s")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.p = subprocess.Popen([binary, "mcp", "--empty", "--project", project, "--socket", os.path.join(self.folder.name, "s")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "benchmarks", "version": "1"}})
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         self.engine = self.command("status")[0]["pid"]

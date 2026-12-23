@@ -367,7 +367,7 @@ TEST_CASE("t5: a retry under the same request key is answered, not repeated") {
 TEST_CASE("t5: a stalled engine neither hangs the bridge nor invites a second copy") {
     TempDir dir;
     const fs::path socket = dir.path / "s";
-    Process engine({AETHER_EXE, "run", "--headless", "--project", dir.path.string(), "--socket", socket.string()});
+    Process engine({AETHER_EXE, "run", "--headless", "--empty", "--project", dir.path.string(), "--socket", socket.string()});
     for (int i = 0; i < 1000 && !Client::connect(socket); ++i) std::this_thread::sleep_for(10ms);
 
     int to[2], from[2];
@@ -503,7 +503,7 @@ TEST_CASE("one engine holds a project, whatever leads to it, and a killed one do
     const fs::path alias = links.path / "alias";
     fs::create_directory_symlink(dir.path, alias);
     const auto run = [&](const fs::path& project, const std::string& socket) {
-        return std::vector<std::string>{AETHER_EXE, "run", "--headless", "--project", project.string(),
+        return std::vector<std::string>{AETHER_EXE, "run", "--headless", "--empty", "--project", project.string(),
                                         "--socket", (links.path / socket).string()};
     };
     const auto listening = [&](const std::string& socket) {
@@ -528,7 +528,7 @@ TEST_CASE("one engine holds a project, whatever leads to it, and a killed one do
     CHECK(holder->socket == (links.path / "one").string());
     {
         // A bridge pointed elsewhere says who has it, and does not wait out its start timeout.
-        Process bridge({AETHER_EXE, "mcp", "--project", alias.string(), "--socket", (links.path / "two").string()});
+        Process bridge({AETHER_EXE, "mcp", "--empty", "--project", alias.string(), "--socket", (links.path / "two").string()});
         const Json r = bridge.exchange(
             R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aether_status","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}})");
         CHECK(at(r, "result.isError").as_bool() == true);

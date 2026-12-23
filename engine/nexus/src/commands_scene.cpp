@@ -288,6 +288,9 @@ std::optional<EntityId> do_create(Batch& batch, const Json& args, const std::str
         for (Error& e : id.error()) {
             if (e.code == ErrorCode::limit_exceeded) e.path = at;
             else e.path = join_path(at, args.find("path") ? "path" : "set." + e.path);
+            const std::string given = text_of(args, "path");
+            if (e.path.ends_with("path") && !parent && (given == "/sun" || given == "/floor" || given == "/camera"))
+                e.hint += ". New projects start with /sun, /floor and /camera; the option --empty of aether run and aether mcp, or scene.new, starts without";
         }
         batch.add_from(std::move(id.error()), "");
         return std::nullopt;

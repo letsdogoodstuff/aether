@@ -491,6 +491,27 @@ void Engine::Impl::enable_recovery(bool discard) {
     logger.log(LogLevel::warn, "recovery", std::format("restored {} entities with unsaved changes", authored.size()));
 }
 
+namespace {
+// Looks everywhere but in hidden folders. A project too large to search is not a new one.
+bool has_scene_file(const std::filesystem::path& project) {
+    std::error_code error;
+    std::filesystem::recursive_directory_iterator at(project, std::filesystem::directory_options::skip_permission_denied, error), end;
+    for (int seen = 0; !error && at != end; at.increment(error)) {
+        if (++seen > 20'000 || at->path().extension() == ".scene") return true;
+        if (at->path().filename().string().starts_with('.')) at.disable_recursion_pending();
+    }
+    return static_cast<bool>(error);
+}
+}  // namespace
+
+void Engine::open_default_scene() {
+    Impl& e = *impl_;
+    if (e.authored.size() != 0 || e.dirty() || e.restored_at_start || !e.recovery_problem.empty() || has_scene_file(e.options.project)) return;
+    const Json reply = handle(0, Json(Json::Object{{"id", 0}, {"cmd", "scene.new"}, {"args", Json(Json::Object{{"content", "default"}})}}));
+    const Json* const ok = reply.find("ok");
+    if (ok && ok->as_bool().value_or(false)) e.logger.log(LogLevel::info, "scene", "a new project: opened the default scene with /floor, /sun and /camera; --empty starts without them");
+}
+
 RecoveryImage Engine::Impl::capture() {
     const auto begin = Clock::now();
     RecoveryImage image{.snapshot = authored.snapshot(), .next_id = authored.next_id(), .revision = revision(),

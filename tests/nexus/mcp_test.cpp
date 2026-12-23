@@ -49,7 +49,7 @@ std::string mismatch(const Json& expected, const Json& actual, const std::string
 }
 
 std::vector<std::string> bridge_words(const TempDir& dir) {
-    return {AETHER_EXE, "mcp", "--socket", (dir.path / "s").string(), "--project", dir.path.string(),
+    return {AETHER_EXE, "mcp", "--empty", "--socket", (dir.path / "s").string(), "--project", dir.path.string(),
             "--session", "builder"};
 }
 
