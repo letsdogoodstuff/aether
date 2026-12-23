@@ -14,6 +14,15 @@ using float4 = std::array<float, 4>;
 using uint2 = std::array<std::uint32_t, 2>;
 using float2 = std::array<float, 2>;
 
+// Whether every member gets a value when a T is made. One that gets none holds what happened to be in memory, so blocks that are
+// compared to find out whether anything changed would seem to change. Reading such a member is no constant expression.
+template <class T>
+consteval bool starts_defined() {
+    T made;
+    const T copy = made;
+    return sizeof(copy) != 0;
+}
+
 struct Frame {
     Mat4 clip_from_world, clip_from_world_still, previous_clip_from_world;
     float4 eye, forward, right, up;
@@ -54,12 +63,12 @@ struct ShadowView {
 static_assert(sizeof(ShadowView) == 112);
 
 struct Sky {
-    float4 sun, disk, light, scale;
+    float4 sun{}, disk{}, light{}, scale{};
     std::uint32_t kind = 0;
     float stored = 1;
     uint2 pad{};
 };
-static_assert(sizeof(Sky) == 80);
+static_assert(sizeof(Sky) == 80 && starts_defined<Sky>());
 
 struct Air {
     float4 fog{0, 1, 0, 0}, fog_color{}, sun{};
