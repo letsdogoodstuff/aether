@@ -1,0 +1,190 @@
+#pragma once
+
+// The parameter block of each shader file, checked against its reflection when it is loaded.
+
+#include <string_view>
+
+#include "aether/rhi/device.h"
+#include "gpu_types.h"
+
+namespace aether::render::blocks {
+
+using rhi::Descriptor;
+#define F(member) AETHER_HOST_FIELD(Self, member)
+
+struct BrdfTable {
+    Descriptor target{};
+    using Self = BrdfTable;
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(target)}); }
+};
+
+struct SkyTables {
+    gpu::float4 sun{};
+    Descriptor transmittance{}, scattering{}, clamped{}, target{};
+    using Self = SkyTables;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(sun), F(transmittance), F(scattering), F(clamped), F(target)});
+    }
+};
+
+struct SkyLight {
+    gpu::Sky sky{};
+    Descriptor panorama{}, clamped{}, state{}, map{};  // blocks end at a multiple of 16 bytes
+    using Self = SkyLight;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(sky), F(panorama), F(clamped), F(state), F(map)});
+    }
+};
+
+struct GBuffer {
+    gpu::Frame frame{};
+    Descriptor instances{}, visible{}, materials{}, positions{}, attributes{};
+    std::uint64_t end_padding = 0;
+    using Self = GBuffer;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(instances), F(visible), F(materials), F(positions), F(attributes)});
+    }
+};
+
+struct DirectInputs {
+    gpu::Frame frame{};
+    Descriptor lights{}, depth{}, normal{}, albedo{}, surface{}, brdf_table{}, clamped{}, target{};
+};
+struct DirectRays {
+    radiance::RtSceneView scene{};
+    DirectInputs inputs{};
+    using Self = DirectRays;
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(scene), F(inputs)}); }
+};
+struct RtSky {
+    gpu::Sky sky{};
+    Descriptor state{}, panorama{}, clamped{}, target{};
+    gpu::uint2 size{}, pad{};
+    using Self = RtSky;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(sky), F(state), F(panorama), F(clamped), F(target), F(size), F(pad)});
+    }
+};
+
+struct DirectMaps {
+    DirectInputs inputs{};
+    Descriptor views{}, sun_maps{}, local_maps{}, compare{};
+    std::uint32_t sun_views = 0, enabled = 1;
+    std::uint64_t end_padding = 0;
+    using Self = DirectMaps;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(inputs), F(views), F(sun_maps), F(local_maps), F(compare), F(sun_views), F(enabled)});
+    }
+};
+struct ShadowMap {
+    gpu::ShadowView view{};
+    Descriptor instances{}, visible{}, positions{};
+    std::uint64_t end_padding = 0;
+    using Self = ShadowMap;
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(view), F(instances), F(visible), F(positions)}); }
+};
+
+struct Occlusion {
+    gpu::Frame frame{};
+    float radius = 1;
+    std::uint32_t enabled = 1;
+    gpu::uint2 pad{};
+    Descriptor depth{}, normal{}, raw{}, target{};
+    using Self = Occlusion;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(radius), F(enabled), F(pad), F(depth), F(normal), F(raw), F(target)});
+    }
+};
+
+struct Ambient {
+    gpu::Frame frame{};
+    gpu::Sky sky{};
+    Descriptor state{}, panorama{}, map{}, depth{}, normal{}, albedo{}, surface{}, occlusion{}, brdf_table{}, clamped{}, target{};
+    std::uint64_t end_padding = 0;
+    using Self = Ambient;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(state), F(panorama), F(map), F(depth), F(normal), F(albedo), F(surface),
+                                                  F(occlusion), F(brdf_table), F(clamped), F(target)});
+    }
+};
+
+struct Bounced {
+    gpu::Frame frame{};
+    gpu::Sky sky{};
+    Descriptor state{}, panorama{}, map{}, depth{}, normal{}, albedo{}, surface{}, gathered{}, brdf_table{}, clamped{}, target{};
+    std::uint64_t end_padding = 0;
+    using Self = Bounced;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(state), F(panorama), F(map), F(depth), F(normal), F(albedo), F(surface),
+                                                  F(gathered), F(brdf_table), F(clamped), F(target)});
+    }
+};
+
+struct Combine {
+    gpu::Frame frame{};
+    gpu::Sky sky{};
+    Descriptor state{}, panorama{}, clamped{}, depth{}, direct{}, indirect{}, emissive{}, motion{}, sum{};
+    std::uint32_t average = 1, pad = 0;
+    using Self = Combine;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(state), F(panorama), F(clamped), F(depth), F(direct), F(indirect), F(emissive),
+                                                  F(motion), F(sum), F(average), F(pad)});
+    }
+};
+
+struct Temporal {
+    gpu::Frame frame{};
+    std::uint32_t has_history = 0, still = 0;
+    float rescale = 1;
+    std::uint32_t pad = 0;
+    Descriptor current{}, depth{}, motion{}, surface{}, history{}, clamped{}, target{};
+    std::uint64_t end_padding = 0;
+    using Self = Temporal;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(has_history), F(still), F(rescale), F(pad), F(current), F(depth), F(motion), F(surface), F(history), F(clamped), F(target)});
+    }
+};
+
+struct Present {
+    Descriptor picture{};
+    gpu::uint2 size{};
+    using Self = Present;
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(picture), F(size)}); }
+};
+
+struct Display {
+    gpu::uint2 size{};
+    float to_nits = 1, gain = 1;
+    std::uint32_t curve = 0;
+    std::uint32_t pad0 = 0, pad1 = 0, pad2 = 0;
+    Descriptor source{}, albedo{}, depth{}, target{};
+    using Self = Display;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(size), F(to_nits), F(gain), F(curve), F(pad0), F(pad1), F(pad2), F(source), F(albedo), F(depth), F(target)});
+    }
+};
+
+struct Inspect {
+    gpu::Frame frame{};
+    std::uint32_t kind = 0, pad0 = 0, pad1 = 0, pad2 = 0;
+    Descriptor depth{}, normal{}, albedo{}, surface{}, emissive{}, motion{}, direct{}, indirect{}, target{};
+    std::uint64_t end_padding = 0;
+    using Self = Inspect;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(kind), F(pad0), F(pad1), F(pad2), F(depth), F(normal), F(albedo), F(surface), F(emissive), F(motion), F(direct),
+                                                  F(indirect), F(target)});
+    }
+};
+
+#undef F
+
+template <class Block>
+Result<void> check(const rhi::ShaderProgram& program, std::string_view name = "params") {
+    const rhi::ShaderBinding* binding = program.binding(name);
+    if (binding == nullptr) return fail(ErrorCode::internal, "shader " + program.name + " has no block " + std::string(name));
+    auto ok = Block::check(*binding);
+    if (!ok) ok.error().front().message = "shader " + program.name + ": " + ok.error().front().message;
+    return ok;
+}
+
+}  // namespace aether::render::blocks

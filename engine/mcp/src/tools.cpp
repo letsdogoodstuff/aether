@@ -214,8 +214,10 @@ Json tool_list() {
             "no camera. Examples: {\"camera\":\"/cam\"}; {\"view\":{\"frame\":\"/room/table\"}}; {\"view\":"
             "{\"position\":[4,2,6],\"look_at\":[0,1,0]},\"exposure\":\"auto\"}. Look at the warnings and at "
             "exposure: a night scene needs a lower Camera.exposure_ev100 or exposure=\"auto\". To find faults ask for "
-            "other buffers, such as normal, albedo, direct or shadow, and compare their statistics. Indirect light is "
-            "only a sky ambient term so far, not global illumination, so closed rooms have black shadows.",
+            "other buffers, such as normal, albedo, direct or indirect, and compare their statistics. "
+            "settings {\"mode\":\"radiance\"} adds diffuse global illumination: light that bounces, and light from "
+            "emissive surfaces. The default mode, fast, has only a sky ambient term, so closed rooms have black "
+            "shadows and emissive surfaces light nothing. In both modes mirrors and metal reflect only the sky so far.",
             from_command("capture", true), true));
     }
 

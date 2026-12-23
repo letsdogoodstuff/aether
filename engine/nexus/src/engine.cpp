@@ -851,6 +851,9 @@ void Engine::advance(Clock::time_point now) {
         w.logger.log(LogLevel::warn, "txn", "expired and rolled back: " + entry.first);
         return true;
     });
+#ifdef AETHER_RENDER
+    w.publish_live();
+#endif
 }
 
 std::optional<Clock::time_point> Engine::next_wakeup() const {
@@ -862,6 +865,9 @@ std::optional<Clock::time_point> Engine::next_wakeup() const {
     for (const auto& [id, txn] : impl_->transactions) consider(txn->last_used + impl_->options.txn_timeout);
     // While a write is in progress an overdue capture must not spin the loop.
     if (impl_->capture_due) consider(std::max(*impl_->capture_due, Clock::now() + std::chrono::milliseconds(20)));
+#ifdef AETHER_RENDER
+    if (impl_->live_outdated()) consider(Clock::now());
+#endif
     return out;
 }
 

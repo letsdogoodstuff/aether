@@ -1,0 +1,96 @@
+// Earth's atmosphere: Rayleigh and Mie scattering and ozone, with the profiles of Bruneton and Neyret (2008, 2017) and
+// the multiple-scattering approximation of Hillaire (EGSR 2020). Lengths are kilometres.
+//
+// The papers' coefficients are for 680, 550 and 440 nm. These are for linear Rec. 709 instead: the spectra weighted by
+// sunlight and the colour matching functions, relative to sunlight. tests/render/sky_reference.py derives them and
+// compares the result with a spectral calculation: 3 % at most in any channel, for a sun from 20 to 60 degrees.
+module atmosphere;
+import common;
+
+public static const float kGround = 6360, kTop = 6460;
+// The sky is that seen from 100 m up. On a perfectly flat ground the horizon would be only 5 km away and quite sharp;
+// real land, with hills and trees, is seen as far as here, and fades into the haze.
+public static const float kEyeHeight = 0.1;
+public static const float3 kGroundAlbedo = float3(0.20, 0.18, 0.14);  // dry grass and soil
+static const float3 kRayleigh = float3(7.182e-3, 13.736e-3, 32.225e-3);
+// Haze with an optical depth of 0.07 at 550 nm, falling with wavelength to the power 1.3. With it, the light of the sky
+// relative to that of the sun on level ground is that of the IES clear sky: 0.160, 0.177 and 0.224 with the sun at 90,
+// 60 and 40 degrees, where IES has 0.158, 0.176 and 0.224. Clean air alone would give a third less.
+static const float3 kMieExtinction = 0.07 / 1.2 * float3(0.821, 1.010, 1.330);
+static const float kMieAlbedo = 0.92, kMieG = 0.76;
+static const float3 kOzone = float3(2.488e-3, 1.794e-3, 0);
+
+public struct Medium { public float3 rayleigh; public float3 mie; public float3 extinction; }
+public Medium medium(float height)
+{
+    height = max(height, 0);
+    float r = exp(-height / 8), m = exp(-height / 1.2), o = max(0, 1 - abs(height - 25) / 15);
+    Medium x;
+    x.rayleigh = kRayleigh * r;
+    x.mie = kMieAlbedo * kMieExtinction * m;
+    x.extinction = x.rayleigh + kMieExtinction * m + kOzone * o;
+    return x;
+}
+public float rayleigh_phase(float c) { return 3 / (16 * kPi) * (1 + c * c); }
+public float mie_phase(float c)
+{
+    float g = kMieG, g2 = g * g;
+    return 3 / (8 * kPi) * (1 - g2) * (1 + c * c) / ((2 + g2) * pow(max(1 + g2 - 2 * g * c, 1e-4), 1.5));
+}
+
+// Distance from a point at radius r to a sphere, along a direction with cosine mu to the vertical; negative: no hit.
+public float to_top(float r, float mu) { return -r * mu + sqrt(max(0, r * r * (mu * mu - 1) + kTop * kTop)); }
+public float to_ground(float r, float mu)
+{
+    float d = r * r * (mu * mu - 1) + kGround * kGround;
+    return mu < 0 && d >= 0 ? max(0, -r * mu - sqrt(d)) : -1;
+}
+
+// Transmittance to space, tabulated by horizon distance (Bruneton).
+public float2 transmittance_uv(float r, float mu)
+{
+    float h = sqrt(kTop * kTop - kGround * kGround), rho = sqrt(max(0, r * r - kGround * kGround));
+    float near = kTop - r, far = rho + h;
+    return float2(saturate((to_top(r, mu) - near) / max(far - near, 1e-6)), saturate(rho / h));
+}
+public void transmittance_point(float2 uv, out float r, out float mu)
+{
+    float h = sqrt(kTop * kTop - kGround * kGround), rho = h * uv.y;
+    r = sqrt(rho * rho + kGround * kGround);
+    float near = kTop - r, far = rho + h, d = near + uv.x * (far - near);
+    mu = d <= 0 ? 1 : clamp((h * h - rho * rho - d * d) / (2 * r * d), -1, 1);
+}
+public float2 texel_uv(float2 uv, float2 size) { return (uv * (size - 1) + 0.5) / size; }
+
+public static const float2 kTransmittanceSize = float2(256, 64);
+// Multiple scattering, by the sun's cosine, finer near the horizon, and height. It falls a millionfold in twilight, so its
+// fourth root is stored: half floats hold that, and it is straighter between the samples.
+public static const float2 kScatteringSize = float2(64, 32);
+public float2 scattering_uv(float mu, float height) { return float2(0.5 + 0.5 * sign(mu) * sqrt(abs(mu)), saturate(height / (kTop - kGround))); }
+public float3 scattering_at(Texture2D<float4> table, SamplerState clamped, float mu, float height)
+{
+    float3 root = table.SampleLevel(clamped, texel_uv(scattering_uv(mu, height), kScatteringSize), 0).rgb;
+    return root * root * root * root;
+}
+public float3 sun_transmittance(Texture2D<float4> table, SamplerState clamped, float r, float mu)
+{
+    if (to_ground(r, mu) >= 0) return 0;
+    return table.SampleLevel(clamped, texel_uv(transmittance_uv(r, mu), kTransmittanceSize), 0).rgb;
+}
+
+// The panorama of the sky: x is the angle from the sun's azimuth, y the elevation, finer near the horizon.
+public static const float2 kPanoramaSize = float2(256, 512);
+public float2 panorama_uv(float3 direction, float3 sun)
+{
+    float2 d = direction.xz, s = sun.xz;
+    float dl = length(d), sl = length(s);
+    float c = dl > 1e-6 && sl > 1e-6 ? clamp(dot(d, s) / (dl * sl), -1, 1) : 1;
+    float e = asin(clamp(direction.y, -1, 1)) / (kPi / 2);
+    return float2(acos(c) / kPi, 0.5 + 0.5 * sign(e) * sqrt(abs(e)));
+}
+public void panorama_direction(float2 uv, out float azimuth, out float elevation)
+{
+    azimuth = uv.x * kPi;
+    float t = uv.y * 2 - 1;
+    elevation = sign(t) * t * t * (kPi / 2);
+}

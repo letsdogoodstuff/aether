@@ -1,0 +1,164 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "aether/core/error.h"
+#include "aether/render/render_scene.h"
+#include "aether/rhi/device.h"
+
+namespace aether::render {
+
+// What a capture can show. Numbers are those of shaders/inspect.slang.
+enum class Buffer : std::uint8_t {
+    final,      // tone mapped, sRGB, 8 bits
+    hdr,        // nits, linear Rec. 709
+    depth,      // metres along the viewing direction, 0 where nothing is
+    normal,     // world space
+    albedo, roughness, metallic,
+    emissive,   // nits
+    motion,     // offset to the previous position in pixels, y down
+    direct,     // nits
+    indirect,   // nits. In fast mode this is sky ambient, not global illumination
+    shadow,     // visibility of the brightest directional light
+    occlusion,  // ambient occlusion, 1 is open
+    count,
+};
+std::string_view to_string(Buffer buffer);
+std::optional<Buffer> parse_buffer(std::string_view name);
+
+// `automatic` traces rays where the GPU can, which is exact, and else uses shadow maps.
+enum class Shadows : std::uint8_t { automatic, off, maps, rays };
+std::string_view to_string(Shadows shadows);
+enum class ToneCurve : std::uint8_t { linear, filmic };
+std::string_view to_string(ToneCurve curve);
+
+// `fast`: direct light and sky ambient, without global illumination. `radiance`: diffuse global illumination by traced rays;
+// smooth surfaces still reflect only the sky.
+enum class Mode : std::uint8_t { fast, radiance };
+std::string_view to_string(Mode mode);
+
+struct Settings {
+    Mode mode = Mode::fast;
+    Shadows shadows = Shadows::automatic;
+    bool ambient_occlusion = true;  // these two only in fast mode; radiance finds what is dark by itself
+    float occlusion_radius = 1.0f;  // metres
+    ToneCurve tone_curve = ToneCurve::filmic;
+    float exposure_compensation = 0;  // stops, added to manual and automatic exposure
+    friend bool operator==(const Settings&, const Settings&) = default;
+};
+
+struct Image {
+    Buffer buffer{};
+    std::uint32_t width = 0, height = 0;
+    std::uint32_t channels = 0;            // 1 to 4
+    std::vector<std::uint8_t> bytes{};     // final: RGBA
+    std::vector<float> values{};           // all others, `channels` per pixel
+};
+
+struct PassTime {
+    std::string name;
+    double ms = 0;            // median over the frames that were measured
+    bool every_frame = true;  // false: done once, because the scene, its sky or the camera changed
+};
+
+struct RenderRequest {
+    std::shared_ptr<const RenderScene> scene;
+    RenderCamera camera;
+    std::uint32_t width = 1280, height = 720;
+    std::uint32_t frames = 1;  // averaged, each with other samples
+    // Radiance mode: drawn first and not averaged, while light spreads from bounce to bounce. In closed rooms of albedo
+    // 0.5 and 0.8, 32 left it 3 % and 64 left it 1 % short of the final brightness (radiance_test.cpp measures it).
+    std::uint32_t frames_before = 64;
+    std::optional<float> ev100{};  // empty: measured from the image
+    Settings settings{};
+    std::vector<Buffer> buffers{Buffer::final};
+    std::function<Result<void>()> checkpoint{};  // asked between frames; a failure ends the work
+};
+
+struct RenderResult {
+    std::vector<Image> images;  // in the order requested
+    std::uint32_t frames = 0;
+    std::uint32_t frames_before = 0;       // radiance: drawn first and not averaged, while light spreads
+    float ev100 = 0;                       // used, including compensation
+    std::optional<float> measured_ev100;   // what automatic exposure would use: it meters the light, not the surfaces; empty for a black image
+    std::vector<PassTime> passes;
+    double gpu_ms = 0;  // one frame alone on the GPU: from the start of its first pass to the end of its last, median
+    std::uint32_t frames_measured = 0;
+    std::uint32_t draws = 0, instances = 0, instances_drawn = 0;
+    std::uint64_t triangles_drawn = 0;
+    std::uint32_t lights = 0, lights_dropped = 0;
+    Shadows shadows{};  // as used, never automatic
+    std::uint32_t shadow_views = 0, local_shadow_size = 0;  // maps in use, and the size of those of local lights
+    std::vector<std::string> warnings;
+};
+
+// One picture of a view that may move, as a window or a video shows it.
+struct LiveRequest {
+    std::shared_ptr<const RenderScene> scene;
+    RenderCamera camera;  // its previous transform is not used: motion is from what was shown before
+    std::uint32_t width = 1280, height = 720;
+    std::optional<float> ev100{};  // empty: measured, and followed with a delay like an eye
+    float seconds = 1.0f / 60;     // since the picture before
+    Settings settings{};
+    bool cut = false;        // unrelated to the picture before
+    bool read_back = false;  // return it in LiveResult::pictures, some calls later
+};
+struct LivePicture {
+    std::uint64_t number = 0;  // counts from 0 since the last cut
+    std::uint32_t width = 0, height = 0, pitch = 0;
+    std::span<const std::byte> rgba;  // sRGB, 8 bits
+    std::shared_ptr<const void> owner;
+};
+struct LiveResult {
+    std::uint64_t number = 0;
+    std::uint32_t still = 0;     // pictures since anything moved; what is gathered over them converges
+    bool settled = false;        // drawing the same again would show no difference
+    float ev100 = 0;
+    Shadows shadows{};
+    std::vector<LivePicture> pictures;  // earlier ones that are now complete, in order
+    std::vector<double> gpu_ms;         // of frames that finished since the last call. Includes waiting where frames overlap
+};
+
+struct RendererDesc {
+    std::filesystem::path shaders;  // directory with the compiled packages
+};
+
+// Records and runs whole frames, in either mode. Use from one thread, which may block on the GPU.
+class Renderer {
+public:
+    static Result<std::unique_ptr<Renderer>> create(rhi::Device& device, const RendererDesc& desc);
+    ~Renderer();
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    Result<RenderResult> render(const RenderRequest& request);
+    // Draws one picture and puts it on the swapchain, if there is one; it must have the request's size and
+    // Format::bgra8_unorm. At most two pictures are under way: the call waits for the oldest.
+    Result<LiveResult> live(const LiveRequest& request, std::optional<rhi::SwapchainHandle> onto = {});
+    // Waits for what is under way and returns the rest. The next picture starts anew.
+    Result<LiveResult> finish_live();
+
+    // Frees image-sized memory and the last scene's buffers. Meshes stay.
+    void trim();
+
+    struct Impl;
+
+private:
+    explicit Renderer(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+inline constexpr std::uint32_t kMaxImageSize = 8192;
+inline constexpr std::uint32_t kMaxFrames = 4096;
+inline constexpr std::uint32_t kMaxLights = 256;
+
+}  // namespace aether::render

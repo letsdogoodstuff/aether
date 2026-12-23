@@ -1,0 +1,51 @@
+#pragma once
+
+// Feeds the ray-tracing scene, which shadows and global illumination share, from render scenes.
+
+#include <array>
+#include <map>
+#include <memory>
+#include <vector>
+
+#include "aether/radiance/rt_scene.h"
+#include "aether/render/render_scene.h"
+
+namespace aether::render {
+
+class RayScene {
+public:
+    static Result<RayScene> create(rhi::Device& device);
+
+    // The sky that rays see when they hit nothing. Texels as in radiance::RtSky; may be empty for a uniform sky.
+    void set_sky(radiance::RtSky::Kind kind, Vec3 nits, std::uint32_t width = 0, std::uint32_t height = 0, std::vector<std::array<float, 4>> texels = {});
+
+    // Once per frame in which rays are traced; cheap if nothing changed. Submit the list. With `forget`, whoever keeps
+    // light over time is told to start over.
+    Result<radiance::RtFrame> update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, std::size_t max_lights, bool forget);
+
+    // Some meshes did not fit the build budget of the last update.
+    bool waiting() const { return waiting_; }
+    bool holds(const std::shared_ptr<const RenderScene>& scene) const { return scene_ == scene && !waiting_; }
+
+    const radiance::RtScene& rt() const { return *rt_; }
+
+private:
+    void convert(const RenderScene& scene, std::size_t max_lights);
+
+    std::unique_ptr<radiance::RtScene> rt_;  // in one place, since the GI refers to it
+    std::shared_ptr<const RenderScene> scene_;
+    bool waiting_ = false;
+
+    using MaterialKey = std::array<float, 9>;
+    std::map<MaterialKey, std::uint64_t> material_ids_;  // the same number while a material looks the same
+    std::uint64_t next_material_ = 1;
+    std::vector<std::uint64_t> material_of_;  // by index in the render scene
+    std::vector<radiance::RtMesh> meshes_;
+    std::vector<radiance::RtMaterial> materials_;
+    std::vector<radiance::RtInstance> instances_;
+    std::vector<radiance::RtLight> lights_;
+    std::vector<std::array<float, 4>> texels_;
+    radiance::RtSky sky_;
+};
+
+}  // namespace aether::render

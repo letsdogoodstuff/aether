@@ -36,6 +36,30 @@ probes save time through fewer rays, not faster ones.
 Budget at 1280x720 internal: about 8.4 ms (5.9-11.7), plus about 1.8 ms to upscale to 1080p, leaving about 6.5 ms for
 everything else. Each pass has a fixed work budget and its own GPU timer.
 
+## State in the renderer (2026-12-22)
+
+`engine/render` has it as render mode `radiance`: diffuse GI only. One `RtScene` serves GI and, in both modes, ray-traced
+shadows. GI replaces sky ambient and ambient occlusion. Reflections are missing: below roughness 0.3 a surface reflects
+only the sky, also indoors, and above 0.6 the mean light around it. Meshes are the built-in shapes, without textures.
+
+`tests/render/benchmarks.py` builds the scenes by command and also writes them as benchmark files with the same shapes.
+Measured against Cycles (1024 spp, 640x360, Principled material, which like ours takes the reflected share out of the
+diffuse layer), 64 frames averaged after 64 for the light to spread: mean luminance cornell -0.8 %, window_room -1.0 %,
+emissive_room -0.5 %. Regions are within 7 %, but for the floor beside the cyan strip (-8 %, blue -23 %), where the strip's
+own reflection is missing. The additive material of `benchmarks/` is 2 to 5 % brighter. Against the matte reference of
+`benchmarks/out/reference/cornell_main.exr` (35,840 spp) cornell is +2.8 %, as our materials always reflect 4 %. In motion
+the walls of emissive_room show faint blotches.
+
+GPU time of a frame on the M4, native, no upscaling, ms:
+
+| | 1280x720 fast | radiance | 1920x1080 fast | radiance |
+|---|---|---|---|---|
+| cornell | 1.53 | 3.51 | 3.13 | 6.76 |
+| window_room | 2.61 | 4.53 | 6.12 | 8.85 |
+| emissive_room | 1.23 | 3.88 | 2.50 | 7.76 |
+
+These scenes draw about 17,000 triangles at most. They say nothing about the Stage 3 gate, which has a million.
+
 ## Requirements on other modules
 
 - **Materials** must provide a constant-cost hit material: base color, emissive, roughness, metallic and opacity, from

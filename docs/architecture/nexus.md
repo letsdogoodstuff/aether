@@ -136,8 +136,8 @@ bridge session. Fuzzing: `AETHER_FUZZ_SEED`, `AETHER_FUZZ_ITERATIONS`. No leak c
 - A second engine on a project (another socket) keeps no recovery file, shares no ID record and can save over the
   first's scene. A session limited to a subtree can still delete snapshots and use up the transaction slots.
 - Memory: a scratch copy doubles the scene, each open transaction adds up to two forks. Not measured.
-- No job IDs, progress, Luau or profiling; POSIX sockets, macOS only. Acceptance 1 lacks the image, and acceptance 6
-  has no Player to inspect: a test only checks that the runtime modules do not depend on nexus.
+- No job IDs, progress, Luau or profiling; POSIX sockets, macOS only. Acceptance 1 is tested in two parts (`tests/nexus/mcp_test.cpp`,
+  `tests/render/bridge_test.cpp`), and acceptance 6 has no Player to inspect: a test only checks that the runtime modules do not depend on nexus.
 
 ## For the lead to confirm
 

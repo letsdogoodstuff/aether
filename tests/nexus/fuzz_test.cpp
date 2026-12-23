@@ -138,7 +138,12 @@ struct Fuzzer {
     }
 
     Json request() {
-        const CommandSpec& spec = pick(builtin_registry().all());
+        // Capture and window commands drive a GPU and record in real time; their own tests cover them.
+        const CommandSpec* picked = &pick(builtin_registry().all());
+        while (picked->name.starts_with("capture") || picked->name.starts_with("window")) {
+            picked = &pick(builtin_registry().all());
+        }
+        const CommandSpec& spec = *picked;
         Json out = Json::make_object();
         out.set("id", below(10)).set("cmd", chance(97) ? Json(spec.name) : scalar());
         out.set("args", fitting(spec.args, 3));

@@ -71,9 +71,10 @@ Play and owned by simulation. Reset discards the running world.
 | | fast | radiance |
 |---|---|---|
 | Direct light, shadows, sky, post | shared | shared |
-| Diffuse indirect | inexpensive approximation (**pending**) | full dynamic GI |
-| Reflections | screen space plus sky fallback | ray traced |
-| Caches and acceleration structures | freed after a grace period | resident |
+| Diffuse indirect | sky ambient and ambient occlusion; bounce light is **pending** | dynamic GI (`engine/radiance/realtime`) |
+| Reflections | sky only; screen space is **pending** | sky only for smooth surfaces; ray traced is **pending** |
+| Caches of GI | freed with the first fast frame | resident |
+| Acceleration structures (`engine/radiance/rt_scene`) | created for ray-traced shadows; not needed for shadow maps | the same ones |
 
 The engine never changes mode by itself. If radiance is unsupported, the request fails with `capability_missing`.
 Each capture stores mode, resolutions, settings hash and accumulated frame count.

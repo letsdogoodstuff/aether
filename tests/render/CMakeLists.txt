@@ -1,0 +1,20 @@
+# GPU tests, with Metal API validation. AETHER_UPDATE_REFERENCES=1 rewrites the stored pictures: look at them afterwards.
+find_package(ZLIB REQUIRED)  # the tests read PNG and EXR files with it
+add_executable(render_tests ../support/main.cpp gpu.cpp scenes.cpp look_test.cpp sky_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp)
+target_include_directories(render_tests PRIVATE ../support)
+target_compile_definitions(render_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
+  AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references")
+target_link_libraries(render_tests PRIVATE aether_capture aether_render aether_platform aether_doctest aether_warnings ZLIB::ZLIB)
+foreach(group sky light geometry image live radiance)
+  add_test(NAME render.${group} COMMAND render_tests --source-file=*${group}_test.cpp)
+  set_tests_properties(render.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
+endforeach()
+
+# Through the real bridge and engine processes.
+add_executable(render_bridge_tests ../support/main.cpp bridge_test.cpp)
+target_include_directories(render_bridge_tests PRIVATE ../support)
+target_compile_definitions(render_bridge_tests PRIVATE AETHER_EXE="$<TARGET_FILE:aether>")
+target_link_libraries(render_bridge_tests PRIVATE aether_nexus aether_protocol aether_mcp aether_doctest aether_warnings)
+add_dependencies(render_bridge_tests aether)
+add_test(NAME render.bridge COMMAND render_bridge_tests)
+set_tests_properties(render.bridge PROPERTIES LABELS gpu RESOURCE_LOCK gpu)

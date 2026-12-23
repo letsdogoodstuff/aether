@@ -326,3 +326,4 @@ commit or release file, checked by SHA-256). Licenses as audited above.
 | MikkTSpace | none | `3e895b49d05e` | zlib-style notice | tangents; built from an altered copy (two UB fixes) |
 | stb_image, stb_image_write | 2.34 | `21866938dc82` | public domain or MIT | PNG and JPEG decode; write in tests only |
 | bc7enc_rdo (bc7enc, rgbcx, bc7decomp) | none | `b9438627eef7` | MIT or public domain | BC7 and BC5 encoding and decoding inside `assets` |
+| zlib | 1.2.12 | part of macOS, not bundled | Zlib | PNG and EXR compression of captures in `render`; the render tests read them with it |

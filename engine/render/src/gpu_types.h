@@ -1,0 +1,61 @@
+#pragma once
+
+// The layout of shaders/common.slang and sky.slang.
+
+#include <array>
+#include <cstdint>
+
+#include "aether/core/math.h"
+
+namespace aether::render::gpu {
+
+using float4 = std::array<float, 4>;
+using uint2 = std::array<std::uint32_t, 2>;
+using float2 = std::array<float, 2>;
+
+struct Frame {
+    Mat4 clip_from_world, clip_from_world_still, previous_clip_from_world;
+    float4 eye, forward, right, up;
+    uint2 size;
+    float2 jitter;
+    float exposure;
+    std::uint32_t index, light_count, flags = 0;
+};
+static_assert(sizeof(Frame) == 288);
+
+struct Instance {
+    std::array<float4, 3> world, previous;
+    std::uint32_t material, base_vertex;
+    uint2 pad{};
+};
+static_assert(sizeof(Instance) == 112);
+
+struct Material {
+    float4 base_color, emissive;
+    float roughness, metallic;
+    float2 pad{};
+};
+static_assert(sizeof(Material) == 48);
+
+struct Light {
+    float4 position, direction, color, right, up;
+    std::uint32_t type, casts_shadows, two_sided, shadow;
+};
+static_assert(sizeof(Light) == 96);
+
+struct ShadowView {
+    float4 x, y, z, w, right, up;
+    float texel, near, far;
+    std::uint32_t kind;
+};
+static_assert(sizeof(ShadowView) == 112);
+
+struct Sky {
+    float4 sun, disk, light, scale;
+    std::uint32_t kind = 0;
+    float stored = 1;
+    uint2 pad{};
+};
+static_assert(sizeof(Sky) == 80);
+
+}  // namespace aether::render::gpu

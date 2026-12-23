@@ -1,0 +1,48 @@
+# The renderer: scene snapshots, the fast mode, and captures. Loads compiled shaders, so the Player can link it.
+add_library(aether_render STATIC src/mesh.cpp src/render_scene.cpp src/atmosphere.cpp src/view.cpp src/shadow_views.cpp src/framing.cpp src/camera_path.cpp src/ray_scene.cpp src/renderer.cpp)
+target_include_directories(aether_render PUBLIC include PRIVATE src)
+target_link_libraries(aether_render PUBLIC aether_scene aether_rhi aether_shader_package PRIVATE aether_realtime_gi aether_rt_scene aether_platform aether_warnings)
+
+set(AETHER_SHADER_DIR ${PROJECT_BINARY_DIR}/shaders CACHE INTERNAL "Compiled shader packages")
+set(shader_dir ${PROJECT_SOURCE_DIR}/shaders)
+set(radiance_dir ${shader_dir}/radiance)
+# As aether_add_shaders, with the directories that the shaders of radiance mode import from.
+set(packages)
+foreach(source brdf_table sky_tables sky_light gbuffer direct_rays direct_maps shadow_map occlusion ambient resolve display inspect temporal present
+        rt_sky bounced)
+  list(APPEND packages ${shader_dir}/${source}.slang)
+endforeach()
+file(GLOB gi_programs CONFIGURE_DEPENDS ${radiance_dir}/realtime/gi_*.slang)
+foreach(source IN LISTS gi_programs)
+  file(STRINGS ${source} entries REGEX "\\[shader\\(")  # the others are only imported
+  if(entries)
+    list(APPEND packages ${source})
+  endif()
+endforeach()
+set(outputs)
+foreach(source IN LISTS packages)
+  get_filename_component(name ${source} NAME_WE)
+  set(output ${AETHER_SHADER_DIR}/${name}.shader)
+  # As Metal source: for a precompiled library, aether_shaderc takes warnings about temporaries that Slang generated in
+  # these for errors. The cost is that Metal compiles them when radiance mode is first used.
+  set(form)
+  if(name MATCHES "^gi_")
+    set(form --msl)
+  endif()
+  add_custom_command(OUTPUT ${output}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${AETHER_SHADER_DIR}
+    COMMAND aether_shaderc ${source} -o ${output} --depfile ${output}.d -I ${radiance_dir}/realtime -I ${radiance_dir}/rt_scene -I ${shader_dir} ${form}
+    DEPENDS aether_shaderc ${source}
+    DEPFILE ${output}.d
+    COMMENT "Compiling shader ${name}"
+    VERBATIM)
+  list(APPEND outputs ${output})
+endforeach()
+add_custom_target(aether_render_shaders DEPENDS ${outputs})
+add_dependencies(aether_render aether_render_shaders)
+
+# Files and statistics of captures; not for the Player.
+find_package(ZLIB REQUIRED)  # part of macOS
+add_library(aether_capture STATIC src/image.cpp src/service.cpp)
+target_include_directories(aether_capture PRIVATE src)
+target_link_libraries(aether_capture PUBLIC aether_render PRIVATE ZLIB::ZLIB aether_warnings)

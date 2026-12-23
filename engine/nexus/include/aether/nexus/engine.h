@@ -18,6 +18,8 @@
 #include "aether/nexus/sim.h"
 #include "aether/scene/world.h"
 
+namespace aether::render { class LiveScene; }
+
 namespace aether::nexus {
 
 struct EngineOptions {
@@ -63,6 +65,10 @@ public:
     // A clean exit: writes unsaved changes out, or removes the recovery file when there are none.
     // Destroying an engine without this looks like a crash to the next one.
     void shutdown();
+
+    // The scene for a window: the running world, or else the authored one. advance() keeps it current while it is
+    // watched. Exists only in builds with the renderer (AETHER_RENDER).
+    std::shared_ptr<render::LiveScene> live_scene();
 
     void add_system(std::unique_ptr<SimSystem> system);
     void bind_thread();

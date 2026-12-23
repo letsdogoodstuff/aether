@@ -1,0 +1,137 @@
+#pragma once
+
+// An immutable picture of what a World looks like at one tick boundary. Safe to read from any thread. Everything the
+// renderer needs is here; it never touches the World.
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "aether/core/id.h"
+#include "aether/core/math.h"
+#include "aether/render/mesh.h"
+#include "aether/scene/world.h"
+
+namespace aether::render {
+
+struct SurfaceMaterial {
+    Vec3 base_color{0.8f, 0.8f, 0.8f};
+    float opacity = 1;  // after alpha_mode and alpha_cutoff: below 1 the surface is blended
+    Vec3 emissive{};  // nits
+    float roughness = 0.5f;
+    float metallic = 0;
+    bool double_sided = false;  // else back faces are not drawn. They cast shadows either way
+    friend bool operator==(const SurfaceMaterial&, const SurfaceMaterial&) = default;
+};
+
+struct RenderInstance {
+    EntityId entity{};
+    std::uint32_t mesh = 0;      // into RenderScene::meshes
+    std::uint32_t material = 0;  // into RenderScene::materials
+    bool cast_shadows = true;
+    Mat4 transform{};            // object to world
+    Mat4 previous_transform{};   // at the previous tick that was extracted; equal if the entity is new
+    Bounds bounds{};             // world space
+};
+
+enum class LightType : std::uint8_t { directional, point, spot, rect };
+struct RenderLight {
+    EntityId entity{};
+    LightType type{};
+    bool cast_shadows = true;
+    bool two_sided = false;
+    Vec3 position{};
+    Vec3 direction{0, 0, -1};  // the way it shines, unit length
+    Vec3 right{1, 0, 0}, up{0, 1, 0};
+    Vec3 color{1, 1, 1};
+    float intensity = 0;  // lux, candela (point, spot) or nits (rect)
+    float range = 0;
+    float radius = 0;     // metres; directional: half the angular diameter in radians
+    float cos_inner = 1, cos_outer = 0;
+    float half_width = 0, half_height = 0;
+    friend bool operator==(const RenderLight&, const RenderLight&) = default;
+};
+
+// A viewpoint, from an entity or given explicitly.
+struct RenderCamera {
+    EntityId entity{};  // 0 if explicit
+    Mat4 transform{};           // camera to world: right, up, back, position; rigid
+    Mat4 previous_transform{};
+    bool orthographic = false;
+    float fov_y = 1.0471976f;
+    float ortho_height = 10;
+    float near_plane = 0.1f;
+    float far_plane = 1000;
+    float ev100 = 12;
+    bool active = false;
+};
+
+struct RenderSky {
+    enum class Kind : std::uint8_t { none, uniform, atmosphere };
+    Kind kind = Kind::none;
+    Vec3 color{1, 1, 1};
+    // Average luminance above the horizon. Uniform: as it is. Atmosphere: what it is with the sun overhead, if authored;
+    // it dims with the sun. Else it follows from the sunlight alone.
+    std::optional<float> nits{};
+    // Atmosphere only: its sun, RenderScene::sun(), in lux on a facing surface.
+    Vec3 above_air{};  // before the air takes its part; lights the sky
+    Vec3 disk{};       // at the ground, from the whole disk. The light itself has what is above the horizon
+    friend bool operator==(const RenderSky&, const RenderSky&) = default;
+};
+
+// For caches of lighting: where something changed since the previous extraction.
+struct ChangedRegion {
+    enum class Kind : std::uint8_t { added, removed, moved, surface, light };
+    Kind kind{};
+    EntityId entity{};
+    Bounds bounds{};  // covers the state before and after
+};
+
+struct RenderScene {
+    std::uint64_t revision = 0;  // of the world, as the caller counts it
+    std::uint64_t tick = 0;
+    std::vector<std::shared_ptr<const Mesh>> meshes;
+    std::vector<SurfaceMaterial> materials;
+    std::vector<RenderInstance> instances;  // grouped by mesh, then ascending by entity
+    std::vector<RenderLight> lights;        // directional ones first, the brightest leading
+    std::vector<RenderCamera> cameras;      // ascending by entity
+    RenderSky sky;
+
+    std::vector<ChangedRegion> changes;
+    bool all_changed = true;          // nothing is known about the time before; `changes` is empty
+    bool distant_light_changed = false;  // sun or sky
+
+    struct Issue {
+        EntityId entity{};
+        std::string message;
+    };
+    std::vector<Issue> issues;  // what could not be shown as authored; at most 20
+    std::size_t issue_count = 0;
+
+    // The strongest directional light as authored, which shapes the atmosphere. Under an atmosphere its colour already
+    // includes what the air takes, relative to a sun overhead, and is black once the sun has set.
+    const RenderLight* sun() const { return !lights.empty() && lights.front().type == LightType::directional ? &lights.front() : nullptr; }
+    const RenderCamera* camera(EntityId entity) const;
+    // The active camera with the lowest ID, or else the first one; null if there is none.
+    const RenderCamera* default_camera() const;
+};
+
+// Builds snapshots of one world and remembers the last one, for motion and changes. Lives on the world's thread.
+class Extractor {
+public:
+    explicit Extractor(MeshSource* meshes = nullptr) : meshes_(meshes) {}
+    // `tick` must not go back; reset() starts a new history. Motion is reported from the last extraction of an earlier
+    // tick, so extracting the same tick again does not lose it.
+    std::shared_ptr<const RenderScene> extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick);
+    void reset() { last_ = nullptr; before_.clear(); }
+
+private:
+    MeshSource* meshes_;
+    std::shared_ptr<const RenderScene> last_;
+    std::unordered_map<EntityId, Mat4> before_;  // transforms at the latest earlier tick
+};
+
+}  // namespace aether::render

@@ -1,0 +1,89 @@
+#pragma once
+
+// Shared by the commands that render.
+
+#include "aether/render/camera_path.h"
+#include "aether/render/live_scene.h"
+#include "aether/render/service.h"
+#include "internal.h"
+
+namespace aether::nexus {
+
+// Everything rendering needs to remember between commands. Made by the first of them, on the engine's thread.
+struct RenderState {
+    explicit RenderState(Logger& logger) : service({.shaders = AETHER_SHADER_DIR, .logger = &logger}) {}
+
+    render::Settings settings;
+    render::Extractor authored, running;
+    std::shared_ptr<const render::RenderScene> authored_scene;  // while the revision stays the same
+    std::uint64_t captures = 0;
+
+    std::shared_ptr<render::LiveScene> live = std::make_shared<render::LiveScene>();
+    render::Extractor for_live;  // of whichever world is shown
+    struct Shown {
+        std::uint64_t revision = 0, tick = 0;
+        bool running = false;
+        render::Settings settings;
+        friend bool operator==(const Shown&, const Shown&) = default;
+    };
+    std::optional<Shown> shown;  // what `live` holds
+
+    render::CaptureService service;  // last, so that it stops first
+};
+
+RenderState& render_state(Engine::Impl& engine);
+
+std::string_view indirect_light(const render::Settings& settings);  // what a picture has of it, in words
+
+std::string text_of(const Json& object, std::string_view key);
+std::optional<double> number_in(const Json& object, std::string_view key);
+Json vector(Vec3 v);
+Vec3 vector(const Json& v);
+Json warning(std::string_view code, std::string message);
+
+Json to_json(const render::Settings& s);
+Shape settings_shape(std::string doc);
+Shape view_shape();
+Shape point_shape(std::string doc);
+// `s` with the given arguments changed.
+Result<render::Settings> changed(render::Settings s, const Json& args, const std::string& prefix);
+
+struct View {
+    render::RenderCamera camera;
+    std::string source;  // camera, view or automatic
+    std::optional<Vec3> center;  // of what it was made to look at
+};
+// From the arguments `camera` and `view`.
+Result<View> viewpoint(const Json& args, const World& world, const render::RenderScene& scene, float aspect);
+Result<float> angle(const Json& value, const std::string& path);
+Json describe(const View& view);
+
+struct Exposure {
+    std::string source;          // camera, auto or given
+    std::optional<float> ev100;  // empty: automatic
+};
+Result<Exposure> exposure(const Json& args, const View& view);
+
+// How a video's camera moves: the arguments `path` and `orbit`.
+struct Movement {
+    std::vector<render::PathKey> path;
+    std::optional<std::pair<Vec3, float>> turn;  // center, radians in all
+    // `base` is where the camera is without it.
+    render::RenderCamera at(render::RenderCamera base, double time, double seconds) const;
+    // The `seconds` argument, or the length of the path, or 5.
+    double seconds(const Json& args) const;
+};
+inline constexpr double kMaxVideoSeconds = 60;
+Result<Movement> movement(const Json& args, const View& view, const render::RenderScene& scene);
+std::vector<Field> movement_shape();  // path, orbit and seconds
+
+// The `name` argument, or one made of time and number.
+Result<std::string> capture_name(const Json& args, RenderState& state);
+Result<std::filesystem::path> capture_directory(const Engine::Impl& engine);
+// What keeps the picture from being what the author expects.
+void scene_warnings(const render::RenderScene& scene, Json::Array& out);
+
+void register_video_commands(Registry& registry);
+void register_window_commands(Registry& registry);
+
+}  // namespace aether::nexus
