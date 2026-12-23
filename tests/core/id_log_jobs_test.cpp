@@ -182,9 +182,9 @@ TEST_CASE("waiting does not nest unrelated jobs") {
 }
 
 TEST_CASE("wait survives the job dropping its handle, and refuses foreign jobs") {
+    std::atomic<bool> release = false;  // outlives the workers, which may read it until they are joined
     JobSystem jobs(1);
     JobSystem other(1);
-    std::atomic<bool> release = false;
     jobs.submit([&] {
         while (!release) std::this_thread::yield();
     });
