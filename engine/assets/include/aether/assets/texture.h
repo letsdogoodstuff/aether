@@ -31,6 +31,15 @@ void build_mips(TextureData& texture, bool alpha_weighted, std::uint32_t max_siz
 Result<void> compress_textures(Model& model, TextureCompression level, JobSystem* jobs = nullptr,
                                unsigned parallelism = 0, const std::atomic<bool>* stop = nullptr);
 
+// The same as a new model, without ever holding a second copy of the rgba8 pixels it replaces.
+Result<Model> compressed(const Model& model, TextureCompression level, JobSystem* jobs = nullptr,
+                         unsigned parallelism = 0, const std::atomic<bool>* stop = nullptr);
+
+// compress_textures for one texture, on the calling thread. False, and unchanged, if it cannot be.
+bool compress_texture(TextureData& texture, TextureCompression level);
+// The warning for a texture that compression has to leave as it is.
+Warning uncompressed_warning(std::size_t texture_index);
+
 // One texel of any format as stored, x and y inside the level. bc5 returns the rebuilt Z in blue.
 std::array<std::uint8_t, 4> read_texel(const TextureData& texture, std::size_t level, std::uint32_t x, std::uint32_t y);
 

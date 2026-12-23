@@ -51,6 +51,7 @@ Result<Reply> status(Call& call) {
     scene.set("entities", e.authored.size()).set("revision", e.revision());
     out.set("scene", std::move(scene));
     out.set("recovery", e.recovery_status());
+    out.set("assets", e.assets_status());
     Json sim = Json::make_object();
     sim.set("state", state_name(e.sim.state)).set("tick", e.sim.tick).set("tick_hz", e.options.tick_hz);
     sim.set("systems", e.systems.size());

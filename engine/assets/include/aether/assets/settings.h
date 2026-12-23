@@ -37,6 +37,7 @@ struct ImportLimits {
     std::size_t max_json_bytes = std::size_t{32} << 20;
     std::size_t max_decoded_bytes = std::size_t{1} << 30;     // geometry and animation expanded from accessors
     std::size_t max_texture_bytes = std::size_t{1} << 30;     // decoded images, without mips
+    std::size_t max_decoding_bytes = std::size_t{256} << 20;  // of images being worked on at once, all imports
     std::uint32_t max_image_dimension = 16384;
     std::size_t max_items = 100'000;                          // of any one glTF array
     std::size_t max_files = 4096;                             // external files of one source

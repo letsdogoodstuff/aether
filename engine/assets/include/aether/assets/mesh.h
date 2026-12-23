@@ -15,13 +15,13 @@ namespace aether::assets {
 // empty. Missing normals are generated flat (as glTF requires), missing tangents with MikkTSpace.
 struct PrimitiveInput {
     std::int32_t material = -1;
-    std::vector<Vec3> positions, normals;
-    std::vector<Float4> tangents;
-    std::vector<Vec2> uv0, uv1;
-    std::vector<Float4> colors;
-    std::vector<std::array<std::uint16_t, 4>> joints;
-    std::vector<Float4> weights;
-    std::vector<std::uint32_t> indices;
+    LargeVector<Vec3> positions, normals;
+    LargeVector<Float4> tangents;
+    LargeVector<Vec2> uv0, uv1;
+    LargeVector<Float4> colors;
+    LargeVector<std::array<std::uint16_t, 4>> joints;
+    LargeVector<Float4> weights;
+    LargeVector<std::uint32_t> indices;
 };
 
 // Deduplicates vertices, orders for cache and overdraw, and builds LODs, meshlets and the ray proxy.

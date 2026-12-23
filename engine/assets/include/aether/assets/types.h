@@ -13,9 +13,13 @@
 
 #include "aether/core/json_value.h"
 #include "aether/core/math.h"
+#include "aether/platform/pages.h"
 #include "aether/scene/components.h"
 
 namespace aether::assets {
+
+// Pixels and geometry: large blocks go back to the system when freed.
+using platform::LargeVector;
 
 struct Warning {
     std::string code;     // stable, e.g. "unsupported_extension"
@@ -69,16 +73,16 @@ struct Submesh {
 // Vertex streams are parallel. Optional streams are empty or as long as `positions`.
 struct MeshData {
     std::string name;
-    std::vector<Vec3> positions, normals;
-    std::vector<Float4> tangents;  // w is the bitangent sign: B = w * cross(N, T)
-    std::vector<Vec2> uv0, uv1;
-    std::vector<Float4> colors;    // linear RGBA
-    std::vector<std::array<std::uint16_t, 4>> joints;
-    std::vector<Float4> weights;
-    std::vector<std::uint32_t> indices;  // every LOD and proxy of every submesh
-    std::vector<Meshlet> meshlets;
-    std::vector<std::uint32_t> meshlet_vertices;
-    std::vector<std::uint8_t> meshlet_triangles;
+    LargeVector<Vec3> positions, normals;
+    LargeVector<Float4> tangents;  // w is the bitangent sign: B = w * cross(N, T)
+    LargeVector<Vec2> uv0, uv1;
+    LargeVector<Float4> colors;    // linear RGBA
+    LargeVector<std::array<std::uint16_t, 4>> joints;
+    LargeVector<Float4> weights;
+    LargeVector<std::uint32_t> indices;  // every LOD and proxy of every submesh
+    LargeVector<Meshlet> meshlets;
+    LargeVector<std::uint32_t> meshlet_vertices;
+    LargeVector<std::uint8_t> meshlet_triangles;
     std::vector<Submesh> submeshes;
     Bounds bounds{};
     friend bool operator==(const MeshData&, const MeshData&) = default;
@@ -103,7 +107,7 @@ inline std::size_t mip_byte_size(TextureFormat format, std::uint32_t width, std:
 
 struct Mip {
     std::uint32_t width = 0, height = 0;
-    std::vector<std::uint8_t> bytes;  // texels or blocks, rows top to bottom
+    LargeVector<std::uint8_t> bytes;  // texels or blocks, rows top to bottom
     friend bool operator==(const Mip&, const Mip&) = default;
 };
 
@@ -208,8 +212,8 @@ struct AnimationChannel {
     std::uint32_t node = 0;
     ChannelPath path = ChannelPath::translation;
     Interpolation interpolation = Interpolation::linear;
-    std::vector<float> times;
-    std::vector<float> values;  // flat, as in glTF (cubic has in-tangent, value, out-tangent)
+    LargeVector<float> times;
+    LargeVector<float> values;  // flat, as in glTF (cubic has in-tangent, value, out-tangent)
     friend bool operator==(const AnimationChannel&, const AnimationChannel&) = default;
 };
 

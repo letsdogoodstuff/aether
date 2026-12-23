@@ -43,9 +43,8 @@ private:
 
 bool has_nul(const fs::path& path) { return path.native().find('\0') != fs::path::string_type::npos; }
 
-}  // namespace
-
-Result<std::string> read_file(const fs::path& path, std::size_t max_bytes) {
+template <class String>
+Result<String> read_whole(const fs::path& path, std::size_t max_bytes) {
     if (has_nul(path)) return fail(ErrorCode::invalid_value, "path contains a NUL byte");
     // O_NONBLOCK so opening a FIFO cannot hang.
     const Fd fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
@@ -53,7 +52,9 @@ Result<std::string> read_file(const fs::path& path, std::size_t max_bytes) {
     struct stat info {};
     if (::fstat(fd.get(), &info) != 0) return io_error("cannot stat", path, errno);
     if (!S_ISREG(info.st_mode)) return fail(ErrorCode::invalid_value, "not a regular file", path.string());
-    std::string out;
+    String out;
+    // Sized once: a buffer that grows leaves each smaller one behind.
+    if (info.st_size > 0) out.reserve(std::min(static_cast<std::size_t>(info.st_size), max_bytes));
     std::array<char, 1 << 16> buffer;
     for (;;) {
         const ssize_t n = ::read(fd.get(), buffer.data(), buffer.size());
@@ -68,6 +69,15 @@ Result<std::string> read_file(const fs::path& path, std::size_t max_bytes) {
         }
         out.append(buffer.data(), static_cast<std::size_t>(n));
     }
+}
+
+}  // namespace
+
+Result<std::string> read_file(const fs::path& path, std::size_t max_bytes) {
+    return read_whole<std::string>(path, max_bytes);
+}
+Result<LargeString> read_large_file(const fs::path& path, std::size_t max_bytes) {
+    return read_whole<LargeString>(path, max_bytes);
 }
 
 Result<void> write_file_atomic(const fs::path& path, std::string_view data) {

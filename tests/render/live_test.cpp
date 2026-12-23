@@ -69,6 +69,19 @@ TEST_CASE("a still view converges to the averaged picture, and says when it has"
     CHECK_FALSE(film(20, [&](int, auto& q) { q.scene = scene; q.camera = camera; }).last.settled);
 }
 
+TEST_CASE("a picture in which nothing is lit comes to rest too, without a fixed exposure") {
+    Stage s;
+    const EntityId box = s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}});
+    for (const bool visible : {true, false}) {
+        s.patch(box, "MeshRenderer", visible ? R"({"visible":true})" : R"({"visible":false})");
+        const auto scene = s.extract();
+        const Film f = film(140, [&](int, auto& q) { q.scene = scene; q.camera = look({0, 1, 5}, {0, 0, 0}); q.ev100 = {}; });
+        CAPTURE(visible);
+        CHECK(f.last.settled);
+        CHECK(f.ev100.front() == f.ev100.back());
+    }
+}
+
 TEST_CASE("a moving view is closer to the averaged picture than single frames are, and flickers less") {
     Stage s;
     benchmark_outdoors(s);

@@ -93,7 +93,7 @@ Result<SourceBundle> read_source(const fs::path& root, const std::string& path, 
     if (!is_importable(relative)) return fail(ErrorCode::capability_missing, "not an importable file type", path);
     auto resolved = platform::resolve_within(root, relative);
     if (!resolved) return std::unexpected(std::move(resolved.error()));
-    auto bytes = platform::read_file(*resolved, limits.max_source_bytes);
+    auto bytes = platform::read_large_file(*resolved, limits.max_source_bytes);
     if (!bytes) return std::unexpected(std::move(bytes.error()));
 
     SourceBundle bundle;
@@ -147,13 +147,14 @@ Result<SourceBundle> read_source(const fs::path& root, const std::string& path, 
     if (referenced) *referenced = bundle.dependencies;
 
     std::size_t total = bundle.bytes.size();
-    std::map<std::string, std::string> by_path;
+    std::map<std::string, platform::LargeString> by_path;
     for (const Reference& r : references) {
         auto found = by_path.find(r.relative);
         if (found == by_path.end()) {
             auto file = platform::resolve_within(root, r.relative);
-            Result<std::string> content = file ? platform::read_file(*file, limits.max_source_bytes)
-                                               : Result<std::string>(std::unexpected(std::move(file.error())));
+            Result<platform::LargeString> content =
+                file ? platform::read_large_file(*file, limits.max_source_bytes)
+                     : Result<platform::LargeString>(std::unexpected(std::move(file.error())));
             if (!content) {
                 Error error = std::move(content.error().front());
                 error.path = r.where;
@@ -166,7 +167,17 @@ Result<SourceBundle> read_source(const fs::path& root, const std::string& path, 
         // Counted per URI, since each gets its own copy.
         total += found->second.size();
         if (total > limits.max_total_bytes) return fail(ErrorCode::limit_exceeded, "source and dependencies are too large");
-        bundle.files.emplace(r.uri, found->second);
+        bundle.files.try_emplace(r.uri);
+    }
+    // Handed over rather than copied, except to all but the last URI that names a file.
+    std::map<std::string, std::size_t> uses;
+    for (const Reference& r : references) uses[r.relative] += bundle.files.contains(r.uri) ? 1 : 0;
+    for (const Reference& r : references) {
+        const auto file = bundle.files.find(r.uri);
+        const auto found = by_path.find(r.relative);
+        if (file == bundle.files.end() || found == by_path.end() || !file->second.empty()) continue;
+        if (--uses[r.relative] == 0) file->second = std::move(found->second);
+        else file->second = found->second;
     }
     if (!errors.empty()) return fail(std::move(errors));
     return bundle;

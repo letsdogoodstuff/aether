@@ -98,7 +98,7 @@ bool mikk_tangents(PrimitiveInput& p) {
 }
 
 struct Scratch {
-    std::vector<std::uint32_t> remap;
+    LargeVector<std::uint32_t> remap;
     std::size_t unique = 0;
 };
 
@@ -120,7 +120,7 @@ void weld(PrimitiveInput& p) {
     unsign_zeros(p.uv1);
     unsign_zeros(p.colors);
     unsign_zeros(p.weights);
-    std::vector<meshopt_Stream> streams;
+    LargeVector<meshopt_Stream> streams;
     const auto add = [&](const auto& stream) {
         if (!stream.empty()) streams.push_back({stream.data(), sizeof(stream[0]), sizeof(stream[0])});
     };
@@ -132,7 +132,7 @@ void weld(PrimitiveInput& p) {
     add(p.colors);
     add(p.joints);
     add(p.weights);
-    std::vector<std::uint32_t> remap(p.positions.size());
+    LargeVector<std::uint32_t> remap(p.positions.size());
     const std::size_t unique = meshopt_generateVertexRemapMulti(remap.data(), p.indices.data(), p.indices.size(),
                                                                p.positions.size(), streams.data(), streams.size());
     meshopt_remapIndexBuffer(p.indices.data(), p.indices.data(), p.indices.size(), remap.data());
@@ -157,7 +157,7 @@ void reorder(PrimitiveInput& p) {
     meshopt_optimizeVertexCache(p.indices.data(), p.indices.data(), p.indices.size(), vertices);
     meshopt_optimizeOverdraw(p.indices.data(), p.indices.data(), p.indices.size(), &p.positions[0].x, vertices,
                              sizeof(Vec3), 1.05f);
-    std::vector<std::uint32_t> remap(vertices);
+    LargeVector<std::uint32_t> remap(vertices);
     const std::size_t unique = meshopt_optimizeVertexFetchRemap(remap.data(), p.indices.data(), p.indices.size(), vertices);
     meshopt_remapIndexBuffer(p.indices.data(), p.indices.data(), p.indices.size(), remap.data());
     const auto apply = [&](auto& stream) {
@@ -177,13 +177,13 @@ void reorder(PrimitiveInput& p) {
 }
 
 struct Simplified {
-    std::vector<std::uint32_t> indices;
+    LargeVector<std::uint32_t> indices;
     float error = 0;  // metres
 };
 
 // Normals and UVs take part in the error, so seams and shading survive.
 Simplified simplify(const PrimitiveInput& p, std::size_t target, float max_error, unsigned int options) {
-    std::vector<float> attributes;
+    LargeVector<float> attributes;
     attributes.reserve(p.positions.size() * 5);
     for (std::size_t i = 0; i < p.positions.size(); ++i) {
         const Vec3& n = p.normals[i];
@@ -213,9 +213,9 @@ Bounds bounds_of(std::span<const Vec3> points) {
 void add_meshlets(MeshData& mesh, Lod& lod, const PrimitiveInput& p, std::span<const std::uint32_t> indices,
                   std::uint32_t base_vertex, const ImportSettings& s) {
     const std::size_t bound = meshopt_buildMeshletsBound(indices.size(), s.meshlet_max_vertices, s.meshlet_max_triangles);
-    std::vector<meshopt_Meshlet> meshlets(bound);
-    std::vector<std::uint32_t> vertices(indices.size());
-    std::vector<std::uint8_t> triangles(indices.size());
+    LargeVector<meshopt_Meshlet> meshlets(bound);
+    LargeVector<std::uint32_t> vertices(indices.size());
+    LargeVector<std::uint8_t> triangles(indices.size());
     meshlets.resize(meshopt_buildMeshlets(meshlets.data(), vertices.data(), triangles.data(), indices.data(),
                                           indices.size(), &p.positions[0].x, p.positions.size(), sizeof(Vec3),
                                           s.meshlet_max_vertices, s.meshlet_max_triangles, s.meshlet_cone_weight));

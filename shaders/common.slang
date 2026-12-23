@@ -51,14 +51,26 @@ public struct Instance
     public uint2 pad;
 }
 
+// Each value is a factor of its texture, if there is one.
 public struct Material
 {
     public float4 base_color;  // w: opacity
-    public float4 emissive;    // nits
+    public float4 emissive;    // nits. w: alpha cutoff, or negative
     public float roughness;
     public float metallic;
-    public float2 pad;
+    public float normal_scale;
+    public float occlusion_strength;
+    public float4 uv_u, uv_v;  // rows of the uv transform
+    public uint flags;         // 1 << kMaterial*
+    public uint3 pad;
+    public DescriptorHandle<Texture2D<float4>> base_color_texture, surface_texture, normal_texture, emissive_texture, occlusion_texture;
+    public DescriptorHandle<SamplerState> base_color_sampler, surface_sampler, normal_sampler, emissive_sampler, occlusion_sampler;
+
+    public bool has(uint bit) { return (flags >> bit & 1) != 0; }
+    public float2 uv(float2 at) { return float2(dot(uv_u.xyz, float3(at, 1)), dot(uv_v.xyz, float3(at, 1))); }
 }
+// The first five: has that texture.
+public static const uint kMaterialBase = 0, kMaterialSurface = 1, kMaterialNormal = 2, kMaterialEmissive = 3, kMaterialOcclusion = 4, kMaterialReadsAlpha = 5;
 
 public static const uint kDirectional = 0, kPoint = 1, kSpot = 2, kRect = 3;
 public struct Light

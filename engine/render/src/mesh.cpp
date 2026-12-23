@@ -153,6 +153,13 @@ Result<std::shared_ptr<const Mesh>> Mesh::create(std::string name, MeshData data
     if (!data.tangents.empty() && data.tangents.size() != count) return bad("there must be one tangent per position, or none");
     if (std::ranges::any_of(data.indices, [&](std::uint32_t i) { return i >= count; })) return bad("an index is out of range");
     if (!std::ranges::all_of(data.positions, finite) || !std::ranges::all_of(data.normals, finite)) return bad("a position or normal is not finite");
+    if (data.parts.empty()) data.parts.push_back({0, static_cast<std::uint32_t>(data.indices.size())});
+    std::uint64_t covered = 0;
+    for (const MeshPart& p : data.parts) {
+        if (p.first_index != covered || p.index_count == 0 || p.index_count % 3 != 0) return bad("its parts must cover the indices in order");
+        covered += p.index_count;
+    }
+    if (covered != data.indices.size()) return bad("its parts must cover the indices in order");
     Bounds bounds{data.positions.front(), data.positions.front()};
     for (const Vec3& p : data.positions) bounds = merge(bounds, {p, p});
 
@@ -163,6 +170,17 @@ Result<std::shared_ptr<const Mesh>> Mesh::create(std::string name, MeshData data
     mesh->data_ = std::move(data);
     mesh->bounds_ = bounds;
     return mesh;
+}
+
+std::size_t SurfaceMaterialHash::operator()(const SurfaceMaterial& m) const {
+    std::size_t h = 0;
+    const auto add = [&](std::size_t v) { h = h * 1099511628211u + v; };
+    for (const float f : {m.base_color.x, m.base_color.y, m.base_color.z, m.opacity, m.emissive.x, m.emissive.y, m.emissive.z, m.roughness, m.metallic, m.double_sided ? 1.0f : 0.0f,
+                          m.reads_alpha ? 1.0f : 0.0f, m.alpha_cutoff, m.normal_scale, m.occlusion_strength, m.emissive_texture_mean})
+        add(std::hash<float>{}(f));
+    for (const float f : m.uv_transform) add(std::hash<float>{}(f));
+    for (const SurfaceTexture& t : m.textures) add(static_cast<std::size_t>(t.model * 31 + t.index));
+    return h;
 }
 
 const std::vector<std::string>& builtin_mesh_names() {

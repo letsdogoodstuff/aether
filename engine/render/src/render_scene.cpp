@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <numbers>
+#include <tuple>
 
 #include "atmosphere.h"
+#include "surface.h"
 #include "vec.h"
 
 namespace aether::render {
@@ -30,23 +33,6 @@ Bounds light_bounds(const RenderLight& l) {
 
 Vec3 scaled_color(const Vec3& color, float by) { return color * by; }
 
-float opacity_of(const scene::Material& m) {
-    switch (m.alpha_mode) {
-        case scene::AlphaMode::opaque: return 1;
-        case scene::AlphaMode::mask: return m.opacity >= m.alpha_cutoff ? 1.0f : 0.0f;
-        case scene::AlphaMode::blend: return m.opacity;
-    }
-    return 1;
-}
-
-struct MaterialHash {
-    std::size_t operator()(const SurfaceMaterial& m) const {
-        std::size_t h = 0;
-        for (const float f : {m.base_color.x, m.base_color.y, m.base_color.z, m.opacity, m.emissive.x, m.emissive.y, m.emissive.z, m.roughness, m.metallic, m.double_sided ? 1.0f : 0.0f})
-            h = h * 1099511628211u + std::hash<float>{}(f);
-        return h;
-    }
-};
 
 }  // namespace
 
@@ -80,42 +66,81 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         return it == before_.end() ? now : it->second;
     };
 
-    std::unordered_map<std::string, std::uint32_t> mesh_numbers;  // by reference; kMissing if there is none
     constexpr std::uint32_t kMissing = ~0u;
-    std::unordered_map<SurfaceMaterial, std::uint32_t, MaterialHash> material_numbers;
+    struct Known {
+        std::uint32_t number = kMissing;  // of the mesh
+        std::vector<SurfaceMaterial> materials;  // of its parts, or none
+    };
+    std::unordered_map<std::string, Known> meshes;  // by reference
+    std::unordered_map<std::string, std::optional<SurfaceMaterial>> material_assets;  // by reference
+    std::unordered_map<std::string, SurfaceTexture> textures;                // by reference
+    std::unordered_map<SurfaceMaterial, std::uint32_t, SurfaceMaterialHash> material_numbers;
+    std::map<std::uint64_t, std::shared_ptr<const assets::Model>> texture_models;
+    const auto own_material = [&](EntityId id, const scene::Material& own) {
+        SurfaceMaterial out{.base_color = own.base_color, .opacity = own.opacity, .emissive = scaled_color(own.emissive_color, own.emissive_nits), .roughness = own.roughness,
+                            .metallic = own.metallic, .double_sided = own.double_sided};
+        const auto use = [&](SurfaceMaterial::Slot slot, const std::string& reference) {
+            if (reference.empty()) return;
+            const auto [known, fresh] = textures.try_emplace(reference);
+            if (fresh && meshes_ != nullptr) known->second = meshes_->find_texture(reference);
+            out.textures[slot] = known->second;
+            if (!known->second) issue(id, "texture '" + reference.substr(0, 100) + "' is not available, so the material's constant is shown");
+        };
+        use(SurfaceMaterial::base, own.base_color_texture);
+        use(SurfaceMaterial::surface, own.metallic_roughness_texture);
+        use(SurfaceMaterial::normal, own.normal_texture);
+        use(SurfaceMaterial::light, own.emissive_texture);
+        if (own.alpha_mode == scene::AlphaMode::opaque && own.opacity < 1) issue(id, "opacity has no effect while alpha_mode is opaque; use blend or mask");
+        set_alpha(out, own.alpha_mode, own.alpha_cutoff);
+        return out;
+    };
+    const auto number_of = [&](const SurfaceMaterial& material) {
+        const auto [slot, fresh] = material_numbers.try_emplace(material, static_cast<std::uint32_t>(out.materials.size()));
+        if (fresh) {
+            out.materials.push_back(material);
+            for (const SurfaceTexture& t : material.textures)
+                if (t && !texture_models.contains(t.model)) texture_models.emplace(t.model, meshes_->find_model(t.model));
+        }
+        return slot->second;
+    };
     const RenderLight* brightest = nullptr;
     std::vector<RenderLight> directional, local;
     std::optional<scene::SkyLight> sky;
 
     for (const auto& [id, transform] : world.world_transforms()) {
         if (const auto* m = world.get<scene::MeshRenderer>(id); m && m->visible) {
-            auto [slot, fresh] = mesh_numbers.try_emplace(m->mesh, kMissing);
+            auto [slot, fresh] = meshes.try_emplace(m->mesh);
+            Known& known = slot->second;
             if (fresh) {
                 auto mesh = builtin_mesh(m->mesh);
-                if (!mesh && meshes_ != nullptr) mesh = meshes_->find_mesh(m->mesh);
+                if (!mesh && meshes_ != nullptr) {
+                    mesh = meshes_->find_mesh(m->mesh);
+                    if (mesh) known.materials = meshes_->materials_of(m->mesh);
+                }
                 if (mesh) {
-                    slot->second = static_cast<std::uint32_t>(out.meshes.size());
+                    known.number = static_cast<std::uint32_t>(out.meshes.size());
                     out.meshes.push_back(std::move(mesh));
                 }
             }
-            if (slot->second == kMissing) {
+            if (known.number == kMissing) {
                 issue(id, m->mesh.empty() ? "MeshRenderer.mesh is empty, so nothing is drawn" : "mesh '" + m->mesh.substr(0, 100) + "' is not available, so nothing is drawn");
             } else {
-                SurfaceMaterial material;
-                if (const auto* own = world.get<scene::Material>(id)) {
-                    material = {.base_color = own->base_color, .opacity = opacity_of(*own), .emissive = scaled_color(own->emissive_color, own->emissive_nits),
-                                .roughness = own->roughness, .metallic = own->metallic, .double_sided = own->double_sided};
-                    if (own->alpha_mode == scene::AlphaMode::opaque && own->opacity < 1) issue(id, "opacity has no effect while alpha_mode is opaque; use blend or mask");
-                    if (!own->base_color_texture.empty() || !own->normal_texture.empty() || !own->metallic_roughness_texture.empty() || !own->emissive_texture.empty())
-                        issue(id, "textures are not supported yet; the material's constants are shown");
+                // A material asset, or else the entity's own, is for the whole mesh. Otherwise each part has the one it came with.
+                std::optional<SurfaceMaterial> whole;
+                if (!m->material.empty()) {
+                    const auto [found, first] = material_assets.try_emplace(m->material);
+                    if (first && meshes_ != nullptr) found->second = meshes_->find_material(m->material);
+                    whole = found->second;
+                    if (!whole) issue(id, "material '" + m->material.substr(0, 100) + "' is not available");
                 }
-                if (!m->material.empty()) issue(id, "material assets are not supported yet; the entity's own Material is shown");
-                if (material.opacity > 0) {  // else masked away, or fully transparent
-                    const auto number = material_numbers.try_emplace(material, static_cast<std::uint32_t>(out.materials.size()));
-                    if (number.second) out.materials.push_back(material);
-                    out.instances.push_back({.entity = id, .mesh = slot->second, .material = number.first->second, .cast_shadows = m->cast_shadows,
-                                             .transform = transform, .previous_transform = earlier(id, transform),
-                                             .bounds = transform_bounds(transform, out.meshes[slot->second]->bounds())});
+                if (const auto* own = world.get<scene::Material>(id); own && !whole) whole = own_material(id, *own);
+                const Mesh& mesh = *out.meshes[known.number];
+                const Bounds bounds = transform_bounds(transform, mesh.bounds());
+                for (std::uint32_t part = 0; part < mesh.data().parts.size(); ++part) {
+                    const SurfaceMaterial material = whole ? *whole : part < known.materials.size() ? known.materials[part] : SurfaceMaterial{};
+                    if (material.opacity <= 0) continue;  // masked away, or fully transparent
+                    out.instances.push_back({.entity = id, .mesh = known.number, .part = part, .material = number_of(material), .cast_shadows = m->cast_shadows,
+                                             .transform = transform, .previous_transform = earlier(id, transform), .bounds = bounds});
                 }
             }
         }
@@ -187,8 +212,9 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         }
     }
 
-    // Draws are grouped by mesh.
-    std::ranges::sort(out.instances, {}, [](const RenderInstance& i) { return std::pair(i.mesh, i.entity); });
+    // Draws are grouped by part.
+    std::ranges::sort(out.instances, {}, [](const RenderInstance& i) { return std::tuple(i.mesh, i.part, i.entity); });
+    for (auto& [handle, content] : texture_models) out.textures.push_back({handle, std::move(content)});
     std::ranges::sort(out.cameras, {}, &RenderCamera::entity);
     std::ranges::sort(directional, {}, [](const RenderLight& l) { return std::pair(-l.intensity * luminance(l.color), l.entity); });
     std::ranges::sort(local, {}, &RenderLight::entity);
@@ -224,10 +250,10 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             return (a == nullptr) == (b == nullptr) && (a == nullptr || *a == *b);
         };
         out.distant_light_changed = !same_sun() || !(out.sky == old.sky);
-        std::unordered_map<EntityId, const RenderInstance*> were;
-        for (const RenderInstance& i : old.instances) were.emplace(i.entity, &i);
+        std::map<std::pair<EntityId, std::uint32_t>, const RenderInstance*> were;
+        for (const RenderInstance& i : old.instances) were.emplace(std::pair(i.entity, i.part), &i);
         for (const RenderInstance& i : out.instances) {
-            const auto it = were.find(i.entity);
+            const auto it = were.find({i.entity, i.part});
             if (it == were.end()) {
                 out.changes.push_back({ChangedRegion::Kind::added, i.entity, i.bounds});
                 continue;
@@ -238,7 +264,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             else if (!(old.materials[o.material] == out.materials[i.material])) out.changes.push_back({ChangedRegion::Kind::surface, i.entity, i.bounds});
             were.erase(it);
         }
-        for (const auto& [id, i] : were) out.changes.push_back({ChangedRegion::Kind::removed, id, i->bounds});
+        for (const auto& [key, i] : were) out.changes.push_back({ChangedRegion::Kind::removed, key.first, i->bounds});
         std::unordered_map<EntityId, const RenderLight*> lit;
         for (const RenderLight& l : old.lights)
             if (l.type != LightType::directional) lit.emplace(l.entity, &l);

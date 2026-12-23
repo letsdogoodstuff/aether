@@ -35,7 +35,7 @@ template <>
 inline constexpr bool kRaw<Meshlet> = sizeof(Meshlet) == 48;
 
 struct Writer {
-    std::string out;
+    platform::LargeString out;
     static constexpr bool reading = false;
     void bytes(const void* data, std::size_t size) {
         if (size != 0) out.append(static_cast<const char*>(data), size);
@@ -101,8 +101,8 @@ void io(A& a, std::string& value) {
     if constexpr (A::reading) value.resize(count);
     a.bytes(value.data(), count);
 }
-template <class A, class T>
-void io(A& a, std::vector<T>& value) {
+template <class A, class T, class Allocator>
+void io(A& a, std::vector<T, Allocator>& value) {
     if constexpr (kRaw<T>) {
         const std::size_t count = io_count(a, value, sizeof(T));
         if constexpr (A::reading) value.resize(count);
@@ -337,19 +337,27 @@ Result<void> check_model(const Model& model) {
     return {};
 }
 
-std::string write_cooked(const Model& model, std::string_view key) {
-    Writer body;
-    std::string key_copy(key);
-    io(body, key_copy);
-    // Writing does not modify; `io` takes mutable references so that one description serves both ways.
-    io(body, const_cast<Model&>(model));
+platform::LargeString write_cooked(const Model& model, std::string_view key) {
+    // What almost all of it will be, so that the buffer does not double its way there.
+    std::size_t expected = std::size_t{1} << 16;
+    for (const TextureData& t : model.textures) expected += t.byte_size();
+    for (const MeshData& m : model.meshes) expected += m.byte_size();
+    // One buffer: the header is filled in once the body behind it is known.
+    constexpr std::size_t kHeader = kMagic.size() + sizeof(std::uint32_t) + 2 * sizeof(std::uint64_t);
     Writer file;
-    file.bytes(kMagic.data(), kMagic.size());
+    file.out.reserve(expected);
+    file.out.resize(kHeader);
+    std::string key_copy(key);
+    io(file, key_copy);
+    // Writing does not modify; `io` takes mutable references so that one description serves both ways.
+    io(file, const_cast<Model&>(model));
     std::uint32_t version = kCookedVersion;
-    std::uint64_t size = body.out.size();
-    std::uint64_t checksum = xxh64(body.out);
-    io(file, version, size, checksum);
-    file.out += body.out;
+    std::uint64_t size = file.out.size() - kHeader;
+    std::uint64_t checksum = xxh64(std::string_view(file.out).substr(kHeader));
+    Writer header;
+    header.bytes(kMagic.data(), kMagic.size());
+    io(header, version, size, checksum);
+    file.out.replace(0, kHeader, header.out);
     return std::move(file.out);
 }
 

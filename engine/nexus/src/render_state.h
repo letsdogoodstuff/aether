@@ -2,6 +2,7 @@
 
 // Shared by the commands that render.
 
+#include "aether/render/asset_source.h"
 #include "aether/render/camera_path.h"
 #include "aether/render/live_scene.h"
 #include "aether/render/service.h"
@@ -11,17 +12,21 @@ namespace aether::nexus {
 
 // Everything rendering needs to remember between commands. Made by the first of them, on the engine's thread.
 struct RenderState {
-    explicit RenderState(Logger& logger) : service({.shaders = AETHER_SHADER_DIR, .logger = &logger}) {}
+    explicit RenderState(Engine::Impl& engine) : source([&engine] { return engine.asset_database(); }), service({.shaders = AETHER_SHADER_DIR, .logger = &engine.logger}) {}
 
     render::Settings settings;
-    render::Extractor authored, running;
-    std::shared_ptr<const render::RenderScene> authored_scene;  // while the revision stays the same
+    render::AssetSource source;
+    render::Extractor authored{&source}, running{&source};
+    // What the authored world looks like now. The same object while nothing changes.
+    const std::shared_ptr<const render::RenderScene>& authored_scene(const Engine::Impl& engine);
+    std::shared_ptr<const render::RenderScene> last_authored;
+    std::uint64_t last_assets = 0;
     std::uint64_t captures = 0;
 
     std::shared_ptr<render::LiveScene> live = std::make_shared<render::LiveScene>();
-    render::Extractor for_live;  // of whichever world is shown
+    render::Extractor for_live{&source};  // of whichever world is shown
     struct Shown {
-        std::uint64_t revision = 0, tick = 0;
+        std::uint64_t revision = 0, assets = 0, tick = 0;
         bool running = false;
         render::Settings settings;
         friend bool operator==(const Shown&, const Shown&) = default;

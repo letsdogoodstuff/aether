@@ -56,7 +56,7 @@ int main() {
         };
         const double serial = import(nullptr);
         const double parallel = import(&jobs);
-        const std::string file = write_cooked(model, cache_key(*bundle, {}));
+        const auto file = write_cooked(model, cache_key(*bundle, {}));
         if (!platform::write_file_atomic(cooked, file)) return 1;
         // What a cache hit costs: read the source, hash it, read and check the cooked file.
         const double cached = median_ms([&] {

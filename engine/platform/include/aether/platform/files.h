@@ -6,11 +6,15 @@
 #include <string_view>
 
 #include "aether/core/error.h"
+#include "aether/platform/pages.h"
 
 namespace aether::platform {
 
 // Reads a regular file. Fails with limit_exceeded above max_bytes.
 Result<std::string> read_file(const std::filesystem::path& path, std::size_t max_bytes = std::size_t{1} << 30);
+
+// The same, into memory that goes back to the system when freed (pages.h).
+Result<LargeString> read_large_file(const std::filesystem::path& path, std::size_t max_bytes = std::size_t{1} << 30);
 
 // Writes to a temporary file beside the target, syncs it, then renames it over the target, so
 // readers see the old or the new content and never a partial one. The parent directory must exist.

@@ -184,7 +184,9 @@ Json tool_list() {
         "spot lumens, rect and sky nits; directional, spot and rect lights and cameras face their -Z, so "
         "{\"deg\":[-90,0,0]} points straight down. Surfaces use the Material component. Meshes are asset "
         "references in MeshRenderer.mesh: asset:box, sphere, plane, cylinder, cone and capsule are built in and 1 m in "
-        "size, so scale is the size in metres; assets cannot be imported yet. A DirectionalLight also makes a sky.\n"
+        "size, so scale is the size in metres; glTF models in the "
+        "project are imported with assets.import and placed with assets.instantiate (run them with aether_command; see "
+        "aether_describe). A DirectionalLight also makes a sky.\n"
         "Example: {\"ops\":[{\"op\":\"create\",\"path\":\"/room\",\"as\":\"$room\"},{\"op\":\"create\","
         "\"parent\":\"$room\",\"path\":\"lamp\",\"set\":{\"Transform\":{\"position\":[0,2.5,0]},"
         "\"PointLight\":{\"lumens\":800}}}]}",

@@ -257,7 +257,7 @@ TEST_CASE("the cooked reader rejects damage, and bad indices behind a good check
     Gltf g;
     test::add_grid(g, test::grid(8));
     const Model model = ok(attempt(g.embedded()));
-    const std::string cooked = write_cooked(model, "key");
+    const std::string cooked(std::string_view(write_cooked(model, "key")));
     for (std::size_t n = 0; n < cooked.size(); n += n < 64 ? 1 : 97) CHECK_FALSE(read_cooked(cooked.substr(0, n)).has_value());
     for (std::size_t at = 0; at < cooked.size(); at += 53) {
         std::string damaged = cooked;

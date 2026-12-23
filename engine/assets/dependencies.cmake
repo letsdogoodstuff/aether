@@ -68,10 +68,21 @@ if(mikk_fixed2 STREQUAL mikk_fixed)
   message(FATAL_ERROR "the MikkTSpace NaN fix no longer applies")
 endif()
 set(mikk_fixed "${mikk_fixed2}")
+# Its working arrays grow with the mesh: give them the large-buffer allocator (aether/platform/pages.h).
+string(REPLACE "#include \"mikktspace.h\"" "#include \"mikktspace.h\"
+void* aether_large_malloc(size_t);
+void aether_large_free(void*);
+#define malloc aether_large_malloc
+#define free aether_large_free" mikk_fixed3 "${mikk_fixed}")
+if(mikk_fixed3 STREQUAL mikk_fixed)
+  message(FATAL_ERROR "the MikkTSpace allocator change no longer applies")
+endif()
+set(mikk_fixed "${mikk_fixed3}")
 file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mikktspace_fixed.c
   CONTENT "/* Altered from mikktspace.c by Aether: see engine/assets/dependencies.cmake. */\n@mikk_fixed@" @ONLY)
 add_library(aether_mikktspace STATIC ${CMAKE_CURRENT_BINARY_DIR}/mikktspace_fixed.c)
 target_include_directories(aether_mikktspace SYSTEM PUBLIC ${mikktspace_SOURCE_DIR})
+target_link_libraries(aether_mikktspace PRIVATE aether_platform)
 add_library(aether_bc7enc STATIC
   ${bc7enc_SOURCE_DIR}/bc7enc.cpp ${bc7enc_SOURCE_DIR}/bc7decomp.cpp ${bc7enc_SOURCE_DIR}/rgbcx.cpp)
 target_include_directories(aether_bc7enc SYSTEM PUBLIC ${bc7enc_SOURCE_DIR})

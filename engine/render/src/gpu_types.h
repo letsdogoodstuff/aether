@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "aether/core/math.h"
+#include "aether/rhi/types.h"
 
 namespace aether::render::gpu {
 
@@ -32,10 +33,12 @@ static_assert(sizeof(Instance) == 112);
 
 struct Material {
     float4 base_color, emissive;
-    float roughness, metallic;
-    float2 pad{};
+    float roughness, metallic, normal_scale, occlusion_strength;
+    float4 uv_u, uv_v;
+    std::uint32_t flags = 0, pad[3]{};
+    std::array<rhi::Descriptor, 5> textures{}, samplers{};  // in the order of SurfaceMaterial::Slot
 };
-static_assert(sizeof(Material) == 48);
+static_assert(sizeof(Material) == 176);
 
 struct Light {
     float4 position, direction, color, right, up;

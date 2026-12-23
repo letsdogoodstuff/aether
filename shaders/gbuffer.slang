@@ -17,6 +17,8 @@ struct Varyings
     float4 position : SV_Position;
     float3 world : WORLD;
     float3 normal : NORMAL;
+    float4 tangent : TANGENT;  // w: sign of the bitangent; not normalised, as MikkTSpace asks
+    float2 uv : UV;
     float4 clip : CLIP;
     float4 previous : PREVIOUS;
     nointerpolation uint instance : INSTANCE;
@@ -34,6 +36,13 @@ Varyings transform(uint vertex : SV_VertexID, uint number : SV_InstanceID, uint 
     float3 p = fetch(params.positions, v * 3);
     o.world = transform_point(n.world, p);
     o.normal = transform_normal(n.world, fetch(params.attributes, v * 9));
+    // The cofactor matrix scales normals by the determinant.
+    o.normal /= max(length(o.normal), 1e-20);
+    float3 t = fetch(params.attributes, v * 9 + 5);
+    float3 along = float3(dot(n.world[0].xyz, t), dot(n.world[1].xyz, t), dot(n.world[2].xyz, t));
+    float mirrored = dot(cross(float3(n.world[0].x, n.world[1].x, n.world[2].x), float3(n.world[0].y, n.world[1].y, n.world[2].y)), float3(n.world[0].z, n.world[1].z, n.world[2].z)) < 0 ? -1 : 1;
+    o.tangent = float4(along / max(length(along), 1e-20), params.attributes[v * 9 + 8] * mirrored);
+    o.uv = float2(params.attributes[v * 9 + 3], params.attributes[v * 9 + 4]);
     o.position = mul(float4(o.world, 1), params.frame.clip_from_world);
     o.clip = mul(float4(o.world, 1), params.frame.clip_from_world_still);
     o.previous = mul(float4(transform_point(n.previous, p), 1), params.frame.previous_clip_from_world);
@@ -44,24 +53,56 @@ struct Targets
 {
     uint2 normal : SV_Target0;     // packed normal, instance + 1
     float4 albedo : SV_Target1;
-    float4 surface : SV_Target2;   // roughness, metallic
+    float4 surface : SV_Target2;   // roughness, metallic, occlusion from a texture
     float4 emissive : SV_Target3;  // times exposure
     float2 motion : SV_Target4;    // to the previous position, in pixels, y down
+}
+
+float3 mapped_normal(Varyings i, Material m, float2 uv)
+{
+    Texture2D<float4> map = m.normal_texture;
+    SamplerState sampler = m.normal_sampler;
+    float3 v;
+    v.xy = (map.Sample(sampler, uv).xy * 2 - 1) * m.normal_scale;  // two channels are stored
+    v.z = sqrt(saturate(1 - dot(v.xy, v.xy)));
+    float3 t = i.tangent.xyz, b = cross(i.normal, t) * i.tangent.w;
+    if (dot(t, t) < 1e-6)
+    {
+        // The mesh came without tangents: they follow from how uv changes across the surface.
+        float3 px = ddx(i.world), py = ddy(i.world);
+        float2 ux = ddx(uv), uy = ddy(uv);
+        float3 across = cross(py, i.normal), up = cross(i.normal, px);
+        t = across * ux.x + up * uy.x;
+        b = -(across * ux.y + up * uy.y);  // v runs down
+        float scale = rsqrt(max(max(dot(t, t), dot(b, b)), 1e-30)) * (dot(across, px) < 0 ? -1 : 1);
+        t *= scale;
+        b *= scale;
+    }
+    return t * v.x + b * v.y + i.normal * v.z;
 }
 
 Targets shade(Varyings i, Material m)
 {
     Targets o;
-    float3 n = normalize(i.normal);
+    float2 uv = m.uv(i.uv);
+    float3 smooth = normalize(i.normal);
+    float3 n = m.has(kMaterialNormal) ? normalize(mapped_normal(i, m, uv)) : smooth;
     float3 away = params.frame.orthographic() ? params.frame.forward.xyz : i.world - params.frame.eye.xyz;
     // The geometric normal decides, or smooth normals would flip near the silhouette.
     float3 facing = cross(ddy(i.world), ddx(i.world));
     if (dot(facing, away) > 0) facing = -facing;
-    if (dot(facing, n) < 0) n = -n;
+    if (dot(facing, smooth) < 0) n = -n;
     o.normal = uint2(pack_normal(n), i.instance + 1);
-    o.albedo = float4(m.base_color.rgb, 1);
-    o.surface = float4(m.roughness, m.metallic, 0, 0);
-    o.emissive = float4(min(m.emissive.rgb * params.frame.exposure, 65000), 0);
+    float3 base = m.base_color.rgb, emissive = m.emissive.rgb;
+    float2 rough_metal = float2(m.roughness, m.metallic);
+    float open = 1;
+    if (m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; base *= t.Sample(s, uv).rgb; }
+    if (m.has(kMaterialSurface)) { Texture2D<float4> t = m.surface_texture; SamplerState s = m.surface_sampler; rough_metal *= t.Sample(s, uv).gb; }
+    if (m.has(kMaterialEmissive)) { Texture2D<float4> t = m.emissive_texture; SamplerState s = m.emissive_sampler; emissive *= t.Sample(s, uv).rgb; }
+    if (m.has(kMaterialOcclusion)) { Texture2D<float4> t = m.occlusion_texture; SamplerState s = m.occlusion_sampler; open = 1 + m.occlusion_strength * (t.Sample(s, uv).r - 1); }
+    o.albedo = float4(base, 1);
+    o.surface = float4(rough_metal, open, 0);
+    o.emissive = float4(min(emissive * params.frame.exposure, 65000), 0);
     float2 now = i.clip.xy / i.clip.w;
     float2 before = i.previous.w > 1e-6 ? i.previous.xy / i.previous.w : now;  // it may have been behind the eye
     o.motion = (before - now) * float2(0.5, -0.5) * float2(params.frame.size);
@@ -71,11 +112,14 @@ Targets shade(Varyings i, Material m)
 [shader("fragment")]
 Targets opaque(Varyings i) { return shade(i, params.materials[params.instances[i.instance].material]); }
 
-// Partly transparent surfaces cover a matching share of the samples, which averages out over frames.
+// Surfaces with holes. Partly transparent ones cover a matching share of the samples, which averages out over frames.
 [shader("fragment")]
 Targets dithered(Varyings i)
 {
     Material m = params.materials[params.instances[i.instance].material];
-    if (sample_2d(uint2(i.position.xy), 1000 + i.instance, params.frame.index).x >= m.base_color.a) discard;
+    float opacity = m.base_color.a;
+    if (m.has(kMaterialReadsAlpha) && m.has(kMaterialBase)) { Texture2D<float4> t = m.base_color_texture; SamplerState s = m.base_color_sampler; opacity *= t.Sample(s, m.uv(i.uv)).a; }
+    float needed = m.emissive.w >= 0 ? m.emissive.w : sample_2d(uint2(i.position.xy), 1000 + i.instance, params.frame.index).x;
+    if (opacity < needed || opacity <= 0) discard;
     return shade(i, m);
 }

@@ -60,6 +60,7 @@ struct AssetInfo {
     std::uint64_t ray_triangles = 0;  // unique: each mesh counted once however often it is placed
     std::uint32_t materials = 0, textures = 0;
     std::uint64_t memory_bytes = 0;
+    bool importing = false;  // an import of its source is queued or running
     bool encoding = false;  // textures are still rgba8 and a background encode will replace them
     std::vector<Warning> warnings;
     std::vector<Error> errors;  // of the last failed import
@@ -101,6 +102,10 @@ struct DatabaseConfig {
     std::uint64_t max_unique_ray_triangles = 1'500'000;  // warn above this per model
     // Least recently used cooked files are removed above this; 0 is no limit.
     std::uint64_t max_cache_bytes = std::uint64_t{4} << 30;
+    // RGBA8 texture bytes that imports may hold while the background encode has not reached them. A
+    // model that would go over it, while others are held, compresses each texture as soon as it is built and is published
+    // compressed: it appears later, but importing many files does not pile up every uncompressed copy.
+    std::size_t max_uncompressed_bytes = std::size_t{192} << 20;
 };
 
 class AssetDatabase {
@@ -117,13 +122,17 @@ public:
     // Swaps in finished imports. Call at a tick boundary.
     std::vector<ImportEvent> apply_completed();
     void wait_idle();  // until no import or encode is running; does not apply
-    std::size_t pending() const;   // imports not finished
-    std::size_t encoding() const;  // background encodes queued or running
+    std::size_t pending() const;   // imports not applied yet, including images a scan has yet to request
+    std::size_t encoding() const;  // background encodes queued, running or not applied yet
     // request_import, wait for the import (not the encode), apply. For tools and tests.
     Result<AssetHandle> import_now(std::string_view path, std::optional<ImportSettings> settings = {});
     // Requests every importable file under the root that is not registered; images that a model
     // uses are left to the model. Returns the number of imports run (it waits for them and applies).
     Result<std::size_t> scan();
+    // The same without waiting: looks through `directory` (empty: the whole root), requests the models
+    // now and, from apply_completed() once they are in, the images none of them uses. Returns what it
+    // requested now. Fails with limit_exceeded, requesting nothing, for a tree with too much in it.
+    Result<std::vector<std::string>> request_scan(std::string_view directory = {});
 
     // Looks at the files of every source. One that changed, and then stayed unchanged until the next
     // call, is re-imported. Returns the sources requested by this call.

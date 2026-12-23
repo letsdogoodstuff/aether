@@ -25,8 +25,14 @@ std::optional<double> number_in(const Json& object, std::string_view key) {
     return v ? v->as_number() : std::nullopt;
 }
 
+const std::shared_ptr<const render::RenderScene>& RenderState::authored_scene(const Engine::Impl& engine) {
+    if (!last_authored || last_authored->revision != engine.revision() || last_assets != engine.assets_version) last_authored = authored.extract(engine.authored, engine.revision(), 0);
+    last_assets = engine.assets_version;
+    return last_authored;
+}
+
 RenderState& render_state(Engine::Impl& engine) {
-    if (!engine.rendering) engine.rendering = std::make_shared<RenderState>(engine.logger);
+    if (!engine.rendering) engine.rendering = std::make_shared<RenderState>(engine);
     return *engine.rendering;
 }
 
@@ -223,16 +229,16 @@ std::shared_ptr<render::LiveScene> Engine::live_scene() {
 
 bool Engine::Impl::live_outdated() const {
     if (!rendering || !rendering->live->watched()) return false;
-    return rendering->shown != RenderState::Shown{revision(), sim.world ? sim.tick : 0, sim.world.has_value(), rendering->settings};
+    return rendering->shown != RenderState::Shown{revision(), assets_version, sim.world ? sim.tick : 0, sim.world.has_value(), rendering->settings};
 }
 
 void Engine::Impl::publish_live() {
     if (!live_outdated()) return;
     RenderState& r = *rendering;
-    const RenderState::Shown now{revision(), sim.world ? sim.tick : 0, sim.world.has_value(), r.settings};
+    const RenderState::Shown now{revision(), assets_version, sim.world ? sim.tick : 0, sim.world.has_value(), r.settings};
     auto scene = r.live->get().scene;
     // Settings alone leave the scene as it is.
-    if (!scene || !r.shown || r.shown->revision != now.revision || r.shown->tick != now.tick || r.shown->running != now.running) {
+    if (!scene || !r.shown || r.shown->revision != now.revision || r.shown->assets != now.assets || r.shown->tick != now.tick || r.shown->running != now.running) {
         if (r.shown && r.shown->running != now.running) r.for_live.reset();
         scene = r.for_live.extract(sim.world ? *sim.world : authored, now.revision, now.tick);
     }
@@ -398,12 +404,11 @@ Result<Reply> capture(Call& call) {
 
     const World& world = call.txn ? call.txn->overlay : running ? *engine.sim.world : engine.authored;
     if (call.txn) {
-        request.scene = render::Extractor().extract(world, engine.revision(), 0);
+        request.scene = render::Extractor(&r.source).extract(world, engine.revision(), 0);
     } else if (running) {
         request.scene = r.running.extract(world, engine.revision(), engine.sim.tick);
     } else {
-        if (!r.authored_scene || r.authored_scene->revision != engine.revision()) r.authored_scene = r.authored.extract(world, engine.revision(), 0);
-        request.scene = r.authored_scene;
+        request.scene = r.authored_scene(engine);
     }
     const render::RenderScene& scene = *request.scene;
     auto view = viewpoint(args, world, scene, static_cast<float>(request.width) / static_cast<float>(request.height));

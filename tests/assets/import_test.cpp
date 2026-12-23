@@ -252,7 +252,7 @@ TEST_CASE("skins and animations are read but not evaluated") {
     CHECK(m.skins[0].inverse_bind[1].m[12] == 1);
     REQUIRE(m.animations.size() == 1);
     CHECK(m.animations[0].channels[0].node == 1);
-    CHECK(m.animations[0].channels[0].times == std::vector<float>{0, 1});
+    CHECK(m.animations[0].channels[0].times == LargeVector<float>{0, 1});
     CHECK(m.animations[0].channels[0].values[4] == 1);
 }
 
@@ -313,7 +313,7 @@ TEST_CASE("cooking round-trips, and the key follows content and settings") {
     CHECK(serial == parallel);  // deterministic
 
     const std::string key = cache_key(bundle, {});
-    const std::string cooked = write_cooked(serial, key);
+    const auto cooked = write_cooked(serial, key);
     const Cooked back = ok(read_cooked(cooked));
     CHECK(back.key == key);
     CHECK(back.model == serial);
@@ -358,7 +358,7 @@ TEST_CASE("mips average colour in linear light, renormalise normals and keep alp
 
     // Noise with 30% of texels above the cutoff: plain averaging would lose nearly all of it.
     TextureData leaves;
-    std::vector<std::uint8_t> texels(128 * 128 * 4, 255);
+    LargeVector<std::uint8_t> texels(128 * 128 * 4, 255);
     std::uint32_t seed = 1;
     for (std::size_t i = 3; i < texels.size(); i += 4) {
         seed = seed * 1664525 + 1013904223;
@@ -378,7 +378,7 @@ TEST_CASE("mips average colour in linear light, renormalise normals and keep alp
     CHECK(alpha_coverage(plain.mips[3], 0.5f) < wanted / 3);
 
     TextureData odd;
-    odd.mips = {{5, 3, std::vector<std::uint8_t>(60, 77)}};
+    odd.mips = {{5, 3, LargeVector<std::uint8_t>(60, 77)}};
     build_mips(odd, false, 2);
     CHECK(odd.mips.front().width == 2);
     CHECK(odd.mips.back().width == 1);
@@ -427,7 +427,7 @@ TEST_CASE("a spot light keeps its peak candela through the engine's lumen defini
 
 TEST_CASE("the cook step compresses to bc7 and bc5, keeping identity and hit values") {
     Model model;
-    std::vector<std::uint8_t> gradient, normals;
+    LargeVector<std::uint8_t> gradient, normals;
     for (int y = 0; y < 16; ++y) {
         for (int x = 0; x < 16; ++x) {
             gradient.insert(gradient.end(), {static_cast<std::uint8_t>(x * 16), static_cast<std::uint8_t>(y * 4), 64,
@@ -441,7 +441,7 @@ TEST_CASE("the cook step compresses to bc7 and bc5, keeping identity and hit val
     model.textures[1].usage = TextureUsage::normal;
     model.textures[1].mips = {{16, 16, normals}};
     model.textures[2].usage = TextureUsage::data;
-    model.textures[2].mips = {{6, 6, std::vector<std::uint8_t>(144, 9)}};
+    model.textures[2].mips = {{6, 6, LargeVector<std::uint8_t>(144, 9)}};
     for (TextureData& t : model.textures) build_mips(t, false);
     MaterialData material;
     material.base_color_texture.texture = 0;

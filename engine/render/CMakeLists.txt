@@ -1,7 +1,7 @@
 # The renderer: scene snapshots, the fast mode, and captures. Loads compiled shaders, so the Player can link it.
-add_library(aether_render STATIC src/mesh.cpp src/render_scene.cpp src/atmosphere.cpp src/view.cpp src/shadow_views.cpp src/framing.cpp src/camera_path.cpp src/ray_scene.cpp src/renderer.cpp)
+add_library(aether_render STATIC src/mesh.cpp src/render_scene.cpp src/atmosphere.cpp src/view.cpp src/shadow_views.cpp src/framing.cpp src/camera_path.cpp src/asset_source.cpp src/ray_scene.cpp src/renderer.cpp)
 target_include_directories(aether_render PUBLIC include PRIVATE src)
-target_link_libraries(aether_render PUBLIC aether_scene aether_rhi aether_shader_package PRIVATE aether_realtime_gi aether_rt_scene aether_platform aether_warnings)
+target_link_libraries(aether_render PUBLIC aether_scene aether_rhi aether_shader_package PRIVATE aether_assets aether_asset_gpu aether_realtime_gi aether_rt_scene aether_platform aether_warnings)
 
 set(AETHER_SHADER_DIR ${PROJECT_BINARY_DIR}/shaders CACHE INTERNAL "Compiled shader packages")
 set(shader_dir ${PROJECT_SOURCE_DIR}/shaders)

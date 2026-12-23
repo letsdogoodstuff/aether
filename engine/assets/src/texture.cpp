@@ -1,5 +1,10 @@
 #include "aether/assets/texture.h"
 
+// What the decoder allocates is as large as the images; it has to go back to the system too.
+#include "aether/platform/pages.h"
+#define STBI_MALLOC(size) aether::platform::aether_large_malloc(size)
+#define STBI_REALLOC(memory, size) aether::platform::aether_large_realloc(memory, size)
+#define STBI_FREE(memory) aether::platform::aether_large_free(memory)
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -58,9 +63,11 @@ std::vector<Span> spans(std::uint32_t source, std::uint32_t target) {
     return out;
 }
 
-using Image = std::vector<Float4>;
+using Image = LargeVector<Float4>;
 
-Image downsample(const Image& source, std::uint32_t w, std::uint32_t h, std::uint32_t tw, std::uint32_t th,
+// `source(i)` is texel i of the w x h level above, decoded.
+template <class Source>
+Image downsample(const Source& source, std::uint32_t w, std::uint32_t h, std::uint32_t tw, std::uint32_t th,
                  bool weighted) {
     const auto columns = spans(w, tw);
     const auto rows = spans(h, th);
@@ -71,7 +78,7 @@ Image downsample(const Image& source, std::uint32_t w, std::uint32_t h, std::uin
             float colour_weight = 0;
             for (std::uint32_t j = 0; j < rows[y].count; ++j) {
                 for (std::uint32_t i = 0; i < columns[x].count; ++i) {
-                    const Float4& t = source[std::size_t{rows[y].first + j} * w + columns[x].first + i];
+                    const Float4 t = source(std::size_t{rows[y].first + j} * w + columns[x].first + i);
                     const float k = rows[y].weight[j] * columns[x].weight[i];
                     const float ck = weighted ? k * t[3] : k;
                     for (std::size_t c = 0; c < 3; ++c) sum[c] += t[c] * ck, plain[c] += t[c] * k;
@@ -180,22 +187,27 @@ void build_mips(TextureData& texture, bool alpha_weighted, std::uint32_t max_siz
         const float v = static_cast<float>(i) / 255.0f;
         decode[i] = texture.srgb ? srgb_to_linear(v) : v;
     }
-    Image level(std::size_t{w} * h);
-    for (std::size_t i = 0; i < level.size(); ++i) {
-        const std::uint8_t* p = &texture.mips[0].bytes[i * 4];
+    // The top level is decoded as it is read: as floats it would take four times its bytes.
+    const std::uint8_t* top = texture.mips[0].bytes.data();
+    const auto top_texel = [&](std::size_t i) -> Float4 {
+        const std::uint8_t* p = top + i * 4;
         const float alpha = static_cast<float>(p[3]) / 255.0f;
-        if (normal) level[i] = {p[0] / 127.5f - 1, p[1] / 127.5f - 1, p[2] / 127.5f - 1, alpha};
-        else level[i] = {decode[p[0]], decode[p[1]], decode[p[2]], alpha};
-    }
+        if (normal) return {p[0] / 127.5f - 1, p[1] / 127.5f - 1, p[2] / 127.5f - 1, alpha};
+        return {decode[p[0]], decode[p[1]], decode[p[2]], alpha};
+    };
+    Image level;
     const float coverage = texture.alpha_cutoff >= 0 ? alpha_coverage(texture.mips[0], texture.alpha_cutoff) : 0;
 
     while (w > 1 || h > 1) {
         const std::uint32_t tw = std::max(1u, w / 2), th = std::max(1u, h / 2);
-        level = downsample(level, w, h, tw, th, alpha_weighted && !normal);
+        const bool weighted = alpha_weighted && !normal;
+        level = level.empty() ? downsample(top_texel, w, h, tw, th, weighted)
+                              : downsample([&](std::size_t i) { return level[i]; }, w, h, tw, th, weighted);
+        top = nullptr;  // the mips below move it
         w = tw, h = th;
         // Renormalised for storage only; the unrenormalised average feeds the next level.
         const float scale = texture.alpha_cutoff >= 0 ? coverage_scale(level, texture.alpha_cutoff, coverage) : 1;
-        Mip mip{w, h, std::vector<std::uint8_t>(level.size() * 4)};
+        Mip mip{w, h, LargeVector<std::uint8_t>(level.size() * 4)};
         for (std::size_t i = 0; i < level.size(); ++i) {
             Float4 t = level[i];
             if (normal) {

@@ -1,7 +1,6 @@
-# Assets (CPU side)
+# Assets
 
-Status: for the lead, 2026-12-22. Covers `engine/assets` (target `aether_assets`: core, scene, platform).
-No GPU upload or commands yet.
+Status: for the lead, 2026-12-22. `engine/assets`, the `assets.*` commands in `engine/nexus`, and `engine/asset_gpu`.
 
 ## Flow
 
@@ -56,6 +55,54 @@ never touches the file system; accessors, sparse data and views are read with ou
 - **Untrusted input.** Paths are confined to the asset root after resolving symlinks. Unsupported required extensions
   fail; ignored ones are warnings.
 
+## Memory
+macOS keeps large blocks freed to malloc and charges them to the process, so buffers of 1 MiB and more are mapped
+and unmapped on their own (`aether/platform/pages.h`: `LargeVector`, `LargeString`, malloc-style functions). Used
+for file contents, pixels, mips, geometry, cooked files, and through their hooks stb, meshoptimizer and MikkTSpace;
+fastgltf reads from and decodes into such buffers. Its own tables, bc7enc and yyjson stay on the heap. Sanitizer
+builds use malloc throughout. Peak is bounded by `ImportLimits::max_decoding_bytes` (256 MiB of images being worked
+on) and `DatabaseConfig::max_uncompressed_bytes` (192 MiB of RGBA8 waiting for the encoder): a model that does not
+fit while others are held compresses each texture as it is built and is published compressed. A model alone is
+always published as RGBA8 first.
+
+Measured (`assets_memory_tests --test-case="samples*" --no-skip`, release, M4, five runs; DamagedHelmet twice,
+Lantern, FlightHelmet, LightsPunctualLamp imported together, footprint from `task_info`; load average about 2):
+
+| | before | after |
+|---|---|---|
+| footprint after the encodes (183 MB live) | 1127-1166 MB | 213-216 MB |
+| peak footprint | 1587-1782 MB | 674-717 MB |
+| until every model is visible | 0.98 s | 2.5 s |
+| until every model is compressed | 3.6 s | 2.5 s |
+
+The later visibility is the price of the second limit: with it off, visible stays at 0.97 s and the peak is 825-890 MB.
+
+## Commands
+`assets.import`, `scan`, `search`, `inspect`, `dependencies`, `unused`, `duplicates`, `instantiate`
+(`commands_assets.cpp`; `aether describe` is the reference). Import and scan return at once; progress and errors show
+in `assets.inspect` and `status`. Results are swapped in at the tick boundary and files are polled there twice a
+second. The asset root is the project directory, the cache `.aether/asset_cache`; import needs `asset.write`
+(optionally `asset.write:dir/**`). `instantiate` is one undoable commit. Asset IDs last as long as the engine,
+references are stable; after `scene.load`, run `assets.scan`.
+
+## GPU upload (`engine/asset_gpu`)
+
+The database's thread calls `resolve(database, handles)`; `AssetGpu::update(commands, wanted)` takes those
+snapshots on the thread that records the frame and never touches the database. `texture(handle)` finds a texture
+asset that something names directly. All RtScene ids from here have bit 48 (`kRtIdBase`) set. Per mesh: positions, attributes (normal, uv0,
+tangent; 36 bytes), u32 indices with all LODs and proxies. Per model: a 160-byte `GpuMaterial` buffer with texture and
+sampler descriptors. A placeholder cube shows until a model is complete; a reload uploads beside the old version,
+keeps unchanged meshes and textures, then swaps, and the device defers the release. Defaults: 1 GiB budget, 32 MiB a
+frame (a larger mip goes alone). Over budget, unwanted models are evicted; if still too big the model is refused and
+counted, never downscaled. Without BC support textures are decoded to RGBA8 on the calling thread (not on Metal).
+Measured (`assets_gpu_bench`, release, M4; BC on, MB of buffers and texels RGBA8 -> BC, upload including a GPU wait
+per frame, all read back identical): DamagedHelmet 113 -> 29, 4 ms; FlightHelmet 291 -> 77, 13 ms; Lantern 90 -> 23,
+4 ms; `furniture_room` (untextured) 14, 4 ms.
+`RtScene` takes compact CPU copies of the ray proxies and shares the textures (`append_rt`); rays see base colour,
+opacity, metallic-roughness and emissive, not normal or occlusion maps (`RtMaterial` has none).
+`AssetMeshSource` (target `aether_asset_mesh_source`) is the renderer's `MeshSource`; the renderer does not call
+`asset_gpu` or it yet.
+
 ## Not imported
 
 Morph targets, `TEXCOORD_2+`, `JOINTS_1`, points and lines, GPU instancing, Draco, meshopt compression, KTX2 and WebP,
@@ -83,20 +130,16 @@ sourced, unvalidated here: https://learn.microsoft.com/en-us/windows/win32/direc
 
 ## Dependencies and licences
 
-Pinned in `engine/assets/dependencies.cmake`; see `docs/dependencies.md`. MikkTSpace is built from an altered copy
-that fixes two cases of undefined behaviour.
+See `docs/dependencies.md`; MikkTSpace is built from a copy altered to fix undefined behaviour.
 
 ## Test models
-
 Khronos glTF-Sample-Assets at `6927e3f7`, fetched by `tests/assets/fetch_samples.sh` into `.cache`, never committed.
 Licences from each model's `LICENSE.md`: CC-BY-4.0 for BoxTextured (plus Cesium logo terms), NormalTangentMirrorTest,
 AlphaBlendModeTest, EmissiveStrengthTest, TextureSettingsTest, LightsPunctualLamp; CC0-1.0 for FlightHelmet and
 Lantern; CC0-1.0 and CC-BY-4.0 for Fox; **CC-BY-NC-4.0 and CC-BY-4.0 for DamagedHelmet** (testing only, never ship).
 
 ## Limits
-
-- CPU hit sampling of BC textures decodes a block per texel. Encodes of superseded content are not interrupted.
-- Cached files are trusted to be ours: checksummed and validated, not authenticated.
+- CPU hit sampling of BC textures decodes a block per texel. Cached files are checksummed, not authenticated.
 - Fuzzing is a seeded mutation loop (Apple clang has no libFuzzer), so not coverage-guided. No leak checking.
-- Peak import memory is unmeasured; parallel mip building holds 16 bytes per texel per running texture.
-- Instances and overlap of ray geometry are not analysed; only unique ray triangles are budgeted (1.5 M).
+- One model larger than the memory limits still needs what it needs.
+- Only unique ray triangles are budgeted (1.5 M), not instances or overlap.

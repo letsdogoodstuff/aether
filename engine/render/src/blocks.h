@@ -78,10 +78,12 @@ struct DirectMaps {
 };
 struct ShadowMap {
     gpu::ShadowView view{};
-    Descriptor instances{}, visible{}, positions{};
+    Descriptor instances{}, visible{}, positions{}, attributes{}, materials{};
     std::uint64_t end_padding = 0;
     using Self = ShadowMap;
-    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(view), F(instances), F(visible), F(positions)}); }
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(view), F(instances), F(visible), F(positions), F(attributes), F(materials)});
+    }
 };
 
 struct Occlusion {

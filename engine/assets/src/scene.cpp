@@ -80,25 +80,31 @@ Result<EntityId> instantiate(scene::World& world, const Model& model, std::strin
     return *root;
 }
 
+std::vector<std::string> references_of(const scene::EntityRecord& record) {
+    std::vector<std::string> out;
+    const auto add = [&](const std::string& ref) {
+        if (!ref.empty()) out.push_back(ref);
+    };
+    for (const scene::ComponentValue& value : record.components) {
+        if (const auto* mesh = std::get_if<scene::MeshRenderer>(&value)) {
+            add(mesh->mesh);
+            add(mesh->material);
+        } else if (const auto* material = std::get_if<scene::Material>(&value)) {
+            add(material->base_color_texture);
+            add(material->normal_texture);
+            add(material->metallic_roughness_texture);
+            add(material->emissive_texture);
+        } else if (const auto* sky = std::get_if<scene::SkyLight>(&value)) {
+            add(sky->environment);
+        }
+    }
+    return out;
+}
+
 std::vector<std::string> asset_references(const scene::Snapshot& snapshot) {
     std::set<std::string> found;
-    const auto add = [&](const std::string& ref) {
-        if (!ref.empty()) found.insert(ref);
-    };
     for (const auto& record : snapshot.records()) {
-        for (const scene::ComponentValue& value : record->components) {
-            if (const auto* mesh = std::get_if<scene::MeshRenderer>(&value)) {
-                add(mesh->mesh);
-                add(mesh->material);
-            } else if (const auto* material = std::get_if<scene::Material>(&value)) {
-                add(material->base_color_texture);
-                add(material->normal_texture);
-                add(material->metallic_roughness_texture);
-                add(material->emissive_texture);
-            } else if (const auto* sky = std::get_if<scene::SkyLight>(&value)) {
-                add(sky->environment);
-            }
-        }
+        for (std::string& ref : references_of(*record)) found.insert(std::move(ref));
     }
     return {found.begin(), found.end()};
 }

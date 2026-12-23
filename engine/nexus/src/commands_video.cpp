@@ -306,8 +306,7 @@ Result<Reply> capture_video(Call& call) {
         engine.publish_live();
         v->scene = r.live->get().scene;
     } else {
-        if (!r.authored_scene || r.authored_scene->revision != engine.revision()) r.authored_scene = r.authored.extract(engine.authored, engine.revision(), 0);
-        v->scene = r.authored_scene;
+        v->scene = r.authored_scene(engine);
     }
     const render::RenderScene& scene = *v->scene;
     auto view = viewpoint(args, running ? *engine.sim.world : engine.authored, scene, static_cast<float>(v->width) / static_cast<float>(v->height));

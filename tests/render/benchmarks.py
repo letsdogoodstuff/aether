@@ -3,7 +3,7 @@
     python3 tests/render/benchmarks.py --aether BIN --project DIR --out DIR [--modes fast,radiance] [--size 640x360]
         [--frames N] [--scenes cornell,window_room,emissive_room] [--repeat N] [--settings JSON]
 
-There is no way to import a mesh by command yet, so scenes consist of the built-in shapes. Boxes are exact. Vases become
+Scenes consist of the built-in shapes, so that nothing has to be imported. Boxes are exact. Vases become
 cylinders, the sculpture a plain sphere, and the painted sky of window_room a uniform one. Aether's dielectrics always
 reflect 4 % at normal incidence, where the benchmark materials reflect nothing. `<out>/scenes` therefore gets the same
 arrangement as benchmark files, with specular 0.5 (Cycles) and as `<name>_matte` with 0, for a reference of exactly what

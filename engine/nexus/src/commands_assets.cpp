@@ -1,0 +1,465 @@
+// assets.*: import, registry queries and placing imported models in the scene. The work is engine/assets; imports
+// run as its jobs, and their results are swapped in at the tick boundary (assets_tick).
+
+#include <algorithm>
+#include <charconv>
+#include <format>
+
+#include "aether/assets/database.h"
+#include "aether/assets/scene.h"
+#include "aether/platform/files.h"
+#include "internal.h"
+
+namespace aether::nexus {
+
+struct AssetState {
+    JobSystem jobs;  // before the database, which waits for its jobs when destroyed
+    std::unique_ptr<assets::AssetDatabase> db;
+    Clock::time_point next_poll{};
+};
+
+namespace {
+
+using assets::AssetDatabase;
+using assets::AssetHandle;
+using assets::AssetInfo;
+
+constexpr std::chrono::milliseconds kPollEvery{500};
+constexpr std::chrono::milliseconds kBusyWake{20};
+constexpr std::size_t kListed = 100;
+
+std::string text(const Json& args, std::string_view key) {
+    const Json* v = args.find(key);
+    return v && v->as_string() ? *v->as_string() : std::string();
+}
+
+// Made by the first command that needs it, so that a project without assets costs nothing.
+Result<AssetDatabase*> database(Engine::Impl& engine) {
+    if (engine.assets) return engine.assets->db.get();
+    const auto cache = platform::resolve_within(engine.options.project, ".aether/asset_cache");
+    if (!cache) return std::unexpected(cache.error());
+    auto state = std::make_shared<AssetState>();
+    auto db = AssetDatabase::open({.root = engine.options.project, .cache_dir = *cache}, state->jobs, &engine.logger);
+    if (!db) return std::unexpected(std::move(db.error()));
+    state->db = std::move(*db);
+    engine.assets = std::move(state);
+    return engine.assets->db.get();
+}
+
+// The path rules of scene.load: inside the project after symlinks, relative to it in the answer.
+Result<std::string> project_path(const Engine::Impl& engine, const std::string& given) {
+    if (given.empty() || given.size() > 1024) return fail(ErrorCode::invalid_value, "give a path of at most 1024 bytes", "path");
+    auto resolved = platform::resolve_within(engine.options.project, given);
+    if (!resolved) {
+        for (Error& e : resolved.error()) e.path = "path";
+        return std::unexpected(std::move(resolved.error()));
+    }
+    std::filesystem::path path = std::filesystem::path(given).lexically_normal();
+    std::error_code ec;
+    if (path.is_absolute()) {
+        const auto root = std::filesystem::canonical(engine.options.project, ec);
+        path = resolved->lexically_relative(root);
+    }
+    std::string out = path.generic_string();
+    while (out.size() > 1 && out.ends_with('/')) out.pop_back();
+    return out;
+}
+
+// asset.write, whole or for a part of the project: "asset.write:models/**".
+Result<void> may_import(const Connection& session, const std::string& path) {
+    for (const std::string& scope : session.scopes) {
+        if (scope == "*" || scope == "asset.write" || scope == "asset.write:/**") return {};
+        constexpr std::string_view kPrefix = "asset.write:";
+        if (!scope.starts_with(kPrefix)) continue;
+        std::string_view pattern = std::string_view(scope).substr(kPrefix.size());
+        if (pattern.starts_with('/')) pattern.remove_prefix(1);
+        if (pattern.ends_with("/**")) {
+            pattern.remove_suffix(3);
+            if (path == pattern || (path.starts_with(pattern) && path.substr(pattern.size()).starts_with('/'))) return {};
+        } else if (path == pattern) {
+            return {};
+        }
+    }
+    return fail(Error{.code = ErrorCode::permission_denied,
+                      .message = std::format("session '{}' may not import {}", session.session, path.empty() ? "the whole project" : path),
+                      .path = "path"});
+}
+
+std::string id_of(AssetHandle handle) { return std::format("a_{}", handle.value); }
+
+// An asset by ID ("a_3") or reference ("models/helmet.glb#mesh/visor", "asset:" allowed).
+Result<AssetInfo> lookup(const AssetDatabase& db, const std::string& given) {
+    std::optional<AssetHandle> handle;
+    if (given.starts_with("a_")) {
+        std::uint64_t value = 0;
+        const auto [end, error] = std::from_chars(given.data() + 2, given.data() + given.size(), value);
+        if (error == std::errc{} && end == given.data() + given.size()) handle = AssetHandle{value};
+    }
+    if (!handle) handle = db.find(given);
+    if (handle) {
+        if (auto info = db.info(*handle)) return std::move(*info);
+    }
+    return fail(Error{.code = ErrorCode::not_found, .message = "no such asset", .path = "asset", .got = summarize(Json(given)),
+                      .hint = "Import it with assets.import, or all files with assets.scan; assets.search lists what there is. "
+                              "IDs last as long as the engine runs, references are stable"});
+}
+
+Result<std::pair<AssetDatabase*, AssetInfo>> requested_asset(Call& call) {
+    auto db = database(call.engine);
+    if (!db) return std::unexpected(std::move(db.error()));
+    auto info = lookup(**db, text(call.args, "asset"));
+    if (!info) return std::unexpected(std::move(info.error()));
+    return std::pair{*db, std::move(*info)};
+}
+
+Json row(const AssetInfo& a) {
+    Json out = Json::make_object();
+    out.set("id", id_of(a.handle)).set("ref", a.ref).set("type", to_string(a.type)).set("status", to_string(a.status));
+    out.set("triangles", a.triangles).set("memory_bytes", a.memory_bytes).set("warnings", a.warnings.size());
+    out.set("importing", a.importing).set("encoding", a.encoding);
+    return out;
+}
+
+Result<Reply> asset_import(Call& call) {
+    auto path = project_path(call.engine, text(call.args, "path"));
+    if (!path) return fail(std::move(path.error()));
+    if (auto allowed = may_import(call.session, *path); !allowed) return fail(std::move(allowed.error()));
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(call.engine.options.project / *path, ec)) {
+        return fail(ErrorCode::not_found, "no such file in the project", "path");
+    }
+    auto db = database(call.engine);
+    if (!db) return fail(std::move(db.error()));
+    std::optional<assets::ImportSettings> settings;
+    const Json *scale = call.args.find("scale"), *nits = call.args.find("emissive_nits_per_unit"), *compression = call.args.find("compression");
+    if (scale || nits || compression) {
+        settings.emplace();
+        if (scale) settings->scale = static_cast<float>(*scale->as_number());
+        if (nits) settings->emissive_nits_per_unit = static_cast<float>(*nits->as_number());
+        if (compression) {
+            const std::string level = *compression->as_string();
+            settings->compression = level == "none" ? assets::TextureCompression::none
+                                    : level == "slow" ? assets::TextureCompression::slow
+                                                      : assets::TextureCompression::fast;
+        }
+    }
+    auto handle = (*db)->request_import(*path, settings);
+    if (!handle) {
+        for (Error& e : handle.error()) e.path = "path";
+        return fail(std::move(handle.error()));
+    }
+    const auto info = (*db)->info(*handle);
+    Reply reply;
+    reply.result.set("id", id_of(*handle)).set("ref", info->ref).set("status", to_string(info->status)).set("importing", true);
+    return reply;
+}
+
+Result<Reply> asset_scan(Call& call) {
+    std::string directory;
+    if (const Json* given = call.args.find("path")) {
+        auto path = project_path(call.engine, *given->as_string());
+        if (!path) return fail(std::move(path.error()));
+        if (*path != ".") directory = std::move(*path);
+    }
+    if (auto allowed = may_import(call.session, directory); !allowed) return fail(std::move(allowed.error()));
+    auto db = database(call.engine);
+    if (!db) return fail(std::move(db.error()));
+    auto queued = (*db)->request_scan(directory);
+    if (!queued) return fail(std::move(queued.error()));
+    Json list = Json::make_array();
+    for (std::size_t i = 0; i < std::min(queued->size(), kListed); ++i) list.push((*queued)[i]);
+    Reply reply;
+    reply.result.set("queued", std::move(list)).set("queued_total", queued->size()).set("pending", (*db)->pending());
+    return reply;
+}
+
+Result<Reply> asset_search(Call& call) {
+    auto db = database(call.engine);
+    if (!db) return fail(std::move(db.error()));
+    assets::AssetQuery query;
+    query.limit = std::min<std::size_t>(50, call.engine.options.max_page);
+    const auto number = [&](std::string_view key, auto& out) {
+        if (const Json* v = call.args.find(key)) out = static_cast<std::remove_reference_t<decltype(out)>>(*v->as_number());
+    };
+    number("min_triangles", query.min_triangles);
+    number("max_triangles", query.max_triangles);
+    number("offset", query.offset);
+    number("limit", query.limit);
+    query.limit = std::min(query.limit, call.engine.options.max_page);
+    query.text = text(call.args, "text");
+    for (const auto type : {assets::AssetType::model, assets::AssetType::mesh, assets::AssetType::material, assets::AssetType::texture}) {
+        if (text(call.args, "type") == to_string(type)) query.type = type;
+    }
+    for (const auto status : {assets::AssetStatus::pending, assets::AssetStatus::ready, assets::AssetStatus::failed,
+                              assets::AssetStatus::stale, assets::AssetStatus::removed}) {
+        if (text(call.args, "status") == to_string(status)) query.status = status;
+    }
+    if (const Json* v = call.args.find("with_warnings")) query.with_warnings = *v->as_bool();
+    const assets::AssetPage page = (*db)->search(query);
+    Json list = Json::make_array();
+    for (const AssetInfo& a : page.items) list.push(row(a));
+    Reply reply;
+    reply.result.set("assets", std::move(list)).set("total", page.total).set("pending", (*db)->pending()).set("encoding", (*db)->encoding());
+    return reply;
+}
+
+Result<Reply> asset_inspect(Call& call) {
+    auto found = requested_asset(call);
+    if (!found) return fail(std::move(found.error()));
+    auto& [db, info] = *found;
+    Reply reply;
+    reply.result = assets::to_json(info);
+    reply.result.set("id", id_of(info.handle)).set("importing", info.importing);
+    const auto model = db->model(info.handle);
+    const auto index = db->index_of(info.handle);
+    if (model && index && info.type == assets::AssetType::texture && *index < model->textures.size()) {
+        const assets::TextureData& t = model->textures[*index];
+        constexpr std::string_view formats[] = {"rgba8", "bc7", "bc5"};
+        reply.result.set("texture", Json(Json::Object{{"format", formats[static_cast<std::size_t>(t.format)]},
+                                                      {"width", t.mips.empty() ? 0 : t.mips[0].width},
+                                                      {"height", t.mips.empty() ? 0 : t.mips[0].height},
+                                                      {"mips", t.mips.size()},
+                                                      {"srgb", t.srgb}}));
+    }
+    return reply;
+}
+
+// Which entities of the authored world name the asset, or something inside it.
+Result<Reply> asset_dependencies(Call& call) {
+    auto found = requested_asset(call);
+    if (!found) return fail(std::move(found.error()));
+    auto& [db, info] = *found;
+    Json files = Json::make_array(), inside = Json::make_array(), used_by = Json::make_array();
+    for (const std::string& d : info.dependencies) {
+        const auto other = db->find(d);
+        const auto what = other ? db->info(*other) : std::nullopt;
+        if (what && what->ref != info.ref && d.contains('#')) inside.push(row(*what));
+        else files.push(d);
+    }
+    std::size_t users = 0;
+    const scene::Snapshot snapshot = call.engine.authored.snapshot();
+    for (const auto& record : snapshot.records()) {
+        const std::vector<std::string> refs = assets::references_of(*record);
+        const bool uses = std::ranges::any_of(refs, [&](std::string_view ref) {
+            if (ref.starts_with("asset:")) ref.remove_prefix(6);
+            return ref == info.ref || (ref.starts_with(info.ref) && ref.substr(info.ref.size()).starts_with('#'));
+        });
+        if (!uses || ++users > kListed) continue;
+        Json entity = Json::make_object();
+        entity.set("id", to_string(record->id));
+        if (const auto path = call.engine.authored.path(record->id)) entity.set("path", *path);
+        used_by.push(std::move(entity));
+    }
+    Reply reply;
+    reply.result.set("id", id_of(info.handle)).set("ref", info.ref).set("source", info.source);
+    reply.result.set("files", std::move(files)).set("assets", std::move(inside));
+    reply.result.set("used_by", std::move(used_by)).set("used_by_total", users);
+    return reply;
+}
+
+Result<Reply> asset_unused(Call& call) {
+    auto db = database(call.engine);
+    if (!db) return fail(std::move(db.error()));
+    const auto references = assets::asset_references(call.engine.authored.snapshot());
+    const std::vector<AssetInfo> unused = (*db)->unused(references);
+    const Json* from = call.args.find("offset");
+    const std::size_t offset = from ? static_cast<std::size_t>(*from->as_number()) : 0;
+    Json list = Json::make_array();
+    for (std::size_t i = offset; i < unused.size() && i - offset < call.engine.options.max_page; ++i) list.push(row(unused[i]));
+    Reply reply;
+    reply.result.set("assets", std::move(list)).set("total", unused.size()).set("pending", (*db)->pending());
+    return reply;
+}
+
+Result<Reply> asset_duplicates(Call& call) {
+    auto db = database(call.engine);
+    if (!db) return fail(std::move(db.error()));
+    const auto groups = (*db)->duplicates();
+    Json list = Json::make_array();
+    for (std::size_t g = 0; g < std::min(groups.size(), kListed); ++g) {
+        Json group = Json::make_array();
+        for (std::size_t i = 0; i < std::min(groups[g].size(), kListed); ++i) group.push(row(groups[g][i]));
+        list.push(std::move(group));
+    }
+    Reply reply;
+    reply.result.set("groups", std::move(list)).set("total", groups.size()).set("pending", (*db)->pending());
+    return reply;
+}
+
+Result<Reply> asset_instantiate(Call& call) {
+    auto found = requested_asset(call);
+    if (!found) return fail(std::move(found.error()));
+    auto& [db, info] = *found;
+    if (info.type != assets::AssetType::model) {
+        return fail({.code = ErrorCode::invalid_value, .message = "only a model can be placed; this is a " + std::string(to_string(info.type)),
+                     .path = "asset", .hint = "Name the file, without '#', or set MeshRenderer.mesh to a mesh reference"});
+    }
+    const auto model = db->model(info.handle);
+    if (!model) {
+        if (info.status == assets::AssetStatus::pending) {
+            return fail(Error{.code = ErrorCode::conflict, .message = "the import has not finished", .path = "asset",
+                              .hint = "Ask again when assets.inspect says ready", .retryable = true});
+        }
+        std::string why = info.errors.empty() ? "it has no content" : info.errors.front().message;
+        return fail(ErrorCode::not_found, "the model was never imported: " + why, "asset");
+    }
+    return mutate(call, "instantiate " + info.ref, "commit", [&, &asset = info](Editor& editor, Reply& reply) -> Result<void> {
+        World& world = editor.world();
+        EntityId parent{};
+        if (const Json* p = call.args.find("parent")) {
+            if (call.txn && !parse_entity_id(*p->as_string())) call.txn->record_path(*p->as_string());
+            auto resolved = world.resolve(*p->as_string());
+            if (!resolved) {
+                for (Error& e : resolved.error()) e.path = "parent";
+                return std::unexpected(std::move(resolved.error()));
+            }
+            parent = *resolved;
+        }
+        std::string name = text(call.args, "name");
+        if (name.empty()) {
+            const std::vector<EntityId> siblings = world.children(parent);
+            const auto taken = [&](const std::string& candidate) {
+                return std::ranges::any_of(siblings, [&](EntityId id) {
+                    const auto* n = world.get<scene::Name>(id);
+                    return n && n->value == candidate;
+                });
+            };
+            name = asset.name;
+            for (std::size_t n = 2; taken(name); ++n) name = std::format("{}_{}", asset.name, n);
+        }
+        // Built apart, then copied through the editor, which has to see every entity.
+        World built;
+        const auto root = assets::instantiate(built, *model, asset.ref, name);
+        if (!root) return std::unexpected(root.error());
+        std::unordered_map<EntityId, EntityId> placed{{EntityId{}, parent}};
+        EntityId top{};
+        for (const EntityId id : subtree(built, *root)) {
+            if (auto going = call.checkpoint(); !going) return going;
+            auto record = built.record(id);
+            auto made = editor.create(std::move(record->components), placed.at(record->parent));
+            if (!made) return std::unexpected(std::move(made.error()));
+            placed.emplace(id, *made);
+            if (!top) top = *made;
+        }
+        Json transform = Json::make_object();
+        for (const char* field : {"position", "rotation", "scale"}) {
+            if (const Json* v = call.args.find(field)) transform.set(field, *v);
+        }
+        if (!transform.as_object()->empty()) {
+            if (auto ok = editor.patch(top, "Transform", transform, ""); !ok) return ok;
+        }
+        reply.result.set("entity", to_string(top)).set("created_total", placed.size() - 1);
+        if (const auto path = world.path(top)) reply.result.set("path", *path);
+        return {};
+    });
+}
+
+}  // namespace
+
+void Engine::Impl::assets_tick(Clock::time_point now) {
+    if (!assets) return;
+    if (!assets->db->apply_completed().empty()) ++assets_version;
+    if (now >= assets->next_poll) {
+        assets->next_poll = now + kPollEvery;
+        assets->db->poll_files();
+    }
+}
+
+const AssetDatabase* Engine::Impl::asset_database() const { return assets ? assets->db.get() : nullptr; }
+
+std::optional<Clock::time_point> Engine::Impl::assets_wakeup() const {
+    // Only while there is something to swap in; watching files rides on the server's own slow wake.
+    if (!assets || (assets->db->pending() == 0 && assets->db->encoding() == 0)) return std::nullopt;
+    return Clock::now() + kBusyWake;
+}
+
+Json Engine::Impl::assets_status() const {
+    Json out = Json::make_object();
+    if (!assets) return out.set("registered", 0).set("pending", 0).set("encoding", 0).set("failed", Json::make_array()), out;
+    out.set("registered", assets->db->search({.limit = 0}).total);
+    out.set("pending", assets->db->pending()).set("encoding", assets->db->encoding());
+    Json failed = Json::make_array();
+    for (const auto status : {assets::AssetStatus::failed, assets::AssetStatus::stale}) {
+        for (const AssetInfo& a : assets->db->search({.status = status, .limit = 10}).items) {
+            if (a.errors.empty() || failed.as_array()->size() >= 10) continue;
+            failed.push(Json(Json::Object{{"id", id_of(a.handle)}, {"ref", a.ref}, {"error", a.errors.front().message}}));
+        }
+    }
+    out.set("failed", std::move(failed));
+    return out;
+}
+
+void register_asset_commands(Registry& registry) {
+    using namespace shape;
+    const Shape asset = string("Asset ID (a_3) or reference: \"models/lamp.glb\", \"models/lamp.glb#mesh/shade\"", 1024);
+    const Shape rows = array(map("id, ref, type, status, triangles, memory_bytes, warnings, importing, encoding"), "");
+
+    registry.add({.name = "assets.import",
+                  .doc = "Import a model (.gltf, .glb) or image (.png, .jpg) from the project directory, or import it again "
+                         "with other settings. Returns at once; the work runs in the background. Poll assets.inspect with the id "
+                         "until status is ready (or failed, with the errors), then assets.instantiate places a model.",
+                  .kind = CommandKind::job,
+                  .args = object({{"path", string("File, relative to the project directory", 1024), true},
+                                  {"scale", number("Multiplies the model's size. Default 1", 1e-6, 1e6)},
+                                  {"compression", one_of({"none", "fast", "slow"},
+                                                         "Textures: BC7/BC5, made after the import. fast (default) while editing, slow for packaging")},
+                                  {"emissive_nits_per_unit", number("Luminance of emissive 1.0, cd/m2. Default 1000; 1 for files that store nits", 0, 1e9)}}),
+                  .result = object({{"id", string("Asset ID")}, {"ref", string("Stable reference")}, {"status", string("")}, {"importing", boolean("")}}),
+                  .permission = "asset.write", .handler = &asset_import});
+    registry.add({.name = "assets.scan",
+                  .doc = "Import every model and unreferenced image under a directory that is not registered yet, in the "
+                         "background. Run it after scene.load so that the scene's asset references are known again.",
+                  .kind = CommandKind::job,
+                  .args = object({{"path", string("Directory, relative to the project; default: the whole project", 1024)}}),
+                  .result = object({{"queued", array(string(""), "First 100 files queued now")}, {"queued_total", integer("")},
+                                    {"pending", integer("Imports not finished; images follow the models")}}),
+                  .permission = "asset.write", .handler = &asset_scan});
+    registry.add({.name = "assets.search",
+                  .doc = "List imported assets: models and the meshes, materials and textures in them.",
+                  .args = object({{"type", one_of({"model", "mesh", "material", "texture"}, "")},
+                                  {"status", one_of({"pending", "ready", "failed", "stale", "removed"}, "stale: the last import failed; the content is older")},
+                                  {"text", string("Part of the reference or name, any case", 1024)},
+                                  {"min_triangles", integer("", 0)}, {"max_triangles", integer("", 0)},
+                                  {"with_warnings", boolean("Only those with warnings")},
+                                  {"offset", integer("", 0)}, {"limit", integer("Default 50", 0)}}),
+                  .result = object({{"assets", rows}, {"total", integer("")}, {"pending", integer("")}, {"encoding", integer("")}}),
+                  .handler = &asset_search});
+    registry.add({.name = "assets.inspect",
+                  .doc = "Everything about one asset: status, progress, errors and warnings, size, memory, what it depends on.",
+                  .args = object({{"asset", asset, true}}),
+                  .result = object({{"id", string("")}, {"ref", string("")}, {"status", string("pending, ready, failed, stale or removed")},
+                                    {"importing", boolean("An import is queued or running")},
+                                    {"encoding", boolean("Textures are still uncompressed; it is usable meanwhile")},
+                                    {"version", integer("Raised by every change of content")}, {"triangles", integer("")},
+                                    {"memory_bytes", integer("")}, {"warnings", array(map(""), "")}, {"error", map("Of a failed import")}}),
+                  .handler = &asset_inspect});
+    registry.add({.name = "assets.dependencies",
+                  .doc = "What an asset is made of (files, meshes, materials, textures) and which entities reference it.",
+                  .args = object({{"asset", asset, true}}),
+                  .result = object({{"files", array(string(""), "Source files and other dependencies")}, {"assets", rows},
+                                    {"used_by", array(map("id, path"), "First 100 entities that name it or a part of it")},
+                                    {"used_by_total", integer("")}}),
+                  .handler = &asset_dependencies});
+    registry.add({.name = "assets.unused",
+                  .doc = "Imported assets that no component of the authored scene references.",
+                  .args = object({{"offset", integer("", 0)}}),
+                  .result = object({{"assets", rows}, {"total", integer("")}, {"pending", integer("")}}),
+                  .handler = &asset_unused});
+    registry.add({.name = "assets.duplicates",
+                  .doc = "Groups of meshes, materials or textures with identical content.",
+                  .result = object({{"groups", array(rows, "First 100 groups")}, {"total", integer("")}, {"pending", integer("")}}),
+                  .handler = &asset_duplicates});
+    registry.add({.name = "assets.instantiate",
+                  .doc = "Place an imported model in the scene as one undoable change: an entity named after the file with one "
+                         "child per node, carrying MeshRenderer, Camera and light components.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"asset", asset, true}, {"parent", string("Entity ID or /path; default: a root")},
+                                  {"name", string("Name of the new entity; default: the file's", 255)},
+                                  {"position", any("[x,y,z] in metres")}, {"rotation", any("[x,y,z,w], or {\"deg\":[x,y,z]}")},
+                                  {"scale", any("[x,y,z]")}}),
+                  .result = object({{"entity", string("ID of the new root")}, {"path", string("")}, {"created_total", integer("")},
+                                    {"entry", integer("Journal entry, for txn.undo")}}),
+                  .permission = "scene.write", .undoable = true, .dry_run = true, .in_txn = true, .handler = &asset_instantiate});
+}
+
+}  // namespace aether::nexus

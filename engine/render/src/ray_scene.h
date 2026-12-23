@@ -5,6 +5,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include "aether/radiance/rt_scene.h"
@@ -15,6 +16,10 @@ namespace aether::render {
 class RayScene {
 public:
     static Result<RayScene> create(rhi::Device& device);
+
+    // Textures that are on the GPU by now, by SurfaceTexture::model and index. Materials do without the others.
+    using Textures = std::map<std::pair<std::uint64_t, std::uint32_t>, radiance::RtTexture>;
+    void set_textures(Textures textures);
 
     // The sky that rays see when they hit nothing. Texels as in radiance::RtSky; may be empty for a uniform sky.
     void set_sky(radiance::RtSky::Kind kind, Vec3 nits, std::uint32_t width = 0, std::uint32_t height = 0, std::vector<std::array<float, 4>> texels = {});
@@ -36,10 +41,13 @@ private:
     std::shared_ptr<const RenderScene> scene_;
     bool waiting_ = false;
 
-    using MaterialKey = std::array<float, 9>;
-    std::map<MaterialKey, std::uint64_t> material_ids_;  // the same number while a material looks the same
+    std::unordered_map<SurfaceMaterial, std::uint64_t, SurfaceMaterialHash> material_ids_;  // the same number while a material looks the same
     std::uint64_t next_material_ = 1;
     std::vector<std::uint64_t> material_of_;  // by index in the render scene
+    Textures textures_;
+    std::vector<radiance::RtTexture> texture_list_;
+    std::vector<std::vector<radiance::RtGeometry>> parts_;      // of meshes_
+    std::vector<std::vector<std::uint64_t>> part_materials_;    // of instances_
     std::vector<radiance::RtMesh> meshes_;
     std::vector<radiance::RtMaterial> materials_;
     std::vector<radiance::RtInstance> instances_;

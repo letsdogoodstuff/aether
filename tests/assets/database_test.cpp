@@ -441,3 +441,30 @@ TEST_CASE("the cache is evicted least recently used first, and deleted sources a
     dir.write("m0.glb", textured(1));
     CHECK(ok(db->import_now("m0.glb")) != m0);  // handles are not reused
 }
+
+TEST_CASE("past the uncompressed limit a model arrives compressed, with the same content") {
+    test::TempDir dir;
+    dir.write("a.glb", textured(10));
+    dir.write("b.glb", textured(200));
+    JobSystem jobs{1};
+    const auto open = [&](std::size_t limit) {
+        return ok(AssetDatabase::open({.root = dir.path, .cache_dir = {}, .max_uncompressed_bytes = limit}, jobs));
+    };
+    // What the usual way gives for b in the end.
+    auto usual = open(std::size_t{1} << 30);
+    const AssetHandle expected = ok(usual->import_now("b.glb"));
+    usual->wait_idle();
+    usual->apply_completed();
+
+    auto tight = open(1);
+    Gate gate(jobs);
+    // a is alone and kept as RGBA8; while it waits for the encoder, b does not fit.
+    const AssetHandle a = ok(tight->import_now("a.glb"));
+    const AssetHandle b = ok(tight->import_now("b.glb"));
+    CHECK(tight->model(a)->textures[0].format == TextureFormat::rgba8);
+    CHECK(tight->info(a)->encoding);
+    CHECK_FALSE(tight->info(b)->encoding);
+    CHECK(tight->model(b)->textures == usual->model(expected)->textures);
+    gate.release();
+    tight->wait_idle();
+}

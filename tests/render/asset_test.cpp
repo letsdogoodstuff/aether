@@ -1,0 +1,346 @@
+// Imported meshes, materials and textures in the picture and in what rays see.
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <format>
+
+#include "../assets/gltf_builder.h"
+#include "aether/assets/database.h"
+#include "aether/assets/scene.h"
+#include "aether/render/asset_source.h"
+#include "aether/render/framing.h"
+#include "gpu.h"
+
+using namespace test;
+
+namespace {
+
+float linear(int srgb) {
+    const double v = srgb / 255.0;
+    return static_cast<float>(v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4));
+}
+
+// A project directory with its database, and a world that names what is in it.
+struct Project {
+    TempDir dir;
+    Logger logger;
+    JobSystem jobs{2};
+    std::unique_ptr<assets::AssetDatabase> db;
+    render::AssetSource source{[this] { return db.get(); }};
+    Stage s;
+    explicit Project(assets::TextureCompression compression = assets::TextureCompression::none)
+        : db(ok(assets::AssetDatabase::open({.root = dir.path, .cache_dir = {}, .settings = {.compression = compression}}, jobs, &logger))) {
+        s.extractor = render::Extractor(&source);
+    }
+    void file(const std::string& name, const std::string& bytes) {
+        dir.write(name, bytes);
+        ok(db->import_now(name));
+    }
+};
+
+// 4 x 4 texels of up to four colours, one per quarter: top left, top right, bottom left, bottom right.
+std::string quarters(std::array<std::array<std::uint8_t, 4>, 4> c) {
+    std::vector<std::uint8_t> rgba;
+    for (std::size_t y = 0; y < 4; ++y)
+        for (std::size_t x = 0; x < 4; ++x) rgba.insert(rgba.end(), c[y / 2 * 2 + x / 2].begin(), c[y / 2 * 2 + x / 2].end());
+    return png(4, 4, rgba);
+}
+std::string plain(std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a = 255) { return quarters({{{r, g, b, a}, {r, g, b, a}, {r, g, b, a}, {r, g, b, a}}}); }
+
+std::size_t texture(Gltf& g, const std::string& image) {
+    if (!g.doc.find("samplers")) g.add("samplers", json(R"({"magFilter":9728,"minFilter":9728})"));
+    const std::size_t view = g.view(image.data(), image.size());
+    const std::size_t source = g.add("images", json(std::format(R"({{"bufferView":{},"mimeType":"image/png"}})", view)));
+    return g.add("textures", json(std::format(R"({{"sampler":0,"source":{}}})", source)));
+}
+// A square facing +Z between two values of x, y from -1 to 1, the whole texture on it.
+std::string square(Gltf& g, float x0, float x1, std::size_t material) {
+    const std::vector<float> p{x0, 1, 0, x1, 1, 0, x0, -1, 0, x1, -1, 0}, n{0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1}, uv{0, 0, 1, 0, 0, 1, 1, 1};
+    const auto position = g.accessor(p, "VEC3", 3);
+    Json list = *g.doc.find("accessors");
+    Json::Array changed = *list.as_array();
+    changed[position].set("min", Json(Json::Array{x0, -1, 0})).set("max", Json(Json::Array{x1, 1, 0}));
+    g.doc.set("accessors", Json(std::move(changed)));
+    const auto normal = g.accessor(n, "VEC3", 3), at = g.accessor(uv, "VEC2", 2), index = g.accessor(std::vector<std::uint16_t>{0, 2, 1, 1, 2, 3}, "SCALAR", 1);
+    return std::format(R"({{"attributes":{{"POSITION":{},"NORMAL":{},"TEXCOORD_0":{}}},"indices":{},"material":{}}})", position, normal, at, index, material);
+}
+void mesh(Gltf& g, const std::string& name, const std::string& primitives) {
+    const auto m = g.add("meshes", json(std::format(R"({{"name":"{}","primitives":[{}]}})", name, primitives)));
+    g.add("nodes", json(std::format(R"({{"mesh":{}}})", m)));
+}
+
+const render::RenderCamera kFront = look({0, 0, 5}, {0, 0, 0}, 30);  // sees 2.68 m, 256 pixels
+
+bool near(Vec3 a, Vec3 b, float by) { return std::fabs(a.x - b.x) <= by && std::fabs(a.y - b.y) <= by && std::fabs(a.z - b.z) <= by; }
+
+}  // namespace
+
+TEST_CASE("a model keeps its submeshes' materials and textures") {
+    Project p;
+    Gltf g;
+    const auto colors = texture(g, quarters({{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {188, 188, 188, 255}}}));
+    const auto rough_metal = texture(g, plain(0, 128, 255));
+    const auto glow = texture(g, plain(255, 0, 0));
+    g.add("materials", json(std::format(R"({{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":{}}},"baseColorFactor":[1,1,0.5,1],"metallicRoughnessTexture":{{"index":{}}},"roughnessFactor":0.5,"metallicFactor":1}}}})", colors, rough_metal)));
+    g.add("materials", json(std::format(R"({{"pbrMetallicRoughness":{{"baseColorFactor":[0.2,0.4,0.6,1],"metallicFactor":0}},"emissiveTexture":{{"index":{}}},"emissiveFactor":[0.5,0.5,0.5]}})", glow)));
+    mesh(g, "both", square(g, -1, 0, 0) + "," + square(g, 0, 1, 1));
+    p.file("two.glb", g.glb());
+    const EntityId id = p.s.add({{"MeshRenderer", R"({"mesh":"two.glb#mesh/both"})"}});
+    const auto scene = p.s.extract();
+    REQUIRE(scene->issues.empty());
+    CHECK(scene->instances.size() == 2);
+    const auto r = draw(scene, kFront, {Buffer::albedo, Buffer::roughness, Buffer::metallic, Buffer::emissive});
+    const auto at = [&](std::size_t image, double x, double y) { return pixel(r.images[image], static_cast<std::uint32_t>(128 + x * 256 / 2.68), static_cast<std::uint32_t>(128 - y * 256 / 2.68)); };
+    CHECK(near(at(0, -0.75, 0.5), {1, 0, 0}, 0.01f));
+    CHECK(near(at(0, -0.25, 0.5), {0, 1, 0}, 0.01f));
+    CHECK(near(at(0, -0.75, -0.5), {0, 0, 0.5f}, 0.01f));
+    CHECK(near(at(0, -0.25, -0.5), {linear(188), linear(188), linear(188) / 2}, 0.01f));
+    CHECK(near(at(0, 0.5, 0), {0.2f, 0.4f, 0.6f}, 0.01f));
+    CHECK(at(1, -0.5, 0.5).x == doctest::Approx(0.25).epsilon(0.02));
+    CHECK(at(2, -0.5, 0.5).x == doctest::Approx(1).epsilon(0.01));
+    CHECK(at(2, 0.5, 0.5).x == 0);
+    const Vec3 emitted = at(3, 0.5, 0.5);
+    CHECK(emitted.x > 0);
+    CHECK(emitted.y == 0);
+    CHECK(at(3, -0.5, 0.5).x == 0);
+
+    SUBCASE("the entity's own material is for all of it, with textures of its own") {
+        p.file("wall.png", plain(255, 188, 0));
+        p.s.patch(id, "Material", R"({"base_color":[0.5,1,1],"base_color_texture":"wall.png","roughness":1})");
+        const auto own = p.s.extract();
+        CHECK(own->issues.empty());
+        const auto image = draw(own, kFront, {Buffer::albedo}).images[0];
+        CHECK(near(pixel(image, 80, 128), {0.5f, linear(188), 0}, 0.01f));
+        CHECK(near(pixel(image, 180, 128), {0.5f, linear(188), 0}, 0.01f));
+    }
+    SUBCASE("a material asset is for all of it") {
+        const auto found = p.db->search({.type = assets::AssetType::material});
+        REQUIRE(found.items.size() == 2);
+        p.s.patch(id, "MeshRenderer", std::format(R"({{"material":"{}"}})", found.items[1].ref));
+        const auto image = draw(p.s.extract(), kFront, {Buffer::albedo}).images[0];
+        CHECK(near(pixel(image, 80, 128), pixel(image, 180, 128), 0.01f));
+    }
+    SUBCASE("what is not there is reported") {
+        p.s.patch(id, "Material", R"({"normal_texture":"none.png"})");
+        p.s.patch(id, "MeshRenderer", R"({"material":"nothing.glb#material/x"})");
+        CHECK(p.s.extract()->issue_count == 2);
+    }
+}
+
+TEST_CASE("normal maps turn the normal, also on mirrored and unscaled-tangent meshes") {
+    Project p;
+    Gltf g;
+    // (0.6, 0, 0.8) and (0, 0.6, 0.8): to the texture's right, and up.
+    const auto right = texture(g, plain(204, 128, 230)), up = texture(g, plain(128, 204, 230));
+    for (const auto t : {right, up}) g.add("materials", json(std::format(R"({{"normalTexture":{{"index":{}}}}})", t)));
+    mesh(g, "a", square(g, -1, 0, 0) + "," + square(g, 0, 1, 1));
+    p.file("bumpy.glb", g.glb());
+    const EntityId id = p.s.add({{"MeshRenderer", R"({"mesh":"bumpy.glb#mesh/a"})"}});
+    const auto normals = [&] { return draw(p.s.extract(), kFront, {Buffer::normal}).images[0]; };
+    auto image = normals();
+    CHECK(near(pixel(image, 80, 128), {0.6f, 0, 0.8f}, 0.01f));
+    CHECK(near(pixel(image, 180, 128), {0, 0.6f, 0.8f}, 0.01f));
+    p.s.patch(id, "Transform", R"({"scale":[-1,1,1]})");  // now the parts have changed sides
+    image = normals();
+    CHECK(near(pixel(image, 180, 128), {-0.6f, 0, 0.8f}, 0.01f));
+    CHECK(near(pixel(image, 80, 128), {0, 0.6f, 0.8f}, 0.01f));
+
+    // A built-in mesh, with a texture that the entity names.
+    Stage& s = p.s;
+    s.patch(id, "MeshRenderer", R"({"visible":false})");
+    p.file("right.png", plain(204, 128, 230));
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Material", R"({"normal_texture":"right.png"})"}});
+    const Vec3 n = pixel(normals(), 128, 128);
+    MESSAGE("on a box: ", n.x, " ", n.y, " ", n.z);
+    CHECK(std::fabs(std::hypot(n.x, n.y) - 0.6f) < 0.01f);
+    CHECK(n.z == doctest::Approx(0.8).epsilon(0.02));
+}
+
+TEST_CASE("light passes through the holes of a masked texture, with maps, rays and global illumination") {
+    Project p;
+    Gltf g;
+    const auto holes = texture(g, quarters({{{200, 200, 200, 255}, {200, 200, 200, 0}, {200, 200, 200, 0}, {200, 200, 200, 255}}}));
+    g.add("materials", json(std::format(R"({{"alphaMode":"MASK","alphaCutoff":0.5,"doubleSided":true,"pbrMetallicRoughness":{{"baseColorTexture":{{"index":{}}}}}}})", holes)));
+    mesh(g, "a", square(g, -1, 1, 0));
+    p.file("grid.glb", g.glb());
+    Stage& s = p.s;
+    s.add({{"DirectionalLight", R"({"lux":1000,"angular_diameter":0})"}});  // shines along -Z
+    s.add({{"SkyLight", R"({"nits":0})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,0,-2.5],"scale":[6,6,1]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"grid.glb#mesh/a"})"}});
+    const auto scene = s.extract();
+    // From the side, to see the wall behind.
+    const auto camera = look({0, 0, -0.2f}, {0, 0, -2}, 100);
+    for (const auto shadows : {render::Shadows::maps, render::Shadows::rays}) {
+        const auto direct = draw(scene, camera, {Buffer::direct}, [&](auto& q) { q.settings.shadows = shadows; }).images[0];
+        const auto at = [&](double x, double y) { return pixel(direct, static_cast<std::uint32_t>(128 + x / 1.8 * 107.4), static_cast<std::uint32_t>(128 - y / 1.8 * 107.4)).x; };
+        const float open = at(1.5, 0.5);
+        CAPTURE(render::to_string(shadows));
+        CHECK(open > 50);
+        CHECK(at(-0.5, 0.5) == 0);
+        CHECK(at(0.5, -0.5) == 0);
+        CHECK(at(0.5, 0.5) == doctest::Approx(open).epsilon(0.05));
+        CHECK(at(-0.5, -0.5) == doctest::Approx(open).epsilon(0.05));
+    }
+    const auto r = draw(scene, camera, {Buffer::direct, Buffer::indirect}, [](auto& q) { q.settings.mode = render::Mode::radiance; });
+    CHECK(render::statistics(r.images[1]).channels[1].mean > 0.1);
+}
+
+TEST_CASE("materials and textures are there again after the renderer was trimmed") {
+    Project p;
+    p.file("red.png", plain(255, 0, 0));
+    const EntityId box = p.s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Material", R"({"base_color":[1,0,0]})"}});
+    for (const bool textured : {false, true}) {  // these come back in different ways
+        if (textured) p.s.patch(box, "Material", R"({"base_color":[1,1,1],"base_color_texture":"red.png"})");
+        const auto scene = p.s.extract();
+        REQUIRE(scene->issues.empty());
+        for (int i = 0; i < 2; ++i) {
+            CAPTURE(textured);
+            CAPTURE(i);
+            CHECK(near(pixel(draw(scene, kFront, {Buffer::albedo}).images[0], 128, 128), {1, 0, 0}, 0.01f));
+            renderer().trim();  // as the service does when nobody has asked for a while
+        }
+    }
+}
+
+TEST_CASE("a live picture shows textures that arrive late as if they had always been there") {
+    Project p;
+    // More than one frame uploads, and different everywhere, so that nothing about it is small.
+    constexpr int kSize = 2048;
+    std::vector<std::uint8_t> texels(std::size_t{kSize} * kSize * 4, 255);
+    for (std::size_t i = 0; i < texels.size(); i += 4) texels[i] = 200, texels[i + 1] = static_cast<std::uint8_t>(i / 4 * 2654435761u >> 27), texels[i + 2] = 10;
+    for (int i = 0; i < 6; ++i) p.file(std::format("big{}.png", i), png(kSize, kSize, texels));
+    p.s.add({{"DirectionalLight", R"({"lux":50000})"}});
+    for (int i = 0; i < 6; ++i)
+        p.s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", std::format(R"({{"position":[{},{},0],"scale":[0.7,0.7,0.7]}})", (i % 3 - 1) * 0.8, i / 3 * 0.8 - 0.4)},
+                 {"Material", std::format(R"({{"base_color_texture":"big{}.png"}})", i)}});
+    const auto scene = p.s.extract();
+    REQUIRE(scene->issues.empty());
+    renderer().trim();
+    const auto picture = [&](bool first) { return render::LiveRequest{.scene = scene, .camera = kFront, .width = 256, .height = 256, .ev100 = 14.0f, .cut = first, .read_back = true}; };
+    std::uint32_t restarts = 0, before = 0;
+    std::vector<std::uint8_t> shown;
+    const auto take = [&](const render::LiveResult& r) {
+        for (const auto& q : r.pictures) {
+            shown.resize(std::size_t{q.width} * q.height * 4);
+            for (std::size_t y = 0; y < q.height; ++y) std::memcpy(&shown[y * q.width * 4], q.rgba.data() + y * q.pitch, std::size_t{q.width} * 4);
+        }
+    };
+    int count = 0;
+    for (bool settled = false; !settled && count < 600; ++count) {
+        const auto r = ok(renderer().live(picture(count == 0)));
+        if (count > 0 && r.still <= before) ++restarts;
+        before = r.still;
+        settled = r.settled;
+        take(r);
+    }
+    take(ok(renderer().finish_live()));
+    MESSAGE(count, " pictures until settled, values: restarts ", restarts);
+    CHECK(count < 600);
+    CHECK(restarts >= 1);  // otherwise this tests nothing
+    const auto expected = draw(scene, kFront, {Buffer::final}, [](auto& q) { q.frames = 256; q.ev100 = 14.0f; }).images[0].bytes;
+    REQUIRE(shown.size() == expected.size());
+    double sum = 0;
+    for (std::size_t i = 0; i < shown.size(); ++i) sum += std::abs(int{shown[i]} - int{expected[i]});
+    MESSAGE("mean difference from the averaged picture, values: ", sum / static_cast<double>(shown.size()) * 4 / 3, " of 255");
+    CHECK(sum / static_cast<double>(shown.size()) * 4 / 3 < 0.1);
+}
+
+TEST_CASE("light that bounces has the colour of the texture that it bounced off, and textures give light") {
+    Project p;
+    Stage& s = p.s;
+    p.file("orange.png", plain(230, 120, 40));
+    p.file("dull.png", plain(0, 255, 0));  // rough, not metallic
+    const std::string color = std::format("[{:.6f},{:.6f},{:.6f}]", linear(230), linear(120), linear(40));
+    const EntityId sun = s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-90,0,0]}})"}});
+    s.add({{"SkyLight", R"({"nits":0})"}});
+    const EntityId floor = s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,-0.5,0],"scale":[8,1,8]})"}, {"Material", "{}"}});
+    // The sun does not reach the wall, since it shines straight down.
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,1.5,-2],"scale":[8,3,0.2]})"}, {"Material", R"({"base_color":[0.8,0.8,0.8],"roughness":1})"}});
+    const auto wall = [&](const std::string& material) {
+        s.patch(floor, "Material", material);
+        const auto scene = s.extract();
+        REQUIRE(scene->issues.empty());
+        const auto r = draw(scene, look({0, 1.5f, 3}, {0, 1.5f, -2}, 25), {Buffer::indirect}, [](auto& q) {
+            q.width = q.height = 128;
+            q.settings.mode = render::Mode::radiance;
+            q.frames_before = 128;
+            q.frames = 128;
+        });
+        const Vec3 m = mean(r.images[0], 64, 64, 40);
+        return std::array{static_cast<double>(m.x), static_cast<double>(m.y), static_cast<double>(m.z)};
+    };
+    for (const bool emits : {false, true}) {
+        if (emits) s.patch(sun, "DirectionalLight", R"({"lux":0})");
+        const char* rest = emits ? R"("base_color":[0,0,0],"roughness":1,"emissive_nits":3000)" : R"("roughness":1)";
+        const char *name = emits ? "emissive_color" : "base_color", *texture = emits ? "emissive_texture" : "base_color_texture";
+        const auto constant = wall(std::format(R"({{{},"{}":{}}})", rest, name, color));
+        const auto textured = wall(std::format(R"({{{},"{}":[1,1,1],"{}":"orange.png","metallic_roughness_texture":"dull.png"}})", rest, name, texture));
+        MESSAGE(std::string(emits ? "given" : "bounced"), " light, values: constant ", constant[0], " ", constant[1], " ", constant[2], ", texture ", textured[0], " ", textured[1], " ", textured[2]);
+        CHECK(constant[0] > 10);
+        CHECK(constant[0] > 2 * constant[1]);
+        for (std::size_t c = 0; c < 3; ++c) CHECK(relative(textured[c], constant[c]) < 0.03);
+        s.patch(floor, "Material", R"({"base_color_texture":"","emissive_texture":"","metallic_roughness_texture":""})");
+    }
+}
+
+// AETHER_MODELS=directory render_tests -ns -tc="measure: models"
+TEST_CASE("measure: models" * doctest::skip()) {
+    const char* folder = std::getenv("AETHER_MODELS");
+    REQUIRE(folder != nullptr);
+    const auto megabytes = [](std::uint64_t bytes) { return static_cast<double>(bytes) / 1048576; };
+    const auto memory = [&](std::string_view when) {
+        const auto m = device().memory();
+        std::string text = std::format("  MB {}: total {:.1f}", when, megabytes(m.total));
+        for (std::size_t i = 0; i < m.categories.size(); ++i)
+            if (m.categories[i].bytes != 0) text += std::format(", {} {:.1f}", rhi::to_string(static_cast<rhi::MemoryCategory>(i)), megabytes(m.categories[i].bytes));
+        MESSAGE(text);
+    };
+    for (const std::string name : {"", "DamagedHelmet.glb", "FlightHelmet/FlightHelmet.gltf", "Lantern.glb"}) {
+        Project p(assets::TextureCompression::fast);
+        std::filesystem::copy(folder, p.dir.path, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing);
+        p.s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-40,30,0]}})"}});
+        if (name.empty()) {
+            p.s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}});
+        } else {
+            const auto handle = ok(p.db->import_now(name));
+            while (p.db->encoding() != 0) {
+                p.db->wait_idle();
+                p.db->apply_completed();
+            }
+            ok(assets::instantiate(p.s.world, *p.db->model(handle), name, "model"));
+        }
+        const auto scene = p.s.extract();
+        for (const auto& issue : scene->issues) MESSAGE("issue: ", issue.message);
+        std::optional<render::Bounds> all;
+        for (const auto& i : scene->instances) all = all ? merge(*all, i.bounds) : i.bounds;
+        MESSAGE((name.empty() ? "a sphere" : name), ", ", scene->instances.size(), " instances");
+        for (const auto mode : {render::Mode::fast, render::Mode::radiance}) {
+            (void)ok(renderer().finish_live());
+            renderer().trim();
+            std::vector<double> wall, gpu;
+            auto last = std::chrono::steady_clock::now();
+            constexpr int kBefore = 120, kCounted = 400;
+            for (int i = 0; i < kBefore + kCounted; ++i) {
+                const float a = 0.35f + static_cast<float>(i) * 0.004f;
+                const auto r = ok(renderer().live({.scene = scene, .camera = render::frame(*all, {std::sin(a), 0.25f, std::cos(a)}, 0.7f, 16.0f / 9), .width = 1920, .height = 1080, .ev100 = 14.0f, .settings = {.mode = mode}, .cut = i == 0}));
+                const auto now = std::chrono::steady_clock::now();
+                if (i >= kBefore) {
+                    wall.push_back(std::chrono::duration<double, std::milli>(now - last).count());
+                    gpu.insert(gpu.end(), r.gpu_ms.begin(), r.gpu_ms.end());
+                }
+                last = now;
+            }
+            double sum = 0;
+            for (const double v : wall) sum += v;
+            std::ranges::sort(wall);
+            std::ranges::sort(gpu);
+            MESSAGE("  ", render::to_string(mode), " 1920x1080 native, turning, no display: wall clock ms per frame mean ", sum / static_cast<double>(wall.size()), " median ", wall[wall.size() / 2], " p99 ", wall[wall.size() * 99 / 100], "; gpu median ", gpu[gpu.size() / 2]);
+            memory(render::to_string(mode));
+        }
+        (void)ok(renderer().finish_live());
+        renderer().trim();
+    }
+}

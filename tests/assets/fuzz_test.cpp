@@ -36,7 +36,8 @@ std::uint64_t seed() {
 using Rng = std::mt19937_64;
 std::size_t below(Rng& rng, std::size_t n) { return n == 0 ? 0 : rng() % n; }
 
-void mutate_bytes(std::string& data, Rng& rng) {
+template <class String>
+void mutate_bytes(String& data, Rng& rng) {
     static constexpr std::uint32_t interesting[] = {0, 1, 2, 3, 4, 0x7F, 0x80, 0xFF, 0x100, 0xFFFF, 0x10000,
                                                     0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFFFFF0, 0x7FC00000, 0x7F800000};
     for (std::size_t n = 1 + below(rng, rng() % 4 == 0 ? 16 : 3); n > 0 && !data.empty(); --n) {
@@ -145,7 +146,7 @@ TEST_CASE("fuzz the importer") {
     Gltf base = rich();
     const std::string glb = base.glb();
     const std::string text = base.embedded();
-    ok(import_source({SourceKind::gltf, "m.glb", glb, {}, {}}));
+    ok(import_source({SourceKind::gltf, "m.glb", platform::LargeString(std::string_view(glb)), {}, {}}));
     Gltf external = rich();
     const std::string external_text = external.text("a.bin");
     const std::string png = test::png(7, 5, std::vector<std::uint8_t>(140, 33));
@@ -187,9 +188,9 @@ TEST_CASE("fuzz the importer") {
 
 TEST_CASE("fuzz the cooked reader") {
     Gltf base = rich();
-    Model model = ok(import_source({SourceKind::gltf, "m.glb", base.glb(), {}, {}}));
+    Model model = ok(import_source({SourceKind::gltf, "m.glb", platform::LargeString(std::string_view(base.glb())), {}, {}}));
     ok(compress_textures(model, TextureCompression::fast));  // so that block data is mutated too
-    const std::string cooked = write_cooked(model, "0123456789abcdef");
+    const std::string cooked(std::string_view(write_cooked(model, "0123456789abcdef")));
     Rng rng(seed() + 1);
     std::size_t cases = 0, accepted = 0;
     const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds());

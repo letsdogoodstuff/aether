@@ -15,6 +15,9 @@ namespace aether::assets {
 Result<EntityId> instantiate(scene::World& world, const Model& model, std::string_view asset, std::string name,
                              EntityId parent = {});
 
+// The asset references one entity's components hold, empty ones left out.
+std::vector<std::string> references_of(const scene::EntityRecord& record);
+
 // Every asset reference held by components of the snapshot, sorted, without duplicates.
 std::vector<std::string> asset_references(const scene::Snapshot& snapshot);
 

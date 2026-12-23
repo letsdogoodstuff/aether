@@ -17,19 +17,11 @@
 
 namespace aether::render {
 
-struct SurfaceMaterial {
-    Vec3 base_color{0.8f, 0.8f, 0.8f};
-    float opacity = 1;  // after alpha_mode and alpha_cutoff: below 1 the surface is blended
-    Vec3 emissive{};  // nits
-    float roughness = 0.5f;
-    float metallic = 0;
-    bool double_sided = false;  // else back faces are not drawn. They cast shadows either way
-    friend bool operator==(const SurfaceMaterial&, const SurfaceMaterial&) = default;
-};
-
+// One part of an entity's mesh.
 struct RenderInstance {
     EntityId entity{};
     std::uint32_t mesh = 0;      // into RenderScene::meshes
+    std::uint32_t part = 0;      // into MeshData::parts
     std::uint32_t material = 0;  // into RenderScene::materials
     bool cast_shadows = true;
     Mat4 transform{};            // object to world
@@ -90,12 +82,19 @@ struct ChangedRegion {
     Bounds bounds{};  // covers the state before and after
 };
 
+// Holds the pixels of the textures that materials name, until the renderer has them.
+struct TextureModel {
+    std::uint64_t handle = 0;  // SurfaceTexture::model
+    std::shared_ptr<const assets::Model> content;
+};
+
 struct RenderScene {
     std::uint64_t revision = 0;  // of the world, as the caller counts it
     std::uint64_t tick = 0;
     std::vector<std::shared_ptr<const Mesh>> meshes;
     std::vector<SurfaceMaterial> materials;
-    std::vector<RenderInstance> instances;  // grouped by mesh, then ascending by entity
+    std::vector<RenderInstance> instances;  // ascending by mesh, part, entity
+    std::vector<TextureModel> textures;     // ascending by handle
     std::vector<RenderLight> lights;        // directional ones first, the brightest leading
     std::vector<RenderCamera> cameras;      // ascending by entity
     RenderSky sky;

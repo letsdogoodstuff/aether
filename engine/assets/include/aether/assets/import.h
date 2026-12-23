@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -13,6 +14,7 @@
 #include "aether/assets/types.h"
 #include "aether/core/error.h"
 #include "aether/core/jobs.h"
+#include "aether/platform/pages.h"
 
 namespace aether::assets {
 
@@ -21,8 +23,8 @@ enum class SourceKind : std::uint8_t { gltf, image };
 struct SourceBundle {
     SourceKind kind = SourceKind::gltf;
     std::string path;                          // relative to the asset root, '/' separated
-    std::string bytes;
-    std::map<std::string, std::string> files;  // glTF URI as written -> content
+    platform::LargeString bytes;
+    std::map<std::string, platform::LargeString> files;  // glTF URI as written -> content
     std::vector<std::string> dependencies;     // relative paths of those files, sorted
 };
 
@@ -38,8 +40,13 @@ Result<SourceBundle> read_source(const std::filesystem::path& root, const std::s
 // SHA-256, as hex, of the importer version, the settings, the source and its dependencies.
 std::string cache_key(const SourceBundle& bundle, const ImportSettings& settings);
 
+// Asked before textures are decoded, with the bytes their RGBA8 mip chains will take. False has each
+// one compressed (settings.compression) as soon as it is built, so that they are never all held.
+using KeepUncompressed = std::function<bool(std::size_t bytes)>;
+
 // Parses, converts and processes. `jobs`, if given, runs meshes and textures in parallel.
 Result<Model> import_source(const SourceBundle& bundle, const ImportSettings& settings = {},
-                            const ImportLimits& limits = {}, JobSystem* jobs = nullptr);
+                            const ImportLimits& limits = {}, JobSystem* jobs = nullptr,
+                            const KeepUncompressed& keep_uncompressed = {});
 
 }  // namespace aether::assets

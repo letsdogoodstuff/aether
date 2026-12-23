@@ -8,6 +8,9 @@ endfunction()
 assets_test(assets_import_tests assets/import_test.cpp)
 assets_test(assets_untrusted_tests assets/untrusted_test.cpp)
 assets_test(assets_database_tests assets/database_test.cpp)
+assets_test(assets_command_tests assets/commands_test.cpp)
+target_link_libraries(assets_command_tests PRIVATE aether_nexus)
+assets_test(assets_memory_tests assets/memory_test.cpp)
 # A short mutation run; longer: AETHER_FUZZ_SECONDS=60 ./assets_fuzz_tests
 assets_test(assets_fuzz_tests assets/fuzz_test.cpp)
 target_include_directories(assets_fuzz_tests PRIVATE ${PROJECT_SOURCE_DIR}/engine/assets/src)
@@ -22,9 +25,20 @@ foreach(part small medium flight tangents)
 endforeach()
 # No test may hang a run: TSan takes about a minute for the slowest one.
 set_tests_properties(assets_import_tests assets_untrusted_tests assets_database_tests assets_fuzz_tests
-  assets_samples_small assets_samples_medium assets_samples_flight assets_samples_tangents
+  assets_command_tests assets_memory_tests assets_samples_small assets_samples_medium assets_samples_flight assets_samples_tangents
   PROPERTIES TIMEOUT 300)
 # Built everywhere so it cannot rot; run by hand on a release build.
 add_executable(assets_bench assets/assets_bench.cpp)
 target_link_libraries(assets_bench PRIVATE aether_assets aether_platform aether_warnings)
 target_compile_definitions(assets_bench PRIVATE AETHER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+# The GPU side; these share the GPU with the other suites.
+if(TARGET aether_asset_gpu)
+  assets_test(assets_gpu_tests assets/gpu_test.cpp)
+  target_link_libraries(assets_gpu_tests PRIVATE aether_asset_gpu aether_asset_mesh_source aether_shader)
+  target_compile_definitions(assets_gpu_tests PRIVATE AETHER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+  set_tests_properties(assets_gpu_tests PROPERTIES TIMEOUT 300 LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
+  add_executable(assets_gpu_bench assets/gpu_bench.cpp)
+  target_link_libraries(assets_gpu_bench PRIVATE aether_asset_gpu aether_warnings)
+  target_compile_definitions(assets_gpu_bench PRIVATE AETHER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+endif()

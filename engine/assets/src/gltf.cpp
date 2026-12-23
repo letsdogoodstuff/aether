@@ -1,6 +1,7 @@
 // glTF to Model. fastgltf parses the JSON; every byte of buffer data is read here, with our own bounds
 // checks, from the bytes in the SourceBundle. fastgltf never touches the file system.
 
+#include <meshoptimizer.h>
 #include <fastgltf/core.hpp>
 #include <fastgltf/types.hpp>
 
@@ -20,6 +21,7 @@
 #include "aether/assets/texture.h"
 #include "aether/scene/schema.h"
 #include "bake.h"
+#include "budget.h"
 #include "source.h"
 
 namespace aether::assets {
@@ -57,13 +59,50 @@ float unit(float v, float fallback) { return clamped(v, 0, 1, fallback); }
 using Bytes = std::span<const std::byte>;
 Bytes as_bytes(std::string_view s) { return std::as_bytes(std::span(s.data(), s.size())); }
 
+// Where fastgltf puts the binary chunk and data URIs.
+using Decoded = std::vector<LargeVector<std::byte>>;
+
+fg::BufferInfo decoded_buffer(std::uint64_t size, void* user) {
+    Decoded& decoded = *static_cast<Decoded*>(user);
+    // Padded for the base64 decoder, which may write past the end of what it was asked for.
+    decoded.emplace_back(static_cast<std::size_t>(size) + 64);
+    return {decoded.back().data(), static_cast<fg::CustomBufferId>(decoded.size() - 1)};
+}
+
+// The source for fastgltf to read, with the padding its JSON parser wants. Its own GltfDataBuffer
+// would leave a freed copy of the file behind.
+class SourceData final : public fg::GltfDataGetter {
+public:
+    explicit SourceData(Bytes source) : size_(source.size()), bytes_(source.size() + 128) /* simdjson asks for 64 */ {
+        std::ranges::copy(source, bytes_.begin());
+    }
+    void read(void* to, std::size_t count) override {
+        std::memcpy(to, bytes_.data() + at_, count);
+        at_ += count;
+    }
+    std::span<std::byte> read(std::size_t count, std::size_t) override {
+        const std::span<std::byte> out(bytes_.data() + at_, count);
+        at_ += count;
+        return out;
+    }
+    void reset() override { at_ = 0; }
+    std::size_t bytesRead() override { return at_; }
+    std::size_t totalSize() override { return size_; }
+
+private:
+    std::size_t size_, at_ = 0;
+    LargeVector<std::byte> bytes_;
+};
+
 struct Importer {
     const SourceBundle& bundle;
     const ImportSettings& settings;
     const ImportLimits& limits;
     JobSystem* jobs;
+    const KeepUncompressed& keep_uncompressed;
     fg::Asset asset{};
     Model model{};
+    Decoded owned{};
     std::vector<Bytes> buffers{};
     std::size_t decoded = 0;  // bytes expanded from accessors so far
     std::vector<std::int32_t> node_remap{};  // glTF node -> Model node
@@ -89,6 +128,11 @@ struct Importer {
         return buffer.subspan(view.byteOffset, view.byteLength);
     }
 
+    Bytes custom_bytes(fg::CustomBufferId id) const {
+        if (id >= owned.size()) return {};
+        return Bytes(owned[id].data(), owned[id].size() - 64);
+    }
+
     Result<void> load_buffers() {
         for (std::size_t i = 0; i < asset.buffers.size(); ++i) {
             const fg::Buffer& buffer = asset.buffers[i];
@@ -104,6 +148,8 @@ struct Importer {
                 data = Bytes(array->bytes.data(), array->bytes.size());
             } else if (const auto* vector = std::get_if<fg::sources::Vector>(&buffer.data)) {
                 data = Bytes(vector->bytes.data(), vector->bytes.size());
+            } else if (const auto* custom = std::get_if<fg::sources::CustomBuffer>(&buffer.data)) {
+                data = custom_bytes(custom->id);
             } else if (const auto* bytes = std::get_if<fg::sources::ByteView>(&buffer.data)) {
                 data = Bytes(bytes->bytes.data(), bytes->bytes.size());
             } else {
@@ -219,13 +265,13 @@ struct Importer {
     }
 
     // count * components floats, integers normalised as the accessor says.
-    Result<std::vector<float>> floats(std::size_t index, std::initializer_list<fg::AccessorType> types,
+    Result<LargeVector<float>> floats(std::size_t index, std::initializer_list<fg::AccessorType> types,
                                       const std::string& path, std::size_t* components_out = nullptr) {
         auto a = accessor(index, types, path);
         if (!a) return std::unexpected(std::move(a.error()));
         const std::size_t components = fg::getNumComponents((*a)->type);
         if (components_out) *components_out = components;
-        std::vector<float> out((*a)->count * components);
+        LargeVector<float> out((*a)->count * components);
         const fg::ComponentType type = (*a)->componentType;
         const bool normalized = (*a)->normalized;
         auto read = read_elements(**a, components, path, [&](std::size_t i, std::size_t c, const std::byte* p) {
@@ -235,7 +281,7 @@ struct Importer {
         return out;
     }
 
-    Result<std::vector<std::uint32_t>> uints(std::size_t index, std::initializer_list<fg::AccessorType> types,
+    Result<LargeVector<std::uint32_t>> uints(std::size_t index, std::initializer_list<fg::AccessorType> types,
                                              const std::string& path) {
         auto a = accessor(index, types, path);
         if (!a) return std::unexpected(std::move(a.error()));
@@ -245,7 +291,7 @@ struct Importer {
             return bad("accessor must hold unsigned integers", path);
         }
         const std::size_t components = fg::getNumComponents((*a)->type);
-        std::vector<std::uint32_t> out((*a)->count * components);
+        LargeVector<std::uint32_t> out((*a)->count * components);
         auto read = read_elements(**a, components, path, [&](std::size_t i, std::size_t c, const std::byte* p) {
             out[i * components + c] = load_uint(p, type);
         });
@@ -400,6 +446,7 @@ struct Importer {
         if (const auto* view = std::get_if<fg::sources::BufferView>(&image.data)) return view_bytes(view->bufferViewIndex, path);
         if (const auto* array = std::get_if<fg::sources::Array>(&image.data)) return Bytes(array->bytes.data(), array->bytes.size());
         if (const auto* vector = std::get_if<fg::sources::Vector>(&image.data)) return Bytes(vector->bytes.data(), vector->bytes.size());
+        if (const auto* custom = std::get_if<fg::sources::CustomBuffer>(&image.data)) return custom_bytes(custom->id);
         return bad("image has no data", path);
     }
 
@@ -416,6 +463,7 @@ struct Importer {
 
     Result<void> textures() {
         std::map<std::size_t, Mip> images;
+        std::map<std::size_t, std::array<std::uint32_t, 2>> sizes;
         std::size_t total = 0;
         for (const TextureRequest& r : requests) {
             auto bytes = image_bytes(r.image);
@@ -432,18 +480,23 @@ struct Importer {
                 return fail(ErrorCode::limit_exceeded, "decoded textures exceed the limit", index_path("images", r.image));
             }
             images.try_emplace(r.image);
+            sizes[r.image] = *size;
         }
         struct Slot {
             std::size_t image;
             Mip* mip;
             Bytes bytes;
+            std::array<std::uint32_t, 2> size{};
             Errors errors;
             bool reduced = false;
         };
         std::vector<Slot> slots;
-        for (auto& [index, mip] : images) slots.push_back({index, &mip, *image_bytes(index), {}});
+        for (auto& [index, mip] : images) slots.push_back({index, &mip, *image_bytes(index), sizes.at(index), {}});
         auto decode = for_each(slots.size(), [&](std::size_t i) {
             Slot& s = slots[i];
+            // The decoder's own buffers and the pixels, twice over while they are copied.
+            const std::size_t texels = std::size_t{s.size[0]} * s.size[1];
+            const DecodeBudget::Hold hold(texels * 10, limits.max_decoding_bytes);
             const std::string_view text(reinterpret_cast<const char*>(s.bytes.data()), s.bytes.size());
             auto mip = decode_image(text, limits, &s.reduced);
             if (mip) *s.mip = std::move(*mip);
@@ -457,6 +510,17 @@ struct Importer {
             }
             if (s.reduced) warn("reduced_precision", "16-bit image was reduced to 8 bits", index_path("images", s.image));
         }
+        // Pixels that several variants use are copied for all but the last of them, which takes them.
+        std::map<std::size_t, std::size_t> uses;
+        for (const TextureRequest& r : requests) ++uses[r.image];
+        std::vector<Mip> tops;
+        for (const TextureRequest& r : requests) {
+            tops.push_back(--uses.at(r.image) == 0 ? std::move(images.at(r.image)) : images.at(r.image));
+        }
+        const bool compress_now = keep_uncompressed && settings.compression != TextureCompression::none &&
+                                  !keep_uncompressed(total + total / 3);
+        std::vector<TextureStatistics> statistics(requests.size());
+        std::vector<char> left_uncompressed(requests.size());
         model.textures.resize(requests.size());
         auto built = for_each(requests.size(), [&](std::size_t i) {
             const TextureRequest& r = requests[i];
@@ -469,13 +533,17 @@ struct Importer {
             t.wrap_v = r.wrap_v;
             t.nearest = r.nearest;
             t.alpha_cutoff = r.cutoff;
-            t.mips = {images.at(r.image)};
+            // The float level and the mips.
+            const DecodeBudget::Hold hold(std::size_t{tops[i].width} * tops[i].height * 8, limits.max_decoding_bytes);
+            t.mips.push_back(std::move(tops[i]));
             build_mips(t, r.weighted, settings.max_texture_size);
+            statistics[i] = texture_statistics(t);  // from the texels, before they are compressed
+            if (compress_now) left_uncompressed[i] = !compress_texture(t, settings.compression);
         });
         if (!built) return built;
-        std::vector<TextureStatistics> statistics(model.textures.size());
-        auto summed = for_each(statistics.size(), [&](std::size_t i) { statistics[i] = texture_statistics(model.textures[i]); });
-        if (!summed) return summed;
+        for (std::size_t i = 0; i < left_uncompressed.size(); ++i) {
+            if (left_uncompressed[i]) model.warnings.push_back(uncompressed_warning(i));
+        }
         return for_each(model.materials.size(), [&](std::size_t i) {
             bake_hit_material(model.materials[i], model.textures, statistics);
         });
@@ -490,7 +558,7 @@ struct Importer {
 
     template <std::size_t N, class T>
     Result<void> stream(const fg::Primitive& p, std::string_view name, std::initializer_list<fg::AccessorType> types,
-                        std::size_t vertices, const std::string& path, std::vector<T>& out, T fill) {
+                        std::size_t vertices, const std::string& path, LargeVector<T>& out, T fill) {
         const fg::Attribute* attribute = find(p, name);
         if (!attribute) return {};
         const std::string where = path + "." + std::string(name);
@@ -552,7 +620,7 @@ struct Importer {
             }
         }
 
-        std::vector<std::uint32_t> indices;
+        LargeVector<std::uint32_t> indices;
         if (p.indicesAccessor) {
             auto values = uints(*p.indicesAccessor, {AccessorType::Scalar}, path + ".indices");
             if (!values) return std::unexpected(std::move(values.error()));
@@ -902,11 +970,11 @@ struct Importer {
             }
         }
 
-        const auto data = as_bytes(bundle.bytes);
-        auto buffer = fg::GltfDataBuffer::FromBytes(data.data(), data.size());
-        if (buffer.error() != fg::Error::None) return fail(ErrorCode::internal, "cannot buffer the source");
+        SourceData data(as_bytes(bundle.bytes));
         fg::Parser parser(kParserExtensions);
-        auto parsed = parser.loadGltf(buffer.get(), std::filesystem::path{}, fg::Options::None);
+        parser.setUserPointer(&owned);
+        parser.setBufferAllocationCallback(decoded_buffer);
+        auto parsed = parser.loadGltf(data, std::filesystem::path{}, fg::Options::None);
         if (parsed.error() != fg::Error::None) {
             return fail(ErrorCode::invalid_value, std::format("invalid glTF: {}", fg::getErrorMessage(parsed.error())));
         }
@@ -924,7 +992,8 @@ struct Importer {
     }
 };
 
-Result<Model> import_image(const SourceBundle& bundle, const ImportSettings& settings, const ImportLimits& limits) {
+Result<Model> import_image(const SourceBundle& bundle, const ImportSettings& settings, const ImportLimits& limits,
+                           const KeepUncompressed& keep_uncompressed) {
     bool reduced = false;
     auto mip = decode_image(bundle.bytes, limits, &reduced);
     if (!mip) return std::unexpected(std::move(mip.error()));
@@ -936,9 +1005,14 @@ Result<Model> import_image(const SourceBundle& bundle, const ImportSettings& set
     if (stem.ends_with("_normal") || stem.ends_with("_n")) t.usage = TextureUsage::normal;
     else if (stem.ends_with("_data") || stem.ends_with("_orm")) t.usage = TextureUsage::data;
     t.srgb = t.usage == TextureUsage::color;
-    t.mips = {std::move(*mip)};
+    t.mips.push_back(std::move(*mip));
     build_mips(t, false, settings.max_texture_size);
+    bool left = false;
+    if (keep_uncompressed && settings.compression != TextureCompression::none && !keep_uncompressed(t.byte_size())) {
+        left = !compress_texture(t, settings.compression);
+    }
     model.textures.push_back(std::move(t));
+    if (left) model.warnings.push_back(uncompressed_warning(0));
     if (reduced) model.warnings.push_back({"reduced_precision", "16-bit image was reduced to 8 bits", ""});
     return model;
 }
@@ -946,13 +1020,18 @@ Result<Model> import_image(const SourceBundle& bundle, const ImportSettings& set
 }  // namespace
 
 Result<Model> import_source(const SourceBundle& bundle, const ImportSettings& settings, const ImportLimits& limits,
-                            JobSystem* jobs) {
+                            JobSystem* jobs, const KeepUncompressed& keep_uncompressed) {
+    static const bool meshopt_allocator = [] {
+        meshopt_setAllocator(platform::aether_large_malloc, platform::aether_large_free);
+        return true;
+    }();
+    (void)meshopt_allocator;
     if (auto valid = validate(settings); !valid) return std::unexpected(std::move(valid.error()));
     try {
-        if (bundle.kind == SourceKind::image) return import_image(bundle, settings, limits);
+        if (bundle.kind == SourceKind::image) return import_image(bundle, settings, limits, keep_uncompressed);
         auto document = gltf_document(bundle.bytes, limits);
         if (!document) return std::unexpected(std::move(document.error()));
-        Importer importer{bundle, settings, limits, jobs};
+        Importer importer{bundle, settings, limits, jobs, keep_uncompressed};
         if (auto r = importer.run(*document); !r) return std::unexpected(std::move(r.error()));
         return std::move(importer.model);
     } catch (const std::exception& e) {

@@ -32,10 +32,11 @@ void bounced(uint3 id : SV_DispatchThreadID)
         params.target.Store(pixel, float4(0, 0, 0, 1));
         return;
     }
-    float2 at = params.frame.sample_point(pixel), rm = params.surface.Load(int3(pixel, 0)).xy;
+    float2 at = params.frame.sample_point(pixel);
+    float3 rm = params.surface.Load(int3(pixel, 0)).xyz;
     float3 n = unpack_normal(params.normal.Load(int3(pixel, 0)).x), v = normalize(-params.frame.view_direction(at));
     Surface s = make_surface(params.frame.position(at, params.frame.distance(depth)), n, v, params.albedo.Load(int3(pixel, 0)).rgb, rm.y, rm.x, params.brdf_table, params.clamped);
-    float3 around = params.gathered.Load(int3(pixel, 0)).rgb;
+    float3 around = params.gathered.Load(int3(pixel, 0)).rgb * rm.z;
     // Reflections of the scene do not exist yet. A rough surface reflects about the mean of what is around it, which is known;
     // a smooth one reflects the sky, even indoors.
     float3 mirrored = params.sky.kind == kSkyNone ? float3(0) : reflected_sky(params.sky, params.panorama, params.map, params.clamped, params.state, reflect(-v, n), s.roughness);

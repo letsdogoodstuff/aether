@@ -17,6 +17,8 @@
 #include "aether/scene/schema.h"
 #include "recovery.h"
 
+namespace aether::assets { class AssetDatabase; }
+
 namespace aether::nexus {
 
 using scene::ComponentType;
@@ -278,6 +280,12 @@ struct Engine::Impl {
 
     std::function<void(std::function<void(Result<Reply>)>)> later;  // of the request being handled, see Reply
     window::Control* window = nullptr;                              // not ours
+    std::shared_ptr<struct AssetState> assets;                      // commands_assets.cpp, as the next five
+    void assets_tick(Clock::time_point now);
+    std::optional<Clock::time_point> assets_wakeup() const;
+    Json assets_status() const;
+    const assets::AssetDatabase* asset_database() const;            // null until a command needs it
+    std::uint64_t assets_version = 0;                               // rises when the content of any asset changes
     std::shared_ptr<struct RenderState> rendering;                  // commands_render.cpp; last, so that it stops first
 };
 
@@ -289,6 +297,7 @@ void register_scene_commands(Registry& registry);
 void register_query_commands(Registry& registry);
 void register_txn_commands(Registry& registry);
 void register_sim_commands(Registry& registry);
+void register_asset_commands(Registry& registry);
 void register_render_commands(Registry& registry);
 
 }  // namespace aether::nexus

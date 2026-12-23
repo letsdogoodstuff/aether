@@ -17,7 +17,7 @@ struct Cooked {
     Model model;
 };
 
-std::string write_cooked(const Model& model, std::string_view key);
+platform::LargeString write_cooked(const Model& model, std::string_view key);
 // Bounds-checked and validated: a returned Model has no out-of-range index, offset or enum.
 Result<Cooked> read_cooked(std::string_view bytes);
 // The checks read_cooked applies to a Model.

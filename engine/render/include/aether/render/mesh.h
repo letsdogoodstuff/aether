@@ -3,12 +3,16 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "aether/core/error.h"
 #include "aether/core/math.h"
+#include "aether/render/material.h"
+
+namespace aether::assets { struct Model; }
 
 namespace aether::render {
 
@@ -19,6 +23,11 @@ struct Bounds {
 Bounds merge(const Bounds& a, const Bounds& b);
 Bounds transform_bounds(const Mat4& m, const Bounds& b);
 
+// A range of a mesh's triangles with a material of its own.
+struct MeshPart {
+    std::uint32_t first_index = 0, index_count = 0;
+};
+
 // Triangles in object space, counter-clockwise seen from the front. What an importer produces.
 struct MeshData {
     std::vector<Vec3> positions{};
@@ -26,6 +35,7 @@ struct MeshData {
     std::vector<std::array<float, 2>> uvs{};        // one per position, or empty
     std::vector<std::array<float, 4>> tangents{};   // one per position, or empty; w is the bitangent's sign
     std::vector<std::uint32_t> indices{};
+    std::vector<MeshPart> parts{};                  // empty: one with all indices. Mesh::data() always has them
 };
 
 // Immutable and shared by every scene snapshot that shows it. A changed asset is a new Mesh with a new id.
@@ -47,12 +57,18 @@ private:
     Bounds bounds_;
 };
 
-// Where scene extraction finds meshes. The asset registry implements this; it is asked on the thread that owns the
-// world and must answer at once: null while an asset is still loading or if there is none.
+// Where scene extraction finds what references name; see asset_source.h. It is asked on the thread that owns the world and
+// must answer at once: with nothing while an asset is still loading or if there is none.
 class MeshSource {
 public:
     virtual ~MeshSource() = default;
     virtual std::shared_ptr<const Mesh> find_mesh(std::string_view reference) = 0;
+    // One per part of that mesh, as it was imported; empty: the default material.
+    virtual std::vector<SurfaceMaterial> materials_of(std::string_view /*mesh*/) { return {}; }
+    virtual std::optional<SurfaceMaterial> find_material(std::string_view /*reference*/) { return std::nullopt; }
+    virtual SurfaceTexture find_texture(std::string_view /*reference*/) { return {}; }
+    // The pixels behind a SurfaceTexture::model.
+    virtual std::shared_ptr<const assets::Model> find_model(std::uint64_t /*model*/) { return nullptr; }
 };
 
 // "asset:box", "asset:sphere", "asset:plane", "asset:cylinder", "asset:cone" and "asset:capsule". Each fits a cube of

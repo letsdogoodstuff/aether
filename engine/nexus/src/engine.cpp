@@ -838,6 +838,7 @@ void Engine::disconnect(std::uint64_t connection) {
 void Engine::advance(Clock::time_point now) {
     Impl& w = *impl_;
     w.recovery_tick(now);
+    w.assets_tick(now);
     if (w.sim.state == Simulation::State::playing) {
         const auto step = std::chrono::duration_cast<Clock::duration>(
             std::chrono::duration<double>(1.0 / w.options.tick_hz));
@@ -866,6 +867,7 @@ std::optional<Clock::time_point> Engine::next_wakeup() const {
         if (!out || t < *out) out = t;
     };
     if (impl_->sim.state == Simulation::State::playing) consider(impl_->sim.next_tick);
+    if (const auto busy = impl_->assets_wakeup()) consider(*busy);
     for (const auto& [id, txn] : impl_->transactions) consider(txn->last_used + impl_->options.txn_timeout);
     // While a write is in progress an overdue capture must not spin the loop.
     if (impl_->capture_due) consider(std::max(*impl_->capture_due, Clock::now() + std::chrono::milliseconds(20)));

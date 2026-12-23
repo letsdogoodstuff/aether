@@ -246,7 +246,7 @@ int main(int argc, char** argv) {
     Sky texels;
     RtSky sky;
     const Json& sky_doc = at(doc, "sky");
-    std::string key = scene_text + bundle.bytes + std::to_string(o.frame);
+    std::string key = scene_text + std::string(std::string_view(bundle.bytes)) + std::to_string(o.frame);
     if (const std::string type = text(sky_doc, "type"); type == "uniform") sky = {.kind = RtSky::Kind::uniform, .radiance = vec3(sky_doc, "radiance_nits")};
     else if (type == "latlong") {
         const std::string bytes = must(platform::read_file(folder / text(sky_doc, "file")));

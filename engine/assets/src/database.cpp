@@ -67,6 +67,7 @@ struct Done {
     double seconds = 0;
     bool final_form = false;  // nothing left to encode
     bool encode_result = false;
+    std::size_t held = 0;  // of the backlog, until the encoder is done with the model
 };
 
 // Removes the least recently used cooked files until at most `limit` bytes remain (0: no limit).
@@ -104,7 +105,7 @@ std::uint64_t trim(const fs::path& directory, std::uint64_t limit, const fs::pat
 void write_cache(const fs::path& cached, std::uint64_t limit, const Model& model, std::string_view key,
                  std::vector<Warning>& warnings) {
     if (cached.empty()) return;
-    const std::string bytes = write_cooked(model, key);
+    const platform::LargeString bytes = write_cooked(model, key);
     if (limit != 0 && bytes.size() > limit) {
         warnings.push_back({"cache_skipped", "cooked file is larger than the cache limit", cached.string()});
         return;
@@ -197,7 +198,12 @@ struct Request {
     ImportLimits limits;
     std::uint64_t sequence = 0;
     std::uint64_t cache_limit = 0;
+    // The RGBA8 bytes held for the encoder, shared by all imports of a database.
+    std::atomic<std::size_t>* backlog = nullptr;
+    std::size_t backlog_limit = 0;
 };
+
+
 
 fs::path cache_file(const fs::path& cache, const std::string& key) {
     return cache.empty() ? fs::path{} : cache / (key + ".aecook");
@@ -226,6 +232,7 @@ Done run_import(const Request& r, JobSystem& jobs) {
         done.stamps[dependency] = s;
     }
     std::optional<Model> model;
+    bool compressed_now = false;  // import_source left nothing for the encoder
     if (!bundle) {
         done.errors = std::move(bundle.error());
     } else {
@@ -234,7 +241,7 @@ Done run_import(const Request& r, JobSystem& jobs) {
         std::vector<Warning> cache_warnings;
         std::error_code ec;
         if (!cached.empty() && fs::exists(cached, ec)) {
-            auto bytes = platform::read_file(cached);
+            auto bytes = platform::read_large_file(cached);
             const bool gone = !bytes && bytes.error().front().code == ErrorCode::not_found;  // just evicted
             Result<Cooked> cooked = bytes ? read_cooked(*bytes) : Result<Cooked>(std::unexpected(std::move(bytes.error())));
             if (cooked && cooked->key == done.key) {
@@ -246,18 +253,29 @@ Done run_import(const Request& r, JobSystem& jobs) {
             }
         }
         if (!model) {
-            auto imported = import_source(*bundle, r.settings, r.limits, &jobs);
+            const auto keep = [&](std::size_t bytes) {
+                // A model alone is always kept, so that a single import is seen as soon as it can be.
+                const std::size_t before = r.backlog->fetch_add(bytes);
+                if (before == 0 || before + bytes <= r.backlog_limit) {
+                    done.held = bytes;
+                    return true;
+                }
+                r.backlog->fetch_sub(bytes);
+                compressed_now = true;
+                return false;
+            };
+            auto imported = import_source(*bundle, r.settings, r.limits, &jobs, keep);
             if (!imported) {
                 done.errors = std::move(imported.error());
             } else {
                 model = std::move(*imported);
-                if (r.settings.compression == TextureCompression::none) {
+                if (r.settings.compression == TextureCompression::none || compressed_now) {
                     write_cache(cached, r.cache_limit, *model, done.key, cache_warnings);
                 }
             }
         }
         if (model) {
-            done.final_form = done.cache_hit || r.settings.compression == TextureCompression::none ||
+            done.final_form = compressed_now || done.cache_hit || r.settings.compression == TextureCompression::none ||
                               model->textures.empty();
             // Nothing to encode, so the cooked file is already final.
             if (!done.cache_hit && r.settings.compression != TextureCompression::none && model->textures.empty()) {
@@ -334,6 +352,7 @@ struct AssetDatabase::Impl {
         std::string key;
         std::vector<std::string> dependencies;
         std::shared_ptr<const Model> model;
+        std::size_t held = 0;
     };
     struct Entry {
         AssetInfo info;  // status, errors and source are filled from the Source when read
@@ -361,6 +380,7 @@ struct AssetDatabase::Impl {
     bool encoder_running = false;
     bool encode_active = false;  // a task has left the queue and is being encoded
     std::atomic<bool> stopping{false};
+    std::atomic<std::size_t> backlog{0};
 
     // Call with `mutex` held.
     void start_encoder() {
@@ -380,11 +400,14 @@ struct AssetDatabase::Impl {
         }
         std::optional<Done> done;
         if (task) {
+            const std::size_t held = task->held;
             try {
                 done = encode(*task);
             } catch (const std::exception& e) {
                 report(LogLevel::error, "texture encode failed", Json(e.what()));
             }
+            task.reset();
+            backlog.fetch_sub(held);
         }
         const std::lock_guard lock(mutex);
         if (done) completed.push_back(std::move(*done));
@@ -396,13 +419,14 @@ struct AssetDatabase::Impl {
     std::optional<Done> encode(const EncodeTask& task) {
         const auto start = std::chrono::steady_clock::now();
         const Request& r = task.request;
-        Model model = *task.model;
         // Two workers stay free for imports.
         const unsigned workers = jobs->worker_count() > 2 ? jobs->worker_count() - 2 : 1;
-        if (auto encoded = compress_textures(model, r.settings.compression, jobs, workers, &stopping); !encoded) {
+        auto encoded = compressed(*task.model, r.settings.compression, jobs, workers, &stopping);
+        if (!encoded) {
             if (!stopping) report(LogLevel::error, "texture encode failed", Json(encoded.error().front().message));
             return std::nullopt;
         }
+        Model& model = *encoded;
         std::vector<Warning> cache_warnings;
         write_cache(cache_file(r.cache, task.key), r.cache_limit, model, task.key, cache_warnings);
         Done done;
@@ -424,13 +448,32 @@ struct AssetDatabase::Impl {
         const std::lock_guard lock(mutex);
         std::optional<EncodeTask> task;
         if (done.model && !done.final_form) {
-            task = EncodeTask{request, done.key, done.dependencies, done.model};
+            task = EncodeTask{request, done.key, done.dependencies, done.model, done.held};
+        } else {
+            backlog.fetch_sub(done.held);
         }
         completed.push_back(std::move(done));
         if (!task) return;
-        std::erase_if(encodes, [&](const EncodeTask& t) { return t.request.path == request.path; });
+        std::erase_if(encodes, [&](const EncodeTask& t) {
+            if (t.request.path != request.path) return false;
+            backlog.fetch_sub(t.held);
+            return true;
+        });
         encodes.push_back(std::move(*task));
         if (!encoder_running) start_encoder();
+    }
+
+    std::vector<std::string> scan_images;  // found by a scan, waiting for the models that may use them
+
+    std::size_t imports_running() {
+        std::size_t finished = 0;
+        {
+            const std::lock_guard lock(mutex);
+            finished = static_cast<std::size_t>(std::ranges::count(completed, false, &Done::encode_result));
+        }
+        std::size_t waiting = 0;
+        for (const auto& [path, source] : sources) waiting += source.requested > source.applied;
+        return waiting > finished ? waiting - finished : 0;
     }
 
     void wait_imports() {
@@ -456,7 +499,8 @@ struct AssetDatabase::Impl {
     void submit(Source& source) {
         source.requested = next_sequence++;
         Request request{config.root,   config.cache_dir, source.path,      source.settings,
-                        config.limits, source.requested, config.max_cache_bytes};
+                        config.limits, source.requested, config.max_cache_bytes,
+                        &backlog,      config.max_uncompressed_bytes};
         running.push_back(jobs->submit([this, request = std::move(request)] {
             Done done;
             // A result must always arrive, or the source would stay pending.
@@ -494,6 +538,7 @@ struct AssetDatabase::Impl {
         if (e.removed) out.status = AssetStatus::removed;
         else if (!s.model) out.status = s.errors.empty() ? AssetStatus::pending : AssetStatus::failed;
         else out.status = s.errors.empty() ? AssetStatus::ready : AssetStatus::stale;
+        out.importing = s.requested > s.applied;
         out.encoding = !e.removed && s.model && !s.final_form;
         out.errors = s.errors;
         return out;
@@ -684,27 +729,31 @@ std::vector<ImportEvent> AssetDatabase::apply_completed() {
         }
         events.push_back(std::move(event));
     }
-    // Forget finished jobs.
-    if (pending() == 0) impl_->wait_imports();
+    if (impl_->imports_running() == 0) {
+        impl_->wait_imports();  // forget finished jobs
+        if (!impl_->scan_images.empty()) {
+            std::set<std::string> used;
+            for (const auto& [path, source] : impl_->sources) used.insert(source.dependencies.begin(), source.dependencies.end());
+            for (const std::string& path : std::exchange(impl_->scan_images, {})) {
+                if (!used.contains(path) && !impl_->sources.contains(path)) (void)request_import(path);
+            }
+        }
+    }
     return events;
 }
 
 std::size_t AssetDatabase::pending() const {
-    std::size_t finished = 0;
-    {
-        const std::lock_guard lock(impl_->mutex);
-        finished = static_cast<std::size_t>(std::ranges::count(impl_->completed, false, &Done::encode_result));
-    }
-    std::size_t waiting = 0;
+    std::size_t waiting = impl_->scan_images.size();
     for (const auto& [path, source] : impl_->sources) waiting += source.requested > source.applied;
-    return waiting > finished ? waiting - finished : 0;
+    return waiting;
 }
 
 void AssetDatabase::wait_idle() { impl_->wait_all(); }
 
 std::size_t AssetDatabase::encoding() const {
     const std::lock_guard lock(impl_->mutex);
-    return impl_->encodes.size() + (impl_->encode_active ? 1 : 0);
+    const auto unapplied = static_cast<std::size_t>(std::ranges::count(impl_->completed, true, &Done::encode_result));
+    return impl_->encodes.size() + (impl_->encode_active ? 1 : 0) + unapplied;
 }
 
 std::vector<std::string> AssetDatabase::forget_deleted() {
@@ -749,37 +798,63 @@ Result<AssetHandle> AssetDatabase::import_now(std::string_view path, std::option
     return handle;
 }
 
-Result<std::size_t> AssetDatabase::scan() {
-    std::vector<std::string> models, images;
+Result<std::vector<std::string>> AssetDatabase::request_scan(std::string_view directory) {
+    constexpr std::size_t kMaxEntries = 200'000, kMaxSources = 4096;
+    const fs::path& root = impl_->config.root;
+    fs::path from = root;
+    if (!directory.empty()) {
+        auto inside = platform::resolve_within(root, directory);
+        if (!inside) return std::unexpected(std::move(inside.error()));
+        from = std::move(*inside);
+    }
     std::error_code ec;
-    fs::recursive_directory_iterator it(impl_->config.root, fs::directory_options::skip_permission_denied, ec);
+    if (!fs::is_directory(from, ec)) return fail(ErrorCode::not_found, "not a directory", std::string(directory));
+    std::vector<std::string> models, images;
+    std::size_t entries = 0;
+    fs::recursive_directory_iterator it(from, fs::directory_options::skip_permission_denied, ec);
     for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec)) {
+        if (++entries > kMaxEntries || models.size() + images.size() > kMaxSources) {
+            return fail(ErrorCode::limit_exceeded, "too many files to scan; name a smaller directory");
+        }
         if (it->path().filename().string().starts_with(".")) {
             if (it->is_directory(ec)) it.disable_recursion_pending();
             continue;
         }
         if (!it->is_regular_file(ec) || !is_importable(it->path())) continue;
-        const std::string relative = it->path().lexically_relative(impl_->config.root).generic_string();
+        const std::string relative = it->path().lexically_relative(root).generic_string();
+        if (impl_->sources.contains(relative)) continue;
         (is_gltf(it->path()) ? models : images).push_back(relative);
     }
     if (ec) return fail(ErrorCode::internal, "cannot scan the asset root: " + ec.message());
     std::ranges::sort(models);
     std::ranges::sort(images);
-    std::size_t count = 0;
-    const auto run = [&](const std::vector<std::string>& paths, const std::set<std::string>& skip) {
-        for (const std::string& path : paths) {
-            if (impl_->sources.contains(path) || skip.contains(path)) continue;
-            // A link that leaves the root is not part of the project.
-            count += request_import(path).has_value();
+    std::vector<std::string> requested;
+    // A link that leaves the root is not part of the project.
+    for (const std::string& path : models) {
+        if (request_import(path)) requested.push_back(path);
+    }
+    // With no model on its way there is nothing to wait for.
+    if (impl_->imports_running() == 0 && requested.empty()) {
+        std::set<std::string> used;
+        for (const auto& [path, source] : impl_->sources) used.insert(source.dependencies.begin(), source.dependencies.end());
+        for (const std::string& path : images) {
+            if (!used.contains(path) && request_import(path)) requested.push_back(path);
         }
-        impl_->wait_imports();
-        apply_completed();
-    };
-    run(models, {});
-    std::set<std::string> used;
-    for (const auto& [path, source] : impl_->sources) used.insert(source.dependencies.begin(), source.dependencies.end());
-    run(images, used);
-    return count;
+    } else {
+        impl_->scan_images.insert(impl_->scan_images.end(), images.begin(), images.end());
+    }
+    return requested;
+}
+
+Result<std::size_t> AssetDatabase::scan() {
+    auto requested = request_scan();
+    if (!requested) return std::unexpected(std::move(requested.error()));
+    const std::size_t before = impl_->sources.size() - requested->size();
+    impl_->wait_imports();
+    apply_completed();  // requests the images
+    impl_->wait_imports();
+    apply_completed();
+    return impl_->sources.size() - before;
 }
 
 std::vector<std::string> AssetDatabase::poll_files() {

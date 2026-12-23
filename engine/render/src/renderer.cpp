@@ -13,6 +13,7 @@
 #include "atmosphere.h"
 #include "aether/radiance/realtime.h"
 #include "blocks.h"
+#include "aether/asset_gpu/asset_gpu.h"
 #include "ray_scene.h"
 #include "shadow_views.h"
 #include "vec.h"
@@ -94,6 +95,14 @@ struct Renderer::Impl {
     std::array<bool, 6> kinds_present{};
     bool motion_is_live = false, at_rest = false;  // what instance_buffer holds as previous transforms
 
+    // Textures of imported models. Made with the first of them.
+    std::unique_ptr<asset_gpu::AssetGpu> assets;
+    using Bound = std::map<std::pair<std::uint64_t, std::uint32_t>, asset_gpu::Texture>;  // as RayScene::Textures
+    Bound bound;                      // those that are on the GPU, of the materials in the scene
+    bool rays_know_textures = true;
+    bool look_changed = false;        // `bound` did, since the last live picture
+    std::shared_ptr<const RenderScene> described;  // whose materials material_buffer holds, with `bound`; null: none
+
     std::optional<RayScene> rays;  // for ray-traced shadows and global illumination
     ShaderProgram direct_program;
     std::optional<radiance::RealtimeGi> gi;  // after `rays`, which it refers to. Only in radiance mode
@@ -108,7 +117,7 @@ struct Renderer::Impl {
     bool openness_unknown = true;      // nothing in the cells is worth keeping
     std::uint32_t openness_turn = 0;   // of the last call
     std::uint32_t openness_calm = 0;   // frames since something moved
-    Pipeline shadow_map, direct_solid, direct_alpha, direct_maps, search, smooth, ambient, combine, measure, tone_map, inspect, temporal, present;
+    Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, search, smooth, ambient, combine, measure, tone_map, inspect, temporal, present;
     Owned<SamplerHandle> clamped, compare;
     Descriptor clamped_descriptor{}, compare_descriptor{};
 
@@ -121,7 +130,7 @@ struct Renderer::Impl {
     // ---- geometry: all meshes in shared buffers
     struct Placed {
         std::shared_ptr<const Mesh> mesh;
-        std::uint32_t first_index = 0, index_count = 0, base_vertex = 0;
+        std::uint32_t first_index = 0, base_vertex = 0;
     };
     std::unordered_map<std::uint64_t, Placed> meshes;
     Buffers positions, attributes, indices;
@@ -218,7 +227,7 @@ struct Renderer::Impl {
             const bool dither = kind >= 3;
             AETHER_TRY(pipeline, device.create_graphics_pipeline(surfaces, {
                 .vertex = "transform", .fragment = dither ? "dithered" : "opaque",
-                .colors = {{Format::rg32_uint}, {Format::rgba8_srgb}, {Format::rg8_unorm}, {Format::rgba16_float}, {Format::rg16_float}},
+                .colors = {{Format::rg32_uint}, {Format::rgba8_srgb}, {Format::rgba8_unorm}, {Format::rgba16_float}, {Format::rg16_float}},
                 .depth = Format::d32_float, .cull = kind % 3 == 0 ? CullMode::none : CullMode::back, .front_counter_clockwise = kind % 3 != 2,
                 .label = dither ? "dithered geometry" : "opaque geometry"}));
             geometry[kind] = std::move(pipeline);
@@ -228,6 +237,8 @@ struct Renderer::Impl {
         AETHER_CHECK(blocks::check<blocks::ShadowMap>(casters));
         AETHER_TRY(cast, device.create_graphics_pipeline(casters, {.vertex = "cast_shadow", .depth = Format::d32_float, .cull = CullMode::none, .label = "shadow map"}));
         shadow_map = std::move(cast);
+        AETHER_TRY(cut, device.create_graphics_pipeline(casters, {.vertex = "cast_cut_shadow", .fragment = "cut", .depth = Format::d32_float, .cull = CullMode::none, .label = "shadow map with holes"}));
+        cut_shadow_map = std::move(cut);
         AETHER_TRY(maps, load("direct_maps"));
         AETHER_CHECK(blocks::check<blocks::DirectMaps>(maps));
         AETHER_CHECK(compute_pipeline(direct_maps, maps, "direct_maps"));
@@ -422,7 +433,6 @@ struct Renderer::Impl {
             list.update_buffer(attributes, vertices_used * kAttributeFloats * 4, bytes_of(packed));
             list.update_buffer(indices, indices_used * 4, bytes_of(d.indices));
             meshes.emplace(mesh->id(), Placed{.mesh = mesh, .first_index = static_cast<std::uint32_t>(indices_used),
-                                              .index_count = static_cast<std::uint32_t>(d.indices.size()),
                                               .base_vertex = static_cast<std::uint32_t>(vertices_used)});
             vertices_used += d.positions.size();
             indices_used += d.indices.size();
@@ -450,9 +460,6 @@ struct Renderer::Impl {
         AETHER_TRY(a, make_buffer("instances", bytes_of(instances)));
         instance_buffer = std::move(a);
         if (same) return {};
-        std::vector<gpu::Material> materials;
-        for (const SurfaceMaterial& m : s.materials)
-            materials.push_back({.base_color = four(m.base_color, m.opacity), .emissive = four(m.emissive), .roughness = m.roughness, .metallic = m.metallic});
         LocalShadows planned = local_shadows(s, static_cast<std::uint32_t>(std::min<std::size_t>(s.lights.size(), kMaxLights)));
         std::vector<gpu::Light> lights;
         for (const RenderLight& l : s.lights) {
@@ -461,9 +468,7 @@ struct Renderer::Impl {
                               .right = four(l.right * l.half_width, l.cos_outer), .up = four(l.up * l.half_height, 1 / (l.cos_inner - l.cos_outer)),
                               .type = static_cast<std::uint32_t>(l.type), .casts_shadows = l.cast_shadows ? 1u : 0u, .two_sided = l.two_sided ? 1u : 0u, .shadow = planned.first_view[lights.size()]});
         }
-        AETHER_TRY(b, make_buffer("materials", bytes_of(materials)));
         AETHER_TRY(c, make_buffer("lights", bytes_of(lights)));
-        material_buffer = std::move(b);
         light_buffer = std::move(c);
         light_count = static_cast<std::uint32_t>(lights.size());
         scene = next;
@@ -474,6 +479,81 @@ struct Renderer::Impl {
         local_ready = false;
         sun_ready.clear();
         return {};
+    }
+
+    // Uploads some of the textures that the scene names. Call once per command list.
+    Result<void> prepare_textures(CommandList& list, const RenderScene& s) {
+        if (s.textures.empty() && !assets) return {};
+        if (!assets) {
+            AETHER_TRY(made, asset_gpu::AssetGpu::create(device, {.geometry = false}));
+            assets = std::move(made);
+        }
+        const auto pass = list.pass("texture upload");
+        std::vector<asset_gpu::Wanted> wanted;
+        for (const TextureModel& t : s.textures)
+            if (t.content) wanted.push_back({.model = assets::AssetHandle{t.handle}, .content = t.content});
+        AETHER_CHECK(assets->update(list, wanted));
+        Bound now;
+        for (const SurfaceMaterial& m : s.materials)
+            for (const SurfaceTexture& t : m.textures) {
+                if (!t) continue;
+                const asset_gpu::Model& model = assets->model(assets::AssetHandle{t.model});
+                if (!model.placeholder && t.index < model.textures.size()) now.try_emplace({t.model, t.index}, model.textures[t.index]);
+            }
+        if (std::ranges::equal(now, bound, [](const auto& a, const auto& b) { return a.first == b.first && a.second.handle == b.second.handle && a.second.descriptor == b.second.descriptor; })) return {};
+        bound = std::move(now);
+        rays_know_textures = false;
+        look_changed = true;
+        openness_calm = 0;  // masks may have other holes
+        described = nullptr;
+        // Shadows of surfaces with holes look different now.
+        local_ready = false;
+        sun_ready.clear();
+        return {};
+    }
+    bool loading() const { return assets && !scene->textures.empty() && assets->stats().pending_bytes != 0; }
+    // All of them, for a capture.
+    Result<void> load_textures(const RenderScene& s) {
+        if (s.textures.empty()) return {};
+        std::uint64_t before = ~std::uint64_t{0};
+        for (;;) {
+            AETHER_TRY(list, device.begin_commands(QueueType::graphics, "textures"));
+            AETHER_CHECK(prepare_textures(list, s));
+            AETHER_TRY(submission, device.submit(std::move(list)));
+            const std::uint64_t left = assets->stats().pending_bytes;
+            if (left == 0 || left >= before) return {};
+            before = left;
+            AETHER_CHECK(device.wait(submission));  // or the staging memory of all of them would exist at once
+        }
+    }
+    Result<void> prepare_materials() {
+        if (described == scene) return {};
+        std::vector<gpu::Material> materials;
+        for (const SurfaceMaterial& m : scene->materials) {
+            const auto& t = m.uv_transform;
+            gpu::Material out{.base_color = four(m.base_color, m.opacity), .emissive = four(m.emissive, m.alpha_cutoff), .roughness = m.roughness, .metallic = m.metallic,
+                              .normal_scale = m.normal_scale, .occlusion_strength = m.occlusion_strength, .uv_u = {t[0], t[1], t[2], 0}, .uv_v = {t[3], t[4], t[5], 0}, .flags = m.reads_alpha ? 32u : 0u};
+            for (std::size_t slot = 0; slot < m.textures.size(); ++slot) {
+                const auto it = bound.find({m.textures[slot].model, m.textures[slot].index});
+                if (it == bound.end()) continue;
+                out.flags |= 1u << slot;
+                out.textures[slot] = it->second.descriptor;
+                out.samplers[slot] = it->second.sampler;
+            }
+            materials.push_back(out);
+        }
+        AETHER_TRY(buffer, make_buffer("materials", bytes_of(materials)));
+        material_buffer = std::move(buffer);
+        described = scene;
+        return {};
+    }
+    void tell_rays_of_textures() {
+        if (!rays || std::exchange(rays_know_textures, true)) return;
+        RayScene::Textures out;
+        for (const auto& [key, t] : bound)
+            out.emplace(key, radiance::RtTexture{.id = t.rt_id, .version = t.rt_version, .handle = t.handle, .format = t.format,
+                                                 .mips = {{t.width, t.height, {}}}});
+        rays->set_textures(std::move(out));
     }
 
     struct Readback { Buffers buffer; std::uint32_t pitch = 0, row = 0, height = 0; };
@@ -494,6 +574,7 @@ struct Renderer::Impl {
         if (rays) return {};
         AETHER_TRY(made, RayScene::create(device));
         rays.emplace(std::move(made));
+        rays_know_textures = bound.empty();
         rt_sky_ready.reset();
         AETHER_TRY(pipeline, device.create_compute_pipeline(direct_program, {.entry = "direct_alpha", .intersection = rays->rt().intersection(), .label = "direct_alpha"}));
         direct_alpha = std::move(pipeline);
@@ -568,21 +649,26 @@ struct Renderer::Impl {
     }
     Result<void> draw_shadows(CommandList& list, std::string_view name, Target& maps, std::span<const ShadowView> views) {
         std::vector<std::uint32_t> numbers;
-        std::vector<std::vector<Draw>> draws(views.size());
-        for (std::size_t v = 0; v < views.size(); ++v) cull(views[v].frustum, numbers, draws[v], [&](const RenderInstance& i) { return casts_shadow(i); });
+        std::vector<std::array<std::vector<Draw>, 2>> draws(views.size());  // whole surfaces, those with holes
+        for (std::size_t v = 0; v < views.size(); ++v)
+            for (const bool holes : {false, true})
+                cull(views[v].frustum, numbers, draws[v][holes ? 1 : 0], [&](const RenderInstance& i) { return casts_shadow(i) && scene->materials[i.material].reads_alpha == holes; });
         AETHER_TRY(buffer, make_buffer("shadow casters", bytes_of(numbers)));
         AETHER_TRY(visible, describe(buffer));
         AETHER_TRY(instances, describe(instance_buffer));
         AETHER_TRY(p, describe(positions));
+        AETHER_TRY(a, describe(attributes));
+        AETHER_TRY(materials, describe(material_buffer));
         const auto pass = list.pass(name);
         maps.to(list, Use::depth_target);
         for (std::size_t v = 0; v < views.size(); ++v) {
             list.begin_rendering({.depth = {.texture = maps.texture, .layer = static_cast<std::uint32_t>(v)}});
-            if (!draws[v].empty()) {
-                list.bind_pipeline(shadow_map);
-                list.bind_block(0, blocks::ShadowMap{.view = views[v].gpu, .instances = instances, .visible = visible, .positions = p});
+            for (const std::size_t holes : {0u, 1u}) {
+                if (draws[v][holes].empty()) continue;
+                list.bind_pipeline(holes != 0 ? cut_shadow_map : shadow_map);
+                list.bind_block(0, blocks::ShadowMap{.view = views[v].gpu, .instances = instances, .visible = visible, .positions = p, .attributes = a, .materials = materials});
                 list.set_index_buffer(indices);
-                for (const Draw& d : draws[v])
+                for (const Draw& d : draws[v][holes])
                     list.draw_indexed({.index_count = d.index_count, .instance_count = d.count, .first_index = d.first_index, .first_instance = d.first_instance});
             }
             list.end_rendering();
@@ -637,7 +723,7 @@ struct Renderer::Impl {
         AETHER_CHECK(make(targets.depth, "depth", Format::d32_float, drawn));
         AETHER_CHECK(make(targets.normal, "normal", Format::rg32_uint, drawn));
         AETHER_CHECK(make(targets.albedo, "albedo", Format::rgba8_srgb, drawn));
-        AETHER_CHECK(make(targets.surface, "roughness and metallic", Format::rg8_unorm, drawn));
+        AETHER_CHECK(make(targets.surface, "roughness, metallic, occlusion", Format::rgba8_unorm, drawn));
         AETHER_CHECK(make(targets.emissive, "emissive", Format::rgba16_float, drawn));
         AETHER_CHECK(make(targets.motion, "motion", Format::rg16_float, drawn | TextureUsage::storage));
         AETHER_CHECK(make(targets.direct, "direct light", Format::rgba16_float, computed));
@@ -669,20 +755,21 @@ struct Renderer::Impl {
         const SurfaceMaterial& m = scene->materials[i.material];
         const Mat4& t = i.transform;
         const bool mirrored = dot(cross(column(t, 0), column(t, 1)), column(t, 2)) < 0;
-        return static_cast<std::uint8_t>((m.double_sided ? 0 : mirrored ? 2 : 1) + (m.opacity < 1 ? 3 : 0));
+        return static_cast<std::uint8_t>((m.double_sided ? 0 : mirrored ? 2 : 1) + (m.see_through() ? 3 : 0));
     }
-    // One instanced draw per mesh. Appends the instances' numbers.
+    // One instanced draw per part of a mesh. Appends the instances' numbers.
     template <class Wanted>
     void cull(const Frustum& frustum, std::vector<std::uint32_t>& numbers, std::vector<Draw>& draws, const Wanted& wanted) const {
         const RenderScene& s = *scene;
-        std::uint32_t mesh = ~0u;
+        std::uint32_t mesh = ~0u, part = 0;
         for (std::size_t i = 0; i < s.instances.size(); ++i) {
             const RenderInstance& n = s.instances[i];
             if (!wanted(n) || !frustum.touches(n.bounds)) continue;
-            if (n.mesh != mesh) {
-                const Placed& p = meshes.at(s.meshes[n.mesh]->id());
-                draws.push_back({p.first_index, p.index_count, static_cast<std::uint32_t>(numbers.size()), 0});
+            if (n.mesh != mesh || n.part != part) {
+                const MeshPart& p = s.meshes[n.mesh]->data().parts[n.part];
+                draws.push_back({meshes.at(s.meshes[n.mesh]->id()).first_index + p.first_index, p.index_count, static_cast<std::uint32_t>(numbers.size()), 0});
                 mesh = n.mesh;
+                part = n.part;
             }
             ++draws.back().count;
             numbers.push_back(static_cast<std::uint32_t>(i));
@@ -911,11 +998,15 @@ struct Renderer::Impl {
             } else if (gi || rt_sky_ready) {
                 drop_radiance();
             }
+            if (!is_live) AETHER_CHECK(load_textures(*next));
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "prepare"));
+            if (is_live) AETHER_CHECK(prepare_textures(list, *next));
+            tell_rays_of_textures();
             AETHER_CHECK(prepare_tables(list));
             AETHER_CHECK(prepare_sky(list, sky));
             AETHER_CHECK(prepare_geometry(list, *next));
             AETHER_CHECK(prepare_scene(next, is_live));
+            AETHER_CHECK(prepare_materials());
             if (how != Shadows::rays) AETHER_CHECK(prepare_shadows(list, how == Shadows::maps, camera, static_cast<float>(width) / static_cast<float>(height)));
             if (radiant) {
                 AETHER_TRY(readback, record_rt_sky(list, sky));
@@ -943,11 +1034,13 @@ struct Renderer::Impl {
         sky_ready = old_sky;
         meshes.clear();
         vertex_capacity = index_capacity = 0;
-        scene = nullptr;
+        scene = described = nullptr;
         targets = {};
         live = {};
         gi.reset();
         rays.reset();
+        assets.reset();
+        bound.clear();
         rt_sky_target = {};
         rt_sky_ready.reset();
         sun_maps = {};
@@ -1074,10 +1167,11 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     const RenderCamera before = anew ? now : live.camera;
     const bool same_view = before.transform == now.transform && before.orthographic == now.orthographic && before.fov_y == now.fov_y &&
                            before.ortho_height == now.ortho_height && before.near_plane == now.near_plane && before.far_plane == now.far_plane;
-    const bool still = !anew && same_view && live.scene == request.scene && live.settings == request.settings;
 
     way.cut = anew;
     AETHER_CHECK(prepare(request.scene, now, request.width, request.height, way, true));
+    const bool new_look = std::exchange(look_changed, false);  // textures arrive after the scene that names them
+    const bool still = !anew && same_view && live.scene == request.scene && live.settings == request.settings && !new_look;
     AETHER_TRY(visible, visible_in(Frustum(clip_from_world(now, now.transform, request.width, request.height))));
 
     const float compensation = request.settings.exposure_compensation;
@@ -1167,7 +1261,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     live.settings = request.settings;
     out.number = live.number++;
     out.still = live.still;
-    out.settled = live.still >= 128 && (request.ev100 || (live.measured && std::fabs(*live.measured - *live.ev100) < 0.01f));
+    out.settled = live.still >= 128 && !loading() && (request.ev100 || !live.measured || std::fabs(*live.measured - *live.ev100) < 0.01f);  // not measured: all is black, and the exposure stays
     return out;
 }
 
@@ -1192,6 +1286,12 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     out.lights = light_count;
     out.lights_dropped = static_cast<std::uint32_t>(s.lights.size()) - light_count;
     if (out.lights_dropped != 0) out.warnings.push_back(std::format("only the first {} lights are shown; {} are not", kMaxLights, out.lights_dropped));
+
+    if (assets && !s.textures.empty()) {
+        const asset_gpu::Stats& t = assets->stats();
+        if (t.over_budget != 0) out.warnings.push_back(std::format("the textures of {} models do not fit in memory; constants are shown", t.over_budget));
+        for (const std::string& problem : t.problems) out.warnings.push_back(problem);
+    }
 
     AETHER_TRY(visible, visible_in(Frustum(clip_from_world(request.camera, request.camera.transform, request.width, request.height))));
     out.instances_drawn = visible.instances;
@@ -1375,7 +1475,9 @@ Result<LiveResult> Renderer::finish_live() { return impl_->finish_live(); }
 void Renderer::trim() {
     impl_->targets = {};
     impl_->live = {};
-    impl_->scene = nullptr;
+    impl_->scene = impl_->described = nullptr;
+    impl_->assets.reset();
+    impl_->bound.clear();
     impl_->instance_buffer = {};
     impl_->material_buffer = {};
     impl_->light_buffer = {};

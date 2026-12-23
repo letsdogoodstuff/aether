@@ -39,11 +39,12 @@ void ambient(uint3 id : SV_DispatchThreadID)
         return;
     }
     float along = params.frame.distance(depth);
-    float2 at = params.frame.sample_point(pixel), rm = params.surface.Load(int3(pixel, 0)).xy;
+    float2 at = params.frame.sample_point(pixel);
+    float3 rm = params.surface.Load(int3(pixel, 0)).xyz;
     uint packed = params.normal.Load(int3(pixel, 0)).x;
     float3 n = unpack_normal(packed), v = normalize(-params.frame.view_direction(at));
     Surface s = make_surface(params.frame.position(at, along), n, v, params.albedo.Load(int3(pixel, 0)).rgb, rm.y, rm.x, params.brdf_table, params.clamped);
-    float open = params.occlusion.Load(int3(pixel, 0));
+    float open = params.occlusion.Load(int3(pixel, 0)) * rm.z;
     // A reflection sees a narrower part of the surroundings than the hemisphere the occlusion was measured over.
     float open_reflection = saturate(pow(s.n_dot_v + open, exp2(-16 * s.alpha - 1)) - 1 + open);
     if (params.has_openness != 0)
