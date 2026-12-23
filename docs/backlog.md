@@ -54,8 +54,8 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
   - [x] the light itself took 14 to 58 frames to follow a switch; now 11 to 13, goal 15
   - [ ] light leaks through walls of 4 cm into single cells: in ten runs with different random numbers up to 0.17 % of
         the light outside, 3 above the limit of 0.1 % (1 of 10 before the faster reaction to switches; that may be chance). In full
-        sun that is about 17 nits on average, 50 at most (calculated), so it shows in a closed dark room. The test warns above the limit and fails above 0.5 %. A first fix ends it in half of
-        the runs only (2026-12-23)
+        sun that is about 17 nits on average, 50 at most (calculated), so it shows in a closed dark room. The test warns above the limit and fails above 0.5 %. Cause: a cell
+        keeps its point rounded, which can put it inside the wall. A fix with exact points held in 30 of 30 runs, not checked in full yet
   - [ ] foliage splits cells down to 6 cm at any distance and fills the table; refused cells are not reported
   - [x] lamps fall off differently in the cache than in direct light, so their bounce is too dark (`truth_test.cpp`)
   - [x] tests with limits on both sides: sealed room, lamp with a range, light switch on the live picture
@@ -73,16 +73,22 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
 - [ ] Gate table measured before and after these fixes; each timing marked as quiet or disturbed by other memory traffic
 - [ ] Side by side with Unreal 5.8 on this Mac (agreed by the user on 2026-12-23, for one session): same geometry, materials, lights
       and cameras; rows 4 and 7 of the gate table, stills by day, in the evening and at night, a camera path, speed and memory.
-      No number counts before the calibration of the light values passes
+      The session is over (results: `build/unreal_5_8_session`, not in git). Speed, memory and stills are done; missing are the errors
+      of Aether by region and its flicker in the same scene
 - [ ] Two captures of the same view differ by noise that shows at night (44 % of the pixels by more than 3 of 255 in one process):
       less than 5 %, measured between captures with different random numbers
 - [ ] First after the open candidate: lamps at night without blotches on ground and walls and without bright specks in windows. Beside
       Lumen this is the most visible weakness (village at night, 2026-12-23: Unreal's ground is smooth, ours is cloudy)
 - [ ] Exposure at night that does not wash out what is near the lamps
-- [ ] A sky that changes (sun in motion, later clouds) makes the renderer wait every frame for a copy on the CPU that the rays read;
-      found by reading, to be measured. The rays must read the sky on the GPU
+- [ ] A sky that changes (sun in motion, later clouds) makes the renderer wait every frame for a copy on the CPU that the rays read.
+      Measured with a sun that moves by 1 degree per second (village by day, 1920x1080, radiance): 21.1 ms per picture, 14.8 with a
+      sun at rest; fast 9.2 and 7.1. 3 to 4 ms are the wait, 2.1 the sky pass. Goal: within 1 ms of a sun at rest
 - [ ] The fast reaction to a changed light has one rest period for all lights: a sun that turns all the time, or a lamp that flickers,
       hides the switch of another lamp. One per light, with a test for both
+- [ ] `window.window` fails in debug: the even pace is not even there. In the run of 2026-12-23 (15.4 ms per picture at 100 Hz)
+      only about 28 % of the pictures stayed for two refreshes after it had slowed down, 35 % for three and 37 % for one
+      (calculated from the counts); release passes. Suspected: only the beginning of a picture is timed, not when it is
+      shown, so a game with much CPU work would have it in release too. The test stays as strict as it is
 - [ ] The time shown for the GPU leaves out what is prepared before the picture (the sky drawn anew): show it, and count it in benchmarks
 
 Accepted against the fixed table in `radiance.md`.
