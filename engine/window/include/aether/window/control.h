@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "aether/render/renderer.h"
@@ -15,6 +16,10 @@
 #include "aether/window/window.h"
 
 namespace aether::window {
+
+// What sets the rate.
+enum class Limit { none, max_fps, even_pace };  // none: the display, or how long the pictures take
+constexpr std::string_view to_string(Limit l) { return l == Limit::none ? "none" : l == Limit::max_fps ? "max_fps" : "even_pace"; }
 
 struct Status {
     Size pixels{};      // of the window, and of the pictures: the renderer draws at full size
@@ -27,6 +32,11 @@ struct Status {
     std::uint64_t pictures = 0;  // drawn since the start
     std::uint64_t not_shown = 0;  // of those, dropped by the system
     std::optional<double> first_picture;  // seconds after start_time
+    std::uint32_t max_fps = 0;  // asked for; 0: as fast as the display
+    bool even_pace = true;      // asked for: see ViewerDesc
+    std::uint32_t refreshes = 1;  // of the display that each picture is to stay for, because of even_pace
+    Limit limit = Limit::none;
+    double needed_ms = 0;       // for a picture on the CPU or the GPU, whichever took longer: median of the last second
     Pace pace{};        // of the last second in which it drew
     bool display_times = false;  // `pace` is from when the display showed pictures, else from when they were begun
     double gpu_ms = 0;  // median of the same second
@@ -39,6 +49,8 @@ struct Change {
     std::optional<Size> pixels{};
     std::optional<bool> fullscreen{};
     std::optional<std::uint32_t> display{};
+    std::optional<std::uint32_t> max_fps{};  // 0: as fast as the display
+    std::optional<bool> even_pace{};
     std::optional<render::RenderCamera> camera{};  // fly there
     bool scene_camera = false;  // back to the scene's own
 };
@@ -52,6 +64,17 @@ struct RecordDesc {
     std::shared_ptr<const std::atomic<bool>> cancelled{};
 };
 struct Recording {
+    struct Picture {  // times in seconds from the start of the recording
+        double begun = 0;                 // when the system had an image for it
+        std::optional<double> shown{};    // empty: the system did not show it, or does not say
+        double waited_ms = 0, cpu_ms = 0, gpu_ms = 0;  // for the image; from then until all was submitted; on the GPU
+        std::uint32_t refreshes = 1;      // as in Status, when it was begun
+    };
+    struct Switch {
+        double time = 0;
+        render::Settings settings{};
+        render::Shadows shadows{};
+    };
     std::uint64_t pictures = 0;      // in the file, or measured if there is none
     std::uint64_t not_shown = 0;     // drawn, but dropped by the system; not in the file
     std::uint64_t not_encoded = 0;   // shown, but the encoder was behind
@@ -61,9 +84,13 @@ struct Recording {
     Size pixels{};
     Display display{};
     bool fullscreen = false;
+    std::uint32_t max_fps = 0;
+    bool even_pace = true;
     std::string gpu;
-    render::Settings settings{};
+    render::Settings settings{};  // at the start
     render::Shadows shadows{};
+    std::vector<Switch> switches{};  // of the settings, meanwhile
+    std::vector<Picture> all{};      // drawn, in order
     float first_ev100 = 0, last_ev100 = 0;
     std::uint64_t first_revision = 0, last_revision = 0;
 };

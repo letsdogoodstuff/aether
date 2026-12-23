@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <memory>
 
 #include "aether/core/log.h"
@@ -13,14 +14,21 @@ struct ViewerDesc {
     WindowDesc window{};
     bool fullscreen = false;
     bool vsync = true;
+    std::uint32_t max_fps = 0;  // with vsync; 0: as fast as the display. It rounds this to a rate it can keep evenly
+    // When pictures steadily need longer than one refresh of the display, show each for two (or three, ...), which looks
+    // better than one and two in turn, but is a lower rate. Not for measuring how fast the engine is. Needs vsync.
+    bool even_pace = true;
     std::filesystem::path shaders;  // directory with the compiled packages
     std::string title = "Aether";   // measurements are added to it
+    // Asked for with M or the upper button of a gamepad. Runs on the window's thread and must not wait. Whoever owns the
+    // scene's settings is to change them, so that everybody sees the same; empty: neither does anything.
+    std::function<void(render::Mode)> choose_mode{};
     std::chrono::system_clock::time_point start_time = std::chrono::system_clock::now();  // for Status::first_picture
 };
 
 // Shows a LiveScene in a window until it is closed. Draws only while something changes, or the picture still improves.
 // The scene's camera is followed until the user takes over (see FlyCamera; Home goes back to it, F switches full
-// screen). Flying does not change the scene.
+// screen, M the render mode). Flying does not change the scene.
 class Viewer final : public Control {
 public:
     // On the main thread, as run() and the destructor. The scene must not change any more when that runs.

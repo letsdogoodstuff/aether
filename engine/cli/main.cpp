@@ -25,6 +25,7 @@
 #include <thread>
 
 #include "aether/window/viewer.h"
+#include "caller.h"
 #endif
 
 namespace {
@@ -35,7 +36,7 @@ namespace fs = std::filesystem;
 constexpr const char* kUsage =
     "usage:\n"
     "  aether run [--headless] [--project DIR] [--scene FILE] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
-    "             [--size WIDTHxHEIGHT] [--display N] [--fullscreen] [--no-focus]\n"
+    "             [--size WIDTHxHEIGHT] [--display N] [--max-fps N] [--no-even-pace] [--fullscreen] [--no-focus]\n"
     "  aether call <command> [json | -] [--socket PATH] [--session NAME] [--scope S]...\n"
     "                                   [--dry-run] [--txn ID] [--timeout-ms N] [--project DIR]\n"
     "  aether describe [command | component] [--json]\n"
@@ -50,8 +51,8 @@ struct Options {
     std::vector<std::string> words;  // positional
     fs::path socket, project = ".";
     std::string scene, size;
-    long display = -1;
-    bool fullscreen = false, focus = true;
+    long display = -1, max_fps = 0;
+    bool fullscreen = false, focus = true, even_pace = true;
     std::string session, txn;
     std::vector<std::string> scopes;
     bool project_given = false;
@@ -88,9 +89,11 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
         else if (arg == "--no-autostart") out.autostart = false;
         else if (arg == "--fullscreen") out.fullscreen = true;
         else if (arg == "--no-focus") out.focus = false;
+        else if (arg == "--no-even-pace") out.even_pace = false;
         else if (arg == "--scene") { if (!value(out.scene)) return false; }
         else if (arg == "--size") { if (!value(out.size)) return false; }
         else if (arg == "--display") { if (!number(out.display, 0)) return false; }
+        else if (arg == "--max-fps") { if (!number(out.max_fps)) return false; }
         else if (arg == "--socket") { if (!value(text)) return false; out.socket = text; }
         else if (arg == "--project") { if (!value(text)) return false; out.project = text; out.project_given = true; }
         else if (arg == "--session") { if (!value(out.session)) return false; }
@@ -122,10 +125,13 @@ std::chrono::system_clock::time_point process_start() {
 
 // The window needs the main thread, so the engine and its server work on another. Returns when either ends.
 int show(const Options& options, window::Size size, nexus::Engine& engine, nexus::Server& server) {
-    window::ViewerDesc desc{.window = {.pixels = size, .focus = options.focus}, .fullscreen = options.fullscreen, .shaders = AETHER_SHADER_DIR, .start_time = process_start()};
+    window::ViewerDesc desc{.window = {.pixels = size, .focus = options.focus}, .fullscreen = options.fullscreen, .max_fps = static_cast<std::uint32_t>(options.max_fps), .even_pace = options.even_pace, .shaders = AETHER_SHADER_DIR, .start_time = process_start()};
     if (options.display >= 0) desc.window.display = static_cast<std::uint32_t>(options.display);
     if (!options.scene.empty()) desc.title = "Aether | " + fs::path(options.scene).filename().string();
     desc.window.title = desc.title;
+    // Through the engine's own socket, so that the key does what any client can do.
+    Caller caller(server.socket(), engine.log());
+    desc.choose_mode = [&caller](render::Mode mode) { caller.send("render.settings", Json(Json::Object{{"mode", render::to_string(mode)}})); };
     auto viewer = window::Viewer::create(desc, engine.live_scene(), engine.log());
     if (!viewer) {
         std::fprintf(stderr, "aether: %s\n", viewer.error().front().message.c_str());

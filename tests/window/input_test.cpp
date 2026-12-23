@@ -1,6 +1,9 @@
 // What needs no window: the flown camera and the measure of pace.
 #include <cmath>
+#include <functional>
+#include <map>
 #include <numbers>
+#include <random>
 
 #include "aether/window/fly_camera.h"
 #include "aether/window/pace.h"
@@ -133,4 +136,136 @@ TEST_CASE("pace counts intervals, and the slowest hundredth separately") {
     CHECK(pace_of(std::vector{1.0}).fps == 0);
     CHECK(percentile({3, 1, 2}, 0.5) == 2);
     CHECK(percentile({}, 0.5) == 0);
+}
+
+namespace {
+// A display that offers an image every so many refreshes, and a GPU that works on one picture while the next is begun. As
+// measured at 100 Hz, a picture is shown three refreshes after it was begun, or in the second one after it was finished if
+// that is later.
+struct Simulated {
+    double refresh_ms = 10;
+    bool even = true;
+    double held_back = 1;  // how much longer a picture takes while the GPU waits between them
+
+    struct Result {
+        std::vector<double> shown;                              // seconds
+        std::vector<std::pair<double, std::uint32_t>> changes;  // of the pace
+
+        // For how many refreshes the pictures stayed that were shown from one time to another.
+        std::map<long, int> stayed(double from, double to, double refresh) const {
+            std::map<long, int> out;
+            for (std::size_t i = 1; i < shown.size(); ++i)
+                if (shown[i - 1] >= from && shown[i] <= to) ++out[std::lround((shown[i] - shown[i - 1]) * 1000 / refresh)];
+            return out;
+        }
+    };
+    Result run(double seconds, const std::function<double(double)>& needed_ms) const {
+        Result out;
+        EvenPace pace;
+        const double refresh = refresh_ms / 1000;
+        long tick = 0;                          // at which the next picture is begun
+        double finished = 0, before = 0;        // the last picture and the one before it
+        long last_shown = -1;
+        while (static_cast<double>(tick) * refresh < seconds) {
+            const double begun = static_cast<double>(tick) * refresh;
+            const std::uint32_t stay = even ? pace.refreshes() : 1;
+            const double needed = needed_ms(begun) * (stay > 1 ? held_back : 1);
+            before = std::exchange(finished, std::max(begun, finished) + needed / 1000);
+            last_shown = std::max({last_shown + 1, tick + 3, static_cast<long>(std::ceil(finished / refresh - 1e-6)) + 1});
+            out.shown.push_back(static_cast<double>(last_shown) * refresh);
+            if (pace.add(finished, needed, refresh_ms) != stay && even) out.changes.emplace_back(begun, pace.refreshes());
+            // Not before the one before this is finished: two are under way at most.
+            tick = std::max(tick + static_cast<long>(even ? pace.refreshes() : 1), static_cast<long>(std::ceil(std::max(before, finished - refresh) / refresh - 1e-6)));
+        }
+        return out;
+    }
+};
+int total(const std::map<long, int>& stayed) {
+    int n = 0;
+    for (const auto& [refreshes, count] : stayed) n += count;
+    return n;
+}
+}  // namespace
+
+TEST_CASE("pictures that fit are never held back") {
+    for (const double ms : {3.0, 9.3, 9.9}) {
+        const auto r = Simulated{}.run(30, [&](double) { return ms; });
+        CHECK(r.changes.empty());
+        CHECK(r.stayed(1, 30, 10) == std::map<long, int>{{1, total(r.stayed(1, 30, 10))}});
+    }
+}
+
+TEST_CASE("pictures that do not fit all stay equally long") {
+    // As the window did: 13 ms at 100 Hz gave one refresh and two in turn.
+    const auto uneven = Simulated{.even = false}.run(10, [](double) { return 13.0; }).stayed(2, 10, 10);
+    REQUIRE(uneven.size() == 2);
+    CHECK(uneven.at(1) > uneven.at(2));
+    struct Case { double ms; long refreshes; };
+    for (const Case c : {Case{13, 2}, {17, 2}, {26, 3}, {36, 4}}) {
+        // Held back, the GPU takes 11% longer, as it was measured at 13 ms.
+        const auto r = Simulated{.held_back = 1.11}.run(60, [&](double) { return c.ms; });
+        INFO(c.ms, " ms");
+        CHECK(r.changes.size() == 1);
+        CHECK(r.changes[0].first < 1.5);
+        const auto stayed = r.stayed(3, 60, 10);
+        // One may stay shorter, when those that had queued up before it slowed down are through.
+        CHECK(stayed.at(c.refreshes) >= total(stayed) - 1);
+    }
+    // The same frame fits another display.
+    CHECK(Simulated{.refresh_ms = 1000.0 / 60}.run(10, [](double) { return 13.0; }).changes.empty());
+    EvenPace unknown;
+    for (int i = 0; i < 500; ++i) CHECK(unknown.add(i * 0.02, 50, 0) == 1);
+}
+
+TEST_CASE("around one refresh the pace does not flip back and forth") {
+    std::mt19937 random(7);
+    std::normal_distribution<double> noise(0, 0.4);
+    for (const double ms : {9.8, 10.0, 10.3, 10.6, 11.0, 12.0}) {
+        const auto r = Simulated{}.run(300, [&](double) { return ms + noise(random); });
+        int slower = 0;
+        for (const auto& [when, refreshes] : r.changes) slower += refreshes > 1;
+        MESSAGE(ms, " ms at 10 ms per refresh, 300 s: slowed down ", slower, " times");
+        CHECK(slower <= 5);
+        if (ms <= 10.0) CHECK(slower == 0);
+        const auto stayed = r.stayed(2, 300, 10);
+        // Even but for the tries, a second each, and up to one picture in twenty before it slows down at all.
+        const int most = std::ranges::max_element(stayed, {}, &std::pair<const long, int>::second)->second;
+        CHECK(most > 0.94 * total(stayed));
+    }
+}
+
+TEST_CASE("one long picture does not change the pace") {
+    for (const double spike : {30.0, 200.0, 2000.0}) {
+        bool done = false;
+        const auto r = Simulated{}.run(20, [&](double t) { return t > 5 && !std::exchange(done, true) ? spike : 8.0; });
+        INFO(spike, " ms");
+        CHECK(done);
+        CHECK(r.changes.empty());
+        CHECK(r.stayed(0, 20, 10).rbegin()->first > 1);  // and it can be seen
+    }
+    // Nor do several, if most are short.
+    int i = 0;
+    CHECK(Simulated{}.run(20, [&](double) { return ++i % 10 == 0 ? 25.0 : 8.0; }).changes.empty());
+}
+
+TEST_CASE("the pace recovers when pictures fit again") {
+    for (const double held_back : {1.0, 1.25}) {
+        const auto r = Simulated{.held_back = held_back}.run(40, [](double t) { return t > 5 && t < 15 ? 13.0 : 9.3; });
+        INFO("held back pictures take ", held_back, " times as long");
+        REQUIRE(r.changes.size() == 2);
+        CHECK(r.changes[0].second == 2);
+        CHECK(r.changes[0].first < 6.5);
+        CHECK(r.changes[1].second == 1);
+        CHECK(r.changes[1].first > 15);
+        CHECK(r.changes[1].first < 18);
+    }
+    // Also after tries that failed and made it wait for long.
+    const auto r = Simulated{}.run(200, [](double t) { return t < 150 ? 11.0 : 5.0; });
+    CHECK(r.changes.back().second == 1);
+    CHECK(r.changes.back().first < 153);
+    EvenPace reset;
+    for (int i = 0; i < 200; ++i) reset.add(i * 0.01, 13, 10);
+    CHECK(reset.refreshes() == 2);
+    reset.reset();
+    CHECK(reset.refreshes() == 1);
 }

@@ -7,6 +7,7 @@
 #include <future>
 
 #include "aether/window/viewer.h"
+#include "caller.h"
 #include "nexus/harness.h"
 #include "support.h"
 #include "window/film.h"
@@ -54,10 +55,10 @@ struct Show {
     Engine engine{EngineOptions{.project = dir.path}};
     std::unique_ptr<Viewer> viewer;
 
-    explicit Show(Size size = {320, 200}) {
+    explicit Show(Size size = {320, 200}, std::function<void(render::Mode)> choose_mode = {}) {
         SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");  // or this would take the keyboard from the user
         REQUIRE(SDL_Init(SDL_INIT_VIDEO));              // to look at the displays first
-        viewer = ok(Viewer::create({.window = {.title = "aether test", .pixels = size, .display = fastest_display(), .focus = false}, .shaders = AETHER_SHADER_DIR}, engine.live_scene(), engine.log()));
+        viewer = ok(Viewer::create({.window = {.title = "aether test", .pixels = size, .display = fastest_display(), .focus = false}, .shaders = AETHER_SHADER_DIR, .choose_mode = std::move(choose_mode)}, engine.live_scene(), engine.log()));
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
         engine.set_window(viewer.get());
     }
@@ -94,6 +95,27 @@ struct Show {
             auto& [g, w] = *static_cast<decltype(both)*>(p);
             g(*w);
         }, &both, true));
+    }
+    std::string title() {
+        std::string text;
+        on_main([&](Window&) {
+            SDL_Window** const all = SDL_GetWindows(nullptr);
+            text = SDL_GetWindowTitle(all[0]);
+            SDL_free(all);
+        });
+        return text;
+    }
+    // Records, and also gives the title from shortly before the end.
+    std::pair<Json, std::string> watched(double seconds) {
+        std::string seen;
+        std::thread look([&] {
+            rest(seconds - 0.3);
+            seen = title();
+        });
+        Json response = call("window.record", R"({"video":false,"orbit":{"degrees":2},"seconds":)" + std::to_string(seconds) + "}");  // about the same work in each
+        look.join();
+        REQUIRE_MESSAGE(at(response, "ok") == Json(true), write_json(response));
+        return {std::move(response), std::move(seen)};
     }
     Json until_idle(double limit = 8) {
         for (const double end = Window::now() + limit;; rest(0.02)) {
@@ -244,6 +266,13 @@ TEST_CASE("the window shows edits at once, and rests when nothing changes") {
             MESSAGE("from the edit to the display: ", *ms, " ms, at ", number(edited, "display.hz"), " Hz");
             CHECK(*ms < 100);
         }
+
+        // A scene without any light rests too. Its pictures are black, so no exposure is ever measured.
+        show.done("scene.new", R"({"discard":true})");
+        show.done("entity.create", R"({"path":"/nothing","set":{"Transform":{}}})");
+        const Json dark = show.until_idle();
+        rest(0.3);
+        CHECK(number(show.done("window.status"), "pictures") == number(dark, "pictures"));
     });
 }
 
@@ -310,11 +339,152 @@ TEST_CASE("flying changes the view but not the scene, and leads back") {
         CHECK(at(home, "camera.follows_scene") == Json(true));
         CHECK(number(home, "camera.position.2") == 6);
 
+        for (int i = 0; i < 4; ++i) {  // an edit is not forgotten while it is not drawn yet
+            show.done("scene.new", R"({"discard":true})");
+            show.until_idle();
+            show.a_scene();
+            CHECK(at(show.done("window.status"), "idle") == Json(false));
+            CHECK(number(show.until_idle(), "camera.position.2") == 6);
+        }
+
         // The same by command.
         const Json there = show.done("window.set", R"({"view":{"position":[3,2,8],"look_at":[0,0,0]}})");
         CHECK(at(there, "camera.follows_scene") == Json(false));
         CHECK(number(there, "camera.position.0") == 3);
         CHECK(at(show.done("window.set", R"({"follow_scene":true})"), "camera.follows_scene") == Json(true));
+    });
+}
+
+TEST_CASE("a flight starts at the scene's camera, even if the key is down before the first picture") {
+    Show show;
+    show.a_scene();
+    push_key(SDL_SCANCODE_S, true);
+    show.run([&] {
+        rest(0.3);
+        push_key(SDL_SCANCODE_S, false);
+        const Json after = show.until_idle();
+        CHECK(at(after, "camera.follows_scene") == Json(false));
+        CHECK(number(after, "camera.position.2") > 6);
+        CHECK(number(after, "camera.position.2") < 8);
+    });
+}
+
+TEST_CASE("M and a gamepad's upper button switch the render mode, for every client") {
+    std::optional<aether::Caller> caller;  // as in `aether run`
+    Show show({320, 200}, [&](render::Mode mode) { caller->send("render.settings", Json(Json::Object{{"mode", render::to_string(mode)}})); });
+    show.a_scene();
+    const auto server = ok(Server::start(show.engine, {.socket = show.dir.path / "s"}));
+    show.run([&] {
+        std::thread serving([&] { server->run(); });
+        caller.emplace(server->socket(), show.engine.log());
+        try {
+            Rpc client(server->socket());
+            const auto mode_becomes = [&](std::string_view mode) {
+                for (const double end = Window::now() + 5; Window::now() < end; rest(0.02))
+                    if (at(client("render.settings"), "result.mode") == Json(mode) && at(client("window.status"), "result.mode") == Json(mode)) return true;
+                return false;
+            };
+            CHECK(mode_becomes("fast"));
+            push_key(SDL_SCANCODE_M, true);
+            push_key(SDL_SCANCODE_M, false);
+            CHECK(mode_becomes("radiance"));
+            CHECK(show.title().contains("radiance mode"));
+            SDL_Event e{};
+            e.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+            e.gbutton.which = 77;
+            e.gbutton.button = SDL_GAMEPAD_BUTTON_NORTH;
+            e.gbutton.down = true;
+            push(e);
+            CHECK(mode_becomes("fast"));
+            CHECK(show.title().contains("fast mode"));
+
+            // A change during a recording is told, and not mixed up with the settings of the start.
+            client.post("window.record", R"({"seconds":1,"video":false,"name":"switched"})");
+            rest(0.5);
+            push_key(SDL_SCANCODE_M, true);
+            push_key(SDL_SCANCODE_M, false);
+            const Json r = at(client.receive(), "result");
+            CHECK(at(r, "mode") == Json("fast"));
+            CHECK(at(r, "settings_changes.0.settings.mode") == Json("radiance"));
+            CHECK(number(r, "settings_changes.0.seconds") < 1);
+            CHECK(number(r, "measured.needed_ms.max") > 0);
+        } catch (...) {
+            server->stop();
+            serving.join();
+            throw;
+        }
+        server->stop();
+        serving.join();
+        show.engine.bind_thread();
+    });
+    caller.reset();
+}
+
+TEST_CASE("pictures keep an even, slower pace if asked to") {
+    Show show;
+    show.run([&] {
+        show.a_scene();
+        const double hz = number(show.until_idle(), "display.hz");
+        const auto limit = std::to_string(static_cast<int>(std::lround(hz / 2)));
+        CHECK(number(show.done("window.set", R"({"max_fps":)" + limit + "}"), "max_fps") == std::lround(hz / 2));
+        const auto [response, title] = show.watched(1.5);
+        const Json r = at(response, "result");
+        CHECK(number(r, "measured.fps") == doctest::Approx(hz / 2).epsilon(0.05));
+        CHECK(number(r, "pacing.max_fps") == std::lround(hz / 2));
+        CHECK(number(r, "pacing.pictures_held_back") == 0);  // it was asked for
+        CHECK(at(show.done("window.status"), "pacing.limited_by") == Json("max_fps"));
+        CHECK_MESSAGE(title.contains("limited by max_fps"), title);
+        show.done("window.set", R"({"max_fps":0})");
+        CHECK(number(show.done("window.record", R"({"seconds":1,"video":false,"orbit":{"degrees":90}})"), "measured.fps") == doctest::Approx(hz).epsilon(0.05));
+    });
+}
+
+TEST_CASE("pictures that do not fit the display are held back, unless that is switched off, and everything says so") {
+    Show show({1280, 720});
+    show.run([&] {
+        show.a_scene();
+        const double refresh = 1000 / number(show.until_idle(), "display.hz");
+        CHECK(at(show.done("window.status"), "pacing.even_pace") == Json(true));
+        CHECK(at(show.done("window.set", R"({"even_pace":false})"), "pacing.even_pace") == Json(false));
+        show.done("render.settings", R"({"mode":"radiance"})");
+        // More lights, each with a shadow ray for every pixel, until this GPU needs between one refresh and two.
+        double status_ms = 0;
+        int lights = 0;
+        while (lights < 120 && status_ms < refresh * 1.4) {
+            for (int i = 0; i < 6; ++i, ++lights)
+                show.done("entity.create", R"({"path":"/lamp)" + std::to_string(lights) + R"(","set":{"PointLight":{"lumens":2000},"Transform":{"position":[)" + std::to_string(lights % 8 - 4) + "," + std::to_string(lights / 8 - 3) + ",3]}}}");
+            rest(1.2);
+            status_ms = number(show.done("window.status"), "pacing.needed_ms");
+        }
+        MESSAGE(lights, " lights: ", status_ms, " ms");
+        const auto [plain, title_off] = show.watched(3);
+        const Json off = at(plain, "result");
+        CHECK_FALSE(title_off.contains("held back"));
+        CHECK(at(off, "pacing.even_pace") == Json(false));
+        CHECK(number(off, "pacing.pictures_held_back") == 0);
+        const double needed = number(off, "measured.needed_ms.median");
+        MESSAGE("needs ", needed, " ms of ", refresh, "; without an even pace: ", write_json(at(off, "measured.pictures_by_refreshes")));
+        show.done("window.set", R"({"even_pace":true})");
+        const auto [response, title_on] = show.watched(4);
+        const Json on = at(response, "result");
+        MESSAGE("with it: ", write_json(at(on, "measured.pictures_by_refreshes")), " ", write_json(at(on, "pacing")));
+        CHECK(number(on, "measured.possible_fps") == doctest::Approx(1000 / number(on, "measured.needed_ms.median")));
+        const bool held = number(on, "pacing.pictures_held_back") > 0;
+        CHECK(write_json(at(response, "warnings")).contains("\"held_back\"") == held);
+        if (needed > refresh * 1.1) {
+            CHECK(held);
+            CHECK(at(show.done("window.status"), "pacing.limited_by") == Json("even_pace"));
+            // It slows down once, and stays there.
+            CHECK(at(on, "pacing.refreshes_per_picture").as_array()->size() <= 2);
+            if (needed > refresh * 1.3 && needed < refresh * 1.7) CHECK(number(on, "measured.pictures_by_refreshes.2") > number(off, "measured.pictures_by_refreshes.2"));
+            CHECK_MESSAGE(title_on.contains("held back for an even pace"), title_on);
+        } else {
+            MESSAGE("this GPU is too fast for the test, or its display too slow");
+        }
+        // What is drawn now is something else, so it starts anew.
+        show.done("render.settings", R"({"mode":"fast"})");
+        const Json fast = show.done("window.record", R"({"seconds":1,"video":false,"orbit":{"degrees":90}})");
+        if (number(fast, "measured.needed_ms.median") < refresh * 0.95) CHECK(number(fast, "pacing.pictures_held_back") == 0);
     });
 }
 

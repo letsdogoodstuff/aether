@@ -1,5 +1,5 @@
 add_executable(window_tests ../support/main.cpp input_test.cpp window_test.cpp film.mm)
-target_include_directories(window_tests PRIVATE ../support ..)
+target_include_directories(window_tests PRIVATE ../support .. ../../engine/cli)
 target_compile_options(window_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 target_compile_definitions(window_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}")
 target_link_libraries(window_tests PRIVATE aether_nexus aether_protocol aether_viewer SDL3::SDL3 aether_doctest aether_warnings

@@ -38,15 +38,12 @@ namespace aether::rhi::detail {
 // link needs a run loop, which gets a thread of its own because the caller's thread waits for the images.
 class Pacer {
 public:
-    Pacer(CAMetalLayer* layer, std::uint32_t max_fps) : link_([[CAMetalDisplayLink alloc] initWithMetalLayer:layer]), timeout_(std::chrono::milliseconds(100)) {
+    Pacer(CAMetalLayer* layer, std::uint32_t max_fps) : link_([[CAMetalDisplayLink alloc] initWithMetalLayer:layer]) {
         CAMetalDisplayLink* const link = link_;
         link.delegate = target_;
         link.preferredFrameLatency = 1;
-        if (max_fps > 0) {
-            const auto rate = static_cast<float>(max_fps);
-            link.preferredFrameRateRange = CAFrameRateRangeMake(1, rate, rate);
-            timeout_ = std::max(timeout_, std::chrono::milliseconds(2000 / max_fps));
-        }
+        if (max_fps > 0) link.preferredFrameRateRange = range(max_fps);
+        timeout_ = timeout(max_fps);
         std::promise<CFRunLoopRef> started;
         thread_ = std::thread([link, &started] {
             @autoreleasepool {
@@ -68,6 +65,12 @@ public:
         thread_.join();
     }
 
+    void limit(std::uint32_t max_fps) {
+        timeout_ = timeout(max_fps);
+        CFRunLoopPerformBlock(loop_, kCFRunLoopDefaultMode, ^{ link_.preferredFrameRateRange = range(max_fps); });
+        CFRunLoopWakeUp(loop_);
+    }
+
     // Null if the display wants nothing. An image that waited past its deadline is not taken: the frame would only be late
     // by a refresh, while waiting for the next one keeps the latency down.
     id<CAMetalDrawable> next(std::uint32_t width, std::uint32_t height) {
@@ -86,9 +89,15 @@ public:
     }
 
 private:
+    static CAFrameRateRange range(std::uint32_t max_fps) {
+        const auto rate = static_cast<float>(max_fps);
+        return max_fps > 0 ? CAFrameRateRangeMake(1, rate, rate) : CAFrameRateRangeDefault;
+    }
+    static std::chrono::milliseconds timeout(std::uint32_t max_fps) { return std::chrono::milliseconds(std::max(100u, max_fps > 0 ? 2000 / max_fps : 0)); }
+
     AetherDisplayLinkTarget* target_ = [AetherDisplayLinkTarget new];
     CAMetalDisplayLink* link_;
-    std::chrono::milliseconds timeout_;
+    std::chrono::milliseconds timeout_{100};
     std::thread thread_;
     CFRunLoopRef loop_ = nullptr;
 };
@@ -185,6 +194,14 @@ Result<void> Device::configure_swapchain(SwapchainHandle handle, const Swapchain
         if (auto ok = check(desc); !ok) return state_->failure("configure swapchain", std::move(ok.error()));
         if (desc.native_layer != swapchain->desc.native_layer)
             return state_->failure("configure swapchain", Error{.code = ErrorCode::invalid_value, .message = "another layer needs another swapchain", .path = "native_layer"});
+        if (swapchain->pacer) {
+            const SwapchainDesc& now = swapchain->desc;
+            if (desc.vsync && desc.format == now.format && desc.width == now.width && desc.height == now.height && desc.hdr == now.hdr) {
+                if (desc.max_fps != now.max_fps) swapchain->pacer->limit(desc.max_fps);
+                swapchain->desc = desc;
+                return {};
+            }
+        }
         if (swapchain->image) {
             if (used(*state_, *swapchain)) return state_->failure("configure swapchain", Error{.code = ErrorCode::conflict, .message = "the last image was not presented"});
             destroy(*state_, std::exchange(swapchain->image, {}));

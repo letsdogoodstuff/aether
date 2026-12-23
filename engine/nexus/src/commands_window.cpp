@@ -27,7 +27,9 @@ Json describe(const window::Status& s) {
     Json out = Json::make_object();
     out.set("mode", render::to_string(s.settings.mode)).set("internal_size", size_of(s.pixels)).set("output_size", size_of(s.pixels));
     out.set("display", describe(s.display)).set("visible", s.visible).set("focused", s.focused).set("fullscreen", s.fullscreen);
-    out.set("idle", s.idle).set("pictures", s.pictures).set("not_shown", s.not_shown);
+    Json pacing(Json::Object{{"even_pace", s.even_pace}, {"limited_by", window::to_string(s.limit)}, {"refreshes_per_picture", s.refreshes}});
+    if (s.needed_ms > 0) pacing.set("needed_ms", s.needed_ms).set("possible_fps", 1000 / s.needed_ms);
+    out.set("max_fps", s.max_fps).set("pacing", std::move(pacing)).set("idle", s.idle).set("pictures", s.pictures).set("not_shown", s.not_shown);
     out.set("fps", s.pace.fps).set("frame_ms", Json(Json::Object{{"median", s.pace.median_ms}, {"max", s.pace.max_ms}})).set("gpu_ms", s.gpu_ms).set("timed_by", timed_by(s.display_times));
     out.set("camera", Json(Json::Object{{"follows_scene", !s.flying}, {"position", vector(Vec3{t.m[12], t.m[13], t.m[14]})}, {"direction", vector(Vec3{-t.m[8], -t.m[9], -t.m[10]})}, {"fov_y", s.camera.fov_y}}));
     if (s.first_picture) out.set("first_picture_ms", *s.first_picture * 1000);
@@ -74,6 +76,8 @@ Result<Reply> window_set(Call& call) {
     if (width) change.pixels = window::Size{static_cast<std::uint32_t>(*width), static_cast<std::uint32_t>(*height)};
     if (const Json* v = args.find("fullscreen")) change.fullscreen = *v->as_bool();
     if (change.pixels && change.fullscreen.value_or(false)) return fail(ErrorCode::invalid_value, "a full screen has the size of its display", "width");
+    if (const auto v = number_in(args, "max_fps")) change.max_fps = static_cast<std::uint32_t>(*v);
+    if (const Json* v = args.find("even_pace")) change.even_pace = *v->as_bool();
     if (const auto v = number_in(args, "display")) change.display = static_cast<std::uint32_t>(*v);
     const bool place = args.find("view") || args.find("camera");
     if (const Json* v = args.find("follow_scene")) change.scene_camera = *v->as_bool();
@@ -95,13 +99,34 @@ Json refreshes(const window::Recording& r) {
     return out;
 }
 
+// How the rate was held back, so that it does not pass for the engine's speed.
+Json pacing(const window::Recording& r) {
+    std::uint64_t held = 0;
+    Json::Array changes;
+    std::uint32_t last = 0;
+    for (const auto& p : r.all) {
+        held += p.refreshes > 1;
+        if (p.refreshes != last) changes.push_back(Json(Json::Object{{"seconds", p.begun}, {"refreshes_per_picture", p.refreshes}}));
+        last = p.refreshes;
+    }
+    return Json(Json::Object{{"even_pace", r.even_pace}, {"max_fps", r.max_fps}, {"pictures_held_back", held}, {"refreshes_per_picture", Json(std::move(changes))}});
+}
+
 Json measured(const window::Recording& r) {
     const auto times = [](const std::vector<double>& ms) {
-        return Json(Json::Object{{"median", window::percentile(ms, 0.5)}, {"p95", window::percentile(ms, 0.95)}, {"max", window::percentile(ms, 1)}});
+        return Json(Json::Object{{"median", window::percentile(ms, 0.5)}, {"p95", window::percentile(ms, 0.95)}, {"p99", window::percentile(ms, 0.99)}, {"max", window::percentile(ms, 1)}});
     };
+    // CPU and GPU work on different pictures at the same time, so the slower of the two sets the pace. The display then
+    // rounds the interval up to whole refreshes: 13 ms becomes 10 and 20 ms in turn at 100 Hz.
+    std::vector<double> cpu, needed;
+    for (const auto& p : r.all) {
+        cpu.push_back(p.cpu_ms);
+        needed.push_back(std::max(p.cpu_ms, p.gpu_ms));
+    }
     Json out(Json::Object{{"fps", r.pace.fps}, {"low_1_percent_fps", r.pace.low_1_fps}, {"seconds", r.pace.seconds},
                           {"frame_ms", Json(Json::Object{{"median", r.pace.median_ms}, {"p95", r.pace.p95_ms}, {"p99", r.pace.p99_ms}, {"max", r.pace.max_ms}})},
-                          {"gpu_ms", times(r.gpu_ms)}, {"not_shown", r.not_shown}, {"not_encoded", r.not_encoded}, {"timed_by", timed_by(r.display_times)}});
+                          {"needed_ms", times(needed)}, {"cpu_ms", times(cpu)}, {"gpu_ms", times(r.gpu_ms)}, {"not_shown", r.not_shown}, {"not_encoded", r.not_encoded}, {"timed_by", timed_by(r.display_times)}});
+    if (const double ms = window::percentile(needed, 0.5); ms > 0) out.set("possible_fps", 1000 / ms);
     if (r.display_times && r.display.hz > 0) out.set("pictures_by_refreshes", refreshes(r));
     if (!r.encode_ms.empty()) out.set("encode_ms", times(r.encode_ms));
     if (!r.input_ms.empty()) out.set("input_ms", times(r.input_ms));
@@ -172,15 +197,27 @@ Result<Reply> window_record(Call& call) {
             if (!path.empty()) out.set("path", path);
             out.set("how", path.empty() ? "the window's own pictures, measured but not recorded" : "the window's own pictures, captured in real time").set("realtime", true);
             out.set("mode", render::to_string(rec.settings.mode)).set("indirect_light", indirect_light(rec.settings));
-            out.set("internal_size", size_of(rec.pixels)).set("output_size", size_of(rec.pixels)).set("display", describe(rec.display)).set("fullscreen", rec.fullscreen);
+            out.set("internal_size", size_of(rec.pixels)).set("output_size", size_of(rec.pixels)).set("display", describe(rec.display)).set("fullscreen", rec.fullscreen).set("pacing", pacing(rec));
             out.set("pictures", rec.pictures).set("measured", measured(rec));
             Json settings = to_json(rec.settings);
             settings.set("shadows", render::to_string(rec.shadows));
             out.set("settings", std::move(settings)).set("samples_per_picture", "1, with earlier pictures reprojected");
+            if (!rec.switches.empty()) {
+                Json::Array switches;
+                for (const window::Recording::Switch& s : rec.switches) {
+                    Json now = to_json(s.settings);
+                    now.set("shadows", render::to_string(s.shadows));
+                    switches.push_back(Json(Json::Object{{"seconds", s.time}, {"settings", std::move(now)}}));
+                }
+                out.set("settings_changes", Json(std::move(switches)));
+                warnings.push_back(warning("settings_changed", "the render settings changed during the recording: `mode` and `settings` are those of the start, and the rates are of all of it"));
+            }
             out.set("scene_revision", Json(Json::Object{{"first", rec.first_revision}, {"last", rec.last_revision}})).set("view", view_json);
             out.set("ev100", Json(Json::Object{{"first", rec.first_ev100}, {"last", rec.last_ev100}})).set("gpu", rec.gpu);
             const auto lost = rec.not_shown + rec.not_encoded;
             if (lost > 0) warnings.push_back(warning("pictures_lost", std::format("{} pictures are not in the video: {} the system did not show, {} the encoder was too slow for", lost, rec.not_shown, rec.not_encoded)));
+            if (std::ranges::any_of(rec.all, [](const auto& p) { return p.refreshes > 1; }))
+                warnings.push_back(warning("held_back", "pictures were held back for an even pace, so fps is not the engine's speed: see measured.needed_ms, or measure with window.set even_pace false"));
             if (rec.pace.fps < 0.95 * hz) warnings.push_back(warning("below_display_rate", std::format("{:.1f} pictures per second on a display of {:.0f} Hz; the video shows the real pace", rec.pace.fps, hz)));
             Json record_ = out;
             record_.set("warnings", Json(warnings));
@@ -202,13 +239,16 @@ void Engine::set_window(window::Control* window) { impl_->window = window; }
 void register_window_commands(Registry& registry) {
     using namespace shape;
     const auto status = object({{"mode", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"output_size", array(integer(""), "Pixels of the window")}, {"display", map("Name, refresh rate, scale, HDR headroom")},
-                                {"visible", boolean("false: hidden, minimised or covered; nothing is drawn then")}, {"focused", boolean("Has the keyboard")}, {"fullscreen", boolean("")}, {"idle", boolean("Nothing changes, so nothing is drawn")},
+                                {"visible", boolean("false: hidden, minimised or covered; nothing is drawn then")}, {"focused", boolean("Has the keyboard")}, {"fullscreen", boolean("")}, {"max_fps", integer("As asked for; 0: as fast as the display")},
+                                {"pacing", map("even_pace (as asked for), limited_by (none, max_fps or even_pace: what holds the rate back), refreshes_per_picture, needed_ms (for a picture on the CPU or the GPU, whichever took longer), possible_fps (what that would allow; a GPU that is held back clocks down, so without it there may be more)")}, {"idle", boolean("Nothing changes, so nothing is drawn")},
                                 {"pictures", integer("Drawn since the start")}, {"not_shown", integer("Of those, dropped by the system")}, {"fps", number("During the last second in which it drew")}, {"frame_ms", map("")}, {"gpu_ms", number("")},
                                 {"timed_by", string("What fps and frame_ms are measured from")}, {"camera", map("What the window looks from; not an entity once it was flown")}, {"first_picture_ms", number("From the start of the process to the first picture on the display")},
                                 {"input_ms", number("Median from an input event to the display showing its effect")}, {"edit_ms", number("The same from a change of the scene")}, {"problem", string("Why nothing is drawn")}});
     registry.add({.name = "window.status", .doc = "What the engine's window shows, and how fast.", .result = status, .handler = &window_status});
     registry.add({.name = "window.set", .doc = "Change the window: its size, display, or where its camera is. The scene and its cameras stay as they are.",
                   .args = object({{"width", integer("Pixels", 16, 8192)}, {"height", integer("Pixels", 16, 8192)}, {"fullscreen", boolean("")}, {"display", integer("0 is the main one", 0, 63)},
+                                  {"max_fps", integer("Pictures per second at most, which the display rounds to a rate that it can keep evenly; 0: as fast as the display", 0, 1000)},
+                                  {"even_pace", boolean("When pictures steadily need longer than one refresh of the display, show each for two (or three, ...) instead of one and two in turn. false: always as fast as possible, as for measuring")},
                                   {"camera", string("ID or /path of a camera to go to")}, {"view", view_shape()}, {"follow_scene", boolean("true: back to the scene's own camera")}}),
                   .result = status, .handler = &window_set});
     CommandSpec record{.name = "window.record",
@@ -217,9 +257,9 @@ void register_window_commands(Registry& registry) {
                        .args = object({{"camera", string("ID or /path of an entity with a Camera")}, {"view", view_shape()}, {"video", boolean("false: only measure, and write the result file. Default true")},
                                        {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)}}),
                        .result = object({{"path", string("The video")}, {"record", string("File with this result")}, {"how", string("")}, {"realtime", boolean("")}, {"mode", string("")}, {"indirect_light", string("")},
-                                         {"internal_size", array(integer(""), "Pixels rendered")}, {"output_size", array(integer(""), "")}, {"display", map("")}, {"fullscreen", boolean("")}, {"pictures", integer("In the video, or measured")},
-                                         {"measured", map("fps, low_1_percent_fps (the rate during the slowest hundredth of the frames), frame_ms, gpu_ms, encode_ms, input_ms, pictures_by_refreshes (how many stayed for one, two, ... refreshes of the display), pictures lost, and what they are timed by")},
-                                         {"settings", map("As used")}, {"samples_per_picture", any("")}, {"scene_revision", map("")}, {"view", map("At the start")}, {"ev100", map("")}, {"gpu", string("")}}),
+                                         {"internal_size", array(integer(""), "Pixels rendered")}, {"output_size", array(integer(""), "")}, {"display", map("")}, {"fullscreen", boolean("")}, {"pacing", map("even_pace and max_fps as asked for, pictures_held_back, and refreshes_per_picture from when on")}, {"pictures", integer("In the video, or measured")},
+                                         {"measured", map("fps, low_1_percent_fps (the rate during the slowest hundredth of the frames), frame_ms (between two pictures on the display, in whole refreshes), needed_ms (for one picture, on the CPU or the GPU, whichever took longer), possible_fps (what the median of that would allow), cpu_ms, gpu_ms, encode_ms, input_ms, pictures_by_refreshes (how many stayed for one, two, ... refreshes of the display), pictures lost, and what they are timed by")},
+                                         {"settings", map("As used, at the start")}, {"settings_changes", array(map("seconds, settings"), "If they were changed meanwhile")}, {"samples_per_picture", any("")}, {"scene_revision", map("")}, {"view", map("At the start")}, {"ev100", map("")}, {"gpu", string("")}}),
                        .handler = &window_record};
     for (Field& f : movement_shape()) record.args.fields.push_back(std::move(f));
     registry.add(std::move(record));

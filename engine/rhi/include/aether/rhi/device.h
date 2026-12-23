@@ -280,7 +280,8 @@ public:
 
     // Swapchains are to be created, configured and used on the thread that runs the window's events.
     Result<Owned<SwapchainHandle>> create_swapchain(const SwapchainDesc& desc);
-    // Changes anything but the layer, for instance when the window was resized. Not while an image waits for present.
+    // Changes anything but the layer, for instance when the window was resized. Not while an image waits for present, unless
+    // only max_fps differs: that takes nothing but the rate, and no picture is lost.
     Result<void> configure_swapchain(SwapchainHandle swapchain, const SwapchainDesc& desc);
     // The next back buffer: attachment usage, starts in Use::none, must reach Use::present. Valid until present. An image
     // that no submitted list has used, because the frame failed, is returned again. If the window is hidden, or the GPU
