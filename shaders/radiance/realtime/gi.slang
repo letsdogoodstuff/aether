@@ -51,7 +51,7 @@ public struct Probe
 // What a probe's ray found, before the light of the cell it hit is known.
 public struct Hit3
 {
-    public uint cell;      // kNoCell: only `emitted` counts
+    public uint cell;      // kNoCell: only `emitted` counts. | kUnlit if it had no light when it was hit
     public uint albedo;    // pack_unorm10
     public uint emitted;   // pack_rgb9e5, nits; the sky's radiance for a miss
     public float distance;
@@ -174,19 +174,31 @@ public float3 unpack_glow(RtScene scene, uint v)
 
 // The cell that holds the light at a surface point; requests it if it is missing. kNoCell if the light there stays unknown.
 // A cell's light belongs to its sample point. Where a wall may stand between the two, this looks, with at most 4 short rays.
+// `lit`: whether the cell has light and it is this point's. A cell without light has no sample point to look at yet, and when it
+// gets one that may be on the other side of a wall. Who reads it later must ask Cache::open first.
 public uint cell_at(Cache cache, RtScene scene, float3 position, float3 normal, uint stamp)
 {
-    uint cell = cache.touch(position, normal, stamp);
-    for (uint i = 0; i < 4 && cell != kNoCell && cache.doubtful(cell); ++i)
+    bool lit;
+    return cell_at(cache, scene, position, normal, stamp, lit);
+}
+public uint cell_at(Cache cache, RtScene scene, float3 position, float3 normal, uint stamp, out bool lit, float3 back = 0)
+{
+    uint cell = cache.touch(position, normal, stamp, back);
+    lit = false;
+    for (uint i = 0; i < 4 && cell != kNoCell; ++i)
     {
-        uint2 key = cache.keys[cell], point = cache.points[cell * 2];
+        uint flags = cache.flags(cell);  // once: another cell's thread may light it at this moment
+        lit = (flags & kValid) != 0;
+        if (!lit || Cache.clear(flags)) break;
+        uint2 key = cache.keys[cell];
         float lift = cache.size_of(Cache.level_of(key)) * 0.25;  // or bumps would count as walls
-        float3 a = position + normal * lift, b = cache.unpack_point(point.x, key) + unpack_normal(point.y) * lift;
+        float3 a = position + normal * lift, b = cache.point_of(cell, 0) + cache.normal_of(cell, 0) * lift;
         float apart = length(b - a);
         if (apart < 0.2 * lift || !rt_any(scene, { a, 0, (b - a) / apart, apart })) break;
+        lit = false;
         if (Cache.level_of(key) <= kSmallestLevel) return kNoCell;  // no smaller cells
         cache.split(cell);
-        cell = cache.touch(position, normal, stamp);
+        cell = cache.touch(position, normal, stamp, back);
     }
     return cell;
 }
@@ -221,14 +233,16 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, ui
     }
     o.emitted = pack_rgb9e5(m.emissive);
     o.albedo = pack_unorm10(hit_albedo(m, abs(dot(s.normal, direction))));
-    o.cell = cell_at(gi.cache, gi.scene, s.position, s.geometric_normal, stamp);
+    bool lit;
+    o.cell = cell_at(gi.cache, gi.scene, s.position, s.geometric_normal, stamp, lit, -direction);
+    if (o.cell != kNoCell && !lit) o.cell |= kUnlit;
     return o;
 }
-// Radiance leaving the hit towards the ray's origin. False if the cell has no light yet.
+// Radiance leaving the hit towards the ray's origin. False if the cell has no light yet, or perhaps that of a wall's other side.
 public bool shade(Gi gi, Hit3 hit, out float3 radiance)
 {
-    float3 irradiance;
-    bool lit = gi.cache.read(hit.cell, irradiance);
+    float3 irradiance = 0;
+    bool lit = hit.cell != kNoCell && ((hit.cell & kUnlit) == 0 || gi.cache.open(hit.cell & ~kUnlit)) && gi.cache.read(hit.cell & ~kUnlit, irradiance);
     radiance = unpack_rgb9e5(hit.emitted) + unpack_unorm10(hit.albedo) * irradiance;
     return lit || hit.distance >= kFar;
 }

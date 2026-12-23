@@ -11,8 +11,13 @@
 // happens where books touch, would fill it with cells that light each other forever.
 //
 // Thin walls: a cell can straddle a wall that is thinner than the cell. With every update the lighting pass sends one ray along
-// the surface to the cell's edge. A cell where such a ray ever hit something is crowded, and one where many passed is clear.
+// the surface to the cell's edge, and with the first four of them, to its four sides: no wall from one side to another is missed,
+// and one that cuts off a corner only if that is small. A cell where such a ray ever hit something is crowded, and one where many
+// passed is clear.
 // A sample point that cannot see the one before it is behind a wall too.
+// Sample points are kept exactly, a little back along the ray that found them. A point beside a wall that is rounded or left on
+// the surface can end up inside the wall. Its rays then see the wall's other side from within, and one such cell is enough to
+// fill the whole wall with cells that carry light through it.
 // Unless a cell is clear, whoever wants to read it first checks that the point being lit can be seen (gi.slang, trace_light).
 // If not, the cell is marked split, and points in it use cells of half the size.
 module gi_cache;
@@ -20,6 +25,7 @@ import gi_math;
 
 public static const uint kSlots = 8;          // per bucket; a lookup reads one bucket and nothing else
 public static const uint kNoCell = ~0u;
+public static const uint kUnlit = 1u << 31;   // on the number of a cell, see `cell_at` in gi.slang
 public static const uint kBaseLevel = 3;      // levels below it exist only inside split cells
 public static const uint kSmallestLevel = 2;  // books and leaves split cells too, so going further costs many cells
 public static const uint kMaxLevel = 15;
@@ -37,12 +43,13 @@ public struct Cache
     public RWStructuredBuffer<uint2> keys;
     public RWStructuredBuffer<uint> touched;    // stamp: the frame in which it last mattered to the image, * 2, + 1 if a screen probe sees it
     public RWStructuredBuffer<uint> updated;    // frame of the last lighting update, 0: never
-    public RWStructuredBuffer<uint2> points;    // 2 per cell: the point being lit, and the newest hit. pack_point, normal
+    public RWStructuredBuffer<uint4> points;    // 2 per cell: the point being lit, and the newest hit. Position, not rounded, and normal
     public RWStructuredBuffer<uint2> light;     // what rays read. half4: irradiance / pi, flags
     public RWStructuredBuffer<uint> counters;   // see kCount*
     public RWStructuredBuffer<float4> history;  // kHistory per cell, for the lighting pass and gi_lookup, see gi_cache_light
     public RWStructuredBuffer<uint4> links;     // kLinks per cell, likewise
-    public RWStructuredBuffer<uint> lots;       // the highest lot drawn for the cell since the last `scan`, see `touch`
+    public RWStructuredBuffer<uint> lots;       // the highest lot drawn for the cell since the last `scan`, see `touch`. After those of
+                                                // all cells: how often each place in the table was given up, see `link_to`
     public float4 eye;                         // w: size of a kBaseLevel cell in metres
     public float level_distance;                // up to here kBaseLevel is used; every doubling adds a level
     public uint bucket_mask;
@@ -67,6 +74,7 @@ public struct Cache
         return uint2(c.x | c.y << 17, c.y >> 15 | c.z << 2 | level << 19 | side << 23);
     }
     public static uint level_of(uint2 key) { return key.y >> 19 & 15; }
+    public static uint axis_of(uint2 key) { return (key.y >> 23) / 2; }  // the one its surfaces face along
     public float3 corner_of(uint2 key)  // of the cell
     {
         int3 c = int3(key.x & 0x1FFFF, key.x >> 17 | (key.y & 3) << 15, key.y >> 2 & 0x1FFFF);
@@ -134,7 +142,8 @@ public struct Cache
     // lots for that, and those of probes go before those of cells. Taking the first or the last hit instead would not be fair:
     // rays run in the order of the image, so the same part of it would always decide, and light may vary a lot within a cell.
     public uint touch(float3 p, float3 n, bool from_probe) { return touch(p, n, stamp_now(from_probe)); }
-    public uint touch(float3 p, float3 n, uint stamp)
+    // `back`: where the ray came from, as a direction, or 0.
+    public uint touch(float3 p, float3 n, uint stamp, float3 back = 0)
     {
         uint2 key;  // not keys[cell]: the thread that inserted the cell may not have written it yet
         uint cell = locate(p, n, true, stamp, key);
@@ -145,27 +154,45 @@ public struct Cache
         if (before < lot)
         {
             InterlockedMax(lots[cell], lot, before);  // a higher one may have come since, and its point must stay
-            if (before == lot) points[cell * 2 + 1] = uint2(pack_point(p, key), pack_normal(n));
+            if (before == lot) points[cell * 2 + 1] = uint4(asuint(p + back * pull(p, key)), pack_normal(n));
         }
         return cell;
     }
-    // A reference to a cell that notices when the table has given its place to another one.
-    public uint link_to(uint cell) { return cell == kNoCell ? kNoCell : cell | (tags[cell] & 0xFFF) << 20; }
+    // Beside a wall the smallest error moves a point into it, and rays from there see the wall's other side from within. The ray
+    // that hit the point came through free space, so a little back along it is a safe place.
+    float pull(float3 p, uint2 key) { return min(1e-4 + 4e-5 * max(max(abs(p.x), abs(p.y)), abs(p.z)), size_of(level_of(key)) * 0.02); }
+    // Of a cell: 0: the point being lit, 1: the newest hit.
+    public float3 point_of(uint cell, uint which) { return asfloat(points[cell * 2 + which].xyz); }
+    public float3 normal_of(uint cell, uint which) { return unpack_normal(points[cell * 2 + which].w); }
+
+    // A reference to a cell that notices when the table has given its place to another one. It must be followed again before that
+    // has happened 4096 times. Comparing keys by a checksum of 12 bits is not enough: one link in 4096 then takes light from
+    // anywhere, also from behind a wall.
+    public uint link_to(uint cell) { return cell == kNoCell ? kNoCell : cell | turn_of(cell) << 20; }
+    uint turn_of(uint cell) { return lots[(bucket_mask + 1) * kSlots + cell] & 0xFFF; }
+    public void give_up(uint cell)
+    {
+        tags[cell] = 0;
+        touched[cell] = 0;
+        updated[cell] = 0;
+        light[cell] = 0;
+        lots[(bucket_mask + 1) * kSlots + cell] += 1;
+    }
     // kNoCell if it is gone. Keeps the cell alive otherwise.
     public uint follow(uint link, uint stamp)
     {
         uint cell = link & 0xFFFFF;
-        if (link == kNoCell || (tags[cell] & 0xFFF) != link >> 20) return kNoCell;
+        if (link == kNoCell || turn_of(cell) != link >> 20) return kNoCell;
         keep(cell, stamp);
         return cell;
     }
     public uint flags(uint cell) { return uint(f16tof32(light[cell].y >> 16)); }
     // Whether the cell may hold light from behind a wall, as far as is known.
-    public bool doubtful(uint cell)
-    {
-        uint f = flags(cell);
-        return (f & kValid) != 0 && ((f & kCrowded) != 0 || (f & kPassedMask) < kClearAfter * kPassed);
-    }
+    public static bool clear(uint flags) { return (flags & kCrowded) == 0 && (flags & kPassedMask) >= kClearAfter * kPassed; }
+    public bool doubtful(uint cell) { uint f = flags(cell); return (f & kValid) != 0 && !clear(f); }
+    // Whether the light of a cell that was hit before it had any may be read without a look at its sample point. When a cell is lit
+    // first, rays to all four sides see every wall that divides it.
+    public bool open(uint cell) { return (flags(cell) & kCrowded) == 0; }
     // A new cell gains light for a while only because everything around it is new too.
     public bool settled(uint cell) { return (flags(cell) & kAgeMask) >= kSettledAfter * kAge; }
     public void split(uint cell) { light[cell] = pack_half4(float4(0, 0, 0, kSplit)); }
@@ -173,7 +200,7 @@ public struct Cache
     public float reach(float3 p, float3 direction, uint2 key)
     {
         float3 low = corner_of(key), high = low + size_of(level_of(key));
-        uint axis = (key.y >> 23) / 2;
+        uint axis = axis_of(key);
         float t = 1e5;
         for (uint i = 0; i < 3; ++i)
             if (i != axis && abs(direction[i]) > 1e-4) t = min(t, ((direction[i] > 0 ? high[i] : low[i]) - p[i]) / direction[i]);
@@ -187,20 +214,6 @@ public struct Cache
         float4 v = unpack_half4(light[cell]);
         irradiance = v.rgb;
         return (uint(v.w) & kValid) != 0;
-    }
-
-    // A point near its cell in 30 bits, 1/512 of the cell's size apart. The range is one cell to each side minus an
-    // eighth, since key_of moves points along the normal.
-    uint pack_point(float3 p, uint2 key)
-    {
-        float3 q = (p - corner_of(key)) / size_of(level_of(key));
-        uint3 v = uint3(clamp(round((q + 0.5) * 511.5), 0, 1023));
-        return v.x | v.y << 10 | v.z << 20;
-    }
-    public float3 unpack_point(uint v, uint2 key)
-    {
-        float3 q = float3(v & 1023, v >> 10 & 1023, v >> 20 & 1023) / 511.5 - 0.5;
-        return corner_of(key) + q * size_of(level_of(key));
     }
 }
 

@@ -39,15 +39,16 @@ bool read(GiLookup gi, uint cell, out float3 direct, out float3 bounce)
 public bool gi_irradiance(GiLookup gi, RtScene scene, RtSurface s, float2 jitter, out float3 direct, out float3 bounce)
 {
     float3 n = s.geometric_normal;
-    uint cell = cell_at(gi.cache, scene, s.position, n, gi.cache.stamp_now(false));
-    if (any(jitter != 0) && cell != kNoCell && !gi.cache.doubtful(cell))
+    bool lit;
+    uint cell = cell_at(gi.cache, scene, s.position, n, gi.cache.stamp_now(false), lit);
+    if (any(jitter != 0) && lit && !gi.cache.doubtful(cell))
     {
         float3 t, b;
         basis(n, t, b);
         uint moved = gi.cache.locate(s.position + (t * jitter.x + b * jitter.y) * gi.cache.size_of(Cache.level_of(gi.cache.keys[cell])), n, false);
         if (moved != kNoCell && !gi.cache.doubtful(moved) && read(gi, moved, direct, bounce)) return true;
     }
-    return read(gi, cell, direct, bounce);
+    return read(gi, lit ? cell : kNoCell, direct, bounce);
 }
 
 // ---- The screen probes

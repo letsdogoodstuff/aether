@@ -114,6 +114,7 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
     auto s = std::make_unique<State>();
     s->device = &device;
     s->desc = desc;
+    s->frame = desc.settings.first_frame;
     s->scene = &scene;
 
     std::map<std::string, rhi::ShaderProgram, std::less<>> programs;
@@ -140,7 +141,7 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
     const std::uint64_t cells = desc.settings.cache_cells, tiles = std::uint64_t{across} * down, probes = tiles + desc.settings.max_adaptive_probes;
     s->block.grid = {across, down};
     const std::initializer_list<std::pair<const char*, std::uint64_t>> buffers{
-        {"tags", cells * 4}, {"keys", cells * 8}, {"touched", cells * 4}, {"updated", cells * 4}, {"points", cells * 16}, {"light", cells * 8}, {"cells", cells * 64}, {"links", cells * 256}, {"lots", cells * 4},
+        {"tags", cells * 4}, {"keys", cells * 8}, {"touched", cells * 4}, {"updated", cells * 4}, {"points", cells * 32}, {"light", cells * 8}, {"cells", cells * 64}, {"links", cells * 256}, {"lots", cells * 8},
         {"counters", gpu::kCacheCounters * 4}, {"waiting", cells * 8}, {"chosen", std::uint64_t{desc.settings.lit_cells} * 4},
         {"probes_a", probes * 32}, {"probes_b", probes * 32}, {"tiles", tiles * (gpu::kTileSlots + 1) * 4}, {"probe_counters", gpu::kProbeCounters * 4},
         {"rays", probes * gpu::kRays * 4}, {"hits", probes * gpu::kRays * 16}, {"radiance", probes * gpu::kRays * 8},

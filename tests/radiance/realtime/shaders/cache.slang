@@ -34,8 +34,26 @@ void look(uint i : SV_DispatchThreadID)
     uint cell = cache.locate(p.position.xyz, p.normal.xyz, false);
     float3 e;
     bool valid = cache.read(cell, e);
-    float3 stored = cell == kNoCell ? 0 : cache.unpack_point(cache.points[cell * 2 + 1].x, cache.keys[cell]);
+    float3 stored = cell == kNoCell ? 0 : cache.point_of(cell, 1);
     params.result[i] = uint4(cell, valid ? 1 : 0, asuint(length(stored - p.position.xyz)), cell == kNoCell ? 0 : Cache.level_of(cache.keys[cell]));
+}
+[shader("compute")][numthreads(64, 1, 1)]
+void link(uint i : SV_DispatchThreadID)
+{
+    if (i >= params.count) return;
+    Cache cache = params.cache;
+    Point p = params.points[i];
+    params.result[i] = uint4(cache.link_to(cache.locate(p.position.xyz, p.normal.xyz, false)), 0, 0, 0);
+}
+// Cell or kNoCell, and which cell the link was made for. Links come as two numbers of 16 bits, which floats hold exactly.
+[shader("compute")][numthreads(64, 1, 1)]
+void follow(uint i : SV_DispatchThreadID)
+{
+    if (i >= params.count) return;
+    Cache cache = params.cache;
+    float4 p = params.points[i].position;
+    uint link = uint(p.x) | uint(p.y) << 16;
+    params.result[i] = uint4(cache.follow(link, cache.stamp_now(false)), link == kNoCell ? kNoCell : link & 0xFFFFF, 0, 0);
 }
 // Stands in for the lighting pass: marks the chosen cells as lit.
 [shader("compute")][numthreads(64, 1, 1)]

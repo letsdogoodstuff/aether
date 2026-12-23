@@ -27,7 +27,7 @@ public:
     explicit Table(std::uint32_t buckets, std::uint32_t budget = 1024) : cells_(buckets * 8), budget_(budget) {
         const auto make = [&](std::uint64_t stride, const char* label) { return readback(cells_ * stride, label); };
         tags = make(4, "tags"), keys = make(8, "keys"), touched = make(4, "touched"), updated = make(4, "updated");
-        points = make(16, "points"), light = make(8, "light"), waiting_list = make(8, "waiting"), chosen_list = make(4, "chosen"), lots = make(4, "lots");
+        points = make(32, "points"), light = make(8, "light"), waiting_list = make(8, "waiting"), chosen_list = make(4, "chosen"), lots = make(8, "lots");
         counters = readback(80 * 4, "counters");
     }
     // Runs one kernel of the test program over the points.
@@ -53,8 +53,8 @@ public:
         step("finish", [](rhi::CommandList& c) { c.dispatch(1); });
     }
     std::uint32_t count(Counter c) const { return mapped<std::uint32_t>(counters)[c]; }
-    // The newest sample point's x, for a cell of 0.125 m that begins at x = 0.
-    float sample_x(std::uint32_t cell) const { return (static_cast<float>(mapped<std::uint32_t>(points)[cell * 4 + 2] & 1023) / 511.5f - 0.5f) * 0.125f; }
+    // The newest sample point's x.
+    float sample_x(std::uint32_t cell) const { return mapped<float>(points)[cell * 8 + 4]; }
 
     Buffer tags, keys, touched, updated, points, light, waiting_list, chosen_list, lots, counters;
     std::uint32_t frame = 1, keep_frames = 20, active_frames = 8;
@@ -166,6 +166,35 @@ TEST_CASE("unused cells are evicted and their room is used again") {
     for (const uint4& r : table.over("look", away)) CHECK(r[0] == kNoCell);
     for (const uint4& r : table.over("look", keep)) CHECK(r[0] != kNoCell);
     for (const uint4& r : table.over("touch", away)) CHECK(r[0] != kNoCell);
+}
+
+TEST_CASE("links notice when their cell is gone, whatever took its place") {
+    Table table(4096);
+    std::uint32_t followed = 0, places = 0;
+    for (int round = 0; round < 4; ++round) {
+        // A floor in another height every time, with nearly as many cells as the table has places.
+        auto points = floor_points(1 << 17, 10.5f, static_cast<unsigned>(round));
+        for (Point& p : points) p.position[1] = 0.5f * static_cast<float>(round);
+        table.over("touch", points);
+        std::vector<Point> links;
+        for (const uint4& r : table.over("link", points)) links.push_back({{static_cast<float>(r[0] & 0xFFFF), static_cast<float>(r[0] >> 16), 0, 0}, {}});
+        for (const uint4& r : table.over("follow", links)) CHECK(r[0] == r[1]);
+        table.frame += table.keep_frames + 1;
+        table.manage();
+        for (Point& p : points) p.normal[1] = -1;  // other cells, just as many
+        std::set<std::uint32_t> used;
+        for (const uint4& r : table.over("touch", points)) used.insert(r[0]);
+        places += static_cast<std::uint32_t>(used.size());
+        std::set<std::uint32_t> wrong;
+        const auto after = table.over("follow", links);
+        for (const uint4& r : after) if (r[0] != kNoCell) wrong.insert(r[0]);
+        followed += static_cast<std::uint32_t>(wrong.size());
+        table.frame += table.keep_frames + 1;
+        table.manage();
+    }
+    MESSAGE("of ", places, " places that were used again, old links still lead to ", followed);
+    CHECK(places > 60000);
+    CHECK(followed == 0);
 }
 
 TEST_CASE("the budget is never exceeded and nobody waits longer than necessary") {

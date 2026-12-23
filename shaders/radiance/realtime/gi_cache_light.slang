@@ -34,6 +34,7 @@ ParameterBlock<Gi> gi;
 
 static const uint kNew = 1u << 30;  // flag of a link: its cell was new
 static const uint kFixed = 1u << 31;  // it is not read again: the sky, and emission that does not fit (pack_glow)
+static const uint kDark = kNew | kFixed;  // its cell had no light yet
 
 static const float kFast = 0.3;
 
@@ -60,13 +61,13 @@ bool accumulate(inout float4 slow, inout float2 fast, float3 value, float longes
 }
 
 struct CellPoint { float3 position, normal, origin; float size; }
-CellPoint cell_point(uint2 v, uint2 key)
+CellPoint cell_point(uint cell, uint which)
 {
     CellPoint c;
-    c.position = gi.cache.unpack_point(v.x, key);
-    c.normal = unpack_normal(v.y);
-    c.size = gi.cache.size_of(Cache.level_of(key));
-    c.origin = c.position + c.normal * max(0.001, c.size * 0.01);  // the stored point is rounded to size / 512
+    c.position = gi.cache.point_of(cell, which);
+    c.normal = gi.cache.normal_of(cell, which);
+    c.size = gi.cache.size_of(Cache.level_of(gi.cache.keys[cell]));
+    c.origin = c.position + c.normal * max(0.001, c.size * 0.01);
     return c;
 }
 
@@ -88,8 +89,8 @@ void direct(uint i : SV_DispatchThreadID)
     if (i >= gi.cache.counters[kCountChosen]) return;
     uint cell = gi.chosen[i];
     uint2 key = gi.cache.keys[cell];
-    uint2 point = gi.cache.points[cell * 2 + 1], before = gi.cache.points[cell * 2];
-    CellPoint c = cell_point(point, key);
+    uint4 point = gi.cache.points[cell * 2 + 1], before = gi.cache.points[cell * 2];
+    CellPoint c = cell_point(cell, 1);
     uint flags = gi.cache.flags(cell);
     if (gi.cache.updated[cell] == 0)
     {
@@ -99,7 +100,7 @@ void direct(uint i : SV_DispatchThreadID)
     else if (any(point != before))
     {
         // The average belongs to the points lit so far. If the new one cannot see the last, there is a wall between them.
-        CellPoint old = cell_point(before, key);
+        CellPoint old = cell_point(cell, 0);
         float3 a = c.position + c.normal * (c.size * 0.25), b = old.position + old.normal * (c.size * 0.25);
         float apart = length(b - a);
         if (apart > c.size * 0.05 && rt_any(gi.scene, { a, 0, (b - a) / apart, apart }))
@@ -119,10 +120,20 @@ void direct(uint i : SV_DispatchThreadID)
     float2 v = sobol(gi.frame, hash(cell, 4));
     float3 along_x, along_y;
     basis(c.normal, along_x, along_y);
-    float3 across = along_x * cos(2 * kPi * v.x) + along_y * sin(2 * kPi * v.x);
-    bool met = rt_any(gi.scene, { c.position + c.normal * (c.size * 0.25), 0, across, max(gi.cache.reach(c.position, across, key), 1e-4) });
-    if (met) flags |= kCrowded;
-    else if ((flags & kPassedMask) != kPassedMask) flags += kPassed;
+    bool first = gi.cache.updated[cell] == 0;
+    for (uint k = 0; k < (first ? 4 : 1); ++k)
+    {
+        float3 across = along_x * cos(2 * kPi * v.x) + along_y * sin(2 * kPi * v.x);
+        if (first)
+        {
+            float3 side = 0;
+            side[(Cache.axis_of(key) + 1 + k / 2) % 3] = (k & 1) != 0 ? -1 : 1;
+            across = normalize(side - c.normal * dot(side, c.normal));
+        }
+        bool met = rt_any(gi.scene, { c.position + c.normal * (c.size * 0.25), 0, across, max(gi.cache.reach(c.position, across, key), 1e-4) });
+        if (met) flags |= kCrowded;
+        else if ((flags & kPassedMask) != kPassedMask) flags += kPassed;
+    }
     if ((flags & kAgeMask) != kAgeMask) flags += kAge;
     // Kept with the old light until `bounce` publishes the new.
     float4 published = unpack_half4(gi.cache.light[cell]);
@@ -192,7 +203,7 @@ void bounce(uint i : SV_DispatchThreadID)
     if (i >= gi.cache.counters[kCountChosen]) return;
     uint cell = gi.chosen[i];
     if ((gi.cache.flags(cell) & kSplit) != 0) return;
-    CellPoint c = cell_point(gi.cache.points[cell * 2], gi.cache.keys[cell]);
+    CellPoint c = cell_point(cell, 0);
     float4 slow = gi.cache.history[cell * kHistory + 1], both = gi.cache.history[cell * kHistory + 2];
     float2 fast = both.zw;
     uint first = cell * kLinks, updated = gi.cache.updated[cell], stamp = gi.cache.touched[cell] & ~1u;
@@ -200,6 +211,8 @@ void bounce(uint i : SV_DispatchThreadID)
     bool known[kLinks];
     float3 change = 0, gain = 0;
     float links = 0;
+    float3 lost = 0;
+    float lost_rays = 0;
     for (uint k = 0; k < kLinks; ++k)
     {
         known[k] = false;
@@ -210,6 +223,23 @@ void bounce(uint i : SV_DispatchThreadID)
         links += 1;
         known[k] = true;
         seen[k] = unpack_rgb9e5(link.w);
+        if ((link.y & kDark) == kDark)
+        {
+            uint dark = gi.cache.follow(link.x, stamp);
+            if (dark == kNoCell || (gi.cache.flags(dark) & kValid) == 0) continue;
+            if (!gi.cache.open(dark))
+            {
+                // The light may be that of the other side of a wall. A new ray will look.
+                gi.cache.links[first + k].w = ~0u;
+                known[k] = false;
+                links -= 1;
+                lost += seen[k];
+                lost_rays += 1;
+                continue;
+            }
+            link.y &= ~kFixed;
+            gi.cache.links[first + k].y = link.y;
+        }
         if ((link.y & kFixed) != 0) continue;
         uint other = gi.cache.follow(link.x, stamp);
         float3 irradiance;
@@ -223,6 +253,12 @@ void bounce(uint i : SV_DispatchThreadID)
         else change += difference;
         seen[k] += difference;
         gi.cache.links[first + k].w = now;
+    }
+    if (lost_rays > 0)
+    {
+        // The average counted them as dark. It goes on as if they had not been sent.
+        float rays = slow.w * float(gi.bounce_rays), left = max(rays - lost_rays, 0);
+        slow = left > 0 ? float4(max(slow.rgb * rays - lost, 0) / left, left / float(gi.bounce_rays)) : 0;
     }
     if (links > 0)
     {
@@ -269,8 +305,9 @@ void bounce(uint i : SV_DispatchThreadID)
         seen[slot] = unpack_rgb9e5(rounded);
         sum += seen[slot];
         count += 1;
-        uint flags = sky || glow == kFixedGlow ? kFixed : gi.cache.settled(hit.cell) ? 0 : kNew;
-        gi.cache.links[first + slot] = uint4(gi.cache.link_to(hit.cell), hit.albedo | flags, sky ? hit.emitted : glow, rounded);
+        uint other = sky ? kNoCell : hit.cell & ~kUnlit;
+        uint flags = sky || glow == kFixedGlow ? kFixed : (hit.cell & kUnlit) != 0 ? kDark : gi.cache.settled(other) ? 0 : kNew;
+        gi.cache.links[first + slot] = uint4(gi.cache.link_to(other), hit.albedo | flags, sky ? hit.emitted : glow, rounded);
     }
     if (count > 0 && accumulate(slow, fast, sum / count, 64))
     {

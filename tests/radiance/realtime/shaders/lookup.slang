@@ -69,7 +69,7 @@ void own(uint2 id : SV_DispatchThreadID)
     gi.scene = params.scene;
     gi.cache = params.cache;
     Hit3 hit = trace_light(gi, params.eye.xyz, s.direction, 0.5, false);
-    float3 irradiance;
-    bool known = gi.cache.read(hit.cell, irradiance);
+    float3 irradiance = 0;
+    bool known = (hit.cell & kUnlit) == 0 && gi.cache.read(hit.cell, irradiance);
     params.output[s.at + 3] = float4(irradiance, known ? 1 : 0);
 }

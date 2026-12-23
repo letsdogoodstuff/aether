@@ -36,7 +36,7 @@ struct GiView {
 // Fixed work per frame. Costs follow from these numbers, never from the scene's content.
 struct GiSettings {
     std::uint32_t max_adaptive_probes = 900;  // on top of one probe per 16x16 pixels; each traces 64 rays
-    std::uint32_t cache_cells = 1u << 18;     // capacity, a power of two up to 2^20; 368 bytes each
+    std::uint32_t cache_cells = 1u << 18;     // capacity, a power of two up to 2^20; 388 bytes each
     std::uint32_t lit_cells = 16384;          // per frame; each traces 2 short rays, shadow rays to directional lights, one local light and one emissive triangle, and `bounce_rays`
     std::uint32_t bounce_rays = 4;
     std::uint32_t keep_frames = 120;          // cells unused for longer are dropped
@@ -44,6 +44,7 @@ struct GiSettings {
     float cell_size = 0.125f;                 // metres, near the eye
     float level_distance = 4;                 // cells double in size at this distance, and at every doubling of it
     float max_history = 24;                   // frames averaged per pixel
+    std::uint32_t first_frame = 0;            // where the random numbers start. Other values give runs that are independent of each other
 
     // Stages that can be left out, to judge what each contributes.
     bool guide_by_light = true, filter = true, jitter = true, occlusion = true, temporal = true;

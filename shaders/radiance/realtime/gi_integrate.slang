@@ -89,8 +89,9 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
     {
         // Thin parts, such as a lintel far away, have no probe. The cell of their surface knows the light on them, without what
         // comes straight from the analytic lights.
-        uint cell = cell_at(gi.cache, gi.scene, position, normal, gi.cache.stamp_now(false));
-        if (cell != kNoCell && (gi.cache.flags(cell) & kValid) != 0)
+        bool lit;
+        uint cell = cell_at(gi.cache, gi.scene, position, normal, gi.cache.stamp_now(false), lit, normalize(gi.view.eye.xyz - position));
+        if (lit)
         {
             float3 own = gi.cache.history[cell * kHistory + 1].rgb + gi.cache.history[cell * kHistory + 3].rgb;
             e = lerp(own, e, weight > 1e-3 ? known : 0);

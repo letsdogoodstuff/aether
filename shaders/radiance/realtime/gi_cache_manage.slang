@@ -29,10 +29,7 @@ void scan(uint cell : SV_DispatchThreadID)
     uint touched = cache.touched[cell], unused = cache.frame - (touched >> 1);
     if (unused > params.keep_frames)
     {
-        cache.tags[cell] = 0;
-        cache.touched[cell] = 0;
-        cache.updated[cell] = 0;
-        cache.light[cell] = 0;
+        cache.give_up(cell);
         InterlockedAdd(cache.counters[kCountEvicted], 1);
         return;
     }
