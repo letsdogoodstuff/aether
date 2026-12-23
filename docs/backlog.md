@@ -224,3 +224,14 @@ ReSTIR, 2020) and lamps found through a clustered grid. 5 Jolt, ozz, TypeScript 
 refuses one; textured planes with alpha cut-out. Missing: sprites and sprite sheets with animation, drawing order by layer,
 surfaces without lighting (`unlit` is imported from glTF but not drawn so), tile maps, pixel-exact scaling, physics in a
 plane (Jolt can lock an axis), text and game UI. Text and UI come first, since the user's 3D game needs them as well.
+
+**Large open worlds** (wanted by the user for later, 2026-12-23: a game in the manner of Genshin Impact, after Ekadia).
+1. Shared with Ekadia, so first: skinned animation with blending (skins and clips are imported but not played), terrain, water, weather
+   and time of day, text and game UI, sound, particles.
+2. Only for large worlds: loading and unloading the world around the player within the memory-traffic limit of `validation.md`; levels
+   of detail (made at import, but the renderer always draws the first); culling on the GPU, also of what is hidden; grass and trees in
+   great numbers; positions far from the origin (all are 32-bit floats today); a distant form of light and shadow, for the GI's cells
+   and for the acceleration structure, which holds every instance today.
+3. For that look: a toon material with a shadow edge and outlines that still takes part in the GI; climbing, gliding and swimming in
+   the character controller; a camera that follows; enemies with navigation; quests, dialogue, inventory and saved games.
+Open question to measure early: radiance mode over a wide view with dense grass on the M4, before anything is promised.
