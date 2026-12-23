@@ -193,7 +193,7 @@ public:
         GiSettings set;
         const auto value = [&](const char* key, auto& out) { if (const auto at = o.set.find(key); at != o.set.end()) out = static_cast<std::remove_reference_t<decltype(out)>>(at->second); };
         const auto flag = [&](const char* key, bool& out) { if (const auto at = o.set.find(key); at != o.set.end()) out = at->second != 0; };
-        flag("guide", set.guide_by_light), flag("filter", set.filter), flag("jitter", set.jitter), flag("occlusion", set.occlusion), flag("temporal", set.temporal);
+        flag("aim", set.aim_at_emitters), flag("guide", set.guide_by_light), flag("filter", set.filter), flag("jitter", set.jitter), flag("occlusion", set.occlusion), flag("temporal", set.temporal);
         value("bounce_rays", set.bounce_rays), value("lit_cells", set.lit_cells), value("adaptive", set.max_adaptive_probes), value("max_history", set.max_history);
         value("first_frame", set.first_frame), value("cells", set.cache_cells), value("active", set.active_frames), value("cell_size", set.cell_size), value("level_distance", set.level_distance);
         runner.emplace(must(lab::Runner::create(device, compiler, scene, o.width, o.height, set)));

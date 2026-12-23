@@ -110,6 +110,14 @@ which are not fixed:
   emissive triangles, picked by power. Its bounce rays can hit the same triangles, so both are weighted by the balance heuristic and
   nothing counts twice. A link to a cell stores the material it hit and the share that counted, not the light itself: a lamp whose
   material is dimmed reaches all cells that see it with their next update.
+- **Small lamps in the image.** A lamp's globe of 40 cm fills a hundredth of a map texel at 5 m, so a probe's 64 rays find it once in
+  dozens of frames. Two more rays per probe go straight to emitters: of 16 points drawn by power, two are kept by the light they
+  would give. Rays that find an emitter by chance count for the rest, so nothing counts twice, and near large panels only those count.
+  Neighbouring probes share these rays. The light comes from the neighbours' rays, but whether it arrives, a probe asks its own
+  where they went to nearly the same place; so shadows behind thin posts stay. A ray that a lamp's own near side stops says nothing.
+  Known limits, measured: with a lamp behind a wall that is 30 or 300 times as strong as those in the room, blocks vary by 4.2 and
+  5.9 % instead of 3 %, since most aimed rays go to that lamp; the mean stays right. The cure is a cell that learns which lamps it
+  cannot see. Next to large glowing walls the mean is up to 4 % too dark at 0.5 m and up to 2 % too bright at 1.25 m.
 - **Who keeps a cell alive.** Only rays that matter to the image do: those of probes, of pixels without a probe, and of passes that
   read through `gi_lookup`. Rays of cells pass on the time stamp of the cell they come from. If each cell kept others alive by
   itself, cells that light each other would stay forever and fill the table.
@@ -180,6 +188,12 @@ Measured on an M4 at 1280x720 in `radiance` mode:
   |---|---|---|
   | commit 1f37d22 | 39, worst 89 | 36, worst 89 |
   | with a record of its own for every light | 35, worst 96 | 34, worst 95 |
+
+**All three counts are too kind.** They take the last frames of the same run for the end, and the light still falls then. Against a fixed end,
+which is the mean of frames 240 to 640 of a run with the lamp off from the start, commit 1f37d22 still has 28 ± 5 % of the change to go
+after 20 frames and 16 ± 2 % after 118 (`gi_lab`, stage 3, camera `main`, the lamp of room A goes off 60 frames after the start, sum with
+its sign, five starts). Only one start of five gets to 90 % within 120 frames. So the numbers above serve to compare versions with each
+other. They are not the time the light takes, and the gate's 15 frames are far from met. Fixed ends are the measure from here on.
 
   **The gate's 15 frames are not met.** Part of the remainder is light that wanders from start to start by 2 to 3 %, before the switch too.
 - Gate count, the same switch, one recording each: 36 frames at commit d2ae486, Lumen with hardware tracing 41. With a spread as above, one

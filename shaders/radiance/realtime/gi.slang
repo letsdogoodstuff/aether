@@ -92,6 +92,7 @@ public struct Gi
     public RWStructuredBuffer<uint2> filtered;
     public RWStructuredBuffer<uint2> previous_radiance; // of the last frame, filtered
     public RWStructuredBuffer<uint4> harmonics;         // 4 per probe: 27 half floats, 3 for the correction, see `project`, then irradiance / pi for the probe's own normal in rgb9e5
+    public RWStructuredBuffer<uint4> aimed;             // per probe kAimed: color in rgb9e5 (0: no ray), its scale (radiance times solid angle), distance, below 0 if something is in the way, direction
     public RWStructuredBuffer<float> texel_basis;       // 9 per texel: the harmonics' mean over its solid angle
     public RWStructuredBuffer<float2> changes;          // per probe: luminance of its light now, of the light the image remembers there or -1
     public RWStructuredBuffer<float> agreed;            // per probe, 0 to 1: how far the probes around agree that these differ
@@ -121,7 +122,7 @@ public struct Gi
     public uint max_adaptive;
     public uint bounce_rays;       // per lit cell
     public uint shown;             // view number
-    public uint flags;             // 1: guide by light, 2: filter, 4: jitter integration, 8: occlusion, 16: temporal, 32: a light changed lately that had been at rest
+    public uint flags;             // 1: guide by light, 2: filter, 4: jitter integration, 8: occlusion, 16: temporal, 32: a light changed lately that had been at rest, 64: probes aim at emitters
     public float scale;            // of the view
     public float max_history;      // frames
     public uint relit;             // changes up to this frame are not known one by one: older averages mean nothing. 0: all known
@@ -217,15 +218,36 @@ public uint cell_at(Cache cache, RtScene scene, float3 position, float3 normal, 
     return cell;
 }
 
+// Light that both the rays of a probe's map and those sent to emitters can find is split between them by the balance heuristic, as
+// if all kAimTries points were rays. The split goes by direction and density alone, not by which texels got rays, so probes can
+// still share their maps. `density`: of rt_sample_emissive.
+public static const uint kAimed = 2, kAimTries = 16;
+public static const float kMapDensity = kRays / (4 * kPi);
+// `facing`: cosine at the emitter. `size`: how large its triangle looks, longest edge by distance.
+// None is left to aimed rays where the map finds the emitter anyway (cutoff heuristic, Veach 1997): the triangle looks larger than a
+// texel, and all that glows covers more than the distance squared. In a room whose walls glow, points on a wall seen at a flat angle
+// are drawn very often, so near edges two aimed rays would stand for light that the map has without any noise.
+public float aimed_share(float density, float facing, float size)
+{
+    float wanted = max(smoothstep(0.5, 1, density * facing), 1 - smoothstep(0.4, 0.8, size));
+    return wanted * density * kAimTries / (density * kAimTries + kMapDensity);
+}
+
 public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, bool from_probe)
 {
     uint glow;
-    return trace_light(gi, origin, direction, spread, gi.cache.stamp_now(from_probe), 0, glow);
+    return trace_light(gi, origin, direction, spread, gi.cache.stamp_now(from_probe), 0, false, glow);
+}
+// For a ray of a probe's map.
+public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread)
+{
+    uint glow;
+    return trace_light(gi, origin, direction, spread, gi.cache.stamp_now(true), (gi.flags & 64) != 0 ? kMapDensity / kAimTries : 0, false, glow);
 }
 // `stamp`: how long the cells it touches stay alive, see gi_cache.slang.
 // `density`: with which rays like this one are sent this way, all of the cell's together, if emitters are sampled directly as
-// well; 0 if they are not.
-public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, uint stamp, float density, out uint glow)
+// well; 0 if they are not. `linked`: the caller keeps `glow` and reads it again later.
+public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, uint stamp, float density, bool linked, out uint glow)
 {
     glow = 0;
     Hit3 o = { kNoCell, 0, 0, kFar };
@@ -241,9 +263,14 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, ui
     if (m.only_seen) m.emissive = 0;
     if (any(m.emissive > 0) && density > 0)
     {
-        m.emissive *= density / (density + rt_emissive_density(gi.scene, s, direction, hit.t));
-        glow = pack_glow(s.material, m.emissive, gi.scene.materials[s.material].emissive.rgb, to_unit(hash(asuint(direction.x), asuint(direction.y), gi.frame)));
-        if (glow != kFixedGlow) m.emissive = unpack_glow(gi.scene, glow);  // rounded like every later reading
+        float other = rt_emissive_density(gi.scene, s, direction, hit.t);
+        // Of a probe's map, or else of a cell, which samples emitters in its own way.
+        m.emissive *= linked ? density / (density + other) : 1 - aimed_share(other, abs(dot(s.geometric_normal, direction)), s.extent / hit.t);
+        if (linked)
+        {
+            glow = pack_glow(s.material, m.emissive, gi.scene.materials[s.material].emissive.rgb, to_unit(hash(asuint(direction.x), asuint(direction.y), gi.frame)));
+            if (glow != kFixedGlow) m.emissive = unpack_glow(gi.scene, glow);  // rounded like every later reading
+        }
     }
     o.emitted = pack_rgb9e5(m.emissive);
     o.albedo = pack_unorm10(hit_albedo(m, abs(dot(s.normal, direction))));

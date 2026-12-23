@@ -44,14 +44,13 @@ struct Gi {
     View view;
     rhi::Descriptor depth, normal, albedo, surface, motion;
     rhi::Descriptor waiting, chosen;
-    rhi::Descriptor probes, previous_probes, tiles, probe_counters, rays, hits, radiance, filtered, previous_radiance, harmonics, texel_basis, changes, agreed;
+    rhi::Descriptor probes, previous_probes, tiles, probe_counters, rays, hits, radiance, filtered, previous_radiance, harmonics, aimed, texel_basis, changes, agreed;
     rhi::Descriptor gathered, gathered_out, change, change_out, old_change, history, history_out, trend, trend_out, old_surface, surface_out, occlusion, occlusion_out, result, result_out, view_out;
     std::uint32_t frame = 0, reset = 0;
     uint2 grid{}, offset{}, previous_offset{};
     std::uint32_t max_adaptive = 0, bounce_rays = 0, shown = 0, flags = 0;
     float scale = 1, max_history = 0;
     std::uint32_t relit = 0, sky_changed = 0, relit_lights = 0, relit_emitters = 0;
-    uint2 pad{};
     std::array<Relit, kMaxRelit> relits{};
 };
 static_assert(offsetof(Gi, relits) % 16 == 0);  // as the shader places an array of blocks with a float4
@@ -63,7 +62,7 @@ struct Manage {
 };
 static_assert(sizeof(Manage) == 144);
 
-constexpr std::uint32_t kSpacing = 16, kRays = 64, kTileSlots = 16;
+constexpr std::uint32_t kSpacing = 16, kRays = 64, kTileSlots = 16, kAimed = 2;
 // Places per bucket of the cache. With 8, a table that is 55 % full, as in a village, had no room for 1 cell in 70.
 constexpr std::uint32_t kSlots = 16;
 constexpr std::uint32_t kCacheCounters = 80, kListArgs = 8 * 4, kLightArgs = 12 * 4;

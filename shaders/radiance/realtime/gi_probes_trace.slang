@@ -31,7 +31,7 @@ void trace(uint group : SV_GroupID, uint t : SV_GroupIndex)
         // the light at the horizon. `project` counts only the part of the texel above.
         direction -= n * (2 * min(dot(direction, n), 0));
         float3 origin = leave_surface(probe.position.xyz, n, probe.position.w);
-        hit = trace_light(gi, origin, direction, fine ? 0.22 : 0.44, true);
+        hit = trace_light(gi, origin, direction, fine ? 0.22 : 0.44);
     }
     gi.hits[at] = hit;
 }

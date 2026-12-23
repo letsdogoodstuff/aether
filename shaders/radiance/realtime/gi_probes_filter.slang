@@ -58,6 +58,86 @@ void tabulate(uint t : SV_DispatchThreadID)
     for (uint k = 0; k < 9; ++k) gi.texel_basis[t * 9 + k] = sum[k];
 }
 
+static const float kSolid = 4 * kPi / kRays;
+
+// Adds the light of the rays aimed at emitters (gi_probes_aim). Two rays alone are noisy, so a probe also takes those of the 8
+// probes around it, by the rules of `filter`, asked from both sides: what one probe gives another it does not count itself.
+// Light comes from the neighbours' rays, but whether it arrives here the probe's own rays know better, where they went to nearly
+// the same place. So shadows of small lamps stay sharp; those of large ones are soft anyway. Work: at most 18 rays per probe.
+void add_aimed(uint number, float3 n, inout Sh3 sh, inout float3 exact)
+{
+    Probe probe = gi.probes[number];
+    if (!probe.valid()) return;
+    float3 from = leave_surface(probe.position.xyz, n, probe.position.w);
+    bool grid = number < gi.grid_count();
+    int2 tile = grid ? int2(number % gi.grid.x, number / gi.grid.x) : int2(uint2(probe.pixel & 0xFFFF, probe.pixel >> 16) / kSpacing);
+    uint others[10], count = 1;
+    float4 around[10];  // where they are from here; how far they lie in our plane and face our way
+    others[0] = number;
+    around[0] = float4(0, 0, 0, 1);
+    if ((gi.flags & 2) != 0)
+        for (int i = 0; i < 9; ++i)
+        {
+            int2 t = tile + int2(i % 3, i / 3) - 1;
+            if ((grid && i == 4) || any(t < 0) || any(t >= int2(gi.grid))) continue;
+            Probe q = gi.probes[t.y * gi.grid.x + t.x];
+            if (!q.valid()) continue;
+            float3 to = q.position.xyz - probe.position.xyz, m = unpack_normal(q.normal);
+            float off = max(abs(dot(to, n)) / (0.05 * probe.position.w), abs(dot(to, m)) / (0.05 * q.position.w));
+            float w = exp2(-off * off) * saturate(dot(n, m) * 2);
+            if (w < 0.01) continue;
+            others[count] = t.y * gi.grid.x + t.x;
+            around[count++] = float4(to, w);
+        }
+    for (uint i = 0; i < count * kAimed; ++i)
+    {
+        uint by = i / kAimed;
+        uint4 ray = gi.aimed[others[by] * kAimed + i % kAimed];
+        if (ray.x == 0) continue;
+        float3 light = unpack_rgb9e5(ray.x) * asfloat(ray.y), d = unpack_normal(ray.w);
+        float away = abs(asfloat(ray.z)), arrives = asfloat(ray.z) > 0 ? 1 : 0;
+        if (by > 0)
+        {
+            // The same point on the emitter, seen from here.
+            Probe q = gi.probes[others[by]];
+            float far = away;
+            float3 to = leave_surface(q.position.xyz, unpack_normal(q.normal), q.position.w) + d * far - from;
+            away = max(length(to), 1e-4);
+            light *= far * far / (away * away);
+            d = to / away;
+            if (dot(n, d) <= 0) continue;
+            float2 own = 0;  // rays of ours to that place: those that arrived, all
+            for (uint j = 0; j < kAimed; ++j)
+            {
+                uint4 mine = gi.aimed[number * kAimed + j];
+                if (mine.x == 0) continue;
+                float near = saturate(2 - length(unpack_normal(mine.w) - d) / 0.08);
+                own += float2(asfloat(mine.z) > 0 ? near : 0, near);
+            }
+            if (own.y > 0) arrives = lerp(arrives, own.x / own.y, saturate(own.y));
+        }
+        if (arrives <= 0) continue;
+        // All probes that share this ray count it by the same weights, which add up to 1. Something close by in its direction may
+        // hide the emitter from here, but not from there, so the turn is judged at what our map met.
+        uint2 texel = min(uint2(oct_encode(d) * kMap), kMap - 1);
+        uint at = number * kRays + texel.y * kMap + texel.x;
+        float4 v = unpack_half4(gi.filtered[at]);
+        float reach = v.w >= 0 ? min(v.w, away) : away, part = 0, all = 0;
+        for (uint k = 0; k < count; ++k)
+        {
+            float w = around[k].w * (k == 0 ? 1 : saturate(1 - atan2(length(cross(around[k].xyz, d)), max(reach, 1e-6)) / 0.2));
+            all += w;
+            if (k == by) part = w;
+        }
+        if (part <= 0) continue;
+        light *= arrives * part / all;
+        sh_add(sh, d, light, 1);
+        exact += light * (max(dot(n, d), 0) / kPi);
+        // Whoever reads the map (reflections, the next frame's guide) must find this light in it, too.
+        if (v.w != kNoRay) gi.filtered[at] = pack_half4(float4(v.rgb + light / kSolid, v.w));
+    }
+}
+
 // Only light from above the probe's surface counts. Texels at the horizon are cut there.
 //
 // Nine harmonics miss irradiance by some percent. Most pixels face the same way as their probe, and for that one normal the
@@ -67,7 +147,6 @@ void tabulate(uint t : SV_DispatchThreadID)
 void project(uint number : SV_DispatchThreadID)
 {
     if (number >= gi.probe_counters[kProbeArgs]) return;
-    static const float kSolid = 4 * kPi / kRays;
     float3 n = unpack_normal(gi.probes[number].normal), exact = 0;
     Sh3 sh;
     for (uint t = 0; t < kRays; ++t)
@@ -90,6 +169,7 @@ void project(uint number : SV_DispatchThreadID)
             exact += v.rgb * (max(up16, 0) * part / kPi);
         }
     }
+    if ((gi.flags & 64) != 0) add_aimed(number, n, sh, exact);
     float3 correction = exact - sh_irradiance(sh, n);
     uint h[14];
     for (uint i = 0; i < 14; ++i)

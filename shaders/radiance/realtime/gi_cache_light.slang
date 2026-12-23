@@ -213,7 +213,8 @@ void direct(uint i : SV_DispatchThreadID)
         }
         glow *= all / kGlowTries;
         float away = length(to);
-        if (all > 0 && rt_any(gi.scene, { c.origin, 0, to / max(away, 1e-20), away })) glow = 0;
+        // With the mask of the eye: a globe that casts no shadow still hides its own far side.
+        if (all > 0 && rt_any(gi.scene, { c.origin, 0, to / max(away, 1e-20), away }, kRtMaskVisible)) glow = 0;
     }
 
     float4 slow = gi.cache.history[cell * kHistory], emitters = gi.cache.history[cell * kHistory + 3], both = gi.cache.history[cell * kHistory + 2];
@@ -224,12 +225,13 @@ void direct(uint i : SV_DispatchThreadID)
     emitters.w = lost ? 0 : shorten(emitters.w, changed_since(c, updated, gi.relit_lights, gi.relit_emitters));
     slow = float4(slow.w > 0 ? slow.rgb : sum, slow.w);
     emitters = float4(emitters.w > 0 ? emitters.rgb : glow, emitters.w);
-    // The two are averaged apart, since a lamp that flickers must not make the light of the sun noisy, but watched together.
-    float4 all = float4(slow.rgb + emitters.rgb, max(slow.w, emitters.w));
-    if (accumulate(all, fast, sum + glow, 32))
+    // The two are averaged apart, since a lamp that flickers must not make the light of the sun noisy. Only that of lights is
+    // watched: samples of emitters that are hidden most of the time are rare and strong, and would look like a change when they come.
+    float4 all = slow;
+    if (accumulate(all, fast, sum, 32))
     {
         slow.w = emitters.w = 0;
-        fast = float2(luminance(sum + glow), 0);
+        fast = float2(luminance(sum), 0);
     }
     slow.w = min(slow.w + 1, 32);
     emitters.w = min(emitters.w + 1, 32);
@@ -338,7 +340,7 @@ void bounce(uint i : SV_DispatchThreadID)
     {
         float3 direction = sample_cosine(c.normal, sobol(gi.frame * gi.bounce_rays + k, seed));
         uint glow, slot = (oldest + k) % kLinks;
-        Hit3 hit = trace_light(gi, c.origin, direction, 0.5, stamp, max(dot(c.normal, direction), 1e-4) / kPi * float(gi.bounce_rays), glow);
+        Hit3 hit = trace_light(gi, c.origin, direction, 0.5, stamp, max(dot(c.normal, direction), 1e-4) / kPi * float(gi.bounce_rays), true, glow);
         // A cell without light yet counts as dark here. Its link adds the light when it comes. Where there is no cell at all, the
         // light is unknown for good and the ray says nothing.
         bool sky = hit.distance >= kFar;
