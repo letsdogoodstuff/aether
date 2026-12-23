@@ -1,4 +1,5 @@
 // Traces the probes' rays and notes what they hit. The light there is looked up later, once the cells they touched are lit.
+// Just after a switch, also how much more the sky and surfaces that glow gave before it, see gi_probes_change.
 // Work: 64 rays per probe.
 import gi_math;
 import gi_cache;
@@ -6,11 +7,14 @@ import gi;
 
 ParameterBlock<Gi> gi;
 
+groupshared float gs_gap[kRays];
+
 [shader("compute")][numthreads(8, 8, 1)]
 void trace(uint group : SV_GroupID, uint t : SV_GroupIndex)
 {
     uint at = group * kRays + t, ray = gi.rays[at];
     Hit3 hit = { kNoCell, 0, 0, kNoRay };
+    float gap = 0;
     if (ray != ~0u)
     {
         Probe probe = gi.probes[group];
@@ -31,7 +35,29 @@ void trace(uint group : SV_GroupID, uint t : SV_GroupIndex)
         // the light at the horizon. `project` counts only the part of the texel above.
         direction -= n * (2 * min(dot(direction, n), 0));
         float3 origin = leave_surface(probe.position.xyz, n, probe.position.w);
-        hit = trace_light(gi, origin, direction, fine ? 0.22 : 0.44);
+        uint glow;
+        hit = trace_light(gi, origin, direction, fine ? 0.22 : 0.44, glow);
+        if (gi.switched_lately())
+        {
+            float3 more = 0;
+            if (hit.distance >= kFar)
+            {
+                uint2 place = min(uint2(oct_encode(direction) * kMap), kMap - 1);
+                uint sky = kMaxGlows + place.y * kMap + place.x;
+                more = unpack_rgb9e5(gi.glows[sky]) - unpack_rgb9e5(gi.glows[sky + kRays]);
+            }
+            else if (glow != 0 && glow != kFixedGlow)
+            {
+                uint material = (glow & 0xFFFF) - 1;
+                more = glow_share(glow) * (unpack_rgb9e5(gi.glows[material]) - unpack_rgb9e5(pack_rgb9e5(gi.scene.materials[material].emissive.rgb)));
+            }
+            gap = luminance(more) * dot(cosines, 0.25) * size * size * (4.0 / kRays);
+        }
     }
     gi.hits[at] = hit;
+    gs_gap[t] = gap;
+    GroupMemoryBarrierWithGroupSync();
+    if (t != 0 || !gi.switched_lately()) return;
+    for (uint i = 1; i < kRays; ++i) gap += gs_gap[i];
+    gi.gaps[group] = gap;
 }

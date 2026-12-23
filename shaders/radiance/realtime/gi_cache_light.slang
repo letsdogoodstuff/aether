@@ -175,6 +175,10 @@ void direct(uint i : SV_DispatchThreadID)
     if ((flags & kAgeMask) != kAgeMask) flags += kAge;
     // Kept with the old light until `bounce` publishes the new.
     float4 published = unpack_half4(gi.cache.light[cell]);
+    // Probes compare what it held before a switch with what it holds after, see gi_probes_change.
+    uint updated = gi.cache.updated[cell];
+    if (updated == 0) gi.held[cell] = 0;
+    else if (updated < gi.switched) gi.held[cell] = uint2(gi.frame, pack_rgb9e5(published.rgb));
     gi.cache.light[cell] = pack_half4(float4(published.rgb, flags));
     gi.cache.points[cell * 2] = point;
 
@@ -240,7 +244,6 @@ void direct(uint i : SV_DispatchThreadID)
 
     float4 slow = gi.cache.history[cell * kHistory], emitters = gi.cache.history[cell * kHistory + 3], both = gi.cache.history[cell * kHistory + 2];
     float2 fast = both.xy;
-    uint updated = gi.cache.updated[cell];
     bool lost = updated < gi.relit;
     slow.w = lost ? 0 : shorten(slow.w, changed_since(c, updated, 0, gi.relit_lights));
     emitters.w = lost ? 0 : shorten(emitters.w, changed_since(c, updated, gi.relit_lights, gi.relit_emitters));

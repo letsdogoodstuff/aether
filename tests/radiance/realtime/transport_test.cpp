@@ -3,6 +3,8 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "stage.h"
@@ -212,13 +214,20 @@ TEST_CASE("a glowing surface gives its light however many materials there are") 
 }
 
 TEST_CASE("where one lamp of two is switched, the light follows within 15 frames") {
-    // The view is of what the lamps do not reach. Only a part of the light there changes, which noise statistics notice late.
-    for (const bool off : {true, false}) {
+    // The view is of what the lamps do not reach. Only a part of the light there changes, which noise statistics notice late. Panels that
+    // glow are lamps without a light: only their material tells.
+    for (const auto& [glows, off] : {std::pair{false, true}, {false, false}, {true, true}, {true, false}}) {
         SceneData d;
         d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.6f));
-        for (const float x : {-1.6f, 1.6f})
-            d.light({.type = RtLightType::spot, .position = {x, 2.8f, 0}, .direction = {0, -1, 0}, .intensity = 4000, .range = 10, .cos_inner = std::cos(0.35f), .cos_outer = std::cos(0.52f)});
-        if (!off) d.lights[1].intensity = 0;
+        for (const float x : {-1.6f, 1.6f}) {
+            if (glows) d.add(box({x - 0.3f, 2.9f, -0.3f}, {x + 0.3f, 2.95f, 0.3f}), matte(0, 2000));
+            else d.light({.type = RtLightType::spot, .position = {x, 2.8f, 0}, .direction = {0, -1, 0}, .intensity = 4000, .range = 10, .cos_inner = std::cos(0.35f), .cos_outer = std::cos(0.52f)});
+        }
+        const auto turn = [glows](SceneData& scene, bool on) {
+            if (glows) scene.materials[2] = {.id = scene.materials[2].id, .base_color = {}, .emissive = on ? Vec3{2000, 2000, 2000} : Vec3{}, .roughness = 1, .specular = 0};
+            else scene.lights[1].intensity = on ? 4000 : 0;
+        };
+        turn(d, off);
         Stage s(std::move(d), {0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f});
         s.frames(150);
         const auto average = [&](int frames) {
@@ -227,7 +236,7 @@ TEST_CASE("where one lamp of two is switched, the light follows within 15 frames
             return sum;
         };
         const double before = average(10);
-        s.data.lights[1].intensity = off ? 0 : 4000;
+        turn(s.data, !off);
         std::vector<double> light;
         for (int i = 0; i < 120; ++i) s.frames(1), light.push_back(s.light().mean);
         const double after = average(20);
@@ -236,9 +245,26 @@ TEST_CASE("where one lamp of two is switched, the light follows within 15 frames
                 if (std::abs(light[i] - before) >= part * std::abs(after - before)) return static_cast<int>(i) + 1;
             return 1000;
         };
-        MESSAGE("a lamp goes ", std::string(off ? "off" : "on"), ": light from ", before, " to ", after, " nits; 90% after ", until(0.9), " frames, 98% after ", until(0.98));
+        MESSAGE(std::string(glows ? "a panel goes " : "a lamp goes "), std::string(off ? "off" : "on"), ": light from ", before, " to ", after, " nits; 90% after ", until(0.9), " frames, 98% after ", until(0.98));
         CHECK(std::abs(before / after - 1) > 0.25);
         CHECK(until(0.9) <= 15);
+    }
+}
+
+TEST_CASE("where nothing but the sky is seen, a change of it is followed within 15 frames") {
+    for (const float after : {200.0f, 20'000.0f}) {
+        SceneData d;
+        d.add(box({-50, -1, -50}, {50, 0, 50}), matte(0.5f));
+        d.uniform_sky(2000);
+        Stage s(std::move(d), {0, 1.6f, 0}, {0, 0, -3});
+        s.frames(100);
+        const double before = s.light().mean;
+        s.data.uniform_sky(after);
+        int frames = 0;
+        while (frames < 100 && std::abs(s.light().mean - before) < 0.9 * std::abs(static_cast<double>(after) - before)) s.frames(1), ++frames;
+        MESSAGE("sky from 2000 to ", after, " nits: 90% after ", frames, " frames");
+        CHECK(close(before, 2000, 0.02));
+        CHECK(frames <= 15);
     }
 }
 
@@ -339,6 +365,19 @@ TEST_CASE("under a sun that turns the image lies as still as under one that rest
         });
     }
     MESSAGE("blocks vary by ", 100 * noise[0], " % while the sun rests, by ", 100 * noise[1], " % while it turns");
+    CHECK(noise[1] < 1.5 * noise[0]);
+}
+
+TEST_CASE("while a lamp far away is switched on and off, the light here stays as still") {
+    // Every switch makes the image look for places where the light has changed. In light as noisy as this, it must not find any here.
+    std::array<double, 2> noise{};
+    for (const bool switches : {false, true}) {
+        SceneData d = patches();
+        d.light({.type = RtLightType::point, .position = {50, 50, 50}, .intensity = 100, .range = 1});
+        Stage s(std::move(d), {0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f});
+        noise[switches ? 1 : 0] = restless(s, [&](int f) { if (switches) s.data.lights[2].intensity = f / 20 % 2 == 0 ? 100 : 0; });
+    }
+    MESSAGE("blocks vary by ", 100 * noise[0], " % while the lamp stays on, by ", 100 * noise[1], " % while it is switched");
     CHECK(noise[1] < 1.5 * noise[0]);
 }
 

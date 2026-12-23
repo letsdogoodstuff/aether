@@ -52,14 +52,14 @@ struct Gi {
     View view;
     rhi::Descriptor depth, normal, albedo, surface, motion;
     rhi::Descriptor waiting, chosen;
-    rhi::Descriptor probes, previous_probes, tiles, probe_counters, rays, hits, radiance, filtered, previous_radiance, harmonics, aimed, texel_basis, changes, agreed;
+    rhi::Descriptor probes, previous_probes, tiles, probe_counters, rays, hits, radiance, filtered, previous_radiance, harmonics, aimed, texel_basis, held, glows, gaps, agreed;
     rhi::Descriptor gathered, gathered_out, change, change_out, old_change, history, history_out, trend, trend_out, old_surface, surface_out, occlusion, occlusion_out, result, result_out, view_out;
     std::uint32_t frame = 0, reset = 0;
     uint2 grid{}, offset{}, previous_offset{};
     std::uint32_t max_adaptive = 0, bounce_rays = 0, shown = 0, flags = 0;
     float scale = 1, max_history = 0;
     std::uint32_t relit = 0, sky_changed = 0, relit_lights = 0, relit_emitters = 0;
-    std::uint32_t switched = 0, swept_count = 0, unswept = 0, unused = 0;
+    std::uint32_t switched = 0, swept_count = 0, unswept = 0, glow_count = 0;
     std::array<Relit, kMaxRelit> relits{};
     std::array<Swept, kMaxSwept> swept{};
 };

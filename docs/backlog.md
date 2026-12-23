@@ -109,12 +109,15 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
         | and the image forgets as after a lamp | 2.10 / 3.49 | 2.17 / 3.81 | 7.52 / 12.13 | 23/23, 16/16 | 25/25, 21/21 |
         | the same, from a change of 19 % on | 2.12 / 3.50 | 2.17 / 3.83 | 5.77 / 10.40 | 23/23, 21/21 | 25/25, 24/26 |
         | cells as on main near what moved | 2.10 / 3.48 | 2.16 / 3.78 | 2.11 / 3.40 | never, 32/33 | never, 52/53 |
-  - [ ] a switched lamp makes the whole picture restless at night for 24 frames. Village at night, the farthest lantern switched three times,
-        1,055 to 1,084 blocks of 16x16 whose light it changes by less than 2 %: they vary by 7.85 % (median; 90th percentile 11.7) in the 24
-        frames after a switch, by 1.52 % (2.3) without one. Same with the rules of 2026-12-23. The comparison that shortens the image's
-        average there takes noise for a change. Counting a change only as far as neighbouring probes agree brought it from 7.5 to 2.7 % after
-        movements. Cured, a shutter would open and close in 20 to 25 frames as well. To try next: cells that started over tell the probes,
-        instead of probes guessing
+  - [x] a switched lamp made the whole picture restless at night for 24 frames: probes took their own noise for a change of light. Now cells
+        tell the probes what they held before. Measured on 2026-12-23, 1280x720, radiance, release, M4. Village at night, the farthest
+        lantern switched three times: blocks of 16x16 whose light it changes by less than 2 % vary by 7.96 % (median; 90th percentile 12.1)
+        in the 24 frames after a switch with 839ac5b, by 1.98 % (3.6) now, by 1.5 % (2.3) without one. Lamp of stage3, frames
+        until 90 % of the change, median/worst of the same four starts, 839ac5b -> now: off at frame 300 52/82 -> 16/79, on at 60 13/17 ->
+        11/13, on at 300 14/23 -> 11/13, but off at frame 60 39/48 -> 54/99: slower. The light still goes beyond its end after a lamp goes
+        on, by up to 9 % of the change (839ac5b: 7 %)
+  - [ ] the same signal for geometry that moved: a shutter would open and close in 20 to 25 frames instead of 39 to 53. Not measured. Limit:
+        the person who walks in the village at night, at most 1.1 times as restless as without it
   - [ ] the cache settles in patches of the size of a cell that differ from run to run and stay: the light in the mirror of stage3
         is 0.93 to 1.07 of the path tracer's (12 runs, mean 1.01, scatter 4.4 %), and exactly 0.990 with the bounced light traced.
         Comparisons need several runs with different random numbers (`GiSettings::first_frame`). Main cause found: a cell shortens

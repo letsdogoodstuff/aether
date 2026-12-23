@@ -173,9 +173,13 @@ which are not fixed:
 - **Pixels without a probe** read the cell at their own place. That happens at small things and where the 900 additional probes
   are used up. Such a pixel is as coarse as the cell, but not dark, as long as the table has room for the cell.
 - **After a change of light** the image must forget what it averaged. `RtFrame` announces changes of lights, the sky and materials.
-  For 24 frames from then on, probes compare their light with what the image remembers; where neighbours on the same surface agree
-  that it differs, the image averages 4 frames instead of 24. Each pixel deciding for itself would be faster to write, but the
-  change would then run over the walls in patches.
+  For 24 frames from then on, probes tell where it matters. A cell remembers what it held when it lost its weight after the switch,
+  a material what it emitted, and the sky is kept in the 64 directions of a probe's map, so every ray of a probe tells how much
+  light the same place gave before. Where neighbours on the same surface agree that this makes a difference of more than 4 %, the
+  image's average gets shorter, down to 4 frames from 15 % on.
+  Comparing the probes' light with what the image remembers needs no memory, but the two come from different rays: at night their
+  noise passes for a change, and every switch of any lamp made the whole picture restless (measured, see the backlog). Each pixel
+  deciding for itself would be faster to write, but the change would then run over the walls in patches.
 - **When cells forget.** Which cells start over must not depend on the light they see. Rays that happened to find much light look
   like a change more often than rays that found little, so choosing by them adds light: 5 to 20 % in a room behind a doorway. So
   after a switch every cell loses weight once, whatever it sees, and keeps its value, since its rays are still true. At rest an

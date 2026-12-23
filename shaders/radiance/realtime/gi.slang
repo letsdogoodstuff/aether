@@ -101,8 +101,11 @@ public struct Gi
     public RWStructuredBuffer<uint4> harmonics;         // 4 per probe: 27 half floats, 3 for the correction, see `project`, then irradiance / pi for the probe's own normal in rgb9e5
     public RWStructuredBuffer<uint4> aimed;             // per probe kAimed: color in rgb9e5 (0: no ray), its scale (radiance times solid angle), distance, below 0 if something is in the way, direction
     public RWStructuredBuffer<float> texel_basis;       // 9 per texel: the harmonics' mean over its solid angle
-    public RWStructuredBuffer<float2> changes;          // per probe: luminance of its light now, of the light the image remembers there or -1
-    public RWStructuredBuffer<float> agreed;            // per probe, 0 to 1: how far the probes around agree that these differ
+    public RWStructuredBuffer<uint2> held;              // per cell: the last frame in which it lost its weight after a switch, 0: none, and its light just before in rgb9e5
+    public RWStructuredBuffer<uint> glows;              // rgb9e5, per material: its emission before the last switch; from kMaxGlows on the sky before it, by texels of a
+                                                        // probe's map, then the sky now
+    public RWStructuredBuffer<float> gaps;              // per probe: by how much more light its rays would bring from the same places as before the switch
+    public RWStructuredBuffer<float> agreed;            // per probe, 0 to 1: how far the light on the surface around it has changed by that
 
     public Texture2D<float4> gathered;            // irradiance / pi before the temporal filter, confidence
     public RWTexture2D<float4> gathered_out;
@@ -139,11 +142,12 @@ public struct Gi
     public uint switched;          // the last frame in which a light changed that had been at rest. 0: none
     public uint swept_count;       // boxes in `swept`
     public uint unswept;           // of what moved up to this frame, some boxes are forgotten
-    public uint unused;
+    public uint glow_count;        // materials in `glows`
     public Relit relits[32];
     public Swept swept[16];
 
     public uint grid_count() { return grid.x * grid.y; }
+    public bool switched_lately() { return (flags & 32) != 0; }
 }
 
 public static const uint kProbeAdaptive = 0;   // adaptive probes placed
@@ -189,18 +193,20 @@ public float3 hit_albedo(RtHitMaterial m, float cosine)
 // kFixedGlow: a scene with more than 65534 materials has some whose index does not fit. Their light counts as the ray found it, and
 // the link is not read again.
 public static const uint kFixedGlow = ~0u;
+public static const uint kMaxGlows = 0xFFFE;
 public uint pack_glow(uint material, float3 emitted, float3 full, float random)
 {
     if (all(emitted <= 0)) return 0;
-    if (material >= 0xFFFE) return kFixedGlow;
+    if (material >= kMaxGlows) return kFixedGlow;
     float3 share = saturate(emitted / max(full, 1e-6));
     uint3 rounded = min(uint3(share * float3(31, 63, 31) + random), uint3(31, 63, 31));  // 31 + 0.99999994 is 32 in 32 bits
     return material + 1 | rounded.x << 16 | rounded.y << 21 | rounded.z << 27;
 }
+public float3 glow_share(uint v) { return float3((v >> 16 & 31) / 31.0, (v >> 21 & 63) / 63.0, (v >> 27) / 31.0); }
 public float3 unpack_glow(RtScene scene, uint v)
 {
     if (v == 0 || (scene.materials[(v & 0xFFFF) - 1].flags & 16) != 0) return 0;  // 16: only seen, perhaps since a moment ago
-    return scene.materials[(v & 0xFFFF) - 1].emissive.rgb * float3((v >> 16 & 31) / 31.0, (v >> 21 & 63) / 63.0, (v >> 27) / 31.0);
+    return scene.materials[(v & 0xFFFF) - 1].emissive.rgb * glow_share(v);
 }
 
 // The cell that holds the light at a surface point; requests it if it is missing. kNoCell if the light there stays unknown.
@@ -255,14 +261,14 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, bo
     return trace_light(gi, origin, direction, spread, gi.cache.stamp_now(from_probe), 0, false, glow);
 }
 // For a ray of a probe's map.
-public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread)
+public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, out uint glow)
 {
-    uint glow;
     return trace_light(gi, origin, direction, spread, gi.cache.stamp_now(true), (gi.flags & 64) != 0 ? kMapDensity / kAimTries : 0, false, glow);
 }
 // `stamp`: how long the cells it touches stay alive, see gi_cache.slang.
 // `density`: with which rays like this one are sent this way, all of the cell's together, if emitters are sampled directly as
-// well; 0 if they are not. `linked`: the caller keeps `glow` and reads it again later.
+// well; 0 if they are not. `linked`: the caller keeps `glow` and reads it again later. Otherwise `glow` is what the surface emits before
+// any weighting, just after a switch; also of a material that has gone dark, whose texture then counts as white.
 public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, uint stamp, float density, bool linked, out uint glow)
 {
     glow = 0;
@@ -277,6 +283,11 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, ui
     RtHitMaterial m = rt_material(gi.scene, s, spread * hit.t, abs(dot(s.geometric_normal, direction)));
     o.distance = hit.t;
     if (m.only_seen) m.emissive = 0;
+    else if (!linked && gi.switched_lately() && s.material < gi.glow_count)
+    {
+        float3 full = gi.scene.materials[s.material].emissive.rgb;
+        glow = any(full > 0) ? pack_glow(s.material, m.emissive, full, 0.5) : s.material + 1 | 0xFFFF0000;
+    }
     if (any(m.emissive > 0) && density > 0)
     {
         float other = rt_emissive_density(gi.scene, s, direction, hit.t);

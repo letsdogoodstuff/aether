@@ -8,6 +8,7 @@ ParameterBlock<Gi> gi;
 groupshared float4 gs_radiance[kRays];  // w: hit distance or kNoRay
 groupshared uint gs_ray[kRays];
 groupshared float gs_weight[kRays];
+groupshared float gs_gap[kRays];
 groupshared float2 gs_clear[kRays];  // share of the ray in what the probe sees, the same by the distance
 
 [shader("compute")][numthreads(8, 8, 1)]
@@ -33,10 +34,22 @@ void resolve(uint group : SV_GroupID, uint t : SV_GroupIndex)
     gs_weight[t] = fine ? max(up, 0.01) : 1;
     float2 clear = ray != ~0u && hit.distance >= 0 ? max(up, 0) * (fine ? 0.25 : 1) * float2(1, 1 / max(hit.distance, 1e-3)) : 0;
     gs_clear[t] = clear;
+    float gap = 0;
+    if (gi.switched_lately() && known && hit.cell != kNoCell)
+    {
+        // A cell that was lit since the switch knows what it held before. The same ray, twice: no noise of its own.
+        uint cell = hit.cell & ~kUnlit;
+        uint2 held = gi.held[cell];
+        float3 light;
+        if (held.x >= gi.switched && gi.cache.read(cell, light))
+            gap = luminance(unpack_unorm10(hit.albedo) * (unpack_rgb9e5(held.y) - light)) * max(up, 0) * (fine ? 0.25 : 1) * (4.0 / kRays);
+    }
+    gs_gap[t] = gap;
     GroupMemoryBarrierWithGroupSync();
     if (t == 0)
     {
-        for (uint i = 1; i < kRays; ++i) clear += gs_clear[i];
+        for (uint i = 1; i < kRays; ++i) { clear += gs_clear[i]; gap += gs_gap[i]; }
+        if (gi.switched_lately()) gi.gaps[group] += gap;  // to that of what glows, see gi_probes_trace
         gi.probes[group].clear = clear.y > 0 ? min(clear.x / clear.y, kFar) : kFar;
     }
 
