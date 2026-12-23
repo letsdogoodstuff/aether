@@ -136,3 +136,51 @@ TEST_CASE("references that arrive by any command are loaded, but none from outsi
     }
     CHECK(ready == std::vector<std::string>{"a.glb"});
 }
+
+TEST_CASE("import settings are still there after a restart, and references set inside a transaction are loaded") {
+    test::TempDir dir;
+    dir.write("a.glb", model());
+    dir.write("b.glb", model());
+    const auto width = [](const Json& inspected) {
+        const Json& bounds = *inspected.find("result")->find("bounds");
+        return *(*bounds.find("max")->as_array())[0].as_number() - *(*bounds.find("min")->as_array())[0].as_number();
+    };
+    double scaled = 0;
+    {
+        nexus::Engine engine({.project = dir.path});
+        send(engine, "assets.import", R"({"path":"a.glb","scale":3})");
+        // Not next_wakeup: an open transaction keeps that set until it expires.
+        const auto settle = [&] {
+            const auto busy = [&] {
+                const Json found = send(engine, "assets.search");
+                return found.find("result")->find("pending")->as_number() != 0.0 || found.find("result")->find("encoding")->as_number() != 0.0;
+            };
+            while (busy()) {
+                engine.advance(std::chrono::steady_clock::now());
+                std::this_thread::sleep_for(2ms);
+            }
+        };
+        const auto ready = [&](const char* asset) {
+            const Json seen = send(engine, "assets.inspect", std::string(R"({"asset":")") + asset + R"("})");
+            const Json* result = seen.find("result");
+            return result && *result->find("status")->as_string() == "ready";
+        };
+        const Json begun = send(engine, "txn.begin");
+        const std::string txn = *begun.find("result")->find("txn")->as_string();
+        Json envelope = Json::make_object();
+        envelope.set("cmd", "scene.apply").set("txn", txn);
+        envelope.set("args", json(R"({"ops":[{"op":"create","path":"/b","set":{"MeshRenderer":{"mesh":"b.glb#mesh/grid"}}}]})"));
+        REQUIRE(engine.handle(1, envelope).find("ok")->as_bool().value_or(false));
+        settle();
+        CHECK(ready("b.glb"));
+        REQUIRE(send(engine, "scene.apply", R"({"ops":[{"op":"create","path":"/a","set":{"MeshRenderer":{"mesh":"a.glb#mesh/grid"}}}]})").find("ok")->as_bool().value_or(false));
+        settle();
+        scaled = width(send(engine, "assets.inspect", R"({"asset":"a.glb"})"));
+        REQUIRE(send(engine, "scene.save", R"({"path":"village.scene"})").find("ok")->as_bool().value_or(false));
+    }
+    CHECK(std::filesystem::exists(dir.path / "a.glb.import"));
+    CHECK_FALSE(std::filesystem::exists(dir.path / "b.glb.import"));
+    const Running engine(dir.path, "village.scene");
+    CHECK(issues(engine.loaded()) == 0);
+    CHECK(width(engine.call("assets.inspect", R"({"asset":"a.glb"})")) == doctest::Approx(scaled));
+}

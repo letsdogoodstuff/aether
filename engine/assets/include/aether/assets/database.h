@@ -119,14 +119,19 @@ public:
     AssetDatabase& operator=(const AssetDatabase&) = delete;
 
     // Queues an import of `path` (relative to the root). The handle is valid at once. The settings
-    // are remembered for reimports. Fails only for an unimportable or outside path.
+    // are kept beside the source in "<path>.import", so they hold after a restart too; a change of
+    // that file counts as a change of the source. Fails for an unimportable or outside path, and for
+    // settings that cannot be saved.
     Result<AssetHandle> request_import(std::string_view path, std::optional<ImportSettings> settings = {});
+    // What an import of `path` would use now: the defaults with what its file says.
+    ImportSettings settings_of(std::string_view path) const;
     // Swaps in finished imports. Call at a tick boundary.
     std::vector<ImportEvent> apply_completed();
     void wait_idle();  // until no import or encode is running; does not apply
     std::size_t pending() const;   // imports not applied yet, including images a scan has yet to request
     std::size_t previews() const;  // published models and images whose textures are still reduced
     std::size_t encoding() const;  // background encodes queued, running or not applied yet
+    std::size_t unfinished() const;  // sources being imported, or whose published textures are not final
     // request_import, wait for the import (not the encode), apply. For tools and tests.
     Result<AssetHandle> import_now(std::string_view path, std::optional<ImportSettings> settings = {});
     // Requests every importable file under the root that is not registered; images that a model

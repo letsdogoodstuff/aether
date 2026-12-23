@@ -286,9 +286,9 @@ struct Engine::Impl {
     std::vector<std::string> incomplete_assets(const World& world) const;
     // Imports, in the background, the files that `world` names and that no command has asked for. So a loaded or
     // recovered scene, and every way of setting a reference, shows its models without anyone importing them.
-    void request_referenced(const World& world);
-    void note_references(const Txn* txn);  // the authored world if it has changed, and the transaction's
-    std::optional<std::uint64_t> referenced_revision;
+    void request_referenced(const scene::EntityRecord& record);  // of a change
+    void note_references();  // of the whole scene, after it has been replaced
+    bool references_unread = true;
     // References that show nothing, or not yet: warnings with code asset_missing or asset_loading, entity and reference.
     Json::Array asset_issues(const World& world) const;
     window::Control* window = nullptr;                              // not ours

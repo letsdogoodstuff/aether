@@ -47,6 +47,8 @@ endif()
 if(TARGET aether_capture)
   assets_test(assets_capture_tests assets/capture_test.cpp)
   target_link_libraries(assets_capture_tests PRIVATE aether_nexus)
+  target_compile_definitions(assets_capture_tests PRIVATE AETHER_EXE="$<TARGET_FILE:aether>")
+  add_dependencies(assets_capture_tests aether)
   set_tests_properties(assets_capture_tests PROPERTIES TIMEOUT 300 LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
 endif()
 

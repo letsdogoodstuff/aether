@@ -17,6 +17,7 @@
 #include "aether/assets/texture.h"
 #include "aether/platform/files.h"
 #include "hash.h"
+#include "source.h"
 
 namespace aether::assets {
 namespace {
@@ -202,6 +203,7 @@ struct Request {
     std::size_t backlog_limit = 0;
     // The key of what is published in final form, if anything: the same content again needs no encode.
     std::string published{};
+    Stamp settings_stamp{};  // of "<path>.import", taken before the settings were read from it
 };
 
 
@@ -224,6 +226,7 @@ Done run_import(const Request& r, JobSystem& jobs) {
     done.sequence = r.sequence;
     // Stamped before reading, so that a change during the import is noticed by the next poll.
     done.stamps[r.path] = stamp_of(r.root / r.path);
+    done.stamps[r.path + std::string(kSettingsSuffix)] = r.settings_stamp;
 
     auto bundle = read_source(r.root, r.path, r.limits, &done.dependencies);
     for (const std::string& dependency : done.dependencies) {
@@ -334,6 +337,7 @@ struct AssetDatabase::Impl {
     struct Source {
         std::string path;
         ImportSettings settings;
+        std::vector<std::string> settings_problems;
         AssetHandle handle{};
         std::uint64_t requested = 0, applied = 0;
         std::shared_ptr<const Model> model;
@@ -525,11 +529,30 @@ struct AssetDatabase::Impl {
         return entries.at(it->second);
     }
 
+    // The model entry's warnings about the settings file, in place of the ones it had.
+    void show_settings_problems(const Source& source) {
+        std::vector<Warning>& warnings = entry_for(source.path).info.warnings;
+        std::erase_if(warnings, [](const Warning& w) { return w.code == "import_settings"; });
+        for (const std::string& problem : source.settings_problems) warnings.push_back({"import_settings", problem});
+    }
+
     void submit(Source& source) {
         source.requested = next_sequence++;
+        // The file beside the source is the one place the settings are kept, so it is read each time.
+        const Stamp settings_stamp = stamp_of(config.root / (source.path + std::string(kSettingsSuffix)));
+        SavedSettings saved = read_import_settings(config.root, source.path, config.settings);
+        source.settings = saved.settings;
+        if (saved.problems != source.settings_problems) {
+            for (const std::string& problem : saved.problems) {
+                report(LogLevel::warn, "import settings", Json(Json::Object{{"source", source.path}, {"problem", problem}}));
+            }
+        }
+        source.settings_problems = std::move(saved.problems);
+        show_settings_problems(source);
         Request request{config.root,   config.cache_dir, source.path,      source.settings,
                         config.limits, source.requested, config.max_cache_bytes,
-                        &backlog,      config.max_uncompressed_bytes, source.final_form ? source.key : std::string()};
+                        &backlog,      config.max_uncompressed_bytes, source.final_form ? source.key : std::string(),
+                        settings_stamp};
         {
             const std::lock_guard lock(mutex);
             ++imports_in_flight;
@@ -592,6 +615,7 @@ struct AssetDatabase::Impl {
         model.info.version += 1;
         model.info.content_hash = done.key;
         model.info.warnings = done.warnings;
+        show_settings_problems(source);
         model.info.dependencies = done.dependencies;
         model.info.triangles = model.info.ray_triangles = model.info.memory_bytes = 0;
         model.info.materials = static_cast<std::uint32_t>(done.model->materials.size());
@@ -693,20 +717,28 @@ Result<AssetHandle> AssetDatabase::request_import(std::string_view path, std::op
         if (auto valid = validate(*settings); !valid) return std::unexpected(std::move(valid.error()));
     }
     const std::string key = relative.generic_string();
+    if (settings) {
+        if (auto saved = write_import_settings(impl_->config.root, key, *settings, impl_->config.settings); !saved) {
+            return std::unexpected(std::move(saved.error()));
+        }
+    }
     auto [it, added] = impl_->sources.try_emplace(key);
     Impl::Source& source = it->second;
     if (added) {
         source.path = key;
-        source.settings = impl_->config.settings;
         Impl::Entry& entry = impl_->entry_for(key);
         entry.source = key;
         entry.info.name = relative.stem().string();
         entry.info.type = is_gltf(relative) ? AssetType::model : AssetType::texture;
         source.handle = entry.info.handle;
     }
-    if (settings) source.settings = *settings;
     impl_->submit(source);
     return source.handle;
+}
+
+ImportSettings AssetDatabase::settings_of(std::string_view path) const {
+    const std::string key = fs::path(path).lexically_normal().generic_string();
+    return read_import_settings(impl_->config.root, key, impl_->config.settings).settings;
 }
 
 std::vector<ImportEvent> AssetDatabase::apply_completed() {
@@ -787,6 +819,13 @@ void AssetDatabase::wait_idle() { impl_->wait_all(); }
 
 std::size_t AssetDatabase::previews() const {
     return static_cast<std::size_t>(std::ranges::count_if(impl_->sources, [](const auto& entry) { return entry.second.preview; }));
+}
+
+std::size_t AssetDatabase::unfinished() const {
+    return static_cast<std::size_t>(std::ranges::count_if(impl_->sources, [](const auto& entry) {
+        const auto& s = entry.second;
+        return s.requested > s.applied || (s.model && !s.final_form);
+    }));
 }
 
 std::size_t AssetDatabase::encoding() const {

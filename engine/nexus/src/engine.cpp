@@ -177,6 +177,7 @@ Result<std::uint64_t> Engine::Impl::commit(std::vector<Delta> deltas, const std:
             for (std::size_t i = 0; i < kComponentTypeCount; ++i) slots[i] = name;
         }
         reply.affected.push_back(d.id);
+        if (d.after) request_referenced(*d.after);
     }
 
     if (forward_changes && sim.state != Simulation::State::stopped) forward(deltas, reply);
@@ -242,7 +243,10 @@ Result<Reply> mutate(Call& call, const std::string& label, const std::string& ki
         return reply;
     }
     if (call.txn) {
-        for (const Delta& d : deltas) reply.affected.push_back(d.id);
+        for (const Delta& d : deltas) {
+            reply.affected.push_back(d.id);
+            if (d.after) engine.request_referenced(*d.after);
+        }
         reply.result.set("txn", call.txn->id);
         return reply;
     }
@@ -410,6 +414,7 @@ void Engine::Impl::replace_world(World world) {
     writers.clear();
     snapshots.clear();
     world_is_recovered = false;
+    references_unread = true;  // a whole new scene: looked through once, then only what changes
 }
 
 namespace {
@@ -546,14 +551,6 @@ void Engine::Impl::drop_recovery_if_clean() {
     capture_due.reset();
     if (captured_revision != 0 || recovery->has_file()) recovery->remove();
     captured_revision = 0;
-}
-
-void Engine::Impl::note_references(const Txn* txn) {
-    if (referenced_revision != revision()) {
-        referenced_revision = revision();
-        request_referenced(authored);
-    }
-    if (txn) request_referenced(txn->overlay);
 }
 
 void Engine::Impl::shutdown() {
@@ -787,7 +784,7 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
               .dry_run = dry_run, .cancel_flag = cancelled, .deadline = Clock::now() + timeout};
     if (auto live = call.checkpoint(); !live) return failure(live.error());
 
-    note_references(txn);
+    note_references();
     Result<Reply> reply = fail(ErrorCode::internal, "no handler");
     try {
         reply = spec->handler(call);
@@ -805,9 +802,7 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
         return failure(reply.error());
     }
 
-    // What the command brought in. A commit or a rollback has closed the transaction.
-    const auto still_open = transactions.find(txn_id);
-    note_references(still_open == transactions.end() ? nullptr : still_open->second.get());
+    note_references();  // a load replaces the whole scene
     later = std::move(reply->later);
     Json out = Json::make_object();
     out.set("id", id).set("ok", true).set("result", std::move(reply->result));
@@ -874,7 +869,7 @@ void Engine::disconnect(std::uint64_t connection) {
 void Engine::advance(Clock::time_point now) {
     Impl& w = *impl_;
     w.recovery_tick(now);
-    w.note_references(nullptr);  // a recovered scene arrives without a command
+    w.note_references();  // a recovered scene arrives without a command
     w.assets_tick(now);
     for (auto& step : std::exchange(w.waiting, {}))
         if (!step(now)) w.waiting.push_back(std::move(step));

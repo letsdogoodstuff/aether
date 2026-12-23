@@ -243,6 +243,125 @@ Result<void> validate(const ImportSettings& s) {
     return {};
 }
 
+namespace {
+
+constexpr std::size_t kMostSettingsBytes = 64 << 10;
+constexpr std::uint64_t kSettingsVersion = 1;
+
+// The file, if there is one, as an object.
+Result<std::optional<Json>> settings_document(const std::filesystem::path& root, const std::string& source) {
+    const std::string name = source + std::string(kSettingsSuffix);
+    // Never through a link that leaves the project.
+    const auto inside = platform::resolve_within(root, name);
+    if (!inside) return fail(ErrorCode::permission_denied, name + " leads outside the project");
+    std::error_code ec;
+    if (!std::filesystem::exists(*inside, ec) && !ec) return std::optional<Json>();
+    auto text = platform::read_file(*inside, kMostSettingsBytes);
+    if (!text) return fail(ErrorCode::invalid_value, name + " cannot be read: " + text.error().front().message);
+    auto parsed = parse_json(*text);
+    if (!parsed || !parsed->as_object()) return fail(ErrorCode::invalid_value, name + " is not a JSON object");
+    return std::optional<Json>(std::move(*parsed));
+}
+
+// False if `name` is no setting. A value of the wrong kind or out of range leaves `settings` alone and sets `bad`.
+bool read_setting(ImportSettings& settings, std::string_view name, const Json& value, bool& bad) {
+    ImportSettings changed = settings;
+    bool usable = false;
+    const auto real = [&](float& field) {
+        if (const auto v = value.as_number()) field = static_cast<float>(*v), usable = true;
+    };
+    const auto whole = [&](std::uint32_t& field) {
+        if (const auto v = value.as_uint(); v && *v <= 0xffffffffu) field = static_cast<std::uint32_t>(*v), usable = true;
+    };
+    if (name == "scale") real(changed.scale);
+    else if (name == "max_lods") whole(changed.max_lods);
+    else if (name == "lod_ratio") real(changed.lod_ratio);
+    else if (name == "lod_max_error") real(changed.lod_max_error);
+    else if (name == "meshlet_max_vertices") whole(changed.meshlet_max_vertices);
+    else if (name == "meshlet_max_triangles") whole(changed.meshlet_max_triangles);
+    else if (name == "meshlet_cone_weight") real(changed.meshlet_cone_weight);
+    else if (name == "ray_proxy_ratio") real(changed.ray_proxy_ratio);
+    else if (name == "ray_proxy_max_error") real(changed.ray_proxy_max_error);
+    else if (name == "max_texture_size") whole(changed.max_texture_size);
+    else if (name == "emissive_nits_per_unit") real(changed.emissive_nits_per_unit);
+    else if (name == "compression") {
+        const std::string text = value.as_string() ? *value.as_string() : std::string();
+        usable = text == "none" || text == "fast" || text == "slow";
+        changed.compression = text == "none" ? TextureCompression::none
+                              : text == "slow" ? TextureCompression::slow
+                                               : TextureCompression::fast;
+    } else {
+        return false;
+    }
+    bad = !usable || !validate(changed);
+    if (!bad) settings = changed;
+    return true;
+}
+
+}  // namespace
+
+SavedSettings read_import_settings(const std::filesystem::path& root, const std::string& source, const ImportSettings& defaults) {
+    SavedSettings out{.settings = defaults};
+    const std::string name = source + std::string(kSettingsSuffix);
+    const auto document = settings_document(root, source);
+    if (!document) {
+        out.problems.push_back(document.error().front().message + "; the default settings are used");
+        return out;
+    }
+    if (!*document) return out;
+    for (const auto& [key, value] : *(*document)->as_object()) {
+        if (key == "version") {
+            const auto version = value.as_uint();
+            if (!version || *version > kSettingsVersion) {
+                out.problems.push_back(name + " is from a newer version of the engine; what is understood is used");
+            }
+            continue;
+        }
+        bool bad = false;
+        if (!read_setting(out.settings, key, value, bad)) out.problems.push_back(name + ": the unknown field '" + key.substr(0, 64) + "' is ignored");
+        else if (bad) out.problems.push_back(name + ": the value of '" + key + "' cannot be used, so the default is");
+    }
+    return out;
+}
+
+Result<void> write_import_settings(const std::filesystem::path& root, const std::string& source, const ImportSettings& settings,
+                                   const ImportSettings& defaults) {
+    auto document = settings_document(root, source);
+    if (!document) {
+        return fail(ErrorCode::invalid_value, document.error().front().message + "; fix or delete it to change the settings");
+    }
+    const Json wanted = to_json(settings), standard = to_json(defaults);
+    Json out = Json::make_object();
+    out.set("version", kSettingsVersion);
+    bool keep = false;  // something a file is needed for
+    if (*document) {
+        for (const auto& [key, value] : *(*document)->as_object()) {
+            if (key == "version") {
+                out.set(key, value);
+                keep = keep || !value.as_uint() || *value.as_uint() > kSettingsVersion;
+            } else if (!wanted.find(key)) {
+                out.set(key, value);
+                keep = true;
+            }
+        }
+    }
+    for (const auto& [key, value] : *wanted.as_object()) {
+        if (value == *standard.find(key)) continue;
+        out.set(key, value);
+        keep = true;
+    }
+    const auto file = platform::resolve_within(root, source + std::string(kSettingsSuffix));
+    if (!file) return std::unexpected(file.error());
+    if (!keep) {
+        std::error_code ec;
+        if (*document) std::filesystem::remove(*file, ec);
+        if (ec) return fail(ErrorCode::internal, "cannot remove " + source + std::string(kSettingsSuffix) + ": " + ec.message());
+        return {};
+    }
+    if (*document && **document == out) return {};  // unchanged: the file keeps its time
+    return platform::write_file_atomic(*file, write_json(out, JsonStyle::pretty) + "\n");
+}
+
 Json to_json(const Warning& w) {
     Json out = Json::make_object();
     out.set("code", w.code);

@@ -101,7 +101,16 @@ Nobody has to import what a scene names: a loaded or recovered scene, and any co
 a reference, imports the referenced files (only those, only inside the project, from the cooked cache where it fits)
 in the background, while the window draws what it has. A reference that shows nothing, or not yet, is a warning
 `asset_missing` or `asset_loading` with entity and reference in captures and videos, and listed by `window.status` and
-`scene.validate`. Import settings other than the defaults are not remembered across restarts.
+`scene.validate`. A session that may edit the scene may
+cause an import by setting a reference; an import reads a file of the project and writes only the cache. Only what a
+command changed is looked at; the whole scene only after it was replaced by a load or a recovery.
+
+Import settings that differ from the default are kept in `<file>.import` beside the source, a small JSON file meant to
+be committed with the project (`{"version": 1, "scale": 2}`). `assets.import` with settings writes it (a setting not
+given keeps its value) and removes it when everything is back to default; it is the one thing an import command writes
+outside the cache. A change of the file on disk is a changed source. Unknown fields and a newer version are kept, what
+is understood is used, and the asset says so (warning `import_settings`, also in `scene.validate` and captures). A file
+that cannot be read at all gives the defaults and that warning, and is never overwritten.
 
 ## GPU upload (`engine/asset_gpu`)
 

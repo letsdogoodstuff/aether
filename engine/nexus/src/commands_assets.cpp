@@ -134,7 +134,7 @@ Result<Reply> asset_import(Call& call) {
     std::optional<assets::ImportSettings> settings;
     const Json *scale = call.args.find("scale"), *nits = call.args.find("emissive_nits_per_unit"), *compression = call.args.find("compression");
     if (scale || nits || compression) {
-        settings.emplace();
+        settings = (*db)->settings_of(*path);  // what is not given stays as it was
         if (scale) settings->scale = static_cast<float>(*scale->as_number());
         if (nits) settings->emissive_nits_per_unit = static_cast<float>(*nits->as_number());
         if (compression) {
@@ -152,6 +152,9 @@ Result<Reply> asset_import(Call& call) {
     const auto info = (*db)->info(*handle);
     Reply reply;
     reply.result.set("id", id_of(*handle)).set("ref", info->ref).set("status", to_string(info->status)).set("importing", true);
+    for (const assets::Warning& w : info->warnings) {
+        if (w.code == "import_settings") reply.warnings.push_back(Json(Json::Object{{"code", w.code}, {"message", w.message}}));
+    }
     return reply;
 }
 
@@ -421,21 +424,30 @@ std::string source_file(std::string_view reference) {
 }
 }  // namespace
 
-void Engine::Impl::request_referenced(const World& world) {
-    for (const std::string& reference : assets::asset_references(world.snapshot())) {
+namespace {
+void request_files(Engine::Impl& engine, const std::vector<std::string>& references) {
+    for (const std::string& reference : references) {
         const std::string path = source_file(reference);
         if (path.empty()) continue;
-        const auto db = database(*this);
+        const auto db = database(engine);
         if (!db) return;
         // A path that leaves the project is refused here; asset_issues says so.
         if (!(*db)->find(path)) (void)(*db)->request_import(path);
     }
+}
+}  // namespace
+
+void Engine::Impl::request_referenced(const scene::EntityRecord& record) { request_files(*this, assets::references_of(record)); }
+
+void Engine::Impl::note_references() {
+    if (std::exchange(references_unread, false)) request_files(*this, assets::asset_references(authored.snapshot()));
 }
 
 Json::Array Engine::Impl::asset_issues(const World& world) const {
     constexpr std::size_t kMost = 100;
     Json::Array out;
     std::size_t more = 0;
+    std::set<std::string> told;  // files whose settings were already mentioned
     for (const auto& record : world.snapshot().records()) {
         for (const std::string& reference : assets::references_of(*record)) {
             const std::string path = source_file(reference);
@@ -464,6 +476,12 @@ Json::Array Engine::Impl::asset_issues(const World& world) const {
                 const auto found = part ? assets->db->info(*part) : std::nullopt;
                 if (!found || found->status == assets::AssetStatus::removed) message = "the file has no such part";
             }
+            if (info && told.insert(path).second) {
+                for (const assets::Warning& w : info->warnings) {
+                    if (w.code != "import_settings" || out.size() >= kMost) continue;
+                    out.push_back(Json(Json::Object{{"code", w.code}, {"reference", path}, {"message", w.message}}));
+                }
+            }
             if (message.empty()) continue;
             if (out.size() == kMost) {
                 ++more;
@@ -479,7 +497,8 @@ Json::Array Engine::Impl::asset_issues(const World& world) const {
 
 std::vector<std::string> Engine::Impl::incomplete_assets(const World& world) const {
     std::set<std::string> found;
-    if (!assets) return {};
+    // Nothing is on its way, so there is no need to walk the scene.
+    if (!assets || assets->db->unfinished() == 0) return {};
     for (const std::string& reference : assets::asset_references(world.snapshot())) {
         std::string_view source = reference;
         if (source.starts_with("asset:")) source.remove_prefix(6);
@@ -520,11 +539,12 @@ void register_asset_commands(Registry& registry) {
 
     registry.add({.name = "assets.import",
                   .doc = "Import a model (.gltf, .glb) or image (.png, .jpg) from the project directory, or import it again "
-                         "with other settings. Returns at once; the work runs in the background. Poll assets.inspect with the id "
+                         "with other settings. Settings that differ from "
+                         "the default are saved beside the file, in <file>.import, to be committed with the project. Returns at once; the work runs in the background. Poll assets.inspect with the id "
                          "until status is ready (or failed, with the errors), then assets.instantiate places a model.",
                   .kind = CommandKind::job,
                   .args = object({{"path", string("File, relative to the project directory", 1024), true},
-                                  {"scale", number("Multiplies the model's size. Default 1", 1e-6, 1e6)},
+                                  {"scale", number("Multiplies the model's size. Default 1; a setting not given keeps its saved value", 1e-6, 1e6)},
                                   {"compression", one_of({"none", "fast", "slow"},
                                                          "Textures: BC7/BC5, made after the import. fast (default) while editing, slow for packaging")},
                                   {"emissive_nits_per_unit", number("Luminance of emissive 1.0, cd/m2. Default 1000; 1 for files that store nits", 0, 1e9)}}),

@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <condition_variable>
+#include <fstream>
 #include <mutex>
 #include <thread>
 
@@ -499,4 +501,93 @@ TEST_CASE("past the uncompressed limit a model is a reduced preview until the en
         again->apply_completed();
         CHECK(again->model(b)->textures[0].mips[0].width == 1024);
     }
+}
+
+namespace {
+float width_of(const Fixture& f, const AssetHandle handle) {
+    const auto info = f.db->info(handle);
+    return info->bounds.max.x - info->bounds.min.x;
+}
+std::size_t settings_warnings(const Fixture& f, const AssetHandle handle) {
+    return static_cast<std::size_t>(std::ranges::count_if(f.db->info(handle)->warnings, [](const Warning& w) { return w.code == "import_settings"; }));
+}
+std::string text_of(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+}  // namespace
+
+TEST_CASE("settings that differ from the default are kept beside the source, across a restart") {
+    Fixture f;
+    f.dir.write("m/car.glb", model_with(4));
+    const auto file = f.dir.path / "m/car.glb.import";
+    AssetHandle car = ok(f.db->import_now("m/car.glb"));
+    CHECK_FALSE(std::filesystem::exists(file));
+    const float width = width_of(f, car);
+
+    ImportSettings settings = f.db->settings_of("m/car.glb");
+    settings.scale = 3;
+    car = ok(f.db->import_now("m/car.glb", settings));
+    CHECK(width_of(f, car) == doctest::Approx(3 * width));
+    CHECK(json(text_of(file)) == json(R"({"version":1,"scale":3.0})"));
+
+    f.reopen();
+    car = ok(f.db->import_now("m/car.glb"));
+    CHECK(width_of(f, car) == doctest::Approx(3 * width));
+    CHECK(f.db->settings_of("m/car.glb").scale == 3);
+
+    // A change of the file on disk is a changed source.
+    f.dir.write("m/car.glb.import", R"({"version":1,"scale":2})");
+    f.reload();
+    CHECK(width_of(f, car) == doctest::Approx(2 * width));
+    std::filesystem::remove(file);
+    f.reload();
+    CHECK(width_of(f, car) == doctest::Approx(width));
+    f.dir.write("m/car.glb.import", R"({"version":1,"scale":2})");
+    f.reload();
+    CHECK(width_of(f, car) == doctest::Approx(2 * width));
+
+    settings.scale = 1;
+    car = ok(f.db->import_now("m/car.glb", settings));
+    CHECK_FALSE(std::filesystem::exists(file));
+    CHECK(width_of(f, car) == doctest::Approx(width));
+    CHECK(f.db->poll_files().empty());
+    CHECK(f.db->poll_files().empty());
+}
+
+TEST_CASE("a settings file that is newer, strange, broken or elsewhere is kept and reported") {
+    Fixture f;
+    f.dir.write("a.glb", model_with(4));
+    const float width = width_of(f, ok(f.db->import_now("a.glb")));
+
+    f.dir.write("a.glb.import", R"({"version":7,"scale":2,"wobble":true,"max_lods":"many"})");
+    AssetHandle a = ok(f.db->import_now("a.glb"));
+    CHECK(width_of(f, a) == doctest::Approx(2 * width));
+    CHECK(settings_warnings(f, a) == 3);
+    ImportSettings settings = f.db->settings_of("a.glb");
+    settings.scale = 1;
+    a = ok(f.db->import_now("a.glb", settings));
+    const Json kept = json(text_of(f.dir.path / "a.glb.import"));
+    CHECK(kept.find("version")->as_number() == 7.0);
+    CHECK(kept.find("wobble") != nullptr);
+    CHECK(kept.find("scale") == nullptr);
+
+    const std::string broken = "{ \"scale\": 2,";
+    f.dir.write("a.glb.import", broken);
+    a = ok(f.db->import_now("a.glb"));
+    CHECK(width_of(f, a) == doctest::Approx(width));
+    CHECK(settings_warnings(f, a) == 1);
+    settings.scale = 5;
+    CHECK_FALSE(f.db->request_import("a.glb", settings).has_value());
+    CHECK(text_of(f.dir.path / "a.glb.import") == broken);
+
+    test::TempDir outside;
+    outside.write("theirs", R"({"scale":2})");
+    std::filesystem::remove(f.dir.path / "a.glb.import");
+    std::filesystem::create_symlink(outside.path / "theirs", f.dir.path / "a.glb.import");
+    a = ok(f.db->import_now("a.glb"));
+    CHECK(width_of(f, a) == doctest::Approx(width));  // not read
+    CHECK(settings_warnings(f, a) == 1);
+    CHECK_FALSE(f.db->request_import("a.glb", settings).has_value());
+    CHECK(text_of(outside.path / "theirs") == R"({"scale":2})");  // nor written
 }
