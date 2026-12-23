@@ -1,0 +1,158 @@
+// The whole realtime GI in scenes whose light is known exactly.
+#include <array>
+#include <cmath>
+
+#include "../reference/scenes.h"
+#include "lab/runner.h"
+
+using namespace test;
+namespace {
+
+struct Stage {
+    SceneData data;
+    RtScene scene;
+    lab::Runner runner;
+    lab::Eye eye;
+
+    Stage(SceneData d, Vec3 from, Vec3 to, GiSettings settings = {}, std::uint32_t width = 320, std::uint32_t height = 192)
+        : data(std::move(d)), scene(make_scene(data)), runner(ok(lab::Runner::create(device(), compiler(), scene, width, height, settings))),
+          eye(lab::look(from, to, 1.2f, static_cast<float>(width) / static_cast<float>(height))) {}
+    void frames(int count, bool cut = false) {
+        for (int i = 0; i < count; ++i) {
+            auto c = ok(device().begin_commands());
+            const RtFrame changes = ok(scene.update(c, data.input()));
+            ok(runner.frame(c, eye, changes, cut && i == 0));
+            runner.gi().copy_stats(c);
+            ok(device().wait(ok(device().submit(std::move(c)))));
+        }
+    }
+    struct Range { double low = 1e30, mean = 0, high = 0; std::size_t low_x = 0, low_y = 0; };
+    Range light() {  // irradiance / pi over the visible surfaces
+        const lab::Image image = ok(runner.read("result")), depth = ok(runner.read("depth"));
+        Range r;
+        double count = 0;
+        for (std::size_t i = 0; i < image.pixels.size(); ++i) {
+            if (depth.pixels[i][0] <= 0) continue;
+            const double v = static_cast<double>(lab::luminance(image.pixels[i]));
+            if (v < r.low) r.low = v, r.low_x = i % image.width, r.low_y = i / image.width;
+            r.mean += v, r.high = std::max(r.high, v);
+            count += 1;
+        }
+        r.mean /= std::max(count, 1.0);
+        return r;
+    }
+};
+RtMaterial matte(float albedo, float nits = 0) { return {.base_color = {albedo, albedo, albedo}, .emissive = {nits, nits, nits}, .roughness = 1, .specular = 0}; }
+
+}  // namespace
+
+TEST_CASE("light in a closed furnace settles at emission / (1 - albedo) and never above") {
+    for (const float albedo : {0.0f, 0.5f, 0.9f}) {
+        SceneData d;
+        d.add(box({-2, 0, -2}, {2, 3, 2}, true), matte(albedo, 100));
+        Stage s(std::move(d), {-1.5f, 1.6f, 1.5f}, {1, 0.8f, -1});
+        const double exact = 100 / (1 - static_cast<double>(albedo));
+        double highest = 0;
+        for (int i = 0; i < 10; ++i) {
+            s.frames(30);
+            highest = std::max(highest, s.light().high);
+        }
+        const auto r = s.light();
+        MESSAGE("albedo ", albedo, ": exact ", exact, ", mean ", r.mean, ", lowest ", r.low, " at ", r.low_x, " ", r.low_y, ", highest ever ", highest);
+        CHECK(r.mean == doctest::Approx(exact).epsilon(0.01));
+        CHECK(r.low > exact * 0.97);
+        CHECK(highest < exact * 1.02);
+    }
+}
+
+TEST_CASE("a white floor under a uniform sky sends out the sky's radiance") {
+    SceneData d;
+    d.add(quad({0, 0, 0}, {50, 0, 0}, {0, 0, -50}), matte(0.8f));
+    d.uniform_sky(1000);
+    Stage s(std::move(d), {0, 2, 0}, {0, 0, -3});
+    s.frames(40);
+    const auto r = s.light();
+    MESSAGE("mean ", r.mean, ", from ", r.low, " at ", r.low_x, " ", r.low_y, " to ", r.high);
+    CHECK(r.mean == doctest::Approx(1000).epsilon(0.01));
+    CHECK(r.low > 950);
+    CHECK(r.high < 1050);
+}
+
+TEST_CASE("light dies out after every source is switched off") {
+    SceneData d;
+    d.add(box({-2, 0, -2}, {2, 3, 2}, true), matte(0.8f, 100));
+    Stage s(std::move(d), {-1.5f, 1.6f, 1.5f}, {1, 0.8f, -1});
+    s.frames(200);
+    const double lit = s.light().mean;
+    s.data.materials[0].emissive = {};
+    int half = 0, tenth = 0, frame = 0;
+    while (frame < 200 && tenth == 0) {
+        s.frames(1);
+        ++frame;
+        const double now = s.light().mean;
+        if (half == 0 && now < lit * 0.5) half = frame;
+        if (now < lit * 0.1) tenth = frame;
+    }
+    MESSAGE("half gone after ", half, " frames, 90% after ", tenth);
+    CHECK(tenth > 0);
+    CHECK(tenth < 60);  // not the goal, which is 15 frames and judged in real scenes: gi_lab --react
+    s.frames(100);
+    CHECK(s.light().high < lit * 0.01);
+}
+
+TEST_CASE("changes that went by without a record are noticed") {
+    std::array<double, 2> left{};
+    for (const bool missed : {false, true}) {
+        SceneData d;
+        d.add(box({-2, 0, -2}, {2, 3, 2}, true), matte(0.5f));
+        d.light({.type = RtLightType::point, .position = {0, 2.5f, 0}, .intensity = 1000});
+        Stage s(std::move(d), {-1.5f, 1.6f, 1.5f}, {1, 0.8f, -1});
+        s.frames(100);
+        const double lit = s.light().mean;
+        s.data.lights[0].intensity = 0;
+        for (int i = 0; missed && i < 2; ++i) {  // the switch happens in the first of these; nothing changes in the second
+            auto c = ok(device().begin_commands());
+            ok(s.scene.update(c, s.data.input()));
+            ok(device().wait(ok(device().submit(std::move(c)))));
+        }
+        s.frames(10);
+        left[missed ? 1 : 0] = s.light().mean / lit;
+    }
+    MESSAGE("light left 10 frames after a switch that was seen: ", left[0], ", that was missed: ", left[1]);
+    CHECK(left[1] < left[0] * 1.1);
+}
+
+TEST_CASE("no light gets through thin walls, although cells of both sides are in use") {
+    // One slab is the floor on both sides, so inside and outside differ neither in height, normal nor mesh.
+    for (const float wall : {0.3f, 0.1f, 0.04f}) {
+        SceneData d;
+        const RtMaterial white = matte(0.8f);
+        d.add(box({-20, -0.2f, -20}, {20, 0, 20}), white);
+        const float in = 1.93f, out = in + wall, top = 2.5f;  // the cells there reach from 1.875 to 2 m
+        d.add(box({-out, 0, -out}, {-in, top, out}), white);
+        d.add(box({in, 0, -out}, {out, top, out}), white);
+        d.add(box({-in, 0, -out}, {in, top, -in}), white);
+        d.add(box({-in, 0, in}, {in, top, out}), white);
+        d.add(box({-out, top, -out}, {out, top + wall, out}), white);
+        d.light({.type = RtLightType::directional, .direction = {0.4f, -0.8f, -0.45f}, .intensity = 100000, .radius = 0.0047f});
+        d.uniform_sky(5000);
+        Stage s(std::move(d), {-1.5f, 1.6f, 1.5f}, {1, 0.2f, -1});
+        const lab::Eye inside = s.eye, outside = lab::look({4, 1.5f, 3.5f}, {2, 0, 0}, 1.2f, 320.0f / 192);
+        // The view alternates between the two sides, so that rays keep touching the floor cells under the walls from both.
+        double bright = 0, worst = 0, mean = 0;
+        for (int i = 0; i < 40; ++i) {
+            s.eye = outside;
+            s.frames(3, true);
+            bright = s.light().mean + 100000 * 0.8 / 3.14159;  // sky and bounces, and the sun itself
+            s.eye = inside;
+            s.frames(3, true);
+            if (i < 20) continue;
+            mean += s.light().mean / 20;
+            worst = std::max(worst, s.light().high);
+        }
+        const auto stats = ok(s.runner.gi().read_stats());
+        MESSAGE("walls of ", wall, " m: mean inside / outside ", mean / bright, ", brightest pixel ever ", worst / bright, "; split cells ", stats.cells_split);
+        CHECK(mean / bright < 1e-3);
+        CHECK(worst / bright < 1e-2);
+    }
+}

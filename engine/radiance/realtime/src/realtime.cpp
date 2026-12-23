@@ -1,0 +1,327 @@
+#include "aether/radiance/realtime.h"
+
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <format>
+#include <map>
+#include <string>
+
+#include "gpu_types.h"
+
+namespace aether::radiance {
+namespace {
+
+using rhi::Use;
+using Buffer = rhi::Owned<rhi::BufferHandle>;
+using Texture = rhi::Owned<rhi::TextureHandle>;
+using Pipeline = rhi::Owned<rhi::PipelineHandle>;
+
+constexpr Use kShared = Use::compute_read | Use::compute_write | Use::indirect_args;
+
+// Points of the R2 sequence choose where in its tile each frame's probe sits.
+std::array<std::uint32_t, 2> probe_offset(std::uint32_t frame) {
+    const std::uint32_t x = 0x80000000u + frame * 3242174889u, y = 0x80000000u + frame * 2447445414u;
+    return {x >> 28, y >> 28};
+}
+
+struct Kernel {
+    const char* file;
+    const char* entry;
+    bool traces = false;
+};
+enum KernelId : std::size_t {
+    place_begin, place, refine_8, refine_4, place_finish, guide, trace, resolve, filter, project, tabulate, manage_begin, manage_scan, manage_divide,
+    manage_choose, manage_finish, light_direct, light_bounce, integrate, temporal, occlusion, view, kernel_count,
+};
+constexpr std::array<Kernel, kernel_count> kKernels{{
+    {"gi_probes_place", "begin"}, {"gi_probes_place", "place"}, {"gi_probes_place", "refine_8"}, {"gi_probes_place", "refine_4"},
+    {"gi_probes_place", "finish"}, {"gi_probes_guide", "guide"}, {"gi_probes_trace", "trace", true}, {"gi_probes_resolve", "resolve"},
+    {"gi_probes_filter", "filter"}, {"gi_probes_filter", "project"}, {"gi_probes_filter", "tabulate"}, {"gi_cache_manage", "begin"}, {"gi_cache_manage", "scan"},
+    {"gi_cache_manage", "divide"}, {"gi_cache_manage", "choose"}, {"gi_cache_manage", "finish"}, {"gi_cache_light", "direct", true},
+    {"gi_cache_light", "bounce", true}, {"gi_integrate", "integrate"}, {"gi_temporal", "accumulate"}, {"gi_occlusion", "occlude"}, {"gi_view", "show"},
+}};
+
+#define F(member) AETHER_HOST_FIELD(gpu::Gi, member)
+Result<void> check_layout(const rhi::ShaderProgram& program) {
+    if (const auto* block = program.binding("gi"))
+        return rhi::check_block(*block, sizeof(gpu::Gi), {F(scene), F(cache), F(view), F(depth), F(normal), F(albedo), F(surface), F(motion), F(waiting), F(chosen),
+            F(probes), F(previous_probes), F(tiles), F(probe_counters), F(rays), F(hits), F(radiance), F(filtered), F(previous_radiance), F(harmonics), F(texel_basis), F(unused),
+            F(gathered), F(gathered_out), F(history), F(history_out), F(trend), F(trend_out), F(old_surface), F(surface_out), F(occlusion), F(occlusion_out), F(result), F(result_out),
+            F(view_out), F(frame), F(reset), F(grid), F(offset), F(previous_offset), F(max_adaptive), F(bounce_rays), F(shown), F(flags), F(scale), F(max_history), F(relit), F(pad)});
+    return {};
+}
+#undef F
+
+}  // namespace
+
+std::string_view to_string(GiImage image) {
+    constexpr std::array<std::string_view, static_cast<std::size_t>(GiImage::count)> names{
+        "none", "result", "gathered", "history_length", "depth", "normal", "albedo", "probe_radiance", "probe_filtered", "probe_distance", "probe_rays",
+        "probe_places", "cache_light", "cache_cells", "cache_updates", "cache_levels", "occlusion"};
+    return names[static_cast<std::size_t>(image)];
+}
+
+struct RealtimeGi::State {
+    rhi::Device* device = nullptr;
+    GiDesc desc;
+    std::array<Pipeline, kernel_count> pipelines;
+    std::array<rhi::Descriptor, kernel_count> tables{};
+    std::map<std::string, Buffer> buffers;
+    std::map<std::string, std::uint64_t> sizes;
+    std::map<std::string, Texture> textures;
+    std::uint32_t frame = 0;
+    std::uint64_t scene_frame = 0;  // of the latest RtFrame
+    bool cleared = false;
+    gpu::Gi block{};
+    const RtScene* scene = nullptr;
+
+    rhi::Descriptor buffer(const std::string& name) const { return *device->buffer_descriptor(buffers.at(name)); }
+    rhi::Descriptor read(const std::string& name) const { return *device->texture_descriptor(textures.at(name)); }
+    rhi::Descriptor write(const std::string& name) const { return *device->storage_descriptor(textures.at(name)); }
+
+    void bind(rhi::CommandList& c, KernelId kernel) {
+        c.bind_pipeline(pipelines[kernel]);
+        block.scene.table = tables[kernel];
+        c.bind_block(0, block);
+    }
+    void bind(rhi::CommandList& c, KernelId kernel, const gpu::Manage& manage) {
+        c.bind_pipeline(pipelines[kernel]);
+        c.bind_block(0, manage);
+    }
+    static void sync(rhi::CommandList& c) { c.barrier(Use::compute_write, kShared); }
+};
+
+RealtimeGi::RealtimeGi(std::unique_ptr<State> state) : state_(std::move(state)) {}
+RealtimeGi::RealtimeGi(RealtimeGi&&) noexcept = default;
+RealtimeGi& RealtimeGi::operator=(RealtimeGi&&) noexcept = default;
+RealtimeGi::~RealtimeGi() = default;
+
+GiSettings& RealtimeGi::settings() { return state_->desc.settings; }
+rhi::TextureHandle RealtimeGi::result() const { return state_->textures.at("result"); }
+
+Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene, const GiDesc& desc) {
+    const auto bad = [](std::string message, std::string path) { return fail(ErrorCode::invalid_value, std::move(message), std::move(path)); };
+    if (desc.width == 0 || desc.height == 0) return bad("the image has no size", "gi.width");
+    if (!desc.load) return bad("no source of shader programs", "gi.load");
+    if (!std::has_single_bit(desc.settings.cache_cells) || desc.settings.cache_cells < 1024 || desc.settings.cache_cells > 1u << 20)
+        return bad("must be a power of two from 1024 to 1048576", "gi.settings.cache_cells");
+    auto s = std::make_unique<State>();
+    s->device = &device;
+    s->desc = desc;
+    s->scene = &scene;
+
+    std::map<std::string, rhi::ShaderProgram, std::less<>> programs;
+    for (std::size_t i = 0; i < kernel_count; ++i) {
+        const Kernel& k = kKernels[i];
+        if (!programs.contains(k.file)) {
+            auto program = desc.load(k.file);
+            if (!program) return std::unexpected(program.error());
+            if (auto checked = check_layout(*program); !checked) return std::unexpected(checked.error());
+            programs.emplace(k.file, std::move(*program));
+        }
+        auto pipeline = device.create_compute_pipeline(programs.find(k.file)->second,
+            {.entry = k.entry, .intersection = k.traces ? scene.intersection() : rhi::IntersectionDesc{}, .label = std::format("{}.{}", k.file, k.entry)});
+        if (!pipeline) return std::unexpected(pipeline.error());
+        s->pipelines[i] = std::move(*pipeline);
+        if (k.traces) {
+            auto table = device.intersection_table(s->pipelines[i]);
+            if (!table) return std::unexpected(table.error());
+            s->tables[i] = *table;
+        }
+    }
+
+    const std::uint32_t across = (desc.width + gpu::kSpacing - 1) / gpu::kSpacing, down = (desc.height + gpu::kSpacing - 1) / gpu::kSpacing;
+    const std::uint64_t cells = desc.settings.cache_cells, tiles = std::uint64_t{across} * down, probes = tiles + desc.settings.max_adaptive_probes;
+    s->block.grid = {across, down};
+    const std::initializer_list<std::pair<const char*, std::uint64_t>> buffers{
+        {"tags", cells * 4}, {"keys", cells * 8}, {"touched", cells * 4}, {"updated", cells * 4}, {"points", cells * 16}, {"light", cells * 8}, {"cells", cells * 48}, {"links", cells * 256},
+        {"counters", gpu::kCacheCounters * 4}, {"waiting", cells * 8}, {"chosen", std::uint64_t{desc.settings.lit_cells} * 4},
+        {"probes_a", probes * 32}, {"probes_b", probes * 32}, {"tiles", tiles * (gpu::kTileSlots + 1) * 4}, {"probe_counters", gpu::kProbeCounters * 4},
+        {"rays", probes * gpu::kRays * 4}, {"hits", probes * gpu::kRays * 16}, {"radiance", probes * gpu::kRays * 8},
+        {"filtered_a", probes * gpu::kRays * 8}, {"filtered_b", probes * gpu::kRays * 8}, {"harmonics", probes * 64}, {"texel_basis", gpu::kRays * 36}};
+    for (const auto& [name, size] : buffers) {
+        auto b = device.create_buffer({.size = size, .category = rhi::MemoryCategory::radiance, .label = std::string("gi ") + name});
+        if (!b) return std::unexpected(b.error());
+        s->buffers.emplace(name, std::move(*b));
+        s->sizes.emplace(name, size);
+    }
+    auto stats = device.create_buffer({.size = (gpu::kCacheCounters + gpu::kProbeCounters) * 4, .memory = rhi::MemoryType::readback, .category = rhi::MemoryCategory::radiance, .label = "gi stats"});
+    if (!stats) return std::unexpected(stats.error());
+    s->buffers.emplace("stats", std::move(*stats));
+
+    using rhi::Format;
+    const std::initializer_list<std::pair<const char*, Format>> textures{{"gathered", Format::rgba16_float}, {"history_a", Format::rgba16_float}, {"history_b", Format::rgba16_float},
+        {"trend_a", Format::rg16_float}, {"trend_b", Format::rg16_float}, {"surface_a", Format::rg32_uint}, {"surface_b", Format::rg32_uint}, {"occlusion", Format::rg16_float}, {"result", Format::rgba16_float}};
+    for (const auto& [name, format] : textures) {
+        auto t = device.create_texture({.format = format, .width = desc.width, .height = desc.height, .usage = rhi::TextureUsage::sampled | rhi::TextureUsage::storage,
+            .category = rhi::MemoryCategory::radiance, .label = std::string("gi ") + name});
+        if (!t) return std::unexpected(t.error());
+        s->textures.emplace(name, std::move(*t));
+    }
+    return RealtimeGi(std::move(s));
+}
+
+Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, const GiInputs& in) {
+    State& s = *state_;
+    const GiSettings& set = s.desc.settings;
+    const auto scene = s.scene->view();
+    if (!scene) return std::unexpected(scene.error());
+    if (changed.number == 0) return fail(ErrorCode::invalid_value, "not the result of RtScene::update", "gi.frame");
+    const bool reset = changed.all_changed || !s.cleared;
+    const bool gap = changed.number > s.scene_frame + 1;  // changes were missed
+    s.scene_frame = changed.number;
+    const bool relit = gap || changed.distant_light_changed || std::ranges::any_of(changed.changes, [](const RtChange& e) { return e.kind == RtChangeKind::light; });
+    ++s.frame;
+    const bool even = s.frame % 2 == 0;
+    const auto now = [&](const char* name) { return std::string(name) + (even ? "_a" : "_b"); };
+    const auto before = [&](const char* name) { return std::string(name) + (even ? "_b" : "_a"); };
+
+    gpu::Gi& g = s.block;
+    g.scene = *scene;
+    g.cache = {s.buffer("tags"), s.buffer("keys"), s.buffer("touched"), s.buffer("updated"), s.buffer("points"), s.buffer("light"), s.buffer("counters"), s.buffer("cells"), s.buffer("links"), {},
+               {in.view.eye.x, in.view.eye.y, in.view.eye.z, set.cell_size}, set.level_distance, set.cache_cells / 8 - 1, s.frame, 0};
+    const auto four = [](Vec3 v, float w) { return gpu::float4{v.x, v.y, v.z, w}; };
+    g.view = {in.view.clip_from_world, in.view.previous_clip_from_world, four(in.view.eye, 0), four(in.view.forward, in.view.near_plane),
+              four(in.view.right, in.view.far_plane), four(in.view.up, 0), {s.desc.width, s.desc.height}, in.view.jitter};
+    for (const auto& [out, texture] : {std::pair{&g.depth, in.surfaces.depth}, {&g.normal, in.surfaces.normal}, {&g.albedo, in.surfaces.albedo},
+                                       {&g.surface, in.surfaces.surface}, {&g.motion, in.surfaces.motion}}) {
+        const auto d = s.device->texture_descriptor(texture);
+        if (!d) return std::unexpected(d.error());
+        *out = *d;
+    }
+    g.waiting = s.buffer("waiting"), g.chosen = s.buffer("chosen");
+    g.probes = s.buffer(now("probes")), g.previous_probes = s.buffer(before("probes"));
+    g.tiles = s.buffer("tiles"), g.probe_counters = s.buffer("probe_counters"), g.rays = s.buffer("rays"), g.hits = s.buffer("hits");
+    g.radiance = s.buffer("radiance"), g.filtered = s.buffer(now("filtered")), g.previous_radiance = s.buffer(before("filtered")), g.harmonics = s.buffer("harmonics"), g.texel_basis = s.buffer("texel_basis");
+    g.gathered = s.read("gathered"), g.gathered_out = s.write("gathered");
+    g.history = s.read(before("history")), g.history_out = s.write(now("history"));
+    g.trend = s.read(before("trend")), g.trend_out = s.write(now("trend"));
+    g.old_surface = s.read(before("surface")), g.surface_out = s.write(now("surface"));
+    g.occlusion = s.read("occlusion"), g.occlusion_out = s.write("occlusion"), g.result = s.read("result"), g.result_out = s.write("result");
+    g.view_out = g.result_out;  // replaced by show()
+    g.frame = s.frame;
+    g.reset = reset || in.cut || gap ? 1 : 0;
+    g.relit = relit ? 1 : 0;
+    g.previous_offset = probe_offset(s.frame - 1), g.offset = probe_offset(s.frame);
+    g.max_adaptive = set.max_adaptive_probes, g.bounce_rays = set.bounce_rays, g.max_history = set.max_history;
+    g.flags = (set.guide_by_light ? 1u : 0u) | (set.filter ? 2u : 0u) | (set.jitter ? 4u : 0u) | (set.occlusion ? 8u : 0u) | (set.temporal ? 16u : 0u);
+
+    const auto texture = [&](const std::string& name) { return s.textures.at(name).get(); };
+    const auto probe_args = s.buffers.at("probe_counters").get(), cache_args = s.buffers.at("counters").get();
+    const std::uint32_t groups_x = (s.desc.width + 7) / 8, groups_y = (s.desc.height + 7) / 8;
+
+    if (reset) {
+        const auto pass = c.pass("gi.clear");
+        c.barrier(kShared, Use::copy_write);
+        for (const char* name : {"tags", "touched", "updated", "light", "counters", "probe_counters", "probes_a", "probes_b"})
+            c.fill_buffer(s.buffers.at(name), 0, s.sizes.at(name), 0);
+        c.barrier(Use::copy_write, kShared);
+        s.bind(c, tabulate);
+        c.dispatch(1);
+        State::sync(c);
+        if (!s.cleared)
+            for (const char* name : {"history_a", "history_b", "trend_a", "trend_b", "surface_a", "surface_b", "gathered", "occlusion", "result"}) c.barrier(texture(name), Use::none, Use::compute_read);
+        s.cleared = true;
+    }
+    {
+        const auto pass = c.pass("gi.place");
+        s.bind(c, place_begin);
+        c.dispatch(1);
+        s.bind(c, place);
+        c.dispatch((g.grid[0] + 7) / 8, (g.grid[1] + 7) / 8);
+        State::sync(c);
+        s.bind(c, refine_8);
+        c.dispatch((s.desc.width / 8 + 7) / 8, (s.desc.height / 8 + 7) / 8);
+        State::sync(c);
+        s.bind(c, refine_4);
+        c.dispatch((s.desc.width / 4 + 7) / 8, (s.desc.height / 4 + 7) / 8);
+        State::sync(c);
+        s.bind(c, place_finish);
+        c.dispatch(1);
+        State::sync(c);
+    }
+    const auto per_probe = [&](const char* name, KernelId kernel) {
+        const auto pass = c.pass(name);
+        s.bind(c, kernel);
+        c.dispatch_indirect(probe_args, gpu::kProbeArgs);
+        State::sync(c);
+    };
+    per_probe("gi.guide", guide);
+    per_probe("gi.trace", trace);
+    {
+        const auto pass = c.pass("gi.cache.manage");
+        const gpu::Manage m{g.cache, g.waiting, g.chosen, set.lit_cells, set.keep_frames, set.active_frames, 0};
+        s.bind(c, manage_begin, m);
+        c.dispatch(1);
+        State::sync(c);
+        s.bind(c, manage_scan, m);
+        c.dispatch(set.cache_cells / 64);
+        State::sync(c);
+        s.bind(c, manage_divide, m);
+        c.dispatch(1);
+        State::sync(c);
+        s.bind(c, manage_choose, m);
+        c.dispatch_indirect(cache_args, gpu::kListArgs);
+        State::sync(c);
+        s.bind(c, manage_finish, m);
+        c.dispatch(1);
+        State::sync(c);
+    }
+    for (const auto& [name, kernel] : {std::pair{"gi.cache.direct", light_direct}, {"gi.cache.bounce", light_bounce}}) {
+        const auto pass = c.pass(name);
+        s.bind(c, kernel);
+        c.dispatch_indirect(cache_args, gpu::kLightArgs);
+        State::sync(c);
+    }
+    per_probe("gi.resolve", resolve);
+    per_probe("gi.filter", filter);
+    {
+        const auto pass = c.pass("gi.project");
+        s.bind(c, project);
+        c.dispatch((g.grid[0] * g.grid[1] + set.max_adaptive_probes + 63) / 64);
+        State::sync(c);
+    }
+    const auto full = [&](const char* name, KernelId kernel, std::initializer_list<std::string> outputs) {
+        const auto pass = c.pass(name);
+        for (const std::string& t : outputs) c.barrier(texture(t), Use::compute_read, Use::compute_write);
+        s.bind(c, kernel);
+        c.dispatch(groups_x, groups_y);
+        for (const std::string& t : outputs) c.barrier(texture(t), Use::compute_write, Use::compute_read);
+    };
+    full("gi.integrate", integrate, {"gathered"});
+    full("gi.temporal", temporal, {now("history"), now("trend"), now("surface")});
+    g.history = s.read(now("history"));
+    full("gi.occlusion", occlusion, {"occlusion", "result"});
+    return {};
+}
+
+Result<void> RealtimeGi::show(rhi::CommandList& c, GiImage image, float scale, rhi::TextureHandle target) {
+    State& s = *state_;
+    const auto out = s.device->storage_descriptor(target);
+    if (!out) return std::unexpected(out.error());
+    s.block.view_out = *out;
+    s.block.shown = static_cast<std::uint32_t>(image);
+    s.block.scale = scale;
+    const auto pass = c.pass("gi.view");
+    s.bind(c, view);
+    c.dispatch((s.desc.width + 7) / 8, (s.desc.height + 7) / 8);
+    return {};
+}
+
+void RealtimeGi::copy_stats(rhi::CommandList& c) {
+    State& s = *state_;
+    c.barrier(Use::compute_write, Use::copy_read);
+    c.copy_buffer(s.buffers.at("counters"), 0, s.buffers.at("stats"), 0, gpu::kCacheCounters * 4);
+    c.copy_buffer(s.buffers.at("probe_counters"), 0, s.buffers.at("stats"), gpu::kCacheCounters * 4, gpu::kProbeCounters * 4);
+}
+Result<GiStats> RealtimeGi::read_stats() const {
+    const auto bytes = state_->device->map(state_->buffers.at("stats"));
+    if (!bytes) return std::unexpected(bytes.error());
+    std::array<std::uint32_t, gpu::kCacheCounters + gpu::kProbeCounters> v{};
+    std::memcpy(v.data(), bytes->data(), sizeof v);
+    const auto* p = v.data() + gpu::kCacheCounters;
+    return GiStats{.probes = p[8], .adaptive_wanted = p[1] + p[2], .cells = v[1], .cells_waiting = v[2], .cells_lit = v[3], .cells_split = v[5], .cells_evicted = v[4], .cells_refused = v[0], .rays_unlit = p[12]};
+}
+
+}  // namespace aether::radiance

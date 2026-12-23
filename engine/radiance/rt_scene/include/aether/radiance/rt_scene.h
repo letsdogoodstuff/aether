@@ -1,0 +1,201 @@
+#pragma once
+
+// The scene as rays see it: acceleration structures, and tables that turn a hit into a surface and a material.
+// Shaders use it through shaders/radiance/rt_scene/rt_scene.slang.
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "aether/core/math.h"
+#include "aether/rhi/device.h"
+
+namespace aether::radiance {
+
+// ---- Input. Plain structures over the caller's memory, which is only read during RtScene::update. `id` is the caller's
+// own stable number for a thing, unique among things of its kind; 0 means none.
+
+// A range of a mesh's triangles that shares one material.
+struct RtGeometry {
+    std::uint32_t first_index = 0;
+    std::uint32_t index_count = 0;
+};
+// Object space, counter-clockwise seen from the front.
+struct RtMesh {
+    std::uint64_t id = 0;
+    std::uint64_t version = 0;  // raise it when anything but the pose changes: a new BLAS is built
+    std::uint64_t pose = 0;     // raise it when only positions and normals change (`deforming` meshes): the BLAS is refitted
+    bool deforming = false;
+    std::span<const Vec3> positions{};
+    std::span<const Vec3> normals{};                 // one per position
+    std::span<const std::array<float, 2>> uvs{};     // one per position, or empty
+    std::span<const std::uint32_t> indices{};
+    std::span<const RtGeometry> geometries{};        // empty: one that covers all indices
+};
+
+struct RtMip {
+    std::uint32_t width = 0, height = 0;
+    std::span<const std::byte> texels{};  // tightly packed rows, top to bottom
+};
+struct RtTexture {
+    std::uint64_t id = 0;
+    std::uint64_t version = 0;       // raise it when the content changes
+    rhi::TextureHandle handle{};     // shared with the renderer: must stay alive and readable by compute. Or else:
+    rhi::Format format = rhi::Format::rgba8_unorm;
+    std::vector<RtMip> mips{};       // uploaded into a texture of our own
+    rhi::AddressMode address = rhi::AddressMode::repeat;
+};
+
+// The constant-cost hit material. Every value is the factor times its texture.
+struct RtMaterial {
+    std::uint64_t id = 0;
+    Vec3 base_color{0.8f, 0.8f, 0.8f};
+    float opacity = 1;       // below 1 without a cutoff, that share of the rays is stopped
+    Vec3 emissive{};         // nits, from both sides
+    float roughness = 0.5f;  // perceptual
+    float metallic = 0;
+    float specular = 1;      // scales the dielectric reflection; 0 is a Lambert surface
+    float alpha_cutoff = -1;  // 0 or more: opaque where opacity reaches it, else absent
+    std::uint64_t base_color_texture = 0;  // RGB, A opacity
+    std::uint64_t surface_texture = 0;     // G roughness, B metallic (glTF)
+    std::uint64_t emissive_texture = 0;    // RGB
+    float emissive_texture_mean = 1;       // mean luminance of that texture, 0 to 1; only steers sampling
+    std::array<float, 6> uv_transform{1, 0, 0, 0, 1, 0};  // two rows: u' = [0] u + [1] v + [2]
+    friend bool operator==(const RtMaterial&, const RtMaterial&) = default;
+};
+
+struct RtInstance {
+    std::uint64_t id = 0;
+    std::uint64_t mesh = 0;
+    std::span<const std::uint64_t> materials{};  // one per geometry of the mesh, or one for all
+    Mat4 transform{};                            // object to world
+    bool cast_shadows = true;
+};
+
+enum class RtLightType : std::uint32_t { directional, point, spot, rect };
+struct RtLight {  // the same units and meaning as render::RenderLight
+    std::uint64_t id = 0;
+    RtLightType type{};
+    bool cast_shadows = true;
+    bool two_sided = false;
+    bool camera_visible = false;  // the light itself seen by primary rays
+    Vec3 position{};
+    Vec3 direction{0, 0, -1};     // the way it shines, unit length
+    Vec3 right{1, 0, 0}, up{0, 1, 0};
+    Vec3 color{1, 1, 1};
+    float intensity = 0;          // lux, candela (point, spot) or nits (rect)
+    float range = 0;              // light fades out before this distance; 0: never
+    float radius = 0;             // metres; directional: half the angular diameter in radians
+    float cos_inner = 1, cos_outer = 0;
+    float half_width = 0, half_height = 0;
+    friend bool operator==(const RtLight&, const RtLight&) = default;
+};
+
+struct RtSky {
+    enum class Kind : std::uint32_t { none, uniform, panorama };
+    Kind kind = Kind::none;
+    Vec3 radiance{1, 1, 1};  // nits of a uniform sky, or the factor for the panorama
+    // Longitude and latitude, row 0 at the zenith: u = 0.5 + atan2(x, -z) / 2 pi, v = acos(y) / pi. Linear RGB, A unused.
+    std::uint64_t version = 0;  // raise it when the texels change
+    std::uint32_t width = 0, height = 0;
+    std::span<const std::array<float, 4>> texels{};
+};
+
+// Everything that exists this frame. What is no longer listed is removed.
+struct RtSceneInput {
+    std::span<const RtMesh> meshes{};
+    std::span<const RtTexture> textures{};
+    std::span<const RtMaterial> materials{};
+    std::span<const RtInstance> instances{};
+    std::span<const RtLight> lights{};
+    RtSky sky{};
+    bool reset_history = false;  // camera cut or teleport: previous transforms equal the current ones, all_changed is set
+};
+
+// ---- Output
+
+// Where light may have changed since the previous update, as traced: a mesh still waiting for its BLAS reports `added` when
+// it can first be hit.
+enum class RtChangeKind : std::uint32_t { added, removed, moved, deformed, material, light };
+struct RtChange {
+    RtChangeKind kind{};
+    std::uint32_t slot = 0;    // of the instance, or index of the light
+    std::uint64_t id = 0;      // the caller's
+    Vec3 min{}, max{};         // world space, covering before and after. A light: its range, or its position if endless
+};
+
+struct RtStats {
+    std::uint32_t instances = 0, meshes = 0, materials = 0, textures = 0, lights = 0, emissive_triangles = 0;
+    std::uint32_t built = 0, refitted = 0, compacted = 0;  // BLASes, in this update
+    std::uint64_t triangles_built = 0, triangles_refitted = 0;
+    std::uint32_t waiting_meshes = 0;     // builds that did not fit the budget; their instances are missing or show the old mesh
+    std::uint32_t waiting_poses = 0;      // refits that did not fit; they show an earlier pose
+    std::uint64_t unique_triangles = 0;   // in resident BLASes
+    std::uint64_t instanced_triangles = 0;
+};
+
+struct RtFrame {
+    std::uint64_t number = 0;                    // counts updates, from 1
+    std::span<const RtChange> changes{};         // valid until the next update. Empty if all_changed
+    bool all_changed = false;                    // caches must start over
+    bool distant_light_changed = false;          // sky or a directional light
+    RtStats stats{};
+};
+
+// What a shader block holds: `RtScene` of rt_scene.slang, field for field. Changes with every update.
+struct RtSceneView {
+    rhi::Descriptor tlas, table;
+    rhi::Descriptor instances, geometries, materials, lights, emissive, changes;
+    rhi::Descriptor sky, sky_sampler, sky_table;
+    rhi::Descriptor reserved;
+    std::array<float, 4> sky_radiance{};  // w: mean luminance times 4 pi of the panorama, before the factor
+    std::uint32_t sky_kind = 0, sky_width = 0, sky_height = 0, frame = 0;
+    std::uint32_t instance_slots = 0, light_count = 0, emissive_count = 0, change_count = 0;
+    float emissive_power = 0;             // sum of area times mean luminance over the emissive list
+    std::uint32_t flags = 0;              // 1: all_changed, 2: distant_light_changed, 4: some geometry needs alpha tests
+    std::array<std::uint32_t, 2> pad{};
+};
+
+struct RtSceneDesc {
+    // Triangles that may be built per update; a refitted triangle counts as a quarter. One mesh larger than this is built
+    // alone. The M4 builds about 50 million per second.
+    std::uint32_t build_triangles_per_frame = 250'000;
+    bool compact = true;
+};
+
+// Ray masks. All rays but shadow rays use `visible`.
+inline constexpr std::uint8_t kRtMaskShadow = 1, kRtMaskVisible = 2;
+
+// Owns the acceleration structures and tables of one scene. Single-threaded; its Device must outlive it.
+class RtScene {
+public:
+    static Result<RtScene> create(rhi::Device& device, const RtSceneDesc& desc = {});
+    RtScene(RtScene&&) noexcept;
+    RtScene& operator=(RtScene&&) noexcept;
+    ~RtScene();
+
+    // Compares `input` with the last update and records what differs: uploads, BLAS builds within the budget, and the TLAS.
+    // Everything recorded later in `commands`, or submitted later to the same queue, may trace the new scene without a
+    // barrier. Call it once per frame and submit every list it was given, in order. Invalid input is an error that
+    // changes nothing.
+    Result<RtFrame> update(rhi::CommandList& commands, const RtSceneInput& input);
+
+    // For every pipeline that traces with rt_closest or rt_any. Stays valid for the life of the scene.
+    rhi::IntersectionDesc intersection() const;
+    // For blocks of pipelines created with intersection(). Without a pipeline, only the rt_*_opaque functions may be used.
+    Result<RtSceneView> view(rhi::PipelineHandle pipeline = {}) const;
+
+    // The number that shaders see for an instance (RtHit.instance). It stays the same while the instance exists, and is not
+    // given to another one for at least 64 updates after it is gone. ~0u if the instance is unknown.
+    std::uint32_t slot(std::uint64_t instance_id) const;
+
+private:
+    struct State;
+    explicit RtScene(std::unique_ptr<State> state);
+    std::unique_ptr<State> state_;
+};
+
+}  // namespace aether::radiance

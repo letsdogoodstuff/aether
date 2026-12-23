@@ -1,0 +1,224 @@
+// The irradiance cache's table: insertion under contention, eviction, waiting times, split cells.
+#include <cmath>
+#include <map>
+#include <random>
+#include <set>
+
+#include "gi_gpu.h"
+
+using namespace test;
+namespace {
+
+struct Point { float4 position, normal; };
+using uint4 = std::array<std::uint32_t, 4>;
+constexpr std::uint32_t kNoCell = ~0u, kValid = 1, kSplit = 2;
+enum Counter : std::size_t { full, cells, waiting, chosen, evicted, split };
+
+struct CacheBlock {
+    rhi::Descriptor tags, keys, touched, updated, points, light, counters, history, links;
+    std::array<std::uint32_t, 2> unused{};
+    float4 eye;
+    float level_distance;
+    std::uint32_t bucket_mask, frame, pad = 0;
+};
+static_assert(sizeof(CacheBlock) == 112);
+
+class Table {
+public:
+    explicit Table(std::uint32_t buckets, std::uint32_t budget = 1024) : cells_(buckets * 8), budget_(budget) {
+        const auto make = [&](std::uint64_t stride, const char* label) { return readback(cells_ * stride, label); };
+        tags = make(4, "tags"), keys = make(8, "keys"), touched = make(4, "touched"), updated = make(4, "updated");
+        points = make(16, "points"), light = make(8, "light"), waiting_list = make(8, "waiting"), chosen_list = make(4, "chosen");
+        counters = readback(80 * 4, "counters");
+    }
+    // Runs one kernel of the test program over the points.
+    std::vector<uint4> over(const std::string& entry, const std::vector<Point>& list, bool probe = true, std::uint32_t mark = kValid) {
+        const Buffer in = upload(list), out = readback(list.size() * sizeof(uint4));
+        const CacheBlock head = block();
+        struct Tail { rhi::Descriptor points, result, chosen; std::uint32_t count, probe, mark, pad; } tail{
+            ok(device().buffer_descriptor(in)), ok(device().buffer_descriptor(out)), ok(device().buffer_descriptor(chosen_list)),
+            static_cast<std::uint32_t>(list.size()), probe, mark, 0};
+        run_block(test_, entry, head, tail, [&](rhi::CommandList& c) { c.dispatch((static_cast<std::uint32_t>(list.size()) + 63) / 64); });
+        const auto r = mapped<uint4>(out);
+        return {r.begin(), r.end()};
+    }
+    void manage() {
+        const CacheBlock head = block();
+        struct Tail { rhi::Descriptor waiting, chosen; std::uint32_t budget, keep, active, pad; } tail{
+            ok(device().buffer_descriptor(waiting_list)), ok(device().buffer_descriptor(chosen_list)), budget_, keep_frames, active_frames, 0};
+        const auto step = [&](const char* entry, auto dispatch) { run_block(manage_, entry, head, tail, dispatch); };
+        step("begin", [](rhi::CommandList& c) { c.dispatch(1); });
+        step("scan", [&](rhi::CommandList& c) { c.dispatch(cells_ / 64); });
+        step("divide", [](rhi::CommandList& c) { c.dispatch(1); });
+        step("choose", [&](rhi::CommandList& c) { c.dispatch_indirect(counters, 8 * 4); });
+        step("finish", [](rhi::CommandList& c) { c.dispatch(1); });
+    }
+    std::uint32_t count(Counter c) const { return mapped<std::uint32_t>(counters)[c]; }
+
+    Buffer tags, keys, touched, updated, points, light, waiting_list, chosen_list, counters;
+    std::uint32_t frame = 1, keep_frames = 20, active_frames = 8;
+
+private:
+    CacheBlock block() const {
+        const auto d = [](const Buffer& b) { return ok(device().buffer_descriptor(b)); };
+        return {d(tags), d(keys), d(touched), d(updated), d(points), d(light), d(counters), d(counters), d(counters), {}, {0, 0, 0, 0.125f}, 8, cells_ / 8 - 1, frame};
+    }
+    template <class Head, class Tail, class F>
+    static void run_block(const rhi::ShaderProgram& program, const std::string& entry, const Head& head, const Tail& tail, F dispatch) {
+        static std::map<std::string, Pipeline> pipelines;
+        auto& p = pipelines[program.name + entry];
+        if (!p) p = compute_pipeline(program, entry);
+        std::vector<std::byte> bytes((sizeof(Head) + sizeof(Tail) + 15) / 16 * 16);  // a block with a float4 is padded to 16
+        std::memcpy(bytes.data(), &head, sizeof head);
+        std::memcpy(bytes.data() + sizeof head, &tail, sizeof tail);
+        const std::uint32_t expected = program.binding("params")->size;
+        REQUIRE(expected == bytes.size());
+        run([&](rhi::CommandList& c) {
+            c.bind_pipeline(p);
+            c.bind_block(0, bytes);
+            dispatch(c);
+        });
+    }
+    std::uint32_t cells_, budget_;
+    rhi::ShaderProgram test_ = compile_gi(shader_path("cache.slang")), manage_ = compile_gi(gi_shader_dir() / "gi_cache_manage.slang");
+};
+
+std::vector<Point> floor_points(std::uint32_t count, float extent, unsigned seed = 1) {
+    std::mt19937 random(seed);
+    std::uniform_real_distribution<float> at(-extent, extent);
+    std::vector<Point> out(count);
+    for (Point& p : out) p = {{at(random), 0, at(random), 0}, {0, 1, 0, 0}};
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("every cell is inserted once, however many threads touch it") {
+    Table table(4096);
+    // 65536 points on a floor of 64 x 64 cells: about 16 threads race for each.
+    const auto points = floor_points(1 << 16, 4);
+    const auto first = table.over("touch", points);
+    std::map<std::array<std::uint32_t, 2>, std::set<std::uint32_t>> cells_of_key;
+    for (const uint4& r : first) {
+        REQUIRE(r[0] != kNoCell);
+        cells_of_key[{r[1], r[2]}].insert(r[0]);
+    }
+    CHECK(cells_of_key.size() == 64 * 64);
+    for (const auto& [key, cells] : cells_of_key) CHECK(cells.size() == 1);
+    std::uint32_t used = 0;
+    for (const std::uint32_t tag : mapped<std::uint32_t>(table.tags)) used += tag != 0;
+    CHECK(used == cells_of_key.size());
+    CHECK(table.count(full) == 0);
+    // Later lookups find the same cells, not lit yet, with a stored sample inside the cell.
+    const auto again = table.over("look", points);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        CHECK(again[i][0] == first[i][0]);
+        CHECK(again[i][1] == 0);
+        CHECK(std::bit_cast<float>(again[i][2]) < 0.125f * 1.5f);
+        CHECK(again[i][3] == 3);
+    }
+}
+
+TEST_CASE("sides and distances use different cells") {
+    Table table(256);
+    const auto r = table.over("touch", {{{1, 1, 1, 0}, {0, 1, 0, 0}}, {{1, 1, 1, 0}, {0, -1, 0, 0}}, {{1, 1, 1, 0}, {1, 0, 0, 0}}, {{1, 1, 1, 0}, {0, 0.9f, 0.43589f, 0}},
+                                        {{20, 0, 0, 0}, {0, 1, 0, 0}}, {{20.4f, 0, 0.4f, 0}, {0, 1, 0, 0}}, {{-1, 1, 1, 0}, {0, 1, 0, 0}}});
+    CHECK(r[0][0] != r[1][0]);
+    CHECK(r[0][0] != r[2][0]);
+    CHECK(r[0][0] == r[3][0]);  // nearly the same direction
+    CHECK(r[4][0] == r[5][0]);  // 20 m away the cells are 0.5 m wide
+    CHECK(r[0][0] != r[6][0]);
+}
+
+TEST_CASE("a full table refuses insertions, counts them and stays intact") {
+    Table table(16);  // 128 cells
+    const auto points = floor_points(4096, 4);
+    const auto r = table.over("touch", points);
+    std::set<std::uint32_t> cells;
+    std::uint32_t refused = 0;
+    for (const uint4& v : r) v[0] == kNoCell ? void(++refused) : void(cells.insert(v[0]));
+    CHECK(cells.size() == 128);
+    CHECK(refused > 0);
+    CHECK(table.count(full) == refused);
+    const auto again = table.over("look", points);
+    for (std::size_t i = 0; i < points.size(); ++i) CHECK((again[i][0] == r[i][0]));
+}
+
+TEST_CASE("unused cells are evicted and their room is used again") {
+    Table table(256);
+    const auto keep = floor_points(500, 1, 1), drop = floor_points(500, 1, 2);
+    std::vector<Point> away = drop;
+    for (Point& p : away) p.position[1] = 1;  // on another floor
+    table.over("touch", keep);
+    table.over("touch", away);
+    table.manage();
+    const std::uint32_t both = table.count(cells);
+    for (table.frame = 2; table.frame <= 1 + table.keep_frames; ++table.frame) {
+        table.over("touch", keep);
+        table.manage();
+        CHECK(table.count(evicted) == 0);
+    }
+    table.over("touch", keep);
+    table.manage();
+    CHECK(table.count(evicted) > 0);
+    CHECK(table.count(cells) == both - table.count(evicted));
+    for (const uint4& r : table.over("look", away)) CHECK(r[0] == kNoCell);
+    for (const uint4& r : table.over("look", keep)) CHECK(r[0] != kNoCell);
+    for (const uint4& r : table.over("touch", away)) CHECK(r[0] != kNoCell);
+}
+
+TEST_CASE("the budget is never exceeded and nobody waits longer than necessary") {
+    constexpr std::uint32_t budget = 1024;
+    Table table(4096, budget);
+    const auto seen = floor_points(1 << 15, 2.5f);  // 40 x 40 cells
+    auto behind = floor_points(1 << 15, 2.5f, 9);
+    for (Point& p : behind) p.position[1] = 3;
+    std::map<std::uint32_t, std::uint32_t> last;  // cell -> frame of its update
+    std::uint32_t longest_seen = 0, longest_behind = 0;
+    std::set<std::uint32_t> behind_cells;
+    for (table.frame = 1; table.frame <= 24; ++table.frame) {
+        table.over("touch", seen, true);
+        for (const uint4& r : table.over("touch", behind, false)) behind_cells.insert(r[0]);
+        table.manage();
+        CHECK(table.count(waiting) == 3200);
+        CHECK(table.count(chosen) <= budget);
+        CHECK(table.count(chosen) > budget * 9 / 10);
+        const auto list = mapped<std::uint32_t>(table.chosen_list);
+        std::set<std::uint32_t> unique(list.begin(), list.begin() + table.count(chosen));
+        CHECK(unique.size() == table.count(chosen));
+        for (const std::uint32_t cell : unique) {
+            if (last.contains(cell)) {
+                std::uint32_t& longest = behind_cells.contains(cell) ? longest_behind : longest_seen;
+                longest = std::max(longest, table.frame - last[cell]);
+            }
+            last[cell] = table.frame;
+        }
+        table.over("lit", seen);
+        if (table.frame == 4) CHECK(last.size() == 3200);  // new cells first: all lit after 3200 / 1024 frames
+    }
+    MESSAGE("longest wait: ", longest_seen, " frames if seen by probes, ", longest_behind, " if not");
+    // Seen cells get two thirds of the budget, so their fair wait is 1600 / 683 = 2.3 frames, and 4.7 for the others. Chance
+    // decides among cells that waited equally long, and cell numbers depend on which thread inserted first: allow twice that.
+    CHECK(longest_seen <= 5);
+    CHECK(longest_behind <= 10);
+    for (const uint4& r : table.over("look", seen)) CHECK(r[1] == 1);
+}
+
+TEST_CASE("points in a split cell use smaller cells") {
+    Table table(256);
+    const std::vector<Point> points{{{0.02f, 0, 0.02f, 0}, {0, 1, 0, 0}}, {{0.1f, 0, 0.02f, 0}, {0, 1, 0, 0}}};
+    auto r = table.over("touch", points);
+    CHECK(r[0][0] == r[1][0]);
+    table.manage();
+    table.over("lit", points, true, kValid | kSplit);
+    ++table.frame;
+    const auto smaller = table.over("touch", points);
+    CHECK(smaller[0][0] != r[0][0]);
+    CHECK(smaller[0][0] != smaller[1][0]);
+    r = table.over("look", points);
+    CHECK(r[0][3] == 2);
+    CHECK(r[0][1] == 0);  // the light of the large cell is not used
+    table.manage();
+    CHECK(table.count(split) == 1);
+    CHECK(table.count(chosen) == 2);
+}

@@ -1,0 +1,62 @@
+#pragma once
+
+// The layout of shaders/radiance/realtime/gi.slang and gi_cache.slang. create() compares it with the shaders' reflection.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+#include "aether/core/math.h"
+#include "aether/radiance/rt_scene.h"
+
+namespace aether::radiance::gpu {
+
+using float2 = std::array<float, 2>;
+using float4 = std::array<float, 4>;
+using uint2 = std::array<std::uint32_t, 2>;
+
+struct Cache {
+    rhi::Descriptor tags, keys, touched, updated, points, light, counters, history, links;
+    uint2 unused{};
+    float4 eye{};
+    float level_distance = 0;
+    std::uint32_t bucket_mask = 0, frame = 0, pad = 0;
+};
+static_assert(sizeof(Cache) == 112);
+
+struct View {
+    Mat4 clip_from_world, previous_clip_from_world;
+    float4 eye{}, forward{}, right{}, up{};
+    uint2 size{};
+    float2 jitter{};
+};
+static_assert(sizeof(View) == 208);
+
+struct Gi {
+    RtSceneView scene;
+    Cache cache;
+    View view;
+    rhi::Descriptor depth, normal, albedo, surface, motion;
+    rhi::Descriptor waiting, chosen;
+    rhi::Descriptor probes, previous_probes, tiles, probe_counters, rays, hits, radiance, filtered, previous_radiance, harmonics, texel_basis;
+    uint2 unused{};
+    rhi::Descriptor gathered, gathered_out, history, history_out, trend, trend_out, old_surface, surface_out, occlusion, occlusion_out, result, result_out, view_out;
+    std::uint32_t frame = 0, reset = 0;
+    uint2 grid{}, offset{}, previous_offset{};
+    std::uint32_t max_adaptive = 0, bounce_rays = 0, shown = 0, flags = 0;
+    float scale = 1, max_history = 0;
+    std::uint32_t relit = 0, pad = 0;
+};
+
+struct Manage {
+    Cache cache;
+    rhi::Descriptor waiting, chosen;
+    std::uint32_t budget = 0, keep_frames = 0, active_frames = 0, pad = 0;
+};
+static_assert(sizeof(Manage) == 144);
+
+constexpr std::uint32_t kSpacing = 16, kRays = 64, kTileSlots = 16;
+constexpr std::uint32_t kCacheCounters = 80, kListArgs = 8 * 4, kLightArgs = 12 * 4;
+constexpr std::uint32_t kProbeCounters = 16, kProbeArgs = 8 * 4;
+
+}  // namespace aether::radiance::gpu

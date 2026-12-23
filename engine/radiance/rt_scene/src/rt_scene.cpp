@@ -1,0 +1,982 @@
+#include "aether/radiance/rt_scene.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <deque>
+#include <format>
+#include <numbers>
+#include <optional>
+#include <unordered_map>
+
+#include "alias_table.h"
+#include "gpu.h"
+
+namespace aether::radiance {
+namespace {
+
+using rhi::Use;
+using Buffer = rhi::Owned<rhi::BufferHandle>;
+using Texture = rhi::Owned<rhi::TextureHandle>;
+using Accel = rhi::Owned<rhi::AccelHandle>;
+
+constexpr std::uint32_t kNone = ~0u;
+constexpr std::uint64_t kSlotRest = 64;           // updates before a freed slot is used again
+constexpr std::size_t kMaxChanges = 4096;         // beyond this, everything counts as changed
+constexpr std::uint32_t kMaxSlots = 1u << 24;     // TlasInstance::id
+constexpr std::uint32_t kInUse = 1;
+constexpr std::uint32_t kHasBaseColor = 1, kHasSurface = 2, kHasEmissive = 4, kOpaque = 8;
+
+Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+float length(Vec3 a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
+float luminance(Vec3 c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
+gpu::float4 four(Vec3 v, float w = 0) { return {v.x, v.y, v.z, w}; }
+bool finite(Vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+std::array<gpu::float4, 3> rows(const Mat4& m) {
+    std::array<gpu::float4, 3> r{};
+    for (std::size_t i = 0; i < 3; ++i) r[i] = {m.m[i], m.m[4 + i], m.m[8 + i], m.m[12 + i]};
+    return r;
+}
+
+struct Box {
+    Vec3 min{}, max{};
+};
+Box merge(const Box& a, const Box& b) {
+    return {{std::min(a.min.x, b.min.x), std::min(a.min.y, b.min.y), std::min(a.min.z, b.min.z)},
+            {std::max(a.max.x, b.max.x), std::max(a.max.y, b.max.y), std::max(a.max.z, b.max.z)}};
+}
+Box around(std::span<const Vec3> points) {
+    Box box{points.front(), points.front()};
+    for (const Vec3& p : points) box = merge(box, {p, p});
+    return box;
+}
+Box transformed(const Mat4& m, const Box& b) {
+    const Vec3 center = (b.min + b.max) * 0.5f, half = (b.max - b.min) * 0.5f, at = transform_point(m, center);
+    const auto reach = [&](std::size_t r) { return std::fabs(m.m[r]) * half.x + std::fabs(m.m[4 + r]) * half.y + std::fabs(m.m[8 + r]) * half.z; };
+    const Vec3 extent{reach(0), reach(1), reach(2)};
+    return {at - extent, at + extent};
+}
+
+std::uint32_t pack_normal(Vec3 n) {
+    const float sum = std::fabs(n.x) + std::fabs(n.y) + std::fabs(n.z);
+    if (!(sum > 1e-20f)) return 32768u | 65535u << 16;  // +Y for a normal without a direction
+    n = n * (1 / sum);
+    float x = n.x, y = n.y;
+    if (n.z < 0) {
+        x = (1 - std::fabs(n.y)) * (n.x >= 0 ? 1.0f : -1.0f);
+        y = (1 - std::fabs(n.x)) * (n.y >= 0 ? 1.0f : -1.0f);
+    }
+    const auto quantize = [](float v) { return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)) + 32768); };
+    return quantize(x) | quantize(y) << 16;
+}
+
+// A buffer that grows. Its content is undefined after growing.
+struct Table {
+    Buffer buffer;
+    std::uint64_t capacity = 0;
+    std::string label;
+};
+
+struct TextureEntry {
+    std::uint64_t version = 0;
+    rhi::TextureHandle handle{};
+    Texture own;
+    rhi::Descriptor descriptor{};
+    rhi::AddressMode address{};
+    float half_log2_texels = 0;
+    bool changed = true;
+};
+
+struct MaterialEntry {
+    RtMaterial value;
+    std::uint32_t slot = 0;
+    bool changed = true;
+    bool opaque = true;
+    bool emits() const { return luminance(value.emissive) > 0; }
+};
+
+struct Resident {
+    std::uint64_t version = 0, pose = 0;
+    std::uint64_t serial = 0;  // of the build, unique
+    Buffer data;
+    Accel blas;
+    rhi::Descriptor address;
+    std::uint32_t vertices = 0;
+    std::vector<RtGeometry> geometries;
+    std::vector<bool> opaque;
+    Box bounds;
+    std::uint64_t triangles = 0;
+    bool compacting = false;
+    bool refittable = false;
+    std::vector<std::vector<Vec3>> corners;  // of geometries that emit, three per triangle; matches the BLAS
+};
+struct MeshEntry {
+    const RtMesh* input = nullptr;  // only during update()
+    std::vector<bool> opaque;       // what its instances need this frame
+    std::optional<Resident> resident;
+    std::uint64_t checked_version = 0;
+    std::size_t checked_vertices = 0, checked_indices = 0;
+    bool checked = false;
+    std::uint64_t last_refit = 0;
+
+    // The BLAS must be replaced, not refitted or compacted: either would then name a BLAS that no longer exists.
+    bool stale() const {
+        if (!resident || resident->version != input->version) return true;
+        if (resident->pose != input->pose && !(input->deforming && resident->refittable)) return true;
+        // A geometry that became transparent needs the alpha test; one that became opaque just pays for a needless one.
+        for (std::size_t g = 0; g < opaque.size(); ++g)
+            if (resident->opaque[g] && !opaque[g]) return true;
+        return false;
+    }
+};
+
+struct InstanceEntry {
+    std::uint32_t slot = 0, generation = 0;
+    std::uint64_t mesh = 0;
+    std::vector<std::uint64_t> materials;
+    bool cast_shadows = true;
+    // As traced after the last update.
+    bool visible = false;
+    std::uint64_t serial = 0, pose = 0;
+    Mat4 transform{}, previous{};
+    Box bounds;
+    bool emits = false;
+    std::uint32_t first_geometry = 0;
+    std::uint64_t seen = 0;
+};
+
+std::uint32_t geometry_count(const RtMesh& m) { return m.geometries.empty() ? 1u : static_cast<std::uint32_t>(m.geometries.size()); }
+RtGeometry geometry(const RtMesh& m, std::size_t i) {
+    return m.geometries.empty() ? RtGeometry{0, static_cast<std::uint32_t>(m.indices.size())} : m.geometries[i];
+}
+std::uint64_t triangle_count(const RtMesh& m) {
+    std::uint64_t n = 0;
+    for (std::size_t g = 0; g < geometry_count(m); ++g) n += geometry(m, g).index_count / 3;
+    return n;
+}
+
+Result<void> check_mesh(const RtMesh& m, const std::string& path) {
+    const auto bad = [&](std::string message) { return fail(ErrorCode::invalid_value, std::move(message), path); };
+    if (m.positions.empty() || m.indices.empty()) return bad("a mesh needs positions and indices");
+    if (m.positions.size() > (1u << 28) || m.indices.size() > (1u << 30)) return fail(ErrorCode::limit_exceeded, "the mesh is too large", path);
+    if (m.normals.size() != m.positions.size()) return bad(std::format("{} normals for {} positions", m.normals.size(), m.positions.size()));
+    if (!m.uvs.empty() && m.uvs.size() != m.positions.size()) return bad(std::format("{} uvs for {} positions", m.uvs.size(), m.positions.size()));
+    for (std::size_t g = 0; g < geometry_count(m); ++g) {
+        const RtGeometry r = geometry(m, g);
+        if (r.index_count == 0 || r.index_count % 3 != 0 || std::uint64_t{r.first_index} + r.index_count > m.indices.size())
+            return bad(std::format("geometry {} covers indices {}+{} of {}", g, r.first_index, r.index_count, m.indices.size()));
+    }
+    if (const auto at = std::ranges::find_if(m.indices, [&](std::uint32_t i) { return i >= m.positions.size(); }); at != m.indices.end())
+        return bad(std::format("index {} is outside the {} vertices", *at, m.positions.size()));
+    if (!std::ranges::all_of(m.positions, finite)) return bad("a position is not finite");
+    return {};
+}
+
+// Words of the mesh buffer: positions, then packed normal and uv per vertex, then indices.
+void fill_vertices(const RtMesh& m, std::vector<std::uint32_t>& out) {
+    const std::size_t n = m.positions.size();
+    out.resize(n * 6);
+    std::memcpy(out.data(), m.positions.data(), n * sizeof(Vec3));
+    for (std::size_t i = 0; i < n; ++i) {
+        out[n * 3 + i * 3] = pack_normal(m.normals[i]);
+        const std::array<float, 2> uv = m.uvs.empty() ? std::array<float, 2>{} : m.uvs[i];
+        std::memcpy(&out[n * 3 + i * 3 + 1], uv.data(), 8);
+    }
+}
+
+}  // namespace
+
+struct RtScene::State {
+    State(rhi::Device& d, const RtSceneDesc& options) : device(&d), desc(options) {}
+
+    rhi::Device* device;
+    RtSceneDesc desc;
+    std::uint64_t frame = 0;
+    std::uint64_t serials = 0;
+
+    std::unordered_map<std::uint64_t, TextureEntry> textures;
+    std::unordered_map<std::uint64_t, MaterialEntry> materials;
+    std::unordered_map<std::uint64_t, MeshEntry> meshes;
+    std::unordered_map<std::uint64_t, InstanceEntry> instances;
+    std::vector<RtLight> lights;
+    RtSky sky;
+    Texture sky_texture;
+    rhi::Descriptor sky_descriptor;
+    float sky_mean = 0;
+
+    std::vector<std::uint32_t> free_materials;
+    std::deque<std::pair<std::uint64_t, std::uint32_t>> free_slots;  // update at which it was freed
+    std::uint32_t slot_count = 0, material_slots = 0, generations = 0;
+
+    Table instance_table{.label = "rt instances"}, geometry_table{.label = "rt geometries"}, material_table{.label = "rt materials"}, light_table{.label = "rt lights"},
+        emissive_table{.label = "rt emissive triangles"}, change_table{.label = "rt changes"}, sky_table{.label = "rt sky table"};
+    Buffer alpha_tables;
+    std::array<rhi::Owned<rhi::SamplerHandle>, 3> samplers;
+    std::array<rhi::Descriptor, 3> sampler_descriptors{};
+    Accel tlas, empty_blas;
+    Buffer empty_triangle;
+    std::uint32_t tlas_capacity = 0;
+    bool empty_built = false;
+
+    std::vector<gpu::Emissive> emissive;
+    double emissive_power = 0;
+    std::vector<RtChange> changes;
+    bool all_changed = true, distant_changed = true, needs_alpha = false, resynchronise = true;
+    RtStats stats;
+
+    Result<void> create();
+    Result<void> check(const RtSceneInput& in) const;
+    Result<bool> reserve(Table& table, std::uint64_t bytes);
+    template <class T>
+    Result<bool> upload_all(rhi::CommandList& c, Table& table, const std::vector<T>& data);
+    Result<void> sync_textures(rhi::CommandList& c, const RtSceneInput& in);
+    Result<void> sync_materials(rhi::CommandList& c, const RtSceneInput& in);
+    Result<void> sync_meshes(rhi::CommandList& c, const RtSceneInput& in);
+    Result<void> build(rhi::CommandList& c, MeshEntry& entry, std::vector<std::uint32_t>& words);
+    Result<void> sync_instances(rhi::CommandList& c, const RtSceneInput& in);
+    Result<void> sync_lights(rhi::CommandList& c, const RtSceneInput& in);
+    Result<void> sync_sky(rhi::CommandList& c, const RtSky& next);
+    void collect_corners(MeshEntry& entry, const std::vector<bool>& wanted);
+    void change(RtChangeKind kind, std::uint32_t slot, std::uint64_t id, const Box& box) { changes.push_back({kind, slot, id, box.min, box.max}); }
+
+    // Work found by sync_meshes and recorded by update().
+    std::vector<rhi::AccelHandle> to_build, to_refit;
+    std::vector<std::pair<Accel, rhi::AccelHandle>> to_compact;  // from (kept until recorded), to
+    std::vector<rhi::TlasInstance> tlas_instances;
+};
+
+Result<void> RtScene::State::create() {
+    constexpr std::array modes{rhi::AddressMode::repeat, rhi::AddressMode::mirror, rhi::AddressMode::clamp};
+    for (std::size_t i = 0; i < modes.size(); ++i) {
+        auto s = device->create_sampler({.address = modes[i], .label = "rt material"});
+        if (!s) return std::unexpected(s.error());
+        samplers[i] = std::move(*s);
+        auto d = device->sampler_descriptor(samplers[i]);
+        if (!d) return std::unexpected(d.error());
+        sampler_descriptors[i] = *d;
+    }
+    auto tables = device->create_buffer({.size = sizeof(gpu::AlphaTables), .category = rhi::MemoryCategory::radiance, .label = "rt alpha tables"});
+    if (!tables) return std::unexpected(tables.error());
+    alpha_tables = std::move(*tables);
+
+    // A TLAS cannot be empty, so an empty scene holds one triangle that no mask meets.
+    auto triangle = device->create_buffer({.size = 36, .memory = rhi::MemoryType::upload, .category = rhi::MemoryCategory::geometry, .label = "rt placeholder"});
+    if (!triangle) return std::unexpected(triangle.error());
+    empty_triangle = std::move(*triangle);
+    auto mapped = device->map(empty_triangle);
+    if (!mapped) return std::unexpected(mapped.error());
+    constexpr std::array<float, 9> corners{0, 0, 0, 1, 0, 0, 0, 1, 0};
+    std::memcpy(mapped->data(), corners.data(), sizeof(corners));
+    auto blas = device->create_blas({.triangles = {{.vertices = empty_triangle, .vertex_count = 3, .triangle_count = 1}}, .label = "rt placeholder"});
+    if (!blas) return std::unexpected(blas.error());
+    empty_blas = std::move(*blas);
+
+    for (Table* t : {&instance_table, &geometry_table, &material_table, &light_table, &emissive_table, &change_table, &sky_table})
+        if (auto r = reserve(*t, 256); !r) return std::unexpected(r.error());
+    auto texture = device->create_texture({.format = rhi::Format::rgba32_float, .label = "rt sky"});
+    if (!texture) return std::unexpected(texture.error());
+    sky_texture = std::move(*texture);
+    auto d = device->texture_descriptor(sky_texture);
+    if (!d) return std::unexpected(d.error());
+    sky_descriptor = *d;
+    return {};
+}
+
+// True if the buffer was replaced.
+Result<bool> RtScene::State::reserve(Table& table, std::uint64_t bytes) {
+    if (bytes <= table.capacity) return false;
+    const std::uint64_t capacity = std::max(bytes + bytes / 2, std::uint64_t{4096});
+    auto buffer = device->create_buffer({.size = capacity, .category = rhi::MemoryCategory::radiance, .label = table.label});
+    if (!buffer) return std::unexpected(buffer.error());
+    table.buffer = std::move(*buffer);
+    table.capacity = capacity;
+    return true;
+}
+template <class T>
+Result<bool> RtScene::State::upload_all(rhi::CommandList& c, Table& table, const std::vector<T>& data) {
+    auto grown = reserve(table, data.size() * sizeof(T));
+    if (grown && !data.empty()) c.update_buffer(table.buffer, 0, std::as_bytes(std::span(data)));
+    return grown;
+}
+
+Result<void> RtScene::State::check(const RtSceneInput& in) const {
+    Errors errors;
+    const auto bad = [&](std::string path, std::string message, ErrorCode code = ErrorCode::invalid_value) {
+        add_error(errors, {.code = code, .message = std::move(message), .path = std::move(path)});
+    };
+    const auto index = [&](const auto& list, std::string_view name) {
+        std::unordered_map<std::uint64_t, std::size_t> ids;
+        ids.reserve(list.size());
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            if (list[i].id == 0) bad(index_path(name, i), "id 0 means none");
+            else if (!ids.emplace(list[i].id, i).second) bad(index_path(name, i), std::format("id {} is used twice", list[i].id));
+        }
+        return ids;
+    };
+    const auto mesh_ids = index(in.meshes, "meshes"), texture_ids = index(in.textures, "textures"), material_ids = index(in.materials, "materials");
+    index(in.instances, "instances");
+    index(in.lights, "lights");
+
+    for (std::size_t i = 0; i < in.meshes.size(); ++i) {
+        const RtMesh& m = in.meshes[i];
+        const auto known = meshes.find(m.id);
+        if (known != meshes.end() && known->second.checked && known->second.checked_version == m.version) {
+            // Its pose may differ, but never its size.
+            if (known->second.checked_vertices != m.positions.size() || known->second.checked_indices != m.indices.size() || m.normals.size() != m.positions.size() ||
+                (!m.uvs.empty() && m.uvs.size() != m.positions.size()))
+                bad(index_path("meshes", i), "the size of the mesh changed without a new version");
+            continue;
+        }
+        if (auto ok = check_mesh(m, index_path("meshes", i)); !ok) errors.insert(errors.end(), ok.error().begin(), ok.error().end());
+    }
+    for (std::size_t i = 0; i < in.textures.size(); ++i) {
+        const RtTexture& t = in.textures[i];
+        if (t.mips.empty() || t.mips[0].width == 0 || t.mips[0].height == 0) bad(index_path("textures", i), "mips[0] must give the size, even with a handle");
+        if (t.handle) continue;
+        for (std::size_t k = 0; k < t.mips.size(); ++k) {
+            const RtMip& mip = t.mips[k];
+            if (mip.width != std::max(1u, t.mips[0].width >> k) || mip.height != std::max(1u, t.mips[0].height >> k)) bad(index_path("textures", i), std::format("mip {} has the wrong size", k));
+            else if (mip.texels.size() != std::size_t{mip.width} * mip.height * rhi::bytes_per_pixel(t.format)) bad(index_path("textures", i), std::format("mip {} has {} bytes", k, mip.texels.size()));
+        }
+    }
+    for (std::size_t i = 0; i < in.materials.size(); ++i) {
+        const RtMaterial& m = in.materials[i];
+        for (const std::uint64_t t : {m.base_color_texture, m.surface_texture, m.emissive_texture})
+            if (t != 0 && !texture_ids.contains(t)) bad(index_path("materials", i), std::format("texture {} is not in the scene", t), ErrorCode::not_found);
+        if (!finite(m.base_color) || !finite(m.emissive) || std::min({m.emissive.x, m.emissive.y, m.emissive.z}) < 0 || !std::isfinite(m.roughness + m.metallic + m.opacity + m.specular))
+            bad(index_path("materials", i), "values must be finite, and light not negative");
+    }
+    for (std::size_t i = 0; i < in.instances.size(); ++i) {
+        const RtInstance& n = in.instances[i];
+        const auto mesh = mesh_ids.find(n.mesh);
+        if (mesh == mesh_ids.end()) {
+            bad(index_path("instances", i), std::format("mesh {} is not in the scene", n.mesh), ErrorCode::not_found);
+            continue;
+        }
+        if (n.materials.size() != 1 && n.materials.size() != geometry_count(in.meshes[mesh->second]))
+            bad(index_path("instances", i), std::format("{} materials for {} geometries", n.materials.size(), geometry_count(in.meshes[mesh->second])));
+        for (const std::uint64_t m : n.materials)
+            if (!material_ids.contains(m)) bad(index_path("instances", i), std::format("material {} is not in the scene", m), ErrorCode::not_found);
+        if (!std::ranges::all_of(n.transform.m, [](float v) { return std::isfinite(v); })) bad(index_path("instances", i), "the transform is not finite");
+    }
+    if (in.instances.size() >= kMaxSlots / 2) bad("instances", "too many instances", ErrorCode::limit_exceeded);
+    for (std::size_t i = 0; i < in.lights.size(); ++i) {
+        const RtLight& l = in.lights[i];
+        if (!finite(l.position) || !finite(l.color) || !(std::fabs(length(l.direction) - 1) < 1e-2f) || !std::isfinite(l.intensity) || l.intensity < 0)
+            bad(index_path("lights", i), "values must be finite, light not negative, and the direction of unit length");
+    }
+    if (in.sky.kind == RtSky::Kind::panorama && (in.sky.width == 0 || in.sky.height == 0 || in.sky.texels.size() != std::size_t{in.sky.width} * in.sky.height))
+        bad("sky", "the panorama's texels do not match its size");
+    if (!errors.empty()) return fail(std::move(errors));
+    return {};
+}
+
+Result<void> RtScene::State::sync_textures(rhi::CommandList& c, const RtSceneInput& in) {
+    for (auto& [id, t] : textures) t.changed = false;
+    if (textures.size() > in.textures.size() || !in.textures.empty()) {
+        std::unordered_map<std::uint64_t, bool> wanted;
+        for (const RtTexture& t : in.textures) wanted.emplace(t.id, true);
+        std::erase_if(textures, [&](const auto& entry) { return !wanted.contains(entry.first); });
+    }
+    for (const RtTexture& t : in.textures) {
+        const auto [at, added] = textures.try_emplace(t.id);
+        TextureEntry& e = at->second;
+        if (!added && e.version == t.version && e.handle == t.handle && e.address == t.address) continue;
+        e.changed = true;
+        e.version = t.version;
+        e.handle = t.handle;
+        e.address = t.address;
+        e.half_log2_texels = 0.5f * std::log2(static_cast<float>(t.mips[0].width) * static_cast<float>(t.mips[0].height));
+        rhi::TextureHandle shown = t.handle;
+        if (!t.handle) {
+            auto texture = device->create_texture({.format = t.format, .width = t.mips[0].width, .height = t.mips[0].height, .mips = static_cast<std::uint32_t>(t.mips.size()), .label = "rt material"});
+            if (!texture) return std::unexpected(texture.error());
+            c.barrier(*texture, Use::none, Use::copy_write);
+            for (std::size_t k = 0; k < t.mips.size(); ++k) c.upload_texture(*texture, static_cast<std::uint32_t>(k), 0, t.mips[k].texels);
+            c.barrier(*texture, Use::copy_write, Use::compute_read);
+            e.own = std::move(*texture);
+            shown = e.own;
+        } else {
+            e.own.reset();
+        }
+        auto descriptor = device->texture_descriptor(shown);
+        if (!descriptor) return std::unexpected(descriptor.error());
+        e.descriptor = *descriptor;
+    }
+    return {};
+}
+
+Result<void> RtScene::State::sync_materials(rhi::CommandList& c, const RtSceneInput& in) {
+    std::unordered_map<std::uint64_t, bool> wanted;
+    wanted.reserve(in.materials.size());
+    for (const RtMaterial& m : in.materials) wanted.emplace(m.id, true);
+    std::erase_if(materials, [&](const auto& entry) {
+        if (wanted.contains(entry.first)) return false;
+        free_materials.push_back(entry.second.slot);
+        return true;
+    });
+    const auto texture_changed = [&](std::uint64_t id) { return id != 0 && textures.at(id).changed; };
+    std::vector<std::uint32_t> dirty;
+    for (const RtMaterial& m : in.materials) {
+        const auto [at, added] = materials.try_emplace(m.id);
+        MaterialEntry& e = at->second;
+        e.changed = added || !(e.value == m) || texture_changed(m.base_color_texture) || texture_changed(m.surface_texture) || texture_changed(m.emissive_texture);
+        if (!e.changed) continue;
+        if (added) {
+            if (free_materials.empty()) e.slot = material_slots++;
+            else {
+                e.slot = free_materials.back();
+                free_materials.pop_back();
+            }
+        }
+        e.value = m;
+        // A texture's alpha is not looked at, so a textured cutout must say so through its cutoff.
+        e.opaque = m.opacity >= 1 && !(m.alpha_cutoff >= 0 && m.base_color_texture != 0);
+    }
+    auto grown = reserve(material_table, std::uint64_t{material_slots} * sizeof(gpu::Material));
+    if (!grown) return std::unexpected(grown.error());
+    const auto record = [&](const MaterialEntry& e) {
+        const RtMaterial& m = e.value;
+        gpu::Material g;
+        g.base_color = four(m.base_color, m.opacity);
+        g.emissive = four(m.emissive, luminance(m.emissive) * (m.emissive_texture != 0 ? m.emissive_texture_mean : 1));
+        g.roughness = m.roughness;
+        g.metallic = m.metallic;
+        g.specular = m.specular;
+        g.alpha_cutoff = m.alpha_cutoff;
+        g.uv_u = {m.uv_transform[0], m.uv_transform[1], m.uv_transform[2], 0};
+        g.uv_v = {m.uv_transform[3], m.uv_transform[4], m.uv_transform[5], 0};
+        g.flags = e.opaque ? kOpaque : 0;
+        const auto attach = [&](std::uint64_t id, rhi::Descriptor& descriptor, float& texels, std::uint32_t flag) {
+            if (id == 0) return;
+            const TextureEntry& t = textures.at(id);
+            descriptor = t.descriptor;
+            texels = t.half_log2_texels;
+            // One sampler per material: that of the first texture.
+            if ((g.flags & 7) == 0) g.sampler = sampler_descriptors[static_cast<std::size_t>(t.address)];
+            g.flags |= flag;
+        };
+        attach(m.base_color_texture, g.base_color_texture, g.uv_u[3], kHasBaseColor);
+        attach(m.surface_texture, g.surface_texture, g.uv_v[3], kHasSurface);
+        attach(m.emissive_texture, g.emissive_texture, g.emissive_texels, kHasEmissive);
+        return g;
+    };
+    if (*grown || resynchronise) {
+        std::vector<gpu::Material> all(material_slots);
+        for (const auto& [id, e] : materials) all[e.slot] = record(e);
+        if (!all.empty()) c.update_buffer(material_table.buffer, 0, std::as_bytes(std::span(all)));
+    } else {
+        for (const auto& [id, e] : materials) {
+            if (!e.changed) continue;
+            const gpu::Material g = record(e);
+            c.update_buffer(material_table.buffer, std::uint64_t{e.slot} * sizeof(g), std::as_bytes(std::span(&g, 1)));
+        }
+    }
+    return {};
+}
+
+void RtScene::State::collect_corners(MeshEntry& entry, const std::vector<bool>& wanted) {
+    Resident& r = *entry.resident;
+    const RtMesh& m = *entry.input;
+    r.corners.resize(r.geometries.size());
+    // Input newer than the BLAS would put the light where no surface is; keep what matches then.
+    if (r.version != m.version || r.pose != m.pose) return;
+    for (std::size_t g = 0; g < r.geometries.size(); ++g) {
+        if (!wanted[g]) {
+            r.corners[g] = {};
+            continue;
+        }
+        if (!r.corners[g].empty()) continue;
+        r.corners[g].resize(r.geometries[g].index_count);
+        for (std::uint32_t i = 0; i < r.geometries[g].index_count; ++i) r.corners[g][i] = m.positions[m.indices[r.geometries[g].first_index + i]];
+    }
+}
+
+Result<void> RtScene::State::build(rhi::CommandList& c, MeshEntry& entry, std::vector<std::uint32_t>& words) {
+    const RtMesh& m = *entry.input;
+    const auto n = static_cast<std::uint32_t>(m.positions.size());
+    fill_vertices(m, words);
+    words.insert(words.end(), m.indices.begin(), m.indices.end());
+    Resident r;
+    r.version = m.version;
+    r.pose = m.pose;
+    r.serial = ++serials;
+    r.vertices = n;
+    r.opaque = entry.opaque;
+    r.bounds = around(m.positions);
+    auto data = device->create_buffer({.size = words.size() * 4, .category = rhi::MemoryCategory::geometry, .label = "rt mesh"});
+    if (!data) return std::unexpected(data.error());
+    r.data = std::move(*data);
+    c.update_buffer(r.data, 0, std::as_bytes(std::span(words)));
+    rhi::BlasDesc d{.allow_refit = m.deforming, .label = "rt mesh"};
+    for (std::size_t g = 0; g < geometry_count(m); ++g) {
+        const RtGeometry range = geometry(m, g);
+        r.geometries.push_back(range);
+        r.triangles += range.index_count / 3;
+        d.triangles.push_back({.vertices = r.data, .vertex_count = n, .indices = r.data, .index_offset = (std::uint64_t{n} * 6 + range.first_index) * 4,
+                               .triangle_count = range.index_count / 3, .opaque = entry.opaque[g]});
+    }
+    auto blas = device->create_blas(d);
+    if (!blas) return std::unexpected(blas.error());
+    r.blas = std::move(*blas);
+    auto address = device->buffer_descriptor(r.data);
+    if (!address) return std::unexpected(address.error());
+    r.address = *address;
+    r.compacting = desc.compact && !m.deforming;
+    r.refittable = m.deforming;
+    to_build.push_back(r.blas);
+    ++stats.built;
+    stats.triangles_built += r.triangles;
+    entry.resident = std::move(r);
+    return {};
+}
+
+Result<void> RtScene::State::sync_meshes(rhi::CommandList& c, const RtSceneInput& in) {
+    for (auto& [id, m] : meshes) m.input = nullptr;
+    for (const RtMesh& m : in.meshes) {
+        MeshEntry& e = meshes[m.id];
+        e.input = &m;
+        e.checked = true;
+        e.checked_version = m.version;
+        e.checked_vertices = m.positions.size();
+        e.checked_indices = m.indices.size();
+        e.opaque.assign(geometry_count(m), true);
+    }
+    std::erase_if(meshes, [](const auto& entry) { return entry.second.input == nullptr; });
+    std::unordered_map<std::uint64_t, bool> used;
+    for (const RtInstance& n : in.instances) {
+        MeshEntry& e = meshes.at(n.mesh);
+        used[n.mesh] = true;
+        for (std::size_t g = 0; g < e.opaque.size(); ++g)
+            if (!materials.at(n.materials.size() == 1 ? n.materials[0] : n.materials[g]).opaque) e.opaque[g] = false;
+    }
+
+    for (auto& [id, m] : meshes) {
+        if (!m.resident || !m.resident->compacting || m.stale()) continue;
+        if (!device->compacted_size(m.resident->blas)) continue;  // the GPU has not written it yet
+        m.resident->compacting = false;
+        auto compact = device->create_compacted_blas(m.resident->blas);
+        if (!compact) return std::unexpected(compact.error());
+        to_compact.emplace_back(std::move(m.resident->blas), *compact);
+        m.resident->blas = std::move(*compact);
+        ++stats.compacted;
+    }
+
+    // Input order, so that the caller decides what comes first. Poses wait at most as long as all others.
+    std::uint64_t quarters = std::uint64_t{desc.build_triangles_per_frame} * 4;
+    bool first = true;
+    const auto afford = [&](std::uint64_t cost) {
+        if (!first && cost > quarters) return false;
+        first = false;
+        quarters -= std::min(cost, quarters);
+        return true;
+    };
+    std::vector<std::uint32_t> words;
+    std::vector<MeshEntry*> poses;
+    for (const RtMesh& m : in.meshes)
+        if (MeshEntry& e = meshes.at(m.id); used.contains(m.id) && !e.stale() && e.resident->pose != m.pose) poses.push_back(&e);
+    std::ranges::stable_sort(poses, {}, &MeshEntry::last_refit);
+    for (MeshEntry* e : poses) {
+        if (!afford(e->resident->triangles)) {
+            ++stats.waiting_poses;
+            continue;
+        }
+        fill_vertices(*e->input, words);
+        c.update_buffer(e->resident->data, 0, std::as_bytes(std::span(words)));
+        e->resident->pose = e->input->pose;
+        e->resident->bounds = around(e->input->positions);
+        e->resident->corners.clear();
+        e->last_refit = frame;
+        to_refit.push_back(e->resident->blas);
+        ++stats.refitted;
+        stats.triangles_refitted += e->resident->triangles;
+    }
+    for (const RtMesh& m : in.meshes) {
+        MeshEntry& e = meshes.at(m.id);
+        if (!used.contains(m.id) || !e.stale()) continue;  // one that nobody shows can wait at no cost
+        if (!afford(triangle_count(m) * 4)) {
+            ++stats.waiting_meshes;
+            continue;
+        }
+        if (auto built = build(c, e, words); !built) return built;
+    }
+    needs_alpha = false;
+    for (const auto& [id, m] : meshes) {
+        if (!m.resident) continue;
+        ++stats.meshes;
+        stats.unique_triangles += m.resident->triangles;
+        needs_alpha |= !std::ranges::all_of(m.resident->opaque, [](bool b) { return b; });
+    }
+    return {};
+}
+
+Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneInput& in) {
+    bool structure = resynchronise, emissive_dirty = resynchronise;
+    std::vector<std::uint32_t> dirty;  // indices into in.instances
+    std::vector<InstanceEntry*> entries(in.instances.size());
+
+    for (std::size_t i = 0; i < in.instances.size(); ++i) {
+        const RtInstance& n = in.instances[i];
+        const auto [at, added] = instances.try_emplace(n.id);
+        InstanceEntry& e = at->second;
+        entries[i] = &e;
+        e.seen = frame;
+        if (added) {
+            if (!free_slots.empty() && free_slots.front().first + kSlotRest <= frame) {
+                e.slot = free_slots.front().second;
+                free_slots.pop_front();
+            } else {
+                e.slot = slot_count++;
+            }
+            e.generation = ++generations;
+        }
+        const MeshEntry& mesh = meshes.at(n.mesh);
+        const bool same_materials = std::ranges::equal(e.materials, n.materials);
+        const bool visible = mesh.resident && mesh.resident->geometries.size() == mesh.opaque.size();
+        if (!visible) {
+            // Waiting for a first BLAS, or for one that fits its new materials. Gone from the TLAS until then.
+            if (e.visible) {
+                change(RtChangeKind::removed, e.slot, n.id, e.bounds);
+                structure = true;
+                emissive_dirty |= e.emits;
+            }
+            e.visible = false;
+            e.materials.assign(n.materials.begin(), n.materials.end());
+            e.mesh = n.mesh;
+            continue;
+        }
+        const Resident& r = *mesh.resident;
+        bool material_changed = !same_materials, emits = false;
+        for (const std::uint64_t m : n.materials) {
+            const MaterialEntry& value = materials.at(m);
+            material_changed |= value.changed;
+            emits |= value.emits();
+        }
+        const bool new_mesh = e.serial != r.serial, moved = !(e.transform == n.transform), deformed = e.pose != r.pose;
+        const Box box = !e.visible || new_mesh || moved || deformed ? transformed(n.transform, r.bounds) : e.bounds;
+        const bool was_moving = !(e.previous == e.transform);
+        if (!e.visible) change(RtChangeKind::added, e.slot, n.id, box);
+        else if (moved || new_mesh || deformed) change(moved ? RtChangeKind::moved : RtChangeKind::deformed, e.slot, n.id, merge(e.bounds, box));
+        else if (material_changed) change(RtChangeKind::material, e.slot, n.id, box);
+
+        if (!e.visible || new_mesh || !same_materials) structure = true;
+        if ((e.emits || emits) && (!e.visible || new_mesh || moved || deformed || material_changed)) emissive_dirty = true;
+        if (moved || was_moving) dirty.push_back(static_cast<std::uint32_t>(i));
+        e.previous = e.visible && !in.reset_history ? e.transform : n.transform;
+        e.transform = n.transform;
+        e.visible = true;
+        e.serial = r.serial;
+        e.pose = r.pose;
+        e.bounds = box;
+        e.emits = emits;
+        e.cast_shadows = n.cast_shadows;
+        e.mesh = n.mesh;
+        if (!same_materials) e.materials.assign(n.materials.begin(), n.materials.end());
+        ++stats.instances;
+        stats.instanced_triangles += r.triangles;
+        tlas_instances.push_back({.transform = {}, .blas = r.blas, .id = e.slot, .mask = static_cast<std::uint8_t>(kRtMaskVisible | (n.cast_shadows ? kRtMaskShadow : 0))});
+        const auto t = rows(n.transform);
+        for (std::size_t k = 0; k < 12; ++k) tlas_instances.back().transform[k] = t[k / 4][k % 4];
+    }
+    if (instances.size() != in.instances.size())
+        std::erase_if(instances, [&](const auto& entry) {
+            const InstanceEntry& e = entry.second;
+            if (e.seen == frame) return false;
+            if (e.visible) {
+                change(RtChangeKind::removed, e.slot, entry.first, e.bounds);
+                structure = true;
+                emissive_dirty |= e.emits;
+            }
+            free_slots.emplace_back(frame, e.slot);
+            return true;
+        });
+    if (in.reset_history) structure = true;  // every previous transform
+
+    if (emissive_dirty || structure) {
+        // Which geometries emit, per mesh; then the triangles in world space.
+        std::unordered_map<std::uint64_t, std::vector<bool>> wanted;
+        const auto material_of = [&](const RtInstance& n, std::size_t g) -> const MaterialEntry& { return materials.at(n.materials.size() == 1 ? n.materials[0] : n.materials[g]); };
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (!entries[i]->visible || !entries[i]->emits) continue;
+            auto& w = wanted[in.instances[i].mesh];
+            w.resize(meshes.at(in.instances[i].mesh).opaque.size());
+            for (std::size_t g = 0; g < w.size(); ++g)
+                if (material_of(in.instances[i], g).emits()) w[g] = true;
+        }
+        for (const auto& [id, w] : wanted) collect_corners(meshes.at(id), w);
+
+        emissive.clear();
+        std::vector<double> weights;
+        std::vector<gpu::Geometry> geometries;
+        std::vector<gpu::Instance> table(slot_count);
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            InstanceEntry& e = *entries[i];
+            if (!e.visible) continue;
+            const RtInstance& n = in.instances[i];
+            const Resident& r = *meshes.at(n.mesh).resident;
+            e.first_geometry = static_cast<std::uint32_t>(geometries.size());
+            table[e.slot] = {.world = rows(e.transform), .previous = rows(e.previous), .first_geometry = e.first_geometry, .flags = kInUse, .generation = e.generation};
+            for (std::size_t g = 0; g < r.geometries.size(); ++g) {
+                const MaterialEntry& m = material_of(n, g);
+                gpu::Geometry record{.data = r.address, .indices = r.vertices * 6 + r.geometries[g].first_index, .positions = 0, .attributes = r.vertices * 3,
+                                     .material = m.slot, .first_emissive = kNone};
+                if (m.emits() && g < r.corners.size() && !r.corners[g].empty()) {
+                    record.first_emissive = static_cast<std::uint32_t>(emissive.size());
+                    const float mean = luminance(m.value.emissive) * (m.value.emissive_texture != 0 ? m.value.emissive_texture_mean : 1);
+                    const Vec3 radiance = m.value.emissive * (m.value.emissive_texture != 0 ? m.value.emissive_texture_mean : 1);
+                    for (std::uint32_t t = 0; t < r.geometries[g].index_count / 3; ++t) {
+                        const Vec3 p0 = transform_point(e.transform, r.corners[g][t * 3]), e1 = transform_point(e.transform, r.corners[g][t * 3 + 1]) - p0,
+                                   e2 = transform_point(e.transform, r.corners[g][t * 3 + 2]) - p0;
+                        const float area = 0.5f * length(cross(e1, e2));
+                        emissive.push_back({.origin = four(p0, area), .edge1 = four(e1), .edge2 = four(e2), .radiance = four(radiance),
+                                            .instance = e.slot, .geometry = static_cast<std::uint32_t>(g), .primitive = t});
+                        weights.push_back(static_cast<double>(area) * static_cast<double>(mean));
+                    }
+                }
+                geometries.push_back(record);
+            }
+        }
+        const AliasTable picks = make_alias_table(weights);
+        emissive_power = picks.total;
+        for (std::size_t i = 0; i < picks.keep.size(); ++i) {
+            emissive[i].edge1[3] = picks.keep[i];
+            emissive[i].alias = picks.alias[i];
+        }
+        if (auto r = upload_all(c, instance_table, table); !r) return std::unexpected(r.error());
+        if (auto r = upload_all(c, geometry_table, geometries); !r) return std::unexpected(r.error());
+        if (auto r = upload_all(c, emissive_table, emissive); !r) return std::unexpected(r.error());
+    } else {
+        for (const std::uint32_t i : dirty) {
+            const InstanceEntry& e = *entries[i];
+            const gpu::Instance g{.world = rows(e.transform), .previous = rows(e.previous), .first_geometry = e.first_geometry, .flags = kInUse, .generation = e.generation};
+            c.update_buffer(instance_table.buffer, std::uint64_t{e.slot} * sizeof(g), std::as_bytes(std::span(&g, 1)));
+        }
+    }
+    stats.emissive_triangles = static_cast<std::uint32_t>(emissive.size());
+    return {};
+}
+
+Result<void> RtScene::State::sync_lights(rhi::CommandList& c, const RtSceneInput& in) {
+    std::vector<RtLight> next(in.lights.begin(), in.lights.end());
+    std::ranges::stable_partition(next, [](const RtLight& l) { return l.type == RtLightType::directional; });
+    const auto report = [&](const RtLight& l, std::uint32_t index) {
+        if (l.type == RtLightType::directional) {
+            distant_changed = true;
+            return;
+        }
+        const Vec3 reach{l.range, l.range, l.range};
+        change(RtChangeKind::light, index, l.id, {l.position - reach, l.position + reach});
+    };
+    if (next == lights && !resynchronise) return {};
+    std::unordered_map<std::uint64_t, const RtLight*> before;
+    for (const RtLight& l : lights) before.emplace(l.id, &l);
+    std::vector<gpu::Light> table;
+    for (std::uint32_t i = 0; i < next.size(); ++i) {
+        const RtLight& l = next[i];
+        const auto old = before.find(l.id);
+        if (old == before.end()) report(l, i);
+        else {
+            if (!(*old->second == l)) {
+                report(*old->second, i);
+                report(l, i);
+            }
+            before.erase(old);
+        }
+        gpu::Light g{.position = four(l.position, l.range), .direction = four(l.direction, l.radius), .color = four(l.color * l.intensity), .type = static_cast<std::uint32_t>(l.type),
+                     .casts_shadows = l.cast_shadows ? 1u : 0u, .two_sided = l.two_sided ? 1u : 0u, .camera_visible = l.camera_visible ? 1u : 0u};
+        g.right = four(l.right * l.half_width, l.cos_outer);
+        g.up = four(l.up * l.half_height, 1 / std::max(l.cos_inner - l.cos_outer, 1e-5f));
+        table.push_back(g);
+    }
+    for (const auto& [id, l] : before) report(*l, kNone);
+    lights = std::move(next);
+    if (auto r = upload_all(c, light_table, table); !r) return std::unexpected(r.error());
+    return {};
+}
+
+Result<void> RtScene::State::sync_sky(rhi::CommandList& c, const RtSky& next) {
+    const bool image = next.kind != sky.kind || next.version != sky.version || next.width != sky.width || next.height != sky.height || resynchronise;
+    if (image || !(next.radiance == sky.radiance)) distant_changed = true;
+    if (image && next.kind == RtSky::Kind::panorama) {
+        const std::uint32_t w = next.width, h = next.height;
+        auto texture = device->create_texture({.format = rhi::Format::rgba32_float, .width = w, .height = h, .label = "rt sky"});
+        if (!texture) return std::unexpected(texture.error());
+        c.barrier(*texture, Use::none, Use::copy_write);
+        c.upload_texture(*texture, 0, 0, std::as_bytes(next.texels));
+        c.barrier(*texture, Use::copy_write, Use::compute_read);
+        auto descriptor = device->texture_descriptor(*texture);
+        if (!descriptor) return std::unexpected(descriptor.error());
+
+        // Weights average each texel with its neighbours, so that no direction that filtering gives light has none.
+        std::vector<double> solid(h), weights(std::size_t{w} * h);
+        for (std::uint32_t y = 0; y < h; ++y) solid[y] = (std::cos(std::numbers::pi * y / h) - std::cos(std::numbers::pi * (y + 1) / h)) * 2 * std::numbers::pi / w;
+        const auto at = [&](std::uint32_t x, std::uint32_t y) {
+            const auto& t = next.texels[std::size_t{y} * w + x];
+            return std::max(0.0, static_cast<double>(luminance({t[0], t[1], t[2]})));
+        };
+        double sum = 0;
+        for (std::uint32_t y = 0; y < h; ++y)
+            for (std::uint32_t x = 0; x < w; ++x) {
+                double around_texel = 0;
+                for (const std::uint32_t v : {y == 0 ? 0 : y - 1, y, std::min(y + 1, h - 1)})
+                    for (const std::uint32_t u : {x == 0 ? w - 1 : x - 1, x, x + 1 == w ? 0 : x + 1}) around_texel += at(u, v) / 9;
+                weights[std::size_t{y} * w + x] = around_texel * solid[y];
+                sum += at(x, y) * solid[y];
+            }
+        const AliasTable picks = make_alias_table(weights);
+        std::vector<gpu::SkyTexel> table(picks.keep.size());
+        for (std::size_t i = 0; i < table.size(); ++i)
+            table[i] = {.keep = picks.keep[i], .alias = picks.alias[i], .density = static_cast<float>(weights[i] / picks.total * static_cast<double>(weights.size()))};
+        if (auto r = upload_all(c, sky_table, table); !r) return std::unexpected(r.error());
+        sky_texture = std::move(*texture);
+        sky_descriptor = *descriptor;
+        sky_mean = static_cast<float>(sum);
+    }
+    sky = next;
+    sky.texels = {};  // the caller's memory
+    return {};
+}
+
+// ---- interface
+
+RtScene::RtScene(std::unique_ptr<State> state) : state_(std::move(state)) {}
+RtScene::RtScene(RtScene&&) noexcept = default;
+RtScene& RtScene::operator=(RtScene&&) noexcept = default;
+RtScene::~RtScene() = default;
+
+Result<RtScene> RtScene::create(rhi::Device& device, const RtSceneDesc& desc) {
+    if (!device.has(rhi::Capability::ray_query)) return fail(ErrorCode::capability_missing, "ray tracing is not supported by this device");
+    auto state = std::make_unique<State>(device, desc);
+    if (auto ok = state->create(); !ok) return std::unexpected(ok.error());
+    return RtScene(std::move(state));
+}
+
+Result<RtFrame> RtScene::update(rhi::CommandList& c, const RtSceneInput& in) {
+    State& s = *state_;
+    if (auto ok = s.check(in); !ok) return std::unexpected(ok.error());
+    const auto scope = c.pass("rt scene");
+    ++s.frame;
+    s.stats = {};
+    s.changes.clear();
+    s.to_build.clear();
+    s.to_refit.clear();
+    s.to_compact.clear();
+    s.tlas_instances.clear();
+    s.distant_changed = false;
+
+    c.barrier(Use::compute_read | Use::accel_read | Use::accel_input, Use::copy_write | Use::accel_write);
+    const rhi::BufferHandle tables_before[]{s.instance_table.buffer, s.geometry_table.buffer, s.material_table.buffer};
+    // A failure in the middle (out of memory) makes the next update start from scratch.
+    const auto sync = [&]() -> Result<void> {
+        if (auto r = s.sync_textures(c, in); !r) return r;
+        if (auto r = s.sync_materials(c, in); !r) return r;
+        if (auto r = s.sync_meshes(c, in); !r) return r;
+        if (auto r = s.sync_instances(c, in); !r) return r;
+        if (auto r = s.sync_lights(c, in); !r) return r;
+        return s.sync_sky(c, in.sky);
+    };
+    const bool everything = s.resynchronise || in.reset_history;
+    if (auto r = sync(); !r) {
+        s.resynchronise = true;
+        return std::unexpected(r.error());
+    }
+    s.stats.lights = static_cast<std::uint32_t>(s.lights.size());
+    s.stats.materials = static_cast<std::uint32_t>(s.materials.size());
+    s.stats.textures = static_cast<std::uint32_t>(s.textures.size());
+
+    s.all_changed = everything || s.changes.size() > kMaxChanges;
+    if (s.all_changed) s.changes.clear();
+    s.distant_changed |= everything;
+    std::vector<gpu::Change> changes;
+    for (const RtChange& x : s.changes) changes.push_back({.low = four(x.min), .high = four(x.max), .kind = static_cast<std::uint32_t>(x.kind), .slot = x.slot});
+    if (auto r = s.upload_all(c, s.change_table, changes); !r) {
+        s.resynchronise = true;
+        return std::unexpected(r.error());
+    }
+    const rhi::BufferHandle tables_after[]{s.instance_table.buffer, s.geometry_table.buffer, s.material_table.buffer};
+    if (s.resynchronise || !std::ranges::equal(tables_before, tables_after)) {
+        gpu::AlphaTables tables;
+        for (auto [handle, out] : {std::pair{tables_after[0], &tables.instances}, {tables_after[1], &tables.geometries}, {tables_after[2], &tables.materials}}) {
+            auto d = s.device->buffer_descriptor(handle);
+            if (!d) return std::unexpected(d.error());
+            *out = *d;
+        }
+        c.update_buffer(s.alpha_tables, 0, std::as_bytes(std::span(&tables, 1)));
+    }
+
+    c.barrier(Use::copy_write, Use::accel_input | Use::compute_read);
+    if (!s.empty_built) c.build_blas(s.empty_blas);
+    s.empty_built = true;
+    for (const rhi::AccelHandle b : s.to_build) c.build_blas(b);
+    for (const rhi::AccelHandle b : s.to_refit) c.refit_blas(b);
+    for (const auto& [from, to] : s.to_compact) c.compact_blas(from, to);
+    c.barrier(Use::accel_write, Use::accel_read | Use::accel_write);
+    for (const auto& [id, m] : s.meshes)
+        if (m.resident && m.resident->compacting && std::ranges::find(s.to_build, m.resident->blas.get()) != s.to_build.end()) c.query_compacted_size(m.resident->blas);
+    s.to_compact.clear();
+
+    if (s.tlas_instances.empty()) s.tlas_instances.push_back({.blas = s.empty_blas, .mask = 0});
+    const auto count = static_cast<std::uint32_t>(s.tlas_instances.size());
+    if (count > s.tlas_capacity) {
+        const std::uint32_t capacity = std::max(count + count / 2, 64u);
+        auto tlas = s.device->create_tlas({.max_instances = capacity, .label = "rt scene"});
+        if (!tlas) {
+            s.resynchronise = true;
+            return std::unexpected(tlas.error());
+        }
+        s.tlas = std::move(*tlas);
+        s.tlas_capacity = capacity;
+    }
+    c.build_tlas(s.tlas, s.tlas_instances);
+    c.barrier(Use::accel_write, Use::accel_read);
+    s.resynchronise = false;
+    return RtFrame{.number = s.frame, .changes = s.changes, .all_changed = s.all_changed, .distant_light_changed = s.distant_changed, .stats = s.stats};
+}
+
+rhi::IntersectionDesc RtScene::intersection() const { return {.function = "aether_alpha_intersection", .arguments = state_->alpha_tables}; }
+
+Result<RtSceneView> RtScene::view(rhi::PipelineHandle pipeline) const {
+    const State& s = *state_;
+    if (s.frame == 0 || !s.tlas) return fail(ErrorCode::conflict, "update the scene before viewing it");
+    RtSceneView v;
+    Errors errors;
+    const auto take = [&](Result<rhi::Descriptor> d) {
+        if (d) return *d;
+        errors = d.error();
+        return rhi::Descriptor{};
+    };
+    v.tlas = take(s.device->tlas_descriptor(s.tlas));
+    if (pipeline) v.table = take(s.device->intersection_table(pipeline));
+    v.instances = take(s.device->buffer_descriptor(s.instance_table.buffer));
+    v.geometries = take(s.device->buffer_descriptor(s.geometry_table.buffer));
+    v.materials = take(s.device->buffer_descriptor(s.material_table.buffer));
+    v.lights = take(s.device->buffer_descriptor(s.light_table.buffer));
+    v.emissive = take(s.device->buffer_descriptor(s.emissive_table.buffer));
+    v.changes = take(s.device->buffer_descriptor(s.change_table.buffer));
+    v.sky = s.sky_descriptor;
+    v.sky_sampler = s.sampler_descriptors[0];
+    v.sky_table = take(s.device->buffer_descriptor(s.sky_table.buffer));
+    if (!errors.empty()) return fail(std::move(errors));
+    v.sky_radiance = four(s.sky.radiance, s.sky_mean);
+    v.sky_kind = static_cast<std::uint32_t>(s.sky.kind);
+    v.sky_width = s.sky.width;
+    v.sky_height = s.sky.height;
+    v.frame = static_cast<std::uint32_t>(s.frame);
+    v.instance_slots = s.slot_count;
+    v.light_count = static_cast<std::uint32_t>(s.lights.size());
+    v.emissive_count = s.emissive_power > 0 ? static_cast<std::uint32_t>(s.emissive.size()) : 0;
+    v.change_count = static_cast<std::uint32_t>(s.changes.size());
+    v.emissive_power = static_cast<float>(s.emissive_power);
+    v.flags = (s.all_changed ? 1u : 0u) | (s.distant_changed ? 2u : 0u) | (s.needs_alpha ? 4u : 0u);
+    return v;
+}
+
+std::uint32_t RtScene::slot(std::uint64_t instance_id) const {
+    const auto at = state_->instances.find(instance_id);
+    return at == state_->instances.end() ? kNone : at->second.slot;
+}
+
+}  // namespace aether::radiance

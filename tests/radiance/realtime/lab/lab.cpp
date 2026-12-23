@@ -1,0 +1,430 @@
+// Runs the realtime GI on a benchmark scene and judges it: images of every buffer, GPU time per pass, and the difference from the
+// reference path tracer. See usage().
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <format>
+#include <iostream>
+#include <map>
+#include <optional>
+#include <set>
+#include <sstream>
+
+#include "aether/platform/files.h"
+#include "aether/radiance/reference.h"
+#include "aether/shader/compiler.h"
+#include "benchmark_scene.h"
+#include "runner.h"
+
+using namespace aether;
+using namespace aether::radiance;
+namespace fs = std::filesystem;
+namespace {
+
+[[noreturn]] void stop(std::string_view message) {
+    std::cerr << "gi_lab: " << message << "\n";
+    std::exit(1);
+}
+template <class T>
+T must(Result<T> r) {
+    if (!r) stop(r.error().front().path + ": " + r.error().front().message);
+    if constexpr (!std::is_void_v<T>) return std::move(*r);
+}
+
+using lab::Image;
+using lab::Rgb;
+using lab::luminance;
+
+// ---- PNG with stored blocks
+std::uint32_t crc32(std::string_view data) {
+    std::uint32_t c = ~0u;
+    for (const char ch : data) {
+        c ^= static_cast<unsigned char>(ch);
+        for (int k = 0; k < 8; ++k) c = (c & 1) != 0 ? 0xEDB88320u ^ c >> 1 : c >> 1;
+    }
+    return ~c;
+}
+void big_endian(std::string& out, std::uint32_t v) {
+    for (int shift = 24; shift >= 0; shift -= 8) out += static_cast<char>(v >> shift);
+}
+void write_png(const fs::path& path, const Image& image, float exposure) {
+    // Radiance views use the ACES fit by Narkowicz; an exposure of 0 writes the values as they are.
+    const auto encode = [&](float v) {
+        if (exposure > 0) {
+            v *= exposure;
+            v = std::clamp(v * (2.51f * v + 0.03f) / (v * (2.43f * v + 0.59f) + 0.14f), 0.0f, 1.0f);
+            v = v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - 0.055f;
+        }
+        return static_cast<char>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255));
+    };
+    std::string rows;
+    for (std::uint32_t y = 0; y < image.height; ++y) {
+        rows += '\0';
+        for (std::uint32_t x = 0; x < image.width; ++x)
+            for (const float v : image.pixels[std::size_t{y} * image.width + x]) rows += encode(v);
+    }
+    std::string data = "\x78\x01", png = "\x89PNG\r\n\x1a\n", header;
+    std::uint32_t a = 1, b = 0;
+    for (const char ch : rows) a = (a + static_cast<unsigned char>(ch)) % 65521, b = (b + a) % 65521;
+    for (std::size_t at = 0; at < rows.size(); at += 65535) {
+        const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(65535, rows.size() - at));
+        data += at + n == rows.size() ? '\1' : '\0';
+        for (const std::uint32_t v : {n & 0xFF, n >> 8, ~n & 0xFF, ~n >> 8 & 0xFF}) data += static_cast<char>(v);
+        data.append(rows, at, n);
+    }
+    big_endian(data, b << 16 | a);
+    big_endian(header, image.width);
+    big_endian(header, image.height);
+    header += std::string("\x08\x02\x00\x00\x00", 5);
+    for (const auto& [type, body] : {std::pair<std::string, std::string>{"IHDR", header}, {"IDAT", data}, {"IEND", ""}}) {
+        big_endian(png, static_cast<std::uint32_t>(body.size()));
+        png += type + body;
+        big_endian(png, crc32(type + body));
+    }
+    must(platform::write_file_atomic(path, png));
+}
+
+struct Options {
+    fs::path scene;
+    std::string camera = "main", out = "out/lab";
+    std::uint32_t width = 1280, height = 720;
+    int frames = 120, at = 0;
+    bool animate = false, bench = false, dump = false;
+    std::uint32_t reference = 0;  // samples per pixel
+    std::uint32_t bounces = kMaxBounces;  // of the reference: 1 is direct light only
+    std::vector<GiImage> views;
+    std::map<std::string, float> set;
+    int sequence = 0;             // write every n-th frame
+    int stats = 0;                // print the counters every n-th frame
+    int jitter = 0;               // jitter the sample points like temporal anti-aliasing, and average the final image over so many frames
+    int react = 0;                // animation frame in which something is switched; reports how fast the light follows
+};
+
+void usage() {
+    std::cerr << "gi_lab <scene.json> [--camera name] [--size WxH] [--frames n] [--at animation_frame] [--animate]\n"
+                 "       [--reference spp [--bounces n]] [--views all|name,...] [--set key=value] [--sequence n] [--react frame] [--jitter n] [--stats n] [--bench] [--dump] [--out prefix]\n"
+                 "--dump writes <prefix>.exr: light (ours), direct (analytic lights), emissive, and with --reference: truth (as light, by the path tracer)\n"
+                 "keys: guide filter jitter occlusion temporal bounce_rays lit_cells adaptive max_history cell_size cells level_distance\n";
+    std::exit(2);
+}
+Options parse(int argc, char** argv) {
+    Options o;
+    const std::vector<std::string> args(argv + 1, argv + argc);
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto next = [&]() -> const std::string& { return i + 1 < args.size() ? args[++i] : (usage(), args[0]); };
+        const std::string& a = args[i];
+        if (a == "--camera") o.camera = next();
+        else if (a == "--size") { if (std::sscanf(next().c_str(), "%ux%u", &o.width, &o.height) != 2) usage(); }
+        else if (a == "--frames") o.frames = std::stoi(next());
+        else if (a == "--at") o.at = std::stoi(next());
+        else if (a == "--animate") o.animate = true;
+        else if (a == "--bench") o.bench = true;
+        else if (a == "--dump") o.dump = true;
+        else if (a == "--reference") o.reference = static_cast<std::uint32_t>(std::stoul(next()));
+        else if (a == "--bounces") o.bounces = static_cast<std::uint32_t>(std::stoul(next()));
+        else if (a == "--react") o.react = std::stoi(next()), o.animate = true;
+        else if (a == "--sequence") o.sequence = std::stoi(next());
+        else if (a == "--stats") o.stats = std::stoi(next());
+        else if (a == "--jitter") o.jitter = std::stoi(next());
+        else if (a == "--out") o.out = next();
+        else if (a == "--set") {
+            const std::string& kv = next();
+            const auto eq = kv.find('=');
+            if (eq == std::string::npos) usage();
+            o.set[kv.substr(0, eq)] = std::stof(kv.substr(eq + 1));
+        } else if (a == "--views") {
+            std::stringstream list(next());
+            for (std::string name; std::getline(list, name, ',');)
+                for (std::uint32_t v = 1; v < static_cast<std::uint32_t>(GiImage::count); ++v)
+                    if (name == "all" || name == to_string(static_cast<GiImage>(v))) o.views.push_back(static_cast<GiImage>(v));
+        } else if (o.scene.empty() && !a.starts_with("--")) o.scene = a;
+        else usage();
+    }
+    if (o.scene.empty()) usage();
+    return o;
+}
+
+double median(std::vector<double> v, double at = 0.5) {
+    if (v.empty()) return 0;
+    std::ranges::sort(v);
+    return v[std::min(v.size() - 1, static_cast<std::size_t>(at * static_cast<double>(v.size())))];
+}
+
+class Lab {
+public:
+    explicit Lab(const Options& options)
+        : o(options), source(must(lab::BenchmarkScene::load(o.scene))), compiler({.cache_dir = fs::path(AETHER_LAB_BUILD_DIR) / "shader-cache", .module_dir = {}, .logger = &logger}),
+          device(must(rhi::Device::create({.logger = &logger}))), scene(must(RtScene::create(device, {.build_triangles_per_frame = 4'000'000}))) {
+        const lab::Camera* c = source.camera(o.camera);
+        if (c == nullptr) stop("no camera '" + o.camera + "'");
+        camera = *c;
+        eye = lab::look(camera.position, camera.target, camera.fov_y, static_cast<float>(o.width) / static_cast<float>(o.height));
+        GiSettings set;
+        const auto value = [&](const char* key, auto& out) { if (const auto at = o.set.find(key); at != o.set.end()) out = static_cast<std::remove_reference_t<decltype(out)>>(at->second); };
+        const auto flag = [&](const char* key, bool& out) { if (const auto at = o.set.find(key); at != o.set.end()) out = at->second != 0; };
+        flag("guide", set.guide_by_light), flag("filter", set.filter), flag("jitter", set.jitter), flag("occlusion", set.occlusion), flag("temporal", set.temporal);
+        value("bounce_rays", set.bounce_rays), value("lit_cells", set.lit_cells), value("adaptive", set.max_adaptive_probes), value("max_history", set.max_history);
+        value("cells", set.cache_cells), value("cell_size", set.cell_size), value("level_distance", set.level_distance);
+        runner.emplace(must(lab::Runner::create(device, compiler, scene, o.width, o.height, set)));
+    }
+
+    rhi::Submission frame(int animation_frame, bool stats) {
+        auto c = must(device.begin_commands(rhi::QueueType::graphics, "lab"));
+        RtFrame changes;
+        {
+            const auto pass = c.pass("scene");
+            changes = must(scene.update(c, source.at(animation_frame)));
+        }
+        if (o.jitter > 0) eye.view.jitter = lab::jitter_of(number++);
+        must(runner->frame(c, eye, changes));
+        if (stats) runner->gi().copy_stats(c);
+        return must(device.submit(std::move(c)));
+    }
+    // Diffuse light the surfaces send on, cached on disk. First what arrived straight from lights, emissive surfaces and sky, then the rest.
+    std::array<Image, 2> reference(std::uint32_t samples) {
+        const fs::path file = fs::path(AETHER_LAB_BUILD_DIR) / "references" / std::format("{}-{}-{}-{}x{}-{}-{}-{}.bin", source.name, o.camera, o.at, o.width, o.height, samples, o.bounces, fs::last_write_time(o.scene).time_since_epoch().count());
+        const Image empty{o.width, o.height, std::vector<Rgb>(std::size_t{o.width} * o.height)};
+        std::array<Image, 2> out{empty, empty};
+        const std::size_t size = empty.pixels.size() * sizeof(Rgb);
+        if (const auto cached = platform::read_file(file); cached && cached->size() == size * 2) {
+            for (std::size_t i = 0; i < 2; ++i) std::memcpy(out[i].pixels.data(), cached->data() + i * size, size);
+            return out;
+        }
+        const auto path_trace = must(lab::load_shader(compiler, lab::shader_root() / "radiance/reference/path_trace.slang")), table = must(lab::load_shader(compiler, lab::shader_root() / "brdf_table.slang"));
+        auto tracer = must(ReferenceTracer::create(device, scene, {path_trace, table}));
+        must(tracer.start({.width = o.width, .height = o.height, .last_bounce = o.bounces}, {.transform = eye.camera_to_world, .fov_y = camera.fov_y}));
+        const auto progress = must(tracer.advance(samples));
+        std::cout << std::format("reference: {} samples, {:.0f} ms of GPU time\n", progress.samples, progress.gpu_ms);
+        const auto result = must(tracer.image());
+        std::string bytes(size * 2, '\0');
+        for (std::size_t i = 0; i < empty.pixels.size(); ++i)
+            for (std::size_t n = 0; n < 3; ++n) out[0].pixels[i][n] = result.direct_diffuse[i][n], out[1].pixels[i][n] = result.indirect_diffuse[i][n];
+        for (std::size_t i = 0; i < 2; ++i) std::memcpy(bytes.data() + i * size, out[i].pixels.data(), size);
+        fs::create_directories(file.parent_path());
+        must(platform::write_file_atomic(file, bytes));
+        return out;
+    }
+
+    Options o;
+    Logger logger;
+    lab::BenchmarkScene source;
+    shader::Compiler compiler;
+    rhi::Device device;
+    RtScene scene;
+    std::optional<lab::Runner> runner;
+    lab::Camera camera;
+    lab::Eye eye;
+    int number = 0;
+};
+
+bool inside(const std::vector<std::array<float, 2>>& polygon, float x, float y) {
+    bool in = false;
+    for (std::size_t i = 0, j = polygon.size() - 1; i < polygon.size(); j = i++)
+        if ((polygon[i][1] > y) != (polygon[j][1] > y) && x < (polygon[j][0] - polygon[i][0]) * (y - polygon[i][1]) / (polygon[j][1] - polygon[i][1]) + polygon[i][0]) in = !in;
+    return in;
+}
+
+// `ours` and `truth`: light from everything but analytic lights, sent on diffusely.
+void compare(const Image& ours, const Image& truth, const std::vector<lab::Region>& regions, const std::string& camera) {
+    double a = 0, b = 0;
+    for (std::size_t i = 0; i < ours.pixels.size(); ++i) a += static_cast<double>(luminance(ours.pixels[i])), b += static_cast<double>(luminance(truth.pixels[i]));
+    // Errors of 8x8 blocks, which hardly contain the reference's noise. Relative to the block, and at least a tenth of the mean.
+    const double floor = 0.1 * b / static_cast<double>(truth.pixels.size());
+    std::vector<double> errors;
+    for (std::uint32_t y = 0; y + 8 <= ours.height; y += 8)
+        for (std::uint32_t x = 0; x + 8 <= ours.width; x += 8) {
+            double p = 0, q = 0;
+            for (std::uint32_t k = 0; k < 64; ++k) {
+                const std::size_t i = std::size_t{y + k / 8} * ours.width + x + k % 8;
+                p += static_cast<double>(luminance(ours.pixels[i])) / 64, q += static_cast<double>(luminance(truth.pixels[i])) / 64;
+            }
+            if (q > 0) errors.push_back(std::abs(p - q) / std::max(q, floor));  // not the empty background
+        }
+    double mean_error = 0;
+    for (const double e : errors) mean_error += e / static_cast<double>(errors.size());
+    std::cout << std::format("GI light against the reference: mean luminance {:.3f} nits, reference {:.3f}, bias {:+.1f}%\n", a / static_cast<double>(ours.pixels.size()), b / static_cast<double>(ours.pixels.size()), (a / b - 1) * 100);
+    std::cout << std::format("8x8 blocks, relative error: mean {:.1f}%, median {:.1f}%, 95th percentile {:.1f}%\n", mean_error * 100, median(errors) * 100, median(errors, 0.95) * 100);
+    for (const auto& r : regions) {
+        if (r.camera != camera) continue;
+        std::array<double, 3> p{}, q{};
+        double count = 0;
+        for (std::uint32_t y = 0; y < ours.height; ++y)
+            for (std::uint32_t x = 0; x < ours.width; ++x)
+                if (inside(r.polygon, (static_cast<float>(x) + 0.5f) / static_cast<float>(ours.width), (static_cast<float>(y) + 0.5f) / static_cast<float>(ours.height))) {
+                    const std::size_t i = std::size_t{y} * ours.width + x;
+                    for (std::size_t n = 0; n < 3; ++n) p[n] += static_cast<double>(ours.pixels[i][n]), q[n] += static_cast<double>(truth.pixels[i][n]);
+                    count += 1;
+                }
+        if (count == 0) continue;
+        std::cout << std::format("  {:24} ours {:9.4g} {:9.4g} {:9.4g}   reference {:9.4g} {:9.4g} {:9.4g}   ratio {:.2f} {:.2f} {:.2f}\n", r.name, p[0] / count, p[1] / count, p[2] / count, q[0] / count, q[1] / count,
+                                 q[2] / count, p[0] / q[0], p[1] / q[1], p[2] / q[2]);
+    }
+}
+
+int run(const Options& o) {
+    Lab lab(o);
+    fs::create_directories(fs::path(o.out).parent_path());
+    // The scene's structures first, so that no frame of the GI misses geometry.
+    for (int i = 0; i < 64; ++i) {
+        auto c = must(lab.device.begin_commands());
+        const auto update = must(lab.scene.update(c, lab.source.at(o.at)));
+        must(lab.device.wait(must(lab.device.submit(std::move(c)))));
+        if (update.stats.waiting_meshes == 0 && update.stats.compacted == 0 && i > 2) {
+            std::cout << std::format("{}: {} instances, {} unique triangles, {} lights\n", lab.source.name, update.stats.instances, update.stats.unique_triangles, update.stats.lights);
+            break;
+        }
+    }
+
+    std::map<std::string, std::vector<double>> times;
+    std::vector<std::string> order;
+    std::vector<double> totals;
+    std::vector<rhi::Submission> flight;
+    std::vector<std::vector<double>> level;  // light per frame and block of 16x16 pixels
+    const auto collect = [&](rhi::Submission s) {
+        must(lab.device.wait(s));
+        double total = 0;
+        for (const auto& t : must(lab.device.timings(s))) {
+            if (!times.contains(t.name)) order.push_back(t.name);
+            times[t.name].push_back(t.duration_ms);
+            if (t.name.starts_with("gi.")) total += t.duration_ms;
+        }
+        totals.push_back(total);
+    };
+    for (int f = 0; f < o.frames; ++f) {
+        flight.push_back(lab.frame(o.animate ? o.at + f : o.at, f + 1 == o.frames || (o.stats > 0 && f % o.stats == 0)));
+        if (flight.size() >= 3) {  // keeps the GPU busy
+            collect(flight.front());
+            flight.erase(flight.begin());
+        }
+        if (o.stats > 0 && f % o.stats == 0) {
+            must(lab.device.wait_idle());
+            const auto t = must(lab.runner->gi().read_stats());
+            std::cout << std::format("frame {:4}: probes {} wanted {} cells {} waiting {} lit {} split {} evicted {} refused {} unlit {}\n", f, t.probes, t.adaptive_wanted, t.cells, t.cells_waiting, t.cells_lit, t.cells_split,
+                                     t.cells_evicted, t.cells_refused, t.rays_unlit);
+        }
+        if (o.react > 0) {
+            must(lab.device.wait_idle());
+            const Image light = must(lab.runner->read("result"));
+            std::vector<double> blocks(std::size_t{(o.width + 15) / 16} * ((o.height + 15) / 16));
+            for (std::uint32_t y = 0; y < o.height; ++y)
+                for (std::uint32_t x = 0; x < o.width; ++x) blocks[std::size_t{y / 16} * ((o.width + 15) / 16) + x / 16] += static_cast<double>(luminance(light.pixels[std::size_t{y} * o.width + x])) / 256;
+            level.push_back(std::move(blocks));
+        }
+        if (o.sequence > 0 && f % o.sequence == 0) {
+            must(lab.device.wait_idle());
+            write_png(std::format("{}-{:04}.png", o.out, f), must(lab.runner->read("result")), lab.camera.exposure);
+        }
+    }
+    for (const auto s : flight) collect(s);
+    if (o.react > 0 && o.frames > o.react + 40) {
+        // Only blocks where the switch changes the light by more than a fifth.
+        const auto mean = [&](std::size_t block, int from, int to) { double sum = 0; for (int f = from; f < to; ++f) sum += level[static_cast<std::size_t>(f)][block] / (to - from); return sum; };
+        double before = 0, after = 0;
+        std::vector<std::size_t> chosen;
+        for (std::size_t i = 0; i < level[0].size(); ++i) {
+            const double was = mean(i, o.react - 10, o.react), is = mean(i, o.frames - 10, o.frames);
+            if (std::abs(is - was) > 0.2 * std::max(is, was)) chosen.push_back(i), before += was, after += is;
+        }
+        const auto until = [&](double share) {  // the frame of the switch counts as 1
+            for (int f = o.react; f < o.frames; ++f) {
+                double now = 0;
+                for (const std::size_t i : chosen) now += level[static_cast<std::size_t>(f)][i];
+                if (std::abs(now - before) >= share * std::abs(after - before)) return f - o.react + 1;
+            }
+            return -1;
+        };
+        const double count = std::max<double>(1, static_cast<double>(chosen.size()));
+        std::cout << std::format("switched in frame {}: {:.0f}% of the image changes, there from {:.4g} to {:.4g} nits; half of the change after {} frames, 90% after {}, 98% after {}\n", o.react,
+                                 100 * static_cast<double>(chosen.size()) / static_cast<double>(level[0].size()), before / count, after / count, until(0.5), until(0.9), until(0.98));
+    }
+    const auto stats = must(lab.runner->gi().read_stats());
+    std::cout << std::format("probes {} (adaptive wanted {}), cells {}, waiting {}, lit {}, split {}, evicted {}, refused {}, rays on unlit cells {}\n", stats.probes, stats.adaptive_wanted, stats.cells,
+                             stats.cells_waiting, stats.cells_lit, stats.cells_split, stats.cells_evicted, stats.cells_refused, stats.rays_unlit);
+    if (o.bench) {
+        double load[3]{};
+        getloadavg(load, 3);
+        std::cout << std::format("GPU time in ms over {} frames at {}x{}, load {:.1f} {:.1f}\n", totals.size(), o.width, o.height, load[0], load[1]);
+        const std::size_t skip = std::min<std::size_t>(totals.size() / 4, 60);
+        const auto late = [&](const std::vector<double>& v) { return std::vector<double>(v.begin() + static_cast<std::ptrdiff_t>(std::min(skip, v.size() - 1)), v.end()); };
+        for (const std::string& name : order)
+            if (times[name].size() > 4) std::cout << std::format("  {:20} median {:6.3f}  p95 {:6.3f}\n", name, median(late(times[name])), median(late(times[name]), 0.95));
+        std::cout << std::format("  {:20} median {:6.3f}  p95 {:6.3f}\n", "all gi.*", median(late(totals)), median(late(totals), 0.95));
+    }
+
+    for (const GiImage v : o.views) {
+        const bool light = v == GiImage::result || v == GiImage::gathered || v == GiImage::probe_radiance || v == GiImage::probe_filtered || v == GiImage::cache_light;
+        write_png(std::format("{}-{}.png", o.out, to_string(v)), must(lab.runner->show(v)), light ? lab.camera.exposure : 0);
+    }
+    const Image arriving = must(lab.runner->read("result"));
+    Image light = arriving;
+    if (o.jitter > 0) {
+        for (Rgb& v : light.pixels) v = {};
+        for (int f = 0; f < o.jitter; ++f) {
+            must(lab.device.wait(lab.frame(o.animate ? o.at + o.frames + f : o.at, false)));
+            const Image now = must(lab.runner->read("result")), layer = must(lab.runner->diffuse_layer_once(lab.eye));
+            for (std::size_t i = 0; i < light.pixels.size(); ++i)
+                for (std::size_t n = 0; n < 3; ++n) light.pixels[i][n] += now.pixels[i][n] * layer.pixels[i][n] / static_cast<float>(o.jitter);
+        }
+        lab.eye.view.jitter = {};
+    }
+    const Image layer = must(lab.runner->diffuse_layer(lab.eye)),
+                emissive = must(lab.runner->read("emissive")), direct = must(lab.runner->direct_light(lab.eye, 32));
+    Image full = arriving;
+    for (std::size_t i = 0; i < light.pixels.size(); ++i)
+        for (std::size_t n = 0; n < 3; ++n) {
+            if (o.jitter == 0) light.pixels[i][n] *= layer.pixels[i][n];
+            full.pixels[i][n] = light.pixels[i][n] + direct.pixels[i][n] + emissive.pixels[i][n];
+        }
+    std::vector<ExrChannel> dump;
+    const auto keep = [&](const std::string& name, const Image& image) {
+        for (std::size_t n = 0; n < 3; ++n) {
+            ExrChannel& c = dump.emplace_back(ExrChannel{name + "." + "RGB"[n], {}});
+            for (const Rgb& v : image.pixels) c.values.push_back(v[n]);
+        }
+    };
+    const auto save = [&] { if (o.dump) must(platform::write_file_atomic(o.out + ".exr", must(write_exr(o.width, o.height, dump)))); };
+    keep("light", light), keep("direct", direct), keep("emissive", emissive), keep("layer", layer);
+    if (o.reference == 0) save();
+    write_png(o.out + "-full.png", full, lab.camera.exposure);
+    write_png(o.out + "-light.png", light, lab.camera.exposure);
+    if (o.reference > 0) {
+        const auto reference = lab.reference(o.reference);
+        Image truth = reference[0], truth_full = truth;
+        double analytic = 0, straight = 0;
+        for (std::size_t i = 0; i < truth.pixels.size(); ++i) {
+            analytic += static_cast<double>(luminance(direct.pixels[i])), straight += static_cast<double>(luminance(reference[0].pixels[i]));
+            for (std::size_t n = 0; n < 3; ++n) truth.pixels[i][n] += reference[1].pixels[i][n], truth_full.pixels[i][n] = truth.pixels[i][n];
+        }
+        const auto count = static_cast<double>(truth.pixels.size());
+        std::cout << std::format("direct light: {:.3f} nits from analytic lights by the lab; reference {:.3f} including emissive surfaces and sky\n", analytic / count, straight / count);
+        for (std::size_t i = 0; i < truth.pixels.size(); ++i)
+            for (std::size_t n = 0; n < 3; ++n) {
+                truth_full.pixels[i][n] += emissive.pixels[i][n];
+                truth.pixels[i][n] -= direct.pixels[i][n];
+            }
+        keep("truth", truth), save();
+        write_png(o.out + "-full-reference.png", truth_full, lab.camera.exposure);
+        write_png(o.out + "-light-reference.png", truth, lab.camera.exposure);
+        // Where we differ: red is too bright, blue too dark, full color at 25%. Averaged over 4x4 pixels against the reference's noise.
+        Image off = truth;
+        for (std::uint32_t y = 0; y < off.height; ++y)
+            for (std::uint32_t x = 0; x < off.width; ++x) {
+                float p = 0, q = 0;
+                for (std::uint32_t k = 0; k < 16; ++k) {
+                    const std::size_t i = std::size_t{std::min(y / 4 * 4 + k / 4, off.height - 1)} * off.width + std::min(x / 4 * 4 + k % 4, off.width - 1);
+                    p += luminance(light.pixels[i]), q += luminance(truth.pixels[i]);
+                }
+                const float e = q > 0 ? std::clamp((p / q - 1) * 4, -1.0f, 1.0f) : 0;
+                off.pixels[std::size_t{y} * off.width + x] = {1 + std::min(e, 0.0f), 1 - std::abs(e), 1 - std::max(e, 0.0f)};
+            }
+        write_png(o.out + "-error.png", off, 0);
+        compare(light, truth, lab.source.regions, o.camera);
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) { return run(parse(argc, argv)); }

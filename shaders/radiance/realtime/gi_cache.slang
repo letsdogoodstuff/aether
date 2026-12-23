@@ -1,0 +1,204 @@
+// The irradiance cache: a hash table of small surface cells in world space, keyed by position, size level and the side
+// the surface faces. The level grows with the distance from the eye. A cell stores the light arriving there, averaged over the points rays hit inside it. Reflectance
+// is not part of it; whoever reads it multiplies by the albedo found at the hit.
+//
+// Life of a cell: a ray hit calls `touch`, which finds or inserts it and leaves a sample point. `manage` (gi_cache_manage)
+// drops cells nobody touched for a while and picks a fixed number for lighting, oldest first. `light` (gi_cache_light)
+// traces rays from their sample points and updates the average.
+//
+// Thin walls: a cell can straddle a wall that is thinner than the cell. With every update the lighting pass sends one ray along
+// the surface to the cell's edge. A cell where such a ray ever hit something is crowded, and one where many passed is clear.
+// A sample point that cannot see the one before it is behind a wall too.
+// Unless a cell is clear, whoever wants to read it first checks that the point being lit can be seen (gi.slang, trace_light).
+// If not, the cell is marked split, and points in it use cells of half the size.
+module gi_cache;
+import gi_math;
+
+public static const uint kSlots = 8;          // per bucket; a lookup reads one bucket and nothing else
+public static const uint kNoCell = ~0u;
+public static const uint kBaseLevel = 3;      // levels below it exist only inside split cells
+public static const uint kSmallestLevel = 2;  // books and leaves split cells too, so going further costs many cells
+public static const uint kMaxLevel = 15;
+public static const uint kValid = 1, kSplit = 2, kCrowded = 4;
+public static const uint kPassed = 8, kPassedMask = 15 * kPassed;  // counts rays along the surface that met nothing
+public static const uint kClearAfter = 8;                          // of them
+public static const uint kLinks = 16;
+
+public struct Cache
+{
+    public RWStructuredBuffer<uint> tags;       // checksum of the key, 0: empty
+    public RWStructuredBuffer<uint2> keys;
+    public RWStructuredBuffer<uint> touched;    // frame * 2 + 1 if a screen probe's ray did it
+    public RWStructuredBuffer<uint> updated;    // frame of the last lighting update, 0: never
+    public RWStructuredBuffer<uint2> points;    // 2 per cell: the point being lit, and the newest hit. pack_point, normal
+    public RWStructuredBuffer<uint2> light;     // what rays read. half4: irradiance / pi, flags
+    public RWStructuredBuffer<uint> counters;   // see kCount*
+    public RWStructuredBuffer<float4> history;  // 3 per cell, only for the lighting pass, see gi_cache_light
+    public RWStructuredBuffer<uint4> links;     // kLinks per cell, likewise
+    public uint2 unused;
+    public float4 eye;                          // w: size of a kBaseLevel cell in metres
+    public float level_distance;                // up to here kBaseLevel is used; every doubling adds a level
+    public uint bucket_mask;
+    public uint frame;                          // starts at 1
+    public uint pad;
+
+    public float size_of(uint level) { return eye.w * exp2(float(level) - float(kBaseLevel)); }
+    public uint level_at(float3 p)
+    {
+        float ratio = length(p - eye.xyz) / level_distance;
+        return ratio <= 1 ? kBaseLevel : min(kMaxLevel, kBaseLevel + uint(ceil(log2(ratio))));
+    }
+    // 17 bits per coordinate, 4 for the level, 3 for the side.
+    public uint2 key_of(float3 p, float3 n, uint level)
+    {
+        float3 a = abs(n);
+        uint axis = a.x >= a.y && a.x >= a.z ? 0 : a.y >= a.z ? 1 : 2;
+        uint side = axis * 2 + (n[axis] < 0 ? 1 : 0);
+        // Surfaces often lie exactly on cell boundaries. Moving away from the surface avoids flipping between two cells.
+        float size = size_of(level);
+        uint3 c = uint3(int3(floor(p / size + n * 0.2))) & 0x1FFFF;
+        return uint2(c.x | c.y << 17, c.y >> 15 | c.z << 2 | level << 19 | side << 23);
+    }
+    public static uint level_of(uint2 key) { return key.y >> 19 & 15; }
+    public float3 corner_of(uint2 key)  // of the cell
+    {
+        int3 c = int3(key.x & 0x1FFFF, key.x >> 17 | (key.y & 3) << 15, key.y >> 2 & 0x1FFFF);
+        return float3((c << 15) >> 15) * size_of(level_of(key));
+    }
+    static uint tag_of(uint2 key) { return max(1u, hash(key.x ^ 0x9E3779B9u, key.y)); }
+    uint bucket_of(uint2 key) { return (hash(key.y, key.x) & bucket_mask) * kSlots; }
+
+    public uint find(uint2 key)
+    {
+        uint tag = tag_of(key), first = bucket_of(key);
+        for (uint i = first; i < first + kSlots; ++i) if (tags[i] == tag) return i;
+        return kNoCell;
+    }
+    // kNoCell if the bucket is full, which is counted.
+    public uint find_or_insert(uint2 key)
+    {
+        uint found = find(key);
+        if (found != kNoCell) return found;
+        uint tag = tag_of(key), first = bucket_of(key);
+        for (uint i = first; i < first + kSlots; ++i)
+        {
+            // Metal has only a weak compare-exchange, which may fail without a reason.
+            for (uint attempt = 0; attempt < 8; ++attempt)
+            {
+                uint before;
+                InterlockedCompareExchange(tags[i], 0, tag, before);
+                if (before == tag) return i;  // another thread was faster
+                if (before != 0) break;
+                if (tags[i] == tag)
+                {
+                    keys[i] = key;
+                    return i;
+                }
+            }
+        }
+        InterlockedAdd(counters[kCountFull], 1);
+        return kNoCell;
+    }
+
+    // The cell that holds the light at a surface point. Follows split cells down to smaller ones.
+    public uint locate(float3 p, float3 n, bool insert)
+    {
+        uint2 key;
+        return locate(p, n, insert, key);
+    }
+    uint locate(float3 p, float3 n, bool insert, out uint2 key)
+    {
+        uint level = level_at(p);
+        key = 0;
+        for (int depth = 0; depth < int(kMaxLevel); ++depth)
+        {
+            key = key_of(p, n, level);
+            uint cell = insert ? find_or_insert(key) : find(key);
+            if (cell == kNoCell || level == 0 || (flags(cell) & kSplit) == 0) return cell;
+            // A split cell holds the knowledge that there is a wall, so it must live as long as the cells in it.
+            if (insert && touched[cell] < frame * 2) touched[cell] = frame * 2;
+            --level;
+        }
+        return kNoCell;
+    }
+    // Finds or inserts the cell, marks it as used in this frame and leaves the point as a sample of its surface.
+    public uint touch(float3 p, float3 n, bool from_probe)
+    {
+        uint2 key;  // not keys[cell]: the thread that inserted the cell may not have written it yet
+        uint cell = locate(p, n, true, key);
+        if (cell == kNoCell) return cell;
+        uint now = frame * 2 + (from_probe ? 1 : 0), before = touched[cell];
+        if (before < now)
+        {
+            InterlockedMax(touched[cell], now, before);
+            if (before < now) points[cell * 2 + 1] = uint2(pack_point(p, key), pack_normal(n));
+        }
+        return cell;
+    }
+    // A reference to a cell that notices when the table has given its place to another one.
+    public uint link_to(uint cell) { return cell == kNoCell ? kNoCell : cell | (tags[cell] & 0xFFF) << 20; }
+    // kNoCell if it is gone. Keeps the cell in use otherwise.
+    public uint follow(uint link)
+    {
+        uint cell = link & 0xFFFFF;
+        if (link == kNoCell || (tags[cell] & 0xFFF) != link >> 20) return kNoCell;
+        if (touched[cell] < frame * 2) touched[cell] = frame * 2;
+        return cell;
+    }
+    public uint flags(uint cell) { return uint(f16tof32(light[cell].y >> 16)); }
+    // Whether the cell may hold light from behind a wall, as far as is known.
+    public bool doubtful(uint cell)
+    {
+        uint f = flags(cell);
+        return (f & kValid) != 0 && ((f & kCrowded) != 0 || (f & kPassedMask) < kClearAfter * kPassed);
+    }
+    public void split(uint cell) { light[cell] = pack_half4(float4(0, 0, 0, kSplit)); }
+    // How far a cell reaches from a point in it, along its surface.
+    public float reach(float3 p, float3 direction, uint2 key)
+    {
+        float3 low = corner_of(key), high = low + size_of(level_of(key));
+        uint axis = (key.y >> 23) / 2;
+        float t = 1e5;
+        for (uint i = 0; i < 3; ++i)
+            if (i != axis && abs(direction[i]) > 1e-4) t = min(t, ((direction[i] > 0 ? high[i] : low[i]) - p[i]) / direction[i]);
+        return max(t, 0);
+    }
+    // Irradiance / pi. False if the cell has not been lit yet.
+    public bool read(uint cell, out float3 irradiance)
+    {
+        irradiance = 0;
+        if (cell == kNoCell) return false;
+        float4 v = unpack_half4(light[cell]);
+        irradiance = v.rgb;
+        return (uint(v.w) & kValid) != 0;
+    }
+
+    // A point near its cell in 30 bits, 1/512 of the cell's size apart. The range is one cell to each side minus an
+    // eighth, since key_of moves points along the normal.
+    uint pack_point(float3 p, uint2 key)
+    {
+        float3 q = (p - corner_of(key)) / size_of(level_of(key));
+        uint3 v = uint3(clamp(round((q + 0.5) * 511.5), 0, 1023));
+        return v.x | v.y << 10 | v.z << 20;
+    }
+    public float3 unpack_point(uint v, uint2 key)
+    {
+        float3 q = float3(v & 1023, v >> 10 & 1023, v >> 20 & 1023) / 511.5 - 0.5;
+        return corner_of(key) + q * size_of(level_of(key));
+    }
+}
+
+// `counters`: statistics of the frame, then the histogram of waiting times and the indirect arguments.
+public static const uint kCountFull = 0;       // insertions that found no room
+public static const uint kCountCells = 1;      // cells in the table
+public static const uint kCountWaiting = 2;    // cells used recently, which compete for the update budget
+public static const uint kCountChosen = 3;     // cells lit in this frame
+public static const uint kCountEvicted = 4;
+public static const uint kCountSplit = 5;
+public static const uint kThreshold = 6;       // cells that waited longer than this are chosen
+public static const uint kChance = 7;          // for cells that waited exactly as long, as a fraction of 2^32
+public static const uint kListArgs = 8;        // 3 values: dispatch over the waiting cells
+public static const uint kLightArgs = 12;      // 3 values: dispatch over the chosen cells
+public static const uint kHistogram = 16;
+public static const uint kHistogramSize = 64;
+public static const uint kCounters = kHistogram + kHistogramSize;

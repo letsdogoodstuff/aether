@@ -1,0 +1,191 @@
+// The block all realtime GI passes share, and what they have in common. Matches engine/radiance/realtime/src/gpu_types.h.
+module gi;
+import gi_math;
+import gi_cache;
+import rt_scene;
+import aether.trace;
+
+public static const uint kSpacing = 16;        // pixels between screen probes
+public static const uint kMap = 8;             // a probe's directions: kMap x kMap texels of equal solid angle
+public static const uint kRays = kMap * kMap;  // per probe
+public static const uint kTileSlots = 16;      // adaptive probes per tile
+public static const float kTexelReach = 0.45;  // the sine of the angle from a texel's centre to its farthest corner, rounded up
+public static const float kNoRay = -1;         // hit distance of a texel without a ray
+public static const float kFar = 60000;        // hit distance of the sky
+
+public struct View
+{
+    public float4x4 clip_from_world;           // both without jitter; mul(vector, matrix)
+    public float4x4 previous_clip_from_world;
+    public float4 eye;
+    public float4 forward;                     // w: near plane
+    public float4 right;                       // half the image's width at distance 1. w: far plane
+    public float4 up;
+    public uint2 size;
+    public float2 jitter;                      // of the G-buffer's sample points, in pixels, y down
+
+    // Distance along the viewing direction. Depth is reversed: 1 at the near plane, 0 at the far plane and in the sky.
+    public float distance(float depth) { float n = forward.w, f = right.w; return n * f / (n + depth * (f - n)); }
+    public float3 position(uint2 pixel, float along)
+    {
+        float2 p = (float2(pixel) + 0.5 + jitter) / float2(size) * 2 - 1;
+        return eye.xyz + (forward.xyz + right.xyz * p.x - up.xyz * p.y) * along;
+    }
+    // xy: pixel coordinates in the previous image, z: distance along its viewing direction, 0 or less if behind it.
+    public float3 previous_pixel(float3 world)
+    {
+        float4 c = mul(float4(world, 1), previous_clip_from_world);
+        return float3((float2(c.x, -c.y) / max(c.w, 1e-6) * 0.5 + 0.5) * float2(size), c.w);
+    }
+}
+
+public struct Probe
+{
+    public float4 position;  // w: distance along the viewing direction, 0: no surface here
+    public uint normal;
+    public uint pixel;       // x | y << 16
+    public uint2 pad;
+    public bool valid() { return position.w > 0; }
+}
+// What a probe's ray found, before the light of the cell it hit is known.
+public struct Hit3
+{
+    public uint cell;      // kNoCell: only `emitted` counts
+    public uint albedo;    // pack_unorm10
+    public uint emitted;   // pack_rgb9e5, nits; the sky's radiance for a miss
+    public float distance;
+}
+
+public struct Gi
+{
+    public RtScene scene;
+    public Cache cache;
+    public View view;
+
+    // The G-buffer, in the formats of shaders/gbuffer.slang.
+    public Texture2D<float> depth;
+    public Texture2D<uint2> normal;       // packed normal, instance + 1
+    public Texture2D<float4> albedo;
+    public Texture2D<float4> surface;     // roughness, metallic
+    public Texture2D<float2> motion;      // to the previous position, in pixels, y down
+
+    public RWStructuredBuffer<uint2> waiting;
+    public RWStructuredBuffer<uint> chosen;
+
+    public RWStructuredBuffer<Probe> probes;            // the grid, then the adaptive ones
+    public RWStructuredBuffer<Probe> previous_probes;
+    public RWStructuredBuffer<uint> tiles;              // per tile: count, then kTileSlots probe numbers
+    public RWStructuredBuffer<uint> probe_counters;     // see kProbe*
+    public RWStructuredBuffer<uint> rays;               // per probe kRays: map texel, | 64 for a quarter texel, | quarter << 7
+    public RWStructuredBuffer<Hit3> hits;
+    public RWStructuredBuffer<uint2> radiance;          // per probe kRays texels, half4: radiance, hit distance
+    public RWStructuredBuffer<uint2> filtered;
+    public RWStructuredBuffer<uint2> previous_radiance; // of the last frame, filtered
+    public RWStructuredBuffer<uint4> harmonics;         // 4 per probe: 27 half floats, then 3 for the correction, see `project`
+    public RWStructuredBuffer<float> texel_basis;       // 9 per texel: the harmonics' mean over its solid angle
+    public uint2 unused;
+
+    public Texture2D<float4> gathered;            // irradiance / pi before the temporal filter, confidence
+    public RWTexture2D<float4> gathered_out;
+    public Texture2D<float4> history;             // irradiance / pi, sum of the confidence of the frames in it
+    public RWTexture2D<float4> history_out;
+    public Texture2D<float2> trend;               // short average of the luminance, variance around it
+    public RWTexture2D<float2> trend_out;
+    public Texture2D<uint2> old_surface;          // of the previous frame: distance, normal
+    public RWTexture2D<uint2> surface_out;
+    public Texture2D<float2> occlusion;
+    public RWTexture2D<float2> occlusion_out;
+    public Texture2D<float4> result;              // irradiance / pi with short-range occlusion
+    public RWTexture2D<float4> result_out;
+    public RWTexture2D<float4> view_out;
+
+    public uint frame;             // from 1
+    public uint reset;             // 1: nothing on the screen before is usable
+    public uint2 grid;             // probes across and down
+    public uint2 offset;           // of this frame's probes inside their tiles, pixels
+    public uint2 previous_offset;
+    public uint max_adaptive;
+    public uint bounce_rays;       // per lit cell
+    public uint shown;             // view number
+    public uint flags;             // 1: guide by light, 2: filter, 4: jitter integration, 8: occlusion, 16: temporal
+    public float scale;            // of the view
+    public float max_history;      // frames
+    public uint relit;             // 1: an analytic light or the sky changed
+    public uint pad;
+
+    public uint grid_count() { return grid.x * grid.y; }
+}
+
+public static const uint kProbeAdaptive = 0;   // adaptive probes placed
+public static const uint kProbeWanted = 1;     // wanted in this frame at 8 and
+public static const uint kProbeWanted4 = 2;    // at 4 pixels
+public static const uint kProbeWantedBefore = 3;  // the same of the previous frame
+public static const uint kProbeWantedBefore4 = 4;
+public static const uint kProbeArgs = 8;       // 3 values: one group per probe
+public static const uint kProbeMissing = 12;   // cells that could not be lit when a ray needed them
+
+// How well a probe stands for a surface point: 1 on the same plane and facing the same way, falling to 0. The probe's rays are
+// chosen for its own neighbourhood of normals, so a probe on a different side has no rays for this one.
+public float similarity(float3 probe_position, float3 probe_normal, float3 position, float3 normal, float along)
+{
+    float off = max(abs(dot(probe_position - position, normal)), abs(dot(probe_position - position, probe_normal)));
+    float relative = off / (0.012 * along);
+    return exp2(-relative * relative) * square(saturate(dot(probe_normal, normal) * 1.2 - 0.2));
+}
+
+public float3 leave_surface(float3 position, float3 normal, float along) { return position + normal * (0.0005 + 0.0007 * along); }
+
+// Share of light that the surface model of shaders/brdf.slang reflects at f0 = 0.04 before any reaches the diffuse base. Fitted to
+// its directional albedo, within 0.02 where the cosine is above 0.2.
+public float reflection_share(float cosine, float roughness)
+{
+    return 0.04 - 0.027 * square(roughness) + 0.96 * exp(-3 * roughness) * square(square(1 - saturate(cosine)));
+}
+// Diffuse reflectance that keeps the energy of the specular part, whose shape is lost: GI rays see metals as matte surfaces of
+// their color. Below 1, so that light between white walls dies out.
+public float3 hit_albedo(RtHitMaterial m, float cosine)
+{
+    float share = m.specular * (1 - m.metallic) * reflection_share(cosine, m.roughness);
+    return min(lerp(m.base_color, 1, share), 0.98);
+}
+
+public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, bool from_probe)
+{
+    Hit3 o = { kNoCell, 0, 0, kFar };
+    RtHit hit = rt_closest(gi.scene, { origin, 0, direction, 1e5 });
+    if (!hit.valid())
+    {
+        o.emitted = pack_rgb9e5(rt_sky(gi.scene, direction));
+        return o;
+    }
+    RtSurface s = rt_surface(gi.scene, hit, direction);
+    RtHitMaterial m = rt_material(gi.scene, s, spread * hit.t, abs(dot(s.geometric_normal, direction)));
+    o.distance = hit.t;
+    o.emitted = pack_rgb9e5(m.emissive);
+    o.albedo = pack_unorm10(hit_albedo(m, abs(dot(s.normal, direction))));
+    o.cell = gi.cache.touch(s.position, s.geometric_normal, from_probe);
+    // The cell's light belongs to its sample point. Where a wall may stand in between, look.
+    for (uint i = 0; i < 4 && o.cell != kNoCell && gi.cache.doubtful(o.cell); ++i)
+    {
+        uint2 key = gi.cache.keys[o.cell], point = gi.cache.points[o.cell * 2];
+        float lift = gi.cache.size_of(Cache.level_of(key)) * 0.25;  // or bumps would count as walls
+        float3 a = s.position + s.geometric_normal * lift, b = gi.cache.unpack_point(point.x, key) + unpack_normal(point.y) * lift;
+        float apart = length(b - a);
+        if (apart < 0.2 * lift || !rt_any(gi.scene, { a, 0, (b - a) / apart, apart })) break;
+        if (Cache.level_of(key) <= kSmallestLevel) o.cell = kNoCell;  // no smaller cells: the light here stays unknown
+        else
+        {
+            gi.cache.split(o.cell);
+            o.cell = gi.cache.touch(s.position, s.geometric_normal, from_probe);
+        }
+    }
+    return o;
+}
+// Radiance leaving the hit towards the ray's origin. False if the cell has no light yet.
+public bool shade(Gi gi, Hit3 hit, out float3 radiance)
+{
+    float3 irradiance;
+    bool lit = gi.cache.read(hit.cell, irradiance);
+    radiance = unpack_rgb9e5(hit.emitted) + unpack_unorm10(hit.albedo) * irradiance;
+    return lit || hit.distance >= kFar;
+}
