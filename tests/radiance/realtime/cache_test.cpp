@@ -1,4 +1,5 @@
 // The irradiance cache's table: insertion under contention, eviction, waiting times, split cells.
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <random>
@@ -117,6 +118,36 @@ TEST_CASE("every cell is inserted once, however many threads touch it") {
         CHECK(again[i][1] == 0);
         CHECK(std::bit_cast<float>(again[i][2]) < 0.125f * 1.5f);
         CHECK(again[i][3] == 3);
+    }
+}
+
+TEST_CASE("a crowd of threads that wants the same new cells inserts each once") {
+    // Copies fill the bucket, and rays that then find no room bring no light.
+    for (const bool together : {false, true}) {  // whether the threads of a group want the same cell
+        constexpr std::uint32_t kRounds = 50, kCells = 64, kPoints = 1 << 16;
+        Table table(4096);
+        std::uint32_t refused = 0, strange = 0;
+        for (std::uint32_t round = 0; round < kRounds; ++round) {
+            std::vector<Point> points(kPoints);
+            for (std::uint32_t i = 0; i < kPoints; ++i) {
+                const std::uint32_t cell = round * kCells + (together ? i / (kPoints / kCells) : i % kCells);
+                points[i] = {{(static_cast<float>(cell % 57) - 28) * 0.125f + 0.06f, 0, (static_cast<float>(cell / 57) - 28) * 0.125f + 0.06f, 0}, {0, 1, 0, 0}};
+            }
+            const auto result = table.over("touch", points);
+            const auto keys = mapped<std::array<std::uint32_t, 2>>(table.keys);
+            for (const uint4& r : result) r[0] == kNoCell ? ++refused : strange += keys[r[0]] != std::array{r[1], r[2]};
+        }
+        const auto tags = mapped<std::uint32_t>(table.tags);
+        std::uint32_t used = 0, copies = 0;
+        for (std::size_t i = 0; i < tags.size(); ++i) {
+            const auto bucket = tags.begin() + static_cast<std::ptrdiff_t>(i / 8 * 8), here = tags.begin() + static_cast<std::ptrdiff_t>(i);
+            if (*here != 0) ++used, copies += std::find(bucket, here, *here) != here;
+        }
+        MESSAGE((together ? "threads of a group together" : "threads of a group apart"), ": ", kRounds * kCells, " cells took ", used, " places, ", copies, " of them copies; of ", kRounds * kPoints, " points ", refused, " found no room and ", strange, " a cell with another key");
+        CHECK(used == kRounds * kCells);
+        CHECK(copies == 0);
+        CHECK(strange == 0);
+        CHECK(refused == 0);
     }
 }
 

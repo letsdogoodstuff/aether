@@ -21,6 +21,7 @@
 // Unless a cell is clear, whoever wants to read it first checks that the point being lit can be seen (gi.slang, trace_light).
 // If not, the cell is marked split, and points in it use cells of half the size.
 module gi_cache;
+import atomic;
 import gi_math;
 
 public static const uint kSlots = 8;          // per bucket; a lookup reads one bucket and nothing else
@@ -97,19 +98,13 @@ public struct Cache
         uint tag = tag_of(key), first = bucket_of(key);
         for (uint i = first; i < first + kSlots; ++i)
         {
-            // Metal has only a weak compare-exchange, which may fail without a reason.
-            for (uint attempt = 0; attempt < 8; ++attempt)
+            uint held = fill_empty(tags, i, tag);
+            if (held == tag)
             {
-                uint before;
-                InterlockedCompareExchange(tags[i], 0, tag, before);
-                if (before == tag) return i;  // another thread was faster
-                if (before != 0) break;
-                if (tags[i] == tag)
-                {
-                    keys[i] = key;
-                    return i;
-                }
+                keys[i] = key;  // the same from every thread that comes here
+                return i;
             }
+            if (held == 0) break;  // going on could leave a second copy in the next place
         }
         InterlockedAdd(counters[kCountFull], 1);
         return kNoCell;

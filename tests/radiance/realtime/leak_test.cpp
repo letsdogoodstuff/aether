@@ -32,7 +32,7 @@ struct Counters {
     std::uint32_t bright, most, direct;                                     // cells with a point inside that have light; the most light, * 100; those that have it from the sun
     std::uint32_t old, sky, gone, second, straight;                         // where the brightest link leads: nowhere bright, sky, to a cell given up or split since, one lit inside, one lit outside
     std::uint32_t solid, solid_bright, solid_most, from_solid;             // cells whose rays start in the solid of the walls; those with light; the most; and brightest links that lead there
-    std::uint32_t pad;
+    std::uint32_t copies;                                                   // cells that another place of the same bucket holds already
 };
 
 class Looker {
@@ -62,7 +62,7 @@ private:
     Pipeline pipeline_;
 };
 
-struct Leak { double mean = 0, worst = 0; std::uint32_t solid = 0, bright = 0, frames = 0; };  // inside / outside; most cells in the walls, and with light; frames with any
+struct Leak { double mean = 0, worst = 0; std::uint32_t solid = 0, bright = 0, frames = 0, copies = 0; };  // inside / outside; most cells in the walls, and with light; frames with any
 // Goes in and out 40 times like the test, whose figures are those of the last 20 visits.
 Leak visit(float wall, std::uint32_t first_frame, bool explain) {
     Stage s(room(wall), {-1.5f, 1.6f, 1.5f}, {1, 0.2f, -1}, {.first_frame = first_frame});
@@ -79,7 +79,7 @@ Leak visit(float wall, std::uint32_t first_frame, bool explain) {
         for (int k = 0; k < 3; ++k) {
             s.frames(1, k == 0);
             const Counters c = looker.look(wall, 1);
-            leak.solid = std::max(leak.solid, c.solid), leak.bright = std::max(leak.bright, c.solid_bright), leak.frames += c.solid > 0 ? 1 : 0;
+            leak.solid = std::max(leak.solid, c.solid), leak.bright = std::max(leak.bright, c.solid_bright), leak.frames += c.solid > 0 ? 1 : 0, leak.copies = std::max(leak.copies, c.copies);
             if (!explain && (k < 2 || i < 20)) continue;
             const auto light = s.light();
             if (k == 2 && i >= 20) leak.mean += light.mean / 20, leak.worst = std::max(leak.worst, light.high);
@@ -93,7 +93,7 @@ Leak visit(float wall, std::uint32_t first_frame, bool explain) {
         }
     }
     leak.mean /= bright, leak.worst /= bright;
-    MESSAGE(std::format("LEAK walls of {} m, random numbers from {}: mean inside / outside {:.3g}, brightest pixel ever {:.3g}; cells in the walls: {} at most, {} of them with light, in {} of 120 frames{}", wall, first_frame, leak.mean, leak.worst, leak.solid, leak.bright, leak.frames,
+    MESSAGE(std::format("LEAK walls of {} m, random numbers from {}: mean inside / outside {:.3g}, brightest pixel ever {:.3g}; cells in the walls: {} at most, {} of them with light, in {} of 120 frames; copies of cells {}, rays without room {}{}", wall, first_frame, leak.mean, leak.worst, leak.solid, leak.bright, leak.frames, leak.copies, s.refused,
                         explain ? std::format("; {} of 120 frames lit", lit) : std::string()));
     return leak;
 }

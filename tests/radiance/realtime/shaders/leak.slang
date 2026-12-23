@@ -28,6 +28,8 @@ void look(uint cell : SV_DispatchThreadID)
 {
     Cache cache = params.cache;
     uint flags = cache.flags(cell);
+    for (uint i = cell / kSlots * kSlots; i < cell; ++i)
+        if (cache.tags[cell] != 0 && cache.tags[i] == cache.tags[cell]) { count(19); break; }
     if (cache.tags[cell] == 0 || (flags & kValid) == 0 || (flags & kSplit) != 0) return;
     uint2 key = cache.keys[cell];
     float3 point = cache.point_of(cell, 0), low = cache.corner_of(key);

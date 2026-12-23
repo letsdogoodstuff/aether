@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <cstdlib>
+#include <filesystem>
 
 #include "gpu.h"
 
@@ -11,7 +13,11 @@ using float2 = std::array<float, 2>;
 using float3 = std::array<float, 3>;
 using float4 = std::array<float, 4>;
 
-inline std::filesystem::path gi_shader_dir() { return std::filesystem::path(AETHER_GI_SHADER_DIR); }
+// The environment variable AETHER_LAB_SHADERS puts other shaders in place of the tree's, as for the lab.
+inline std::filesystem::path gi_shader_dir() {
+    const char* other = std::getenv("AETHER_LAB_SHADERS");
+    return other != nullptr ? std::filesystem::path(other) / "radiance/realtime" : std::filesystem::path(AETHER_GI_SHADER_DIR);
+}
 
 inline rhi::ShaderProgram compile_gi(const std::filesystem::path& file) {
     auto out = compiler().compile({.source = file, .include_dirs = {gi_shader_dir(), gi_shader_dir().parent_path() / "rt_scene", gi_shader_dir().parent_path().parent_path()}});
