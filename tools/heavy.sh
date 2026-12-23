@@ -8,9 +8,15 @@ if [ "${1:-}" = --report ]; then
   exit
 fi
 [ $# -gt 0 ] || { echo "usage: tools/heavy.sh <command> [args...]" >&2; exit 64; }
-export AETHER_HEAVY_ASKED="$(date +%s)" AETHER_HEAVY_LOG="$log"
+# Beside every run, tools/memwatch.cpp says how much memory the CPU moved: much of it slows the GPU, so such timings do not count.
+export AETHER_HEAVY_ASKED="$(date +%s)" AETHER_HEAVY_LOG="$log" AETHER_HEAVY_WATCH="$(cd "$(dirname "$0")" && pwd)/memwatch.cpp"
 exec /usr/bin/lockf -k "$lock" /bin/bash -c '
-  asked=$AETHER_HEAVY_ASKED log=$AETHER_HEAVY_LOG; unset AETHER_HEAVY_ASKED AETHER_HEAVY_LOG; begun=$(date +%s)
+  asked=$AETHER_HEAVY_ASKED log=$AETHER_HEAVY_LOG source=$AETHER_HEAVY_WATCH; unset AETHER_HEAVY_ASKED AETHER_HEAVY_LOG AETHER_HEAVY_WATCH
+  watch="${log%/*}/aether-memwatch" beside=
+  [ "$watch" -nt "$source" ] || { xcrun clang++ -std=c++23 -O2 "$source" -framework CoreFoundation -framework IOKit -o "$watch.new" && mv "$watch.new" "$watch"; } > /dev/null 2>&1
+  begun=$(date +%s)
+  [ -x "$watch" ] && { "$watch" --beside & beside=$!; }
   "$@"; code=$?
+  [ -z "$beside" ] || { kill -TERM "$beside"; wait "$beside"; } 2> /dev/null
   what=$(printf "%s " "$@" | tr "\t\n" "  " | sed -E "s#/private/tmp/[^ ]*/scratchpad#S#g")
   printf "%s\t%s\t%s\t%s\n" "$(date +%s)" $((begun - asked)) $(($(date +%s) - begun)) "${what:0:110}" >> "$log"; exit $code' heavy "$@"
