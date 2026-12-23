@@ -208,7 +208,7 @@ std::vector<ComponentSchema> build_schemas() {
         {color_field<DirectionalLight>(),
          field<&DirectionalLight::lux>("lux", number, "lx", {0.0f, 1e7f},
                                        "Illuminance on a facing surface; the sun has about 100000. Where the sky is computed (no "
-                                       "SkyLight.environment), the strongest light is its sun, and lux is what it "
+                                       "SkyLight.nits), the strongest light is its sun, and lux is what it "
                                        "delivers overhead: lower down the air dims and reddens it, to nothing as it sets"),
          field<&DirectionalLight::angular_diameter>("angular_diameter", number, "rad", {0.0f, kPi},
                                                     "Apparent size, for soft shadows"),
@@ -240,9 +240,10 @@ std::vector<ComponentSchema> build_schemas() {
 
     add(ComponentType::sky_light, "SkyLight", "Light from the surrounding environment",
         {color_field<SkyLight>(),
+         field<&SkyLight::intensity>("intensity", number, "", {0.0f, 1e6f}, "Factor on the light of the sky, computed or uniform; 0 turns it off"),
          field<&SkyLight::nits>("nits", number, "cd/m2", {0.0f, 1e9f},
-                                "Average sky luminance. With a computed sky, what it is with the sun overhead; it "
-                                "dims as the sun sinks"),
+                                "0: the computed sky that the strongest DirectionalLight makes, which is there without a "
+                                "SkyLight too. More: a uniform sky of this luminance in its place"),
          field<&SkyLight::environment>("environment", asset, "", {}, "Environment map asset reference"),
          field<&SkyLight::yaw>("yaw", number, "rad", {-2 * kPi, 2 * kPi}, "Rotation about +Y")});
 

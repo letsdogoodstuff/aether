@@ -216,7 +216,7 @@ Json warning(std::string_view code, std::string message) { return Json(Json::Obj
 void scene_warnings(const render::RenderScene& scene, Json::Array& out) {
     if (scene.lights.empty() && scene.sky.kind == render::RenderSky::Kind::none) {
         const bool glows = std::ranges::any_of(scene.materials, [](const auto& m) { return m.emissive.x + m.emissive.y + m.emissive.z > 0; });
-        if (!glows) out.push_back(warning("no_light", "nothing gives light, so the image is black; add a DirectionalLight (which also makes a sky), a SkyLight or a lamp"));
+        if (!glows) out.push_back(warning("no_light", "nothing gives light, so the image is black; add a DirectionalLight (which also makes a sky), a SkyLight with nits or a lamp"));
     }
     for (const auto& issue : scene.issues) out.push_back(Json(Json::Object{{"code", "not_shown"}, {"entity", to_string(issue.entity)}, {"message", issue.message}}));
     if (scene.issue_count > scene.issues.size()) out.push_back(warning("not_shown", std::format("and {} more entities are not shown as authored", scene.issue_count - scene.issues.size())));

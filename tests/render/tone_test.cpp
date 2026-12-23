@@ -221,7 +221,7 @@ TEST_CASE("white rooms are bright, dark ones dark, and a lamp in the dark looks 
     };
     const auto ground = [&](double albedo) {
         return seen([&](Stage& s) {
-            s.add({{"SkyLight", R"({"nits":100,"environment":"asset:uniform"})"}});
+            s.add({{"SkyLight", R"({"nits":100})"}});
             s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"}, {"Material", std::format(R"({{"base_color":[{0},{0},{0}],"roughness":1}})", albedo)}});
         }, {160, 90})[1];
     };

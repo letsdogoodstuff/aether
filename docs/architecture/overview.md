@@ -102,7 +102,8 @@ Everything before the last pass is in cd/m2. A new scene must look right without
 - **Local exposure** (`local_exposure`, 0.2; 0 is off) takes back that share of the stops between an area and middle grey, so
   that a dim room and its sunny window both show detail; contrast within an area stays. A guided filter on cells of 12 pixels at
   1080p finds the areas and follows their borders. `shaders/local_exposure.slang`.
-- **Sun** 100,000 lux. `scene.new {"content":"default"}` makes a floor, a sun with its sky, and a camera.
+- **Sun** 100,000 lux, and with it a computed sky. `SkyLight {}` changes nothing: `intensity` scales that sky, and `nits` puts a
+  uniform one in its place. `scene.new {"content":"default"}` makes a floor, a sun with its sky, and a camera.
 
 ## Live reload
 

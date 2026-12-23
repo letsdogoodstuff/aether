@@ -167,7 +167,7 @@ TEST_CASE("light passes through the holes of a masked texture, with maps, rays a
     p.file("grid.glb", g.glb());
     Stage& s = p.s;
     s.add({{"DirectionalLight", R"({"lux":1000,"angular_diameter":0})"}});  // shines along -Z
-    s.add({{"SkyLight", R"({"nits":0})"}});
+    s.add({{"SkyLight", R"({"intensity":0})"}});
     s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,0,-2.5],"scale":[6,6,1]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
     s.add({{"MeshRenderer", R"({"mesh":"grid.glb#mesh/a"})"}});
     const auto scene = s.extract();
@@ -255,7 +255,7 @@ TEST_CASE("light that bounces has the colour of the texture that it bounced off,
     p.file("dull.png", plain(0, 255, 0));  // rough, not metallic
     const std::string color = std::format("[{:.6f},{:.6f},{:.6f}]", linear(230), linear(120), linear(40));
     const EntityId sun = s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-90,0,0]}})"}});
-    s.add({{"SkyLight", R"({"nits":0})"}});
+    s.add({{"SkyLight", R"({"intensity":0})"}});
     const EntityId floor = s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,-0.5,0],"scale":[8,1,8]})"}, {"Material", "{}"}});
     // The sun does not reach the wall, since it shines straight down.
     s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,1.5,-2],"scale":[8,3,0.2]})"}, {"Material", R"({"base_color":[0.8,0.8,0.8],"roughness":1})"}});

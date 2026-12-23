@@ -63,7 +63,7 @@ TEST_CASE("sunlight in lux and point light in lumens give the radiance of the fo
             Stage s;
             floor_with(s, material(m.base, m.metallic, m.roughness));
             // From +z, so a quarter turn away from the eye.
-            s.add({{"SkyLight", R"({"nits":0})"}});  // without a computed sky, lux holds at any elevation
+            s.add({{"SkyLight", R"({"intensity":0})"}});  // without a computed sky, lux holds at any elevation
             s.add({{"DirectionalLight", R"({"lux":20000,"angular_diameter":0,"cast_shadows":false})"}, {"Transform", R"({"rotation":{"deg":[-40,0,0]}})"}});
             CHECK(relative(seen_at_origin(s), 20000 * std::cos(tilt) * m.value(kEye, std::cos(tilt), kPi / 2)) < 0.01);
         }
@@ -138,7 +138,7 @@ TEST_CASE("white furnace: a white surface under light from everywhere returns al
         for (const double roughness : {0.6, 0.8, 1.0}) {
             Stage s;
             floor_with(s, material(1, metallic, roughness));
-            s.add({{"SkyLight", R"({"nits":0})"}});
+            s.add({{"SkyLight", R"({"intensity":0})"}});
             for (int i = 0; i < kSuns; ++i) {
                 const double z = (i + 0.5) / kSuns, r = std::sqrt(1 - z * z), phi = i * kPi * (3 - std::sqrt(5.0));
                 const double pitch = -std::asin(z) * 180 / kPi, yaw = std::atan2(r * std::cos(phi), r * std::sin(phi)) * 180 / kPi;

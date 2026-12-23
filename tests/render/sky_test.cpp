@@ -145,11 +145,30 @@ TEST_CASE("the sun's colour is that of the spectral calculation") {
     }
 }
 
-TEST_CASE("an authored sky holds with the sun overhead and dims with the sun; without a computed sky lux holds as it is") {
+TEST_CASE("a SkyLight scales the computed sky, or puts a uniform one in its place") {
+    // As it comes, it changes nothing at all.
+    for (const double e : {60.0, 5.0, -6.0}) {
+        const auto drawn = [&](const char* sky) {
+            Stage s;
+            const std::string turn = sun_at(e);
+            s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", turn}});
+            if (sky != nullptr) s.add({{"SkyLight", sky}});
+            s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Material", R"({"roughness":0.3})"}});
+            const auto scene = s.extract();
+            CHECK(scene->issues.empty());
+            return draw(scene, look({0, 1, 4}, {0, 0.5f, 0}, 60), {Buffer::hdr}, [](auto& q) { q.width = q.height = 64; q.ev100 = {}; }).images[0].values;
+        };
+        CHECK(drawn("{}") == drawn(nullptr));
+    }
+    for (const double e : {60.0, -6.0}) {
+        CHECK(relative(on_ground(e, R"({"intensity":3})").sky / on_ground(e).sky, 3) < 0.01);
+        CHECK(on_ground(e, R"({"intensity":0})").sky == 0);
+    }
+
     // The average above the horizon, from the upper halves of five square views.
     Stage s;
     s.add({{"DirectionalLight", R"({"lux":100000,"angular_diameter":0})"}, {"Transform", R"({"rotation":{"deg":[-90,0,0]}})"}});
-    s.add({{"SkyLight", R"({"nits":3000})"}});
+    s.add({{"SkyLight", R"({"nits":1500,"intensity":2})"}});
     double sum = 0, total = 0;
     for (const Vec3 to : {Vec3{0, 1, 0}, Vec3{1, 0, 0}, Vec3{-1, 0, 0}, Vec3{0, 0, 1}, Vec3{0, 0, -1}}) {
         const auto r = draw(s.extract(), look({0, 0, 0}, to, 90), {Buffer::hdr});
@@ -162,10 +181,7 @@ TEST_CASE("an authored sky holds with the sun overhead and dims with the sun; wi
     }
     CHECK(relative(sum / total, 3000) < 0.02);
 
-    const double by_day = on_ground(60, "{}").sky / on_ground(60).sky;
-    for (const double e : {5.0, 0.0, -6.0, -12.0}) CHECK(relative(on_ground(e, "{}").sky / on_ground(e).sky, by_day) < 0.01);
-
-    for (const char* sky : {R"({"environment":"asset:some_map"})", R"({"nits":0})"}) {
+    for (const char* sky : {R"({"nits":3000})", R"({"intensity":0})"}) {
         Stage low;
         low.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-5,0,0]}})"}});
         low.add({{"SkyLight", sky}});
@@ -174,4 +190,13 @@ TEST_CASE("an authored sky holds with the sun overhead and dims with the sun; wi
         CHECK(scene->sun()->color == Vec3{1, 1, 1});
         CHECK(scene->sun()->intensity == 100000);
     }
+
+    // Without a sun there is no sky to follow, and the scene says so.
+    Stage alone;
+    alone.add({{"SkyLight", "{}"}});
+    const auto dark = alone.extract();
+    CHECK(dark->sky.kind == render::RenderSky::Kind::none);
+    REQUIRE(dark->issues.size() == 1);
+    CHECK(dark->issues[0].message.contains("DirectionalLight"));
+    CHECK(dark->issues[0].message.contains("nits"));
 }

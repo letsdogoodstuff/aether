@@ -106,6 +106,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
     const RenderLight* brightest = nullptr;
     std::vector<RenderLight> directional, local;
     std::optional<scene::SkyLight> sky;
+    EntityId sky_entity{};
 
     for (const auto& [id, transform] : world.world_transforms()) {
         if (const auto* m = world.get<scene::MeshRenderer>(id); m && m->visible) {
@@ -208,7 +209,8 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             if (sky) issue(id, "there is already a SkyLight; this one is ignored");
             else {
                 sky = *s;
-                if (!s->environment.empty()) issue(id, "environment maps are not supported yet; a uniform sky with SkyLight.nits and color is shown");
+                sky_entity = id;
+                if (!s->environment.empty()) issue(id, "environment maps are not supported yet; the sky is shown as it is without one");
             }
         }
     }
@@ -224,9 +226,11 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
     brightest = out.sun();
 
     if (sky) {
-        const bool lit = sky->nits > 0 && luminance(sky->color) > 0, computed = brightest != nullptr && sky->environment.empty();
-        out.sky.kind = !lit ? RenderSky::Kind::none : computed ? RenderSky::Kind::atmosphere : RenderSky::Kind::uniform;
-        out.sky.color = sky->color;
+        const bool lit = sky->intensity > 0 && luminance(sky->color) > 0, uniform = sky->nits > 0;
+        if (lit && !uniform && brightest == nullptr)
+            issue(sky_entity, "this SkyLight gives no light: with nits 0 it shows the sky that a DirectionalLight makes, and there is none. Add a DirectionalLight, or set nits for a uniform sky");
+        out.sky.kind = !lit ? RenderSky::Kind::none : uniform ? RenderSky::Kind::uniform : brightest != nullptr ? RenderSky::Kind::atmosphere : RenderSky::Kind::none;
+        out.sky.color = sky->color * sky->intensity;
         out.sky.nits = sky->nits;
     } else if (brightest != nullptr) {
         out.sky.kind = RenderSky::Kind::atmosphere;

@@ -12,8 +12,7 @@ public struct Sky
     public float4 sun;    // direction towards it. w: cosine of its angular radius
     public float4 disk;   // nits. w: sine of the elevation below which it is hidden
     public float4 light;  // atmosphere: what the sun delivers above the air, in lux
-    public float4 scale;  // nits of a uniform sky; tint of an atmosphere. w: the average nits it has above the horizon
-                          // with the sun overhead, or 0 to follow from the sunlight
+    public float4 scale;  // nits of a uniform sky; factor on an atmosphere
     public uint kind;
     public float stored;  // factor on the radiance in the panorama, which is for 1 lux above the air
     public uint2 pad;

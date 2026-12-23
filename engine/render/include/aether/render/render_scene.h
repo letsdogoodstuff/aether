@@ -65,9 +65,7 @@ struct RenderSky {
     enum class Kind : std::uint8_t { none, uniform, atmosphere };
     Kind kind = Kind::none;
     Vec3 color{1, 1, 1};
-    // Average luminance above the horizon. Uniform: as it is. Atmosphere: what it is with the sun overhead, if authored;
-    // it dims with the sun. Else it follows from the sunlight alone.
-    std::optional<float> nits{};
+    float nits = 0;      // uniform only, before the colour; an atmosphere follows from the sunlight, times the colour
     // Atmosphere only: its sun, RenderScene::sun(), in lux on a facing surface.
     Vec3 above_air{};  // before the air takes its part; lights the sky
     Vec3 disk{};       // at the ground, from the whole disk. The light itself has what is above the horizon

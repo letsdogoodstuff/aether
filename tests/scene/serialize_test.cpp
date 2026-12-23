@@ -62,9 +62,35 @@ TEST_CASE("absent fields take defaults") {
     CHECK(world.get<PointLight>(EntityId{1})->range == PointLight{}.range);
 }
 
+TEST_CASE("scenes of version 1 look as they did") {
+    const auto load = [](const std::string& sun, const std::string& sky) {
+        const World w = ok(load_scene(R"({"format":"aether.scene","version":1,"next_id":"e_0000000000000009","entities":[)" + sun +
+                                      R"({"id":"e_0000000000000002","components":{"SkyLight":)" + sky + "}}]}"));
+        return *w.get<SkyLight>(EntityId{2});
+    };
+    const std::string sun = R"({"id":"e_0000000000000001","components":{"DirectionalLight":{"lux":50000}}},)";
+    // Next to a sun, nits was the brightness of the computed sky.
+    CHECK(load(sun, R"({"nits":4656})").nits == 0);
+    CHECK(load(sun, R"({"nits":4656})").intensity == doctest::Approx(2));
+    CHECK(load("", R"({"nits":4656})") == SkyLight{.nits = 4656});
+    CHECK(load(sun, R"({"nits":4656,"environment":"asset:map"})").nits == 4656);
+    CHECK(load(sun, R"({"nits":0})").intensity == 0);
+    CHECK(load(sun, "{}") == load(sun, R"({"nits":5000})"));  // the default then
+    CHECK(load("", "{}").nits == 5000);
+    // Cameras kept the exposure that somebody had set.
+    const auto camera = [](const std::string& fields) {
+        const World w = ok(load_scene(R"({"format":"aether.scene","version":1,"next_id":"e_0000000000000009","entities":[{"id":"e_0000000000000001","components":{"Camera":)" + fields + "}}]}"));
+        return w.get<Camera>(EntityId{1})->manual_exposure;
+    };
+    CHECK(camera(R"({"exposure_ev100":14.4})"));
+    CHECK_FALSE(camera(R"({"exposure_ev100":12})"));
+    CHECK_FALSE(camera(R"({"exposure_ev100":15,"manual_exposure":false})"));
+    CHECK(ok(save_scene(World{})).contains(R"("version":2)"));
+}
+
 TEST_CASE("wrong format or version") {
     CHECK(has_path(errors(load_scene(R"({"format":"gltf","version":1})")), "format"));
-    for (const char* version : {"2", "0", "\"1\"", "1.5", "-1", "null"}) {
+    for (const char* version : {"3", "0", "\"1\"", "1.5", "-1", "null"}) {
         CAPTURE(version);
         const auto all =
             errors(load_scene(std::string(R"({"format":"aether.scene","version":)") + version + "}"));

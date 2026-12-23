@@ -39,7 +39,6 @@ void integrate()
     if (params.sky.kind == kSkyAtmosphere)
     {
         factor = params.sky.light.rgb * params.sky.scale.rgb;
-        if (params.sky.scale.w > 0) factor *= params.sky.scale.w / max(luminance(factor * params.state[10].rgb), 1e-12);
         factor /= params.sky.stored;
     }
     const uint2 size = uint2(64, 32);

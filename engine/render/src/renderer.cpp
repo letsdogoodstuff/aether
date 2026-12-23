@@ -385,12 +385,12 @@ struct Renderer::Impl {
         }
         if (!computed) {
             out.kind = 1;
-            out.scale = four(s.sky.color * s.sky.nits.value_or(0));
+            out.scale = four(s.sky.color * s.sky.nits);
             return out;
         }
         out.kind = 2;
         out.light = four(s.sky.above_air);
-        out.scale = four(s.sky.color, s.sky.nits.value_or(0) * luminance(s.sky.color));
+        out.scale = four(s.sky.color);
         out.stored = atmosphere::stored_scale(to_sun.y);
         return out;
     }

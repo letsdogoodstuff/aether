@@ -108,7 +108,8 @@ struct RectLight {  // in the local XY plane, emitting along -Z
 
 struct SkyLight {
     Vec3 color{1, 1, 1};
-    float nits = 5000.0f;
+    float intensity = 1.0f;
+    float nits = 0.0f;  // 0: the sky that the strongest DirectionalLight makes
     std::string environment{};
     float yaw = 0.0f;
     friend bool operator==(const SkyLight&, const SkyLight&) = default;

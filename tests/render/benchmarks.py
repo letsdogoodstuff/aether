@@ -149,8 +149,7 @@ def operations(s):
         ops.append({"op": "create", "path": "/light_" + l["name"], "set": set_})
     if s.sky["type"] == "uniform":
         c = s.sky["radiance_nits"]
-        # Any environment keeps the sky from being computed; it is not supported yet, and a uniform sky is shown.
-        ops.append({"op": "create", "path": "/sky", "set": {"SkyLight": {"nits": max(c), "color": [v / max(c) for v in c], "environment": "asset:uniform"}}})
+        ops.append({"op": "create", "path": "/sky", "set": {"SkyLight": {"nits": max(c), "color": [v / max(c) for v in c]}}})
     return ops
 
 

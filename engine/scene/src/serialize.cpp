@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <format>
+#include <utility>
 
 #include "aether/scene/schema.h"
 
@@ -22,7 +23,7 @@ std::optional<EntityId> read_id(const Json& json) {
 }
 
 // Problems are added to `errors`; a record with an unusable ID keeps ID 0.
-EntityRecord read_record(const Json& json, const std::string& at, Errors& errors) {
+EntityRecord read_record(const Json& json, const std::string& at, std::uint64_t version, Errors& errors) {
     EntityRecord out;
     const Json::Object* object = json.as_object();
     if (!object) {
@@ -55,6 +56,10 @@ EntityRecord read_record(const Json& json, const std::string& at, Errors& errors
                 }
                 auto component = component_from_json(default_component(schema->type), fields, join_path(where, name));
                 if (component) {
+                    // Before there was automatic exposure for cameras, exposure_ev100 always held, 12 being what nobody had chosen.
+                    if (auto* camera = std::get_if<Camera>(&*component); camera && version == 1 && fields.find("exposure_ev100") && !fields.find("manual_exposure"))
+                        camera->manual_exposure = camera->exposure_ev100 != 12;
+                    if (auto* sky = std::get_if<SkyLight>(&*component); sky && version == 1 && !fields.find("nits")) sky->nits = 5000;  // the default then
                     out.components.push_back(std::move(*component));
                 } else {
                     for (Error& error : component.error()) add_error(errors, std::move(error));
@@ -66,6 +71,21 @@ EntityRecord read_record(const Json& json, const std::string& at, Errors& errors
     }
     if (!has_id) add_error(errors, invalid(join_path(at, "id"), "entity has no id"));
     return out;
+}
+
+// In version 1, SkyLight.nits also was the brightness of a computed sky with the sun overhead, and 0 turned the sky off.
+void upgrade_sky(std::vector<EntityRecord>& records) {
+    constexpr float kNitsPerLux = 4656.0f / 100000;  // of the computed sky, whatever the height of the sun
+    float sun = 0;
+    for (const EntityRecord& r : records)
+        for (const ComponentValue& c : r.components)
+            if (const auto* light = std::get_if<DirectionalLight>(&c)) sun = std::max(sun, light->lux * (0.2126f * light->color.x + 0.7152f * light->color.y + 0.0722f * light->color.z));
+    for (EntityRecord& r : records)
+        for (ComponentValue& c : r.components)
+            if (auto* sky = std::get_if<SkyLight>(&c)) {
+                if (sky->nits == 0) sky->intensity = 0;
+                else if (sun > 0 && sky->environment.empty()) sky->intensity = std::exchange(sky->nits, 0.0f) / (kNitsPerLux * sun);
+            }
 }
 
 }  // namespace
@@ -115,9 +135,10 @@ Result<World> load_scene(std::string_view text, const JsonLimits& limits) {
         return fail(invalid("format", "not an Aether scene", format));
     }
     const Json* version = root.find("version");
-    if (!version || version->as_uint() != std::uint64_t{kSceneFormatVersion}) {
+    const std::uint64_t written = version ? version->as_uint().value_or(0) : 0;
+    if (written < kOldestSceneFormat || written > kSceneFormatVersion) {
         Error error = invalid("version", "unsupported scene format version", version);
-        error.hint = std::format("This build reads version {}", kSceneFormatVersion);
+        error.hint = std::format("This build reads versions {} to {}", kOldestSceneFormat, kSceneFormatVersion);
         return fail(std::move(error));
     }
 
@@ -145,9 +166,10 @@ Result<World> load_scene(std::string_view text, const JsonLimits& limits) {
     if (array) {
         records.reserve(array->size());
         for (std::size_t i = 0; i < array->size(); ++i) {
-            records.push_back(read_record((*array)[i], index_path("entities", i), errors));
+            records.push_back(read_record((*array)[i], index_path("entities", i), written, errors));
         }
     }
+    if (written == 1) upgrade_sky(records);
     // Structural checks run even after field errors, so that one pass reports everything.
     auto world = World::from_records(records, next_id ? next_id->value : kMaxEntityId);
     if (!world) {
