@@ -2,7 +2,9 @@
 # Runs one heavy command at a time on this machine (full builds, GPU benchmarks, captures).
 # Usage: tools/heavy.sh <command> [args...]     tools/heavy.sh --report [minutes]: who waited and who worked, by command
 # AETHER_HEAVY_FIRST=1 passes the queue: only for tools/cleancheck.sh and for what the lead names, or it helps nobody.
-lock="${TMPDIR:-/tmp}/aether-heavy.lock"; log="${TMPDIR:-/tmp}/aether-heavy.log"
+# Two kinds may run side by side, one of each: AETHER_HEAVY_KIND=build only compiles, AETHER_HEAVY_KIND=results uses the GPU for
+# results that no other load can change. Whatever takes a time, or needs much memory, says nothing and runs alone.
+locks="${TMPDIR:-/tmp}/aether-heavy"; lock="$locks.lock"; log="$locks.log"
 if [ "${1:-}" = --report ]; then
   awk -F'\t' -v since="$(($(date +%s) - ${2:-30} * 60))" '$1 >= since { n[$4]++; w[$4] += $2; h[$4] += $3; busy += $3; if ($2 > most) most = $2 }
     END { for (c in n) printf "%6d s held %6d s waited %4d runs  %s\n", h[c], w[c], n[c], c | "sort -rn | head -25"; close("sort -rn | head -25"); printf "held in total: %d s, longest wait %d s\n", busy, most }' "$log"
@@ -12,8 +14,16 @@ fi
 # Beside every run, tools/memwatch.cpp says how much memory the CPU moved: much of it slows the GPU, so such timings do not count.
 export AETHER_HEAVY_ASKED="$(date +%s)" AETHER_HEAVY_LOG="$log" AETHER_HEAVY_WATCH="$(cd "$(dirname "$0")" && pwd)/memwatch.cpp"
 # Usual jobs queue at a door of their own first, so that at most one of them stands before a job that goes first.
-door=(/usr/bin/lockf -k "${TMPDIR:-/tmp}/aether-heavy-door.lock"); [ -z "${AETHER_HEAVY_FIRST:-}" ] || door=()
-exec ${door[@]+"${door[@]}"} /usr/bin/lockf -k "$lock" /bin/bash -c '
+kind=${AETHER_HEAVY_KIND:-alone}; unset AETHER_HEAVY_KIND
+case "$kind" in
+  build) door="$locks-build-door.lock" own=("$locks-build.lock");;
+  results) door="$locks-door.lock" own=("$lock");;
+  alone) door="$locks-door.lock" own=("$lock" "$locks-build.lock");;  # always in this order, so that nobody waits for each other
+  *) echo "AETHER_HEAVY_KIND is build, results or nothing, not $kind" >&2; exit 64;;
+esac
+take=(); [ -n "${AETHER_HEAVY_FIRST:-}" ] || take=(/usr/bin/lockf -k "$door")
+for l in "${own[@]}"; do take+=(/usr/bin/lockf -k "$l"); done
+exec "${take[@]}" /bin/bash -c '
   asked=$AETHER_HEAVY_ASKED log=$AETHER_HEAVY_LOG source=$AETHER_HEAVY_WATCH; unset AETHER_HEAVY_ASKED AETHER_HEAVY_LOG AETHER_HEAVY_WATCH
   watch="${log%/*}/aether-memwatch" beside=
   [ "$watch" -nt "$source" ] || { xcrun clang++ -std=c++23 -O2 "$source" -framework CoreFoundation -framework IOKit -o "$watch.new" && mv "$watch.new" "$watch"; } > /dev/null 2>&1

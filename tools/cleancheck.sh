@@ -27,7 +27,7 @@ for p in "$@"; do cmake --preset "$p" > "$logs/configure_$p.txt" 2>&1 & done; wa
 # All builds take one turn at the lock, and none if this very tree was built here before.
 stale=(); for p in "$@"; do [ "$(cat "build/$p/.built_tree" 2>/dev/null)" = "$tree" ] || { stale+=("$p"); rm -f "build/$p/.built_tree"; }; done
 begun=$SECONDS; rm -f "$logs"/built_*.txt
-[ ${#stale[@]} -eq 0 ] || "$heavy" bash -c 'logs=$1; shift; for p in "$@"; do s=$SECONDS; cmake --build --preset "$p" > "$logs/build_$p.txt" 2>&1; echo $? $((SECONDS - s)) > "$logs/built_$p.txt"; done' builds "$logs" "${stale[@]}"
+[ ${#stale[@]} -eq 0 ] || AETHER_HEAVY_KIND=build "$heavy" bash -c 'logs=$1; shift; for p in "$@"; do s=$SECONDS; cmake --build --preset "$p" > "$logs/build_$p.txt" 2>&1; echo $? $((SECONDS - s)) > "$logs/built_$p.txt"; done' builds "$logs" "${stale[@]}"
 for p in ${stale[@]+"${stale[@]}"}; do
   code=none seconds=0; [ -f "$logs/built_$p.txt" ] && read -r code seconds < "$logs/built_$p.txt"
   if [ "$code" = 0 ]; then echo "$p: built in $seconds s"; echo "$tree" > "build/$p/.built_tree"
@@ -47,7 +47,7 @@ rm -f "$logs"/cpu_*.txt "$logs"/gpu_*.txt "$logs"/timed_*.txt  # nothing old can
 # Waiting for the lock takes longest, so every step queues at once and waits side by side; each still runs alone.
 kind=${GPU:-all}; [ ${#gpu_presets[@]} -gt 0 ] || kind=none
 if [ "$kind" = all ]; then
-  "$heavy" bash -c 'logs=$1 timed=$2; shift 2; for p in "$@"; do ctest --preset "$p" -L gpu -E "$timed" -j1 > "$logs/gpu_$p.txt" 2>&1 & done; wait' gpu-tests "$logs" "$timed" "${gpu_presets[@]}" &
+  AETHER_HEAVY_KIND=results "$heavy" bash -c 'logs=$1 timed=$2; shift 2; for p in "$@"; do ctest --preset "$p" -L gpu -E "$timed" -j1 > "$logs/gpu_$p.txt" 2>&1 & done; wait' gpu-tests "$logs" "$timed" "${gpu_presets[@]}" &
 elif [ "$kind" != none ]; then
   for p in "${gpu_presets[@]}"; do "$heavy" ctest --preset "$p" -L gpu -R "$GPU" -j1 > "$logs/gpu_$p.txt" 2>&1 & done
 fi
