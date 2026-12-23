@@ -22,7 +22,9 @@ would be another source list behind the same headers.
   validation logged each one, so run it on every new shader.
 - **Binding** is by slot, in the order the shader declares its globals. A global is a `ParameterBlock`, a buffer or an
   acceleration structure. Everything else sits in a block as an 8-byte `Descriptor`, or anywhere in memory (bindless).
-  `check_block` compares a C++ struct with the reflected block, byte by byte.
+  `check_block` compares a C++ struct with the reflected block: the members by name, and inside nested structs, arrays and
+  matrices the place and size of every number. It cannot see names there, so two exchanged floats pass, and padding between
+  members must be declared on both sides. A `ConstantBuffer` may not contain resources, since nothing would bind them.
 - **Timers** cover each named pass from the end of what ran before it in the list to the end of its last command, so the passes
   of a frame add up. A Metal timestamp waits for the dispatches and draws before it and does not hold back the work after it:
   at the start of a pass, 11 of 135 were taken late, and passes of 3.6 ms read as little as 0.2 ms. So timestamps are only
@@ -84,8 +86,9 @@ BC7 match exactly, the others within 2.0 to 2.6 of 255, which is inside the tole
 ## Shaders
 
 - `Compiler::compile` is thread-safe and serial. Cache key: path, options, Slang version and the content of every file read,
-  including places where an include was looked for and not found. Results with warnings are not cached.
-  The Xcode version is not part of the key: after an Xcode update, delete the cache to rebuild the metallibs.
+  including places where an include was looked for and not found, and for a metallib what `metal --version` says. Results with
+  warnings are not cached. Above `CompilerDesc::max_cache_bytes` (256 MiB) the entries that were not used for longest go. A
+  hash over the whole package, header included, finds damaged files.
 - `PipelineSet` swaps pipelines only in `apply()`, and only for working ones. Slang and Metal errors both name the
   `.slang` file and line.
 - `import aether.trace;` gives `trace_any` and `trace_closest` (all triangles opaque). `import aether.trace_alpha;` gives the
@@ -144,7 +147,7 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
   pipeline fails.
 - MetalFX reads memory out of bounds with 48 uses in flight (none at 40), so more than 8 is an error.
 - No ASTC formats, multisampling, sparse resources, GPU-supplied draw counts or fragment-stage intersection functions.
-- The shader cache is never trimmed. The backend holds one global lock per submit.
+- The backend holds one global lock per submit.
 
 ## Mapping to D3D12 (unvalidated)
 

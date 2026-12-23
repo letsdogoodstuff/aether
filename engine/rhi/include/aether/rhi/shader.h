@@ -3,11 +3,13 @@
 #include <array>
 #include <cstdint>
 #include <initializer_list>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "aether/core/error.h"
+#include "aether/rhi/host_layout.h"
 
 namespace aether::rhi {
 
@@ -26,6 +28,7 @@ struct ShaderField {
     std::string type;  // "data", "texture", "sampler", "buffer", "acceleration_structure", "pointer", "descriptor"
     std::uint32_t offset = 0;
     std::uint32_t size = 0;
+    std::vector<Scalars> layout{};  // of everything in it, from the start of the field: rows of a matrix, members of a struct
 };
 struct ShaderBinding {
     std::string name;
@@ -52,11 +55,13 @@ struct ShaderProgram {
     const ShaderBinding* binding(std::string_view binding_name) const;
 };
 
-// Compares a C++ struct with the block a shader declares. Every reflected field must be listed.
+// Compares a C++ struct with the block a shader declares. Every reflected field must be listed. Inside nested structs,
+// matrices and arrays the place and size of every number is compared, padding members included, but not their names.
 struct HostField {
     std::string_view name;
     std::size_t offset = 0;
     std::size_t size = 0;
+    std::span<const Scalars> layout{};  // empty: a type that cannot be looked into, which only fits a single value
 };
 Result<void> check_block(const ShaderBinding& binding, std::size_t host_size, std::initializer_list<HostField> fields);
 
@@ -64,4 +69,4 @@ Result<void> check_block(const ShaderBinding& binding, std::size_t host_size, st
 
 // AETHER_HOST_FIELD(DrawParams, tint) describes one member for check_block.
 #define AETHER_HOST_FIELD(Type, member) \
-    ::aether::rhi::HostField { #member, offsetof(Type, member), sizeof(Type::member) }
+    ::aether::rhi::HostField { #member, offsetof(Type, member), sizeof(Type::member), ::aether::rhi::host_layout<decltype(Type::member)>() }

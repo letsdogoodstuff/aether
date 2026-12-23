@@ -54,6 +54,7 @@ struct CompileOutput {
 struct CompilerDesc {
     std::filesystem::path cache_dir{};   // created if missing; empty: no cache
     std::filesystem::path module_dir{};  // the aether.* modules; empty: engine/shader/modules
+    std::uint64_t max_cache_bytes = std::uint64_t{256} << 20;  // beyond this, what was not used for longest is deleted
     Logger* logger = nullptr;            // optional; must outlive the compiler
 };
 
@@ -65,6 +66,9 @@ public:
     ~Compiler();
     CompileOutput compile(const CompileRequest& request);
     static std::string_view version();  // of Slang
+    // Of the compiler that makes a metallib, which changes with Xcode or its Metal toolchain. Empty if there is none.
+    // Asks another program, once per process.
+    static const std::string& metal_version();
 
 private:
     struct State;

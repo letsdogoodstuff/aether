@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <format>
 #include <map>
 #include <mutex>
@@ -22,7 +23,7 @@ using Slang::ComPtr;
 namespace {
 
 // Bump when the reflection or the options below change, so that old cache entries are not used.
-constexpr std::string_view kCacheVersion = "2";
+constexpr std::string_view kCacheVersion = "3";
 constexpr const char* kMetalVersion = "-std=metal4.0";
 
 std::string_view view(const ComPtr<slang::IBlob>& blob) {
@@ -115,6 +116,15 @@ void parse_diagnostics(std::string_view text, std::vector<Diagnostic>& out) {
     }
 }
 
+std::size_t scalar_size(slang::TypeReflection* type) {
+    switch (type->getScalarType()) {
+        case slang::TypeReflection::Bool: case slang::TypeReflection::Int8: case slang::TypeReflection::UInt8: return 1;
+        case slang::TypeReflection::Int16: case slang::TypeReflection::UInt16: case slang::TypeReflection::Float16: return 2;
+        case slang::TypeReflection::Int64: case slang::TypeReflection::UInt64: case slang::TypeReflection::Float64: return 8;
+        default: return 4;
+    }
+}
+
 std::string_view field_type(slang::TypeReflection* type) {
     using Kind = slang::TypeReflection::Kind;
     switch (type->getKind()) {
@@ -131,6 +141,41 @@ std::string_view field_type(slang::TypeReflection* type) {
                 default: return "texture";
             }
         default: return "data";
+    }
+}
+
+// Where the numbers in a value lie, in the layout of `type`. A resource is one of 8 bytes.
+void collect(slang::TypeLayoutReflection* type, std::size_t offset, std::vector<rhi::Scalars>& out) {
+    using Kind = slang::TypeReflection::Kind;
+    const auto add = [&](std::size_t at, std::size_t size, std::size_t count) {
+        rhi::add_scalars(out, {static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(size), static_cast<std::uint32_t>(count)});
+    };
+    switch (type->getKind()) {
+        case Kind::Struct:
+            for (unsigned i = 0; i < type->getFieldCount(); ++i) collect(type->getFieldByIndex(i)->getTypeLayout(), offset + type->getFieldByIndex(i)->getOffset(), out);
+            break;
+        case Kind::Array:
+            for (std::size_t i = 0; i < type->getElementCount(); ++i) collect(type->getElementTypeLayout(), offset + i * type->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM), out);
+            break;
+        case Kind::Matrix:
+            for (std::size_t row = 0; row < type->getRowCount(); ++row) add(offset + row * (type->getSize() / type->getRowCount()), scalar_size(type->getType()), type->getColumnCount());
+            break;
+        case Kind::Vector: add(offset, scalar_size(type->getType()), type->getElementCount()); break;
+        default: add(offset, type->getSize(), 1); break;
+    }
+}
+
+// A resource that Metal wants bound by itself if the struct is not an argument buffer.
+bool holds_resources(slang::TypeReflection* type) {
+    using Kind = slang::TypeReflection::Kind;
+    switch (type->getKind()) {
+        case Kind::Struct:
+            for (unsigned i = 0; i < type->getFieldCount(); ++i)
+                if (holds_resources(type->getFieldByIndex(i)->getType())) return true;
+            return false;
+        case Kind::Array: return holds_resources(type->getElementType());
+        case Kind::Resource: case Kind::SamplerState: case Kind::ParameterBlock: case Kind::ConstantBuffer: case Kind::TextureBuffer: case Kind::ShaderStorageBuffer: return true;
+        default: return false;
     }
 }
 
@@ -161,6 +206,10 @@ void reflect(slang::ProgramLayout* layout, const std::string& file, rhi::ShaderP
                 reject(std::format("'{}' must contain a struct", b.name));
                 continue;
             }
+            if (type->getKind() == Kind::ConstantBuffer && holds_resources(type->getElementTypeLayout()->getType())) {
+                reject(std::format("constant buffer '{}' contains resources, which would not be bound: make it a ParameterBlock", b.name));
+                continue;
+            }
             b.size = static_cast<std::uint32_t>(block->getSize());
             for (unsigned f = 0; f < block->getFieldCount(); ++f) {
                 slang::VariableLayoutReflection* field = block->getFieldByIndex(f);
@@ -168,7 +217,8 @@ void reflect(slang::ProgramLayout* layout, const std::string& file, rhi::ShaderP
                 std::size_t size = t->getSize();
                 // A float3 takes 16 bytes but has 12 of data, which is what a C++ member has.
                 if (t->getKind() == Kind::Vector && t->getElementCount() == 3) size = size / 4 * 3;
-                b.fields.push_back({field->getName(), std::string(field_type(t->getType())), static_cast<std::uint32_t>(field->getOffset()), static_cast<std::uint32_t>(size)});
+                rhi::ShaderField& last = b.fields.emplace_back(rhi::ShaderField{field->getName(), std::string(field_type(t->getType())), static_cast<std::uint32_t>(field->getOffset()), static_cast<std::uint32_t>(size)});
+                collect(t, 0, last.layout);
             }
         } else if (kind == "buffer" && type->getKind() != Kind::Array) {
             b.kind = rhi::BindingKind::buffer;
@@ -236,6 +286,8 @@ struct Compiler::State {
     CompilerDesc desc;
     std::mutex mutex;
     ComPtr<slang::IGlobalSession> global;
+    std::mutex cache_mutex;
+    std::optional<std::uint64_t> cache_bytes;  // about; unknown until something is stored
 
     // Slang's own work. Fills everything but the timing.
     void run(const CompileRequest& request, CompileOutput& out) {
@@ -345,6 +397,7 @@ struct Compiler::State {
         for (const auto& [name, value] : request.defines) defines.push(name).push(value);
         for (const auto& d : request.include_dirs) dirs.push(d.string());
         key.push(entries).push(defines).push(dirs);
+        if (request.format == rhi::ShaderFormat::metallib) key.push(metal_version());
         return sha256_hex(write_json(key));
     }
     fs::path result_path(const std::string& key, const std::vector<Dependency>& files) const {
@@ -362,21 +415,60 @@ struct Compiler::State {
             if (item.as_string() == nullptr) return false;
             files.push_back({*item.as_string(), hash_file(*item.as_string())});
         }
-        auto program = load_package(result_path(key, files));
+        const fs::path result = result_path(key, files);
+        auto program = load_package(result);
         if (!program) return false;  // missing or damaged: compile again
+        // trim() deletes what has the oldest time.
+        std::error_code ignored;
+        for (const fs::path& used : {result, desc.cache_dir / (key + ".files")}) fs::last_write_time(used, fs::file_time_type::clock::now(), ignored);
         out.program = std::move(*program);
         out.dependencies = std::move(files);
         out.from_cache = true;
         return true;
     }
 
-    void store(const std::string& key, const CompileOutput& out) const {
+    static bool ours(const fs::path& path) { return path.extension() == ".shader" || path.extension() == ".files"; }
+
+    // Other processes may use the same folder: they find an entry gone and compile again.
+    void trim(std::uint64_t added) {
+        const std::lock_guard lock(cache_mutex);
+        if (cache_bytes) *cache_bytes += added;
+        if (cache_bytes && *cache_bytes <= desc.max_cache_bytes) return;
+        struct Entry {
+            fs::file_time_type used;
+            std::uint64_t bytes;
+            fs::path path;
+        };
+        std::vector<Entry> entries;
+        std::uint64_t total = 0;
+        std::error_code error;
+        for (fs::directory_iterator it(desc.cache_dir, error), end; !error && it != end; it.increment(error)) {
+            std::error_code gone;
+            const Entry e{it->last_write_time(gone), gone ? 0 : it->file_size(gone), it->path()};
+            if (gone || !ours(e.path)) continue;
+            total += e.bytes;
+            entries.push_back(e);
+        }
+        if (total > desc.max_cache_bytes) {
+            std::ranges::sort(entries, {}, &Entry::used);
+            // Some room to spare, so that this does not happen again with the next result.
+            for (const Entry& e : entries) {
+                if (total <= desc.max_cache_bytes / 4 * 3) break;
+                if (fs::remove(e.path, error)) total -= e.bytes;
+            }
+        }
+        cache_bytes = total;
+    }
+
+    void store(const std::string& key, const CompileOutput& out) {
         Json list = Json::make_array();
         for (const Dependency& d : out.dependencies) list.push(d.path.string());
         std::error_code error;
         fs::create_directories(desc.cache_dir, error);
-        auto written = platform::write_file_atomic(result_path(key, out.dependencies), write_package(*out.program));
-        if (written) written = platform::write_file_atomic(desc.cache_dir / (key + ".files"), write_json(list));
+        const std::string package = write_package(*out.program), files = write_json(list);
+        auto written = platform::write_file_atomic(result_path(key, out.dependencies), package);
+        if (written) written = platform::write_file_atomic(desc.cache_dir / (key + ".files"), files);
+        trim(package.size() + files.size());
         if (!written && desc.logger != nullptr) desc.logger->log(LogLevel::warn, "shader", "cannot write the shader cache", to_json(written.error()));
     }
 };
@@ -389,6 +481,20 @@ Compiler::~Compiler() = default;
 
 std::string_view Compiler::version() { return spGetBuildTagString(); }
 
+const std::string& Compiler::metal_version() {
+    static const std::string version = [] {
+        std::string text;
+#if defined(__APPLE__)
+        // As Slang finds it. The toolchain is updated apart from Xcode, whose version alone would not do.
+        const std::unique_ptr<std::FILE, int (*)(std::FILE*)> pipe(popen("/usr/bin/xcrun metal --version 2>/dev/null", "r"), pclose);
+        std::array<char, 512> buffer;
+        while (pipe && std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe.get()) != nullptr) text += buffer.data();
+#endif
+        return text;
+    }();
+    return version;
+}
+
 CompileOutput Compiler::compile(const CompileRequest& given) {
     const auto begin = std::chrono::steady_clock::now();
     CompileRequest request = given;
@@ -397,7 +503,8 @@ CompileOutput Compiler::compile(const CompileRequest& given) {
     for (fs::path& dir : request.include_dirs) dir = fs::absolute(dir, error).lexically_normal();
 
     CompileOutput out;
-    const bool cached = !state_->desc.cache_dir.empty();
+    // Without the version of its compiler, nobody could tell when a metallib is out of date.
+    const bool cached = !state_->desc.cache_dir.empty() && (request.format != rhi::ShaderFormat::metallib || !metal_version().empty());
     const std::string key = cached ? state_->request_key(request) : "";
     if (!cached || !state_->load(key, out)) {
         state_->run(request, out);

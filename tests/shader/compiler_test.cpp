@@ -1,5 +1,7 @@
 // The compiler: diagnostics, dependencies, cache and reflection. No GPU.
+#include <chrono>
 #include <fstream>
+#include <thread>
 
 #include "aether/shader/compiler.h"
 #include "aether/shader/package.h"
@@ -151,6 +153,47 @@ TEST_CASE("the cache returns the same program until something that matters chang
     CHECK(fs::exists(lib));
 }
 
+TEST_CASE("the cache forgets what was not used for longest") {
+    const Folder folder("trim");
+    const fs::path cache = folder.path / "cache";
+    const auto source = [&](int i) { return folder.write("s" + std::to_string(i) + ".slang", "RWStructuredBuffer<uint> o;\n[shader(\"compute\")][numthreads(1,1,1)] void f() { o[0] = " + std::to_string(i) + "; }\n"); };
+    const auto bytes = [&] {
+        std::uint64_t sum = 0;
+        for (const auto& e : fs::directory_iterator(cache)) sum += e.path().extension() == ".txt" ? 0 : e.file_size();
+        return sum;
+    };
+    std::uint64_t one = 0;
+    {
+        shader::Compiler compiler({.cache_dir = cache});
+        REQUIRE(compiler.compile({.source = source(0)}).program);
+        one = bytes();
+    }
+    folder.write("cache/note.txt", "not from the cache");
+    // Room for six. A new process does not know how much there is, and has to look.
+    const shader::CompilerDesc small{.cache_dir = cache, .max_cache_bytes = one * 13 / 2};
+    std::uint64_t most = 0;
+    for (int i = 1; i < 20; ++i) {
+        shader::Compiler compiler(small);
+        CHECK(compiler.compile({.source = source(0)}).from_cache);  // used all the time, so it stays
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        CHECK_FALSE(compiler.compile({.source = source(i)}).from_cache);
+        most = std::max(most, bytes());
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(most <= small.max_cache_bytes);
+    CHECK(most > one * 4);
+    shader::Compiler compiler(small);
+    CHECK(compiler.compile({.source = source(19)}).from_cache);
+    CHECK_FALSE(compiler.compile({.source = source(1)}).from_cache);
+    CHECK(fs::exists(cache / "note.txt"));
+}
+
+TEST_CASE("a metallib belongs to the compiler that made it") {
+    const std::string& version = shader::Compiler::metal_version();
+    MESSAGE(version);
+    CHECK(version.contains("metal version"));
+}
+
 TEST_CASE("defines reach the shader") {
     const Folder folder("defines");
     const fs::path source = folder.write("a.slang", "RWStructuredBuffer<uint> o;\n[shader(\"compute\")][numthreads(N, 1, 1)] void f(uint3 i : SV_DispatchThreadID) { o[i.x] = N; }\n");
@@ -163,14 +206,14 @@ TEST_CASE("defines reach the shader") {
 TEST_CASE("reflection gives slots, byte offsets and stages") {
     const Folder folder("reflection");
     const fs::path source = folder.write("r.slang", R"(
-struct Inner { float4 a; uint b; }
+struct Inner { float3 a; uint b; float3x3 c; uint2 d[2]; bool e; half2 f; }
 struct P { float4x4 m; float3 v; float w; uint n; Texture2D<float4> t; SamplerState s; RWStructuredBuffer<float> o; DescriptorHandle<Texture2D<float>> h; uint* ptr; Texture2D<float> many[4]; Inner inner; }
 ParameterBlock<P> params;
 StructuredBuffer<uint> data;
 RaytracingAccelerationStructure scene;
 [shader("compute")][numthreads(8, 4, 2)] void cs(uint3 id : SV_DispatchThreadID) { params.o[id.x] = params.w + data[id.x]; }
 [shader("vertex")] float4 vs(uint id : SV_VertexID) : SV_Position { return params.m[id & 3]; }
-[shader("fragment")] float4 fs() : SV_Target { return params.inner.a; }
+[shader("fragment")] float4 fs() : SV_Target { return float4(params.inner.a, 1); }
 )");
     shader::Compiler compiler;
     const auto out = compiler.compile({.source = source});
@@ -186,7 +229,7 @@ RaytracingAccelerationStructure scene;
     CHECK(p.entry_point("fs")->stage == rhi::ShaderStage::fragment);
     struct Field { const char* name; const char* type; std::uint32_t offset, size; };
     const std::vector<Field> expected{{"m", "data", 0, 64}, {"v", "data", 64, 12}, {"w", "data", 80, 4}, {"n", "data", 84, 4}, {"t", "texture", 88, 8}, {"s", "sampler", 96, 8},
-                                      {"o", "buffer", 104, 8}, {"h", "texture", 112, 8}, {"ptr", "pointer", 120, 8}, {"many", "texture", 128, 32}, {"inner", "data", 160, 32}};
+                                      {"o", "buffer", 104, 8}, {"h", "texture", 112, 8}, {"ptr", "pointer", 120, 8}, {"many", "texture", 128, 32}, {"inner", "data", 160, 112}};
     REQUIRE(p.bindings[0].fields.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const rhi::ShaderField& f = p.bindings[0].fields[i];
@@ -196,7 +239,14 @@ RaytracingAccelerationStructure scene;
         CHECK(f.offset == expected[i].offset);
         CHECK(f.size == expected[i].size);
     }
-    CHECK(p.bindings[0].size == 192);
+    CHECK(p.bindings[0].size == 272);
+    const auto layout = [&](std::size_t field) { return p.bindings[0].fields[field].layout; };
+    using rhi::Scalars;
+    CHECK(layout(0) == std::vector<Scalars>{{0, 4, 16}});
+    CHECK(layout(1) == std::vector<Scalars>{{0, 4, 3}});
+    CHECK(layout(7) == std::vector<Scalars>{{0, 8, 1}});
+    CHECK(layout(9) == std::vector<Scalars>{{0, 8, 4}});
+    CHECK(layout(10) == std::vector<Scalars>{{0, 4, 3}, {16, 4, 1}, {32, 4, 3}, {48, 4, 3}, {64, 4, 3}, {80, 4, 4}, {96, 1, 1}, {100, 2, 2}});
 
     // A package keeps all of it.
     const rhi::ShaderProgram copy = test::ok(shader::read_package(shader::write_package(p)));
@@ -206,7 +256,52 @@ RaytracingAccelerationStructure scene;
     damaged[damaged.size() - 5] ^= 1;
     CHECK(test::errors(shader::read_package(damaged)).front().message.contains("hash"));
     CHECK_FALSE(shader::read_package("").has_value());
-    CHECK_FALSE(shader::read_package("AETHERSHADER 1\n{}\n").has_value());
+    CHECK_FALSE(shader::read_package("AETHERSHADER 2\n{}\n").has_value());
+    // Any flipped bit and any missing end is noticed, in the description as in the code.
+    const std::string good = shader::write_package(p);
+    int accepted = 0;
+    for (std::size_t at = 0; at < good.size(); ++at) {
+        std::string bad = good;
+        bad[at] = static_cast<char>(bad[at] ^ (1 << at % 8));
+        accepted += shader::read_package(bad).has_value();
+    }
+    for (std::size_t size = 0; size < good.size(); size += 7) accepted += shader::read_package(std::string_view(good).substr(0, size)).has_value();
+    CHECK(accepted == 0);
+}
+
+TEST_CASE("a C++ struct must match the shader's inside nested structs too") {
+    const Folder folder("nested");
+    const fs::path source = folder.write("n.slang", R"(
+struct Light { float3 color; float intensity; float radius; uint kind; }
+struct P { Light light; Light more[2]; float3x3 turn; RWStructuredBuffer<float> o; }
+ParameterBlock<P> p;
+[shader("compute")][numthreads(1, 1, 1)] void f() { p.o[0] = p.light.radius + p.more[1].intensity + p.turn[1][2]; }
+)");
+    shader::Compiler compiler;
+    const auto out = compiler.compile({.source = source});
+    REQUIRE(out.program);
+    const rhi::ShaderBinding& block = *out.program->binding("p");
+    // color at 0, intensity at 16, radius at 20, kind at 24, size 32: a float3 takes 16 bytes.
+    struct Good { float color[3]; alignas(16) float intensity; float radius; std::uint32_t kind; };
+    struct Tight { std::array<float, 3> color; float intensity, radius; std::uint32_t kind; std::array<float, 2> end; };
+    struct Halves { float color[3]; alignas(16) std::uint16_t intensity[2]; float radius; std::uint32_t kind; };
+    struct Row { alignas(16) std::array<float, 3> v; };
+    struct Tight4 { std::array<float, 4> v; };
+    const auto check = [&]<class L, class M>(L, M) {
+        struct Host { L light; std::array<L, 2> more; std::array<M, 3> turn; std::uint64_t o, last; };
+        return rhi::check_block(block, sizeof(Host), {AETHER_HOST_FIELD(Host, light), AETHER_HOST_FIELD(Host, more), AETHER_HOST_FIELD(Host, turn), AETHER_HOST_FIELD(Host, o)});
+    };
+    test::ok(check(Good{}, Row{}));
+    // Every member starts where the shader has a number too, so only the one in its padding gives this away.
+    const Errors tight = test::errors(check(Tight{}, Row{}));
+    REQUIRE(tight.size() == 2);
+    CHECK(tight[0].path == "p.light");
+    CHECK(tight[0].message.contains("C++ has a value of 4 bytes at 12"));
+    CHECK(tight[1].path == "p.more");
+    CHECK(test::errors(check(Halves{}, Row{})).front().message.contains("at 16 the shader has a value of 4 bytes, C++ one of 2"));
+    const Errors rows = test::errors(check(Good{}, Tight4{}));
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].path == "p.turn");
 }
 
 TEST_CASE("globals the RHI cannot bind are errors") {
@@ -221,5 +316,11 @@ TEST_CASE("globals the RHI cannot bind are errors") {
     rejects("texture.slang", "Texture2D<float> t;\n" + entry + "t.Load(int3(0)); }\n", "'t' must be a ParameterBlock");
     rejects("unbounded.slang", "Texture2D<float> t[];\n" + entry + "t[3].Load(int3(0)); }\n", "'t' must be a ParameterBlock");
     rejects("uniform.slang", "uniform float x;\n" + entry + "x; }\n", "must be a ParameterBlock");
+    // On Metal these would be bound one by one, and nobody does that: the shader would read zeros.
+    rejects("constants.slang", "struct C { float4 tint; Texture2D<float> t; }\nConstantBuffer<C> c;\n" + entry + "c.t.Load(int3(0)) * c.tint.x; }\n", "'c' contains resources");
+    rejects("nested.slang", "struct I { SamplerState s[2]; }\nstruct C { float4 tint; I i; }\nConstantBuffer<C> c;\n" + entry + "c.tint.x; }\n", "'c' contains resources");
+    rejects("cbuffer.slang", "cbuffer c { float4 tint; RWStructuredBuffer<float> t; }\n" + entry + "t[0] * tint.x; }\n", "contains resources");
+    const auto plain = compiler.compile({.source = folder.write("plain.slang", "struct C { float4 tint; DescriptorHandle<Texture2D<float>> h; uint* p; }\nConstantBuffer<C> c;\n" + entry + "c.tint.x + *c.p; }\n")});
+    CHECK(plain.program);
     rejects("parameter.slang", "RWStructuredBuffer<float> o;\n[shader(\"compute\")][numthreads(1,1,1)] void f(uniform float x) { o[0] = x; }\n", "is uniform");
 }

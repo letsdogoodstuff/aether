@@ -9,8 +9,10 @@
 namespace aether::shader {
 namespace {
 
-// "AETHERSHADER 1\n", one line of JSON, the code. The hash catches files cut short or damaged.
-constexpr std::string_view kMagic = "AETHERSHADER 1\n";
+// "AETHERSHADER 2\n", the hash of all that follows its line, one line of JSON, the code. The hash catches files that were
+// cut short or damaged, wherever that is.
+constexpr std::string_view kMagic = "AETHERSHADER 2\n";
+constexpr std::size_t kHashSize = 64;
 
 std::unexpected<Errors> bad(std::string_view what) {
     return fail(ErrorCode::invalid_value, std::format("not a usable shader package: {}", what));
@@ -48,26 +50,34 @@ std::string write_package(const rhi::ShaderProgram& program) {
     for (const auto& b : program.bindings) {
         Json fields = Json::make_array();
         for (const auto& f : b.fields)
-            fields.push(Json(Json::Object{{"name", f.name}, {"type", f.type}, {"offset", f.offset}, {"size", f.size}}));
+        {
+            Json layout = Json::make_array();
+            for (const auto& s : f.layout) layout.push(s.offset).push(s.size).push(s.count);
+            fields.push(Json(Json::Object{{"name", f.name}, {"type", f.type}, {"offset", f.offset}, {"size", f.size}, {"layout", layout}}));
+        }
         bindings.push(Json(Json::Object{{"name", b.name}, {"kind", to_string(b.kind)}, {"native_index", b.native_index}, {"size", b.size}, {"fields", fields}}));
     }
     const Json header(Json::Object{{"name", program.name}, {"format", to_string(program.format)}, {"entry_points", entries},
-                                   {"bindings", bindings}, {"code_size", program.code.size()}, {"code_hash", sha256_hex(program.code)}});
-    return std::string(kMagic) + write_json(header) + "\n" + program.code;
+                                   {"bindings", bindings}});
+    const std::string content = write_json(header) + "\n" + program.code;
+    return std::string(kMagic) + sha256_hex(content) + "\n" + content;
 }
 
 Result<rhi::ShaderProgram> read_package(std::string_view bytes) {
     if (!bytes.starts_with(kMagic)) return bad("wrong signature or version");
     bytes.remove_prefix(kMagic.size());
+    if (bytes.size() <= kHashSize || bytes[kHashSize] != '\n') return bad("no hash");
+    const std::string_view hash = bytes.substr(0, kHashSize);
+    bytes.remove_prefix(kHashSize + 1);
+    if (hash != sha256_hex(bytes)) return bad("the contents do not match their hash");
     const std::size_t end = bytes.find('\n');
     if (end == std::string_view::npos) return bad("no header");
     const auto header = parse_json(bytes.substr(0, end));
     if (!header) return bad("damaged header");
     rhi::ShaderProgram program;
     program.code = bytes.substr(end + 1);
-    const std::string *name = text(*header, "name"), *hash = text(*header, "code_hash"), *format = text(*header, "format");
-    if (name == nullptr || hash == nullptr || format == nullptr) return bad("incomplete header");
-    if (*hash != sha256_hex(program.code)) return bad("the code does not match its hash");
+    const std::string *name = text(*header, "name"), *format = text(*header, "format");
+    if (name == nullptr || format == nullptr) return bad("incomplete header");
     program.name = *name;
     if (*format != "msl" && *format != "metallib") return bad("unknown code format");
     program.format = *format == "msl" ? rhi::ShaderFormat::msl : rhi::ShaderFormat::metallib;
@@ -90,7 +100,13 @@ Result<rhi::ShaderProgram> read_package(std::string_view bytes) {
             const std::string *field = text(f, "name"), *type = text(f, "type");
             const auto offset = number(f, "offset"), bytes_used = number(f, "size");
             if (field == nullptr || type == nullptr || !offset || !bytes_used) return bad("damaged field");
-            out.fields.push_back({*field, *type, *offset, *bytes_used});
+            rhi::ShaderField& last = out.fields.emplace_back(rhi::ShaderField{*field, *type, *offset, *bytes_used});
+            const Json::Array& layout = list(f, "layout");
+            if (layout.size() % 3 != 0) return bad("damaged field");
+            for (std::size_t i = 0; i < layout.size(); i += 3) {
+                const auto value = [&](std::size_t n) { return static_cast<std::uint32_t>(layout[i + n].as_uint().value_or(0)); };
+                last.layout.push_back({value(0), value(1), value(2)});
+            }
         }
         program.bindings.push_back(std::move(out));
     }

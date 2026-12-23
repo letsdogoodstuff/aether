@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <format>
+#include <map>
+#include <optional>
 
 #include "aether/rhi/shader.h"
 #include "aether/rhi/types.h"
@@ -102,6 +104,35 @@ const ShaderBinding* ShaderProgram::binding(std::string_view binding_name) const
     return it == bindings.end() ? nullptr : &*it;
 }
 
+namespace {
+
+// The first number that one side has and the other has not, or nullopt. A 64-bit value may be two of 32 bits on one side.
+std::optional<std::string> difference(std::span<const Scalars> shader, std::span<const Scalars> host) {
+    const auto starts = [](std::span<const Scalars> list) {
+        std::map<std::uint32_t, std::uint32_t> out;  // offset and size
+        for (const Scalars& s : list)
+            for (std::uint32_t i = 0; i < s.count; ++i) {
+                const std::uint32_t at = s.offset + i * s.size;
+                if (s.size == 8) out.insert({{at, 4}, {at + 4, 4}});
+                else out.emplace(at, s.size);
+            }
+        return out;
+    };
+    const auto a = starts(shader), b = starts(host);
+    for (const auto& [at, size] : a) {
+        const auto found = b.find(at);
+        if (found == b.end()) return std::format("the shader has a value of {} bytes at {}, C++ has none there", size, at);
+        if (found->second != size) return std::format("at {} the shader has a value of {} bytes, C++ one of {}", at, size, found->second);
+    }
+    // Padding at the end does no harm. Elsewhere it could be a member at the wrong place, as after a float3.
+    const std::uint32_t end = a.empty() ? 0 : a.rbegin()->first;
+    for (const auto& [at, size] : b)
+        if (at < end && !a.contains(at)) return std::format("C++ has a value of {} bytes at {}, the shader has none there (declare padding on both sides)", size, at);
+    return std::nullopt;
+}
+
+}  // namespace
+
 Result<void> check_block(const ShaderBinding& binding, std::size_t host_size, std::initializer_list<HostField> fields) {
     Errors errors;
     const auto report = [&](std::string message, std::string_view field) {
@@ -118,6 +149,9 @@ Result<void> check_block(const ShaderBinding& binding, std::size_t host_size, st
         } else if (host->offset != field.offset || host->size != field.size) {
             report(std::format("C++ offset {} size {}, shader offset {} size {}", host->offset, host->size, field.offset,
                                field.size), field.name);
+        } else if (field.layout.size() > 1 || (!field.layout.empty() && field.layout[0].count > 1)) {
+            if (host->layout.empty()) report("the C++ type cannot be compared with what is in the shader's: use an aggregate", field.name);
+            else if (auto problem = difference(field.layout, host->layout)) report(std::move(*problem), field.name);
         }
     }
     for (const HostField& host : fields)
