@@ -106,8 +106,22 @@ public struct RtScene
 
 public static const uint kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskSolid = 4, kRtMaskCamera = 8;  // solid: all but the glass of lamps; camera: primary rays
 public typealias RtHit = Hit;
-public RtHit rt_closest(RtScene scene, Ray ray, uint mask = kRtMaskVisible) { return trace_closest_alpha(scene.tlas, scene.table, ray, mask); }
-public bool rt_any(RtScene scene, Ray ray, uint mask = kRtMaskShadow) { return trace_any_alpha(scene.tlas, scene.table, ray, mask); }
+public RtHit rt_closest(RtScene scene, Ray ray, uint mask = kRtMaskVisible)
+{
+    __target_switch
+    {
+    case metal: return trace_closest_alpha(scene.tlas, scene.table, ray, mask);
+    default: return trace_tested(scene.tlas, SceneAlpha(scene), ray, mask, false);
+    }
+}
+public bool rt_any(RtScene scene, Ray ray, uint mask = kRtMaskShadow)
+{
+    __target_switch
+    {
+    case metal: return trace_any_alpha(scene.tlas, scene.table, ray, mask);
+    default: return trace_tested(scene.tlas, SceneAlpha(scene), ray, mask, true).valid();
+    }
+}
 // Every triangle counts as solid. For devices without intersection functions, and for coarse rays.
 public RtHit rt_closest_opaque(RtScene scene, Ray ray, uint mask = kRtMaskVisible) { return trace_closest(scene.tlas, ray, mask); }
 public bool rt_any_opaque(RtScene scene, Ray ray, uint mask = kRtMaskShadow) { return trace_any(scene.tlas, ray, mask); }
@@ -168,7 +182,7 @@ public RtSurface rt_surface(RtScene scene, RtHit hit, float3 ray_direction)
 {
     RtInstance instance = scene.instances[hit.instance];
     RtGeometry g = scene.geometries[instance.first_geometry + hit.geometry];
-    StructuredBuffer<uint> data = g.data;
+    StructuredBuffer<uint> data = nonuniform(g.data);
     uint first = g.indices + hit.primitive * 3;
     uint3 v = uint3(data[first], data[first + 1], data[first + 2]) * 3;
     float3 w = float3(1 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
@@ -238,24 +252,24 @@ public RtHitMaterial rt_material(RtScene scene, RtSurface s, float width = 0, fl
     float stretch = abs(m.uv_u.x * m.uv_v.y - m.uv_u.y * m.uv_v.x);
     float level = 0.5 * log2(max(s.uv_density * stretch, 1e-30)) + log2(max(width, 1e-30) / max(facing, 0.05));
     // Handles must be converted right here: passing one to a function crashes Slang 2026.24.2 in extern functions.
-    SamplerState sampler = m.sampler;
+    SamplerState sampler = nonuniform(m.sampler);
     if ((m.flags & 1) != 0)
     {
-        Texture2D<float4> t = m.base_color_texture;
+        Texture2D<float4> t = nonuniform(m.base_color_texture);
         float4 v = t.SampleLevel(sampler, uv, max(level + m.uv_u.w, 0));
         o.base_color *= v.rgb;
         o.opacity *= v.a;
     }
     if ((m.flags & 2) != 0)
     {
-        Texture2D<float4> t = m.surface_texture;
+        Texture2D<float4> t = nonuniform(m.surface_texture);
         float4 v = t.SampleLevel(sampler, uv, max(level + m.uv_v.w, 0));
         o.roughness *= v.g;
         o.metallic *= v.b;
     }
     if ((m.flags & 4) != 0)
     {
-        Texture2D<float4> t = m.emissive_texture;
+        Texture2D<float4> t = nonuniform(m.emissive_texture);
         o.emissive *= t.SampleLevel(sampler, uv, max(level + m.emissive_texels, 0)).rgb;
     }
     return o;
@@ -263,14 +277,41 @@ public RtHitMaterial rt_material(RtScene scene, RtSurface s, float width = 0, fl
 
 // ---- Alpha tests during traversal
 
-struct AlphaTables { RtInstance* instances; RtGeometry* geometries; RtMaterial* materials; }
-
 uint hash(uint v)
 {
     v = v * 747796405u + 2891336453u;
     v = (v >> (v >> 28) + 4 ^ v) * 277803737u;
     return v >> 22 ^ v;
 }
+
+[ForceInline]
+float alpha_opacity(RtGeometry g, RtMaterial m, uint primitive, float2 barycentrics)
+{
+    float opacity = m.base_color.a;
+    if ((m.flags & 1) != 0)
+    {
+        StructuredBuffer<uint> data = nonuniform(g.data);
+        uint first = g.indices + primitive * 3;
+        uint3 v = uint3(data[first], data[first + 1], data[first + 2]) * 3 + g.attributes + 1;
+        float2 uv0 = asfloat(uint2(data[v.x], data[v.x + 1])), uv1 = asfloat(uint2(data[v.y], data[v.y + 1])), uv2 = asfloat(uint2(data[v.z], data[v.z + 1]));
+        float2 uv = uv0 + (uv1 - uv0) * barycentrics.x + (uv2 - uv0) * barycentrics.y;
+        uv = float2(dot(m.uv_u.xyz, float3(uv, 1)), dot(m.uv_v.xyz, float3(uv, 1)));
+        Texture2D<float4> t = nonuniform(m.base_color_texture);
+        SamplerState sampler = nonuniform(m.sampler);
+        opacity *= t.SampleLevel(sampler, uv, 0).a;
+    }
+    return opacity;
+}
+// The low bits of the hit point are as good as random between rays that differ at all.
+[ForceInline]
+float alpha_threshold(uint instance, uint primitive, float2 barycentrics)
+{
+    uint h = hash(asuint(barycentrics.x) + hash(asuint(barycentrics.y) + hash(primitive + hash(instance))));
+    return (h >> 8) / 16777216.0;
+}
+
+#ifndef AETHER_NO_POINTERS  // HLSL has none, and Slang 2026.24.2 stops there at any exported function that takes one
+struct AlphaTables { RtInstance* instances; RtGeometry* geometries; RtMaterial* materials; }
 
 export __extern_cpp bool aether_alpha_accept(uint instance, uint geometry, uint primitive, float2 barycentrics, uint* args)
 {
@@ -285,23 +326,24 @@ export __extern_cpp bool aether_alpha_accept(uint instance, uint geometry, uint 
     RtGeometry g = tables.geometries[tables.instances[instance].first_geometry + geometry];
     RtMaterial m = tables.materials[g.material];
     if ((m.flags & 8) != 0) return true;
-    float opacity = m.base_color.a;
-    if ((m.flags & 1) != 0)
-    {
-        StructuredBuffer<uint> data = g.data;
-        uint first = g.indices + primitive * 3;
-        uint3 v = uint3(data[first], data[first + 1], data[first + 2]) * 3 + g.attributes + 1;
-        float2 uv0 = asfloat(uint2(data[v.x], data[v.x + 1])), uv1 = asfloat(uint2(data[v.y], data[v.y + 1])), uv2 = asfloat(uint2(data[v.z], data[v.z + 1]));
-        float2 uv = uv0 + (uv1 - uv0) * barycentrics.x + (uv2 - uv0) * barycentrics.y;
-        uv = float2(dot(m.uv_u.xyz, float3(uv, 1)), dot(m.uv_v.xyz, float3(uv, 1)));
-        Texture2D<float4> t = m.base_color_texture;
-        SamplerState sampler = m.sampler;
-        opacity *= t.SampleLevel(sampler, uv, 0).a;
-    }
+    float opacity = alpha_opacity(g, m, primitive, barycentrics);
     if (m.alpha_cutoff >= 0) return opacity >= m.alpha_cutoff;
-    // The low bits of the hit point are as good as random between rays that differ at all.
-    uint h = hash(asuint(barycentrics.x) + hash(asuint(barycentrics.y) + hash(primitive + hash(instance))));
-    return (h >> 8) / 16777216.0 < opacity;
+    return alpha_threshold(instance, primitive, barycentrics) < opacity;
+}
+#endif
+
+struct SceneAlpha : AlphaTest  // the same without pointers, for trace_tested
+{
+    RtScene scene;
+    __init(RtScene s) { scene = s; }
+    bool accept(uint instance, uint geometry, uint primitive, float2 barycentrics)
+    {
+        RtGeometry g = scene.geometries[scene.instances[instance].first_geometry + geometry];
+        RtMaterial m = scene.materials[g.material];
+        if ((m.flags & 8) != 0) return true;
+        float opacity = alpha_opacity(g, m, primitive, barycentrics);
+        return m.alpha_cutoff >= 0 ? opacity >= m.alpha_cutoff : alpha_threshold(instance, primitive, barycentrics) < opacity;
+    }
 }
 
 // ---- Sky

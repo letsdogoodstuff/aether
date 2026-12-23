@@ -177,6 +177,22 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
 - No ASTC formats, multisampling, sparse resources, GPU-supplied draw counts or fragment-stage intersection functions.
 - The backend holds one global lock per submit.
 
+## Other backends: what is checked without them
+
+`shader.portable` (no GPU, about 3 s) compiles every entry point under `shaders/` and `tests/` with Slang for Vulkan, as SPIR-V that
+Khronos' validator accepts, and for D3D12, as HLSL text. **Compiling is not running: Vulkan and D3D12 stay unvalidated.** No
+DXC has seen the HLSL, and Slang's success says less there: for a pointer it writes `Ptr<uint, ...>`, which is no HLSL. The test
+also fails if
+
+- a structure in a buffer lies differently than on Metal and in C++. For SPIR-V that takes Slang's option for scalar layout and the
+  feature `scalarBlockLayout`; with Vulkan's default packing `Material` in `gbuffer.slang` has 320 bytes instead of 304;
+- a `DescriptorHandle` is read without `nonuniform()`. Threads of one group may hit different materials. Metal does not care, but on
+  the others the result is undefined [1, 2]. It is one word where the handle is read;
+- an engine shader needs a SPIR-V capability that is not on the test's list, or one of the known exceptions passes.
+
+Shaders for these targets are compiled with `AETHER_NO_POINTERS=1`, which hides `aether_alpha_accept`: Slang stops with an internal
+error at an exported function with a pointer, called or not.
+
 ## Mapping to D3D12 (unvalidated)
 
 From Microsoft's documentation, read 2026-12-22. Nothing was run. The last list is enforced on Metal already.
@@ -184,17 +200,20 @@ From Microsoft's documentation, read 2026-12-22. Nothing was run. The last list 
 - **Bindless.** `ResourceDescriptorHeap[index]` needs shader model 6.6, resource binding tier 3 and a root signature flag [1].
   Slang lowers `DescriptorHandle` to a `uint2` of heap indices, 8 bytes like our `Descriptor` [2]. Slang does not list HLSL
   as a target for pointers [2], so `uint*` and buffer addresses would become heap indices.
-- **Blocks.** Resource fields become descriptor tables or heap indices. Constants pack differently: a scalar after a `float3`
-  shares its 16 bytes, and each array element and struct starts a new 16-byte vector [3]. `check_block` must run per backend.
-- **Draw parameters.** `SV_VertexID` and `SV_InstanceID` leave out the start values. Reading those needs shader model 6.8 and
-  the `ExtendedCommandInfo` capability [4]. On Metal, `SV_VertexID` includes `first_vertex`.
+- **Blocks.** Slang takes the resource fields out of a block and gives each a slot, on Vulkan too, so the constants behind them move.
+  `bind_block` can keep its form: a program made for HLSL or SPIR-V still knows the C++ layout (`MetalArgumentBufferTier2`) next to
+  its own, so a backend can copy the constants and write the descriptors field by field. `ShaderBinding` needs that second place
+  for every field, nested ones included, and `check_block` goes on comparing with the C++ layout.
+- **Draw parameters.** `SV_VertexID` and `SV_InstanceID` leave out the start values. Reading those, as `gbuffer.slang` and
+  `shadow_map.slang` do, needs shader model 6.8 and the `ExtendedCommandInfo` capability [4]. On Metal, `SV_VertexID` includes
+  `first_vertex`.
 - **Indirect.** All indirect commands go through `ExecuteIndirect` with a command signature, also without a count buffer [5].
   Our argument structs have the layout of `D3D12_DRAW_INDEXED_ARGUMENTS` and its relatives [6].
 - **Barriers.** Enhanced barriers are optional for drivers (`EnhancedBarriersSupported`) [7]. `barrier(before, after)` maps to
   a global barrier, which covers buffers but changes no texture layout; textures need texture barriers. Compute queues lack the
   render target, depth-stencil and resolve layouts [8].
-- **Ray tracing.** An inline ray runs no other shader. The `_alpha` helpers would become a `RayQuery` loop that commits
-  non-opaque candidates itself [9].
+- **Ray tracing.** An inline ray runs no other shader. `trace_tested` in `aether.trace_alpha` is therefore a `RayQuery` loop that
+  commits non-opaque candidates itself [9], and `rt_closest` and `rt_any` use it on every target but Metal. Never run.
 - **Swapchain.** A flip-model swapchain with a frame latency waitable object [15] takes the place of the display link,
   `ResizeBuffers` that of `configure_swapchain`, `SetColorSpace1` that of `hdr`, and `GetFrameStatistics` that of `present_timings`.
 - **Upscaling.** MetalFX would be another upscaler behind the same capability.

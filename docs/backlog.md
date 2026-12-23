@@ -218,7 +218,9 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 optimization, upscaling; many lamps: the cost of their shadows grows with their number (64 at night: about 90 ms, disturbed
 measurement), so a fixed number of shadow rays per pixel spent on the lamps that matter (reservoir sampling, as published in
 ReSTIR, 2020) and lamps found through a clustered grid. 5 Jolt, ozz, TypeScript and JavaScript through QuickJS
-(instead of Luau: the user's game already runs JavaScript), audio, navigation, multi-agent conflicts. 6 Preview, Player packaging, village demo. 7 DX12, WebGPU, Vulkan. Detailed when the previous stage closes.
+(instead of Luau: the user's game already runs JavaScript), audio, navigation, multi-agent conflicts. 6 Preview, Player packaging, village demo. 7 DX12, WebGPU, Vulkan:
+all shaders compile for the first and the last, see "Other backends" in `rhi.md`; first step there: let DXC compile the HLSL, on Linux
+or Windows. Detailed when the previous stage closes.
 
 **2D games** (wanted by the user for later, 2026-12-23). There today: an orthographic camera, fast mode only, since radiance mode
 refuses one; textured planes with alpha cut-out. Missing: sprites and sprite sheets with animation, drawing order by layer,

@@ -4,6 +4,12 @@ target_compile_definitions(shader_tests PRIVATE AETHER_TEST_BUILD_DIR="${CMAKE_C
 target_link_libraries(shader_tests PRIVATE aether_shader aether_doctest aether_warnings)
 add_test(NAME shader.compiler COMMAND shader_tests)
 
+# For Vulkan and D3D12, which nothing here can run.
+add_executable(shader_portable_tests ../support/main.cpp portable_test.cpp)
+target_compile_definitions(shader_portable_tests PRIVATE AETHER_SOURCE_DIR="${PROJECT_SOURCE_DIR}" AETHER_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(shader_portable_tests PRIVATE slang::slang aether_doctest aether_warnings)
+add_test(NAME shader.portable COMMAND shader_portable_tests)
+
 add_executable(shader_reload_tests ../support/main.cpp ../rhi/gpu.cpp reload_test.cpp)
 target_include_directories(shader_reload_tests PRIVATE ../support)
 target_compile_definitions(shader_reload_tests PRIVATE

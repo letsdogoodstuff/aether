@@ -51,6 +51,11 @@ static bool aether_trace_any(metal::raytracing::instance_acceleration_structure 
 }
 )");
         __intrinsic_asm "aether_trace_any($0, $1, $2, $3, $4, $5)";
+    case hlsl: case spirv:
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline(scene, 0, mask, { o, t_min, d, t_max });
+        q.Proceed();
+        return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
     }
 }
 
@@ -75,5 +80,12 @@ static void aether_trace_closest(metal::raytracing::instance_acceleration_struct
 }
 )");
         __intrinsic_asm "aether_trace_closest($0, $1, $2, $3, $4, $5, $6, $7)";
+    case hlsl: case spirv:
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+        q.TraceRayInline(scene, 0, mask, { o, t_min, d, t_max });
+        q.Proceed();
+        bool hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+        ids = hit ? uint4(asuint(q.CommittedRayT()), q.CommittedInstanceID(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex()) : uint4(asuint(-1.0), 0, 0, 0);
+        barycentrics = hit ? q.CommittedTriangleBarycentrics() : 0;
     }
 }

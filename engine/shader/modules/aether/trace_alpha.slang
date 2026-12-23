@@ -26,6 +26,21 @@ public Hit trace_closest_alpha(RaytracingAccelerationStructure scene, Intersecti
     return { asfloat(ids.x), ids.y, ids.z, ids.w, barycentrics };
 }
 
+// The same for D3D12 and Vulkan, where an inline ray runs no function of its own: the query stops at each candidate and asks
+// `test`, which reads what aether_alpha_accept gets as `args`. No table, and no Capability::intersection_functions.
+public interface AlphaTest { bool accept(uint instance, uint geometry, uint primitive, float2 barycentrics); }
+
+public Hit trace_tested<T : AlphaTest>(RaytracingAccelerationStructure scene, T test, Ray ray, uint mask, bool any)
+{
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(scene, any ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : 0, mask, { ray.origin, ray.t_min, ray.direction, ray.t_max });
+    while (q.Proceed())
+        if (test.accept(q.CandidateInstanceID(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+            q.CommitNonOpaqueTriangleHit();
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return { -1, 0, 0, 0, 0 };
+    return { q.CommittedRayT(), q.CommittedInstanceID(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics() };
+}
+
 // `args` is a uint* because Slang renames structs, and the native declaration below must match by name.
 extern __extern_cpp bool aether_alpha_accept(uint instance, uint geometry, uint primitive, float2 barycentrics, uint* args);
 
