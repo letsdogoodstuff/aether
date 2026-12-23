@@ -217,5 +217,10 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 4 full Radiance: reflections in motion, denoising, invalidation,
 optimization, upscaling; many lamps: the cost of their shadows grows with their number (64 at night: about 90 ms, disturbed
 measurement), so a fixed number of shadow rays per pixel spent on the lamps that matter (reservoir sampling, as published in
-ReSTIR, 2020) and lamps found through a clustered grid. 5 Jolt, ozz, Luau, audio, navigation, multi-agent
-conflicts. 6 Preview, Player packaging, village demo. 7 DX12, WebGPU, Vulkan. Detailed when the previous stage closes.
+ReSTIR, 2020) and lamps found through a clustered grid. 5 Jolt, ozz, TypeScript and JavaScript through QuickJS
+(instead of Luau: the user's game already runs JavaScript), audio, navigation, multi-agent conflicts. 6 Preview, Player packaging, village demo. 7 DX12, WebGPU, Vulkan. Detailed when the previous stage closes.
+
+**2D games** (wanted by the user for later, 2026-12-23). There today: an orthographic camera, fast mode only, since radiance mode
+refuses one; textured planes with alpha cut-out. Missing: sprites and sprite sheets with animation, drawing order by layer,
+surfaces without lighting (`unlit` is imported from glTF but not drawn so), tile maps, pixel-exact scaling, physics in a
+plane (Jolt can lock an axis), text and game UI. Text and UI come first, since the user's 3D game needs them as well.
