@@ -44,7 +44,7 @@ struct GiSettings {
     float cell_size = 0.125f;                 // metres, near the eye
     float level_distance = 4;                 // cells double in size at this distance, and at every doubling of it
     float max_history = 24;                   // frames averaged per pixel
-    std::uint32_t first_frame = 0;            // where the random numbers start. Other values give runs that are independent of each other
+    std::uint32_t first_frame = 0;            // where the random numbers start whenever all light is forgotten. Other values give independent runs
 
     // Stages that can be left out, to judge what each contributes.
     bool guide_by_light = true, filter = true, jitter = true, occlusion = true, temporal = true;

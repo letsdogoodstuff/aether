@@ -1,4 +1,5 @@
 // Runs the building blocks of gi_math over many inputs; blocks_test.cpp compares the results with known answers.
+import gi;
 import gi_math;
 
 struct Params { RWStructuredBuffer<float4> result; uint count; uint seed; }
@@ -107,4 +108,13 @@ void averages(uint i : SV_DispatchThreadID)
         if (k >= 256) { sum_a += a / 256; sum_b += b / 256; }
     }
     params.result[i] = float4(goal, sum_a, sum_b, 0);
+}
+
+// Emission as links keep it, with the largest random number there is. Full emission must stay full, in all three colours.
+[shader("compute")][numthreads(64, 1, 1)]
+void glow(uint i : SV_DispatchThreadID)
+{
+    float3 full = float3(9000, 4000, 100) / float(i + 1);
+    uint v = pack_glow(i, full, full, 16777215.0 / 16777216.0);
+    params.result[i] = float4(v >> 16 & 31, v >> 21 & 63, v >> 27, v & 0xFFFF);
 }

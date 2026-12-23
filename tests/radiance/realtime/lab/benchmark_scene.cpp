@@ -79,6 +79,9 @@ Result<BenchmarkScene> BenchmarkScene::load(const std::filesystem::path& path) {
     }
     for (const Json& n : array(doc->find("nodes")))
         if (n.find("mesh") != nullptr) s.objects_.push_back({text(n.find("name")), index(n.find("mesh")), vec3(n.find("translation")), quat(n.find("rotation"))});
+    if (const Json* special = side->find("objects"))
+        for (Object& o : s.objects_)
+            if (const Json* one = special->find(o.name); one != nullptr && one->find("cast_shadows") != nullptr) o.cast_shadows = one->find("cast_shadows")->as_bool().value_or(true);
 
     for (const Json& l : array(side->find("lights"))) {
         RtLight light{.id = s.lights_.size() + 1, .color = vec3(l.find("color"))};
@@ -174,7 +177,7 @@ RtSceneInput BenchmarkScene::at(int frame) {
             rotation = a.rotation;
         }
         if (const auto by = offset.find(o.name); by != offset.end()) position = {position.x + by->second.x, position.y + by->second.y, position.z + by->second.z};
-        instance_views_.push_back({.id = i + 1, .mesh = o.mesh + 1, .materials = meshes_[o.mesh].materials, .transform = compose(position, rotation, {1, 1, 1})});
+        instance_views_.push_back({.id = i + 1, .mesh = o.mesh + 1, .materials = meshes_[o.mesh].materials, .transform = compose(position, rotation, {1, 1, 1}), .cast_shadows = o.cast_shadows});
     }
     for (std::size_t i = 0; i < light_views_.size(); ++i) {
         if (const auto s = switches_.find(light_names_[i]); s != switches_.end())

@@ -50,7 +50,9 @@ std::uint32_t crc32(std::string_view data) {
 void big_endian(std::string& out, std::uint32_t v) {
     for (int shift = 24; shift >= 0; shift -= 8) out += static_cast<char>(v >> shift);
 }
+bool pictures = true;
 void write_png(const fs::path& path, const Image& image, float exposure) {
+    if (!pictures) return;
     // Radiance views use the ACES fit by Narkowicz; an exposure of 0 writes the values as they are.
     const auto encode = [&](float v) {
         if (exposure > 0) {
@@ -98,19 +100,23 @@ struct Options {
     std::vector<GiImage> views;
     std::map<std::string, float> set;
     int sequence = 0;             // write every n-th frame
+    int drift = 0;                // judge the light over time by every n-th frame from frame 240 on
     int stats = 0;                // print the counters every n-th frame
     int jitter = 0;               // jitter the sample points like temporal anti-aliasing, and average the final image over so many frames
     int react = 0;                // animation frame in which something is switched; reports how fast the light follows
+    float sun_from = 0;           // degrees by which directional lights are turned in the first frame
+    int sky = 0;                  // the sky comes in a texture that says every n-th frame that its content changed; it does not, so nothing may be seen of it
     float sun = 0;                // degrees per frame by which directional lights turn. A day of 10 minutes at 60 FPS: 0.01
     float flicker = 0;            // local lights get brighter and darker by this share, once in kFlicker frames
     float glow = 0;               // the same for glowing materials
+    int swing = 0;                // the animation runs from its first frame to this one and back, for ever
     std::optional<int> hold;      // moving objects stay where they are in this frame, so that --react sees only the light change
     bool torch = false;           // one more lamp that flickers and lights nothing here: far away and with a range of 1 m
 };
 
 void usage() {
     std::cerr << "gi_lab <scene.json> [--camera name] [--size WxH] [--frames n] [--at animation_frame] [--animate]\n"
-                 "       [--reference spp [--bounces n]] [--views all|name,...] [--set key=value] [--sequence n] [--react frame] [--sun degrees_per_frame] [--flicker share] [--glow share] [--torch] [--hold frame] [--jitter n] [--stats n] [--bench] [--dump] [--out prefix]\n"
+                 "       [--reference spp [--bounces n]] [--views all|name,...] [--set key=value] [--sequence n] [--react frame] [--sun degrees_per_frame] [--sun-from degrees] [--sky n] [--flicker share] [--glow share] [--swing frame] [--torch] [--hold frame] [--jitter n] [--stats n] [--drift n] [--bench] [--dump] [--no-png] [--out prefix]\n"
                  "--dump writes <prefix>.exr: light (ours), direct (analytic lights), emissive, and with --reference: truth (as light, by the path tracer)\n"
                  "keys: guide filter jitter occlusion temporal bounce_rays lit_cells adaptive max_history cell_size cells active level_distance\n";
     std::exit(2);
@@ -132,14 +138,19 @@ Options parse(int argc, char** argv) {
         else if (a == "--bounces") o.bounces = static_cast<std::uint32_t>(std::stoul(next()));
         else if (a == "--react") o.react = std::stoi(next()), o.animate = true;
         else if (a == "--sun") o.sun = std::stof(next());
+        else if (a == "--sun-from") o.sun_from = std::stof(next());
+        else if (a == "--sky") o.sky = std::stoi(next());
         else if (a == "--flicker") o.flicker = std::stof(next());
         else if (a == "--glow") o.glow = std::stof(next());
         else if (a == "--torch") o.torch = true;
+        else if (a == "--swing") o.swing = std::stoi(next());
         else if (a == "--hold") o.hold = std::stoi(next());
         else if (a == "--sequence") o.sequence = std::stoi(next());
         else if (a == "--stats") o.stats = std::stoi(next());
+        else if (a == "--drift") o.drift = std::stoi(next());
         else if (a == "--jitter") o.jitter = std::stoi(next());
         else if (a == "--out") o.out = next();
+        else if (a == "--no-png") pictures = false;
         else if (a == "--set") {
             const std::string& kv = next();
             const auto eq = kv.find('=');
@@ -154,7 +165,7 @@ Options parse(int argc, char** argv) {
         else usage();
     }
     if (o.scene.empty()) usage();
-    if ((o.sun != 0 || o.flicker != 0 || o.glow != 0) && o.reference > 0) stop("--reference shows the scene as written, so it cannot be compared with --sun, --flicker or --glow");
+    if ((o.sun != 0 || o.sun_from != 0 || o.sky != 0 || o.flicker != 0 || o.glow != 0) && o.reference > 0) stop("--reference shows the scene as written, so it cannot be compared with --sun, --sky, --flicker or --glow");
     return o;
 }
 
@@ -184,7 +195,7 @@ public:
         const auto flag = [&](const char* key, bool& out) { if (const auto at = o.set.find(key); at != o.set.end()) out = at->second != 0; };
         flag("guide", set.guide_by_light), flag("filter", set.filter), flag("jitter", set.jitter), flag("occlusion", set.occlusion), flag("temporal", set.temporal);
         value("bounce_rays", set.bounce_rays), value("lit_cells", set.lit_cells), value("adaptive", set.max_adaptive_probes), value("max_history", set.max_history);
-        value("cells", set.cache_cells), value("active", set.active_frames), value("cell_size", set.cell_size), value("level_distance", set.level_distance);
+        value("first_frame", set.first_frame), value("cells", set.cache_cells), value("active", set.active_frames), value("cell_size", set.cell_size), value("level_distance", set.level_distance);
         runner.emplace(must(lab::Runner::create(device, compiler, scene, o.width, o.height, set)));
     }
 
@@ -194,10 +205,10 @@ public:
         {
             const auto pass = c.pass("scene");
             RtSceneInput input = source.at(animation_frame);
-            if (o.sun != 0 || o.flicker != 0 || o.glow != 0 || o.torch) {
+            if (o.sun != 0 || o.sun_from != 0 || o.flicker != 0 || o.glow != 0 || o.torch) {
                 // Around the vertical axis, so that it never sets.
                 lights.assign(input.lights.begin(), input.lights.end());
-                const float angle = o.sun * static_cast<float>(light_frame) * std::numbers::pi_v<float> / 180, s = std::sin(angle), k = std::cos(angle), wave = flicker_at(light_frame)[0];
+                const float angle = (o.sun_from + o.sun * static_cast<float>(light_frame)) * std::numbers::pi_v<float> / 180, s = std::sin(angle), k = std::cos(angle), wave = flicker_at(light_frame)[0];
                 for (RtLight& l : lights) {
                     if (l.type == RtLightType::directional) l.direction = {l.direction.x * k + l.direction.z * s, l.direction.y, l.direction.z * k - l.direction.x * s};
                     else l.intensity *= 1 + o.flicker * wave;
@@ -211,6 +222,17 @@ public:
                     input.materials = materials;
                 }
                 ++light_frame;
+            }
+            if (o.sky > 0 && input.sky.kind == RtSky::Kind::panorama) {
+                if (!sky) {
+                    sky.emplace(must(device.create_texture({.format = rhi::Format::rgba32_float, .width = input.sky.width, .height = input.sky.height, .label = "sky of the lab"})));
+                    c.barrier(*sky, rhi::Use::none, rhi::Use::copy_write);
+                    c.upload_texture(*sky, 0, 0, std::as_bytes(input.sky.texels));
+                    c.barrier(*sky, rhi::Use::copy_write, rhi::Use::compute_read);
+                }
+                input.sky.version = 2 + static_cast<std::uint64_t>(sky_frame++ / o.sky);
+                input.sky.texels = {};
+                input.sky.handle = *sky;
             }
             changes = must(scene.update(c, input));
         }
@@ -255,7 +277,8 @@ public:
     lab::Eye eye;
     std::vector<RtLight> lights;  // with --sun, --flicker, --glow and --torch: what the scene was last given
     std::vector<RtMaterial> materials;
-    int number = 0, light_frame = 0;
+    int number = 0, light_frame = 0, sky_frame = 0;
+    std::optional<rhi::Owned<rhi::TextureHandle>> sky;
 };
 
 bool inside(const std::vector<std::array<float, 2>>& polygon, float x, float y) {
@@ -430,6 +453,54 @@ private:
     std::vector<std::array<float, 2>> wave_;
 };
 
+// How much the light varies over many seconds while nothing changes: the standard deviation over time by the mean, for blocks of 32 pixels.
+class Drift {
+public:
+    void add(const Image& light) {
+        if (sum_.pixels.empty()) sum_ = {light.width, light.height, std::vector<Rgb>(light.pixels.size())};
+        const std::uint32_t across = light.width / 32, down = light.height / 32;
+        std::vector<double> blocks(std::size_t{across} * down);
+        double whole = 0;
+        for (std::uint32_t y = 0; y < light.height; ++y)
+            for (std::uint32_t x = 0; x < light.width; ++x) {
+                const Rgb& v = light.pixels[std::size_t{y} * light.width + x];
+                const auto l = static_cast<double>(luminance(v));
+                whole += l / static_cast<double>(light.pixels.size());
+                if (y / 32 < down && x / 32 < across) blocks[std::size_t{y / 32} * across + x / 32] += l / 1024;
+                for (std::size_t n = 0; n < 3; ++n) sum_.pixels[std::size_t{y} * light.width + x][n] += v[n];
+            }
+        blocks_.push_back(std::move(blocks)), whole_.push_back(whole);
+    }
+    Image mean() const {
+        Image out = sum_;
+        for (Rgb& v : out.pixels) for (float& c : v) c /= static_cast<float>(whole_.size());
+        return out;
+    }
+    void report() const {
+        const auto of = [](const std::vector<double>& v) {
+            double mean = 0, square = 0;
+            for (const double x : v) mean += x / static_cast<double>(v.size());
+            for (const double x : v) square += (x - mean) * (x - mean) / static_cast<double>(v.size() - 1);
+            return std::array{mean, mean > 0 ? std::sqrt(square) / mean : 0};
+        };
+        std::vector<double> varies, series;
+        for (std::size_t b = 0; b < blocks_[0].size(); ++b) {
+            series.clear();
+            for (const auto& f : blocks_) series.push_back(f[b]);
+            if (const auto [mean, share] = of(series); mean > 0) varies.push_back(share);
+        }
+        double all = 0;
+        for (const double v : varies) all += v / static_cast<double>(varies.size());
+        const auto [mean, share] = of(whole_);
+        std::cout << std::format("DRIFT over {} pictures: whole image {:.5g} nits, varies by {:.2f}%; blocks of 32x32 pixels vary by {:.2f}% (median {:.2f}, 95th percentile {:.2f}, highest {:.2f})\n", whole_.size(), mean, share * 100, all * 100,
+                                 median(varies) * 100, median(varies, 0.95) * 100, std::ranges::max(varies) * 100);
+    }
+private:
+    Image sum_;
+    std::vector<std::vector<double>> blocks_;
+    std::vector<double> whole_;
+};
+
 int run(const Options& o) {
     if (o.react > 0 && (o.react < 40 || o.frames < o.react + 80)) stop("--react needs 40 frames before the switch and 80 after it");
     Lab lab(o);
@@ -446,6 +517,7 @@ int run(const Options& o) {
         }
     }
 
+    Drift drift;
     std::map<std::string, std::vector<double>> times;
     std::vector<std::string> order;
     std::vector<double> totals;
@@ -462,7 +534,7 @@ int run(const Options& o) {
         totals.push_back(total);
     };
     for (int f = 0; f < o.frames; ++f) {
-        flight.push_back(lab.frame(o.animate ? o.at + f : o.at, f + 1 == o.frames || (o.stats > 0 && f % o.stats == 0)));
+        flight.push_back(lab.frame(o.swing > 0 ? o.swing - std::abs(o.swing - f % (2 * o.swing)) : o.animate ? o.at + f : o.at, f + 1 == o.frames || (o.stats > 0 && f % o.stats == 0)));
         if (flight.size() >= 3) {  // keeps the GPU busy
             collect(flight.front());
             flight.erase(flight.begin());
@@ -472,6 +544,10 @@ int run(const Options& o) {
             const auto t = must(lab.runner->gi().read_stats());
             std::cout << std::format("frame {:4}: probes {} wanted {} cells {} waiting {} lit {} split {} evicted {} refused {} unlit {}\n", f, t.probes, t.adaptive_wanted, t.cells, t.cells_waiting, t.cells_lit, t.cells_split,
                                      t.cells_evicted, t.cells_refused, t.rays_unlit);
+        }
+        if (o.drift > 0 && f >= 240 && f % o.drift == 0) {
+            must(lab.device.wait_idle());
+            drift.add(must(lab.runner->read("result")));
         }
         if (o.react > 0) {
             must(lab.device.wait_idle());
@@ -502,7 +578,8 @@ int run(const Options& o) {
         const bool light = v == GiImage::result || v == GiImage::gathered || v == GiImage::probe_radiance || v == GiImage::probe_filtered || v == GiImage::cache_light;
         write_png(std::format("{}-{}.png", o.out, to_string(v)), must(lab.runner->show(v)), light ? lab.camera.exposure : 0);
     }
-    const Image arriving = must(lab.runner->read("result"));
+    if (o.drift > 0) drift.report();
+    const Image arriving = o.drift > 0 ? drift.mean() : must(lab.runner->read("result"));
     Image light = arriving;
     if (o.jitter > 0) {
         for (Rgb& v : light.pixels) v = {};

@@ -134,6 +134,11 @@ struct RtChange {
     std::uint32_t slot = 0;    // of the instance, or index of the light
     std::uint64_t id = 0;      // the caller's
     Vec3 min{}, max{};         // world space, covering before and after. A light: its range, or its position if endless
+    // A light that changes is listed twice, with its bounds before and after; if it moved, they tell how far.
+    // strength: |new - old| / the larger one, of a light's colour times intensity or of a material's emission. 1 if the light is
+    // new, removed, or of another type, shape or range, and for instances that got other materials.
+    float strength = 1;
+    float turned = 0;          // the angle between its directions before and after, in radians
 };
 
 struct RtStats {
@@ -152,6 +157,11 @@ struct RtFrame {
     bool all_changed = false;                    // caches must start over
     bool distant_light_changed = false;          // sky or a directional light
     RtStats stats{};
+    // How much, if distant_light_changed. Strength as in RtChange; of several directional lights the largest change.
+    // The sky is compared over 32 x 16 directions, which also sees a panorama that turns. 1 if the content of a handle changed:
+    // how much, only the GPU knows.
+    float sky_strength = 0;
+    float sun_strength = 0, sun_turned = 0;
 };
 
 // In RtSceneView::flags: the sky is a panorama given as a texture, so its light cannot be sampled by a table.

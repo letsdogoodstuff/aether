@@ -1,11 +1,57 @@
 // The whole realtime GI in scenes whose light is known exactly.
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 #include "stage.h"
 
 using namespace test;
+// Pixels outside 97 to 102 % of `exact` over 32 pictures. Noise puts them anywhere; a fault puts them at an edge, in a corner or on the
+// same spots again.
+void strays(Stage& s, double exact) {
+    constexpr int kPictures = 32, kNear = 8;
+    constexpr std::size_t kBlock = 16;
+    const lab::Image normal = ok(s.runner.read("normal")), depth = ok(s.runner.read("depth"));
+    const std::size_t width = normal.width, height = normal.height, across = width / kBlock;
+    const auto seen = [&](std::size_t i) { return depth.pixels[i][0] > 0; };
+    std::vector<char> edge(normal.pixels.size());
+    for (std::size_t y = 0; y < height; ++y)
+        for (std::size_t x = 0; x < width; ++x)
+            for (const auto& [dx, dy] : {std::array{-kNear, 0}, {kNear, 0}, {0, -kNear}, {0, kNear}}) {
+                const auto px = std::clamp(static_cast<std::ptrdiff_t>(x) + dx, std::ptrdiff_t{0}, static_cast<std::ptrdiff_t>(width) - 1), py = std::clamp(static_cast<std::ptrdiff_t>(y) + dy, std::ptrdiff_t{0}, static_cast<std::ptrdiff_t>(height) - 1);
+                if (std::memcmp(normal.pixels[y * width + x].data(), normal.pixels[static_cast<std::size_t>(py) * width + static_cast<std::size_t>(px)].data(), sizeof(std::uint32_t)) != 0) edge[y * width + x] = 1;
+            }
+    std::array<std::vector<double>, 2> out{std::vector<double>(edge.size()), std::vector<double>(edge.size())};
+    std::vector<double> block(across * (height / kBlock)), pixels(block.size());
+    for (int f = 0; f < kPictures; ++f) {
+        s.frames(8);
+        const lab::Image image = ok(s.runner.read("result"));
+        for (std::size_t i = 0; i < image.pixels.size(); ++i) {
+            if (!seen(i)) continue;
+            const double v = static_cast<double>(lab::luminance(image.pixels[i])) / exact;
+            out[static_cast<std::size_t>(f / (kPictures / 2))][i] += v < 0.97 || v > 1.02;
+            if (const std::size_t b = i / width / kBlock * across + i % width / kBlock; i / width / kBlock < height / kBlock && i % width / kBlock < across) block[b] += v, pixels[b] += 1;
+        }
+    }
+    double count = 0, all = 0, near = 0, near_count = 0, early = 0, late = 0, both = 0, most = 0;
+    for (std::size_t i = 0; i < edge.size(); ++i) {
+        if (!seen(i)) continue;
+        const double a = out[0][i], b = out[1][i];
+        count += 1, all += a + b, early += a, late += b, both += a * b, most = std::max(most, a + b);
+        if (edge[i]) near += a + b, near_count += 1;
+    }
+    double low = 1, high = 1;
+    for (std::size_t b = 0; b < block.size(); ++b)
+        if (pixels[b] > 0) low = std::min(low, block[b] / pixels[b]), high = std::max(high, block[b] / pixels[b]);
+    MESSAGE("STRAY outside 97 to 102 %: ", 100 * all / count / kPictures, " % of pixels; within ", kNear, " pixels of an edge ", 100 * near / std::max(near_count, 1.0) / kPictures, " %, elsewhere ",
+            100 * (all - near) / std::max(count - near_count, 1.0) / kPictures, " %; on the same pixel in both halves of the time, by chance = 1: ", early * late > 0 ? both * count / (early * late) : 0, "; the worst pixel in ", most, " of ",
+            kPictures, " pictures; blocks of 16 x 16 on average over time ", 100 * low, " to ", 100 * high, " %");
+    CHECK(low > 0.99);
+    CHECK(high < 1.01);
+}
+
 TEST_CASE("light in a closed furnace settles at emission / (1 - albedo) and never above") {
     for (const float albedo : {0.0f, 0.5f, 0.9f}) {
         SceneData d;
@@ -22,6 +68,7 @@ TEST_CASE("light in a closed furnace settles at emission / (1 - albedo) and neve
         CHECK(r.mean == doctest::Approx(exact).epsilon(0.01));
         CHECK(r.low > exact * 0.97);
         CHECK(highest < exact * 1.02);
+        strays(s, exact);
     }
 }
 
@@ -154,12 +201,12 @@ TEST_CASE("how fast light is followed and how much it varies do not depend on it
     CHECK(close(noise[1], noise[0], 0.05));
 }
 
-TEST_CASE("a glowing surface gives its light however many materials there are") {
+TEST_CASE("a glowing surface gives its light however many materials there are") {  // links to such surfaces do not follow, so light spreads only with new rays
     SceneData d;
     for (int i = 0; i < 0x10000; ++i) d.material(matte(0.5f));  // links have 16 bits for the index
     d.add(box({-2, 0, -2}, {2, 3, 2}, true), matte(0.5f, 100));
     Stage s(std::move(d), {-1.5f, 1.6f, 1.5f}, {1, 0.8f, -1});
-    s.frames(400);  // links to such surfaces do not follow, so light spreads only with new rays
+    s.frames(400);
     MESSAGE("mean ", s.light().mean, " of 200");
     CHECK(close(s.light().mean, 200, 0.01));
 }
@@ -193,4 +240,146 @@ TEST_CASE("where one lamp of two is switched, the light follows within 15 frames
         CHECK(std::abs(before / after - 1) > 0.25);
         CHECK(until(0.9) <= 15);
     }
+}
+
+TEST_CASE("under a sun that turns the image lies as still as under one that rests") {
+    // The sun gives no light here. All it does is change in every frame. The lamps light small patches, which the probes' rays find only now
+    // and then: in such noisy light, an image that never stops looking for a change keeps a short average, and varies three times as much.
+    std::array<double, 2> noise{};
+    for (const bool turns : {false, true}) {
+        SceneData d;
+        d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.6f));
+        for (const float x : {-1.6f, 1.6f})
+            d.light({.type = RtLightType::spot, .position = {x, 2.8f, 0}, .direction = {0, -1, 0}, .intensity = 4000, .range = 10, .cos_inner = std::cos(0.14f), .cos_outer = std::cos(0.2f)});
+        d.light({.type = RtLightType::directional, .direction = {0, -1, 0}, .intensity = 100000, .radius = 0.0047f});
+        Stage s(std::move(d), {0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f});
+        constexpr std::size_t kBlock = 16;
+        constexpr int kFrames = 64;
+        std::vector<double> sum, squares;
+        for (int f = 0; f < 150 + kFrames; ++f) {
+            if (turns) s.data.lights[2].direction = {std::sin(static_cast<float>(f) * 0.001f), -std::cos(static_cast<float>(f) * 0.001f), 0};
+            s.frames(1);
+            if (f < 150) continue;
+            const lab::Image image = ok(s.runner.read("result"));
+            const std::size_t across = image.width / kBlock;
+            std::vector<double> block(across * (image.height / kBlock));
+            for (std::size_t i = 0; i < image.pixels.size(); ++i) block[i / image.width / kBlock * across + i % image.width / kBlock] += static_cast<double>(lab::luminance(image.pixels[i])) / (kBlock * kBlock);
+            sum.resize(block.size()), squares.resize(block.size());
+            for (std::size_t b = 0; b < block.size(); ++b) sum[b] += block[b] / kFrames, squares[b] += block[b] * block[b] / kFrames;
+        }
+        for (std::size_t b = 0; b < sum.size(); ++b) noise[turns ? 1 : 0] += std::sqrt(std::max(0.0, squares[b] - sum[b] * sum[b])) / sum[b] / static_cast<double>(sum.size());
+    }
+    MESSAGE("blocks vary by ", 100 * noise[0], " % while the sun rests, by ", 100 * noise[1], " % while it turns");
+    CHECK(noise[1] < 1.5 * noise[0]);
+}
+
+TEST_CASE("a lamp that flickers and then goes out for good is followed as fast as one that was at rest, and so is a lamp while the sun turns") {
+    // The view is of what the lamps do not reach. `sun`: the lamp is at rest until it goes out, but the sun outside, which gives no light here, never is.
+    for (const bool sun : {false, true}) {
+        SceneData d;
+        d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.6f));
+        for (const float x : {-1.6f, 1.6f})
+            d.light({.type = RtLightType::spot, .position = {x, 2.8f, 0}, .direction = {0, -1, 0}, .intensity = 4000, .range = 10, .cos_inner = std::cos(0.35f), .cos_outer = std::cos(0.52f)});
+        if (sun) d.light({.type = RtLightType::directional, .direction = {0, -1, 0}, .intensity = 100000, .radius = 0.0047f});
+        Stage s(std::move(d), {0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f});
+        int number = 0;
+        const auto pass = [&](int frames, bool burns) {
+            double sum = 0;
+            for (int i = 0; i < frames; ++i, ++number) {
+                if (sun) s.data.lights[2].direction = {std::sin(static_cast<float>(number) * 0.001f), -std::cos(static_cast<float>(number) * 0.001f), 0};
+                s.data.lights[1].intensity = !burns ? 0 : sun ? 4000 : 4000 * (1 + 0.3f * std::sin(static_cast<float>(number) * 1.9f));
+                s.frames(1);
+                sum += s.light().mean / frames;
+            }
+            return sum;
+        };
+        pass(150, true);
+        const double before = pass(30, true);
+        std::vector<double> light;
+        for (int i = 0; i < 120; ++i) light.push_back(pass(1, false));
+        const double after = pass(20, false);
+        int until = 0;
+        while (until < 120 && std::abs(light[static_cast<std::size_t>(until)] - before) < 0.9 * std::abs(after - before)) ++until;
+        MESSAGE(std::string(sun ? "a lamp goes out while the sun turns" : "a lamp that flickered goes out"), ": light from ", before, " to ", after, " nits; 90% after ", until + 1, " frames");
+        CHECK(std::abs(before / after - 1) > 0.25);
+        CHECK(until + 1 <= 15);
+    }
+}
+
+TEST_CASE("a dim picture on a large panel lights a room in its own colour") {
+    // Links to a glowing surface keep only 5 or 6 bits of its picture. What is lost in one must be found in another.
+    std::array<std::array<double, 3>, 2> light{};
+    const std::vector<std::uint8_t> texel{3, 3, 3, 255};
+    for (const std::size_t picture : {0u, 1u}) {
+        SceneData d;
+        d.add(box({-2, 0, -2}, {2, 3, 2}, true), matte(0.5f));
+        RtMaterial panel = matte(0, picture == 1 ? 10000 : 10000 * 3 / 255.0f);
+        if (picture == 1) {
+            d.textures.push_back({.id = 900, .version = 1, .mips = {{1, 1, std::as_bytes(std::span(texel))}}});
+            panel.emissive_texture = 900, panel.emissive_texture_mean = 3 / 255.0f;
+        }
+        d.add(quad({0, 1.5f, -1.95f}, {1, 0, 0}, {0, 0.6f, 0}), panel);
+        Stage s(std::move(d), {0.5f, 1.6f, -1.5f}, {-0.5f, 1, 2});  // away from the panel
+        s.frames(150);
+        for (int i = 0; i < 50; ++i) {
+            s.frames(1);
+            const lab::Image image = ok(s.runner.read("result"));
+            for (const auto& p : image.pixels)
+                for (std::size_t k = 0; k < 3; ++k) light[picture][k] += static_cast<double>(p[k]) / 50 / static_cast<double>(image.pixels.size());
+        }
+    }
+    MESSAGE("light of the picture / of an even panel: red ", light[1][0] / light[0][0], ", green ", light[1][1] / light[0][1], ", blue ", light[1][2] / light[0][2], " (", light[0][1], " nits)");
+    for (std::size_t k = 0; k < 3; ++k) CHECK(close(light[1][k], light[0][k], 0.02));
+}
+
+TEST_CASE("cells of a room that nobody looks at any more are dropped") {
+    // Its surfaces all see each other: if that kept them alive, they would stay for good.
+    SceneData d;
+    const RtMaterial glowing = matte(0.8f, 10);
+    d.add(box({-3, 0, -2}, {3, 3, 2}, true), glowing);
+    d.add(box({7, 0, -1}, {9, 2.5f, 1}, true), glowing);
+    Stage s(std::move(d), {-2, 1.6f, 1}, {2, 1, -1}, {.keep_frames = 40});
+    const lab::Eye large = s.eye, small = lab::look({7.5f, 1.6f, 0.5f}, {8.5f, 1, -0.8f}, 1.2f, 320.0f / 192);
+    s.eye = small;
+    s.frames(150);
+    const std::uint32_t alone = ok(s.runner.gi().read_stats()).cells;
+    s.eye = large;
+    s.frames(60, true);
+    const std::uint32_t before = ok(s.runner.gi().read_stats()).cells;
+    s.eye = small;
+    s.frames(60, true);
+    const std::uint32_t after = ok(s.runner.gi().read_stats()).cells;
+    MESSAGE("cells: ", alone, " for the small room, ", before, " while the large one is seen, ", after, " a second after it was left");
+    CHECK(before > 2 * alone);
+    CHECK(after < alone * 11 / 10);
+}
+
+TEST_CASE("after the light was forgotten, the same picture comes again") {
+    // Which cell a ray finds first is up to the GPU's threads, so not to the last bit. But the random numbers must be the same.
+    SceneData d;
+    d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.6f));
+    d.light({.type = RtLightType::spot, .position = {-1.6f, 2.8f, 0}, .direction = {0, -1, 0}, .intensity = 4000, .range = 10, .cos_inner = std::cos(0.35f), .cos_outer = std::cos(0.52f)});
+    Stage s(std::move(d), {0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f});
+    const auto difference = [](const lab::Image& a, const lab::Image& b) {
+        double sum = 0, all = 0;
+        for (std::size_t i = 0; i < a.pixels.size(); ++i)
+            sum += std::abs(static_cast<double>(lab::luminance(a.pixels[i])) - static_cast<double>(lab::luminance(b.pixels[i]))), all += static_cast<double>(lab::luminance(a.pixels[i]));
+        return sum / all;
+    };
+    const auto anew = [&] {  // the lab's own sequence has 32 frames, so every run is a multiple of that
+        auto in = s.data.input();
+        in.reset_history = true;
+        auto c = ok(device().begin_commands());
+        const RtFrame changes = ok(s.scene.update(c, in));
+        ok(s.runner.frame(c, s.eye, changes, true));
+        ok(device().wait(ok(device().submit(std::move(c)))));
+        s.frames(63);
+        return ok(s.runner.read("result"));
+    };
+    const lab::Image first = anew();
+    s.frames(32);
+    const lab::Image later = ok(s.runner.read("result"));  // no frame of its average is in `first`
+    const lab::Image again = anew();
+    MESSAGE("the same frames again differ by ", 100 * difference(first, again), " %, other frames by ", 100 * difference(first, later), " %");
+    CHECK(difference(first, again) < 0.5 * difference(first, later));
 }

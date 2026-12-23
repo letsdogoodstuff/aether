@@ -7,6 +7,7 @@
 #include <format>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <unordered_map>
 
 #include "alias_table.h"
@@ -33,6 +34,18 @@ Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
 Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 float length(Vec3 a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
 float luminance(Vec3 c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
+
+// |new - old| / the larger one, summed over colours and elements: 0 if nothing changed, 1 if one of them is dark.
+template <class T, class Light>
+float relative_change(std::span<const T> was, std::span<const T> is, Light&& light) {
+    const auto size = [](Vec3 v) { return std::abs(v.x) + std::abs(v.y) + std::abs(v.z); };
+    float off = 0, before = 0, after = 0;
+    for (std::size_t i = 0; i < std::min(was.size(), is.size()); ++i) {
+        const Vec3 a = light(was[i]), b = light(is[i]);
+        off += size(b - a), before += size(a), after += size(b);
+    }
+    return off > 0 ? std::min(off / std::max(before, after), 1.0f) : 0;
+}
 gpu::float4 four(Vec3 v, float w = 0) { return {v.x, v.y, v.z, w}; }
 bool finite(Vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 std::array<gpu::float4, 3> rows(const Mat4& m) {
@@ -94,6 +107,7 @@ struct MaterialEntry {
     RtMaterial value;
     std::uint32_t slot = 0;
     bool changed = true;
+    float strength = 1;  // of the change, see RtChange
     bool opaque = true;
     bool emits() const { return value.emissive_lights && luminance(value.emissive) > 0; }  // light
 };
@@ -206,6 +220,8 @@ struct RtScene::State {
     Texture sky_texture;
     rhi::Descriptor sky_descriptor;
     float sky_mean = 0;
+    std::vector<Vec3> sky_parts;  // light of the panorama from 32 x 16 directions, before the factor
+    float sky_strength = 0, sun_strength = 0, sun_turned = 0;
 
     std::vector<std::uint32_t> free_materials;
     std::deque<std::pair<std::uint64_t, std::uint32_t>> free_slots;  // update at which it was freed
@@ -436,6 +452,9 @@ Result<void> RtScene::State::sync_materials(rhi::CommandList& c, const RtSceneIn
                 free_materials.pop_back();
             }
         }
+        const bool other_picture = m.emissive_texture != e.value.emissive_texture || m.emissive_texture_mean != e.value.emissive_texture_mean || texture_changed(m.emissive_texture);
+        e.strength = added ? 1 : relative_change(std::span<const RtMaterial>(&e.value, 1), std::span<const RtMaterial>(&m, 1), [](const RtMaterial& x) { return x.emissive_lights ? x.emissive : Vec3{}; });
+        if (other_picture && (e.emits() || luminance(m.emissive) > 0)) e.strength = 1;
         e.value = m;
         // A texture's alpha is not looked at, so a textured cutout must say so through its cutoff.
         e.opaque = m.opacity >= 1 && !(m.alpha_cutoff >= 0 && m.base_color_texture != 0);
@@ -654,9 +673,11 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         }
         const Resident& r = *mesh.resident;
         bool material_changed = !same_materials, emits = false, solid = n.cast_shadows;
+        float strength = same_materials ? 0 : 1;
         for (const std::uint64_t m : n.materials) {
             const MaterialEntry& value = materials.at(m);
             material_changed |= value.changed;
+            if (value.changed) strength = std::max(strength, value.strength);
             emits |= value.emits();
             solid |= value.value.emissive_lights;
         }
@@ -665,7 +686,10 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         const bool was_moving = !(e.previous == e.transform);
         if (!e.visible) change(RtChangeKind::added, e.slot, n.id, box);
         else if (moved || new_mesh || deformed) change(moved ? RtChangeKind::moved : RtChangeKind::deformed, e.slot, n.id, merge(e.bounds, box));
-        else if (material_changed) change(RtChangeKind::material, e.slot, n.id, box);
+        else if (material_changed) {
+            change(RtChangeKind::material, e.slot, n.id, box);
+            changes.back().strength = strength;
+        }
 
         if (!e.visible || new_mesh || !same_materials) structure = true;
         if ((e.emits || emits) && (!e.visible || new_mesh || moved || deformed || material_changed)) emissive_dirty = true;
@@ -767,13 +791,17 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
 Result<void> RtScene::State::sync_lights(rhi::CommandList& c, const RtSceneInput& in) {
     std::vector<RtLight> next(in.lights.begin(), in.lights.end());
     std::ranges::stable_partition(next, [](const RtLight& l) { return l.type == RtLightType::directional; });
-    const auto report = [&](const RtLight& l, std::uint32_t index) {
+    const auto report = [&](const RtLight& l, std::uint32_t index, float strength, float turned) {
         if (l.type == RtLightType::directional) {
             distant_changed = true;
+            sun_strength = std::max(sun_strength, strength);
+            sun_turned = std::max(sun_turned, turned);
             return;
         }
         const Vec3 reach{l.range, l.range, l.range};
         change(RtChangeKind::light, index, l.id, {l.position - reach, l.position + reach});
+        changes.back().strength = strength;
+        changes.back().turned = turned;
     };
     if (next == lights && !resynchronise) return {};
     std::unordered_map<std::uint64_t, const RtLight*> before;
@@ -782,11 +810,18 @@ Result<void> RtScene::State::sync_lights(rhi::CommandList& c, const RtSceneInput
     for (std::uint32_t i = 0; i < next.size(); ++i) {
         const RtLight& l = next[i];
         const auto old = before.find(l.id);
-        if (old == before.end()) report(l, i);
+        if (old == before.end()) report(l, i, 1, 0);
         else {
-            if (!(*old->second == l)) {
-                report(*old->second, i);
-                report(l, i);
+            if (const RtLight& was = *old->second; !(was == l)) {
+                RtLight same = l;  // but for what the two numbers tell, and the place
+                same.position = was.position, same.direction = was.direction, same.right = was.right, same.up = was.up, same.color = was.color, same.intensity = was.intensity;
+                const float strength = same == was ? relative_change(std::span(&was, 1), std::span(&l, 1), [](const RtLight& x) { return x.color * x.intensity; }) : 1;
+                // From the chord, which stays exact where the cosine is all but 1. An area light also turns around its own axis.
+                const auto between = [](Vec3 a, Vec3 b) { return 2 * std::asin(std::min(length(b - a) / 2, 1.0f)); };
+                float turned = l.type == RtLightType::point ? 0 : between(was.direction, l.direction);
+                if (l.type == RtLightType::rect) turned = std::max({turned, between(was.right, l.right), between(was.up, l.up)});
+                report(was, i, strength, turned);
+                report(l, i, strength, turned);
             }
             before.erase(old);
         }
@@ -796,7 +831,7 @@ Result<void> RtScene::State::sync_lights(rhi::CommandList& c, const RtSceneInput
         g.up = four(l.up * l.half_height, 1 / std::max(l.cos_inner - l.cos_outer, 1e-5f));
         table.push_back(g);
     }
-    for (const auto& [id, l] : before) report(*l, kNone);
+    for (const auto& [id, l] : before) report(*l, kNone, 1, 0);
     lights = std::move(next);
     if (auto r = upload_all(c, light_table, table); !r) return std::unexpected(r.error());
     return {};
@@ -804,12 +839,16 @@ Result<void> RtScene::State::sync_lights(rhi::CommandList& c, const RtSceneInput
 
 Result<void> RtScene::State::sync_sky(rhi::CommandList& c, const RtSky& next) {
     const bool image = next.kind != sky.kind || next.version != sky.version || next.width != sky.width || next.height != sky.height || next.handle != sky.handle || resynchronise;
-    if (image || !(next.radiance == sky.radiance)) distant_changed = true;
+    const bool changed = image || !(next.radiance == sky.radiance);
+    if (changed) distant_changed = true;
+    constexpr std::uint32_t kAcross = 32, kDown = 16;
+    std::vector<Vec3> parts = sky_parts;
     if (image && next.kind == RtSky::Kind::panorama && next.handle) {
         auto descriptor = device->texture_descriptor(next.handle);
         if (!descriptor) return std::unexpected(descriptor.error());
         sky_descriptor = *descriptor;
         sky_mean = 0;
+        parts.clear();  // only the GPU knows them
     } else if (image && next.kind != RtSky::Kind::panorama) {
         // Not that of a handle, which may be gone now.
         auto descriptor = device->texture_descriptor(sky_texture);
@@ -833,8 +872,12 @@ Result<void> RtScene::State::sync_sky(rhi::CommandList& c, const RtSky& next) {
             return std::max(0.0, static_cast<double>(luminance({t[0], t[1], t[2]})));
         };
         double sum = 0;
+        parts.assign(std::size_t{kAcross} * kDown, {});
         for (std::uint32_t y = 0; y < h; ++y)
             for (std::uint32_t x = 0; x < w; ++x) {
+                const auto& t = next.texels[std::size_t{y} * w + x];
+                Vec3& part = parts[std::size_t{y * kDown / h} * kAcross + x * kAcross / w];
+                part = part + Vec3{t[0], t[1], t[2]} * static_cast<float>(solid[y]);
                 double around_texel = 0;
                 for (const std::uint32_t v : {y == 0 ? 0 : y - 1, y, std::min(y + 1, h - 1)})
                     for (const std::uint32_t u : {x == 0 ? w - 1 : x - 1, x, x + 1 == w ? 0 : x + 1}) around_texel += at(u, v) / 9;
@@ -850,6 +893,28 @@ Result<void> RtScene::State::sync_sky(rhi::CommandList& c, const RtSky& next) {
         sky_descriptor = *descriptor;
         sky_mean = static_cast<float>(sum);
     }
+    if (changed) {
+        const auto light = [&](const RtSky& s, const std::vector<Vec3>& p) {
+            std::vector<Vec3> out(std::size_t{kAcross} * kDown);
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                if (s.kind == RtSky::Kind::panorama && i < p.size()) out[i] = {p[i].x * s.radiance.x, p[i].y * s.radiance.y, p[i].z * s.radiance.z};
+                else if (s.kind == RtSky::Kind::uniform) {
+                    const auto y = static_cast<double>(i / kAcross);
+                    out[i] = s.radiance * static_cast<float>((std::cos(std::numbers::pi * y / kDown) - std::cos(std::numbers::pi * (y + 1) / kDown)) * 2 * std::numbers::pi / kAcross);
+                }
+            }
+            return out;
+        };
+        const auto itself = [](const Vec3& v) { return v; };
+        const auto unknown = [](const RtSky& s, const std::vector<Vec3>& p) { return s.kind == RtSky::Kind::panorama && p.empty(); };
+        if (unknown(sky, sky_parts) || unknown(next, parts)) {
+            sky_strength = image ? 1 : relative_change(std::span<const Vec3>(&sky.radiance, 1), std::span<const Vec3>(&next.radiance, 1), itself);
+        } else {
+            const std::vector<Vec3> was = light(sky, sky_parts), is = light(next, parts);
+            sky_strength = relative_change(std::span(was), std::span(is), itself);
+        }
+    }
+    sky_parts = std::move(parts);
     sky = next;
     sky.texels = {};  // the caller's memory
     return {};
@@ -881,6 +946,7 @@ Result<RtFrame> RtScene::update(rhi::CommandList& c, const RtSceneInput& in) {
     s.to_compact.clear();
     s.tlas_instances.clear();
     s.distant_changed = false;
+    s.sky_strength = s.sun_strength = s.sun_turned = 0;
 
     c.barrier(Use::compute_read | Use::accel_read | Use::accel_input, Use::copy_write | Use::accel_write);
     const rhi::BufferHandle tables_before[]{s.instance_table.buffer, s.geometry_table.buffer, s.material_table.buffer};
@@ -905,6 +971,7 @@ Result<RtFrame> RtScene::update(rhi::CommandList& c, const RtSceneInput& in) {
     s.all_changed = everything || s.changes.size() > kMaxChanges;
     if (s.all_changed) s.changes.clear();
     s.distant_changed |= everything;
+    if (everything) s.sky_strength = s.sun_strength = 1;
     std::vector<gpu::Change> changes;
     for (const RtChange& x : s.changes) changes.push_back({.low = four(x.min), .high = four(x.max), .kind = static_cast<std::uint32_t>(x.kind), .slot = x.slot});
     if (auto r = s.upload_all(c, s.change_table, changes); !r) {
@@ -948,7 +1015,7 @@ Result<RtFrame> RtScene::update(rhi::CommandList& c, const RtSceneInput& in) {
     c.build_tlas(s.tlas, s.tlas_instances);
     c.barrier(Use::accel_write, Use::accel_read);
     s.resynchronise = false;
-    return RtFrame{.number = s.frame, .changes = s.changes, .all_changed = s.all_changed, .distant_light_changed = s.distant_changed, .stats = s.stats};
+    return RtFrame{.number = s.frame, .changes = s.changes, .all_changed = s.all_changed, .distant_light_changed = s.distant_changed, .stats = s.stats, .sky_strength = s.sky_strength, .sun_strength = s.sun_strength, .sun_turned = s.sun_turned};
 }
 
 rhi::IntersectionDesc RtScene::intersection() const { return {.function = "aether_alpha_intersection", .arguments = state_->alpha_tables}; }

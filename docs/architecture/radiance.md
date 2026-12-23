@@ -24,7 +24,7 @@ behind one function: `irradiance(position, normal, instance)`.
 ```
 TLAS update -> HZB -> irradiance cache update -> world cache update
    -> probe placement and guiding -> probe rays (screen, then hardware)
-   -> probe filter and SH -> integrate -> short-range AO -> temporal
+   -> probe filter and SH -> integrate -> short-range AO (open, see below) -> temporal
    -> reflections -> composite -> upscale
 ```
 Measured ray rates (`docs/research/metal-rt-spike.md`, re-run by the lead, 294 cases within a median ratio of 1.002) put
@@ -39,8 +39,9 @@ everything else. Each pass has a fixed work budget and its own GPU timer.
 ## State in the renderer (2026-12-22)
 
 `engine/render` has it as render mode `radiance`: diffuse GI and, since 2026-12-23, reflections (see below). One `RtScene` serves GI and, in both modes, ray-traced
-shadows. GI replaces sky ambient and ambient occlusion: `gi_occlusion.slang` passes light on unchanged, and
-adding the occlusion of `fast` would darken twice (measured against Cycles at 640x360, places with an occluder within
+shadows. GI replaces sky ambient and ambient occlusion. **Open:** the short-range term per pixel of the frame above does not exist yet;
+`gi_occlusion.slang` is a placeholder that passes light on unchanged. Light that changes within less than the distance of two probes, such as
+in corners, is lost until then. Adding the occlusion of `fast` instead would darken twice (measured against Cycles at 640x360, places with an occluder within
 0.4 m, window_room / cornell / emissive_room: now +4 / +1 / -2 %; with a radius of 0.1 m +2 / 0 / -5 %, of 1 m -36 / -25 /
 -37 %). Meshes are the built-in shapes, without textures.
 
@@ -119,9 +120,10 @@ which are not fixed:
   that it differs, the image averages 4 frames instead of 24. Each pixel deciding for itself would be faster to write, but the
   change would then run over the walls in patches. In the same 24 frames, a cell's average of the bounces starts over already when
   its links change by 2 %, in full from 10 % on. Otherwise that takes 10 and 40 %, so that noise does not do it.
-- **Light that never rests** opens these 24 frames only once. They open again after 8 frames without a change. Under a turning sun
-  or a flickering lamp the image therefore keeps its long average and stays calm. The price: a lamp that is switched while another
-  one flickers is followed only as slowly as the long average allows. `RtFrame` says that light changed, but not yet by how much.
+- **Light that never rests** opens these 24 frames at its first change, and once more when it has been at rest for 8 frames, since
+  the image is behind then. In between the image keeps its long average and stays calm. This is counted for each light by itself, the
+  sun, the sky and glowing materials included, and `RtFrame` says by how much a light changed: a lamp that is switched while another
+  one flickers, or one that flickered and goes out for good, opens the 24 frames as well.
 
 ## Requirements on other modules
 
@@ -155,6 +157,33 @@ Limits are fixed here before any result exists.
 | Sealed-room leak | under 1% of outdoor luminance | visible |
 | Light switch to 90% | 15 frames or fewer | over 45 |
 | Static camera flicker | no worse than Lumen's | visible boiling |
+
+**How frames to 90 % are counted.** Three counts are in use. Their results must not be set side by side:
+
+| Count | Where | What is counted | End state |
+|---|---|---|---|
+| Tests | `transport_test.cpp` | mean light of the whole picture, with its sign, in a small room seen where the lamps do not reach | mean of frames 121 to 140 after the switch |
+| Lab | `gi_lab --react` | sum with its sign over blocks of 16 x 16 pixels whose light changes by more than a fifth | mean of the run's last 20 frames |
+| Gate | recordings of us and Lumen | sum of the absolute remainders of the blocks, without sign, over the recorded picture | mean of the last 8 of 60 frames |
+
+The frame of the switch is number 1 in tests and lab. With the sign, a block that is still too bright and one that is already too dark
+cancel each other. Without it both count, and so does all noise. The gate goes by the count without sign.
+
+Measured on an M4 at 1280x720 in `radiance` mode:
+
+- Tests, one run: 11 frames for a lamp that goes off or on; the limit there is 15.
+- Lab, stage 3, camera `room_b`, the sun outside the window goes out and comes back, announced, one run each: 16 to 21 frames.
+- `gi_lab`, stage 3, camera `main`, the lamp of room A goes off, five starts with other random numbers, median and worst. The end state
+  is the mean of the last 20 of 120 frames over all five starts:
+
+  | | sum without sign | sum with its sign |
+  |---|---|---|
+  | commit 1f37d22 | 39, worst 89 | 36, worst 89 |
+  | with a record of its own for every light | 35, worst 96 | 34, worst 95 |
+
+  **The gate's 15 frames are not met.** Part of the remainder is light that wanders from start to start by 2 to 3 %, before the switch too.
+- Gate count, the same switch, one recording each: 36 frames at commit d2ae486, Lumen with hardware tracing 41. With a spread as above, one
+  recording each does not tell which of the two is faster.
 
 Results between the columns are reported as such and discussed with the user. The user decided on 2026-12-22 that
 Stage 3 does not wait for an Unreal session: it is judged against the path tracer and Cycles, and the two rows that need

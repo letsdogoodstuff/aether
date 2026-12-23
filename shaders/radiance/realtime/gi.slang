@@ -40,6 +40,15 @@ public struct View
     }
 }
 
+// A light, or a glowing material, that changed lately. A light that never rests has one entry for every 16 frames.
+public struct Relit
+{
+    public float4 place;       // centre, and how far its light goes
+    public float strength;     // the largest change within one frame: 0 to 1
+    public float moved;        // metres, the same
+    public uint first, last;   // frames in which it changed
+}
+
 public struct Probe
 {
     public float4 position;  // w: distance along the viewing direction, 0: no surface here
@@ -112,11 +121,14 @@ public struct Gi
     public uint max_adaptive;
     public uint bounce_rays;       // per lit cell
     public uint shown;             // view number
-    public uint flags;             // 1: guide by light, 2: filter, 4: jitter integration, 8: occlusion, 16: temporal, 32: `switched` is recent
+    public uint flags;             // 1: guide by light, 2: filter, 4: jitter integration, 8: occlusion, 16: temporal, 32: a light changed lately that had been at rest
     public float scale;            // of the view
     public float max_history;      // frames
-    public uint relit;             // frame of the last change of a light, the sky or a material. 0: never
-    public uint switched;          // frame in which light changed after it had been at rest. 0: never
+    public uint relit;             // changes up to this frame are not known one by one: older averages mean nothing. 0: all known
+    public uint sky_changed;       // frame
+    public uint relit_lights;      // so many of `relits` are lights,
+    public uint relit_emitters;    // and so many after them glowing materials
+    public Relit relits[32];
 
     public uint grid_count() { return grid.x * grid.y; }
 }
@@ -156,15 +168,17 @@ public float3 hit_albedo(RtHitMaterial m, float cosine)
 
 // What a bounce ray's link needs to read a surface's emission again later: its material, and the share of the material's
 // emission that counted, by its texture and by the ray's weight against the direct sampling of emitters. 0: does not emit.
+// Rounded up or down at random, by `random` from 0 to 1, or the light of dim pictures on large panels would get lost.
 // kFixedGlow: a scene with more than 65534 materials has some whose index does not fit. Their light counts as the ray found it, and
 // the link is not read again.
 public static const uint kFixedGlow = ~0u;
-public uint pack_glow(uint material, float3 emitted, float3 full)
+public uint pack_glow(uint material, float3 emitted, float3 full, float random)
 {
     if (all(emitted <= 0)) return 0;
     if (material >= 0xFFFE) return kFixedGlow;
     float3 share = saturate(emitted / max(full, 1e-6));
-    return material + 1 | uint(round(share.x * 31)) << 16 | uint(round(share.y * 63)) << 21 | uint(round(share.z * 31)) << 27;
+    uint3 rounded = min(uint3(share * float3(31, 63, 31) + random), uint3(31, 63, 31));  // 31 + 0.99999994 is 32 in 32 bits
+    return material + 1 | rounded.x << 16 | rounded.y << 21 | rounded.z << 27;
 }
 public float3 unpack_glow(RtScene scene, uint v)
 {
@@ -228,7 +242,7 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, ui
     if (any(m.emissive > 0) && density > 0)
     {
         m.emissive *= density / (density + rt_emissive_density(gi.scene, s, direction, hit.t));
-        glow = pack_glow(s.material, m.emissive, gi.scene.materials[s.material].emissive.rgb);
+        glow = pack_glow(s.material, m.emissive, gi.scene.materials[s.material].emissive.rgb, to_unit(hash(asuint(direction.x), asuint(direction.y), gi.frame)));
         if (glow != kFixedGlow) m.emissive = unpack_glow(gi.scene, glow);  // rounded like every later reading
     }
     o.emitted = pack_rgb9e5(m.emissive);

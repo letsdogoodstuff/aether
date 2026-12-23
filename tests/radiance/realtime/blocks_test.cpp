@@ -164,3 +164,8 @@ TEST_CASE("a long average in half floats reaches its goal") {
     CHECK(worst < 0.002);
     CHECK(plain > 0.005);  // or the effort would be pointless
 }
+
+TEST_CASE("full emission stays full when it is rounded for a link") {
+    const auto r = evaluate("glow", 64);
+    for (std::size_t i = 0; i < r.size(); ++i) CHECK(r[i] == float4{31, 63, 31, static_cast<float>(i + 1)});
+}

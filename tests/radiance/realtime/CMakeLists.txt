@@ -3,7 +3,7 @@ set(gpu_helper "${CMAKE_CURRENT_SOURCE_DIR}/../../rhi")
 if(DEFINED AETHER_RHI_DIR)
   set(gpu_helper "${AETHER_RHI_DIR}/../../tests/rhi")  # the one that belongs to that copy
 endif()
-add_executable(realtime_tests ../../support/main.cpp ${gpu_helper}/gpu.cpp blocks_test.cpp cache_test.cpp placement_test.cpp transport_test.cpp lookup_test.cpp truth_test.cpp leak_test.cpp
+add_executable(realtime_tests ../../support/main.cpp ${gpu_helper}/gpu.cpp blocks_test.cpp cache_test.cpp placement_test.cpp transport_test.cpp lookup_test.cpp truth_test.cpp slip_test.cpp leak_test.cpp unrest_test.cpp
   lab/runner.cpp ../reference/scenes.cpp)
 target_include_directories(realtime_tests PRIVATE ../../support ${gpu_helper} ${PROJECT_SOURCE_DIR}/engine/radiance/realtime/src)
 target_compile_definitions(realtime_tests PRIVATE
@@ -16,6 +16,7 @@ target_compile_definitions(realtime_tests PRIVATE
 target_link_libraries(realtime_tests PRIVATE aether_realtime_gi aether_reference aether_rt_scene aether_shader aether_rhi aether_platform aether_doctest aether_warnings)
 
 set(shader_validation "MTL_DEBUG_LAYER=1;MTL_SHADER_VALIDATION=1;MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1")
+add_test(NAME realtime.unrest COMMAND realtime_tests --source-file=*unrest_test.cpp)
 foreach(group blocks cache placement transport lookup)
   add_test(NAME realtime.${group} COMMAND realtime_tests --source-file=*${group}_test.cpp)
   set_tests_properties(realtime.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")

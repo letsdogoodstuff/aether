@@ -8,6 +8,7 @@
 #include <string>
 
 #include "gpu_types.h"
+#include "unrest.h"
 
 namespace aether::radiance {
 namespace {
@@ -25,9 +26,12 @@ std::array<std::uint32_t, 2> probe_offset(std::uint32_t frame) {
     return {x >> 28, y >> 28};
 }
 
-constexpr std::uint32_t kRelitFrames = 24;  // how long after a change of light the image's history may be cut short
-constexpr std::uint32_t kRelitRest = 8;     // but only after so many frames without one: under a sun that turns or a lamp that flickers,
-                                            // short averages make the image three times as restless
+constexpr std::uint32_t kRelitFrames = 24;  // how long after a switch the image's history may be cut short. See unrest.h: under a sun that turns
+                                            // or a lamp that flickers, short averages make the image three times as restless
+constexpr std::uint32_t kRelitRun = 16;     // so many frames of one light's changes share an entry of Gi::relits
+constexpr std::uint32_t kRelitMemory = 32;  // so many frames an entry stays. Cells the image needs are lit more often than that
+constexpr float kEverywhere = 1e30f;
+constexpr std::uint64_t kSun = ~std::uint64_t{0};  // all distant lights share an entry
 
 struct Kernel {
     const char* file;
@@ -52,7 +56,7 @@ Result<void> check_layout(const rhi::ShaderProgram& program) {
         return rhi::check_block(*block, sizeof(gpu::Gi), {F(scene), F(cache), F(view), F(depth), F(normal), F(albedo), F(surface), F(motion), F(waiting), F(chosen),
             F(probes), F(previous_probes), F(tiles), F(probe_counters), F(rays), F(hits), F(radiance), F(filtered), F(previous_radiance), F(harmonics), F(texel_basis), F(changes), F(agreed),
             F(gathered), F(gathered_out), F(change), F(change_out), F(old_change), F(history), F(history_out), F(trend), F(trend_out), F(old_surface), F(surface_out), F(occlusion), F(occlusion_out), F(result), F(result_out),
-            F(view_out), F(frame), F(reset), F(grid), F(offset), F(previous_offset), F(max_adaptive), F(bounce_rays), F(shown), F(flags), F(scale), F(max_history), F(relit), F(switched)});
+            F(view_out), F(frame), F(reset), F(grid), F(offset), F(previous_offset), F(max_adaptive), F(bounce_rays), F(shown), F(flags), F(scale), F(max_history), F(relit), F(sky_changed), F(relit_lights), F(relit_emitters), F(relits)});
     return {};
 }
 #undef F
@@ -93,8 +97,83 @@ struct RealtimeGi::State {
         c.bind_pipeline(pipelines[kernel]);
         c.bind_block(0, manage);
     }
+    // Lights and glowing materials that changed lately, for the cells they reach.
+    struct Relit {
+        std::uint64_t id;
+        bool glows;
+        gpu::Relit gpu;
+    };
+    std::vector<Relit> relits;
+    Unrest unrest;
+    std::uint32_t switched = 0;  // the last frame with a switch
+    void note(const RtFrame& changed, bool unknown);
     static void sync(rhi::CommandList& c) { c.barrier(Use::compute_write, kShared); }
 };
+
+void RealtimeGi::State::note(const RtFrame& changed, bool unknown) {
+    std::erase_if(relits, [&](const Relit& r) {
+        if (frame - r.gpu.last < kRelitMemory) return false;
+        block.relit = std::max(block.relit, r.gpu.last);
+        return true;
+    });
+    const auto within = [](const gpu::float4& a, const gpu::float4& b) {  // around b, and covering a as well
+        return gpu::float4{b[0], b[1], b[2], std::min(std::max(b[3], a[3] + std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])), kEverywhere)};
+    };
+    const auto add = [&](std::uint64_t id, bool glows, const gpu::float4& place, float strength, float moved) {
+        if (strength <= 0 && moved <= 0) return;
+        strength = std::min(strength, 1.0f);
+        if (unrest.stir(glows ? Unrest::Kind::glow : id == kSun ? Unrest::Kind::sun : Unrest::Kind::light, id, strength, frame)) switched = frame;
+        for (Relit& r : relits)
+            if (r.id == id && r.glows == glows && frame - r.gpu.first < kRelitRun) {
+                r.gpu = {within(r.gpu.place, place), std::max(r.gpu.strength, strength), std::max(r.gpu.moved, moved), r.gpu.first, frame};
+                return;
+            }
+        relits.push_back({id, glows, {place, strength, moved, frame, frame}});
+    };
+    if (unrest.settle(frame)) switched = frame;
+    if (unknown) {
+        relits.clear();
+        unrest.clear();
+        block.relit = block.sky_changed = switched = frame;
+    } else {
+        if (changed.sky_strength > 0) {
+            if (unrest.stir(Unrest::Kind::sky, 0, std::min(changed.sky_strength, 1.0f), frame)) switched = frame;
+            block.sky_changed = frame;
+        }
+        // Turning moves the edges of shadows and cones: by a hundredth of a radian, some percent of a cell's light change.
+        if (changed.distant_light_changed) add(kSun, false, {0, 0, 0, kEverywhere}, changed.sun_strength + 10 * changed.sun_turned, 0);
+        const auto place = [](const RtChange& e) {
+            const float reach = (e.max.x - e.min.x) / 2;
+            return gpu::float4{(e.min.x + e.max.x) / 2, (e.min.y + e.max.y) / 2, (e.min.z + e.max.z) / 2, reach > 0 ? reach : kEverywhere};
+        };
+        for (std::size_t i = 0; i < changed.changes.size(); ++i) {
+            const RtChange& e = changed.changes[i];
+            if (e.kind == RtChangeKind::material) add(0, true, {0, 0, 0, kEverywhere}, e.strength, 0);  // one entry for all of them
+            if (e.kind != RtChangeKind::light) continue;
+            gpu::float4 at = place(e);
+            float moved = 0;
+            if (i + 1 < changed.changes.size() && changed.changes[i + 1].kind == RtChangeKind::light && changed.changes[i + 1].id == e.id) {
+                const gpu::float4 next = place(changed.changes[++i]);
+                moved = std::hypot(at[0] - next[0], at[1] - next[1], at[2] - next[2]);
+                at = within(at, next);
+            }
+            add(e.id, false, at, e.strength + 4 * e.turned, moved);
+        }
+    }
+    // Too many: the two oldest of a kind become one that covers both.
+    while (relits.size() > gpu::kMaxRelit) {
+        const bool glows = std::ranges::count_if(relits, &Relit::glows) > static_cast<std::ptrdiff_t>(gpu::kMaxRelit / 2);
+        const auto one = std::ranges::find(relits, glows, &Relit::glows), other = std::ranges::find(one + 1, relits.end(), glows, &Relit::glows);
+        const gpu::Relit a = one->gpu, b = other->gpu;
+        other->gpu = {within(a.place, b.place), std::max(a.strength, b.strength), std::max(a.moved, b.moved), std::min(a.first, b.first), std::max(a.last, b.last)};
+        other->id = other->id == one->id ? one->id : ~std::uint64_t{1};
+        relits.erase(one);
+    }
+    std::ranges::stable_partition(relits, [](const Relit& r) { return !r.glows; });
+    block.relit_emitters = static_cast<std::uint32_t>(std::ranges::count_if(relits, &Relit::glows));
+    block.relit_lights = static_cast<std::uint32_t>(relits.size()) - block.relit_emitters;
+    for (std::size_t i = 0; i < relits.size(); ++i) block.relits[i] = relits[i].gpu;
+}
 
 RealtimeGi::RealtimeGi(std::unique_ptr<State> state) : state_(std::move(state)) {}
 RealtimeGi::RealtimeGi(RealtimeGi&&) noexcept = default;
@@ -114,7 +193,6 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
     auto s = std::make_unique<State>();
     s->device = &device;
     s->desc = desc;
-    s->frame = desc.settings.first_frame;
     s->scene = &scene;
 
     std::map<std::string, rhi::ShaderProgram, std::less<>> programs;
@@ -178,7 +256,12 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     const bool reset = changed.all_changed || !s.cleared;
     const bool gap = changed.number > s.scene_frame + 1;  // changes were missed
     s.scene_frame = changed.number;
-    const bool relit = gap || changed.distant_light_changed || std::ranges::any_of(changed.changes, [](const RtChange& e) { return e.kind == RtChangeKind::light || e.kind == RtChangeKind::material; });
+    if (reset) {  // with the same random numbers each time, so that a capture can be repeated
+        s.frame = set.first_frame, s.switched = 0;
+        s.block.relit = s.block.sky_changed = 0;
+        s.relits.clear();
+        s.unrest.clear();
+    }
     ++s.frame;
     const bool even = s.frame % 2 == 0;
     const auto now = [&](const char* name) { return std::string(name) + (even ? "_a" : "_b"); };
@@ -210,11 +293,8 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     g.view_out = g.result_out;  // replaced by show()
     g.frame = s.frame;
     g.reset = reset || in.cut || gap ? 1 : 0;
-    if (relit) {
-        if (g.relit == 0 || s.frame - g.relit > kRelitRest) g.switched = s.frame;
-        g.relit = s.frame;  // cells compare it with their last update
-    }
-    const bool recent = g.switched != 0 && s.frame - g.switched < kRelitFrames;
+    s.note(changed, reset || gap);
+    const bool recent = s.switched != 0 && s.frame - s.switched < kRelitFrames;
     g.previous_offset = probe_offset(s.frame - 1), g.offset = probe_offset(s.frame);
     g.max_adaptive = set.max_adaptive_probes, g.bounce_rays = set.bounce_rays, g.max_history = set.max_history;
     g.flags = (set.guide_by_light ? 1u : 0u) | (set.filter ? 2u : 0u) | (set.jitter ? 4u : 0u) | (set.occlusion ? 8u : 0u) | (set.temporal ? 16u : 0u) | (recent ? 32u : 0u);

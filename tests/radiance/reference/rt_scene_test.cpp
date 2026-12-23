@@ -289,8 +289,45 @@ TEST_CASE("slots, motion and change regions") {
     REQUIRE(change_of(f, lamp) != nullptr);
     CHECK(change_of(f, lamp)->min == Vec3{-3, -2, -1});
     CHECK_FALSE(f.distant_light_changed);
+    CHECK(change_of(f, lamp)->strength == 1);  // it is new
+    data.lights.back().intensity = 7;
+    f = update(scene, data);
+    REQUIRE(change_of(f, lamp) != nullptr);
+    CHECK(change_of(f, lamp)->strength == doctest::Approx(0.3));
+    CHECK(change_of(f, lamp)->turned == 0);
+    data.lights.back().position = {1, 2.5f, 3};
+    f = update(scene, data);
+    REQUIRE(f.changes.size() == 2);
+    CHECK(f.changes[0].strength == 0);  // it only moved, as the bounds before and after tell
+    CHECK(f.changes[1].min.y - f.changes[0].min.y == doctest::Approx(0.5));
+    data.lights.back().range = 5;
+    CHECK(update(scene, data).changes[0].strength == 1);
+
+    const auto spot = data.light({.type = RtLightType::spot, .position = {0, 3, 0}, .direction = {0, -1, 0}, .intensity = 10, .range = 4});
+    update(scene, data);
+    data.lights.back().direction = {std::sin(0.001f), -std::cos(0.001f), 0};
+    f = update(scene, data);
+    REQUIRE(change_of(f, spot) != nullptr);
+    CHECK(change_of(f, spot)->turned == doctest::Approx(0.001).epsilon(0.01));
+    CHECK(change_of(f, spot)->strength == 0);
+
     data.uniform_sky(10);
-    CHECK(update(scene, data).distant_light_changed);
+    f = update(scene, data);
+    CHECK(f.distant_light_changed);
+    CHECK(f.sky_strength == 1);
+    data.uniform_sky(9);
+    CHECK(update(scene, data).sky_strength == doctest::Approx(0.1));
+    data.light({.type = RtLightType::directional, .direction = {0, -1, 0}, .intensity = 100});
+    f = update(scene, data);
+    CHECK(f.sky_strength == 0);
+    CHECK(f.sun_strength == 1);
+    data.lights.back().direction = {std::sin(0.002f), -std::cos(0.002f), 0};
+    f = update(scene, data);
+    CHECK(f.sun_strength == 0);
+    CHECK(f.sun_turned == doctest::Approx(0.002).epsilon(0.01));
+    f = update(scene, data);
+    CHECK_FALSE(f.distant_light_changed);
+    CHECK(f.sun_turned == 0);
     data.reset_history = true;
     CHECK(update(scene, data).all_changed);
 }
@@ -590,4 +627,41 @@ TEST_CASE("rays see a sky that changes every frame as it is in that frame, witho
     for (std::uint32_t i = 0; i < kFrames; ++i)
         for (const SkySeen& s : mapped<SkySeen>(seen[i])) wrong += s.sky[0] != static_cast<float>(i % 4 == 3 ? i : i + 1);
     CHECK(wrong == 0);
+}
+
+TEST_CASE("how much a sky in a texture of the caller changed is known only for its factor") {
+    SceneData data;
+    data.add(floor_tile(), {});
+    const Texture mine = sky_texture(64, 32);
+    const std::vector<std::array<float, 4>> texels(std::size_t{64} * 32, {100, 100, 100, 1});
+    run([&](rhi::CommandList& c) { write_sky(c, mine, Use::none, texels); });
+    data.sky = {.kind = RtSky::Kind::panorama, .width = 64, .height = 32, .handle = mine};
+    RtScene scene = make_scene(data);
+    CHECK(update(scene, data).sky_strength == 0);
+    ++data.sky.version;
+    CHECK(update(scene, data).sky_strength == 1);
+    data.sky.radiance = {0.9f, 0.9f, 0.9f};
+    CHECK(update(scene, data).sky_strength == doctest::Approx(0.1));
+    data.uniform_sky(5);
+    CHECK(update(scene, data).sky_strength == 1);
+    CHECK(update(scene, data).sky_strength == 0);
+}
+
+TEST_CASE("a glow that lights nothing any more is a full change of light") {
+    SceneData data;
+    const auto globe = data.add(box({0, 0, 0}, {1, 1, 1}), {.emissive = {100, 100, 100}});
+    RtScene scene = make_scene(data);
+    const auto strength = [&] {
+        const RtFrame f = update(scene, data);
+        REQUIRE(f.changes.size() == 1);
+        CHECK(f.changes[0].id == globe);
+        CHECK(f.changes[0].kind == RtChangeKind::material);
+        return f.changes[0].strength;
+    };
+    data.materials.back().emissive_lights = false;
+    CHECK(strength() == 1);
+    data.materials.back().roughness = 0.3f;
+    CHECK(strength() == 0);
+    data.materials.back().emissive_lights = true;
+    CHECK(strength() == 1);
 }

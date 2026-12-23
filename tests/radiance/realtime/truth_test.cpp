@@ -4,6 +4,7 @@
 #include <cmath>
 #include <format>
 #include <string>
+#include <vector>
 
 #include "stage.h"
 
@@ -62,7 +63,42 @@ Regions compare(Stage& s, const std::string& name, std::uint32_t samples = 1024)
     return r;
 }
 
+// How much the light of blocks varies over time, on average, from the means of their light and of its square. Without blocks that have less
+// than a tenth of the usual light: what is seen through the window, and the sky, which has none.
+double variation(const std::vector<double>& mean, const std::vector<double>& squares) {
+    double usual = 0, sum = 0, count = 0;
+    for (const double v : mean) usual += v / static_cast<double>(mean.size());
+    for (std::size_t b = 0; b < mean.size(); ++b)
+        if (mean[b] > 0.1 * usual) sum += std::sqrt(std::max(0.0, squares[b] - mean[b] * mean[b])) / mean[b], count += 1;
+    CHECK(count > static_cast<double>(mean.size()) / 2);
+    return sum / std::max(count, 1.0);
+}
+
 }  // namespace
+
+TEST_CASE("the light of 32 small lamps is the path tracer's and lies still") {
+    SceneData d = room_with_window();
+    for (int i = 0; i < 32; ++i) {
+        const Vec3 at{-2.6f + 0.74f * static_cast<float>(i % 8), i % 2 == 0 ? 2.6f : 1.9f, -2.1f + 1.35f * static_cast<float>(i / 8)};
+        d.add(box({at.x - 0.05f, at.y - 0.05f, at.z - 0.05f}, {at.x + 0.05f, at.y + 0.05f, at.z + 0.05f}), matte(0.5f, 3000));
+    }
+    Stage s(std::move(d), {-2.6f, 1.7f, 2.1f}, {0.6f, 0.9f, -1});
+    const Regions r = compare(s, "32 lamps");
+    // How much blocks of 16 x 16 pixels vary over 64 frames.
+    constexpr int kFrames = 64;
+    std::vector<double> sum(std::size_t{20} * 12), squares(sum.size());
+    for (int f = 0; f < kFrames; ++f) {
+        s.frames(1);
+        const lab::Image image = ok(s.runner.read("result"));
+        std::vector<double> block(sum.size());
+        for (std::size_t i = 0; i < image.pixels.size(); ++i) block[i / image.width / 16 * 20 + i % image.width / 16] += static_cast<double>(lab::luminance(image.pixels[i])) / 256;
+        for (std::size_t b = 0; b < block.size(); ++b) sum[b] += block[b] / kFrames, squares[b] += block[b] * block[b] / kFrames;
+    }
+    const double flicker = variation(sum, squares);
+    MESSAGE("blocks vary by ", flicker * 100, " % on average");
+    CHECK(close(r.whole, 1, 0.05));
+    CHECK(flicker < 0.03);
+}
 
 TEST_CASE("the bounce light of a spot light that ends, and of sun and sky through a window, is the path tracer's everywhere") {
     const auto spot = [](SceneData& d) {

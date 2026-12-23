@@ -54,6 +54,7 @@ private:
         std::size_t mesh = 0;
         Vec3 position{};
         aether::Quat rotation{};
+        bool cast_shadows = true;
     };
     struct Key {
         float frame = 0;
