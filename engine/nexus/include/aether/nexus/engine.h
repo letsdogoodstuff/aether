@@ -1,0 +1,74 @@
+#pragma once
+
+// The headless engine: both worlds, transactions, journal and command execution. The thread that
+// constructs an Engine (or last called bind_thread) owns it, and every other member must be
+// called from that thread. The logger is the exception.
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+
+#include "aether/core/json_value.h"
+#include "aether/core/log.h"
+#include "aether/nexus/sim.h"
+#include "aether/scene/world.h"
+
+namespace aether::nexus {
+
+struct EngineOptions {
+    std::filesystem::path project = ".";  // scene files must stay inside it
+    std::size_t max_batch_ops = 100'000;
+    std::size_t max_page = 200;
+    std::size_t max_entities = 1'000'000;
+    std::size_t max_transactions = 16;    // each holds a copy of the world
+    std::size_t max_snapshots = 64;
+    std::size_t max_journal_entries = 1000;
+    std::size_t max_journal_deltas = 250'000;
+    std::chrono::milliseconds txn_timeout{600'000};
+    std::chrono::milliseconds command_timeout{60'000};
+    double tick_hz = 60.0;
+};
+
+class Engine {
+public:
+    explicit Engine(EngineOptions options = {});
+    ~Engine();
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    // Runs one request envelope and returns the response envelope. Never throws. `connection`
+    // identifies the caller: its session, scopes and open transactions. `cancelled`, if given,
+    // may be set from any thread.
+    Json handle(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled = nullptr);
+    // Rolls back the connection's open transactions.
+    void disconnect(std::uint64_t connection);
+    // The tick boundary: runs due simulation ticks and expires idle transactions.
+    void advance(std::chrono::steady_clock::time_point now);
+    // When advance() next has something to do.
+    std::optional<std::chrono::steady_clock::time_point> next_wakeup() const;
+
+    // Keeps <project>/.aether/recovery.scene while there are unsaved changes, and first restores the
+    // scene an earlier engine left there (unless `discard`). Call once, on the owning thread, before
+    // handling requests. Problems are reported in `status` and as warnings; the engine works on.
+    void enable_recovery(bool discard = false);
+    // A clean exit: writes unsaved changes out, or removes the recovery file when there are none.
+    // Destroying an engine without this looks like a crash to the next one.
+    void shutdown();
+
+    void add_system(std::unique_ptr<SimSystem> system);
+    void bind_thread();
+    Logger& log();
+    const scene::World& authored() const;
+    const scene::World* running() const;  // null when simulation is stopped
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace aether::nexus

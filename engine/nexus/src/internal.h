@@ -1,0 +1,228 @@
+#pragma once
+
+#include <array>
+#include <deque>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <thread>
+#include <unordered_map>
+
+#include "aether/nexus/engine.h"
+#include "aether/nexus/registry.h"
+#include "aether/scene/schema.h"
+#include "recovery.h"
+
+namespace aether::nexus {
+
+using scene::ComponentType;
+using scene::ComponentValue;
+using scene::EntityRecord;
+using scene::kComponentTypeCount;
+using scene::World;
+using Clock = std::chrono::steady_clock;
+
+// One slot per thing a session can change on an entity: its components, parent and existence.
+inline constexpr std::size_t kParentSlot = kComponentTypeCount;
+inline constexpr std::size_t kEntitySlot = kComponentTypeCount + 1;
+inline constexpr std::size_t kSlotCount = kComponentTypeCount + 2;
+constexpr std::uint32_t bit(std::size_t slot) { return 1u << slot; }
+constexpr std::uint32_t bit(ComponentType type) { return bit(static_cast<std::size_t>(type)); }
+
+// The net change to one entity. Either side may be absent (created, destroyed).
+struct Delta {
+    EntityId id{};
+    std::optional<EntityRecord> before;
+    std::optional<EntityRecord> after;
+};
+
+// What an editor knows about an entity it has read or is about to change.
+struct Touch {
+    std::optional<EntityRecord> before;
+    std::uint32_t written = 0;  // slots
+    std::uint32_t read = 0;
+};
+using Touched = std::map<EntityId, Touch>;
+
+const ComponentValue* component_in(const EntityRecord& record, ComponentType type);
+void put_component(EntityRecord& record, ComponentType type, const ComponentValue* value);
+
+// Edits one world and remembers the previous state of everything it changes.
+class Editor {
+public:
+    explicit Editor(World& target) : world_(target) {}
+    World& world() { return world_; }
+    Touched& touched() { return touched_; }
+
+    Result<EntityId> create(std::vector<ComponentValue> components, EntityId parent);
+    Result<void> set(EntityId id, ComponentValue value, std::string_view path);
+    Result<void> patch(EntityId id, std::string_view component, const Json& fields, std::string_view path);
+    Result<void> remove(EntityId id, ComponentType type);
+    Result<void> destroy(EntityId id);
+    Result<void> set_parent(EntityId id, EntityId parent);
+    void note_read(EntityId id, std::uint32_t slots);
+
+    std::vector<Delta> deltas() const;
+    // Puts the world back as it was before this editor.
+    void revert();
+
+private:
+    Touch& touch(EntityId id);
+    World& world_;
+    Touched touched_;
+};
+
+// Parents before children.
+std::vector<EntityId> subtree(const World& world, EntityId root);
+
+struct Connection {
+    std::string session;
+    std::vector<std::string> scopes{"*"};
+    bool opened = false;
+    bool saw_other_instance = false;  // it was connected to an engine that is gone
+};
+
+// What the last start found, for the notice each session gets once.
+struct Restored {
+    std::size_t entities = 0;
+    std::chrono::system_clock::time_point saved_at;
+};
+
+struct SessionHistory {
+    std::vector<std::uint64_t> undo;  // journal entry numbers
+    std::vector<std::uint64_t> redo;
+};
+
+struct Txn {
+    std::string id;
+    std::string session;
+    std::string label;
+    std::uint64_t connection = 0;
+    // Two forks taken at begin: `base` is never edited, so its versions are the authored world's
+    // as of then. The overlay's version numbers mean nothing outside the overlay.
+    World base;
+    World overlay;
+    Touched touched;
+    std::uint64_t base_revision = 0;
+    Clock::time_point last_used;
+};
+
+struct JournalEntry {
+    std::uint64_t number = 0;
+    std::string session;
+    std::string label;
+    std::string kind;  // commit, undo, redo, restore, keep
+    std::uint64_t revision = 0;
+    std::chrono::system_clock::time_point time;
+    std::vector<Delta> deltas;
+    bool undone = false;
+};
+
+struct Simulation {
+    enum class State : std::uint8_t { stopped, playing, paused };
+    State state = State::stopped;
+    std::optional<World> world;
+    std::uint64_t tick = 0;
+    Clock::time_point next_tick{};
+    std::set<std::pair<EntityId, ComponentType>> driven;
+};
+
+struct Call {
+    Engine::Impl& engine;
+    const Json& args;
+    std::uint64_t connection;
+    Connection& session;
+    Txn* txn = nullptr;
+    bool dry_run = false;
+    const std::atomic<bool>* cancel_flag = nullptr;
+    Clock::time_point deadline{};
+
+    // Fails once the request is cancelled or out of time.
+    Result<void> checkpoint() const;
+};
+
+struct Engine::Impl {
+    explicit Impl(EngineOptions opts);
+
+    // Structured `got` values for this request's errors, by error path. Error::got is flattened by
+    // core so that client input is never echoed back; these are scene values, built here.
+    std::vector<std::pair<std::string, Json>> error_details;
+
+    EngineOptions options;
+    std::thread::id owner = std::this_thread::get_id();
+    Logger logger;
+    std::string instance;
+    Clock::time_point started = Clock::now();
+
+    World authored;
+    World scratch;  // equal in content to `authored` between commands; direct edits try themselves here
+    std::uint64_t revision_offset = 0;
+    std::uint64_t saved_revision = 0;
+    std::string scene_path;
+
+    std::unordered_map<std::uint64_t, Connection> connections;
+    std::map<std::string, SessionHistory> histories;
+    std::map<std::string, std::unique_ptr<Txn>> transactions;
+    std::deque<std::string> expired;
+    std::uint64_t next_txn = 1;
+
+    std::deque<JournalEntry> journal;
+    std::size_t journal_deltas = 0;
+    std::uint64_t next_entry = 1;
+    std::unordered_map<EntityId, std::array<std::string, kSlotCount>> writers;
+    std::map<std::string, scene::Snapshot> snapshots;
+
+    Simulation sim;
+    std::vector<std::unique_ptr<SimSystem>> systems;
+
+    std::unique_ptr<RecoveryStore> recovery;
+    std::string recovery_problem;  // why there is no store, or what was wrong at start
+    bool interrupted = false;      // the last engine in this project did not leave cleanly
+    std::optional<Restored> restored_at_start;
+    bool world_is_recovered = false;  // the authored world came from a recovery file and was not saved
+    std::uint64_t captured_revision = 0;
+    std::uint64_t seen_failures = 0;
+    std::optional<Clock::time_point> capture_due;
+    double capture_ms = 0;  // the latest snapshot, on this thread
+    std::set<std::string> told_restart, told_problem;
+
+    void enable_recovery(bool discard);
+    void recovery_tick(Clock::time_point now);
+    RecoveryImage capture();
+    void drop_recovery_if_clean();
+    void shutdown();
+    Json recovery_status() const;
+    std::string recovery_trouble() const;
+    void add_notices(const Json& request, std::uint64_t connection, Json& response);
+    Json handle_request(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled);
+
+    std::uint64_t revision() const { return revision_offset + authored.revision(); }
+    bool dirty() const { return revision() != saved_revision; }
+    Connection& connection(std::uint64_t id);
+    JournalEntry* find_entry(std::uint64_t number);
+
+    // Applies deltas to the authored world, journals them and forwards them to a running world.
+    // `sync_scratch` is false when the scratch world already holds the change.
+    Result<std::uint64_t> commit(std::vector<Delta> deltas, const std::string& session, std::string label,
+                                 std::string kind, bool sync_scratch, Reply& reply, bool forward = true);
+    // Fails unless every path the deltas touch is within the session's scene.write scope.
+    // `after` is a world in which the deltas have happened.
+    Result<void> check_scopes(const Connection& session, const World& after, const std::vector<Delta>& deltas) const;
+    void forward(const std::vector<Delta>& deltas, Reply& reply);
+    void run_tick();
+    void replace_world(World world);
+
+    Json handle(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled);
+};
+
+// Runs `body` as one atomic change: inside the call's transaction, or as its own commit.
+Result<Reply> mutate(Call& call, const std::string& label, const std::string& kind,
+                     const std::function<Result<void>(Editor&, Reply&)>& body, bool forward = true);
+
+void register_scene_commands(Registry& registry);
+void register_query_commands(Registry& registry);
+void register_txn_commands(Registry& registry);
+void register_sim_commands(Registry& registry);
+
+}  // namespace aether::nexus

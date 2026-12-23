@@ -15,3 +15,4 @@ add_executable(scene_bench bench/scene_bench.cpp)
 target_link_libraries(scene_bench PRIVATE aether_scene aether_platform aether_warnings)
 add_custom_target(bench COMMAND scene_bench DEPENDS scene_bench USES_TERMINAL)
 
+include(nexus/tests.cmake)

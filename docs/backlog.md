@@ -19,11 +19,11 @@ The lead (main session) owns shared interfaces, integration, commits and stage s
 - [x] Ray-tracing throughput spike
 
 ## Stage 1: programmable core
-- [x] Core and scene foundation (independent review pending)
+- [x] Core and scene foundation (independently reviewed, defects fixed)
 - [ ] RHI interface and Metal backend: device, buffers, textures, pipelines, barriers, timers, offscreen target, readback
 - [ ] Shader build, reflection, conformance tests
-- [ ] Nexus: registry, batch, transactions, socket server, generated schemas
-- [ ] CLI and MCP bridge that survives engine restarts
+- [x] Nexus: registry, batch, transactions, socket server, generated schemas, crash recovery (review pending)
+- [x] CLI and MCP bridge that survives engine restarts (review pending)
 - [ ] Minimal lit renderer, capture command, headless and SDL3 window modes
 
 Accepted when the six checks in `command-api.md` pass, sanitizer runs are clean, a scene is built and captured through
@@ -45,6 +45,16 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
 - [ ] Lumen reference capture (ask the user first)
 
 Accepted against the fixed table in `radiance.md`.
+
+## Finish requirement: the default look (requested by the user, 2026-12-22)
+A new project must look as good as Unreal does out of the box, with no tuning by the user or the agent.
+- [ ] Defaults for sun, sky and atmosphere, sky light, shadows, exposure, tone mapping, bloom, antialiasing, materials and
+      `radiance` quality that work together indoors, outdoors, by day and at night. `aether` starts new scenes with them.
+- [ ] Compared with Unreal's default level and default settings, using the same geometry, materials and camera, side by side
+      in stills and motion. Unreal sessions need the user's agreement first.
+- [ ] A finished showcase scene built through MCP, delivered as images and a video under 20 seconds, with measured FPS.
+
+Defaults are part of the engine and are tested: a stored image set fails the build when the default look changes unintentionally.
 
 ## Later stages
 4 full Radiance: reflections, denoising, invalidation, optimization. 5 Jolt, ozz, Luau, audio, navigation, multi-agent

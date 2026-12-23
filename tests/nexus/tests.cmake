@@ -1,0 +1,43 @@
+# Included from tests/CMakeLists.txt, so paths are relative to tests/.
+function(nexus_test name)
+  aether_test(${name} ${ARGN})
+  target_link_libraries(${name} PRIVATE aether_nexus aether_protocol)
+endfunction()
+
+nexus_test(nexus_engine_tests nexus/engine_test.cpp)
+nexus_test(nexus_server_tests nexus/server_test.cpp)
+nexus_test(nexus_fuzz_tests nexus/fuzz_test.cpp)
+
+nexus_test(nexus_mcp_tests nexus/mcp_test.cpp)
+target_link_libraries(nexus_mcp_tests PRIVATE aether_mcp)
+add_dependencies(nexus_mcp_tests aether)
+target_compile_definitions(nexus_mcp_tests PRIVATE
+  AETHER_EXE="$<TARGET_FILE:aether>"
+  AETHER_TRANSCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/nexus/mcp_room_transcript.jsonl"
+  AETHER_TRANSCRIPT_OUT="${CMAKE_CURRENT_BINARY_DIR}/mcp_room_actual.jsonl")
+
+# One binary, several CTest entries, so that `ctest -j` runs the slow parts side by side. The kill
+# tests are one per seed; everything else is in the first entry.
+add_executable(nexus_recovery_tests nexus/recovery_test.cpp support/main.cpp)
+target_include_directories(nexus_recovery_tests PRIVATE support)
+target_link_libraries(nexus_recovery_tests PRIVATE aether_nexus aether_protocol aether_scene aether_platform
+  aether_doctest aether_warnings)
+add_test(NAME nexus_recovery_tests COMMAND nexus_recovery_tests "--test-case-exclude=kill*")
+foreach(seed 1 2 3 4)
+  add_test(NAME nexus_recovery_kill_${seed} COMMAND nexus_recovery_tests "--test-case=kill*seed ${seed}")
+endforeach()
+add_dependencies(nexus_recovery_tests aether)
+target_compile_definitions(nexus_recovery_tests PRIVATE AETHER_EXE="$<TARGET_FILE:aether>")
+
+# Acceptance 6. There is no Player yet; this guards the rule it depends on: everything the runtime
+# modules pull in is free of the command server.
+add_executable(runtime_probe nexus/runtime_probe.cpp)
+target_link_libraries(runtime_probe PRIVATE aether_warnings
+  "$<LINK_LIBRARY:WHOLE_ARCHIVE,aether_core,aether_platform,aether_scene>")
+add_test(NAME player_has_no_command_server
+  COMMAND ${CMAKE_COMMAND} -DPROBE=$<TARGET_FILE:runtime_probe> -DSERVER=$<TARGET_FILE:aether>
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/nexus/check_symbols.cmake)
+
+# Built everywhere so it cannot rot; run by hand on a release build.
+add_executable(nexus_bench bench/nexus_bench.cpp)
+target_link_libraries(nexus_bench PRIVATE aether_nexus aether_protocol aether_warnings)
