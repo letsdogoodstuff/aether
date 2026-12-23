@@ -72,8 +72,15 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
   - [ ] the ceiling of the second room in stage3 is too bright near the window wall: 18 / 21 / 26 % (red, green, blue) in the gate's region,
         5 to 45 cm from the wall; Lumen with hardware tracing 3 %. Decides a line of the gate. Causes, measured on 2026-12-23: probes
         stand 37 cm apart there while the light changes within 10 cm (3 to 6 points); the filter between probes and the cells carry
-        light too far (3 to 8, and 3 to 4 with cells of half the size); harmonics are not the cause. Order: the filter shares less
-        between probes far apart in the room, then more probes at flat angles, then smaller cells close by
+        light too far (3 to 8, and 3 to 4 with cells of half the size); harmonics are not the cause. Now 1.106 of the path
+        tracer's light instead of 1.130 (luminance, mean of the starts 1.111, 1.088, 1.119; 1280x720, radiance, frames 240 to 640), Lumen
+        1.023. The limit set beforehand was 1.10: missed, accepted by the lead for the gain here and at floor_cyan of emissive_room (1.187
+        -> 1.119) at no loss elsewhere. More probes where things are near took the ceiling to 1.101 but made three other regions worse; more
+        places for them (2,000 instead of 900) do not help. Next: smaller cells close by
+  - [ ] thin parts get no probe while the coarse requests (one per 8x8 pixels) fill all 900 places: the fine ones (4x4) come after them. In
+        room B of stage3 997 of 3,465 requests are coarse, so there it happens; in the first room 212 of 788, in emissive_room 93 of 184, in
+        the village 339 of 861 (frame 60, 1280x720). Which requests are dropped is drawn anew for every pixel and frame, so no region
+        always loses
   - [x] the second room in stage3 was too bright at rest: a cell started its average over when its light changed by more than 10 %, and at rest
         that happened mostly while it remembered bright rays. Came with 62ebd01. Now many rays have to agree, and the average keeps its value.
         Light / path tracer, frames 240 to 640, two starts, badd069 -> now: floor 1.054 -> 1.030, ceiling 1.169 -> 1.137, far wall 1.076 ->
@@ -170,8 +177,8 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
       measured at 15.3 ms, not tested in full yet
 - [x] The fast reaction to a changed light has one rest period per light (`unrest.h`, `unrest_test.cpp`): a sun that turns all the time no
       longer hides the switch of a lamp
-- [ ] `emissive_room`: the region floor_cyan is 18 to 19 % too bright against the path tracer (2026-12-23, before and after the rules of
-      that day). Cause unknown
+- [ ] `emissive_room`: the region floor_cyan is 12 % too bright against the path tracer (three starts, 1.126, 1.117, 1.115; before the
+      weights of 2026-12-23 19 %). Part of the cause is the interpolation between probes near the panel; the rest is unknown
 - [x] `window.window` failed in debug, and in release 5 to 8 % of the pictures stayed for one and three refreshes in turn: the pacing
       now adds a frame of latency when pictures are done about when they are due (4ac05fa, `window.md`)
 - [ ] The time shown for the GPU leaves out what is prepared before the picture (the sky drawn anew): show it, and count it in benchmarks

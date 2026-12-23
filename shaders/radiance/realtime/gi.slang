@@ -60,7 +60,8 @@ public struct Probe
     public float4 position;  // w: distance along the viewing direction, 0: no surface here
     public uint normal;
     public uint pixel;       // x | y << 16
-    public uint2 pad;
+    public float clear;      // how far away the things are that it sees: harmonic mean by the cosine
+    public uint pad;
     public bool valid() { return position.w > 0; }
 }
 // What a probe's ray found, before the light of the cell it hit is known.
@@ -161,6 +162,10 @@ public float similarity(float3 probe_position, float3 probe_normal, float3 posit
     float relative = off / (0.004 * along);
     return exp2(-relative * relative) * square(saturate(dot(probe_normal, normal) * 1.2 - 0.2));
 }
+
+// How short the way is within which light changes, as a share of `Probe::clear`: near other surfaces it changes fast, and far probes
+// say little about a place, neither to a pixel nor to another probe (Ward, Rubinstein and Clear 1988, whose records reach as far as this mean says).
+public static const float kNearShare = 0.25;
 
 public float3 leave_surface(float3 position, float3 normal, float along) { return position + normal * (0.0005 + 0.0007 * along); }
 

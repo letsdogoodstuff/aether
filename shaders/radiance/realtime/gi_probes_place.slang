@@ -8,7 +8,7 @@ ParameterBlock<Gi> gi;
 
 Probe make(uint2 pixel)
 {
-    Probe p = { float4(0), 0, pixel.x | pixel.y << 16, uint2(0) };
+    Probe p = { float4(0), 0, pixel.x | pixel.y << 16, kFar, 0 };
     float depth = gi.depth[pixel];
     if (depth <= 0) return p;
     float along = gi.view.distance(depth);

@@ -165,6 +165,11 @@ which are not fixed:
 - **Who keeps a cell alive.** Only rays that matter to the image do: those of probes, of pixels without a probe, and of passes that
   read through `gi_lookup`. Rays of cells pass on the time stamp of the cell they come from. If each cell kept others alive by
   itself, cells that light each other would stay forever and fill the table.
+- **Close to other surfaces** light changes within a short way, and a probe says little about a place that is far from it by that
+  measure. Every probe notes the harmonic mean distance of what its rays meet, weighted by the cosine (Ward, Rubinstein and Clear 1988).
+  Two probes share their maps in full while they stand closer than a quarter of it (of the smaller of the two), and not at all from
+  half of it on. At a pixel the nearest probes count most, by the mean of all probes around it. One measure for all of them matters: if
+  each probe weighs itself by its own, those beside a wall count less than those far from it, and their light is lost (measured).
 - **Pixels without a probe** read the cell at their own place. That happens at small things and where the 900 additional probes
   are used up. Such a pixel is as coarse as the cell, but not dark, as long as the table has room for the cell.
 - **After a change of light** the image must forget what it averaged. `RtFrame` announces changes of lights, the sky and materials.

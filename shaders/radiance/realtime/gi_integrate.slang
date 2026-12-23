@@ -6,6 +6,8 @@ import gi;
 
 ParameterBlock<Gi> gi;
 
+struct Near { float3 light; float weight, away; }  // a probe that stands for the pixel
+
 float3 irradiance_of(uint number, float basis_scaled[9])
 {
     uint4 a = gi.harmonics[number * 4], b = gi.harmonics[number * 4 + 1], c = gi.harmonics[number * 4 + 2], d = gi.harmonics[number * 4 + 3];
@@ -33,8 +35,10 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
     float2 shift = 0;
     if ((gi.flags & 4) != 0) shift = (float2(gradient_noise(pixel, gi.frame), gradient_noise(pixel.yx + 71, gi.frame)) - 0.5) * kSpacing;
     float2 at = (float2(pixel) + shift - float2(gi.offset)) / kSpacing, corner = floor(at), f = at - corner;
+    Near nears[4 + kTileSlots];
+    uint found = 0;
     float3 sum = 0, any_sum = 0;
-    float weight = 0, any_weight = 0, change = 0;
+    float weight = 0, any_weight = 0, change = 0, closeness = 0;
     bool recent = (gi.flags & 32) != 0;
     for (uint i = 0; i < 4; ++i)
     {
@@ -45,10 +49,12 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
         float2 w2 = lerp(1 - f, f, float2(step));
         float w = w2.x * w2.y + 0.001, same = similarity(p.position.xyz, unpack_normal(p.normal), position, normal, along);
         float3 e = irradiance_of(number, basis_scaled);
-        sum += e * (w * same);
+        Near one = { e, w * same, length(p.position.xyz - position) };
+        nears[found++] = one;
         weight += w * same;
+        closeness += w * same / p.clear;
         if (recent) change += gi.agreed[number] * (w * same);
-        float near = w / (1e-3 + length(p.position.xyz - position) / along);  // for pixels no probe stands for
+        float near = w / (1e-3 + one.away / along);  // for pixels no probe stands for
         any_sum += e * near;
         any_weight += near;
     }
@@ -61,10 +67,12 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
         float2 away = abs(float2(p.pixel & 0xFFFF, p.pixel >> 16) - float2(pixel) - shift * 0.5) / kSpacing;
         float w = saturate(1 - away.x) * saturate(1 - away.y) + 0.001, same = similarity(p.position.xyz, unpack_normal(p.normal), position, normal, along);
         float3 e = irradiance_of(number, basis_scaled);
-        sum += e * (w * same);
+        Near one = { e, w * same, length(p.position.xyz - position) };
+        nears[found++] = one;
         weight += w * same;
+        closeness += w * same / p.clear;
         if (recent) change += gi.agreed[number] * (w * same);
-        float near = w / (1e-3 + length(p.position.xyz - position) / along);
+        float near = w / (1e-3 + one.away / along);
         any_sum += e * near;
         any_weight += near;
     }
@@ -82,8 +90,17 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
                 any_sum += irradiance_of(number, basis_scaled) * near;
                 any_weight += near;
             }
+    // Where things are near, the nearest probes count most. How near, all probes around the pixel say together: if each spoke for
+    // itself, those beside a wall would count less than those far from it, and their light would be lost.
+    float reach = kNearShare * weight / max(closeness, 1e-9), total = 0;
+    for (uint i = 0; i < found; ++i)
+    {
+        float w = nears[i].weight * (0.01 + exp2(-square(nears[i].away / reach)));
+        sum += nears[i].light * w;
+        total += w;
+    }
     // The confidence tells the temporal filter how much this frame knows about the pixel.
-    float3 e = weight > 1e-3 ? sum / weight : any_sum / max(any_weight, 1e-6);
+    float3 e = weight > 1e-3 ? sum / total : any_sum / max(any_weight, 1e-6);
     float known = weight > 1e-3 ? saturate(weight * 4) : any_weight > 0 ? 0.01 : 0;
     if (known < 1)
     {

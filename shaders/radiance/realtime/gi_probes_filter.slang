@@ -1,6 +1,6 @@
 // Shares radiance between neighbouring probes, texel by texel: a 3x3 filter here does what 48x48 pixels would do later. A
 // neighbour counts if the point it hit lies in nearly the same direction from here. Its hit is first moved as near as our own,
-// so that light found far away does not cover an occluder close to us. Work: 8 neighbours for 64 texels per probe.
+// so that light found far away does not cover an occluder close to us. Where things are near, only near probes share. Work: 8 neighbours for 64 texels per probe.
 import gi_math;
 import gi;
 
@@ -35,7 +35,8 @@ void filter(uint group : SV_GroupID, uint t : SV_GroupIndex)
             float reach = own.w >= 0 ? min(v.w, own.w) : v.w;
             float3 seen = q.position.xyz + d * reach - probe.position.xyz;
             float turn = acos(clamp(dot(seen, d) / max(length(seen), 1e-6), -1, 1));
-            float w = exp2(-off * off) * saturate(1 - turn / 0.2) * saturate(facing * 2);
+            float apart = length(q.position.xyz - probe.position.xyz) / (kNearShare * min(probe.clear, q.clear));
+            float w = exp2(-off * off) * saturate(1 - turn / 0.2) * saturate(facing * 2) * saturate(2 - apart);
             sum += v.rgb * w;
             weight += w;
             if (own.w < 0 && w > 0) distance = distance < 0 ? v.w : min(distance, v.w);
