@@ -1,5 +1,7 @@
 #include "gpu.h"
 
+#include <objc/runtime.h>
+
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -10,7 +12,18 @@
 namespace test {
 namespace {
 
+// While the GPU is being traced, MetalFX (macOS 26.6.1) asks its encoder for this number. The encoder of Metal's validation
+// layer does not have it, so every upscale would fail, on a machine where tracing happens to be on. Only the tests add it,
+// and only if it is missing: the engine reports the failure instead. The class exists only under MTL_DEBUG_LAYER.
+void complete_validation_layer() {
+    const Class encoder = objc_getClass("MTL4DebugComputeCommandEncoder");
+    const SEL asked = sel_registerName("globalTraceObjectID");
+    if (encoder == nullptr || class_getInstanceMethod(encoder, asked) != nullptr) return;
+    class_addMethod(encoder, asked, reinterpret_cast<IMP>(+[](id self, SEL) { return reinterpret_cast<std::uint64_t>(self); }), "Q@:");
+}
+
 struct Context {
+    Context() { complete_validation_layer(); }  // after the device, which loads that layer
     aether::Logger logger;
     aether::shader::Compiler compiler{{.cache_dir = std::filesystem::path(AETHER_TEST_BUILD_DIR) / "shader-cache", .module_dir = {}, .logger = &logger}};
     rhi::Device device = ok(rhi::Device::create({.logger = &logger}));

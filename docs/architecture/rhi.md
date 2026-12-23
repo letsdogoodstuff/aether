@@ -165,6 +165,11 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
   calls free their own copy of it twice and the process ends (macOS 26.6.1, reproduced without the engine); the synchronous
   ones do not. Its `maxCallStackDepth` is for calls through function pointers only, so alpha tests do not need it.
 - MetalFX reads memory out of bounds with 48 uses in flight (none at 40), so more than 8 is an error.
+- MetalFX throws under API validation while Metal's tracing flag for the whole system (`MTLTraceEnabled`) is on: it sends
+  `globalTraceObjectID` to its encoder, which the validation layer's encoder does not have, and leaves that encoder open
+  (measured on macOS 26.6.1, also without the engine; without validation nothing throws). What switches the flag on is a
+  guess: it was on after a recording with Instruments had ended. `upscale` turns whatever MetalFX throws into an error of the
+  list, and that upscaler cannot be used again. The tests add the missing method to the validation layer.
 - No ASTC formats, multisampling, sparse resources, GPU-supplied draw counts or fragment-stage intersection functions.
 - The backend holds one global lock per submit.
 

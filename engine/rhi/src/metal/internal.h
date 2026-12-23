@@ -128,6 +128,7 @@ struct Upscaler {
     id<MTLFence> fence;
     std::shared_ptr<std::atomic<int>> in_flight = std::make_shared<std::atomic<int>>(0);
     UpscalerDesc desc;
+    std::string failure{};  // why it cannot be used any more; guarded by submit_mutex
 };
 
 class Pacer;  // swapchain.mm
@@ -357,6 +358,7 @@ public:
     bool inputs_resident(const Accel& blas, std::string_view command);
     void build_or_refit_tlas(AccelHandle tlas, std::span<const TlasInstance> instances, bool refit);
     void close_encoder();
+    std::string encode(const Upscaler& upscaler);
     bool finish();  // false if anything was wrong
 
     bool prepare_dispatch(std::string_view command);

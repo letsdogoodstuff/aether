@@ -4,6 +4,7 @@
 
 #include "aether/core/math.h"
 #include "gpu.h"
+#include "metalfx.h"
 
 using namespace test;
 using aether::Mat4;
@@ -266,4 +267,45 @@ TEST_CASE("the temporal upscaler converges to the native image") {
     CHECK(rejected([&](rhi::CommandList& c) { c.upscale(upscaler, inputs); }).front().code == aether::ErrorCode::limit_exceeded);
     lists.clear();
     run([&](rhi::CommandList& c) { c.upscale(upscaler, inputs); });
+}
+
+TEST_CASE("a failure inside MetalFX is an error and breaks nothing else") {
+    if (!device().has(rhi::Capability::temporal_upscaler)) return;
+    const auto make = [](rhi::Format format, std::uint32_t size, const char* label) {
+        return texture({.format = format, .width = size, .height = size, .usage = rhi::TextureUsage::sampled | rhi::TextureUsage::storage | rhi::TextureUsage::attachment, .label = label});
+    };
+    const Texture color = make(rhi::Format::rgba16_float, 64, "color"), depth = make(rhi::Format::r32_float, 64, "depth"), motion = make(rhi::Format::rg16_float, 64, "motion");
+    const Texture output = make(rhi::Format::rgba16_float, 128, "output");
+    const auto create = [] { return ok(device().create_upscaler({.depth = rhi::Format::r32_float, .input_width = 64, .input_height = 64, .output_width = 128, .output_height = 128, .label = "upscaler"})); };
+    const auto upscaler = create();
+    const rhi::UpscaleInputs inputs{.color = color, .depth = depth, .motion = motion, .output = output, .reset = true};
+    run([&](rhi::CommandList& c) {
+        for (const rhi::TextureHandle t : {color.get(), depth.get(), motion.get()}) c.barrier(t, Use::none, Use::compute_read);
+        c.barrier(output, Use::none, Use::compute_write);
+    });
+    const auto record = [&](rhi::CommandList& c) {
+        const auto pass = c.pass("upscale");
+        c.upscale(upscaler, inputs);
+        c.barrier(output, Use::compute_write, Use::compute_write);  // what follows in the list is still allowed
+    };
+    {
+        const BrokenMetalFX broken;
+        const auto errors = rejected(record);
+        CHECK(errors.front().code == aether::ErrorCode::internal);
+        CHECK(errors.front().message.find("broken for a test") != std::string::npos);
+        // Dropped without finishing it.
+        auto list = ok(device().begin_commands());
+        const auto other = create();
+        list.upscale(other, inputs);
+        CHECK(list.errors().size() == 1);
+    }
+    // That upscaler stays unusable and says why; the device and a new upscaler work.
+    const auto errors = rejected(record);
+    CHECK(errors.front().code == aether::ErrorCode::conflict);
+    CHECK(errors.front().message.find("broken for a test") != std::string::npos);
+    const auto fresh = create();
+    run([&](rhi::CommandList& c) {
+        const auto pass = c.pass("upscale");
+        c.upscale(fresh, inputs);
+    });
 }

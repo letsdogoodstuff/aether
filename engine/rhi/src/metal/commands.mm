@@ -969,6 +969,33 @@ void CommandList::compact_blas(AccelHandle from, AccelHandle to) {
 
 // ---- upscaling
 
+// What went wrong inside MetalFX, or an empty string.
+std::string CommandState::encode(const Upscaler& upscaler) {
+    std::string thrown;
+    @try {
+        [upscaler.metal encodeToCommandBuffer:recorder->buffer];
+        return thrown;
+    } @catch (NSException* e) {
+        const std::string reason = e.reason != nil ? e.reason.UTF8String : "no reason given";
+        // MetalFX asks for this while the GPU is being traced, and the validation layer's encoder does not have it.
+        const bool traced = reason.find("globalTraceObjectID") != std::string::npos;
+        thrown = std::format("MetalFX failed{} ({}: {})", traced ? " under API validation while system tracing is on; run without MTL_DEBUG_LAYER" : "", e.name.UTF8String, reason);
+    } @catch (...) {
+        thrown = "MetalFX failed (an exception without a description)";
+    }
+    // Its encoder may still be open. Nobody else can close it, and Metal ends the process if the command buffer is ended,
+    // used or released like that. So all of it stays as it is, once per upscaler, and the list goes on with a new one; it
+    // has an error now and will never be submitted.
+    (void)CFBridgingRetain(recorder->buffer);
+    (void)CFBridgingRetain(recorder->allocator);
+    (void)CFBridgingRetain(upscaler.metal);
+    recorder->allocator = [device->metal newCommandAllocator];
+    recorder->buffer = [device->metal newCommandBuffer];
+    recorder->buffer.label = ns(label);
+    [recorder->buffer beginCommandBufferWithAllocator:recorder->allocator];
+    return thrown;
+}
+
 void CommandList::upscale(UpscalerHandle handle, const UpscaleInputs& in) {
     @autoreleasepool {
         CommandState& s = *state_;
@@ -1006,9 +1033,10 @@ void CommandList::upscale(UpscalerHandle handle, const UpscaleInputs& in) {
         const id<MTL4ComputeCommandEncoder> before = s.compute(command, 0);
         if (before == nil) return;
         if (!s.wait_here()) return;
+        const std::lock_guard lock(s.device->submit_mutex);  // the scaler object holds the inputs as mutable state
+        if (!upscaler->failure.empty()) return s.error(ErrorCode::conflict, command, "this upscaler cannot be used any more: " + upscaler->failure);
         [before updateFence:upscaler->fence afterEncoderStages:kComputeStages];
         s.close_encoder();
-        const std::lock_guard lock(s.device->submit_mutex);  // the scaler object holds the inputs as mutable state
         scaler.colorTexture = color->metal;
         scaler.depthTexture = depth->metal;
         scaler.motionTexture = motion->metal;
@@ -1023,7 +1051,8 @@ void CommandList::upscale(UpscalerHandle handle, const UpscaleInputs& in) {
         scaler.depthReversed = in.reversed_depth;
         scaler.reset = in.reset;
         scaler.fence = upscaler->fence;
-        [scaler encodeToCommandBuffer:s.recorder->buffer];
+        upscaler->failure = s.encode(*upscaler);
+        if (!upscaler->failure.empty()) return s.error(ErrorCode::internal, command, upscaler->failure);
         s.add_barrier(MTLStageAll, MTLStageAll);
         const id<MTL4ComputeCommandEncoder> after = s.compute(command, 0);
         [after waitForFence:upscaler->fence beforeEncoderStages:kComputeStages];
