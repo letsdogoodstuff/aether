@@ -1,0 +1,2 @@
+// REPRO (slangc 2026.24.2): a DescriptorHandle in a ParameterBlock makes the Metal output use RayDesc without declaring it.
+struct Root { DescriptorHandle<RaytracingAccelerationStructure> tlas; RWStructuredBuffer<uint> buf; }; ParameterBlock<Root> root; [shader("compute")][numthreads(8,8,1)] void computeMain(uint3 id : SV_DispatchThreadID) { RayDesc r; r.Origin = float3(id); r.Direction = float3(0,0,1); r.TMin = 0; r.TMax = 100; RayQuery<RAY_FLAG_NONE> q; q.TraceRayInline(root.tlas, 0, 0xff, r); while (q.Proceed()) {} root.buf[id.x] = q.CommittedStatus(); }

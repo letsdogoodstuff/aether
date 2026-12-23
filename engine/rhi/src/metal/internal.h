@@ -1,0 +1,385 @@
+#pragma once
+
+#import <Metal/Metal.h>
+#import <MetalFX/MetalFX.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <unordered_map>
+
+#include "../handle_table.h"
+#include "../use_tracker.h"
+#include "aether/rhi/device.h"
+
+namespace aether::rhi::detail {
+
+MTLPixelFormat to_metal(Format format);
+MTLCompareFunction to_metal(CompareOp op);
+NSString* ns(std::string_view text);
+MTLTextureDescriptor* to_metal(const TextureDesc& desc);
+MTLStages to_metal(Use use);
+MTL4InstanceAccelerationStructureDescriptor* instance_descriptor(const TlasDesc& desc, std::uint32_t count, MTLGPUAddress address);
+// Splits compiler output into one error per diagnostic, with "file:line:column" as path.
+Errors metal_errors(NSError* error, std::string_view what);
+
+// Memory that is counted and kept resident for as long as this object lives.
+class Allocation {
+public:
+    Allocation(DeviceState& device, id<MTLAllocation> object, MemoryCategory category, std::uint64_t bytes);
+    Allocation(const Allocation&) = delete;
+    Allocation& operator=(const Allocation&) = delete;
+    ~Allocation();
+
+    bool resident() const { return wanted_; }
+    void restore();
+    // Eviction has to wait for the GPU. evict() does nothing if the allocation was restored since its ticket was issued,
+    // even if it was then to be evicted again: commands recorded in between may still use it.
+    std::uint64_t request_eviction();  // 0 if it was requested before
+    void evict(std::uint64_t ticket);
+
+    const std::uint64_t bytes;
+
+private:
+    void set_resident(bool resident);  // needs memory_mutex
+    DeviceState& device_;
+    id<MTLAllocation> object_;
+    MemoryCategory category_;
+    std::atomic<bool> wanted_ = true;
+    std::uint64_t evictions_ = 0;
+    bool resident_ = false;
+};
+
+struct Buffer {
+    id<MTLBuffer> metal;
+    BufferDesc desc;
+    std::unique_ptr<Allocation> allocation;
+};
+
+struct Heap {
+    id<MTLHeap> metal;
+    HeapDesc desc;
+    std::unique_ptr<Allocation> allocation;
+};
+
+struct Texture {
+    id<MTLTexture> metal;
+    TextureDesc desc;
+    std::unique_ptr<Allocation> allocation;  // null when placed in a heap or owned by a swapchain
+    std::shared_ptr<Heap> heap;
+    std::mutex views_mutex;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, id<MTLTexture>> views;  // by first mip and count
+    std::vector<Use> uses;  // per mip, after everything submitted so far; guarded by DeviceState::submit_mutex
+};
+
+struct Sampler {
+    id<MTLSamplerState> metal;
+};
+
+struct Pipeline {
+    std::string label;
+    id<MTLComputePipelineState> compute;
+    id<MTLRenderPipelineState> render;
+    id<MTLDepthStencilState> depth;
+    GraphicsPipelineDesc graphics;
+    std::vector<ShaderBinding> bindings;
+    MTLSize group_size{1, 1, 1};         // compute or mesh
+    MTLSize object_group_size{1, 1, 1};  // amplification
+    id<MTLIntersectionFunctionTable> table;
+    std::unique_ptr<Allocation> table_allocation;
+    std::shared_ptr<Buffer> table_arguments;
+};
+
+struct Accel {
+    id<MTLAccelerationStructure> metal;
+    std::unique_ptr<Allocation> allocation;
+    bool top_level = false;
+    BlasDesc blas;
+    TlasDesc tlas;
+    MTL4PrimitiveAccelerationStructureDescriptor* geometry;  // bottom level
+    std::vector<std::shared_ptr<Buffer>> inputs;             // keeps geometry alive for refits
+    std::uint64_t build_scratch = 0, refit_scratch = 0;
+    std::mutex compaction_mutex;
+    std::atomic<std::uint32_t> builds = 0;   // recorded; of a compaction target: those of its source when it was measured
+    std::shared_ptr<Buffer> compacted_size;  // of the last build; guarded by compaction_mutex
+    std::atomic<bool> built = false;  // a build was submitted
+    std::uint64_t compact_capacity = 0;  // nonzero: only a compaction target of this size
+    // Bottom-level structures the submitted top level points to; guarded by DeviceState::submit_mutex.
+    std::vector<std::shared_ptr<Accel>> references;
+    std::uint32_t instance_count = 0;
+
+    const std::string& label() const { return top_level ? tlas.label : blas.label; }
+    std::shared_ptr<Buffer> set_compacted_size(std::shared_ptr<Buffer> buffer) {  // returns the previous one
+        const std::lock_guard lock(compaction_mutex);
+        return std::exchange(compacted_size, std::move(buffer));
+    }
+};
+
+struct Upscaler {
+    id<MTL4FXTemporalScaler> metal;
+    id<MTLFence> fence;
+    std::shared_ptr<std::atomic<int>> in_flight = std::make_shared<std::atomic<int>>(0);
+    UpscalerDesc desc;
+};
+
+struct Swapchain {
+    CAMetalLayer* layer;
+    SwapchainDesc desc;
+    id<CAMetalDrawable> drawable;
+    TextureHandle image;
+};
+
+// A bump allocator over buffers that are reused once the GPU is done with the command list.
+class BumpAllocator {
+public:
+    struct Slice {
+        std::shared_ptr<Buffer> buffer;
+        std::uint64_t offset = 0;
+        std::uint64_t address() const { return buffer->metal.gpuAddress + offset; }
+        std::byte* data() const { return static_cast<std::byte*>(buffer->metal.contents) + offset; }
+    };
+    // Recycling keeps at most `keep_size` bytes, so one large upload does not hold its memory forever.
+    BumpAllocator(MemoryType memory, std::uint64_t block_size, std::uint64_t keep_size)
+        : memory_(memory), block_size_(block_size), keep_size_(keep_size) {}
+    Result<Slice> allocate(DeviceState& device, std::uint64_t size, std::uint64_t alignment);
+    void recycle();
+
+private:
+    struct Block {
+        std::shared_ptr<Buffer> buffer;
+        std::uint64_t used = 0;
+    };
+    MemoryType memory_;
+    std::uint64_t block_size_, keep_size_;
+    std::vector<Block> blocks_;
+};
+
+inline constexpr std::uint32_t kMaxPasses = 256;  // per command list
+// The whole system has 32 timestamp heaps of at most 4096 entries (measured on macOS 26.6.1), so a device uses one and
+// lists take chunks of it.
+inline constexpr std::uint32_t kTimestamps = 4096;
+inline constexpr std::uint32_t kPassesPerChunk = 32;
+inline constexpr std::uint32_t kNoChunk = ~0u;
+inline constexpr std::uint32_t kVertexBufferIndex = 30;
+inline constexpr std::uint32_t kMaxBindings = 16;
+
+// Everything a command list needs from Metal, pooled because creating it is slow.
+struct Recorder {
+    id<MTL4CommandAllocator> allocator;
+    id<MTL4CommandBuffer> buffer;
+    id<MTL4ArgumentTable> table;
+    BumpAllocator upload{MemoryType::upload, 1u << 20, 16u << 20};
+    BumpAllocator scratch{MemoryType::gpu, 1u << 20, 8u << 20};
+};
+
+// Timestamps 2n and 2n+1 of a list belong to pass n. A pass that starts or ends together with a pass inside it
+// takes that one's timestamp, since a render encoder keeps only one per stage.
+struct PassRecord {
+    std::string name;
+    std::uint32_t depth = 0;
+    int parent = -1;
+    bool started = false, ended = false;  // has a timestamp of its own
+    bool renders_first = false;           // `started` is from a render encoder
+    int previous = -1;                    // the last pass with an end of its own before this one started
+    bool follows = false;                 // nothing ran between the two
+};
+
+// Outcome of submissions, filled from Metal's callback thread, which may run after the event was signalled.
+struct Feedback {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::array<std::uint64_t, 2> reported{};
+    std::map<std::pair<int, std::uint64_t>, std::string> errors;
+};
+
+struct Queue {
+    id<MTL4CommandQueue> metal;
+    id<MTLSharedEvent> event;
+    std::uint64_t submitted = 0;
+};
+
+class DeviceState : public std::enable_shared_from_this<DeviceState> {
+public:
+    ~DeviceState();
+    Result<void> init(const DeviceDesc& desc);
+
+    bool has(Capability c) const { return available[static_cast<std::size_t>(c)]; }
+    Result<void> need(Capability c, std::string_view operation) const;
+    template <class T>
+    std::unexpected<Errors> failure(std::string_view operation, T error);  // logs
+    void log(const Errors& errors, std::string_view operation);
+
+    // Runs `free` work once every command list begun so far is finished.
+    void retire(std::shared_ptr<void> object, std::uint64_t bytes = 0, std::function<void()> then = {});
+    std::uint64_t begin_serial();
+    void drop_serial(std::uint64_t serial);
+    std::unique_ptr<Recorder> take_recorder();
+    std::uint32_t take_chunk();                                     // kNoChunk if all are in use
+    void return_chunks(const std::vector<std::uint32_t>& chunks);  // needs lifetime_mutex
+    void collect();  // recycles finished submissions and releases retired objects; takes submit_mutex
+
+    Result<std::shared_ptr<Buffer>> make_buffer(const BufferDesc& desc);
+    Result<std::shared_ptr<Accel>> make_accel(std::uint64_t size, std::string_view label);
+    void commit_residency();  // needs submit_mutex
+
+    std::string name;
+    DeviceDesc desc;
+    Limits limits;
+    std::array<bool, static_cast<std::size_t>(Capability::count)> available{};
+    id<MTLDevice> metal;
+    id<MTL4Compiler> compiler;
+    double ms_per_tick = 0;
+
+    // Residency and accounting.
+    std::mutex memory_mutex;
+    id<MTLResidencySet> residency;
+    bool residency_dirty = false;
+    // With GPU validation on, Metal crashes in the next commit after a heap was freed that had been resident (macOS
+    // 26.6.1), so in that mode heaps live as long as the device. Null otherwise.
+    NSMutableArray<id<MTLHeap>>* kept_heaps;
+    MemoryReport report;
+
+    std::mutex submit_mutex;
+    std::array<Queue, 2> queues;
+    std::shared_ptr<Feedback> feedback = std::make_shared<Feedback>();
+
+    struct Pending {
+        Submission submission;
+        std::uint64_t serial = 0;
+        std::unique_ptr<Recorder> recorder;
+        std::vector<PassRecord> passes;
+        std::vector<std::uint32_t> chunks;
+        std::vector<std::shared_ptr<void>> held;
+    };
+    struct Retired {
+        std::uint64_t serial = 0;
+        std::uint64_t bytes = 0;
+        std::shared_ptr<void> object;
+        std::function<void()> then;
+    };
+    struct Timings {
+        std::uint64_t value = 0;
+        std::vector<PassTiming> passes;
+    };
+    std::mutex lifetime_mutex;
+    std::uint64_t next_serial = 0;
+    std::set<std::uint64_t> live_serials;  // command lists being recorded or running
+    std::deque<Pending> pending;
+    std::deque<Retired> retired;
+    std::vector<std::unique_ptr<Recorder>> recorders;
+    id<MTL4CounterHeap> counters;  // null without timers
+    std::vector<std::uint32_t> free_chunks;
+    std::array<std::deque<Timings>, 2> timings;
+    std::array<std::uint64_t, 2> last_timestamps{};  // per queue
+
+    // Last, so that objects go before what they refer to.
+    HandleTable<BufferHandle, Buffer> buffers;
+    HandleTable<HeapHandle, Heap> heaps;
+    HandleTable<TextureHandle, Texture> textures;
+    HandleTable<SamplerHandle, Sampler> samplers;
+    HandleTable<PipelineHandle, Pipeline> pipelines;
+    HandleTable<AccelHandle, Accel> accels;
+    HandleTable<UpscalerHandle, Upscaler> upscalers;
+    HandleTable<SwapchainHandle, Swapchain> swapchains;
+};
+
+template <class T>
+std::unexpected<Errors> DeviceState::failure(std::string_view operation, T error) {
+    std::unexpected<Errors> result = fail(std::move(error));
+    log(result.error(), operation);
+    return result;
+}
+
+class CommandState {
+public:
+    CommandState(std::shared_ptr<DeviceState> device, QueueType queue, std::string_view label);
+    CommandState(const CommandState&) = delete;
+    CommandState& operator=(const CommandState&) = delete;
+    ~CommandState();
+
+    void error(ErrorCode code, std::string_view command, std::string message);
+    // Resolve a handle for a command, or record an error and return null.
+    std::shared_ptr<Buffer> buffer(BufferHandle handle, std::string_view command, std::uint64_t offset = 0,
+                                   std::uint64_t size = 0);
+    std::shared_ptr<Texture> texture(TextureHandle handle, std::string_view command);
+    std::shared_ptr<Accel> accel(AccelHandle handle, std::string_view command, bool top_level);
+    // Also checks the use the texture is in. A mip or count out of range is an error.
+    bool use(const std::shared_ptr<Texture>& texture, std::string_view command, Use use, std::uint32_t mip = 0,
+             std::uint32_t count = kAllMips);
+
+    id<MTL4ComputeCommandEncoder> compute(std::string_view command);  // null (and an error) inside a rendering
+    id<MTL4ComputeCommandEncoder> accel_encoder(std::string_view command);  // the same, for building structures
+    void add_barrier(MTLStages from, MTLStages to, bool alias = false);
+    void flush_barrier(id<MTL4CommandEncoder> encoder, MTLStages own_stages);
+    void start_passes();
+    // Records an error if `accel` is still not built when this list is submitted.
+    void expect_built(const std::shared_ptr<Accel>& accel);
+    bool inputs_resident(const Accel& blas, std::string_view command);
+    void build_or_refit_tlas(AccelHandle tlas, std::span<const TlasInstance> instances, bool refit);
+    void close_encoder();
+    bool finish();  // false if anything was wrong
+
+    bool prepare_dispatch(std::string_view command);
+    bool prepare_draw(std::string_view command, bool mesh);
+    bool check_slots(std::string_view command);
+    BumpAllocator::Slice upload(std::uint64_t size, std::string_view command);  // null buffer on failure
+    BumpAllocator::Slice scratch(std::uint64_t size, std::string_view command);
+    bool timestamp(std::uint32_t index);  // false if none is free
+    // Makes the open compute encoder wait for its barrier. The GPU takes a timestamp early if no command does.
+    bool wait_here();
+
+    std::shared_ptr<DeviceState> device;
+    QueueType queue;
+    std::string label;
+    std::uint64_t serial = 0;
+    Errors errors;
+    bool finished = false;
+    bool submitted = false;  // the device then tracks the serial
+    std::unique_ptr<Recorder> recorder;
+
+    id<MTL4ComputeCommandEncoder> compute_encoder;
+    id<MTL4RenderCommandEncoder> render_encoder;
+    bool rendering = false;     // between begin_rendering and end_rendering
+    int last_ended = -1;        // the last pass with an end timestamp of its own
+    bool accel_work = false;    // structures were built since the last encoder that waited for everything
+    bool encoder_done = false;  // only a timestamp may still be added; the next command opens a new encoder
+    bool encoder_used = false;
+    MTLStages barrier_from = 0, barrier_to = 0;  // recorded, not yet encoded
+    bool barrier_alias = false;
+
+    std::vector<PassRecord> passes;
+    std::vector<std::uint32_t> chunks;  // of the timestamp heap, one per kPassesPerChunk passes
+    std::vector<std::uint32_t> open_passes;
+    std::vector<std::uint32_t> unstarted;  // passes without a command so far
+    bool commands_since_end = false;       // since the last end_pass
+
+    std::shared_ptr<Pipeline> pipeline;
+    std::uint32_t bound_slots = 0;
+    bool vertex_bound = false;
+    std::shared_ptr<Buffer> index_buffer;
+    std::uint64_t index_offset = 0;
+    IndexType index_type = IndexType::u32;
+    std::vector<Format> target_colors;
+    Format target_depth = Format::undefined;
+    bool target_depth_read_only = false;
+    std::uint32_t target_width = 0, target_height = 0;
+
+    std::unordered_map<std::shared_ptr<Texture>, UseTracker> texture_uses;
+    // Applied on submit.
+    struct TlasBuild {
+        std::shared_ptr<Accel> tlas;
+        std::vector<std::shared_ptr<Accel>> references;
+        std::uint32_t count = 0;
+    };
+    std::vector<TlasBuild> tlas_builds;
+    std::set<std::shared_ptr<Accel>> built_here;
+    std::set<std::shared_ptr<Accel>> built_before;  // must be built by lists submitted earlier
+    std::vector<std::shared_ptr<void>> held;  // released when the list was dropped or has finished
+};
+
+}  // namespace aether::rhi::detail

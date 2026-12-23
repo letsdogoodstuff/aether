@@ -1,0 +1,148 @@
+# RHI and shader pipeline
+
+Code: `engine/rhi` (interface and Metal 4 backend) and `engine/shader` (Slang). Decisions: `docs/adr/0002-shaders-and-rhi.md`.
+Numbers are measured on the Mac mini M4 (macOS 26.6.1, Xcode 27.0) unless marked otherwise. DX12 is unvalidated.
+
+## Parts
+
+| Target | Contents | Links Slang |
+|---|---|---|
+| `aether_rhi` | `Device`, `CommandList`, handles, `ShaderProgram`. Apple types only in `src/metal/` | no |
+| `aether_shader_package` | reads and writes compiled programs. All the Player needs | no |
+| `aether_shader` | `Compiler` (cache, diagnostics, reflection), `PipelineSet` (reload) | yes |
+| `aether_shaderc`, `aether_add_shaders()` | build-time packages with prebuilt metallibs | yes |
+
+One backend, so no virtual interface: `Device` and `CommandList` hide their state behind a pointer, and another backend
+would be another source list behind the same headers.
+
+- **Handles** are an index and a generation. `Owned<H>` owns one. A stale handle is a `not_found` error.
+- **Recording** never fails at the call. `submit` returns all errors with their pass path and then executes nothing.
+- **GPU errors** that Metal reports come back from `wait`, and all errors also go to the `Logger`. Metal 4 on the M4 does
+  not report writes to an invalid, freed or evicted address: `MTL4CommitFeedback.error` stayed nil for all of them. Shader
+  validation logged each one, so run it on every new shader.
+- **Binding** is by slot, in the order the shader declares its globals. A global is a `ParameterBlock`, a buffer or an
+  acceleration structure. Everything else sits in a block as an 8-byte `Descriptor`, or anywhere in memory (bindless).
+  `check_block` compares a C++ struct with the reflected block, byte by byte.
+- **Timers** cover each named pass up to the end of its last command, counted from the end of the pass before it if nothing
+  ran in between, so the passes of a frame add up. The first pass of a list has no such reference: with other processes on
+  the GPU, its start was recorded late in 4% of the frames, so use medians.
+- **Capabilities** are listed by `Device::capabilities()`; using a missing one is a `capability_missing` error.
+  `DeviceDesc::disable` hides them for tests.
+
+## Synchronization
+
+- Commands may overlap and reorder. `barrier(before, after)` orders everything before it against everything after it, in
+  the same pass, later passes and later submissions to that queue. Consecutive barriers merge.
+- `Use` names stage, access and layout in one value. Buffers and acceleration structures need no names; textures do, and
+  their use is tracked per mip within a list and checked at `submit`. A wrong `before` is an error, even though Metal has
+  no layouts, so that such bugs do not wait for D3D12. Access through a descriptor cannot be checked.
+- Whether a texture has the right use, and whether an acceleration structure was built, is decided by the order of `submit`,
+  so lists may be recorded in parallel and in any order.
+- `activate` starts using a placed texture over memory that others used. Its contents are undefined.
+- Queues: graphics and compute. `submit(list, waits)` orders across them.
+- Swapchain: `acquire` returns a texture in `Use::none`; bring it to `Use::present` before `present`.
+
+## Lifetime and memory
+
+- Destroying an object makes its handle stale at once. The memory goes when every list begun before that moment has
+  finished or was dropped. Holding an unsubmitted list therefore holds memory; `MemoryReport::awaiting_release` shows it.
+- A TLAS keeps its BLASes alive, a BLAS its vertex and index buffers for rebuilds (a compacted one only with
+  `allow_refit`), a placed texture its heap, a pipeline its intersection arguments. Descriptors in memory keep nothing alive.
+- Everything is resident until `set_resident(false)`; `MemoryReport::resident` counts it. Upload and scratch memory
+  belongs to the list and is reused; what a list needed beyond its keep size is freed when it finishes.
+
+## Shaders
+
+- `Compiler::compile` is thread-safe and serial. Cache key: path, options, Slang version and the content of every file read,
+  including places where an include was looked for and not found. Results with warnings are not cached.
+  The Xcode version is not part of the key: after an Xcode update, delete the cache to rebuild the metallibs.
+- `PipelineSet` swaps pipelines only in `apply()`, and only for working ones. Slang and Metal errors both name the
+  `.slang` file and line.
+- `import aether.trace;` gives `trace_any` and `trace_closest` (all triangles opaque). `import aether.trace_alpha;` gives the
+  `_alpha` variants, which run `aether_alpha_accept` through the one intersection function a pipeline can have.
+  `RayQuery` still works, but is slower for alpha tests and does not stop at the first hit.
+
+Rules, each from a failure seen here with Slang 2026.24.2:
+
+1. Matrices: write `mul(vector, matrix)` for an `aether::Mat4`. A column-major layout is silently ignored inside a
+   `ParameterBlock` on Metal but not inside a buffer, so the compiler fixes the row-major layout, where all agree.
+2. A mesh output struct must share no type with any other stage's input or output. Otherwise the pipeline fails to link.
+3. A block with a `DescriptorHandle` field cannot be used with `RayDesc`: the generated Metal does not compile. Use the trace
+   helpers, or plain resource fields, which have the same layout.
+4. `SV_InstanceID` starts at 0. Read `SV_StartInstanceLocation` for `first_instance`.
+
+## Measured costs
+
+Measured with `build/release/tests/rhi/rhi_bench`, without validation, on 2026-12-22 at 17:56. Four runs in a row; load average
+2.8 to 2.9 (1 min), 5679 of 7168 MB swap in use. Each value is the range over the runs. GPU times are medians of passes with
+three frames in flight, so the GPU runs at full clock.
+
+| What | Cost |
+|---|---|
+| Dispatch of one group, GPU | 0.08 to 0.10 us; with a barrier after each 0.85 to 1.00 us |
+| Recording `bind_block` + `dispatch`, CPU | 93 to 147 ns; with a barrier 197 to 322 ns |
+| Each pass, for encoders of its own | 15 to 17 us |
+| GPU timer per pass | 1 to 3 us |
+| Smallest command list: begin, record, submit | 5 to 10 us CPU; 158 to 195 us until finished |
+| BLAS, 200,000 triangles | build 4.9 ms, refit 1.4 ms |
+| TLAS, 10,000 instances | build 0.52 ms, refit 0.11 ms, recording 0.08 ms CPU |
+| `trace_closest`, 1M incoherent rays, 200,000 opaque triangles | 5.7 ms; `RayQuery` 5.9 ms (1.04x) |
+| `trace_any`, same | 5.0 ms; `RayQuery` 6.1 ms (1.22x) |
+| `trace_closest_alpha`, same with all triangles alpha-tested | 8.8 ms; `RayQuery` 17.4 ms (1.97x) |
+| `trace_any_alpha`, same | 9.2 ms; `RayQuery` 16.6 ms (1.80x) |
+| Compiling `trace.slang` | Slang 20 ms (first in the process 97 to 109), Metal 35 ms, cache hit 0.23 ms |
+
+A frame of 40 passes therefore pays about 0.7 ms for pass boundaries: put small steps that belong together in one pass.
+
+## Tests
+
+`ctest -L gpu` in `tests/rhi` and `tests/shader`. Every RHI group runs twice: with API validation, and with shader
+validation added (`-L shader-validation`), where any logged GPU error fails the test. One test writes out of bounds on
+purpose to prove that this works. The asan and tsan presets pass both ways too, but they see only our CPU code: Metal, the
+driver, Slang and the GPU are not instrumented. Images go to `tests/rhi/output/`. `rhi_bench` prints the costs above.
+Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without any of them, configuring stops with a message.
+
+## Known limits
+
+- Metal: the synchronous `MTL4Compiler` calls return a freed `NSError` under API validation, so the backend uses the
+  asynchronous ones. The system has 32 timestamp heaps in total, so a device shares one: 64 lists of up to 32 passes; a pass
+  beyond that has `measured = false`. Heaps are never freed under shader validation, which crashes otherwise.
+- MetalFX reads memory out of bounds with 48 uses in flight (none at 40), so more than 8 is an error.
+- No BC or ASTC formats, multisampling, sparse resources, GPU-supplied draw counts or fragment-stage intersection functions.
+- The shader cache is never trimmed. The backend holds one global lock per submit.
+- The swapchain was tested on a layer that is on no screen; pacing and resizing were not.
+
+## Mapping to D3D12 (unvalidated)
+
+From Microsoft's documentation, read 2026-12-22. Nothing was run. The last list is enforced on Metal already.
+
+- **Bindless.** `ResourceDescriptorHeap[index]` needs shader model 6.6, resource binding tier 3 and a root signature flag [1].
+  Slang lowers `DescriptorHandle` to a `uint2` of heap indices, 8 bytes like our `Descriptor` [2]. Slang does not list HLSL
+  as a target for pointers [2], so `uint*` and buffer addresses would become heap indices.
+- **Blocks.** Resource fields become descriptor tables or heap indices. Constants pack differently: a scalar after a `float3`
+  shares its 16 bytes, and each array element and struct starts a new 16-byte vector [3]. `check_block` must run per backend.
+- **Draw parameters.** `SV_VertexID` and `SV_InstanceID` leave out the start values. Reading those needs shader model 6.8 and
+  the `ExtendedCommandInfo` capability [4]. On Metal, `SV_VertexID` includes `first_vertex`.
+- **Indirect.** All indirect commands go through `ExecuteIndirect` with a command signature, also without a count buffer [5].
+  Our argument structs have the layout of `D3D12_DRAW_INDEXED_ARGUMENTS` and its relatives [6].
+- **Barriers.** Enhanced barriers are optional for drivers (`EnhancedBarriersSupported`) [7]. `barrier(before, after)` maps to
+  a global barrier, which covers buffers but changes no texture layout; textures need texture barriers. Compute queues lack the
+  render target, depth-stencil and resolve layouts [8].
+- **Ray tracing.** An inline ray runs no other shader. The `_alpha` helpers would become a `RayQuery` loop that commits
+  non-opaque candidates itself [9].
+- **Upscaling.** MetalFX would be another upscaler behind the same capability.
+- **Limits already enforced:** copies with rows aligned to 256 bytes at offsets aligned to 512, 65535 groups per dimension [10],
+  2^22 mesh groups in total [11], 24-bit instance ids and 3x4 row-major transforms [12].
+
+[1]: https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html
+[2]: https://docs.shader-slang.org/en/latest/external/slang/docs/user-guide/03-convenience-features.html
+[3]: https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-packing-rules
+[4]: https://github.com/microsoft/hlsl-specs/blob/main/proposals/0015-extended-command-info.md
+[5]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-executeindirect
+[6]: https://learn.microsoft.com/en-us/windows/win32/direct3d12/indirect-drawing
+[7]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_d3d12_options12
+[8]: https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html
+[9]: https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html
+[10]: https://learn.microsoft.com/en-us/windows/win32/direct3d12/constants
+[11]: https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html
+[12]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_raytracing_instance_desc

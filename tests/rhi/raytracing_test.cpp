@@ -1,0 +1,280 @@
+// Acceleration structures and the trace helpers.
+#include <cmath>
+
+#include "rays.h"
+
+using namespace test;
+namespace {
+
+std::array<float, 12> at(float x, float y, float z, float scale = 1) { return {scale, 0, 0, x, 0, scale, 0, y, 0, 0, scale, z}; }
+
+struct Quad {
+    // Two triangles over [0,1]^2 at depth z.
+    static std::vector<float> positions(float z) { return {0, 0, z, 1, 0, z, 0, 1, z, 1, 1, z}; }
+    Buffer vertices = upload(positions(0)), indices = upload(std::vector<std::uint16_t>{0, 1, 2, 2, 1, 3});
+    rhi::BlasDesc desc(bool refit) const {
+        return {.triangles = {{.vertices = vertices, .vertex_count = 4, .indices = indices, .index_type = rhi::IndexType::u16, .triangle_count = 2}}, .allow_refit = refit, .label = "quad"};
+    }
+};
+// Rays along +z from z = -1, one per point.
+std::vector<Ray> down_z(const std::vector<std::array<float, 2>>& points) {
+    std::vector<Ray> rays;
+    for (const auto& p : points) rays.push_back({.origin = {p[0], p[1], -1}, .direction = {0, 0, 1}, .t_max = 1e6f});
+    return rays;
+}
+void build(const Accel& blas, const Accel& tlas, std::span<const rhi::TlasInstance> instances) {
+    run([&](rhi::CommandList& c) {
+        c.build_blas(blas);
+        c.barrier(Use::accel_write, Use::accel_read);
+        c.build_tlas(tlas, instances);
+        c.barrier(Use::accel_write, Use::accel_read);
+    });
+}
+
+}  // namespace
+
+TEST_CASE("refits follow moved vertices and moved instances") {
+    const Quad quad;
+    const Accel blas = ok(device().create_blas(quad.desc(true)));
+    const Accel tlas = ok(device().create_tlas({.max_instances = 4, .allow_refit = true}));
+    std::vector<rhi::TlasInstance> instances{{.transform = at(0, 0, 0), .blas = blas, .id = 5}, {.transform = at(2, 0, 3), .blas = blas, .id = 6}};
+    const Tracer tracer(down_z({{0.4f, 0.4f}, {2.4f, 0.4f}, {1.5f, 0.5f}}));
+    build(blas, tlas, instances);
+    auto r = tracer.trace("closest", tlas);
+    CHECK(r[0].t == doctest::Approx(1));
+    CHECK(r[1].t == doctest::Approx(4));
+    CHECK(r[0].instance == 5);
+    CHECK(r[1].instance == 6);
+    CHECK(r[2].valid == 0);
+
+    std::memcpy(mapped<std::byte>(quad.vertices).data(), Quad::positions(0.5f).data(), 48);
+    instances[1].transform = at(1.2f, 0, 10);
+    run([&](rhi::CommandList& c) {
+        c.refit_blas(blas);
+        c.barrier(Use::accel_write, Use::accel_read);
+        c.refit_tlas(tlas, instances);
+        c.barrier(Use::accel_write, Use::accel_read);
+    });
+    r = tracer.trace("closest", tlas);
+    CHECK(r[0].t == doctest::Approx(1.5));
+    CHECK(r[1].valid == 0);
+    CHECK(r[2].t == doctest::Approx(11.5));
+    CHECK(r[2].instance == 6);
+
+    instances.push_back(instances[0]);
+    CHECK(rejected([&](rhi::CommandList& c) { c.refit_tlas(tlas, instances); }).front().message.contains("count and BLASes of the last build"));
+    const Accel fixed = ok(device().create_blas(quad.desc(false)));
+    CHECK(rejected([&](rhi::CommandList& c) { c.refit_blas(fixed); }).front().code == aether::ErrorCode::conflict);
+    instances[0].blas = fixed;
+    CHECK(rejected([&](rhi::CommandList& c) { c.build_tlas(tlas, instances); }).front().message.contains("never built"));
+}
+
+TEST_CASE("a compacted BLAS is smaller and gives the same hits") {
+    Buffer triangles = random_triangles(20000, 0.05f);
+    const auto desc = rhi::BlasDesc{.triangles = {{.vertices = triangles, .vertex_count = 60000, .triangle_count = 20000}}, .label = "soup"};
+    Accel blas = ok(device().create_blas(desc));
+    const Accel tlas = ok(device().create_tlas({.max_instances = 1}));
+    CHECK(errors(device().compacted_size(blas)).front().code == aether::ErrorCode::not_found);
+    run([&](rhi::CommandList& c) {
+        c.build_blas(blas);
+        c.barrier(Use::accel_write, Use::accel_read);
+        c.query_compacted_size(blas);
+        c.build_tlas(tlas, std::array{rhi::TlasInstance{.blas = blas}});
+        c.barrier(Use::accel_write, Use::accel_read);
+    });
+    const Tracer tracer(random_rays(20000));
+    const auto before = tracer.trace("closest", tlas);
+    const std::uint64_t full = device().memory()[rhi::MemoryCategory::acceleration_structure].bytes;
+    Accel compact = ok(device().create_compacted_blas(blas));
+    run([&](rhi::CommandList& c) {
+        c.compact_blas(blas, compact);
+        c.barrier(Use::accel_write, Use::accel_read);
+        c.build_tlas(tlas, std::array{rhi::TlasInstance{.blas = compact}});
+        c.barrier(Use::accel_write, Use::accel_read);
+    });
+    blas.reset();
+    ok(device().wait_idle());
+    const std::uint64_t reduced = device().memory()[rhi::MemoryCategory::acceleration_structure].bytes;
+    MESSAGE("acceleration structures: ", full, " bytes, ", reduced, " after compaction");
+    CHECK(reduced < full);
+    const std::uint64_t with_vertices = device().memory().total;
+    triangles.reset();  // the compacted BLAS cannot be refitted, so it does not hold them
+    CHECK(device().memory().total + 60000 * 12 <= with_vertices);
+    const Comparison c = compare(tracer.trace("closest", tlas), before);
+    CHECK(c.hits > 1000);
+    CHECK(c.different == 0);
+}
+
+TEST_CASE("a rebuilt BLAS has no compacted size until it is asked for again") {
+    const Buffer triangles = random_triangles(2000, 0.05f);
+    const Accel blas = ok(device().create_blas({.triangles = {{.vertices = triangles, .vertex_count = 6000, .triangle_count = 2000}}}));
+    const auto measure = [&](rhi::CommandList& c) {
+        c.build_blas(blas);
+        c.barrier(Use::accel_write, Use::accel_read);
+        c.query_compacted_size(blas);
+    };
+    run(measure);
+    CHECK(ok(device().compacted_size(blas)) > 0);
+    run([&](rhi::CommandList& c) { c.build_blas(blas); });
+    CHECK(errors(device().compacted_size(blas)).front().code == aether::ErrorCode::not_found);
+    CHECK(errors(device().create_compacted_blas(blas)).front().code == aether::ErrorCode::not_found);
+    run(measure);
+    CHECK(ok(device().compacted_size(blas)) > 0);
+    // Nor does a target fit that was made for an earlier build.
+    const Accel compact = ok(device().create_compacted_blas(blas));
+    run([&](rhi::CommandList& c) { c.build_blas(blas); });
+    CHECK(rejected([&](rhi::CommandList& c) { c.compact_blas(blas, compact); }).front().message.contains("was built again"));
+}
+
+TEST_CASE("GPU timers include the building of structures") {
+    constexpr std::uint32_t kTriangles = 100000, kInstances = 5000;
+    const Buffer triangles = random_triangles(kTriangles, 0.05f), after = gpu_buffer(256);
+    const Accel blas = ok(device().create_blas({.triangles = {{.vertices = triangles, .vertex_count = kTriangles * 3, .triangle_count = kTriangles}}, .allow_refit = true}));
+    const Accel tlas = ok(device().create_tlas({.max_instances = kInstances, .allow_refit = true}));
+    const std::vector<rhi::TlasInstance> instances(kInstances, {.blas = blas});
+    run([&](rhi::CommandList& c) { c.build_blas(blas); c.barrier(Use::accel_write, Use::accel_read); c.build_tlas(tlas, instances); });
+    const std::pair<std::string, std::function<void(rhi::CommandList&)>> kinds[] = {
+        {"build BLAS", [&](rhi::CommandList& c) { c.build_blas(blas); }},
+        {"refit BLAS", [&](rhi::CommandList& c) { c.refit_blas(blas); }},
+        {"build TLAS", [&](rhi::CommandList& c) { c.build_tlas(tlas, instances); }},
+        {"refit TLAS", [&](rhi::CommandList& c) { c.refit_tlas(tlas, instances); }}};
+    for (const auto& [name, record] : kinds) {
+        // The next pass waits for this one and does next to nothing, so its end shows how long this one took.
+        double measured = 0, end = 0;
+        for (int attempt = 0; attempt < 5 && measured <= 0.8 * end; ++attempt) {  // another process may use the GPU in between
+            const rhi::Submission s = submit([&](rhi::CommandList& c) {
+                { const auto p = c.pass(name); record(c); }
+                c.barrier(Use::accel_write, Use::copy_write);
+                const auto p = c.pass("next");
+                c.fill_buffer(after, 0, 4, 0);
+            });
+            ok(device().wait(s));
+            const auto t = ok(device().timings(s));
+            measured = t[0].duration_ms;
+            end = t[1].start_ms + t[1].duration_ms;
+        }
+        MESSAGE(name, ": ", measured, " ms, the next pass ends at ", end, " ms");
+        CHECK(measured > 0.8 * end);
+    }
+}
+
+TEST_CASE("whether a structure was built is decided by the order of submission") {
+    const Quad quad;
+    const Accel blas = ok(device().create_blas(quad.desc(false))), tlas = ok(device().create_tlas({.max_instances = 1, .label = "late"}));
+    const Tracer tracer(down_z({{0.4f, 0.4f}}));
+    const Buffer out = readback(sizeof(Result));
+    const Pipeline p = compute_pipeline("rayquery.slang");
+    const auto bind = [&](rhi::CommandList& c) { c.bind_pipeline(p); c.bind_acceleration_structure(0, tlas); };
+    CHECK(rejected(bind).front().message.contains("'late' was never built"));
+    // Two threads could record these at the same time.
+    auto first = ok(device().begin_commands()), second = ok(device().begin_commands()), third = ok(device().begin_commands());
+    third.barrier(Use::accel_write, Use::accel_read);
+    bind(third);
+    second.barrier(Use::accel_write, Use::accel_read);
+    second.build_tlas(tlas, std::array{rhi::TlasInstance{.blas = blas}});
+    first.build_blas(blas);
+    ok(device().submit(std::move(first)));
+    ok(device().submit(std::move(second)));
+    ok(device().wait(ok(device().submit(std::move(third)))));
+    CHECK(tracer.trace("closest", tlas)[0].t == doctest::Approx(1));
+
+    ok(device().set_resident(quad.indices, false));
+    CHECK(rejected([&](rhi::CommandList& c) { c.build_blas(blas); }).front().code == aether::ErrorCode::conflict);
+    ok(device().set_resident(quad.indices, true));
+}
+
+TEST_CASE("a TLAS keeps its BLASes alive") {
+    const Quad quad;
+    Accel blas = ok(device().create_blas(quad.desc(false)));
+    const Accel tlas = ok(device().create_tlas({.max_instances = 1}));
+    build(blas, tlas, std::array{rhi::TlasInstance{.blas = blas}});
+    blas.reset();
+    ok(device().wait_idle());
+    const Buffer other = gpu_buffer(1 << 20);  // would reuse the memory
+    run([&](rhi::CommandList& c) { c.fill_buffer(other, 0, 1 << 20, 0xFF); });
+    CHECK(Tracer(down_z({{0.4f, 0.4f}})).trace("closest", tlas)[0].t == doctest::Approx(1));
+}
+
+TEST_CASE("10,000 instances: every one is hit where it stands") {
+    const Quad quad;
+    const Accel blas = ok(device().create_blas(quad.desc(false)));
+    const Accel tlas = ok(device().create_tlas({.max_instances = 10000, .allow_refit = true, .label = "10k"}));
+    std::vector<rhi::TlasInstance> instances;
+    std::vector<std::array<float, 2>> points;
+    for (std::uint32_t i = 0; i < 10000; ++i) {
+        const float x = static_cast<float>(i % 100) * 2, y = static_cast<float>(i / 100) * 2;
+        instances.push_back({.transform = at(x, y, static_cast<float>(i % 7)), .blas = blas, .id = i * 3, .mask = static_cast<std::uint8_t>(i % 2 == 0 ? 1 : 2)});
+        points.push_back({x + 0.3f, y + 0.3f});
+    }
+    build(blas, tlas, instances);
+    const Tracer tracer(down_z(points));
+    const auto all = tracer.trace("closest", tlas), even = tracer.trace("closest", tlas, 1);
+    int wrong = 0;
+    for (std::uint32_t i = 0; i < 10000; ++i) {
+        wrong += !all[i].valid || all[i].instance != i * 3 || std::fabs(all[i].t - static_cast<float>(i % 7 + 1)) > 1e-4f;
+        wrong += even[i].valid != (i % 2 == 0 ? 1u : 0u);
+    }
+    CHECK(wrong == 0);
+}
+
+TEST_CASE("trace_closest and trace_any agree with RayQuery") {
+    const Buffer triangles = random_triangles(5000, 0.1f);
+    const Accel blas = ok(device().create_blas({.triangles = {{.vertices = triangles, .vertex_count = 7500, .triangle_count = 2500, .opaque = false},
+                                                              {.vertices = triangles, .vertex_offset = 7500 * 12, .vertex_count = 7500, .triangle_count = 2500}}}));
+    const Accel tlas = ok(device().create_tlas({.max_instances = 2}));
+    build(blas, tlas, std::array{rhi::TlasInstance{.blas = blas, .id = 11}, rhi::TlasInstance{.transform = at(0.5f, 0, 0, 0.5f), .blas = blas, .id = 12}});
+    const Tracer tracer(random_rays(65536));
+
+    const auto expected = tracer.trace("closest_query", tlas);
+    const Comparison opaque = compare(tracer.trace("closest", tlas), expected);
+    CHECK(opaque.hits > 30000);
+    CHECK(opaque.hits < 65536);
+    CHECK(opaque.different == 0);
+    CHECK(opaque.ties < 10);
+    std::size_t different = 0;
+    const auto any = tracer.trace("any", tlas), any_query = tracer.trace("any_query", tlas);
+    for (std::size_t i = 0; i < any.size(); ++i) different += (any[i].t != 0) != (expected[i].valid != 0) || (any_query[i].t != 0) != (expected[i].valid != 0);
+    CHECK(different == 0);
+}
+
+TEST_CASE("alpha-tested traces agree with a RayQuery candidate loop") {
+    if (!device().has(rhi::Capability::intersection_functions)) return;
+    const Buffer triangles = random_triangles(5000, 0.1f);
+    // Half of the triangles are opaque, so both paths through the traversal are used.
+    const Accel blas = ok(device().create_blas({.triangles = {{.vertices = triangles, .vertex_count = 7500, .triangle_count = 2500, .opaque = false},
+                                                              {.vertices = triangles, .vertex_offset = 7500 * 12, .vertex_count = 7500, .triangle_count = 2500}}}));
+    const Accel tlas = ok(device().create_tlas({.max_instances = 1}));
+    build(blas, tlas, std::array{rhi::TlasInstance{.blas = blas, .id = 1}});
+    const Tracer tracer(random_rays(65536));
+    const auto expected = tracer.trace("closest_alpha_query", tlas);
+    const Comparison c = compare(tracer.trace("closest_alpha", tlas), expected);
+    CHECK(c.hits > 20000);
+    CHECK(c.different == 0);
+    CHECK(c.ties < 10);
+    CHECK(compare(tracer.trace("closest", tlas), expected).different > 1000);  // the alpha test does reject hits
+    std::size_t different = 0;
+    const auto any = tracer.trace("any_alpha", tlas), any_query = tracer.trace("any_alpha_query", tlas);
+    for (std::size_t i = 0; i < any.size(); ++i) different += (any[i].t != 0) != (expected[i].valid != 0) || (any_query[i].t != 0) != (expected[i].valid != 0);
+    CHECK(different == 0);
+}
+
+TEST_CASE("the generated any-hit trace stops at the first hit") {
+    // ADR 0002: Slang's RayQuery drops this on Metal, which is why the helper exists.
+    const std::string& code = compile("trace.slang").code;
+    CHECK(code.contains("accept_any_intersection(true)"));
+    CHECK(code.contains("aether_trace_any("));
+}
+
+TEST_CASE("wrong geometry descriptions are errors") {
+    const Quad quad;
+    auto desc = quad.desc(false);
+    desc.triangles[0].triangle_count = 3;  // more indices than the buffer has
+    CHECK(has_path(errors(device().create_blas(desc)), "triangles[0].indices"));
+    desc = quad.desc(false);
+    desc.triangles[0].vertex_count = 5;
+    CHECK(has_path(errors(device().create_blas(desc)), "triangles[0].vertices"));
+    CHECK(errors(device().create_blas({})).front().code == aether::ErrorCode::invalid_value);
+    const Accel blas = ok(device().create_blas(quad.desc(false))), tlas = ok(device().create_tlas({.max_instances = 1}));
+    CHECK(rejected([&](rhi::CommandList& c) { c.build_blas(tlas); }).front().message.contains("bottom-level"));
+    CHECK(rejected([&](rhi::CommandList& c) { c.build_blas(blas); c.build_tlas(tlas, std::array{rhi::TlasInstance{.blas = blas, .id = 1u << 24}}); }).front().code == aether::ErrorCode::limit_exceeded);
+}

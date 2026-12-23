@@ -1,0 +1,274 @@
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include "aether/core/log.h"
+#include "aether/rhi/shader.h"
+#include "aether/rhi/types.h"
+
+namespace aether::rhi {
+
+namespace detail {
+class DeviceState;
+class CommandState;
+void destroy(DeviceState& device, BufferHandle handle);
+void destroy(DeviceState& device, TextureHandle handle);
+void destroy(DeviceState& device, SamplerHandle handle);
+void destroy(DeviceState& device, HeapHandle handle);
+void destroy(DeviceState& device, PipelineHandle handle);
+void destroy(DeviceState& device, AccelHandle handle);
+void destroy(DeviceState& device, UpscalerHandle handle);
+void destroy(DeviceState& device, SwapchainHandle handle);
+}  // namespace detail
+
+// Unique ownership of a GPU object. The handle goes stale at once; the memory is released when every command list
+// begun before that point has finished on the GPU or was dropped. Outliving the device is allowed.
+template <class H>
+class Owned {
+public:
+    Owned() = default;
+    Owned(std::weak_ptr<detail::DeviceState> device, H handle) : device_(std::move(device)), handle_(handle) {}
+    Owned(Owned&& other) noexcept : device_(std::move(other.device_)), handle_(std::exchange(other.handle_, {})) {}
+    Owned& operator=(Owned&& other) noexcept {
+        if (this != &other) {
+            reset();
+            device_ = std::move(other.device_);
+            handle_ = std::exchange(other.handle_, {});
+        }
+        return *this;
+    }
+    ~Owned() { reset(); }
+
+    H get() const { return handle_; }
+    operator H() const { return handle_; }
+    explicit operator bool() const { return static_cast<bool>(handle_); }
+    void reset() {
+        if (handle_)
+            if (const auto device = device_.lock()) detail::destroy(*device, handle_);
+        handle_ = {};
+    }
+
+private:
+    std::weak_ptr<detail::DeviceState> device_;
+    H handle_{};
+};
+
+struct VertexAttribute {
+    Format format = Format::rgba32_float;  // r32, rg32 or rgba32 float, or rgba8_unorm
+    std::uint32_t offset = 0;
+};
+enum class Topology : std::uint8_t { triangles, lines, points };
+enum class CullMode : std::uint8_t { none, front, back };
+enum class BlendMode : std::uint8_t { opaque, alpha, premultiplied, additive };
+
+struct ColorTarget {
+    Format format = Format::undefined;
+    BlendMode blend = BlendMode::opaque;
+};
+struct GraphicsPipelineDesc {
+    std::string vertex{};         // entry point; empty for a mesh pipeline
+    std::string amplification{};  // optional, mesh pipelines only
+    std::string mesh{};           // entry point; needs Capability::mesh_shaders
+    std::string fragment{};       // optional
+    std::vector<VertexAttribute> vertex_attributes{};  // from one interleaved buffer, see set_vertex_buffer
+    std::uint32_t vertex_stride = 0;
+    std::vector<ColorTarget> colors{};
+    Format depth = Format::undefined;
+    bool depth_write = true;
+    CompareOp depth_compare = CompareOp::greater;  // reversed depth
+    Topology topology = Topology::triangles;
+    CullMode cull = CullMode::back;
+    bool front_counter_clockwise = true;
+    std::string label{};
+};
+
+// A function run during traversal for every non-opaque triangle; needs Capability::intersection_functions. Its table is
+// created with the pipeline, so a reload swaps both. `arguments` is bound to it at slot 0.
+struct IntersectionDesc {
+    std::string function{};
+    BufferHandle arguments{};
+    std::uint64_t arguments_offset = 0;
+};
+struct ComputePipelineDesc {
+    std::string entry = "main";
+    IntersectionDesc intersection{};
+    std::string label{};
+};
+
+struct DeviceDesc {
+    std::vector<Capability> disable{};  // treated as missing; for tests and for comparing code paths
+    bool gpu_timers = true;
+    Logger* logger = nullptr;  // optional; must outlive the device
+    std::string label = "aether";
+};
+struct SwapchainDesc {
+    void* native_layer = nullptr;  // a CAMetalLayer*
+    Format format = Format::bgra8_srgb;
+    std::uint32_t width = 0, height = 0;
+    bool vsync = true;
+};
+
+// Records commands for one queue. Not thread-safe; use one list per thread. Recording never fails at the call: errors
+// are collected and returned by Device::submit, which then executes nothing.
+class CommandList {
+public:
+    explicit CommandList(std::unique_ptr<detail::CommandState> state);
+    CommandList(CommandList&&) noexcept;
+    CommandList& operator=(CommandList&&) noexcept;
+    ~CommandList();  // dropping an unsubmitted list is allowed
+
+    const Errors& errors() const;
+
+    // A named GPU timer and debug group. Passes may nest and may contain several renderings.
+    void begin_pass(std::string_view name);
+    void end_pass();
+    class PassScope {
+    public:
+        PassScope(CommandList& list, std::string_view name) : list_(list) { list_.begin_pass(name); }
+        PassScope(const PassScope&) = delete;
+        PassScope& operator=(const PassScope&) = delete;
+        ~PassScope() { list_.end_pass(); }
+
+    private:
+        CommandList& list_;
+    };
+    [[nodiscard]] PassScope pass(std::string_view name) { return PassScope(*this, name); }
+
+    // Commands are otherwise free to overlap and reorder. `before` lists what earlier commands did, `after` what later
+    // ones do. Consecutive barriers are merged. Not allowed inside a rendering.
+    void barrier(Use before, Use after);  // buffers and acceleration structures
+    void barrier(TextureHandle texture, Use before, Use after, std::uint32_t first_mip = 0,
+                 std::uint32_t mip_count = kAllMips);
+    // Starts using a placed texture whose memory other resources used as `previous`. Its contents are undefined.
+    void activate(TextureHandle texture, Use previous, Use after);
+
+    // Binding a pipeline clears all slots. Every slot the program declares must be bound before a draw or dispatch.
+    void bind_pipeline(PipelineHandle pipeline);
+    void bind_block(std::uint32_t slot, std::span<const std::byte> data);  // copied
+    template <class T>
+        requires std::is_trivially_copyable_v<T>
+    void bind_block(std::uint32_t slot, const T& data) {
+        bind_block(slot, std::as_bytes(std::span(&data, 1)));
+    }
+    void bind_buffer(std::uint32_t slot, BufferHandle buffer, std::uint64_t offset = 0);
+    void bind_acceleration_structure(std::uint32_t slot, AccelHandle tlas);
+
+    void dispatch(std::uint32_t groups_x, std::uint32_t groups_y = 1, std::uint32_t groups_z = 1);
+    void dispatch_indirect(BufferHandle args, std::uint64_t offset = 0);  // DispatchArgs
+
+    void begin_rendering(const RenderingDesc& desc);  // sets a full viewport and scissor
+    void end_rendering();
+    void set_viewport(const Viewport& viewport);
+    void set_scissor(const Rect& rect);
+    void set_vertex_buffer(BufferHandle buffer, std::uint64_t offset = 0);
+    void set_index_buffer(BufferHandle buffer, std::uint64_t offset = 0, IndexType type = IndexType::u32);
+    void draw(const DrawArgs& args);
+    void draw_indexed(const DrawIndexedArgs& args);
+    void draw_mesh(std::uint32_t groups_x, std::uint32_t groups_y = 1, std::uint32_t groups_z = 1);
+    void draw_indirect(BufferHandle args, std::uint64_t offset = 0, std::uint32_t count = 1);
+    void draw_indexed_indirect(BufferHandle args, std::uint64_t offset = 0, std::uint32_t count = 1);
+    void draw_mesh_indirect(BufferHandle args, std::uint64_t offset = 0);  // DispatchArgs
+
+    void copy_buffer(BufferHandle from, std::uint64_t from_offset, BufferHandle to, std::uint64_t to_offset,
+                     std::uint64_t size);
+    void fill_buffer(BufferHandle buffer, std::uint64_t offset, std::uint64_t size, std::uint8_t value);
+    void update_buffer(BufferHandle to, std::uint64_t offset, std::span<const std::byte> data);  // copied now
+    // Whole mip of one layer or depth slice; tightly packed rows.
+    void upload_texture(TextureHandle to, std::uint32_t mip, std::uint32_t slice, std::span<const std::byte> data);
+    void copy_texture(TextureHandle from, TextureHandle to);  // same size and format, all mips and layers
+    // Whole mip of one layer or depth slice; rows are copy_row_pitch() apart.
+    void copy_texture_to_buffer(TextureHandle from, std::uint32_t mip, std::uint32_t slice, BufferHandle to,
+                                std::uint64_t offset);
+
+    // Builds and refits need barriers like any write: accel_input -> build -> accel_write -> accel_read.
+    void build_blas(AccelHandle blas);
+    void refit_blas(AccelHandle blas);  // after its vertex positions changed
+    void build_tlas(AccelHandle tlas, std::span<const TlasInstance> instances);
+    void refit_tlas(AccelHandle tlas, std::span<const TlasInstance> instances);  // same count and BLASes, new transforms
+    void query_compacted_size(AccelHandle blas);
+    void compact_blas(AccelHandle from, AccelHandle to);  // `to` comes from Device::create_compacted_blas
+
+    // At most kMaxUpscalesInFlight uses of one upscaler may be recorded or running; wait for older frames first.
+    void upscale(UpscalerHandle upscaler, const UpscaleInputs& inputs);
+
+private:
+    friend class Device;
+    std::unique_ptr<detail::CommandState> state_;
+};
+
+// Thread-safe, except that a swapchain belongs to one thread. Waits for the GPU on destruction.
+class Device {
+public:
+    static Result<Device> create(const DeviceDesc& desc = {});
+    Device(Device&&) noexcept;
+    Device& operator=(Device&&) noexcept;
+    ~Device();
+
+    const std::string& name() const;
+    bool has(Capability capability) const;
+    std::vector<Capability> capabilities() const;
+    const Limits& limits() const;
+    MemoryReport memory();
+
+    Result<Owned<BufferHandle>> create_buffer(const BufferDesc& desc);
+    Result<std::span<std::byte>> map(BufferHandle buffer);  // upload and readback memory; valid while it lives
+    Result<Owned<HeapHandle>> create_heap(const HeapDesc& desc);
+    Result<Footprint> footprint(const TextureDesc& desc);
+    Result<Owned<TextureHandle>> create_texture(const TextureDesc& desc);
+    Result<Owned<TextureHandle>> create_placed_texture(const TextureDesc& desc, HeapHandle heap, std::uint64_t offset);
+    Result<Owned<SamplerHandle>> create_sampler(const SamplerDesc& desc);
+    Result<Owned<UpscalerHandle>> create_upscaler(const UpscalerDesc& desc);
+
+    // Pipeline creation is slow; call it from a job.
+    Result<Owned<PipelineHandle>> create_graphics_pipeline(const ShaderProgram& program, const GraphicsPipelineDesc& desc);
+    Result<Owned<PipelineHandle>> create_compute_pipeline(const ShaderProgram& program, const ComputePipelineDesc& desc);
+
+    Result<Owned<AccelHandle>> create_blas(const BlasDesc& desc);
+    Result<Owned<AccelHandle>> create_tlas(const TlasDesc& desc);
+    // After query_compacted_size finished on the GPU, and until the next build is recorded.
+    Result<std::uint64_t> compacted_size(AccelHandle blas);
+    Result<Owned<AccelHandle>> create_compacted_blas(AccelHandle blas);
+
+    Result<Descriptor> buffer_descriptor(BufferHandle buffer, std::uint64_t offset = 0);
+    Result<Descriptor> texture_descriptor(TextureHandle texture, std::uint32_t first_mip = 0,
+                                          std::uint32_t mip_count = kAllMips);
+    Result<Descriptor> storage_descriptor(TextureHandle texture, std::uint32_t mip = 0);  // RWTexture, WTexture
+    Result<Descriptor> sampler_descriptor(SamplerHandle sampler);
+    Result<Descriptor> tlas_descriptor(AccelHandle tlas);
+    Result<Descriptor> intersection_table(PipelineHandle pipeline);
+
+    // Everything starts resident. An evicted resource gives its memory back to the system's discretion and must not be
+    // used, directly or through a descriptor, until it is resident again. Direct use is a reported error.
+    Result<void> set_resident(BufferHandle buffer, bool resident);
+    Result<void> set_resident(TextureHandle texture, bool resident);
+
+    Result<CommandList> begin_commands(QueueType queue = QueueType::graphics, std::string_view label = {});
+    // Runs after everything submitted earlier to the same queue has started, and after `waits` have finished.
+    Result<Submission> submit(CommandList list, std::span<const Submission> waits = {});
+    bool finished(Submission submission) const;
+    // Also fails if the GPU reported an error for the submission.
+    Result<void> wait(Submission submission, std::chrono::milliseconds timeout = std::chrono::seconds(10));
+    Result<void> wait_idle(std::chrono::milliseconds timeout = std::chrono::seconds(10));
+    // Passes of a finished submission, in begin order. Kept for the last 64 submissions of each queue.
+    Result<std::vector<PassTiming>> timings(Submission submission);
+
+    Result<Owned<SwapchainHandle>> create_swapchain(const SwapchainDesc& desc);
+    // The next back buffer: attachment usage, starts in Use::none, must reach Use::present. Valid until present.
+    Result<TextureHandle> acquire(SwapchainHandle swapchain);
+    Result<void> present(SwapchainHandle swapchain);
+
+private:
+    explicit Device(std::shared_ptr<detail::DeviceState> state);
+    std::shared_ptr<detail::DeviceState> state_;
+};
+
+}  // namespace aether::rhi

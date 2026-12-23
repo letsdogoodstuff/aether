@@ -1,0 +1,36 @@
+2026-12-22 15:39:35.088 probe[65864:64399912] Metal API Validation Enabled
+device Apple M4, macOS Version 26.6.1 (Build 25G76), family Metal4 1, Apple9 1
+rays
+  32/64 rays hit, 0 mismatches
+  ok   BLAS + TLAS build + inline RayQuery, one encoder, block bound by argument table
+  BLAS 704 bytes, compacted 496
+  32/64 rays hit, 0 mismatches
+  ok   in-place refit, compaction, TLAS over the compacted BLAS
+indirect
+  ok   indirect dispatch from GPU-written arguments
+hazards
+  wrong elements of 65536 after 32 chained dispatches: same encoder barrier 0, none 31584; across encoders barrier 0, none 65536
+  ok   encoder and queue barriers order dispatches
+  ok   without barriers the race is visible, so the test has teeth
+timers
+  command buffer: passes 1.330 2.021 4.697 ms (expected 1:2:4), sum 8.048, commit feedback 8.320 ms
+  info command buffer timestamps within 10%: no
+  in-encoder precise: passes 1.091 2.177 3.942 ms (expected 1:2:4), sum 7.211, commit feedback 7.212 ms
+  ok   precise in-encoder timestamps within 10%
+draw
+  ok   vertex + fragment, MSL compiled from source by MTL4Compiler
+  ok   mesh + fragment
+queues
+  ok   second queue, ordered by a shared event
+fx
+  ok   MTL4FXTemporalScaler created
+  1280x720 -> 1920x1080, 9100 interior samples, max error 0.0010; scaler alone (mostly idle GPU) median 2.187 ms
+  ok   temporal scaler output matches the pattern after 40 jittered frames
+alpha
+  ok   intersection function table and handle from a Metal 4 pipeline
+  alpha-tested: 1 M incoherent rays, 200 k triangles, hits 968802, differing results 0; intersector 22.44 ms, RayQuery 38.62 ms, ratio 1.72
+  ok   intersector and query agree
+  ok   intersection function table and handle from a Metal 4 pipeline
+  opaque geometry: 1 M incoherent rays, 200 k triangles, hits 1024682, differing results 0; intersector 10.28 ms, RayQuery 10.74 ms, ratio 1.04
+  ok   intersector and query agree
+failures: 0

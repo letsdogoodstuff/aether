@@ -1,0 +1,61 @@
+// Compiles one Slang file into a shader package at build time, so the shipped Player needs neither Slang nor source.
+//   aether_shaderc in.slang -o out.shader [-e entry]... [-I dir]... [-D name=value]... [--msl] [--depfile out.d]
+#include <cstdio>
+#include <print>
+#include <string_view>
+
+#include "aether/platform/files.h"
+#include "aether/shader/compiler.h"
+#include "aether/shader/package.h"
+
+int main(int argc, char** argv) {
+    using namespace aether;
+    shader::CompileRequest request{.source = {}, .format = rhi::ShaderFormat::metallib};
+    std::string output, depfile;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        const bool takes_value = arg == "-o" || arg == "-e" || arg == "-I" || arg == "-D" || arg == "--depfile";
+        if (takes_value && i + 1 == argc) {
+            std::println(stderr, "{} needs a value", arg);
+            return 2;
+        }
+        if (arg == "-o") output = argv[++i];
+        else if (arg == "-e") request.entry_points.emplace_back(argv[++i]);
+        else if (arg == "-I") request.include_dirs.emplace_back(argv[++i]);
+        else if (arg == "--depfile") depfile = argv[++i];
+        else if (arg == "--msl") request.format = rhi::ShaderFormat::msl;
+        else if (arg == "-D") {
+            const std::string_view define = argv[++i];
+            const std::size_t equals = define.find('=');
+            request.defines.emplace_back(define.substr(0, equals), equals == std::string_view::npos ? "1" : define.substr(equals + 1));
+        } else if (arg.starts_with("-") || !request.source.empty()) {
+            std::println(stderr, "unexpected argument '{}'", arg);
+            return 2;
+        } else request.source = arg;
+    }
+    if (request.source.empty() || output.empty()) {
+        std::println(stderr, "usage: aether_shaderc in.slang -o out.shader [-e entry] [-I dir] [-D name=value] [--msl] [--depfile file]");
+        return 2;
+    }
+
+    shader::Compiler compiler;
+    const shader::CompileOutput result = compiler.compile(request);
+    for (const auto& d : result.diagnostics) std::println(stderr, "{}:{}:{}: {}: {} {}", d.file, d.line, d.column, to_string(d.severity), d.message, d.code);
+    if (!result.program) return 1;
+    auto written = platform::write_file_atomic(output, shader::write_package(*result.program));
+    if (written && !depfile.empty()) {
+        // Make syntax cannot name files that must stay absent, so a new file that shadows an import needs a clean build.
+        std::string text = output + ":";
+        for (const auto& d : result.dependencies) {
+            if (d.hash.empty()) continue;
+            text += " \\\n  ";
+            for (const char c : d.path.string()) text += c == ' ' ? std::string("\\ ") : std::string(1, c);
+        }
+        written = platform::write_file_atomic(depfile, text + "\n");
+    }
+    if (!written) {
+        std::println(stderr, "{}", written.error().front().message);
+        return 1;
+    }
+    return 0;
+}

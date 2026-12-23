@@ -1,0 +1,482 @@
+#include <algorithm>
+#include <cstdlib>
+#include <format>
+#include <limits>
+
+#include "internal.h"
+
+namespace aether::rhi {
+namespace detail {
+
+Allocation::Allocation(DeviceState& device, id<MTLAllocation> object, MemoryCategory category, std::uint64_t size)
+    : bytes(size), device_(device), object_(object), category_(category) {
+    {
+        const std::lock_guard lock(device_.memory_mutex);
+        MemoryUse& use = device_.report.categories[static_cast<std::size_t>(category_)];
+        use.bytes += bytes;
+        ++use.count;
+        device_.report.total += bytes;
+        set_resident(true);
+    }
+}
+
+Allocation::~Allocation() {
+    const std::lock_guard lock(device_.memory_mutex);
+    set_resident(false);
+    MemoryUse& use = device_.report.categories[static_cast<std::size_t>(category_)];
+    use.bytes -= bytes;
+    --use.count;
+    device_.report.total -= bytes;
+}
+
+void Allocation::restore() {
+    const std::lock_guard lock(device_.memory_mutex);
+    wanted_ = true;
+    set_resident(true);
+}
+
+std::uint64_t Allocation::request_eviction() {
+    const std::lock_guard lock(device_.memory_mutex);
+    return wanted_.exchange(false) ? ++evictions_ : 0;
+}
+
+void Allocation::evict(std::uint64_t ticket) {
+    const std::lock_guard lock(device_.memory_mutex);
+    if (!wanted_ && ticket == evictions_) set_resident(false);
+}
+
+void Allocation::set_resident(bool resident) {
+    if (resident_ == resident) return;
+    if (resident) {
+        [device_.residency addAllocation:object_];
+        device_.report.resident += bytes;
+    } else {
+        [device_.residency removeAllocation:object_];
+        device_.report.resident -= bytes;
+    }
+    resident_ = resident;
+    device_.residency_dirty = true;
+}
+
+Result<void> DeviceState::init(const DeviceDesc& d) {
+    desc = d;
+    metal = MTLCreateSystemDefaultDevice();
+    if (metal == nil) return failure("create device", Error{.code = ErrorCode::capability_missing, .message = "no Metal device"});
+    name = metal.name.UTF8String;
+    if (![metal supportsFamily:MTLGPUFamilyMetal4])
+        return failure("create device", Error{.code = ErrorCode::capability_missing,
+                                              .message = std::format("{} does not support Metal 4", name)});
+    NSError* error = nil;
+    MTL4CompilerDescriptor* compiler_desc = [MTL4CompilerDescriptor new];
+    compiler_desc.label = ns(desc.label);
+    compiler = [metal newCompilerWithDescriptor:compiler_desc error:&error];
+    if (compiler == nil) return failure("create device", metal_errors(error, "Metal compiler"));
+    MTLResidencySetDescriptor* set_desc = [MTLResidencySetDescriptor new];
+    set_desc.label = ns(desc.label);
+    residency = [metal newResidencySetWithDescriptor:set_desc error:&error];
+    if (residency == nil) return failure("create device", metal_errors(error, "residency set"));
+
+    const auto offer = [&](Capability c, bool present) {
+        available[static_cast<std::size_t>(c)] = present && std::ranges::find(desc.disable, c) == desc.disable.end();
+    };
+    offer(Capability::ray_query, metal.supportsRaytracing);
+    offer(Capability::intersection_functions, metal.supportsRaytracing && metal.supportsFunctionPointers);
+    offer(Capability::mesh_shaders, true);  // every Metal 4 GPU
+    offer(Capability::compute_queue, true);
+    offer(Capability::temporal_upscaler, [MTLFXTemporalScalerDescriptor supportsMetal4FX:metal]);
+
+    limits.max_buffer_size = metal.maxBufferLength;
+    limits.max_texture_size_2d = 16384;
+    const MTLSize group = metal.maxThreadsPerThreadgroup;
+    limits.max_threads_per_group = static_cast<std::uint32_t>(group.width);
+    ms_per_tick = 1000.0 / static_cast<double>([metal queryTimestampFrequency]);
+
+    const char* validation = std::getenv("MTL_SHADER_VALIDATION");
+    if (validation != nullptr && std::string_view(validation) != "0") kept_heaps = [NSMutableArray new];
+
+    if (desc.gpu_timers) {
+        MTL4CounterHeapDescriptor* heap = [MTL4CounterHeapDescriptor new];
+        heap.type = MTL4CounterHeapTypeTimestamp;
+        heap.count = kTimestamps;
+        counters = [metal newCounterHeapWithDescriptor:heap error:&error];
+        if (counters == nil) log(metal_errors(error, "no GPU timers"), "create device");
+        for (std::uint32_t i = 0; counters != nil && i < kTimestamps / (kPassesPerChunk * 2); ++i) free_chunks.push_back(i);
+        error = nil;
+    }
+    for (std::size_t i = 0; i < queues.size(); ++i) {
+        MTL4CommandQueueDescriptor* queue_desc = [MTL4CommandQueueDescriptor new];
+        queue_desc.label = i == 0 ? @"graphics" : @"compute";
+        queues[i].metal = [metal newMTL4CommandQueueWithDescriptor:queue_desc error:&error];
+        queues[i].event = [metal newSharedEvent];
+        if (queues[i].metal == nil || queues[i].event == nil)
+            return failure("create device", metal_errors(error, "command queue"));
+        [queues[i].metal addResidencySet:residency];
+    }
+    return {};
+}
+
+DeviceState::~DeviceState() {
+    @autoreleasepool {
+        for (const Queue& queue : queues)
+            if (queue.event != nil && queue.submitted > 0)
+                [queue.event waitUntilSignaledValue:queue.submitted timeoutMS:10000];
+        pending.clear();
+        retired.clear();
+        recorders.clear();
+        swapchains.clear();
+        upscalers.clear();
+        pipelines.clear();
+        accels.clear();
+        textures.clear();
+        heaps.clear();
+        buffers.clear();
+    }
+}
+
+Result<void> DeviceState::need(Capability c, std::string_view operation) const {
+    if (has(c)) return {};
+    return fail(Error{.code = ErrorCode::capability_missing,
+                      .message = std::format("{} needs {}, which {} does not offer", operation, to_string(c), name),
+                      .path = std::string(to_string(c)),
+                      .hint = "check Device::has() first"});
+}
+
+void DeviceState::log(const Errors& errors, std::string_view operation) {
+    if (desc.logger == nullptr) return;
+    for (const Error& e : errors) desc.logger->log(LogLevel::error, "rhi", std::format("{}: {}", operation, e.message), to_json(e));
+}
+
+void DeviceState::retire(std::shared_ptr<void> object, std::uint64_t bytes, std::function<void()> then) {
+    const std::lock_guard lock(lifetime_mutex);
+    retired.push_back({.serial = next_serial, .bytes = bytes, .object = std::move(object), .then = std::move(then)});
+}
+
+std::uint64_t DeviceState::begin_serial() {
+    const std::lock_guard lock(lifetime_mutex);
+    live_serials.insert(++next_serial);
+    return next_serial;
+}
+
+void DeviceState::drop_serial(std::uint64_t serial) {
+    const std::lock_guard lock(lifetime_mutex);
+    live_serials.erase(serial);
+}
+
+std::unique_ptr<Recorder> DeviceState::take_recorder() {
+    {
+        const std::lock_guard lock(lifetime_mutex);
+        if (!recorders.empty()) {
+            auto recorder = std::move(recorders.back());
+            recorders.pop_back();
+            return recorder;
+        }
+    }
+    auto recorder = std::make_unique<Recorder>();
+    recorder->allocator = [metal newCommandAllocator];
+    recorder->buffer = [metal newCommandBuffer];
+    MTL4ArgumentTableDescriptor* table = [MTL4ArgumentTableDescriptor new];
+    table.maxBufferBindCount = kVertexBufferIndex + 1;
+    table.initializeBindings = YES;
+    recorder->table = [metal newArgumentTableWithDescriptor:table error:nil];
+    if (recorder->allocator == nil || recorder->buffer == nil || recorder->table == nil) return nullptr;
+    return recorder;
+}
+
+std::uint32_t DeviceState::take_chunk() {
+    const std::lock_guard lock(lifetime_mutex);
+    if (free_chunks.empty()) return kNoChunk;
+    const std::uint32_t chunk = free_chunks.back();
+    free_chunks.pop_back();
+    return chunk;
+}
+
+void DeviceState::return_chunks(const std::vector<std::uint32_t>& chunks) {
+    for (const std::uint32_t chunk : chunks) {
+        if (chunk == kNoChunk) continue;
+        [counters invalidateCounterRange:NSMakeRange(chunk * kPassesPerChunk * 2, kPassesPerChunk * 2)];
+        free_chunks.push_back(chunk);
+    }
+}
+
+namespace {
+// `last_end` is the latest timestamp of the lists submitted to this queue before.
+std::vector<PassTiming> resolve(id<MTL4CounterHeap> heap, const std::vector<std::uint32_t>& chunks, const std::vector<PassRecord>& passes, double ms_per_tick,
+                                std::uint64_t& last_end) {
+    std::vector<PassTiming> out;
+    std::vector<MTL4TimestampHeapEntry> entries(chunks.size() * kPassesPerChunk * 2);
+    for (std::size_t i = 0; i < chunks.size(); ++i) {
+        if (chunks[i] == kNoChunk) continue;
+        NSData* data = [heap resolveCounterRange:NSMakeRange(chunks[i] * kPassesPerChunk * 2, kPassesPerChunk * 2)];
+        [data getBytes:entries.data() + i * kPassesPerChunk * 2 length:kPassesPerChunk * 2 * sizeof(MTL4TimestampHeapEntry)];
+    }
+    constexpr std::uint64_t none = std::numeric_limits<std::uint64_t>::max();
+    struct Span { std::uint64_t start = none, end = 0; };
+    std::vector<Span> spans(passes.size());
+    std::uint64_t first = none, latest = last_end;
+    for (std::size_t i = passes.size(); i-- > 0;) {  // children come after their parents
+        Span& s = spans[i];
+        if (passes[i].started) {
+            // Metal delays no work for a timestamp, so on a busy GPU a start may be recorded late (measured: by up to the
+            // whole pass, in 4% of the frames). An end waits for the work before it, so a pass counts from the previous end.
+            // And vertex work may run early, beside earlier passes and lists, which is not the cost of this pass.
+            std::uint64_t start = entries[i * 2].timestamp;
+            const std::uint64_t end_before = passes[i].previous < 0 ? last_end : entries[static_cast<std::size_t>(passes[i].previous) * 2 + 1].timestamp;
+            if (passes[i].follows) start = end_before;
+            else if (passes[i].renders_first) start = std::max(start, end_before);
+            s.start = std::min(s.start, start);
+        }
+        if (passes[i].ended) s.end = std::max(s.end, entries[i * 2 + 1].timestamp);
+        if (s.start == none) continue;  // no commands
+        s.end = std::max(s.start, s.end);
+        first = std::min(first, s.start);
+        latest = std::max(latest, s.end);
+        if (passes[i].parent < 0) continue;
+        Span& parent = spans[static_cast<std::size_t>(passes[i].parent)];
+        parent = {std::min(parent.start, s.start), std::max(parent.end, s.end)};
+    }
+    last_end = latest;
+    std::uint64_t previous = first;
+    for (std::size_t i = 0; i < passes.size(); ++i) {
+        const Span s = spans[i].start == none ? Span{previous, previous} : spans[i];
+        previous = s.end;
+        const auto ms = [&](std::uint64_t ticks) { return static_cast<double>(ticks) * ms_per_tick; };
+        out.push_back({.name = passes[i].name, .depth = passes[i].depth, .measured = spans[i].start != none, .start_ms = ms(s.start - first), .duration_ms = ms(s.end - s.start)});
+    }
+    return out;
+}
+}  // namespace
+
+void DeviceState::collect() {
+    std::vector<Retired> dead;
+    bool released = false;
+    @autoreleasepool {
+        const std::lock_guard lock(lifetime_mutex);
+        std::array<std::uint64_t, 2> done{queues[0].event.signaledValue, queues[1].event.signaledValue};
+        for (auto it = pending.begin(); it != pending.end();) {
+            const auto queue = static_cast<std::size_t>(it->submission.queue);
+            if (it->submission.value > done[queue]) {
+                ++it;
+                continue;
+            }
+            timings[queue].push_back({it->submission.value, resolve(counters, it->chunks, it->passes, ms_per_tick, last_timestamps[queue])});
+            if (timings[queue].size() > 64) timings[queue].pop_front();
+            Recorder& recorder = *it->recorder;
+            [recorder.allocator reset];
+            return_chunks(it->chunks);
+            recorder.upload.recycle();
+            recorder.scratch.recycle();
+            recorders.push_back(std::move(it->recorder));
+            live_serials.erase(it->serial);
+            it = pending.erase(it);
+            released = true;
+        }
+        const std::uint64_t oldest = live_serials.empty() ? std::numeric_limits<std::uint64_t>::max() : *live_serials.begin();
+        while (!retired.empty() && retired.front().serial < oldest) {
+            dead.push_back(std::move(retired.front()));
+            retired.pop_front();
+        }
+    }
+    @autoreleasepool {
+        for (Retired& r : dead) {
+            if (r.then) r.then();
+            r = {};
+        }
+    }
+    if (!released && dead.empty()) return;
+    // The residency set holds on to what left it until the next commit, which may be far away if rendering is paused.
+    const std::lock_guard lock(submit_mutex);
+    commit_residency();
+}
+
+void DeviceState::commit_residency() {
+    const std::lock_guard lock(memory_mutex);
+    if (!residency_dirty) return;
+    [residency commit];
+    residency_dirty = false;
+}
+
+}  // namespace detail
+
+using detail::DeviceState;
+
+Device::Device(std::shared_ptr<DeviceState> state) : state_(std::move(state)) {}
+Device::Device(Device&&) noexcept = default;
+Device& Device::operator=(Device&&) noexcept = default;
+Device::~Device() = default;
+
+Result<Device> Device::create(const DeviceDesc& desc) {
+    @autoreleasepool {
+        auto state = std::make_shared<DeviceState>();
+        if (auto ok = state->init(desc); !ok) return std::unexpected(std::move(ok.error()));
+        return Device(std::move(state));
+    }
+}
+
+const std::string& Device::name() const { return state_->name; }
+bool Device::has(Capability capability) const { return capability < Capability::count && state_->has(capability); }
+const Limits& Device::limits() const { return state_->limits; }
+
+std::vector<Capability> Device::capabilities() const {
+    std::vector<Capability> out;
+    for (std::size_t i = 0; i < state_->available.size(); ++i)
+        if (state_->available[i]) out.push_back(static_cast<Capability>(i));
+    return out;
+}
+
+MemoryReport Device::memory() {
+    state_->collect();
+    MemoryReport report;
+    {
+        const std::lock_guard lock(state_->memory_mutex);
+        report = state_->report;
+    }
+    report.driver_allocated = state_->metal.currentAllocatedSize;
+    report.budget = state_->metal.recommendedMaxWorkingSetSize;
+    const std::lock_guard lock(state_->lifetime_mutex);
+    for (const auto& r : state_->retired) report.awaiting_release += r.bytes;
+    return report;
+}
+
+Result<CommandList> Device::begin_commands(QueueType queue, std::string_view label) {
+    @autoreleasepool {
+        if (queue == QueueType::compute)
+            if (auto ok = state_->need(Capability::compute_queue, "a compute command list"); !ok)
+                return state_->failure("begin commands", std::move(ok.error()));
+        state_->collect();
+        auto commands = std::make_unique<detail::CommandState>(state_, queue, label);
+        if (!commands->recorder)
+            return state_->failure("begin commands", Error{.message = "Metal could not create command objects"});
+        return CommandList(std::move(commands));
+    }
+}
+
+Result<Submission> Device::submit(CommandList list, std::span<const Submission> waits) {
+    @autoreleasepool {
+        if (!list.state_) return state_->failure("submit", Error{.code = ErrorCode::invalid_value, .message = "the command list was moved from"});
+        detail::CommandState& commands = *list.state_;
+        if (commands.device != state_)
+            return state_->failure("submit", Error{.code = ErrorCode::invalid_value, .message = "the command list belongs to another device"});
+        commands.finish();
+        if (!commands.errors.empty()) return state_->failure("submit", std::move(commands.errors));
+
+        std::unique_lock lock(state_->submit_mutex);
+        for (const Submission& wait : waits) {
+            if (wait.value > state_->queues[static_cast<std::size_t>(wait.queue)].submitted)
+                return state_->failure("submit", Error{.code = ErrorCode::invalid_value,
+                                                       .message = std::format("waits for value {}, which was never submitted", wait.value)});
+        }
+        Errors errors;
+        for (const auto& [texture, uses] : commands.texture_uses)
+            if (const auto problem = uses.check(texture->uses))
+                add_error(errors, {.code = ErrorCode::conflict, .message = std::format("texture '{}': {}", texture->desc.label, *problem),
+                                   .path = commands.label, .hint = "a barrier is missing before this command list"});
+        for (const auto& accel : commands.built_before)
+            if (!accel->built)
+                add_error(errors, {.code = ErrorCode::conflict, .message = std::format("acceleration structure '{}' was never built", accel->label()),
+                                   .path = commands.label, .hint = "build it in this command list or in one submitted earlier"});
+        if (!errors.empty()) {
+            lock.unlock();
+            return state_->failure("submit", std::move(errors));
+        }
+        for (const auto& [texture, uses] : commands.texture_uses) uses.apply(texture->uses);
+        for (const auto& accel : commands.built_here) accel->built = true;
+        for (auto& build : commands.tlas_builds) {
+            // The GPU may still be tracing the old contents, so the old references leave through the retire queue.
+            auto old = std::make_shared<std::vector<std::shared_ptr<detail::Accel>>>(std::move(build.tlas->references));
+            build.tlas->references = std::move(build.references);
+            build.tlas->instance_count = build.count;
+            state_->retire(std::move(old));
+        }
+        state_->commit_residency();
+
+        detail::Queue& queue = state_->queues[static_cast<std::size_t>(commands.queue)];
+        for (const Submission& wait : waits)
+            if (wait.value > 0) [queue.metal waitForEvent:state_->queues[static_cast<std::size_t>(wait.queue)].event value:wait.value];
+        const std::uint64_t value = ++queue.submitted;
+        MTL4CommitOptions* options = [MTL4CommitOptions new];
+        const std::shared_ptr<detail::Feedback> feedback = state_->feedback;
+        const int queue_index = static_cast<int>(commands.queue);
+        [options addFeedbackHandler:^(id<MTL4CommitFeedback> result) {
+          const std::lock_guard guard(feedback->mutex);
+          if (result.error != nil) feedback->errors[{queue_index, value}] = result.error.localizedDescription.UTF8String;
+          auto& reported = feedback->reported[static_cast<std::size_t>(queue_index)];
+          reported = std::max(reported, value);
+          feedback->changed.notify_all();
+        }];
+        const id<MTL4CommandBuffer> buffer = commands.recorder->buffer;
+        [queue.metal commit:&buffer count:1 options:options];
+        [queue.metal signalEvent:queue.event value:value];
+
+        const Submission submission{commands.queue, value};
+        {
+            const std::lock_guard guard(state_->lifetime_mutex);
+            state_->pending.push_back({submission, commands.serial, std::move(commands.recorder), std::move(commands.passes), std::move(commands.chunks), std::move(commands.held)});
+            commands.submitted = true;
+        }
+        lock.unlock();
+        state_->collect();
+        return submission;
+    }
+}
+
+bool Device::finished(Submission submission) const {
+    return state_->queues[static_cast<std::size_t>(submission.queue)].event.signaledValue >= submission.value;
+}
+
+Result<void> Device::wait(Submission submission, std::chrono::milliseconds timeout) {
+    @autoreleasepool {
+        const auto index = static_cast<std::size_t>(submission.queue);
+        {
+            const std::lock_guard lock(state_->submit_mutex);
+            if (submission.value > state_->queues[index].submitted)
+                return state_->failure("wait", Error{.code = ErrorCode::invalid_value, .message = "waits for a value that was never submitted"});
+        }
+        if (submission.value == 0) return {};
+        const auto expired = [&] {
+            return state_->failure("wait", Error{.code = ErrorCode::timeout,
+                                                 .message = std::format("the GPU did not finish within {} ms", timeout.count()),
+                                                 .retryable = true});
+        };
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        if (![state_->queues[index].event waitUntilSignaledValue:submission.value
+                                                       timeoutMS:static_cast<std::uint64_t>(timeout.count())])
+            return expired();
+        std::string message;
+        {
+            detail::Feedback& feedback = *state_->feedback;
+            std::unique_lock lock(feedback.mutex);
+            if (!feedback.changed.wait_until(lock, std::max(deadline, std::chrono::steady_clock::now() + std::chrono::seconds(1)),
+                                             [&] { return feedback.reported[index] >= submission.value; }))
+                return expired();
+            const auto it = feedback.errors.find({static_cast<int>(submission.queue), submission.value});
+            if (it != feedback.errors.end()) message = it->second;
+        }
+        state_->collect();
+        if (!message.empty()) return state_->failure("wait", Error{.message = "GPU error: " + message});
+        return {};
+    }
+}
+
+Result<void> Device::wait_idle(std::chrono::milliseconds timeout) {
+    std::array<std::uint64_t, 2> values{};
+    {
+        const std::lock_guard lock(state_->submit_mutex);
+        for (std::size_t i = 0; i < values.size(); ++i) values[i] = state_->queues[i].submitted;
+    }
+    for (std::size_t i = 0; i < values.size(); ++i)
+        if (auto ok = wait({static_cast<QueueType>(i), values[i]}, timeout); !ok) return ok;
+    return {};
+}
+
+Result<std::vector<PassTiming>> Device::timings(Submission submission) {
+    if (!state_->desc.gpu_timers)
+        return state_->failure("timings", Error{.code = ErrorCode::invalid_value, .message = "DeviceDesc::gpu_timers is off"});
+    state_->collect();
+    const std::lock_guard lock(state_->lifetime_mutex);
+    for (const auto& t : state_->timings[static_cast<std::size_t>(submission.queue)])
+        if (t.value == submission.value) return t.passes;
+    return fail(Error{.code = ErrorCode::not_found, .message = "the submission is not finished, or its timings were dropped",
+                      .retryable = !finished(submission)});
+}
+
+}  // namespace aether::rhi

@@ -1,0 +1,27 @@
+add_executable(shader_tests ../support/main.cpp compiler_test.cpp)
+target_include_directories(shader_tests PRIVATE ../support)
+target_compile_definitions(shader_tests PRIVATE AETHER_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(shader_tests PRIVATE aether_shader aether_doctest aether_warnings)
+add_test(NAME shader.compiler COMMAND shader_tests)
+
+add_executable(shader_reload_tests ../support/main.cpp ../rhi/gpu.cpp reload_test.cpp)
+target_include_directories(shader_reload_tests PRIVATE ../support)
+target_compile_definitions(shader_reload_tests PRIVATE
+  AETHER_TEST_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+  AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../rhi/output"
+  AETHER_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(shader_reload_tests PRIVATE aether_shader aether_rhi aether_platform aether_doctest aether_warnings)
+add_test(NAME shader.reload COMMAND shader_reload_tests)
+
+# Links only what the Player links.
+aether_add_shaders(player_test_shaders OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/packages SOURCES shaders/player.slang)
+add_executable(shader_player_tests ../support/main.cpp player_test.cpp)
+target_include_directories(shader_player_tests PRIVATE ../support)
+target_compile_definitions(shader_player_tests PRIVATE AETHER_TEST_PACKAGE="${CMAKE_CURRENT_BINARY_DIR}/packages/player.shader")
+target_link_libraries(shader_player_tests PRIVATE aether_shader_package aether_rhi aether_doctest aether_warnings)
+add_dependencies(shader_player_tests player_test_shaders)
+add_test(NAME shader.player COMMAND shader_player_tests)
+add_test(NAME shader.player_links_no_slang COMMAND otool -L $<TARGET_FILE:shader_player_tests>)
+set_tests_properties(shader.player_links_no_slang PROPERTIES PASS_REGULAR_EXPRESSION "Metal.framework" FAIL_REGULAR_EXPRESSION "slang\\.|slang-")
+
+set_tests_properties(shader.reload shader.player PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")

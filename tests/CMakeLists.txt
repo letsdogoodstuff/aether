@@ -16,3 +16,7 @@ target_link_libraries(scene_bench PRIVATE aether_scene aether_platform aether_wa
 add_custom_target(bench COMMAND scene_bench DEPENDS scene_bench USES_TERMINAL)
 
 include(nexus/tests.cmake)
+if(TARGET aether_rhi)
+  add_subdirectory(shader)
+  add_subdirectory(rhi)
+endif()

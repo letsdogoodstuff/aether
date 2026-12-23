@@ -8,3 +8,4 @@ build/
 .claude/worktrees/
 spikes/*/out/
 spikes/*/build/
+tests/**/output/
