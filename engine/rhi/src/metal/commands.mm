@@ -855,9 +855,7 @@ void CommandList::build_blas(AccelHandle handle) {
         [encoder buildAccelerationStructure:blas->metal descriptor:blas->geometry
                               scratchBuffer:MTL4BufferRangeMake(scratch.address(), scratch.buffer->desc.size - scratch.offset)];
         s.built_here.insert(blas);
-        ++blas->builds;
-        // A size from before no longer fits. The GPU may still be writing it.
-        if (auto old = blas->set_compacted_size(nullptr)) s.device->retire(std::move(old));
+        ++s.blas_builds[blas];
     }
 }
 
@@ -896,7 +894,8 @@ void CommandList::query_compacted_size(AccelHandle handle) {
         if (!buffer) return s.error(buffer.error().front().code, "query_compacted_size", buffer.error().front().message);
         *static_cast<std::uint64_t*>((*buffer)->metal.contents) = 0;
         [encoder writeCompactedAccelerationStructureSize:blas->metal toBuffer:MTL4BufferRangeMake((*buffer)->metal.gpuAddress, 8)];
-        if (auto old = blas->set_compacted_size(std::move(*buffer))) s.device->retire(std::move(old));
+        const auto built = s.blas_builds.find(blas);
+        s.size_queries.push_back({blas, std::move(*buffer), built == s.blas_builds.end() ? 0 : built->second});
     }
 }
 
@@ -907,8 +906,9 @@ void CommandList::compact_blas(AccelHandle from, AccelHandle to) {
         if (!source || !target) return;
         if (target->compact_capacity == 0 || target->geometry != source->geometry)
             return s.error(ErrorCode::invalid_value, "compact_blas", "the target does not come from create_compacted_blas of this source");
-        if (target->builds != source->builds)
+        if (s.blas_builds.contains(source))
             return s.error(ErrorCode::conflict, "compact_blas", std::format("BLAS '{}' was built again after the target was created for it", source->blas.label));
+        s.compactions.emplace_back(source, target);  // whether other lists built it is known on submit
         s.expect_built(source);
         [s.accel_encoder("compact_blas") copyAndCompactAccelerationStructure:source->metal toAccelerationStructure:target->metal];
         s.built_here.insert(target);

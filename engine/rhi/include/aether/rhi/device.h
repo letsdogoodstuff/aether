@@ -245,7 +245,7 @@ public:
 
     Result<Owned<AccelHandle>> create_blas(const BlasDesc& desc);
     Result<Owned<AccelHandle>> create_tlas(const TlasDesc& desc);
-    // After query_compacted_size finished on the GPU, and until the next build is recorded.
+    // After query_compacted_size finished on the GPU, and until the next build is submitted.
     Result<std::uint64_t> compacted_size(AccelHandle blas);
     Result<Owned<AccelHandle>> create_compacted_blas(AccelHandle blas);
 

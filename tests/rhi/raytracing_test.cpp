@@ -126,6 +126,55 @@ TEST_CASE("a rebuilt BLAS has no compacted size until it is asked for again") {
     CHECK(rejected([&](rhi::CommandList& c) { c.compact_blas(blas, compact); }).front().message.contains("was built again"));
 }
 
+TEST_CASE("compaction follows the order of submission, not of recording") {
+    // Degenerate triangles, which compact well, then a soup in the same buffer that needs far more.
+    constexpr std::uint32_t kTriangles = 20000;
+    const Buffer vertices = upload(std::vector<float>(kTriangles * 9, 0.0f)), soup = random_triangles(kTriangles, 0.05f);
+    const Accel blas = ok(device().create_blas({.triangles = {{.vertices = vertices, .vertex_count = kTriangles * 3, .triangle_count = kTriangles}}, .label = "changing"}));
+    run([&](rhi::CommandList& c) { c.build_blas(blas); });
+    auto rebuild = ok(device().begin_commands());  // recorded first, submitted last, as another thread might
+    rebuild.build_blas(blas);
+    run([&](rhi::CommandList& c) { c.query_compacted_size(blas); });
+    const std::uint64_t small = ok(device().compacted_size(blas));
+    const Accel target = ok(device().create_compacted_blas(blas)), fitting = ok(device().create_compacted_blas(blas));
+    run([&](rhi::CommandList& c) { c.compact_blas(blas, fitting); });
+
+    auto early = ok(device().begin_commands());  // recorded while the target still fits
+    early.compact_blas(blas, target);
+    std::memcpy(mapped<std::byte>(vertices).data(), mapped<std::byte>(soup).data(), kTriangles * 36);
+    ok(device().wait(ok(device().submit(std::move(rebuild)))));
+    CHECK(errors(device().compacted_size(blas)).front().code == aether::ErrorCode::not_found);
+    CHECK(errors(device().submit(std::move(early))).front().message.contains("was built again"));
+    CHECK(rejected([&](rhi::CommandList& c) { c.compact_blas(blas, target); }).front().message.contains("was built again"));
+    run([&](rhi::CommandList& c) { c.query_compacted_size(blas); });
+    CHECK(ok(device().compacted_size(blas)) > 100 * small);
+}
+
+TEST_CASE("only a submitted query changes the compacted size") {
+    const Buffer triangles = random_triangles(2000, 0.05f);
+    const Accel blas = ok(device().create_blas({.triangles = {{.vertices = triangles, .vertex_count = 6000, .triangle_count = 2000}}, .allow_refit = true}));
+    const auto build = [&](rhi::CommandList& c) { c.build_blas(blas); c.barrier(Use::accel_write, Use::accel_read); };
+    run([&](rhi::CommandList& c) { build(c); c.query_compacted_size(blas); });
+    const std::uint64_t size = ok(device().compacted_size(blas));
+    {
+        auto dropped = ok(device().begin_commands());
+        dropped.query_compacted_size(blas);
+        build(dropped);
+    }
+    CHECK(rejected([&](rhi::CommandList& c) { build(c); c.query_compacted_size(blas); c.dispatch(1); }).size() == 1);
+    CHECK(ok(device().compacted_size(blas)) == size);
+    // A size measured before a build in the same list is not that of the build.
+    run([&](rhi::CommandList& c) { build(c); c.query_compacted_size(blas); c.barrier(Use::accel_read, Use::accel_write); build(c); });
+    CHECK(errors(device().compacted_size(blas)).front().code == aether::ErrorCode::not_found);
+    // A refit moves boxes but adds none, so the size stays good.
+    run([&](rhi::CommandList& c) { build(c); c.query_compacted_size(blas); });
+    CHECK(ok(device().compacted_size(blas)) == size);
+    const Buffer other = random_triangles(2000, 1.0f, 7);
+    std::memcpy(mapped<std::byte>(triangles).data(), mapped<std::byte>(other).data(), 2000 * 36);
+    run([&](rhi::CommandList& c) { c.refit_blas(blas); c.barrier(Use::accel_write, Use::accel_read); c.query_compacted_size(blas); });
+    CHECK(ok(device().compacted_size(blas)) == size);
+}
+
 TEST_CASE("GPU timers include the building of structures") {
     constexpr std::uint32_t kTriangles = 100000, kInstances = 5000;
     const Buffer triangles = random_triangles(kTriangles, 0.05f), after = gpu_buffer(256);

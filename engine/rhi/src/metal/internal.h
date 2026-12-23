@@ -111,9 +111,9 @@ struct Accel {
     MTL4PrimitiveAccelerationStructureDescriptor* geometry;  // bottom level
     std::vector<std::shared_ptr<Buffer>> inputs;             // keeps geometry alive for refits
     std::uint64_t build_scratch = 0, refit_scratch = 0;
-    std::mutex compaction_mutex;
-    std::atomic<std::uint32_t> builds = 0;   // recorded; of a compaction target: those of its source when it was measured
-    std::shared_ptr<Buffer> compacted_size;  // of the last build; guarded by compaction_mutex
+    // Both guarded by DeviceState::submit_mutex, as only the order of submission says which build a size belongs to.
+    std::uint32_t builds = 0;                // submitted; of a compaction target: those of its source when it was measured
+    std::shared_ptr<Buffer> compacted_size;  // after the last of them; zero until the GPU has written it
     std::atomic<bool> built = false;  // a build was submitted
     std::uint64_t compact_capacity = 0;  // nonzero: only a compaction target of this size
     // Bottom-level structures the submitted top level points to; guarded by DeviceState::submit_mutex.
@@ -121,10 +121,6 @@ struct Accel {
     std::uint32_t instance_count = 0;
 
     const std::string& label() const { return top_level ? tlas.label : blas.label; }
-    std::shared_ptr<Buffer> set_compacted_size(std::shared_ptr<Buffer> buffer) {  // returns the previous one
-        const std::lock_guard lock(compaction_mutex);
-        return std::exchange(compacted_size, std::move(buffer));
-    }
 };
 
 struct Upscaler {
@@ -402,6 +398,14 @@ public:
         std::uint32_t count = 0;
     };
     std::vector<TlasBuild> tlas_builds;
+    struct SizeQuery {
+        std::shared_ptr<Accel> blas;
+        std::shared_ptr<Buffer> size;
+        std::uint32_t builds = 0;  // of this structure in this list, before the query
+    };
+    std::map<std::shared_ptr<Accel>, std::uint32_t> blas_builds;
+    std::vector<SizeQuery> size_queries;
+    std::vector<std::pair<std::shared_ptr<Accel>, std::shared_ptr<Accel>>> compactions;  // from, to
     std::set<std::shared_ptr<Accel>> built_here;
     std::set<std::shared_ptr<Accel>> built_before;  // must be built by lists submitted earlier
     std::vector<std::shared_ptr<void>> held;  // released when the list was dropped or has finished

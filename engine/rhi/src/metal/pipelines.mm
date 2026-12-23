@@ -402,36 +402,41 @@ Result<Owned<AccelHandle>> Device::create_tlas(const TlasDesc& desc) {
     }
 }
 
-Result<std::uint64_t> Device::compacted_size(AccelHandle handle) {
-    const auto accel = state_->accels.get(handle);
-    if (!accel || accel->top_level) return state_->failure("compacted size", Error{.code = ErrorCode::not_found, .message = "stale handle, or not a bottom-level structure"});
+namespace {
+struct Measured {
+    std::uint64_t size = 0;
+    std::uint32_t builds = 0;
+};
+Result<Measured> measured(DeviceState& device, const Accel* accel) {
+    if (accel == nullptr || accel->top_level) return device.failure("compacted size", Error{.code = ErrorCode::not_found, .message = "stale handle, or not a bottom-level structure"});
+    const std::lock_guard lock(device.submit_mutex);
     // Zeroed when the query is recorded, so nonzero means the GPU has written it.
-    std::shared_ptr<Buffer> buffer;
-    {
-        const std::lock_guard lock(accel->compaction_mutex);
-        buffer = accel->compacted_size;
-    }
-    const std::uint64_t size = buffer ? *static_cast<const volatile std::uint64_t*>(buffer->metal.contents) : 0;
+    const std::uint64_t size = accel->compacted_size ? *static_cast<const volatile std::uint64_t*>(accel->compacted_size->metal.contents) : 0;
     if (size == 0)
-        return fail(Error{.code = ErrorCode::not_found, .message = "no finished query_compacted_size for this structure", .retryable = buffer != nullptr});
-    return size;
+        return fail(Error{.code = ErrorCode::not_found, .message = "no finished query_compacted_size for this structure", .retryable = accel->compacted_size != nullptr});
+    return Measured{size, accel->builds};
+}
+}  // namespace
+
+Result<std::uint64_t> Device::compacted_size(AccelHandle handle) {
+    const auto size = measured(*state_, state_->accels.get(handle).get());
+    if (!size) return std::unexpected(size.error());
+    return size->size;
 }
 
 Result<Owned<AccelHandle>> Device::create_compacted_blas(AccelHandle handle) {
     @autoreleasepool {
         const auto source = state_->accels.get(handle);
-        if (!source) return state_->failure("create compacted BLAS", Error{.code = ErrorCode::not_found, .message = "stale handle"});
-        const std::uint32_t builds = source->builds;  // before the size, so that a build in between is noticed
-        const auto size = compacted_size(handle);
+        const auto size = measured(*state_, source.get());
         if (!size) return std::unexpected(size.error());
-        auto accel = state_->make_accel(*size, source->blas.label + " (compacted)");
+        auto accel = state_->make_accel(size->size, source->blas.label + " (compacted)");
         if (!accel) return state_->failure("create compacted BLAS", std::move(accel.error()));
         (*accel)->blas = source->blas;
         (*accel)->geometry = source->geometry;
-        (*accel)->builds = builds;
+        (*accel)->builds = size->builds;
         if (source->blas.allow_refit) (*accel)->inputs = source->inputs;
         (*accel)->refit_scratch = source->refit_scratch;
-        (*accel)->compact_capacity = *size;
+        (*accel)->compact_capacity = size->size;
         return Owned<AccelHandle>(state_, state_->accels.insert(std::move(*accel)));
     }
 }

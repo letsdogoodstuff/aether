@@ -54,6 +54,10 @@ A new project must look as good as Unreal does out of the box, with no tuning by
       in stills and motion. Unreal sessions need the user's agreement first.
 - [ ] A finished showcase scene built through MCP, delivered as images and a video under 20 seconds, with measured FPS.
 
+Target values, sources and the gap table: `docs/research/default-look.md`. Order: automatic exposure as the camera default,
+consistent sun and sky values and a default scene; ACES-based tone curve; bloom, then local exposure; height fog and aerial
+perspective; environment maps and clouds; vignette, motion blur, upscaling.
+
 Defaults are part of the engine and are tested: a stored image set fails the build when the default look changes unintentionally.
 
 ## Later stages

@@ -381,12 +381,29 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
             if (!accel->built)
                 add_error(errors, {.code = ErrorCode::conflict, .message = std::format("acceleration structure '{}' was never built", accel->label()),
                                    .path = commands.label, .hint = "build it in this command list or in one submitted earlier"});
+        for (const auto& [from, to] : commands.compactions)
+            if (from->builds != to->builds)
+                add_error(errors, {.code = ErrorCode::conflict, .message = std::format("BLAS '{}' was built again after the target of compact_blas was created for it", from->label()),
+                                   .path = commands.label, .hint = "query the size again and create a new target"});
         if (!errors.empty()) {
             lock.unlock();
             return state_->failure("submit", std::move(errors));
         }
         for (const auto& [texture, uses] : commands.texture_uses) uses.apply(texture->uses);
         for (const auto& accel : commands.built_here) accel->built = true;
+        // The GPU may still be writing the sizes that are replaced.
+        const auto replace_size = [&](detail::Accel& blas, std::shared_ptr<detail::Buffer> size) {
+            if (auto old = std::exchange(blas.compacted_size, std::move(size))) state_->retire(std::move(old));
+        };
+        for (const auto& [blas, count] : commands.blas_builds) {
+            blas->builds += count;
+            replace_size(*blas, nullptr);
+        }
+        for (auto& query : commands.size_queries) {
+            const auto built = commands.blas_builds.find(query.blas);
+            if (query.builds == (built == commands.blas_builds.end() ? 0 : built->second)) replace_size(*query.blas, std::move(query.size));
+            else state_->retire(std::move(query.size));  // the list built it again after the query
+        }
         for (auto& build : commands.tlas_builds) {
             // The GPU may still be tracing the old contents, so the old references leave through the retire queue.
             auto old = std::make_shared<std::vector<std::shared_ptr<detail::Accel>>>(std::move(build.tlas->references));

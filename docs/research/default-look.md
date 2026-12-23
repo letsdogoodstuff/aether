@@ -1,0 +1,210 @@
+# The default look: what a new project must match
+
+Date: 2026-12-22. Status: research input, not a design decision. Goal: docs/backlog.md, "Finish requirement: the default look".
+No Unreal session, no Unreal source. Nothing was built or rendered.
+
+**Labels.** **[S]** sourced from Epic's public documentation. **[S3]** sourced from a third party, so weaker.
+**[M]** read in, or computed from, Aether's code. **[E]** estimate. **NF** not found (do not fill from memory).
+Short keys such as [CV] are listed in section 7.
+
+## 0. What matters most
+
+1. **A new Aether scene is empty and black**, and a scene camera uses fixed EV100 12, not auto exposure [M].
+2. **Unreal's default exposure is brighter**: compensation is +1 stop [CV]; Aether's meter puts a grey card at 0.18 before the curve [M].
+3. **The tone curves differ.** Unreal: ACES-based with five stated parameters [TM]. Aether: its own power curve [M].
+4. **Aether has no bloom and no local exposure** [M]. Unreal turns both on [CV].
+5. **Indirect light and reflections.** Unreal: Lumen for both [CV]. Aether's default mode `fast` has no bounce light, and neither mode reflects the scene [M].
+
+## 1. Level templates
+
+| Item | Value | Source |
+|---|---|---|
+| "Basic" level | floor, sky, player spawn, ambient lighting | [S] [BASICS] |
+| "Basic" level actors | Directional Light, Sky Atmosphere, Sky Light, Exponential Height Fog, Volumetric Clouds | [S3] [ALGO] |
+| Same, plus | Player Start, Post Process Volume ("standard template") | [S3] [WOLD] |
+| "Open World" level | editable terrain, directional sun light, sky and atmosphere, volumetric clouds; World Partition on | [S] [OWL], [WP] |
+| Directional light intensity | 10 lux (an engine default said to be physically wrong; not confirmed by Epic) | [S3] [80LV] |
+| Sun angular diameter | 0.5357 degrees | [S] [PY-DL] |
+| Sun colour without temperature | white, D65 | [S] [PY-DL] |
+| Sun rotation (elevation, azimuth) | NF | |
+| Colour temperature value, and whether it is on | NF | |
+| Sky light intensity (a scale factor) | NF. "Real-time capture" is used when the template is recreated [S3] [WOLD]; template value NF | |
+| Height fog density, falloff, colour | NF | |
+| Cloud layer altitude and height | NF (property names only [PY-VC]) | |
+| Sky atmosphere | documented defaults "mimic an Earth-like atmosphere"; Rayleigh scale height 8 km | [S] [SKYATM] |
+| Floor size and material | NF | |
+
+The NF rows need a look at a new level in the installed editor (needs the owner's agreement).
+
+## 2. Post-processing
+
+| Setting | Unreal default | Source |
+|---|---|---|
+| Auto exposure | on, histogram method (64 bins) | [S] [CV], [AE] |
+| Meaning of the metered value | average scene luminance is treated as middle grey (18 %) | [S] [AE] |
+| Exposure compensation | +1 stop (project setting `AutoExposure.Bias`) | [S] [CV] |
+| Range units | EV100 ("extended luminance range" on) | [S] [CV] |
+| Min / max EV100 values | NF | |
+| Adaptation speed up / down (f-stops per second) | NF (property documented, no default) | [PY-EXP] |
+| Adaptation shape | linear, then exponential within 1.5 stops of the target | [S] [CV], [AE] |
+| Histogram low / high percent | NF. Suggested ranges 70-80 and 80-95 | [S] [AE] |
+| Metering mask | none stated | |
+| Black pixels in the histogram | weight 0 | [S] [CV] |
+| Local exposure | highlight and shadow contrast 0.8 each | [S] [CV] |
+| Tone mapper | filmic, "matches the industry standard set by ACES" | [S] [TM] |
+| Slope / toe / shoulder / black clip / white clip | 0.88 / 0.55 / 0.26 / 0 / 0.04 | [S] [TM] |
+| Blue correction, expand gamut values | NF | |
+| Bloom | on; quality 5; "standard" (sum of Gaussians) is the game method | [S] [CV], [BLOOM] |
+| Bloom intensity | **sources disagree**: 0.675 [S3] [OWL-L]; the API text reads "1 (default)" [S] [PY-PP] | |
+| Bloom threshold | -1, so every pixel blooms (meaning of -1 [S] [BLOOM]; as default [S3] [ALGO]) | |
+| Vignette intensity | 0.4 | [S3] [ALGO] |
+| Lens flare | off | [S] [CV] |
+| Chromatic aberration intensity | NF | |
+| Film grain | NF | |
+| Motion blur | on [S] [CV]; amount 0.5 [S3] [ALGO]; maximum length NF | |
+| Ambient occlusion (screen space) | on | [S] [CV] |
+| Colour grading and white balance values | neutral [S3] [ALGO]; method "White Balance" [S] [TM]; numbers NF | |
+| Output | SDR, sRGB / Rec. 709 transfer, HDR output off, 10-bit back buffer | [S] [CV] |
+
+## 3. Antialiasing, lighting methods, quality level
+
+| Setting | Unreal default | Source |
+|---|---|---|
+| Antialiasing | TSR; history at 200 % of output | [S] [CV] |
+| Screen percentage | `r.ScreenPercentage` 100, resolution quality 100; desktop mode 1, whose meaning the page does not give, so the internal resolution of a new desktop game is **not settled** | [S] [CV] |
+| Global illumination | Lumen | [S] [CV] |
+| Reflections | Lumen | [S] [CV] |
+| Shadows | Virtual Shadow Maps | [S] [CV], [VSM] |
+| Hardware ray tracing for Lumen | **disagreement**: engine variable off [S] [CV]; new projects said to enable support for it [S] [LUMEN-FR, search summary] | |
+| Scalability level | 3 = "Epic" for every group | [S] [CV] (`sg.*`) |
+| Texture anisotropy | 8 | [S] [CV] |
+
+## 4. Units and conventions
+
+| Convention | Value | Source |
+|---|---|---|
+| Directional light | lux (direct normal illuminance) | [S] [UNITS] |
+| Point, spot, rect | candela by default | [S] [UNITS], [CV] |
+| Sky light, emissive | cd/m2; emissive is luminance before lighting | [S] [UNITS] |
+| Manual exposure | 1 / 2^(EV100 + compensation); lens attenuation 0.78, so 1 cd/m2 is 1.0 at EV100 0 | [S] [AE], [CV] |
+| Sign of compensation | scales by 2^comp [S] [AE]. The same page's formula puts it in the denominator, which contradicts this | |
+| Aether exposure | 1 / (1.2 x 2^EV100) (`exposure_scale`, engine/render/src/view.cpp:45): 0.26 stops darker than Unreal at equal EV100 | [M] |
+| Specular | 0.5, about 4 % reflectance | [S] [PBR] |
+| Metallic | 0 | [S] [PBR] |
+| Default base colour, roughness, emissive scale of an unassigned material | NF | |
+
+## 5. Why people say Unreal looks good out of the box (opinion)
+
+All of this is **opinion**; none of it is a measurement.
+
+| Who | Claim |
+|---|---|
+| Engine blog (tool vendor) [S3] [ALGO] | The look comes mostly from defaults nobody changes: auto exposure, bloom on every pixel, vignette, motion blur, the default sky and fog, a neutral grade |
+| Godot rendering maintainer [S3] [GODOT] | With matched lights and meshes the results are nearly the same; the differences are post-processing and effects |
+| Another participant there [S3] [GODOT] | Godot had no tone mapping on where Unreal did, so shadow-to-highlight range differed |
+| Unity forum user [S3] [UNITY] | Unreal looks good "straight out of the box" because its post effects are enabled by default |
+| Lighting article [S3] [80LV] | Counterpoint: the default light values are not physical and need correcting by hand |
+
+No credible source was found that isolates the share due to Lumen or to sky and fog. High-quality assets are also
+often named; engine defaults cannot fix that, so the showcase scene needs good materials.
+
+## 6. Gap table
+
+`fast` is Aether's default mode (renderer.h:50) [M]. Weight is how much the gap changes a first impression [E].
+
+| Feature | Unreal default | Aether today [M] | Missing | Objective test | Weight [E] |
+|---|---|---|---|---|---|
+| Starting scene | lit level with sky and floor | none; no light gives a black image (commands_render.cpp:217, `no_light`) | a default scene | new project renders non-black; grey card value as below | high |
+| Exposure choice | auto | scene camera: fixed EV100 12 (components.h:36; `exposure`, commands_render.cpp:185; `find_camera`, viewer.cpp:256) | auto as camera default | same scene at 100,000 lux and 100 lux: card within +/- 3/255 | high |
+| Exposure target | grey x 2^1 | grey card to 0.18, display 134/255 (`read_ev100`, renderer.cpp:969; `filmic`) | +1 stop, or a recorded reason not to | 18 % card, default sun and sky: displayed value equals the editor's render +/- 5/255 | high |
+| Metering | scene luminance histogram | estimates incident light by dividing out albedo; drops darkest 10 % and brightest 5 % (display.slang:23) | a choice; Aether's keeps white rooms white, so matching differs by scene | white room and black room: compare EV100 and card value | medium |
+| Adaptation | separate up and down speeds (values NF) | one exponential rate, 2.5 per second (renderer.cpp:1183) | up/down speeds | step the light 4 stops, time to within 0.1 EV | low |
+| Tone curve | ACES-based, 0.88/0.55/0.26/0/0.04 | power 1.3 with shoulder; grey 0.18 to 0.24, 10 % channel mix (display.slang:41; image.cpp:51) | the published ACES-style curve | grey ramp -8 to +6 stops against reference points from editor renders | high |
+| Local exposure | 0.8 / 0.8 | none | local exposure | indoor view with window: interior card rises, exterior clips less; flat scene unchanged | high outdoors-from-indoors, else medium |
+| Bloom | on, all pixels | none | energy-conserving bloom | one bright pixel: sum of linear image unchanged +/- 1 % with bloom on; spread radius recorded | high at night, medium by day |
+| Vignette | 0.4 | none | vignette | white field: corner/centre ratio equals the editor's | low-medium |
+| Motion blur | on, 0.5 | none (motion vectors exist) | motion blur | object at set speed: streak length in pixels | low for stills, medium in video |
+| Lens flare | off | none | nothing | - | none |
+| Grading | neutral | none | not needed for parity | - | low |
+| Antialiasing | TSR | temporal pass for moving views, jittered average for captures (temporal.slang); no upscaling | upscaling; quality check | thin-line and moving-camera sequence against a supersampled reference | medium |
+| Output | sRGB, 10-bit buffer | sRGB 8-bit with dither (display.slang:58) | nothing visible | gradient has no steps longer than N pixels | low |
+| Diffuse GI | Lumen | `fast`: sky ambient dimmed by openness, no bounce (ambient.slang). `radiance`: traced diffuse GI (bounced.slang) | bounce light in the default experience | Cornell-style room against the reference path tracer | high indoors |
+| Reflections | Lumen | sky only; smooth surfaces reflect sky even indoors (bounced.slang comment) | scene reflections (engine/radiance/reflections exists, being worked on) | mirror sphere in a closed red room shows no blue | high |
+| Sun shadows | Virtual Shadow Maps | traced rays or maps, soft by sun size (direct_maps.slang) | nothing by design; check contact sharpness | penumbra width against distance x 0.0093 | low |
+| Sky | atmosphere + real-time sky light | physical atmosphere, sun alone creates it (render_scene.cpp:230) | nothing | tests/render/sky_reference.py already covers it | low |
+| Aerial perspective and height fog | fog in Basic level | none found in shaders | fog on surfaces | card at 10, 100, 1000 m moves toward sky colour | high outdoors |
+| Clouds | volumetric | none | clouds or a cloudy environment map | visual only; sky irradiance stays energy consistent | medium outdoors |
+| Environment map sky | supported | warns "not supported yet" (render_scene.cpp:210) | HDRI sky | white furnace with a constant map | medium |
+| Default light values | 10 lux sun [S3] | sun 10,000 lx (components.h:71), sky 5,000 cd/m2 (components.h:110). A uniform 5,000 cd/m2 sky alone gives about 15,700 lx, more than the sun [E] | consistent pair | sky to sun ratio on level ground 0.16-0.22 (atmosphere.slang comment, IES clear sky) | high |
+| Default material | specular 0.5 | base 0.8, roughness 0.5, metallic 0, f0 0.04 (components.h:53; brdf.slang) | base 0.8 is very bright for a floor | default surface under default light does not clip | medium |
+
+**Aether's curve today** [M, computed from the formula in display.slang, neutral colours, exposed linear input in stops
+around 0.18]. 8-bit display values: -4: 23, -3: 39, -2: 63, -1: 95, 0: 134, +1: 177, +2: 212, +3: 234, +4: 246, +6: 253.
+Unreal's values at these points are **NF**: the documentation gives parameters, not the formula. Use the Academy's
+published ACES output transform for the reference points instead (6.2, step 1); patches rendered in the editor could confirm them.
+Judge the curve and the +1 stop together: ACES shows middle grey darker than our curve does, and the extra stop brightens
+it again, so adding the stop to today's curve alone would overshoot [E, to be computed].
+
+## 6.1 Proposed Aether defaults (all [E] unless marked; tune against editor renders)
+
+| Item | Proposed |
+|---|---|
+| New scene | floor 100 x 100 m, sun, computed sky, one camera; no SkyLight entity (the sun creates the sky [M]) |
+| Sun | 100,000 lux overhead (top of the 32,000-100,000 lux range for direct sunlight [S3] [LUX]), elevation 45 degrees, azimuth 135 degrees from the camera's view, white, 0.0093 rad |
+| SkyLight component default | so that, with a computed sky, adding it changes nothing; do not keep a fixed 5,000 |
+| Camera exposure | automatic by default; manual EV100 only when asked. Fallback manual value 15 |
+| Compensation | +1 stop [S for Unreal's value], confirmed by the grey card test |
+| Metered range | EV100 -6 to 18, so night stays darker than day (today -10 to 24) |
+| Adaptation | 3 stops/s toward brighter scenes, 1 stop/s toward darker |
+| Tone curve | ACES-based with slope 0.88, toe 0.55, shoulder 0.26, black clip 0, white clip 0.04 [S] |
+| Local exposure | highlight 0.8, shadow 0.8, detail 1 [S] |
+| Bloom | on, no threshold, energy conserving; a fraction of about 0.05 of the light spread. Unreal's 0.675 is not this unit |
+| Vignette | 0.4 [S3] |
+| Motion blur | 0.5 (half the frame's motion), off in captures of still scenes |
+| Lens flare, chromatic aberration, grain | off |
+| Materials | keep metallic 0, f0 0.04, roughness 0.5; floor of the default scene base colour 0.18 |
+| Fog | light height fog with aerial perspective; density to be read from the editor |
+| Quality | `radiance` in the default scene once it holds 60 FPS; until then say which mode a picture uses |
+
+## 6.2 Ordered work list (order by visual weight per effort [E])
+
+1. Fix the target without an editor session (the owner's decision: work does not wait for one). Unreal documents its curve
+   as matching ACES, and the Academy publishes ACES itself, so reference points come from the published transforms. An
+   editor session, if the owner agrees to one later, only confirms the NF rows.
+2. Default scene, automatic exposure as the camera default, consistent sun and sky values.
+3. Tone curve and compensation; store reference images that fail the build when the look changes (backlog).
+   tests/render/look_test.cpp makes pictures without checks and is skipped by default [M].
+4. Bounce light in the default experience, then scene reflections.
+5. Bloom, then local exposure.
+6. Height fog and aerial perspective; then environment maps and clouds.
+7. Vignette, motion blur, upscaling and antialiasing quality.
+8. Side-by-side showcase stills and video.
+
+## 7. Sources
+
+E = https://dev.epicgames.com/documentation/en-us/unreal-engine
+
+- [CV] E/unreal-engine-console-variables-reference
+- [AE] E/auto-exposure-in-unreal-engine
+- [TM] E/color-grading-and-the-filmic-tonemapper-in-unreal-engine
+- [BLOOM] E/bloom-in-unreal-engine
+- [UNITS] E/using-physical-lighting-units-in-unreal-engine
+- [PBR] E/physically-based-materials-in-unreal-engine
+- [BASICS] E/understanding-the-basics-of-unreal-engine
+- [OWL] E/how-to-add-lighting-and-effects-to-a-scene
+- [WP] E/world-partition-in-unreal-engine
+- [SKYATM] E/sky-atmosphere-component-in-unreal-engine
+- [VSM] E/virtual-shadow-maps-in-unreal-engine
+- [LUMEN-FR] https://dev.epicgames.com/documentation/fr-fr/unreal-engine/lumen-global-illumination-and-reflections-in-unreal-engine
+- [PY-PP] E/python-api/class/PostProcessSettings; [PY-EXP] .../CameraExposureSettings; [PY-DL] .../DirectionalLightComponent; [PY-VC] .../VolumetricCloudComponent
+- [ALGO] https://store.algosyntax.com/blog/get-rid-of-the-unreal-look/
+- [WOLD] https://worldofleveldesign.com/categories/ue5/recreate-map-template-disable-auto-exposure.php
+- [80LV] https://80.lv/articles/breakdown-the-science-of-lighting
+- [OWL-L] https://knowledge.offworld.live/en/articles/6679861-post-process (search summary only)
+- [GODOT] https://github.com/godotengine/godot-proposals/discussions/14831 (Godot's tracker)
+- [UNITY] https://discussions.unity.com/threads/why-does-hdrp-enable-a-lot-of-crap-by-default-now-like-ambient-occlusion-and-motion-blur.857422/
+- [LUX] https://en.wikipedia.org/wiki/Lux
+
+[BASICS], [WP], [VSM] and [LUMEN-FR] were read only as search summaries; check them before relying on them.
+
+Line numbers were read while other work was in progress; use the function names if they have moved.
