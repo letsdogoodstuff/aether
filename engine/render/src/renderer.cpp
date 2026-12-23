@@ -14,6 +14,7 @@
 #include "aether/radiance/realtime.h"
 #include "blocks.h"
 #include "aether/asset_gpu/asset_gpu.h"
+#include "lens.h"
 #include "ray_scene.h"
 #include "shadow_views.h"
 #include "vec.h"
@@ -133,6 +134,7 @@ struct Renderer::Impl {
     std::uint32_t openness_turn = 0;   // of the last call
     std::uint32_t openness_calm = 0;   // frames since something moved
     Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, search, smooth, ambient, combine, measure, tone_map, inspect, temporal, present;
+    std::optional<Lens> lens;
     Owned<SamplerHandle> clamped, compare;
     Descriptor clamped_descriptor{}, compare_descriptor{};
 
@@ -287,6 +289,9 @@ struct Renderer::Impl {
         AETHER_CHECK(blocks::check<blocks::Display>(display));
         AETHER_CHECK(compute_pipeline(measure, display, "measure"));
         AETHER_CHECK(compute_pipeline(tone_map, display, "tone_map"));
+
+        AETHER_TRY(optics, Lens::create(device, shaders));
+        lens.emplace(std::move(optics));
 
         AETHER_TRY(inspector, load("inspect"));
         AETHER_CHECK(blocks::check<blocks::Inspect>(inspector));
@@ -751,6 +756,7 @@ struct Renderer::Impl {
         targets.grid = std::move(grid);
         AETHER_TRY(openness, make_target("openness", Format::rgba16_float, (width + kOpennessTile - 1) / kOpennessTile, (height + kOpennessTile - 1) / kOpennessTile, computed));
         targets.openness = std::move(openness);
+        AETHER_CHECK(lens->resize(width, height));
         targets.width = width;
         targets.height = height;
         return {};
@@ -956,8 +962,22 @@ struct Renderer::Impl {
         picture.to(list, Use::compute_read);
         targets.grid.to(list, Use::compute_write);
         dispatch(list, measure, blocks::Display{.size = {targets.width, targets.height}, .to_nits = 1 / exposure, .source = picture.read,
-                                              .albedo = targets.albedo.read, .depth = targets.depth.read, .target = targets.grid.write},
+                                              .albedo = targets.albedo.read, .depth = targets.depth.read, .target = targets.grid.write, .spread = picture.read, .clamped = clamped_descriptor},
                  kGridWidth / 8, kGridHeight / 4);
+    }
+
+    // From the finished light in `picture` to targets.display.
+    void record_display(CommandList& list, const Settings& settings, Target& picture, float exposure) {
+        picture.to(list, Use::compute_read);
+        const float bloom = lens->bloom_share(settings.bloom);
+        const Lens::Layer& glow = lens->bloom();
+        if (bloom > 0) lens->spread(list, picture.read);
+        const auto pass = list.pass("tone map");
+        targets.display.to(list, Use::compute_write);
+        dispatch(list, tone_map, blocks::Display{.size = {targets.width, targets.height}, .to_nits = 1 / exposure, .gain = 1, .curve = settings.tone_curve == ToneCurve::filmic ? 1u : 0u,
+                                                 .bloom = bloom, .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])},
+                                                 .source = picture.read, .albedo = targets.albedo.read, .depth = targets.depth.read, .target = targets.display.write,
+                                                 .spread = bloom > 0 ? glow.read : picture.read, .clamped = clamped_descriptor}, (targets.width + 7) / 8, (targets.height + 7) / 8);
     }
 
     // Copies a texture out and leaves it readable. The result is tightly packed.
@@ -1226,13 +1246,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         next.to(list, Use::compute_read);
     }
     record_measure(list, next, exposure);
-    {
-        const auto pass = list.pass("tone map");
-        targets.display.to(list, Use::compute_write);
-        dispatch(list, tone_map, blocks::Display{.size = {request.width, request.height}, .to_nits = 1 / exposure, .gain = 1,
-                                                 .curve = request.settings.tone_curve == ToneCurve::filmic ? 1u : 0u, .source = next.read, .albedo = targets.albedo.read,
-                                                 .depth = targets.depth.read, .target = targets.display.write}, gx, gy);
-    }
+    record_display(list, request.settings, next, exposure);
     if (back) {
         const auto pass = list.pass("window");
         targets.display.to(list, Use::fragment_read);
@@ -1417,13 +1431,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         }
         // A window would show every frame, so its cost counts in every frame.
         record_measure(list, targets.sum, frame.exposure);
-        {
-            const auto pass = list.pass("tone map");
-            targets.display.to(list, Use::compute_write);
-            dispatch(list, tone_map, blocks::Display{.size = {request.width, request.height}, .to_nits = 1 / frame.exposure, .gain = 1,
-                                                     .curve = request.settings.tone_curve == ToneCurve::filmic ? 1u : 0u, .source = targets.sum.read, .albedo = targets.albedo.read,
-                                                     .depth = targets.depth.read, .target = targets.display.write}, gx, gy);
-        }
+        record_display(list, request.settings, targets.sum, frame.exposure);
         if (index + 1 == request.frames) {
             AETHER_TRY(g, record_readback(list, targets.grid, kGridWidth, kGridHeight));
             grid = std::move(g);

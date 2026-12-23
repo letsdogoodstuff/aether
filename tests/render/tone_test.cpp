@@ -235,7 +235,7 @@ TEST_CASE("the shader shows what the CPU copy of the curve computes") {
     camera.ortho_height = kRows;
     const auto scene = s.extract();
     for (const auto curve : {render::ToneCurve::filmic, render::ToneCurve::linear}) {
-        const auto r = draw(scene, camera, {Buffer::final, Buffer::hdr}, [&](auto& q) { q.width = kColumns * 16; q.height = kRows * 16; q.ev100 = 10.0f; q.settings.tone_curve = curve; });
+        const auto r = draw(scene, camera, {Buffer::final, Buffer::hdr}, [&](auto& q) { q.width = kColumns * 16; q.height = kRows * 16; q.ev100 = 10.0f; q.settings.tone_curve = curve; q.settings.bloom = 0; });
         const auto expected = render::to_display(r.images[1], r.ev100, curve);
         double sum = 0;
         int most = 0;

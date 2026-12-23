@@ -55,6 +55,7 @@ struct Settings {
     float occlusion_radius = 1.0f;  // metres
     ToneCurve tone_curve = ToneCurve::filmic;
     float exposure_compensation = 0;  // stops, added to manual and automatic exposure
+    float bloom = 0.05f;              // the share of all light that spreads around where it comes from. 0: off
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 

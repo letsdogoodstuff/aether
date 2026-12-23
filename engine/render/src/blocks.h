@@ -171,11 +171,24 @@ struct Display {
     gpu::uint2 size{};
     float to_nits = 1, gain = 1;
     std::uint32_t curve = 0;
-    std::uint32_t pad0 = 0, pad1 = 0, pad2 = 0;
-    Descriptor source{}, albedo{}, depth{}, target{};
+    float bloom = 0;
+    gpu::float2 spread_texel{};
+    Descriptor source{}, albedo{}, depth{}, target{}, spread{}, clamped{};
     using Self = Display;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(size), F(to_nits), F(gain), F(curve), F(pad0), F(pad1), F(pad2), F(source), F(albedo), F(depth), F(target)});
+        return rhi::check_block(b, sizeof(Self), {F(size), F(to_nits), F(gain), F(curve), F(bloom), F(spread_texel), F(source), F(albedo), F(depth), F(target), F(spread), F(clamped)});
+    }
+};
+
+struct Bloom {
+    gpu::uint2 size{};
+    gpu::float2 texel{};
+    float own = 0;
+    std::uint32_t pad0 = 0, pad1 = 0, pad2 = 0;
+    Descriptor source{}, clamped{}, target{};
+    using Self = Bloom;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(size), F(texel), F(own), F(pad0), F(pad1), F(pad2), F(source), F(clamped), F(target)});
     }
 };
 

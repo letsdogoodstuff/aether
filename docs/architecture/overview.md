@@ -95,6 +95,9 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   brighter, as Unreal is by default. The stop is part of the curve, so `exposure_compensation` stays 0 and EV100 keeps its
   photographic meaning. A grey card (0.18) in the metered light is shown as 141 of 255.
   `tests/render/tone_reference.py` computes the reference and the fit; `engine/render/src/image.cpp` holds a copy for the CPU.
+- **Bloom** (`bloom`, 0.05; 0 is off) spreads that share of all light around where it comes from, over seven octaves of
+  distance at 1080p. There is no threshold and no clamp on bright pixels: the filters pass on the light they get, so the picture
+  is as bright as without, and what is small and bright moves smoothly. `shaders/bloom.slang`, `engine/render/src/lens.h`.
 - **Sun** 100,000 lux. `scene.new {"content":"default"}` makes a floor, a sun with its sky, and a camera.
 
 ## Live reload
