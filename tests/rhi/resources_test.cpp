@@ -285,7 +285,7 @@ TEST_CASE("memory is counted by category") {
 
 TEST_CASE("missing capabilities are errors, not crashes") {
     using C = rhi::Capability;
-    rhi::Device d = ok(rhi::Device::create({.disable = {C::ray_query, C::intersection_functions, C::mesh_shaders, C::compute_queue, C::temporal_upscaler}}));
+    rhi::Device d = ok(rhi::Device::create({.disable = {C::ray_query, C::intersection_functions, C::mesh_shaders, C::compute_queue, C::temporal_upscaler, C::bc_textures}}));
     CHECK(d.capabilities().empty());
     const auto missing = [](const aether::Errors& e, C c) { return e.front().code == ErrorCode::capability_missing && e.front().path == to_string(c); };
     CHECK(missing(errors(d.create_tlas({.max_instances = 1})), C::ray_query));
@@ -294,6 +294,8 @@ TEST_CASE("missing capabilities are errors, not crashes") {
     CHECK(missing(errors(d.create_graphics_pipeline(compile("mesh.slang"), {.mesh = "meshMain", .fragment = "fragmentMain", .colors = {{rhi::Format::rgba8_unorm}}})), C::mesh_shaders));
     CHECK(missing(errors(d.create_compute_pipeline(compile("sync.slang"), {.entry = "step", .intersection = {.function = "f"}})), C::intersection_functions));
     CHECK(missing(errors(d.begin_commands(rhi::QueueType::compute)), C::compute_queue));
+    CHECK(missing(errors(d.create_texture({.format = rhi::Format::bc7_unorm, .width = 4, .height = 4})), C::bc_textures));
+    CHECK(missing(errors(d.footprint({.format = rhi::Format::bc1_srgb, .width = 4, .height = 4})), C::bc_textures));
 }
 
 TEST_CASE("invalid descriptions are errors") {

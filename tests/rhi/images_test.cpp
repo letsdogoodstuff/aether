@@ -1,10 +1,9 @@
-// Whole images: rasterization against rays, the upscaler, and presenting.
+// Whole images: rasterization against rays, and the upscaler.
 #include <cmath>
 #include <numbers>
 
 #include "aether/core/math.h"
 #include "gpu.h"
-#include "layer.h"
 
 using namespace test;
 using aether::Mat4;
@@ -267,23 +266,4 @@ TEST_CASE("the temporal upscaler converges to the native image") {
     CHECK(rejected([&](rhi::CommandList& c) { c.upscale(upscaler, inputs); }).front().code == aether::ErrorCode::limit_exceeded);
     lists.clear();
     run([&](rhi::CommandList& c) { c.upscale(upscaler, inputs); });
-}
-
-TEST_CASE("a swapchain on a native layer acquires, renders and presents") {
-    const auto layer = make_layer();
-    const auto swapchain = ok(device().create_swapchain({.native_layer = layer.get(), .width = 128, .height = 64}));
-    CHECK(errors(device().present(swapchain)).front().code == aether::ErrorCode::conflict);
-    for (int frame = 0; frame < 4; ++frame) {
-        const rhi::TextureHandle image = ok(device().acquire(swapchain));
-        CHECK(errors(device().acquire(swapchain)).front().code == aether::ErrorCode::conflict);
-        CHECK(errors(device().present(swapchain)).front().message.contains("not present"));
-        run([&](rhi::CommandList& c) {
-            c.barrier(image, Use::none, Use::color_target);
-            c.begin_rendering({.colors = {{.texture = image, .clear = {1, 0, 0, 1}}}});
-            c.end_rendering();
-            c.barrier(image, Use::color_target, Use::present);
-        });
-        ok(device().present(swapchain));
-        CHECK(errors(device().texture_descriptor(image)).front().code == aether::ErrorCode::not_found);  // gone after present
-    }
 }

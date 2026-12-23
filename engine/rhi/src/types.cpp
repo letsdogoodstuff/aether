@@ -9,7 +9,7 @@ namespace {
 
 struct FormatInfo {
     std::string_view name;
-    std::uint32_t bytes;
+    std::uint32_t bytes;  // of a texel, or of a 4x4 block
 };
 constexpr std::array<FormatInfo, static_cast<std::size_t>(Format::count)> kFormats{{
     {"undefined", 0},
@@ -18,6 +18,8 @@ constexpr std::array<FormatInfo, static_cast<std::size_t>(Format::count)> kForma
     {"r16_float", 2}, {"rg16_float", 4}, {"rgba16_float", 8}, {"r32_float", 4}, {"rg32_float", 8}, {"rgba32_float", 16},
     {"r8_uint", 1}, {"r16_uint", 2}, {"r32_uint", 4}, {"rg32_uint", 8}, {"rgba32_uint", 16},
     {"d32_float", 4},
+    {"bc1_unorm", 8}, {"bc1_srgb", 8}, {"bc3_unorm", 16}, {"bc3_srgb", 16}, {"bc4_unorm", 8}, {"bc5_unorm", 16},
+    {"bc6h_ufloat", 16}, {"bc6h_float", 16}, {"bc7_unorm", 16}, {"bc7_srgb", 16},
 }};
 
 template <std::size_t N>
@@ -28,8 +30,8 @@ std::string_view pick(const std::array<std::string_view, N>& names, std::size_t 
 }  // namespace
 
 std::string_view to_string(Capability capability) {
-    static constexpr std::array<std::string_view, 5> names{"ray_query", "intersection_functions", "mesh_shaders",
-                                                           "compute_queue", "temporal_upscaler"};
+    static constexpr std::array<std::string_view, 6> names{"ray_query", "intersection_functions", "mesh_shaders",
+                                                           "compute_queue", "temporal_upscaler", "bc_textures"};
     return pick(names, static_cast<std::size_t>(capability));
 }
 
@@ -40,8 +42,15 @@ std::string_view to_string(Format format) {
 
 std::uint32_t bytes_per_pixel(Format format) {
     const auto i = static_cast<std::size_t>(format);
-    return i < kFormats.size() ? kFormats[i].bytes : 0;
+    return i < kFormats.size() && !is_block(format) ? kFormats[i].bytes : 0;
 }
+
+std::uint32_t row_bytes(Format format, std::uint32_t width) {
+    const auto i = static_cast<std::size_t>(format);
+    return i < kFormats.size() ? kFormats[i].bytes * (is_block(format) ? (width + 3) / 4 : width) : 0;
+}
+
+std::uint32_t row_count(Format format, std::uint32_t height) { return is_block(format) ? (height + 3) / 4 : height; }
 
 std::string_view to_string(MemoryCategory category) {
     static constexpr std::array<std::string_view, 8> names{
@@ -80,7 +89,7 @@ std::string to_string(Use use) {
 }
 
 std::uint32_t copy_row_pitch(Format format, std::uint32_t width) {
-    return (bytes_per_pixel(format) * width + kCopyRowAlignment - 1) / kCopyRowAlignment * kCopyRowAlignment;
+    return (row_bytes(format, width) + kCopyRowAlignment - 1) / kCopyRowAlignment * kCopyRowAlignment;
 }
 
 const ShaderEntryPoint* ShaderProgram::entry_point(std::string_view entry_name) const {

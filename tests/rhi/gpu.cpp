@@ -88,17 +88,17 @@ aether::Errors rejected(const std::function<void(rhi::CommandList&)>& record) {
 }
 
 std::vector<std::byte> read_texture(rhi::TextureHandle handle, const rhi::TextureDesc& desc, Use use, std::uint32_t mip, std::uint32_t slice) {
-    const std::uint32_t width = std::max(1u, desc.width >> mip), height = std::max(1u, desc.height >> mip);
-    const std::uint32_t pitch = rhi::copy_row_pitch(desc.format, width), row = width * rhi::bytes_per_pixel(desc.format);
-    const Buffer staging = readback(std::uint64_t{pitch} * height, "texture readback");
+    const std::uint32_t width = std::max(1u, desc.width >> mip), rows = rhi::row_count(desc.format, std::max(1u, desc.height >> mip));
+    const std::uint32_t pitch = rhi::copy_row_pitch(desc.format, width), row = rhi::row_bytes(desc.format, width);
+    const Buffer staging = readback(std::uint64_t{pitch} * rows, "texture readback");
     run([&](rhi::CommandList& c) {
         c.barrier(handle, use, Use::copy_read, mip, 1);
         c.copy_texture_to_buffer(handle, mip, slice, staging, 0);
         c.barrier(handle, Use::copy_read, use, mip, 1);
     });
     const auto from = mapped<std::byte>(staging);
-    std::vector<std::byte> out(std::size_t{row} * height);
-    for (std::size_t y = 0; y < height; ++y) std::memcpy(out.data() + y * row, from.data() + y * pitch, row);
+    std::vector<std::byte> out(std::size_t{row} * rows);
+    for (std::size_t y = 0; y < rows; ++y) std::memcpy(out.data() + y * row, from.data() + y * pitch, row);
     return out;
 }
 

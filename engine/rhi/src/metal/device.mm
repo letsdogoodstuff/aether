@@ -83,6 +83,7 @@ Result<void> DeviceState::init(const DeviceDesc& d) {
     offer(Capability::intersection_functions, metal.supportsRaytracing && metal.supportsFunctionPointers);
     offer(Capability::mesh_shaders, true);  // every Metal 4 GPU
     offer(Capability::compute_queue, true);
+    offer(Capability::bc_textures, metal.supportsBCTextureCompression);
     offer(Capability::temporal_upscaler, [MTLFXTemporalScalerDescriptor supportsMetal4FX:metal]);
 
     limits.max_buffer_size = metal.maxBufferLength;

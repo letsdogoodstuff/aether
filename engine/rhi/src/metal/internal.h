@@ -24,7 +24,14 @@ MTLCompareFunction to_metal(CompareOp op);
 NSString* ns(std::string_view text);
 MTLTextureDescriptor* to_metal(const TextureDesc& desc);
 MTLStages to_metal(Use use);
+struct Texture;
+std::shared_ptr<Texture> wrap(id<MTLTexture> metal, const TextureDesc& desc);
 MTL4InstanceAccelerationStructureDescriptor* instance_descriptor(const TlasDesc& desc, std::uint32_t count, MTLGPUAddress address);
+template <class H>
+Error stale(H handle, std::string_view kind) {
+    return {.code = ErrorCode::not_found,
+            .message = std::format("stale or invalid {} handle (index {}, generation {})", kind, handle.index, handle.generation)};
+}
 // Splits compiler output into one error per diagnostic, with "file:line:column" as path.
 Errors metal_errors(NSError* error, std::string_view what);
 
@@ -127,11 +134,21 @@ struct Upscaler {
     UpscalerDesc desc;
 };
 
+class Pacer;  // swapchain.mm
+struct PresentLog {
+    std::mutex mutex;
+    std::map<std::uint64_t, PresentTiming> done;
+};
 struct Swapchain {
+    ~Swapchain();
     CAMetalLayer* layer;
     SwapchainDesc desc;
+    std::unique_ptr<Pacer> pacer;  // with vsync
     id<CAMetalDrawable> drawable;
     TextureHandle image;
+    std::uint64_t frames = 0;
+    double created = 0, acquired = 0;
+    std::shared_ptr<PresentLog> log = std::make_shared<PresentLog>();
 };
 
 // A bump allocator over buffers that are reused once the GPU is done with the command list.
@@ -287,6 +304,7 @@ public:
     HandleTable<AccelHandle, Accel> accels;
     HandleTable<UpscalerHandle, Upscaler> upscalers;
     HandleTable<SwapchainHandle, Swapchain> swapchains;
+    std::set<const void*> layers;  // that have a swapchain; under submit_mutex
 };
 
 template <class T>
@@ -353,6 +371,11 @@ public:
     bool encoder_used = false;
     MTLStages barrier_from = 0, barrier_to = 0;  // recorded, not yet encoded
     bool barrier_alias = false;
+    // Metal's barriers do not chain: waiting for a stage without commands is waiting for nothing, though that stage itself
+    // was made to wait. So this keeps, for each of kStageGroups, what it waits for since its last command, and a barrier
+    // from it passes that on. At the start of a list this is everything, as nobody knows how the list before will end.
+    std::array<MTLStages, 5> owed{MTLStageAll, MTLStageAll, MTLStageAll, MTLStageAll, MTLStageAll};
+    void worked(MTLStages stages);  // after a command that surely runs in these stages
 
     std::vector<PassRecord> passes;
     std::vector<std::uint32_t> chunks;  // of the timestamp heap, one per kPassesPerChunk passes
@@ -370,11 +393,6 @@ public:
     Format target_depth = Format::undefined;
     bool target_depth_read_only = false;
     std::uint32_t target_width = 0, target_height = 0;
-    // Metal's barriers do not chain: waiting for a stage without commands is waiting for nothing, though that stage itself
-    // was made to wait. So this keeps, for each of kStageGroups, what it waits for since its last command, and a barrier
-    // from it passes that on. At the start of a list this is everything, as nobody knows how the list before will end.
-    std::array<MTLStages, 5> owed{MTLStageAll, MTLStageAll, MTLStageAll, MTLStageAll, MTLStageAll};
-    void worked(MTLStages stages);  // after a command that surely runs in these stages
 
     std::unordered_map<std::shared_ptr<Texture>, UseTracker> texture_uses;
     // Applied on submit.

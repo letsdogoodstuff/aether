@@ -798,9 +798,10 @@ void CommandList::upload_texture(TextureHandle to, std::uint32_t mip, std::uint3
         if (!texture) return;
         const auto r = region(s, *texture, mip, slice, command);
         if (!r || !s.use(texture, command, Use::copy_write, mip, 1)) return;
-        const std::uint64_t row = r->size.width * bytes_per_pixel(texture->desc.format);
-        if (data.size() != row * r->size.height)
-            return s.error(ErrorCode::invalid_value, command, std::format("mip {} of '{}' has {} bytes, got {}", mip, texture->desc.label, row * r->size.height, data.size()));
+        const std::uint64_t row = row_bytes(texture->desc.format, static_cast<std::uint32_t>(r->size.width));
+        const std::uint64_t size = row * row_count(texture->desc.format, static_cast<std::uint32_t>(r->size.height));
+        if (data.size() != size)
+            return s.error(ErrorCode::invalid_value, command, std::format("mip {} of '{}' has {} bytes, got {}", mip, texture->desc.label, size, data.size()));
         const BumpAllocator::Slice staging = s.upload(data.size(), command);
         if (!staging.buffer) return;
         std::memcpy(staging.data(), data.data(), data.size());
@@ -831,7 +832,7 @@ void CommandList::copy_texture_to_buffer(TextureHandle from, std::uint32_t mip, 
         const auto r = region(s, *texture, mip, slice, command);
         if (!r || !s.use(texture, command, Use::copy_read, mip, 1)) return;
         const std::uint32_t pitch = copy_row_pitch(texture->desc.format, static_cast<std::uint32_t>(r->size.width));
-        const auto buffer = s.buffer(to, command, offset, std::uint64_t{pitch} * r->size.height);
+        const auto buffer = s.buffer(to, command, offset, std::uint64_t{pitch} * row_count(texture->desc.format, static_cast<std::uint32_t>(r->size.height)));
         if (!buffer) return;
         if (offset % 512 != 0) return s.error(ErrorCode::invalid_value, command, "the buffer offset must be a multiple of 512");  // a D3D12 rule
         [s.compute(command, MTLStageBlit) copyFromTexture:texture->metal sourceSlice:r->slice sourceLevel:mip sourceOrigin:r->origin sourceSize:r->size toBuffer:buffer->metal

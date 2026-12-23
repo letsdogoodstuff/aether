@@ -44,6 +44,7 @@ enum class Capability : std::uint8_t {
     mesh_shaders,
     compute_queue,
     temporal_upscaler,
+    bc_textures,  // the bc* formats
     count,
 };
 std::string_view to_string(Capability capability);
@@ -60,11 +61,19 @@ enum class Format : std::uint8_t {
     r16_float, rg16_float, rgba16_float, r32_float, rg32_float, rgba32_float,
     r8_uint, r16_uint, r32_uint, rg32_uint, rgba32_uint,
     d32_float,
+    // Blocks of 4x4 texels; need Capability::bc_textures. Sampled only, and the largest mip is a multiple of 4 each way (a
+    // D3D12 rule). bc1 has 1-bit alpha, bc3 has 8-bit alpha, bc4 is R, bc5 is RG, bc6h is RGB half float.
+    bc1_unorm, bc1_srgb, bc3_unorm, bc3_srgb, bc4_unorm, bc5_unorm, bc6h_ufloat, bc6h_float, bc7_unorm, bc7_srgb,
     count,
 };
 std::string_view to_string(Format format);
-std::uint32_t bytes_per_pixel(Format format);
+std::uint32_t bytes_per_pixel(Format format);  // 0 for block formats
 inline bool is_depth(Format format) { return format == Format::d32_float; }
+inline bool is_block(Format format) { return format >= Format::bc1_unorm && format <= Format::bc7_srgb; }
+// Memory layout of a mip for all formats: `row_count` rows of `row_bytes`, where a row is one of blocks for block
+// formats. Mips smaller than a block still take a whole one.
+std::uint32_t row_bytes(Format format, std::uint32_t width);
+std::uint32_t row_count(Format format, std::uint32_t height);
 
 // Reported by Device::memory(). Give resources the category of the system that owns them.
 enum class MemoryCategory : std::uint8_t {
@@ -306,7 +315,7 @@ struct MemoryReport {
     const MemoryUse& operator[](MemoryCategory c) const { return categories[static_cast<std::size_t>(c)]; }
 };
 
-// Row pitch for copies between buffers and textures: rows are aligned to 256 bytes (a D3D12 rule).
+// Row pitch for copies from textures to buffers: row_bytes() aligned to 256 (a D3D12 rule).
 constexpr std::uint32_t kCopyRowAlignment = 256;
 std::uint32_t copy_row_pitch(Format format, std::uint32_t width);
 

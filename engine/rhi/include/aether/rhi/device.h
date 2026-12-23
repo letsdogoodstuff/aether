@@ -111,10 +111,21 @@ struct DeviceDesc {
     std::string label = "aether";
 };
 struct SwapchainDesc {
-    void* native_layer = nullptr;  // a CAMetalLayer*
+    void* native_layer = nullptr;  // a CAMetalLayer*, which can have only one swapchain at a time
+    // SDR: bgra8_srgb, bgra8_unorm or rgb10a2_unorm, which show sRGB, or rgba16_float, which is linear with 1 as white.
+    // HDR: rgba16_float, linear with 1 as SDR white and more above it, or rgb10a2_unorm, which holds HDR10 (PQ, BT.2020).
     Format format = Format::bgra8_srgb;
-    std::uint32_t width = 0, height = 0;
+    std::uint32_t width = 0, height = 0;  // in pixels
+    // On: acquire() waits for the display, so frames start at even intervals. Off: as fast as possible, may tear.
     bool vsync = true;
+    bool hdr = false;
+    std::uint32_t max_fps = 0;  // with vsync; 0 is the display's own rate. The display rounds it to a rate it can keep.
+};
+// What became of a presented image. Times are in seconds since the swapchain was created.
+struct PresentTiming {
+    std::uint64_t frame = 0;  // what present() returned
+    double acquired = 0;
+    std::optional<double> shown;  // empty if it was dropped, and always on displays that do not tell (virtual ones)
 };
 
 // Records commands for one queue. Not thread-safe; use one list per thread. Recording never fails at the call: errors
@@ -182,10 +193,10 @@ public:
                      std::uint64_t size);
     void fill_buffer(BufferHandle buffer, std::uint64_t offset, std::uint64_t size, std::uint8_t value);
     void update_buffer(BufferHandle to, std::uint64_t offset, std::span<const std::byte> data);  // copied now
-    // Whole mip of one layer or depth slice; tightly packed rows.
+    // Whole mip of one layer or depth slice; row_count() rows of row_bytes(), tightly packed.
     void upload_texture(TextureHandle to, std::uint32_t mip, std::uint32_t slice, std::span<const std::byte> data);
     void copy_texture(TextureHandle from, TextureHandle to);  // same size and format, all mips and layers
-    // Whole mip of one layer or depth slice; rows are copy_row_pitch() apart.
+    // Whole mip of one layer or depth slice; row_count() rows, copy_row_pitch() apart.
     void copy_texture_to_buffer(TextureHandle from, std::uint32_t mip, std::uint32_t slice, BufferHandle to,
                                 std::uint64_t offset);
 
@@ -261,10 +272,17 @@ public:
     // Passes of a finished submission, in begin order. Kept for the last 64 submissions of each queue.
     Result<std::vector<PassTiming>> timings(Submission submission);
 
+    // Swapchains are to be created, configured and used on the thread that runs the window's events.
     Result<Owned<SwapchainHandle>> create_swapchain(const SwapchainDesc& desc);
-    // The next back buffer: attachment usage, starts in Use::none, must reach Use::present. Valid until present.
+    // Changes anything but the layer, for instance when the window was resized. Not while an image waits for present.
+    Result<void> configure_swapchain(SwapchainHandle swapchain, const SwapchainDesc& desc);
+    // The next back buffer: attachment usage, starts in Use::none, must reach Use::present. Valid until present. An image
+    // that no submitted list has used, because the frame failed, is returned again. If the window is hidden, or the GPU
+    // is far behind, this fails after a tenth of a second with a retryable error, the only one: skip the frame.
     Result<TextureHandle> acquire(SwapchainHandle swapchain);
-    Result<void> present(SwapchainHandle swapchain);
+    Result<std::uint64_t> present(SwapchainHandle swapchain);  // returns the number of the frame, from 1
+    // Presents whose outcome became known since the last call, in order; at most the latest 256.
+    Result<std::vector<PresentTiming>> present_timings(SwapchainHandle swapchain);
 
 private:
     explicit Device(std::shared_ptr<detail::DeviceState> state);

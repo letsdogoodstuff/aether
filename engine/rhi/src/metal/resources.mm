@@ -34,6 +34,16 @@ MTLPixelFormat to_metal(Format format) {
         case Format::rg32_uint: return MTLPixelFormatRG32Uint;
         case Format::rgba32_uint: return MTLPixelFormatRGBA32Uint;
         case Format::d32_float: return MTLPixelFormatDepth32Float;
+        case Format::bc1_unorm: return MTLPixelFormatBC1_RGBA;
+        case Format::bc1_srgb: return MTLPixelFormatBC1_RGBA_sRGB;
+        case Format::bc3_unorm: return MTLPixelFormatBC3_RGBA;
+        case Format::bc3_srgb: return MTLPixelFormatBC3_RGBA_sRGB;
+        case Format::bc4_unorm: return MTLPixelFormatBC4_RUnorm;
+        case Format::bc5_unorm: return MTLPixelFormatBC5_RGUnorm;
+        case Format::bc6h_ufloat: return MTLPixelFormatBC6H_RGBUfloat;
+        case Format::bc6h_float: return MTLPixelFormatBC6H_RGBFloat;
+        case Format::bc7_unorm: return MTLPixelFormatBC7_RGBAUnorm;
+        case Format::bc7_srgb: return MTLPixelFormatBC7_RGBAUnorm_sRGB;
         case Format::undefined:
         case Format::count: break;
     }
@@ -114,13 +124,16 @@ void BumpAllocator::recycle() {
     blocks_ = std::move(keep);
 }
 
-namespace {
-
-template <class H>
-Error stale(H handle, std::string_view kind) {
-    return {.code = ErrorCode::not_found,
-            .message = std::format("stale or invalid {} handle (index {}, generation {})", kind, handle.index, handle.generation)};
+std::shared_ptr<Texture> wrap(id<MTLTexture> metal, const TextureDesc& desc) {
+    auto texture = std::make_shared<Texture>();
+    metal.label = ns(desc.label);
+    texture->metal = metal;
+    texture->desc = desc;
+    texture->uses.assign(desc.mips, Use::none);
+    return texture;
 }
+
+namespace {
 
 template <class H, class T>
 void drop(DeviceState& device, HandleTable<H, T>& table, H handle) {
@@ -132,12 +145,12 @@ void drop(DeviceState& device, HandleTable<H, T>& table, H handle) {
     device.collect();
 }
 
-Result<void> check(const TextureDesc& d, const Limits& limits) {
+Result<void> check(const TextureDesc& d, const DeviceState& device) {
     const auto bad = [&](std::string_view path, std::string message) {
         return fail(Error{.code = ErrorCode::invalid_value, .message = std::format("texture '{}': {}", d.label, message), .path = std::string(path)});
     };
     if (to_metal(d.format) == MTLPixelFormatInvalid) return bad("format", "no format");
-    const std::uint32_t max = d.kind == TextureKind::d3 ? 2048 : limits.max_texture_size_2d;
+    const std::uint32_t max = d.kind == TextureKind::d3 ? 2048 : device.limits.max_texture_size_2d;
     if (d.width == 0 || d.height == 0 || d.depth_or_layers == 0 || d.width > max || d.height > max || d.depth_or_layers > 2048)
         return bad("width", std::format("size {}x{}x{} is outside 1 to {}", d.width, d.height, d.depth_or_layers, max));
     if (d.kind == TextureKind::d2 && d.depth_or_layers != 1) return bad("depth_or_layers", "a 2D texture has one layer");
@@ -145,19 +158,15 @@ Result<void> check(const TextureDesc& d, const Limits& limits) {
     const std::uint32_t largest = std::max({d.width, d.height, d.kind == TextureKind::d3 ? d.depth_or_layers : 1u});
     if (d.mips == 0 || d.mips > static_cast<std::uint32_t>(std::bit_width(largest))) return bad("mips", std::format("{} mips do not fit", d.mips));
     if (static_cast<unsigned>(d.usage) == 0) return bad("usage", "no usage");
+    if (is_block(d.format)) {
+        if (auto ok = device.need(Capability::bc_textures, std::format("texture '{}' in {}", d.label, to_string(d.format))); !ok) return ok;
+        if (d.usage != TextureUsage::sampled) return bad("usage", std::format("{} can only be sampled", to_string(d.format)));
+        if (d.width % 4 != 0 || d.height % 4 != 0) return bad("width", std::format("size {}x{} is not a multiple of the 4x4 blocks of {}", d.width, d.height, to_string(d.format)));
+    }
     if (has(d.usage, TextureUsage::storage_atomic) && d.format != Format::r32_uint) return bad("usage", "atomics need r32_uint");
     if (has(d.usage, TextureUsage::storage) && (is_depth(d.format) || d.format == Format::rgba8_srgb || d.format == Format::bgra8_srgb))
         return bad("usage", std::format("{} cannot be a storage texture", to_string(d.format)));
     return {};
-}
-
-std::shared_ptr<Texture> wrap(id<MTLTexture> metal, const TextureDesc& desc) {
-    auto texture = std::make_shared<Texture>();
-    metal.label = ns(desc.label);
-    texture->metal = metal;
-    texture->desc = desc;
-    texture->uses.assign(desc.mips, Use::none);
-    return texture;
 }
 
 template <class T>
@@ -183,14 +192,6 @@ void destroy(DeviceState& d, AccelHandle h) { drop(d, d.accels, h); }
 void destroy(DeviceState& d, SamplerHandle h) { drop(d, d.samplers, h); }
 void destroy(DeviceState& d, PipelineHandle h) { drop(d, d.pipelines, h); }
 void destroy(DeviceState& d, UpscalerHandle h) { drop(d, d.upscalers, h); }
-void destroy(DeviceState& d, SwapchainHandle h) {
-    if (const auto swapchain = d.swapchains.get(h)) {
-        if (swapchain->image) destroy(d, swapchain->image);
-        const std::lock_guard lock(d.submit_mutex);
-        [d.queues[0].metal removeResidencySet:swapchain->layer.residencySet];
-    }
-    drop(d, d.swapchains, h);
-}
 
 }  // namespace detail
 
@@ -237,7 +238,7 @@ Result<Owned<HeapHandle>> Device::create_heap(const HeapDesc& desc) {
 
 Result<Footprint> Device::footprint(const TextureDesc& desc) {
     @autoreleasepool {
-        if (auto ok = check(desc, state_->limits); !ok) return state_->failure("footprint", std::move(ok.error()));
+        if (auto ok = check(desc, *state_); !ok) return state_->failure("footprint", std::move(ok.error()));
         const MTLSizeAndAlign size = [state_->metal heapTextureSizeAndAlignWithDescriptor:to_metal(desc)];
         return Footprint{size.size, size.align};
     }
@@ -245,7 +246,7 @@ Result<Footprint> Device::footprint(const TextureDesc& desc) {
 
 Result<Owned<TextureHandle>> Device::create_texture(const TextureDesc& desc) {
     @autoreleasepool {
-        if (auto ok = check(desc, state_->limits); !ok) return state_->failure("create texture", std::move(ok.error()));
+        if (auto ok = check(desc, *state_); !ok) return state_->failure("create texture", std::move(ok.error()));
         const id<MTLTexture> metal = [state_->metal newTextureWithDescriptor:to_metal(desc)];
         if (metal == nil)
             return state_->failure("create texture", Error{.code = ErrorCode::limit_exceeded, .message = std::format("out of memory for texture '{}'", desc.label)});
@@ -386,68 +387,6 @@ Result<Owned<UpscalerHandle>> Device::create_upscaler(const UpscalerDesc& desc) 
                 .message = std::format("no scaler for {}x{} {} to {}x{} {}", desc.input_width, desc.input_height, to_string(desc.color),
                                        desc.output_width, desc.output_height, to_string(desc.output))});
         return Owned<UpscalerHandle>(state_, state_->upscalers.insert(std::move(upscaler)));
-    }
-}
-
-Result<Owned<SwapchainHandle>> Device::create_swapchain(const SwapchainDesc& desc) {
-    @autoreleasepool {
-        if (desc.native_layer == nullptr || desc.width == 0 || desc.height == 0)
-            return state_->failure("create swapchain", Error{.code = ErrorCode::invalid_value, .message = "needs a CAMetalLayer and a size"});
-        const id layer = (__bridge id)desc.native_layer;
-        if (![layer isKindOfClass:[CAMetalLayer class]])
-            return state_->failure("create swapchain", Error{.code = ErrorCode::invalid_value, .message = "native_layer is not a CAMetalLayer", .path = "native_layer"});
-        if (desc.format != Format::bgra8_srgb && desc.format != Format::bgra8_unorm && desc.format != Format::rgb10a2_unorm && desc.format != Format::rgba16_float)
-            return state_->failure("create swapchain", Error{.code = ErrorCode::invalid_value, .message = std::format("a layer cannot show {}", to_string(desc.format)), .path = "format"});
-        auto swapchain = std::make_shared<Swapchain>();
-        swapchain->layer = layer;
-        swapchain->desc = desc;
-        swapchain->layer.device = state_->metal;
-        swapchain->layer.pixelFormat = to_metal(desc.format);
-        swapchain->layer.drawableSize = CGSizeMake(desc.width, desc.height);
-        swapchain->layer.displaySyncEnabled = desc.vsync;
-        const std::lock_guard lock(state_->submit_mutex);
-        [state_->queues[0].metal addResidencySet:swapchain->layer.residencySet];
-        return Owned<SwapchainHandle>(state_, state_->swapchains.insert(std::move(swapchain)));
-    }
-}
-
-Result<TextureHandle> Device::acquire(SwapchainHandle handle) {
-    @autoreleasepool {
-        const auto swapchain = state_->swapchains.get(handle);
-        if (!swapchain) return state_->failure("acquire", stale(handle, "swapchain"));
-        if (swapchain->image) return state_->failure("acquire", Error{.code = ErrorCode::conflict, .message = "the last image was not presented"});
-        swapchain->drawable = [swapchain->layer nextDrawable];
-        if (swapchain->drawable == nil)
-            return state_->failure("acquire", Error{.code = ErrorCode::timeout, .message = "no back buffer became free", .retryable = true});
-        {
-            const std::lock_guard lock(state_->submit_mutex);
-            [state_->queues[0].metal waitForDrawable:swapchain->drawable];
-        }
-        const id<MTLTexture> metal = swapchain->drawable.texture;
-        auto texture = wrap(metal, {.format = swapchain->desc.format, .width = static_cast<std::uint32_t>(metal.width),
-                                    .height = static_cast<std::uint32_t>(metal.height), .usage = TextureUsage::attachment, .label = "back buffer"});
-        swapchain->image = state_->textures.insert(std::move(texture));
-        return swapchain->image;
-    }
-}
-
-Result<void> Device::present(SwapchainHandle handle) {
-    @autoreleasepool {
-        const auto swapchain = state_->swapchains.get(handle);
-        if (!swapchain) return state_->failure("present", stale(handle, "swapchain"));
-        const auto texture = state_->textures.get(swapchain->image);
-        if (!texture) return state_->failure("present", Error{.code = ErrorCode::conflict, .message = "no image was acquired"});
-        {
-            const std::lock_guard lock(state_->submit_mutex);
-            if (texture->uses[0] != Use::present)
-                return state_->failure("present", Error{.code = ErrorCode::conflict,
-                                                        .message = std::format("the back buffer is in use {}, not present", to_string(texture->uses[0]))});
-            [state_->queues[0].metal signalDrawable:swapchain->drawable];
-        }
-        [swapchain->drawable present];
-        destroy(*state_, std::exchange(swapchain->image, {}));
-        swapchain->drawable = nil;
-        return {};
     }
 }
 

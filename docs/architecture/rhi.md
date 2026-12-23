@@ -40,7 +40,30 @@ would be another source list behind the same headers.
   so lists may be recorded in parallel and in any order.
 - `activate` starts using a placed texture over memory that others used. Its contents are undefined.
 - Queues: graphics and compute. `submit(list, waits)` orders across them.
-- Swapchain: `acquire` returns a texture in `Use::none`; bring it to `Use::present` before `present`.
+- A barrier also passes on what its first stage was made to wait for, as in D3D12, even if nothing ran in that stage. Metal
+  does not do that by itself, so each list tracks it. At the start of a list the earlier ones are unknown, and the first barrier
+  from a stage waits for all of them. This cost nothing measurable in fast mode and about 0.1 of 12.7 ms in radiance mode.
+
+## Swapchain
+
+- `acquire` returns a texture in `Use::none`; bring it to `Use::present` before `present`. Resize with `configure_swapchain`.
+- With `vsync`, a `CAMetalDisplayLink` [M1] on a thread of its own offers one image per refresh, and `acquire` waits for it. It
+  follows the window to other displays and stops while the window is hidden. `acquire` then fails with a retryable error. After
+  eight images that nobody took the link is paused, so a program that draws nothing is not woken.
+- Measured in a 640x360 window at 100 Hz, from `acquire` to the display: 30 ms, against 39 ms with `nextDrawable` and three
+  images. With two images `nextDrawable` took 29 ms, but fell to half the rate when a frame took 4 ms of CPU and most of a
+  refresh of GPU time. `preferredFrameLatency` 1 or 2 made no difference in a window, as Apple's documentation warns [M2].
+- `present_timings` says when each image was shown, from `presentedTime`. A dropped image has none, and a virtual display
+  (seen with a streaming one) never reports it.
+- `hdr` needs `rgba16_float` (linear, 1 is SDR white) or `rgb10a2_unorm` (HDR10). The layer's settings are tested, but no
+  display here can show more than SDR white, so what HDR looks like is unvalidated.
+
+## Block formats
+
+BC1, BC3, BC4, BC5, BC6H and BC7 need `Capability::bc_textures`. They are for sampling only, and the size of the first mip must be
+a multiple of 4, as D3D12 demands without an optional feature [13]; smaller mips may end inside a block. `row_bytes` and
+`row_count` count in blocks, for copies and buffers alike. The tests compare 23,904 texels per format with a CPU decoder: BC6H and
+BC7 match exactly, the others within 2.0 to 2.6 of 255, which is inside the tolerance of Direct3D [14].
 
 ## Lifetime and memory
 
@@ -108,9 +131,8 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
   asynchronous ones. The system has 32 timestamp heaps in total, so a device shares one: 64 lists of up to 32 passes; a pass
   beyond that has `measured = false`. Heaps are never freed under shader validation, which crashes otherwise.
 - MetalFX reads memory out of bounds with 48 uses in flight (none at 40), so more than 8 is an error.
-- No BC or ASTC formats, multisampling, sparse resources, GPU-supplied draw counts or fragment-stage intersection functions.
+- No ASTC formats, multisampling, sparse resources, GPU-supplied draw counts or fragment-stage intersection functions.
 - The shader cache is never trimmed. The backend holds one global lock per submit.
-- The swapchain was tested on a layer that is on no screen; pacing and resizing were not.
 
 ## Mapping to D3D12 (unvalidated)
 
@@ -130,6 +152,8 @@ From Microsoft's documentation, read 2026-12-22. Nothing was run. The last list 
   render target, depth-stencil and resolve layouts [8].
 - **Ray tracing.** An inline ray runs no other shader. The `_alpha` helpers would become a `RayQuery` loop that commits
   non-opaque candidates itself [9].
+- **Swapchain.** A flip-model swapchain with a frame latency waitable object [15] takes the place of the display link,
+  `ResizeBuffers` that of `configure_swapchain`, `SetColorSpace1` that of `hdr`, and `GetFrameStatistics` that of `present_timings`.
 - **Upscaling.** MetalFX would be another upscaler behind the same capability.
 - **Limits already enforced:** copies with rows aligned to 256 bytes at offsets aligned to 512, 65535 groups per dimension [10],
   2^22 mesh groups in total [11], 24-bit instance ids and 3x4 row-major transforms [12].
@@ -146,3 +170,8 @@ From Microsoft's documentation, read 2026-12-22. Nothing was run. The last list 
 [10]: https://learn.microsoft.com/en-us/windows/win32/direct3d12/constants
 [11]: https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html
 [12]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_raytracing_instance_desc
+[13]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_d3d12_options8
+[14]: https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm (19.5.2, 3.2.3.7)
+[15]: https://learn.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains
+[M1]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink
+[M2]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink/preferredframelatency

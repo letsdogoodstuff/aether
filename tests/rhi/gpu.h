@@ -52,7 +52,7 @@ rhi::Submission submit(const std::function<void(rhi::CommandList&)>& record, rhi
 void run(const std::function<void(rhi::CommandList&)>& record);
 // Records and submits something wrong; returns what submit reports.
 aether::Errors rejected(const std::function<void(rhi::CommandList&)>& record);
-// Tightly packed texels of one mip and slice of a texture that is in `use`, which it keeps.
+// Tightly packed texels or blocks of one mip and slice of a texture that is in `use`, which it keeps.
 std::vector<std::byte> read_texture(rhi::TextureHandle texture, const rhi::TextureDesc& desc, Use use, std::uint32_t mip = 0, std::uint32_t slice = 0);
 template <class T>
 std::vector<T> read_texture_as(rhi::TextureHandle texture, const rhi::TextureDesc& desc, Use use, std::uint32_t mip = 0, std::uint32_t slice = 0) {
