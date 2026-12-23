@@ -150,7 +150,7 @@ it again, so adding the stop to today's curve alone would overshoot [E, to be co
 | Item | Proposed |
 |---|---|
 | New scene | floor 100 x 100 m, sun, computed sky, one camera; no SkyLight entity (the sun creates the sky [M]) |
-| Sun | 100,000 lux overhead (top of the 32,000-100,000 lux range for direct sunlight [S3] [LUX]), elevation 45 degrees, azimuth 135 degrees from the camera's view, white, 0.0093 rad |
+| Sun | 100,000 lux overhead (top of the 32,000-100,000 lux range for direct sunlight [S3] [LUX]), elevation 35 degrees, 100 degrees to the left of the camera's view (so that things have a lit and a shaded side and their shadows show; chosen from six pictures), white, 0.0093 rad |
 | SkyLight component default | so that, with a computed sky, adding it changes nothing; do not keep a fixed 5,000 |
 | Camera exposure | automatic by default; manual EV100 only when asked. Fallback manual value 15 |
 | Compensation | +1 stop [S for Unreal's value], confirmed by the grey card test |
@@ -207,7 +207,8 @@ the grey was a real error, since corrected (shaders/atmosphere.slang). Do not ch
 **What the display does to it** [M, default scene, fast, 1280 x 720, luminance on the screen before the correction]: the sky 5 degrees up is
 1.95 times as bright as at 20 degrees. The tone curve alone makes that 2.19, with local exposure and bloom it is 1.89.
 
-**Why it still looks plain.** A camera with the sun behind it sees the darkest part of the sky, and a sky without clouds has no detail.
+**Why it still looks plain.** A sky without clouds has no detail. And a tinted sun tints the sky: the village's #fff1de took 27 % of its blue
+and made it grey, although the air reddens sunlight by itself. Suns are white; `scene.validate` gives a hint about others.
 
 ## 7. Sources
 

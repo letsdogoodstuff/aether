@@ -780,7 +780,8 @@ Result<void> may_replace(const Call& call) {
 Result<void> furnish(World& world) {
     struct Part { std::string_view name, component, fields, transform; };
     static constexpr std::array<Part, 3> kParts{{
-        {"sun", "DirectionalLight", "{}", R"({"rotation":{"deg":[-45,-45,0]}})"},
+        // To the left of the view and a little behind it: things have a lit and a shaded side, and their shadows can be seen.
+        {"sun", "DirectionalLight", "{}", R"({"rotation":{"deg":[-35,-80,0]}})"},
         {"floor", "MeshRenderer", R"({"mesh":"asset:plane"})", R"({"scale":[1000,1,1000]})"},
         {"camera", "Camera", R"({"active":true})", R"({"position":[0,1.7,6],"rotation":{"deg":[-8,0,0]}})"},
     }};
@@ -945,6 +946,15 @@ Result<Reply> scene_validate(Call& call) {
     if (world.size() && !cameras) reply.warnings.emplace_back("the scene has no camera");
     if (active > 1) reply.warnings.emplace_back("more than one camera is marked active");
     reply.result.set("valid", true).set("entities", world.size()).set("lights", lights).set("cameras", cameras);
+    // May be meant, so it is no warning.
+    const ComponentType sun = ComponentType::directional_light, sky = ComponentType::sky_light;
+    const bool given_sky = std::ranges::any_of(world.query({&sky, 1}), [&](EntityId id) { return world.get<scene::SkyLight>(id)->nits > 0; });
+    if (!given_sky && std::ranges::any_of(world.query({&sun, 1}), [&](EntityId id) {
+            const Vec3 c = world.get<scene::DirectionalLight>(id)->color;
+            return std::max({c.x, c.y, c.z}) > 1.25f * std::min({c.x, c.y, c.z});
+        }))
+        reply.result.set("hints", Json::make_array().push("a DirectionalLight has a tint, which colours the computed sky too; the air already "
+                                                          "reddens sunlight, so white is right for a sun"));
     return reply;
 }
 
@@ -1018,7 +1028,8 @@ void register_scene_commands(Registry& registry) {
                   .doc = "Check a scene file, or the current world, and warn about missing lights or cameras.",
                   .args = object({{"path", string("File to check; default: the current world")}}),
                   .result = object({{"valid", boolean("")}, {"entities", integer("")}, {"lights", integer("")},
-                                    {"cameras", integer("")}, {"errors", array(map(""), "")}}),
+                                    {"cameras", integer("")}, {"errors", array(map(""), "")},
+                                    {"hints", array(string(""), "What may be meant, but often is not")}}),
                   .handler = &scene_validate});
 }
 

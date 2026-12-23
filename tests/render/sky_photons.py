@@ -1,13 +1,19 @@
 """The sky by counting: photons followed backwards from the eye through the air of shaders/atmosphere.slang, with every order of
 scattering, the exact phase functions and the ground. No approximation but noise, printed with the values. It shares nothing
 with the shader or with sky_reference.py except the coefficients. Prints the table that sky_test.cpp holds the engine against,
-in nits for a sun of 100 klx on the ground when it is overhead. Run by hand, about five minutes:
+in nits for a sun of 100 klx on the ground when it is overhead.
 
-    uv run --with numpy tests/render/sky_photons.py
+It uses the memory that the GPU uses too, and slows down whatever is being measured there. So run it by hand under
+tools/heavy.sh, in one process, and in pieces that do not keep others waiting: each argument is a direction, given as the
+elevation of the sun, the elevation of the view and its azimuth from the sun. Without arguments it makes the whole table.
+
+    tools/heavy.sh uv run --with numpy tests/render/sky_photons.py 10,2,90 10,5,90
 """
 import math
-from concurrent.futures import ProcessPoolExecutor
+import os
+import sys
 
+for library in ("OPENBLAS", "VECLIB", "OMP"): os.environ.setdefault(library + ("_MAXIMUM_THREADS" if library == "VECLIB" else "_NUM_THREADS"), "1")
 import numpy as np
 
 GROUND, TOP, EYE = 6360.0, 6460.0, 0.1  # km
@@ -17,7 +23,7 @@ HAZE = tuple(0.07 / 1.2 * x for x in (0.821, 1.010, 1.330))
 HAZE_ALBEDO, G = 0.92, 0.76
 SUNS = (10, 20, 45, 70)
 VIEWS = ((2, 90), (5, 90), (10, 90), (20, 90), (45, 90), (90, 90), (2, 180), (5, 180), (10, 180), (45, 180), (10, 30))  # elevation, azimuth from the sun
-PHOTONS, ORDERS, NOISE = 10000, 12, 0.012  # in a batch; batches follow until their mean is this sure, or 60 of them
+PHOTONS, ORDERS, NOISE = 1000, 12, 0.012  # in a batch, small enough for the cache; batches follow until their mean is this sure, or 600 of them
 
 
 def direction(elevation, azimuth):
@@ -108,21 +114,21 @@ def sky(view, sun, c, random):
 
 def one(job):
     elevation, view, c = job
-    random = np.random.default_rng((elevation, *view, c))
+    random = np.random.default_rng([int(10 * x) + 900 for x in (elevation, *view)] + [c])
     values = []
-    while len(values) < 8 or len(values) < 60 and np.std(values) / math.sqrt(len(values) - 1) > NOISE * np.mean(values):
+    while len(values) < 80 or len(values) < 600 and np.std(values) / math.sqrt(len(values) - 1) > NOISE * np.mean(values):
         values.append(sky(direction(*view), direction(elevation, 0), c, random))
     overhead = passes(np.array([[0, GROUND + EYE, 0]]), np.array([[0, 1.0, 0]]), np.array([TOP - GROUND - EYE]), c, 400)[0]
     return 1e5 * np.mean(values) / overhead, np.std(values) / math.sqrt(len(values) - 1) / np.mean(values)
 
 
-def nits(places):  # [(sun's elevation, (elevation, azimuth))] -> [(red, green, blue)], largest noise
-    with ProcessPoolExecutor(4) as pool: got = list(pool.map(one, [(sun, view, c) for sun, view in places for c in range(3)], chunksize=3))
-    return [tuple(got[3 * i + c][0] for c in range(3)) for i in range(len(places))], max(n for _, n in got)
+def nits(sun, view):  # (red, green, blue), noise
+    got = [one((sun, view, c)) for c in range(3)]
+    return [v for v, _ in got], max(n for _, n in got)
 
 
 if __name__ == "__main__":
-    places = [(sun, view) for sun in SUNS for view in VIEWS]
-    values, noise = nits(places)
-    for (sun, (elevation, azimuth)), v in zip(places, values): print(f"    {{{sun}, {elevation}, {azimuth}, {{{v[0]:.0f}, {v[1]:.0f}, {v[2]:.0f}}}}},")
-    print(f"noise at most {100 * noise:.1f} %")
+    given = [tuple(map(float, a.split(","))) for a in sys.argv[1:]]
+    for sun, elevation, azimuth in given or [(sun, *view) for sun in SUNS for view in VIEWS]:
+        (r, g, b), noise = nits(sun, (elevation, azimuth))
+        print(f"    {{{sun:g}, {elevation:g}, {azimuth:g}, {{{r:.0f}, {g:.0f}, {b:.0f}}}}},  // noise {100 * noise:.1f} %", flush=True)

@@ -454,6 +454,7 @@ TEST_CASE("a new scene is empty, or has a floor, a sun and a camera as they come
     CHECK(!at(call("status"), "result.scene.dirty").as_bool().value());
     const Json valid = call("scene.validate");
     CHECK((valid.find("warnings") == nullptr || valid.find("warnings")->as_array()->empty()));
+    CHECK(at(valid, "result").find("hints") == nullptr);
     for (const char* path : {"/sun", "/floor", "/camera"}) {
         const auto id = engine.authored().find_path(path);
         REQUIRE(id);
@@ -461,7 +462,13 @@ TEST_CASE("a new scene is empty, or has a floor, a sun and a camera as they come
     }
     CHECK(*engine.authored().get<scene::DirectionalLight>(*engine.authored().find_path("/sun")) == scene::DirectionalLight{});
     CHECK_FALSE(engine.authored().get<scene::Camera>(*engine.authored().find_path("/camera"))->manual_exposure);
-    REQUIRE_OK(call("scene.new"));
+    // A tinted sun tints the sky that it makes, but not one of a given brightness.
+    REQUIRE_OK(call("entity.patch", R"({"entity":"/sun","patch":{"DirectionalLight":{"color":{"srgb":"#fff1de"}}}})"));
+    CHECK(str(call("scene.validate"), "result.hints.0").find("tint") != std::string::npos);
+    CHECK((call("scene.validate").find("warnings") == nullptr || call("scene.validate").find("warnings")->as_array()->empty()));
+    REQUIRE_OK(call("entity.create", R"({"path":"/sky","set":{"SkyLight":{"nits":100}}})"));
+    CHECK(at(call("scene.validate"), "result").find("hints") == nullptr);
+    REQUIRE_OK(call("scene.new", R"({"discard":true})"));
     CHECK(engine.authored().size() == 0);
     CHECK(str(call("scene.new", R"({"content":"other"})"), "error.path") == "content");
 }
