@@ -353,7 +353,7 @@ TEST_CASE("problems are those of the models asked for") {
     g.add("images", image);
     g.add("samplers", json(R"({"wrapS":33071})"));
     g.add("textures", json(R"({"source":0,"sampler":0})"));
-    g.add("materials", json(R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}})"));
+    g.add("materials", json(R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":1}}})"));  // the second UV set is not uploaded
     test::add_grid(g, test::grid(2), 0);
     const AssetHandle odd = f.import("a.glb", g.glb()), plain = f.import("b.glb", model_file(4, 10));
     auto gpu = ok(asset_gpu::AssetGpu::create(f.device, {}));

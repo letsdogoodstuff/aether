@@ -35,7 +35,7 @@ MCP by the lead, and size, startup and idle use are recorded. Deliver images and
 - [x] Sun and lamp shadows, sky, ambient occlusion, HDR, exposure, tone mapping, temporal antialiasing
 - [x] glTF and texture import, asset registry
 - [x] A saved scene finds its models by itself after a restart, and says which are missing
-- [ ] Import settings other than the defaults survive a restart (`<file>.import` beside the source)
+- [x] Import settings other than the defaults survive a restart (`<file>.import` beside the source)
 - [ ] File watching, shader hot reload
 - [ ] Fast indirect light: sky visibility is in; walls that come into view are blotchy at first; no light from emissive surfaces
       (idea, to be measured after the gate: a small share of the Radiance caches in fast mode)
@@ -53,6 +53,7 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
   - [x] the live picture averages the transition in after a change of light, material or sky, and keeps a remainder
   - [ ] the light itself takes 14 to 58 frames to follow a switch; goal 15 (not caused by the overflow above)
   - [ ] light leaks through walls of 4 cm into single cells: "no light gets through thin walls" now and then exceeds its limit
+        (0.11 % at a limit of 0.1 % in one of two runs, 2026-12-23)
   - [ ] foliage splits cells down to 6 cm at any distance and fills the table; refused cells are not reported
   - [ ] lamps fall off differently in the cache than in direct light, so their bounce is too dark
   - [ ] tests with limits on both sides: sealed room, lamp with a range, light switch on the live picture
@@ -60,10 +61,24 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
 - [ ] Shadow rays of lamps only where the lamp shows
 - [ ] `resolution_scale`: 1 by default, never changed by the engine itself. MetalFX in motion, own accumulation at rest; the gate
       reports native and upscaled separately
+  - [ ] open: drawn at half size with reflections, a still view stays 1.003 to 1.009 RMS (of 255) away from the native picture; the
+        limit is 1 and stays (night room, 480x270). Most of it is a metal box that is too dark; cause not proven
 - [ ] After those: with 16 or more emitters false alarms make the cells noisier; dim emissive textures change colour; one changing light makes all cells noisy; changed materials and geometry are not passed on; emission
       above 65,408 nits is cut off; objects moving towards the camera lose their history; small bright emitters are blotchy
 - [ ] Gate table measured before and after these fixes; each timing marked as quiet or disturbed by other memory traffic
-- [ ] Optional, does not block the gate: Lumen reference capture (ask the user first)
+- [ ] Side by side with Unreal 5.8 on this Mac (agreed by the user on 2026-12-23, for one session): same geometry, materials, lights
+      and cameras; rows 4 and 7 of the gate table, stills by day, in the evening and at night, a camera path, speed and memory.
+      No number counts before the calibration of the light values passes
+- [ ] Two captures of the same view differ by noise that shows at night (44 % of the pixels by more than 3 of 255 in one process):
+      less than 5 %, measured between captures with different random numbers
+- [ ] First after the open candidate: lamps at night without blotches on ground and walls and without bright specks in windows. Beside
+      Lumen this is the most visible weakness (village at night, 2026-12-23: Unreal's ground is smooth, ours is cloudy)
+- [ ] Exposure at night that does not wash out what is near the lamps
+- [ ] A sky that changes (sun in motion, later clouds) makes the renderer wait every frame for a copy on the CPU that the rays read;
+      found by reading, to be measured. The rays must read the sky on the GPU
+- [ ] The fast reaction to a changed light has one rest period for all lights: a sun that turns all the time, or a lamp that flickers,
+      hides the switch of another lamp. One per light, with a test for both
+- [ ] The time shown for the GPU leaves out what is prepared before the picture (the sky drawn anew): show it, and count it in benchmarks
 
 Accepted against the fixed table in `radiance.md`.
 
@@ -80,13 +95,17 @@ consistent sun and sky values and a default scene; ACES-based tone curve; bloom,
 perspective; environment maps and clouds; vignette, motion blur, upscaling. Done up to local exposure, and the default scene.
 
 Defaults are part of the engine and are tested: `render.default_look` holds nine stored pictures against new ones. Missing: the
-village at night in radiance mode. Two of them store known faults, see the header of `default_look_test.cpp`.
+village at night in radiance mode. One of them stores a known fault, see the header of `default_look_test.cpp`.
 
 - [ ] Sky with the sun between 0 and 10 degrees: at most 15 % error against the photon simulation (now 28 to 53 % at 2 degrees)
+- [ ] A new project beside Unreal's (pictures of 2026-12-23): theirs has clouds and a tiled floor, ours looks bare. First a tiled
+      floor in `scene.new` (own design, 1 m tiles, no shimmer far away), then clouds as the first item after the gate
 - [ ] After the Stage 3 gate, in this order: a thin high cloud layer, environment maps, a spike for volumetric clouds that stops above
       1 ms (`default-look.md`, 6.4); an own upscaler that keeps thin lines, as the path for systems without MetalFX
 
 ## Later stages
 4 full Radiance: reflections in motion, denoising, invalidation,
-optimization, upscaling. 5 Jolt, ozz, Luau, audio, navigation, multi-agent
+optimization, upscaling; many lamps: the cost of their shadows grows with their number (64 at night: about 90 ms, disturbed
+measurement), so a fixed number of shadow rays per pixel spent on the lamps that matter (reservoir sampling, as published in
+ReSTIR, 2020) and lamps found through a clustered grid. 5 Jolt, ozz, Luau, audio, navigation, multi-agent
 conflicts. 6 Preview, Player packaging, village demo. 7 DX12, WebGPU, Vulkan. Detailed when the previous stage closes.

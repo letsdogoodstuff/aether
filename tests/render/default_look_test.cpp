@@ -6,8 +6,7 @@
 // because the glass of its lamps gives eleven times the light of the lamps themselves and rays find it by chance. It comes in,
 // with the same limits as the others, once Material.emissive_lights and the sampling of small emitters are there.
 //
-// Two stored pictures show known faults, not the look that is wanted; store them anew when these are mended:
-// - window_room_fast: blotches on the walls and the floor.
+// One stored picture shows a known fault, not the look that is wanted; store it anew when that is mended:
 // - emissive_room_fast: black but for its lamps, because glowing surfaces give no light in fast mode yet.
 #include <algorithm>
 #include <chrono>
