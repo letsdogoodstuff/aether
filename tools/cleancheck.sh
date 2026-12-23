@@ -42,7 +42,7 @@ report() {  # name, log
 }
 gpu_presets=(); for p in "$@"; do case "$p" in asan|tsan) ;; *) gpu_presets+=("$p");; esac; done
 # These check how long something takes, so nothing else may use the GPU meanwhile. The others compare results.
-timed='^(rhi\.(sync|raytracing|images|window|chain)|window\.|render\.(live|bridge)|shader\.|reference\.transport)'
+timed='^(rhi\.(sync|raytracing|images|window|chain)|window\.|render\.(live|bridge)|shader\.|reference\.submission)'
 rm -f "$logs"/cpu_*.txt "$logs"/gpu_*.txt "$logs"/timed_*.txt  # nothing old can pass for a result of this run
 # Waiting for the lock takes longest, so every step queues at once and waits side by side; each still runs alone.
 kind=${GPU:-all}; [ ${#gpu_presets[@]} -gt 0 ] || kind=none

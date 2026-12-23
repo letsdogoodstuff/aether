@@ -271,7 +271,9 @@ Result<Reply> window_record(Call& call) {
                     switches.push_back(std::move(changed_to));
                 }
                 out.set("settings_changes", Json(std::move(switches)));
-                warnings.push_back(warning("settings_changed", "the render settings changed during the recording: `mode`, `internal_size` and `settings` are those of the start, and the rates are of all of it"));
+                // The text was made from the settings of the start, and reads like the whole recording's.
+                out.set("indirect_light", std::format("At the start only: the settings changed after {:.1f} s (see settings_changes). {}", rec.switches.front().time, indirect_light(rec.settings)));
+                warnings.push_back(warning("settings_changed", "the render settings changed during the recording: `mode`, `internal_size`, `settings` and `indirect_light` are those of the start, and the rates are of all of it"));
             }
             out.set("scene_revision", Json(Json::Object{{"first", rec.first_revision}, {"last", rec.last_revision}})).set("view", view_json);
             out.set("ev100", Json(Json::Object{{"first", rec.first_ev100}, {"last", rec.last_ev100}})).set("gpu", rec.gpu);

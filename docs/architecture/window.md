@@ -104,14 +104,31 @@ back, the title says so with the rate that would be possible, `window.status` ha
 warning, and `needed_ms`: median, p95, p99 and longest. `possible_fps` comes from the time a picture needed, so held back it is
 rather too low.
 
-| 10 s each, 1920x1080 drawn and shown, 100 Hz, village | Rate, 1% low | For 1, 2, 3 refreshes | Needed: median, p99, longest | Begun to shown |
+The village in radiance mode, camera turning about its middle, 1920x1080 drawn and shown, release, Mac mini M4, 27GL850 at
+100 Hz, code of 4ac05fa, 2026-12-23. Three recordings of 10 s each way, in turns. A virtual display for streaming was attached;
+its server used no measurable CPU time, so nobody is taken to have been watching.
+
+| Three recordings | even pace off | even pace on |
+|---|---|---|
+| Pictures a second | 64.1, 64.9, 65.1 | 49.9, 49.8, 49.9 |
+| 1% low, pictures a second | 37.5, 40.0, 49.9 | 30.7, 26.6, 33.3 |
+| Pictures that stayed two refreshes (the most common) | 54.6, 53.2, 53.6% | 96.6, 97.4, 95.6% |
+| Start of a picture to the display, median and 95% | 58.7 and 59 ms | 49.9 and 50 ms |
+| GPU time of a picture, median | 15.2 ms | 15.4 to 15.6 ms |
+
+All of the table is measured. That the frame of latency was added with even pace on is inferred from the 50 ms (30 ms without it).
+The trade at 100 Hz: an even picture is 50 a second, since 15.5 ms do not fit into 10 and only just into 20. Without the pace 64 a
+second come, about half of them for one refresh and half for two, and 9 ms later. At 60 Hz the same GPU time would fit into one
+refresh of 16.7 ms (arithmetic, not measured; the longest pictures, about 20 ms, would not).
+
+Fast mode in the same scene, from an earlier revision:
+
+| 10 s each, 1920x1080, 100 Hz, village | Rate, 1% low | For 1, 2, 3 refreshes | Needed: median, p99, longest | Begun to shown |
 |---|---|---|---|---|
-| radiance, even pace off | 75.5, 49.9 fps | 511, 245, 0 | 12.9, 16.8, 17.0 ms | 48.8 ms |
-| radiance, even pace on | 50.0, 33.3 fps | 10, 480, 10 | 13.3, 21.1, 24.4 ms | 29.9 ms |
 | fast, even pace off | 99.6, 74.8 fps | 994, 3, 0 | 9.7, 13.3, 14.3 ms | 30.0 ms |
 | fast, even pace on: it fits, so nothing is held back | 99.3, 59.9 fps | 988, 6, 0 | 9.7, 13.4, 14.0 ms | 30.0 ms |
 
-About 2 to 3% of the pictures held back still come one refresh late, and the next one makes up for it. The cause is other programs'
+About 2 to 4% of the pictures held back still come one refresh late, and the next one makes up for it. The cause is other programs'
 work on the GPU: a system trace of 341 pictures shows a terminal window that redraws itself, for up to 6.8 ms each time, during 55
 of the 57 that took more than 2.5 ms longer, and during 56 of the 284 others.
 

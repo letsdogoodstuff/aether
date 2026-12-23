@@ -107,8 +107,15 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
         the limit of 1 holds without an exception (night room, 480x270). It is close. Causes of what is left: rays shared between
         neighbours (metal box too dark), and the choice between
         shadow rays and the GI's cells, which depends on the size of a drawn pixel (floor below it)
-- [ ] Window: with even pace off and work of more than a refresh, pictures queue up: start to display 58.9 ms against 50.0 ms with
-      the even pace (`window.md`, Pace). Whoever turns the pace off to answer sooner gets the opposite.
+- [ ] Window: with even pace off and work of more than a refresh, pictures wait in a queue: in the village 59 ms from start to display
+      at 64 pictures a second (50 ms with the even pace). Estimate, not tried: one picture fewer in the queue leaves about 43 ms, at
+      64 a second if the CPU's 1.7 ms still overlap the GPU's 15.2 ms, else about 59 a second.
+- [ ] Window, full screen: variable refresh rate would show the village's 64 pictures a second evenly. macOS reports none for the
+      27GL850 now (shortest and longest refresh both 10.005 ms, 2026-12-23; nothing was changed). Apple asks for a Mac and display
+      that support it, the option on in the display's settings and the app in full screen; it is there where
+      `NSScreen.minimumRefreshInterval` differs from `maximumRefreshInterval`
+      (https://developer.apple.com/videos/play/wwdc2021/10147/). That talk paces with `presentAfterMinimumDuration`, which ends a
+      program that uses `CAMetalDisplayLink`: what takes its place is open.
 - [ ] After those: with 16 or more emitters false alarms make the cells noisier; dim emissive textures change colour; one changing light
       makes all cells noisy; changed materials and geometry are not passed on; emission above 65,408 nits is cut off;
       objects moving towards the camera lose their history; small bright emitters are blotchy
@@ -127,9 +134,8 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
       measured at 15.3 ms, not tested in full yet
 - [ ] The fast reaction to a changed light has one rest period for all lights: a sun that turns all the time, or a lamp that flickers,
       hides the switch of another lamp. One per light, with a test for both
-- [ ] `window.window` fails in debug: a picture must be finished on the GPU two refreshes after it was begun, but the pacing looks only at
-      the longer of the CPU's and the GPU's time. Where both together come near 20 ms at 100 Hz, pictures stay for one and three
-      refreshes in turn; in release 5 to 8 % of them do. A fix is written and being tested. The test stays as strict as it is
+- [x] `window.window` failed in debug, and in release 5 to 8 % of the pictures stayed for one and three refreshes in turn: the pacing
+      now adds a frame of latency when pictures are done about when they are due (4ac05fa, `window.md`)
 - [ ] The time shown for the GPU leaves out what is prepared before the picture (the sky drawn anew): show it, and count it in benchmarks
 
 Accepted against the fixed table in `radiance.md`.

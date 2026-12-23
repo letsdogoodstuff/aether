@@ -124,9 +124,27 @@ TEST_CASE("a model whose textures never become final ends in the warning after t
     // Its full textures can now never be made.
     std::filesystem::remove(dir.path / "late.glb");
 
+    // Those of the big one can, and are waited for here, however long that takes, so that the limit below need not
+    // cover it.
+    const auto encoding = [&](const std::string& ref) {
+        const Json found = call("assets.search");
+        for (const Json& asset : *found.find("result")->find("assets")->as_array())
+            if (*asset.find("ref")->as_string() == ref) return asset.find("encoding")->as_bool().value_or(false);
+        FAIL("no asset " << ref);
+        return false;
+    };
+    const auto patience = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    while (encoding("big.glb")) {
+        REQUIRE(std::chrono::steady_clock::now() < patience);
+        engine.advance(std::chrono::steady_clock::now());
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
     const auto start = std::chrono::steady_clock::now();
-    const Json taken = call("capture", shot(R"(,"wait_limit_s":20)"));
-    CHECK(std::chrono::steady_clock::now() - start >= std::chrono::seconds(20));
+    const Json taken = call("capture", shot(R"(,"wait_limit_s":3)"));
+    CHECK(std::chrono::steady_clock::now() - start >= std::chrono::seconds(3));
+    // It was the limit given that ended the wait, not the 30 s that apply without one.
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
     CHECK(incomplete(taken) == std::vector<std::string>{"late.glb"});
     CHECK(number(call("assets.search"), "previews") == 1);
 

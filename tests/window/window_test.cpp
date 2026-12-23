@@ -230,7 +230,7 @@ double number(const Json& j, std::string_view path) {
 }  // namespace
 
 TEST_CASE("the system's events arrive translated and in order") {
-    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .focus = false}));
+    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .display = fastest_display(), .focus = false}));
     rest(0.3);
     (void)w->poll();
     CHECK(w->visible());
@@ -274,7 +274,7 @@ TEST_CASE("the system's events arrive translated and in order") {
 
 // SDL builds its virtual gamepads only with HIDAPI, which is left out, so this starts at SDL's own events.
 TEST_CASE("a gamepad's events are translated") {
-    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .focus = false}));
+    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .display = fastest_display(), .focus = false}));
     (void)w->poll();
     SDL_Event e{};
     e.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
@@ -303,7 +303,7 @@ TEST_CASE("a gamepad's events are translated") {
 }
 
 TEST_CASE("waiting costs nothing and ends at once when woken") {
-    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .focus = false}));
+    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .display = fastest_display(), .focus = false}));
     rest(0.3);
     (void)w->wait(0.5);
     const double cpu = cpu_seconds(), start = Window::now();
@@ -531,6 +531,8 @@ TEST_CASE("M and a gamepad's upper button switch the render mode, for every clie
             CHECK(at(r, "mode") == Json("fast"));
             CHECK(at(r, "settings_changes.0.settings.mode") == Json("radiance"));
             CHECK(number(r, "settings_changes.0.seconds") < 1);
+            REQUIRE(at(r, "indirect_light").as_string());
+            CHECK(at(r, "indirect_light").as_string()->starts_with("At the start only"));
             CHECK(number(r, "measured.needed_ms.max") > 0);
         } catch (...) {
             server->stop();
@@ -576,7 +578,8 @@ TEST_CASE("pictures that do not fit the display are held back, unless that is sw
         int lights = 0;
         // A figure of many refreshes is from a picture that waited for a pipeline to be built, not from the lights.
         while (lights < 120 && (status_ms < refresh * 1.4 || status_ms > refresh * 20)) {
-            for (int i = 0; i < 6; ++i, ++lights)
+            // The first step is large: fewer than 30 lights are nowhere near on the M4, which needs 48.
+            for (const int upto = lights == 0 ? 30 : lights + 6; lights < upto; ++lights)
                 show.done("entity.create", R"({"path":"/lamp)" + std::to_string(lights) + R"(","set":{"PointLight":{"lumens":2000},"Transform":{"position":[)" + std::to_string(lights % 8 - 4) + "," + std::to_string(lights / 8 - 3) + ",3]}}}");
             rest(1.2);
             status_ms = number(show.done("window.status"), "pacing.needed_ms");
