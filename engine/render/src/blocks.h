@@ -96,15 +96,28 @@ struct Occlusion {
     }
 };
 
+struct Openness {
+    radiance::RtSceneView scene{};
+    gpu::Frame frame{};
+    Descriptor depth{}, normal{}, cells{}, target{};
+    gpu::uint2 tiles{};
+    std::uint32_t turn = 0, limit = 0;
+    using Self = Openness;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(scene), F(frame), F(depth), F(normal), F(cells), F(target), F(tiles), F(turn), F(limit)});
+    }
+};
+
 struct Ambient {
     gpu::Frame frame{};
     gpu::Sky sky{};
-    Descriptor state{}, panorama{}, map{}, depth{}, normal{}, albedo{}, surface{}, occlusion{}, brdf_table{}, clamped{}, target{};
+    Descriptor state{}, panorama{}, map{}, depth{}, normal{}, albedo{}, surface{}, occlusion{}, brdf_table{}, clamped{}, target{}, openness{};
+    std::uint32_t turn = 0, has_openness = 0;
     std::uint64_t end_padding = 0;
     using Self = Ambient;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(state), F(panorama), F(map), F(depth), F(normal), F(albedo), F(surface),
-                                                  F(occlusion), F(brdf_table), F(clamped), F(target)});
+                                                  F(occlusion), F(brdf_table), F(clamped), F(target), F(openness), F(turn), F(has_openness)});
     }
 };
 

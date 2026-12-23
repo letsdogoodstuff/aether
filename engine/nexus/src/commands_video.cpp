@@ -27,6 +27,7 @@ Result<std::vector<render::PathKey>> path_of(const Json& given, const render::Re
         }
         const Vec3 eye = vector(*k.find("position")), v = vector(look ? *look : *direction);
         const render::PathKey key{.time = *number_in(k, "time"), .position = eye, .look_at = look ? v : Vec3{eye.x + v.x, eye.y + v.y, eye.z + v.z}, .fov_y = fov};
+        if (!apart(key.position, key.look_at)) return fail(ErrorCode::invalid_value, "the camera looks at the point where it is", at);
         if (!out.empty() && key.time <= out.back().time) return fail(ErrorCode::invalid_value, "times must ascend", at + ".time");
         out.push_back(key);
     }
@@ -90,6 +91,7 @@ struct Video {
     std::uint32_t width = 0, height = 0, frames = 16;
     double seconds = 0, fps = 60;
     render::Settings settings;
+    bool sky_visibility = false;  // as drawn
     std::optional<float> ev100;
 
     std::shared_ptr<const render::RenderScene> scene;
@@ -162,6 +164,7 @@ Result<void> record(Video& v, render::Renderer& renderer, const std::atomic<bool
                                     .seconds = static_cast<float>(step), .settings = v.settings, .cut = cut, .read_back = true});
         if (!drawn) return fail(std::move(drawn.error()));
         shadows = drawn->shadows;
+        v.sky_visibility = drawn->sky_visibility;
         ev.push_back(drawn->ev100);
         if (!times.empty()) gpu.insert(gpu.end(), drawn->gpu_ms.begin(), drawn->gpu_ms.end());
         return take(*drawn);
@@ -200,9 +203,7 @@ Result<void> record(Video& v, render::Renderer& renderer, const std::atomic<bool
     if (missed * 50 > times.size())
         v.warnings.push_back(warning("too_slow", std::format("{} of {} pictures came too late for {} per second; the video shows the real pace", missed, slot, v.fps)));
     v.result.set("ev100", Json(Json::Object{{"first", ev.front()}, {"last", ev.back()}}));
-    Json settings = *v.result.find("settings");
-    settings.set("shadows", render::to_string(shadows));
-    v.result.set("settings", std::move(settings));
+    note_what_was_used(v.result, v.settings, shadows, v.sky_visibility);
     return {};
 }
 
@@ -248,6 +249,7 @@ Result<void> render_offline(Video& v, render::Renderer& renderer, const std::ato
         gpu.push_back(drawn->gpu_ms);
         ev.push_back(drawn->ev100);
         shadows = drawn->shadows;
+        v.sky_visibility = drawn->sky_visibility;
         const auto numbers = render::statistics(drawn->images[1]);
         bad += numbers.nan_count + numbers.infinite_count;
         const render::Image& image = drawn->images[0];
@@ -262,9 +264,7 @@ Result<void> render_offline(Video& v, render::Renderer& renderer, const std::ato
     v.result.set("offline", Json(Json::Object{{"seconds", since(start)}, {"gpu_ms_per_sample", percentile(gpu, 0.5)}}));
     v.result.set("ev100", Json(Json::Object{{"first", ev.front()}, {"last", ev.back()}}));
     if (bad != 0) v.warnings.push_back(warning("not_finite", std::format("{} pixels are not finite numbers", bad)));
-    Json settings = *v.result.find("settings");
-    settings.set("shadows", render::to_string(shadows));
-    v.result.set("settings", std::move(settings));
+    note_what_was_used(v.result, v.settings, shadows, v.sky_visibility);
     return {};
 }
 

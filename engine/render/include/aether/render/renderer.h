@@ -49,7 +49,9 @@ std::string_view to_string(Mode mode);
 struct Settings {
     Mode mode = Mode::fast;
     Shadows shadows = Shadows::automatic;
-    bool ambient_occlusion = true;  // these two only in fast mode; radiance finds what is dark by itself
+    // These three only in fast mode; radiance finds what is dark by itself.
+    bool sky_visibility = true;     // dims sky light in rooms, by a coarse estimate that needs a GPU that traces rays
+    bool ambient_occlusion = true;  // and close to other surfaces
     float occlusion_radius = 1.0f;  // metres
     ToneCurve tone_curve = ToneCurve::filmic;
     float exposure_compensation = 0;  // stops, added to manual and automatic exposure
@@ -91,12 +93,13 @@ struct RenderResult {
     float ev100 = 0;                       // used, including compensation
     std::optional<float> measured_ev100;   // what automatic exposure would use: it meters the light, not the surfaces; empty for a black image
     std::vector<PassTime> passes;
-    double gpu_ms = 0;  // one frame alone on the GPU: from the start of its first pass to the end of its last, median
+    double gpu_ms = 0;  // one frame alone on the GPU, until its last pass ends, median
     std::uint32_t frames_measured = 0;
     std::uint32_t draws = 0, instances = 0, instances_drawn = 0;
     std::uint64_t triangles_drawn = 0;
     std::uint32_t lights = 0, lights_dropped = 0;
     Shadows shadows{};  // as used, never automatic
+    bool sky_visibility = false;  // whether the sky ambient knew about walls
     std::uint32_t shadow_views = 0, local_shadow_size = 0;  // maps in use, and the size of those of local lights
     std::vector<std::string> warnings;
 };
@@ -124,6 +127,7 @@ struct LiveResult {
     bool settled = false;        // drawing the same again would show no difference
     float ev100 = 0;
     Shadows shadows{};
+    bool sky_visibility = false;
     std::vector<LivePicture> pictures;  // earlier ones that are now complete, in order
     std::vector<double> gpu_ms;         // of frames that finished since the last call. Includes waiting where frames overlap
 };

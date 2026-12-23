@@ -38,13 +38,22 @@ Vec3 vector(const Json& v) {
 
 // ---- settings
 
-std::string_view indirect_light(const render::Settings& s) {
+std::string_view indirect_light(const render::Settings& s, std::optional<bool> sees_sky) {
     return s.mode == render::Mode::radiance ? "global illumination for diffuse light. Reflections of the scene do not exist yet: mirrors, metal and polish reflect only the sky, even indoors"
-                                            : "sky ambient with ambient occlusion: an approximation, not global illumination";
+           : sees_sky.value_or(s.sky_visibility) ? "an approximation, not global illumination: sky ambient, dimmed by a coarse traced estimate of how open each place is to the sky, and by ambient occlusion. "
+                        "Light that sunlit, lamplit or emissive surfaces give off is missing"
+                      : "an approximation, not global illumination: sky ambient with ambient occlusion. It ignores walls, so rooms are far too bright under a sky";
+}
+
+void note_what_was_used(Json& result, const render::Settings& asked, render::Shadows shadows, bool sees_sky) {
+    Json used = to_json(asked);
+    used.set("shadows", render::to_string(shadows));
+    if (asked.mode == render::Mode::fast) used.set("sky_visibility", sees_sky);
+    result.set("settings", std::move(used)).set("indirect_light", indirect_light(asked, sees_sky));
 }
 
 Json to_json(const render::Settings& s) {
-    return Json(Json::Object{{"mode", render::to_string(s.mode)}, {"shadows", render::to_string(s.shadows)}, {"ambient_occlusion", s.ambient_occlusion},
+    return Json(Json::Object{{"mode", render::to_string(s.mode)}, {"shadows", render::to_string(s.shadows)}, {"sky_visibility", s.sky_visibility}, {"ambient_occlusion", s.ambient_occlusion},
                              {"occlusion_radius", s.occlusion_radius}, {"tone_curve", render::to_string(s.tone_curve)},
                              {"exposure_compensation", s.exposure_compensation}});
 }
@@ -56,6 +65,7 @@ Result<render::Settings> changed(render::Settings s, const Json& args, const std
     for (const Shadows each : {Shadows::automatic, Shadows::off, Shadows::maps, Shadows::rays})
         if (shadows == render::to_string(each)) s.shadows = each;
     if (!curve.empty()) s.tone_curve = curve == "linear" ? render::ToneCurve::linear : render::ToneCurve::filmic;
+    if (const Json* v = args.find("sky_visibility")) s.sky_visibility = *v->as_bool();
     if (const Json* v = args.find("ambient_occlusion")) s.ambient_occlusion = *v->as_bool();
     if (const auto v = number_in(args, "occlusion_radius")) s.occlusion_radius = static_cast<float>(*v);
     if (const auto v = number_in(args, "exposure_compensation")) s.exposure_compensation = static_cast<float>(*v);
@@ -86,6 +96,8 @@ Result<float> angle(const Json& value, const std::string& path) {
     if (!v || !(*v >= 0.01 && *v <= 3.0)) return fail(ErrorCode::invalid_value, "expected radians from 0.01 to 3, or {\"deg\":45}", path);
     return static_cast<float>(*v);
 }
+
+bool apart(Vec3 a, Vec3 b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z) > 1e-6f; }
 
 Result<View> viewpoint(const Json& args, const World& world, const render::RenderScene& scene, float aspect) {
     if (const Json* name = args.find("camera")) {
@@ -133,6 +145,8 @@ Result<View> viewpoint(const Json& args, const World& world, const render::Rende
         Vec3 target{eye.x + direction.x, eye.y + direction.y, eye.z + direction.z};
         if (at) target = vector(*at);
         else if (shown) target = {(shown->min.x + shown->max.x) / 2, (shown->min.y + shown->max.y) / 2, (shown->min.z + shown->max.z) / 2};
+        if (!apart(eye, target))
+            return fail({.code = ErrorCode::invalid_value, .message = "the view has no direction: it looks at the point where it is", .path = at ? "view.look_at" : "view.direction", .got = at ? *at : Json()});
         camera = render::look_at(eye, target, fov);
         if (at || shown) center = target;
     } else {
@@ -257,6 +271,7 @@ struct Capture {
     std::size_t shown = 0;     // leading buffers that the client asked for; the rest are only checked
     std::uint32_t inline_size = 0;
     bool exr = true;
+    render::Settings settings;
     float metered_warning = 0;  // stops off the metered exposure that are worth a warning; 0: none
     Json result = Json::make_object();
     Json::Array warnings;
@@ -300,9 +315,8 @@ Result<Reply> finish(Capture& c, Result<render::RenderResult> rendered, const st
 
     Json& out = c.result;
     out.set("images", std::move(images));
-    Json settings = *out.find("settings");
-    settings.set("shadows", render::to_string(r.shadows));  // as used
-    out.set("settings", std::move(settings)).set("frames", r.frames).set("frames_before", r.frames_before).set("nan_pixels", bad);
+    note_what_was_used(out, c.settings, r.shadows, r.sky_visibility);
+    out.set("frames", r.frames).set("frames_before", r.frames_before).set("nan_pixels", bad);
     Json exposure = *out.find("exposure");
     exposure.set("ev100", r.ev100).set("metered_ev100", r.measured_ev100 ? Json(*r.measured_ev100) : Json());
     out.set("exposure", std::move(exposure));
@@ -368,6 +382,7 @@ Result<Reply> capture(Call& call) {
             if (std::ranges::find(request.buffers, b) == request.buffers.end()) request.buffers.push_back(b);
         }
     }
+    job->settings = request.settings;
     job->shown = request.buffers.size();
     // Always checked for values that are not finite.
     if (std::ranges::find(request.buffers, Buffer::hdr) == request.buffers.end()) request.buffers.push_back(Buffer::hdr);
@@ -430,12 +445,13 @@ Shape settings_shape(std::string doc) {
     using namespace shape;
     return object({{"mode", one_of({"fast", "radiance"}, "fast: direct light, shadows and sky ambient. radiance: diffuse global illumination by traced rays, also from emissive surfaces; needs a GPU that traces rays")},
                    {"shadows", one_of({"auto", "off", "maps", "rays"}, "auto: rays where the GPU traces them, else shadow maps")},
-                   {"ambient_occlusion", boolean("Darken sky light in corners")},
+                   {"sky_visibility", boolean("Fast mode: dim sky light where little sky can be reached, as in rooms, by a coarse estimate; needs a GPU that traces rays. Default true")},
+                   {"ambient_occlusion", boolean("Fast mode: darken sky light in corners")},
                    {"occlusion_radius", number("How far it looks, in metres. Default 1", 0.01, 100)},
                    {"tone_curve", one_of({"filmic", "linear"}, "For the final image")},
                    {"exposure_compensation", number("Stops; positive is brighter", -10, 10)}}, std::move(doc));
 }
-Shape point_shape(std::string doc) { return shape::array(shape::number(""), std::move(doc), 3, 3); }
+Shape point_shape(std::string doc) { return shape::array(shape::number("", -1e7, 1e7), std::move(doc), 3, 3); }
 Shape view_shape() {
     using namespace shape;
     return object({{"position", point_shape("Where the eye is, in metres")}, {"look_at", point_shape("The point it looks at")},
@@ -449,7 +465,7 @@ void register_render_commands(Registry& registry) {
     using namespace shape;
     registry.add({.name = "render.settings", .doc = "Change how captures are rendered, for all sessions, and read the settings. Without arguments it only reads.",
                   .kind = CommandKind::mutation, .args = settings_shape(""),
-                  .result = object({{"mode", string("")}, {"shadows", string("")}, {"ambient_occlusion", boolean("")}, {"occlusion_radius", number("")},
+                  .result = object({{"mode", string("")}, {"shadows", string("")}, {"sky_visibility", boolean("")}, {"ambient_occlusion", boolean("")}, {"occlusion_radius", number("")},
                                     {"tone_curve", string("")}, {"exposure_compensation", number("")}, {"indirect_light", string("What stands in for indirect light")}}),
                   .permission = "render.settings", .dry_run = true, .handler = &render_settings});
 

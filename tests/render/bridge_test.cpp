@@ -139,3 +139,48 @@ TEST_CASE("capture.video follows a path, in real time and as numbered images") {
     for (const auto& f : std::filesystem::directory_iterator(*p.find("path")->as_string())) images += is_png(f.path());
     CHECK(images == 4);
 }
+
+TEST_CASE("malformed captures and videos are refused and harm nothing") {
+    Session s;
+    struct Case { std::string command, args; };
+    std::vector<Case> cases;
+    for (const std::string& name : std::vector<std::string>{"\"../../evil\"", "\"/tmp/evil\"", "\"a/b\"", "\"..\"", "\"a\\u0000b\"", "5"}) {
+        cases.push_back({"capture", "\"name\":" + name});
+        cases.push_back({"capture.video", "\"name\":" + name});
+    }
+    cases.push_back({"capture", "\"name\":\"" + std::string(5000, 'x') + "\""});
+    for (const char* args : {R"("width":0)", R"("width":100000,"height":100000)", R"("frames":0)", R"("frames":1000000000)",
+                             R"("frames":1.5)", R"("exposure":1e39)", R"("exposure":"bright")", R"("camera":"/nobody")", R"("camera":"/ball")",
+                             R"("camera":"/cam","view":{})", R"("view":{"fov_y":0})", R"("view":{"position":[0,0,0],"look_at":[0,0,0]})",
+                             R"("view":{"position":[0,0,0],"direction":[0,0,0]})", R"("view":{"position":[1e30,0,0]})", R"("view":{"position":[0,0]})",
+                             R"("view":{"look_at":[0,0,0]})", R"("view":{"frame":"/nobody"})", R"("buffers":["nope"])", R"("buffers":[])",
+                             R"("settings":{"mode":"ultra"})", R"("settings":{"occlusion_radius":-1})", R"("inline_size":100000)", R"("unknown":1)"})
+        cases.push_back({"capture", args});
+    for (const char* args : {R"("seconds":1e9)", R"("seconds":-1)", R"("width":641)", R"("fps":0)", R"("path":[])", R"("orbit":{"degrees":1e30})", R"("orbit":{"center":[1e30,0,0]})",
+                             R"("path":[{"time":1,"position":[0,0,0],"look_at":[0,0,-1]},{"time":0,"position":[1,0,0],"look_at":[0,0,-1]}])",
+                             R"("path":[{"time":0,"position":[0,0,0]},{"time":1,"position":[1,0,0],"look_at":[0,0,-1]}])",
+                             R"("path":[{"time":0,"position":[0,0,0],"look_at":[0,0,0]},{"time":1,"position":[1,0,0],"look_at":[0,0,-1]}])"})
+        cases.push_back({"capture.video", args});
+    Rpc rpc(s.dir.path / "s");
+    for (const Case& c : cases) {
+        CAPTURE(c.command);
+        CAPTURE(c.args.substr(0, 200));
+        const Json r = rpc(c.command, "{" + c.args + "}");
+        const Json* error = r.find("error");
+        REQUIRE(error != nullptr);
+        const std::string code = *error->find("code")->as_string();
+        CHECK((code == "invalid_value" || code == "limit_exceeded" || code == "not_found" || code == "unknown_field"));
+        CHECK(!error->find("message")->as_string()->empty());
+    }
+    CHECK(!std::filesystem::exists(s.dir.path / ".aether" / "captures" / "evil.png"));
+    CHECK(num(content(s.tool("aether_capture", R"({"camera":"/cam","width":64,"height":64,"frames":1})")), "nan_pixels") == 0);  // still well
+
+    // A folder that leads out of the project is not written to.
+    const auto captures = s.dir.path / ".aether" / "captures", outside = s.dir.path.parent_path() / (s.dir.path.filename().string() + "_outside");
+    std::filesystem::remove_all(captures);
+    std::filesystem::create_directory(outside);
+    std::filesystem::create_directory_symlink(outside, captures);
+    s.tool("aether_capture", R"({"camera":"/cam","width":64,"height":64,"frames":1,"name":"through"})", false);
+    CHECK(std::filesystem::is_empty(outside));
+    std::filesystem::remove_all(outside);
+}

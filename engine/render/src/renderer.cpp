@@ -28,6 +28,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(Buffer::count)> 
     "final", "hdr", "depth", "normal", "albedo", "roughness", "metallic", "emissive", "motion", "direct", "indirect", "shadow", "occlusion"};
 
 constexpr std::uint32_t kGridWidth = 64, kGridHeight = 36;  // of display.slang
+constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
+constexpr std::uint32_t kFirstOpennessTurns = 48;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
 constexpr float kDarkest = -10, kBrightest = 24;            // EV100 that metering may choose
 constexpr std::uint32_t kAttributeFloats = 9;
@@ -100,6 +102,12 @@ struct Renderer::Impl {
     Pipeline bounced, rt_sky;
     Target rt_sky_target;
     std::optional<gpu::Sky> rt_sky_ready;
+    Pipeline wander_solid, wander_alpha, settle, spread;  // see openness.slang
+    ShaderProgram openness_program;
+    Buffers openness_cells;
+    bool openness_unknown = true;      // nothing in the cells is worth keeping
+    std::uint32_t openness_turn = 0;   // of the last call
+    std::uint32_t openness_calm = 0;   // frames since something moved
     Pipeline shadow_map, direct_solid, direct_alpha, direct_maps, search, smooth, ambient, combine, measure, tone_map, inspect, temporal, present;
     Owned<SamplerHandle> clamped, compare;
     Descriptor clamped_descriptor{}, compare_descriptor{};
@@ -133,7 +141,7 @@ struct Renderer::Impl {
     // ---- the current image size
     struct Targets {
         std::uint32_t width = 0, height = 0;
-        Target depth, normal, albedo, surface, emissive, motion, direct, indirect, raw_occlusion, occlusion, sum, display, grid;
+        Target depth, normal, albedo, surface, emissive, motion, direct, indirect, raw_occlusion, occlusion, openness, sum, display, grid;
         std::map<Buffer, Target> inspected;
     } targets;
 
@@ -228,6 +236,12 @@ struct Renderer::Impl {
             AETHER_CHECK(blocks::check<blocks::DirectRays>(traced));
             AETHER_CHECK(compute_pipeline(direct_solid, traced, "direct_solid"));
             direct_program = std::move(traced);
+            AETHER_TRY(open, load("openness"));
+            AETHER_CHECK(blocks::check<blocks::Openness>(open));
+            AETHER_CHECK(compute_pipeline(wander_solid, open, "wander_solid"));
+            AETHER_CHECK(compute_pipeline(settle, open, "settle"));
+            AETHER_CHECK(compute_pipeline(spread, open, "spread"));
+            openness_program = std::move(open);
         }
 
         AETHER_TRY(ao, load("occlusion"));
@@ -468,6 +482,7 @@ struct Renderer::Impl {
         Settings settings;
         Shadows shadows = Shadows::off;
         bool radiant = false;
+        bool sees_sky = false;  // fast: the sky ambient is dimmed by openness
         gpu::Sky sky;
         bool cut = false;     // radiance: what was on the screen has nothing to do with this frame
         bool forget = false;  // radiance: nor has the light in the world
@@ -482,6 +497,9 @@ struct Renderer::Impl {
         rt_sky_ready.reset();
         AETHER_TRY(pipeline, device.create_compute_pipeline(direct_program, {.entry = "direct_alpha", .intersection = rays->rt().intersection(), .label = "direct_alpha"}));
         direct_alpha = std::move(pipeline);
+        AETHER_TRY(second, device.create_compute_pipeline(openness_program, {.entry = "wander_alpha", .intersection = rays->rt().intersection(), .label = "wander_alpha"}));
+        wander_alpha = std::move(second);
+        openness_unknown = true;
         return {};
     }
     // Everything that radiance mode needs beyond fast mode. Made when it is first used.
@@ -630,6 +648,8 @@ struct Renderer::Impl {
         AETHER_CHECK(make(targets.display, "display", Format::rgba8_unorm, computed));
         AETHER_TRY(grid, make_target("brightness grid", Format::r32_float, kGridWidth, kGridHeight, computed));
         targets.grid = std::move(grid);
+        AETHER_TRY(openness, make_target("openness", Format::rgba16_float, (width + kOpennessTile - 1) / kOpennessTile, (height + kOpennessTile - 1) / kOpennessTile, computed));
+        targets.openness = std::move(openness);
         targets.width = width;
         targets.height = height;
         return {};
@@ -767,12 +787,15 @@ struct Renderer::Impl {
             dispatch(list, smooth, b, gx, gy);
             t.occlusion.to(list, Use::compute_read);
         }
+        if (way.sees_sky) AETHER_CHECK(record_openness(list, frame));
         if (!way.radiant) {
             const auto pass = list.pass("sky ambient");
+            if (t.openness.use == Use::none) t.openness.to(list, Use::compute_read);  // bound, though not read
             t.indirect.to(list, Use::compute_write);
             dispatch(list, ambient, blocks::Ambient{.frame = frame, .sky = sky, .state = state, .panorama = panorama_target.read, .map = map_target.read,
                                                     .depth = t.depth.read, .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read,
-                                                    .occlusion = t.occlusion.read, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.indirect.write}, gx, gy);
+                                                    .occlusion = t.occlusion.read, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.indirect.write,
+                                                    .openness = t.openness.read, .turn = openness_turn, .has_openness = way.sees_sky ? 1u : 0u}, gx, gy);
             t.indirect.to(list, Use::compute_read);
         }
         {
@@ -784,6 +807,45 @@ struct Renderer::Impl {
                                                     .motion = t.motion.write, .sum = t.sum.write, .average = average ? 1u : 0u}, gx, gy);
             t.motion.to(list, Use::compute_read);
         }
+        return {};
+    }
+
+    // How open to the sky what the frame shows is. Needs its depth and normals.
+    Result<void> record_openness(CommandList& list, const gpu::Frame& frame) {
+        const auto pass = list.pass("sky visibility");
+        if (!openness_cells) {
+            AETHER_TRY(made, device.create_buffer({.size = std::uint64_t{kOpennessCells} * 16, .label = "openness"}));
+            openness_cells = std::move(made);
+            openness_unknown = true;
+        }
+        std::uint32_t turns = 1;
+        if (std::exchange(openness_unknown, false)) {
+            list.barrier(Use::compute_read | Use::compute_write, Use::copy_write);
+            list.fill_buffer(openness_cells, 0, std::uint64_t{kOpennessCells} * 16, 0);
+            list.barrier(Use::copy_write, Use::compute_write);
+            openness_turn = 0;
+            turns = kFirstOpennessTurns;
+        }
+        // While things move, what was seen earlier counts for less.
+        const std::uint32_t limit = openness_calm < 30 ? 1024 : 0xFFFFF;
+        ++openness_calm;
+        AETHER_TRY(solid, rays->rt().view());
+        const bool alpha = (solid.flags & 4) != 0;
+        AETHER_TRY(view, rays->rt().view(alpha ? wander_alpha.get() : PipelineHandle{}));
+        AETHER_TRY(cells, describe(openness_cells));
+        Target& out = targets.openness;
+        const std::uint32_t width = (targets.width + kOpennessTile - 1) / kOpennessTile, height = (targets.height + kOpennessTile - 1) / kOpennessTile;
+        blocks::Openness b{.scene = view, .frame = frame, .depth = targets.depth.read, .normal = targets.normal.read, .cells = cells, .target = out.write, .tiles = {width, height}, .limit = limit};
+        for (std::uint32_t i = 0; i < turns; ++i) {
+            b.turn = ++openness_turn;
+            dispatch(list, alpha ? wander_alpha : wander_solid, b, (width + 7) / 8, (height + 7) / 8);
+            list.barrier(Use::compute_write, Use::compute_write);
+            dispatch(list, settle, b, kOpennessCells / 64, 1);
+            list.barrier(Use::compute_write, Use::compute_write);
+        }
+        out.to(list, Use::compute_write);
+        dispatch(list, spread, b, (width + 7) / 8, (height + 7) / 8);
+        out.to(list, Use::compute_read);
         return {};
     }
 
@@ -834,12 +896,16 @@ struct Renderer::Impl {
     // Uploads and computes what frames of this scene need and is not there yet. While `live`, motion is from the last live
     // picture, and large meshes may appear in the rays' scene some frames later.
     Result<Submission> prepare(const std::shared_ptr<const RenderScene>& next, const RenderCamera& camera, std::uint32_t width, std::uint32_t height,
-                               Shadows how, bool radiant, const gpu::Sky& sky, bool is_live) {
+                               const Way& way, bool is_live) {
+        const Shadows how = way.shadows;
+        const bool radiant = way.radiant, traces = how == Shadows::rays || radiant || way.sees_sky;
+        const gpu::Sky& sky = way.sky;
+        if (radiant) openness_unknown = true;  // changes are not followed meanwhile
         const bool had_tables = tables_ready;
         const auto old_sky = sky_ready;
         std::optional<Readback> seen;
         const auto prepared = [&]() -> Result<Submission> {
-            if (how == Shadows::rays || radiant) AETHER_CHECK(need_rays());
+            if (traces) AETHER_CHECK(need_rays());
             if (radiant) {
                 AETHER_CHECK(need_radiance(width, height));
             } else if (gi || rt_sky_ready) {
@@ -856,10 +922,13 @@ struct Renderer::Impl {
                 seen = std::move(readback);
             }
             // In radiance mode every frame updates the rays' scene, see record_frame. A capture still needs all of it at once.
-            if ((how == Shadows::rays || radiant) && !(radiant && is_live) && !rays->holds(next)) {
+            if (traces && !(radiant && is_live) && !rays->holds(next)) {
                 const auto pass = list.pass("acceleration structures");
                 do {
-                    AETHER_CHECK(rays->update(list, next, kMaxLights, false));
+                    AETHER_TRY(changed, rays->update(list, next, kMaxLights, false));
+                    if (changed.all_changed) openness_unknown = true;
+                    for (const radiance::RtChange& c : changed.changes)
+                        if (c.kind != radiance::RtChangeKind::light) openness_calm = 0;
                 } while (rays->waiting() && !is_live);
             }
             return device.submit(std::move(list));
@@ -911,6 +980,10 @@ struct Renderer::Impl {
         if (settings.shadows == Shadows::rays && !direct_solid)
             return fail(ErrorCode::capability_missing, "this GPU has no ray queries, which shadows=rays needs", "shadows");
         return settings.shadows != Shadows::automatic ? settings.shadows : direct_solid ? Shadows::rays : Shadows::maps;
+    }
+
+    bool sees_sky(const Way& way, const RenderScene& s) const {
+        return way.settings.sky_visibility && !way.radiant && wander_solid && way.sky.kind != 0 && !s.instances.empty();
     }
 
     Result<bool> radiance_for(const Settings& settings, const RenderScene& s, const RenderCamera& camera) const {
@@ -981,6 +1054,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : wanted, .sky = make_sky(*request.scene)};
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;
+    out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
     while (live.running.size() >= 2 || (!live.running.empty() && device.finished(live.running.front().done))) AETHER_CHECK(collect(out));
 
     const bool anew = request.cut || live.scene == nullptr || targets.width != request.width || targets.height != request.height || !live.history[0].texture;
@@ -1003,7 +1077,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     const bool still = !anew && same_view && live.scene == request.scene && live.settings == request.settings;
 
     way.cut = anew;
-    AETHER_CHECK(prepare(request.scene, now, request.width, request.height, way.shadows, way.radiant, way.sky, true));
+    AETHER_CHECK(prepare(request.scene, now, request.width, request.height, way, true));
     AETHER_TRY(visible, visible_in(Frustum(clip_from_world(now, now.transform, request.width, request.height))));
 
     const float compensation = request.settings.exposure_compensation;
@@ -1109,8 +1183,10 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : out.shadows, .sky = make_sky(*request.scene)};
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;
+    out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
+    openness_unknown = true;  // so that a capture does not depend on those before
     AETHER_CHECK(prepare_targets(request.width, request.height));
-    AETHER_TRY(preparation, prepare(request.scene, request.camera, request.width, request.height, way.shadows, way.radiant, way.sky, false));
+    AETHER_TRY(preparation, prepare(request.scene, request.camera, request.width, request.height, way, false));
     const RenderScene& s = *scene;
     out.instances = static_cast<std::uint32_t>(s.instances.size());
     out.lights = light_count;
@@ -1139,6 +1215,13 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
             if (i % 2 == 1) AETHER_CHECK(device.wait(submission));
         }
         out.frames_before = request.frames_before;
+    } else if (way.sees_sky) {
+        // The first look around takes many turns, which the time of a frame should not include.
+        AETHER_CHECK(device.wait(preparation));
+        AETHER_TRY(list, device.begin_commands(QueueType::graphics, "first look around"));
+        AETHER_CHECK(record_frame(list, way, frame_at(0, request.ev100.value_or(12)), visible, false));
+        AETHER_TRY(submission, device.submit(std::move(list)));
+        AETHER_CHECK(device.wait(submission));
     }
     float ev100 = request.ev100.value_or(0) - compensation;
     if (!request.ev100) {

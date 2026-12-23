@@ -33,12 +33,16 @@ struct RenderState {
 
 RenderState& render_state(Engine::Impl& engine);
 
-std::string_view indirect_light(const render::Settings& settings);  // what a picture has of it, in words
+// What a picture has of it, in words. `sees_sky`: as the result says it was drawn; before that, as the settings ask.
+std::string_view indirect_light(const render::Settings& settings, std::optional<bool> sees_sky = {});
+// Sets `settings` and `indirect_light` of a result to what the renderer did, which can differ from what was asked for.
+void note_what_was_used(Json& result, const render::Settings& asked, render::Shadows shadows, bool sees_sky);
 
 std::string text_of(const Json& object, std::string_view key);
 std::optional<double> number_in(const Json& object, std::string_view key);
 Json vector(Vec3 v);
 Vec3 vector(const Json& v);
+bool apart(Vec3 a, Vec3 b);  // far enough for a direction from one to the other
 Json warning(std::string_view code, std::string message);
 
 Json to_json(const render::Settings& s);
