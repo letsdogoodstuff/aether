@@ -34,9 +34,11 @@ MCP by the lead, and size, startup and idle use are recorded. Deliver images and
 - [ ] Texture memory shared between passes (1,421 MB measured in the village; goals: Radiance below 700, Fast below 400)
 - [x] Sun and lamp shadows, sky, ambient occlusion, HDR, exposure, tone mapping, temporal antialiasing
 - [x] glTF and texture import, asset registry
-- [ ] A saved scene finds its models by itself after a restart, and says which are missing
+- [x] A saved scene finds its models by itself after a restart, and says which are missing
+- [ ] Import settings other than the defaults survive a restart (`<file>.import` beside the source)
 - [ ] File watching, shader hot reload
 - [ ] Fast indirect light: sky visibility is in; walls that come into view are blotchy at first; no light from emissive surfaces
+      (idea, to be measured after the gate: a small share of the Radiance caches in fast mode)
 - [x] Benchmark scene generator shared with Cycles
 - [ ] Glass, clearcoat and wrap modes of imported materials are drawn
 
@@ -48,11 +50,17 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
 - [x] Acceleration structures with dynamic updates; irradiance cache; screen probes; temporal filter
 - [ ] Before the gate, from the independent review of the GI at ef15671:
   - [ ] the variance of the temporal filter overflows in bright scenes, which switches the fast reaction off
-  - [ ] the live picture averages the transition in after a change of light, material or sky, and keeps a remainder
+  - [x] the live picture averages the transition in after a change of light, material or sky, and keeps a remainder
+  - [ ] the light itself takes 14 to 58 frames to follow a switch; goal 15 (not caused by the overflow above)
+  - [ ] light leaks through walls of 4 cm into single cells: "no light gets through thin walls" now and then exceeds its limit
   - [ ] foliage splits cells down to 6 cm at any distance and fills the table; refused cells are not reported
   - [ ] lamps fall off differently in the cache than in direct light, so their bounce is too dark
   - [ ] tests with limits on both sides: sealed room, lamp with a range, light switch on the live picture
-- [ ] After those: one changing light makes all cells noisy; changed materials and geometry are not passed on; emission
+- [ ] Reflections connected to the renderer; until then metals show only the sky. Known limits: `radiance.md`
+- [ ] Shadow rays of lamps only where the lamp shows
+- [ ] `resolution_scale`: 1 by default, never changed by the engine itself. MetalFX in motion, own accumulation at rest; the gate
+      reports native and upscaled separately
+- [ ] After those: with 16 or more emitters false alarms make the cells noisier; dim emissive textures change colour; one changing light makes all cells noisy; changed materials and geometry are not passed on; emission
       above 65,408 nits is cut off; objects moving towards the camera lose their history; small bright emitters are blotchy
 - [ ] Gate table measured before and after these fixes; each timing marked as quiet or disturbed by other memory traffic
 - [ ] Optional, does not block the gate: Lumen reference capture (ask the user first)
@@ -71,9 +79,14 @@ Target values, sources and the gap table: `docs/research/default-look.md`. Order
 consistent sun and sky values and a default scene; ACES-based tone curve; bloom, then local exposure; height fog and aerial
 perspective; environment maps and clouds; vignette, motion blur, upscaling. Done up to local exposure, and the default scene.
 
-Defaults are part of the engine and are tested: a stored image set fails the build when the default look changes unintentionally.
+Defaults are part of the engine and are tested: `render.default_look` holds nine stored pictures against new ones. Missing: the
+village at night in radiance mode. Two of them store known faults, see the header of `default_look_test.cpp`.
+
+- [ ] Sky with the sun between 0 and 10 degrees: at most 15 % error against the photon simulation (now 28 to 53 % at 2 degrees)
+- [ ] After the Stage 3 gate, in this order: a thin high cloud layer, environment maps, a spike for volumetric clouds that stops above
+      1 ms (`default-look.md`, 6.4); an own upscaler that keeps thin lines, as the path for systems without MetalFX
 
 ## Later stages
-4 full Radiance: reflections (written; being corrected after an independent review), denoising, invalidation,
+4 full Radiance: reflections in motion, denoising, invalidation,
 optimization, upscaling. 5 Jolt, ozz, Luau, audio, navigation, multi-agent
 conflicts. 6 Preview, Player packaging, village demo. 7 DX12, WebGPU, Vulkan. Detailed when the previous stage closes.
