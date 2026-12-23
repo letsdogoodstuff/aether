@@ -1,0 +1,902 @@
+#include "aether/assets/database.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <deque>
+#include <format>
+#include <map>
+#include <mutex>
+#include <set>
+#include <system_error>
+
+#include "aether/assets/cooked.h"
+#include "aether/assets/import.h"
+#include "aether/assets/scene.h"
+#include "aether/assets/texture.h"
+#include "aether/platform/files.h"
+#include "hash.h"
+
+namespace aether::assets {
+namespace {
+
+namespace fs = std::filesystem;
+
+struct Stamp {
+    bool exists = false;
+    std::uintmax_t size = 0;
+    fs::file_time_type time{};
+    friend bool operator==(const Stamp&, const Stamp&) = default;
+};
+using Stamps = std::map<std::string, Stamp>;
+
+Stamp stamp_of(const fs::path& path) {
+    std::error_code ec;
+    Stamp s;
+    s.time = fs::last_write_time(path, ec);
+    if (ec) return {};
+    s.size = fs::file_size(path, ec);
+    if (ec) return {};
+    s.exists = true;
+    return s;
+}
+
+// A sub-asset as the job describes it; the registry turns these into entries.
+struct Item {
+    AssetType type = AssetType::mesh;
+    std::uint32_t index = 0;
+    std::string key, name, content_hash;
+    Bounds bounds{};
+    std::uint64_t triangles = 0, ray_triangles = 0, memory = 0;
+    std::uint32_t materials = 0, textures = 0;
+    std::vector<std::size_t> uses;  // indices into the item list
+};
+
+struct Done {
+    std::string path;
+    std::uint64_t sequence = 0;
+    std::shared_ptr<const Model> model;  // null on failure
+    std::string key;
+    std::vector<std::string> dependencies;
+    std::vector<Item> items;
+    std::vector<Warning> warnings;
+    Errors errors;
+    Stamps stamps;
+    bool cache_hit = false;
+    double seconds = 0;
+    bool final_form = false;  // nothing left to encode
+    bool encode_result = false;
+};
+
+// Removes the least recently used cooked files until at most `limit` bytes remain (0: no limit).
+// Only files this cache names are touched. `keep` is never removed.
+std::uint64_t trim(const fs::path& directory, std::uint64_t limit, const fs::path& keep = {}) {
+    struct File {
+        fs::file_time_type used;
+        std::uint64_t size;
+        fs::path path;
+    };
+    std::vector<File> files;
+    std::uint64_t total = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code each;
+        if (it->path().extension() != ".aecook" || it->symlink_status(each).type() != fs::file_type::regular) continue;
+        File file{it->last_write_time(each), 0, it->path()};
+        if (each) continue;
+        file.size = it->file_size(each);
+        if (each) continue;
+        total += file.size;
+        files.push_back(std::move(file));
+    }
+    std::ranges::sort(files, {}, &File::used);
+    for (const File& file : files) {
+        if (limit == 0 || total <= limit) break;
+        if (file.path == keep) continue;
+        std::error_code each;
+        fs::remove(file.path, each);
+        if (!each) total -= file.size;
+    }
+    return total;
+}
+
+void write_cache(const fs::path& cached, std::uint64_t limit, const Model& model, std::string_view key,
+                 std::vector<Warning>& warnings) {
+    if (cached.empty()) return;
+    const std::string bytes = write_cooked(model, key);
+    if (limit != 0 && bytes.size() > limit) {
+        warnings.push_back({"cache_skipped", "cooked file is larger than the cache limit", cached.string()});
+        return;
+    }
+    if (auto written = platform::write_file_atomic(cached, bytes); !written) {
+        warnings.push_back({"cache_write_failed", written.error().front().message, cached.string()});
+        return;
+    }
+    trim(cached.parent_path(), limit, cached);
+}
+
+std::string hash_of(const Model& model) {
+    Sha256 hash;
+    hash.update(write_cooked(model, ""));
+    return hash.hex();
+}
+
+std::vector<Item> describe(const Model& model) {
+    std::vector<Item> items;
+    const auto keys = [](const auto& list) {
+        std::vector<std::string> names;
+        for (const auto& item : list) names.push_back(item.name);
+        return sub_asset_keys(names);
+    };
+    const auto texture_keys = keys(model.textures);
+    for (std::size_t i = 0; i < model.textures.size(); ++i) {
+        const TextureData& t = model.textures[i];
+        items.push_back({.type = AssetType::texture, .index = static_cast<std::uint32_t>(i), .key = texture_keys[i],
+                         .name = t.name, .content_hash = t.content_hash, .memory = t.byte_size(), .uses = {}});
+    }
+    const auto material_keys = keys(model.materials);
+    const std::size_t first_material = items.size();
+    for (std::size_t i = 0; i < model.materials.size(); ++i) {
+        const MaterialData& m = model.materials[i];
+        Item item{.type = AssetType::material, .index = static_cast<std::uint32_t>(i), .key = material_keys[i],
+                  .name = m.name, .content_hash = {}, .memory = sizeof(MaterialData), .uses = {}};
+        // Content, not name: texture indices are replaced by what the textures contain.
+        Model one;
+        one.materials.push_back(m);
+        one.materials[0].name.clear();
+        std::string textures;
+        for (TextureRef* ref : {&one.materials[0].base_color_texture, &one.materials[0].metallic_roughness_texture,
+                                &one.materials[0].normal_texture, &one.materials[0].emissive_texture,
+                                &one.materials[0].occlusion_texture}) {
+            if (ref->texture >= 0) {
+                const auto t = static_cast<std::size_t>(ref->texture);
+                textures += model.textures[t].content_hash;
+                if (std::ranges::find(item.uses, t) == item.uses.end()) item.uses.push_back(t);
+                ref->texture = 0;
+            } else {
+                textures += '-';
+            }
+        }
+        Sha256 hash;
+        hash.update(write_cooked(one, textures));
+        item.content_hash = hash.hex();
+        item.textures = static_cast<std::uint32_t>(item.uses.size());
+        items.push_back(std::move(item));
+    }
+    const auto mesh_keys = keys(model.meshes);
+    for (std::size_t i = 0; i < model.meshes.size(); ++i) {
+        const MeshData& mesh = model.meshes[i];
+        Item item{.type = AssetType::mesh, .index = static_cast<std::uint32_t>(i), .key = mesh_keys[i],
+                  .name = mesh.name, .content_hash = {}, .bounds = mesh.bounds, .triangles = mesh.triangles(),
+                  .ray_triangles = mesh.ray_triangles(), .memory = mesh.byte_size(), .uses = {}};
+        Model one;
+        one.meshes.push_back(mesh);
+        one.meshes[0].name.clear();
+        for (Submesh& s : one.meshes[0].submeshes) s.material = -1;
+        item.content_hash = hash_of(one);
+        std::set<std::int32_t> materials;
+        std::set<std::size_t> textures;
+        for (const Submesh& s : mesh.submeshes) {
+            if (s.material < 0 || !materials.insert(s.material).second) continue;
+            const std::size_t at = first_material + static_cast<std::size_t>(s.material);
+            item.uses.push_back(at);
+            textures.insert(items[at].uses.begin(), items[at].uses.end());
+        }
+        item.materials = static_cast<std::uint32_t>(materials.size());
+        item.textures = static_cast<std::uint32_t>(textures.size());
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+struct Request {
+    fs::path root, cache;
+    std::string path;
+    ImportSettings settings;
+    ImportLimits limits;
+    std::uint64_t sequence = 0;
+    std::uint64_t cache_limit = 0;
+};
+
+fs::path cache_file(const fs::path& cache, const std::string& key) {
+    return cache.empty() ? fs::path{} : cache / (key + ".aecook");
+}
+
+bool is_gltf(const fs::path& path) {
+    std::string ext = path.extension().string();
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".gltf" || ext == ".glb";
+}
+
+Done run_import(const Request& r, JobSystem& jobs) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto wall = fs::file_time_type::clock::now();
+    Done done;
+    done.path = r.path;
+    done.sequence = r.sequence;
+    // Stamped before reading, so that a change during the import is noticed by the next poll.
+    done.stamps[r.path] = stamp_of(r.root / r.path);
+
+    auto bundle = read_source(r.root, r.path, r.limits, &done.dependencies);
+    for (const std::string& dependency : done.dependencies) {
+        Stamp s = stamp_of(r.root / dependency);
+        // Written while we were reading: keep a stamp that cannot match.
+        if (s.exists && s.time >= wall) s.size = UINTMAX_MAX;
+        done.stamps[dependency] = s;
+    }
+    std::optional<Model> model;
+    if (!bundle) {
+        done.errors = std::move(bundle.error());
+    } else {
+        done.key = cache_key(*bundle, r.settings);
+        const fs::path cached = cache_file(r.cache, done.key);
+        std::vector<Warning> cache_warnings;
+        std::error_code ec;
+        if (!cached.empty() && fs::exists(cached, ec)) {
+            auto bytes = platform::read_file(cached);
+            const bool gone = !bytes && bytes.error().front().code == ErrorCode::not_found;  // just evicted
+            Result<Cooked> cooked = bytes ? read_cooked(*bytes) : Result<Cooked>(std::unexpected(std::move(bytes.error())));
+            if (cooked && cooked->key == done.key) {
+                model = std::move(cooked->model);
+                done.cache_hit = true;
+                fs::last_write_time(cached, fs::file_time_type::clock::now(), ec);  // recently used
+            } else if (!gone) {
+                cache_warnings.push_back({"cache_corrupt", "cached file was unreadable and has been rebuilt", cached.string()});
+            }
+        }
+        if (!model) {
+            auto imported = import_source(*bundle, r.settings, r.limits, &jobs);
+            if (!imported) {
+                done.errors = std::move(imported.error());
+            } else {
+                model = std::move(*imported);
+                if (r.settings.compression == TextureCompression::none) {
+                    write_cache(cached, r.cache_limit, *model, done.key, cache_warnings);
+                }
+            }
+        }
+        if (model) {
+            done.final_form = done.cache_hit || r.settings.compression == TextureCompression::none ||
+                              model->textures.empty();
+            // Nothing to encode, so the cooked file is already final.
+            if (!done.cache_hit && r.settings.compression != TextureCompression::none && model->textures.empty()) {
+                write_cache(cached, r.cache_limit, *model, done.key, cache_warnings);
+            }
+            done.items = describe(*model);
+            done.warnings = model->warnings;
+            done.warnings.insert(done.warnings.end(), cache_warnings.begin(), cache_warnings.end());
+            done.model = std::make_shared<const Model>(std::move(*model));
+        }
+    }
+    done.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    return done;
+}
+
+}  // namespace
+
+std::string_view to_string(AssetType type) {
+    constexpr std::string_view names[] = {"model", "mesh", "material", "texture"};
+    return names[static_cast<std::size_t>(type)];
+}
+std::string_view to_string(AssetStatus status) {
+    constexpr std::string_view names[] = {"pending", "ready", "failed", "stale", "removed"};
+    return names[static_cast<std::size_t>(status)];
+}
+
+Json to_json(const AssetInfo& a) {
+    Json out = Json::make_object();
+    out.set("ref", a.ref);
+    out.set("name", a.name);
+    out.set("type", to_string(a.type));
+    out.set("status", to_string(a.status));
+    out.set("version", a.version);
+    out.set("source", a.source);
+    out.set("content_hash", a.content_hash);
+    const auto vec = [](const Vec3& v) { return Json(Json::Array{v.x, v.y, v.z}); };
+    Json bounds = Json::make_object();
+    bounds.set("min", vec(a.bounds.min));
+    bounds.set("max", vec(a.bounds.max));
+    out.set("bounds", std::move(bounds));
+    out.set("triangles", a.triangles);
+    out.set("ray_triangles", a.ray_triangles);
+    out.set("materials", a.materials);
+    out.set("textures", a.textures);
+    out.set("memory_bytes", a.memory_bytes);
+    out.set("encoding", a.encoding);
+    Json dependencies = Json::make_array();
+    for (const std::string& d : a.dependencies) dependencies.push(d);
+    out.set("dependencies", std::move(dependencies));
+    Json warnings = Json::make_array();
+    for (const Warning& w : a.warnings) warnings.push(to_json(w));
+    out.set("warnings", std::move(warnings));
+    if (!a.errors.empty()) out.set("error", to_json(a.errors));
+    return out;
+}
+
+struct AssetDatabase::Impl {
+    struct Source {
+        std::string path;
+        ImportSettings settings;
+        AssetHandle handle{};
+        std::uint64_t requested = 0, applied = 0;
+        std::shared_ptr<const Model> model;
+        std::string key;
+        std::vector<std::string> dependencies;
+        Stamps known;
+        std::optional<Stamps> changing;
+        Errors errors;
+        std::vector<AssetHandle> items;  // sub-assets of the current content
+        bool final_form = false;         // the published textures are not waiting for an encode
+    };
+    struct EncodeTask {
+        Request request;
+        std::string key;
+        std::vector<std::string> dependencies;
+        std::shared_ptr<const Model> model;
+    };
+    struct Entry {
+        AssetInfo info;  // status, errors and source are filled from the Source when read
+        std::string source;
+        std::optional<std::uint32_t> index;  // unset for the model itself
+        bool removed = false;
+        std::vector<std::string> uses;       // refs
+    };
+
+    DatabaseConfig config;
+    JobSystem* jobs = nullptr;
+    Logger* log = nullptr;
+    std::map<std::string, Source> sources;
+    std::map<AssetHandle, Entry> entries;
+    std::map<std::string, AssetHandle> by_ref;
+    std::uint64_t next_handle = 1;
+    std::uint64_t next_sequence = 1;
+    std::vector<JobSystem::Handle> running;
+
+    std::mutex mutex;  // guards completed and the encode queue
+    std::vector<Done> completed;
+    // One encode at a time, on a job of its own that resubmits itself, so that imports keep running.
+    std::deque<EncodeTask> encodes;
+    JobSystem::Handle encoder;
+    bool encoder_running = false;
+    bool encode_active = false;  // a task has left the queue and is being encoded
+    std::atomic<bool> stopping{false};
+
+    // Call with `mutex` held.
+    void start_encoder() {
+        encoder_running = true;
+        encoder = jobs->submit([this] { encode_one(); });
+    }
+
+    void encode_one() {
+        std::optional<EncodeTask> task;
+        {
+            const std::lock_guard lock(mutex);
+            if (!encodes.empty() && !stopping) {
+                task = std::move(encodes.front());
+                encodes.pop_front();
+                encode_active = true;
+            }
+        }
+        std::optional<Done> done;
+        if (task) {
+            try {
+                done = encode(*task);
+            } catch (const std::exception& e) {
+                report(LogLevel::error, "texture encode failed", Json(e.what()));
+            }
+        }
+        const std::lock_guard lock(mutex);
+        if (done) completed.push_back(std::move(*done));
+        encode_active = false;
+        if (!encodes.empty() && !stopping) start_encoder();
+        else encoder_running = false;
+    }
+
+    std::optional<Done> encode(const EncodeTask& task) {
+        const auto start = std::chrono::steady_clock::now();
+        const Request& r = task.request;
+        Model model = *task.model;
+        // Two workers stay free for imports.
+        const unsigned workers = jobs->worker_count() > 2 ? jobs->worker_count() - 2 : 1;
+        if (auto encoded = compress_textures(model, r.settings.compression, jobs, workers, &stopping); !encoded) {
+            if (!stopping) report(LogLevel::error, "texture encode failed", Json(encoded.error().front().message));
+            return std::nullopt;
+        }
+        std::vector<Warning> cache_warnings;
+        write_cache(cache_file(r.cache, task.key), r.cache_limit, model, task.key, cache_warnings);
+        Done done;
+        done.path = r.path;
+        done.sequence = r.sequence;
+        done.key = task.key;
+        done.dependencies = task.dependencies;
+        done.items = describe(model);
+        done.warnings = model.warnings;
+        done.warnings.insert(done.warnings.end(), cache_warnings.begin(), cache_warnings.end());
+        done.model = std::make_shared<const Model>(std::move(model));
+        done.final_form = done.encode_result = true;
+        done.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        return done;
+    }
+
+    // Posts an import's result and, under the same lock so that it cannot overtake it, queues the encode.
+    void post(const Request& request, Done done) {
+        const std::lock_guard lock(mutex);
+        std::optional<EncodeTask> task;
+        if (done.model && !done.final_form) {
+            task = EncodeTask{request, done.key, done.dependencies, done.model};
+        }
+        completed.push_back(std::move(done));
+        if (!task) return;
+        std::erase_if(encodes, [&](const EncodeTask& t) { return t.request.path == request.path; });
+        encodes.push_back(std::move(*task));
+        if (!encoder_running) start_encoder();
+    }
+
+    void wait_imports() {
+        for (const JobSystem::Handle& job : running) (void)jobs->wait(job);
+        running.clear();
+    }
+
+    void report(LogLevel level, std::string_view message, Json fields) {
+        if (log) log->log(level, "assets", message, std::move(fields));
+    }
+
+    Entry& entry_for(const std::string& ref) {
+        auto [it, added] = by_ref.try_emplace(ref, AssetHandle{next_handle});
+        if (added) {
+            Entry& e = entries[it->second];
+            e.info.handle = it->second;
+            e.info.ref = ref;
+            ++next_handle;
+        }
+        return entries.at(it->second);
+    }
+
+    void submit(Source& source) {
+        source.requested = next_sequence++;
+        Request request{config.root,   config.cache_dir, source.path,      source.settings,
+                        config.limits, source.requested, config.max_cache_bytes};
+        running.push_back(jobs->submit([this, request = std::move(request)] {
+            Done done;
+            // A result must always arrive, or the source would stay pending.
+            try {
+                done = run_import(request, *jobs);
+            } catch (const std::exception& e) {
+                done = Done{};
+                done.path = request.path;
+                done.sequence = request.sequence;
+                done.errors = {{.code = ErrorCode::internal, .message = std::format("import failed: {}", e.what())}};
+            }
+            post(request, std::move(done));
+        }));
+    }
+
+    void wait_all() {
+        wait_imports();
+        for (;;) {
+            JobSystem::Handle job;
+            {
+                const std::lock_guard lock(mutex);
+                if (!encoder_running) return;
+                job = encoder;
+            }
+            (void)jobs->wait(job);
+            const std::lock_guard lock(mutex);
+            if (encoder == job) encoder_running = encode_active = false;  // it threw before it could say so
+        }
+    }
+
+    AssetInfo info_of(const Entry& e) const {
+        AssetInfo out = e.info;
+        const Source& s = sources.at(e.source);
+        out.source = s.path;
+        if (e.removed) out.status = AssetStatus::removed;
+        else if (!s.model) out.status = s.errors.empty() ? AssetStatus::pending : AssetStatus::failed;
+        else out.status = s.errors.empty() ? AssetStatus::ready : AssetStatus::stale;
+        out.encoding = !e.removed && s.model && !s.final_form;
+        out.errors = s.errors;
+        return out;
+    }
+
+    void publish(Source& source, Done& done) {
+        const bool image = !is_gltf(source.path);
+        source.model = done.model;
+        source.key = done.key;
+        source.final_form = done.final_form;
+        source.dependencies = done.dependencies;
+
+        Entry& model = entry_for(source.path);
+        model.info.name = fs::path(source.path).stem().string();
+        model.info.type = image ? AssetType::texture : AssetType::model;
+        model.info.version += 1;
+        model.info.content_hash = done.key;
+        model.info.warnings = done.warnings;
+        model.info.dependencies = done.dependencies;
+        model.info.triangles = model.info.ray_triangles = model.info.memory_bytes = 0;
+        model.info.materials = static_cast<std::uint32_t>(done.model->materials.size());
+        model.info.textures = static_cast<std::uint32_t>(done.model->textures.size());
+        model.info.bounds = {};
+        model.uses.clear();
+        model.removed = false;
+
+        std::set<AssetHandle> present;
+        std::vector<std::string> refs(done.items.size());
+        source.items.clear();
+        bool first_mesh = true;
+        for (std::size_t i = 0; i < done.items.size(); ++i) {
+            const Item& item = done.items[i];
+            model.info.memory_bytes += item.memory;
+            model.info.triangles += item.triangles;
+            model.info.ray_triangles += item.ray_triangles;
+            if (item.type == AssetType::mesh) {
+                Bounds& b = model.info.bounds;
+                // Mesh space, without node transforms.
+                if (first_mesh) b = item.bounds;
+                b.min = {std::min(b.min.x, item.bounds.min.x), std::min(b.min.y, item.bounds.min.y), std::min(b.min.z, item.bounds.min.z)};
+                b.max = {std::max(b.max.x, item.bounds.max.x), std::max(b.max.y, item.bounds.max.y), std::max(b.max.z, item.bounds.max.z)};
+                first_mesh = false;
+            }
+            if (image) continue;
+            refs[i] = std::format("{}#{}/{}", source.path, to_string(item.type), item.key);
+            Entry& e = entry_for(refs[i]);
+            // The same content in another format is a new version too: what is behind the handle changed.
+            if (e.info.content_hash != item.content_hash || e.info.memory_bytes != item.memory || e.removed) {
+                e.info.version += 1;
+            }
+            e.source = source.path;
+            e.index = item.index;
+            e.removed = false;
+            e.info.name = item.name.empty() ? item.key : item.name;
+            e.info.type = item.type;
+            e.info.content_hash = item.content_hash;
+            e.info.bounds = item.bounds;
+            e.info.triangles = item.triangles;
+            e.info.ray_triangles = item.ray_triangles;
+            e.info.materials = item.materials;
+            e.info.textures = item.textures;
+            e.info.memory_bytes = item.memory;
+            e.uses.clear();
+            for (const std::size_t used : item.uses) e.uses.push_back(refs[used]);
+            e.info.dependencies = e.uses;
+            present.insert(e.info.handle);
+            source.items.push_back(e.info.handle);
+        }
+        for (auto& [handle, e] : entries) {
+            if (e.source == source.path && e.index && !present.contains(handle)) e.removed = true;
+        }
+        if (model.info.ray_triangles > config.max_unique_ray_triangles) {
+            model.info.warnings.push_back({"ray_triangle_budget",
+                                           std::format("{} unique ray-tracing triangles; the budget is {}",
+                                                       model.info.ray_triangles, config.max_unique_ray_triangles), ""});
+        }
+    }
+};
+
+AssetDatabase::AssetDatabase(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+AssetDatabase::~AssetDatabase() {
+    impl_->stopping = true;
+    impl_->wait_all();
+}
+
+Result<std::unique_ptr<AssetDatabase>> AssetDatabase::open(DatabaseConfig config, JobSystem& jobs, Logger* log) {
+    if (auto valid = validate(config.settings); !valid) return std::unexpected(std::move(valid.error()));
+    std::error_code ec;
+    config.root = fs::canonical(config.root, ec);
+    if (ec || !fs::is_directory(config.root, ec)) return fail(ErrorCode::not_found, "asset root is not a directory");
+    if (!config.cache_dir.empty()) {
+        fs::create_directories(config.cache_dir, ec);
+        if (ec) return fail(ErrorCode::permission_denied, "cannot create the cache directory: " + ec.message());
+    }
+    auto impl = std::make_unique<Impl>();
+    impl->config = std::move(config);
+    impl->jobs = &jobs;
+    impl->log = log;
+    if (!impl->config.cache_dir.empty()) trim(impl->config.cache_dir, impl->config.max_cache_bytes);
+    return std::unique_ptr<AssetDatabase>(new AssetDatabase(std::move(impl)));
+}
+
+Result<AssetHandle> AssetDatabase::request_import(std::string_view path, std::optional<ImportSettings> settings) {
+    const fs::path relative = fs::path(path).lexically_normal();
+    if (path.find('\0') != std::string_view::npos || relative.empty() || relative.is_absolute() || *relative.begin() == "..") {
+        return fail(ErrorCode::permission_denied, "source path must stay inside the asset root", std::string(path));
+    }
+    if (!is_importable(relative)) return fail(ErrorCode::capability_missing, "not an importable file type", std::string(path));
+    // '#' separates a source from its sub-assets in references.
+    if (path.find('#') != std::string_view::npos) {
+        return fail(ErrorCode::invalid_value, "asset file names must not contain '#'", std::string(path));
+    }
+    if (auto inside = platform::resolve_within(impl_->config.root, relative); !inside) {
+        return std::unexpected(std::move(inside.error()));
+    }
+    if (settings) {
+        if (auto valid = validate(*settings); !valid) return std::unexpected(std::move(valid.error()));
+    }
+    const std::string key = relative.generic_string();
+    auto [it, added] = impl_->sources.try_emplace(key);
+    Impl::Source& source = it->second;
+    if (added) {
+        source.path = key;
+        source.settings = impl_->config.settings;
+        Impl::Entry& entry = impl_->entry_for(key);
+        entry.source = key;
+        entry.info.name = relative.stem().string();
+        entry.info.type = is_gltf(relative) ? AssetType::model : AssetType::texture;
+        source.handle = entry.info.handle;
+    }
+    if (settings) source.settings = *settings;
+    impl_->submit(source);
+    return source.handle;
+}
+
+std::vector<ImportEvent> AssetDatabase::apply_completed() {
+    std::vector<Done> done;
+    {
+        const std::lock_guard lock(impl_->mutex);
+        done.swap(impl_->completed);
+    }
+    std::ranges::stable_sort(done, {}, &Done::sequence);  // an encode follows its import
+    std::vector<ImportEvent> events;
+    for (Done& d : done) {
+        const auto found = impl_->sources.find(d.path);
+        if (found == impl_->sources.end()) continue;  // forgotten meanwhile
+        Impl::Source& source = found->second;
+        if (d.encode_result) {
+            // Wanted if the source still holds the content that was encoded, in its unencoded form.
+            if (!source.model || source.key != d.key || source.final_form) continue;
+            impl_->publish(source, d);
+            events.push_back({.handle = source.handle, .source = source.path, .ok = true, .changed = true,
+                              .textures_encoded = true, .seconds = d.seconds, .errors = {}});
+            continue;
+        }
+        source.applied = std::max(source.applied, d.sequence);
+        if (d.sequence != source.requested) continue;  // superseded by a later request
+        source.known = d.stamps;
+        source.changing.reset();
+        ImportEvent event{.handle = source.handle, .source = source.path, .ok = d.model != nullptr,
+                          .cache_hit = d.cache_hit, .seconds = d.seconds, .errors = d.errors};
+        Json fields = Json::make_object();
+        fields.set("source", source.path);
+        if (d.model) {
+            source.errors.clear();
+            // The same content, already encoded (there is no cache to say so): keep what is published.
+            if (source.model && source.key == d.key && source.final_form && !d.final_form) {
+                d.model = source.model;
+                d.items = describe(*source.model);
+                d.final_form = true;
+            }
+            event.changed = !source.model || source.key != d.key || (d.final_form && !source.final_form);
+            if (event.changed) impl_->publish(source, d);
+            fields.set("cache_hit", d.cache_hit);
+            fields.set("seconds", d.seconds);
+            impl_->report(LogLevel::info, "imported", std::move(fields));
+        } else {
+            source.errors = d.errors;
+            // Watch what the broken source asked for as well as what the good one used.
+            if (d.dependencies.empty()) {
+                for (const std::string& dependency : source.dependencies) {
+                    source.known[dependency] = stamp_of(impl_->config.root / dependency);
+                }
+            }
+            fields.set("error", to_json(d.errors));
+            impl_->report(LogLevel::error, source.model ? "import failed; keeping the last good version" : "import failed",
+                          std::move(fields));
+        }
+        events.push_back(std::move(event));
+    }
+    // Forget finished jobs.
+    if (pending() == 0) impl_->wait_imports();
+    return events;
+}
+
+std::size_t AssetDatabase::pending() const {
+    std::size_t finished = 0;
+    {
+        const std::lock_guard lock(impl_->mutex);
+        finished = static_cast<std::size_t>(std::ranges::count(impl_->completed, false, &Done::encode_result));
+    }
+    std::size_t waiting = 0;
+    for (const auto& [path, source] : impl_->sources) waiting += source.requested > source.applied;
+    return waiting > finished ? waiting - finished : 0;
+}
+
+void AssetDatabase::wait_idle() { impl_->wait_all(); }
+
+std::size_t AssetDatabase::encoding() const {
+    const std::lock_guard lock(impl_->mutex);
+    return impl_->encodes.size() + (impl_->encode_active ? 1 : 0);
+}
+
+std::vector<std::string> AssetDatabase::forget_deleted() {
+    std::vector<std::string> dropped;
+    for (auto it = impl_->sources.begin(); it != impl_->sources.end();) {
+        const Impl::Source& source = it->second;
+        std::error_code ec;
+        // Only when the answer is certain, and no import is on its way.
+        if (source.requested > source.applied || fs::exists(impl_->config.root / source.path, ec) || ec) {
+            ++it;
+            continue;
+        }
+        for (auto entry = impl_->entries.begin(); entry != impl_->entries.end();) {
+            if (entry->second.source != source.path) {
+                ++entry;
+                continue;
+            }
+            impl_->by_ref.erase(entry->second.info.ref);
+            entry = impl_->entries.erase(entry);
+        }
+        {
+            const std::lock_guard lock(impl_->mutex);
+            std::erase_if(impl_->encodes, [&](const Impl::EncodeTask& t) { return t.request.path == source.path; });
+        }
+        dropped.push_back(source.path);
+        it = impl_->sources.erase(it);
+    }
+    return dropped;
+}
+
+std::uint64_t AssetDatabase::trim_cache() {
+    return impl_->config.cache_dir.empty() ? 0 : trim(impl_->config.cache_dir, impl_->config.max_cache_bytes);
+}
+
+Result<AssetHandle> AssetDatabase::import_now(std::string_view path, std::optional<ImportSettings> settings) {
+    auto handle = request_import(path, settings);
+    if (!handle) return handle;
+    impl_->wait_imports();
+    for (const ImportEvent& event : apply_completed()) {
+        if (event.handle == *handle && !event.ok) return std::unexpected(event.errors);
+    }
+    return handle;
+}
+
+Result<std::size_t> AssetDatabase::scan() {
+    std::vector<std::string> models, images;
+    std::error_code ec;
+    fs::recursive_directory_iterator it(impl_->config.root, fs::directory_options::skip_permission_denied, ec);
+    for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec)) {
+        if (it->path().filename().string().starts_with(".")) {
+            if (it->is_directory(ec)) it.disable_recursion_pending();
+            continue;
+        }
+        if (!it->is_regular_file(ec) || !is_importable(it->path())) continue;
+        const std::string relative = it->path().lexically_relative(impl_->config.root).generic_string();
+        (is_gltf(it->path()) ? models : images).push_back(relative);
+    }
+    if (ec) return fail(ErrorCode::internal, "cannot scan the asset root: " + ec.message());
+    std::ranges::sort(models);
+    std::ranges::sort(images);
+    std::size_t count = 0;
+    const auto run = [&](const std::vector<std::string>& paths, const std::set<std::string>& skip) {
+        for (const std::string& path : paths) {
+            if (impl_->sources.contains(path) || skip.contains(path)) continue;
+            // A link that leaves the root is not part of the project.
+            count += request_import(path).has_value();
+        }
+        impl_->wait_imports();
+        apply_completed();
+    };
+    run(models, {});
+    std::set<std::string> used;
+    for (const auto& [path, source] : impl_->sources) used.insert(source.dependencies.begin(), source.dependencies.end());
+    run(images, used);
+    return count;
+}
+
+std::vector<std::string> AssetDatabase::poll_files() {
+    std::vector<std::string> requested;
+    for (auto& [path, source] : impl_->sources) {
+        if (source.requested > source.applied) continue;  // being imported
+        Stamps now;
+        for (const auto& [file, stamp] : source.known) now[file] = stamp_of(impl_->config.root / file);
+        if (now == source.known) {
+            source.changing.reset();
+        } else if (source.changing != now) {
+            source.changing = std::move(now);  // wait for the writer to finish
+        } else {
+            source.changing.reset();
+            impl_->submit(source);
+            requested.push_back(path);
+        }
+    }
+    return requested;
+}
+
+std::optional<AssetHandle> AssetDatabase::find(std::string_view ref) const {
+    if (ref.starts_with("asset:")) ref.remove_prefix(6);
+    const auto it = impl_->by_ref.find(std::string(ref));
+    if (it == impl_->by_ref.end()) return std::nullopt;
+    return it->second;
+}
+
+std::optional<AssetInfo> AssetDatabase::info(AssetHandle handle) const {
+    const auto it = impl_->entries.find(handle);
+    if (it == impl_->entries.end()) return std::nullopt;
+    return impl_->info_of(it->second);
+}
+
+std::shared_ptr<const Model> AssetDatabase::model(AssetHandle handle) const {
+    const auto it = impl_->entries.find(handle);
+    if (it == impl_->entries.end() || it->second.removed) return nullptr;
+    return impl_->sources.at(it->second.source).model;
+}
+
+std::optional<std::uint32_t> AssetDatabase::index_of(AssetHandle handle) const {
+    const auto it = impl_->entries.find(handle);
+    if (it == impl_->entries.end() || it->second.removed) return std::nullopt;
+    if (it->second.index) return it->second.index;
+    if (it->second.info.type == AssetType::texture) return 0;
+    return std::nullopt;
+}
+
+AssetPage AssetDatabase::search(const AssetQuery& q) const {
+    const auto lower = [](std::string_view text) {
+        std::string out(text);
+        for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return out;
+    };
+    const std::string text = lower(q.text);
+    AssetPage page;
+    for (const auto& [ref, handle] : impl_->by_ref) {
+        AssetInfo info = impl_->info_of(impl_->entries.at(handle));
+        if (q.type && info.type != *q.type) continue;
+        if (q.status ? info.status != *q.status : info.status == AssetStatus::removed) continue;
+        if (info.triangles < q.min_triangles || info.triangles > q.max_triangles) continue;
+        if (q.with_warnings && info.warnings.empty()) continue;
+        if (!text.empty() && lower(info.ref).find(text) == std::string::npos && lower(info.name).find(text) == std::string::npos) continue;
+        if (page.total++ >= q.offset && page.items.size() < q.limit) page.items.push_back(std::move(info));
+    }
+    return page;
+}
+
+std::vector<AssetInfo> AssetDatabase::unused(std::span<const std::string> references) const {
+    std::set<AssetHandle> used;
+    std::vector<AssetHandle> open;
+    const auto mark = [&](AssetHandle handle) {
+        if (used.insert(handle).second) open.push_back(handle);
+    };
+    for (const std::string& ref : references) {
+        const auto handle = find(ref);
+        if (!handle) continue;
+        const Impl::Entry& e = impl_->entries.at(*handle);
+        mark(*handle);
+        if (!e.index) {
+            for (const AssetHandle item : impl_->sources.at(e.source).items) mark(item);
+        }
+    }
+    for (std::size_t i = 0; i < open.size(); ++i) {
+        const Impl::Entry& e = impl_->entries.at(open[i]);
+        if (e.index) used.insert(impl_->sources.at(e.source).handle);
+        for (const std::string& ref : e.uses) {
+            if (const auto handle = find(ref)) mark(*handle);
+        }
+    }
+    std::vector<AssetInfo> out;
+    for (const auto& [ref, handle] : impl_->by_ref) {
+        const Impl::Entry& e = impl_->entries.at(handle);
+        if (!e.removed && !used.contains(handle)) out.push_back(impl_->info_of(e));
+    }
+    return out;
+}
+
+std::vector<std::vector<AssetInfo>> AssetDatabase::duplicates() const {
+    std::map<std::pair<AssetType, std::string>, std::vector<AssetInfo>> groups;
+    for (const auto& [ref, handle] : impl_->by_ref) {
+        const Impl::Entry& e = impl_->entries.at(handle);
+        if (e.removed || e.info.type == AssetType::model || e.info.content_hash.empty()) continue;
+        // A standalone image is identified by its pixels, like a texture inside a model.
+        std::string hash = e.info.content_hash;
+        if (!e.index) {
+            const auto& model = impl_->sources.at(e.source).model;
+            if (!model || model->textures.size() != 1) continue;
+            hash = model->textures[0].content_hash;
+        }
+        groups[{e.info.type, std::move(hash)}].push_back(impl_->info_of(e));
+    }
+    std::vector<std::vector<AssetInfo>> out;
+    for (auto& [key, group] : groups) {
+        if (group.size() > 1) out.push_back(std::move(group));
+    }
+    return out;
+}
+
+}  // namespace aether::assets

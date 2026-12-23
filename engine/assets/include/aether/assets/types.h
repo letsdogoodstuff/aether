@@ -1,0 +1,236 @@
+#pragma once
+
+// The CPU form of imported content. Everything here is plain data in engine conventions: right-handed,
+// Y up, -Z forward, metres, radians, linear colour, column-major matrices, UV origin at the top left,
+// counter-clockwise front faces. A Model is immutable once published and safe to share between threads.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "aether/core/json_value.h"
+#include "aether/core/math.h"
+#include "aether/scene/components.h"
+
+namespace aether::assets {
+
+struct Warning {
+    std::string code;     // stable, e.g. "unsupported_extension"
+    std::string message;
+    std::string path{};   // e.g. "materials[2]"; empty if not applicable
+    friend bool operator==(const Warning&, const Warning&) = default;
+};
+Json to_json(const Warning& warning);
+
+struct Vec2 {
+    float x = 0, y = 0;
+    friend bool operator==(const Vec2&, const Vec2&) = default;
+};
+using Float4 = std::array<float, 4>;
+
+struct Bounds {
+    Vec3 min{}, max{};
+    friend bool operator==(const Bounds&, const Bounds&) = default;
+};
+
+// A range of MeshData::indices (triangle list) with the error against the full-detail surface.
+struct Lod {
+    std::uint32_t index_offset = 0;
+    std::uint32_t index_count = 0;
+    std::uint32_t meshlet_offset = 0;
+    std::uint32_t meshlet_count = 0;
+    float error = 0;  // metres, mesh space; 0 for the source surface
+    friend bool operator==(const Lod&, const Lod&) = default;
+};
+
+struct Meshlet {
+    std::uint32_t vertex_offset = 0;    // into meshlet_vertices
+    std::uint32_t triangle_offset = 0;  // into meshlet_triangles, three bytes per triangle
+    std::uint32_t vertex_count = 0;
+    std::uint32_t triangle_count = 0;
+    Vec3 center{};
+    float radius = 0;
+    Vec3 cone_axis{};
+    float cone_cutoff = 1;  // meshoptimizer's normal cone test
+    friend bool operator==(const Meshlet&, const Meshlet&) = default;
+};
+
+struct Submesh {
+    std::int32_t material = -1;  // Model::materials; -1 is the default material
+    Bounds bounds{};
+    std::vector<Lod> lods;       // never empty; lods[0] is full detail
+    Lod ray_proxy{};             // no meshlets; indexes the same vertices
+    friend bool operator==(const Submesh&, const Submesh&) = default;
+};
+
+// Vertex streams are parallel. Optional streams are empty or as long as `positions`.
+struct MeshData {
+    std::string name;
+    std::vector<Vec3> positions, normals;
+    std::vector<Float4> tangents;  // w is the bitangent sign: B = w * cross(N, T)
+    std::vector<Vec2> uv0, uv1;
+    std::vector<Float4> colors;    // linear RGBA
+    std::vector<std::array<std::uint16_t, 4>> joints;
+    std::vector<Float4> weights;
+    std::vector<std::uint32_t> indices;  // every LOD and proxy of every submesh
+    std::vector<Meshlet> meshlets;
+    std::vector<std::uint32_t> meshlet_vertices;
+    std::vector<std::uint8_t> meshlet_triangles;
+    std::vector<Submesh> submeshes;
+    Bounds bounds{};
+    friend bool operator==(const MeshData&, const MeshData&) = default;
+
+    std::size_t triangles() const;      // full detail
+    std::size_t ray_triangles() const;  // ray proxies
+    std::size_t byte_size() const;
+};
+
+enum class TextureUsage : std::uint8_t { color, normal, data };
+enum class Wrap : std::uint8_t { repeat, clamp, mirror };
+
+// rgba8 is what import produces. The cook step turns colour and data into bc7 and normals into bc5
+// (RG; Z is rebuilt from them). A texture whose top size is not a multiple of 4 stays rgba8.
+enum class TextureFormat : std::uint8_t { rgba8, bc7, bc5 };
+
+// Bytes of one level: 4 per texel, or 16 per started 4x4 block.
+inline std::size_t mip_byte_size(TextureFormat format, std::uint32_t width, std::uint32_t height) {
+    if (format == TextureFormat::rgba8) return std::size_t{width} * height * 4;
+    return (std::size_t{width} + 3) / 4 * ((std::size_t{height} + 3) / 4) * 16;
+}
+
+struct Mip {
+    std::uint32_t width = 0, height = 0;
+    std::vector<std::uint8_t> bytes;  // texels or blocks, rows top to bottom
+    friend bool operator==(const Mip&, const Mip&) = default;
+};
+
+struct TextureData {
+    std::string name;
+    TextureUsage usage = TextureUsage::color;
+    TextureFormat format = TextureFormat::rgba8;
+    bool srgb = false;  // RGB is sRGB encoded; alpha is always linear
+    Wrap wrap_u = Wrap::repeat, wrap_v = Wrap::repeat;
+    bool nearest = false;
+    float alpha_cutoff = -1;  // >= 0: mips preserve alpha-test coverage at this cutoff
+    std::vector<Mip> mips;    // mips[0] is the largest
+    std::string content_hash;  // of the rgba8 mip chain and how it is sampled; compression keeps it
+    friend bool operator==(const TextureData&, const TextureData&) = default;
+
+    std::size_t byte_size() const;
+};
+
+struct TextureRef {
+    std::int32_t texture = -1;  // Model::textures
+    std::uint8_t uv_set = 0;
+    // KHR_texture_transform: uv' = offset + rotate(rotation) * (uv * scale)
+    Vec2 offset{}, scale{1, 1};
+    float rotation = 0;
+    friend bool operator==(const TextureRef&, const TextureRef&) = default;
+};
+
+using scene::AlphaMode;
+
+// The constants a ray hit may use instead of textures (radiance.md, hit-material rule), with the
+// root-mean-square error of each against the textured material over its textures' texels.
+struct HitMaterial {
+    Vec3 base_color{};
+    Vec3 emissive_nits{};  // RGB luminance
+    float roughness = 1;
+    float metallic = 0;
+    float opacity = 1;
+    float base_color_error = 0;
+    float emissive_error_nits = 0;
+    float roughness_error = 0;
+    float metallic_error = 0;
+    float opacity_error = 0;
+    friend bool operator==(const HitMaterial&, const HitMaterial&) = default;
+};
+
+// glTF metallic-roughness. Each value is the factor times its texture (and the vertex colour).
+struct MaterialData {
+    std::string name;
+    Vec3 base_color{1, 1, 1};
+    float opacity = 1;
+    float metallic = 1;
+    float roughness = 1;
+    Vec3 emissive_color{};     // 0..1
+    float emissive_nits = 0;   // scales emissive_color
+    TextureRef base_color_texture;          // RGB albedo, A opacity
+    TextureRef metallic_roughness_texture;  // G roughness, B metallic
+    TextureRef normal_texture;
+    TextureRef emissive_texture;
+    TextureRef occlusion_texture;           // R
+    float normal_scale = 1;
+    float occlusion_strength = 1;
+    AlphaMode alpha_mode = AlphaMode::opaque;
+    float alpha_cutoff = 0.5f;
+    bool double_sided = false;
+    bool unlit = false;
+    HitMaterial hit{};
+    friend bool operator==(const MaterialData&, const MaterialData&) = default;
+};
+
+struct Node {
+    std::string name;
+    std::int32_t parent = -1;  // always lower than this node's index
+    scene::Transform local{};
+    std::int32_t mesh = -1, skin = -1, camera = -1, light = -1;
+    friend bool operator==(const Node&, const Node&) = default;
+};
+
+struct LightData {
+    std::string name;
+    std::variant<scene::DirectionalLight, scene::PointLight, scene::SpotLight> light;
+    friend bool operator==(const LightData&, const LightData&) = default;
+};
+
+struct CameraData {
+    std::string name;
+    scene::Camera camera;
+    friend bool operator==(const CameraData&, const CameraData&) = default;
+};
+
+struct SkinData {
+    std::string name;
+    std::vector<std::uint32_t> joints;  // node indices
+    std::vector<Mat4> inverse_bind;     // one per joint
+    std::int32_t skeleton = -1;
+    friend bool operator==(const SkinData&, const SkinData&) = default;
+};
+
+enum class ChannelPath : std::uint8_t { translation, rotation, scale, weights };
+enum class Interpolation : std::uint8_t { linear, step, cubic };
+
+struct AnimationChannel {
+    std::uint32_t node = 0;
+    ChannelPath path = ChannelPath::translation;
+    Interpolation interpolation = Interpolation::linear;
+    std::vector<float> times;
+    std::vector<float> values;  // flat, as in glTF (cubic has in-tangent, value, out-tangent)
+    friend bool operator==(const AnimationChannel&, const AnimationChannel&) = default;
+};
+
+struct AnimationData {
+    std::string name;
+    std::vector<AnimationChannel> channels;
+    friend bool operator==(const AnimationData&, const AnimationData&) = default;
+};
+
+// Everything that one source file produced.
+struct Model {
+    std::vector<MeshData> meshes;
+    std::vector<MaterialData> materials;
+    std::vector<TextureData> textures;
+    std::vector<Node> nodes;  // parents before children
+    std::vector<LightData> lights;
+    std::vector<CameraData> cameras;
+    std::vector<SkinData> skins;
+    std::vector<AnimationData> animations;
+    std::vector<Warning> warnings;
+    friend bool operator==(const Model&, const Model&) = default;
+};
+
+}  // namespace aether::assets

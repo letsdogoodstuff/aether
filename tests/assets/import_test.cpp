@@ -1,0 +1,496 @@
+#include <doctest/doctest.h>
+
+#include <atomic>
+#include <cmath>
+#include <format>
+
+#include "aether/assets/cooked.h"
+#include "aether/assets/import.h"
+#include "aether/assets/material.h"
+#include "aether/assets/scene.h"
+#include "aether/assets/texture.h"
+#include "gltf_builder.h"
+
+using namespace aether;
+using namespace aether::assets;
+using test::Gltf;
+using test::json;
+using test::ok;
+
+namespace {
+
+Model import_text(const std::string& bytes, const char* name = "m.gltf", const ImportSettings& settings = {},
+                  JobSystem* jobs = nullptr) {
+    test::TempDir dir;
+    dir.write(name, bytes);
+    return ok(import_source(ok(read_source(dir.path, name)), settings, {}, jobs));
+}
+
+bool has_warning(const Model& m, std::string_view code) {
+    return std::ranges::any_of(m.warnings, [&](const Warning& w) { return w.code == code; });
+}
+
+}  // namespace
+
+TEST_CASE("a grid gets ordered vertices, LODs with error, meshlets, tangents and a ray proxy") {
+    Gltf g;
+    test::add_grid(g, test::grid(64));
+    const Model m = import_text(g.glb(), "grid.glb");
+    REQUIRE(m.meshes.size() == 1);
+    const MeshData& mesh = m.meshes[0];
+    CHECK(mesh.name == "grid");
+    CHECK(mesh.positions.size() == 65 * 65);
+    REQUIRE(mesh.submeshes.size() == 1);
+    const Submesh& s = mesh.submeshes[0];
+    CHECK(mesh.triangles() == 64 * 64 * 2);
+    REQUIRE(s.lods.size() >= 3);
+    for (std::size_t i = 1; i < s.lods.size(); ++i) {
+        CHECK(s.lods[i].index_count < s.lods[i - 1].index_count);
+        CHECK(s.lods[i].error >= s.lods[i - 1].error);
+    }
+    CHECK(s.lods.back().error > 0);
+    CHECK(s.ray_proxy.index_count < s.lods[0].index_count);
+    CHECK(s.ray_proxy.error > 0);
+    CHECK(s.ray_proxy.error <= 0.02f);  // 1% of a mesh about 1 m across
+
+    // Every LOD's meshlets cover exactly its triangles.
+    for (const Lod& lod : s.lods) {
+        std::size_t triangles = 0;
+        for (std::uint32_t i = 0; i < lod.meshlet_count; ++i) {
+            const Meshlet& meshlet = mesh.meshlets[lod.meshlet_offset + i];
+            CHECK(meshlet.vertex_count <= 64);
+            CHECK(meshlet.triangle_count <= 124);
+            triangles += meshlet.triangle_count;
+        }
+        CHECK(triangles * 3 == lod.index_count);
+    }
+    // U runs along +X and V down, so the tangent is +X and the bitangent w * cross(N, T) is +Y.
+    for (const Float4& t : mesh.tangents) {
+        CHECK(t[0] > 0.9f);
+        CHECK(t[3] == 1.0f);
+    }
+    CHECK(mesh.bounds.min.x == 0);
+    CHECK(mesh.bounds.max.y == 1);
+    CHECK(check_model(m).has_value());
+}
+
+TEST_CASE("missing normals are flat, duplicate vertices merge, strips and fans become lists") {
+    Gltf g;
+    // Two triangles of a unit square, unindexed, so two corners repeat.
+    const std::vector<float> positions{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0};
+    Json attributes = Json::make_object();
+    attributes.set("POSITION", g.accessor(positions, "VEC3", 3));
+    Json primitive = Json::make_object();
+    primitive.set("attributes", attributes);
+    Json strip_attributes = Json::make_object();
+    strip_attributes.set("POSITION", g.accessor(std::vector<float>{0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0}, "VEC3", 3));
+    Json strip = Json::make_object();
+    strip.set("attributes", strip_attributes);
+    strip.set("mode", 5);
+    Json points = strip;
+    points.set("mode", 0);
+    Json mesh = Json::make_object();
+    mesh.set("primitives", Json(Json::Array{primitive, strip, points}));
+    g.add("meshes", mesh);
+    const Model m = import_text(g.embedded());
+    const MeshData& out = m.meshes[0];
+    REQUIRE(out.submeshes.size() == 2);
+    CHECK(out.positions.size() == 8);
+    CHECK(out.triangles() == 4);
+    for (const Vec3& n : out.normals) CHECK(n.z == doctest::Approx(1));
+    CHECK(has_warning(m, "unsupported_primitive"));
+    CHECK(m.meshes[0].name == "mesh0");
+}
+
+TEST_CASE("materials, textures and the hit material") {
+    Gltf g;
+    // 2x2: red and green, one texel transparent.
+    const std::string image = test::png(2, 2, {255, 0, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255, 0, 255, 0, 0});
+    const std::string mr = test::png(1, 1, {0, 128, 255, 255});
+    g.add("images", json(R"({"uri":"data:image/png;base64,)" + test::base64(image) + R"("})"));
+    Json view = Json::make_object();
+    view.set("bufferView", g.view(mr.data(), mr.size()));
+    view.set("mimeType", "image/png");
+    g.add("images", view);
+    g.add("samplers", json(R"({"wrapS":33071,"wrapT":33648,"magFilter":9728})"));
+    g.add("textures", json(R"({"source":0,"sampler":0})"));
+    g.add("textures", json(R"({"source":1})"));
+    g.add("materials", json(R"({"name":"leaf","alphaMode":"MASK","alphaCutoff":0.25,"doubleSided":true,
+      "pbrMetallicRoughness":{"baseColorTexture":{"index":0,"extensions":{"KHR_texture_transform":{"scale":[2,2]}}},
+        "metallicFactor":0.5,"metallicRoughnessTexture":{"index":1}},
+      "emissiveFactor":[1,0.5,0],"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":4}}})"));
+    g.add("materials", json(R"({"name":"flat","pbrMetallicRoughness":{"baseColorFactor":[0.25,0.5,1,1],
+      "roughnessFactor":0.3,"metallicFactor":0},"extensions":{"KHR_materials_clearcoat":{"clearcoatFactor":1}}})"));
+    g.doc.set("extensionsUsed", json(R"(["KHR_texture_transform","KHR_materials_emissive_strength","KHR_materials_clearcoat"])"));
+    test::add_grid(g, test::grid(2), 0);
+    const Model m = import_text(g.embedded());
+
+    REQUIRE(m.materials.size() == 2);
+    const MaterialData& leaf = m.materials[0];
+    CHECK(leaf.alpha_mode == AlphaMode::mask);
+    CHECK(leaf.alpha_cutoff == 0.25f);
+    CHECK(leaf.double_sided);
+    CHECK(leaf.emissive_nits == doctest::Approx(4000));  // peak 1 * strength 4 * 1000 nits
+    CHECK(leaf.emissive_color.y == doctest::Approx(0.5));
+    CHECK(leaf.base_color_texture.scale.x == 2);
+    REQUIRE(m.textures.size() == 2);
+    const TextureData& colour = m.textures[static_cast<std::size_t>(leaf.base_color_texture.texture)];
+    CHECK(colour.srgb);
+    CHECK(colour.wrap_u == Wrap::clamp);
+    CHECK(colour.wrap_v == Wrap::mirror);
+    CHECK(colour.nearest);
+    CHECK(colour.alpha_cutoff == 0.25f);
+    CHECK_FALSE(m.textures[static_cast<std::size_t>(leaf.metallic_roughness_texture.texture)].srgb);
+
+    CHECK(leaf.hit.roughness == doctest::Approx(128.0 / 255));
+    CHECK(leaf.hit.metallic == doctest::Approx(0.5));
+    CHECK(leaf.hit.base_color.x == doctest::Approx(0.5));
+    CHECK(leaf.hit.base_color_error == doctest::Approx(std::sqrt((0.25 + 0.25 + 0) / 3.0)));
+    CHECK(leaf.hit.opacity == doctest::Approx(0.75));  // fraction of texels that pass the mask
+
+    const HitMaterial& flat = m.materials[1].hit;
+    CHECK(flat.base_color == Vec3{0.25f, 0.5f, 1});
+    CHECK(flat.roughness == 0.3f);
+    CHECK(flat.base_color_error == 0);
+    CHECK(flat.opacity == 1);
+    CHECK(has_warning(m, "unsupported_extension"));
+
+    // Constant-cost sampling agrees with the source texels: (0.25, 0.25) of a 2x2 texture, scaled by 2.
+    const HitSample hit = sample_hit_material(leaf, m.textures, {0.125f, 0.125f}, {});
+    CHECK(hit.base_color.x == doctest::Approx(1));
+    CHECK(hit.opacity == 1);
+    CHECK(hit.metallic == doctest::Approx(0.5));
+    const HitSample hole = sample_hit_material(leaf, m.textures, {0.375f, 0.375f}, {});
+    CHECK(hole.opacity == 0);
+}
+
+TEST_CASE("hierarchy, matrix nodes, lights and cameras convert and instantiate") {
+    Gltf g;
+    g.doc.set("extensionsUsed", json(R"(["KHR_lights_punctual"])"));
+    g.doc.set("extensions", json(R"({"KHR_lights_punctual":{"lights":[
+      {"type":"directional","intensity":1000,"color":[1,0.5,0.25]},
+      {"type":"point","intensity":100},
+      {"type":"spot","intensity":10,"range":5,"spot":{"innerConeAngle":0.2,"outerConeAngle":0.4}}]}})"));
+    g.add("cameras", json(R"({"type":"perspective","perspective":{"yfov":0.8,"znear":0.2}})"));
+    g.add("cameras", json(R"({"type":"orthographic","orthographic":{"xmag":3,"ymag":2,"znear":0.1,"zfar":50}})"));
+    test::add_grid(g, test::grid(2));  // node 0
+    // Children listed before their parent; the matrix is 90 degrees about +Y, scale 2, at (1,2,3).
+    g.add("nodes", json(R"({"name":"lamp","extensions":{"KHR_lights_punctual":{"light":1}}})"));
+    g.add("nodes", json(R"({"name":"root","children":[0,1,3,4,5],"matrix":[0,0,-2,0, 0,2,0,0, 2,0,0,0, 1,2,3,1]})"));
+    g.add("nodes", json(R"({"name":"lamp","camera":0,"extensions":{"KHR_lights_punctual":{"light":0}}})"));
+    g.add("nodes", json(R"({"camera":1})"));
+    g.add("nodes", json(R"({"name":"a/b","extensions":{"KHR_lights_punctual":{"light":2}},"translation":[0,1,0]})"));
+    ImportSettings settings;
+    settings.scale = 2;
+    const Model m = import_text(g.embedded(), "s.gltf", settings);
+
+    REQUIRE(m.nodes.size() == 6);
+    CHECK(m.nodes[0].name == "root");
+    for (std::size_t i = 1; i < 6; ++i) CHECK(m.nodes[i].parent == 0);
+    const scene::Transform& t = m.nodes[0].local;
+    CHECK(t.position == Vec3{2, 4, 6});
+    CHECK(t.scale.x == doctest::Approx(2));
+    CHECK(t.rotation.y == doctest::Approx(std::sqrt(0.5)));
+    CHECK(t.rotation.w == doctest::Approx(std::sqrt(0.5)));
+    // The composed matrix is the source one again.
+    const Mat4 composed = compose(t.position, t.rotation, t.scale);
+    CHECK(composed.m[2] == doctest::Approx(-2));
+    CHECK(composed.m[8] == doctest::Approx(2));
+
+    const auto& sun = std::get<scene::DirectionalLight>(m.lights[0].light);
+    CHECK(sun.lux == 1000);
+    const auto& point = std::get<scene::PointLight>(m.lights[1].light);
+    CHECK(point.lumens == doctest::Approx(400 * 3.14159265));
+    CHECK(point.range == doctest::Approx(100));
+    const auto& spot = std::get<scene::SpotLight>(m.lights[2].light);
+    CHECK(spot.range == 10);
+    CHECK(spot.outer_angle == doctest::Approx(0.4));
+    CHECK(m.cameras[0].camera.fov_y == doctest::Approx(0.8));
+    CHECK(m.cameras[0].camera.near_plane == doctest::Approx(0.4));
+    CHECK(m.cameras[1].camera.projection == scene::Projection::orthographic);
+    CHECK(m.cameras[1].camera.ortho_height == 8);
+
+    scene::World world;
+    const EntityId root = ok(instantiate(world, m, "s.gltf", "room"));
+    CHECK(world.size() == 7);
+    CHECK(world.find_path("/room/root/lamp").has_value());
+    CHECK(world.find_path("/room/root/lamp_2").has_value());
+    CHECK(world.find_path("/room/root/a_b").has_value());
+    const auto references = asset_references(world.snapshot());
+    REQUIRE(references.size() == 1);
+    CHECK(references[0] == "s.gltf#mesh/grid");
+    // A clash fails as a whole.
+    CHECK_FALSE(instantiate(world, m, "s.gltf", "room").has_value());
+    CHECK(world.size() == 7);
+    CHECK(world.alive(root));
+}
+
+TEST_CASE("skins and animations are read but not evaluated") {
+    Gltf g;
+    g.add("nodes", json(R"({"name":"hip","children":[1]})"));
+    g.add("nodes", json(R"({"name":"knee"})"));
+    std::vector<float> matrices(32, 0.0f);
+    for (int j = 0; j < 2; ++j) {
+        for (int i = 0; i < 4; ++i) matrices[static_cast<std::size_t>(j * 16 + i * 5)] = 1;
+        matrices[static_cast<std::size_t>(j * 16 + 12)] = 1;
+    }
+    Json skin = Json::make_object();
+    skin.set("joints", json("[1,0]"));
+    skin.set("inverseBindMatrices", g.accessor(matrices, "MAT4", 16));
+    g.add("skins", skin);
+    const auto times = g.accessor(std::vector<float>{0, 1}, "SCALAR", 1);
+    const auto moves = g.accessor(std::vector<float>{0, 0, 0, 0, 1, 0}, "VEC3", 3);
+    Json animation = json(R"({"name":"walk","channels":[{"sampler":0,"target":{"node":1,"path":"translation"}}]})");
+    Json sampler = Json::make_object();
+    sampler.set("input", times);
+    sampler.set("output", moves);
+    animation.set("samplers", Json(Json::Array{sampler}));
+    g.add("animations", animation);
+    const Model m = import_text(g.embedded());
+    REQUIRE(m.skins.size() == 1);
+    CHECK(m.skins[0].joints == std::vector<std::uint32_t>{1, 0});
+    CHECK(m.skins[0].inverse_bind[1].m[12] == 1);
+    REQUIRE(m.animations.size() == 1);
+    CHECK(m.animations[0].channels[0].node == 1);
+    CHECK(m.animations[0].channels[0].times == std::vector<float>{0, 1});
+    CHECK(m.animations[0].channels[0].values[4] == 1);
+}
+
+TEST_CASE("external files, percent escapes, sparse and normalised accessors") {
+    test::TempDir dir;
+    Gltf g;
+    const std::vector<float> positions{0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const std::vector<std::uint16_t> uvs{0, 0, 65535, 0, 0, 65535};
+    Json attributes = Json::make_object();
+    attributes.set("POSITION", g.accessor(positions, "VEC3", 3));
+    const auto uv = g.accessor(uvs, "VEC2", 2);
+    attributes.set("TEXCOORD_0", uv);
+    // Move vertex 2 to (0,3,0) through a sparse override.
+    const std::uint16_t at = 2;
+    const float moved[3] = {0, 3, 0};
+    const auto index_view = g.view(&at, sizeof at);
+    const auto value_view = g.view(moved, sizeof moved);
+    Json accessors = *g.doc.find("accessors");
+    Json::Array list = *accessors.as_array();
+    list[uv].set("normalized", true);
+    Json sparse = json(R"({"count":1,"indices":{"componentType":5123},"values":{}})");
+    Json indices = *sparse.find("indices");
+    indices.set("bufferView", index_view);
+    Json values = *sparse.find("values");
+    values.set("bufferView", value_view);
+    sparse.set("indices", indices);
+    sparse.set("values", values);
+    list[0].set("sparse", sparse);
+    g.doc.set("accessors", Json(list));
+    Json primitive = Json::make_object();
+    primitive.set("attributes", attributes);
+    Json mesh = Json::make_object();
+    mesh.set("primitives", Json(Json::Array{primitive}));
+    g.add("meshes", mesh);
+    dir.write("models/a b.bin", g.bin);
+    dir.write("models/m.gltf", g.text("a%20b.bin"));
+    const SourceBundle bundle = ok(read_source(dir.path, "models/m.gltf"));
+    CHECK(bundle.dependencies == std::vector<std::string>{"models/a b.bin"});
+    const Model m = ok(import_source(bundle));
+    CHECK(m.meshes[0].bounds.max.y == 3);
+    bool one = false;
+    for (const Vec2& t : m.meshes[0].uv0) one = one || t.y == 1.0f;
+    CHECK(one);
+}
+
+TEST_CASE("cooking round-trips, and the key follows content and settings") {
+    Gltf g;
+    g.add("images", json(R"({"uri":"data:image/png;base64,)" + test::base64(test::png(3, 5, std::vector<std::uint8_t>(60, 200))) + R"("})"));
+    g.add("textures", json(R"({"source":0})"));
+    g.add("materials", json(R"({"normalTexture":{"index":0}})"));
+    test::add_grid(g, test::grid(16), 0);
+    test::TempDir dir;
+    dir.write("m.glb", g.glb());
+    const SourceBundle bundle = ok(read_source(dir.path, "m.glb"));
+    JobSystem jobs(3);
+    const Model serial = ok(import_source(bundle));
+    const Model parallel = ok(import_source(bundle, {}, {}, &jobs));
+    CHECK(serial == parallel);  // deterministic
+
+    const std::string key = cache_key(bundle, {});
+    const std::string cooked = write_cooked(serial, key);
+    const Cooked back = ok(read_cooked(cooked));
+    CHECK(back.key == key);
+    CHECK(back.model == serial);
+    CHECK(write_cooked(back.model, key) == cooked);
+
+    ImportSettings other;
+    other.max_lods = 2;
+    CHECK(cache_key(bundle, other) != key);
+    SourceBundle changed = bundle;
+    changed.bytes.back() ^= 1;
+    CHECK(cache_key(changed, {}) != key);
+}
+
+TEST_CASE("mips average colour in linear light, renormalise normals and keep alpha coverage") {
+    TextureData colour;
+    colour.srgb = true;
+    colour.mips = {{2, 1, {0, 0, 0, 255, 255, 255, 255, 255}}};
+    build_mips(colour, false);
+    REQUIRE(colour.mips.size() == 2);
+    CHECK(colour.mips[1].bytes[0] == 188);  // 50% linear, not 128
+
+    TextureData data = colour;
+    data.srgb = false;
+    build_mips(data, false);
+    CHECK(data.mips[1].bytes[0] == 128);
+
+    TextureData normal;
+    normal.usage = TextureUsage::normal;
+    normal.mips = {{2, 1, {255, 128, 128, 255, 128, 255, 128, 255}}};  // +X and +Y
+    build_mips(normal, false);
+    const auto& n = normal.mips[1].bytes;
+    const float x = n[0] / 127.5f - 1, y = n[1] / 127.5f - 1, z = n[2] / 127.5f - 1;
+    CHECK(std::sqrt(x * x + y * y + z * z) == doctest::Approx(1).epsilon(0.01));
+    CHECK(x == doctest::Approx(y).epsilon(0.02));
+
+    // A transparent texel's colour does not bleed into its neighbours.
+    TextureData cutout;
+    cutout.mips = {{2, 1, {200, 0, 0, 255, 0, 200, 0, 0}}};
+    build_mips(cutout, true);
+    CHECK(cutout.mips[1].bytes[0] == 200);
+    CHECK(cutout.mips[1].bytes[1] == 0);
+
+    // Noise with 30% of texels above the cutoff: plain averaging would lose nearly all of it.
+    TextureData leaves;
+    std::vector<std::uint8_t> texels(128 * 128 * 4, 255);
+    std::uint32_t seed = 1;
+    for (std::size_t i = 3; i < texels.size(); i += 4) {
+        seed = seed * 1664525 + 1013904223;
+        const std::uint32_t r = seed >> 16;
+        texels[i] = static_cast<std::uint8_t>(r % 10 < 3 ? 200 + r % 50 : r % 60);
+    }
+    leaves.alpha_cutoff = 0.5f;
+    leaves.mips = {{128, 128, texels}};
+    TextureData plain = leaves;
+    plain.alpha_cutoff = -1;
+    build_mips(leaves, true);
+    build_mips(plain, true);
+    const float wanted = alpha_coverage(leaves.mips[0], 0.5f);
+    for (std::size_t level = 1; level <= 3; ++level) {
+        CHECK(alpha_coverage(leaves.mips[level], 0.5f) == doctest::Approx(wanted).epsilon(0.15));
+    }
+    CHECK(alpha_coverage(plain.mips[3], 0.5f) < wanted / 3);
+
+    TextureData odd;
+    odd.mips = {{5, 3, std::vector<std::uint8_t>(60, 77)}};
+    build_mips(odd, false, 2);
+    CHECK(odd.mips.front().width == 2);
+    CHECK(odd.mips.back().width == 1);
+    CHECK(odd.mips.back().bytes[0] == 77);
+}
+
+TEST_CASE("a spot light keeps its peak candela through the engine's lumen definition") {
+    struct Cone {
+        double inner, outer, candela;
+    };
+    const Cone cones[] = {{0, 0.02, 1000}, {0.019, 0.02, 50}, {0.1, 0.12, 683}, {0, 0.7853981, 10},
+                          {0.5, 0.5, 200}, {0.2, 1.5, 5000}, {1.5, 1.55, 3}};
+    Gltf g;
+    g.doc.set("extensionsUsed", json(R"(["KHR_lights_punctual"])"));
+    Json lights = Json::make_array();
+    for (const Cone& c : cones) {
+        lights.push(json(std::format(R"({{"type":"spot","intensity":{},"spot":{{"innerConeAngle":{},"outerConeAngle":{}}}}})",
+                                     c.candela, c.inner, c.outer)));
+    }
+    lights.push(json(R"({"type":"spot","intensity":7,"spot":{"outerConeAngle":0.001}})"));
+    Json extension = Json::make_object();
+    extension.set("lights", std::move(lights));
+    Json extensions = Json::make_object();
+    extensions.set("KHR_lights_punctual", std::move(extension));
+    g.doc.set("extensions", std::move(extensions));
+    const Model m = import_text(g.embedded());
+    REQUIRE(m.lights.size() == std::size(cones) + 1);
+
+    // The renderer's definition (engine/render/src/render_scene.cpp).
+    const auto peak = [](const scene::SpotLight& s) {
+        const float cos_outer = std::cos(s.outer_angle);
+        const float cos_inner = std::max(std::cos(s.inner_angle), cos_outer + 1e-4f);
+        return s.lumens / (2 * 3.14159265358979f * ((1 - cos_inner) + (cos_inner - cos_outer) / 2));
+    };
+    for (std::size_t i = 0; i < std::size(cones); ++i) {
+        CAPTURE(i);
+        const auto& spot = std::get<scene::SpotLight>(m.lights[i].light);
+        CHECK(spot.outer_angle == doctest::Approx(cones[i].outer));
+        CHECK(peak(spot) == doctest::Approx(cones[i].candela).epsilon(1e-5));
+    }
+    const auto& needle = std::get<scene::SpotLight>(m.lights.back().light);
+    CHECK(needle.outer_angle == doctest::Approx(0.02));
+    CHECK(peak(needle) == doctest::Approx(7).epsilon(1e-5));
+    CHECK(has_warning(m, "narrow_spot"));
+}
+
+TEST_CASE("the cook step compresses to bc7 and bc5, keeping identity and hit values") {
+    Model model;
+    std::vector<std::uint8_t> gradient, normals;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            gradient.insert(gradient.end(), {static_cast<std::uint8_t>(x * 16), static_cast<std::uint8_t>(y * 4), 64,
+                                             static_cast<std::uint8_t>(255 - x * 8)});
+            normals.insert(normals.end(), {static_cast<std::uint8_t>(108 + x * 2), static_cast<std::uint8_t>(148 - y * 2), 250, 255});
+        }
+    }
+    model.textures.resize(3);
+    model.textures[0].srgb = true;
+    model.textures[0].mips = {{16, 16, gradient}};
+    model.textures[1].usage = TextureUsage::normal;
+    model.textures[1].mips = {{16, 16, normals}};
+    model.textures[2].usage = TextureUsage::data;
+    model.textures[2].mips = {{6, 6, std::vector<std::uint8_t>(144, 9)}};
+    for (TextureData& t : model.textures) build_mips(t, false);
+    MaterialData material;
+    material.base_color_texture.texture = 0;
+    model.materials = {material};
+    const Model source = model;
+
+    JobSystem jobs(4);
+    ok(compress_textures(model, TextureCompression::fast, &jobs, 2));
+    CHECK(model.textures[0].format == TextureFormat::bc7);
+    CHECK(model.textures[1].format == TextureFormat::bc5);
+    CHECK(model.textures[2].format == TextureFormat::rgba8);  // 6 is not a multiple of 4
+    CHECK(has_warning(model, "uncompressed_texture"));
+    CHECK(model.textures[0].content_hash == source.textures[0].content_hash);
+    REQUIRE(model.textures[0].mips.size() == 5);
+    CHECK(model.textures[0].mips[0].bytes.size() == 16 * 16);
+    CHECK(model.textures[0].mips[4].bytes.size() == 16);  // 1x1 is still one block
+    for (const std::size_t t : {std::size_t{0}, std::size_t{1}}) {
+        const int channels = t == 0 ? 4 : 2;
+        for (std::size_t level = 0; level < 5; ++level) {
+            const Mip& mip = source.textures[t].mips[level];
+            for (std::uint32_t y = 0; y < mip.height; ++y) {
+                for (std::uint32_t x = 0; x < mip.width; ++x) {
+                    const auto got = read_texel(model.textures[t], level, x, y);
+                    for (int c = 0; c < channels; ++c) {
+                        const auto k = static_cast<std::size_t>(c);
+                        CHECK(std::abs(got[k] - mip.bytes[(y * mip.width + x) * 4 + k]) <= (level == 0 ? 8 : 40));
+                    }
+                }
+            }
+        }
+    }
+    CHECK(read_texel(model.textures[1], 0, 8, 8)[2] > 245);  // rebuilt Z
+    const HitSample before = sample_hit_material(material, source.textures, {0.3f, 0.6f}, {});
+    const HitSample after = sample_hit_material(material, model.textures, {0.3f, 0.6f}, {});
+    CHECK(after.base_color.x == doctest::Approx(before.base_color.x).epsilon(0.05));
+
+    CHECK(check_model(model).has_value());
+    CHECK(ok(read_cooked(write_cooked(model, "k"))).model == model);
+    Model damaged = model;
+    damaged.textures[0].mips[0].bytes.pop_back();
+    CHECK_FALSE(check_model(damaged).has_value());
+
+    // Deterministic, and serial equals parallel.
+    Model serial = source;
+    ok(compress_textures(serial, TextureCompression::fast));
+    CHECK(serial == model);
+
+    Model stopped = source;
+    const std::atomic<bool> stop{true};
+    CHECK_FALSE(compress_textures(stopped, TextureCompression::slow, &jobs, 0, &stop).has_value());
+    CHECK(stopped == source);
+}

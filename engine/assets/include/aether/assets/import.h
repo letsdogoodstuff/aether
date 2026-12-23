@@ -1,0 +1,45 @@
+#pragma once
+
+// Turning files into Models. Importing never reads anything but the bytes collected here, so the cache
+// key covers exactly what was imported.
+
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "aether/assets/settings.h"
+#include "aether/assets/types.h"
+#include "aether/core/error.h"
+#include "aether/core/jobs.h"
+
+namespace aether::assets {
+
+enum class SourceKind : std::uint8_t { gltf, image };
+
+struct SourceBundle {
+    SourceKind kind = SourceKind::gltf;
+    std::string path;                          // relative to the asset root, '/' separated
+    std::string bytes;
+    std::map<std::string, std::string> files;  // glTF URI as written -> content
+    std::vector<std::string> dependencies;     // relative paths of those files, sorted
+};
+
+// ".gltf", ".glb", ".png", ".jpg", ".jpeg" (any case).
+bool is_importable(const std::filesystem::path& path);
+
+// Reads a source and every file it references. URIs that leave `root` (directly, or through a
+// symlink) fail with permission_denied. `referenced`, if given, receives the relative paths that the
+// source names, also on failure, so that a watcher knows what to wait for.
+Result<SourceBundle> read_source(const std::filesystem::path& root, const std::string& path,
+                                 const ImportLimits& limits = {}, std::vector<std::string>* referenced = nullptr);
+
+// SHA-256, as hex, of the importer version, the settings, the source and its dependencies.
+std::string cache_key(const SourceBundle& bundle, const ImportSettings& settings);
+
+// Parses, converts and processes. `jobs`, if given, runs meshes and textures in parallel.
+Result<Model> import_source(const SourceBundle& bundle, const ImportSettings& settings = {},
+                            const ImportLimits& limits = {}, JobSystem* jobs = nullptr);
+
+}  // namespace aether::assets

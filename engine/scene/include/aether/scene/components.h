@@ -46,6 +46,9 @@ struct MeshRenderer {
     friend bool operator==(const MeshRenderer&, const MeshRenderer&) = default;
 };
 
+// How base-colour alpha is used: ignored, compared with alpha_cutoff, or blended.
+enum class AlphaMode : std::uint8_t { opaque, mask, blend };
+
 struct Material {
     Vec3 base_color{0.8f, 0.8f, 0.8f};
     float metallic = 0.0f;
@@ -56,6 +59,10 @@ struct Material {
     std::string base_color_texture{};
     std::string normal_texture{};
     std::string metallic_roughness_texture{};
+    std::string emissive_texture{};  // RGB, multiplies emissive_color
+    AlphaMode alpha_mode = AlphaMode::opaque;
+    float alpha_cutoff = 0.5f;
+    bool double_sided = false;
     friend bool operator==(const Material&, const Material&) = default;
 };
 

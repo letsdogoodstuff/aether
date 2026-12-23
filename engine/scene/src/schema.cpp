@@ -1,5 +1,6 @@
 #include "aether/scene/schema.h"
 
+#include <algorithm>
 #include <array>
 #include <cfloat>
 #include <cmath>
@@ -60,6 +61,27 @@ FieldSchema projection_field() {
     out.set = [](ComponentValue& value, const FieldValue& in) {
         std::get<Camera>(value).projection =
             std::get<std::string>(in) == kProjections[1] ? Projection::orthographic : Projection::perspective;
+    };
+    return out;
+}
+
+constexpr std::array<std::string_view, 3> kAlphaModes{"opaque", "mask", "blend"};
+
+FieldSchema alpha_mode_field() {
+    FieldSchema out;
+    out.name = "alpha_mode";
+    out.type = FieldType::enumeration;
+    out.enum_values = {kAlphaModes.begin(), kAlphaModes.end()};
+    out.doc = "How base colour alpha is used: ignored, tested against alpha_cutoff, or blended";
+    out.default_value = std::string(kAlphaModes[0]);
+    out.get = [](const ComponentValue& value) -> FieldValue {
+        const auto index = static_cast<std::size_t>(std::get<Material>(value).alpha_mode);
+        return std::string(index < kAlphaModes.size() ? kAlphaModes[index] : "invalid");
+    };
+    out.set = [](ComponentValue& value, const FieldValue& in) {
+        const auto found = std::ranges::find(kAlphaModes, std::get<std::string>(in));
+        std::get<Material>(value).alpha_mode =
+            static_cast<AlphaMode>(found == kAlphaModes.end() ? 0 : found - kAlphaModes.begin());
     };
     return out;
 }
@@ -170,11 +192,20 @@ std::vector<ComponentSchema> build_schemas() {
          field<&Material::base_color_texture>("base_color_texture", asset, "", {}, "Texture asset reference"),
          field<&Material::normal_texture>("normal_texture", asset, "", {}, "Texture asset reference"),
          field<&Material::metallic_roughness_texture>("metallic_roughness_texture", asset, "", {},
-                                                      "Texture asset reference, glTF channel layout")});
+                                                      "Texture asset reference, glTF channel layout"),
+         field<&Material::emissive_texture>("emissive_texture", asset, "", {},
+                                            "Texture asset reference; multiplies emissive_color"),
+         alpha_mode_field(),
+         field<&Material::alpha_cutoff>("alpha_cutoff", number, "", {0.0f, 1e6f},
+                                        "In mask mode, alpha below this is not drawn"),
+         field<&Material::double_sided>("double_sided", boolean, "", {}, "Draw and light back faces")});
 
     add(ComponentType::directional_light, "DirectionalLight", "Sun-like light along -Z",
         {color_field<DirectionalLight>(),
-         field<&DirectionalLight::lux>("lux", number, "lx", {0.0f, 1e7f}, "Illuminance on a facing surface"),
+         field<&DirectionalLight::lux>("lux", number, "lx", {0.0f, 1e7f},
+                                       "Illuminance on a facing surface. Where the sky is computed (no "
+                                       "SkyLight.environment), the strongest light is its sun, and lux is what it "
+                                       "delivers overhead: lower down the air dims and reddens it, to nothing as it sets"),
          field<&DirectionalLight::angular_diameter>("angular_diameter", number, "rad", {0.0f, kPi},
                                                     "Apparent size, for soft shadows"),
          shadows_field<DirectionalLight>()});
@@ -184,7 +215,11 @@ std::vector<ComponentSchema> build_schemas() {
          radius_field<PointLight>(), shadows_field<PointLight>()});
 
     add(ComponentType::spot_light, "SpotLight", "Cone of light along -Z",
-        {color_field<SpotLight>(), lumens_field<SpotLight>(), range_field<SpotLight>(), radius_field<SpotLight>(),
+        {color_field<SpotLight>(),
+         field<&SpotLight::lumens>("lumens", number, "lm", {0.0f, 1e9f},
+                                   "Flux emitted by the cone: peak candela = lumens / (2 pi (1 - (cos inner_angle + "
+                                   "cos outer_angle) / 2))"),
+         range_field<SpotLight>(), radius_field<SpotLight>(),
          field<&SpotLight::inner_angle>("inner_angle", number, "rad", {0.0f, 1.55f}, "Full-intensity half-angle"),
          field<&SpotLight::outer_angle>("outer_angle", number, "rad", {0.001f, 1.55f}, "Cutoff half-angle"),
          shadows_field<SpotLight>()},
@@ -201,7 +236,9 @@ std::vector<ComponentSchema> build_schemas() {
 
     add(ComponentType::sky_light, "SkyLight", "Light from the surrounding environment",
         {color_field<SkyLight>(),
-         field<&SkyLight::nits>("nits", number, "cd/m2", {0.0f, 1e9f}, "Average sky luminance"),
+         field<&SkyLight::nits>("nits", number, "cd/m2", {0.0f, 1e9f},
+                                "Average sky luminance. With a computed sky, what it is with the sun overhead; it "
+                                "dims as the sun sinks"),
          field<&SkyLight::environment>("environment", asset, "", {}, "Environment map asset reference"),
          field<&SkyLight::yaw>("yaw", number, "rad", {-2 * kPi, 2 * kPi}, "Rotation about +Y")});
 

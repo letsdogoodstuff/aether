@@ -123,3 +123,28 @@ TEST_CASE("range bounds are inclusive and survive a round trip") {
         }
     }
 }
+
+TEST_CASE("material alpha, emissive texture and sidedness") {
+    const auto made = ok(from("Material", R"({"emissive_texture":"a.glb#texture/glow","alpha_mode":"mask",
+        "alpha_cutoff":0.25,"double_sided":true})"));
+    const auto& m = std::get<Material>(made);
+    CHECK(m.emissive_texture == "a.glb#texture/glow");
+    CHECK(m.alpha_mode == AlphaMode::mask);
+    CHECK(m.alpha_cutoff == 0.25f);
+    CHECK(m.double_sided);
+    CHECK(ok(component_from_json(default_component(ComponentType::material), component_to_json(made), "c")) == made);
+    CHECK(std::get<Material>(ok(from("Material", R"({"alpha_mode":"blend"})"))).alpha_mode == AlphaMode::blend);
+    const Material defaults;
+    CHECK(defaults.alpha_mode == AlphaMode::opaque);
+    CHECK_FALSE(defaults.double_sided);
+
+    CHECK(has_path(errors(from("Material", R"({"alpha_mode":"cutout"})")), "c.alpha_mode"));
+    CHECK(has_path(errors(from("Material", R"({"alpha_mode":1})")), "c.alpha_mode"));
+    CHECK(has_path(errors(from("Material", R"({"alpha_cutoff":-0.1})")), "c.alpha_cutoff"));
+    CHECK(has_path(errors(from("Material", R"({"double_sided":"yes"})")), "c.double_sided"));
+    Material bad;
+    bad.alpha_mode = static_cast<AlphaMode>(7);
+    Errors out;
+    validate_component(bad, "Material", out);
+    CHECK(has_path(out, "Material.alpha_mode"));
+}

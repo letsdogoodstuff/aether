@@ -1,0 +1,102 @@
+# Assets (CPU side)
+
+Status: for the lead, 2026-12-22. Covers `engine/assets` (target `aether_assets`: core, scene, platform).
+No GPU upload or commands yet.
+
+## Flow
+
+`read_source` (source plus every referenced file) → `cache_key` → cooked file, or `import_source` → `write_cooked`.
+The importer reads only the collected bytes, so the key covers exactly what was imported. fastgltf parses JSON and
+never touches the file system; accessors, sparse data and views are read with our own bounds checks.
+
+| Header | Contents |
+|---|---|
+| `types.h` | `Model`: meshes, materials, textures, nodes, lights, cameras, skins, animations, warnings |
+| `settings.h` | `ImportSettings` (part of the key), `ImportLimits` (bounds for hostile input) |
+| `import.h`, `cooked.h` | the steps above; `check_model` |
+| `mesh.h`, `texture.h`, `material.h` | processing, mips, compression, hit material |
+| `database.h` | `AssetDatabase`: registry, jobs, cache, watching, search, unused, duplicates |
+| `scene.h` | `instantiate` into a `World`, `asset_references` of a snapshot |
+
+## Rules
+
+- **Conventions.** glTF axes are ours, so no axis change. UV origin top left, CCW front. A negative node scale mirrors
+  winding. `scale` applies to positions, translations, light range and clip planes.
+- **Lights.** Lux passes through. Point: `lumens = 4π × candela`. Spot lumens are the flux the cone emits:
+  `lumens = candela × 2π(1 - (cos inner + cos outer)/2)`, the renderer's definition inverted, so peak candela survives.
+  Cones under 0.02 rad are widened (warning). Without a range: to 0.01 lx, capped 10 km.
+- **Emissive.** `nits = largest factor × strength × emissive_nits_per_unit`, a setting, default 1000. Benchmark scenes
+  store nits and are imported with 1.
+- **Materials.** Submeshes carry default materials; `MeshRenderer.material` overrides all of them.
+- **References.** `dir/file.glb`, `dir/file.glb#mesh/<name>`, `#material/`, `#texture/`; the index replaces a name that
+  is empty, numeric or repeated, so renaming or reordering such items changes their references.
+- **Geometry.** Per primitive: flat normals if missing, MikkTSpace tangents if missing, weld, cache and overdraw order.
+  Each LOD is simplified from full detail with its error in metres, and has meshlets (64 vertices, 124 triangles).
+  Borders are locked when a mesh has several materials. The ray proxy is an index list into the same vertices (target
+  50%, error cap 1% of submesh size), so hits keep UVs.
+- **Hit material** (`radiance.md`). Factors plus at most three textures (base colour and opacity, metallic-roughness,
+  emissive), and `MaterialData::hit` constants: texture means times factors with RMS error, and for masks the passing
+  fraction. Vertex colour is not in the constants. Means cover the whole texture, not only the area the UVs use.
+- **Mips.** RGBA8. Colour averaged in linear light (alpha-weighted if masked or blended), normals renormalised, mask
+  coverage preserved by rescaling alpha.
+- **Compression.** Cook step: BC7 for colour and data, BC5 for normals (Z rebuilt when sampled).
+  `ImportSettings::compression` is `fast` (default, editing), `slow` (packaging) or `none`. A new import is published
+  as RGBA8; one background encode at a time then publishes BC under the same handles with a higher version. Only the
+  final form is cached. A top size not divisible by 4 stays RGBA8 (warning). Needs BC formats in the RHI; until the
+  device reports BC support the host sets `none` and uploads RGBA8.
+- **Cooked file.** Magic, version, size, XXH64, then key and Model, little-endian. Counts are checked before allocating
+  and every index after reading. Cache files are named by SHA-256 of importer version, format version, settings,
+  source and dependencies.
+- **Threads.** One owner thread calls the database. Imports and encodes are jobs; nothing changes until
+  `apply_completed()`, called with `poll_files()` at the tick boundary. Handles are stable, `model()` returns an immutable shared object, a newer request supersedes an older
+  one, and a failed import keeps the last good content (status `stale`, with errors).
+- **Watching.** `poll_files()` compares size and modification time; a change must be seen unchanged twice.
+  `forget_deleted()` drops sources whose files are gone, with their handles.
+- **Cache.** Least recently used cooked files are removed above `max_cache_bytes` (default 4 GiB; `trim_cache()`).
+- **Untrusted input.** Paths are confined to the asset root after resolving symlinks. Unsupported required extensions
+  fail; ignored ones are warnings.
+
+## Not imported
+
+Morph targets, `TEXCOORD_2+`, `JOINTS_1`, points and lines, GPU instancing, Draco, meshopt compression, KTX2 and WebP,
+transmission, clearcoat, sheen, IOR and other material extensions (warnings; specular-glossiness is approximated).
+16-bit images become 8-bit. Skins and animations are data only.
+
+## Measured import and cook times
+
+`build/assets-release/tests/assets_bench`, release, Apple M4, 9 workers, other builds running (load about 3 before
+the run), so treat as rough. Import is to RGBA8 (median of 3); "cached" loads an RGBA8 cooked file. BC columns are
+one run of the encode alone. Times in ms, cooked sizes in MB.
+
+| Model | triangles | 1 thread | jobs | cached | BC fast | BC slow | cooked RGBA8 | cooked BC |
+|---|---|---|---|---|---|---|---|---|
+| BoxTextured | 12 | 4.9 | 3.3 | 0.1 | 6 | 1 | 0.35 | 0.09 |
+| Fox | 576 | 32 | 31 | 1.4 | 6 | 8 | 5.8 | 1.6 |
+| DamagedHelmet | 15,452 | 538 | 203 | 28 | 232 | 732 | 113 | 29 |
+| Lantern | 5,394 | 479 | 161 | 40 | 123 | 292 | 90 | 23 |
+| LightsPunctualLamp | 6,000 | 433 | 160 | 26 | 113 | 264 | 93 | 24 |
+| FlightHelmet | 94,722 | 1795 | 386 | 187 | 694 | 1927 | 292 | 78 |
+
+Encoder quality, single thread, PSNR in dB on 2048² textures of DamagedHelmet / FlightHelmet: BC7 fast colour
+47.9/52.4, BC7 slow 48.4/52.8, BC5 normals (RG) 53.1/44.0. Encoder: `bc7enc_rdo`. DX12 support for BC5 and BC7 is
+sourced, unvalidated here: https://learn.microsoft.com/en-us/windows/win32/direct3d11/texture-block-compression-in-direct3d-11.
+
+## Dependencies and licences
+
+Pinned in `engine/assets/dependencies.cmake`; see `docs/dependencies.md`. MikkTSpace is built from an altered copy
+that fixes two cases of undefined behaviour.
+
+## Test models
+
+Khronos glTF-Sample-Assets at `6927e3f7`, fetched by `tests/assets/fetch_samples.sh` into `.cache`, never committed.
+Licences from each model's `LICENSE.md`: CC-BY-4.0 for BoxTextured (plus Cesium logo terms), NormalTangentMirrorTest,
+AlphaBlendModeTest, EmissiveStrengthTest, TextureSettingsTest, LightsPunctualLamp; CC0-1.0 for FlightHelmet and
+Lantern; CC0-1.0 and CC-BY-4.0 for Fox; **CC-BY-NC-4.0 and CC-BY-4.0 for DamagedHelmet** (testing only, never ship).
+
+## Limits
+
+- CPU hit sampling of BC textures decodes a block per texel. Encodes of superseded content are not interrupted.
+- Cached files are trusted to be ours: checksummed and validated, not authenticated.
+- Fuzzing is a seeded mutation loop (Apple clang has no libFuzzer), so not coverage-guided. No leak checking.
+- Peak import memory is unmeasured; parallel mip building holds 16 bytes per texel per running texture.
+- Instances and overlap of ray geometry are not analysed; only unique ray triangles are budgeted (1.5 M).

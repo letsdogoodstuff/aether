@@ -310,10 +310,19 @@ Sources: each repository's official URL (listed per entry) and GitHub API output
 
 ## In use by the build
 
-Pinned in `cmake/dependencies.cmake` (archive of the commit, checked by SHA-256). Licenses as audited above.
+Pinned in `cmake/dependencies.cmake`, and for the import step in `engine/assets/dependencies.cmake` (archive of the
+commit or release file, checked by SHA-256). Licenses as audited above.
 
 | Library | Version | Commit | License | Purpose |
 |---|---|---|---|---|
 | EnTT | 4.0.0 | `85c6bba01404` | MIT | entity storage inside `scene` |
 | yyjson | 0.13.0 | `6447536015f3` | MIT | JSON parse and write inside `core` |
 | doctest | 2.5.3 | `2d0a9359a60c` | MIT | tests only |
+| Slang | 2026.24.2 | release archive | Apache-2.0 WITH LLVM-exception | shader compiler; development and build only, never in the Player |
+| fastgltf | 1.0.3 | `9a4233aec7d4` | MIT | glTF JSON parsing inside `assets` |
+| simdjson | 5.3.0 | release files | Apache-2.0 OR MIT | required by fastgltf |
+| simdutf | 9.3.3 | release files | Apache-2.0 OR MIT | required by fastgltf (base64 only) |
+| meshoptimizer | 1.3 | `9e1f07b159d3` | MIT | dedup, ordering, LODs, meshlets inside `assets` |
+| MikkTSpace | none | `3e895b49d05e` | zlib-style notice | tangents; built from an altered copy (two UB fixes) |
+| stb_image, stb_image_write | 2.34 | `21866938dc82` | public domain or MIT | PNG and JPEG decode; write in tests only |
+| bc7enc_rdo (bc7enc, rgbcx, bc7decomp) | none | `b9438627eef7` | MIT or public domain | BC7 and BC5 encoding and decoding inside `assets` |
