@@ -58,6 +58,10 @@ struct Settings {
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 
+// Automatic exposure `seconds` later, on its way from `ev100` to what metering suggests. Like eyes it gets used to more
+// light (4 stops per second) sooner than to less (2), and comes to rest gently.
+float adapted_ev100(float ev100, float metered, float seconds);
+
 struct Image {
     Buffer buffer{};
     std::uint32_t width = 0, height = 0;
@@ -91,7 +95,8 @@ struct RenderResult {
     std::uint32_t frames = 0;
     std::uint32_t frames_before = 0;       // radiance: drawn first and not averaged, while light spreads
     float ev100 = 0;                       // used, including compensation
-    std::optional<float> measured_ev100;   // what automatic exposure would use: it meters the light, not the surfaces; empty for a black image
+    // What automatic exposure would use: it meters the light, not the surfaces, and leaves dark scenes a little dark. Empty for a black image.
+    std::optional<float> measured_ev100;
     std::vector<PassTime> passes;
     double gpu_ms = 0;  // one frame alone on the GPU, until its last pass ends, median
     std::uint32_t frames_measured = 0;

@@ -57,6 +57,7 @@ client is disconnected for a frame over 32 MiB, 256 MiB of unread responses, or 
 - Transactions expire after 600 s idle (16 open at most) and roll back when their connection closes. So
   `aether call --txn` cannot span separate invocations.
 - Journal: 1,000 entries or 250,000 entity changes, oldest dropped first. Snapshots: 64, copy-on-write.
+- `scene.new` makes an empty scene, or with `content` `default` one to start from: `/sun`, `/floor` and `/camera`.
 - `scene.load` and `scene.new` clear journal, undo, snapshots and transactions; with unsaved changes or open
   transactions they require `discard: true`.
 - Scopes (`session.open`): `scene.write[:/path/**]`, `project.write`, `sim.control`; default everything.

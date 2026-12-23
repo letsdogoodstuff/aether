@@ -214,8 +214,8 @@ template <class A>
 void io(A& a, CameraData& v) {
     io(a, v.name);
     io_enum(a, v.camera.projection, scene::Projection::orthographic);
-    io(a, v.camera.fov_y, v.camera.ortho_height, v.camera.near_plane, v.camera.far_plane, v.camera.exposure_ev100,
-       v.camera.active);
+    io(a, v.camera.fov_y, v.camera.ortho_height, v.camera.near_plane, v.camera.far_plane, v.camera.manual_exposure,
+       v.camera.exposure_ev100, v.camera.active);
 }
 template <class A>
 void io(A& a, SkinData& v) {

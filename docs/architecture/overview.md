@@ -84,6 +84,19 @@ surfaces, GI) read base colour, alpha, surface and emissive textures, but no nor
 The engine never changes mode by itself. If radiance is unsupported, the request fails with `capability_missing`.
 Each capture stores mode, resolutions, settings hash and accumulated frame count.
 
+## From light to the screen
+
+Everything before the last pass is in cd/m2. A new scene must look right without settings, so these defaults belong together:
+
+- **Exposure** is automatic. It meters the light and not the surfaces (`measure` in `shaders/display.slang`), so white rooms stay
+  white. It adapts at 4 stops per second towards more light and 2 towards less, chooses EV100 -6 to 18, and below about 70 lux
+  follows only 70 % of the way, so that night stays darker than day. `Camera.manual_exposure` keeps `exposure_ev100` instead.
+- **Tone curve** `filmic`: our own fit of the Academy's ACES 1.3 SDR transform, except that blue keeps its hue, and one stop
+  brighter, as Unreal is by default. The stop is part of the curve, so `exposure_compensation` stays 0 and EV100 keeps its
+  photographic meaning. A grey card (0.18) in the metered light is shown as 141 of 255.
+  `tests/render/tone_reference.py` computes the reference and the fit; `engine/render/src/image.cpp` holds a copy for the CPU.
+- **Sun** 100,000 lux. `scene.new {"content":"default"}` makes a floor, a sun with its sky, and a camera.
+
 ## Live reload
 
 | Change | Mechanism | On failure |

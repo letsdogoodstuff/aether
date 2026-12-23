@@ -105,7 +105,7 @@ struct Show {
     void a_scene() {
         done("entity.create", R"({"path":"/sun","set":{"DirectionalLight":{"lux":100000},"Transform":{"rotation":[-0.5,0,0,0.866]}}})");
         done("entity.create", R"({"path":"/wall","set":{"Transform":{"position":[0,0,0],"scale":[20,20,1]},"MeshRenderer":{"mesh":"asset:box"},"Material":{"base_color":[0.6,0.02,0.02]}}})");
-        done("entity.create", R"({"path":"/camera","set":{"Camera":{"exposure_ev100":14},"Transform":{"position":[0,0,6]}}})");
+        done("entity.create", R"({"path":"/camera","set":{"Camera":{"manual_exposure":true,"exposure_ev100":14},"Transform":{"position":[0,0,6]}}})");
     }
 };
 

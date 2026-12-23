@@ -33,7 +33,8 @@ struct Camera {
     float ortho_height = 10.0f;
     float near_plane = 0.1f;
     float far_plane = 1000.0f;
-    float exposure_ev100 = 12.0f;
+    bool manual_exposure = false;
+    float exposure_ev100 = 15.0f;  // only with manual_exposure
     bool active = false;
     friend bool operator==(const Camera&, const Camera&) = default;
 };
@@ -68,7 +69,7 @@ struct Material {
 
 struct DirectionalLight {  // shines along the entity's -Z
     Vec3 color{1, 1, 1};
-    float lux = 10000.0f;
+    float lux = 100000.0f;
     float angular_diameter = 0.0093f;
     bool cast_shadows = true;
     friend bool operator==(const DirectionalLight&, const DirectionalLight&) = default;

@@ -49,7 +49,7 @@ render::RenderCamera look(Vec3 from, Vec3 at, float fov_y_degrees) {
 
 render::RenderResult draw(const std::shared_ptr<const render::RenderScene>& scene, const render::RenderCamera& camera, std::vector<Buffer> buffers,
                           const std::function<void(render::RenderRequest&)>& change) {
-    render::RenderRequest request{.scene = scene, .camera = camera, .width = 256, .height = 256, .frames = 1, .ev100 = camera.ev100, .buffers = std::move(buffers)};
+    render::RenderRequest request{.scene = scene, .camera = camera, .width = 256, .height = 256, .frames = 1, .ev100 = camera.ev100.value_or(12.0f), .buffers = std::move(buffers)};
     if (change) change(request);
     return ok(renderer().render(request));
 }

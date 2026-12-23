@@ -57,7 +57,7 @@ struct RenderCamera {
     float ortho_height = 10;
     float near_plane = 0.1f;
     float far_plane = 1000;
-    float ev100 = 12;
+    std::optional<float> ev100{};  // empty: automatic exposure
     bool active = false;
 };
 

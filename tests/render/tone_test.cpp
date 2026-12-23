@@ -176,6 +176,49 @@ TEST_CASE("a grey card, bright colours and extreme light look as they should") {
     CHECK(std::ranges::min(shown({0, 0, std::numeric_limits<float>::infinity()})) >= 250);
 }
 
+TEST_CASE("without any settings a grey card looks the same by day and in a room, and darker at night") {
+    // Level ground of albedo 0.18 under the sun at 45 degrees and its sky, with a camera as it comes.
+    const auto card = [](float lux) {
+        Stage s;
+        s.add({{"DirectionalLight", lux < 0 ? std::string("{}") : std::format(R"({{"lux":{}}})", lux)}, {"Transform", R"({"rotation":{"deg":[-45,30,0]}})"}});
+        s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"}, {"Material", R"({"base_color":[0.18,0.18,0.18],"roughness":1})"}});
+        s.add({{"Camera", "{}"}, {"Transform", R"({"position":[0,1.7,0],"rotation":{"deg":[-8,0,0]}})"}});
+        const auto scene = s.extract();
+        CHECK(scene->issues.empty());
+        CHECK_FALSE(scene->default_camera()->ev100);
+        const auto r = draw(scene, *scene->default_camera(), {Buffer::final}, [&](auto& q) { q.width = 320; q.height = 180; q.frames = 8; q.ev100 = q.camera.ev100; });
+        const auto& b = r.images[0].bytes;
+        double sum = 0;  // near the lower edge
+        for (std::size_t y = 150; y < 170; ++y)
+            for (std::size_t x = 100; x < 220; ++x)
+                for (std::size_t c = 0; c < 3; ++c) sum += b[(y * 320 + x) * 4 + c] / (20.0 * 120 * 3);
+        MESSAGE(lux, " lux: EV100 ", r.ev100, ", the card is ", sum, " of 255");
+        return sum;
+    };
+    const double usual = card(-1), day = card(100000), room = card(150), street = card(10), moon = card(0.25f), stars = card(0.001f);
+    CHECK(usual == day);  // the sun as it comes
+    CHECK(std::fabs(day - 141) <= 12);
+    CHECK(std::fabs(room - day) <= 3);
+    CHECK(street < day - 12);
+    CHECK(street > 80);
+    CHECK(moon < street - 20);
+    CHECK(moon > 20);
+    CHECK(stars < 5);
+}
+
+TEST_CASE("a camera keeps its own exposure only if it is told to") {
+    Stage s;
+    const EntityId id = s.add({{"Camera", R"({"exposure_ev100":9})"}});
+    const auto ignored = s.extract();
+    CHECK_FALSE(ignored->default_camera()->ev100);
+    REQUIRE(ignored->issues.size() == 1);
+    CHECK(ignored->issues[0].message.contains("manual_exposure"));
+    s.patch(id, "Camera", R"({"manual_exposure":true})");
+    const auto kept = s.extract();
+    CHECK(kept->issues.empty());
+    CHECK(kept->default_camera()->ev100 == 9.0f);
+}
+
 TEST_CASE("the shader shows what the CPU copy of the curve computes") {
     // Glowing boxes in the dark, each with a colour of its own.
     constexpr int kColumns = 24, kRows = 12;

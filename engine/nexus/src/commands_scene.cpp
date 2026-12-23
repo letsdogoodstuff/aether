@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 #include <fstream>
@@ -772,9 +773,32 @@ Result<void> may_replace(const Call& call) {
     return {};
 }
 
+// What a new project looks at: a floor in the sun, which also makes the sky, and a camera. All else is at its defaults.
+Result<void> furnish(World& world) {
+    struct Part { std::string_view name, component, fields, transform; };
+    static constexpr std::array<Part, 3> kParts{{
+        {"sun", "DirectionalLight", "{}", R"({"rotation":{"deg":[-45,-45,0]}})"},
+        {"floor", "MeshRenderer", R"({"mesh":"asset:plane"})", R"({"scale":[1000,1,1000]})"},
+        {"camera", "Camera", R"({"active":true})", R"({"position":[0,1.7,6],"rotation":{"deg":[-8,0,0]}})"},
+    }};
+    for (const Part& p : kParts) {
+        auto id = world.create({scene::Name{std::string(p.name)}});
+        if (!id) return fail(std::move(id.error()));
+        for (const auto& [component, fields] : {std::pair{p.component, p.fields}, std::pair{std::string_view("Transform"), p.transform}})
+            if (auto ok = world.patch(*id, component, *parse_json(fields)); !ok) return ok;
+        if (p.name == "floor")
+            if (auto ok = world.patch(*id, "Material", *parse_json(R"({"base_color":[0.18,0.18,0.18],"roughness":0.8})")); !ok) return ok;
+    }
+    return {};
+}
+
 Result<Reply> scene_new(Call& call) {
     if (auto ok = may_replace(call); !ok) return fail(std::move(ok.error()));
-    call.engine.replace_world(World());
+    World world;
+    world.reserve_ids(call.engine.authored.next_id());
+    if (text_of(call.args, "content") == "default")
+        if (auto ok = furnish(world); !ok) return fail(std::move(ok.error()));
+    call.engine.replace_world(std::move(world));
     call.engine.scene_path.clear();
     call.engine.scene_hash = 0;
     call.engine.saved_revision = call.engine.revision();
@@ -963,8 +987,12 @@ void register_scene_commands(Registry& registry) {
              &apply);
 
     const Shape discard = boolean("Drop unsaved changes and open transactions");
-    registry.add({.name = "scene.new", .doc = "Start an empty scene. Clears history and snapshots.",
-                  .kind = CommandKind::mutation, .args = object({{"discard", discard}}),
+    registry.add({.name = "scene.new", .doc = "Start a new scene. Clears history and snapshots.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"content", one_of({"empty", "default"}, "default: a floor (/floor), a sun, which also "
+                                                                           "makes the sky (/sun), and a camera "
+                                                                           "(/camera). Default empty")},
+                                  {"discard", discard}}),
                   .permission = "project.write", .handler = &scene_new});
     registry.add({.name = "recovery.discard",
                   .doc = "Discard work recovered after a crash: go back to the last saved scene file (or an empty "

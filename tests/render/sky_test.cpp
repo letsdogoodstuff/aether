@@ -117,7 +117,7 @@ TEST_CASE("light falls as published while the sun goes down, without jumps") {
             CHECK(light.sun == 0);
         }
         CHECK(light.sky < last_sky);
-        CHECK(ev < last_ev);
+        CHECK((ev < last_ev || ev == -3));  // where the range of automatic exposure ends
         // The published light falls by at most 0.48 decades or 1.6 stops per degree.
         if (last < 61) {
             CHECK(std::log10(last_sky / light.sky) < 0.6 * (last - e));

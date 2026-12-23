@@ -443,6 +443,29 @@ TEST_CASE("scene files stay inside the project and unsaved work is protected") {
     REQUIRE_OK(call("log.query", R"({"contains":"failed"})"));
 }
 
+TEST_CASE("a new scene is empty, or has a floor, a sun and a camera as they come") {
+    TempDir dir;
+    Engine engine({.project = dir.path});
+    Caller call{engine};
+    REQUIRE_OK(call("entity.create", R"({"path":"/a"})"));
+    const EntityId old = *engine.authored().find_path("/a");
+    REQUIRE_OK(call("scene.new", R"({"content":"default","discard":true})"));
+    CHECK(engine.authored().size() == 3);
+    CHECK(!at(call("status"), "result.scene.dirty").as_bool().value());
+    const Json valid = call("scene.validate");
+    CHECK((valid.find("warnings") == nullptr || valid.find("warnings")->as_array()->empty()));
+    for (const char* path : {"/sun", "/floor", "/camera"}) {
+        const auto id = engine.authored().find_path(path);
+        REQUIRE(id);
+        CHECK(*id > old);  // IDs never repeat
+    }
+    CHECK(*engine.authored().get<scene::DirectionalLight>(*engine.authored().find_path("/sun")) == scene::DirectionalLight{});
+    CHECK_FALSE(engine.authored().get<scene::Camera>(*engine.authored().find_path("/camera"))->manual_exposure);
+    REQUIRE_OK(call("scene.new"));
+    CHECK(engine.authored().size() == 0);
+    CHECK(str(call("scene.new", R"({"content":"other"})"), "error.path") == "content");
+}
+
 TEST_CASE("the entity limit is reported before any work, and echoes stay small") {
     Engine engine({.max_entities = 10});
     Caller call{engine};

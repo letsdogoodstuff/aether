@@ -144,19 +144,41 @@ TEST_CASE("automatic exposure follows the light with a delay and without oversho
     const EntityId sun = s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-60,20,0]}})"}});
     s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[40,1,40]})"}});
     auto scene = s.extract();
-    const Film f = film(200, [&](int i, auto& q) {
-        if (i == 20) {
-            s.patch(sun, "DirectionalLight", R"({"lux":6250})");  // four stops
+    const Film f = film(480, [&](int i, auto& q) {
+        if (i == 20 || i == 300) {
+            s.patch(sun, "DirectionalLight", i == 20 ? R"({"lux":6250})" : R"({"lux":100000})");  // four stops
             scene = s.extract();
         }
         q.scene = scene;
         q.camera = look({0, 4, 9}, {0, 0.5f, 0}, 45);
         q.ev100 = {};
     });
-    MESSAGE("EV100 before ", f.ev100[19], ", after 0.1, 0.5, 1 and 3 seconds ", f.ev100[26], " ", f.ev100[50], " ", f.ev100[80], " ", f.ev100[199]);
+    MESSAGE("EV100 before ", f.ev100[19], ", 0.5, 1, 2 and 4 seconds after the light fell ", f.ev100[50], " ", f.ev100[80], " ", f.ev100[140], " ", f.ev100[260], ", and after it rose ",
+            f.ev100[330], " ", f.ev100[360], " ", f.ev100[420]);
     CHECK(std::fabs(f.ev100[19] - f.ev100[0]) < 0.05f);
-    for (std::size_t i = 24; i < f.ev100.size(); ++i) CHECK(f.ev100[i] <= f.ev100[i - 1] + 0.003f);
-    CHECK(std::fabs(f.ev100[199] - (f.ev100[19] - 4)) < 0.1f);
+    for (std::size_t i = 24; i < 300; ++i) CHECK(f.ev100[i] <= f.ev100[i - 1] + 0.003f);
+    for (std::size_t i = 304; i < f.ev100.size(); ++i) CHECK(f.ev100[i] >= f.ev100[i - 1] - 0.003f);
+    CHECK(std::fabs(f.ev100[260] - (f.ev100[19] - 4)) < 0.1f);
+    CHECK(std::fabs(f.ev100[420] - f.ev100[19]) < 0.1f);  // in half the time
+}
+
+TEST_CASE("exposure adapts alike at any frame rate, and to more light sooner than to less") {
+    const auto after = [](float from, float to, float seconds, int steps) {
+        for (int i = 0; i < steps; ++i) from = render::adapted_ev100(from, to, seconds / static_cast<float>(steps));
+        return from;
+    };
+    for (const auto& [from, to] : {std::pair(5.0f, 14.0f), std::pair(14.0f, 5.0f), std::pair(8.0f, 9.0f), std::pair(3.0f, 3.0f)})
+        for (const float seconds : {0.1f, 1.0f, 3.0f}) {
+            CAPTURE(to);
+            const float once = after(from, to, seconds, 1), often = after(from, to, seconds, 200);
+            CHECK(std::fabs(once - often) < 0.01f);
+            CHECK((once - from) * (to - from) >= 0);
+            CHECK((to - once) * (to - from) >= 0);  // never past it
+        }
+    CHECK(after(5, 9, 1, 1) > 8);
+    CHECK(after(9, 5, 1, 1) > 6.5f);
+    CHECK(render::adapted_ev100(5, 9, 0) == 5);
+    CHECK(render::adapted_ev100(5, 9, 1e6f) == 9);
 }
 
 TEST_CASE("a live view switches between the modes without a cut") {

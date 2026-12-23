@@ -184,7 +184,7 @@ Json describe(const View& view) {
 
 Result<Exposure> exposure(const Json& args, const View& view) {
     const bool has_camera = view.source == "camera";
-    const auto from_camera = [&] { return Exposure{"camera", view.camera.ev100}; };
+    const auto from_camera = [&] { return Exposure{view.camera.ev100 ? "camera" : "auto", view.camera.ev100}; };
     const Json* v = args.find("exposure");
     if (!v) return has_camera ? from_camera() : Exposure{"auto", {}};
     if (const auto n = v->as_number(); n && *n >= -20 && *n <= 30) return Exposure{"given", static_cast<float>(*n)};
@@ -337,7 +337,7 @@ Result<Reply> finish(Capture& c, Result<render::RenderResult> rendered, const st
     if (bad != 0) c.warnings.push_back(warning("not_finite", std::format("{} pixels are not finite numbers", bad)));
     if (r.instances_drawn == 0) c.warnings.push_back(warning("nothing_visible", r.instances == 0 ? "there is nothing to draw; add entities with a MeshRenderer" : "the camera sees none of the meshes"));
     if (c.metered_warning > 0 && r.measured_ev100 && std::fabs(*r.measured_ev100 - r.ev100) > c.metered_warning) {
-        c.warnings.push_back(warning("exposure", std::format("the image is {} at EV100 {:.1f}; metering suggests {:.1f}. Set Camera.exposure_ev100 or pass exposure=\"auto\"",
+        c.warnings.push_back(warning("exposure", std::format("the image is {} at EV100 {:.1f}; metering suggests {:.1f}. Pass exposure=\"auto\", or for a camera change exposure_ev100 or turn manual_exposure off",
                                                              *r.measured_ev100 < r.ev100 ? "very dark" : "very bright", r.ev100, *r.measured_ev100)));
     }
     Reply reply;
@@ -486,7 +486,7 @@ void register_render_commands(Registry& registry) {
                          {"frames", integer("Averaged for smooth edges and soft shadows. Default 16", 1, 1024)},
                          {"buffers", array(one_of(buffers, ""), "What to save. Default [\"final\"]. hdr, direct, indirect and emissive are in cd/m2, depth in metres, motion in pixels "
                                                                 "since the last captured tick", 1, 8)},
-                         {"exposure", any("\"camera\" (default for a camera entity), \"auto\" (default for a view), or an EV100 number")},
+                         {"exposure", any("\"camera\" (default for a camera entity: automatic unless it has manual_exposure), \"auto\" (default for a view), or an EV100 number")},
                          {"settings", settings_shape("As render.settings, for this image only")},
                          {"world", one_of({"authored", "running"}, "running: the simulation's copy. Default authored")},
                          {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)},

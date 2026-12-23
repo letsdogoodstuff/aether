@@ -245,7 +245,7 @@ Result<void> render_offline(Video& v, render::Renderer& renderer, const std::ato
         if (!drawn) return fail(std::move(drawn.error()));
         // Exposure follows as it does in real time.
         if (!metered) metered = drawn->ev100 + v.settings.exposure_compensation;
-        if (drawn->measured_ev100) *metered += (*drawn->measured_ev100 - *metered) * static_cast<float>(1 - std::exp(-2.5 / v.fps));
+        if (drawn->measured_ev100) metered = render::adapted_ev100(*metered, *drawn->measured_ev100 + v.settings.exposure_compensation, static_cast<float>(1 / v.fps));
         gpu.push_back(drawn->gpu_ms);
         ev.push_back(drawn->ev100);
         shadows = drawn->shadows;
@@ -375,7 +375,7 @@ void register_video_commands(Registry& registry) {
                          {"width", integer("Pixels, even. Default 1280", 16, 4096)}, {"height", integer("Pixels, even. Default 720", 16, 2304)},
                          {"realtime", boolean("Default true")}, {"frames", integer("With realtime=false: averaged for each picture. Default 16", 1, 1024)},
                          {"format", one_of({"mp4", "png"}, "png: a folder of numbered images, only with realtime=false. Default mp4 (H.264)")},
-                         {"exposure", any("\"camera\" (default for a camera entity), \"auto\" (default for a view, adapts like an eye), or an EV100 number")},
+                         {"exposure", any("\"camera\" (default for a camera entity: automatic unless it has manual_exposure), \"auto\" (default for a view, adapts like an eye), or an EV100 number")},
                          {"settings", settings_shape("As render.settings, for this video only")},
                          {"world", one_of({"authored", "running"}, "running: the simulation, as it goes on. Default authored")},
                          {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)}}),

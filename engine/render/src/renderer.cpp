@@ -32,7 +32,9 @@ constexpr std::uint32_t kGridWidth = 64, kGridHeight = 36;  // of display.slang
 constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
 constexpr std::uint32_t kFirstOpennessTurns = 48;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
-constexpr float kDarkest = -10, kBrightest = 24;            // EV100 that metering may choose
+// EV100 that metering may choose. Below the light of a dim room (about 70 lux) it follows only in part, so that
+// night looks darker than day: a lamplit street by about a stop, moonlight by two and a half, and starlight is black.
+constexpr float kDarkest = -6, kBrightest = 18, kEvening = 4, kFollowsNight = 0.7f;
 constexpr std::uint32_t kAttributeFloats = 9;
 
 // Returns the error of a failed Result, or names its value.
@@ -83,6 +85,19 @@ std::string_view to_string(Shadows s) {
     return kNames[static_cast<std::size_t>(s)];
 }
 std::string_view to_string(ToneCurve c) { return c == ToneCurve::linear ? "linear" : "filmic"; }
+
+float adapted_ev100(float ev100, float metered, float seconds) {
+    constexpr float kGentle = 1.5f;  // stops from the end where it begins to slow down
+    const float way = metered - ev100, speed = way > 0 ? 4.0f : 2.0f;
+    float left = std::fabs(way), time = std::max(seconds, 0.0f);
+    if (left > kGentle) {
+        const float steady = std::min(time, (left - kGentle) / speed);
+        left -= steady * speed;
+        time -= steady;
+    }
+    if (time > 0) left *= std::exp(-time * speed / kGentle);
+    return metered - std::copysign(left, way);
+}
 
 struct Renderer::Impl {
     Device& device;
@@ -965,7 +980,7 @@ struct Renderer::Impl {
         return out;
     }
 
-    // The EV100 at which a grey card in the typical light of the image becomes middle grey.
+    // The EV100 at which a grey card in the typical light of the image becomes middle grey, or in the dark a darker one.
     Result<std::optional<float>> read_ev100(const Readback& grid) {
         AETHER_TRY(bytes, read(grid));
         std::vector<float> cells = as_floats(bytes);
@@ -977,7 +992,8 @@ struct Renderer::Impl {
         double sum = 0;
         for (std::size_t i = first; i < last; ++i) sum += std::log2(static_cast<double>(cells[i]));
         const double typical = std::exp2(sum / static_cast<double>(last - first));
-        return std::optional<float>(static_cast<float>(std::log2(typical / (0.18 * 1.2))));
+        const float ev100 = std::clamp(static_cast<float>(std::log2(typical / (0.18 * 1.2))), kDarkest, kBrightest);
+        return std::optional<float>(ev100 < kEvening ? kEvening + (ev100 - kEvening) * kFollowsNight : ev100);
     }
 
     // Uploads and computes what frames of this scene need and is not there yet. While `live`, motion is from the last live
@@ -1063,7 +1079,7 @@ struct Renderer::Impl {
             AETHER_CHECK(device.wait(submission));
             AETHER_TRY(measured, read_ev100(grid));
             if (!measured) break;
-            const float before = std::exchange(ev100, std::clamp(*measured, kDarkest, kBrightest));
+            const float before = std::exchange(ev100, *measured);
             if (std::fabs(ev100 - before) < 6) break;
         }
         return ev100;
@@ -1116,7 +1132,7 @@ Result<void> Renderer::Impl::collect(LiveResult& out) {
     live.running.pop_front();
     AETHER_CHECK(device.wait(p.done));
     AETHER_TRY(measured, read_ev100(p.grid));
-    if (measured) live.measured = std::clamp(*measured, kDarkest, kBrightest);
+    if (measured) live.measured = measured;
     if (const auto timings = device.timings(p.done)) {
         double end = 0;
         for (const PassTiming& t : *timings)
@@ -1180,7 +1196,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         AETHER_TRY(metered, meter(way, now, visible));
         live.ev100 = metered;
     } else if (live.measured) {
-        *live.ev100 += (*live.measured - *live.ev100) * (1 - std::exp(-std::max(request.seconds, 0.0f) * 2.5f));
+        live.ev100 = adapted_ev100(*live.ev100, *live.measured, request.seconds);
     }
     out.ev100 = *live.ev100 - compensation;
     const float exposure = exposure_scale(out.ev100);

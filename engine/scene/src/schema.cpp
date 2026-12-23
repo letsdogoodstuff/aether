@@ -172,7 +172,11 @@ std::vector<ComponentSchema> build_schemas() {
          field<&Camera::ortho_height>("ortho_height", number, "m", {0.001f, 1e6f}, "Orthographic view height"),
          field<&Camera::near_plane>("near_plane", number, "m", {0.0001f, 1e6f}, "Near clip distance"),
          field<&Camera::far_plane>("far_plane", number, "m", {0.001f, 1e9f}, "Far clip distance"),
-         field<&Camera::exposure_ev100>("exposure_ev100", number, "EV100", {-20.0f, 30.0f}, "Manual exposure"),
+         field<&Camera::manual_exposure>("manual_exposure", boolean, "", {},
+                                         "Keep exposure_ev100. Otherwise exposure follows the light"),
+         field<&Camera::exposure_ev100>("exposure_ev100", number, "EV100", {-20.0f, 30.0f},
+                                         "Used with manual_exposure: about 15 in sunlight, 5 in a lit room, 1 in a lit "
+                                         "street at night"),
          field<&Camera::active>("active", boolean, "", {}, "Preferred camera for rendering")},
         check_camera);
 
@@ -203,7 +207,7 @@ std::vector<ComponentSchema> build_schemas() {
     add(ComponentType::directional_light, "DirectionalLight", "Sun-like light along -Z",
         {color_field<DirectionalLight>(),
          field<&DirectionalLight::lux>("lux", number, "lx", {0.0f, 1e7f},
-                                       "Illuminance on a facing surface. Where the sky is computed (no "
+                                       "Illuminance on a facing surface; the sun has about 100000. Where the sky is computed (no "
                                        "SkyLight.environment), the strongest light is its sun, and lux is what it "
                                        "delivers overhead: lower down the air dims and reddens it, to nothing as it sets"),
          field<&DirectionalLight::angular_diameter>("angular_diameter", number, "rad", {0.0f, kPi},

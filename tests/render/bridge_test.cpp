@@ -24,7 +24,7 @@ struct Session {
             {"op":"create","path":"/sky","set":{"SkyLight":{}}},
             {"op":"create","path":"/ground","set":{"MeshRenderer":{"mesh":"asset:plane"},"Transform":{"scale":[30,1,30]}}},
             {"op":"create","path":"/ball","set":{"MeshRenderer":{"mesh":"asset:sphere"},"Transform":{"position":[0,0.5,0]},"Material":{"base_color":[0.8,0.1,0.1]}}},
-            {"op":"create","path":"/cam","set":{"Camera":{"exposure_ev100":14},"Transform":{"position":[0,1,5]}}}]})");
+            {"op":"create","path":"/cam","set":{"Camera":{"manual_exposure":true,"exposure_ev100":14},"Transform":{"position":[0,1,5]}}}]})");
     }
     ~Session() {
         if (auto client = Client::connect(dir.path / "s")) {
