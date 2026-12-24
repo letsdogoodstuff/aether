@@ -7,7 +7,7 @@
 namespace test {
 
 // Whether videos can be written and read here; see video_writer_none.cpp.
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
 inline constexpr bool kFilms = true;
 #else
 inline constexpr bool kFilms = false;

@@ -35,13 +35,25 @@ and else from when they were begun; `window.status` says which.
   names as `gpu.passes_ms` of `capture`), of the game as it runs. A window at rest draws for it. What a pass takes is exact while
   each picture is alone on the GPU: `window.set {"max_fps": 20}` first. Without the argument nothing is gathered.
 - `window.set`: size, full screen, display, camera, `max_fps`, `even_pace`.
-- `window.record`: the window's own pictures as an MP4 file (hardware encoder), in real time, with a JSON file beside it that has
+- `window.record`: the window's own pictures as an MP4 file, in real time (Apple's hardware encodes it, and on Windows the system's own software), with a JSON file beside it that has
   the measured rate, 1% low, percentiles, mode, sizes and settings. Each picture has the time at which the display showed it.
   Dropped pictures are left out and counted. The file has the engine's own sound of the ticks that ran meanwhile (audio.md);
   `"sound": false` leaves it out. `"video": false` only measures. It fails if the display asks for no picture for five
   seconds. The file is set up, written and finished on a thread of its own, and pictures go on meanwhile: the recording
   begins when its encoder is ready, `window.status` says `starting` until its first picture was shown, and the answer has
   `first_picture` with when that was. Only a recording with a camera of its own begins and ends with a cut.
+
+## Videos on Windows
+
+Media Foundation writes them, with the system's encoder in software: H.264 High without B-frames, and AAC. The libraries are looked
+up when the first video is made, so the engine also starts on the N editions of Windows, which lack them: there a video is refused
+with `capability_missing`. Windows leaves the colours out of the file, so the writer adds the entry `colr` afterwards. A finished
+video whose name is taken by a file that is open in a player is kept beside it, and the error says where.
+
+Measured on Windows 10 with 4 cores and 8 threads, one run each: a picture of 1920x1080 costs 21 to 23 ms of processor time, spread
+over 8 to 9 threads, and the encoder 410 MB of memory. With 4 or 6 other threads always busy, 60 pictures a second kept up, with at
+most 2 of the 8 pictures waiting that the window allows. 2560x1440 at 60 kept up beside 4 busy threads (47 to 60 ms, 640 MB), and
+3840x2160 at 30 on a free machine (107 ms, 1.3 GB). Pictures smaller than 34x34 are refused. The encoder of the graphics card is not used.
 
 ## Pace
 

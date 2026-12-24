@@ -3,7 +3,7 @@
 // Where no encoder of the system is used yet: every video is refused, and nothing else can be reached.
 namespace aether::video {
 namespace {
-Error missing() { return {.code = ErrorCode::capability_missing, .message = "videos can only be written on macOS so far", .hint = "take pictures with capture instead"}; }
+Error missing() { return {.code = ErrorCode::capability_missing, .message = "videos can only be written on macOS and Windows so far", .hint = "take pictures with capture instead"}; }
 }  // namespace
 
 struct VideoWriter::Impl {};
