@@ -55,7 +55,7 @@ struct Gi {
     rhi::Descriptor depth, normal, albedo, surface, motion;
     rhi::Descriptor waiting, chosen;
     rhi::Descriptor probes, previous_probes, tiles, probe_counters, rays, hits, radiance, filtered, previous_radiance, harmonics, aimed, aiming, texel_basis, held, glows, gaps, agreed;
-    rhi::Descriptor gathered, gathered_out, change, change_out, old_change, history, history_out, trend, trend_out, old_surface, surface_out, occlusion, occlusion_out, result, result_out, view_out;
+    rhi::Descriptor gathered, gathered_out, change, change_out, old_change, history, history_out, trend, trend_out, old_surface, surface_out, view_out;
     std::uint32_t frame = 0, reset = 0;
     uint2 grid{}, offset{}, previous_offset{};
     std::uint32_t max_adaptive = 0, bounce_rays = 0, shown = 0, flags = 0;
@@ -89,7 +89,7 @@ inline Result<void> check_layout(const rhi::ShaderProgram& program) {
         if (block.name == "gi")
             same = rhi::check_block(block, sizeof(Gi), {F(scene), F(cache), F(view), F(depth), F(normal), F(albedo), F(surface), F(motion), F(waiting), F(chosen),
             F(probes), F(previous_probes), F(tiles), F(probe_counters), F(rays), F(hits), F(radiance), F(filtered), F(previous_radiance), F(harmonics), F(aimed), F(aiming), F(texel_basis), F(held), F(glows), F(gaps), F(agreed),
-            F(gathered), F(gathered_out), F(change), F(change_out), F(old_change), F(history), F(history_out), F(trend), F(trend_out), F(old_surface), F(surface_out), F(occlusion), F(occlusion_out), F(result), F(result_out),
+            F(gathered), F(gathered_out), F(change), F(change_out), F(old_change), F(history), F(history_out), F(trend), F(trend_out), F(old_surface), F(surface_out),
             F(view_out), F(frame), F(reset), F(grid), F(offset), F(previous_offset), F(max_adaptive), F(bounce_rays), F(shown), F(flags), F(scale), F(max_history), F(relit), F(sky_changed), F(relit_lights), F(relit_emitters), F(switched), F(swept_count), F(unswept), F(glow_count), F(unused), F(relits), F(swept)});
         else if (program.name == "gi_cache_manage" && block.name == "params")
             same = rhi::check_block(block, sizeof(Manage), {M(cache), M(waiting), M(chosen), M(budget), M(keep_frames), M(active_frames), M(pad)});

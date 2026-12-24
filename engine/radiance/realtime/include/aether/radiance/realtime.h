@@ -48,12 +48,12 @@ struct GiSettings {
 
     // Stages that can be left out, to judge what each contributes.
     bool aim_at_emitters = true;              // probes send rays straight to emissive triangles
-    bool guide_by_light = true, filter = true, jitter = true, occlusion = true, temporal = true;
+    bool guide_by_light = true, filter = true, jitter = true, temporal = true;
 };
 
 enum class GiImage : std::uint32_t {
     none, result, gathered, history_length, depth, normal, albedo, probe_radiance, probe_filtered, probe_distance, probe_rays,
-    probe_places, cache_light, cache_cells, cache_updates, cache_levels, occlusion, change, count,
+    probe_places, cache_light, cache_cells, cache_updates, cache_levels, change, count,
 };
 std::string_view to_string(GiImage image);
 
@@ -94,7 +94,7 @@ public:
     // as after switching the render mode, their changes are unknown: then all light is examined anew, as after a cut.
     Result<void> record(rhi::CommandList& commands, const RtFrame& frame, const GiInputs& inputs);
     // Light arriving at each pixel's surface except directly from RtLights, as irradiance / pi in nits: multiply by the diffuse
-    // albedo for the light that leaves. rgba16_float, A unused. Stays the same handle.
+    // albedo for the light that leaves. rgba16_float; A counts the frames in it. Two images take turns: ask again after every record().
     rhi::TextureHandle result() const;
 
     // For passes that read the light where their own rays hit, such as reflections: see gi_lookup.slang.

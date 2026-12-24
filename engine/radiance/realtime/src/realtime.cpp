@@ -43,7 +43,7 @@ struct Kernel {
 };
 enum KernelId : std::size_t {
     place_begin, place, refine_8, refine_4, place_finish, guide, trace, trace_switched, resolve, resolve_switched, filter, aim, project, tabulate, change_remember, change_agree, manage_begin, manage_scan, manage_divide,
-    manage_choose, manage_finish, light_direct, light_bounce, integrate, integrate_switched, temporal, occlusion, view, kernel_count,
+    manage_choose, manage_finish, light_direct, light_bounce, integrate, integrate_switched, temporal, view, kernel_count,
 };
 constexpr std::array<Kernel, kernel_count> kKernels{{
     {"gi_probes_place", "begin"}, {"gi_probes_place", "place"}, {"gi_probes_place", "refine_8"}, {"gi_probes_place", "refine_4"},
@@ -51,7 +51,7 @@ constexpr std::array<Kernel, kernel_count> kKernels{{
     {"gi_probes_resolve", "resolve"}, {"gi_probes_resolve", "resolve_switched"},
     {"gi_probes_filter", "filter"}, {"gi_probes_aim", "aim", true}, {"gi_probes_filter", "project"}, {"gi_probes_filter", "tabulate"}, {"gi_probes_change", "remember"}, {"gi_probes_change", "agree"}, {"gi_cache_manage", "begin"}, {"gi_cache_manage", "scan"},
     {"gi_cache_manage", "divide"}, {"gi_cache_manage", "choose"}, {"gi_cache_manage", "finish"}, {"gi_cache_light", "direct", true},
-    {"gi_cache_light", "bounce", true}, {"gi_integrate", "integrate", true}, {"gi_integrate", "integrate_switched", true}, {"gi_temporal", "accumulate"}, {"gi_occlusion", "occlude"}, {"gi_view", "show"},
+    {"gi_cache_light", "bounce", true}, {"gi_integrate", "integrate", true}, {"gi_integrate", "integrate_switched", true}, {"gi_temporal", "accumulate"}, {"gi_view", "show"},
 }};
 
 }  // namespace
@@ -59,7 +59,7 @@ constexpr std::array<Kernel, kernel_count> kKernels{{
 std::string_view to_string(GiImage image) {
     constexpr std::array<std::string_view, static_cast<std::size_t>(GiImage::count)> names{
         "none", "result", "gathered", "history_length", "depth", "normal", "albedo", "probe_radiance", "probe_filtered", "probe_distance", "probe_rays",
-        "probe_places", "cache_light", "cache_cells", "cache_updates", "cache_levels", "occlusion", "change"};
+        "probe_places", "cache_light", "cache_cells", "cache_updates", "cache_levels", "change"};
     return names[static_cast<std::size_t>(image)];
 }
 
@@ -196,7 +196,7 @@ RealtimeGi::~RealtimeGi() = default;
 
 const GiSettings& RealtimeGi::settings() const { return state_->desc.settings; }
 GiSettings& RealtimeGi::settings() { return state_->desc.settings; }
-rhi::TextureHandle RealtimeGi::result() const { return state_->textures.at("result"); }
+rhi::TextureHandle RealtimeGi::result() const { return state_->textures.at(state_->frame % 2 == 0 ? "history_a" : "history_b"); }
 
 Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene, const GiDesc& desc) {
     const auto bad = [](std::string message, std::string path) { return fail(ErrorCode::invalid_value, std::move(message), std::move(path)); };
@@ -251,7 +251,7 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
 
     using rhi::Format;
     const std::initializer_list<std::pair<const char*, Format>> textures{{"gathered", Format::rgba16_float}, {"change_a", Format::r16_float}, {"change_b", Format::r16_float}, {"history_a", Format::rgba16_float}, {"history_b", Format::rgba16_float},
-        {"trend_a", Format::rg16_float}, {"trend_b", Format::rg16_float}, {"surface_a", Format::rg32_uint}, {"surface_b", Format::rg32_uint}, {"occlusion", Format::rg16_float}, {"result", Format::rgba16_float}};
+        {"trend_a", Format::rg16_float}, {"trend_b", Format::rg16_float}, {"surface_a", Format::rg32_uint}, {"surface_b", Format::rg32_uint}};
     for (const auto& [name, format] : textures) {
         auto t = device.create_texture({.format = format, .width = desc.width, .height = desc.height, .usage = rhi::TextureUsage::sampled | rhi::TextureUsage::storage,
             .category = rhi::MemoryCategory::radiance, .label = std::string("gi ") + name});
@@ -304,8 +304,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     g.history = s.read(before("history")), g.history_out = s.write(now("history"));
     g.trend = s.read(before("trend")), g.trend_out = s.write(now("trend"));
     g.old_surface = s.read(before("surface")), g.surface_out = s.write(now("surface"));
-    g.occlusion = s.read("occlusion"), g.occlusion_out = s.write("occlusion"), g.result = s.read("result"), g.result_out = s.write("result");
-    g.view_out = g.result_out;  // replaced by show()
+    g.view_out = g.gathered_out;  // replaced by show()
     g.frame = s.frame;
     g.reset = reset || in.cut || gap ? 1 : 0;
     s.note(changed, reset || gap);
@@ -319,7 +318,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     const bool aims = set.aim_at_emitters && g.scene.emissive_count > 0;
     const bool noted = std::exchange(s.noted, recent) && g.reset == 0;
     g.max_adaptive = set.max_adaptive_probes, g.bounce_rays = set.bounce_rays, g.max_history = set.max_history;
-    g.flags = (set.guide_by_light ? 1u : 0u) | (set.filter ? 2u : 0u) | (set.jitter ? 4u : 0u) | (set.occlusion ? 8u : 0u) | (set.temporal ? 16u : 0u) | (recent ? 32u : 0u) | (aims ? 64u : 0u) | (noted ? 128u : 0u);
+    g.flags = (set.guide_by_light ? 1u : 0u) | (set.filter ? 2u : 0u) | (set.jitter ? 4u : 0u) | (set.temporal ? 16u : 0u) | (recent ? 32u : 0u) | (aims ? 64u : 0u) | (noted ? 128u : 0u);
 
     const auto texture = [&](const std::string& name) { return s.textures.at(name).get(); };
     const auto probe_args = s.buffers.at("probe_counters").get(), cache_args = s.buffers.at("counters").get();
@@ -335,7 +334,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
         c.dispatch(1);
         State::sync(c);
         if (!s.cleared)
-            for (const char* name : {"history_a", "history_b", "trend_a", "trend_b", "surface_a", "surface_b", "gathered", "change_a", "change_b", "occlusion", "result"}) c.barrier(texture(name), Use::none, Use::compute_read);
+            for (const char* name : {"history_a", "history_b", "trend_a", "trend_b", "surface_a", "surface_b", "gathered", "change_a", "change_b"}) c.barrier(texture(name), Use::none, Use::compute_read);
         s.cleared = true;
     }
     // The sky as it is; and while no light has changed lately, that and what glows as it will have been before the next switch.
@@ -429,7 +428,6 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     State::sync(c);  // it requests cells, which lookups and the next frame read
     full("gi.temporal", temporal, {now("history"), now("trend"), now("surface")});
     g.history = s.read(now("history"));
-    full("gi.occlusion", occlusion, {"occlusion", "result"});
     return {};
 }
 

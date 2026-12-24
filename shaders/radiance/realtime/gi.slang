@@ -125,10 +125,6 @@ public struct Gi
     public RWTexture2D<float2> trend_out;
     public Texture2D<uint2> old_surface;          // of the previous frame: distance, normal
     public RWTexture2D<uint2> surface_out;
-    public Texture2D<float2> occlusion;
-    public RWTexture2D<float2> occlusion_out;
-    public Texture2D<float4> result;              // irradiance / pi with short-range occlusion
-    public RWTexture2D<float4> result_out;
     public RWTexture2D<float4> view_out;
 
     public uint frame;             // from 1
@@ -139,7 +135,7 @@ public struct Gi
     public uint max_adaptive;
     public uint bounce_rays;       // per lit cell
     public uint shown;             // view number
-    public uint flags;             // 1: guide by light, 2: filter, 4: jitter integration, 8: occlusion, 16: temporal, 32: a light changed lately that had been at rest, 64: probes may aim at emitters, 128: `old_change` holds something
+    public uint flags;             // 1: guide by light, 2: filter, 4: jitter integration, 16: temporal, 32: a light changed lately that had been at rest, 64: probes may aim at emitters, 128: `old_change` holds something
     public float scale;            // of the view
     public float max_history;      // frames
     public uint relit;             // changes up to this frame are not known one by one: older averages mean nothing. 0: all known

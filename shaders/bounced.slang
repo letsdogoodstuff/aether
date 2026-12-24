@@ -1,6 +1,8 @@
-// Radiance mode: puts the light that global illumination gathered onto the surfaces. It takes the place of ambient.slang.
+// Radiance mode: puts the light that global illumination gathered onto the surfaces. It takes the place of ambient.slang. Only where that light is
+// needed as an image, such as below water; else resolve.slang does the same while it puts the frame together.
 import common;
 import brdf;
+import bounced_light;
 import sky;
 
 struct Params
@@ -31,25 +33,18 @@ void put(uint2 pixel, constexpr bool traced)
         params.target.Store(pixel, float4(0, 0, 0, 1));
         return;
     }
-    float2 at = params.frame.sample_point(pixel);
     float3 rm = params.surface.Load(int3(pixel, 0)).xyz;
-    float3 n = unpack_normal(params.normal.Load(int3(pixel, 0)).x), v = normalize(-params.frame.view_direction(at));
-    Surface s = make_surface(params.frame.position(at, params.frame.distance(depth)), n, v, params.albedo.Load(int3(pixel, 0)).rgb, rm.y, rm.x, params.brdf_table, params.clamped);
+    Surface s = surface_at(params.frame, pixel, depth, params.normal.Load(int3(pixel, 0)).x, params.albedo.Load(int3(pixel, 0)).rgb, rm, params.brdf_table, params.clamped);
     float3 around = params.gathered.Load(int3(pixel, 0)).rgb * rm.z;
     float3 reflected;
-    if (traced)
-    {
-        // Cavities of the material that no ray sees hide a part of the lobe, as in ambient.slang (Lagarde and de Rousiers 2014, listing 26).
-        reflected = params.reflected.Load(int3(pixel, 0)).rgb * saturate(pow(s.n_dot_v + rm.z, exp2(-16 * s.alpha - 1)) - 1 + rm.z);
-    }
+    if (traced) reflected = params.reflected.Load(int3(pixel, 0)).rgb * open_share(s, rm.z);
     else
     {
         // A rough surface reflects about the mean of what is around it, which is known; a smooth one reflects the sky, even indoors.
-        float3 mirrored = params.sky.kind == kSkyNone ? float3(0) : reflected_sky(params.sky, params.panorama, params.map, params.clamped, params.state, reflect(-v, n), s.roughness);
+        float3 mirrored = params.sky.kind == kSkyNone ? float3(0) : reflected_sky(params.sky, params.panorama, params.map, params.clamped, params.state, reflect(-s.view, s.normal), s.roughness);
         reflected = lerp(mirrored, around, smoothstep(0.3, 0.6, s.roughness));
     }
-    float3 light = s.diffuse * around + s.reflectance * reflected;
-    params.target.Store(pixel, float4(min(light * params.frame.exposure, 65000), 1));
+    params.target.Store(pixel, float4(bounced_light(s, around, reflected, params.frame.exposure), 1));
 }
 
 [shader("compute")][numthreads(8, 8, 1)]

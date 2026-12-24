@@ -39,8 +39,8 @@ everything else. Each pass has a fixed work budget and its own GPU timer.
 ## State in the renderer (2026-12-22)
 
 `engine/render` has it as render mode `radiance`: diffuse GI and, since 2026-12-23, reflections (see below). One `RtScene` serves GI and, in both modes, ray-traced
-shadows. GI replaces sky ambient and ambient occlusion. **Open:** the short-range term per pixel of the frame above does not exist yet;
-`gi_occlusion.slang` is a placeholder that passes light on unchanged. Light that changes within less than the distance of two probes, such as
+shadows. GI replaces sky ambient and ambient occlusion. **Open:** the short-range term per pixel of the frame above does not exist yet
+(its placeholder, a pass that changed nothing for 0.39 ms at 1920x1080, went on 2026-12-24). Light that changes within less than the distance of two probes, such as
 in corners, is lost until then. Adding the occlusion of `fast` instead would darken twice (measured against Cycles at 640x360, places with an occluder within
 0.4 m, window_room / cornell / emissive_room: now +4 / +1 / -2 %; with a radius of 0.1 m +2 / 0 / -5 %, of 1 m -36 / -25 /
 -37 %). Meshes are the built-in shapes, without textures.
@@ -66,7 +66,8 @@ These scenes draw about 17,000 triangles at most. They say nothing about the Sta
 ## Reflections in the renderer (2026-12-23)
 
 `engine/render/src/reflected.h` owns them. In radiance mode each frame records `RealtimeGi`, then `Reflections`, both at the size
-drawn, and `bounced.slang` adds the light once:
+drawn, and the light is added once: by `resolve.slang` where it puts the frame together, or, where something reads that light as an image (water
+and glass, particles, a capture of `indirect`, reflections off), by `bounced.slang` in a pass before:
 
     indirect = diffuse * gathered * occlusion + reflectance * reflections * (what the material's cavities leave of the lobe)
 

@@ -127,7 +127,7 @@ void usage() {
     std::cerr << "gi_lab <scene.json> [--camera name] [--size WxH] [--frames n] [--at animation_frame] [--animate]\n"
                  "       [--reference spp [--bounces n]] [--views all|name,...] [--set key=value] [--sequence n [--sequence-from frame]] [--react frame [--blocks file]] [--sun degrees_per_frame] [--sun-from degrees] [--sky n] [--flicker share] [--flames share [--flame-steps n]] [--times file] [--glow share] [--swing frame] [--torch] [--hold frame] [--jitter n] [--stats n] [--drift n [--drift-from frame]] [--bench] [--dump] [--no-png] [--out prefix]\n"
                  "--dump writes <prefix>.exr: light (ours), direct (analytic lights), emissive, and with --reference, by the path tracer: truth (as light), straight and bounced (from every source, before and after the first bounce)\n"
-                 "keys: guide filter jitter occlusion temporal bounce_rays lit_cells adaptive max_history cell_size cells active level_distance\n";
+                 "keys: guide filter jitter temporal bounce_rays lit_cells adaptive max_history cell_size cells active level_distance\n";
     std::exit(2);
 }
 Options parse(int argc, char** argv) {
@@ -218,7 +218,7 @@ public:
         GiSettings set;
         const auto value = [&](const char* key, auto& out) { if (const auto at = o.set.find(key); at != o.set.end()) out = static_cast<std::remove_reference_t<decltype(out)>>(at->second); };
         const auto flag = [&](const char* key, bool& out) { if (const auto at = o.set.find(key); at != o.set.end()) out = at->second != 0; };
-        flag("aim", set.aim_at_emitters), flag("guide", set.guide_by_light), flag("filter", set.filter), flag("jitter", set.jitter), flag("occlusion", set.occlusion), flag("temporal", set.temporal);
+        flag("aim", set.aim_at_emitters), flag("guide", set.guide_by_light), flag("filter", set.filter), flag("jitter", set.jitter), flag("temporal", set.temporal);
         value("bounce_rays", set.bounce_rays), value("lit_cells", set.lit_cells), value("adaptive", set.max_adaptive_probes), value("max_history", set.max_history);
         value("first_frame", set.first_frame), value("cells", set.cache_cells), value("active", set.active_frames), value("cell_size", set.cell_size), value("level_distance", set.level_distance);
         runner.emplace(must(lab::Runner::create(device, compiler, scene, o.width, o.height, set)));

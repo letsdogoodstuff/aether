@@ -167,7 +167,7 @@ struct Renderer::Impl {
     Falls falls;                       // of water
     std::array<Pipeline, 8> glass_rays, glass_maps;  // back faces, front faces, and those of mirrored meshes; then the same for radiance mode
     std::optional<ShaderProgram> glass_program;      // glass_gather
-    Pipeline gather_light, share_light, gather_openness, light_nearest, lamps_in_water, mirror, combine_with_glass, combine_with_specks, combine_onto, combine_onto_with_glass;
+    Pipeline gather_light, share_light, gather_openness, light_nearest, lamps_in_water, mirror, combine_lit, combine_with_glass, combine_with_specks, combine_onto, combine_onto_with_glass;
     bool reacts = false;  // targets.reactive is of this picture
     gpu::Air air_in_view;  // of the latest frame recorded, for what is drawn after it
     std::array<Target, 2> glass_grid;  // of the latest frame and the one before
@@ -973,6 +973,7 @@ struct Renderer::Impl {
         bool live = false;
         bool still = true;  // every pixel shows what it showed in the frame before
         bool specks_later = false;  // they are drawn over what the upscaler makes
+        bool shows_indirect = false;  // somebody wants to see that light alone
         gpu::Sky sky;
         gpu::Air air;  // without the height of the eye
         Clouds::Place place{};  // of the eye among the clouds
@@ -1003,6 +1004,8 @@ struct Renderer::Impl {
             AETHER_CHECK(blocks::check<blocks::Bounced>(program));
             AETHER_CHECK(compute_pipeline(bounced_and_reflected, program, "bounced_and_reflected"));
             AETHER_CHECK(compute_pipeline(bounced, program, "bounced"));
+            AETHER_TRY(resolve, load("resolve"));
+            AETHER_CHECK(compute_pipeline(combine_lit, resolve, "combine_lit"));
             AETHER_TRY(for_rays, load("rt_sky"));
             AETHER_CHECK(blocks::check<blocks::RtSky>(for_rays));
             AETHER_CHECK(compute_pipeline(rt_sky, for_rays, "rt_sky"));
@@ -1015,8 +1018,6 @@ struct Renderer::Impl {
             gi.emplace(std::move(made));
             gi_width = width;
             gi_height = height;
-            AETHER_TRY(result, device.texture_descriptor(gi->result()));
-            gi_result = result;
         }
         return reflected.prepare(device, rays->rt(), *gi, width, height, settings, from_package);
     }
@@ -1432,6 +1433,7 @@ struct Renderer::Impl {
             t.direct.to(list, Use::compute_read);
         }
         AETHER_TRY(state, describe(sky_state));
+        bool lit_in_combine = false;
         if (way.radiant) {
             t.motion.to(list, Use::compute_read);
             const auto three = [](const gpu::float4& v) { return Vec3{v[0], v[1], v[2]}; };
@@ -1442,6 +1444,13 @@ struct Renderer::Impl {
                                             .cut = way.cut};
             AETHER_CHECK(gi->record(list, *traced, inputs));
             if (reflected.on()) AETHER_CHECK(reflected.record(list, *traced, inputs, settings));
+            const auto now = device.texture_descriptor(gi->result());
+            if (!now) return std::unexpected(now.error());
+            gi_result = *now;
+            // It is written as an image only where one is read: below water, and by whoever looks at it. Else `combine` adds it.
+            lit_in_combine = reflected.on() && visible.panes.empty() && !specks->any() && !way.shows_indirect;
+        }
+        if (way.radiant && !lit_in_combine) {
             const auto pass = list.pass("bounced light");
             t.indirect.to(list, Use::compute_write);
             dispatch(list, reflected.on() ? bounced_and_reflected : bounced, blocks::Bounced{.frame = frame, .sky = sky, .state = state, .panorama = seen_sky(sky), .map = map_target.read,
@@ -1503,13 +1512,16 @@ struct Renderer::Impl {
                                                     .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read,
                                                     .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read,
                                                     .clouds = sky.cover > 0 ? clouds->picture() : panorama_target.read, .average = average ? 1u : 0u, .half_floats = targets.gathers ? 0u : scaled() ? 1u : 2u,
-                                                    .layer = glass || layered ? t.layer.read : t.emissive.read, .nearest = glass ? t.nearest.read : t.normal.read};
+                                                    .layer = glass || layered ? t.layer.read : t.emissive.read, .nearest = glass ? t.nearest.read : t.normal.read,
+                                                    .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read, .gathered = lit_in_combine ? gi_result : t.emissive.read,
+                                                    .reflected = lit_in_combine ? reflected.result() : t.emissive.read, .brdf_table = brdf_target.read};
+            if (lit_in_combine && t.indirect.use != Use::compute_read) t.indirect.to(list, Use::compute_read);  // bound, though not read
             if (onto) {
                 AETHER_CHECK(combine_under_specks(list, block, glass));
             } else {
                 t.motion.to(list, Use::compute_write);
                 t.sum.to(list, Use::compute_write);
-                dispatch(list, glass ? combine_with_glass : layered ? combine_with_specks : combine, block, gx, gy);
+                dispatch(list, glass ? combine_with_glass : layered ? combine_with_specks : lit_in_combine ? combine_lit : combine, block, gx, gy);
             }
             t.motion.to(list, Use::compute_read);
         }
@@ -2410,6 +2422,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;
     way.exact_occlusion = request.exact_occlusion;
+    way.shows_indirect = std::ranges::contains(request.buffers, Buffer::indirect);
     out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
     openness_unknown = true;  // so that a capture does not depend on those before
     lit_world.reset();        // whatever comes of it, the caches no longer hold what they held

@@ -306,11 +306,12 @@ struct Combine {
     gpu::Air air{};
     Descriptor state{}, panorama{}, clamped{}, depth{}, direct{}, indirect{}, emissive{}, motion{}, sum{}, air_light{}, clouds{};
     std::uint32_t average = 1, half_floats = 0;
-    Descriptor layer{}, nearest{};
+    Descriptor layer{}, nearest{}, normal{}, albedo{}, surface{}, gathered{}, reflected{}, brdf_table{};
     using Self = Combine;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(air), F(state), F(panorama), F(clamped), F(depth), F(direct), F(indirect), F(emissive),
-                                                  F(motion), F(sum), F(air_light), F(clouds), F(average), F(half_floats), F(layer), F(nearest)});
+                                                  F(motion), F(sum), F(air_light), F(clouds), F(average), F(half_floats), F(layer), F(nearest),
+                                                  F(normal), F(albedo), F(surface), F(gathered), F(reflected), F(brdf_table)});
     }
 };
 

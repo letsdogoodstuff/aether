@@ -25,7 +25,7 @@ void show(uint2 pixel : SV_DispatchThreadID)
     float3 color = 0;
     switch (gi.shown)
     {
-    case 1: color = gi.result[pixel].rgb * gi.scale; break;
+    case 1: color = gi.history[pixel].rgb * gi.scale; break;
     case 2: color = gi.gathered[pixel].rgb * gi.scale; break;
     case 3: color = heat(gi.history[pixel].w / gi.max_history); break;
     case 4: color = depth <= 0 ? 0 : frac(along); break;
@@ -72,8 +72,7 @@ void show(uint2 pixel : SV_DispatchThreadID)
         else color = heat(Cache.level_of(gi.cache.keys[cell]) / 6.0);
         break;
     }
-    case 16: color = gi.occlusion[pixel].x; break;
-    case 17: if ((gi.flags & 32) != 0) color = heat(gi.change[pixel]) * saturate(gi.change[pixel] * 100); break;
+    case 16: if ((gi.flags & 32) != 0) color = heat(gi.change[pixel]) * saturate(gi.change[pixel] * 100); break;
     }
     gi.view_out[pixel] = float4(color, 1);
 }

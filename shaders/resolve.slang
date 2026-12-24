@@ -3,6 +3,8 @@ import common;
 import atmosphere;
 import sky;
 import air;
+import brdf;
+import bounced_light;
 
 struct Combine
 {
@@ -24,10 +26,25 @@ struct Combine
     uint half_floats;         // are in sum, which holds one frame then. 2: rounded up or down by chance
     Texture2D<float4> layer;    // not for `combine`, see glass_pass.slang and specks_draw.slang
     Texture2D<uint4> nearest;
+    // Only for `combine_lit`, instead of `indirect`; see bounced.slang.
+    Texture2D<uint2> normal;
+    Texture2D<float4> albedo;
+    Texture2D<float4> surface;
+    Texture2D<float4> gathered;
+    Texture2D<float4> reflected;
+    Texture2D<float2> brdf_table;
 }
 ParameterBlock<Combine> combine_params;
 
-float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered)
+float3 indirect_light(uint2 pixel, float depth)
+{
+    int3 at = int3(pixel, 0);
+    float3 rm = combine_params.surface.Load(at).xyz;
+    Surface s = surface_at(combine_params.frame, pixel, depth, combine_params.normal.Load(at).x, combine_params.albedo.Load(at).rgb, rm, combine_params.brdf_table, combine_params.clamped);
+    return bounced_light(s, combine_params.gathered.Load(at).rgb * rm.z, combine_params.reflected.Load(at).rgb * open_share(s, rm.z), combine_params.frame.exposure);
+}
+
+float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered, constexpr bool lit)
 {
     Frame frame = combine_params.frame;
     int3 at = int3(pixel, 0);
@@ -35,7 +52,7 @@ float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered)
     float depth = combine_params.depth.Load(at);
     if (depth > 0)
     {
-        color = combine_params.direct.Load(at).rgb + combine_params.indirect.Load(at).rgb + combine_params.emissive.Load(at).rgb;
+        color = combine_params.direct.Load(at).rgb + (lit ? indirect_light(pixel, depth) : combine_params.indirect.Load(at).rgb) + combine_params.emissive.Load(at).rgb;
         if (combine_params.air.any())
         {
             float2 p = frame.sample_point(pixel);
@@ -82,23 +99,26 @@ float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered)
     return color;
 }
 
-void store(uint2 pixel, constexpr bool glass, constexpr bool layered)
+void store(uint2 pixel, constexpr bool glass, constexpr bool layered, constexpr bool lit)
 {
     Frame frame = combine_params.frame;
     if (any(pixel >= frame.size)) return;
-    float3 color = put_together(pixel, glass, layered);
+    float3 color = put_together(pixel, glass, layered, lit);
     if (combine_params.average != 0 && frame.index > 0) color = lerp(combine_params.sum[pixel].rgb, color, 1.0 / (frame.index + 1));
     combine_params.sum[pixel] = float4(color, 1);
 }
 
 [shader("compute")][numthreads(8, 8, 1)]
-void combine(uint3 id : SV_DispatchThreadID) { store(id.xy, false, false); }
+void combine(uint3 id : SV_DispatchThreadID) { store(id.xy, false, false, false); }
+// Radiance mode: the light of the GI and the reflections comes here straight from them.
+[shader("compute")][numthreads(8, 8, 1)]
+void combine_lit(uint3 id : SV_DispatchThreadID) { store(id.xy, false, false, true); }
 // Where surfaces that let light through are in view.
 [shader("compute")][numthreads(8, 8, 1)]
-void combine_with_glass(uint3 id : SV_DispatchThreadID) { store(id.xy, true, true); }
+void combine_with_glass(uint3 id : SV_DispatchThreadID) { store(id.xy, true, true, false); }
 // Where only specks are.
 [shader("compute")][numthreads(8, 8, 1)]
-void combine_with_specks(uint3 id : SV_DispatchThreadID) { store(id.xy, false, true); }
+void combine_with_specks(uint3 id : SV_DispatchThreadID) { store(id.xy, false, true, false); }
 
 // The same for a single frame, but drawn, so that the specks of specks_draw.slang can follow in the same pass and nothing is stored and
 // loaded in between. The second target says where earlier pictures do not count: nowhere yet.
@@ -110,6 +130,6 @@ struct Drawn
 [shader("vertex")]
 float4 cover(uint number : SV_VertexID) : SV_Position { return float4(number == 1 ? 3 : -1, number == 2 ? 3 : -1, 0, 1); }
 [shader("fragment")]
-Drawn drawn(float4 position : SV_Position) { return { float4(put_together(uint2(position.xy), false, false), 1), 0 }; }
+Drawn drawn(float4 position : SV_Position) { return { float4(put_together(uint2(position.xy), false, false, false), 1), 0 }; }
 [shader("fragment")]
-Drawn drawn_with_glass(float4 position : SV_Position) { return { float4(put_together(uint2(position.xy), true, true), 1), 0 }; }
+Drawn drawn_with_glass(float4 position : SV_Position) { return { float4(put_together(uint2(position.xy), true, true, false), 1), 0 }; }
