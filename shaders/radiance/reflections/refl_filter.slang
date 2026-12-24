@@ -35,9 +35,8 @@ void filter(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
             Near n = Near(refl.packed[q]);
             if (n.along <= 0 || (sharp && (refl.traced_ray[q].y >> 16 & kRayRough) == 0) || (n.roughness >= kProbesOnly && is_soft(refl, q))) continue;
             float3 position = refl.view.eye.xyz + refl.view.across(float2(q) + 0.5 + refl.jitter, refl.size) * n.along;
-            float off = abs(dot(position - p.position, p.normal)) / (0.005 * p.along);
             float4 v = refl.history[q];
-            float w = exp2(-off * off) * square(saturate(dot(n.normal, p.normal) * 10 - 9)) * saturate(1 - abs(n.roughness - p.roughness) * 8);
+            float w = fade(dot(position - p.position, p.normal), 0.01 * p.along) * facing_alike(dot(n.normal, p.normal), 0.9) * saturate(1 - abs(n.roughness - p.roughness) * 8);
             // The noisier of the two decides, so that both take from each other alike: else rare bright pixels only lose light.
             float there = luminance(v.rgb), tolerance = 2.5 * max(noise, refl.trend[q].y / sqrt(max(v.w, 1))) + 0.01 * max(brightness, there);
             w *= exp2(-square((there - brightness) / tolerance)) * saturate(v.w / max(own.w, 1));

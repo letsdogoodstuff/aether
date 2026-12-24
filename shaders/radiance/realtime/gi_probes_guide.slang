@@ -37,8 +37,7 @@ void guide(uint group : SV_GroupID, uint t : SV_GroupIndex)
             {
                 float along = gi.view.distance(depth);
                 float3 m = unpack_normal(gi.normal[pixel].x), p = gi.view.position(uint2(pixel), along);
-                float off = abs(dot(p - probe.position.xyz, n)) / (0.05 * probe.position.w);
-                v = float4(m, exp2(-off * off) * saturate(dot(m, n) * 2));
+                v = float4(m, fade(dot(p - probe.position.xyz, n), kSharedPlane * probe.position.w) * saturate(dot(m, n) * 2));
             }
         }
         gs_normals[t] = v;
@@ -57,8 +56,8 @@ void guide(uint group : SV_GroupID, uint t : SV_GroupIndex)
                 uint at = tile.y * gi.grid.x + tile.x;
                 Probe q = gi.previous_probes[at];
                 gs_near[t] = at;
-                float off = length(q.position.xyz - probe.position.xyz) / (0.15 * probe.position.w);
-                gs_near_weight[t] = q.valid() ? exp2(-off * off) : 0;
+                // Points of another depth know other light. It only chooses rays: the mean does not depend on it.
+                gs_near_weight[t] = q.valid() ? fade(length(q.position.xyz - probe.position.xyz), 3 * kSharedPlane * probe.position.w) : 0;
             }
         }
     }

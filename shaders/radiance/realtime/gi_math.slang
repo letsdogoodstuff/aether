@@ -7,6 +7,13 @@ public float square(float v) { return v * v; }
 public float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 float sign_of(float v) { return v < 0 ? -1.0 : 1.0; }
 
+// ---- Do two points lie on the same surface? The widths and how they were chosen: docs/architecture/radiance.md, "Same surface".
+
+// 1 at no distance, 0.56 at half the width, 0 from the width on, without a kink at either end (Tukey's biweight; Beaton and Tukey 1974).
+public float fade(float distance, float width) { return square(saturate(1 - square(distance / width))); }
+// The same curve over the straight line between two unit normals: 0 where their cosine is `least`. Written out, the roots cancel.
+public float facing_alike(float cosine, float least) { return square(saturate((cosine - least) / (1 - least))); }
+
 // ---- Octahedral map with equal areas (Clarberg 2008): every texel covers the same solid angle, so a plain mean over
 // texels is an integral over directions, and a uniform point in a texel is a uniform direction in its solid angle.
 
@@ -95,7 +102,8 @@ public float3 sh_irradiance(Sh3 sh, float3 n)
 
 // ---- Noise
 
-public uint hash(uint v)  // PCG output permutation
+// The output permutation of PCG (O'Neill 2014; pcg-c, MIT or Apache-2.0), as a hash.
+public uint hash(uint v)
 {
     v = v * 747796405u + 2891336453u;
     v = (v >> (v >> 28) + 4 ^ v) * 277803737u;
@@ -108,7 +116,8 @@ public float to_unit(uint v) { return float(v >> 8) / 16777216.0; }  // [0,1)
 // The R2 sequence (Roberts 2018) in 32-bit fixed point, exact for any index.
 public float2 r2(uint index, uint2 start = uint2(0)) { uint2 v = start + index * uint2(3242174889u, 2447445414u); return float2(to_unit(v.x), to_unit(v.y)); }
 
-uint owen_scramble(uint v, uint seed)  // of a bit-reversed value (Laine-Karras hash, constants by Vegdahl)
+// Owen scrambling of a bit-reversed value: the hash of Laine and Karras 2011 with the constants of Vegdahl's library sobol_burley (src/parts.rs, MIT or Apache-2.0).
+public uint owen_scramble(uint v, uint seed)
 {
     v ^= v * 0x3d20adea;
     v += seed;
@@ -128,7 +137,8 @@ public float2 sobol(uint index, uint seed)
     y = reversebits(owen_scramble(reversebits(y), hash(seed + 2)));
     return float2(to_unit(x), to_unit(y));
 }
-// Interleaved gradient noise (Jimenez 2014): neighbouring pixels differ strongly, so a small blur removes it.
+// Interleaved gradient noise (Jimenez 2014): neighbouring pixels differ strongly, so a small blur removes it. The step of 5.588238 pixels per frame spreads
+// its values evenly over time too (Alan Wolfe, blog.demofox.org, 1 January 2022).
 public float gradient_noise(uint2 pixel, uint frame)
 {
     float2 p = float2(pixel) + 5.588238 * float(frame & 63);

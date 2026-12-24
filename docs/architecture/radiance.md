@@ -232,6 +232,9 @@ An independent review and its CPU models found these limits, and a test the last
   After 600 pictures instead of 64: blocks 0.84 to 1.18, noise 0.043 and 0.204; by power 0.77 to 1.22, 0.070 and 0.271. Rays that go half
   by power and half by the root were no better. A room with one strong lamp and 60 faint ones does not get noisier (blocks vary by 1.42 % over
   time either way), nor does `emissive_room` with its panel (pixel noise 0.006 in the median, 0.071 and 0.070 in the worst twentieth).
+  Not measured: more than 60 weak lamps beside a strong one, whose share falls with the root of their number (calculated: 500 lamps of a
+  thousandth of its power each leave it 6 % of the picks, by power 67 %); and the cost where a cell's count never gets full, beside a torch that
+  flickers or a glow that moves. The probes there always aim. In a fight that stood still the cure cost 0.07 ms at 1920x1080.
   Known limits, measured: with a lamp behind a wall that is 30 or 300 times as strong as those in the room, blocks vary by 3.7 and
   6.6 % instead of 3 %, since most aimed rays go to that lamp; the mean stays right. By power it was 4.7 and 6.1 %, so the root is a little
   worse at 300 times (means of four starts). The cure is a cell that learns which lamps it
@@ -267,6 +270,28 @@ An independent review and its CPU models found these limits, and a test the last
   Two probes share their maps in full while they stand closer than a quarter of it (of the smaller of the two), and not at all from
   half of it on. At a pixel the nearest probes count most, by the mean of all probes around it. One measure for all of them matters: if
   each probe weighs itself by its own, those beside a wall count less than those far from it, and their light is lost (measured).
+- **Same surface.** Probes are read, filtered and compared only where they lie on the surface in question. That screen probes are weighed by plane
+  and normal is an idea of Wright's talk ("Radiance Caching for Real-Time Global Illumination", SIGGRAPH 2021); curves and widths are ours.
+  Two curves do it everywhere, in GI and reflections: `fade(d, w)` = (1 - (d/w)^2)^2 for the distance from the plane (Tukey's biweight), which is
+  0 from the width on and has no kink, and `facing_alike(cos, least)` = the square of how far the cosine is from `least` to 1.
+  - `kSamePlane`, 7.5 mm for every metre from the eye: where light is read. `kSharedPlane`, 10 cm per metre: where probes only share what
+    their rays met, or choose rays. `kChangePlane`, 5.5 cm: where neighbours agree that light has changed. Reflections use 2 cm where rays are
+    gathered and 1 cm in the filter. The last three were not swept; they put the half value where it was before.
+  - Measured 2026-12-24 (1280x720 internal and output, mean of 200 pictures at rest, path tracer with 512 samples; blocks of 4 pixels: median
+    of the relative error in all blocks, what the worst twentieth of the blocks at edges exceeds, and how many probes beside the grid each asks for):
+
+  | width | `furniture_room` | `window_room` | `emissive_room` | probes beside the grid |
+  |---|---|---|---|---|
+  | before (another curve) | 0.033, 0.334 | 0.032, 0.243 | 0.018, 0.684 | 562, 362, 199 |
+  | plane 4 mm | 0.033, 0.336 | 0.032, 0.240 | 0.018, 0.654 | 677, 382, 242 |
+  | **plane 7.5 mm, shared 10 cm** | 0.034, 0.336 | 0.032, 0.239 | 0.018, 0.679 | 555, 362, 199 |
+  | plane 15 mm | 0.034, 0.339 | 0.032, 0.240 | 0.018, 0.704 | 444, 342, 172 |
+  | plane 30 mm | 0.034, 0.338 | 0.032, 0.243 | 0.018, 0.706 | 381, 335, 158 |
+  | shared 5 cm | 0.033, 0.334 | 0.032, 0.240 | 0.018, 0.679 | |
+  | shared 20 cm | 0.034, 0.335 | 0.032, 0.237 | 0.018, 0.679 | |
+
+    So the width hardly matters for most blocks: two runs of the same setting differ as much. Only beside the panel of `emissive_room` edges get worse
+    with a wider plane. A narrower one asks for up to a fifth more probes. 7.5 mm costs what it did before. Only standing pictures were compared.
 - **Pixels without a probe** read the cell at their own place. That happens at small things and where the 900 additional probes
   are used up. Such a pixel is as coarse as the cell, but not dark, as long as the table has room for the cell.
 - **After a change of light** the image must forget what it averaged. `RtFrame` announces changes of lights, the sky and materials.

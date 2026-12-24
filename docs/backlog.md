@@ -316,8 +316,11 @@ pass. Not tried: a real window, keyboard, gamepad, fast mode. What it got stuck 
 - [ ] A script object may hold only the listed hooks; the guide does not say that helpers are plain functions beside it
 
 **Formula audit** (2026-12-24, all shaders and the lighting code, by a reader who opened no Unreal source): about 36 formulas with a named source, 50 of our own.
-- [ ] Weights for "same surface" in GI and reflections, the upscaler's width and the highlight of lamps with a size get a derivation or a form of our own
-- [ ] `reflection_share` in `gi.slang` claims 0.02 and is up to 0.12 off: fitted anew
+- [x] Weights for "same surface" in GI and reflections have a form of our own and widths with a reason (`radiance.md`)
+- [ ] The upscaler's width and the highlight of lamps with a size get a derivation or a form of our own
+- [x] `reflection_share` in `gi.slang` claimed 0.02 and was up to 0.12 off: fitted anew, at most 0.041 off from cosine 0.1 on (`reflection_share.py`)
+- [ ] `reflection_share` for rough surfaces: from roughness 0.5 on it is up to 0.043 off at single angles, 0.010 before the new fit; the mean over the angles hardly
+      differs. To try: 0.038 - 0.016 r + 0.85 (1 - c)^4 / (1 + 3.2 r^2)^2, calculated 0.027 there and 0.038 at worst from cosine 0.1 on, 0.085 below
 - [ ] Sources named where they are missing; licences of small pieces of code in `dependencies.md`
 
 Until 4, each feature gets one short timing at its hand-over, no tuning. Picture tests run two at a time (`tools/heavy.sh`), timings alone.

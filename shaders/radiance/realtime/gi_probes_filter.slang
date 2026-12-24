@@ -1,6 +1,7 @@
 // Shares radiance between neighbouring probes, texel by texel: a 3x3 filter here does what 48x48 pixels would do later. A
 // neighbour counts if the point it hit lies in nearly the same direction from here. Its hit is first moved as near as our own,
 // so that light found far away does not cover an occluder close to us. Where things are near, only near probes share. Work: 8 neighbours for 64 texels per probe.
+// To filter among probes, before pixels, and to compare the hit's direction are ideas of Wright's talk at SIGGRAPH 2021, see `similarity` in gi.slang.
 import gi_math;
 import rt_scene;
 import gi;
@@ -32,13 +33,13 @@ void filter(uint group : SV_GroupID, uint t : SV_GroupIndex)
             float4 v = unpack_half4(texel);
             if (v.w == kNoRay) continue;
             // Two probes may be far apart on one wall, so only the distance from our plane counts.
-            float off = abs(dot(q.position.xyz - probe.position.xyz, n)) / (0.05 * probe.position.w);
+            float off = dot(q.position.xyz - probe.position.xyz, n);
             float facing = dot(unpack_normal(q.normal), n);
             float reach = own.w >= 0 ? min(v.w, own.w) : v.w;
             float3 seen = q.position.xyz + d * reach - probe.position.xyz;
             float turn = acos(clamp(dot(seen, d) / max(length(seen), 1e-6), -1, 1));
             float apart = length(q.position.xyz - probe.position.xyz) / (kNearShare * min(probe.clear, q.clear));
-            float w = exp2(-off * off) * saturate(1 - turn / 0.2) * saturate(facing * 2) * saturate(2 - apart);
+            float w = fade(off, kSharedPlane * probe.position.w) * saturate(1 - turn / 0.2) * saturate(facing * 2) * saturate(2 - apart);
             sum += v.rgb * w;
             sky += sky_share(texel) * w;
             weight += w;
@@ -89,8 +90,8 @@ void add_aimed(uint number, float3 n, inout Sh3 sh, inout float3 exact)
             Probe q = gi.probes[t.y * gi.grid.x + t.x];
             if (q.aims == 0) continue;
             float3 to = q.position.xyz - probe.position.xyz, m = unpack_normal(q.normal);
-            float off = max(abs(dot(to, n)) / (0.05 * probe.position.w), abs(dot(to, m)) / (0.05 * q.position.w));
-            float w = exp2(-off * off) * saturate(dot(n, m) * 2);
+            float off = max(abs(dot(to, n)) / probe.position.w, abs(dot(to, m)) / q.position.w);
+            float w = fade(off, kSharedPlane) * saturate(dot(n, m) * 2);
             if (w < 0.01) continue;
             others[count] = t.y * gi.grid.x + t.x;
             around[count++] = float4(to, w);

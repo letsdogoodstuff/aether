@@ -53,8 +53,8 @@ void agree(uint number : SV_DispatchThreadID)
             other = t.y * gi.grid.x + t.x;
             Probe q = gi.probes[other];
             if (!q.valid()) continue;
-            float off = abs(dot(q.position.xyz - p.position.xyz, n)) / (0.03 * p.position.w);
-            w = exp2(-off * off) * square(saturate(dot(unpack_normal(q.normal), n))) * exp2(-0.25 * float(dot(step, step)));
+            // Narrower than where rays are shared: this pass matters only after a change of light, and the sweep behind kSharedPlane saw standing pictures only.
+            w = fade(dot(q.position.xyz - p.position.xyz, n), kChangePlane * p.position.w) * square(saturate(dot(unpack_normal(q.normal), n))) * exp2(-0.25 * float(dot(step, step)));
         }
         if (w < 0.01) continue;
         now += luminance(unpack_rgb9e5(gi.harmonics[other * 4 + 3].w)) * w;

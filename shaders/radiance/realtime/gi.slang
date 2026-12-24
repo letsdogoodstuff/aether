@@ -168,13 +168,20 @@ public static const uint kProbeArgs = 8;       // 3 values: one group per probe
 public static const uint kProbeAims = 11;      // probes that aim
 public static const uint kProbeMissing = 12;   // cells that could not be lit when a ray needed them
 
+// How far off a plane a point may lie to count as part of it, in metres per metre from the eye. Strict where light is read: 7.5 mm at 1 m, since wider
+// makes edges beside strong light worse and narrower asks for more probes. Wide where probes only share what their rays met, or choose rays: there 5 to
+// 20 cm gave the same light. The sweep: docs/architecture/radiance.md, "Same surface".
+public static const float kSamePlane = 0.0075;
+public static const float kSharedPlane = 0.1;
+public static const float kChangePlane = 0.055;
+
 // How well a probe stands for a surface point: 1 on the same plane and facing the same way, falling to 0. The probe's rays are
 // chosen for its own neighbourhood of normals, so a probe on a different side has no rays for this one.
+// That screen probes are read by plane and normal is an idea of Wright, "Radiance Caching for Real-Time Global Illumination", SIGGRAPH 2021; curves and widths are ours.
 public float similarity(float3 probe_position, float3 probe_normal, float3 position, float3 normal, float along)
 {
     float off = max(abs(dot(probe_position - position, normal)), abs(dot(probe_position - position, probe_normal)));
-    float relative = off / (0.004 * along);
-    return exp2(-relative * relative) * square(saturate(dot(probe_normal, normal) * 1.2 - 0.2));
+    return fade(off, kSamePlane * along) * facing_alike(dot(probe_normal, normal), 0);
 }
 
 // How short the way is within which light changes, as a share of `Probe::clear`: near other surfaces it changes fast, and far probes
@@ -183,11 +190,12 @@ public static const float kNearShare = 0.25;
 
 public float3 leave_surface(float3 position, float3 normal, float along) { return position + normal * (0.0005 + 0.0007 * along); }
 
-// Share of light that the surface model of shaders/brdf.slang reflects at f0 = 0.04 before any reaches the diffuse base. Fitted to
-// its directional albedo, within 0.02 where the cosine is above 0.2.
+// Share of light that the surface model of shaders/brdf.slang reflects at f0 = 0.04 before any reaches the diffuse base. Fitted to its directional albedo by
+// tests/radiance/realtime/reflection_share.py: off by at most 0.041 from cosine 0.1 on and
+// 0.075 below, and by 0.008 in the mean over the cosine at any roughness.
 public float reflection_share(float cosine, float roughness)
 {
-    return 0.04 - 0.027 * square(roughness) + 0.96 * exp(-3 * roughness) * square(square(1 - saturate(cosine)));
+    return 0.038 - 0.017 * roughness + 0.87 * square(square(1 - saturate(cosine))) / (1 + 8.5 * square(roughness));
 }
 // Diffuse reflectance that keeps the energy of the specular part, whose shape is lost: GI rays see metals as matte surfaces of
 // their color. Below 1, so that light between white walls dies out.

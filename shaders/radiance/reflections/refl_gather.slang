@@ -57,8 +57,8 @@ void add_ray(inout Sum sum, Pixel p, uint2 at, bool own)
         if (n.along <= 0) return;
         position = refl.view.eye.xyz + refl.view.across(float2(at) + 0.5 + refl.jitter, refl.size) * n.along;
         // Only from the same side of a surface that is about as rough: else its rays know nothing about this lobe.
-        float off = abs(dot(position - p.position, p.normal)) / (0.01 * p.along);
-        alike = exp2(-off * off) * square(saturate(dot(n.normal, p.normal) * 5 - 4)) * saturate(1 - abs(n.roughness - p.roughness) * 8);
+        // Normals 37 degrees apart mirror into directions 74 degrees apart: the neighbour's ray then says little about this lobe.
+        alike = fade(dot(position - p.position, p.normal), 0.02 * p.along) * facing_alike(dot(n.normal, p.normal), 0.8) * saturate(1 - abs(n.roughness - p.roughness) * 8);
         if (alike <= 0.01) return;
     }
     sum.expected += p.albedo * alike;  // every ray sent counts here, also one that found nothing
