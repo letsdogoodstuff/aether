@@ -434,3 +434,46 @@ TEST_CASE("mp3, flac and ogg made by ffmpeg are read") {
     }
 }
 }
+
+TEST_CASE("without an AudioListener the ears stand on the camera's view axis, as deep as the character nearest to it") {
+    using namespace aether;
+    scene::World world;
+    const auto place = [&](Vec3 at, scene::ComponentValue component) {
+        scene::Transform t;
+        t.position = at;
+        const auto made = world.create({t, component});
+        REQUIRE(made);
+        return *made;
+    };
+    const auto move = [&](EntityId id, Vec3 at) {
+        scene::Transform t = *world.get<scene::Transform>(id);
+        t.position = at;
+        REQUIRE(world.set(id, t));
+    };
+    const EntityId camera = place({0, 0, 10}, scene::Camera{});  // looks along -Z
+    CHECK(audio::listener_of(world).position.z == doctest::Approx(10));
+    const EntityId hero = place({1, -1, 0}, scene::CharacterController{});
+    audio::Ease ease;
+    CHECK(audio::listener_of(world, &ease, true).position.z == doctest::Approx(0));
+    CHECK(audio::listener_of(world).position.x == doctest::Approx(0));
+    // The hero walks: followed at once.
+    move(hero, {1, -1, -1});
+    CHECK(audio::listener_of(world, &ease, true).position.z == doctest::Approx(-1));
+    // Another steps nearer to the axis, 6 m further in: the ears go over in half a second, without a step over 0.3 m.
+    const EntityId other = place({0, 0, -7}, scene::CharacterController{});
+    float last = -1;
+    for (int tick = 0; tick < 31; ++tick) {
+        const float now = audio::listener_of(world, &ease, true).position.z;
+        CHECK_MESSAGE(std::abs(now - last) < 0.3f, tick << " " << now);
+        last = now;
+    }
+    CHECK(last == doctest::Approx(-7));
+    // A cut jumps.
+    move(other, {40, 0, 0});
+    move(camera, {0, 0, 30});
+    CHECK(audio::listener_of(world, &ease, true).position.z == doctest::Approx(-1));
+    // Through a character's eyes: the ears are at the camera.
+    move(camera, {1, -0.3f, -1});
+    CHECK(audio::listener_of(world).position.z == doctest::Approx(-1));
+    CHECK(audio::listener_of(world).position.y == doctest::Approx(-0.3));
+}

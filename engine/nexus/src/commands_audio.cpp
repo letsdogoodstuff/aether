@@ -156,6 +156,7 @@ public:
     std::string_view name() const override { return "audio"; }
 
     void reset() override {
+        ease_ = {};
         if (const auto tap = tap_.lock()) tap->reset();
         sounds_.reset();
         if (output_) feed_.clear(*output_);
@@ -169,10 +170,11 @@ public:
                 told_[p.clip] = p.message;
                 engine_.logger.log(LogLevel::warn, "audio", p.clip + ": " + p.message);
             }
-        if (const auto tap = tap_.lock()) tap->tick(*sounds_, context.world(), device_listener(context.world()), master_, frames);
+        const audio::Listener ears = device_listener(context.world(), true);
+        if (const auto tap = tap_.lock()) tap->tick(*sounds_, context.world(), ears, master_, frames);
         // A step of a paused run makes no sound.
         if (output_ && !paused_ && engine_.sim.state == Simulation::State::playing)
-            feed_.follow(*sounds_, context.world(), device_listener(context.world()), *output_, frames);
+            feed_.follow(*sounds_, context.world(), ears, *output_, frames);
     }
 
     // Between ticks: what the device has to hear of play and pause, and what it has done with.
@@ -254,7 +256,7 @@ private:
     };
 
     // What is seen is where one hears: a view that was flown away from the scene listens itself.
-    audio::Listener device_listener(const scene::World& world) const {
+    audio::Listener device_listener(const scene::World& world, bool advance = false) {
 #ifdef AETHER_WINDOW
         if (engine_.window) {
             const window::Status status = engine_.window->status();
@@ -264,8 +266,17 @@ private:
             }
         }
 #endif
-        return audio::listener_of(world);
+        return heard(world, advance);
     }
+
+public:
+    // Where the running world is heard from; `advance` once a tick.
+    audio::Listener heard(const scene::World& world, bool advance = false) {
+        return audio::listener_of(world, engine_.sim.world && &world == &*engine_.sim.world ? &ease_ : nullptr, advance);
+    }
+
+private:
+    audio::Ease ease_;
 
     // <project>/audio.json: {"master_volume": 1, "max_sounds": 64}.
     void read_settings() {
@@ -480,7 +491,7 @@ Result<Reply> audio_state(Call& call) {
     Engine::Impl& engine = call.engine;
     const scene::World* running = engine.sim.world ? &*engine.sim.world : nullptr;
     const scene::World& world = running ? *running : engine.authored;
-    const audio::Listener listener = audio::listener_of(world);
+    const audio::Listener listener = engine.audio->heard(world);
     Json who = Json::make_object();
     who.set("which", "scene").set("position", triple(listener.position));
     name_entity(who, &world, listener.entity);
@@ -593,7 +604,7 @@ Result<Reply> capture_audio(Call& call) {
         engine.run_tick();
         const std::uint32_t n = frames_of(engine.sim.tick, 1.0 / engine.options.tick_hz);
         const scene::World& world = *engine.sim.world;
-        const audio::Listener listener = audio::listener_of(world);
+        const audio::Listener listener = engine.audio->heard(world);
         const audio::Sounds& sounds = *system.present();
         feed.follow(sounds, world, listener, direct, n);
         buffer.resize(2 * std::size_t{n});
@@ -693,7 +704,7 @@ void register_audio_commands(Registry& registry) {
                   .result = object({{"stopped", integer("Voices")}}),
                   .permission = "sim.control", .handler = &stop_sound});
     registry.add({.name = "audio.state",
-                  .doc = "What sounds in the running world, loudest first, as the scene's listener hears it (the AudioListener, or else the camera; not a flown window view).",
+                  .doc = "What sounds in the running world, loudest first, as the scene's listener hears it (the AudioListener; without one on the camera's view axis, as deep as the CharacterController nearest to it; not a flown window view).",
                   .kind = CommandKind::query,
                   .result = object({{"tick", integer("")}, {"paused", boolean("")}, {"device", boolean("Whether this engine plays through a device")},
                                     {"listener", object({{"which", string("scene: the numbers are for the scene's listener")}, {"entity", string("")}, {"path", string("")}, {"position", three("")}})},

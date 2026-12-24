@@ -33,7 +33,16 @@ struct Listener {
     Vec3 right{1, 0, 0};
 };
 // The AudioListener with the lowest ID, or else the camera that pictures are taken with; with neither, the origin.
-Listener listener_of(const scene::World& scene);
+// Without an AudioListener the ears keep the camera's direction and stand on its view axis as deep as the
+// CharacterController nearest to that axis; with none in front of it, or one within 1.5 m of the camera, at the camera.
+// `eased`, kept from tick to tick, lets the ears take half a second to go over to another character; a cut jumps.
+struct Ease {
+    EntityId camera{}, character{};
+    Vec3 eye{}, ahead{};
+    float depth = 0, offset = 0;  // offset: how far from the new character's depth the ears still are
+    int left = 0;                 // ticks of the change still to go
+};
+Listener listener_of(const scene::World& scene, Ease* ease = nullptr, bool advance = false);
 
 struct Sound {
     std::string path;  // of the clip

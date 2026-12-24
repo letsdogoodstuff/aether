@@ -162,7 +162,9 @@ the keyboard (SDL scancode names), so WASD lies the same on a French or German o
 a window, and `sim.recording` returns what every tick saw, in the form `sim.input` takes back: the same inputs, the same
 run. Scripts read `this.input`; `docs/scripting/walk.ts` and `follow_camera.ts` are a third person game in two files.
 
-Audio ([audio.md](audio.md)) is the last system: it hears where the others have put things.
+Audio ([audio.md](audio.md)) is the last system: it hears where the others have put things. Without an `AudioListener`
+the ears keep the camera's direction and stand on its view axis as deep as the `CharacterController` nearest to that axis
+(none in front, or one within 1.5 m: at the camera), going over to another one in half a second.
 
 ### Saved games
 

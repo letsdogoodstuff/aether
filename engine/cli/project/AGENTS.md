@@ -129,7 +129,8 @@ An animated model's script hears `on_message("strike")` when its clip passes the
 aether call entity.patch '{"entity":"/thing","patch":{"Animator":{"events":[{"clip":"Attack","time":0.4,"name":"strike"}]}}}'
 aether call animator.play '{"entity":"/thing","clip":"Attack"}'
 ```
-No speaker is needed to check sound: `audio.capture` runs the game and writes what is heard to a wav file.
+Without an `AudioListener` (an entity of its own that has one) sound is heard on the camera's view axis, as deep as the
+character nearest to it, and quieter the further off. No speaker is needed to check sound: `audio.capture` runs the game and writes what is heard to a wav file.
 ```sh
 aether call audio.capture '{"seconds":1,"name":"heard"}'
 aether call sim.reset

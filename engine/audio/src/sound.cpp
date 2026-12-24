@@ -30,23 +30,56 @@ Ears pan(float side) {
     return ears;
 }
 
-Listener listener_of(const scene::World& scene) {
+Listener listener_of(const scene::World& scene, Ease* ease, bool advance) {
     using scene::ComponentType;
     Listener out;
-    const ComponentType listens = ComponentType::audio_listener, camera = ComponentType::camera;
+    const ComponentType listens = ComponentType::audio_listener, camera = ComponentType::camera, walks = ComponentType::character_controller;
     const auto lowest = [](const std::vector<EntityId>& ids) { return ids.empty() ? EntityId{} : *std::ranges::min_element(ids); };
     out.entity = lowest(scene.query({&listens, 1}));
-    if (!out.entity) {
+    const bool by_camera = !out.entity;
+    if (by_camera) {
         std::vector<EntityId> cameras = scene.query({&camera, 1}), active = cameras;
         std::erase_if(active, [&](EntityId id) { return !scene.get<scene::Camera>(id)->active; });
         out.entity = lowest(active.empty() ? cameras : active);
     }
-    if (const auto m = out.entity ? scene.world_transform(out.entity) : std::nullopt) {
-        out.position = position_of(*m);
-        const Vec3 right{m->m[0], m->m[1], m->m[2]};
-        const float length = std::sqrt(right.x * right.x + right.y * right.y + right.z * right.z);
-        if (length > 0) out.right = {right.x / length, right.y / length, right.z / length};
+    const auto m = out.entity ? scene.world_transform(out.entity) : std::nullopt;
+    if (!m) return out;
+    out.position = position_of(*m);
+    const Vec3 right{m->m[0], m->m[1], m->m[2]};
+    const float length = std::sqrt(right.x * right.x + right.y * right.y + right.z * right.z);
+    if (length > 0) out.right = {right.x / length, right.y / length, right.z / length};
+    if (!by_camera) return out;
+    const float back = std::sqrt(m->m[8] * m->m[8] + m->m[9] * m->m[9] + m->m[10] * m->m[10]);
+    if (back <= 0) return out;
+    const Vec3 eye = out.position, ahead{-m->m[8] / back, -m->m[9] / back, -m->m[10] / back};
+    EntityId nearest{};
+    float depth = 0, narrowest = 0;
+    bool close = false;
+    for (const EntityId id : scene.query({&walks, 1})) {
+        const auto at = scene.world_transform(id);
+        if (!at) continue;
+        const Vec3 p = position_of(*at), v{p.x - eye.x, p.y - eye.y, p.z - eye.z};
+        const float all = v.x * v.x + v.y * v.y + v.z * v.z, deep = v.x * ahead.x + v.y * ahead.y + v.z * ahead.z;
+        close = close || all < 1.5f * 1.5f;  // seen through its eyes, or over its shoulder
+        if (deep <= 0) continue;
+        const float wide = std::sqrt(std::max(all - deep * deep, 0.0f)) / deep;
+        if (!nearest || wide < narrowest || (wide == narrowest && id < nearest)) nearest = id, narrowest = wide, depth = deep;
     }
+    if (close) nearest = {}, depth = 0;
+    if (ease) {
+        constexpr int kTicks = 30;
+        const Vec3 moved{eye.x - ease->eye.x, eye.y - ease->eye.y, eye.z - ease->eye.z};
+        const bool cut = ease->camera != out.entity || moved.x * moved.x + moved.y * moved.y + moved.z * moved.z > 4 ||
+                         ahead.x * ease->ahead.x + ahead.y * ease->ahead.y + ahead.z * ease->ahead.z < 0.87f;
+        int left = ease->left;
+        float offset = ease->offset;
+        if (cut) left = 0, offset = 0;
+        else if (nearest != ease->character) offset = ease->depth - depth, left = kTicks;
+        const float now = depth + (left > 0 ? offset * static_cast<float>(left) / kTicks : 0);
+        if (advance) *ease = {out.entity, nearest, eye, ahead, now, offset, std::max(left - 1, 0)};
+        depth = now;
+    }
+    out.position = {eye.x + ahead.x * depth, eye.y + ahead.y * depth, eye.z + ahead.z * depth};
     return out;
 }
 
