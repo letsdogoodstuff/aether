@@ -366,6 +366,13 @@ public:
 
     script::Toolchain& toolchain() { return toolchain_; }
 
+    // For script.check: the file and message of everything that went wrong in the last run.
+    std::vector<std::pair<std::string, std::string>> went_wrong() const {
+        std::vector<std::pair<std::string, std::string>> out;
+        for (const auto& [id, said] : said_) out.emplace_back(said.file, to_string(id) + ": " + said.message);
+        return out;
+    }
+
     // The scripts of a scene that has been opened are compiled beside everything else; the first tick finds what is
     // done and waits for the rest.
     void compile_ahead(const World& world) {
@@ -480,7 +487,10 @@ public:
         const World& world = context.world();
         const std::vector<EntityId> ids = world.query(std::array{scene::ComponentType::script});
         if (ids.empty() && !runtime_) return;
-        if (!runtime_) runtime_ = std::make_unique<script::Runtime>(static_cast<script::Host&>(*this));
+        if (!runtime_) {
+            said_.clear();
+            runtime_ = std::make_unique<script::Runtime>(static_cast<script::Host&>(*this));
+        }
         context_ = &context;
         runtime_->begin_tick(static_cast<double>(context.tick()) * context.dt());
         if (context.tick() == 1)
@@ -556,6 +566,13 @@ public:
                 Json one(Json::Object{{"entity", to_string(id)}, {"running", error.empty()}, {"error", error}});
                 if (auto path = world.path(id)) one.set("entity_path", *path);
                 if (const auto* s = world.get<scene::Script>(id)) one.set("file", s->file);
+                if (const auto said = said_.find(id); said != said_.end() && said->second.message != error) one.set("last_error", said->second.message);
+                list.push(std::move(one));
+            }
+        else
+            for (const auto& [id, said] : said_) {  // the run is over; what went wrong in it is still told
+                Json one(Json::Object{{"entity", to_string(id)}, {"running", false}, {"error", ""}, {"last_error", said.message}, {"file", said.file}});
+                if (auto path = world.path(id)) one.set("entity_path", *path);
                 list.push(std::move(one));
             }
         Json files = Json::make_array();
@@ -568,6 +585,14 @@ public:
     }
 
 private:
+    struct Said {
+        std::string file, message;
+    };
+    std::map<EntityId, Said> said_;  // what went wrong in the last run, until the next one begins
+    void note(EntityId entity, const std::string& message) {
+        const auto* script = running().get<scene::Script>(entity);
+        said_[entity] = {script ? script->file : std::string(), message};
+    }
     // What each script's ui() shows. A tree that is as it was is not read again, and its version stays.
     struct Screen {
         std::string shown;  // as JSON
@@ -598,6 +623,8 @@ private:
             const std::string error = parsed ? std::string() : parsed.error().front().message;
             if (!error.empty() && error != screen.error) engine_.logger.log(LogLevel::error, "ui", describe(id) + ": " + error);
             screen.error = error;
+            if (!error.empty()) note(id, "ui(): " + error);
+            else if (const auto said = said_.find(id); said != said_.end() && said->second.message.starts_with("ui(): ")) said_.erase(said);
             screen.root = parsed ? std::make_shared<const ui::Node>(std::move(*parsed)) : nullptr;
         }
         gone += std::erase_if(screens_, [&](const auto& s) { return !here.contains(s.first); });
@@ -688,8 +715,11 @@ private:
             for (Compiled::File& f : compiled.files) modules.push_back({std::move(f.path), std::move(f.code)});
             if (const auto problem = runtime_->load(path, modules))
                 file.errors.push_back({.file = problem->file, .line = problem->line, .column = problem->column, .message = problem->message});
-            else
+            else {
+                // A new version of a file that ran: what the old one threw is no longer about these scripts.
+                if (!file.good.empty()) std::erase_if(said_, [](const auto& s) { return !s.second.message.starts_with("ui(): "); });
                 file.good = std::move(modules);
+            }
         }
         for (std::size_t i = 0; i < file.errors.size() && i < 10; ++i)
             engine_.logger.log(LogLevel::error, "script", place(file.errors[i]) + (runtime_->loaded(path) ? " (the version that ran goes on)" : ""));
@@ -717,6 +747,7 @@ private:
         for (const script::Problem& p : runtime_->take_problems()) {
             const std::string where = p.line > 0 ? std::format("{}:{}:{}", p.file, p.line, p.column) : p.file;
             engine_.logger.log(LogLevel::error, "script", std::format("{} on {}: {}; this script is switched off until it changes", where, describe(p.entity), p.message));
+            if (p.entity) note(p.entity, where + ": " + p.message);
         }
     }
 
@@ -892,9 +923,13 @@ Result<Reply> script_check(Call& call) {
         if (auto path = world.path(id)) names->insert(*path);
     }
 
+    std::vector<std::string> last_run;
+    for (const auto& [file, what] : engine.scripts->went_wrong())
+        if (!only || file == *only->as_string()) last_run.push_back(what);
+
     Reply reply;
-    reply.later = [gathered, names, system = engine.scripts, project = engine.options.project, declarations = types(engine)](std::function<void(Result<Reply>)> done) {
-        const auto finish = [gathered, names, done = std::move(done)] {
+    reply.later = [gathered, names, last_run, system = engine.scripts, project = engine.options.project, declarations = types(engine)](std::function<void(Result<Reply>)> done) {
+        const auto finish = [gathered, names, last_run, done = std::move(done)] {
             Json errors = Json::make_array();
             Json warnings = Json::make_array();
             Json files = Json::make_array();
@@ -920,6 +955,7 @@ Result<Reply> script_check(Call& call) {
             }
             Reply answer;
             answer.result.set("ok", errors.as_array()->empty()).set("files", std::move(files)).set("errors", std::move(errors));
+            for (const std::string& what : last_run) warnings.push(Json(Json::Object{{"message", "in the last run, " + what}}));
             answer.result.set("warnings", std::move(warnings));
             done(std::move(answer));
         };

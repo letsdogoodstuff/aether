@@ -867,6 +867,22 @@ TEST_CASE("input.json is read again by a running engine, and aether.d.ts is made
     CHECK(contents(p.dir.path / "aether.d.ts").find("\"restart\"") != std::string::npos);
 }
 
+TEST_CASE("what a script did wrong without being switched off is told by script.status and script.check") {
+    Project p;
+    p.script("hud.ts", "export default script({ ui() { return ui.box({ style: { backgroundColor: \"crimson\" } }) } })\n");
+    p.create(R"({"path":"/hud","set":{"Script":{"file":"scripts/hud.ts"}}})");
+    CHECK(at(p.check("scripts/hud.ts"), "result.ok").as_bool() == true);
+    p.step(2);
+    CHECK_MESSAGE(write_json(p.status()).find("backgroundColor") != std::string::npos, write_json(p.status()));
+    const std::string checked = write_json(p.check("scripts/hud.ts"));
+    CHECK_MESSAGE(checked.find("in the last run") != std::string::npos, checked);
+    REQUIRE_OK(p.call("sim.reset"));
+    CHECK(write_json(p.status()).find("backgroundColor") != std::string::npos);
+    p.script("hud.ts", "export default script({ ui() { return ui.box({ style: { backgroundColor: \"rgba(0, 0, 0, 0.55)\" } }) } })\n");
+    p.step(2);
+    CHECK_MESSAGE(write_json(p.status()).find("last_error") == std::string::npos, write_json(p.status()));
+}
+
 }  // namespace
 
 TEST_CASE("a script plays sounds at its entity, and the same presses give the same sounds") {
