@@ -65,7 +65,15 @@ std::string_view to_string(ShaderStage stage) {
     return pick(names, static_cast<std::size_t>(stage));
 }
 
-std::string_view to_string(ShaderFormat format) { return format == ShaderFormat::msl ? "msl" : "metallib"; }
+std::string_view to_string(ShaderFormat format) {
+    static constexpr std::array<std::string_view, 3> names{"msl", "metallib", "dxil"};
+    return pick(names, static_cast<std::size_t>(format));
+}
+
+std::string_view to_string(NativeKind kind) {
+    static constexpr std::array<std::string_view, 5> names{"numbers", "texture", "buffer", "acceleration_structure", "sampler"};
+    return pick(names, static_cast<std::size_t>(kind));
+}
 
 std::string_view to_string(BindingKind kind) {
     static constexpr std::array<std::string_view, 3> names{"block", "buffer", "acceleration_structure"};

@@ -93,6 +93,7 @@ struct Table {
     Buffer buffer;
     std::uint64_t capacity = 0;
     std::string label;
+    std::uint32_t element_size = 0;  // BufferDesc's
 };
 
 struct TextureEntry {
@@ -304,9 +305,10 @@ struct RtScene::State {
     std::deque<std::pair<std::uint64_t, std::uint32_t>> free_slots;  // update at which it was freed
     std::uint32_t slot_count = 0, material_slots = 0, generations = 0;
 
-    Table instance_table{.label = "rt instances"}, geometry_table{.label = "rt geometries"}, material_table{.label = "rt materials"}, light_table{.label = "rt lights"},
-        emissive_table{.label = "rt emissive triangles"}, change_table{.label = "rt changes"}, sky_table{.label = "rt sky table"},
-        color_table{.label = "rt vertex colours"};
+    Table instance_table{.label = "rt instances", .element_size = sizeof(gpu::Instance)}, geometry_table{.label = "rt geometries", .element_size = sizeof(gpu::Geometry)},
+        material_table{.label = "rt materials", .element_size = sizeof(gpu::Material)}, light_table{.label = "rt lights", .element_size = sizeof(gpu::Light)},
+        emissive_table{.label = "rt emissive triangles", .element_size = sizeof(gpu::Emissive)}, change_table{.label = "rt changes", .element_size = sizeof(gpu::Change)},
+        sky_table{.label = "rt sky table", .element_size = sizeof(gpu::SkyTexel)}, color_table{.label = "rt vertex colours", .element_size = 4};
     bool colored = false;  // some geometry in color_table has colours
     Buffer alpha_tables;
     std::array<rhi::Owned<rhi::SamplerHandle>, 9> samplers;  // for each mode of u, those of v
@@ -387,7 +389,7 @@ Result<void> RtScene::State::create() {
 Result<bool> RtScene::State::reserve(Table& table, std::uint64_t bytes) {
     if (bytes <= table.capacity) return false;
     const std::uint64_t capacity = std::max(bytes + bytes / 2, std::uint64_t{4096});
-    auto buffer = device->create_buffer({.size = capacity, .category = rhi::MemoryCategory::radiance, .label = table.label});
+    auto buffer = device->create_buffer({.size = capacity, .category = rhi::MemoryCategory::radiance, .element_size = table.element_size, .label = table.label});
     if (!buffer) return std::unexpected(buffer.error());
     table.buffer = std::move(*buffer);
     table.capacity = capacity;
@@ -631,7 +633,7 @@ Result<void> RtScene::State::build(rhi::CommandList& c, MeshEntry& entry, std::v
         fill_vertices(m, words);
         words.insert(words.end(), m.indices.begin(), m.indices.end());
         r.bounds = around(m.positions);
-        auto data = device->create_buffer({.size = words.size() * 4, .category = rhi::MemoryCategory::geometry, .label = "rt mesh"});
+        auto data = device->create_buffer({.size = words.size() * 4, .category = rhi::MemoryCategory::geometry, .element_size = 4, .label = "rt mesh"});
         if (!data) return std::unexpected(data.error());
         r.data = std::move(*data);
         from = r.data;
@@ -659,7 +661,7 @@ Result<void> RtScene::State::build(rhi::CommandList& c, MeshEntry& entry, std::v
     auto blas = device->create_blas(d);
     if (!blas) return std::unexpected(blas.error());
     r.blas = std::move(*blas);
-    auto address = device->buffer_descriptor(from);
+    auto address = device->buffer_descriptor(from, 0, 4);  // RtGeometry::data: words
     if (!address) return std::unexpected(address.error());
     r.address = *address;
     r.compacting = desc.compact && !bends;
@@ -1235,7 +1237,7 @@ Result<RtSceneView> RtScene::view(rhi::PipelineHandle pipeline) const {
     v.sky = s.sky_descriptor;
     v.sky_sampler = s.sampler_descriptors[0];
     v.sky_table = take(s.device->buffer_descriptor(s.sky_table.buffer));
-    v.colors = take(s.device->buffer_descriptor(s.color_table.buffer));
+    v.colors = take(s.device->buffer_descriptor(s.color_table.buffer, 0, 4));  // words, through a DescriptorHandle
     if (!errors.empty()) return fail(std::move(errors));
     v.sky_radiance = four(s.sky.radiance, s.sky_mean);
     v.sky_diffuse = s.sky.diffuse;

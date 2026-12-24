@@ -886,7 +886,7 @@ void CommandList::copy_texture_to_buffer(TextureHandle from, std::uint32_t mip, 
         const std::uint32_t pitch = copy_row_pitch(texture->desc.format, static_cast<std::uint32_t>(r->size.width));
         const auto buffer = s.buffer(to, command, Access::copy_to, offset, std::uint64_t{pitch} * row_count(texture->desc.format, static_cast<std::uint32_t>(r->size.height)));
         if (!buffer) return;
-        if (offset % 512 != 0) return s.error(ErrorCode::invalid_value, command, "the buffer offset must be a multiple of 512");  // a D3D12 rule
+        if (offset % kCopyOffsetAlignment != 0) return s.error(ErrorCode::invalid_value, command, std::format("the buffer offset must be a multiple of {}", kCopyOffsetAlignment));
         [s.compute(command, MTLStageBlit) copyFromTexture:texture->metal sourceSlice:r->slice sourceLevel:mip sourceOrigin:r->origin sourceSize:r->size toBuffer:buffer->metal
                           destinationOffset:offset destinationBytesPerRow:pitch destinationBytesPerImage:0];
     }

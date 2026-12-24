@@ -49,6 +49,7 @@ Compiled<T> await(const Start& start) {
 }
 
 Result<id<MTLLibrary>> make_library(DeviceState& device, const ShaderProgram& program) {
+    if (program.format == ShaderFormat::dxil) return fail(Error{.code = ErrorCode::invalid_value, .message = std::format("shader '{}' was compiled for D3D12, not for Metal", program.name), .path = "format"});
     NSError* error = nil;
     id<MTLLibrary> library = nil;
     if (program.format == ShaderFormat::metallib) {

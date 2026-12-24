@@ -111,7 +111,7 @@ struct DeviceDesc {
     std::string label = "aether";
 };
 struct SwapchainDesc {
-    void* native_layer = nullptr;  // a CAMetalLayer*, which can have only one swapchain at a time
+    void* native_layer = nullptr;  // a CAMetalLayer*, or an HWND on Windows, which can have only one swapchain at a time
     // SDR: bgra8_srgb, bgra8_unorm or rgb10a2_unorm, which show sRGB, or rgba16_float, which is linear with 1 as white.
     // HDR: rgba16_float, linear with 1 as SDR white and more above it, or rgb10a2_unorm, which holds HDR10 (PQ, BT.2020).
     Format format = Format::bgra8_srgb;
@@ -203,10 +203,12 @@ public:
                      std::uint64_t size);
     void fill_buffer(BufferHandle buffer, std::uint64_t offset, std::uint64_t size, std::uint8_t value);
     void update_buffer(BufferHandle to, std::uint64_t offset, std::span<const std::byte> data);  // copied now
-    // Whole mip of one layer or depth slice; row_count() rows of row_bytes(), tightly packed.
+    // Whole mip of one layer or depth slice; row_count() rows of row_bytes(), tightly packed: a backend that wants rows aligned, as
+    // D3D12 does, spreads them itself.
     void upload_texture(TextureHandle to, std::uint32_t mip, std::uint32_t slice, std::span<const std::byte> data);
     void copy_texture(TextureHandle from, TextureHandle to);  // same size and format, all mips and layers
-    // Whole mip of one layer or depth slice; row_count() rows, copy_row_pitch() apart.
+    // Whole mip of one layer or depth slice; row_count() rows, copy_row_pitch() apart, so there is padding between them. `offset`
+    // is a multiple of kCopyOffsetAlignment.
     void copy_texture_to_buffer(TextureHandle from, std::uint32_t mip, std::uint32_t slice, BufferHandle to,
                                 std::uint64_t offset);
 
@@ -260,7 +262,10 @@ public:
     Result<std::uint64_t> compacted_size(AccelHandle blas);
     Result<Owned<AccelHandle>> create_compacted_blas(AccelHandle blas);
 
-    Result<Descriptor> buffer_descriptor(BufferHandle buffer, std::uint64_t offset = 0);
+    // `stride`: bytes of one element of the StructuredBuffer that a shader sees there. It is needed where the shader reaches it through
+    // a DescriptorHandle, as D3D12 has it in the view; for a resource field of a block it is known from the shader. 0: as
+    // BufferDesc::element_size, which it must equal if both are given. `offset` is a multiple of it.
+    Result<Descriptor> buffer_descriptor(BufferHandle buffer, std::uint64_t offset = 0, std::uint32_t stride = 0);
     Result<Descriptor> texture_descriptor(TextureHandle texture, std::uint32_t first_mip = 0,
                                           std::uint32_t mip_count = kAllMips);
     Result<Descriptor> storage_descriptor(TextureHandle texture, std::uint32_t mip = 0);  // RWTexture, WTexture
@@ -290,10 +295,11 @@ public:
     // from Metal's report on the list and not from the timers, so it can judge them. Kept as long.
     Result<double> gpu_time(Submission submission);
 
-    // For a host that uses the same GPU beside us, such as a game engine whose plug-in we are. Objects of Metal, not retained.
-    Result<void*> native_texture(TextureHandle texture);  // id<MTLTexture>
-    void* native_event(QueueType queue) const;            // id<MTLSharedEvent>; reaches Submission::value when that is finished
-    // What is submitted to the queue from now on starts when the host's id<MTLSharedEvent> has reached the value.
+    // For a host that uses the same GPU beside us, such as a game engine whose plug-in we are. Objects of Metal or D3D12, not
+    // retained.
+    Result<void*> native_texture(TextureHandle texture);  // id<MTLTexture>, ID3D12Resource*
+    void* native_event(QueueType queue) const;  // id<MTLSharedEvent>, ID3D12Fence*; reaches Submission::value when that is finished
+    // What is submitted to the queue from now on starts when the host's event or fence, of the same type, has reached the value.
     void wait_for_native(QueueType queue, void* event, std::uint64_t value);
 
     // Swapchains are to be created, configured and used on the thread that runs the window's events.

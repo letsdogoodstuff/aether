@@ -88,10 +88,13 @@ enum class MemoryType : std::uint8_t {
     readback,  // mapped, written by copy commands and read by the CPU; nothing else can use it (a D3D12 rule)
 };
 
+inline constexpr std::uint32_t kMaxElementSize = 2048;  // of a structured buffer (a D3D12 rule)
+
 struct BufferDesc {
     std::uint64_t size = 0;
     MemoryType memory = MemoryType::gpu;
     MemoryCategory category = MemoryCategory::general;
+    std::uint32_t element_size = 0;  // of what shaders see in it, if it is always the same: Device::buffer_descriptor checks it
     std::string label{};
 };
 
@@ -328,8 +331,10 @@ struct MemoryReport {
     const MemoryUse& operator[](MemoryCategory c) const { return categories[static_cast<std::size_t>(c)]; }
 };
 
-// Row pitch for copies from textures to buffers: row_bytes() aligned to 256 (a D3D12 rule).
+// How a texture lies in a buffer that it is copied to, on every backend: rows of row_bytes(), each begun at a multiple of 256 bytes,
+// and the first at a multiple of 512 (D3D12 rules). copy_row_pitch() is from one row to the next.
 constexpr std::uint32_t kCopyRowAlignment = 256;
+constexpr std::uint32_t kCopyOffsetAlignment = 512;
 std::uint32_t copy_row_pitch(Format format, std::uint32_t width);
 
 }  // namespace aether::rhi

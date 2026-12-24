@@ -146,7 +146,7 @@ TEST_CASE("render targets, storage and sampled textures alternate") {
     const std::array<Texture, 2> t{texture(desc), texture(desc)};
     const rhi::ShaderProgram program = compile("textures.slang");
     const Pipeline add = compute_pipeline(program, "add");
-    const Pipeline draw = ok(device().create_graphics_pipeline(program, {.vertex = "triangle", .fragment = "copy_plus", .colors = {{desc.format}}, .label = "copy_plus"}));
+    const Pipeline draw = ok(device().create_graphics_pipeline(program, {.vertex = "whole_target", .fragment = "copy_plus", .colors = {{desc.format}}, .label = "copy_plus"}));
     const auto sampled = [&](std::size_t i) { return ok(device().texture_descriptor(t[i])); };
     const auto storage = [&](std::size_t i) { return ok(device().storage_descriptor(t[i])); };
     const auto smp = ok(device().create_sampler({}));

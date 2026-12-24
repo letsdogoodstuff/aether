@@ -174,6 +174,41 @@ TEST_CASE("the compute queue has no graphics stages") {
     ok(device().wait(ok(device().submit(std::move(list)))));
 }
 
+TEST_CASE("a view of a buffer has the elements that the buffer was declared with") {
+    const Buffer records = ok(device().create_buffer({.size = 480, .element_size = 48, .label = "records"})), any = gpu_buffer(480);
+    const auto view = [&](rhi::BufferHandle b, std::uint64_t offset, std::uint32_t stride) { return device().buffer_descriptor(b, offset, stride); };
+    const std::uint64_t start = ok(view(records, 0, 0)).value;
+    CHECK(ok(view(records, 0, 48)).value == start);
+    CHECK(ok(view(records, 96, 48)).value == ok(view(records, 96, 0)).value);
+    CHECK(says(errors(view(records, 0, 32)), "declared with elements of 48 bytes, and this view has 32"));
+    CHECK(says(errors(view(records, 32, 48)), "not a multiple of its element"));
+    CHECK(says(errors(view(records, 32, 0)), "not a multiple of its element"));
+    // One that says nothing of its elements takes any that a structured buffer can have.
+    for (const std::uint32_t stride : {4u, 12u, 48u, 480u}) CHECK(view(any, 0, stride).has_value());
+    CHECK(says(errors(view(any, 0, 6)), "a multiple of 4 up to 2048"));
+    CHECK(says(errors(view(any, 0, 2052)), "a multiple of 4 up to 2048"));
+    CHECK(says(errors(view(any, 0, 512)), "no whole element"));
+    CHECK(says(errors(view(any, 480, 4)), "outside buffer"));
+}
+
+TEST_CASE("copies from a texture begin at a multiple of 512 bytes, with rows at multiples of 256") {
+    const Texture t = ok(device().create_texture({.format = rhi::Format::rgba8_unorm, .width = 65, .height = 3, .usage = rhi::TextureUsage::sampled}));
+    const Buffer out = ok(device().create_buffer({.size = 4096, .memory = rhi::MemoryType::readback}));
+    std::vector<std::uint32_t> texels(65 * 3);
+    for (std::uint32_t i = 0; i < texels.size(); ++i) texels[i] = i * 0x01010101u;
+    const auto copy = [&](std::uint64_t offset) { return [&, offset](rhi::CommandList& c) { c.barrier(t, Use::none, Use::copy_read); c.copy_texture_to_buffer(t, 0, 0, out, offset); }; };
+    CHECK(says(rejected(copy(256)), "multiple of 512"));
+    CHECK(rhi::copy_row_pitch(rhi::Format::rgba8_unorm, 65) == 512);
+    run([&](rhi::CommandList& c) {
+        c.barrier(t, Use::none, Use::copy_write);
+        c.upload_texture(t, 0, 0, std::as_bytes(std::span(texels)));
+        c.barrier(t, Use::copy_write, Use::copy_read);
+        c.copy_texture_to_buffer(t, 0, 0, out, 512);
+    });
+    const std::span<const std::byte> bytes = ok(device().map(out));
+    for (std::size_t row = 0; row < 3; ++row) CHECK(std::memcmp(bytes.data() + 512 + row * 512, &texels[row * 65], 65 * 4) == 0);
+}
+
 TEST_CASE("readback memory is only written by copies, and upload memory only read") {
     const Buffer back = ok(device().create_buffer({.size = 4096, .memory = rhi::MemoryType::readback, .label = "back"})), up = upload(std::vector<std::uint32_t>(1024));
     const Buffer gpu = gpu_buffer(4096);

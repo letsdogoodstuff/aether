@@ -30,7 +30,7 @@ Result<Posed> Posed::create(Device& device, const std::filesystem::path& shaders
     if (!pipeline) return fail(std::move(pipeline.error()));
     out.pipeline_ = std::move(*pipeline);
     // Something to bind while there is no figure.
-    auto buffer = device.create_buffer({.size = 256, .category = MemoryCategory::geometry, .label = "posed vertices"});
+    auto buffer = device.create_buffer({.size = 256, .category = MemoryCategory::geometry, .element_size = 4, .label = "posed vertices"});
     if (!buffer) return fail(std::move(buffer.error()));
     auto descriptor = device.buffer_descriptor(*buffer);
     if (!descriptor) return fail(std::move(descriptor.error()));
@@ -127,7 +127,7 @@ Result<void> Posed::prepare(CommandList& list, const RenderScene& scene, const R
             }
         const std::uint64_t capacity = std::max<std::uint64_t>(words + words / 2, kSmallest);
         if (capacity > 0x3FFFFFFFu) return fail(ErrorCode::limit_exceeded, "the scene has more skinned vertices than fit in one buffer");
-        auto buffer = device_->create_buffer({.size = capacity * 4, .category = MemoryCategory::geometry, .label = "posed vertices"});
+        auto buffer = device_->create_buffer({.size = capacity * 4, .category = MemoryCategory::geometry, .element_size = 4, .label = "posed vertices"});
         if (!buffer) return fail(std::move(buffer.error()));
         auto descriptor = device_->buffer_descriptor(*buffer);
         if (!descriptor) return fail(std::move(descriptor.error()));

@@ -256,7 +256,7 @@ RaytracingAccelerationStructure scene;
     damaged[damaged.size() - 5] ^= 1;
     CHECK(test::errors(shader::read_package(damaged)).front().message.contains("hash"));
     CHECK_FALSE(shader::read_package("").has_value());
-    CHECK_FALSE(shader::read_package("AETHERSHADER 2\n{}\n").has_value());
+    CHECK_FALSE(shader::read_package("AETHERSHADER 3\n{}\n").has_value());
     // Any flipped bit and any missing end is noticed, in the description as in the code.
     const std::string good = shader::write_package(p);
     int accepted = 0;
@@ -267,6 +267,46 @@ RaytracingAccelerationStructure scene;
     }
     for (std::size_t size = 0; size < good.size(); size += 7) accepted += shader::read_package(std::string_view(good).substr(0, size)).has_value();
     CHECK(accepted == 0);
+}
+
+TEST_CASE("a package for D3D12 says where everything lies, and one for Metal has nothing of that") {
+    using rhi::NativeKind;
+    rhi::ShaderProgram p{.name = "both", .format = rhi::ShaderFormat::dxil, .code = std::string("first\0second", 12)};
+    p.entry_points = {{.name = "a", .stage = rhi::ShaderStage::vertex, .code_offset = 0, .code_size = 6}, {.name = "b", .stage = rhi::ShaderStage::compute, .group_size = {8, 4, 1}, .code_offset = 6, .code_size = 6}};
+    rhi::ShaderBinding block{.name = "params", .kind = rhi::BindingKind::block, .size = 32, .native_space = 1, .native_size = 24};
+    block.fields.push_back({.name = "inner", .type = "Inner", .offset = 0, .size = 32, .layout = {{0, 4, 2}},
+                            .native = {{NativeKind::numbers, false, 0, 16, 8}, {NativeKind::texture, true, 8, 2, 0}, {NativeKind::buffer, false, 16, 0, 48}, {NativeKind::sampler, false, 24, 1, 0}}});
+    p.bindings = {block, {.name = "out", .kind = rhi::BindingKind::buffer, .native_index = 3, .size = 4, .writable = true}};
+    const std::string written = shader::write_package(p);
+    const rhi::ShaderProgram copy = test::ok(shader::read_package(written));
+    CHECK(copy.format == rhi::ShaderFormat::dxil);
+    CHECK(copy.code == p.code);
+    REQUIRE(copy.entry_points.size() == 2);
+    CHECK(copy.entry_points[1].code_offset == 6);
+    CHECK(copy.entry_points[1].code_size == 6);
+    REQUIRE(copy.bindings.size() == 2);
+    CHECK(copy.bindings[0].fields.at(0).native == block.fields[0].native);
+    CHECK(copy.bindings[0].native_space == 1);
+    CHECK(copy.bindings[0].native_size == 24);
+    CHECK_FALSE(copy.bindings[0].writable);
+    CHECK(copy.bindings[1].writable);
+    CHECK(shader::write_package(copy) == written);
+    // Code that is not there is never read.
+    p.entry_points[1].code_size = 7;
+    CHECK(test::errors(shader::read_package(shader::write_package(p))).front().message.contains("entry point"));
+    p.entry_points[1].code_size = 0;
+    CHECK_FALSE(shader::read_package(shader::write_package(p)).has_value());
+
+    const Folder folder("metal_package");
+    folder.write("lib.slang", kLib);
+    folder.write("common.h", "#define SCALE 3.0\n");
+    shader::Compiler compiler;
+    const auto metal = compiler.compile({.source = folder.write("main.slang", kMain)});
+    REQUIRE(metal.program);
+    const std::string package = shader::write_package(*metal.program);
+    CHECK_FALSE(package.contains("\"native\""));
+    CHECK_FALSE(package.contains("\"native_s"));
+    CHECK_FALSE(package.contains("\"code\""));
 }
 
 TEST_CASE("a C++ struct must match the shader's inside nested structs too") {

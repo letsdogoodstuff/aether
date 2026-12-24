@@ -308,14 +308,10 @@ Result<Owned<SamplerHandle>> Device::create_sampler(const SamplerDesc& desc) {
     }
 }
 
-Result<Descriptor> Device::buffer_descriptor(BufferHandle handle, std::uint64_t offset) {
+Result<Descriptor> Device::buffer_descriptor(BufferHandle handle, std::uint64_t offset, std::uint32_t stride) {
     const auto buffer = state_->buffers.get(handle);
     if (!buffer) return state_->failure("buffer descriptor", stale(handle, "buffer"));
-    if (buffer->desc.memory == MemoryType::readback)
-        return state_->failure("buffer descriptor", Error{.code = ErrorCode::invalid_value, .message = std::format("shaders cannot use readback buffer '{}'", buffer->desc.label), .path = "memory",
-                                                          .hint = "write to a buffer in GPU memory and copy it"});
-    if (offset >= buffer->desc.size || offset % 4 != 0)
-        return state_->failure("buffer descriptor", Error{.code = ErrorCode::invalid_value, .message = std::format("offset {} is unaligned or outside buffer '{}'", offset, buffer->desc.label), .path = "offset"});
+    if (auto wrong = check_buffer_view(buffer->desc, offset, stride)) return state_->failure("buffer descriptor", std::move(*wrong));
     return Descriptor{buffer->metal.gpuAddress + offset};
 }
 

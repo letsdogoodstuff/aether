@@ -15,6 +15,7 @@
 
 #include "../handle_table.h"
 #include "../use_tracker.h"
+#include "../views.h"
 #include "aether/rhi/device.h"
 
 namespace aether::rhi::detail {

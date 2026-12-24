@@ -227,15 +227,21 @@ error at an exported function with a pointer, called or not.
 
 ## Mapping to D3D12 (unvalidated)
 
-From Microsoft's documentation, read 2026-12-22. Nothing was run. The last list is enforced on Metal already.
+From Microsoft's documentation, read 2026-12-22 and 2026-12-24. No backend has run yet. What has: on 2026-12-24 Slang 2026.24.2 and DXC
+1.10.2611 compiled every shader of the engine to DXIL for shader model 6.8 on Windows, and `dxv` accepted each (measured). Of the
+tests' shaders, 13 entry points failed: 12 in files that use pointers or intersection functions, and one named like an HLSL keyword,
+renamed since. The last list is enforced on Metal already.
 
 - **Bindless.** `ResourceDescriptorHeap[index]` needs shader model 6.6, resource binding tier 3 and a root signature flag [1].
   Slang lowers `DescriptorHandle` to a `uint2` of heap indices, 8 bytes like our `Descriptor` [2]. Slang does not list HLSL
-  as a target for pointers [2], so `uint*` and buffer addresses would become heap indices.
+  as a target for pointers [2], so `uint*` and buffer addresses would become heap indices. A view of a structured buffer holds the
+  size of its elements, which Metal's address does not. `buffer_descriptor` therefore takes a `stride`, and compares it on every
+  backend with `BufferDesc::element_size`: whoever puts a descriptor into memory or into a `DescriptorHandle` gives one of the two.
 - **Blocks.** Slang takes the resource fields out of a block and gives each a slot, on Vulkan too, so the constants behind them move.
-  `bind_block` can keep its form: a program made for HLSL or SPIR-V still knows the C++ layout (`MetalArgumentBufferTier2`) next to
-  its own, so a backend can copy the constants and write the descriptors field by field. `ShaderBinding` needs that second place
-  for every field, nested ones included, and `check_block` goes on comparing with the C++ layout.
+  `bind_block` keeps its form. A program for D3D12 has a second place for every number and resource of a block, nested ones too
+  (`ShaderField::native`: an offset in the constant buffer, or a register), and the backend copies the numbers and writes the
+  descriptors by that list. `check_block` goes on comparing with the C++ layout, `MetalArgumentBufferTier2`. Metal's programs have
+  empty lists, and nothing of them in a package.
 - **Draw parameters.** `SV_VertexID` and `SV_InstanceID` leave out the start values. Reading those, as `gbuffer.slang` and
   `shadow_map.slang` do, needs shader model 6.8 and the `ExtendedCommandInfo` capability [4]. On Metal, `SV_VertexID` includes
   `first_vertex`.
@@ -249,6 +255,15 @@ From Microsoft's documentation, read 2026-12-22. Nothing was run. The last list 
 - **Swapchain.** A flip-model swapchain with a frame latency waitable object [15] takes the place of the display link,
   `ResizeBuffers` that of `configure_swapchain`, `SetColorSpace1` that of `hdr`, and `GetFrameStatistics` that of `present_timings`.
 - **Upscaling.** MetalFX would be another upscaler behind the same capability.
+- **Which PCs have it.** The backend asks for feature level 12_2, shader model 6.8 and enhanced barriers, and names what is missing.
+  - The Agility SDK, which brings its own D3D12 beside the game, needs Windows 10 1909 (revision .1350 or later), or 2004 and 20H2
+    (.789), or anything newer [17]. Steam's survey of October 2026 has 21.1 % on Windows 10 and 72.5 % on 11 [18].
+  - Shader model 6.8 came with Agility SDK 1.613 in March 2024, with drivers from AMD and NVIDIA on that day [19]. For Intel no
+    first version was found. An older driver on the same GPU lacks it. Of 6.8 we need only `SV_StartInstanceLocation`, which every
+    device of feature level 12_2 has with it [4]. If it shuts out too many: a root constant for the start values, which
+    `ExecuteIndirect` can set for each draw, and 6.6 is enough. Not written.
+  - Enhanced barriers came in November 2022 with Agility SDK 1.608; NVIDIA has them since driver 526.98 [20]. Drivers may still
+    leave them out [7]. Doing without them means resource states, a second way of tracking. Not written.
 - **Limits already enforced:** copies with rows aligned to 256 bytes at offsets aligned to 512, 65535 groups per dimension [10],
   2^22 mesh groups in total [11], 24-bit instance ids and 3x4 row-major transforms [12], vertices of up to 2048 bytes [10],
   no vertex, fragment or attachment uses on the compute queue [8], no reads of a texture in a layout for writes [8], and nothing
@@ -270,5 +285,9 @@ From Microsoft's documentation, read 2026-12-22. Nothing was run. The last list 
 [14]: https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm (19.5.2, 3.2.3.7)
 [15]: https://learn.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains
 [16]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_heap_type
+[17]: https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/
+[18]: https://wccftech.com/october-2026-steam-hardware-survey-1
+[19]: https://devblogs.microsoft.com/directx/agility-sdk-1-613-0/
+[20]: https://devblogs.microsoft.com/directx/agility-sdk-1-608-0/
 [M1]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink
 [M2]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink/preferredframelatency
