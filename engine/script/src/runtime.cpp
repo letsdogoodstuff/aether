@@ -164,7 +164,25 @@ constexpr std::string_view kPrelude = R"js(
     return a;
   };
   const pair = name => { const a = action(name); return [a[0], a[1]] };
+  const bit = b => {
+    const i = ["left", "right", "middle"].indexOf(b);
+    if (i < 0) throw new Error("there is no pointer button " + b + ": left, right or middle");
+    return 1 << i;
+  };
+  const pointer = () => {
+    const p = native.pointer();
+    if (p === undefined) return null;
+    const [x, y, aspect, wheel, held, before, over_ui] = p;
+    return Object.freeze({
+      x, y, aspect, wheel, over_ui,
+      held: (b = "left") => (held & bit(b)) !== 0,
+      pressed: (b = "left") => (held & ~before & bit(b)) !== 0,
+      released: (b = "left") => (~held & before & bit(b)) !== 0,
+      ray: p.length > 7 ? Object.freeze({ origin: Object.freeze(p.slice(7, 10)), direction: Object.freeze(p.slice(10, 13)) }) : null,
+    });
+  };
   const input = Object.freeze({
+    get pointer() { return pointer() },
     get move() { return pair("move") },
     get look() { return pair("look") },
     axis: pair,
@@ -745,6 +763,20 @@ struct Runtime::Impl {
         JS_SetPropertyUint32(c, out, 3, JS_NewBool(c, a->was_held));
         return out;
     }
+    static JSValue native_pointer(JSContext* c, JSValueConst, int, JSValueConst*) {
+        const auto p = of(c).host.pointer();
+        if (!p) return JS_UNDEFINED;
+        JSValue out = JS_NewArray(c);
+        std::uint32_t at = 0;
+        const auto put = [&](JSValue v) { JS_SetPropertyUint32(c, out, at++, v); };
+        for (const float v : {p->x, p->y, p->aspect, p->wheel}) put(JS_NewFloat64(c, static_cast<double>(v)));
+        put(JS_NewInt32(c, p->held));
+        put(JS_NewInt32(c, p->before));
+        put(JS_NewBool(c, p->over_ui));
+        if (p->has_ray)
+            for (const float v : {p->origin.x, p->origin.y, p->origin.z, p->direction.x, p->direction.y, p->direction.z}) put(JS_NewFloat64(c, static_cast<double>(v)));
+        return out;
+    }
     static JSValue native_call(JSContext* c, JSValueConst, int, JSValueConst* argv) {
         if (of(c).drawing && text_of(c, argv[0]) != "game.carried") return JS_ThrowPlainError(c, "ui() only reads: commands are for update()");
         const std::string command = text_of(c, argv[0]);
@@ -893,6 +925,7 @@ struct Runtime::Impl {
         add("time", &native_time, 0);
         add("seed", &native_seed, 0);
         add("action", &guarded<&native_action>, 1);
+        add("pointer", &guarded<&native_pointer>, 0);
         add("send", &guarded<&native_send>, 3);
         Json components = Json::make_array();
         for (const scene::ComponentSchema& c : scene::component_schemas()) {

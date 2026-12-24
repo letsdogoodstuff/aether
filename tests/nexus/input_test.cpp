@@ -1,3 +1,4 @@
+#include <cmath>
 #include <fstream>
 #include <sstream>
 
@@ -145,3 +146,87 @@ TEST_CASE("a camera that a script moves is drawn between two ticks") {
 #endif
 
 }  // namespace
+
+TEST_CASE("the pointer of sim.input reaches a script: its ray picks and zooms, a button on a screen keeps the click, and the run repeats") {
+    Project p;
+    p.docs_script("orbit.ts");
+    p.create(R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[60,1,60]},"Collider":{}}})");
+    p.create(R"({"path":"/stone","set":{"Transform":{"position":[0,0.5,0]},"Collider":{}}})");
+    p.create(R"({"path":"/camera","set":{"Transform":{},"Camera":{},"Script":{"file":"scripts/orbit.ts"}}})");
+    const Json checked = p.call("script.check", R"({"file":"scripts/orbit.ts"})");
+    CHECK_MESSAGE(at(checked, "result.ok").as_bool() == true, write_json(checked));
+    const auto times = [&](std::string_view line) {
+        const std::string all = p.said();
+        std::size_t n = 0;
+        for (std::size_t from = all.find(line); from != std::string::npos; from = all.find(line, from + 1)) ++n;
+        return n;
+    };
+    const auto distance = [&] {
+        const auto c = p.position("/camera");
+        return std::hypot(c[0], c[1], c[2]);
+    };
+    p.step(2);
+    CHECK(distance() == doctest::Approx(10).epsilon(0.01));
+
+    // The middle of the picture looks at the stone; a button held for three ticks picks once.
+    p.input(R"({"pointer":{"at":[0.5,0.5],"buttons":["left"]},"ticks":3})");
+    p.step(3);
+    CHECK_MESSAGE(times("picked /stone") == 1, p.said());
+    p.step(1);
+    p.input(R"({"pointer":{"at":[0.5,0.02],"buttons":["left"]}})");
+    p.step(1);
+    CHECK_MESSAGE(times("picked nothing") + times("picked /floor") == 1, p.said());
+
+    // The wheel brings the camera nearer, towards what is under the pointer: to the right of the middle, so it moves right.
+    p.step(1);
+    p.input(R"({"pointer":{"at":[0.8,0.6],"wheel":2}})");
+    p.step(2);
+    const auto zoomed = p.position("/camera");
+    CHECK(zoomed[0] > 0.3);
+    CHECK(zoomed[1] == doctest::Approx(10 * 0.7225 * std::sin(40 * 3.14159265 / 180)).epsilon(0.15));
+    // A drag with the right button turns it.
+    p.input(R"({"pointer":{"at":[0.5,0.5],"buttons":["right"]}})");
+    p.step(1);
+    p.input(R"({"pointer":{"at":[0.7,0.5],"buttons":["right"]}})");
+    p.step(2);
+    CHECK(p.position("/camera")[0] < zoomed[0] - 2);
+
+    // The same inputs, the same run.
+    const std::string hash = write_json(at(p.call("sim.hash"), "result.parts"));
+    const Json recorded = p.call("sim.recording");
+    const auto ticks = static_cast<int>(*at(recorded, "result.tick").as_number());
+    REQUIRE_OK(p.call("sim.reset"));
+    p.input("{\"runs\":" + write_json(at(recorded, "result.runs")) + "}");
+    p.step(ticks);
+    CHECK(write_json(at(p.call("sim.hash"), "result.parts")) == hash);
+
+    // Something to press in the middle of the screen takes the click there.
+    REQUIRE_OK(p.call("sim.reset"));
+    p.script("bag.ts", R"ts(export default script({
+  update() {},
+  ui() { return ui.box({ modal: false, style: { width: "100%", height: "100%", justifyContent: "center", alignItems: "center" } }, ui.button("Bag")) },
+})
+)ts");
+    p.create(R"({"path":"/bag","set":{"Script":{"file":"scripts/bag.ts"}}})");
+    const std::size_t before = times("picked");
+    p.step(2);
+    p.input(R"({"pointer":{"at":[0.5,0.5],"buttons":["left"]},"ticks":3})");
+    p.step(3);
+    CHECK_MESSAGE(times("picked") == before, p.said());
+
+    const Json wrong = p.call("sim.input", R"({"pointer":{"at":[2,0]}})");
+    CHECK(write_json(wrong).find("pointer.at") != std::string::npos);
+}
+
+TEST_CASE("while the cursor is held a script has no pointer") {
+    Project p;
+    p.script("look.ts", "export default script({ update() { this.entity.transform.position = [this.input.pointer ? 1 : 0, 0, 0] } })\n");
+    p.create(R"({"path":"/look","set":{"Transform":{},"Script":{"file":"scripts/look.ts"}}})");
+    p.input(R"({"pointer":{"at":[0.5,0.5]},"ticks":2})");
+    p.step(2);
+    CHECK(p.position("/look")[0] == 0);
+    REQUIRE_OK(p.call("game.cursor", R"({"free":true})"));
+    p.input(R"({"pointer":{"at":[0.5,0.5]}})");
+    p.step(1);
+    CHECK(p.position("/look")[0] == 1);
+}

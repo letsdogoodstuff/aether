@@ -564,9 +564,11 @@ struct Viewer::Impl {
                 return true;
             case mouse_button: {
                 const auto at = static_cast<std::size_t>(e.button);
-                if (in_menu) {
+                if (in_menu || (playing && d.cursor_free())) {
                     point(d, e.x, e.y);
                     if (e.button == MouseButton::left) d.pointer_button(e.down);
+                    // With the cursor free by the game's wish the buttons are the game's too.
+                    if (d.cursor_free() && at < std::size(kMouse) && kMouse[at]) d.mouse_button(kMouse[at], e.down);
                 } else if (!holding) {  // the click that takes the mouse is not the game's
                     if (e.down) hold_mouse(true);
                 } else if (at < std::size(kMouse) && kMouse[at]) {
@@ -575,7 +577,7 @@ struct Viewer::Impl {
                 return true;
             }
             case mouse_move:
-                if (in_menu) {
+                if (in_menu || (playing && d.cursor_free())) {
                     point(d, e.x, e.y);
                     if (!input) input = e.time;
                 } else if (holding) {
@@ -583,7 +585,9 @@ struct Viewer::Impl {
                     if (!input) input = e.time;
                 }
                 return true;
-            case wheel: return true;
+            case wheel:
+                if (playing) d.wheel(e.dy);
+                return true;
             case pad_button: {
                 const auto at = static_cast<std::size_t>(e.pad_button);
                 if (at < std::size(kPad) && kPad[at]) d.pad_button(kPad[at], e.down);
@@ -612,7 +616,7 @@ struct Viewer::Impl {
     }
     void look_for_menu() {
         const auto shown_now = live->get().ui;
-        const bool now = playing && shown_now && shown_now->menu;
+        const bool now = playing && ((shown_now && shown_now->menu) || (desc.input && desc.input->cursor_free()));
         if (now == in_menu) return;
         in_menu = now;
         if (now) {

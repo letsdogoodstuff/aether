@@ -32,7 +32,8 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees", "game.restart", "game.quit",
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
-                                      "audio.play", "audio.stop", "audio.volume"};
+                                      "audio.play", "audio.stop", "audio.volume",
+                                      "game.cursor"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;
@@ -176,6 +177,29 @@ std::string make_types(const input::Map& map) {
   /** True in the one tick in which it went down. */
   pressed(name: ActionName): boolean;
   released(name: ActionName): boolean;
+  /** The mouse, for a game that is played by pointing: null unless game.cursor has freed it (sim.input gives it without a window). */
+  readonly pointer: Pointer | null;
+}
+
+type PointerButton = "left" | "right" | "middle";
+
+interface Pointer {
+  /** In the picture: 0,0 its top left corner, 1,1 its bottom right one. */
+  readonly x: number;
+  readonly y: number;
+  /** Width over height of the picture. */
+  readonly aspect: number;
+  /** Notches of the wheel in this tick; positive away from the user. */
+  readonly wheel: number;
+  /** A screen of ui() has it: it is over something to press, or a menu is open, or a button went down there. A script
+      without `always` sees no such button, and no wheel over a screen. */
+  readonly over_ui: boolean;
+  held(button?: PointerButton): boolean;
+  pressed(button?: PointerButton): boolean;
+  released(button?: PointerButton): boolean;
+  /** From the camera through the pointer, for sim.raycast: aether.call("sim.raycast", { ...pointer.ray!, max_distance: 100 }).
+      Null if the scene has no camera. As the camera was when the script asks. */
+  readonly ray: { readonly origin: [number, number, number]; readonly direction: [number, number, number] } | null;
 }
 
 /** An entity of the running scene. Reading and writing a component's field through it acts on the scene at once. */
@@ -443,6 +467,8 @@ public:
         focus_ = {};
         menu_open_ = false;
         withheld_.clear();
+        taken_ = 0;
+        under_pointer_ = false;
         images_.clear();
         fonts_ = {};
         unread_.clear();
@@ -495,7 +521,7 @@ public:
         }
         Json withheld = Json::make_array();
         for (const std::string& name : withheld_) withheld.push(name);
-        return Json(Json::Object{{"runtime", std::move(*runtime)}, {"inside", std::move(inside)}, {"waiting", std::move(waiting)}, {"next", next_.value}, {"paused", engine_.sim.frozen}, {"menu", menu_open_}, {"withheld", std::move(withheld)}});
+        return Json(Json::Object{{"runtime", std::move(*runtime)}, {"inside", std::move(inside)}, {"waiting", std::move(waiting)}, {"next", next_.value}, {"paused", engine_.sim.frozen}, {"menu", menu_open_}, {"withheld", std::move(withheld)}, {"taken", std::uint64_t{taken_}}});
     }
 
     // Into a system that has been reset, with the running world in place.
@@ -553,6 +579,7 @@ public:
         next_ = EntityId{*next->as_uint()};
         if (const Json* paused = saved.find("paused")) engine_.sim.frozen = paused->as_bool().value_or(false);
         if (const Json* open = saved.find("menu")) menu_open_ = open->as_bool().value_or(false);
+        if (const Json* taken = saved.find("taken")) taken_ = static_cast<std::uint8_t>(taken->as_uint().value_or(0) & 7);
         if (const Json* names = saved.find("withheld"); names && names->as_array())
             for (const Json& name : *names->as_array())
                 if (name.as_string()) withheld_.insert(*name.as_string());
@@ -634,6 +661,16 @@ public:
             else if (!now.was_held) withheld_.erase(name);  // let go since: what is down now is a new press
         }
         menu_open_ = open;
+        // The pointer: whether a screen is under it, and which of its buttons went down on one.
+        const std::optional<input::Pointer>& point = engine_.input->pointer();
+        under_pointer_ = false;
+        if (point)
+            for (const ui::Target& t : pressables(point->aspect * 1080))
+                under_pointer_ = under_pointer_ || (t.clickable && t.holds(point->x * point->aspect * 1080, point->y * 1080));
+        const std::uint8_t down = point ? point->buttons : 0;
+        const std::uint8_t was = engine_.input->pointer_before() ? engine_.input->pointer_before()->buttons : 0;
+        taken_ = static_cast<std::uint8_t>(taken_ & (down | was));  // a tick after it was let go
+        if (menu_open_ || under_pointer_) taken_ = static_cast<std::uint8_t>(taken_ | (down & ~was));
         // On the screens as they were drawn at the end of the tick before, which is what the player saw.
         const std::vector<std::pair<EntityId, Json>> done = menus(context.tick());
         for (const EntityId id : order) {
@@ -937,13 +974,23 @@ private:
         std::set<std::string, std::less<>> out = withheld_;
         if (menu_open_)
             for (const auto& [name, value] : held) out.insert(name);
+        // The pointer's buttons go along, under names that no action has.
+        const std::uint8_t down = engine_.input->pointer() ? engine_.input->pointer()->buttons : 0;
+        if (const auto bits = static_cast<std::uint8_t>(taken_ | (menu_open_ ? down : 0))) out.insert(std::string(kPointerBits) + std::to_string(bits));
         return out;
     }
-    void withhold(const std::set<std::string, std::less<>>& names) { withheld_.insert(names.begin(), names.end()); }
+    void withhold(const std::set<std::string, std::less<>>& names) {
+        for (const std::string& name : names)
+            if (name.starts_with(kPointerBits)) taken_ = static_cast<std::uint8_t>(taken_ | (name.back() - '0'));
+            else withheld_.insert(name);
+    }
+    static constexpr std::string_view kPointerBits = "\npointer ";
 
   private:
     bool menu_open_ = false;
     std::set<std::string, std::less<>> withheld_;
+    std::uint8_t taken_ = 0;      // pointer buttons that are a screen's
+    bool under_pointer_ = false;  // something on a screen is
     std::map<EntityId, Screen> screens_;
     std::shared_ptr<const ui::Picture> picture_;  // of the screens; empty after a change
     ui::Focus focus_;
@@ -1096,6 +1143,56 @@ private:
         const InputSystem::State s = engine_.input->action(name);
         if ((menu_open_ || withheld_.contains(name)) && !runtime_->acting_always()) return script::Action{};
         return script::Action{s.x, s.y, s.held, s.was_held};
+    }
+
+    std::optional<script::Pointer> pointer() override {
+        const std::optional<input::Pointer>& now = engine_.input->pointer();
+        // Held, the cursor is nowhere, without a window too.
+        if (!now || !engine_.input->cursor_free()) return std::nullopt;
+        const std::optional<input::Pointer>& was = engine_.input->pointer_before();
+        script::Pointer out{.x = now->x, .y = now->y, .aspect = now->aspect, .wheel = now->wheel, .held = now->buttons,
+                            .before = was ? was->buttons : std::uint8_t{0}, .over_ui = menu_open_ || under_pointer_ || taken_ != 0};
+        // What was pressed on a screen is the screen's until it has been let go.
+        if (!runtime_->acting_always()) {
+            out.held = static_cast<std::uint8_t>(out.held & ~taken_);
+            out.before = static_cast<std::uint8_t>(out.before & ~taken_);
+            if (menu_open_ || under_pointer_) out.wheel = 0;
+        }
+        ray_through(*now, out);
+        return out;
+    }
+    // From the camera that the picture is taken with: the first active one, or else the first.
+    void ray_through(const input::Pointer& p, script::Pointer& out) {
+        const World& world = running();
+        const scene::ComponentType type = scene::ComponentType::camera;
+        std::vector<EntityId> cameras = world.query({&type, 1});
+        std::ranges::sort(cameras);
+        if (cameras.empty()) return;
+        EntityId chosen = cameras.front();
+        for (const EntityId id : cameras)
+            if (world.get<scene::Camera>(id)->active) {
+                chosen = id;
+                break;
+            }
+        const scene::Camera camera = *world.get<scene::Camera>(chosen);
+        const std::optional<Mat4> at = world.world_transform(chosen);
+        if (!at) return;
+        const auto axis = [&](std::size_t column) {
+            const Vec3 v{at->m[column * 4], at->m[column * 4 + 1], at->m[column * 4 + 2]};
+            const float length = std::hypot(v.x, v.y, v.z);
+            return length > 0 ? Vec3{v.x / length, v.y / length, v.z / length} : v;
+        };
+        const Vec3 right = axis(0), up = axis(1), back = axis(2);
+        const bool flat = camera.projection == scene::Projection::orthographic;
+        const float half = flat ? camera.ortho_height / 2 : std::tan(camera.fov_y / 2);
+        const float sx = (2 * p.x - 1) * half * p.aspect, sy = (1 - 2 * p.y) * half;
+        Vec3 from{at->m[12], at->m[13], at->m[14]}, along{-back.x, -back.y, -back.z};
+        Vec3& moved = flat ? from : along;
+        moved = {moved.x + right.x * sx + up.x * sy, moved.y + right.y * sx + up.y * sy, moved.z + right.z * sx + up.z * sy};
+        const float length = std::hypot(along.x, along.y, along.z);
+        out.has_ray = length > 0;
+        out.origin = from;
+        if (length > 0) out.direction = {along.x / length, along.y / length, along.z / length};
     }
 
     bool has(EntityId entity, scene::ComponentType type) override { return running().component(entity, type).has_value(); }

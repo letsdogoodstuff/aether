@@ -12,6 +12,7 @@ public:
         std::uint64_t at = 0, ticks = 0;
         input::Frame frame;
         Json::Array ui{};  // what was done on screens, and pause asked from outside; such a run is one tick
+        std::optional<input::Pointer> pointer{};
     };
     struct State {
         float x = 0, y = 0;
@@ -39,8 +40,14 @@ public:
     const input::Frame& previous() const { return previous_; }
     const input::Frame& current() const { return current_; }
     void restore(input::Frame previous, input::Frame current) { previous_ = std::move(previous), current_ = std::move(current); }
-    // Actions that are still down from before a restore(): in the next tick they are held, not pressed.
-    void keep_held(input::Frame held) { kept_ = std::move(held); }
+    // Actions and pointer buttons that are still down from before a restore(): in the next tick they are held, not pressed.
+    void keep_held(input::Frame held, std::optional<input::Pointer> pointer) { kept_ = std::move(held), kept_pointer_ = pointer; }
+    // The pointer in this tick and the one before; nullopt while there is none.
+    const std::optional<input::Pointer>& pointer() const { return pointer_; }
+    const std::optional<input::Pointer>& pointer_before() const { return pointer_before_; }
+    void restore_pointer(std::optional<input::Pointer> before, std::optional<input::Pointer> now) { pointer_before_ = before, pointer_ = now; }
+    void free_cursor(bool free);
+    bool cursor_free() const { return cursor_free_; }
 
 private:
     std::filesystem::file_time_type written() const;
@@ -52,6 +59,9 @@ private:
     Json::Array events_;
     std::map<std::uint64_t, Json::Array> queued_events_;  // by tick
     std::map<std::uint64_t, input::Frame> queued_;  // by tick
+    std::map<std::uint64_t, input::Pointer> queued_pointer_;
+    std::optional<input::Pointer> pointer_before_, pointer_, kept_pointer_;
+    bool cursor_free_ = false;
     std::vector<Run> record_;
     bool early_ = false;
 };

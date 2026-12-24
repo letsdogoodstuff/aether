@@ -25,18 +25,75 @@ bool is_ui_event(const Json& e) {
     return kinds == 1 && (!e.find("change") || e.find("value"));
 }
 
+// {"at":[0.5,0.5],"buttons":["left"],"wheel":1,"aspect":1.78}
+Result<input::Pointer> pointer_from(const Json& json, const std::string& path) {
+    const auto wrong = [&](const char* at, const char* message) { return fail(ErrorCode::invalid_value, message, path + at); };
+    const Json::Object* fields = json.as_object();
+    if (!fields) return wrong("", "a pointer is {at: [x, y], buttons?, wheel?, aspect?}");
+    input::Pointer out;
+    for (const auto& [key, value] : *fields) {
+        if (key == "at") continue;
+        if (key == "buttons" && value.as_array()) {
+            for (const Json& b : *value.as_array()) {
+                const std::string name = b.as_string() ? *b.as_string() : std::string();
+                if (name == "left") out.buttons |= input::Pointer::kLeft;
+                else if (name == "right") out.buttons |= input::Pointer::kRight;
+                else if (name == "middle") out.buttons |= input::Pointer::kMiddle;
+                else return wrong(".buttons", "a button is \"left\", \"right\" or \"middle\"");
+            }
+        } else if (key == "wheel" && value.as_number() && std::abs(*value.as_number()) <= 100) {
+            out.wheel = static_cast<float>(*value.as_number());
+        } else if (key == "aspect" && value.as_number() && *value.as_number() >= 0.1 && *value.as_number() <= 10) {
+            out.aspect = static_cast<float>(*value.as_number());
+        } else {
+            return wrong(("." + key).c_str(), "a pointer has at [x, y], buttons, wheel (-100 to 100 notches in a tick) and aspect (0.1 to 10)");
+        }
+    }
+    const Json* at = json.find("at");
+    const Json::Array* xy = at ? at->as_array() : nullptr;
+    const auto part = [&](std::size_t i) { return (*xy)[i].as_number(); };
+    if (!xy || xy->size() != 2 || !part(0) || !part(1) || !(*part(0) >= 0 && *part(0) <= 1) || !(*part(1) >= 0 && *part(1) <= 1))
+        return wrong(".at", "where it is in the picture: [x, y] from [0, 0] at the top left to [1, 1] at the bottom right");
+    out.x = static_cast<float>(*part(0));
+    out.y = static_cast<float>(*part(1));
+    return out;
+}
+
+Json json_of(const input::Pointer& p) {
+    Json buttons = Json::make_array();
+    if (p.buttons & input::Pointer::kLeft) buttons.push("left");
+    if (p.buttons & input::Pointer::kRight) buttons.push("right");
+    if (p.buttons & input::Pointer::kMiddle) buttons.push("middle");
+    Json out = Json::make_object();
+    out.set("at", Json(Json::Array{p.x, p.y})).set("aspect", p.aspect);
+    if (p.buttons) out.set("buttons", std::move(buttons));
+    if (p.wheel != 0) out.set("wheel", p.wheel);
+    return out;
+}
+
+Result<Reply> game_cursor(Call& call) {
+    Engine::Impl& engine = call.engine;
+    if (!engine.sim.world) return fail({.code = ErrorCode::invalid_value, .message = "simulation is stopped", .hint = "sim.play or sim.step starts a run"});
+    engine.input->free_cursor(*call.args.find("free")->as_bool());
+    Reply reply;
+    reply.result.set("free", engine.input->cursor_free());
+    return reply;
+}
+
 Result<Reply> input(Call& call) {
     Engine::Impl& engine = call.engine;
     InputSystem& system = *engine.input;
     const Json* actions = call.args.find("actions");
     const Json* runs = call.args.find("runs");
     const Json* ui = call.args.find("ui");
-    if ((actions != nullptr || ui != nullptr) == (runs != nullptr)) return fail(ErrorCode::invalid_value, "give either actions and ui, or runs", "actions");
+    const Json* pointer = call.args.find("pointer");
+    if ((actions != nullptr || ui != nullptr || pointer != nullptr) == (runs != nullptr))
+        return fail(ErrorCode::invalid_value, "give either actions, pointer and ui, or runs", "actions");
     if (const Json* player = call.args.find("player"); player && player->as_number().value_or(0) != 0)
         return fail(ErrorCode::invalid_value, "there is one player so far: 0", "player");
     const input::Map& map = system.map();
     std::vector<InputSystem::Run> wanted;
-    const auto add = [&](const Json& from, const Json* done, const Json* at, const Json* ticks, const std::string& path) -> Result<void> {
+    const auto add = [&](const Json& from, const Json* done, const Json* point, const Json* at, const Json* ticks, const std::string& path) -> Result<void> {
         auto frame = input::frame_from_json(map, from);
         if (!frame) {
             if (!path.empty()) frame.error().front().path = path + "." + frame.error().front().path;
@@ -56,18 +113,23 @@ Result<Reply> input(Call& call) {
                 run.ui.push_back((*list)[i]);
             }
         }
+        if (point) {
+            auto read = pointer_from(*point, path.empty() ? "pointer" : path + ".pointer");
+            if (!read) return fail(std::move(read.error()));
+            run.pointer = *read;
+        }
         wanted.push_back(std::move(run));
         return {};
     };
     if (!runs) {
         const Json none = Json::make_object();
-        if (auto r = add(actions ? *actions : none, ui, call.args.find("at"), call.args.find("ticks"), ""); !r) return fail(std::move(r.error()));
+        if (auto r = add(actions ? *actions : none, ui, pointer, call.args.find("at"), call.args.find("ticks"), ""); !r) return fail(std::move(r.error()));
     } else {
         const Json::Array& list = *runs->as_array();
         for (std::size_t i = 0; i < list.size(); ++i) {
             const Json* a = list[i].find("actions");
             if (!a) return fail(ErrorCode::invalid_value, "a run is {at, ticks, actions}", index_path("runs", i));
-            if (auto r = add(*a, list[i].find("ui"), list[i].find("at"), list[i].find("ticks"), index_path("runs", i)); !r) return fail(std::move(r.error()));
+            if (auto r = add(*a, list[i].find("ui"), list[i].find("pointer"), list[i].find("at"), list[i].find("ticks"), index_path("runs", i)); !r) return fail(std::move(r.error()));
         }
     }
     if (auto ok = system.queue(wanted); !ok) return fail(std::move(ok.error()));
@@ -93,6 +155,7 @@ Result<Reply> recording(Call& call) {
         Json one = Json::make_object();
         one.set("at", at).set("ticks", run.at + run.ticks - at).set("actions", input::to_json(engine.input->map(), run.frame));
         if (!run.ui.empty()) one.set("ui", Json(run.ui));
+        if (run.pointer) one.set("pointer", json_of(*run.pointer));
         list.push(std::move(one));
         ++listed;
     }
@@ -143,10 +206,13 @@ void InputSystem::reset() {
     if (!engine_.restarting) previous_.clear(), current_.clear();
     record_.clear();
     kept_.clear();
+    kept_pointer_.reset();
+    pointer_.reset(), pointer_before_.reset();
+    free_cursor(false);
     controls_ = {};
     events_.clear();
     // What was asked for before the run began is for the run that begins.
-    if (!early_) queued_.clear(), queued_events_.clear();
+    if (!early_) queued_.clear(), queued_events_.clear(), queued_pointer_.clear();
     early_ = false;
     if (!engine_.sim.world) map_.reset();  // input.json is read again for the next run
 }
@@ -159,6 +225,8 @@ Result<void> InputSystem::queue(const std::vector<Run>& runs) {
     for (const Run& r : runs) {
         for (std::uint64_t t = 0; t < r.ticks; ++t)
             for (const auto& [name, value] : r.frame) queued_[r.at + t][name] = value;
+        if (r.pointer)
+            for (std::uint64_t t = 0; t < r.ticks; ++t) queued_pointer_[r.at + t] = *r.pointer;
         // Once, in its first tick.
         if (r.ui.empty()) continue;
         Json::Array& into = queued_events_[r.at];
@@ -179,12 +247,19 @@ void InputSystem::keep(const Json::Array& events, std::uint64_t tick) {
     if (!record_.empty() && record_.back().at + record_.back().ticks > tick) {
         if (--record_.back().ticks == 0) record_.pop_back();
     }
-    if (record_.size() < kMostRuns) record_.push_back({.at = tick, .ticks = 1, .frame = std::move(now), .ui = events});
+    if (record_.size() < kMostRuns) record_.push_back({.at = tick, .ticks = 1, .frame = std::move(now), .ui = events, .pointer = pointer_});
 }
 
 void InputSystem::tick(SimContext& context) {
     const input::Map& m = map();
+    std::optional<input::Pointer> point = engine_.devices->pointing();  // first: sample() forgets what was tapped
     input::Frame now = engine_.devices->sample(m, static_cast<float>(context.dt()));
+    if (const auto it = queued_pointer_.find(context.tick()); it != queued_pointer_.end()) point = it->second;
+    queued_pointer_.erase(queued_pointer_.begin(), queued_pointer_.upper_bound(context.tick()));
+    pointer_before_ = pointer_;
+    pointer_ = point;
+    if (const auto kept = std::exchange(kept_pointer_, {}); kept && pointer_)
+        pointer_before_ = input::Pointer{.buttons = static_cast<std::uint8_t>(kept->buttons & pointer_->buttons)};
     if (const auto it = queued_.find(context.tick()); it != queued_.end()) {
         for (const auto& [name, value] : it->second) {
             if (value.held) now[name] = value;
@@ -200,12 +275,18 @@ void InputSystem::tick(SimContext& context) {
     for (const auto& [name, value] : std::exchange(kept_, {}))
         if (now.contains(name)) previous_.emplace(name, value);
     current_ = now;
-    if (now.empty()) return;
-    if (!record_.empty() && record_.back().at + record_.back().ticks == context.tick() && record_.back().frame == now && record_.back().ui.empty()) {
+    if (now.empty() && !pointer_) return;
+    if (!record_.empty() && record_.back().at + record_.back().ticks == context.tick() && record_.back().frame == now && record_.back().ui.empty() &&
+        record_.back().pointer == pointer_) {
         ++record_.back().ticks;
     } else if (record_.size() < kMostRuns) {
-        record_.push_back({.at = context.tick(), .ticks = 1, .frame = std::move(now)});
+        record_.push_back({.at = context.tick(), .ticks = 1, .frame = std::move(now), .pointer = pointer_});
     }
+}
+
+void InputSystem::free_cursor(bool free) {
+    cursor_free_ = free;
+    engine_.devices->set_cursor_free(free);
 }
 
 InputSystem::State InputSystem::action(std::string_view name) const {
@@ -239,12 +320,20 @@ void register_input_commands(Registry& registry) {
                   .kind = CommandKind::mutation,
                   .args = object({{"actions", any("{\"move\":[0,1],\"jump\":true}; look is degrees per tick")},
                                   {"ui", array(any("{click: name} | {change: name, value} | {back: true} | {pause: bool}"), "Done on the screens of ui() in the first of these ticks, without a pointer; see ui.tree for names", 1, 100)},
+                                  {"pointer", any("{at: [x, y] in the picture, 0 to 1 from the top left, buttons?: [\"left\"], wheel?: notches, aspect?}; scripts read it as input.pointer")},
                                   {"ticks", integer("For how many ticks; default 1", 1, static_cast<double>(kMostTicks))},
                                   {"at", integer("The first of them, counted from 1; default the next tick")},
                                   {"runs", array(any("{at, ticks, actions}"), "Instead of the three above: as sim.recording returns them", 1, kPage)},
                                   {"player", integer("Only 0 so far", 0, 0)}}),
                   .result = object({{"at", integer("")}, {"tick", integer("The last tick that ran")}}),
                   .permission = "sim.control", .handler = &input});
+    registry.add({.name = "game.cursor", .game = true,
+                  .doc = "Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: "
+                         "a held mouse only turns (input.look).",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"free", boolean(""), true}}),
+                  .result = object({{"free", boolean("")}}),
+                  .permission = "sim.control", .handler = &game_cursor});
     registry.add({.name = "sim.recording",
                   .doc = "What the actions were at each tick of the run. After sim.reset, sim.input takes the runs back: the same inputs, the same run.",
                   .kind = CommandKind::query,

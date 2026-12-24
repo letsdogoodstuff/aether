@@ -186,7 +186,7 @@ void Devices::release_all() {
     struck_.clear();
     pointing_ = {};
     leaning_x_ = leaning_y_ = 0;
-    mouse_x_ = mouse_y_ = 0;
+    mouse_x_ = mouse_y_ = wheel_ = 0;
     for (auto& s : stick_) s[0] = s[1] = 0;
 }
 
@@ -220,6 +220,23 @@ Menu Devices::menu() {
     if (y != 0 && y != leaning_y_) out.y = y;
     leaning_x_ = x;
     leaning_y_ = y;
+    return out;
+}
+
+void Devices::wheel(float notches) {
+    const std::lock_guard lock(mutex_);
+    wheel_ += notches;
+}
+
+std::optional<Pointer> Devices::pointing() {
+    const std::lock_guard lock(mutex_);
+    const float turned = std::exchange(wheel_, 0.0f);
+    if (!cursor_free_ || !pointing_.pointer || pointing_.width <= 0) return std::nullopt;
+    Pointer out{.x = std::clamp(pointing_.px / pointing_.width, 0.0f, 1.0f), .y = std::clamp(pointing_.py / 1080.0f, 0.0f, 1.0f),
+                .aspect = pointing_.width / 1080.0f, .wheel = turned};
+    constexpr std::pair<std::uint8_t, const char*> kButtons[]{{Pointer::kLeft, "mouse:left"}, {Pointer::kRight, "mouse:right"}, {Pointer::kMiddle, "mouse:middle"}};
+    for (const auto& [bit, name] : kButtons)
+        if (down_.contains(name) || tapped_.contains(name)) out.buttons |= bit;
     return out;
 }
 

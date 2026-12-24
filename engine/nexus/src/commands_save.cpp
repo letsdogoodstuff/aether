@@ -111,6 +111,17 @@ std::optional<input::Frame> frame_from(const Json* json) {
     return out;
 }
 
+// A pointer, or null while there is none.
+Json pointer_of(const std::optional<input::Pointer>& p) {
+    return p ? Json(Json::Array{p->x, p->y, p->aspect, p->wheel, std::uint64_t{p->buttons}}) : Json();
+}
+std::optional<input::Pointer> pointer_from(const Json* json) {
+    const Json::Array* a = json ? json->as_array() : nullptr;
+    if (!a || a->size() != 5 || !std::ranges::all_of(*a, sound)) return std::nullopt;
+    const auto at = [&](std::size_t i) { return static_cast<float>(*(*a)[i].as_number()); };
+    return input::Pointer{at(0), at(1), at(2), at(3), static_cast<std::uint8_t>((*a)[4].as_uint().value_or(0) & 7)};
+}
+
 Json animation_of(Engine::Impl& engine) {
     Json out = Json::make_array();
     for (const animation::Player::Kept& k : engine.poses(true).kept()) {
@@ -261,7 +272,9 @@ Result<Json> picture(Engine::Impl& engine) {
         {"scripts", std::move(*scripts)},
         {"physics", Json(Json::Object{{"build", std::string(kExactBuild)}, {"bodies", std::move(bodies)}, {"exact", base64_of(exact)}})},
         {"animation", animation_of(engine)},
-        {"input", Json(Json::Object{{"previous", frame_of(engine.input->previous())}, {"current", frame_of(engine.input->current())}})},
+        {"input", Json(Json::Object{{"previous", frame_of(engine.input->previous())}, {"current", frame_of(engine.input->current())},
+                                    {"pointer_before", pointer_of(engine.input->pointer_before())}, {"pointer", pointer_of(engine.input->pointer())},
+                                    {"cursor_free", engine.input->cursor_free()}})},
         {"navigation", save_navigation(engine)},
         {"audio", save_audio(engine)},
         {"not_saved", Json::make_array()},  // what was at work and could not be: nothing, as things are
@@ -404,6 +417,8 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     const auto previous = frame_from(input->find("previous")), current = frame_from(input->find("current"));
     if (!previous || !current) return unfit("input");
     engine.input->restore(*previous, *current);
+    engine.input->restore_pointer(pointer_from(input->find("pointer_before")), pointer_from(input->find("pointer")));
+    if (const Json* free = input->find("cursor_free")) engine.input->free_cursor(free->as_bool().value_or(false));
     if (auto loaded = load_animation(engine, *animation, file->scene, next_id); !loaded) return fail(std::move(loaded.error()));
 
     const Json *build = physics->find("build"), *bodies = physics->find("bodies"), *exact = physics->find("exact");
@@ -628,13 +643,14 @@ void save_if_asked(Engine::Impl& engine) {
 void load_asked(Engine::Impl& engine, const std::string& slot) {
     // The keys that are down stay down: the one that asked for the game must not count as pressed again in it.
     const input::Frame held = engine.input->current();
+    const std::optional<input::Pointer> pointer = engine.input->pointer();
     const std::set<std::string, std::less<>> spent = menu_inputs(engine, held);
     const auto loaded = load(engine, slot);
     if (!loaded) {
         engine.logger.log(LogLevel::error, "sim", "game.load " + slot + ": " + loaded.error().front().message);
         return;
     }
-    engine.input->keep_held(held);
+    engine.input->keep_held(held, pointer);
     withhold_inputs(engine, spent);
     for (const std::string& warning : *loaded) engine.logger.log(LogLevel::info, "sim", "game.load " + slot + ": " + warning);
 }

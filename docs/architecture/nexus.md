@@ -180,6 +180,14 @@ the keyboard (SDL scancode names), so WASD lies the same on a French or German o
 a window, and `sim.recording` returns what every tick saw, in the form `sim.input` takes back: the same inputs, the same
 run. Scripts read `this.input`; `docs/scripting/walk.ts` and `follow_camera.ts` are a third person game in two files.
 
+**The pointer.** A run begins with the mouse held: it turns (`look`) and has no place. `game.cursor {free: true}`, which a
+script may call, lets it go: the window then shows the cursor, and `this.input.pointer` has its place in the picture (0 to 1
+from the top left, with the aspect), its buttons, the wheel's notches of the tick, `over_ui` (a screen of `ui()` is under
+it, a menu is open, or a button went down there; scripts without `always` do not see such a button) and `ray`, from the
+camera through it, as `sim.raycast` takes it. Without a window `sim.input`'s `pointer` is it, `sim.recording` returns it
+and saved games keep it. It does not press the buttons of screens without a window: `ui.press` does that.
+`docs/scripting/orbit.ts` orbits, zooms towards the pointer and picks.
+
 Audio ([audio.md](audio.md)) is the last system: it hears where the others have put things. Without an `AudioListener`
 the ears keep the camera's direction and stand on its view axis as deep as the `CharacterController` nearest to that axis
 (none in front, or one within 1.5 m: at the camera), going over to another one in half a second.

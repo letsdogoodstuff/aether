@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -67,6 +68,16 @@ struct Menu {
     float px = 0, py = 0, width = 1920;  // in units of 1/1080 of the picture's height
 };
 
+// The pointer as a game sees it, in one tick: only while the cursor is free.
+struct Pointer {
+    static constexpr std::uint8_t kLeft = 1, kRight = 2, kMiddle = 4;
+    float x = 0.5f, y = 0.5f;    // in the picture: 0,0 its top left corner, 1,1 its bottom right one
+    float aspect = 16.0f / 9;    // of the picture, width over height
+    float wheel = 0;             // notches in this tick; positive away from the user
+    std::uint8_t buttons = 0;    // those that are down: kLeft, kRight, kMiddle
+    friend bool operator==(const Pointer&, const Pointer&) = default;
+};
+
 // The state of keyboard, mouse and gamepads as last reported. Thread-safe.
 class Devices {
 public:
@@ -79,6 +90,13 @@ public:
     void pointer(float x, float y, float width);
     void pointer_button(bool down);
     Menu menu();  // and forgets what it has told
+    void wheel(float notches);                           // positive away from the user
+    // Whether the game wants a free cursor: the window then does not capture the mouse, and reports pointer() and buttons.
+    void set_cursor_free(bool free) { const std::lock_guard l(mutex_); cursor_free_ = free; }
+    bool cursor_free() const { const std::lock_guard l(mutex_); return cursor_free_; }
+    // The pointer for one tick; nullopt unless the cursor is free and there is one. A button pressed and let go since the
+    // last call counts as down for this one, so sample() is called after this.
+    std::optional<Pointer> pointing();
     void release_all();                                  // focus lost, or nobody is playing
     void set_active(bool playing) { const std::lock_guard l(mutex_); active_ = playing; }
     bool active() const { const std::lock_guard l(mutex_); return active_; }
@@ -95,7 +113,8 @@ private:
     int leaning_x_ = 0, leaning_y_ = 0;  // where the left stick was, for one step each time it goes over
     float mouse_x_ = 0, mouse_y_ = 0;
     float stick_[2][2]{};
-    bool active_ = false;
+    float wheel_ = 0;
+    bool active_ = false, cursor_free_ = false;
 };
 
 }  // namespace aether::input

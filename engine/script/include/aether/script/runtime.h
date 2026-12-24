@@ -24,8 +24,18 @@ struct Action {
     bool held = false, was_held = false;  // in this tick and the one before
 };
 
+// The mouse pointer while the game has the cursor free. Bits of `held` and `before`: 1 left, 2 right, 4 middle.
+struct Pointer {
+    float x = 0, y = 0, aspect = 1, wheel = 0;  // x, y: 0 to 1 from the picture's top left
+    std::uint8_t held = 0, before = 0;          // in this tick and the one before
+    bool over_ui = false;                       // a screen of ui() is under it, or a menu is open
+    bool has_ray = false;                       // the scene has a camera
+    Vec3 origin{}, direction{};                 // from that camera through the pointer, world space
+};
+
 class Host {
 public:
+    virtual std::optional<Pointer> pointer() { return std::nullopt; }
     // Empty if there is no action of that name.
     virtual std::optional<Action> action(std::string_view name) = 0;
     // The command layer, as tools have it.

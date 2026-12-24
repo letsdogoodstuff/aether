@@ -764,6 +764,8 @@ interface Commands {
   "audio.stop": { args: { voice?: number; entity?: string; kept?: boolean; }; result: { stopped: number; } };
   /** How loud everything is in this run: what a volume slider sets. A run that starts again has audio.json's master_volume. */
   "audio.volume": { args: { volume: number; }; result: { master_volume: number; } };
+  /** Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: a held mouse only turns (input.look). */
+  "game.cursor": { args: { free: boolean; }; result: { free: boolean; } };
 }
 
 // The actions of input.json.
@@ -779,6 +781,29 @@ interface Input {
   /** True in the one tick in which it went down. */
   pressed(name: ActionName): boolean;
   released(name: ActionName): boolean;
+  /** The mouse, for a game that is played by pointing: null unless game.cursor has freed it (sim.input gives it without a window). */
+  readonly pointer: Pointer | null;
+}
+
+type PointerButton = "left" | "right" | "middle";
+
+interface Pointer {
+  /** In the picture: 0,0 its top left corner, 1,1 its bottom right one. */
+  readonly x: number;
+  readonly y: number;
+  /** Width over height of the picture. */
+  readonly aspect: number;
+  /** Notches of the wheel in this tick; positive away from the user. */
+  readonly wheel: number;
+  /** A screen of ui() has it: it is over something to press, or a menu is open, or a button went down there. A script
+      without `always` sees no such button, and no wheel over a screen. */
+  readonly over_ui: boolean;
+  held(button?: PointerButton): boolean;
+  pressed(button?: PointerButton): boolean;
+  released(button?: PointerButton): boolean;
+  /** From the camera through the pointer, for sim.raycast: aether.call("sim.raycast", { ...pointer.ray!, max_distance: 100 }).
+      Null if the scene has no camera. As the camera was when the script asks. */
+  readonly ray: { readonly origin: [number, number, number]; readonly direction: [number, number, number] } | null;
 }
 
 /** An entity of the running scene. Reading and writing a component's field through it acts on the scene at once. */
