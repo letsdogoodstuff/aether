@@ -6,6 +6,8 @@
 #include <cstring>
 #include <format>
 
+#include "block.h"
+
 namespace aether::radiance {
 namespace {
 
@@ -17,19 +19,6 @@ using Sum = std::array<float, 4>;
 constexpr std::size_t kLayers = 9;
 constexpr std::uint32_t kGroup = 8;
 constexpr std::uint32_t kTableSize = 64;  // of brdf.slang
-
-// Params of path_trace.slang.
-struct Block {
-    RtSceneView scene;
-    std::array<float, 4> eye{}, forward{}, right{}, up{};
-    std::uint32_t width = 0, height = 0, first_row = 0, sampling = 0;
-    std::uint32_t first_sample = 0, samples = 0, first_bounce = 0, last_bounce = 0;
-    std::uint32_t seed = 0, model = 0, roulette_from = 0;
-    float clamp_indirect = 0;
-    rhi::Descriptor brdf_table{}, clamped{}, sums{};
-    std::uint64_t pad = 0;
-};
-static_assert(sizeof(Block) == 304);
 
 constexpr std::string_view kMagic = "AETHREF3";
 struct Header {
@@ -88,6 +77,7 @@ struct ReferenceTracer::State {
 
 Result<ReferenceTracer> ReferenceTracer::create(rhi::Device& device, const RtScene& scene, const ReferencePrograms& programs) {
     auto s = std::make_unique<State>(device, scene);
+    if (auto same = reference::check_layout(programs.path_trace); !same) return std::unexpected(same.error());
     auto pipeline = device.create_compute_pipeline(programs.path_trace, {.entry = "path_trace", .intersection = scene.intersection(), .label = "reference"});
     if (!pipeline) return std::unexpected(pipeline.error());
     s->pipeline = std::move(*pipeline);
@@ -160,7 +150,7 @@ Result<ReferenceProgress> ReferenceTracer::advance(std::uint32_t target, double 
     const auto sums = s.device->buffer_descriptor(s.sums);
     if (!sums) return std::unexpected(sums.error());
 
-    Block block{.scene = *view, .width = set.width, .height = set.height, .sampling = static_cast<std::uint32_t>(set.sampling), .first_bounce = set.first_bounce, .last_bounce = set.last_bounce,
+    reference::Block block{.scene = *view, .size = {set.width, set.height}, .sampling = static_cast<std::uint32_t>(set.sampling), .first_bounce = set.first_bounce, .last_bounce = set.last_bounce,
                 .seed = set.seed, .model = static_cast<std::uint32_t>(set.model), .roulette_from = set.roulette_from, .clamp_indirect = set.clamp_indirect,
                 .brdf_table = s.table_descriptor, .clamped = s.clamped_descriptor, .sums = *sums};
     const auto& m = s.camera.transform.m;

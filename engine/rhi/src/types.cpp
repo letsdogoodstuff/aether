@@ -140,8 +140,6 @@ Result<void> check_block(const ShaderBinding& binding, std::size_t host_size, st
                            .path = join_path(binding.name, field)});
     };
     if (binding.kind != BindingKind::block) report("not a parameter block", "");
-    if (host_size != binding.size)
-        report(std::format("the C++ struct has {} bytes, the shader block {}", host_size, binding.size), "");
     for (const ShaderField& field : binding.fields) {
         const auto* host = std::ranges::find(fields, field.name, &HostField::name);
         if (host == fields.end()) {
@@ -157,6 +155,16 @@ Result<void> check_block(const ShaderBinding& binding, std::size_t host_size, st
     for (const HostField& host : fields)
         if (std::ranges::find(binding.fields, host.name, &ShaderField::name) == binding.fields.end())
             report("C++ member is not in the shader block", host.name);
+    if (host_size != binding.size) {
+        std::string message = std::format("the C++ struct has {} bytes, the shader block {}", host_size, binding.size);
+        if (errors.empty() && !binding.fields.empty()) {  // then only its end can be wrong
+            const ShaderField& last = *std::ranges::max_element(binding.fields, {}, &ShaderField::offset);
+            message += std::format("; every field matches, and the last, '{}', ends at {}, so C++ {} {} bytes of padding there", last.name, last.offset + last.size,
+                                   host_size < binding.size ? "needs" : "has", host_size < binding.size ? binding.size - host_size : host_size - binding.size);
+            if (host_size > binding.size) message += " too many";
+        }
+        add_error(errors, {.code = ErrorCode::invalid_value, .message = std::move(message), .path = binding.name});
+    }
     if (!errors.empty()) return fail(std::move(errors));
     return {};
 }

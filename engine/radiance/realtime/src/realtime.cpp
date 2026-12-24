@@ -52,17 +52,6 @@ constexpr std::array<Kernel, kernel_count> kKernels{{
     {"gi_cache_light", "bounce", true}, {"gi_integrate", "integrate", true}, {"gi_temporal", "accumulate"}, {"gi_occlusion", "occlude"}, {"gi_view", "show"},
 }};
 
-#define F(member) AETHER_HOST_FIELD(gpu::Gi, member)
-Result<void> check_layout(const rhi::ShaderProgram& program) {
-    if (const auto* block = program.binding("gi"))
-        return rhi::check_block(*block, sizeof(gpu::Gi), {F(scene), F(cache), F(view), F(depth), F(normal), F(albedo), F(surface), F(motion), F(waiting), F(chosen),
-            F(probes), F(previous_probes), F(tiles), F(probe_counters), F(rays), F(hits), F(radiance), F(filtered), F(previous_radiance), F(harmonics), F(aimed), F(texel_basis), F(held), F(glows), F(gaps), F(agreed),
-            F(gathered), F(gathered_out), F(change), F(change_out), F(old_change), F(history), F(history_out), F(trend), F(trend_out), F(old_surface), F(surface_out), F(occlusion), F(occlusion_out), F(result), F(result_out),
-            F(view_out), F(frame), F(reset), F(grid), F(offset), F(previous_offset), F(max_adaptive), F(bounce_rays), F(shown), F(flags), F(scale), F(max_history), F(relit), F(sky_changed), F(relit_lights), F(relit_emitters), F(switched), F(swept_count), F(unswept), F(glow_count), F(relits), F(swept)});
-    return {};
-}
-#undef F
-
 }  // namespace
 
 std::string_view to_string(GiImage image) {
@@ -217,7 +206,7 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
         if (!programs.contains(k.file)) {
             auto program = desc.load(k.file);
             if (!program) return std::unexpected(program.error());
-            if (auto checked = check_layout(*program); !checked) return std::unexpected(checked.error());
+            if (auto checked = gpu::check_layout(*program); !checked) return std::unexpected(checked.error());
             programs.emplace(k.file, std::move(*program));
         }
         auto pipeline = device.create_compute_pipeline(programs.find(k.file)->second,

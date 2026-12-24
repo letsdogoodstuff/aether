@@ -34,6 +34,7 @@ add_custom_command(OUTPUT ${openness_crowd}
   COMMENT "Compiling shader openness_crowd"
   VERBATIM)
 add_custom_target(render_test_shaders DEPENDS ${plain_display} ${path_trace} ${openness_crowd})
+set_property(TARGET render_test_shaders PROPERTY AETHER_PACKAGES ${plain_display} ${path_trace} ${openness_crowd})
 add_dependencies(render_tests render_test_shaders)
 foreach(group sky light geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost)
   add_test(NAME render.${group} COMMAND render_tests --source-file=*${group}_test.cpp)

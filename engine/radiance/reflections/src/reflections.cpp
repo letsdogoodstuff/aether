@@ -28,16 +28,6 @@ enum KernelId : std::size_t { tabulate, weigh, begin, classify, finish, trace, g
 constexpr std::array<Kernel, kernel_count> kKernels{{{"refl_classify", "tabulate"}, {"refl_blur", "weigh"}, {"refl_classify", "begin"}, {"refl_classify", "classify"}, {"refl_classify", "finish"}, {"refl_trace", "trace", true}, {"refl_trace", "go_on", true}, {"refl_blur", "blur"}, {"refl_rough", "rough"},
                                                      {"refl_gather", "gather"}, {"refl_filter", "filter"}, {"refl_view", "show"}}};
 
-#define F(member) AETHER_HOST_FIELD(gpu_refl::Refl, member)
-Result<void> check_layout(const rhi::ShaderProgram& program) {
-    if (const auto* block = program.binding("refl"))
-        return rhi::check_block(*block, sizeof(gpu_refl::Refl), {F(scene), F(gi), F(view), F(previous), F(depth), F(normal), F(albedo), F(surface), F(motion), F(rays), F(counters), F(blurred), F(kernel), F(onward), F(tiles),
-            F(traced), F(traced_out), F(traced_ray), F(traced_ray_out), F(traced_motion), F(traced_motion_out), F(history), F(history_out), F(trend), F(trend_out), F(packed), F(old_packed), F(packed_out), F(result), F(result_out), F(view_out), F(linear), F(table), F(table_out), F(size), F(jitter), F(previous_jitter),
-            F(frame), F(reset), F(max_rays), F(resolve_samples), F(probe_samples), F(flags), F(max_history), F(scale), F(shown), F(relit), F(bounces), F(tile_count), F(max_onward), F(moving)});
-    return {};
-}
-#undef F
-
 }  // namespace
 
 std::string_view to_string(ReflectionImage image) {
@@ -94,7 +84,7 @@ Result<Reflections> Reflections::create(rhi::Device& device, const RtScene& scen
         if (!programs.contains(k.file)) {
             auto program = desc.load(k.file);
             if (!program) return std::unexpected(program.error());
-            if (auto checked = check_layout(*program); !checked) return std::unexpected(checked.error());
+            if (auto checked = gpu_refl::check_layout(*program); !checked) return std::unexpected(checked.error());
             programs.emplace(k.file, std::move(*program));
         }
         auto pipeline = device.create_compute_pipeline(programs.find(k.file)->second,

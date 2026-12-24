@@ -1,6 +1,7 @@
 #pragma once
 
-// The layout of shaders/radiance/realtime/gi.slang and gi_cache.slang. create() compares it with the shaders' reflection.
+// The layout of shaders/radiance/realtime/gi.slang and gi_cache.slang. create() compares it with the shaders' reflection, and
+// tests/shader/blocks_test.cpp without a GPU.
 
 #include <array>
 #include <cstddef>
@@ -8,6 +9,7 @@
 
 #include "aether/core/math.h"
 #include "aether/radiance/rt_scene.h"
+#include "aether/rhi/shader.h"
 
 namespace aether::radiance::gpu {
 
@@ -77,5 +79,26 @@ constexpr std::uint32_t kSpacing = 16, kRays = 64, kTileSlots = 16, kAimed = 2;
 constexpr std::uint32_t kSlots = 16;
 constexpr std::uint32_t kCacheCounters = 80, kListArgs = 8 * 4, kLightArgs = 12 * 4;
 constexpr std::uint32_t kProbeCounters = 16, kProbeArgs = 8 * 4;
+
+#define F(member) AETHER_HOST_FIELD(Gi, member)
+#define M(member) AETHER_HOST_FIELD(Manage, member)
+inline Result<void> check_layout(const rhi::ShaderProgram& program) {
+    for (const rhi::ShaderBinding& block : program.bindings) {
+        Result<void> same;
+        if (block.name == "gi")
+            same = rhi::check_block(block, sizeof(Gi), {F(scene), F(cache), F(view), F(depth), F(normal), F(albedo), F(surface), F(motion), F(waiting), F(chosen),
+            F(probes), F(previous_probes), F(tiles), F(probe_counters), F(rays), F(hits), F(radiance), F(filtered), F(previous_radiance), F(harmonics), F(aimed), F(texel_basis), F(held), F(glows), F(gaps), F(agreed),
+            F(gathered), F(gathered_out), F(change), F(change_out), F(old_change), F(history), F(history_out), F(trend), F(trend_out), F(old_surface), F(surface_out), F(occlusion), F(occlusion_out), F(result), F(result_out),
+            F(view_out), F(frame), F(reset), F(grid), F(offset), F(previous_offset), F(max_adaptive), F(bounce_rays), F(shown), F(flags), F(scale), F(max_history), F(relit), F(sky_changed), F(relit_lights), F(relit_emitters), F(switched), F(swept_count), F(unswept), F(glow_count), F(relits), F(swept)});
+        else if (program.name == "gi_cache_manage" && block.name == "params")
+            same = rhi::check_block(block, sizeof(Manage), {M(cache), M(waiting), M(chosen), M(budget), M(keep_frames), M(active_frames), M(pad)});
+        else
+            same = fail(ErrorCode::internal, "shader " + program.name + " has a block that no C++ struct is known for", block.name);
+        if (!same) return same;
+    }
+    return {};
+}
+#undef F
+#undef M
 
 }  // namespace aether::radiance::gpu

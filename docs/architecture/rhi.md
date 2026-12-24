@@ -26,7 +26,8 @@ would be another source list behind the same headers.
   matrices the place and size of every number. It cannot see names there, so two exchanged floats pass, and padding between
   members must be declared on both sides. Looking into a struct needs Clang's structured binding packs; another
   compiler would refuse every nested struct, so the Windows stage needs clang-cl, or a "not checked" there. A `ConstantBuffer`
-  may not contain resources, since nothing would bind them.
+  may not contain resources, since nothing would bind them. `shader.blocks` compares all blocks of the engine without a GPU;
+  a new shader fails it until its struct is named there. What buffers hold is not compared.
 - **Timers** cover each named pass from the end of what ran before it in the list to the end of its last command, so the passes
   of a frame add up. A Metal timestamp waits for the dispatches and draws before it and does not hold back the work after it:
   at the start of a pass, 11 of 135 were taken late, and passes of 3.6 ms read as little as 0.2 ms. So timestamps are only

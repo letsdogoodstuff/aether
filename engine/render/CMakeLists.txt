@@ -39,6 +39,7 @@ foreach(source IN LISTS packages)
   list(APPEND outputs ${output})
 endforeach()
 add_custom_target(aether_render_shaders DEPENDS ${outputs})
+set_property(TARGET aether_render_shaders PROPERTY AETHER_PACKAGES ${outputs})  # for tests/shader/blocks_test.cpp
 add_dependencies(aether_render aether_render_shaders)
 
 # Files and statistics of captures; not for the Player.
