@@ -106,6 +106,11 @@ public:
     // False if the tick is full and the entity has had no turn: its contacts and events are then the caller's to keep.
     bool tick(EntityId entity, const std::vector<Contact>& contacts, double dt, const std::vector<NavEvent>& events = {});
 
+    // What the script's ui() shows now: a tree as ui.box() and the others make it, not checked here; null if it shows
+    // nothing. Empty if the tick is full and it has had no turn: what it showed before stays. ui() only reads: the game is
+    // closed to it, and the random numbers it takes are given back.
+    std::optional<Json> draw(EntityId entity);
+
     // A message for on_message of `to`, or of every script if `to` is 0. Scripts post theirs with entity.send and scene.send.
     void post(EntityId to, EntityId from, std::string name, Json data = {});
     // Gives out what was posted, in the order of posting; what receivers send goes into the next round, at most 8. After

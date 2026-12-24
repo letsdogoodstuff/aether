@@ -206,6 +206,21 @@ navigation; one without (an idle script, or only a jump) does not.
   the median, 0.19 ms at the 99th percentile, 0.25 ms at most.
 - Not there: jumps, drops higher than a step, ladders, moving platforms, areas with a cost, a picture of the mesh.
 
+## Text and menus
+
+- **Form.** A script's `ui()` returns a tree of `ui.box/text/image/button/slider/toggle/list` with a part of CSS flexbox
+  as `style`. It runs after the updates of every tick and only reads: the game is closed to it and the random numbers it
+  takes are given back. It must not change `this.state`; that is not checked. State stays in `this.state`; the tree is
+  never saved, and is drawn again as a saved game loads.
+- **Cost.** A tree equal to the last one is not parsed or laid out again, and its version stays. Layout and text
+  measuring happen only when someone asks (`ui.tree`; drawing, later). Not timed yet.
+- **`ui.tree`** gives every element with kind, name, text and box, in units of 1/1080 of the picture's height. It works
+  without a GPU.
+- **Limits** (a project's trees and fonts are untrusted): 2,000 elements, 32 deep, 4 KB of text each and 64 KB in all;
+  font files 32 MB, 65,535 glyphs, outlines only, at most 16 named at once.
+- **Not yet:** drawing, events and focus, pause, themes, fallback fonts of a project (the engine's Noto Sans has Latin,
+  Greek and Cyrillic), the natural size of an image (give `width` and `height`), right-to-left text.
+
 ## MCP bridge
 
 Targets revision 2026-07-28 of the specification (https://modelcontextprotocol.io/specification/2026-07-28): stateless

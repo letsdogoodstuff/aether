@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include <fstream>
 #include <future>
 #include <map>
 #include <set>
@@ -11,6 +12,7 @@
 #include "aether/scene/schema.h"
 #include "aether/script/runtime.h"
 #include "aether/script/toolchain.h"
+#include "aether/ui/ui.h"
 #include "input_system.h"
 #include "internal.h"
 
@@ -230,6 +232,8 @@ interface ScriptDefinition<P, S> {
   start?(): void;
   /** Every tick, 60 times a second; dt is in seconds. */
   update?(dt: number): void;
+  /** Text and menus, after the updates of every tick. It only reads: the game is closed to it, and it is not to change this.state. */
+  ui?(): UIElement | null | undefined;
   /** Something that can move came within 2 cm of this entity's collider, or into its sensor. */
   on_enter?(other: Entity): void;
   on_leave?(other: Entity): void;
@@ -244,6 +248,38 @@ interface ScriptDefinition<P, S> {
 /** A script file is `export default script({...})`. */
 declare function script<P extends object = {}, S extends object = {}>(definition: ScriptDefinition<P, S> & ThisType<ScriptSelf<P, S>>): ScriptDefinition<P, S>;
 
+/** Lengths in units of 1/1080 of the picture's height, or "N%". */
+type UILength = number | `${number}%`;
+type UIAlign = "stretch" | "flex-start" | "center" | "flex-end" | "baseline";
+type UIJustify = "flex-start" | "center" | "flex-end" | "space-between" | "space-around" | "space-evenly";
+/** A part of CSS flexbox; `flexDirection` is "row" unless said. */
+interface UIStyle {
+  flexDirection?: "row" | "column" | "row-reverse" | "column-reverse"; flexWrap?: "nowrap" | "wrap" | "wrap-reverse";
+  justifyContent?: UIJustify; alignItems?: UIAlign; alignSelf?: UIAlign | "auto"; alignContent?: UIJustify | "stretch";
+  position?: "relative" | "absolute"; display?: "flex" | "none"; overflow?: "visible" | "hidden"; textAlign?: "left" | "center" | "right"; pointerEvents?: "auto" | "none";
+  flex?: number; flexGrow?: number; flexShrink?: number; flexBasis?: UILength;
+  width?: UILength; height?: UILength; minWidth?: UILength; minHeight?: UILength; maxWidth?: UILength; maxHeight?: UILength;
+  margin?: UILength; marginTop?: UILength; marginRight?: UILength; marginBottom?: UILength; marginLeft?: UILength;
+  padding?: UILength; paddingTop?: UILength; paddingRight?: UILength; paddingBottom?: UILength; paddingLeft?: UILength;
+  top?: UILength; right?: UILength; bottom?: UILength; left?: UILength;
+  gap?: UILength; rowGap?: UILength; columnGap?: UILength;
+  borderWidth?: number; borderRadius?: number; opacity?: number; fontSize?: number;
+  color?: string; backgroundColor?: string; borderColor?: string;
+  /** A font file of the project; Noto Sans without it. */
+  font?: string;
+}
+interface UIProps { name?: string; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean }
+interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" }
+type UIChild = UIElement | readonly UIChild[] | false | null | undefined;
+declare const ui: {
+  box(props?: UIProps, ...children: UIChild[]): UIElement;
+  list(props?: UIProps, ...children: UIChild[]): UIElement;
+  text(text: string | number, props?: UIProps): UIElement;
+  image(src: string, props?: UIProps): UIElement;
+  button(label: string, props?: UIProps): UIElement;
+  slider(props: UIProps & { value: number; min?: number; max?: number }): UIElement;
+  toggle(props: UIProps & { value: boolean }): UIElement;
+};
 declare const aether: {
   /** A command of the engine, on the running scene. Fails by throwing. */
   call<K extends keyof Commands>(command: K, ...args: {} extends Commands[K]["args"] ? [args?: Commands[K]["args"]] : [args: Commands[K]["args"]]): Commands[K]["result"];
@@ -265,7 +301,41 @@ public:
 
     std::string_view name() const override { return "script"; }
 
+    // The screens that ui() of the scripts makes, in picture units of 1/1080 of its height.
+    Json screens(const World& world, float width, float height) {
+        Json list = Json::make_array(), problems = Json::make_array();
+        for (const auto& [id, screen] : screens_) {
+            Json one(Json::Object{{"entity", to_string(id)}, {"version", screen.version}});
+            if (auto path = world.path(id)) one.set("entity_path", *path);
+            if (!screen.root) {
+                one.set("error", screen.error);
+                list.push(std::move(one));
+                continue;
+            }
+            fonts_for(*screen.root, problems);
+            Json elements = Json::make_array();
+            for (const ui::Placed& p : ui::layout(*screen.root, fonts_, width, height)) {
+                const ui::Node& n = *p.node;
+                Json e(Json::Object{{"kind", std::string(ui::to_string(n.kind))}, {"parent", std::uint64_t{p.parent}},
+                                    {"box", Json(Json::Array{p.x, p.y, p.width, p.height})}});
+                if (!n.name.empty()) e.set("name", n.name);
+                if (!n.src.empty()) e.set("src", n.src);
+                if (!n.text.empty()) e.set("text", n.text);
+                if (!p.text.lines.empty()) e.set("lines", std::uint64_t{p.text.lines.size()});
+                if (n.kind == ui::Kind::slider || n.kind == ui::Kind::toggle) e.set("value", n.value);
+                if (n.disabled) e.set("disabled", true);
+                elements.push(std::move(e));
+            }
+            one.set("elements", std::move(elements));
+            list.push(std::move(one));
+        }
+        return Json(Json::Object{{"screens", std::move(list)}, {"problems", std::move(problems)}});
+    }
+
     void reset() override {
+        screens_.clear();
+        fonts_ = {};
+        unread_.clear();
         runtime_.reset();
         files_.clear();
         inside_.clear();
@@ -348,6 +418,11 @@ public:
             }
         }
         next_ = EntityId{*next->as_uint()};
+        // The screens are not saved: they follow from the state. Drawn now, so that what is clicked in the next tick is there.
+        context_ = &context;
+        draw();
+        context_ = nullptr;
+        report();
         return {};
     }
 
@@ -424,6 +499,7 @@ public:
             else if (next_.value == 0) next_ = id;
         }
         runtime_->deliver();
+        draw();
         report();
         context_ = nullptr;
     }
@@ -448,6 +524,72 @@ public:
     }
 
 private:
+    // What each script's ui() shows. A tree that is as it was is not read again, and its version stays.
+    struct Screen {
+        std::string shown;  // as JSON
+        std::uint64_t version = 0;
+        std::optional<ui::Node> root;
+        std::string error;
+    };
+
+    void draw() {
+        std::erase_if(screens_, [&](const auto& s) { return !context_->world().alive(s.first); });
+        std::set<EntityId> here;
+        for (const EntityId id : runtime_->entities()) {
+            here.insert(id);
+            if (!context_->world().alive(id)) continue;
+            const std::optional<Json> tree = runtime_->draw(id);
+            if (!tree) continue;  // the tick is full
+            if (tree->is_null()) {
+                screens_.erase(id);
+                continue;
+            }
+            Screen& screen = screens_[id];
+            std::string shown = write_json(*tree);
+            if (shown == screen.shown) continue;
+            screen.shown = std::move(shown);
+            ++screen.version;
+            auto parsed = ui::parse(*tree);
+            const std::string error = parsed ? std::string() : parsed.error().front().message;
+            if (!error.empty() && error != screen.error) engine_.logger.log(LogLevel::error, "ui", describe(id) + ": " + error);
+            screen.error = error;
+            screen.root = parsed ? std::optional(std::move(*parsed)) : std::nullopt;
+        }
+        std::erase_if(screens_, [&](const auto& s) { return !here.contains(s.first); });
+    }
+
+    // Reads the font files that styles name, once each. A file of a project is taken as hostile: Font::load says.
+    void fonts_for(const ui::Node& node, Json& problems) {
+        if (const Json* font = node.style.find("font"); font && font->as_string()) {
+            const std::string& path = *font->as_string();
+            if (const auto it = unread_.find(path); it != unread_.end()) {
+                problems.push(path + ": " + it->second);
+            } else if (!fonts_.named.contains(path)) {
+                const std::string why = read_font(path);
+                if (!why.empty()) unread_[path] = why, problems.push(path + ": " + why);
+            }
+        }
+        for (const ui::Node& child : node.children) fonts_for(child, problems);
+    }
+    std::string read_font(const std::string& path) {
+        if (fonts_.named.size() >= kFonts) return std::format("a project has at most {} fonts at once", kFonts);
+        const auto resolved = platform::resolve_within(engine_.options.project, path);
+        if (!resolved) return resolved.error().front().message;
+        std::error_code error;
+        const auto size = fs::file_size(*resolved, error);
+        if (error || size > ui::kMostFontBytes) return error ? "it cannot be read" : "this font file is refused: it is over 32 MB";
+        std::ifstream in(*resolved, std::ios::binary);
+        auto font = ui::Font::load(std::string(std::istreambuf_iterator<char>(in), {}));
+        if (!font) return font.error().front().message;
+        fonts_.named[path] = std::move(*font);
+        return {};
+    }
+
+    static constexpr std::size_t kFonts = 16;
+    std::map<EntityId, Screen> screens_;
+    ui::Fonts fonts_;
+    std::map<std::string, std::string> unread_;  // and why
+
     using Stamp = std::pair<std::string, fs::file_time_type>;
     struct File {
         std::vector<Stamp> watched;  // the file and what it imports, as last compiled
@@ -629,6 +771,16 @@ Result<Reply> script_types(Call& call) {
     return reply;
 }
 
+Result<Reply> ui_tree(Call& call) {
+    const auto side = [&](const char* name, double otherwise) {
+        const Json* given = call.args.find(name);
+        return static_cast<float>(given ? given->as_number().value_or(otherwise) : otherwise);
+    };
+    Reply reply;
+    reply.result = call.engine.scripts->screens(call.engine.sim.world ? *call.engine.sim.world : call.engine.authored, side("width", 1920), side("height", 1080));
+    return reply;
+}
+
 Result<Reply> script_status(Call& call) {
     Reply reply;
     reply.result = call.engine.scripts->status(call.engine.sim.world ? *call.engine.sim.world : call.engine.authored);
@@ -775,6 +927,18 @@ void register_script_commands(Registry& registry) {
                   .kind = CommandKind::query,
                   .result = object({{"scripts", array(map(""), "")}, {"files", array(map(""), "")}}),
                   .handler = &script_status});
+}
+
+void register_ui_commands(Registry& registry) {
+    using namespace shape;
+    registry.add({.name = "ui.tree",
+                  .doc = "Text and menus as the scripts' ui() shows them now: every element with its kind, name, text and box "
+                         "[x, y, width, height], parents first. Units are 1/1080 of the picture's height.",
+                  .kind = CommandKind::query,
+                  .args = object({{"width", number("Of the picture in units; 1920 by default", 64, 16384)},
+                                  {"height", number("1080 by default", 64, 16384)}}),
+                  .result = object({{"screens", array(map(""), "entity, version, elements or error")}, {"problems", array(string(""), "Font files that were refused")}}),
+                  .handler = &ui_tree});
 }
 
 }  // namespace aether::nexus

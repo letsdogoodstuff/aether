@@ -366,6 +366,7 @@ physics::World& physics_world(Engine::Impl& engine);  // of the running world, u
 // The triangles behind a mesh collider, as physics takes them; null while there are none. commands_physics.cpp.
 std::shared_ptr<const physics::Geometry> collision_geometry(Engine::Impl& engine, std::string_view reference);
 void register_script_commands(Registry& registry);
+void register_ui_commands(Registry& registry);
 void register_input_commands(Registry& registry);
 void add_input(Engine::Impl& engine);  // the first system
 void add_scripts(Engine::Impl& engine);  // before physics, which then moves what scripts told it

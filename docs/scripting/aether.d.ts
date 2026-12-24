@@ -774,6 +774,8 @@ interface ScriptDefinition<P, S> {
   start?(): void;
   /** Every tick, 60 times a second; dt is in seconds. */
   update?(dt: number): void;
+  /** Text and menus, after the updates of every tick. It only reads: the game is closed to it, and it is not to change this.state. */
+  ui?(): UIElement | null | undefined;
   /** Something that can move came within 2 cm of this entity's collider, or into its sensor. */
   on_enter?(other: Entity): void;
   on_leave?(other: Entity): void;
@@ -788,6 +790,38 @@ interface ScriptDefinition<P, S> {
 /** A script file is `export default script({...})`. */
 declare function script<P extends object = {}, S extends object = {}>(definition: ScriptDefinition<P, S> & ThisType<ScriptSelf<P, S>>): ScriptDefinition<P, S>;
 
+/** Lengths in units of 1/1080 of the picture's height, or "N%". */
+type UILength = number | `${number}%`;
+type UIAlign = "stretch" | "flex-start" | "center" | "flex-end" | "baseline";
+type UIJustify = "flex-start" | "center" | "flex-end" | "space-between" | "space-around" | "space-evenly";
+/** A part of CSS flexbox; `flexDirection` is "row" unless said. */
+interface UIStyle {
+  flexDirection?: "row" | "column" | "row-reverse" | "column-reverse"; flexWrap?: "nowrap" | "wrap" | "wrap-reverse";
+  justifyContent?: UIJustify; alignItems?: UIAlign; alignSelf?: UIAlign | "auto"; alignContent?: UIJustify | "stretch";
+  position?: "relative" | "absolute"; display?: "flex" | "none"; overflow?: "visible" | "hidden"; textAlign?: "left" | "center" | "right"; pointerEvents?: "auto" | "none";
+  flex?: number; flexGrow?: number; flexShrink?: number; flexBasis?: UILength;
+  width?: UILength; height?: UILength; minWidth?: UILength; minHeight?: UILength; maxWidth?: UILength; maxHeight?: UILength;
+  margin?: UILength; marginTop?: UILength; marginRight?: UILength; marginBottom?: UILength; marginLeft?: UILength;
+  padding?: UILength; paddingTop?: UILength; paddingRight?: UILength; paddingBottom?: UILength; paddingLeft?: UILength;
+  top?: UILength; right?: UILength; bottom?: UILength; left?: UILength;
+  gap?: UILength; rowGap?: UILength; columnGap?: UILength;
+  borderWidth?: number; borderRadius?: number; opacity?: number; fontSize?: number;
+  color?: string; backgroundColor?: string; borderColor?: string;
+  /** A font file of the project; Noto Sans without it. */
+  font?: string;
+}
+interface UIProps { name?: string; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean }
+interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" }
+type UIChild = UIElement | readonly UIChild[] | false | null | undefined;
+declare const ui: {
+  box(props?: UIProps, ...children: UIChild[]): UIElement;
+  list(props?: UIProps, ...children: UIChild[]): UIElement;
+  text(text: string | number, props?: UIProps): UIElement;
+  image(src: string, props?: UIProps): UIElement;
+  button(label: string, props?: UIProps): UIElement;
+  slider(props: UIProps & { value: number; min?: number; max?: number }): UIElement;
+  toggle(props: UIProps & { value: boolean }): UIElement;
+};
 declare const aether: {
   /** A command of the engine, on the running scene. Fails by throwing. */
   call<K extends keyof Commands>(command: K, ...args: {} extends Commands[K]["args"] ? [args?: Commands[K]["args"]] : [args: Commands[K]["args"]]): Commands[K]["result"];

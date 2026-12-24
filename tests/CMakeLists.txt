@@ -38,6 +38,7 @@ endif()
 
 aether_test(input_tests input/input_test.cpp)
 target_link_libraries(input_tests PRIVATE aether_input)
+include(ui/tests.cmake)
 include(nexus/tests.cmake)
 include(assets/tests.cmake)
 if(TARGET aether_rhi)

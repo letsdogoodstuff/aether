@@ -87,8 +87,25 @@ constexpr std::string_view kPrelude = R"js(
   };
   const tryFind = path => { const n = native.find(String(path)); return n === undefined ? undefined : entity(n) };
   const show = v => typeof v === "string" ? v : v instanceof Entity ? v.path : JSON.stringify(v);
+  // An element of ui(). What is undefined is left out, so that `width: wide ? 300 : undefined` says nothing.
+  const given = o => Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => v !== undefined));
+  const element = (kind, props, children) => {
+    const out = { ...given(props), kind };
+    if (out.style) out.style = given(out.style);
+    if (children) out.children = children.flat(8).filter(c => c !== false && c !== null && c !== undefined);
+    return out;
+  };
   Object.assign(globalThis, {
     script: definition => definition,
+    ui: Object.freeze({
+      box: (props, ...children) => element("box", props, children),
+      list: (props, ...children) => element("list", props, children),
+      text: (text, props) => element("text", { ...props, text: String(text) }),
+      image: (src, props) => element("image", { ...props, src: String(src) }),
+      button: (label, props) => element("button", { ...props, text: String(label) }),
+      slider: props => element("slider", props),
+      toggle: props => element("toggle", props),
+    }),
     entityRef: path => ({ __entity: String(path) }),
     range: (value, min, max) => ({ __range: [value, min, max] }),
     tryFind,
@@ -353,9 +370,12 @@ JSValue to_js(JSContext* c, const Json& json) {
     return JS_NULL;
 }
 
+// How deep a value may be that leaves a script. Counted from below zero, a caller has more levels.
+constexpr int kDeepest = 24;
+
 // What JSON can say of a value. `budget` bounds the whole of it.
 Result<Json> to_json_value(JSContext* c, JSValueConst v, int depth, std::size_t& budget) {
-    if (depth > 24 || budget == 0) return fail(ErrorCode::limit_exceeded, "the value is too deep or too large to pass to a command");
+    if (depth > kDeepest || budget == 0) return fail(ErrorCode::limit_exceeded, "the value is too deep or too large to pass to a command");
     --budget;
     if (JS_IsNull(v) || JS_IsUndefined(v)) return Json();
     if (JS_IsBool(v)) return Json(JS_ToBool(c, v) != 0);
@@ -483,7 +503,7 @@ struct Instance {
     std::string file;
     Json params;
     Value self;  // empty until made
-    bool started = false, watches = false;
+    bool started = false, watches = false, draws = false;
     std::set<std::uint64_t> inside;  // who it has been told came and not yet left
     std::string stopped;
 };
@@ -547,6 +567,7 @@ struct Runtime::Impl {
     double sim_ms = 0;
     Unit* current = nullptr;                             // whose code is running
     EntityId acting{};                                   // and for which entity; none while a file loads
+    bool drawing = false;                                // in ui(): the game is closed to it
     struct Message {
         EntityId to{}, from{};  // to 0: every script
         std::string name;
@@ -688,6 +709,7 @@ struct Runtime::Impl {
         return JS_ThrowPlainError(c, "%s has no %s", s.host.describe(id).c_str(), std::string(scene::schema_of(type).name).c_str());
     }
     static JSValue native_write(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        if (of(c).drawing) return JS_ThrowPlainError(c, "ui() only reads");
         of(c).work += 8;  // about what eight loop turns take
         const auto type = static_cast<ComponentType>(number_of(c, argv[1]));
         const std::size_t field = number_of(c, argv[2]);
@@ -716,6 +738,7 @@ struct Runtime::Impl {
         return out;
     }
     static JSValue native_call(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        if (of(c).drawing) return JS_ThrowPlainError(c, "ui() only reads: commands are for update()");
         const std::string command = text_of(c, argv[0]);
         of(c).work += 500;  // a command does far more than a loop turn
         auto args = to_json_value(c, argv[1]);
@@ -728,6 +751,7 @@ struct Runtime::Impl {
     }
     static JSValue native_send(JSContext* c, JSValueConst, int, JSValueConst* argv) {
         Impl& s = of(c);
+        if (s.drawing) return JS_ThrowPlainError(c, "ui() only reads: messages are for update()");
         if (s.acting.value == 0) return JS_ThrowPlainError(c, "send: only an entity's script can send, not the top level of a file");
         const EntityId to{number_of(c, argv[0])};
         if (!JS_IsString(argv[1])) return JS_ThrowPlainError(c, "send: a message has a name");
@@ -945,6 +969,7 @@ struct Runtime::Impl {
             return JS_IsFunction(context, f);
         };
         i.watches = function("on_enter") || function("on_leave");
+        i.draws = function("ui");
     }
 };
 
@@ -1045,6 +1070,42 @@ std::vector<EntityId> Runtime::entities() const {
 bool Runtime::watches(EntityId entity) const {
     const auto it = impl_->instances.find(entity);
     return it != impl_->instances.end() && it->second.watches && it->second.stopped.empty();
+}
+
+std::optional<Json> Runtime::draw(EntityId entity) {
+    Impl& s = *impl_;
+    const auto it = s.instances.find(entity);
+    if (it == s.instances.end() || !it->second.draws || !it->second.stopped.empty() || !it->second.self.context || !it->second.started) return Json();
+    if (s.tick_used >= s.limits.tick_steps * Impl::kStep) return std::nullopt;
+    Instance& i = it->second;
+    s.current = s.units.at(i.file).get();
+    Unit& unit = *s.current;
+    JSContext* const c = unit.context;
+    s.arm(s.limits.call_steps);
+    const Value seed = s.invoke(unit.api, "seed", {});
+    s.acting = entity;
+    s.drawing = true;
+    const std::uint64_t before = s.work;
+    const Value result = s.invoke(i.self, "ui", {});
+    const bool good = !result.failed() && s.finish_jobs();
+    Json tree;
+    std::string wrong;
+    if (good) {
+        // Deeper than a command's arguments may be: an element is two levels, and a tree may have 32 elements in one another.
+        std::size_t budget = 100'000;
+        auto made = to_json_value(c, result, kDeepest - 80, budget);
+        if (made) tree = std::move(*made);
+        else wrong = "ui(): " + made.error().front().message;
+        s.work += (100'000 - budget);
+    }
+    s.drawing = false;
+    s.acting = {};
+    s.tick_used += s.work - before;
+    if (!good) s.stop(entity, i, s.exception(i.file, s.limits.call_steps));
+    else if (!wrong.empty()) s.stop(entity, i, {.file = i.file, .message = wrong});
+    (void)s.invoke(unit.api, "seed", {seed});
+    s.deadline = Clock::time_point::max();
+    return tree;
 }
 
 void Runtime::begin_tick(double seconds) {

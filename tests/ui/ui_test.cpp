@@ -1,0 +1,221 @@
+// Text and menus without a GPU: what a tree may hold, where its boxes come to lie, how text is measured and broken, and
+// that a font file from anywhere is refused or read.
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <random>
+
+#include <doctest/doctest.h>
+
+#include "aether/ui/ui.h"
+
+using namespace aether;
+using namespace aether::ui;
+
+namespace {
+
+Node tree(const std::string& json) {
+    auto parsed = parse_json(json);
+    REQUIRE(parsed);
+    auto out = parse(*parsed);
+    REQUIRE_MESSAGE(out, out.error().front().message);
+    return std::move(*out);
+}
+
+std::string refusal(const std::string& json) {
+    auto parsed = parse_json(json, JsonLimits{.max_depth = 256});
+    REQUIRE(parsed);
+    auto out = parse(*parsed);
+    return out ? std::string() : out.error().front().message;
+}
+
+std::string bytes_of(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+struct Box {
+    float x, y, width, height;
+    int lines;  // of a text
+    float wide;  // its widest line
+};
+struct Case {
+    const char* name;
+    const char* json;
+    std::vector<Box> boxes;
+};
+
+// What Chrome makes of the same styles as CSS in a picture of 1280 x 720, with the same font file (parents before their
+// children, as layout() lists them). A browser rounds the height of a line to whole pixels; the engine does not.
+const Case kBrowser[] = {
+    {"row", R"j({"kind":"box","style":{"padding":10,"gap":8},"children":[{"kind":"box","style":{"width":100,"height":40},"children":[]},{"kind":"box","style":{"flex":1},"children":[]},{"kind":"box","style":{"flex":2,"margin":5},"children":[]},{"kind":"box","style":{"width":"10%","alignSelf":"center","height":20},"children":[]}]})j",
+     {{0.0f, 0.0f, 1280.0f, 720.0f, 0, 0.0f},
+      {10.0f, 10.0f, 100.0f, 40.0f, 0, 0.0f},
+      {118.0f, 10.0f, 333.33f, 700.0f, 0, 0.0f},
+      {464.33f, 15.0f, 666.67f, 690.0f, 0, 0.0f},
+      {1144.0f, 350.0f, 126.0f, 20.0f, 0, 0.0f}}},
+    {"column", R"j({"kind":"box","style":{"flexDirection":"column","justifyContent":"space-between","alignItems":"center"},"children":[{"kind":"box","style":{"width":200,"height":30},"children":[]},{"kind":"box","style":{"width":"50%","height":60},"children":[]},{"kind":"box","style":{"width":80,"height":30,"alignSelf":"flex-end"},"children":[]}]})j",
+     {{0.0f, 0.0f, 1280.0f, 720.0f, 0, 0.0f},
+      {540.0f, 0.0f, 200.0f, 30.0f, 0, 0.0f},
+      {320.0f, 330.0f, 640.0f, 60.0f, 0, 0.0f},
+      {1200.0f, 690.0f, 80.0f, 30.0f, 0, 0.0f}}},
+    {"wrap", R"j({"kind":"box","style":{"flexWrap":"wrap","alignContent":"flex-start","rowGap":6,"columnGap":4,"padding":3},"children":[{"kind":"box","style":{"width":"30%","height":50},"children":[]},{"kind":"box","style":{"width":"30%","height":50},"children":[]},{"kind":"box","style":{"width":"30%","height":50},"children":[]},{"kind":"box","style":{"width":"30%","height":50},"children":[]},{"kind":"box","style":{"width":"30%","height":50},"children":[]}]})j",
+     {{0.0f, 0.0f, 1280.0f, 720.0f, 0, 0.0f},
+      {3.0f, 3.0f, 382.19f, 50.0f, 0, 0.0f},
+      {389.19f, 3.0f, 382.19f, 50.0f, 0, 0.0f},
+      {775.38f, 3.0f, 382.19f, 50.0f, 0, 0.0f},
+      {3.0f, 59.0f, 382.19f, 50.0f, 0, 0.0f},
+      {389.19f, 59.0f, 382.19f, 50.0f, 0, 0.0f}}},
+    {"absolute", R"j({"kind":"box","style":{"borderWidth":4,"padding":20},"children":[{"kind":"box","style":{"position":"absolute","right":12,"bottom":"5%","width":150,"height":40},"children":[]},{"kind":"box","style":{"position":"absolute","left":0,"top":0,"right":0,"height":"10%"},"children":[]},{"kind":"box","style":{"width":50,"height":50,"top":7,"left":-3},"children":[]}]})j",
+     {{0.0f, 0.0f, 1280.0f, 720.0f, 0, 0.0f},
+      {1114.0f, 640.41f, 150.0f, 40.0f, 0, 0.0f},
+      {4.0f, 4.0f, 1272.0f, 71.19f, 0, 0.0f},
+      {21.0f, 31.0f, 50.0f, 50.0f, 0, 0.0f}}},
+    {"shrink", R"j({"kind":"box","style":{"width":300,"height":100},"children":[{"kind":"box","style":{"width":200},"children":[]},{"kind":"box","style":{"width":200,"flexShrink":3},"children":[]},{"kind":"box","style":{"width":50,"flexShrink":0,"marginLeft":9,"borderWidth":2},"children":[]}]})j",
+     {{0.0f, 0.0f, 300.0f, 100.0f, 0, 0.0f},
+      {0.0f, 0.0f, 160.25f, 100.0f, 0, 0.0f},
+      {160.25f, 0.0f, 80.75f, 100.0f, 0, 0.0f},
+      {250.0f, 0.0f, 50.0f, 100.0f, 0, 0.0f}}},
+    {"limits", R"j({"kind":"box","style":{"flexDirection":"column","alignItems":"stretch","padding":"2%"},"children":[{"kind":"box","style":{"height":10,"maxWidth":120},"children":[]},{"kind":"box","style":{"height":10,"minHeight":25,"marginTop":4,"marginBottom":4},"children":[]},{"kind":"box","style":{"flexGrow":1,"justifyContent":"flex-end","alignItems":"flex-end"},"children":[{"kind":"box","style":{"width":33,"height":21},"children":[]}]},{"kind":"box","style":{"display":"none","height":500},"children":[]}]})j",
+     {{0.0f, 0.0f, 1280.0f, 720.0f, 0, 0.0f},
+      {25.59f, 25.59f, 120.0f, 10.0f, 0, 0.0f},
+      {25.59f, 39.59f, 1228.81f, 25.0f, 0, 0.0f},
+      {25.59f, 68.59f, 1228.81f, 625.81f, 0, 0.0f},
+      {1221.41f, 673.41f, 33.0f, 21.0f, 0, 0.0f}}},
+    {"text", R"j({"kind":"box","style":{"flexDirection":"column","alignItems":"flex-start","fontSize":30},"children":[{"kind":"text","text":"Health 100 / 100","style":{}},{"kind":"text","text":"AVATAR Wolf office file","style":{"fontSize":48}},{"kind":"box","style":{"width":260,"flexDirection":"column"},"children":[{"kind":"text","text":"The quick brown fox jumps over the lazy dog, again and again.","style":{"fontSize":24}},{"kind":"text","text":"one\ntwo three","style":{"fontSize":20}}]},{"kind":"box","style":{"padding":12,"borderWidth":2},"children":[{"kind":"text","text":"Continue","style":{}}]}]})j",
+     {{0.0f, 0.0f, 1280.0f, 720.0f, 0, 0.0f},
+      {0.0f, 0.0f, 230.62f, 41.0f, 1, 230.62f},
+      {0.0f, 41.0f, 498.78f, 65.0f, 1, 498.78f},
+      {0.0f, 106.0f, 260.0f, 153.0f, 0, 0.0f},
+      {0.0f, 106.0f, 260.0f, 99.0f, 3, 244.11f},
+      {0.0f, 205.0f, 260.0f, 54.0f, 2, 90.25f},
+      {0.0f, 259.0f, 156.23f, 69.0f, 0, 0.0f},
+      {14.0f, 273.0f, 128.23f, 41.0f, 1, 128.23f}}},
+};
+
+}  // namespace
+
+TEST_CASE("boxes come to lie where a browser puts them for the same styles") {
+    for (const Case& c : kBrowser) {
+        const Node root = tree(c.json);
+        const std::vector<Placed> placed = layout(root, {}, 1280, 720);
+        REQUIRE_MESSAGE(placed.size() == c.boxes.size(), c.name);
+        for (std::size_t i = 0; i < placed.size(); ++i) {
+            const Box& want = c.boxes[i];
+            const Placed& got = placed[i];
+            CAPTURE(c.name);
+            CAPTURE(i);
+            // Within half a unit; a line of text more, as above.
+            const float slack = 0.5f + (c.name == std::string_view("text") ? static_cast<float>(std::max(want.lines, 2)) * 0.5f : 0.0f);
+            CHECK(std::abs(got.x - want.x) <= slack);
+            CHECK(std::abs(got.y - want.y) <= slack);
+            CHECK(std::abs(got.width - want.width) <= slack);
+            CHECK(std::abs(got.height - want.height) <= slack);
+            if (want.lines) {
+                CHECK(got.text.lines.size() == static_cast<std::size_t>(want.lines));
+                CHECK(std::abs(got.text.width - want.wide) <= 0.5f);
+            }
+        }
+    }
+}
+
+TEST_CASE("text breaks at spaces, after hyphens, between characters that need none, and where it says") {
+    const Fonts fonts;
+    const auto lines = [&](std::string_view text, float most) {
+        std::vector<std::string> out;
+        for (const Line& l : wrap(fonts, text, "", 20, most).lines) out.push_back(l.text);
+        return out;
+    };
+    const float word = Font::standard()->width("aaaa", 20);
+    CHECK(lines("aaaa aaaa aaaa", word * 2.5f) == std::vector<std::string>{"aaaa aaaa", "aaaa"});
+    CHECK(lines("aaaa-aaaa", word * 1.5f) == std::vector<std::string>{"aaaa-", "aaaa"});
+    CHECK(lines("aaaaaaaaaaaa", word) == std::vector<std::string>{"aaaaaaaaaaaa"});  // no place to break: it stands out
+    CHECK(lines("a\n\nb", 1000) == std::vector<std::string>{"a", "", "b"});
+    CHECK(lines("", 100).empty());
+    // Three ideographs and a full stop, which does not begin a line.
+    const float one = wrap(fonts, "\u4e00", "", 20, 1000).width;
+    CHECK(lines("\u4e00\u4e8c\u4e09\u3002", one * 2.5f) == std::vector<std::string>{"\u4e00\u4e8c", "\u4e09\u3002"});
+    CHECK(wrap(fonts, "ab\ncd", "", 20, 1000).height == doctest::Approx(2 * Font::standard()->line_height(20)));
+    CHECK(wrap(fonts, "\xff\xfe\x80 broken", "", 20, 1000).lines.size() == 1);  // what is no UTF-8 is measured as unknown
+}
+
+TEST_CASE("what a font does not have is measured in the next one that does") {
+    const std::filesystem::path wide = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf";
+    if (!std::filesystem::exists(wide)) return;  // a font of this system, for the characters the engine's own has not
+    const auto other = Font::load(bytes_of(wide));
+    REQUIRE_MESSAGE(other, other.error().front().message);
+    CHECK_FALSE(Font::standard()->has(U'\u4e00'));
+    CHECK((*other)->has(U'\u4e00'));
+    Fonts fonts;
+    const std::string text = "A \u4e00\u4e8c B";
+    const float without = wrap(fonts, text, "", 40, 1000).width;
+    fonts.fallbacks.push_back(*other);
+    const float with = wrap(fonts, text, "", 40, 1000).width;
+    CHECK(with != doctest::Approx(without));
+    const float parts = Font::standard()->width("A ", 40) + (*other)->width("\u4e00\u4e8c ", 40) + Font::standard()->width("B", 40);
+    CHECK(with == doctest::Approx(parts).epsilon(0.03));
+}
+
+TEST_CASE("a damaged or foreign font file is refused, or read without harm") {
+    const std::string good = bytes_of(std::filesystem::path(AETHER_UI_FONT));
+    REQUIRE(good.size() > 100'000);
+    REQUIRE(Font::load(good));
+    CHECK_FALSE(Font::load(""));
+    CHECK_FALSE(Font::load("not a font at all"));
+    CHECK_FALSE(Font::load(std::string(kMostFontBytes + 1, '\0')));
+    std::mt19937 random(5);
+    std::string noise(4096, '\0');
+    for (char& c : noise) c = static_cast<char>(random());
+    CHECK_FALSE(Font::load(noise));
+    int taken = 0;
+    for (int i = 0; i < 300; ++i) {
+        std::string bad = good;
+        if (i % 3 == 0) bad.resize(random() % bad.size());
+        // Mostly in the first kilobytes, where the tables say where everything else is.
+        for (std::uint64_t n = 1 + random() % 8; n > 0 && !bad.empty(); --n) {
+            const std::size_t at = random() % (i % 2 ? std::min<std::size_t>(bad.size(), 2048) : bad.size());
+            bad[at] = static_cast<char>(random());
+        }
+        if (const auto font = Font::load(std::move(bad))) {
+            ++taken;
+            Fonts fonts;
+            fonts.named["f"] = *font;
+            const Text t = wrap(fonts, "The office: AVATAR fj 123 \u00e9\u0301 \u0394", "f", 32, 200);
+            CHECK(std::isfinite(t.width));
+            CHECK(std::isfinite(t.height));
+        }
+    }
+    MESSAGE(taken, " of 300 damaged files were still fonts");
+}
+
+TEST_CASE("a tree holds only what it may, and says where it does not") {
+    const auto contains = [](const std::string& text, const char* part) { return text.find(part) != std::string::npos; };
+    CHECK(refusal(R"({"kind":"box"})").empty());
+    CHECK(contains(refusal(R"({"kind":"frame"})"), "kind"));
+    CHECK(contains(refusal(R"({})"), "element"));
+    CHECK(contains(refusal(R"([1])"), "element"));
+    CHECK(contains(refusal(R"({"kind":"box","children":[{"kind":"box","style":{"widht":3}}]})"), "ui.0: style.widht"));
+    CHECK(contains(refusal(R"({"kind":"box","style":{"width":"12px"}})"), "style.width"));
+    CHECK(contains(refusal(R"({"kind":"box","style":{"width":1e9}})"), "style.width"));
+    CHECK(contains(refusal(R"({"kind":"box","style":{"padding":-1}})"), "style.padding"));
+    CHECK(refusal(R"({"kind":"box","style":{"margin":-1,"width":"50%","color":"#aabbcc80"}})").empty());
+    CHECK(contains(refusal(R"({"kind":"box","style":{"color":"red"}})"), "style.color"));
+    CHECK(contains(refusal(R"({"kind":"box","style":{"flexDirection":"row|column"}})"), "style.flexDirection"));
+    CHECK(contains(refusal(R"({"kind":"text","children":[{"kind":"box"}]})"), "holds no elements"));
+    CHECK(contains(refusal(R"({"kind":"box","onClick":1})"), "onClick"));
+    CHECK(contains(refusal(R"({"kind":"text","text":")" + std::string(kMostText + 1, 'a') + R"("})"), "text"));
+    const auto many = [](std::size_t n, const std::string& one) {
+        std::string out = R"({"kind":"box","children":[)";
+        for (std::size_t i = 0; i < n; ++i) out += (i ? "," : "") + one;
+        return out + "]}";
+    };
+    CHECK(refusal(many(kMostNodes - 1, R"({"kind":"box"})")).empty());
+    CHECK(contains(refusal(many(kMostNodes, R"({"kind":"box"})")), "elements"));
+    CHECK(contains(refusal(many(20, R"({"kind":"text","text":")" + std::string(kMostText, 'a') + R"("})")), "text"));
+    std::string deep = R"({"kind":"box"})";
+    for (std::size_t i = 1; i < kMostDepth; ++i) deep = R"({"kind":"box","children":[)" + deep + "]}";
+    CHECK(refusal(deep).empty());
+    CHECK(contains(refusal(R"({"kind":"box","children":[)" + deep + "]}"), "deep"));
+}
