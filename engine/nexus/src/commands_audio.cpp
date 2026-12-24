@@ -155,8 +155,33 @@ public:
     Result<void> load(const Json& saved, std::vector<std::string>& warnings);
     std::string_view name() const override { return "audio"; }
 
+    // audio.play with `keep`: these go on through game.load_level.
+    void keep(std::uint64_t voice) { kept_.insert(voice); }
+    const audio::Voice* kept(std::string_view clip) const {
+        if (sounds_)
+            for (const audio::Voice& v : sounds_->voices())
+                if (kept_.contains(v.id) && v.sound.path == clip) return &v;
+        return nullptr;
+    }
+
+    // The run goes into another scene: the kept sounds go on from where they are, at the volume they had.
+    bool carry_over() {
+        if (!sounds_) return false;
+        audio::KeptSounds all = sounds_->kept();
+        std::erase_if(all.voices, [&](const audio::Voice& v) { return !kept_.contains(v.id); });
+        if (all.voices.empty()) return false;
+        all.sources.clear();
+        all.ran_out.clear();
+        sounds_->restore(std::move(all));
+        // The others stop now; the device and a recording go on with these.
+        if (output_) feed_.follow(*sounds_, scene::World{}, audio::Listener{}, *output_, 0);
+        return true;
+    }
+
     void reset() override {
         ease_ = {};
+        if (engine_.changing_level && carry_over()) return;
+        kept_.clear();
         if (const auto tap = tap_.lock()) tap->reset();
         sounds_.reset();
         if (output_) feed_.clear(*output_);
@@ -288,6 +313,7 @@ public:
 
 private:
     audio::Ease ease_;
+    std::set<std::uint64_t> kept_;  // voices
 
     // <project>/audio.json: {"master_volume": 1, "max_sounds": 64}.
     void read_settings() {
@@ -330,10 +356,12 @@ Json AudioSystem::save() const {
     Json::Array voices, sources, ran_out;
     for (const audio::Voice& v : kept.voices) {
         const audio::Sound& s = v.sound;
-        voices.push_back(Json(Json::Object{{"id", v.id}, {"entity", v.entity.value}, {"source", v.source},
+        Json one(Json::Object{{"id", v.id}, {"entity", v.entity.value}, {"source", v.source},
                                            {"position", Json(Json::Array{v.position.x, v.position.y, v.position.z})}, {"clip", s.path},
                                            {"volume", s.volume}, {"pitch", s.pitch}, {"min", s.min_distance}, {"max", s.max_distance},
-                                           {"loop", s.loop}, {"spatial", s.spatial}, {"while_paused", s.while_paused}, {"at", v.at}, {"fresh", v.fresh}, {"gone_on", v.gone_on}}));
+                                           {"loop", s.loop}, {"spatial", s.spatial}, {"while_paused", s.while_paused}, {"at", v.at}, {"fresh", v.fresh}, {"gone_on", v.gone_on}});
+        if (kept_.contains(v.id)) one.set("keep", true);
+        voices.push_back(std::move(one));
     }
     for (const auto& [id, s] : kept.sources) sources.push_back(Json(Json::Array{id.value, s.restart, s.clip, s.voice, s.problem}));
     for (const std::uint64_t id : kept.ran_out) ran_out.push_back(id);
@@ -393,6 +421,7 @@ Result<void> AudioSystem::load(const Json& saved, std::vector<std::string>& warn
         good = good && v.id > last && v.sound.pitch > 0 && v.sound.pitch <= 100;  // ascending, as they are looked up
         last = v.id;
         if (!good) break;
+        if (const Json* k = one.find("keep"); k && flag(*k)) kept_.insert(v.id);
         kept.voices.push_back(std::move(v));
     }
     for (const Json& one : list(at(saved, "sources"))) {
@@ -468,7 +497,15 @@ Result<Reply> play_sound(Call& call) {
         position = Vec3{static_cast<float>(*a[0].as_number()), static_cast<float>(*a[1].as_number()), static_cast<float>(*a[2].as_number())};
     }
     sound.spatial = static_cast<bool>(entity) || position;
+    const Json* keep = args.find("keep");
+    const bool kept = keep && *keep->as_bool();
+    if (kept && sound.spatial) return fail(ErrorCode::invalid_value, "a kept sound has no place: neither position nor entity", "keep");
     audio::Sounds& sounds = engine.audio->sounds();
+    if (const audio::Voice* v = kept ? engine.audio->kept(sound.path) : nullptr) {
+        Reply reply;
+        reply.result.set("voice", v->id).set("seconds", v->clip->seconds() / static_cast<double>(v->sound.pitch)).set("clip", sound.path);
+        return reply;
+    }
     if (sounds.voices().size() >= kMaxVoices) return fail(ErrorCode::limit_exceeded, "4096 sounds are under way; audio.stop ends them");
     const auto voice = sounds.play(sound, entity, position);
     if (!voice) {
@@ -476,6 +513,7 @@ Result<Reply> play_sound(Call& call) {
         errors.front().path = "clip";
         return fail(std::move(errors));
     }
+    if (kept) engine.audio->keep(*voice);
     Reply reply;
     const double seconds = sounds.voices().back().clip->seconds() / static_cast<double>(sound.pitch);
     const std::string clip = sound.path;
@@ -716,6 +754,7 @@ void register_audio_commands(Registry& registry) {
                   .kind = CommandKind::mutation,
                   .args = object({{"clip", string("Project path of a wav, mp3, flac or ogg file, or a built-in clip: asset:step, asset:hit, asset:door, asset:coin, asset:click, asset:whoosh, asset:explosion, asset:fire (for a loop)"), true}, {"variants", array(string(""), "Other clips of which one may be played instead, any as likely as `clip`", 0, 16)},
                                   {"position", three("World space, m")}, {"entity", string("ID or /path to follow")},
+                                  {"keep", boolean("Music: goes on through game.load_level. Asked for again while it plays, it is not started a second time: the voice that plays is returned. Only without a place")},
                                   {"volume", number("Default 1", 0, 4)}, {"pitch", number("Also the speed; default 1", 0.25, 4)}, {"loop", boolean("")},
                                   {"while_paused", boolean("Goes on while game.pause holds the game. Default: false, but true when a script that says always: true plays it")},
                                   {"min_distance", number("m; default 1", 0.01, 1e5)}, {"max_distance", number("m; default 50", 0.01, 1e5)}}),

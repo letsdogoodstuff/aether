@@ -34,6 +34,9 @@ aether call scene.save
 - More than one scene: a script calls `game.load_level("cave", { coins: 3 })`; when the tick is over the run goes on in
   `cave.scene`, whose scripts read `game.carried`. Saved games keep the scene. `sim.reset` goes back to the authored one;
   edits made meanwhile are of the authored scene and do not show in the level.
+  `game.restart` begins the game anew, in the first scene; "try this level again" is `game.load_level` with the same
+  path and value. Sounds stop at a change of level; music goes on if each level starts it with
+  `aether.call("audio.play", { clip, loop: true, keep: true })`.
 - A "Quit" button calls `aether.call("game.quit")`: the exported game ends. Under `aether run` only the run stops.
 - `capture` writes `.aether/captures/<name>.final.png`: open it and look. It shows the run while there is one
   (`"world":"authored"`: the scene). `"settings":{"mode":"radiance"}` adds bounced light and reflections.

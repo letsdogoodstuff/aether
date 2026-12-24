@@ -255,3 +255,56 @@ TEST_CASE("the built-in clips play by name, short and not too loud") {
     const Json unknown = call("audio.play", R"({"clip":"asset:bang"})");
     CHECK(str(unknown, "error.hint").find("asset:explosion") != std::string::npos);
 }
+
+TEST_CASE("music that is kept goes on into the next level, and the other sounds stop") {
+    TempDir dir;
+    clips(dir.path);
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("scene.save", R"({"path":"two.scene"})"));
+    REQUIRE_OK(call("scene.save", R"({"path":"main.scene"})"));
+    const auto voices = [&] {
+        std::vector<std::pair<double, std::string>> out;
+        for (const Json& one : *at(call("audio.state"), "result.voices").as_array()) out.emplace_back(num(one, "voice"), str(one, "clip"));
+        std::ranges::sort(out);
+        return out;
+    };
+    const char* music = R"({"clip":"sounds/torch.wav","loop":true,"keep":true})";
+    const auto run = [&] {
+        REQUIRE_OK(call("sim.reset"));
+        REQUIRE_OK(call("sim.step", R"({"ticks":1})"));
+        REQUIRE_OK(call("audio.volume", R"({"volume":0.25})"));
+        const Json song = call("audio.play", music);
+        REQUIRE_OK(song);
+        REQUIRE_OK(call("audio.play", R"({"clip":"sounds/step.wav","loop":true})"));
+        REQUIRE_OK(call("sim.step", R"({"ticks":20})"));
+        CHECK(voices().size() == 2);
+        REQUIRE_OK(call("game.load_level", R"({"path":"two"})"));
+        // The level names its music as the first one did: it is the voice that plays already.
+        const Json again = call("audio.play", music);
+        REQUIRE_OK(again);
+        CHECK(num(again, "result.voice") == num(song, "result.voice"));
+        REQUIRE_OK(call("sim.step", R"({"ticks":20})"));
+        REQUIRE(voices().size() == 1);
+        CHECK(voices()[0] == std::pair{num(song, "result.voice"), std::string("sounds/torch.wav")});
+        CHECK(num(call("audio.state"), "result.master_volume") == 0.25);
+        return str(call("sim.hash"), "result.all");
+    };
+    const std::string first = run();
+    CHECK(run() == first);
+
+    // A saved game keeps that it is kept.
+    REQUIRE_OK(call("game.save", R"({"slot":"song"})"));
+    REQUIRE_OK(call("sim.reset"));
+    REQUIRE_OK(call("sim.step", R"({"ticks":1})"));
+    CHECK(voices().empty());
+    REQUIRE_OK(call("game.load", R"({"slot":"song"})"));
+    CHECK(str(call("sim.hash"), "result.all") == first);
+    REQUIRE_OK(call("game.load_level", R"({"path":"main"})"));
+    CHECK(voices().size() == 1);
+
+    // A run that starts again is silent, and a sound with a place cannot be kept.
+    REQUIRE_OK(call("game.restart"));
+    CHECK(voices().empty());
+    CHECK_FALSE(ok(call("audio.play", R"({"clip":"sounds/torch.wav","keep":true,"position":[0,0,0]})")));
+}

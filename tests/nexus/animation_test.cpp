@@ -199,3 +199,24 @@ TEST_CASE("events of a clip after a load: what was passed stays passed, what was
         CHECK(whole == "start mid end start mid ");
     }
 }
+
+TEST_CASE("a model that both levels use is not read again, and plays in the second") {
+    TempDir dir;
+    std::ofstream(dir.path / "figure.glb", std::ios::binary) << test::figure_glb();
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("assets.import", R"({"path":"figure.glb"})"));
+    settle(call);
+    REQUIRE_OK(call("assets.instantiate", R"({"asset":"figure.glb","name":"one"})"));
+    REQUIRE_OK(call("entity.set", R"({"entity":"/one","set":{"Animator":{"clip":"figure.glb#animation/Lean","loop":false}}})"));
+    REQUIRE_OK(call("scene.save", R"({"path":"two.scene"})"));
+    REQUIRE_OK(call("scene.save", R"({"path":"main.scene"})"));
+    REQUIRE_OK(call("sim.play"));
+    engine.advance(std::chrono::steady_clock::now());
+    REQUIRE_OK(call("game.load_level", R"({"path":"two"})"));
+    // Nothing was asked of the importer, so the simulation is not held.
+    CHECK_FALSE(engine.assets_loading());
+    REQUIRE_OK(call("sim.pause"));
+    REQUIRE_OK(call("sim.step", R"({"ticks":30})"));
+    CHECK(num(call("sim.animation", R"({"entity":"/one"})"), "result.playing.0.seconds") > 0.4);
+}

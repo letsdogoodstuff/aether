@@ -321,7 +321,8 @@ void register_sim_commands(Registry& registry) {
                   .permission = "sim.control", .handler = &step});
     control("game.restart",
             "The run goes back to its first tick, playing or paused as it was: the running world as authored now, the same random numbers. "
-            "From a script it happens when the tick is over. The record of inputs (sim.recording) begins anew.",
+            "From a script it happens when the tick is over. The record of inputs (sim.recording) begins anew. It begins the game anew, "
+            "in the first scene: to try a level again, game.load_level with the same path and value.",
             object({}), &restart, true);
     control("sim.reset", "Discard the running world. The authored world is untouched.", object({}), &reset);
     registry.add({.name = "game.quit", .game = true,

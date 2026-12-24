@@ -104,10 +104,12 @@ record begins anew; a key still held is not "pressed" again.
 `game.load_level {path, carried?}` (tools and scripts) puts the run into another scene of the project. From a script it
 happens at the end of the tick, in the one place where `game.load` and `game.restart` happen; the one asked for last wins.
 The run then is a fork of that scene: the clock, the input and its record go on, everything else begins as in a new run.
-`sim.keep` is refused there and edits of the authored scene are not forwarded. Saved games and recovery hold the scene's
-path and the carried value (up to 64 KB of JSON); a save without them is of the authored scene. The simulation stands
+`sim.keep` is refused there and edits of the authored scene are not forwarded. Saved games hold the scene's path and the
+carried value (up to 64 KB of JSON); a save without them is of the authored scene. Recovery keeps the authored scene
+alone, never a run, in a level or not. The simulation stands
 still until the scene's assets are there (60 s at most), and a playing window keeps its last picture meanwhile. Stepped or
-paused, the call waits instead. `sim.reset` and `game.restart` return to the authored scene.
+paused, the call waits instead. `sim.reset` and `game.restart` return to the authored scene. `audio.play {keep: true}` (only without a place) goes on through a change of level
+and is not started a second time while it plays; all other sounds stop.
 
 `sim.step` takes `actions` (held for its ticks, as in `sim.input`) and returns `log`, the first 50 lines those ticks
 logged, `log_left_out`, and `broke`, the scripts switched off in them. A script that does not run (no file, a type error, a

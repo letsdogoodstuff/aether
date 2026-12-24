@@ -1261,6 +1261,45 @@ TEST_CASE("game.load_level goes on in another scene, and saves, hashes and repla
     CHECK(str(p.call("game.carried"), "result.level") == "");
 }
 
+// Recovery keeps the authored scene, never a run: what a killed engine has of a level is in the saved games.
+TEST_CASE("an engine killed inside a level has its authored edits, and the level from a saved game") {
+    Project p;
+    p.create(R"({"path":"/there"})");
+    REQUIRE_OK(p.call("scene.save", R"({"path":"two.scene"})"));
+    REQUIRE_OK(p.call("scene.new", R"({"discard":true})"));
+    REQUIRE_OK(p.call("scene.save", R"({"path":"main.scene","overwrite":true})"));
+    const auto running_has = [](const Caller& call, const char* name) {
+        return write_json(call("scene.query", R"({"world":"running"})")).find(name) != std::string::npos;
+    };
+    {
+        Engine dies{{.project = p.dir.path}};
+        const Caller call{dies};
+        dies.enable_recovery();
+        REQUIRE_OK(call("scene.load", R"({"path":"main.scene"})"));
+        REQUIRE_OK(call("sim.step", R"({"ticks":1})"));
+        REQUIRE_OK(call("game.load_level", R"({"path":"two","carried":{"coins":5}})"));
+        REQUIRE_OK(call("sim.step", R"({"ticks":1})"));
+        REQUIRE_OK(call("game.save", R"({"slot":"inside"})"));
+        REQUIRE_OK(call("entity.create", R"({"path":"/unsaved"})"));
+        auto now = std::chrono::steady_clock::now();
+        for (int i = 0; i < 500 && at(call("status"), "result.recovery.unsaved_changes_pending").as_bool().value_or(true); ++i) {
+            dies.advance(now += std::chrono::seconds(10));
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    Engine next{{.project = p.dir.path}};
+    const Caller call{next};
+    next.enable_recovery();
+    CHECK(write_json(call("scene.query")).find("unsaved") != std::string::npos);
+    CHECK(write_json(call("scene.query")).find("there") == std::string::npos);
+    CHECK(next.running() == nullptr);
+    REQUIRE_OK(call("sim.step", R"({"ticks":1})"));
+    REQUIRE_OK(call("game.load", R"({"slot":"inside"})"));
+    CHECK(running_has(call, "there"));
+    CHECK(str(call("game.carried"), "result.level") == "two.scene");
+    CHECK(num(call("game.carried"), "result.carried.coins") == 5);
+}
+
 TEST_CASE("a level's assets are there before its first tick") {
     namespace fs = std::filesystem;
     Project p;

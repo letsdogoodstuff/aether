@@ -732,7 +732,7 @@ interface Commands {
   "sim.animation": { args: { entity: string; }; result: { playing: ({ clip: string; seconds: number; length: number; ended: boolean; loop: boolean; speed: number; weight: number; })[]; } };
   /** Whether the way from one place to another is free in the running world, and if not, what blocks it: a sphere is swept, so that a slit narrower than it lets nothing through. An end given as an entity is its position, and its bodies (and what hangs under it) are not met. Sensors are passed through. */
   "sim.sees": { args: { from: any; to: any; radius?: number; eye_height?: number; ignore?: any; layers?: string; }; result: { sees: boolean; entity?: string; entity_path?: string; point?: Vec3; normal?: Vec3; distance?: number; } };
-  /** The run goes back to its first tick, playing or paused as it was: the running world as authored now, the same random numbers. From a script it happens when the tick is over. The record of inputs (sim.recording) begins anew. */
+  /** The run goes back to its first tick, playing or paused as it was: the running world as authored now, the same random numbers. From a script it happens when the tick is over. The record of inputs (sim.recording) begins anew. It begins the game anew, in the first scene: to try a level again, game.load_level with the same path and value. */
   "game.restart": { args: { }; result: { state: string; tick: number; } };
   /** End the game, as the Quit button of a menu does. In an exported game the window closes and the program ends, after what the tick has begun (a game.save of the same tick is written). Under `aether run` the run stops and the engine goes on. */
   "game.quit": { args: { }; result: { state: string; tick: number; note: string; } };
@@ -759,7 +759,7 @@ interface Commands {
   /** What game.load_level brought along, and the scene the run is in. */
   "game.carried": { args: { }; result: { carried: any; level: string; } };
   /** Play a clip once (or looped) in the running world, from the next tick: at a position, following an entity, or without a place, then the same in both ears. Of the sounds played so (not those of an AudioSource) at most audio.json's max_sounds (64) are kept: the quietest goes first. */
-  "audio.play": { args: { clip: string; variants?: string[]; position?: Vec3; entity?: string; volume?: number; pitch?: number; loop?: boolean; while_paused?: boolean; min_distance?: number; max_distance?: number; }; result: { voice: number; seconds: number; clip: string; } };
+  "audio.play": { args: { clip: string; variants?: string[]; position?: Vec3; entity?: string; keep?: boolean; volume?: number; pitch?: number; loop?: boolean; while_paused?: boolean; min_distance?: number; max_distance?: number; }; result: { voice: number; seconds: number; clip: string; } };
   /** Stop one voice, those of an entity, or with neither all. An AudioSource stays silent until its restart or clip changes. */
   "audio.stop": { args: { voice?: number; entity?: string; }; result: { stopped: number; } };
   /** How loud everything is in this run: what a volume slider sets. A run that starts again has audio.json's master_volume. */
