@@ -214,27 +214,18 @@ public bool traces(Refl r, uint2 pixel, float roughness)
     return all(in == q);
 }
 
-uint scramble(uint v, uint seed)  // Owen's, of a bit-reversed value, as in gi_math
-{
-    v ^= v * 0x3d20adea;
-    v += seed;
-    v *= (seed >> 16) | 1;
-    v ^= v * 0x05526c56;
-    v ^= v * 0x53a22864;
-    return v;
-}
 // The same points as sobol() of gi_math, without its loop over 32 bits: bit k of the second dimension is the parity of all bits of
 // the index whose place contains the bits of k.
 public float2 points(uint index, uint seed)
 {
-    uint x = scramble(reversebits(index), hash(seed)), w = reversebits(x);
+    uint x = owen_scramble(reversebits(index), hash(seed)), w = reversebits(x);
     w ^= w >> 16;
     w ^= (w >> 8) & 0x00FF00FF;
     w ^= (w >> 4) & 0x0F0F0F0F;
     w ^= (w >> 2) & 0x33333333;
     w ^= (w >> 1) & 0x55555555;
     // reversebits(y) is w, and the scramble wants its argument reversed.
-    return float2(to_unit(reversebits(scramble(reversebits(x), hash(seed + 1)))), to_unit(reversebits(scramble(w, hash(seed + 2)))));
+    return float2(to_unit(reversebits(owen_scramble(reversebits(x), hash(seed + 1)))), to_unit(reversebits(owen_scramble(w, hash(seed + 2)))));
 }
 
 // Scale and bias of f0 for the directional albedo of single scattering, the integral of `lobe`.
