@@ -226,7 +226,8 @@ public RtEmissiveSample rt_sample_emissive(RtScene scene, float3 p, float4 u)
         radiance = rt_material(scene, rt_surface(scene, hit, o.sample.direction)).emissive;
     }
     o.sample.density = m.emissive.w / scene.emissive_power * d2 / cosine;
-    o.sample.light = radiance / o.sample.density;
+    // A ray that meets the triangle by chance is stopped by a part of it only, see alpha_threshold. This light must be that part too.
+    o.sample.light = radiance * rt_coverage(g, m, e.primitive, b) / o.sample.density;
     return o;
 }
 // The density with which rt_sample_emissive chooses the direction of a hit at distance t.

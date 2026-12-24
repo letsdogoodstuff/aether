@@ -110,6 +110,43 @@ TEST_CASE("rect lights and emissive triangles") {
     many.check("scaled instance among others", expected, kAll, 1024);
 }
 
+TEST_CASE("a glowing surface that lets light through lights as much as it shows") {
+    const std::vector<D3> corners{{-0.6, 1, -0.3}, {0.4, 1, -0.3}, {0.4, 1, 0.5}, {-0.6, 1, 0.5}}, left{{-0.6, 1, -0.3}, {-0.1, 1, -0.3}, {-0.1, 1, 0.5}, {-0.6, 1, 0.5}};
+    const Mesh sheet = quad({-0.1f, 1, 0.1f}, {0.5f, 0, 0}, {0, 0, -0.4f});
+    const RtMaterial glow{.base_color = {0, 0, 0}, .emissive = {700, 700, 700}, .specular = 0};
+    // The left half is there, the right half is clear.
+    std::vector<std::uint8_t> texels;
+    constexpr std::uint32_t size = 64;
+    for (std::uint32_t i = 0; i < size * size; ++i) texels.insert(texels.end(), {0, 0, 0, static_cast<std::uint8_t>(i % size < size / 2 ? 255 : 0)});
+    const auto add_texture = [&](Plane& p) { p.data.textures.push_back({.id = 900, .version = 1, .mips = {{size, size, std::as_bytes(std::span(texels))}}, .address = rhi::AddressMode::clamp}); };
+
+    Plane half;
+    RtMaterial m = glow;
+    m.opacity = 0.5f;
+    half.data.add(sheet, m);
+    half.check("opacity 0.5", [&](D3 p) { return 350 * polygon(p, corners); }, kAll, 1024);
+
+    Plane blended;
+    add_texture(blended);
+    m.opacity = 0.9999f, m.base_color_texture = 900;
+    blended.data.add(sheet, m);
+    blended.check("half of it clear, by texture", [&](D3 p) { return 700 * 0.9999 * polygon(p, left); }, kAll, 1024);
+
+    Plane cut;
+    add_texture(cut);
+    m.opacity = 1, m.alpha_cutoff = 0.5f;
+    cut.data.add(sheet, m);
+    cut.check("half of it cut out", [&](D3 p) { return 700 * polygon(p, left); }, kAll, 1024);
+
+    // Beside an opaque one: each must be chosen, and weighed, by what it sends out.
+    Plane both;
+    m = glow, m.opacity = 0.1f;
+    both.data.add(sheet, m);
+    both.data.add(quad({0.7f, 0.8f, -0.4f}, {0.2f, 0, 0}, {0, 0, -0.2f}), glow);
+    const std::vector<D3> other{{0.5, 0.8, -0.6}, {0.9, 0.8, -0.6}, {0.9, 0.8, -0.2}, {0.5, 0.8, -0.2}};
+    both.check("opacity 0.1 beside an opaque one", [&](D3 p) { return 70 * polygon(p, corners) + 700 * polygon(p, other); }, kAll, 2048);
+}
+
 TEST_CASE("sun and sky") {
     const float elevation = 0.9f;
     const Vec3 down{-std::cos(elevation), -std::sin(elevation), 0};

@@ -75,7 +75,7 @@ struct RtMaterial {
     std::uint64_t id = 0;
     Vec3 base_color{0.8f, 0.8f, 0.8f};
     float opacity = 1;       // below 1 without a cutoff, that share of the rays is stopped
-    Vec3 emissive{};         // nits, from both sides
+    Vec3 emissive{};         // nits, from both sides, of what is there: at opacity 0.5 half of it is seen and lights others
     // false: seen, also in reflections, but it lights nothing. It stands for a light of its own, the lamp inside: if the instance
     // casts no shadow either, analytic lights shine through it, and no other light does (kRtMaskSolid).
     bool emissive_lights = true;
@@ -157,8 +157,8 @@ struct RtChange {
     std::uint64_t id = 0;      // the caller's
     Vec3 min{}, max{};         // world space, covering before and after. A light: its range, or its position if endless
     // A light that changes is listed twice, with its bounds before and after; if it moved, they tell how far.
-    // strength: |new - old| / the larger one, of a light's colour times intensity or of a material's emission. 1 if the light is
-    // new, removed, or of another type, shape or range, and for instances that got other materials.
+    // strength: |new - old| / the larger one, of a light's colour times intensity or of a material's emission times opacity.
+    // 1 if the light is new, removed, or of another type, shape or range, and for instances that got other materials.
     float strength = 1;
     float turned = 0;          // the angle between its directions before and after, in radians
 };

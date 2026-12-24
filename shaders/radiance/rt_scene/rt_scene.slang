@@ -33,7 +33,7 @@ public struct RtGeometry  // one per instance and geometry
 public struct RtMaterial
 {
     public float4 base_color;  // w: opacity
-    public float4 emissive;    // nits. w: mean luminance
+    public float4 emissive;    // nits. w: mean luminance of what it sends out, so times the opacity
     public float roughness, metallic, specular, alpha_cutoff;
     public float4 uv_u;        // rows of the uv transform. w: half the log2 of the texel count of the base color texture
     public float4 uv_v;        // w: the same for the surface texture
@@ -303,6 +303,13 @@ float alpha_opacity(RtGeometry g, RtMaterial m, uint primitive, float2 barycentr
         opacity *= t.SampleLevel(sampler, uv, 0).a;
     }
     return opacity;
+}
+// The share of the rays that this point stops, on average. Of its own light it sends out the same share.
+public float rt_coverage(RtGeometry g, RtMaterial m, uint primitive, float2 barycentrics)
+{
+    if ((m.flags & 8) != 0) return 1;
+    float opacity = alpha_opacity(g, m, primitive, barycentrics);
+    return m.alpha_cutoff >= 0 ? float(opacity >= m.alpha_cutoff) : saturate(opacity);
 }
 // The low bits of the hit point are as good as random between rays that differ at all.
 [ForceInline]

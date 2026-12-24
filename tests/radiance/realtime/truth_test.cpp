@@ -49,18 +49,18 @@ std::vector<double> sent_on(Stage& s, const lab::Image& ours) {
 struct Light {
     std::vector<double> ours, exact;
 };
-Light light_and_truth(Stage& s, std::uint32_t samples) {
+Light light_and_truth(Stage& s, std::uint32_t samples, ReferenceSettings::Sampling sampling = ReferenceSettings::Sampling::combined) {
     s.frames(250);
     const lab::Image ours = ok(s.runner.read("result"));
     Light light{.ours = sent_on(s, ours), .exact = {}};
     ReferenceTracer tracer = make_tracer(s.scene);
-    const ReferenceImage truth = render(tracer, {.settings = {.width = ours.width, .height = ours.height}, .camera = {.transform = s.eye.camera_to_world, .fov_y = 1.2f}, .samples = samples});
+    const ReferenceImage truth = render(tracer, {.settings = {.width = ours.width, .height = ours.height, .sampling = sampling}, .camera = {.transform = s.eye.camera_to_world, .fov_y = 1.2f}, .samples = samples});
     for (std::size_t i = 0; i < light.ours.size(); ++i)  // what lights send straight to the surface is not the GI's business
         light.exact.push_back(luminance(truth.direct_diffuse[i]) - luminance(truth.analytic_diffuse[i]) + luminance(truth.indirect_diffuse[i]));
     return light;
 }
-Regions compare(Stage& s, const std::string& name, std::uint32_t samples = 1024) {
-    const Light light = light_and_truth(s, samples);
+Regions compare(Stage& s, const std::string& name, std::uint32_t samples = 1024, ReferenceSettings::Sampling sampling = ReferenceSettings::Sampling::combined) {
+    const Light light = light_and_truth(s, samples, sampling);
     constexpr std::size_t kWidth = std::size_t{kAcross} * kTile;
     std::array<double, kAcross * kDown> a{}, b{};
     double all_a = 0, all_b = 0;
@@ -201,6 +201,18 @@ TEST_CASE("lights behind walls do not change the light of a room, and make it on
     // 0.19 %, 56 and 66 % more in two runs (2026-12-23). With cells that remember which lamps they do not see it was 17 to 20 %, see the backlog.
     WARN(flicker[1] < 1.3 * flicker[0]);
     CHECK(flicker[1] < 2 * flicker[0]);
+}
+
+TEST_CASE("a glowing surface that lets light through lights a room as much as it shows") {
+    // A flame is such a surface. The path tracer follows surfaces only here: it then needs no list of what glows.
+    for (const float half : {0.15f, 0.5f}) {
+        SceneData d = room_with_window();
+        RtMaterial glow = matte(0, 1500 / (half * half));
+        glow.opacity = 0.25f;
+        d.add(quad({-1.8f, 2.6f, 1.3f}, {half, 0, 0}, {0, 0, half}), glow);  // above the camera, out of its view
+        Stage s(std::move(d), {-2.6f, 1.5f, 2.1f}, {0.6f, 0.7f, -1});
+        CHECK(close(compare(s, std::format("a sheet of {} m, a quarter of it there", 2 * half), 4096, ReferenceSettings::Sampling::surfaces_only).whole, 1, 0.03));
+    }
 }
 
 TEST_CASE("the shadows of posts beside a small lamp stay dark") {

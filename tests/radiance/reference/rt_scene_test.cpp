@@ -664,4 +664,10 @@ TEST_CASE("a glow that lights nothing any more is a full change of light") {
     CHECK(strength() == 0);
     data.materials.back().emissive_lights = true;
     CHECK(strength() == 1);
+    data.materials.back().opacity = 0.8f;
+    update(scene, data);  // the mesh is built anew, since rays now test it
+    data.materials.back().opacity = 0.4f;
+    CHECK(strength() == doctest::Approx(0.5));  // half of what it sent out
+    data.materials.back().opacity = 0;
+    CHECK(strength() == 1);
 }

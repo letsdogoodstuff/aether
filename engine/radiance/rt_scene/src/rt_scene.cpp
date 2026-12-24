@@ -104,6 +104,11 @@ struct TextureEntry {
     bool changed = true;
 };
 
+// What a surface sends out, on average over its texture. One that lets a part of the light behind it through adds as much less of its own.
+Vec3 sent_out(const RtMaterial& m) {
+    return m.emissive * ((m.emissive_texture != 0 ? m.emissive_texture_mean : 1) * (m.alpha_cutoff < 0 ? std::clamp(m.opacity, 0.0f, 1.0f) : 1));
+}
+
 struct MaterialEntry {
     RtMaterial value;
     std::uint32_t slot = 0;
@@ -464,7 +469,7 @@ Result<void> RtScene::State::sync_materials(rhi::CommandList& c, const RtSceneIn
             }
         }
         const bool other_picture = m.emissive_texture != e.value.emissive_texture || m.emissive_texture_mean != e.value.emissive_texture_mean || texture_changed(m.emissive_texture);
-        e.strength = added ? 1 : relative_change(std::span<const RtMaterial>(&e.value, 1), std::span<const RtMaterial>(&m, 1), [](const RtMaterial& x) { return x.emissive_lights ? x.emissive : Vec3{}; });
+        e.strength = added ? 1 : relative_change(std::span<const RtMaterial>(&e.value, 1), std::span<const RtMaterial>(&m, 1), [](const RtMaterial& x) { return x.emissive_lights ? sent_out(x) : Vec3{}; });
         if (other_picture && (e.emits() || luminance(m.emissive) > 0)) e.strength = 1;
         e.value = m;
         // A texture's alpha is not looked at, so a textured cutout must say so through its cutoff.
@@ -476,7 +481,7 @@ Result<void> RtScene::State::sync_materials(rhi::CommandList& c, const RtSceneIn
         const RtMaterial& m = e.value;
         gpu::Material g;
         g.base_color = four(m.base_color, m.opacity);
-        g.emissive = four(m.emissive, luminance(m.emissive) * (m.emissive_texture != 0 ? m.emissive_texture_mean : 1));
+        g.emissive = four(m.emissive, luminance(sent_out(m)));
         g.roughness = m.roughness;
         g.metallic = m.metallic;
         g.specular = m.specular;
@@ -788,7 +793,7 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
                                      .material = m.slot, .first_emissive = kNone, .previous = r.geometries[g].previous};
                 if (m.emits() && g < r.corners.size() && !r.corners[g].empty()) {
                     record.first_emissive = static_cast<std::uint32_t>(emissive.size());
-                    const float mean = luminance(m.value.emissive) * (m.value.emissive_texture != 0 ? m.value.emissive_texture_mean : 1);
+                    const float mean = luminance(sent_out(m.value));
                     const Vec3 radiance = m.value.emissive * (m.value.emissive_texture != 0 ? m.value.emissive_texture_mean : 1);
                     for (std::uint32_t t = 0; t < r.geometries[g].index_count / 3; ++t) {
                         const Vec3 p0 = transform_point(e.transform, r.corners[g][t * 3]), e1 = transform_point(e.transform, r.corners[g][t * 3 + 1]) - p0,

@@ -219,6 +219,23 @@ TEST_CASE("a small glowing thing lights a pane as it lights what is opaque, also
     CHECK(relative(behind, right(3.5) * 0.4) < 0.25);
 }
 
+TEST_CASE("a glowing pane lights a floor and another pane as an opaque sheet does that sends out as much") {
+    const auto lit = [](double base, double opacity, double there) {
+        Stage s;
+        s.add({{"SkyLight", R"({"intensity":0})"}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0.9, 1.2, 0, 0.4, 1, 0.4)}, {"Material", pane(0, there, 1, std::format(R"(,"double_sided":true,"emissive_nits":{})", 5000 / there))}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 4, 1, 4)}, {"Material", pane(base, opacity, 1)}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, -2, 0, 40, 1, 40)}, {"Material", R"({"base_color":[0,0,0],"roughness":1})"}});
+        return static_cast<double>(middle(shown(s, look({0, 4, 3}, {0, 0, 0}, 10), {.mode = render::Mode::radiance, .frames = 64})).y);
+    };
+    for (const double opacity : {1.0, 0.5}) {
+        const double sheet = lit(1, opacity, 1) - lit(0, opacity, 1), glass = lit(1, opacity, 0.25) - lit(0, opacity, 0.25);
+        MESSAGE(std::string(opacity < 1 ? "a pane" : "the floor"), " gets ", sheet, " nits from an opaque sheet and ", glass, " from a pane of opacity 0.25 that glows four times as strongly");
+        CHECK(sheet > 10);
+        CHECK(relative(glass, sheet) < 0.05);
+    }
+}
+
 TEST_CASE("the sun's highlight on a tiny ball of glass is that on an opaque one") {
     // Without `turns` few samples hit it (shaders/brdf.slang), so that it comes and goes from frame to frame.
     const auto seen = [](double opacity) {

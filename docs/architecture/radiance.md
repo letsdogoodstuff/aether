@@ -205,6 +205,9 @@ which are not fixed:
   stirred again after more than two rests is known for its pauses: from then on only a change of more than half its strength, or of more
   than twice its usual one and a fifth, is a switch, until it has been quiet for 10 s. The price: a lamp that is dimmed by less than half
   for the third time within 10 s is followed by the long average alone.
+  This holds for lamps (measured with seven in The Sunken Vault). A glowing mesh whose material is edited does not profit from it yet: the
+  engine gives every edited material a new number, and `RtFrame` then reports a change by all of its light, however small it was, and
+  even if only the colour changed. So a flame that wavers by its material still counts as switched after each pause.
 - **How calm is measured** (since 2026-12-23). Of every block of 16x16 pixels of a picture of 1280x720 that receives light, that is more
   than 1/1000 of the brightest block's: standard deviation over 200 frames without a change, divided by the mean; then the mean over
   these blocks. Bounced light only. The goal is 2 %, from the table and at eye level. Before, every block with any light at all counted,
@@ -217,6 +220,8 @@ which are not fixed:
 
 - **Materials** must provide a constant-cost hit material: base color, emissive, roughness, metallic and opacity, from
   textures or constants. Any material graph is baked to these for ray hits. Baking reports the approximation error.
+  A surface that glows and lets light through lights others by what is there of it: its emission times its opacity, or times its
+  texture's alpha, or only where it is not cut out. So a flame's picture lights a room as strongly as it is seen.
 - **Assets** track unique ray-tracing triangles and overlap, and warn when limits are exceeded. Unique geometry halved
   the diffuse ray rate in the probe test. Ray proxies may be simplified, and are compared with the raster mesh.
 - **RHI** exposes one portable operation: an opaque inline ray in compute. Alpha testing, reordering and micromaps are
