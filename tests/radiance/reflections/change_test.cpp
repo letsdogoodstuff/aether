@@ -1,6 +1,8 @@
 // Reflections while things change, judged by single frames.
 #include "stage.h"
 
+#include <algorithm>
+
 using namespace test;
 namespace {
 
@@ -52,6 +54,49 @@ TEST_CASE("the reflection of something that went away goes away") {
         MESSAGE("roughness ", roughness, ": seen by ", seen.size(), " pixels; half gone after ", half, " frames, 90% after ", tenth);
         CHECK(tenth > 0);
         CHECK(tenth <= (roughness == 0 ? 10 : 40));
+    }
+}
+
+// Rough surfaces that are no metals have a pass of their own, which averages over more frames and must notice that the light changed.
+TEST_CASE("a rough floor that is no metal follows a lamp at once") {
+    const auto lamp_over = [](float roughness, float candela) {
+        SceneData d;
+        d.add(box({-2, 0, -2}, {2, 2.6f, 2}, true), matte(0.5f));
+        d.add(quad({0, 0.05f, -0.2f}, {1.5f, 0, 0}, {0, 0, -0.9f}), {.base_color = {0.3f, 0.3f, 0.3f}, .roughness = roughness, .specular = 1});
+        d.light({.type = RtLightType::point, .position = {0.6f, 1.9f, -0.5f}, .intensity = candela, .radius = 0.05f});
+        return d;
+    };
+    const auto middle = [](const Stage& s) {  // what arrives at the middle of the floor
+        const Stage::Pixels image = s.result(false);
+        double sum = 0, count = 0;
+        for (std::uint32_t y = s.height * 45 / 100; y < s.height * 3 / 4; ++y)
+            for (std::uint32_t x = s.width * 35 / 100; x < s.width * 65 / 100; ++x) sum += luminance(image[std::size_t{y} * s.width + x]), count += 1;
+        return sum / count;
+    };
+    constexpr float kLamp = 500;
+    for (const float roughness : {0.5f, 1.0f}) {
+        Stage s(lamp_over(roughness, kLamp), {0, 1.5f, 1.8f}, {0, 0.3f, -0.5f});
+        s.frames(100);
+        const double lit = middle(s);
+        REQUIRE(lit > 0);
+        const auto frames_to = [&](float candela) {  // until a tenth of the change is left
+            s.data.lights[0].intensity = candela;
+            for (int frame = 1; frame <= 60; ++frame) {
+                s.frames(1);
+                if (std::fabs(middle(s) - (candela > 0 ? lit : 0)) < 0.1 * lit) return frame;
+            }
+            return 61;
+        };
+        const int off = frames_to(0);
+        s.frames(14 - std::min(off, 14));
+        const int again = frames_to(kLamp);  // while the averages are still short
+        s.data.lights[0].intensity = 0;
+        s.frames(100);
+        const int on = frames_to(kLamp);
+        MESSAGE("roughness ", roughness, ": 90% after ", off, " frames when it goes off, ", again, " when it comes back 14 frames later, ", on, " after a long time in the dark");
+        CHECK(off <= 8);
+        CHECK(again <= 8);
+        CHECK(on <= 8);
     }
 }
 

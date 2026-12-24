@@ -55,7 +55,9 @@ public struct Refl
     public RWStructuredBuffer<uint2> blurred;   // per screen probe a map, half4: radiance, 1 / distance
     public RWStructuredBuffer<uint> kernel;     // per texel of a blurred map kTaps texels of the probe's map, | weight (half) << 16
     public RWStructuredBuffer<Onward> onward;   // rays that smooth surfaces send on
-    public RWStructuredBuffer<uint> tiles;      // of 8x8 pixels, x | y << 16: those of kCountRayTiles, then those of kCountRoughTiles
+    public RWStructuredBuffer<uint> tiles;      // of 8x8 pixels, x | y << 16: those of kCountRayTiles, of kCountRoughTiles and of kCountSoftTiles, `tile_count` places each
+    public RWStructuredBuffer<uint> kinds;      // of each tile, kTile*
+    public RWStructuredBuffer<uint> old_kinds;  // of the previous frame
 
     public Texture2D<float4> traced;            // per ray: radiance, distance to the hit; negative: some of its light is not known yet
     public RWTexture2D<float4> traced_out;
@@ -67,6 +69,8 @@ public struct Refl
     public RWTexture2D<float4> history_out;
     public Texture2D<float4> trend;             // short average of the luminance, deviation of single frames, distance to what is reflected, frames for which the average stays short
     public RWTexture2D<float4> trend_out;
+    public Texture2D<float4> soft;              // instead of history and trend in soft tiles, one for 2x2 pixels: radiance, frames in it
+    public RWTexture2D<float4> soft_out;
     public Texture2D<uint2> packed;             // depth, roughness and normal in one, to read neighbours; see Near
     public Texture2D<uint2> old_packed;         // of the previous frame
     public RWTexture2D<uint2> packed_out;
@@ -112,10 +116,17 @@ public static const uint kCountSecond = 8;     // rays after a second reflection
 public static const uint kCountShadow = 9;     // shadow rays
 public static const uint kCountDark = 10;      // hits whose cell had no light yet
 public static const uint kCountRayTiles = 12;    // 3 values: tiles with pixels that rays serve
-public static const uint kCountRoughTiles = 16;  // 3 values: tiles with pixels that probes serve alone, or that show the sky
+public static const uint kCountRoughTiles = 16;  // 3 values: tiles with other pixels, that probes serve alone or that show the sky
 public static const uint kCountOnward = 20;      // rays to go on with
 public static const uint kCountOnwardArgs = 24;  // 3 values: groups of 64 of them
-public static const uint kCounters = 28;
+public static const uint kCountSoftTiles = 28;   // 3 values: half as many groups as there are soft tiles; then the number of those tiles
+public static const uint kCounters = 32;
+
+// What a tile holds. Soft: only surfaces that are no metals and too rough for rays, and perhaps sky. They reflect little and evenly.
+public static const uint kTileMixed = 0, kTileSoft = 1, kTileSky = 2;
+uint kind_place(Refl r, uint2 pixel) { return pixel.y / 8 * ((r.size.x + 7) / 8) + pixel.x / 8; }
+public bool is_soft(Refl r, uint2 pixel) { return r.kinds[kind_place(r, pixel)] == kTileSoft; }
+public bool was_soft(Refl r, uint2 pixel) { return r.old_kinds[kind_place(r, pixel)] == kTileSoft; }
 
 // What Refl.packed holds of a pixel.
 public struct Near
@@ -298,21 +309,21 @@ float4 look_up(Refl r, uint probe, float3 direction)  // radiance, 1 / distance
     uint2 t = min(uint2(oct_encode(direction) * kMapSide), kMapSide - 1);
     return unpack_half4(r.blurred[probe * kMapTexels + t.y * kMapSide + t.x]);
 }
-public Gathered gather_probes(Refl r, uint2 pixel, Pixel p)
+// `number` counts the sets of `count` directions drawn from the sequence that `seed` names. `at` in 0 to 1 decides on the first probes,
+// and if `even`, also on the others.
+public Gathered gather_probes(Refl r, uint2 pixel, Pixel p, uint count, uint number, uint seed, float2 at, bool even)
 {
     Gathered o = {};
-    uint seed = hash(pixel.x, pixel.y), probe = kNoProbe;
+    uint probe = kNoProbe;
     float3 t, b;
     basis(p.normal, t, b);
     float3 v = normalize(float3(dot(p.view, t), dot(p.view, b), max(dot(p.view, p.normal), 1e-3)));
     float alpha2 = p.alpha * p.alpha, g1 = smith_g1(v.z, alpha2), weight = 0, weight2 = 0, square = 0;
-    // Most of what a rough metal shows is its reflection, other rough surfaces reflect little: noise would be seen on metals.
-    const uint count = p.f0 > 0.1 ? r.probe_samples * 3 : r.probe_samples;
     for (uint i = 0; i < count; ++i)
     {
-        if ((i & 1) == 0) probe = gi_probe_near(r.gi, pixel, p.position, p.normal, p.along, to_unit(hash(seed, r.frame, 6 + i)));
+        if ((i & 1) == 0) probe = gi_probe_near(r.gi, pixel, p.position, p.normal, p.along, i < 4 ? at[i >> 1] : even ? frac(at[i >> 1 & 1] + 0.53125) : to_unit(hash(seed, r.frame, 6 + i)));
         if (probe == kNoProbe) continue;
-        float3 h = sample_visible_normal(v, p.alpha, points(r.frame * count + i, hash(seed, 7))), l = reflect(-v, h);
+        float3 h = sample_visible_normal(v, p.alpha, points(number * count + i, hash(seed, 7))), l = reflect(-v, h);
         if (l.z <= 1e-4) continue;
         float4 light = look_up(r, probe, t * l.x + b * l.y + p.normal * l.z);
         if (light.w < 0) continue;  // the probe did not look there
@@ -332,6 +343,12 @@ public Gathered gather_probes(Refl r, uint2 pixel, Pixel p)
     float y = luminance(o.light);
     o.variance = max(square / weight - y * y, 0) * weight2 / (weight * weight);
     return o;
+}
+public Gathered gather_probes(Refl r, uint2 pixel, Pixel p)  // every pixel for itself
+{
+    // Most of what a rough metal shows is its reflection, other rough surfaces reflect little: noise would be seen on metals.
+    uint seed = hash(pixel.x, pixel.y), count = p.f0 > 0.1 ? r.probe_samples * 3 : r.probe_samples;
+    return gather_probes(r, pixel, p, count, r.frame, seed, float2(to_unit(hash(seed, r.frame, 6)), to_unit(hash(seed, r.frame, 8))), false);
 }
 
 // The trend beside the long average: a short one that notices lasting changes, as in the diffuse light, and how much single frames

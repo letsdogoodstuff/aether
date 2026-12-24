@@ -33,7 +33,7 @@ void filter(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
             int2 q = int2(pixel) + int2(round(float2(cos(angle), sin(angle)) * reach));
             if (any(q < 0) || any(q >= int2(refl.size))) continue;
             Near n = Near(refl.packed[q]);
-            if (n.along <= 0 || (sharp && (refl.traced_ray[q].y >> 16 & kRayRough) == 0)) continue;
+            if (n.along <= 0 || (sharp && (refl.traced_ray[q].y >> 16 & kRayRough) == 0) || (n.roughness >= kProbesOnly && is_soft(refl, q))) continue;
             float3 position = refl.view.eye.xyz + refl.view.across(float2(q) + 0.5 + refl.jitter, refl.size) * n.along;
             float off = abs(dot(position - p.position, p.normal)) / (0.005 * p.along);
             float4 v = refl.history[q];

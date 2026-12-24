@@ -24,8 +24,8 @@ struct Kernel {
     const char* entry;
     bool traces = false;
 };
-enum KernelId : std::size_t { tabulate, weigh, begin, classify, finish, trace, go_on, blur, rough, gather, filter, view, kernel_count };
-constexpr std::array<Kernel, kernel_count> kKernels{{{"refl_classify", "tabulate"}, {"refl_blur", "weigh"}, {"refl_classify", "begin"}, {"refl_classify", "classify"}, {"refl_classify", "finish"}, {"refl_trace", "trace", true}, {"refl_trace", "go_on", true}, {"refl_blur", "blur"}, {"refl_rough", "rough"},
+enum KernelId : std::size_t { tabulate, weigh, begin, classify, finish, trace, go_on, blur, soft, rough, gather, filter, view, kernel_count };
+constexpr std::array<Kernel, kernel_count> kKernels{{{"refl_classify", "tabulate"}, {"refl_blur", "weigh"}, {"refl_classify", "begin"}, {"refl_classify", "classify"}, {"refl_classify", "finish"}, {"refl_trace", "trace", true}, {"refl_trace", "go_on", true}, {"refl_blur", "blur"}, {"refl_soft", "soft"}, {"refl_rough", "rough"},
                                                      {"refl_gather", "gather"}, {"refl_filter", "filter"}, {"refl_view", "show"}}};
 
 }  // namespace
@@ -42,7 +42,7 @@ struct Reflections::State {
     ReflectionDesc desc;
     std::array<Pipeline, kernel_count> pipelines;
     rhi::Descriptor trace_table{}, onward_table{};
-    Buffer rays, counters, tiles, blurred, lobes, onward, stats;
+    Buffer rays, counters, tiles, kinds_a, kinds_b, blurred, lobes, onward, stats;
     std::uint32_t probes = 0;  // of the realtime GI, at most
     std::map<std::string, Texture> textures;
     rhi::Owned<rhi::SamplerHandle> linear;
@@ -105,7 +105,9 @@ Result<Reflections> Reflections::create(rhi::Device& device, const RtScene& scen
     s->block.tile_count = ((desc.width + 7) / 8) * ((desc.height + 7) / 8);
     for (const auto& [out, size, memory, label] : {std::tuple{&s->rays, std::uint64_t{s->block.max_rays} * 4, rhi::MemoryType::gpu, "reflection rays"},
                                                    {&s->counters, std::uint64_t{gpu_refl::kCounters} * 4, rhi::MemoryType::gpu, "reflection counters"},
-                                                   {&s->tiles, std::uint64_t{s->block.tile_count} * 8, rhi::MemoryType::gpu, "reflection tiles"},
+                                                   {&s->tiles, std::uint64_t{s->block.tile_count} * 12, rhi::MemoryType::gpu, "reflection tiles"},
+                                                   {&s->kinds_a, std::uint64_t{s->block.tile_count} * 4, rhi::MemoryType::gpu, "reflection tile kinds a"},
+                                                   {&s->kinds_b, std::uint64_t{s->block.tile_count} * 4, rhi::MemoryType::gpu, "reflection tile kinds b"},
                                                    {&s->blurred, std::uint64_t{s->probes} * gpu_refl::kMapTexels * 8, rhi::MemoryType::gpu, "reflection probes"},
                                                    {&s->lobes, std::uint64_t{gpu_refl::kMapTexels} * gpu_refl::kTaps * 4, rhi::MemoryType::gpu, "reflection lobes"},
                                                    {&s->onward, std::uint64_t{s->block.max_onward} * gpu_refl::kOnwardBytes, rhi::MemoryType::gpu, "reflection rays sent on"},
@@ -116,8 +118,10 @@ Result<Reflections> Reflections::create(rhi::Device& device, const RtScene& scen
     }
     using rhi::Format;
     for (const auto& [name, format] : {std::pair{"traced", Format::rgba16_float}, {"traced_ray", Format::rg32_uint}, {"traced_motion", Format::rg16_float}, {"history_a", Format::rgba16_float}, {"history_b", Format::rgba16_float}, {"trend_a", Format::rgba16_float},
-                                       {"trend_b", Format::rgba16_float}, {"packed_a", Format::rg32_uint}, {"packed_b", Format::rg32_uint}, {"result", Format::rgba16_float}}) {
-        auto t = device.create_texture({.format = format, .width = desc.width, .height = desc.height, .usage = rhi::TextureUsage::sampled | rhi::TextureUsage::storage,
+                                       {"trend_b", Format::rgba16_float}, {"packed_a", Format::rg32_uint}, {"packed_b", Format::rg32_uint}, {"result", Format::rgba16_float},
+                                       {"soft_a", Format::rgba16_float}, {"soft_b", Format::rgba16_float}}) {
+        const std::uint32_t across = std::string_view(name).starts_with("soft") ? 2 : 1;  // pixels per texel
+        auto t = device.create_texture({.format = format, .width = (desc.width + across - 1) / across, .height = (desc.height + across - 1) / across, .usage = rhi::TextureUsage::sampled | rhi::TextureUsage::storage,
                                         .category = rhi::MemoryCategory::radiance, .label = std::string("reflections ") + name});
         if (!t) return std::unexpected(t.error());
         s->textures.emplace(name, std::move(*t));
@@ -164,12 +168,14 @@ Result<void> Reflections::record(rhi::CommandList& c, const RtFrame& changed, co
         *out = *d;
     }
     g.rays = *s.device->buffer_descriptor(s.rays), g.counters = *s.device->buffer_descriptor(s.counters), g.tiles = *s.device->buffer_descriptor(s.tiles);
+    g.kinds = *s.device->buffer_descriptor(even ? s.kinds_a : s.kinds_b), g.old_kinds = *s.device->buffer_descriptor(even ? s.kinds_b : s.kinds_a);
     g.blurred = *s.device->buffer_descriptor(s.blurred), g.kernel = *s.device->buffer_descriptor(s.lobes), g.onward = *s.device->buffer_descriptor(s.onward);
     g.linear = *s.device->sampler_descriptor(s.linear);
     g.traced = s.read("traced"), g.traced_out = s.write("traced"), g.traced_ray = s.read("traced_ray"), g.traced_ray_out = s.write("traced_ray");
     g.traced_motion = s.read("traced_motion"), g.traced_motion_out = s.write("traced_motion");
     g.history = s.read(before("history")), g.history_out = s.write(now("history"));
     g.trend = s.read(before("trend")), g.trend_out = s.write(now("trend"));
+    g.soft = s.read(before("soft")), g.soft_out = s.write(now("soft"));
     g.packed = s.read(now("packed")), g.old_packed = s.read(before("packed")), g.packed_out = s.write(now("packed"));
     g.result = s.read("result"), g.result_out = s.write("result");
     g.view_out = g.result_out;  // replaced by show()
@@ -240,9 +246,12 @@ Result<void> Reflections::record(rhi::CommandList& c, const RtFrame& changed, co
         c.dispatch(s.probes);
         c.barrier(Use::compute_write, kShared);
     }
-    if (set.stages > 3) tiles("refl.rough", rough, gpu_refl::kRoughTileArgs, {history, trend, "result"});
+    if (set.stages > 3) {
+        tiles("refl.soft", soft, gpu_refl::kSoftTileArgs, {now("soft"), "result"});
+        tiles("refl.rough", rough, gpu_refl::kRoughTileArgs, {history, trend, "result"});
+    }
     if (set.stages > 4) tiles("refl.gather", gather, gpu_refl::kRayTileArgs, {history, trend});
-    g.history = s.read(history), g.trend = s.read(trend);
+    g.history = s.read(history), g.trend = s.read(trend), g.soft = s.read(now("soft"));
     if (set.stages > 5) tiles("refl.filter", filter, gpu_refl::kRayTileArgs, {"result"});
     return {};
 }

@@ -177,6 +177,7 @@ Past recall(float2 at, Pixel p, float expected)
         if (any(q < 0) || any(q >= int2(refl.size))) continue;
         Near old = Near(refl.old_packed[q]);
         if (old.along <= 0) continue;
+        if (old.roughness >= kProbesOnly && was_soft(refl, q)) continue;  // no history of this kind there
         float2 w2 = lerp(1 - f, f, float2(step));
         float w = w2.x * w2.y;
         if (w < 1e-4 || abs(old.along - expected) > 0.03 * expected / slant || dot(old.normal, p.normal) < 0.8 || abs(old.roughness - p.roughness) > 0.1) continue;

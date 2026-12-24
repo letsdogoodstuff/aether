@@ -7,7 +7,7 @@ import brdf;
 ParameterBlock<Refl> refl;
 groupshared uint gs_count;
 groupshared uint gs_first;
-groupshared uint gs_kinds;  // 1: some pixel wants rays, 2: some pixel does not
+groupshared uint gs_kinds;  // of its pixels, 1: served by rays, 2: rough metal, 4: sky, 8: other rough surfaces
 
 [shader("compute")][numthreads(1, 1, 1)]
 void begin()
@@ -17,6 +17,7 @@ void begin()
     refl.counters[kCountRayTiles + 1] = refl.counters[kCountRayTiles + 2] = 1;
     refl.counters[kCountRoughTiles + 1] = refl.counters[kCountRoughTiles + 2] = 1;
     refl.counters[kCountOnwardArgs + 1] = refl.counters[kCountOnwardArgs + 2] = 1;
+    refl.counters[kCountSoftTiles + 1] = refl.counters[kCountSoftTiles + 2] = 1;
 }
 
 [shader("compute")][numthreads(8, 8, 1)]
@@ -24,12 +25,13 @@ void classify(uint2 pixel : SV_DispatchThreadID, uint index : SV_GroupIndex, uin
 {
     if (index == 0) gs_count = gs_kinds = 0;
     GroupMemoryBarrierWithGroupSync();
-    float roughness = max(refl.surface[pixel].x, kMinRoughness);
+    float2 rm = refl.surface[pixel].xy;
+    float depth = refl.depth[pixel], roughness = max(rm.x, kMinRoughness);
     bool inside = all(pixel < refl.size);
-    if (inside) refl.packed_out[pixel] = refl.depth[pixel] > 0 ? pack_near(refl.view.distance(refl.depth[pixel]), roughness, refl.normal[pixel].x) : 0;
-    bool served = inside && refl.depth[pixel] > 0 && ray_share(refl, roughness) > 0, wanted = served && traces(refl, pixel, roughness);
+    if (inside) refl.packed_out[pixel] = depth > 0 ? pack_near(refl.view.distance(depth), roughness, refl.normal[pixel].x) : 0;
+    bool served = inside && depth > 0 && ray_share(refl, roughness) > 0, wanted = served && traces(refl, pixel, roughness);
     uint place = 0;
-    if (inside) InterlockedOr(gs_kinds, served ? 1 : 2);
+    if (inside) InterlockedOr(gs_kinds, served ? 1 : depth <= 0 ? 4 : rm.y > 0.05 ? 2 : 8);
     if (wanted) InterlockedAdd(gs_count, 1, place);
     GroupMemoryBarrierWithGroupSync();
     if (index == 0)
@@ -43,7 +45,15 @@ void classify(uint2 pixel : SV_DispatchThreadID, uint index : SV_GroupIndex, uin
             InterlockedAdd(refl.counters[kCountRayTiles], 1, at);
             refl.tiles[at] = tile.x | tile.y << 16;
         }
-        if ((gs_kinds & 2) != 0)
+        uint place_of_tile = tile.y * ((refl.size.x + 7) / 8) + tile.x, kind = gs_kinds == 4 ? kTileSky : (gs_kinds & 3) == 0 ? kTileSoft : kTileMixed;
+        bool cleared = kind == kTileSky && refl.reset == 0 && refl.old_kinds[place_of_tile] == kTileSky;  // still, from before
+        refl.kinds[place_of_tile] = kind;
+        if (kind == kTileSoft)
+        {
+            InterlockedAdd(refl.counters[kCountSoftTiles + 3], 1, at);
+            refl.tiles[refl.tile_count * 2 + at] = tile.x | tile.y << 16;
+        }
+        else if ((gs_kinds & ~1u) != 0 && !cleared)
         {
             InterlockedAdd(refl.counters[kCountRoughTiles], 1, at);
             refl.tiles[refl.tile_count + at] = tile.x | tile.y << 16;
@@ -74,4 +84,8 @@ void tabulate(uint2 id : SV_DispatchThreadID)
 }
 
 [shader("compute")][numthreads(1, 1, 1)]
-void finish() { refl.counters[kCountArgs] = (min(refl.counters[kCountRays], refl.max_rays) + 63) / 64; }
+void finish()
+{
+    refl.counters[kCountArgs] = (min(refl.counters[kCountRays], refl.max_rays) + 63) / 64;
+    refl.counters[kCountSoftTiles] = (refl.counters[kCountSoftTiles + 3] + 1) / 2;
+}

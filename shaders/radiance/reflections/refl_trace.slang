@@ -223,7 +223,9 @@ void finish(uint2 pixel, Path a, float usual)
 float usual_light(uint2 pixel)
 {
     int2 before = int2(float2(pixel) + 0.5 + refl.motion[pixel]);
-    return all(before >= 0) && all(before < int2(refl.size)) && refl.reset == 0 ? refl.trend[before].x : 0;
+    if (any(before < 0) || any(before >= int2(refl.size)) || refl.reset != 0) return 0;
+    // On the rim of something the pixel may have shown the rough surface next to it, whose light a soft tile keeps elsewhere.
+    return was_soft(refl, before) ? luminance(refl.soft[before / 2].rgb) : refl.trend[before].x;
 }
 
 // Light of emissive triangles that the lobe's rays find with less than this share of all finds is counted by the number of rays

@@ -130,6 +130,28 @@ in blocks (one start). `compare.py specks` counts them; its help has the calls.
 the other rays: c + sum of w * (L - c) / N. The floor at rest came to 5.0 %, but in motion the lamp's image in metal balls broke up
 into dots on that floor: 1281 +- 1 specks, 99.9th percentile 109 %. Two stricter guesses did not cure it (1248 and 1274).
 
+## Reflections: rough surfaces in quads (2026-12-23)
+
+Rough surfaces that are no metals reflect about 4 % of the light, and that evenly. `refl_classify` finds the tiles of 8x8 pixels that
+hold nothing else, besides sky: soft tiles. There `refl_soft` looks up the screen probes for one pixel of 2x2, by turns, and keeps one
+average over frames for the four (`soft`, a texel for 2x2 pixels, instead of `history` and `trend`). All other tiles go the usual way
+(`refl_rough`, or rays). When a tile changes its kind, each side takes over the other's average.
+
+GPU time of all reflection passes, release, M4, radiance, 1920x1080 internal and output, at rest, medians by turns:
+
+| scene | before | in quads |
+|---|---|---|
+| village at night (three pairs, on 75cc009; the CPU's memory traffic was over 8 GB/s at times) | 2.63 ms | 2.21 ms |
+
+Against the path tracer (village at night at rest, 2048 samples, linear light, 8x8 pixels, mean of six starts, measured on 62127a5):
+
+| relative error | before | in quads |
+|---|---|---|
+| all surfaces | 6.16 % | 6.03 % |
+| the 5 % of places where both differ most | 25.9 % | 24.6 % |
+
+`change_test.cpp` holds what may not get slower: 90 % of a lamp's light within 8 frames of its switch, also on rough floors.
+
 ## Reflections: known limits (2026-12-23)
 
 An independent review and its CPU models found these limits,
