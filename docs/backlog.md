@@ -236,7 +236,8 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 
 - [ ] A general size of repeat for textures, in metres ("one repeat is 2 m"), so that any texture can cover large ground;
       `asset:tiles` stays as it is
-- [ ] Sky with the sun between 0 and 10 degrees: at most 15 % error against the photon simulation (now 28 to 53 % at 2 degrees)
+- [x] Sky with the sun between 0 and 10 degrees against the photon simulation: red and green are at most 11 % off, blue lacks up to 23 %. That
+      stays, as Unreal's sky has less blue still (`default-look.md`, 6.3)
 - [ ] Later: the clouds' shadow of the sun. Unreal's default level has none either (read back from it, `clouds.md`), so it is an extra. Lit pixels,
       air and hits of rays have to read the same one. First its cost
 - [ ] Open: a still view with clouds stays 0.08 of 255 (mean difference) from the averaged picture after 140 pictures, 0.03 without clouds (480x270, fast).

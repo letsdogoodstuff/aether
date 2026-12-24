@@ -200,13 +200,24 @@ The zenith at 60 degrees was read again afterwards: 3166. The comparisons that f
   from the sun, the real one had 3,700 to 3,800 nits; a grey card (0.18) in the same sunlight has about 5,000.
 - **Hosek and Wilkie's model** has 10,100 and 12,100 nits 2 degrees up [computed with the authors' code, turbidity 2.5; HW], but BRU finds
   that it "overestimates the measured values, by a large factor".
-- **Sky to sun on level ground** [M]: 0.155 with the sun at 60 degrees. Photons through the same air give 0.154; the IES clear sky, an
-  average of measured ones, has 0.176. This page said 0.172 before: that was calculated (sky_reference.py), not read from the renderer.
+- **Sky to sun on level ground** [M]: 0.175 with the sun at 60 degrees. Photons through the same air give 0.173; the IES clear sky, an
+  average of measured ones, has 0.176. Over the darker ground that we had before, it was 0.155, and 0.154 by photons.
 - **Every order of scattering** [M]: tests/render/sky_photons.py follows photons through the same air. Before the correction we were
-  12 % off (root mean square) and lacked 13 to 35 % of the blue within 2 degrees of the horizon; now 6 %. sky_test.cpp fails without the correction.
+  15 % off (root mean square) and lacked 22 % of the blue up to 5 degrees above the horizon; [by sky_reference.py]; now 7 % and 9 %.
+  sky_test.cpp fails without the correction. Its photons were followed over today's ground (albedo 0.40) on 2026-12-24.
 - **Toward a low sun** [M]: that correction alone made the sky above a sun 2 degrees high 28 to 53 % too bright, because the narrow
   glow around the sun has to lose what is scattered forwards again. With that, 16 directions with the sun from 4 degrees below the
-  horizon to 5 above it are at most 12.5 % off. sky_test.cpp allows 15 %.
+  horizon to 5 above it are at most 14 % off in red and green, and 24 % in blue, which sky_test.cpp allows with little to spare.
+- **What blue is missing stays missing** (the lead's rule: the picture follows Unreal) [M, linear pictures without fog and clouds, per lux of the sun above
+  the air, 2026-12-24]. Our sky lies between the photons' and Unreal's in all 38 directions that were compared, so more blue would lead away from
+  Unreal. Photons were followed through Unreal's air (table in section 1), and our values brought to it with sky_reference.py. Less than the photons, in %:
+
+  | sun, directions, height | blue to green: Unreal | ours | luminance: Unreal | ours |
+  |---|---|---|---|---|
+  | 35 and 38 degrees, 13, 1 to 5 up | 15 | 6 | 15 | 5 |
+  | 35 and 38 degrees, 13, 8 up to the zenith | 15 | 5 | 12 | 6 |
+  | 3 degrees, 8, 1 to 5 up | 33 | 17 | 20 | 5 |
+  | 3 degrees, 4, 8 and 12 up | 19 | 7 | 16 | 6 |
 
 **What the display does to it** [M, default scene, fast, 1280 x 720, luminance on the screen before the correction]: the sky 5 degrees up is
 1.95 times as bright as at 20 degrees. The tone curve alone makes that 2.19, with local exposure and bloom it is 1.89.
