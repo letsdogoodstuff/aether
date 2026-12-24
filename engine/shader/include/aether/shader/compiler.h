@@ -25,8 +25,9 @@ struct Diagnostic {
     std::uint32_t column = 0;
     std::string message;
 };
-// A warning of the compiler that makes a metallib or DXIL of what Slang wrote, often about variables of Slang's own. Compiler
-// makes the program all the same and logs those of a shader once, in one line. In a build they are errors: aether_shaderc fails.
+// A warning of the compiler that makes a metallib of what Slang wrote, often about variables of Slang's own. Compiler makes the
+// program all the same and logs those of a shader once, in one line. In a build they are errors: aether_shaderc fails.
+// For DXIL there are none: Slang 2026.24.2 always calls dxc with -no-warnings, and no option takes that back. Errors arrive.
 bool is_passed_on_warning(const Diagnostic& diagnostic);
 Json to_json(const Diagnostic& diagnostic);
 // Errors only; `path` is "file:line:column".

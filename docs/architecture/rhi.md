@@ -147,8 +147,9 @@ Rules, each from a failure seen here with Slang 2026.24.2:
 Slang hands its output to Apple's compiler for a metallib and to Microsoft's for DXIL. What those warn about, often variables that Slang
 made itself, is an **error in a build**: `aether_shaderc` fails. It is a **warning at run time**, in `shader::Compiler`, which the tests, the labs
 and reloading use: the program is made, and the log has one line with the shader's name, the number of warnings and the first of them, once
-for the same ones. Tested with Apple's compiler; with Microsoft's it is **unvalidated**. An export compiles the shaders that are
-built as Metal source with Apple's warnings off, as before.
+for the same ones. That is so with Apple's compiler. Microsoft's never warns here: Slang 2026.24.2 always calls it with `-no-warnings`,
+which no option takes back, so only its errors arrive. An export compiles the shaders that are built as Metal source with Apple's
+warnings off, as before.
 
 ## Pipelines made ready
 
