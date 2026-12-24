@@ -35,7 +35,10 @@ if ($kind eq 'results') {
     nap(0.25) until my_turn() && take('-build', LOCK_EX);
 } else {
     nap(0.25) until my_turn() && take('', LOCK_EX);
+    # The one build under way may end, but no other begins before this: one after the other kept the GPU idle for minutes (2026-12-24).
+    flock(file('-build-ahead'), LOCK_SH) or die "lock: $!\n";
     nap(0.25) until take('-build', LOCK_EX);  # always after the GPU's, so that nobody waits for each other
+    leave('-build-ahead');
 }
 leave($door); leave($ahead);
 
