@@ -58,15 +58,17 @@ void resolve_map<let switched : bool>(uint group, uint t)
     }
 
     float3 sum = 0;
-    float count = 0, nearest = kFar;
+    float count = 0, sky = 0, nearest = kFar;
     for (uint i = 0; i < kRays; ++i)
         if (gs_ray[i] == t && gs_radiance[i].w != kNoRay)
         {
             count += gs_weight[i];
+            sky += gs_radiance[i].w >= kFar ? gs_weight[i] : 0;
             sum += gs_radiance[i].rgb * gs_weight[i];
             nearest = min(nearest, gs_radiance[i].w);
         }
-    gi.radiance[at] = pack_half4(count > 0 ? float4(sum / count, nearest) : float4(0, 0, 0, kNoRay));
+    uint2 texel = pack_half4(count > 0 ? float4(sum / count, nearest) : float4(0, 0, 0, kNoRay));
+    gi.radiance[at] = gi.scene.sky_diffuse != 1 && count > 0 ? with_sky(texel, sky / count, to_unit(hash(group, t, gi.frame))) : texel;
 }
 [shader("compute")][numthreads(8, 8, 1)]
 void resolve(uint group : SV_GroupID, uint t : SV_GroupIndex) { resolve_map<false>(group, t); }

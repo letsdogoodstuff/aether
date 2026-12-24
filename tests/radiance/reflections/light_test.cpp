@@ -1,6 +1,8 @@
 // Analytic lights in reflections, changes of light, and light of any strength.
 #include "truth.h"
 
+#include <format>
+
 using namespace test;
 namespace {
 
@@ -271,5 +273,44 @@ TEST_CASE("a pixel that gets a single ray shows its light and not its weight") {
         MESSAGE("roughness ", roughness, ": from ", low, " to ", high, " in 16 pictures");
         CHECK(low > 65);  // also a lone ray may lack the share that aimed ones find
         CHECK(high < 125);
+    }
+}
+
+// The sky may count less for matte surfaces (RtSky::diffuse). Rough reflections read the probes of the GI, which hold that lesser light, smoother
+// ones trace rays: the picture of the sky must be the same in both. All else is black, so nothing but the sky is seen.
+TEST_CASE("metal shows all of the sky, however much of it counts for matte surfaces") {
+    enum class Place { open, ground, wall, window };
+    for (const Place place : {Place::open, Place::ground, Place::wall, Place::window}) {
+        std::string line;
+        for (const float roughness : {0.3f, 0.4f, 0.5f, 0.8f}) {
+            double light[2] = {}, noise[2] = {};
+            for (const bool less : {false, true}) {
+                SceneData d;
+                if (place == Place::open) d.add(sphere(0.6f, 48), metal(roughness), move({0, 1, 0}));
+                else d.add(quad({0, 0, 0}, {1.2f, 0, 0}, {0, 0, -1.2f}), metal(roughness));
+                if (place == Place::wall) d.add(box({-3, -1, -1.8f}, {3, 1.2f, -1.5f}), matte(0));
+                if (place == Place::window) {  // 1 m wide and high, in the wall that the plate shows
+                    d.add(box({-2, -0.1f, 1.9f}, {2, 2.6f, 2}), matte(0));
+                    d.add(box({-2, -0.1f, -2}, {-1.9f, 2.6f, 2}), matte(0));
+                    d.add(box({1.9f, -0.1f, -2}, {2, 2.6f, 2}), matte(0));
+                    d.add(box({-2, 2.5f, -2}, {2, 2.6f, 2}), matte(0));
+                    d.add(box({-2, -0.1f, -2}, {2, 0.8f, -1.9f}), matte(0));
+                    d.add(box({-2, 1.8f, -2}, {2, 2.6f, -1.9f}), matte(0));
+                    d.add(box({-2, 0.8f, -2}, {-0.5f, 1.8f, -1.9f}), matte(0));
+                    d.add(box({0.5f, 0.8f, -2}, {2, 1.8f, -1.9f}), matte(0));
+                }
+                d.uniform_sky(3000);
+                // Ten times as bright below the horizon, which a plate on the ground must not show.
+                if (place == Place::ground) d.panorama(64, 32, [](Vec3 to) { const float nits = to.y > 0 ? 1000.0f : 10'000.0f; return Vec3{nits, nits, nits}; });
+                d.sky.diffuse = less ? 0.75f : 1.0f;
+                Stage s(std::move(d), {0, 1.5f, 1.7f}, place == Place::open ? Vec3{0, 1, 0} : Vec3{0, 0, -0.2f});
+                s.frames(60);
+                for (int i = 0; i < 30; ++i) s.frames(1), light[less] += s.light().mean / 30;
+                noise[less] = grain(s, 32, [] {});
+            }
+            line += std::format(" {:.4f} ({:.0f} nits, grain {:.4f} and {:.4f})", light[1] / light[0], light[0], noise[0], noise[1]);
+            CHECK(close(light[1], light[0], 0.02));
+        }
+        MESSAGE(std::string(place == Place::open ? "sphere in the open" : place == Place::ground ? "plate on the ground" : place == Place::wall ? "plate before a wall" : "plate in a room with a window"), ": light with a factor of 0.75 over that with 1, roughness 0.3, 0.4, 0.5, 0.8:", line);
     }
 }

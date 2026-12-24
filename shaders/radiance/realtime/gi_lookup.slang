@@ -118,6 +118,19 @@ public uint gi_probe_near(GiLookup gi, uint2 pixel, float3 position, float3 norm
 // neighbours. w: distance to what sent it, negative if the probe did not look there, as below its surface.
 public float4 gi_probe_radiance(GiLookup gi, uint probe, float3 direction)
 {
-    uint2 t = min(uint2(oct_encode(direction) * kMap), kMap - 1);
-    return unpack_half4(gi.filtered[probe * kRays + t.y * kMap + t.x]);
+    float sky;
+    return gi_probe_radiance(gi, probe, direction, sky);
+}
+// The way that a ray of the probe takes for this direction: mirrored upwards where it leads below the probe's surface, see gi_probes_trace.
+public float3 gi_probe_ray(GiLookup gi, uint probe, float3 direction)
+{
+    float3 n = unpack_normal(gi.probes[probe].normal);
+    return direction - n * (2 * min(dot(direction, n), 0));
+}
+// `sky`: the share of the rays behind that light, the neighbours' included, that met the sky. Known only where RtScene::sky_diffuse is not 1.
+public float4 gi_probe_radiance(GiLookup gi, uint probe, float3 direction, out float sky)
+{
+    uint2 t = min(uint2(oct_encode(direction) * kMap), kMap - 1), texel = gi.filtered[probe * kRays + t.y * kMap + t.x];
+    sky = sky_share(texel);
+    return unpack_half4(texel);
 }

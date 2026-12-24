@@ -2,6 +2,7 @@
 // products.
 import gi_math;
 import gi_lookup;
+import rt_scene;
 import refl;
 
 ParameterBlock<Refl> refl;
@@ -36,7 +37,16 @@ void weigh(uint to : SV_DispatchThreadID)
 [shader("compute")][numthreads(64, 1, 1)]
 void blur(uint probe : SV_GroupID, uint texel : SV_GroupIndex)
 {
-    gs_map[texel] = gi_probe_radiance(refl.gi, probe, oct_decode(centre(texel)));
+    float sky;
+    float4 seen = gi_probe_radiance(refl.gi, probe, oct_decode(centre(texel)), sky);
+    // The probes hold the sky as matte surfaces take it (rt_sky_diffuse), and a reflection shows all of it. What is missing is added by the share
+    // of the sky in the texel, in another direction every frame. Dividing would also raise the light of what stands before it.
+    if (refl.scene.sky_diffuse != 1 && sky > 0)
+    {
+        float3 there = oct_decode((float2(texel % kMapSide, texel / kMapSide) + points(refl.frame, hash(probe, texel, 14))) / kMapSide);
+        seen.rgb = max(seen.rgb + (1 - refl.scene.sky_diffuse) * sky * rt_sky(refl.scene, gi_probe_ray(refl.gi, probe, there)), 0);
+    }
+    gs_map[texel] = seen;
     GroupMemoryBarrierWithGroupSync();
     float4 sum = 0;
     float weight = 0;

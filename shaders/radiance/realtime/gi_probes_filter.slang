@@ -2,6 +2,7 @@
 // neighbour counts if the point it hit lies in nearly the same direction from here. Its hit is first moved as near as our own,
 // so that light found far away does not cover an occluder close to us. Where things are near, only near probes share. Work: 8 neighbours for 64 texels per probe.
 import gi_math;
+import rt_scene;
 import gi;
 
 ParameterBlock<Gi> gi;
@@ -18,7 +19,7 @@ void filter(uint group : SV_GroupID, uint t : SV_GroupIndex)
     int2 tile = grid ? int2(group % gi.grid.x, group / gi.grid.x) : int2(pixel / kSpacing);
     float3 n = unpack_normal(probe.normal), d = oct_decode((float2(t % kMap, t / kMap) + 0.5) / kMap);
     float3 sum = own.w >= 0 ? own.rgb : 0;
-    float weight = own.w != kNoRay ? 1 : 0, distance = own.w;
+    float weight = own.w != kNoRay ? 1 : 0, distance = own.w, sky = sky_share(gi.radiance[at]);  // of the same rays as the light
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x)
         {
@@ -27,7 +28,8 @@ void filter(uint group : SV_GroupID, uint t : SV_GroupIndex)
             uint number = other.y * gi.grid.x + other.x;
             Probe q = gi.probes[number];
             if (!q.valid()) continue;
-            float4 v = unpack_half4(gi.radiance[number * kRays + t]);
+            uint2 texel = gi.radiance[number * kRays + t];
+            float4 v = unpack_half4(texel);
             if (v.w == kNoRay) continue;
             // Two probes may be far apart on one wall, so only the distance from our plane counts.
             float off = abs(dot(q.position.xyz - probe.position.xyz, n)) / (0.05 * probe.position.w);
@@ -38,10 +40,12 @@ void filter(uint group : SV_GroupID, uint t : SV_GroupIndex)
             float apart = length(q.position.xyz - probe.position.xyz) / (kNearShare * min(probe.clear, q.clear));
             float w = exp2(-off * off) * saturate(1 - turn / 0.2) * saturate(facing * 2) * saturate(2 - apart);
             sum += v.rgb * w;
+            sky += sky_share(texel) * w;
             weight += w;
             if (own.w < 0 && w > 0) distance = distance < 0 ? v.w : min(distance, v.w);
         }
-    gi.filtered[at] = pack_half4(weight > 1e-4 ? float4(sum / weight, distance) : float4(0, 0, 0, own.w));
+    uint2 light = pack_half4(weight > 1e-4 ? float4(sum / weight, distance) : float4(0, 0, 0, own.w));
+    gi.filtered[at] = gi.scene.sky_diffuse != 1 && weight > 1e-4 && distance >= 0 ? with_sky(light, sky / weight, to_unit(hash(group, t, gi.frame + 0x5000))) : light;
 }
 
 // Once: the harmonics averaged over each texel. Their value at its centre would count directional light 2% too high.

@@ -78,6 +78,12 @@ drawn, and `bounced.slang` adds the light once:
 - If they cannot be made, for lack of memory or a shader, the capture or the window reports an error that names the setting. Nothing
   falls back silently.
 - Haze and height fog are missing between a mirror and what it shows. Normal maps turn the mirror itself, but not surfaces seen in it.
+- **Reflections show all of the sky**, also where it counts less for matte surfaces (`SkyLight.diffuse`, 0.75 by default for the computed sky).
+  Smooth ones trace rays. Rough ones, partly at roughness 0.4 and wholly from 0.5 on, read the GI's probes, which hold the lesser light. So
+  `refl_blur` adds what is missing, by the share of the sky in each texel of a probe. That share is in the lowest 3 bits of the texel's hit
+  distance whenever the factor is not 1; the distance is off by up to 1 % then. Light with a factor of 0.75 over that with 1, metal of
+  roughness 0.5 and 0.8, before and now (320x192, measured, `light_test.cpp`): under open sky 0.749 and 0.999, in a dark room with a window
+  0.750 and 1.001 to 1.002, on the ground under a sky that is ten times as bright below the horizon 0.750 and 1.010 to 1.013.
 - Cost, measured on the Mac mini M4 in the live window at 1920x1080 internal and output, camera turning, by turns with the setting
   off (medians of 3 to 4 rounds, release):
 

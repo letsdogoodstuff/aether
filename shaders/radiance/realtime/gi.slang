@@ -14,6 +14,12 @@ public static const float kTexelReach = 0.45;  // the sine of the angle from a t
 public static const float kNoRay = -1;         // hit distance of a texel without a ray
 public static const float kFar = 60000;        // hit distance of the sky
 
+// Where the sky counts less for matte surfaces (RtScene::sky_diffuse is not 1), the lowest 3 bits of a texel's hit distance tell which share of
+// its light's rays met the sky, in sevenths and rounded by chance, u in [0, 1): reflections need it, as they show all of the sky. The distance is
+// off by up to 1 % then, so ask for this share, not for kFar, to know whether a texel saw the sky.
+public uint2 with_sky(uint2 texel, float share, float u) { return uint2(texel.x, texel.y & ~0x70000u | min(uint(share * 7 + u), 7) << 16); }
+public float sky_share(uint2 texel) { return (texel.y >> 31) != 0 ? 0 : float(texel.y >> 16 & 7) / 7; }
+
 public struct View
 {
     public float4x4 clip_from_world;           // both without jitter; mul(vector, matrix)
