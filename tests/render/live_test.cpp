@@ -154,27 +154,43 @@ TEST_CASE("asset:tiles does not shimmer far away while the camera walks") {
 }
 
 TEST_CASE("a moving object leaves nothing behind") {
-    Stage s;
-    s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-60,20,0]}})"}});
-    s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[40,1,40]})"}, {"Material", R"({"base_color":[0.3,0.3,0.3]})"}});
-    const EntityId ball = s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"position":[-3,1,0],"scale":[1.5,1.5,1.5]})"}, {"Material", R"({"base_color":[0.9,0.1,0.05]})"}});
-    std::shared_ptr<const render::RenderScene> scene;
+    // The same film twice: the ball comes from the left, or has been where it ends all along. All else is alike, the noise too, so what
+    // differs on the left is what it left behind. Measured in light, as a share of the exposure's white, so that the tone curve has no say.
+    // Held against the averaged picture instead, as this test did at first, it counted the far edge of the ground, which is not smooth yet
+    // while the scene changes.
     const auto camera = look({0, 4, 9}, {0, 0.5f, 0}, 45);
-    const Film f = film(30, [&](int i, auto& q) {
-        s.patch(ball, "Transform", std::format(R"({{"position":[{},1,0]}})", -3 + i * 0.2));
-        scene = s.extract(static_cast<std::uint64_t>(i));
-        q.scene = scene;
-        q.camera = camera;
-    });
-    const auto expected = converged(scene, camera);
-    keep(f.pictures.back(), "live_object");
+    const auto seen = [&](bool moves, render::ToneCurve curve) {
+        Stage s;
+        s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-60,20,0]}})"}});
+        s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[40,1,40]})"}, {"Material", R"({"base_color":[0.3,0.3,0.3]})"}});
+        const EntityId ball = s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"position":[-3,1,0],"scale":[1.5,1.5,1.5]})"}, {"Material", R"({"base_color":[0.9,0.1,0.05]})"}});
+        std::shared_ptr<const render::RenderScene> scene;
+        const Film f = film(30, [&](int i, auto& q) {
+            s.patch(ball, "Transform", std::format(R"({{"position":[{},1,0]}})", -3 + (moves ? i : 29) * 0.2));
+            scene = s.extract(static_cast<std::uint64_t>(i));
+            q.scene = scene;
+            q.camera = camera;
+            q.settings.tone_curve = curve;
+        });
+        return std::pair{f.pictures.back(), scene};
+    };
+    const auto light = [](int code) { const double v = code / 255.0; return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+    const auto moved = seen(true, render::ToneCurve::linear).first, never = seen(false, render::ToneCurve::linear).first;
     std::size_t ghosts = 0;
+    double most = 0;
     for (std::size_t y = 0; y < kHeight; ++y)
-        for (std::size_t x = 0; x < kWidth / 2; ++x)  // the ball is on the right by now
-            ghosts += std::abs(int{f.pictures.back()[(y * kWidth + x) * 4]} - int{expected[(y * kWidth + x) * 4]}) > 12;
-    MESSAGE("pixels off where it was: ", ghosts, "; mean difference ", difference(f.pictures.back(), expected));
+        for (std::size_t x = 0; x < kWidth / 2; ++x) {  // the ball is on the right by now
+            const std::size_t i = (y * kWidth + x) * 4;
+            double off = 0;
+            for (std::size_t c = 0; c < 3; ++c) off = std::max(off, std::fabs(light(moved[i + c]) - light(never[i + c])));
+            most = std::max(most, off);
+            ghosts += off > 0.02;
+        }
+    MESSAGE("left behind, as a share of the exposure's white: at most ", most, ", over 0.02 in ", ghosts, " pixels");
     CHECK(ghosts < 20);
-    CHECK(difference(f.pictures.back(), expected) < 1.5);
+    const auto [shown, scene] = seen(true, render::ToneCurve::filmic);
+    keep(shown, "live_object");
+    CHECK(difference(shown, converged(scene, camera)) < 1.5);
 }
 
 TEST_CASE("automatic exposure follows the light with a delay and without overshoot") {
