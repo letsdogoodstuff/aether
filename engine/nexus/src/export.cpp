@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <deque>
+#include <format>
 #include <fstream>
 #include <set>
 #include <string>
@@ -167,6 +168,22 @@ bool fits_every_system(std::string_view name) {
     return !(port.size() == 1 && port[0] >= '0' && port[0] <= '9') && port != "\u00b9" && port != "\u00b2" && port != "\u00b3";
 }
 
+char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+
+// Of a title in ASCII, the title. What an id cannot hold is left out of another, and a hash of the whole title keeps such titles apart.
+std::string id_of(std::string_view title) {
+    std::string id = "local.";
+    std::uint64_t hash = 0xcbf29ce484222325;  // FNV-1a
+    bool whole = true;
+    for (const char c : title) {
+        hash = (hash ^ static_cast<unsigned char>(c)) * 0x100000001b3;
+        if (static_cast<unsigned char>(c) < 0x80) id += std::isalnum(static_cast<unsigned char>(c)) ? c : '-';
+        else whole = false;
+    }
+    if (whole) return id;
+    return id + (id.ends_with('.') ? "" : "-") + std::format("{:08x}", static_cast<std::uint32_t>(hash ^ (hash >> 32)));
+}
+
 Result<Json> export_game(const ExportOptions& options) {
     std::error_code error;
     const fs::path project = fs::canonical(options.project, error);
@@ -194,10 +211,9 @@ Result<Json> export_game(const ExportOptions& options) {
     if (options.out.empty()) return fail(ErrorCode::invalid_value, "say where to write the application", "out");
     if (mode != "fast" && mode != "radiance") return fail(ErrorCode::invalid_value, "the mode is fast or radiance", "mode");
     std::string id = setting(options.id, "id");
-    if (id.empty()) {
-        id = "local.";
-        for (const char c : title) id += std::isalnum(static_cast<unsigned char>(c)) ? static_cast<char>(std::tolower(static_cast<unsigned char>(c))) : '-';
-    }
+    const bool chosen = id.empty();
+    if (chosen) id = id_of(title);
+    std::ranges::transform(id, id.begin(), lower);  // local.Tal and local.tal are one folder on macOS and Windows
     if (id.size() > 128 || id.starts_with('.') || !std::ranges::all_of(id, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-'; }))
         return fail(ErrorCode::invalid_value, "a bundle id has letters, digits, dots and hyphens", "id");
     const auto layout = bundle(fs::absolute(options.out), title, id);
@@ -346,7 +362,8 @@ Result<Json> export_game(const ExportOptions& options) {
     for (const std::string& source : cooked) made.push(source);
     for (const std::string& file : files) listed.push(file);
     for (const std::string& script : gathered.scripts) compiled.push(script);
-    return Json(Json::Object{{"app", app.string()}, {"program", layout->program.string()}, {"scene", start}, {"files", std::move(listed)}, {"cooked", std::move(made)}, {"scripts", std::move(compiled)},
+    const char* const about_id = chosen ? "made from the title and kept in export.json; --id, or \"id\" there, sets another for good" : "given";
+    return Json(Json::Object{{"app", app.string()}, {"program", layout->program.string()}, {"id", id}, {"id_is", about_id}, {"scene", start}, {"files", std::move(listed)}, {"cooked", std::move(made)}, {"scripts", std::move(compiled)},
                              {"shaders", *compiled_shaders ? "compiled" : "partly as source: without Xcode, the game takes about ten seconds when it first shows radiance mode"},
                              {"ready_pipelines", pipelines.made},
                              {"pipelines", pipelines.said},
@@ -391,13 +408,14 @@ void register_export_commands(Registry& registry) {
                   .kind = CommandKind::mutation,
                   .args = object({{"out", string("Folder within the project; default build")},
                                   {"name", string("Title of the game; default: the project folder's name")},
-                                  {"id", string("Bundle id, which names the folder of saved games")},
+                                  {"id", string("Bundle id, which names the folder of saved games; kept in export.json")},
                                   {"scene", string("The one it starts with")},
                                   {"mode", one_of({"fast", "radiance"}, "")},
                                   {"width", integer("Of the window; default 1280", 16, 16384)},
                                   {"height", integer("Default 720", 16, 16384)},
                                   {"all_macs", boolean("Compile pipelines for every Mac from M1 to M5, as for a release, and not only for this one's type of GPU; takes longer")}}),
-                  .result = object({{"app", string("")}, {"program", string("The player inside it")}, {"scene", string("")}, {"files", array(string(""), "Copied")},
+                  .result = object({{"app", string("")}, {"program", string("The player inside it")}, {"id", string("Always lower case")},
+                                    {"id_is", string("given, or made from the title and how to set another for good")}, {"scene", string("")}, {"files", array(string(""), "Copied")},
                                     {"cooked", array(string(""), "Models and textures")}, {"shaders", string("compiled, or partly as source and what that costs")}, {"ready_pipelines", boolean("Whether it has them, so that the first start compiles none")}, {"pipelines", string("Which Macs that is for, or why there are none")}, {"scripts", array(string(""), "Compiled")},
                                     {"libraries", array(object({{"file", string("Within the application")}, {"of", string("")}, {"licence", string("")}}), "Made by others and put beside the game: read their terms before you ship it")},
                                     {"bytes", integer("")}}),

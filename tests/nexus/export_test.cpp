@@ -196,7 +196,28 @@ TEST_CASE("a game and a user may have names outside ASCII") {
     test::set_environment(name, set ? before.c_str() : nullptr);
     CHECK_FALSE(started.second);
     CHECK_MESSAGE(started.first.contains("Überfall im Tal: the compiled scripts are damaged"), started.first);
-    CHECK_MESSAGE(fs::exists(programs / "local.--berfall-im-tal/game.log"), started.first);
+    const std::string id = *made->find("id")->as_string();
+    CHECK_MESSAGE(id.starts_with("local.berfall-im-tal-"), id);
+    CHECK_MESSAGE(fs::exists(programs / id / "game.log"), started.first);
+}
+
+TEST_CASE("two titles have two ids, in lower case, and a title the same one each time") {
+    Project p;
+    const auto id = [&](const char* title, const char* given = "") {
+        fs::remove(p.root / "export.json");
+        p.id = given;
+        const auto made = p.exported(title);
+        REQUIRE_MESSAGE(made, why(made));
+        CHECK(made->find("id_is")->as_string()->starts_with(*given ? "given" : "made from the title"));
+        CHECK(contents(p.root / "export.json").contains("\"" + *made->find("id")->as_string() + "\""));
+        return *made->find("id")->as_string();
+    };
+    const std::string snow = id("雪山"), fire = id("火山");
+    CHECK_MESSAGE(snow != fire, snow);
+    CHECK(snow.size() == std::string_view("local.12345678").size());
+    CHECK(id("雪山") == snow);
+    CHECK(id("My Tal 2") == "local.my-tal-2");
+    CHECK(id("Tal", "com.Example.TAL") == "com.example.tal");
 }
 
 #ifdef _WIN32
