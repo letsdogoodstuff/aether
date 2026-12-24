@@ -263,8 +263,9 @@ TEST_CASE("a live picture shows textures that arrive late as if they had always 
                  {"Material", std::format(R"({{"base_color_texture":"big{}.png"}})", i)}});
     const auto scene = p.s.extract();
     REQUIRE(scene->issues.empty());
-    renderer().trim();
     const auto picture = [&](bool first) { return render::LiveRequest{.scene = scene, .camera = kFront, .width = 256, .height = 256, .ev100 = 14.0f, .cut = first, .read_back = true}; };
+    (void)ok(renderer().live(picture(true)));  // the first picture of a world waits for them
+    renderer().trim();
     std::uint32_t restarts = 0, before = 0;
     std::vector<std::uint8_t> shown;
     const auto take = [&](const render::LiveResult& r) {
@@ -571,6 +572,80 @@ TEST_CASE("each texture of a material is placed by its own transform") {
     scene = p.s.extract();
     REQUIRE(scene->issues.size() == 1);
     CHECK(scene->issues[0].message.contains("second set of UVs"));
+}
+
+TEST_CASE("the first picture of a world has all of its textures, and those that come later bring the exposure that belongs to them") {
+    // Surfaces are white until their textures are there, and these are dark.
+    for (const auto mode : {render::Mode::fast, render::Mode::radiance}) {
+        for (const bool late : {false, true}) {
+            Project p;
+            const auto fill = [&](const auto& put) {
+                for (int i = 0; i < 6; ++i) put(std::format("dark{}.png", i), plain(40, 40, static_cast<std::uint8_t>(40 + i)));
+            };
+            if (late) fill([&](const std::string& name, const std::string& bytes) { p.dir.write(name, bytes), ok(p.db->request_import(name)); });
+            else fill([&](const std::string& name, const std::string& bytes) { p.file(name, bytes); });
+            p.s.add({{"PointLight", R"({"lumens":3000})"}, {"Transform", R"({"position":[0,0,4]})"}});
+            for (int i = 0; i < 6; ++i)
+                p.s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", std::format(R"({{"position":[{},{},0],"scale":[1.5,1.5,0.1]}})", (i % 3 - 1) * 1.5, i / 3 * 1.5 - 0.75)},
+                         {"Material", std::format(R"({{"base_color_texture":"dark{}.png","roughness":1}})", i)}});
+            auto scene = p.s.extract();
+            CHECK(scene->awaits == late);
+            std::vector<float> ev100;
+            std::vector<bool> whole;
+            constexpr std::size_t kCount = 160, kArrive = 10;
+            for (std::size_t i = 0; i < kCount; ++i) {
+                if (late && i == kArrive) {
+                    p.db->wait_idle();
+                    p.db->apply_completed();
+                    scene = p.s.extract();
+                    CHECK_FALSE(scene->awaits);
+                }
+                const auto r = ok(renderer().live({.scene = scene, .camera = kFront, .width = 256, .height = 256, .settings = {.mode = mode}}));
+                ev100.push_back(r.ev100);
+                whole.push_back(r.whole);
+            }
+            (void)ok(renderer().finish_live());
+            const std::size_t first = static_cast<std::size_t>(std::ranges::find(whole, true) - whole.begin());
+            REQUIRE(first < kCount);
+            MESSAGE(std::string(render::to_string(mode)), std::string(late ? ", loaded later" : ""), ": EV100 ", ev100[0], ", whole at picture ", first, " with ", ev100[first], ", 30 later ", ev100[first + 30], ", at last ", ev100.back());
+            CHECK(late == (first >= kArrive));
+            CHECK(first < kArrive + 20);
+            if (late) CHECK(ev100[0] > ev100.back() + 1);  // or this tests nothing
+            for (std::size_t i = first; i < kCount; ++i) CHECK(std::fabs(ev100[i] - ev100.back()) < 0.1f);
+        }
+    }
+}
+
+TEST_CASE("a world awaits the models and textures that it named when it was new, and nothing that it names later") {
+    Project p;
+    Gltf g;
+    const auto red = g.add("materials", json(R"({"name":"red","pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]}})"));
+    mesh(g, "panel", square(g, -1, 1, red));
+    const auto arrives = [&] {
+        p.db->wait_idle();
+        p.db->apply_completed();
+    };
+    for (const std::string name : {"first", "second"}) p.dir.write(name + ".glb", g.glb());
+    p.dir.write("paint.png", plain(200, 30, 30));
+    p.dir.write("later.png", plain(30, 30, 200));
+    p.s.add({{"MeshRenderer", R"({"mesh":"first.glb#mesh/panel"})"}});
+    p.s.add({{"MeshRenderer", R"({"mesh":"nowhere.glb#mesh/panel"})"}});  // nobody loads this one
+    p.s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Material", R"({"base_color_texture":"paint.png"})"}});
+    ok(p.db->request_import("first.glb"));
+    CHECK(p.s.extract()->awaits);
+    arrives();
+    CHECK_FALSE(p.s.extract()->awaits);
+
+    ok(p.db->request_import("second.glb"));
+    p.s.add({{"MeshRenderer", R"({"mesh":"second.glb#mesh/panel"})"}});
+    CHECK_FALSE(p.s.extract()->awaits);
+    arrives();
+
+    p.s.extractor.replace();  // another world, which names a texture that is on its way
+    ok(p.db->request_import("paint.png"));
+    CHECK(p.s.extract()->awaits);
+    arrives();
+    CHECK_FALSE(p.s.extract()->awaits);
 }
 
 // AETHER_MODELS=directory render_tests -ns -tc="measure: models"

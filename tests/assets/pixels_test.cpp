@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <fstream>
 #include <memory>
 #include <thread>
@@ -182,6 +183,91 @@ TEST_CASE("another renderer reads the texels again and draws the same picture; i
     f.db->apply_completed();
     f.settle();
     CHECK(draw().images[0].bytes == first.images[0].bytes);
+}
+
+TEST_CASE("the first live picture of a world waits for textures, but not for one that cannot be read, and not for ever") {
+    rhi::Device device = ok(rhi::Device::create({}));
+    render::RenderCamera camera;
+    camera.transform.m = {1, 0, 0, 0, 0, 0.8f, -0.6f, 0, 0, 0.6f, 0.8f, 0, 0, 1.2f, 1.6f, 1};
+    std::vector<std::string> names{"a.glb"};
+    const auto first = [&](Fixture& f, const auto& before, const auto& after) {
+        scene::World world;
+        for (const std::string& name : names) ok(world.create({scene::Transform{}, scene::MeshRenderer{.mesh = name + "#mesh/grid"}}));
+        render::AssetSource source([&] { return f.db.get(); });
+        render::Extractor extractor(&source);
+        auto renderer = ok(render::Renderer::create(device, {.shaders = AETHER_SHADER_DIR}));
+        const auto picture = [&] { return ok(renderer->live({.scene = extractor.extract(world, 1, 0), .camera = camera, .width = 256, .height = 256})); };
+        before();
+        const auto start = Clock::now();
+        const render::LiveResult r = picture();
+        const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
+        MESSAGE("the first picture after " << seconds << " s, whole " << r.whole << ", missing '" << r.missing << "'");
+        after(r, seconds, picture, world);
+        ok(renderer->finish_live());
+    };
+    SUBCASE("read in time") {
+        Fixture f;
+        f.pixels().uploaded();
+        CHECK_FALSE(f.pixels().in_memory());
+        first(f, [] {}, [&](const render::LiveResult& r, double seconds, const auto&, scene::World&) {
+            CHECK(f.pixels().reads() == 1);
+            CHECK(r.whole);
+            CHECK(r.missing.empty());
+            CHECK(seconds < 4);
+        });
+    }
+    SUBCASE("damaged") {
+        Fixture f;
+        f.pixels().uploaded();
+        damage(f.cooked());
+        first(f, [] {}, [&](const render::LiveResult& r, double seconds, const auto&, scene::World&) {
+            CHECK(f.pixels().lost());
+            CHECK(r.whole);  // nothing more will come
+            CHECK(r.missing.empty());
+            CHECK(seconds < 4);
+        });
+    }
+#ifndef _WIN32
+    SUBCASE("not read in 5 seconds") {
+        Fixture f;
+        // More than are read at a time, so that some wait for their turn even when nothing is being read.
+        std::vector<AssetHandle> handles{f.handle};
+        for (std::uint32_t i = 1; i < 9; ++i) {
+            const std::string name = std::format("{}.glb", i);
+            f.dir.write(name, model(512, 100 + i));
+            handles.push_back(ok(f.db->request_import(name)));
+            if (i < 5) names.push_back(name);
+        }
+        f.settle();
+        const auto texels = [&](std::size_t i) { return f.db->model(handles[i])->pixels; };
+        for (std::size_t i = 0; i < handles.size(); ++i) texels(i)->uploaded();
+        // One thread reads all files, and rests after each for as long as its size calls for. This one is 9 GB of nothing that nobody may read.
+        const std::filesystem::path file = f.dir.path / "large";
+        std::ofstream(file).close();
+        std::filesystem::resize_file(file, 9'000'000'000);
+        std::filesystem::permissions(file, std::filesystem::perms::none);
+        const auto large = std::make_shared<Pixels>(file, "", std::make_shared<const Pixels::Textures>());
+        large->uploaded();
+        first(f, [&] { CHECK(large->get() == nullptr); }, [&](const render::LiveResult& r, double seconds, const auto& picture, scene::World& world) {
+            CHECK(seconds > 4.9);
+            CHECK(seconds < 7);
+            CHECK_FALSE(r.whole);
+            CHECK(r.missing == "image0, image0, image0, image0, image0");
+            const auto start = Clock::now();
+            const render::LiveResult next = picture();
+            CHECK(std::chrono::duration<double>(Clock::now() - start).count() < 1);  // it waits once, and says so once
+            CHECK(next.missing.empty());
+            CHECK_FALSE(next.whole);
+            // What the world names from now on does not belong to its beginning.
+            for (int i = 5; i < 9; ++i) ok(world.create({scene::Transform{}, scene::MeshRenderer{.mesh = std::format("{}.glb#mesh/grid", i)}}));
+            bool whole = false;
+            for (int i = 0; i < 2000 && !whole; ++i, std::this_thread::sleep_for(5ms)) whole = picture().whole;
+            CHECK(whole);
+            for (std::size_t i = 0; i < 5; ++i) CHECK(texels(i)->reads() == 1);
+            CHECK(texels(8)->reads() == 0);
+        });
+    }
+#endif
 }
 
 TEST_CASE("the thread that records frames does not wait for a read") {

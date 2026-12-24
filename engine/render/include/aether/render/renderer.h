@@ -169,6 +169,8 @@ struct LiveResult {
     rhi::Submission done{};      // when this is finished, the picture is there
     std::uint32_t still = 0;     // pictures since anything moved; what is gathered over them converges
     bool settled = false;        // drawing the same again would show no difference
+    bool whole = false;          // everything is in it that this world named when it was new, as far as that can be loaded
+    std::string missing;         // textures that the first picture of a world was drawn without, as they were still not read after 5 seconds
     Upscaler upscaler{};         // as used
     std::string upscaler_problem;  // why our own upscaler stands in for MetalFX; empty if nothing is wrong
     float ev100 = 0;

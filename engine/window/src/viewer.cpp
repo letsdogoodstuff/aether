@@ -572,6 +572,7 @@ struct Viewer::Impl {
         settled = drawn->settled;
         upscaler = drawn->upscaler;
         upscaler_problem = drawn->upscaler_problem;
+        if (!drawn->missing.empty()) say(LogLevel::warn, "the first picture is drawn without textures that are still being read after 5 seconds: " + drawn->missing);
         ++presents;
         keep(std::move(drawn->pictures));  // before this one is awaited: they are earlier ones
         Drawn mark{.present = presents - presents_before, .done = drawn->done, .begun = begun, .waited = begun - asked, .cpu = Window::now() - begun, .refreshes = even.refreshes(), .latency = chain.frame_latency, .input = std::exchange(input, std::nullopt)};

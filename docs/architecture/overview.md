@@ -275,6 +275,14 @@ Everything before the last pass is in cd/m2. A new scene must look right without
     twentieth of the picture that is lit by something is enough for Unreal's rule.
   - `kDarkest` -5.46 and `kBrightest` 18.54 bound it before the 70 %: from a quarter of moonlight, below which it gets black, to twice the sun on snow.
   - It adapts at 4 stops per second towards more light and 2 towards less, because eyes also take longer to get used to the dark.
+  - The first picture after a start, a scene load or a cut has the exposure that belongs to it. In the beginning of a world exposure goes along
+    without delay: as long as models or textures are loaded that the world named when it was new (`RenderScene::awaits`), and for 64 pictures
+    while light spreads under a sky or with global illumination. What a running world loads later is light that changes. After a black
+    picture the first light gives the exposure.
+  - The first picture of a world waits for all of its textures that can be read, and until all of its geometry is in the scene for rays; later
+    they come in over several pictures. Surfaces are mostly white without their textures, and lamps would shine through the walls that are
+    missing: exposure would start with that. The wait for textures ends after 5 seconds; `LiveResult::missing` then names them, and the window
+    logs it.
   - **Night only under a sky.** `Camera.night_darkness` says how much of `kFollowsNight` holds, 0 to 1. By default, -1, it is all of it in
     scenes with the sky of a sun and none in those without: a dungeon, a cellar, a product on black. There exposure follows lamps
     fully, as in Unreal, whose pictures of a room lit by torches were 0.9 to 1.4 stops brighter than ours before. Unreal's village at night

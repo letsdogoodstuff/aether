@@ -1,12 +1,15 @@
 #include "aether/render/renderer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <deque>
 #include <format>
 #include <map>
 #include <ranges>
+#include <set>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -62,6 +65,10 @@ float least_weight(std::uint32_t n, const Rest& rest, float share) { return n > 
 // Pictures that show the same before our own accumulation takes over from MetalFX. Were it fewer, a scene that changes in
 // every second picture would go back and forth between the two. What MetalFX made then counts for some samples.
 constexpr std::uint32_t kRestsAfter = 8;
+constexpr float kGuess = 12;  // EV100, where there is nothing to measure
+constexpr float kCoarse = 6;  // stops from the exposure of a picture beyond which what it stores is clipped or coarse
+constexpr std::chrono::seconds kLongestWait{5};  // of the first picture of a world, for textures
+constexpr std::uint32_t kSpreads = 64;  // pictures: light in a new world is then within 0.05 stops of where it ends, measured in a dungeon with global illumination
 constexpr float kMetalFxCounts = 8;
 constexpr std::uint32_t kFades = 4;  // pictures over which it goes back to MetalFX, which is softer
 constexpr std::uint32_t kSteady = 8;  // pictures of one size before a scaler is made for it
@@ -130,9 +137,10 @@ Extent drawn_size(const Settings& settings, Extent output) {
     return {part(output.width), part(output.height)};
 }
 
+constexpr float kToLight = 4, kToDark = 2;  // stops per second
 float adapted_ev100(float ev100, float metered, float seconds) {
     constexpr float kGentle = 1.5f;  // stops from the end where it begins to slow down
-    const float way = metered - ev100, speed = way > 0 ? 4.0f : 2.0f;
+    const float way = metered - ev100, speed = way > 0 ? kToLight : kToDark;
     float left = std::fabs(way), time = std::max(seconds, 0.0f);
     if (left > kGentle) {
         const float steady = std::min(time, (left - kGentle) / speed);
@@ -195,6 +203,14 @@ struct Renderer::Impl {
     Buffers openness_cells;
     bool openness_unknown = true;      // nothing in the cells is worth keeping
     std::optional<std::uint64_t> lit_world;  // whose light the caches hold, see RenderScene::world
+    // Of the live view's world. What it asks for later does not count: then eyes adapt at their usual speed.
+    struct Beginning {
+        bool whole = true;                 // all that it named when it was new has been in a picture
+        bool known = true;                 // `textures` names all of them
+        std::set<std::uint64_t> textures;  // models of that, whose textures the pictures need
+        std::uint32_t spreads = 0;         // pictures until light has spread
+    } beginning;
+    std::string missing;               // see LiveResult::missing
     std::uint32_t openness_turn = 0;   // of the last call
     bool occlusion_known = false;      // targets.occlusion[occlusion_latest] belongs to the picture before
     bool occlusion_of_live = false;
@@ -870,9 +886,20 @@ struct Renderer::Impl {
         sun_ready.clear();
         return {};
     }
-    bool loading() const { return assets && !scene->textures.empty() && assets->stats().pending_bytes != 0; }
-    // All of them, for a capture.
-    Result<void> load_textures(const RenderScene& s) {
+    // Few models are read at a time. Those that wait for their turn count only as `reading`.
+    bool loading() const { return assets && !scene->textures.empty() && (assets->stats().pending_bytes != 0 || assets->stats().reading != 0); }
+    // The names of those textures, a few of them.
+    std::string not_there(const RenderScene& s) const {
+        std::string names;
+        std::size_t count = 0;
+        for (const TextureModel& t : s.textures) {
+            if (!t.content || t.content->textures.empty() || !assets->model(assets::AssetHandle{t.handle}).placeholder) continue;
+            if (++count <= 5) names += (count > 1 ? ", " : "") + t.content->textures.front().name;
+        }
+        return count > 5 ? std::format("{} and {} more", names, count - 5) : names;
+    }
+    // All of them, for a capture, or as many as `until` allows. One that cannot be read ends its own waiting.
+    Result<void> load_textures(const RenderScene& s, std::optional<std::chrono::steady_clock::time_point> until) {
         if (s.textures.empty()) return {};
         std::uint64_t before = ~std::uint64_t{0};
         for (;;) {
@@ -884,7 +911,14 @@ struct Renderer::Impl {
                 // Texel bytes are on their way from the cache. A read that fails ends the waiting too,
                 // and the problem is then in the stats and so in the picture's warnings.
                 AETHER_CHECK(device.wait(submission));
-                assets->wait_for_reads();
+                if (!until) {
+                    assets->wait_for_reads();
+                } else if (std::chrono::steady_clock::now() < *until) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(500));  // wait_for_reads would wait for good for a file that never comes
+                } else {
+                    missing = not_there(s);
+                    return {};
+                }
                 before = ~std::uint64_t{0};
                 continue;
             }
@@ -1972,7 +2006,10 @@ struct Renderer::Impl {
             } else if (gi || rt_sky_ready) {
                 drop_radiance();
             }
-            if (!is_live) AETHER_CHECK(load_textures(*next));
+            // A capture needs all textures and all geometry at once, and so does the first picture of a world: surfaces are mostly white without
+            // their textures, and lamps shine through walls that come some pictures later. Exposure would be measured on that.
+            const bool whole = !is_live || way.forget;
+            if (whole) AETHER_CHECK(load_textures(*next, is_live ? std::optional(std::chrono::steady_clock::now() + kLongestWait) : std::nullopt));
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "prepare"));
             if (is_live) AETHER_CHECK(prepare_textures(list, *next));
             tell_rays_of_textures();
@@ -1993,15 +2030,15 @@ struct Renderer::Impl {
             if (!panes.empty()) AETHER_CHECK(need_glass(way));
             if (Specks::any_matt(*next) || !next->mists.empty()) AETHER_CHECK(need_around(way));
             if (how != Shadows::rays) AETHER_CHECK(prepare_shadows(list, how == Shadows::maps, camera, static_cast<float>(width) / static_cast<float>(height)));
-            // In radiance mode every frame updates the rays' scene, see record_frame. A capture still needs all of it at once.
-            if (traces && !(radiant && is_live) && !rays->holds(next)) {
+            // In radiance mode every frame updates the rays' scene, see record_frame.
+            if (traces && (!radiant || whole) && !rays->holds(next)) {
                 const auto pass = list.pass("acceleration structures");
                 do {
                     AETHER_TRY(changed, rays->update(list, next, *posed, kMaxLights, false));
                     if (changed.all_changed) openness_unknown = true;
                     for (const radiance::RtChange& c : changed.changes)
                         if (c.kind != radiance::RtChangeKind::light) openness_calm = 0;
-                } while (rays->waiting() && !is_live);
+                } while (rays->waiting() && whole);
             }
             // After that update, so that the one in record_frame tells the GI of the new sky.
             if (radiant) AETHER_CHECK(record_rt_sky(list, sky));
@@ -2036,9 +2073,10 @@ struct Renderer::Impl {
     }
 
     // The EV100 that metering suggests. Measures one frame, and again if the first guess was so far off that stored values
-    // were clipped or coarse.
-    Result<float> meter(const Way& way, const RenderCamera& camera, const Visible& visible, float night) {
-        float ev100 = 12;
+    // were clipped or coarse. Nothing if all is black.
+    Result<std::optional<float>> meter(const Way& way, const RenderCamera& camera, const Visible& visible, float night) {
+        std::optional<float> found;
+        float ev100 = kGuess;
         for (int attempt = 0; attempt < 3; ++attempt) {
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "exposure"));
             const gpu::Frame frame = frame_of(camera, 0, exposure_scale(ev100), true);
@@ -2049,10 +2087,11 @@ struct Renderer::Impl {
             AETHER_CHECK(device.wait(submission));
             AETHER_TRY(measured, read_ev100(grid, night));
             if (!measured) break;
+            found = measured;
             const float before = std::exchange(ev100, *measured);
-            if (std::fabs(ev100 - before) < 6) break;
+            if (std::fabs(ev100 - before) < kCoarse) break;
         }
-        return ev100;
+        return found;
     }
 
     Result<Shadows> shadows_for(const Settings& settings) const {
@@ -2091,6 +2130,8 @@ struct Renderer::Impl {
         RenderCamera camera;
         Settings settings;
         std::optional<float> ev100, measured;  // without compensation
+        std::uint64_t counts_from = 0;         // the first picture whose measurement says something about what is there now
+        bool used_to = false;                  // ev100 comes from such a measurement
         std::optional<float> night;            // see night_of; it changes within a second
         float stored_exposure = 1;
         std::unordered_map<EntityId, Mat4> shown;  // where everything was in it
@@ -2108,7 +2149,7 @@ Result<void> Renderer::Impl::collect(LiveResult& out) {
     live.running.pop_front();
     AETHER_CHECK(device.wait(p.done));
     AETHER_TRY(measured, read_ev100(p.grid, p.night));
-    if (measured) live.measured = measured;
+    if (measured && p.number >= live.counts_from) live.measured = measured;
     if (const auto timings = device.timings(p.done)) {
         double end = 0;
         for (const PassTiming& t : *timings)
@@ -2180,6 +2221,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     way.cut = anew;
     way.live = true;
     way.forget = other_world;
+    if (other_world) beginning = {.whole = false, .known = false, .spreads = way.radiant || way.sees_sky ? kSpreads : 0};
     if (other_world) openness_unknown = true;
     const std::uint64_t sky_before = sky_version;
     AETHER_CHECK(prepare(request.scene, now, drawn.width, drawn.height, way, true));
@@ -2192,12 +2234,41 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
 
     const float compensation = request.settings.exposure_compensation, night = night_of(*request.scene, now), seconds = std::max(request.seconds, 0.0f);
     live.night = std::clamp(night, live.night.value_or(night) - seconds, live.night.value_or(night) + seconds);
-    if (request.ev100) live.ev100 = *request.ev100;
-    else if (!live.ev100) {
+    // A picture is shown with the exposure that belongs to it after a cut, and also when something is in it only now that the world named when it
+    // was new: that is no light that changed, for eyes to get used to. A black picture has none, so whatever is lit first gives it.
+    const bool arrived = !beginning.whole && live.scene != nullptr && (new_look || request.scene->meshes.size() != live.scene->meshes.size());
+    if (arrived) beginning.spreads = kSpreads;
+    const bool first_light = live.measured && !live.used_to && std::fabs(*live.measured - *live.ev100) >= kCoarse;
+    if (request.ev100) {
+        live.ev100 = *request.ev100;
+    } else if (!live.ev100 || arrived || first_light) {
         AETHER_TRY(metered, meter(way, now, visible, night));
-        live.ev100 = metered;
+        live.ev100 = metered.value_or(live.ev100.value_or(kGuess));
+        live.measured.reset();
+        live.counts_from = live.number;
+        live.used_to = first_light;  // that is done once
     } else if (live.measured) {
-        live.ev100 = adapted_ev100(*live.ev100, *live.measured, request.seconds);
+        // While light spreads, exposure does not slow down before it is there, or it would stay behind for seconds.
+        const float way_to = *live.measured - *live.ev100;
+        live.ev100 = !live.used_to ? *live.measured
+                     : beginning.whole && beginning.spreads == 0 ? adapted_ev100(*live.ev100, *live.measured, seconds)
+                                                                 : *live.ev100 + std::clamp(way_to, -kToDark * seconds, kToLight * seconds);
+        live.used_to = true;
+    }
+    // Lamps shine through what is not in the scene for rays yet, so such a picture says nothing.
+    if (beginning.spreads > 0 && rays && rays->waiting()) {
+        live.measured.reset();
+        live.counts_from = live.number + 1;
+        live.used_to = false;
+    }
+    beginning.spreads -= std::min(beginning.spreads, 1u);
+    if (!beginning.known) {  // a model that was awaited brings the names of its textures along
+        for (const TextureModel& t : request.scene->textures) beginning.textures.insert(t.handle);
+        beginning.known = !request.scene->awaits;
+    }
+    if (!beginning.whole) {
+        beginning.whole = beginning.known && !(loading() && std::ranges::any_of(beginning.textures, [&](std::uint64_t t) { return assets->model(assets::AssetHandle{t}).placeholder; }));
+        if (beginning.whole) beginning.textures.clear();
     }
     out.ev100 = *live.ev100 - compensation;
     const float exposure = exposure_scale(out.ev100);
@@ -2312,6 +2383,8 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     live.camera = now;
     live.settings = request.settings;
     out.number = live.number++;
+    out.whole = beginning.whole;
+    out.missing = std::exchange(missing, {});
     out.still = live.still;
     out.upscaler = !scaled() ? Upscaler::none : live.scaler && live.warms == 0 ? Upscaler::metalfx : Upscaler::own;
     if (scaled()) out.upscaler_problem = metalfx.problem();
@@ -2395,7 +2468,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     float ev100 = request.ev100.value_or(0) - compensation;
     if (!request.ev100) {
         AETHER_TRY(metered, meter(way, request.camera, visible, night));
-        ev100 = metered - compensation;
+        ev100 = metered.value_or(kGuess) - compensation;
     }
     out.ev100 = ev100;
 

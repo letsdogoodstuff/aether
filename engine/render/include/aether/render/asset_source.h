@@ -24,6 +24,7 @@ public:
     std::optional<SurfaceMaterial> find_material(std::string_view reference) override;
     SurfaceTexture find_texture(std::string_view reference) override;
     std::shared_ptr<const assets::Model> find_model(std::uint64_t model) override;
+    bool expects(std::string_view reference) override;
 
 private:
     struct Entry {

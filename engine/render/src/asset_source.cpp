@@ -123,4 +123,13 @@ std::shared_ptr<const assets::Model> AssetSource::find_model(std::uint64_t model
     return db != nullptr ? db->model(AssetHandle{model}) : nullptr;
 }
 
+bool AssetSource::expects(std::string_view reference) {
+    const AssetDatabase* db = database_();
+    if (db == nullptr || reference.empty() || db->pending() == 0) return false;
+    if (reference.starts_with("asset:")) reference.remove_prefix(6);
+    const auto source = db->find(reference.substr(0, reference.find('#')));  // its parts have no names before it is there
+    const auto info = source ? db->info(*source) : std::nullopt;
+    return info && info->importing;
+}
+
 }  // namespace aether::render

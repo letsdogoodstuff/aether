@@ -90,6 +90,8 @@ public:
     virtual SurfaceTexture find_texture(std::string_view /*reference*/) { return {}; }
     // The pixels behind a SurfaceTexture::model.
     virtual std::shared_ptr<const assets::Model> find_model(std::uint64_t /*model*/) { return nullptr; }
+    // Whether something that was not found is still being loaded.
+    virtual bool expects(std::string_view /*reference*/) { return false; }
 };
 
 // "asset:box", "asset:sphere", "asset:plane", "asset:cylinder", "asset:cone" and "asset:capsule". Each fits a cube of

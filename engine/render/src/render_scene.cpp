@@ -172,6 +172,9 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         ++out.issue_count;
         if (out.issues.size() < kMaxIssues) out.issues.push_back({entity, std::move(message)});
     };
+    const auto await = [&](const std::string& reference) {
+        if (!begun_ && meshes_ != nullptr && meshes_->expects(reference)) asked_.insert(reference);
+    };
     const auto earlier = [&](EntityId id, const Mat4& now) {
         const auto it = before_.find(id);
         return it == before_.end() ? now : it->second;
@@ -194,6 +197,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             if (reference.empty()) return;
             const auto [known, fresh] = textures.try_emplace(reference);
             if (fresh && meshes_ != nullptr) known->second = meshes_->find_texture(reference);
+            if (fresh && !known->second) await(reference);
             out.textures[slot] = known->second;
             if (reference == kTiles) issue(id, "asset:tiles works as base_color_texture only, so the material's constant is shown here");
             else if (!known->second) issue(id, "texture '" + reference.substr(0, 100) + "' is not available, so the material's constant is shown");
@@ -295,6 +299,8 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                 if (mesh) {
                     known.number = static_cast<std::uint32_t>(out.meshes.size());
                     out.meshes.push_back(std::move(mesh));
+                } else {
+                    await(m->mesh);
                 }
             }
             const Mesh* bent = nullptr;
@@ -332,6 +338,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                 if (!m->material.empty()) {
                     const auto [found, first] = material_assets.try_emplace(m->material);
                     if (first && meshes_ != nullptr) found->second = meshes_->find_material(m->material);
+                    if (first && !found->second) await(m->material);
                     whole = found->second;
                     if (!whole) issue(id, "material '" + m->material.substr(0, 100) + "' is not available");
                 }
@@ -559,6 +566,10 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         for (const auto& [id, l] : lit) out.changes.push_back({ChangedRegion::Kind::light, id, light_bounds(*l)});
         std::ranges::sort(out.changes, {}, [](const ChangedRegion& c) { return std::pair(c.entity, c.kind); });
     }
+    // What a world names later may take its time without anybody waiting for it.
+    begun_ = true;
+    std::erase_if(asked_, [&](const std::string& reference) { return !meshes_->expects(reference); });
+    out.awaits = !asked_.empty();
     last_ = scene;
     return scene;
 }

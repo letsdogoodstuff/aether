@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -154,6 +155,8 @@ struct RenderScene {
     RenderSky sky;
     std::optional<RenderFog> fog;  // rays do not know it: neither reflections nor bounced light have it
 
+    bool awaits = false;  // of what this world named when it was first taken, some models or textures are still being loaded
+
     std::vector<ChangedRegion> changes;
     bool all_changed = true;          // nothing is known about the time before; `changes` is empty
     bool distant_light_changed = false;  // sun or sky
@@ -191,13 +194,15 @@ public:
     std::shared_ptr<const RenderScene> extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick, animation::Player* player = nullptr, double seconds = 0);
     void reset() { last_ = nullptr; earlier_ = nullptr; before_.clear(); }
     // From now on it is another world, as after loading a scene: whoever draws it forgets the light of the one before.
-    void replace(std::uint64_t world = new_world()) { reset(); world_ = world; }
+    void replace(std::uint64_t world = new_world()) { reset(); world_ = world; begun_ = false; asked_.clear(); }
 
 private:
     MeshSource* meshes_;
     std::uint64_t world_ = new_world();
     std::shared_ptr<const RenderScene> last_, earlier_;  // the latest, and the latest of an earlier tick
     std::unordered_map<EntityId, Mat4> before_;  // transforms at the latest earlier tick
+    bool begun_ = false;            // this world has been extracted before
+    std::set<std::string> asked_;   // what RenderScene::awaits is about
 };
 
 }  // namespace aether::render

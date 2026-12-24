@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <map>
 #include <numeric>
 
 #include "gpu.h"
@@ -210,10 +211,174 @@ TEST_CASE("automatic exposure follows the light with a delay and without oversho
     MESSAGE("EV100 before ", f.ev100[19], ", 0.5, 1, 2 and 4 seconds after the light fell ", f.ev100[50], " ", f.ev100[80], " ", f.ev100[140], " ", f.ev100[260], ", and after it rose ",
             f.ev100[330], " ", f.ev100[360], " ", f.ev100[420]);
     CHECK(std::fabs(f.ev100[19] - f.ev100[0]) < 0.05f);
+    for (std::size_t i = 20; i < f.ev100.size(); ++i) CHECK(std::fabs(f.ev100[i] - f.ev100[i - 1]) < 4.0f / 60 + 0.001f);  // also a third of a second after the world began
     for (std::size_t i = 24; i < 300; ++i) CHECK(f.ev100[i] <= f.ev100[i - 1] + 0.003f);
     for (std::size_t i = 304; i < f.ev100.size(); ++i) CHECK(f.ev100[i] >= f.ev100[i - 1] - 0.003f);
     CHECK(std::fabs(f.ev100[260] - (f.ev100[19] - 4)) < 0.1f);
     CHECK(std::fabs(f.ev100[420] - f.ev100[19]) < 0.1f);  // in half the time
+}
+
+namespace {
+// Squares of 1 m that face +Z, of 259,200 triangles each: more than the scene for rays takes in with one picture. "slab:3" is another mesh
+// than "slab:4". They are still being loaded until `arrived`.
+class Slabs final : public render::MeshSource {
+public:
+    bool arrived = true;
+    std::shared_ptr<const render::Mesh> find_mesh(std::string_view name) override {
+        if (!arrived || !name.starts_with("slab:")) return nullptr;
+        auto& made = made_[std::string(name)];
+        if (made) return made;
+        constexpr std::uint32_t n = 360;
+        render::MeshData m;
+        for (std::uint32_t y = 0; y <= n; ++y)
+            for (std::uint32_t x = 0; x <= n; ++x) {
+                m.positions.push_back({static_cast<float>(x) / n - 0.5f, static_cast<float>(y) / n - 0.5f, 0});
+                m.normals.push_back({0, 0, 1});
+            }
+        for (std::uint32_t y = 0; y < n; ++y)
+            for (std::uint32_t x = 0; x < n; ++x) {
+                const std::uint32_t a = y * (n + 1) + x, b = a + 1, c = a + n + 1, d = c + 1;
+                for (const std::uint32_t v : {a, b, d, a, d, c}) m.indices.push_back(v);
+            }
+        return made = ok(render::Mesh::create(std::string(name), std::move(m)));
+    }
+    bool expects(std::string_view name) override { return !arrived && name.starts_with("slab:"); }
+
+private:
+    std::map<std::string, std::shared_ptr<const render::Mesh>> made_;
+};
+double brightness(const std::vector<std::uint8_t>& p) { return std::accumulate(p.begin(), p.end(), 0.0) / static_cast<double>(p.size()); }
+}  // namespace
+
+TEST_CASE("the first picture of a world has all of its shadows, and the exposure that belongs to it") {
+    // A lamp of two million lumens in a closed box: whoever draws before all six sides are in the scene for rays sees its light everywhere.
+    Slabs slabs;
+    Stage s;
+    s.extractor = render::Extractor(&slabs);
+    s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[40,1,40]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
+    s.add({{"PointLight", R"({"lumens":3000})"}, {"Transform", R"({"position":[1,3,1]})"}});
+    s.add({{"PointLight", R"({"lumens":2000000})"}, {"Transform", R"({"position":[-1.5,1.5,-3]})"}});
+    int number = 0;
+    for (const auto& [at, turned] : {std::pair("[-1.5,1.5,-2]", "[0,0,0]"), std::pair("[-1.5,1.5,-4]", "[0,180,0]"), std::pair("[-0.5,1.5,-3]", "[0,90,0]"), std::pair("[-2.5,1.5,-3]", "[0,-90,0]"),
+                                     std::pair("[-1.5,2.5,-3]", "[-90,0,0]"), std::pair("[-1.5,0.5,-3]", "[90,0,0]")}) {
+        const std::string mesh = std::format(R"({{"mesh":"slab:{}"}})", number++), place = std::format(R"({{"position":{},"rotation":{{"deg":{}}},"scale":[2.02,2.02,1]}})", at, turned);
+        s.add({{"MeshRenderer", mesh}, {"Transform", place}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1,"double_sided":true})"}});
+    }
+    for (const render::Mode mode : {render::Mode::fast, render::Mode::radiance}) {
+        s.extractor.replace();
+        const auto scene = s.extract();
+        const Film f = film(240, [&](int, auto& q) {
+            q.scene = scene;
+            q.camera = look({0, 1.6f, 6}, {0, 1, 0}, 45);
+            q.ev100 = {};
+            q.settings.mode = mode;
+        });
+        float first = 0, later = 0;
+        double shown = 0;
+        for (std::size_t i = 0; i < 240; ++i) {
+            (i < 64 ? first : later) = std::max(i < 64 ? first : later, std::fabs(f.ev100[i] - f.ev100[239]));
+            shown = std::max(shown, std::fabs(brightness(f.pictures[i]) - brightness(f.pictures[239])));
+        }
+        // A cut in the same world, to the ground under the lamp, which is brighter.
+        const Film cut = film(60, [&](int, auto& q) {
+            q.scene = scene;
+            q.camera = look({1, 2.5f, 1.01f}, {1, 0, 1}, 45);
+            q.ev100 = {};
+            q.settings.mode = mode;
+        });
+        float after_cut = 0;
+        for (const float e : cut.ev100) after_cut = std::max(after_cut, std::fabs(e - cut.ev100.back()));
+        MESSAGE(std::string(to_string(mode)), ": EV100 ", f.ev100[0], " ", f.ev100[1], " ", f.ev100[4], " ", f.ev100[16], " ", f.ev100[64], ", settled ", f.ev100[239], "; at most ", first, " stops from it in the first 64 pictures, ", later,
+                " after; shown brightness off by at most ", shown, " of 255; after the cut ", cut.ev100.front(), ", settled ", cut.ev100.back(), ", off by at most ", after_cut);
+        CHECK(first < 0.2f);
+        CHECK(later < 0.1f);
+        CHECK(shown < 3);
+        CHECK(after_cut < 0.1f);
+        CHECK(cut.ev100.back() > f.ev100.back() + 1);
+    }
+}
+
+TEST_CASE("what is loaded later is shown with the exposure that belongs to it at once, and light that changes then is not") {
+    Slabs slabs;
+    Stage s;
+    s.extractor = render::Extractor(&slabs);
+    s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[40,1,40]})"}, {"Material", R"({"base_color":[0.03,0.03,0.03],"roughness":1})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"slab:0"})"}, {"Transform", R"({"position":[0,2,0],"scale":[20,4,1]})"}, {"Material", R"({"base_color":[0.9,0.9,0.9],"roughness":1})"}});
+    const EntityId lamp = s.add({{"PointLight", R"({"lumens":3000})"}, {"Transform", R"({"position":[0,2.5,2]})"}});
+    const auto view = [](auto& q) { q.camera = look({0, 1.6f, 6}, {0, 1.4f, 0}, 45), q.ev100 = {}; };
+    const auto complete = s.extract();
+    const Film right = film(10, [&](int, auto& q) { q.scene = complete; view(q); });
+    s.extractor.replace();
+    slabs.arrived = false;
+    auto scene = s.extract();
+    CHECK(scene->awaits);
+    const Film f = film(200, [&](int i, auto& q) {
+        if (i == 20) slabs.arrived = true;
+        if (i == 100) s.patch(lamp, "PointLight", R"({"lumens":300})");
+        if (i == 20 || i == 100) scene = s.extract();
+        q.scene = scene;
+        view(q);
+    });
+    CHECK_FALSE(scene->awaits);
+    MESSAGE("EV100 ", f.ev100[0], " to ", f.ev100[19], " without the wall, then ", f.ev100[20], " ", f.ev100[21], " ", f.ev100[24], " to ", f.ev100[99], "; from the start with it ", right.ev100.front(), " to ", right.ev100.back(),
+            "; after the lamp was dimmed ", f.ev100[106], " ", f.ev100[130], " ", f.ev100[199]);
+    CHECK(f.ev100[19] < f.ev100[99] - 1);
+    for (std::size_t i = 20; i < 100; ++i) CHECK(std::fabs(f.ev100[i] - right.ev100.front()) < 0.1f);
+    CHECK(f.ev100[106] > f.ev100[99] - 0.3f);  // 2 stops per second
+    CHECK(f.ev100[199] < f.ev100[99] - 2);
+}
+
+TEST_CASE("a model that a running world asks for later is light that changes: exposure adapts to it") {
+    // The same wall, but nobody named it when the world began: once it is there at once, once it is loaded for a while.
+    for (const bool waits : {false, true}) {
+        Slabs slabs;
+        Stage s;
+        s.extractor = render::Extractor(&slabs);
+        s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[40,1,40]})"}, {"Material", R"({"base_color":[0.03,0.03,0.03],"roughness":1})"}});
+        s.add({{"PointLight", R"({"lumens":3000})"}, {"Transform", R"({"position":[0,2.5,2]})"}});
+        auto scene = s.extract();
+        (void)film(10, [&](int, auto& q) { q.scene = scene, q.camera = look({0, 1.6f, 6}, {0, 1.4f, 0}, 45); });  // so that the next begins with a cut and not with a new world
+        const Film f = film(200, [&](int i, auto& q) {
+            if (i == 20) {
+                slabs.arrived = !waits;
+                s.add({{"MeshRenderer", R"({"mesh":"slab:0"})"}, {"Transform", R"({"position":[0,2,0],"scale":[20,4,1]})"}, {"Material", R"({"base_color":[0.9,0.9,0.9],"roughness":1})"}});
+            }
+            if (i == 40) slabs.arrived = true;
+            if (i == 20 || i == 40) scene = s.extract();
+            CHECK_FALSE(scene->awaits);
+            q.scene = scene;
+            q.camera = look({0, 1.6f, 6}, {0, 1.4f, 0}, 45);
+            q.ev100 = {};
+        });
+        const std::size_t at = waits ? 40 : 20;
+        float step = 0;
+        for (std::size_t i = at; i < 200; ++i) step = std::max(step, std::fabs(f.ev100[i] - f.ev100[i - 1]));
+        MESSAGE("EV100 ", f.ev100[at - 1], " before, then ", f.ev100[at], " ", f.ev100[at + 6], " ", f.ev100[at + 30], " to ", f.ev100[199], "; the largest step ", step);
+        CHECK(f.ev100[199] > f.ev100[at - 1] + 1);
+        CHECK(step < 4.0f / 60 + 0.001f);
+    }
+}
+
+TEST_CASE("after a black picture, the first light is shown with the exposure that belongs to it") {
+    Stage s;
+    s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[40,1,40]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
+    const EntityId lamp = s.add({{"PointLight", R"({"lumens":0})"}, {"Transform", R"({"position":[0,2.5,2]})"}});
+    const auto view = [](auto& q) { q.camera = look({0, 1.6f, 6}, {0, 0.5f, 0}, 45), q.ev100 = {}; };
+    auto scene = s.extract();
+    const Film f = film(60, [&](int i, auto& q) {
+        if (i == 20) {
+            s.patch(lamp, "PointLight", R"({"lumens":3000})");
+            scene = s.extract();
+        }
+        q.scene = scene;
+        view(q);
+    });
+    s.extractor.replace();
+    const auto lit = s.extract();
+    const Film right = film(10, [&](int, auto& q) { q.scene = lit; view(q); });
+    MESSAGE("EV100 ", f.ev100[19], " in the dark, then ", f.ev100[20], " ", f.ev100[22], " ", f.ev100[24], " to ", f.ev100[59], "; from the start with the lamp on ", right.ev100.front());
+    CHECK(f.ev100[59] < f.ev100[19] - 8);
+    for (std::size_t i = 24; i < 60; ++i) CHECK(std::fabs(f.ev100[i] - right.ev100.front()) < 0.1f);  // it is measured two pictures later
 }
 
 TEST_CASE("when a sky comes or goes, night gets dark or bright without a jump") {
