@@ -62,6 +62,7 @@ Map Map::defaults() {
     map.actions["attack"] = {.mouse = {"left"}, .pad = {"x"}};
     map.actions["interact"] = {.keys = {"E"}, .pad = {"y"}};
     map.actions["run"] = {.keys = {"Left Shift"}, .pad = {"left_stick"}};
+    map.actions["menu"] = {.keys = {"Escape"}, .pad = {"start"}};
     return map;
 }
 
@@ -159,7 +160,7 @@ void Devices::press(std::string_view device, std::string_view name, bool down) {
     const std::string full = std::string(device) + std::string(name);
     const std::lock_guard lock(mutex_);
     if (down) {
-        down_.insert(full);
+        if (down_.insert(full).second) struck_.insert(full);
         tapped_.insert(full);
     } else {
         down_.erase(full);
@@ -182,8 +183,44 @@ void Devices::release_all() {
     const std::lock_guard lock(mutex_);
     down_.clear();
     tapped_.clear();
+    struck_.clear();
+    pointing_ = {};
+    leaning_x_ = leaning_y_ = 0;
     mouse_x_ = mouse_y_ = 0;
     for (auto& s : stick_) s[0] = s[1] = 0;
+}
+
+void Devices::pointer(float x, float y, float width) {
+    const std::lock_guard lock(mutex_);
+    pointing_.moved = pointing_.moved || !pointing_.pointer || x != pointing_.px || y != pointing_.py;
+    pointing_.pointer = true;
+    pointing_.px = x;
+    pointing_.py = y;
+    pointing_.width = width;
+}
+void Devices::pointer_button(bool down) {
+    const std::lock_guard lock(mutex_);
+    (down ? pointing_.pressed : pointing_.released) = true;
+}
+
+Menu Devices::menu() {
+    const std::lock_guard lock(mutex_);
+    Menu out = pointing_;
+    pointing_.moved = pointing_.pressed = pointing_.released = false;
+    const auto any = [&](const char* a, const char* b) { return struck_.contains(a) || struck_.contains(b); };
+    out.x = (any("key:Right", "pad:right") ? 1 : 0) - (any("key:Left", "pad:left") ? 1 : 0);
+    out.y = (any("key:Down", "pad:down") ? 1 : 0) - (any("key:Up", "pad:up") ? 1 : 0);
+    out.accept = any("key:Return", "pad:a");
+    out.back = any("key:Escape", "pad:b");
+    if (struck_.contains("key:Tab")) out.tab = down_.contains("key:Left Shift") || down_.contains("key:Right Shift") ? -1 : 1;
+    struck_.clear();
+    const auto lean = [](float v) { return v > 0.5f ? 1 : v < -0.5f ? -1 : 0; };
+    const int x = lean(stick_[0][0]), y = lean(stick_[0][1]);  // y down already
+    if (x != 0 && x != leaning_x_) out.x = x;
+    if (y != 0 && y != leaning_y_) out.y = y;
+    leaning_x_ = x;
+    leaning_y_ = y;
+    return out;
 }
 
 Frame Devices::sample(const Map& map, float dt) {

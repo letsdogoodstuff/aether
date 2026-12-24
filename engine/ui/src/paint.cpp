@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <tuple>
 
 #include <ft2build.h>
@@ -34,6 +36,37 @@ std::string_view word_of(const Node& n, std::string_view key) {
     return v && v->as_string() ? std::string_view(*v->as_string()) : std::string_view();
 }
 
+// Towards white (by a share) or towards black (a negative one); alpha stays, but what is nearly clear gets some.
+std::uint32_t shaded(std::uint32_t color, float share) {
+    std::uint32_t out = std::max(color >> 24, 0x40u) << 24;
+    for (int i = 0; i < 3; ++i) {
+        const auto c = static_cast<float>(color >> (8 * i) & 255);
+        out |= static_cast<std::uint32_t>(std::lround(share > 0 ? c + (255 - c) * share : c * (1 + share))) << (8 * i);
+    }
+    return out;
+}
+
+// Half as wide and high, each texel the mean of four.
+std::shared_ptr<const Pixels> halved(const Pixels& from) {
+    auto out = std::make_shared<Pixels>();
+    out->width = std::max(from.width / 2, 1u), out->height = std::max(from.height / 2, 1u);
+    out->rgba.resize(std::size_t{out->width} * out->height * 4);
+    for (std::uint32_t y = 0; y < out->height; ++y)
+        for (std::uint32_t x = 0; x < out->width; ++x) {
+            std::uint32_t sum[4]{};
+            for (std::uint32_t k = 0; k < 4; ++k) {
+                const std::size_t at = (std::size_t{std::min(2 * y + k / 2, from.height - 1)} * from.width + std::min(2 * x + k % 2, from.width - 1)) * 4;
+                // Colours count as much as they cover.
+                for (int c = 0; c < 3; ++c) sum[c] += std::uint32_t{from.rgba[at + static_cast<std::size_t>(c)]} * from.rgba[at + 3];
+                sum[3] += from.rgba[at + 3];
+            }
+            std::uint8_t* to = &out->rgba[(std::size_t{y} * out->width + x) * 4];
+            for (int c = 0; c < 3; ++c) to[c] = static_cast<std::uint8_t>(sum[3] ? (sum[c] + sum[3] / 2) / sum[3] : 0);
+            to[3] = static_cast<std::uint8_t>((sum[3] + 2) / 4);
+        }
+    return out;
+}
+
 struct Glyph {
     std::uint32_t x = 0, y = 0, width = 0, height = 0;  // in the atlas
     int left = 0, top = 0;                              // from the pen, top upwards
@@ -43,6 +76,7 @@ struct Glyph {
 
 struct Painter::Impl {
     Logger* log = nullptr;
+    std::optional<std::chrono::steady_clock::time_point> told;  // when it last warned: a HUD can change in every picture
     FT_Library library = nullptr;
     // A face of its own for each font: FreeType's faces are for one thread.
     std::map<std::shared_ptr<const Font>, FT_Face> faces;
@@ -51,6 +85,15 @@ struct Painter::Impl {
     std::uint32_t shelf_x = 0, shelf_y = 0, shelf_height = 0;
     bool full = false, changed = true;
     std::shared_ptr<const Atlas> handed;
+    // Halves of images that are drawn at under half their size, so that they do not flicker into jags.
+    std::map<std::pair<std::shared_ptr<const Pixels>, int>, std::shared_ptr<const Pixels>> smaller;
+
+    std::shared_ptr<const Pixels> reduced(const std::shared_ptr<const Pixels>& whole, int times) {
+        if (times <= 0) return whole;
+        auto& kept = smaller[{whole, times}];
+        if (!kept) kept = halved(*reduced(whole, times - 1));
+        return kept;
+    }
 
     std::shared_ptr<const Picture> last;
     std::uint32_t width = 0, height = 0;
@@ -126,7 +169,10 @@ struct Painter::Impl {
         float clip[4];
     };
 
-    void screen(const Node& root, const Fonts& fonts, Overlay& out) {
+    // `screen_at`: which of the picture's screens.
+    void screen(const Picture& picture, std::size_t screen_at, const Fonts& fonts, Overlay& out) {
+        const Node& root = *picture.screens[screen_at];
+        const std::uint64_t key = screen_at < picture.keys.size() ? picture.keys[screen_at] : 0;
         const float scale = static_cast<float>(out.height) / 1080.0f;
         const std::vector<Placed> placed = layout(root, fonts, static_cast<float>(out.width) / scale, 1080);
         std::vector<Inherited> down(placed.size());
@@ -134,12 +180,31 @@ struct Painter::Impl {
         for (std::size_t i = 0; i < placed.size(); ++i) {
             const Placed& p = placed[i];
             const Node& n = *p.node;
+            const bool button = n.kind == Kind::button, slider = n.kind == Kind::slider, toggle = n.kind == Kind::toggle;
+            // What has the focus, lies under the pointer or is pressed looks so: by its own words for that state, over
+            // its style, and else by a lighter or darker ground.
+            const bool pressable = (button || slider || toggle) && !n.disabled && !called(n).empty();
+            const bool focused = pressable && key == picture.focus_key && called(n) == picture.focus_name;
+            const bool hovered = pressable && key == picture.hover_key && called(n) == picture.hover_name;
+            const bool pushed = hovered && picture.held;
+            Node worn;  // the style alone, without the elements
+            const Node* look = &n;
+            if (focused || hovered) {
+                worn.style = n.style.as_object() ? n.style : Json::make_object();
+                const auto wear = [&](const Json& state) {
+                    if (const Json::Object* o = state.as_object())
+                        for (const auto& [name, v] : *o) worn.style.set(std::string(name), v);
+                };
+                if (focused) wear(n.focus);
+                if (hovered) wear(n.hover);
+                if (pushed) wear(n.active);
+                look = &worn;
+            }
             Inherited in = i == 0 ? Inherited{.align = {}, .clip = {0, 0, static_cast<float>(out.width), static_cast<float>(out.height)}} : down[p.parent];
-            in.color = color_of(n, "color", in.color);
-            in.opacity *= number_of(n, "opacity", 1);
+            in.color = color_of(*look, "color", in.color);
+            in.opacity *= number_of(*look, "opacity", 1);
             if (const std::string_view a = word_of(n, "textAlign"); !a.empty()) in.align = a;
 
-            const bool button = n.kind == Kind::button, slider = n.kind == Kind::slider, toggle = n.kind == Kind::toggle;
             const auto rectangle = [&](float x0, float y0, float x1, float y1, std::uint32_t color, std::uint32_t border_color, float border, float radius) {
                 const std::uint32_t fill = faded(color, in.opacity), line = faded(border_color, in.opacity);
                 if (x1 <= x0 || y1 <= y0 || (fill >> 24 == 0 && (border <= 0 || line >> 24 == 0)) || out.quads.size() >= kMostQuads) return;
@@ -147,10 +212,13 @@ struct Painter::Impl {
                                      .clip_right = in.clip[2], .clip_bottom = in.clip[3], .color = fill, .edge = line, .radius = radius, .border = border});
             };
             const float x0 = edge(p.x), y0 = edge(p.y), x1 = edge(p.x + p.width), y1 = edge(p.y + p.height);
-            const float border = number_of(n, "borderWidth", 0) > 0 ? std::max(edge(number_of(n, "borderWidth", 0)), 1.0f) : 0.0f;
-            const float radius = number_of(n, "borderRadius", button ? 6.0f : 0.0f) * scale;
-            const std::uint32_t background = color_of(n, "backgroundColor", button ? 0xcc333333u : slider || toggle ? 0x99000000u : 0u);
-            rectangle(x0, y0, x1, y1, background, color_of(n, "borderColor", in.color), border, radius);
+            const float border = number_of(*look, "borderWidth", 0) > 0 ? std::max(edge(number_of(*look, "borderWidth", 0)), 1.0f) : 0.0f;
+            const float radius = number_of(*look, "borderRadius", button ? 6.0f : 0.0f) * scale;
+            std::uint32_t background = color_of(*look, "backgroundColor", button ? 0xcc333333u : slider || toggle ? 0x99000000u : 0u);
+            if (pushed && !(n.active.as_object() && n.active.find("backgroundColor"))) background = shaded(background, -0.6f);
+            else if (hovered && !pushed && !(n.hover.as_object() && n.hover.find("backgroundColor"))) background = shaded(background, 0.22f);
+            rectangle(x0, y0, x1, y1, background, color_of(*look, "borderColor", in.color), border, radius);
+            if (n.kind == Kind::image) image(picture, n, x0, y0, x1, y1, in.opacity, in.clip, out);
             if (slider && n.max > n.min) {
                 const auto share = static_cast<float>(std::clamp((n.value - n.min) / (n.max - n.min), 0.0, 1.0));
                 rectangle(x0, y0, x0 + std::round((x1 - x0) * share), y1, in.color, 0, 0, radius);
@@ -190,6 +258,10 @@ struct Painter::Impl {
                     top += line_height;
                 }
             }
+            if (focused) {
+                const float wide = std::max(edge(3), 2.0f);
+                rectangle(x0 - wide, y0 - wide, x1 + wide, y1 + wide, 0, 0xffffffffu, wide, radius + wide);
+            }
             down[i] = in;
             if (word_of(n, "overflow") == "hidden") {
                 down[i].clip[0] = std::max(in.clip[0], x0);
@@ -198,6 +270,30 @@ struct Painter::Impl {
                 down[i].clip[3] = std::min(in.clip[3], y1);
             }
         }
+    }
+
+    void image(const Picture& picture, const Node& n, float x0, float y0, float x1, float y1, float opacity, const float (&clip)[4], Overlay& out) {
+        const auto found = picture.images.find(n.src);
+        if (found == picture.images.end() || x1 <= x0 || y1 <= y0 || out.quads.size() >= kMostQuads) return;
+        std::shared_ptr<const Pixels> from = found->second;
+        if (!from || from->width == 0 || from->height == 0) return;
+        const auto wide = static_cast<float>(from->width), high = static_cast<float>(from->height);
+        float across = (x1 - x0) / wide, down = (y1 - y0) / high;  // pixels to a texel
+        if (n.fit != "stretch") across = down = n.fit == "cover" ? std::max(across, down) : std::min(across, down);
+        int times = 0;
+        while (times < 12 && std::max(across, down) * static_cast<float>(2 << times) <= 1) ++times;
+        from = reduced(from, times);
+        // Contain: inside the box and in its middle. Cover: the box is filled, and what is over is cut off both sides.
+        const float w = std::min(x1 - x0, std::round(wide * across)), h = std::min(y1 - y0, std::round(high * down));
+        if (w < 1 || h < 1) return;
+        const float fx = static_cast<float>(from->width) / wide, fy = static_cast<float>(from->height) / high;
+        std::uint32_t number = 0;
+        while (number < out.images.size() && out.images[number] != from) ++number;
+        if (number == out.images.size()) out.images.push_back(from);
+        out.quads.push_back({.x = x0 + std::round((x1 - x0 - w) / 2), .y = y0 + std::round((y1 - y0 - h) / 2), .width = w, .height = h,
+                             .clip_left = clip[0], .clip_top = clip[1], .clip_right = clip[2], .clip_bottom = clip[3],
+                             .atlas_x = (wide - w / across) / 2 * fx, .atlas_y = (high - h / down) / 2 * fy,
+                             .color = faded(0xffffffffu, opacity), .radius = fy / down, .border = fx / across, .glyph = 2, .unused = number});
     }
 
     // `font` is taken over from what holds an element, as layout() does.
@@ -230,19 +326,22 @@ std::shared_ptr<const Overlay> Painter::paint(const std::shared_ptr<const Pictur
         s.faces.clear();
         s.empty(s.atlas.side);
     }
+    if (s.smaller.size() > 64) s.smaller.clear();  // of pictures long gone
     auto out = std::make_shared<Overlay>();
     // Once more from an empty atlas if it filled up, and then with a larger one. The last attempt keeps its atlas: what
     // found room is drawn.
     for (int attempt = 0;; ++attempt) {
         s.full = false;
         *out = Overlay{.width = width, .height = height, .quads = {}, .atlas = {}};
-        for (const auto& root : picture->screens)
-            if (root) s.screen(*root, fonts, *out);
+        for (std::size_t i = 0; i < picture->screens.size(); ++i)
+            if (picture->screens[i]) s.screen(*picture, i, fonts, *out);
         if (!s.full || attempt == 2) break;
         s.empty(attempt == 0 ? s.atlas.side : kLargestSide);
     }
-    if (s.full && s.log)
+    if (const auto now = std::chrono::steady_clock::now(); s.full && s.log && (!s.told || now - *s.told >= std::chrono::seconds(10))) {
+        s.told = now;
         s.log->log(LogLevel::warn, "ui", "some text is not drawn: its glyphs found no room in the atlas. Use fewer or smaller large letters");
+    }
     if (std::ranges::any_of(out->quads, [](const Quad& q) { return q.glyph != 0; })) {
         if (s.changed || !s.handed) s.handed = std::make_shared<const Atlas>(s.atlas), s.changed = false;
         out->atlas = s.handed;

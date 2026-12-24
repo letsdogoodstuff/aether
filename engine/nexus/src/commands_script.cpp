@@ -7,7 +7,9 @@
 #include <future>
 #include <map>
 #include <set>
+#include <tuple>
 
+#include "aether/assets/texture.h"
 #include "aether/platform/files.h"
 #include "aether/scene/schema.h"
 #include "aether/script/runtime.h"
@@ -28,7 +30,8 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "entity.reparent", "entity.duplicate", "sim.raycast", "sim.contacts", "sim.impulse", "sim.move",
                                       "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees", "game.restart", "game.quit",
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
-                                      "animator.play", "game.save", "game.load", "game.saves", "audio.play", "audio.stop"};
+                                      "animator.play", "game.save", "game.load", "game.pause", "game.saves",
+                                      "audio.play", "audio.stop", "audio.volume"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;
@@ -189,7 +192,7 @@ declare class Entity {
   readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number }): void };
   /** A sound at this entity, from the next tick; no AudioSource needed. With variants, one of clip and them is taken by
       the script's random numbers. Returns the voice, for audio.stop. */
-  play(clip: string, options?: { volume?: number; pitch?: number; loop?: boolean; variants?: string[]; min_distance?: number; max_distance?: number }): number;
+  play(clip: string, options?: { volume?: number; pitch?: number; loop?: boolean; while_paused?: boolean; variants?: string[]; min_distance?: number; max_distance?: number }): number;
   /** The clips it is in, the last being the one its Animator names. */
   animation(): Commands["sim.animation"]["result"]["playing"];
   /** A message for on_message of this entity's script, delivered in this tick after all updates. False if it is gone. */
@@ -235,6 +238,11 @@ interface ScriptDefinition<P, S> {
   update?(dt: number): void;
   /** Text and menus, after the updates of every tick. It only reads: the game is closed to it, and it is not to change this.state. */
   ui?(): UIElement | null | undefined;
+  /** Goes on while the game is paused (game.pause): a menu, and whatever else must. */
+  always?: boolean;
+  /** What the player did with a button, slider or toggle of this script's ui(), by keyboard, gamepad or mouse, or "back" (Escape, b).
+      After the updates of the tick. A button is called by its name, or else by its words; the others need a name. */
+  on_ui?(event: UIEvent): void;
   /** Something that can move came within 2 cm of this entity's collider, or into its sensor. */
   on_enter?(other: Entity): void;
   on_leave?(other: Entity): void;
@@ -271,14 +279,20 @@ interface UIStyle {
   /** A font file of the project; Noto Sans without it. */
   font?: string;
 }
-interface UIProps { name?: string; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean }
+/** How an element looks while it has the focus, the pointer is over it, or is down on it; over its style. */
+type UIState = Pick<UIStyle, "color" | "backgroundColor" | "borderColor" | "borderWidth" | "borderRadius" | "opacity">;
+/** A screen with something to press is a menu: the mouse is free for it, and scripts without `always` get no input.
+    `modal: false` at the root keeps the game going; `modal: true` on a box holds focus and pointer inside it. */
+interface UIProps { name?: string; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
 interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" }
+type UIEvent = { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "back" };
 type UIChild = UIElement | readonly UIChild[] | false | null | undefined;
 declare const ui: {
   box(props?: UIProps, ...children: UIChild[]): UIElement;
   list(props?: UIProps, ...children: UIChild[]): UIElement;
   text(text: string | number, props?: UIProps): UIElement;
-  image(src: string, props?: UIProps): UIElement;
+  /** A PNG or JPEG of the project, "textures/logo.png"; without a size in the style it has its own. */
+  image(src: string, props?: UIProps & { fit?: "contain" | "cover" | "stretch" }): UIElement;
   button(label: string, props?: UIProps): UIElement;
   slider(props: UIProps & { value: number; min?: number; max?: number }): UIElement;
   toggle(props: UIProps & { value: boolean }): UIElement;
@@ -316,6 +330,7 @@ public:
                 continue;
             }
             fonts_for(*screen.root, problems);
+            const std::vector<ui::Target> targets = pressables(width);
             Json elements = Json::make_array();
             for (const ui::Placed& p : ui::layout(*screen.root, fonts_, width, height)) {
                 const ui::Node& n = *p.node;
@@ -327,12 +342,66 @@ public:
                 if (!p.text.lines.empty()) e.set("lines", std::uint64_t{p.text.lines.size()});
                 if (n.kind == ui::Kind::slider || n.kind == ui::Kind::toggle) e.set("value", n.value);
                 if (n.disabled) e.set("disabled", true);
+                if (std::ranges::any_of(targets, [&](const ui::Target& t) { return t.node == p.node; })) {
+                    e.set("pressable", std::string(ui::called(n)));  // what ui.press calls it
+                    if (focus_.key() == id.value && focus_.name() == ui::called(n)) e.set("focused", true);
+                }
                 elements.push(std::move(e));
             }
             one.set("elements", std::move(elements));
             list.push(std::move(one));
         }
+        std::map<std::string_view, std::size_t> named;
+        for (const ui::Target& t : pressables(width)) ++named[ui::called(*t.node)];
+        for (const auto& [name, times] : named)
+            if (times > 1) problems.push(std::format("{} things that can be pressed are called \"{}\": give each a name, or ui.press cannot tell which", times, name));
         return Json(Json::Object{{"screens", std::move(list)}, {"problems", std::move(problems)}});
+    }
+
+    // What the player could press now.
+    std::vector<ui::Target> pressables(float width) {
+        const std::shared_ptr<const ui::Picture> shown = picture();
+        return shown ? ui::targets_of(*shown, width) : std::vector<ui::Target>();
+    }
+
+    // ui.press: the event of the next tick, as if the player had done it.
+    Result<Json> press(const std::string& name, const Json* value, const std::optional<std::string>& entity) {
+        const World* world = engine_.sim.world ? &running() : nullptr;
+        EntityId wanted{};
+        if (entity && world) {
+            const auto found = world->resolve(*entity);
+            if (!found) return fail(found.error());
+            wanted = *found;
+        }
+        std::vector<ui::Target> fit;
+        std::string there;
+        for (const ui::Target& t : pressables(width_)) {
+            if (!there.empty()) there += ", ";
+            there += std::format("\"{}\"", ui::called(*t.node));
+            if (ui::called(*t.node) == name && (!entity || t.key == wanted.value)) fit.push_back(t);
+        }
+        if (fit.empty())
+            return fail(ErrorCode::not_found,
+                        std::format("nothing that can be pressed is called \"{}\"; {}", name, there.empty() ? "there is nothing on screen (sim.step first?)" : "there are " + there),
+                        "name");
+        if (fit.size() > 1) {
+            std::string both;
+            for (const ui::Target& t : fit)
+                both += std::format("{}a {} of {}", both.empty() ? "" : " and ", ui::to_string(t.node->kind), describe(EntityId{t.key}));
+            return fail(ErrorCode::invalid_value, std::format("\"{}\" is {}: give `entity`, or the elements names of their own", name, both), "name");
+        }
+        const ui::Node& n = *fit.front().node;
+        Json event = Json::make_object();
+        if (n.kind == ui::Kind::button) {
+            if (value) return fail(ErrorCode::invalid_value, "a button takes no value", "value");
+            event.set("click", name);
+        } else {
+            if (!value && n.kind == ui::Kind::slider) return fail(ErrorCode::invalid_value, std::format("a slider wants a value, {} to {}", n.min, n.max), "value");
+            event.set("change", name).set("value", value ? value->as_number().value_or(0) : n.value == 0 ? 1.0 : 0.0);
+        }
+        event.set("entity", to_string(EntityId{fit.front().key}));
+        if (auto queued = engine_.input->queue_event(std::move(event)); !queued) return fail(std::move(queued.error()));
+        return Json(Json::Object{{"entity", to_string(EntityId{fit.front().key})}, {"tick", engine_.sim.tick + 1}});
     }
 
     // The screens as a renderer's painter takes them, the same object until one of them changes. Null: none.
@@ -344,7 +413,16 @@ public:
             if (!screen.root) continue;
             fonts_for(*screen.root, problems);
             out->screens.push_back(screen.root);
+            out->keys.push_back(id.value);
         }
+        out->focus_key = focus_.key();
+        out->focus_name = focus_.name();
+        out->hover_key = focus_.hover_key();
+        out->hover_name = focus_.hover_name();
+        out->held = focus_.held();
+        out->menu = ui::is_menu(*out);
+        for (const auto& [src, pixels] : images_)
+            if (pixels) out->images.emplace(src, pixels);
         out->fonts = std::make_shared<const ui::Fonts>(fonts_);
         if (!out->screens.empty()) picture_ = std::move(out);
         return picture_;
@@ -353,6 +431,10 @@ public:
     void reset() override {
         screens_.clear();
         picture_.reset();
+        focus_ = {};
+        menu_open_ = false;
+        withheld_.clear();
+        images_.clear();
         fonts_ = {};
         unread_.clear();
         runtime_.reset();
@@ -402,7 +484,9 @@ public:
             for (const script::Contact& c : contacts) list.push(Json(Json::Array{c.other.value, c.entered}));
             if (!contacts.empty()) waiting.push(Json(Json::Array{id.value, std::move(list)}));
         }
-        return Json(Json::Object{{"runtime", std::move(*runtime)}, {"inside", std::move(inside)}, {"waiting", std::move(waiting)}, {"next", next_.value}});
+        Json withheld = Json::make_array();
+        for (const std::string& name : withheld_) withheld.push(name);
+        return Json(Json::Object{{"runtime", std::move(*runtime)}, {"inside", std::move(inside)}, {"waiting", std::move(waiting)}, {"next", next_.value}, {"paused", engine_.sim.frozen}, {"menu", menu_open_}, {"withheld", std::move(withheld)}});
     }
 
     // Into a system that has been reset, with the running world in place.
@@ -421,7 +505,7 @@ public:
             if (const std::string& file = world.get<scene::Script>(id)->file; !file.empty()) wanted.push_back(file);
         runtime_ = std::make_unique<script::Runtime>(static_cast<script::Host&>(*this));
         context_ = &context;
-        runtime_->begin_tick(static_cast<double>(context.tick()) * context.dt());
+        runtime_->begin_tick(static_cast<double>(context.tick() - engine_.sim.still) * context.dt());  // stands while paused
         for (const std::string& path : wanted) {
             // Only what the running world names, or has a file in the project or, in a shipped game, a compiled form.
             std::error_code error;
@@ -458,6 +542,11 @@ public:
             }
         }
         next_ = EntityId{*next->as_uint()};
+        if (const Json* paused = saved.find("paused")) engine_.sim.frozen = paused->as_bool().value_or(false);
+        if (const Json* open = saved.find("menu")) menu_open_ = open->as_bool().value_or(false);
+        if (const Json* names = saved.find("withheld"); names && names->as_array())
+            for (const Json& name : *names->as_array())
+                if (name.as_string()) withheld_.insert(*name.as_string());
         // The screens are not saved: they follow from the state. Drawn now, so that what is clicked in the next tick is there.
         context_ = &context;
         draw();
@@ -487,13 +576,21 @@ public:
     void tick(SimContext& context) override {
         const World& world = context.world();
         const std::vector<EntityId> ids = world.query(std::array{scene::ComponentType::script});
-        if (ids.empty() && !runtime_) return;
+        if (ids.empty() && !runtime_) {
+            // A pause asked from outside is one of the screens' events, which count without any script too.
+            context_ = &context;
+            (void)menus(context.tick());
+            context_ = nullptr;
+            return;
+        }
         if (!runtime_) {
             said_.clear();
             runtime_ = std::make_unique<script::Runtime>(static_cast<script::Host&>(*this));
         }
         context_ = &context;
-        runtime_->begin_tick(static_cast<double>(context.tick()) * context.dt());
+        runtime_->begin_tick(static_cast<double>(context.tick() - engine_.sim.still) * context.dt());  // stands while paused
+        const bool frozen = engine_.sim.frozen;
+        runtime_->freeze(frozen);
         if (context.tick() == 1)
             for (auto& [path, file] : files_)
                 if (!file.good.empty() && !runtime_->loaded(path)) static_cast<void>(runtime_->load(path, file.good));
@@ -518,8 +615,19 @@ public:
 
         // What came and went is noted for everyone, and kept until the script has had its turn.
         std::vector<EntityId> order = runtime_->entities();
+        // Whether a menu is open, as the screens of the tick before have it. What is down as one closes was meant for it.
+        const std::shared_ptr<const ui::Picture> drawn = picture();
+        const bool open = drawn && drawn->menu;
+        for (const auto& [name, action] : engine_.input->map().actions) {
+            const InputSystem::State now = engine_.input->action(name);
+            if (menu_open_ && !open && (now.held || now.was_held)) withheld_.insert(name);
+            else if (!now.was_held) withheld_.erase(name);  // let go since: what is down now is a new press
+        }
+        menu_open_ = open;
+        // On the screens as they were drawn at the end of the tick before, which is what the player saw.
+        const std::vector<std::pair<EntityId, Json>> done = menus(context.tick());
         for (const EntityId id : order) {
-            if (!runtime_->watches(id)) continue;
+            if (frozen || !runtime_->watches(id)) continue;
             std::vector<EntityId> now = touching(engine_, id), entered, left;
             std::vector<EntityId>& before = inside_[id];
             std::ranges::set_difference(now, before, std::back_inserter(entered));
@@ -544,6 +652,7 @@ public:
             if (runtime_->tick(id, waiting_[id], context.dt(), ways)) waiting_.erase(id), ways_.erase(id);
             else if (next_.value == 0) next_ = id;
         }
+        for (const auto& [id, event] : done) runtime_->ui_event(id, event);
         runtime_->deliver();
         draw();
         report();
@@ -594,6 +703,82 @@ private:
         const auto* script = running().get<scene::Script>(entity);
         said_[entity] = {script ? script->file : std::string(), message};
     }
+
+    // What the player did on the screens in this tick: from the devices, through the focus, and as sim.input asked. It is
+    // all recorded as events, so that a run repeats without the devices. Returns them by the script they are for.
+    std::vector<std::pair<EntityId, Json>> menus(std::uint64_t tick) {
+        Json::Array events = engine_.input->take_events();
+        const input::Menu& m = engine_.input->controls();
+        const ui::Controls controls{.x = m.x, .y = m.y, .accept = m.accept, .back = m.back, .pointer = m.pointer, .moved = m.moved,
+                                    .pressed = m.pressed, .released = m.released, .px = m.px, .py = m.py, .width = m.width};
+        width_ = m.width;
+        if (m.x != 0 || m.y != 0 || m.accept || m.back || m.moved || m.pressed || m.released) {
+            for (const ui::Event& e : settle(controls)) {
+                Json one = Json::make_object();
+                if (e.kind == ui::Event::Kind::click) one.set("click", e.name);
+                else if (e.kind == ui::Event::Kind::change) one.set("change", e.name).set("value", e.value);
+                else one.set("back", true);
+                if (e.kind != ui::Event::Kind::back) one.set("entity", to_string(EntityId{e.key}));
+                events.push_back(std::move(one));
+            }
+        }
+        engine_.input->keep(events, tick);
+        std::vector<std::pair<EntityId, Json>> out;
+        for (const Json& e : events) {
+            if (const Json* pause = e.find("pause")) {
+                engine_.freeze_asked = pause->as_bool().value_or(false);
+                continue;
+            }
+            if (e.find("back")) {
+                for (const auto& [id, screen] : screens_)
+                    if (screen.root && ui::is_menu({.screens = {screen.root}})) out.emplace_back(id, Json(Json::Object{{"kind", "back"}}));
+                continue;
+            }
+            const bool change = e.find("change") != nullptr;
+            const std::string name = *e.find(change ? "change" : "click")->as_string();
+            const Json* entity = e.find("entity");
+            EntityId named{};  // none if there is no such entity
+            if (entity)
+                if (const auto found = running().resolve(*entity->as_string())) named = *found;
+            const ui::Node* found = nullptr;
+            EntityId owner{};
+            for (const ui::Target& t : pressables(width_)) {
+                const bool fits = change ? t.node->kind == ui::Kind::slider || t.node->kind == ui::Kind::toggle : t.node->kind == ui::Kind::button;
+                if (!fits || ui::called(*t.node) != name || (entity && !(named == EntityId{t.key}))) continue;
+                found = t.node;
+                owner = EntityId{t.key};
+                break;
+            }
+            if (!found) {
+                engine_.logger.log(LogLevel::warn, "ui", std::format("there is no {} called \"{}\" on a screen to {}; see ui.tree",
+                                                                     change ? "slider or toggle" : "button", name, change ? "change" : "click"));
+                continue;
+            }
+            Json data(Json::Object{{"kind", change ? "change" : "click"}, {"name", name}});
+            if (change) {
+                const double value = e.find("value")->as_number().value_or(0);
+                if (found->kind == ui::Kind::toggle) data.set("value", value != 0);
+                else data.set("value", std::clamp(value, found->min, found->max));
+            }
+            out.emplace_back(owner, std::move(data));
+        }
+        return out;
+    }
+
+    // Moves the focus, and gives it to something where nothing has it.
+    std::vector<ui::Event> settle(const ui::Controls& controls) {
+        const std::shared_ptr<const ui::Picture> shown = picture();
+        if (!shown) {
+            focus_.clear();
+            return {};
+        }
+        const auto look = [&] { return std::tuple(focus_.key(), focus_.name(), focus_.hover_key(), focus_.hover_name(), focus_.held()); };
+        const auto before = look();
+        std::vector<ui::Event> out = focus_.step(*shown, controls);
+        if (before != look()) picture_.reset();
+        return out;
+    }
+
     // What each script's ui() shows. A tree that is as it was is not read again, and its version stays.
     struct Screen {
         std::string shown;  // as JSON
@@ -626,10 +811,42 @@ private:
             screen.error = error;
             if (!error.empty()) note(id, "ui(): " + error);
             else if (const auto said = said_.find(id); said != said_.end() && said->second.message.starts_with("ui(): ")) said_.erase(said);
+            if (parsed) images_for(*parsed);
             screen.root = parsed ? std::make_shared<const ui::Node>(std::move(*parsed)) : nullptr;
         }
         gone += std::erase_if(screens_, [&](const auto& s) { return !here.contains(s.first); });
         if (gone != 0) picture_.reset();
+        // Changed screens: a new menu gets its focus at once, so that it is seen.
+        if (!picture_ && !screens_.empty()) (void)settle({.width = width_});
+    }
+
+    // Reads the images that a tree shows, once each, and gives those without a size their own.
+    void images_for(ui::Node& node) {
+        if (node.kind == ui::Kind::image && !node.src.empty()) {
+            auto known = images_.find(node.src);
+            if (known == images_.end() && images_.size() < kImages) {
+                std::string why;
+                known = images_.emplace(node.src, read_image(node.src, why)).first;
+                if (!why.empty()) engine_.logger.log(LogLevel::error, "ui", node.src + ": " + why);
+            }
+            if (known != images_.end() && known->second && !node.style.find("width") && !node.style.find("height")) {
+                if (!node.style.as_object()) node.style = Json::make_object();
+                node.style.set("width", static_cast<double>(known->second->width)).set("height", static_cast<double>(known->second->height));
+            }
+        }
+        for (ui::Node& child : node.children) images_for(child);
+    }
+    std::shared_ptr<const ui::Pixels> read_image(const std::string& path, std::string& why) {
+        const auto resolved = platform::resolve_within(engine_.options.project, path);
+        if (!resolved) return why = resolved.error().front().message, nullptr;
+        std::error_code error;
+        const auto size = fs::file_size(*resolved, error);
+        if (error || size > kMostImageBytes) return why = error ? "it cannot be read" : "this image is refused: its file is over 32 MB", nullptr;
+        std::ifstream in(*resolved, std::ios::binary);
+        const std::string bytes{std::istreambuf_iterator<char>(in), {}};
+        auto mip = assets::decode_image(bytes, {.max_image_dimension = 4096});
+        if (!mip) return why = mip.error().front().message, nullptr;
+        return std::make_shared<const ui::Pixels>(ui::Pixels{.width = mip->width, .height = mip->height, .rgba = {mip->bytes.begin(), mip->bytes.end()}});
     }
 
     // Reads the font files that styles name, once each. A file of a project is taken as hostile: Font::load says.
@@ -663,9 +880,25 @@ private:
         return {};
     }
 
-    static constexpr std::size_t kFonts = 16;
+    static constexpr std::size_t kFonts = 16, kImages = 64, kMostImageBytes = std::size_t{32} << 20;
+    std::map<std::string, std::shared_ptr<const ui::Pixels>> images_;  // null: could not be read
+    // While a menu is open, scripts without `always` see no input; what was down when it closed, not until it is let go.
+  public:
+    std::set<std::string, std::less<>> menu_inputs(const input::Frame& held) const {
+        std::set<std::string, std::less<>> out = withheld_;
+        if (menu_open_)
+            for (const auto& [name, value] : held) out.insert(name);
+        return out;
+    }
+    void withhold(const std::set<std::string, std::less<>>& names) { withheld_.insert(names.begin(), names.end()); }
+
+  private:
+    bool menu_open_ = false;
+    std::set<std::string, std::less<>> withheld_;
     std::map<EntityId, Screen> screens_;
     std::shared_ptr<const ui::Picture> picture_;  // of the screens; empty after a change
+    ui::Focus focus_;
+    float width_ = 1920;  // of the picture that the pointer is over, in units of the screens
     ui::Fonts fonts_;
     std::map<std::string, std::string> unread_;  // and why
 
@@ -762,6 +995,8 @@ private:
         const CommandSpec* spec = builtin_registry().find(command);
         if (!spec) return fail(ErrorCode::unknown_command, "unknown command");
         Json args = given.as_object() ? given : Json::make_object();
+        // What a menu sounds is heard while the game it paused stands still.
+        if (command == "audio.play" && !args.find("while_paused") && runtime_->acting_always()) args.set("while_paused", true);
         if (std::ranges::any_of(spec->args.fields, [](const Field& f) { return f.name == "world"; })) args.set("world", "running");
         Errors errors;
         validate(spec->args, args, "", errors);
@@ -808,6 +1043,7 @@ private:
     std::optional<script::Action> action(std::string_view name) override {
         if (!engine_.input->map().actions.contains(name)) return std::nullopt;
         const InputSystem::State s = engine_.input->action(name);
+        if ((menu_open_ || withheld_.contains(name)) && !runtime_->acting_always()) return script::Action{};
         return script::Action{s.x, s.y, s.held, s.was_held};
     }
 
@@ -864,6 +1100,16 @@ Result<Reply> ui_tree(Call& call) {
     };
     Reply reply;
     reply.result = call.engine.scripts->screens(call.engine.sim.world ? *call.engine.sim.world : call.engine.authored, side("width", 1920), side("height", 1080));
+    return reply;
+}
+
+Result<Reply> ui_press(Call& call) {
+    std::optional<std::string> entity;
+    if (const Json* given = call.args.find("entity")) entity = *given->as_string();
+    Reply reply;
+    auto done = call.engine.scripts->press(*call.args.find("name")->as_string(), call.args.find("value"), entity);
+    if (!done) return fail(std::move(done.error()));
+    reply.result = std::move(*done);
     return reply;
 }
 
@@ -1029,6 +1275,9 @@ void script_events(Engine::Impl& engine, SimContext& context, std::span<const an
 
 Result<Json> save_scripts(Engine::Impl& engine) { return engine.scripts->save(); }
 
+std::set<std::string, std::less<>> menu_inputs(Engine::Impl& engine, const input::Frame& held) { return engine.scripts->menu_inputs(held); }
+void withhold_inputs(Engine::Impl& engine, const std::set<std::string, std::less<>>& names) { engine.scripts->withhold(names); }
+
 Result<void> load_scripts(Engine::Impl& engine, const Json& saved) {
     Result<void> out;
     engine.scripts->reset();
@@ -1079,6 +1328,16 @@ void register_ui_commands(Registry& registry) {
                                   {"height", number("1080 by default", 64, 16384)}}),
                   .result = object({{"screens", array(map(""), "entity, version, elements or error")}, {"problems", array(string(""), "Font files that were refused")}}),
                   .handler = &ui_tree});
+    registry.add({.name = "ui.press", .game = true,
+                  .doc = "Press a button, or set a slider or toggle, of what the scripts' ui() shows, by the name ui.tree gives it as `pressable`: "
+                         "for a menu without a window or a mouse. The script hears of it in the next tick (sim.step while the sim is not playing), "
+                         "and it is in sim.recording. Works while the game is paused.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"name", string("As ui.tree's `pressable`"), true},
+                                  {"value", number("Of a slider, or of a toggle (0 or 1); a toggle without it flips")},
+                                  {"entity", string("ID or /path of whose screen, if two have the name")}}),
+                  .result = object({{"entity", string("")}, {"tick", integer("When the script hears of it")}}),
+                  .handler = &ui_press});
 }
 
 }  // namespace aether::nexus

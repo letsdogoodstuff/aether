@@ -245,8 +245,32 @@ navigation; one without (an idle script, or only a jump) does not.
   without a GPU.
 - **Limits** (a project's trees and fonts are untrusted): 2,000 elements, 32 deep, 4 KB of text each and 64 KB in all;
   font files 32 MB, 65,535 glyphs, outlines only, at most 16 named at once.
-- **Not yet:** pictures (`ui.image` takes room and is not drawn), events and focus, pause, themes, fallback fonts of a project (the engine's Noto Sans has Latin,
-  Greek and Cyrillic), the natural size of an image (give `width` and `height`), right-to-left text.
+- **Menus.** A screen with something to press is a menu, unless its root says `modal: false` (a HUD with a button); a
+  screen with a `modal: true` box is one too, and focus and pointer stay in that box. While a menu is open the window
+  lets go of the mouse and scripts without `always: true` see no keys, buttons or axes; what is down as it closes stays
+  unseen until let go, so the click that closes a menu does not also swing. This holds too when the button loads a
+  saved game: what was down on the menu stays unseen in the loaded one.
+- **Focus and events.** Buttons, sliders and toggles that have a name (a button: or words) share one focus between
+  arrows, Tab, the gamepad's cross and left stick, and the mouse; Return or `a` press, Escape or `b` are "back". A menu
+  opened by key or pad gives its first element the focus; with the mouse nothing has it until the pointer is on it. The
+  focus belongs to the player, not to the game. What comes of it are events (`click`, `change`, `back`), delivered to
+  `on_ui` of the script whose screen it is and kept in `sim.recording`. Without a window, `ui.tree` says what is
+  `pressable` and `focused`, and `ui.press` presses by name; two of one name are reported, and neither is pressed.
+- **Looks.** A button without any style is at least 240 wide with 16 of padding, a `modal` box is a dimmed column in the
+  middle, and a root that is only a button lies in the middle. Focus draws a ring, the pointer lightens the ground and a
+  press darkens it; `focus`, `hover` and `active` of an element say otherwise (colours, border, opacity).
+- **Pictures.** `ui.image` shows a PNG or JPEG of the project (32 MB and 4096 pixels a side at most, 64 at once), read
+  once a run; `fit` is contain (the default), cover or stretch, and without `width` and `height` it has its own size.
+  One drawn under half its size is halved first.
+- **Pause.** `game.pause` stops physics, navigation, animation and scripts from the next tick, except scripts with
+  `always: true`. Ticks of the run are still counted (inputs are recorded by them), but the game's clock stands: what
+  scripts read as the time (`Date.now()`), and specks, water, clouds and flicker. An `always` script that wants time
+  while paused counts its own updates. Sounds stand still too, except those with `while_paused`, which is what a sound
+  played by an `always` script has. `docs/scripting/menu.ts` is a whole menu. `game.load` asked by a script happens when
+  the tick is over; the record of inputs begins anew with it (as with `game.restart`), so a run that used them does not
+  repeat from its start.
+- **Not yet:** themes, fallback fonts of a project (the engine's Noto Sans has Latin, Greek and Cyrillic), right-to-left
+  text.
 
 ## MCP bridge
 

@@ -26,10 +26,19 @@ struct Atlas {
     std::vector<std::uint8_t> coverage;
 };
 
+// A picture's texels, rgba8 with straight alpha. Immutable.
+struct Pixels {
+    std::uint32_t width = 0, height = 0;
+    std::vector<std::uint8_t> rgba;
+};
+
 struct Overlay {
     std::uint32_t width = 0, height = 0;  // of the picture it was made for
     std::vector<Quad> quads;
     std::shared_ptr<const Atlas> atlas;   // null if no quad is a glyph
+    // Of the quads that show a picture (glyph == 2): `unused` is the index here, atlas_x and atlas_y the texel at the
+    // quad's top left, `border` and `radius` the texels that one pixel steps right and down.
+    std::vector<std::shared_ptr<const Pixels>> images{};
 };
 
 }  // namespace aether::ui

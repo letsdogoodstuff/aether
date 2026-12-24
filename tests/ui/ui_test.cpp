@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <random>
 
@@ -259,9 +260,145 @@ TEST_CASE("letters that find no room in the largest atlas are left out, the othe
     }
     CHECK(painter.paint(large, 1920, 1080) == drawn);
     CHECK(log.query({.contains = "no room"}).size() == 1);
+    // A screen that changes in every picture does not say it every time.
+    REQUIRE(painter.paint(picture(R"({"kind":"text","text":"ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 9876543210","style":{"fontSize":500}})"), 1920, 1080));
+    CHECK(log.query({.contains = "no room"}).size() == 1);
     // The next picture starts over.
     const auto small = painter.paint(picture(R"({"kind":"text","text":"Score 3","style":{"fontSize":40}})"), 1920, 1080);
     REQUIRE(small);
     CHECK(small->quads.size() == 6);
     CHECK(log.query({.contains = "no room"}).size() == 1);
+}
+
+TEST_CASE("keys, pad and pointer share one focus, and a modal box keeps it") {
+    auto value = parse_json(R"({"kind":"box","style":{"flexDirection":"column","alignItems":"flex-start"},"children":[
+      {"kind":"button","text":"One","style":{"width":200,"height":100}},
+      {"kind":"button","text":"Off","disabled":true,"style":{"width":200,"height":100}},
+      {"kind":"slider","name":"loud","value":0.5,"style":{"width":200,"height":100}},
+      {"kind":"toggle","name":"on","value":false,"style":{"width":100,"height":100}}]})");
+    REQUIRE(value.has_value());
+    auto node = ui::parse(*value);
+    REQUIRE(node.has_value());
+    ui::Picture picture;
+    picture.screens.push_back(std::make_shared<const ui::Node>(std::move(*node)));
+    picture.keys = {7};
+    CHECK(ui::is_menu(picture));
+
+    ui::Focus focus;
+    CHECK(focus.step(picture, {}).empty());
+    CHECK(focus.name() == "One");
+    auto events = focus.step(picture, {.accept = true});
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == ui::Event::Kind::click);
+    CHECK(events[0].key == 7);
+    focus.step(picture, {.y = 1});
+    CHECK(focus.name() == "loud");  // past the disabled one
+    events = focus.step(picture, {.x = 1});
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].value == doctest::Approx(0.6));
+    focus.step(picture, {.y = 1});
+    CHECK(focus.name() == "on");
+    events = focus.step(picture, {.accept = true});
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].value == 1);
+    events = focus.step(picture, {.back = true});
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == ui::Event::Kind::back);
+
+    // The pointer takes the focus with it; a click is down and up on the same.
+    focus.step(picture, {.pointer = true, .moved = true, .px = 50, .py = 50});
+    CHECK(focus.name() == "One");
+    CHECK(focus.step(picture, {.pointer = true, .pressed = true, .px = 50, .py = 50}).empty());
+    CHECK(focus.step(picture, {.pointer = true, .released = true, .px = 50, .py = 50}).size() == 1);
+    events = focus.step(picture, {.pointer = true, .pressed = true, .px = 150, .py = 250});
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].value == doctest::Approx(0.75));
+}
+
+TEST_CASE("one button alone is a menu in the middle; Tab goes round; a pointer's menu waits for a key to show the focus") {
+    const auto shown = [](std::string_view tree) {
+        auto out = std::make_shared<Picture>();
+        auto node = parse(*parse_json(tree));
+        REQUIRE(node.has_value());
+        out->screens.push_back(std::make_shared<const Node>(std::move(*node)));
+        out->keys = {3};
+        return out;
+    };
+    const auto bare = shown(R"({"kind":"button","text":"Continue"})");
+    CHECK(is_menu(*bare));
+    const auto one = targets_of(*bare, 1920);
+    REQUIRE(one.size() == 1);
+    CHECK(one[0].x + one[0].width / 2 == doctest::Approx(960).epsilon(0.01));
+    CHECK(one[0].y + one[0].height / 2 == doctest::Approx(540).epsilon(0.01));
+    CHECK(one[0].width >= 240);
+    CHECK_FALSE(is_menu(*shown(R"({"kind":"box","modal":false,"children":[{"kind":"button","text":"Bag"}]})")));
+    CHECK_FALSE(is_menu(*shown(R"({"kind":"text","text":"Score"})")));
+    CHECK_FALSE(parse(*parse_json(R"({"kind":"button","text":"x","hover":{"width":5}})")).has_value());
+
+    const auto two = shown(R"({"kind":"box","modal":true,"children":[{"kind":"button","text":"A"},{"kind":"button","text":"B"}]})");
+    Focus focus;
+    (void)focus.step(*two, {.pointer = true, .moved = true, .px = 5, .py = 5});
+    CHECK(focus.name().empty());
+    CHECK(focus.step(*two, {.accept = true}).empty());  // the first key only shows where the focus is
+    CHECK(focus.name() == "A");
+    (void)focus.step(*two, {.tab = 1});
+    CHECK(focus.name() == "B");
+    (void)focus.step(*two, {.tab = 1});
+    CHECK(focus.name() == "A");
+    (void)focus.step(*two, {.tab = -1});
+    CHECK(focus.name() == "B");
+    const Target a = targets_of(*two, 1920).front();
+    (void)focus.step(*two, {.pointer = true, .moved = true, .pressed = true, .px = a.x + 5, .py = a.y + 5});
+    CHECK(focus.hover_name() == "A");
+    CHECK(focus.held());
+
+    // The three states are drawn differently from each other and from rest, without any style.
+    const auto ground = [&](const char* focused, const char* hovered, bool held) {
+        auto worn = std::make_shared<Picture>(*two);
+        worn->focus_key = worn->hover_key = 3;
+        worn->focus_name = focused, worn->hover_name = hovered, worn->held = held;
+        Painter painter;
+        std::vector<std::uint32_t> out;
+        for (const Quad& q : painter.paint(worn, 1920, 1080)->quads)
+            if (q.glyph == 0) out.push_back(q.color), out.push_back(q.edge), out.push_back(static_cast<std::uint32_t>(q.border));
+        return out;
+    };
+    const auto rest = ground("", "", false), focused = ground("A", "", false), hovered = ground("", "A", false), pressed = ground("", "A", true);
+    CHECK(rest != focused);
+    CHECK(rest != hovered);
+    CHECK(focused != hovered);
+    CHECK(hovered != pressed);
+}
+
+TEST_CASE("an image lies in its box as `fit` says, and one drawn small is reduced first") {
+    auto pixels = std::make_shared<Pixels>();
+    pixels->width = 400, pixels->height = 200;
+    pixels->rgba.assign(400 * 200 * 4, 255);
+    const auto drawn = [&](const char* fit, int width, int height) {
+        auto picture = std::make_shared<Picture>();
+        auto node = parse(*parse_json(std::format(R"({{"kind":"box","style":{{"alignItems":"flex-start"}},"children":[{{"kind":"image","src":"a.png","fit":"{}","style":{{"width":{},"height":{}}}}}]}})", fit, width, height)));
+        REQUIRE(node.has_value());
+        picture->screens.push_back(std::make_shared<const Node>(std::move(*node)));
+        picture->images["a.png"] = pixels;
+        Painter painter;
+        const auto overlay = painter.paint(picture, 1920, 1080);
+        REQUIRE(overlay);
+        REQUIRE(overlay->quads.size() == 1);
+        REQUIRE(overlay->images.size() == 1);
+        return std::pair(overlay->quads[0], overlay->images[0]);
+    };
+    const auto [contain, whole] = drawn("contain", 400, 400);
+    CHECK(contain.width == 400);
+    CHECK(contain.height == 200);
+    CHECK(contain.y == 100);
+    CHECK(whole == pixels);
+    const auto [cover, same] = drawn("cover", 200, 200);
+    CHECK(cover.width == 200);
+    CHECK(cover.height == 200);
+    CHECK(cover.atlas_x == doctest::Approx(100));
+    CHECK(cover.border == doctest::Approx(1));
+    const auto [small, reduced] = drawn("stretch", 40, 20);
+    CHECK(reduced->width == 50);  // three halvings: then a pixel steps 1.25 texels
+    CHECK(small.border == doctest::Approx(1.25));
+    CHECK(reduced->rgba[0] == 255);
 }

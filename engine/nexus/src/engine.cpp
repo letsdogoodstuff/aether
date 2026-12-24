@@ -382,7 +382,13 @@ void Engine::Impl::run_tick(std::vector<double>* took) {
     ++sim.tick;
     Context context(sim, 1.0 / options.tick_hz);
     ticking = true;
+    const bool frozen = sim.frozen;
+    if (frozen) ++sim.still;
     for (const auto& system : systems) {
+        if (frozen && system->game_time()) {
+            if (took) took->push_back(0);  // one time for each system
+            continue;
+        }
         const auto began = took ? Clock::now() : Clock::time_point{};
         try {
             system->tick(context);
@@ -393,6 +399,7 @@ void Engine::Impl::run_tick(std::vector<double>* took) {
         if (took) took->push_back(std::chrono::duration<double, std::milli>(Clock::now() - began).count());
     }
     ticking = false;
+    if (const auto asked = std::exchange(freeze_asked, std::nullopt)) sim.frozen = *asked;
     save_if_asked(*this);
     // In this order: the save above; then game.quit, or else the last asked of game.load and game.restart.
     if (std::exchange(sim.quit, false)) quit_run(*this);

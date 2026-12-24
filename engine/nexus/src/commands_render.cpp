@@ -283,7 +283,7 @@ void Engine::Impl::publish_live() {
     // Settings alone leave the scene as it is.
     if (!scene || !r.shown || r.shown->revision != now.revision || r.shown->assets != now.assets || r.shown->tick != now.tick || r.shown->running != now.running) {
         if (r.shown && r.shown->running != now.running) r.for_live.reset();
-        scene = r.for_live.extract(sim.world ? *sim.world : authored, now.revision, now.tick, &poses(now.running), static_cast<double>(now.tick) / options.tick_hz);
+        scene = r.for_live.extract(sim.world ? *sim.world : authored, now.revision, now.tick, &poses(now.running), now.running ? sim.clock(options.tick_hz) : 0.0);
     }
     // Only a new tick starts the way between two ticks anew; an edit within one must not set the picture back.
     const bool ticked = !r.shown || r.shown->tick != now.tick || r.shown->running != now.running;
@@ -547,7 +547,7 @@ Result<Reply> capture(Call& call) {
         animation::Player poses(engine.clips());
         request.scene = render::Extractor(&r.source).extract(world, engine.revision(), 0, &poses);
     } else if (running) {
-        request.scene = r.running.extract(world, engine.revision(), engine.sim.tick, &engine.poses(true), static_cast<double>(engine.sim.tick) / engine.options.tick_hz);
+        request.scene = r.running.extract(world, engine.revision(), engine.sim.tick, &engine.poses(true), engine.sim.clock(engine.options.tick_hz));
     } else {
         request.scene = r.authored_scene(engine);
     }

@@ -111,6 +111,14 @@ public:
     // closed to it, and the random numbers it takes are given back.
     std::optional<Json> draw(EntityId entity);
 
+    // While the game is paused only scripts that say `always: true` run: tick() and draw() leave the others as they are
+    // (draw answers nothing), and messages to them are dropped.
+    void freeze(bool frozen);
+    // Whether the script that is running now says `always: true`; asked from within Host::call.
+    bool acting_always() const;
+    // on_ui of the entity's script: what was done on its screen. Call it between tick() and deliver().
+    void ui_event(EntityId entity, const Json& event);
+
     // A message for on_message of `to`, or of every script if `to` is 0. Scripts post theirs with entity.send and scene.send.
     void post(EntityId to, EntityId from, std::string name, Json data = {});
     // Gives out what was posted, in the order of posting; what receivers send goes into the next round, at most 8. After

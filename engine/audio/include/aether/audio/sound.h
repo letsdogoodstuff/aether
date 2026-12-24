@@ -48,6 +48,7 @@ struct Sound {
     std::string path;  // of the clip
     float volume = 1, pitch = 1, min_distance = 1, max_distance = 50;
     bool loop = false, spatial = true;
+    bool while_paused = false;  // goes on while the game is paused: a click in a menu, its music
 };
 
 struct Voice {
@@ -87,6 +88,7 @@ struct KeptSounds {
     std::set<std::uint64_t> ran_out;
     std::uint64_t next = 1;
     std::uint32_t frames = 0;
+    bool paused = false;  // the game was, in the last tick
 };
 
 class Sounds {
@@ -94,7 +96,11 @@ public:
     explicit Sounds(ClipSource clips) : clips_(std::move(clips)) {}
     // Lets the voices go on by the tick before, of `frames` output frames, and then follows the scene: new sources,
     // another restart or clip, what is gone. What starts here begins with this tick's frames.
-    void tick(const scene::World& scene, std::uint32_t frames);
+    // While the game is `paused`, only voices that say while_paused go on; the others keep their place and are not
+    // heard, and no AudioSource starts.
+    void tick(const scene::World& scene, std::uint32_t frames, bool paused = false);
+    // Whether a voice stood still in the last tick: it is not to be heard.
+    bool held(const Voice& voice) const { return paused_ && !voice.sound.while_paused; }
     // A one-off sound that begins with the next tick. `entity` is followed; without one and with `position` it stays there.
     Result<std::uint64_t> play(const Sound& sound, EntityId entity, std::optional<Vec3> position);
     // Of the one-off sounds (not those of an AudioSource) at most `most` stay: the quietest to `listener` go, the oldest
@@ -121,6 +127,7 @@ private:
     std::set<std::uint64_t> ran_out_;
     std::uint64_t next_ = 1;
     std::uint32_t frames_ = 0;  // of the last tick
+    bool paused_ = false;       // and whether the game was in it
 };
 
 // What one mixer has been told. At most kVoices sound at once: the loudest; a one-off that loses its place is gone,

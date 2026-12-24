@@ -108,6 +108,7 @@ public:
         engine_.poses(true).forget();
         told_.clear();
     }
+    bool game_time() const override { return true; }
     void tick(SimContext& context) override {
         const scene::World& world = context.world();
         animation::Player& player = engine_.poses(true);

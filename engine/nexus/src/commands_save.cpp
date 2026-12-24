@@ -250,6 +250,7 @@ Result<Json> picture(Engine::Impl& engine) {
         {"game_version", game_version(engine)},
         {"scene_hash", hex(digest(authored->text))},
         {"tick", engine.sim.tick},
+        {"still", engine.sim.still},  // ticks of them in which the game was paused
         {"next_id", std::max(engine.sim.world->next_id(), engine.authored.next_id())},
         {"changed", std::move(changed)},
         {"destroyed", std::move(destroyed)},
@@ -356,6 +357,7 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
         if (engine.sim.world->alive(EntityId{id})) removals.push_back(EntityId{id});
     if (auto applied = engine.sim.world->apply(upserts, removals); !applied) return fail(std::move(applied.error()));
     engine.sim.tick = *tick->as_uint();
+    if (const Json* still = saved.find("still")) engine.sim.still = std::min(still->as_uint().value_or(0), engine.sim.tick);
     for (const Json& one : *driven->as_array()) {
         const Json::Array* a = one.as_array();
         if (!a || a->size() != 2 || !(*a)[0].as_uint() || !(*a)[1].as_uint() || *(*a)[1].as_uint() >= scene::kComponentTypeCount) return unfit("what is driven");
@@ -529,6 +531,25 @@ Result<Reply> sim_hash(Call& call) {
 
 }  // namespace
 
+namespace {
+
+Result<Reply> game_pause(Call& call) {
+    Engine::Impl& engine = call.engine;
+    const bool paused = *call.args.find("paused")->as_bool();
+    if (engine.ticking) {
+        engine.freeze_asked = paused;
+    } else {
+        // From outside it is part of what was done to the run, and is recorded with it.
+        if (engine.sim.state == Simulation::State::stopped) return fail(ErrorCode::invalid_value, "simulation is stopped");
+        if (auto queued = engine.input->queue_event(Json(Json::Object{{"pause", paused}})); !queued) return fail(std::move(queued.error()));
+    }
+    Reply reply;
+    reply.result.set("paused", paused);
+    return reply;
+}
+
+}  // namespace
+
 void save_if_asked(Engine::Impl& engine) {
     if (engine.save_asked.empty()) return;
     const std::string slot = std::exchange(engine.save_asked, {});
@@ -538,12 +559,14 @@ void save_if_asked(Engine::Impl& engine) {
 void load_asked(Engine::Impl& engine, const std::string& slot) {
     // The keys that are down stay down: the one that asked for the game must not count as pressed again in it.
     const input::Frame held = engine.input->current();
+    const std::set<std::string, std::less<>> spent = menu_inputs(engine, held);
     const auto loaded = load(engine, slot);
     if (!loaded) {
         engine.logger.log(LogLevel::error, "sim", "game.load " + slot + ": " + loaded.error().front().message);
         return;
     }
     engine.input->keep_held(held);
+    withhold_inputs(engine, spent);
     for (const std::string& warning : *loaded) engine.logger.log(LogLevel::info, "sim", "game.load " + slot + ": " + warning);
 }
 
@@ -564,6 +587,13 @@ void register_save_commands(Registry& registry) {
                   .args = slot,
                   .result = object({{"tick", integer("")}, {"warnings", array(string(""), "")}}),
                   .permission = "sim.control", .handler = &game_load});
+    registry.add({.name = "game.pause", .game = true,
+                  .doc = "Stop or go on with the game: physics, navigation, animation and every script stand still, except scripts that say `always: true`. "
+                         "From the next tick; asked for from outside a script it is part of the recorded input.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"paused", boolean(""), true}}),
+                  .result = object({{"paused", boolean("")}}),
+                  .permission = "sim.control", .handler = &game_pause});
     registry.add({.name = "game.saves", .game = true, .doc = "The saved games of the project.", .kind = CommandKind::query,
                   .result = object({{"saves", array(map(""), "slot, tick, game_version, when; or slot and error")}}), .handler = &game_saves});
     registry.add({.name = "sim.hash", .game = true,

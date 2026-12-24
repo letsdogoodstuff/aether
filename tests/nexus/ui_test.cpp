@@ -226,3 +226,269 @@ export default script({
     };
     CHECK(picture("", true) != picture(R"(,"ui":false,"name":"bare")", false));
 }
+
+TEST_CASE("the menu of docs/scripting/menu.ts pauses the game, is worked by events, and the run repeats") {
+    test::TempDir dir;
+    write(dir.path / "scripts/menu.ts", contents(fs::path(AETHER_DOCS) / "scripting/menu.ts"));
+    write(dir.path / "scripts/walk.ts", R"ts(
+export default script({
+  state: { steps: 0 },
+  update() { this.entity.transform.position = [++this.state.steps, 0, 0] },
+})
+)ts");
+    Game game(dir.path);
+    const Json checked = game.ask("script.check", R"({"file":"scripts/menu.ts"})");
+    CHECK_MESSAGE(at(checked, "result.ok").as_bool() == true, write_json(checked));
+    game.ask("entity.create", R"({"path":"/menu","set":{"Script":{"file":"scripts/menu.ts"}}})");
+    game.ask("entity.create", R"({"path":"/walker","set":{"Transform":{},"Script":{"file":"scripts/walk.ts"}}})");
+
+    const auto steps = [&] {
+        const Json found = game.ask("scene.query", R"({"ids":["/walker"],"fields":["Transform.position"],"world":"running"})");
+        const Json position = at(found, "result.entities.0.components.Transform.position");
+        REQUIRE_MESSAGE(position.as_array(), write_json(found));
+        return (*position.as_array())[0].as_number().value_or(-1);
+    };
+    const auto has = [&](std::string_view name) { return write_json(game.screens()).find("\"text\":\"" + std::string(name) + "\"") != std::string::npos; };
+    const auto run = [&](const std::string& input, int ticks) {
+        game.ask("sim.input", input);
+        game.step(ticks);
+    };
+    game.step(5);
+    CHECK(steps() == 5);
+    CHECK_FALSE(has("Continue"));
+
+    run(R"({"actions":{"menu":true}})", 1);
+    CHECK(has("Continue"));
+    game.step(10);
+    CHECK(steps() == 6);  // the tick that asked for the pause was still played
+    run(R"({"ui":[{"change":"volume","value":0.5}]})", 1);
+    CHECK(*at(game.ask("audio.state"), "result.master_volume").as_number() == doctest::Approx(0.5));
+    run(R"({"ui":[{"click":"Save"}]})", 1);
+    CHECK(fs::exists(dir.path / "saves/menu.save"));
+    run(R"({"ui":[{"click":"Continue"}]})", 1);
+    CHECK_FALSE(has("Continue"));
+    game.step(3);
+    CHECK(steps() == 9);
+
+    // The same inputs, the same run.
+    const std::string hash = write_json(at(game.ask("sim.hash"), "result.parts"));
+    const Json record = at(game.ask("sim.recording"), "result.runs");
+    const auto ticks = static_cast<int>(*at(game.ask("sim.hash"), "result.tick").as_number());
+    game.ask("sim.reset");
+    run("{\"runs\":" + write_json(record) + "}", ticks);
+    CHECK(write_json(at(game.ask("sim.hash"), "result.parts")) == hash);
+    CHECK(steps() == 9);
+
+    // Back closes it too; Load puts the saved game back, with its menu open; Quit to start begins again.
+    run(R"({"actions":{"menu":true}})", 1);
+    run(R"({"ui":[{"back":true}]})", 1);
+    CHECK_FALSE(has("Continue"));
+    run(R"({"actions":{"menu":true}})", 1);
+    run(R"({"ui":[{"click":"Load"}]})", 1);
+    CHECK(has("Continue"));
+    CHECK(steps() == 6);
+    run(R"({"ui":[{"click":"Quit to start"}]})", 1);
+    CHECK_FALSE(has("Continue"));
+    game.step(2);
+    CHECK(steps() == 2);
+    run(R"({"actions":{"menu":true}})", 1);
+    game.ask("sim.input", R"({"ui":[{"click":"Quit"}]})");
+    const Json quit = game.ask("sim.step");
+    CHECK_MESSAGE(write_json(at(quit, "result.state")) == R"("stopped")", write_json(quit));
+}
+
+namespace {
+
+// A tenth of a second of a tone, 48 kHz mono.
+std::string tone() {
+    std::string out = "RIFF";
+    const auto put = [&](std::uint32_t v, int bytes) {
+        for (int i = 0; i < bytes; ++i) out += static_cast<char>(v >> (8 * i) & 0xff);
+    };
+    put(36 + 9600, 4);
+    out += "WAVEfmt ";
+    put(16, 4), put(1, 2), put(1, 2), put(48000, 4), put(96000, 4), put(2, 2), put(16, 2);
+    out += "data";
+    put(9600, 4);
+    for (int i = 0; i < 4800; ++i) put(i % 100 < 50 ? 8000u : 0xe0c0u, 2);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("a paused game is silent but for what says while_paused, and its picture stands still") {
+    test::TempDir dir;
+    write(dir.path / "tone.wav", tone());
+    Game game(dir.path);
+    game.ask("entity.create", R"({"path":"/embers","set":{"Transform":{},"Particles":{"emissive_nits":5000,"rate":200}}})");
+    game.step(1);
+    game.ask("audio.play", R"({"clip":"tone.wav","loop":true})");
+    game.ask("audio.play", R"({"clip":"tone.wav","loop":true,"while_paused":true,"volume":0.5})");
+    game.step(10);
+    const auto place = [&](double volume) {
+        const Json state = game.ask("audio.state");
+        const Json voices = at(state, "result.voices");
+        for (const Json& voice : *voices.as_array())
+            if (std::abs(*voice.find("left")->as_number() - volume * *voices.as_array()->front().find("left")->as_number()) < 1e-4)
+                return *voice.find("at_s")->as_number();
+        return -1.0;
+    };
+    const double world = place(1), menu = place(0.5);
+    game.ask("game.pause", R"({"paused":true})");
+    game.step(1);  // the tick that takes the request is still played
+    game.step(1);  // at_s is where the last block began: that tick shows in the first that stands
+    const double held = place(1), going = place(0.5);
+    CHECK(held > world);
+    CHECK(going > menu);
+    game.step(4);
+    CHECK(place(1) == doctest::Approx(held));
+    CHECK(place(0.5) != doctest::Approx(going));
+    if (!builtin_registry().find("capture")) return;
+    const auto picture = [&](const char* name) {
+        const Json taken = game.ask("capture", std::string(R"({"world":"running","width":320,"height":180,"frames":1,"ui":false,)"
+                                                           R"("view":{"position":[0,1,4],"look_at":[0,1,0]},"name":")") + name + "\"}");
+        return contents(*at(taken, "result.images.0.path").as_string());
+    };
+    const std::string first = picture("first");
+    game.step(30);
+    CHECK(picture("second") == first);
+    game.ask("game.pause", R"({"paused":false})");
+    game.step(30);
+    CHECK(picture("third") != first);
+}
+
+TEST_CASE("a menu takes the input, ui.press presses by name, game time stands, and the run with its pause repeats") {
+    test::TempDir dir;
+    write(dir.path / "scripts/pause.ts", R"ts(
+export default script({
+  always: true,
+  state: { open: false, updates: 0, time: 0 },
+  update() {
+    this.state.updates++
+    this.state.time = Date.now()
+    if (!this.state.open && this.input.pressed("menu")) { this.state.open = true; aether.call("game.pause", { paused: true }) }
+  },
+  on_ui(e) {
+    if (e.kind === "click" && e.name === "Continue") { this.state.open = false; aether.call("game.pause", { paused: false }) }
+  },
+  ui() { return this.state.open ? ui.button("Continue") : null },
+})
+)ts");
+    // Goes on only with the game, and counts what it sees of the attack button.
+    write(dir.path / "scripts/sword.ts", R"ts(
+export default script({
+  state: { swings: 0, held: 0 },
+  update() {
+    if (this.input.pressed("attack")) this.state.swings++
+    if (this.input.held("attack")) this.state.held++
+    this.entity.transform.position = [this.state.swings, this.state.held, Date.now() / 1000]
+  },
+})
+)ts");
+    write(dir.path / "scripts/bag.ts", R"ts(
+export default script({
+  update() {},
+  ui() { return ui.box({ modal: false }, ui.button("Bag"), ui.button("Bag")) },
+})
+)ts");
+    Game game(dir.path);
+    game.ask("entity.create", R"({"path":"/pause","set":{"Script":{"file":"scripts/pause.ts"}}})");
+    game.ask("entity.create", R"({"path":"/sword","set":{"Transform":{},"Script":{"file":"scripts/sword.ts"}}})");
+    const auto sword = [&] {
+        const Json found = game.ask("scene.query", R"({"ids":["/sword"],"fields":["Transform.position"],"world":"running"})");
+        return write_json(at(found, "result.entities.0.components.Transform.position"));
+    };
+    game.step(3);
+    game.ask("sim.input", R"({"actions":{"menu":true}})");
+    game.step(1);  // asks for the pause
+    game.step(1);  // and stands
+    const std::string stood = sword();
+    const Json tree = game.ask("ui.tree");
+    CHECK(write_json(tree).find(R"("pressable":"Continue")") != std::string::npos);
+    CHECK(write_json(tree).find(R"("focused":true)") != std::string::npos);
+    game.ask("sim.input", R"({"actions":{"attack":true},"ticks":4})");
+    game.step(4);
+    CHECK(sword() == stood);  // not run at all while paused
+    // Held while the menu closes, and after: not seen until it is let go.
+    game.ask("sim.input", R"({"actions":{"attack":true},"ticks":6})");
+    const Json pressed = game.ask("ui.press", R"({"name":"Continue"})");
+    CHECK_MESSAGE(pressed.find("error") == nullptr, write_json(pressed));
+    game.step(6);
+    CHECK(sword().starts_with("[0.0,0.0,"));
+    game.step(1);
+    game.ask("sim.input", R"({"actions":{"attack":true},"ticks":2})");
+    game.step(2);
+    CHECK(sword().starts_with("[1.0,2.0,"));
+
+    // The clock of the game stood: 4 ticks of the first pause and the rest are not in it.
+    const auto tick = *at(game.ask("sim.hash"), "result.tick").as_number();
+    const Json position = *parse_json(sword());
+    CHECK((*position.as_array())[2].as_number().value_or(0) < tick / 60.0 - 4.5 / 60.0);
+
+    // Recorded with its pause and its presses, the run repeats.
+    const std::string hash = write_json(at(game.ask("sim.hash"), "result.parts"));
+    const Json record = at(game.ask("sim.recording"), "result.runs");
+    CHECK(write_json(record).find(R"("click":"Continue")") != std::string::npos);
+    game.ask("sim.reset");
+    game.ask("sim.input", "{\"runs\":" + write_json(record) + "}");
+    game.step(static_cast<int>(tick));
+    CHECK(write_json(at(game.ask("sim.hash"), "result.parts")) == hash);
+
+    // Two of one name: both are told, and neither is pressed.
+    game.ask("sim.reset");
+    game.ask("entity.create", R"({"path":"/bag","set":{"Script":{"file":"scripts/bag.ts"}}})");
+    game.step(2);
+    CHECK(write_json(game.ask("ui.tree")).find("are called") != std::string::npos);
+    const Json both = game.call("ui.press", R"({"name":"Bag"})");
+    CHECK_MESSAGE(write_json(both).find("a button of /bag and a button of /bag") != std::string::npos, write_json(both));
+    const Json none = game.call("ui.press", R"({"name":"Sack"})");
+    CHECK_MESSAGE(write_json(none).find("there are \\\"Bag\\\"") != std::string::npos, write_json(none));
+}
+
+TEST_CASE("a menu's button that loads a game is not the game's button in it") {
+    test::TempDir dir;
+    write(dir.path / "scripts/title.ts", R"ts(
+export default script({
+  always: true,
+  state: { open: false },
+  update() {
+    if (this.input.pressed("menu")) { this.state.open = true; aether.call("game.pause", { paused: true }) }
+  },
+  on_ui(e) {
+    if (e.kind === "click") { this.state.open = false; aether.call("game.load", { slot: "one" }); aether.call("game.pause", { paused: false }) }
+  },
+  ui() { return this.state.open ? ui.button("Continue") : null },
+})
+)ts");
+    write(dir.path / "scripts/sword.ts", R"ts(
+export default script({
+  state: { swings: 0, held: 0 },
+  update() {
+    if (this.input.pressed("attack")) this.state.swings++
+    if (this.input.held("attack")) this.state.held++
+    this.entity.transform.position = [this.state.swings, this.state.held, 0]
+  },
+})
+)ts");
+    Game game(dir.path);
+    game.ask("entity.create", R"({"path":"/title","set":{"Script":{"file":"scripts/title.ts"}}})");
+    game.ask("entity.create", R"({"path":"/sword","set":{"Transform":{},"Script":{"file":"scripts/sword.ts"}}})");
+    const auto sword = [&] {
+        const Json found = game.ask("scene.query", R"({"ids":["/sword"],"fields":["Transform.position"],"world":"running"})");
+        return write_json(at(found, "result.entities.0.components.Transform.position"));
+    };
+    game.step(3);
+    game.ask("game.save", R"({"slot":"one"})");  // made in play, with no menu open
+    game.ask("sim.input", R"({"actions":{"menu":true}})");
+    game.step(2);
+    // The button that works the menu is also the game's attack, and is still down when the game has been loaded.
+    game.ask("sim.input", R"({"actions":{"attack":true},"ticks":5})");
+    game.ask("ui.press", R"({"name":"Continue"})");
+    game.step(5);
+    CHECK(sword().starts_with("[0.0,0.0,"));
+    // Let go and pressed again, it is the game's.
+    game.step(1);
+    game.ask("sim.input", R"({"actions":{"attack":true},"ticks":2})");
+    game.step(2);
+    CHECK(sword().starts_with("[1.0,2.0,"));
+}

@@ -181,6 +181,10 @@ struct Simulation {
     State state = State::stopped;
     std::optional<World> world;
     std::uint64_t tick = 0;
+    bool frozen = false;  // game.pause, from the tick after it was asked for
+    std::uint64_t still = 0;  // ticks of the run in which it was
+    // Seconds of the game that ran: the one clock of what is seen. It stands while the game is paused.
+    double clock(double tick_hz) const { return static_cast<double>(tick - still) / tick_hz; }
     Clock::time_point next_tick{};
     std::set<std::pair<EntityId, ComponentType>> driven;
     bool restart = false;  // asked for during the tick, done when it is over
@@ -259,6 +263,7 @@ struct Engine::Impl {
     std::string save_asked;                  // the slot a script asked to save to, done when the tick is over
     bool quit_asked = false;                 // a shipped game has asked to end
     bool restarting = false;                 // while the systems are reset for game.restart: what a new run keeps of the old
+    std::optional<bool> freeze_asked;        // game.pause, for the next tick
     void between_ticks(const std::function<void(SimContext&)>& work);  // with a context, as a system has in a tick
 
     class AudioSystem* audio = nullptr;      // likewise, commands_audio.cpp
@@ -417,6 +422,9 @@ void refresh_types(Engine::Impl& engine);
 void script_events(Engine::Impl& engine, SimContext& context, std::span<const animation::Player::Fired> fired);
 Result<Json> save_scripts(Engine::Impl& engine);                        // commands_script.cpp
 Result<void> load_scripts(Engine::Impl& engine, const Json& saved);     // likewise
+// The actions of `held` that are a menu's and not the game's, and keeping them from it in a game loaded over this one.
+std::set<std::string, std::less<>> menu_inputs(Engine::Impl& engine, const input::Frame& held);
+void withhold_inputs(Engine::Impl& engine, const std::set<std::string, std::less<>>& names);
 Json save_physics(Engine::Impl& engine, std::string& exact);            // commands_physics.cpp
 Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact);
 // Navigation and sound: null where there is nothing to hold. `exact`: the run is the one that saved, on the same build;

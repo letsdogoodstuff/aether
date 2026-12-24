@@ -746,16 +746,20 @@ interface Commands {
   "game.save": { args: { slot: string; }; result: { path: string; tick: number; bytes: number; not_saved: string[]; } };
   /** Put a saved game in place of the running world, starting the run if it is stopped; start() does not run again. On failure what ran goes on. From a script it happens when the tick is over, and a failure is in the log. */
   "game.load": { args: { slot: string; }; result: { tick: number; warnings: string[]; } };
+  /** Stop or go on with the game: physics, navigation, animation and every script stand still, except scripts that say `always: true`. From the next tick; asked for from outside a script it is part of the recorded input. */
+  "game.pause": { args: { paused: boolean; }; result: { paused: boolean; } };
   /** The saved games of the project. */
   "game.saves": { args: { }; result: { saves: (Record<string, any>)[]; } };
   /** Play a clip once (or looped) in the running world, from the next tick: at a position, following an entity, or without a place, then the same in both ears. Of the sounds played so (not those of an AudioSource) at most audio.json's max_sounds (64) are kept: the quietest goes first. */
-  "audio.play": { args: { clip: string; variants?: string[]; position?: Vec3; entity?: string; volume?: number; pitch?: number; loop?: boolean; min_distance?: number; max_distance?: number; }; result: { voice: number; seconds: number; clip: string; } };
+  "audio.play": { args: { clip: string; variants?: string[]; position?: Vec3; entity?: string; volume?: number; pitch?: number; loop?: boolean; while_paused?: boolean; min_distance?: number; max_distance?: number; }; result: { voice: number; seconds: number; clip: string; } };
   /** Stop one voice, those of an entity, or with neither all. An AudioSource stays silent until its restart or clip changes. */
   "audio.stop": { args: { voice?: number; entity?: string; }; result: { stopped: number; } };
+  /** How loud everything is in this run: what a volume slider sets. A run that starts again has audio.json's master_volume. */
+  "audio.volume": { args: { volume: number; }; result: { master_volume: number; } };
 }
 
 // The actions of input.json.
-type ActionName = "attack" | "interact" | "jump" | "look" | "move" | "run";
+type ActionName = "attack" | "interact" | "jump" | "look" | "menu" | "move" | "run";
 type AxisName = "look" | "move";
 interface Input {
   /** [x right, y forward], no longer than 1. */
@@ -784,7 +788,7 @@ declare class Entity {
   readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number }): void };
   /** A sound at this entity, from the next tick; no AudioSource needed. With variants, one of clip and them is taken by
       the script's random numbers. Returns the voice, for audio.stop. */
-  play(clip: string, options?: { volume?: number; pitch?: number; loop?: boolean; variants?: string[]; min_distance?: number; max_distance?: number }): number;
+  play(clip: string, options?: { volume?: number; pitch?: number; loop?: boolean; while_paused?: boolean; variants?: string[]; min_distance?: number; max_distance?: number }): number;
   /** The clips it is in, the last being the one its Animator names. */
   animation(): Commands["sim.animation"]["result"]["playing"];
   /** A message for on_message of this entity's script, delivered in this tick after all updates. False if it is gone. */
@@ -830,6 +834,11 @@ interface ScriptDefinition<P, S> {
   update?(dt: number): void;
   /** Text and menus, after the updates of every tick. It only reads: the game is closed to it, and it is not to change this.state. */
   ui?(): UIElement | null | undefined;
+  /** Goes on while the game is paused (game.pause): a menu, and whatever else must. */
+  always?: boolean;
+  /** What the player did with a button, slider or toggle of this script's ui(), by keyboard, gamepad or mouse, or "back" (Escape, b).
+      After the updates of the tick. A button is called by its name, or else by its words; the others need a name. */
+  on_ui?(event: UIEvent): void;
   /** Something that can move came within 2 cm of this entity's collider, or into its sensor. */
   on_enter?(other: Entity): void;
   on_leave?(other: Entity): void;
@@ -866,14 +875,20 @@ interface UIStyle {
   /** A font file of the project; Noto Sans without it. */
   font?: string;
 }
-interface UIProps { name?: string; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean }
+/** How an element looks while it has the focus, the pointer is over it, or is down on it; over its style. */
+type UIState = Pick<UIStyle, "color" | "backgroundColor" | "borderColor" | "borderWidth" | "borderRadius" | "opacity">;
+/** A screen with something to press is a menu: the mouse is free for it, and scripts without `always` get no input.
+    `modal: false` at the root keeps the game going; `modal: true` on a box holds focus and pointer inside it. */
+interface UIProps { name?: string; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
 interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" }
+type UIEvent = { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "back" };
 type UIChild = UIElement | readonly UIChild[] | false | null | undefined;
 declare const ui: {
   box(props?: UIProps, ...children: UIChild[]): UIElement;
   list(props?: UIProps, ...children: UIChild[]): UIElement;
   text(text: string | number, props?: UIProps): UIElement;
-  image(src: string, props?: UIProps): UIElement;
+  /** A PNG or JPEG of the project, "textures/logo.png"; without a size in the style it has its own. */
+  image(src: string, props?: UIProps & { fit?: "contain" | "cover" | "stretch" }): UIElement;
   button(label: string, props?: UIProps): UIElement;
   slider(props: UIProps & { value: number; min?: number; max?: number }): UIElement;
   toggle(props: UIProps & { value: boolean }): UIElement;

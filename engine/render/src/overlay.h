@@ -3,6 +3,7 @@
 // Draws a ui::Overlay onto a finished picture.
 
 #include <filesystem>
+#include <map>
 #include <memory>
 
 #include "aether/rhi/device.h"
@@ -27,6 +28,15 @@ private:
     rhi::Owned<rhi::TextureHandle> atlas_;
     rhi::Descriptor atlas_read_{};
     std::shared_ptr<const ui::Atlas> uploaded_;
+    // The pictures of the overlay, each uploaded once while it is shown; and one texel for quads that show none.
+    struct Image {
+        std::shared_ptr<const ui::Pixels> pixels;
+        rhi::Owned<rhi::TextureHandle> texture;
+        rhi::Descriptor read{};
+    };
+    std::map<const ui::Pixels*, Image> images_;
+    Image blank_;
+    Result<Image> upload(rhi::CommandList& list, std::shared_ptr<const ui::Pixels> pixels);
     // Kept while the overlay stays the same: a still HUD costs no upload. The device keeps what pictures under way use.
     rhi::Owned<rhi::BufferHandle> quads_;
     rhi::Descriptor quads_read_{};

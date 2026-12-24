@@ -42,6 +42,9 @@ struct Node {
     Json style;                   // an object whose every key and value parse() has checked; null if there is none
     double value = 0, min = 0, max = 1;  // of a slider; value of a toggle: 0 or 1
     bool disabled = false, autofocus = false, modal = false;
+    bool keeps_game = false;  // `modal: false`: what can be pressed here does not make the screen a menu
+    std::string fit;          // of an image: contain, cover or stretch; empty: contain
+    Json hover{}, active{}, focus{};  // as style, for that state: colours, border and opacity only
     std::vector<Node> children;
 };
 
@@ -110,15 +113,82 @@ std::vector<Placed> layout(const Node& root, const Fonts& fonts, float width, fl
 
 // What there is to draw at one moment: every screen, the first at the back. Not changed once handed on.
 struct Picture {
-    std::vector<std::shared_ptr<const Node>> screens;
-    std::shared_ptr<const Fonts> fonts;  // null: the engine's own
+    std::vector<std::shared_ptr<const Node>> screens{};
+    std::shared_ptr<const Fonts> fonts{};  // null: the engine's own
+    std::vector<std::uint64_t> keys{};   // whose each screen is (an entity)
+    std::uint64_t focus_key = 0;         // the element that has the focus: it is drawn with a ring
+    std::string focus_name{};            // empty: none
+    std::uint64_t hover_key = 0;         // the element under the pointer
+    std::string hover_name{};
+    bool held = false;                   // the pointer is down on it
+    bool menu = false;                   // is_menu(): the mouse is for the screen, and the game gets no input
+    // Those of the trees' images that could be read, by the path the tree gives.
+    std::map<std::string, std::shared_ptr<const Pixels>, std::less<>> images{};
+};
+
+// ---- focus and presses
+
+// What an element is called in events: its name, or a button's words. Empty: it cannot be pressed.
+std::string_view called(const Node& node);
+// A menu is open: a screen has a `modal` element, or something to press and no `modal: false` at its root.
+bool is_menu(const Picture& picture);
+
+// What can be pressed now, in the order that Tab takes. Under a `modal` element, only what is in the last such one.
+struct Target {
+    std::uint64_t key = 0;  // of the screen
+    const Node* node = nullptr;
+    float x = 0, y = 0, width = 0, height = 0;
+    bool clickable = true;  // not under pointerEvents "none"
+    bool holds(float px, float py) const { return px >= x && px < x + width && py >= y && py < y + height; }
+};
+std::vector<Target> targets_of(const Picture& picture, float width);
+
+// What the player did with keys, pad and pointer since the last step.
+struct Controls {
+    int x = 0, y = 0;  // one step of arrows, pad or stick: right and down
+    bool accept = false, back = false;
+    bool pointer = false, moved = false, pressed = false, released = false;  // pointer: there is one, at px, py
+    float px = 0, py = 0;  // in units of 1/1080 of the picture's height
+    float width = 1920;    // of the picture, in the same units
+    int tab = 0;           // the next (1) or the one before (-1)
+};
+
+struct Event {
+    enum class Kind : std::uint8_t { click, change, back };
+    Kind kind{};
+    std::uint64_t key = 0;  // of the screen
+    std::string name;
+    double value = 0;       // of change
+};
+
+// The focus that keyboard, pad and pointer share. It is not part of the game: what comes of it are Events, and a run
+// repeats from those. Only buttons, sliders and toggles that are shown, enabled and called something take it; where an
+// element is `modal`, only what is in the last such one.
+class Focus {
+public:
+    std::vector<Event> step(const Picture& picture, const Controls& controls);
+    std::uint64_t key() const { return key_; }
+    const std::string& name() const { return name_; }
+    std::uint64_t hover_key() const { return hover_key_; }
+    const std::string& hover_name() const { return hover_name_; }
+    bool held() const { return held_; }
+    void clear() { key_ = hover_key_ = 0, name_.clear(), hover_name_.clear(), held_ = false; }
+
+private:
+    std::uint64_t key_ = 0;
+    std::string name_;
+    std::uint64_t hover_key_ = 0;
+    std::string hover_name_;
+    bool held_ = false;     // the pointer went down on it
+    bool pointing_ = false;  // the last input was the pointer's, not a key's or a pad's: nothing takes the focus by itself
 };
 
 inline constexpr std::size_t kMostQuads = 20'000;
 
 // Lays a picture out for a size and makes what a renderer draws, with its own glyph cache and atlas. For one thread. The
 // same picture at the same size gives the same object again. Glyphs that find no room in the largest atlas are left out;
-// `log` is told so, once for each picture.
+// `log` is told so: once,
+// and while it goes on at most every ten seconds.
 class Painter {
 public:
     explicit Painter(Logger* log = nullptr);

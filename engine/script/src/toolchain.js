@@ -126,7 +126,7 @@ function unsaved(file, checker, warnings) {
 
 // A script may have methods of its own, so the types let any name through; a hook that was meant and misspelt would
 // never be called. One letter off, two swapped, or "on_" and no such event.
-const HOOKS = ["params", "state", "start", "update", "ui", "on_enter", "on_leave", "on_message", "on_arrive", "on_no_path"];
+const HOOKS = ["params", "state", "always", "start", "update", "ui", "on_ui", "on_enter", "on_leave", "on_message", "on_arrive", "on_no_path"];
 function misspelt(file, object, report) {
   const names = object.properties.map(p => p.name?.getText(file).replace(/^["']|["']$/g, ""));
   const near = (a, b) => {
@@ -141,7 +141,7 @@ function misspelt(file, object, report) {
     if (name === undefined || HOOKS.includes(name)) return;
     const meant = HOOKS.find(hook => hook.length > 3 && !names.includes(hook) && near(name, hook));
     if (meant || name.startsWith("on_"))
-      report(file, p.getStart(file), 0, "there is no hook " + name + (meant ? "; did you mean " + meant + "?" : "; the hooks are " + HOOKS.slice(2).join(", ") + " (a method of your own takes another name)"));
+      report(file, p.getStart(file), 0, "there is no hook " + name + (meant ? "; did you mean " + meant + "?" : "; the hooks are " + HOOKS.slice(3).join(", ") + " (a method of your own takes another name)"));
   });
 }
 

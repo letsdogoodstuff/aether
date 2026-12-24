@@ -28,6 +28,8 @@ public:
     virtual void tick(SimContext& context) = 0;
     // The running world is new or gone: forget what was built for the one before.
     virtual void reset() {}
+    // Stands still while the game is paused (game.pause): the tick is counted, and this system has none of it.
+    virtual bool game_time() const { return false; }
 };
 
 }  // namespace aether::nexus

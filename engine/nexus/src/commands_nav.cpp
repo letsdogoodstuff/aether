@@ -115,6 +115,7 @@ public:
         pieces_.clear();
     }
 
+    bool game_time() const override { return true; }
     void tick(SimContext& context) override {
         events_.clear();
         if (walkers_->empty() && run_.empty()) return;

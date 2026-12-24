@@ -26,6 +26,7 @@ public:
         world_.reset();
         told_.clear();
     }
+    bool game_time() const override { return true; }
     void tick(SimContext& context) override {
         const auto moved = world().step(context.world(), static_cast<float>(context.dt()));
         for (const physics::Moved& m : moved)

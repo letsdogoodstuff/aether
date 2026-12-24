@@ -506,7 +506,7 @@ struct Instance {
     std::string file;
     Json params;
     Value self;  // empty until made
-    bool started = false, watches = false, draws = false;
+    bool started = false, watches = false, draws = false, always = false;
     std::set<std::uint64_t> inside;  // who it has been told came and not yet left
     std::string stopped;
 };
@@ -571,6 +571,7 @@ struct Runtime::Impl {
     Unit* current = nullptr;                             // whose code is running
     EntityId acting{};                                   // and for which entity; none while a file loads
     bool drawing = false;                                // in ui(): the game is closed to it
+    bool frozen = false;                                 // the game is paused
     struct Message {
         EntityId to{}, from{};  // to 0: every script
         std::string name;
@@ -973,6 +974,8 @@ struct Runtime::Impl {
         };
         i.watches = function("on_enter") || function("on_leave");
         i.draws = function("ui");
+        const Value always(context, JS_GetPropertyStr(context, script.definition, "always"));
+        i.always = JS_ToBool(context, always) == 1;
     }
 };
 
@@ -1078,6 +1081,7 @@ bool Runtime::watches(EntityId entity) const {
 std::optional<Json> Runtime::draw(EntityId entity) {
     Impl& s = *impl_;
     const auto it = s.instances.find(entity);
+    if (s.frozen && it != s.instances.end() && !it->second.always) return std::nullopt;
     if (it == s.instances.end() || !it->second.draws || !it->second.stopped.empty() || !it->second.self.context || !it->second.started) return Json();
     if (s.tick_used >= s.limits.tick_steps * Impl::kStep) return std::nullopt;
     Instance& i = it->second;
@@ -1125,6 +1129,7 @@ bool Runtime::tick(EntityId entity, const std::vector<Contact>& contacts, double
     Impl& s = *impl_;
     const auto it = s.instances.find(entity);
     if (it == s.instances.end() || !it->second.stopped.empty() || !it->second.self.context) return true;
+    if (s.frozen && !it->second.always) return true;
     if (s.tick_used >= s.limits.tick_steps * Impl::kStep) {
         if (!std::exchange(s.told_late, true))
             s.host.log(LogLevel::warn, std::format("the scripts of one tick did more than {} steps of work; the rest go first in the next", s.limits.tick_steps));
@@ -1180,6 +1185,27 @@ void Runtime::post(EntityId to, EntityId from, std::string name, Json data) {
     impl_->mail.push_back({to, from, std::move(name), std::move(data)});
 }
 
+void Runtime::freeze(bool frozen) { impl_->frozen = frozen; }
+
+bool Runtime::acting_always() const {
+    const auto it = impl_->instances.find(impl_->acting);
+    return it != impl_->instances.end() && it->second.always;
+}
+
+void Runtime::ui_event(EntityId entity, const Json& event) {
+    Impl& s = *impl_;
+    const auto it = s.instances.find(entity);
+    if (it == s.instances.end()) return;
+    Instance& i = it->second;
+    if (!i.stopped.empty() || !i.self.context || (s.frozen && !i.always)) return;
+    s.current = s.units.at(i.file).get();
+    JSContext* const c = s.current->context;
+    const Value handler(c, JS_GetPropertyStr(c, i.self, "on_ui"));
+    if (!JS_IsFunction(c, handler) || !s.start(entity, i)) return;
+    const Value given(c, to_js(c, event));
+    (void)s.run(entity, i, "on_ui", s.limits.call_steps, {given});
+}
+
 void Runtime::deliver() {
     Impl& s = *impl_;
     // On top of what the tick's updates may use: what was sent cannot wait for the next tick.
@@ -1194,7 +1220,7 @@ void Runtime::deliver() {
         if (round == Impl::kRounds) return dropped(now.front(), "messages went back and forth for 8 rounds");
         for (const Impl::Message& m : now) {
             const auto give = [&](EntityId id, Instance& i) {
-                if (!i.stopped.empty() || !i.self.context || !s.host.alive(id)) return;
+                if (!i.stopped.empty() || !i.self.context || !s.host.alive(id) || (s.frozen && !i.always)) return;
                 s.current = s.units.at(i.file).get();
                 Unit& unit = *s.current;
                 JSContext* const c = unit.context;

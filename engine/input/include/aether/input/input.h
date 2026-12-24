@@ -39,7 +39,7 @@ struct Map {
     float dead_zone = 0.15f;
     std::map<std::string, Action, std::less<>> actions;
 
-    static Map defaults();  // move, look, jump, attack, interact, run
+    static Map defaults();  // move, look, jump, attack, interact, run, menu
     // <project>/input.json: what it names replaces that action or adds one.
     Result<void> merge(const Json& file);
 };
@@ -58,6 +58,15 @@ Json to_json(const Map& map, const Frame& frame);
 // The name of a key by its number in the USB HID usage tables, page 7, which SDL's scancodes are; empty if it has none.
 std::string_view key_name(std::uint16_t usage);
 
+// What menus are moved with, since it was last asked for.
+struct Menu {
+    int x = 0, y = 0;  // one step of the arrows, the pad's cross or the left stick: right and down
+    bool accept = false, back = false;                                       // Return or the pad's a; Escape or b
+    int tab = 0;                                                             // Tab: 1, with Shift -1
+    bool pointer = false, moved = false, pressed = false, released = false;  // of the mouse while it is free
+    float px = 0, py = 0, width = 1920;  // in units of 1/1080 of the picture's height
+};
+
 // The state of keyboard, mouse and gamepads as last reported. Thread-safe.
 class Devices {
 public:
@@ -66,6 +75,10 @@ public:
     void pad_button(std::string_view name, bool down) { press("pad:", name, down); }
     void mouse_move(float dx, float dy);                 // points; right and down
     void stick(bool right, float x, float y);            // -1 to 1; y down
+    // The mouse over the picture while it is not captured, in units of 1/1080 of the picture's height: for menus only.
+    void pointer(float x, float y, float width);
+    void pointer_button(bool down);
+    Menu menu();  // and forgets what it has told
     void release_all();                                  // focus lost, or nobody is playing
     void set_active(bool playing) { const std::lock_guard l(mutex_); active_ = playing; }
     bool active() const { const std::lock_guard l(mutex_); return active_; }
@@ -77,7 +90,9 @@ private:
     void press(std::string_view device, std::string_view name, bool down);
 
     mutable std::mutex mutex_;
-    std::set<std::string, std::less<>> down_, tapped_;
+    std::set<std::string, std::less<>> down_, tapped_, struck_;  // struck_: went down, for menu()
+    Menu pointing_;
+    int leaning_x_ = 0, leaning_y_ = 0;  // where the left stick was, for one step each time it goes over
     float mouse_x_ = 0, mouse_y_ = 0;
     float stick_[2][2]{};
     bool active_ = false;

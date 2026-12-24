@@ -164,7 +164,7 @@ public:
 
     void tick(SimContext& context) override {
         const std::uint32_t frames = frames_of(context.tick(), context.dt());
-        sounds().tick(context.world(), frames);
+        sounds().tick(context.world(), frames, engine_.sim.frozen);
         for (const audio::Problem& p : sounds_->problems())
             if (told_[p.clip] != p.message) {
                 told_[p.clip] = p.message;
@@ -219,6 +219,12 @@ public:
     }
     const audio::Sounds* present() const { return sounds_.get(); }
     float master() const { return sounds_ ? master_ : 1.0f; }
+    // audio.volume: until the run starts again, which takes audio.json's.
+    void set_master(float volume) {
+        sounds();  // reads audio.json's now rather than over this later
+        master_ = volume;
+        if (output_) output_->send({.type = audio::Command::Type::master, .left = master_});
+    }
 
     // Decoded once, and again if the file has changed since.
     Result<std::shared_ptr<const audio::Clip>> clip(std::string_view reference) {
@@ -327,12 +333,12 @@ Json AudioSystem::save() const {
         voices.push_back(Json(Json::Object{{"id", v.id}, {"entity", v.entity.value}, {"source", v.source},
                                            {"position", Json(Json::Array{v.position.x, v.position.y, v.position.z})}, {"clip", s.path},
                                            {"volume", s.volume}, {"pitch", s.pitch}, {"min", s.min_distance}, {"max", s.max_distance},
-                                           {"loop", s.loop}, {"spatial", s.spatial}, {"at", v.at}, {"fresh", v.fresh}, {"gone_on", v.gone_on}}));
+                                           {"loop", s.loop}, {"spatial", s.spatial}, {"while_paused", s.while_paused}, {"at", v.at}, {"fresh", v.fresh}, {"gone_on", v.gone_on}}));
     }
     for (const auto& [id, s] : kept.sources) sources.push_back(Json(Json::Array{id.value, s.restart, s.clip, s.voice, s.problem}));
     for (const std::uint64_t id : kept.ran_out) ran_out.push_back(id);
     return Json(Json::Object{{"voices", Json(std::move(voices))}, {"sources", Json(std::move(sources))}, {"ran_out", Json(std::move(ran_out))},
-                             {"next", kept.next}, {"frames", std::uint64_t{kept.frames}}});
+                             {"next", kept.next}, {"frames", std::uint64_t{kept.frames}}, {"paused", kept.paused}});
 }
 
 Result<void> AudioSystem::load(const Json& saved, std::vector<std::string>& warnings) {
@@ -380,6 +386,7 @@ Result<void> AudioSystem::load(const Json& saved, std::vector<std::string>& warn
         v.sound = {.path = text(at(one, "clip")), .volume = number(at(one, "volume")), .pitch = number(at(one, "pitch")),
                    .min_distance = number(at(one, "min")), .max_distance = number(at(one, "max")), .loop = flag(at(one, "loop")),
                    .spatial = flag(at(one, "spatial"))};
+        if (const Json* w = one.find("while_paused")) v.sound.while_paused = flag(*w);
         v.at = whole(at(one, "at"), std::numeric_limits<std::uint64_t>::max() / 2);
         v.fresh = flag(at(one, "fresh"));
         v.gone_on = flag(at(one, "gone_on"));
@@ -397,6 +404,7 @@ Result<void> AudioSystem::load(const Json& saved, std::vector<std::string>& warn
     for (const Json& one : list(at(saved, "ran_out"))) kept.ran_out.insert(whole(one));
     kept.next = whole(at(saved, "next"));
     kept.frames = static_cast<std::uint32_t>(whole(at(saved, "frames"), audio::kRate));
+    if (const Json* p = saved.find("paused")) kept.paused = flag(*p);
     good = good && kept.next > last;
     if (!good) return fail(ErrorCode::invalid_value, "the saved sounds are not as written", "audio");
     for (const std::string& path : sounds().restore(std::move(kept))) warnings.push_back("the sound " + path + " cannot be had: not playing");
@@ -446,6 +454,7 @@ Result<Reply> play_sound(Call& call) {
     number("min_distance", sound.min_distance);
     number("max_distance", sound.max_distance);
     if (const Json* v = args.find("loop")) sound.loop = *v->as_bool();
+    if (const Json* v = args.find("while_paused")) sound.while_paused = *v->as_bool();
     EntityId entity{};
     std::optional<Vec3> position;
     if (args.find("entity")) {
@@ -472,6 +481,15 @@ Result<Reply> play_sound(Call& call) {
     const std::string clip = sound.path;
     sounds.limit(engine.audio->most_sounds(), *engine.sim.world, audio::listener_of(*engine.sim.world));
     reply.result.set("voice", *voice).set("seconds", seconds).set("clip", clip);
+    return reply;
+}
+
+Result<Reply> audio_volume(Call& call) {
+    Engine::Impl& engine = call.engine;
+    if (!engine.sim.world) return fail({.code = ErrorCode::invalid_value, .message = "simulation is stopped", .hint = "sim.play or sim.step starts a run"});
+    engine.audio->set_master(static_cast<float>(*call.args.find("volume")->as_number()));
+    Reply reply;
+    reply.result.set("master_volume", engine.audio->master());
     return reply;
 }
 
@@ -699,6 +717,7 @@ void register_audio_commands(Registry& registry) {
                   .args = object({{"clip", string("Project path of a wav, mp3, flac or ogg file, or a built-in clip: asset:step, asset:hit, asset:door, asset:coin, asset:click, asset:whoosh, asset:explosion, asset:fire (for a loop)"), true}, {"variants", array(string(""), "Other clips of which one may be played instead, any as likely as `clip`", 0, 16)},
                                   {"position", three("World space, m")}, {"entity", string("ID or /path to follow")},
                                   {"volume", number("Default 1", 0, 4)}, {"pitch", number("Also the speed; default 1", 0.25, 4)}, {"loop", boolean("")},
+                                  {"while_paused", boolean("Goes on while game.pause holds the game. Default: false, but true when a script that says always: true plays it")},
                                   {"min_distance", number("m; default 1", 0.01, 1e5)}, {"max_distance", number("m; default 50", 0.01, 1e5)}}),
                   .result = object({{"voice", integer("For audio.stop")}, {"seconds", number("Length at this pitch")}, {"clip", string("The one that plays")}}),
                   .permission = "sim.control", .handler = &play_sound});
@@ -708,6 +727,12 @@ void register_audio_commands(Registry& registry) {
                   .args = object({{"voice", integer("From audio.play or audio.state", 1)}, {"entity", string("ID or /path")}}),
                   .result = object({{"stopped", integer("Voices")}}),
                   .permission = "sim.control", .handler = &stop_sound});
+    registry.add({.name = "audio.volume", .game = true,
+                  .doc = "How loud everything is in this run: what a volume slider sets. A run that starts again has audio.json's master_volume.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"volume", number("0 to 4; 1 is as made", 0, 4), true}}),
+                  .result = object({{"master_volume", number("")}}),
+                  .permission = "sim.control", .handler = &audio_volume});
     registry.add({.name = "audio.state",
                   .doc = "What sounds in the running world, loudest first, as the scene's listener hears it (the AudioListener; without one on the camera's view axis, as deep as the CharacterController nearest to it; not a flown window view).",
                   .kind = CommandKind::query,

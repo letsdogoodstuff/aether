@@ -119,6 +119,17 @@ std::optional<std::uint32_t> color_from(std::string_view text) {
 
 namespace {
 
+constexpr std::string_view kStateProperties[]{"color", "backgroundColor", "borderColor", "borderWidth", "borderRadius", "opacity"};
+
+// What a button or a menu looks like where the script says nothing: whoever writes only ui.button("Continue") gets a
+// menu that can be used.
+void set_unless(Node& n, std::string_view like, std::string_view key, Json value) {
+    if (!n.style.as_object()) n.style = Json::make_object();
+    for (const auto& [name, v] : *n.style.as_object())
+        if (std::string_view(name).starts_with(like)) return;
+    n.style.set(std::string(key), std::move(value));
+}
+
 struct Parser {
     std::size_t nodes = 0, text = 0;
 
@@ -177,6 +188,20 @@ struct Parser {
                 good = flag(out.autofocus);
             } else if (key == "modal") {
                 good = flag(out.modal);
+                out.keeps_game = good && !out.modal;
+            } else if (key == "fit") {
+                good = string && (*string == "contain" || *string == "cover" || *string == "stretch");
+                if (good) out.fit = *string;
+            } else if (key == "hover" || key == "active" || key == "focus") {
+                if (value.is_null()) continue;
+                if (!value.as_object()) return wrong(key + ": expected an object");
+                for (const auto& [name, v] : *value.as_object()) {
+                    const auto* found = std::ranges::find(kProperties, std::string_view(name), &Property::name);
+                    if (found == std::end(kProperties) || std::ranges::find(kStateProperties, std::string_view(name)) == std::end(kStateProperties))
+                        return wrong(key + "." + name.substr(0, 64) + ": a state changes only colours, borderWidth, borderRadius and opacity");
+                    if (const std::string_view why = wrong_with(*found, v); !why.empty()) return wrong(key + "." + name + ": " + std::string(why));
+                }
+                (key == "hover" ? out.hover : key == "active" ? out.active : out.focus) = value;
             } else {
                 return wrong(key.substr(0, 64) + ": an element has no such property");
             }
@@ -192,6 +217,17 @@ struct Parser {
                 out.children.push_back(std::move(*made));
             }
         }
+        if (out.kind == Kind::button) {
+            set_unless(out, "padding", "padding", Json(16.0));
+            set_unless(out, "minWidth", "minWidth", Json(240.0));
+        }
+        if (out.modal) {
+            set_unless(out, "flexDirection", "flexDirection", Json(std::string("column")));
+            set_unless(out, "justifyContent", "justifyContent", Json(std::string("center")));
+            set_unless(out, "alignItems", "alignItems", Json(std::string("center")));
+            set_unless(out, "gap", "gap", Json(16.0));
+            set_unless(out, "backgroundColor", "backgroundColor", Json(std::string("#00000099")));
+        }
         return out;
     }
 };
@@ -203,6 +239,14 @@ std::string_view to_string(Kind kind) {
     return names[static_cast<std::size_t>(kind)];
 }
 
-Result<Node> parse(const Json& tree) { return Parser{}.node(tree, "ui", 1); }
+Result<Node> parse(const Json& tree) {
+    auto root = Parser{}.node(tree, "ui", 1);
+    if (!root || (root->kind != Kind::button && root->kind != Kind::slider && root->kind != Kind::toggle)) return root;
+    // The root fills the picture, which one button is not meant to do: it goes in the middle.
+    Node screen{};
+    screen.style = Json(Json::Object{{"flexDirection", std::string("column")}, {"justifyContent", std::string("center")}, {"alignItems", std::string("center")}});
+    screen.children.push_back(std::move(*root));
+    return screen;
+}
 
 }  // namespace aether::ui

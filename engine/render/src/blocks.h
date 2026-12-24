@@ -344,10 +344,11 @@ struct Present {
 };
 
 struct Overlay {
-    Descriptor quads{}, atlas{};
+    Descriptor quads{}, atlas{}, image{};
     gpu::float2 size{};
+    std::uint32_t first = 0, unused = 0;
     using Self = Overlay;
-    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(quads), F(atlas), F(size)}); }
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(quads), F(atlas), F(image), F(size), F(first), F(unused)}); }
 };
 
 struct Display {

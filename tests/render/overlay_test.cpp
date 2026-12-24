@@ -1,5 +1,6 @@
 // Text and boxes over the finished picture: where they are asked for, at the size of the output, and in no other buffer.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <format>
@@ -99,6 +100,23 @@ TEST_CASE("alpha and opacity are blended on the displayed values, and a picture 
     CHECK(at(other.images[0], 32, 32).g < 8);
     CHECK(std::ranges::any_of(other.warnings, [](const std::string& w) { return w.find("another size") != std::string::npos; }));
     CHECK_FALSE(painter.paint(screen(R"({"kind":"box"})"), 64, 64));
+}
+
+TEST_CASE("pictures of a screen are drawn where their quads say, each with its own texels") {
+    ui::Painter painter;
+    auto picture = std::make_shared<ui::Picture>(*screen(R"({"kind":"box","style":{"alignItems":"flex-start"},"children":[
+      {"kind":"image","src":"red.png","style":{"width":540,"height":1080}},{"kind":"image","src":"green.png","style":{"width":540,"height":1080}}]})"));
+    for (const auto& [name, color] : {std::pair{"red.png", std::array<std::uint8_t, 4>{255, 0, 0, 255}}, std::pair{"green.png", std::array<std::uint8_t, 4>{0, 255, 0, 255}}}) {
+        auto pixels = std::make_shared<ui::Pixels>(ui::Pixels{.width = 2, .height = 4, .rgba = {}});
+        for (int i = 0; i < 8; ++i) pixels->rgba.insert(pixels->rgba.end(), color.begin(), color.end());
+        picture->images[name] = pixels;
+    }
+    const auto overlay = painter.paint(picture, 64, 64);
+    REQUIRE(overlay);
+    CHECK(overlay->images.size() == 2);
+    const auto drawn = shot(64, 64, overlay);
+    CHECK(at(drawn.images[0], 16, 32) == Rgb{255, 0, 0});
+    CHECK(at(drawn.images[0], 48, 32) == Rgb{0, 255, 0});
 }
 
 namespace {

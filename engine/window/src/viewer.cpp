@@ -192,6 +192,8 @@ struct Viewer::Impl {
     bool flying = false;
     bool playing = false;  // the keys go to the game
     bool holding = false;  // the mouse is captured for it
+    bool in_menu = false;  // something on the screen can be pressed: the mouse is for that
+    bool held_before = false;  // it was captured when the menu came up, and is again when it goes
     std::array<float, 6> pad_axes{};
     render::RenderCamera camera;
     std::optional<float> ev100;
@@ -319,16 +321,16 @@ struct Viewer::Impl {
         static constexpr const char* kMouse[]{nullptr, "left", "middle", "right", "back", "forward"};
         switch (e.type) {
             case key:
-                if (e.key == Key::escape) {
-                    if (e.down) hold_mouse(false);
-                    return true;
-                }
+                if (e.key == Key::escape && e.down) hold_mouse(false), held_before = false;  // and the game hears of it
                 if (!e.repeat) d.key(input::key_name(static_cast<std::uint16_t>(e.key)), e.down);
                 if (!input && !e.repeat) input = e.time;
                 return true;
             case mouse_button: {
                 const auto at = static_cast<std::size_t>(e.button);
-                if (!holding) {  // the click that takes the mouse is not the game's
+                if (in_menu) {
+                    point(d, e.x, e.y);
+                    if (e.button == MouseButton::left) d.pointer_button(e.down);
+                } else if (!holding) {  // the click that takes the mouse is not the game's
                     if (e.down) hold_mouse(true);
                 } else if (at < std::size(kMouse) && kMouse[at]) {
                     d.mouse_button(kMouse[at], e.down);
@@ -336,7 +338,10 @@ struct Viewer::Impl {
                 return true;
             }
             case mouse_move:
-                if (holding) {
+                if (in_menu) {
+                    point(d, e.x, e.y);
+                    if (!input) input = e.time;
+                } else if (holding) {
                     d.mouse_move(e.dx, e.dy);
                     if (!input) input = e.time;
                 }
@@ -362,6 +367,24 @@ struct Viewer::Impl {
             default: return false;
         }
     }
+    // Where the pointer is, in the units that screens are laid out in: 1/1080 of the picture's height.
+    void point(input::Devices& d, float x, float y) const {
+        if (chain.height == 0) return;
+        const float units = window->display().scale * 1080.0f / static_cast<float>(chain.height);
+        d.pointer(x * units, y * units, static_cast<float>(chain.width) * 1080.0f / static_cast<float>(chain.height));
+    }
+    void look_for_menu() {
+        const auto shown_now = live->get().ui;
+        const bool now = playing && shown_now && shown_now->menu;
+        if (now == in_menu) return;
+        in_menu = now;
+        if (now) {
+            held_before = holding;
+            hold_mouse(false);
+        } else if (held_before && window->focused()) {
+            hold_mouse(true);
+        }
+    }
     void hold_mouse(bool on) {
         if (holding == on) return;
         holding = on;
@@ -383,6 +406,7 @@ struct Viewer::Impl {
 
     void take(const std::vector<Event>& events) {
         look_for_game();
+        look_for_menu();
         for (const Event& e : events) {
             using enum Event::Type;
             switch (e.type) {

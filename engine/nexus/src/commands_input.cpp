@@ -13,17 +13,30 @@ namespace {
 constexpr std::uint64_t kMostTicks = 36'000;
 constexpr std::size_t kMostRuns = 100'000, kPage = 2'000;
 
+bool is_ui_event(const Json& e) {
+    const Json::Object* fields = e.as_object();
+    if (!fields) return false;
+    int kinds = 0;
+    for (const auto& [key, value] : *fields) {
+        if (key == "click" || key == "change") kinds += value.as_string() ? 1 : 2;
+        else if (key == "back" || key == "pause") kinds += value.as_bool() ? 1 : 2;
+        else if (!(key == "value" && value.as_number()) && !(key == "entity" && value.as_string())) return false;
+    }
+    return kinds == 1 && (!e.find("change") || e.find("value"));
+}
+
 Result<Reply> input(Call& call) {
     Engine::Impl& engine = call.engine;
     InputSystem& system = *engine.input;
     const Json* actions = call.args.find("actions");
     const Json* runs = call.args.find("runs");
-    if ((actions != nullptr) == (runs != nullptr)) return fail(ErrorCode::invalid_value, "give either actions or runs", "actions");
+    const Json* ui = call.args.find("ui");
+    if ((actions != nullptr || ui != nullptr) == (runs != nullptr)) return fail(ErrorCode::invalid_value, "give either actions and ui, or runs", "actions");
     if (const Json* player = call.args.find("player"); player && player->as_number().value_or(0) != 0)
         return fail(ErrorCode::invalid_value, "there is one player so far: 0", "player");
     const input::Map& map = system.map();
     std::vector<InputSystem::Run> wanted;
-    const auto add = [&](const Json& from, const Json* at, const Json* ticks, const std::string& path) -> Result<void> {
+    const auto add = [&](const Json& from, const Json* done, const Json* at, const Json* ticks, const std::string& path) -> Result<void> {
         auto frame = input::frame_from_json(map, from);
         if (!frame) {
             if (!path.empty()) frame.error().front().path = path + "." + frame.error().front().path;
@@ -33,17 +46,28 @@ Result<Reply> input(Call& call) {
                              .ticks = ticks ? ticks->as_uint().value_or(0) : 1, .frame = std::move(*frame)};
         if (run.at == 0 || run.ticks == 0 || run.ticks > kMostTicks)
             return fail(ErrorCode::invalid_value, std::format("at counts ticks from 1; ticks is 1 to {}", kMostTicks), path.empty() ? "ticks" : path);
+        if (done) {
+            const std::string where = path.empty() ? "ui" : path + ".ui";
+            const Json::Array* list = done->as_array();
+            if (!list || list->size() > 100) return fail(ErrorCode::invalid_value, "a list of at most 100 events", where);
+            for (std::size_t i = 0; i < list->size(); ++i) {
+                if (!is_ui_event((*list)[i]))
+                    return fail(ErrorCode::invalid_value, "an event is {click: name}, {change: name, value: number}, {back: true} or {pause: bool}, with `entity` if names repeat", index_path(where, i));
+                run.ui.push_back((*list)[i]);
+            }
+        }
         wanted.push_back(std::move(run));
         return {};
     };
-    if (actions) {
-        if (auto r = add(*actions, call.args.find("at"), call.args.find("ticks"), ""); !r) return fail(std::move(r.error()));
+    if (!runs) {
+        const Json none = Json::make_object();
+        if (auto r = add(actions ? *actions : none, ui, call.args.find("at"), call.args.find("ticks"), ""); !r) return fail(std::move(r.error()));
     } else {
         const Json::Array& list = *runs->as_array();
         for (std::size_t i = 0; i < list.size(); ++i) {
             const Json* a = list[i].find("actions");
             if (!a) return fail(ErrorCode::invalid_value, "a run is {at, ticks, actions}", index_path("runs", i));
-            if (auto r = add(*a, list[i].find("at"), list[i].find("ticks"), index_path("runs", i)); !r) return fail(std::move(r.error()));
+            if (auto r = add(*a, list[i].find("ui"), list[i].find("at"), list[i].find("ticks"), index_path("runs", i)); !r) return fail(std::move(r.error()));
         }
     }
     if (auto ok = system.queue(wanted); !ok) return fail(std::move(ok.error()));
@@ -68,6 +92,7 @@ Result<Reply> recording(Call& call) {
         }
         Json one = Json::make_object();
         one.set("at", at).set("ticks", run.at + run.ticks - at).set("actions", input::to_json(engine.input->map(), run.frame));
+        if (!run.ui.empty()) one.set("ui", Json(run.ui));
         list.push(std::move(one));
         ++listed;
     }
@@ -113,8 +138,10 @@ void InputSystem::reset() {
     if (!engine_.restarting) previous_.clear(), current_.clear();
     record_.clear();
     kept_.clear();
+    controls_ = {};
+    events_.clear();
     // What was asked for before the run began is for the run that begins.
-    if (!early_) queued_.clear();
+    if (!early_) queued_.clear(), queued_events_.clear();
     early_ = false;
     if (!engine_.sim.world) map_.reset();  // input.json is read again for the next run
 }
@@ -124,10 +151,30 @@ Result<void> InputSystem::queue(const std::vector<Run>& runs) {
     for (const Run& r : runs) total += r.ticks;
     if (total > 10 * kMostTicks) return fail(ErrorCode::limit_exceeded, "too many ticks of input are waiting", "ticks");
     if (!engine_.sim.world) early_ = true;
-    for (const Run& r : runs)
+    for (const Run& r : runs) {
         for (std::uint64_t t = 0; t < r.ticks; ++t)
             for (const auto& [name, value] : r.frame) queued_[r.at + t][name] = value;
+        // Once, in its first tick.
+        if (r.ui.empty()) continue;
+        Json::Array& into = queued_events_[r.at];
+        if (into.size() + r.ui.size() > 1000) return fail(ErrorCode::limit_exceeded, "too many events are waiting for one tick", "ui");
+        into.insert(into.end(), r.ui.begin(), r.ui.end());
+    }
     return {};
+}
+
+Result<void> InputSystem::queue_event(Json event) {
+    return queue({{.at = engine_.sim.tick + 1, .ticks = 1, .frame = {}, .ui = {std::move(event)}}});
+}
+
+void InputSystem::keep(const Json::Array& events, std::uint64_t tick) {
+    if (events.empty()) return;
+    // A run that goes on through this tick ends before it, so that the events are of one tick.
+    input::Frame now = current_;
+    if (!record_.empty() && record_.back().at + record_.back().ticks > tick) {
+        if (--record_.back().ticks == 0) record_.pop_back();
+    }
+    if (record_.size() < kMostRuns) record_.push_back({.at = tick, .ticks = 1, .frame = std::move(now), .ui = events});
 }
 
 void InputSystem::tick(SimContext& context) {
@@ -140,12 +187,16 @@ void InputSystem::tick(SimContext& context) {
         }
     }
     queued_.erase(queued_.begin(), queued_.upper_bound(context.tick()));
+    controls_ = engine_.devices->menu();
+    events_.clear();
+    if (const auto it = queued_events_.find(context.tick()); it != queued_events_.end()) events_ = std::move(it->second);
+    queued_events_.erase(queued_events_.begin(), queued_events_.upper_bound(context.tick()));
     previous_ = std::move(current_);
     for (const auto& [name, value] : std::exchange(kept_, {}))
         if (now.contains(name)) previous_.emplace(name, value);
     current_ = now;
     if (now.empty()) return;
-    if (!record_.empty() && record_.back().at + record_.back().ticks == context.tick() && record_.back().frame == now) {
+    if (!record_.empty() && record_.back().at + record_.back().ticks == context.tick() && record_.back().frame == now && record_.back().ui.empty()) {
         ++record_.back().ticks;
     } else if (record_.size() < kMostRuns) {
         record_.push_back({.at = context.tick(), .ticks = 1, .frame = std::move(now)});
@@ -172,6 +223,7 @@ void register_input_commands(Registry& registry) {
                          "Actions not named stay with the devices, or at rest. Then sim.step.",
                   .kind = CommandKind::mutation,
                   .args = object({{"actions", any("{\"move\":[0,1],\"jump\":true}; look is degrees per tick")},
+                                  {"ui", array(any("{click: name} | {change: name, value} | {back: true} | {pause: bool}"), "Done on the screens of ui() in the first of these ticks, without a pointer; see ui.tree for names", 1, 100)},
                                   {"ticks", integer("For how many ticks; default 1", 1, static_cast<double>(kMostTicks))},
                                   {"at", integer("The first of them, counted from 1; default the next tick")},
                                   {"runs", array(any("{at, ticks, actions}"), "Instead of the three above: as sim.recording returns them", 1, kPage)},

@@ -109,11 +109,14 @@ std::uint64_t Sounds::add(Voice voice) {
     return voices_.back().id;
 }
 
-void Sounds::tick(const scene::World& scene, std::uint32_t frames) {
+void Sounds::tick(const scene::World& scene, std::uint32_t frames, bool paused) {
     ran_out_.clear();
+    const bool was_paused = std::exchange(paused_, paused);
     std::erase_if(voices_, [&](Voice& v) {
         // An entity that is gone takes its sounds along.
         if (v.entity && !scene.alive(v.entity)) return true;
+        // Not through any of a tick in which it was held: nothing to go on by.
+        if (v.fresh ? paused && !v.sound.while_paused : was_paused && !v.sound.while_paused) return false;
         if (std::exchange(v.fresh, false)) return false;
         v.at += v.step * frames_;
         v.gone_on = true;
@@ -136,6 +139,7 @@ void Sounds::tick(const scene::World& scene, std::uint32_t frames) {
         stop(entry.second.voice, {});
         return true;
     });
+    if (paused) return;  // what changed in a source meanwhile is found when the game goes on
     for (const EntityId id : ids) {
         const scene::AudioSource& s = *scene.get<scene::AudioSource>(id);
         const auto [it, seen_first] = sources_.try_emplace(id);
@@ -193,7 +197,7 @@ std::size_t Sounds::stop(std::optional<std::uint64_t> voice, EntityId entity) {
     });
 }
 
-KeptSounds Sounds::kept() const { return {voices_, sources_, ran_out_, next_, frames_}; }
+KeptSounds Sounds::kept() const { return {voices_, sources_, ran_out_, next_, frames_, paused_}; }
 
 std::vector<std::string> Sounds::restore(KeptSounds kept) {
     std::vector<std::string> missing;
@@ -214,6 +218,7 @@ std::vector<std::string> Sounds::restore(KeptSounds kept) {
     ran_out_ = std::move(kept.ran_out);
     next_ = kept.next;
     frames_ = kept.frames;
+    paused_ = kept.paused;
     return missing;
 }
 
@@ -236,7 +241,7 @@ void Feed::follow(const Sounds& sounds, const scene::World& scene, const Listene
     };
     std::vector<Wanted> wanted;
     for (const Voice& v : sounds.voices()) {
-        if (dropped_.contains(v.id)) continue;
+        if (dropped_.contains(v.id) || sounds.held(v)) continue;
         const Ears ears = Sounds::hear(v, scene, listener).ears;
         const float loudness = std::max(ears.left, ears.right);
         if (loudness > 0) wanted.push_back({&v, ears, loudness});  // silent ones are not mixed, they only keep time
