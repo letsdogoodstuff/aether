@@ -58,4 +58,7 @@ add_subdirectory(engine/cli)
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(tests)
+  if(APPLE)  # after tests, whose path tracer shader it uses
+    add_subdirectory(benchmarks/unreal EXCLUDE_FROM_ALL)
+  endif()
 endif()

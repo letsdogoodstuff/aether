@@ -116,6 +116,8 @@ def light_operations(doc):
         else:
             raise ValueError("the gate scenes have no " + l["type"] + " lights")
         ops.append({"op": "create", "path": "/light_" + l["name"], "set": comp})
+    if doc["sky"]["type"] == "none":
+        return ops
     c = doc["sky"]["radiance_nits"]
     # SkyLight.nits above 0 is a uniform sky of that luminance in place of the computed one, so the sun's lux is what
     # reaches the surfaces.

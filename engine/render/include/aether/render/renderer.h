@@ -15,6 +15,8 @@
 #include "aether/render/render_scene.h"
 #include "aether/rhi/device.h"
 
+namespace aether::radiance { class RtScene; }
+
 namespace aether::render {
 
 // What a capture can show. Numbers are those of shaders/inspect.slang.
@@ -186,6 +188,11 @@ public:
 
     // Frees image-sized memory and the last scene's buffers. Meshes stay.
     void trim();
+
+    // For measuring (benchmarks/unreal): what rays saw in the last picture, with the sky's texels on the CPU as the
+    // reference path tracer needs them. Null if no ray was traced. Blocks. Valid until the next call on the renderer. The
+    // next picture hands rays the sky as a texture again, which they take for a changed sky.
+    Result<const radiance::RtScene*> ray_scene_for_reference();
 
     struct Impl;
 

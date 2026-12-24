@@ -855,6 +855,28 @@ struct Renderer::Impl {
         return {};
     }
 
+    Result<const radiance::RtScene*> ray_scene_for_reference() {
+        if (!rays || !scene) return nullptr;
+        // An atmosphere or a panorama reaches rays as a texture, which has no table to pick directions from.
+        if (rt_sky_target.texture && make_sky(*scene).kind == 2) {
+            AETHER_TRY(out, device.begin_commands(QueueType::graphics, "sky for the reference"));
+            AETHER_TRY(readback, record_readback(out, rt_sky_target, kRtSkyWidth, kRtSkyHeight));
+            AETHER_TRY(copied, device.submit(std::move(out)));
+            AETHER_CHECK(device.wait(copied));
+            AETHER_TRY(bytes, read(readback));
+            std::vector<std::array<float, 4>> texels(std::size_t{kRtSkyWidth} * kRtSkyHeight);
+            std::memcpy(texels.data(), bytes.data(), bytes.size());
+            rays->set_sky(radiance::RtSky::Kind::panorama, {1, 1, 1}, kRtSkyWidth, kRtSkyHeight, std::move(texels));
+            AETHER_TRY(list, device.begin_commands(QueueType::graphics, "rays for the reference"));
+            do AETHER_CHECK(rays->update(list, scene, kMaxLights, false));
+            while (rays->waiting());
+            AETHER_TRY(built, device.submit(std::move(list)));
+            AETHER_CHECK(device.wait(built));
+            rt_sky_ready.reset();  // the next picture draws the texture anew and hands that to rays
+        }
+        return &rays->rt();
+    }
+
     // One texture layer per view, big enough for all of them.
     Result<void> prepare_maps(Target& maps, std::uint32_t& have, std::uint32_t needed, std::uint32_t size, std::string label) {
         needed = std::max(needed, 2u);  // a single layer would not be an array
@@ -1901,6 +1923,8 @@ Result<std::unique_ptr<Renderer>> Renderer::create(rhi::Device& device, const Re
 Result<RenderResult> Renderer::render(const RenderRequest& request) { return impl_->render(request); }
 Result<LiveResult> Renderer::live(const LiveRequest& request, std::optional<SwapchainHandle> onto) { return impl_->draw_live(request, onto); }
 Result<LiveResult> Renderer::finish_live() { return impl_->finish_live(); }
+Result<const radiance::RtScene*> Renderer::ray_scene_for_reference() { return impl_->ray_scene_for_reference(); }
+
 void Renderer::trim() {
     impl_->targets = {};
     impl_->live = {};
