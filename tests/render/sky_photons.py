@@ -20,9 +20,9 @@ import numpy as np
 
 GROUND, TOP, EYE = 6360.0, 6460.0, 0.1  # km
 ALBEDO = (0.20, 0.18, 0.14)
-RAYLEIGH, OZONE = (7.182e-3, 13.736e-3, 32.225e-3), (2.488e-3, 1.794e-3, 0)
+RAYLEIGH, OZONE = (5.802e-3, 13.558e-3, 33.1e-3), (0.650e-3, 1.881e-3, 0.085e-3)
 RANGE = float(sys.argv.pop(1)[6:]) if sys.argv[1:] and sys.argv[1].startswith("range=") else 54.0
-HAZE = tuple((3.912 / RANGE - RAYLEIGH[1]) / 1.010 * x for x in (0.820, 1.044, 1.330))
+HAZE = tuple((3.912 / RANGE - RAYLEIGH[1]) * x for x in (0.759, 1, 1.337))
 HAZE_ALBEDO, G = 0.92, 0.76
 SUNS = (10, 20, 45, 70)
 VIEWS = ((2, 90), (5, 90), (10, 90), (20, 90), (45, 90), (90, 90), (2, 180), (5, 180), (10, 180), (45, 180), (10, 30))  # elevation, azimuth from the sun
@@ -150,4 +150,4 @@ if __name__ == "__main__":
     given = [tuple(map(float, a.split(","))) for a in sys.argv[1:] if not a.endswith(",ground")]
     for sun, elevation, azimuth in given or ([] if sys.argv[1:] else [(sun, *view) for sun in SUNS for view in VIEWS]):
         (r, g, b), noise = nits(sun, (elevation, azimuth))
-        print(f"    {{{sun:g}, {elevation:g}, {azimuth:g}, {{{r:.0f}, {g:.0f}, {b:.0f}}}}},  // noise {100 * noise:.1f} %", flush=True)
+        print(f"    {{{sun:g}, {elevation:g}, {azimuth:g}, {{{", ".join(f"{v:.0f}" if v > 99.5 else f"{v:.3g}" for v in (r, g, b))}}}}},  // noise {100 * noise:.1f} %", flush=True)

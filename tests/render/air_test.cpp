@@ -63,12 +63,12 @@ double brightness(const Vec3& c) { return 0.2126 * static_cast<double>(c.x) + 0.
 
 TEST_CASE("the air lets through what its density says") {
     // Level ways 100 m up, where the haze is at exp(-0.1 / 1.2) and clean air at exp(-0.1 / 8) of the ground's. See atmosphere.slang.
-    const std::array<double, 3> haze{0.820, 1.044, 1.330}, clean{7.182e-3, 13.736e-3, 32.225e-3};
+    const std::array<double, 3> haze{0.759, 1, 1.337}, clean{5.802e-3, 13.558e-3, 33.1e-3};
     for (const double distance : {10.0, 100.0, 1000.0, 10000.0}) {
         const Vec3 found = passes(distance, {});
         const double way = std::max(distance / 1000 - 0.1, 0.0);
         for (std::size_t c = 0; c < 3; ++c) {
-            const double expected = std::exp(-way * ((3.912 / 54 - 13.736e-3) / 1.010 * haze[c] * std::exp(-0.1 / 1.2) + clean[c] * std::exp(-0.1 / 8)));
+            const double expected = std::exp(-way * ((3.912 / 54 - 13.558e-3) * haze[c] * std::exp(-0.1 / 1.2) + clean[c] * std::exp(-0.1 / 8)));
             CAPTURE(distance);
             CAPTURE(c);
             CHECK(relative(static_cast<double>((&found.x)[c]), expected) < 0.02);

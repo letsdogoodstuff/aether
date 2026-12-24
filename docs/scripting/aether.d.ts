@@ -167,7 +167,7 @@ interface Components {
     yaw: number;
     /** How clear the air of the computed sky is: the distance at which 2 % of the contrast is left near the ground. 20000 in haze, 54000 on a slightly hazy day, 215000, the default, in very clear air, 285000 and more without any haze. Less makes the sky whiter, shadows brighter and a low sun weaker; for fog near the ground add a HeightFog (m) [5000 to 3e+05] */
     visual_range: number;
-    /** How much of the computed sky clouds cover: 0 none, 0.5, the default, scattered heaps, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; they do not shade the sun yet [0 to 1] */
+    /** How much of the computed sky clouds cover: 0 none, 0.4, the default, scattered heaps, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; they do not shade the sun yet [0 to 1] */
     clouds: number;
   };
   /** Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it */
@@ -476,7 +476,7 @@ interface ComponentsInput {
     yaw?: Angle;
     /** How clear the air of the computed sky is: the distance at which 2 % of the contrast is left near the ground. 20000 in haze, 54000 on a slightly hazy day, 215000, the default, in very clear air, 285000 and more without any haze. Less makes the sky whiter, shadows brighter and a low sun weaker; for fog near the ground add a HeightFog (m) [5000 to 3e+05] */
     visual_range?: number;
-    /** How much of the computed sky clouds cover: 0 none, 0.5, the default, scattered heaps, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; they do not shade the sun yet [0 to 1] */
+    /** How much of the computed sky clouds cover: 0 none, 0.4, the default, scattered heaps, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; they do not shade the sun yet [0 to 1] */
     clouds?: number;
   };
   /** Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it */

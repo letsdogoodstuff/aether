@@ -141,17 +141,22 @@ in the engine.
 
 ## In the engine (2026-12-23)
 
-`SkyLight.clouds`, 0 to 1, 0.5 by default, 0 is off. `shaders/cloud_layer.slang` is the layer and the light in it, `clouds.slang` the sharp picture behind
+`SkyLight.clouds`, 0 to 1, 0.4 by default, 0 is off. `shaders/cloud_layer.slang` is the layer and the light in it, `clouds.slang` the sharp picture behind
 the scene, `cloud_sky.slang` the whole sky in 512 x 256, which sky light, reflections, harmonics and the rays' sky read, so all of them see the same
 clouds. `engine/render/src/clouds.h`, `prepare_sky` in `renderer.cpp`. The wind carries them 11 m/s; time is that of the simulation, so a pause and a
 capture hold them still. While they drift, the tables of the sky follow in 64 parts without steps. The GI is not told of a change by drifting clouds.
 
 What differs from the spike, all of it by eye beside Unreal's new project:
 
-- **Edges fray.** Density rises with the square, the fine noise has twice the cells and more contrast, and it also moves the coarse one. The last
-  cured edges that looked drawn out from below, like a zoom blur. Four times as many steps did not change them [M]: the cause was the shape, whose
-  edges stood upright, and not the marching.
-- **No repeats in line.** The coarse noise repeats every 10.7 km instead of 4 and is turned against the axes; along an axis the repeats of the spike
+- **Edges fray.** Density rises with the square, and the fine noise, which repeats every 0.8 km, takes away up to 0.45 and also moves the coarse one. The
+  last cured edges that looked drawn out from below, like a zoom blur. Four times as many steps did not change them [M]: the cause was the shape,
+  whose edges stood upright, and not the marching.
+- **Large and soft**, chosen from seven shapes beside Unreal's pictures: few large heaps of 30 per km where they are densest. Smaller, denser ones
+  (45 per km, fine noise 0.65) looked torn.
+- **Bright from below.** The ground under the clouds sends back 0.28 in their light and 0.18 in that of the sky. A choice: Unreal's layer has 0.40,
+  read back from its editor, but ground under clouds lies partly in their shadow, which is not calculated here. With 0.28 their shaded sides
+  are within 0.05 to 0.14 stops of Unreal's by day [M, 1920 x 1080, radiance].
+- **No repeats in line.** The coarse noise repeats every 15.2 km instead of 4 and is turned against the axes; along an axis the repeats of the spike
   stood in a column.
 - **Less cover far away**, where one looks through the layer at a slant and gaps would close.
 
@@ -162,29 +167,32 @@ What differs from the spike, all of it by eye beside Unreal's new project:
   sky was 20 of 255 too dark after a jump from 4 to 60 degrees, now 1.5 in the first picture [M, 480 x 270, fast].
 - Clouds that only drift stay under a quarter of a texel per picture. Then what is known is taken as it is, and averaged twice as long.
   Before, it was held within what the nine rays around it saw; when all of them missed a wisp, it went out and came back. Now a block of
-  8 x 8 pixels usually changes by 0.05 of 255 from one picture to the next, one in a thousand by 0.75, and none by more than 1.19 [M, 480 x 270, fast].
+  8 x 8 pixels usually changes by 0.03 of 255 from one picture to the next, one in a thousand by 0.78, and none by more than 1.25 [M, 480 x 270, fast].
 - At rest the picture arrives within 0.08 of 255 of the averaged one after 140 pictures, 0.03 without clouds (mean difference, 480 x 270, fast) [M]. Another weight for
   the first, blurred guess did not change that: the cause is open.
-- **Softer at a lower resolution scale**, as their size follows the picture drawn: 0.38, 0.78 and 1.12 of 255 (rms) from the native average at scale 1, 2/3 and 1/2;
+- **Softer at a lower resolution scale**, as their size follows the picture drawn: 0.32, 0.66 and 1.01 of 255 (rms) from the native average at scale 1, 2/3 and 1/2;
   0.17, 0.21 and 0.22 without clouds [M, 480 x 270 output, fast].
 
-How much of the sky is cloud, from the pictures of both new projects, 1920 x 1080 [M, rough: the bluest 3 % of a band count as clear, the whitest as cloud]:
+How much of the sky is cloud under a sun 60 degrees high, the mean of a picture towards the sun and one away from it, 1920 x 1080 [M, rough: a pixel counts
+as cloud by its colour]:
 
-| Above the horizon | 4 to 7 degrees | 7 to 11 | 11 to 16 | 16 to 22 |
+| Above the horizon | 3 to 6 degrees | 8 to 14 | 18 to 26 | 32 to 44 |
 |---|---|---|---|---|
-| Unreal 5.8.4 | 0.50 | 0.49 | 0.33 | 0.32 |
-| Aether | 0.47 | 0.54 | 0.35 | 0.36 |
+| Unreal 5.8.4 | 0.51 | 0.45 | 0.36 | 0.35 |
+| Aether | 0.42 | 0.29 | 0.35 | 0.33 |
+
+So above 18 degrees both have about the same, and between 8 and 14 ours has fewer.
 
 **What they cost** [M]: 1920 x 1080 internal and output, M4, medians of six pairs with and without clouds in turn, while clouds drift. The memory traffic of
-the CPU was 0.9 GB/s, so nothing else slowed the GPU. "Alone" waits for the GPU after each picture; otherwise pictures overlap there, as in a window.
+the CPU was 1.9 GB/s, which does not slow the GPU. "Alone" waits for the GPU after each picture; otherwise pictures overlap there, as in a window.
 
 | ms more than without clouds | GPU, alone (range) | GPU, view runs through | Time per picture |
 |---|---|---|---|
-| Radiance, village, camera stands | 0.39 (0.34 to 0.57) | 0.40 | 0.39 |
-| Radiance, village, slow pan, 10 degrees per second | 0.41 (0.35 to 0.48) | 0.43 | 0.42 |
-| Radiance, village, 3/5 of the picture sky | 0.54 (0.48 to 0.58) | 0.57 | 0.62 |
-| Fast, village, camera stands | 0.51 (0.48 to 0.55) | | 0.61 |
-| Fast, new project, only sky | 0.79 (0.75 to 0.80) | | 0.80 |
+| Radiance, village, camera stands | 0.38 (0.28 to 0.43) | 0.42 | 0.41 |
+| Radiance, village, slow pan, 10 degrees per second | 0.42 (0.33 to 0.50) | 0.40 | 0.38 |
+| Radiance, village, 3/5 of the picture sky | 0.54 (0.48 to 0.62) | 0.51 | 0.55 |
+| Fast, village, camera stands | 0.47 (0.43 to 0.50) | | 0.41 |
+| Fast, new project, only sky | 0.70 (0.66 to 0.71) | | 0.71 |
 
 A run before, with 2.2 GB/s, said 0.57 to 0.81 per picture, and 1.55 on the GPU for the village at rest. Pictures alone do not show that value, so it was
 waiting where pictures overlap, not work.

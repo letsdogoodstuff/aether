@@ -2,8 +2,9 @@
 in km, instead of 54.
 
 A sky with single and approximate multiple scattering (Hillaire 2020), computed at 18 wavelengths and integrated to linear
-Rec. 709, and the same with the three coefficients per effect that the shader uses. The air is that of the shader; the code
-is independent of it. Spectra: ASTM E490 sunlight and Serdyuchenko ozone as published with Bruneton 2017, 360 to 830 nm by
+Rec. 709, and the same with the three coefficients per effect that the shader uses: those at 680, 550 and 440 nm, as published
+(Hillaire 2020, table 1) and as Unreal documents them. They make a low sun redder than the spectrum does, on purpose. The air
+is that of the shader; the code is independent of it. Spectra: ASTM E490 sunlight and Serdyuchenko ozone as published with Bruneton 2017, 360 to 830 nm by
 10; CIE 1931 observer by the fits of Wyman 2013. IES: the clear-sky illuminance model of Gillette and Treado.
 What the haze scatters nearly straight on counts as not scattered, but not for the peak of its pattern around the sun, as in
 the shader; sky_photons.py checks that.
@@ -108,12 +109,12 @@ def spectral(el,aod,step=2,alb=None):
 def three(el,aod,br,bo,ang=(1,1,1),alb=.3):
     res=run([(a*1e-3,b*1e-3,aod/1.2*m) for a,b,m in zip(br,bo,ang)],el,aod,alb=alb)
     return tuple(r[0] for r in res),tuple(r[1] for r in res),[tuple(r[2][k] for r in res) for k in range(6)]
-RANGE=float(sys.argv[1]) if __name__=='__main__' and sys.argv[1:] else 54.; AOD=1.2*(3.912/RANGE-13.736e-3)/1.010  # optical depth of the haze, see haze_of in atmosphere.cpp
+RANGE=float(sys.argv[1]) if __name__=='__main__' and sys.argv[1:] else 54.; AOD=1.2*(3.912/RANGE-13.558e-3)  # optical depth of the haze, see haze_of in atmosphere.cpp
 if __name__=='__main__':
     print('optical depth of the haze',round(AOD,4))
     eff=lambda f:[a/b for a,b in zip(rgb([f[i]*SUN[i] for i in range(48)]),s0)]
-    mie=eff([(l/550)**-1.3 for l in lam]); print('haze per channel, relative to 550 nm, by the spectrum',[round(m,3) for m in mie]); mie=[.820,1.044,1.330]  # the shader's
-    br=[1e3*x for x in eff(beta_r)]; bo=[max(0,1e3*x) for x in eff(beta_o)]
+    mie=eff([(l/550)**-1.3 for l in lam]); print('haze per channel, relative to 550 nm, by the spectrum',[round(m,3) for m in mie]); mie=[.759,1,1.337]  # the shader's
+    br,bo=[5.802,13.558,33.1],[.650,1.881,.085]  # the shader's too. The spectrum would give the "effective" ones above
     for el in (90,60,40,20):
         e=math.radians(el);ies=(.8+15.5*math.sqrt(math.sin(e)))/(127.5*math.exp(-.21/math.sin(e))*math.sin(e))
         print(f'IES {ies:.3f}'); show('three channels',*three(el,AOD,br,bo,mie),el); show('spectral',*spectral(el,AOD),el)

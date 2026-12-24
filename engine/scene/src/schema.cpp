@@ -313,7 +313,7 @@ std::vector<ComponentSchema> build_schemas() {
                                         "20000 in haze, 54000 on a slightly hazy day, 215000, the default, in very clear air, 285000 and more without any haze. Less makes the sky "
                                         "whiter, shadows brighter and a low sun weaker; for fog near the ground add a HeightFog"),
          field<&SkyLight::clouds>("clouds", number, "", {0.0f, 1.0f},
-                                  "How much of the computed sky clouds cover: 0 none, 0.5, the default, scattered heaps, 1 all. They drift with the "
+                                  "How much of the computed sky clouds cover: 0 none, 0.4, the default, scattered heaps, 1 all. They drift with the "
                                   "simulation, light the scene as a part of the sky and are seen in reflections; they do not shade the sun yet")});
 
     add(ComponentType::height_fog, "HeightFog", "Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it",

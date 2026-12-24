@@ -50,7 +50,7 @@ Short keys such as [CV] are listed in section 7.
 | Histogram low / high percent | 10 and 90 [R]. Suggested ranges 70-80 and 80-95 [S] [AE] | |
 | Metering mask | none stated | |
 | Black pixels in the histogram | weight 0 | [S] [CV] |
-| Local exposure | highlight and shadow contrast 0.8 each as project settings [S] [CV]; 1, which is none, in the type [R] | |
+| Local exposure | highlight and shadow contrast 0.8 each as project settings [S] [CV]; 1, which is none, in the type [R] and in our comparison project, see 6.3 | |
 | Tone mapper | filmic, "matches the industry standard set by ACES" | [S] [TM] |
 | Slope / toe / shoulder / black clip / white clip | 0.88 / 0.55 / 0.26 / 0 / 0.04 | [S] [TM] |
 | Blue correction, expand gamut values | 0.6 and 1, so saturated colours leave Rec. 709 | [R] |
@@ -216,16 +216,30 @@ and made it grey, although the air reddens sunlight by itself. Suns are white; `
 
 **White is the sun above the air.** Until 2026-12-23 sunlight counted as white on the ground from overhead, which made everything
 the air had touched too blue. `color` is now that above the air, as in Unreal, and `lux` still what reaches the ground from
-overhead: 100,000 there are 121,920 above the air, and white sunlight from overhead arrives as (1.053, 0.998, 0.868) [M].
+overhead: 100,000 there are 120,820 above the air, and white sunlight from overhead arrives as (1.088, 0.989, 0.852) [M, 54 km].
 
-- **Our three channels hold against the spectral calculation** [computed by sky_reference.py with the same ground in both: sun
-  at 5 to 90 degrees; sunlight, the whole sky and six directions]: 1.4, 1.3 and 2.0 % off in red, green and blue (root mean square).
-- **Unreal's coefficients**, taken at 680, 550 and 440 nm, give 9 % less red in the sky than the spectral calculation with the same
-  haze and ground, and 2 % (sun at 60 degrees) to 21 % (at 10) more red in sunlight [computed from the values in section 1]. So its
-  clear sky is more cyan than ours, and ours looks a little violet beside it. Ours is the closer one; it stays.
+**The air is the published one** (2026-12-23): Rayleigh, haze and ozone at 680, 550 and 440 nm from Hillaire, A Scalable and Production Ready Sky
+and Atmosphere Rendering Technique, 2020, table 1: https://sebh.github.io/publications/egsr2020.pdf. Unreal's defaults are the same (section 1). Until then
+our three channels were fitted to the spectrum (Rayleigh 7.182, 13.736, 32.225 and ozone 2.488, 1.794, 0, per 1000 km).
+
+- **Why:** at dusk ours was yellow-green beside Unreal's orange and pink. The published air lets more red of a low sun through: sunlight on the ground
+  with the sun 4 degrees up is 2.53:1:0.19 instead of 1.74:1:0.21, and the sky across from the sun 5 degrees up 1.02:1:0.74 instead of 0.83:1:0.77 [computed, 215 km].
+- **By day** (sun 60 degrees up) sunlight goes from 1.05:1:0.87 to 1.10:1:0.86, as bright as before; the sky 18 to 44 degrees up gets 0.05 stops darker
+  and more cyan, 0.47:1:2.23 instead of 0.55:1:2.16 at 30 degrees [computed, 215 km]. On the screen that is
+  0.02 to 0.04 stops darker [M, clear sky, 1920 x 1080, radiance].
+- **What it costs:** the fit was closer to the spectral calculation, 1.4, 1.3 and 2.0 % off in red, green and blue (root mean square). The published air is
+  11.2, 2.4 and 1.7 % off: a tenth less red in the sky, and 4 % (sun at 60 degrees), 23 % (at 10) and 44 % (at 5) more in sunlight [computed, 54 km]. It is
+  chosen for the look.
+- **The ground below** is a second difference: Unreal's sky has one that sends back 0.40, ours 0.18 (dry grass and soil). With 0.40 our sky 18 to 44 degrees up
+  would be 0.20 to 0.37 stops brighter by day, which is what it lacks beside Unreal's, and the same at dusk; but the light in shadows would grow by 0.30 stops
+  [computed, 215 km]. Not changed, because of the next point.
+- **Shadows against sunlit floor** [M, light in nits, 1920 x 1080, radiance and hardware Lumen, the same places in both pictures]: in both new projects, with clouds, Unreal has 0.159
+  and ours 0.140, 0.18 stops darker; our path tracer says 0.133. The same scene without clouds: Unreal 0.085, ours 0.108, 0.34 stops brighter; our path tracer 0.109.
+  There our sky is 0.18 to 0.25 stops darker than Unreal's from 1 to 21 degrees up, so what is seen of it does not explain a brighter shadow. Higher up no picture shows
+  Unreal's clear sky, and one straight up would tell whether that is darker or Lumen loses light.
 - **Measured clear skies** (Granada, sun and view at many heights) have 3800 K to infinity and lie close to, but not on, the CIE
   daylight locus [abstract of GRA]. Its fit, y = -0.24770 + 2.72203 x - 2.77935 x^2, is known only from a search extract of the
-  paper. Our sky, with the sun in its true colour, is within 0.0072 of that curve in y, the spectral calculation within 0.0071
+  paper. Our sky before the published air, with the sun in its true colour, was within 0.0072 of that curve in y, the spectral calculation within 0.0071
   [computed, 20 directions].
 
 **How bright a picture is shown** [M, beside Unreal 5.8.4 with hardware Lumen, session of 2026-12-23; radiance, 1920 x 1080 internal and
@@ -240,6 +254,12 @@ output in both]. Stops against Unreal, from the pictures as the screen shows the
 | sky, 2 and 4 degrees up | -0.69 | -0.32 | -0.64 | -0.30 |
 | ground in shadow | +0.22 | +0.98 | -0.01 | +0.66 |
 
+- **Unreal's pictures here have local exposure off.** The settings of our comparison project were written by hand and lack two lines that a public
+  project file has (https://huggingface.co/datasets/Ximaa/56/blob/main/Config/DefaultEngine.ini): `r.DefaultFeature.LocalExposure.HighlightContrastScale=0.8`
+  and `ShadowContrastScale=0.8`, the values of [CV]. In its untouched starter level, areas darker or brighter than middle grey come no closer to it
+  than the tone curve makes them, 0.00 of the stops between; 0.8 would take back 0.20 [M]. Ours takes back 0.2. So whatever compares finished pictures
+  is touched: the tables of this section, the sky and the clouds in clouds.md, the vault, and the four pictures below. Light in nits is not.
+  A project made by the editor itself is still to be rendered.
 - **Unreal's rule** as documented (mean of the picture in stops, without the darkest and brightest 10 %) explains the exposure it chose in
   four pictures if grey comes out 0.61 to 0.73 stops above ours. Taking out a quarter of the albedo and 0.48 stops fits the same four to 0.11.
 - **Where it was not fitted**: a very dark, a white and a black room, snow in the sun, a view with much sky and one with none, the
@@ -263,7 +283,7 @@ since 2026-12-23 the default is 215 km, by our formula what the haze of Unreal's
 | contrast left at 1 and 3 km | 94, 85 % | 97, 93 % | 99, 97 % | |
 
 - Ground in the sun moves by 0.01 stops at most, and the sky's brightness stays within 0.25 of Unreal's.
-- It costs blue: the sky moves away from Unreal's, which is greener. The spectral calculation has ours right (see above).
+- It costs blue: the sky moves away from Unreal's, which is greener. These numbers are from before the published air.
 - **A limit missed in the evening, and accepted by the lead** [M, village, sun 3 degrees up, radiance mode, 1920 x 1080 internal and output, the
   screen's pictures in 40 x 22 blocks]: no block should be worse against Unreal than with 54 km by more than 0.3 stops; 16 of 880 are, by 0.42 at
   most, at the right edge. Against that 80 get better by more than 0.3, the mean distance falls from 0.22 to 0.20 stops, and sunlit ground

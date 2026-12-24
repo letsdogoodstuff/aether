@@ -12,14 +12,13 @@ namespace {
 
 // Kilometres. See shaders/atmosphere.slang for where the values come from.
 constexpr double kGround = 6360, kTop = 6460, kEyeHeight = 0.1;
-constexpr std::array<double, 3> kRayleigh{7.182e-3, 13.736e-3, 32.225e-3}, kOzone{2.488e-3, 1.794e-3, 0};
-constexpr std::array<double, 3> kMie{0.820, 1.044, 1.330};  // per that at 550 nm
-constexpr double kGreen = 1.010;  // the same for green light in a short stretch of air
+constexpr std::array<double, 3> kRayleigh{5.802e-3, 13.558e-3, 33.1e-3}, kOzone{0.650e-3, 1.881e-3, 0.085e-3};
+constexpr std::array<double, 3> kMie{0.759, 1, 1.337};  // per that at 550 nm
 
 }  // namespace
 
 float haze_of(float visual_range) {
-    return static_cast<float>(std::max(3912 / static_cast<double>(std::max(visual_range, 1.0f)) - kRayleigh[1], 0.0) / kGreen);
+    return static_cast<float>(std::max(3912 / static_cast<double>(std::max(visual_range, 1.0f)) - kRayleigh[1], 0.0));
 }
 
 float horizon() {

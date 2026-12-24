@@ -1,9 +1,10 @@
 // Earth's atmosphere: Rayleigh and Mie scattering and ozone, with the profiles of Bruneton and Neyret (2008, 2017) and
 // the multiple-scattering approximation of Hillaire (EGSR 2020). Lengths are kilometres.
 //
-// The papers' coefficients are for 680, 550 and 440 nm. These are for linear Rec. 709 instead: the spectra weighted by
-// sunlight and the colour matching functions, relative to sunlight. tests/render/sky_reference.py derives them and
-// compares the result with a spectral calculation: 3 % at most in any channel, for a sun from 20 to 60 degrees.
+// The coefficients of clean air are the published ones, for 680, 550 and 440 nm (Hillaire 2020, table 1:
+// https://sebh.github.io/publications/egsr2020.pdf), taken as red, green and blue. That is a choice of looks: Unreal documents the
+// same, and its orange evenings are the aim. The spectra integrated to linear Rec. 709 would be 7.182, 13.736 and 32.225 for the air and
+// 2.488, 1.794 and 0 for ozone; a sun 4 degrees up is then a third less red and rather yellow. tests/render/sky_reference.py has both.
 //
 // Haze scatters mostly forwards, and light that it only turns a little is not lost to the beam. The part g^2 of what it
 // scatters counts as not scattered (Joseph, Wiscombe and Weinman 1976), while light scattered once keeps its exact pattern
@@ -17,17 +18,15 @@ public static const float kGround = 6360, kTop = 6460;
 // real land, with hills and trees, is seen as far as here, and fades into the haze.
 public static const float kEyeHeight = 0.1;
 public static const float3 kGroundAlbedo = float3(0.20, 0.18, 0.14);  // dry grass and soil
-public static const float3 kRayleigh = float3(7.182e-3, 13.736e-3, 32.225e-3);
-// Haze falls with wavelength to the power 1.3: extinction per that at 550 nm. By the spectrum it would be 0.821, 1.010 and 1.330;
-// more green makes up for what three channels miss of a low sun's colour, which then stays within 0.008 of the spectral
-// calculation from 90 to 2 degrees and from 54 to 100 km (tests/render/sky_reference.py). How much there is, per km at the ground and at
-// 550 nm, is `haze` in what follows, from SkyLight.visual_range. At 54 km that is an optical depth of 0.07, and the sky gives
-// level ground 0.137, 0.154 and 0.204 of the sun's light with the sun at 90, 60 and 40 degrees (tests/render/sky_photons.py).
+public static const float3 kRayleigh = float3(5.802e-3, 13.558e-3, 33.1e-3);
+// Haze falls with wavelength to the power 1.3: extinction at the same three wavelengths, per that at 550 nm. How much there is, per km
+// at the ground, is `haze` in what follows, from SkyLight.visual_range. At 54 km that is an optical depth of 0.07, and the sky gives
+// level ground 0.132, 0.148 and 0.196 of the sun's light with the sun at 90, 60 and 40 degrees (tests/render/sky_photons.py).
 // The IES clear sky, an average of measured ones, has 0.158, 0.176 and 0.224. The default, 215 km, is an optical depth of 0.0053,
 // close to clean air, which gives about half as much light from the sky.
-public static const float3 kHaze = float3(0.820, 1.044, 1.330);
+public static const float3 kHaze = float3(0.759, 1, 1.337);
 static const float kMieAlbedo = 0.92, kMieG = 0.76;
-static const float3 kOzone = float3(2.488e-3, 1.794e-3, 0);
+static const float3 kOzone = float3(0.650e-3, 1.881e-3, 0.085e-3);
 
 static const float kForward = kMieG * kMieG;  // the share that counts as not scattered
 

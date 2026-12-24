@@ -10,13 +10,16 @@ import sky;
 import air;
 
 static const float kLayerBottom = 1.5, kLayerTop = 3.5;
-static const float kDense = 45;          // extinction per km where a cloud is densest
+static const float kDense = 30;          // extinction per km where a cloud is densest
 static const float kMapRepeat = 48;      // as in clouds.cpp
-// The other noises repeat every 10.7 and 0.8 km, the first every 2.7 km upwards. They are turned against the map and each other, or repeats would line up along the
+// The other noises repeat every 15.2 and 0.8 km, the first every 3.8 km upwards. They are turned against the map and each other, or repeats would line up along the
 // axes. Whole numbers keep them seamless where the map repeats.
-static const float2 kBaseTurns = float2(4, 2), kDetailTurns = float2(48, 36);
-static const float kFrays = 0.65;        // what the fine noise takes away at most
-static const float kOpens = 0.1;         // less cover far away, where one looks through the layer at a slant and gaps would close
+static const float2 kBaseTurns = float2(3, 1), kDetailTurns = float2(48, 36);
+static const float kFrays = 0.45;        // what the fine noise takes away at most
+static const float kOpens = 0.04;        // less cover far away, where one looks through the layer at a slant and gaps would close
+// What the ground below sends back. More than that of the sky (kGroundAlbedo): Unreal's cloud layer has 0.40, but the ground under clouds lies partly in their
+// shadow, which is not calculated. With this the shaded sides are as bright as Unreal's.
+static const float3 kUnder = float3(0.28, 0.28, 0.28);
 static const float kFarthest = 120;
 static const uint kSunSteps = 4;
 static const float kSunReach = 1.2;      // towards the sun; what lies behind hardly matters
@@ -87,7 +90,7 @@ public struct CloudLayer
         float3 lux = sky.light.rgb * sky.scale.rgb;
         float3 sun = lux * sun_transmittance(transmittance, clamped, kGround + (kLayerBottom + kLayerTop) / 2, sky.sun.y);
         float3 above = state[kClearSky].rgb;
-        float3 below = kGroundAlbedo * (above + lux * sun_transmittance(transmittance, clamped, r, sky.sun.y) * max(sky.sun.y, 0) / kPi);
+        float3 below = kUnder * (above + lux * sun_transmittance(transmittance, clamped, r, sky.sun.y) * max(sky.sun.y, 0) / kPi);
 
         float3 light = 0;
         float passes = 1, distance = 0;

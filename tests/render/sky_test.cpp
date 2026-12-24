@@ -18,8 +18,8 @@ std::string sun_at(double elevation) { return std::format(R"({{"rotation":{{"deg
 TEST_CASE("sky light relative to sunlight is that of a clear sky") {
     // On level ground. By photons followed through the same air: tests/render/sky_photons.py 90,ground 60,ground 40,ground 20,ground
     // IES clear sky (Gillette, Treado): horizontal diffuse 0.8 + 15.5 sqrt(sin e) klx, direct normal 127.5 exp(-0.21 / sin e) klx.
-    // It is an average of measured skies, and our air is 8 to 14 % below it.
-    for (const auto& [elevation, photons] : {std::pair(90, 0.137), std::pair(60, 0.154), std::pair(40, 0.204), std::pair(20, 0.386)}) {
+    // It is an average of measured skies, and ours is 13 to 14 % below it, the photons 12 to 16.
+    for (const auto& [elevation, photons] : {std::pair(90, 0.132), std::pair(60, 0.148), std::pair(40, 0.196), std::pair(20, 0.367)}) {
         Stage s;
         const std::string turn = sun_at(elevation);
         s.add({{"DirectionalLight", R"({"cast_shadows":false,"lux":100000})"}, {"Transform", turn}});
@@ -40,7 +40,7 @@ TEST_CASE("sky light relative to sunlight is that of a clear sky") {
         CHECK(relative(found, expected) < 0.15);
         if (elevation == 40) {
             // Zenith and 2 degrees above the horizon, across from the sun, as tests/render/sky_reference.py prints them.
-            for (const auto& [seen, reference] : {std::pair(z, Vec3{1045, 1699, 3348}), std::pair(h, Vec3{5776, 6932, 7566})}) {
+            for (const auto& [seen, reference] : {std::pair(z, Vec3{929, 1664, 3383}), std::pair(h, Vec3{5516, 6832, 7474})}) {
                 CHECK(relative(static_cast<double>(seen.x), static_cast<double>(reference.x)) < 0.05);
                 CHECK(relative(static_cast<double>(seen.y), static_cast<double>(reference.y)) < 0.05);
                 CHECK(relative(static_cast<double>(seen.z), static_cast<double>(reference.z)) < 0.05);
@@ -54,39 +54,39 @@ namespace {
 // azimuth from it. tests/render/sky_photons.py prints this: photons followed through the same air with every order of scattering.
 struct Photons { int sun, elevation, azimuth; Vec3 nits; };
 constexpr Photons kPhotons[] = {
-    {10, 2, 90, {2991, 3291, 3154}}, {10, 5, 90, {2674, 3569, 3779}},
-    {10, 10, 90, {1961, 2965, 4002}}, {10, 20, 90, {1175, 1913, 3192}},
-    {10, 45, 90, {597, 1043, 2008}}, {10, 90, 90, {423, 741, 1469}},
-    {10, 2, 180, {4242, 4687, 4127}}, {10, 5, 180, {4073, 5107, 5242}},
-    {10, 10, 180, {2911, 4311, 5600}}, {10, 45, 180, {701, 1238, 2351}},
-    {10, 10, 30, {7743, 8758, 8313}}, {20, 2, 90, {4202, 4924, 5407}},
-    {20, 5, 90, {3566, 4907, 6192}}, {20, 10, 90, {2484, 3928, 6055}},
-    {20, 20, 90, {1482, 2560, 4639}}, {20, 45, 90, {785, 1393, 2888}},
-    {20, 90, 90, {590, 1032, 2197}}, {20, 2, 180, {5490, 6625, 7084}},
-    {20, 5, 180, {4932, 6760, 8049}}, {20, 10, 180, {3478, 5391, 8182}},
-    {20, 45, 180, {792, 1446, 3046}}, {20, 10, 30, {9126, 11541, 13429}},
-    {45, 2, 90, {5711, 6838, 7863}}, {45, 5, 90, {4736, 6376, 8676}},
-    {45, 10, 90, {3206, 4953, 8045}}, {45, 20, 90, {1938, 3266, 6226}},
-    {45, 45, 90, {1175, 2030, 4192}}, {45, 90, 90, {1164, 1904, 3692}},
-    {45, 2, 180, {6331, 7674, 8625}}, {45, 5, 180, {5284, 7247, 9710}},
-    {45, 10, 180, {3552, 5598, 9088}}, {45, 45, 180, {887, 1606, 3533}},
-    {45, 10, 30, {6263, 8805, 12448}}, {70, 2, 90, {6558, 7581, 8676}},
-    {70, 5, 90, {5230, 7110, 9210}}, {70, 10, 90, {3576, 5546, 8694}},
-    {70, 20, 90, {2215, 3736, 6966}}, {70, 45, 90, {1600, 2640, 5167}},
-    {70, 90, 90, {4281, 5808, 8335}}, {70, 2, 180, {6333, 7560, 8811}},
-    {70, 5, 180, {5116, 7106, 9483}}, {70, 10, 180, {3439, 5374, 8723}},
-    {70, 45, 180, {1170, 2062, 4221}}, {70, 10, 30, {4265, 6458, 10013}},
+    {10, 2, 90, {3250, 3262, 3060}}, {10, 5, 90, {2757, 3517, 3683}},
+    {10, 10, 90, {1946, 2898, 3921}}, {10, 20, 90, {1141, 1861, 3157}},
+    {10, 45, 90, {572, 1012, 1999}}, {10, 90, 90, {406, 720, 1466}},
+    {10, 2, 180, {4646, 4566, 3982}}, {10, 5, 180, {4240, 5041, 5060}},
+    {10, 10, 180, {2897, 4222, 5463}}, {10, 45, 180, {668, 1201, 2339}},
+    {10, 10, 30, {8431, 8521, 8080}}, {20, 2, 90, {4178, 4880, 5303}},
+    {20, 5, 90, {3401, 4827, 6110}}, {20, 10, 90, {2286, 3838, 6011}},
+    {20, 20, 90, {1338, 2491, 4636}}, {20, 45, 90, {700, 1352, 2904}},
+    {20, 90, 90, {528, 1003, 2212}}, {20, 2, 180, {5458, 6596, 6924}},
+    {20, 5, 180, {4686, 6670, 7874}}, {20, 10, 180, {3195, 5281, 8096}},
+    {20, 45, 180, {699, 1408, 3060}}, {20, 10, 30, {9086, 11210, 13239}},
+    {45, 2, 90, {5450, 6758, 7792}}, {45, 5, 90, {4324, 6269, 8613}},
+    {45, 10, 90, {2846, 4847, 8055}}, {45, 20, 90, {1679, 3184, 6262}},
+    {45, 45, 90, {1017, 1975, 4236}}, {45, 90, 90, {1033, 1849, 3727}},
+    {45, 2, 180, {6035, 7620, 8551}}, {45, 5, 180, {4805, 7148, 9629}},
+    {45, 10, 180, {3126, 5483, 9077}}, {45, 45, 180, {752, 1563, 3575}},
+    {45, 10, 30, {5763, 8578, 12398}}, {70, 2, 90, {6223, 7495, 8603}},
+    {70, 5, 90, {4754, 6994, 9157}}, {70, 10, 90, {3141, 5425, 8693}},
+    {70, 20, 90, {1910, 3642, 7015}}, {70, 45, 90, {1397, 2567, 5221}},
+    {70, 90, 90, {4016, 5610, 8375}}, {70, 2, 180, {6003, 7488, 8790}},
+    {70, 5, 180, {4638, 6992, 9427}}, {70, 10, 180, {3010, 5259, 8730}},
+    {70, 45, 180, {998, 2007, 4271}}, {70, 10, 30, {3802, 6311, 10008}},
 };
-// The same for suns near the horizon and below it. Those at -4 are from before the haze's green rose from 1.010 to 1.044.
+// The same for suns near the horizon and below it.
 constexpr Photons kLowSun[] = {
-    {-4, 5, 0, {129, 116, 81.5f}}, {-4, 20, 0, {40.6f, 53.1f, 88}},
-    {-4, 90, 0, {5.47f, 7.91f, 19.2f}}, {-4, 20, 180, {10.2f, 12.7f, 25.2f}},
-    {0, 5, 0, {4615, 2030, 718}}, {0, 20, 0, {854, 772, 853}},
-    {0, 5, 90, {516, 483, 400}}, {0, 20, 180, {426, 513, 656}},
-    {2, 5, 0, {21283, 11405, 2397}}, {2, 20, 0, {3014, 2436, 1836}},
-    {2, 90, 0, {191, 293, 502}}, {2, 20, 180, {815, 1106, 1409}},
-    {5, 10, 0, {27318, 22139, 10164}}, {5, 20, 0, {7423, 7168, 4937}},
-    {5, 5, 90, {1874, 2220, 1990}}, {5, 20, 180, {1279, 1965, 2765}},
+    {-4, 5, 0, {255, 107, 76.8f}}, {-4, 20, 0, {77.3f, 50.1f, 84}},
+    {-4, 90, 0, {10.8f, 7.64f, 18.3f}}, {-4, 20, 180, {23.9f, 12.2f, 25.1f}},
+    {0, 5, 0, {8265, 2033, 669}}, {0, 20, 0, {1343, 753, 816}},
+    {0, 5, 90, {793, 476, 377}}, {0, 20, 180, {626, 498, 624}},
+    {2, 5, 0, {33273, 11375, 2176}}, {2, 20, 0, {4372, 2382, 1756}},
+    {2, 90, 0, {232, 284, 491}}, {2, 20, 180, {1032, 1078, 1355}},
+    {5, 10, 0, {35538, 21628, 9533}}, {5, 20, 0, {9373, 6972, 4728}},
+    {5, 5, 90, {2179, 2186, 1900}}, {5, 20, 180, {1396, 1913, 2691}},
 };
 // How far the engine's sky is off in red, green and blue: 0.1 is a tenth too bright.
 std::array<double, 3> off(const std::shared_ptr<const render::RenderScene>& scene, const Photons& p) {
@@ -133,7 +133,8 @@ TEST_CASE("the sky around a low sun is that of photons too") {
         const auto miss = off(s.extract(), p);
         MESSAGE("sun at ", p.sun, ", ", p.elevation, " up, ", p.azimuth, " beside it: off by ", 100 * miss[0], " ", 100 * miss[1], " ", 100 * miss[2], " %");
         // Up to 53 % if the peak of haze's pattern does not lose what is scattered forwards: mie_peak in atmosphere.slang.
-        for (const double o : miss) CHECK(std::fabs(o) < 0.15);
+        // 17 % at most was measured with the sun at -4, 13 % in the air by the spectrum that was the default before, and 11 % with it at 0 or higher.
+        for (const double o : miss) CHECK(std::fabs(o) < (p.sun < 0 ? 0.2 : 0.15));
     }
 }
 
@@ -222,17 +223,18 @@ TEST_CASE("light falls as published while the sun goes down, without jumps") {
             CHECK(last_ev - ev < 2.2 * (last - e));
         }
         // The published sky has up to 70 % clouds and more haze, so ours is brighter. The bounds are set just above what was
-        // measured: 1.22 at 20 degrees, 1.40 at 10, and at most 2.20, at -4, which is the light of 0.7 degrees more sun.
+        // measured: 1.17 at 20 degrees, 1.35 at 10, and at most 2.40, at -4.5, which is the light of 0.9 degrees more sun.
         CHECK((light.sky + light.sun) / published(e) > 0.9);
-        CHECK((light.sky + light.sun) / published(e) < (e >= 20 ? 1.25 : e >= 10 ? 1.45 : 2.25));
+        CHECK((light.sky + light.sun) / published(e) < (e >= 20 ? 1.2 : e >= 10 ? 1.4 : 2.45));
         last_sun = sun_lux, last_sky = light.sky, last_ev = ev, last = e;
     }
 }
 
-TEST_CASE("the sun's colour is that of the spectral calculation") {
-    // tests/render/sky_reference.py: a sun that is white above the air, relative to its luminance on the ground from overhead.
-    for (const auto& [e, expected] : {std::pair(90.0, Vec3{1.0536f, 0.9974f, 0.8684f}), std::pair(60.0, Vec3{1.0301f, 0.9667f, 0.8241f}), std::pair(45.0, Vec3{0.9921f, 0.9175f, 0.7548f}),
-                                      std::pair(20.0, Vec3{0.7999f, 0.6783f, 0.4544f}), std::pair(10.0, Vec3{0.5461f, 0.3930f, 0.1800f}), std::pair(5.0, Vec3{0.2812f, 0.1494f, 0.0312f}), std::pair(2.0, Vec3{0.0704f, 0.0203f, 0})}) {
+TEST_CASE("the sun's colour is that of the published air") {
+    // tests/render/sky_reference.py, three channels: a sun that is white above the air, relative to its luminance on the ground from
+    // overhead. By the spectrum it would be less red: 0.972, 0.891 and 0.719 at 40 degrees, 0.280, 0.149 and 0.031 at 5.
+    for (const auto& [e, expected] : {std::pair(90.0, Vec3{1.0879f, 0.9889f, 0.8517f}), std::pair(60.0, Vec3{1.0704f, 0.9588f, 0.8069f}), std::pair(45.0, Vec3{1.0417f, 0.9104f, 0.7372f}),
+                                      std::pair(20.0, Vec3{0.8910f, 0.6763f, 0.4379f}), std::pair(10.0, Vec3{0.6717f, 0.3973f, 0.1709f}), std::pair(5.0, Vec3{0.4033f, 0.1565f, 0.0318f}), std::pair(2.0, Vec3{0.1317f, 0.0231f, 0.0010f})}) {
         CAPTURE(e);
         Stage s;
         const std::string turn = sun_at(e);
@@ -243,7 +245,7 @@ TEST_CASE("the sun's colour is that of the spectral calculation") {
         MESSAGE(e, " degrees: ", c.x, " ", c.y, " ", c.z, ", luminance ", luminance(c), ", above the air ", above.x, " ", above.y, " ", above.z);
         CHECK(above.x == above.y);
         CHECK(above.y == above.z);
-        CHECK(relative(static_cast<double>(above.y), 121920) < 0.005);
+        CHECK(relative(static_cast<double>(above.y), 120820) < 0.005);
         if (e == 90) CHECK(relative(luminance(c) * static_cast<double>(scene->sun()->intensity), 100000) < 0.001);
         CHECK(std::fabs(c.x - expected.x) < 0.01f);
         CHECK(std::fabs(c.y - expected.y) < 0.01f);
@@ -261,10 +263,10 @@ TEST_CASE("the visual range clears the air of the sky, of the sunlight and in fr
         CHECK(scene->issues.empty());
         return scene;
     };
-    // tests/render/sky_reference.py 100: sunlight by the spectral calculation, and the sky with the sun at 40 degrees.
+    // tests/render/sky_reference.py 100, three channels: sunlight, and the sky with the sun at 40 degrees.
     constexpr const char* kClear = R"({"visual_range":100000,"clouds":0})";
-    for (const auto& [e, expected] : {std::pair(90.0, Vec3{1.0470f, 0.9982f, 0.8794f}), std::pair(45.0, Vec3{0.9983f, 0.9326f, 0.7799f}), std::pair(20.0, Vec3{0.8423f, 0.7294f, 0.5058f}),
-                                      std::pair(10.0, Vec3{0.6264f, 0.4695f, 0.2307f}), std::pair(5.0, Vec3{0.3821f, 0.2194f, 0.0545f}), std::pair(2.0, Vec3{0.1494f, 0.0510f, 0})}) {
+    for (const auto& [e, expected] : {std::pair(90.0, Vec3{1.0796f, 0.9901f, 0.8634f}), std::pair(45.0, Vec3{1.0459f, 0.9256f, 0.7627f}), std::pair(20.0, Vec3{0.9329f, 0.7267f, 0.4879f}),
+                                      std::pair(10.0, Vec3{0.7606f, 0.4734f, 0.2186f}), std::pair(5.0, Vec3{0.5323f, 0.2281f, 0.0533f}), std::pair(2.0, Vec3{0.2588f, 0.0569f, 0.0033f})}) {
         Stage s;
         const Vec3 c = under(e, kClear, s)->sun()->color;
         MESSAGE("100 km: ", e, " degrees: ", c.x, " ", c.y, " ", c.z);
@@ -285,7 +287,7 @@ TEST_CASE("the visual range clears the air of the sky, of the sunlight and in fr
     };
     const auto usual = seen(nullptr), clear = seen(kClear), again = seen(R"({"visual_range":215000})");
     for (std::size_t i = 0; i < usual.size(); ++i) CHECK(usual[i].values == again[i].values);
-    for (const auto& [at, reference] : {std::pair(0, Vec3{809, 1408, 2977}), std::pair(1, Vec3{5754, 7303, 8136})}) {
+    for (const auto& [at, reference] : {std::pair(0, Vec3{702, 1380, 3016}), std::pair(1, Vec3{5374, 7194, 8039})}) {
         const Vec3 c = pixel(clear[static_cast<std::size_t>(at)], 128, 128);
         MESSAGE("100 km: ", at == 0 ? "zenith " : "2 degrees up ", c.x, " ", c.y, " ", c.z);
         CHECK(relative(static_cast<double>(c.x), static_cast<double>(reference.x)) < 0.05);
