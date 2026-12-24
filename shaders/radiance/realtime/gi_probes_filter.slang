@@ -156,6 +156,7 @@ void project(uint number : SV_DispatchThreadID)
     if (number >= gi.probe_counters[kProbeArgs]) return;
     float3 n = unpack_normal(gi.probes[number].normal), exact = 0;
     Sh3 sh;
+    uint2 cut = 0;  // texels that the horizon runs through, a bit for each
     for (uint t = 0; t < kRays; ++t)
     {
         float4 v = unpack_half4(gi.filtered[number * kRays + t]);
@@ -168,13 +169,27 @@ void project(uint number : SV_DispatchThreadID)
             float3 mean = float3(gi.texel_basis[t * 9 + 3], gi.texel_basis[t * 9 + 1], gi.texel_basis[t * 9 + 2]) / 0.488602512;  // of its directions
             exact += v.rgb * (dot(n, mean) * kSolid / kPi);
         }
-        else for (uint i = 0; i < 16; ++i)
+        else if (up > -kTexelReach) cut[t / 32] |= 1u << (t % 32);
+    }
+    // Each probe goes through its own list, so that those that run together are all busy: texel by texel, nearly every one lies on the
+    // horizon of some probe among them, and all wait for it.
+    while (any(cut != 0))
+    {
+        uint word = cut.x != 0 ? 0 : 1, t = word * 32 + firstbitlow(cut[word]);
+        cut[word] &= cut[word] - 1;
+        float2 corner = float2(t % kMap, t / kMap);
+        float shares[9] = {}, facing = 0;
+        for (uint i = 0; i < 16; ++i)
         {
             float3 d = oct_decode((corner + (float2(i % 4, i / 4) + 0.5) / 4) / kMap);
-            float up16 = dot(n, d), part = kSolid / 16 * saturate(0.5 + up16 / 0.11);  // 0.11: the size of a sixteenth
-            sh_add(sh, d, v.rgb, part);
-            exact += v.rgb * (max(up16, 0) * part / kPi);
+            float up16 = dot(n, d), part = saturate(0.5 + up16 / 0.11), y[9];  // 0.11: the size of a sixteenth
+            sh_basis(d, y);
+            for (uint k = 0; k < 9; ++k) shares[k] += y[k] * part;
+            facing += max(up16, 0) * part;
         }
+        float3 light = unpack_half4(gi.filtered[number * kRays + t]).rgb * (kSolid / 16);
+        for (uint k = 0; k < 9; ++k) sh.c[k] += light * shares[k];
+        exact += light * (facing / kPi);
     }
     if ((gi.flags & 64) != 0) add_aimed(number, n, sh, exact);
     float3 correction = exact - sh_irradiance(sh, n);
