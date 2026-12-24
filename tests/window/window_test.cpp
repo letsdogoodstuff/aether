@@ -574,10 +574,11 @@ TEST_CASE("pictures that do not fit the display are held back, unless that is sw
         CHECK(at(show.done("window.set", R"({"even_pace":false})"), "pacing.even_pace") == Json(false));
         show.done("render.settings", R"({"mode":"radiance"})");
         // More lights, each with a shadow ray for every pixel, until this GPU needs between one refresh and two.
+        // Enough that pictures are done about when they are due: with less, in a calm second the frame is rightly given back.
         double status_ms = 0;
         int lights = 0;
         // A figure of many refreshes is from a picture that waited for a pipeline to be built, not from the lights.
-        while (lights < 120 && (status_ms < refresh * 1.4 || status_ms > refresh * 20)) {
+        while (lights < 120 && (status_ms < refresh * 1.55 || status_ms > refresh * 20)) {
             // The first step is large: fewer than 30 lights are nowhere near on the M4, which needs 48.
             for (const int upto = lights == 0 ? 30 : lights + 6; lights < upto; ++lights)
                 show.done("entity.create", R"({"path":"/lamp)" + std::to_string(lights) + R"(","set":{"PointLight":{"lumens":2000},"Transform":{"position":[)" + std::to_string(lights % 8 - 4) + "," + std::to_string(lights / 8 - 3) + ",3]}}}");
