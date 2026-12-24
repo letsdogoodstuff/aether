@@ -27,7 +27,7 @@ foreach(group blocks cache placement transport lookup)
 endforeach()
 
 # Minutes under shader validation, which the groups above already give the same passes.
-foreach(group truth leak)
+foreach(group truth leak slip)
   add_test(NAME realtime.${group} COMMAND realtime_tests --source-file=*${group}_test.cpp)
   set_tests_properties(realtime.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
 endforeach()

@@ -56,6 +56,7 @@ elif [ "$kind" != none ]; then
 fi
 cpu=(); for p in "$@"; do ctest --preset "$p" -LE gpu -j3 > "$logs/cpu_$p.txt" 2>&1 & cpu+=($!); done; wait "${cpu[@]}"
 for p in "$@"; do report "$p, without GPU" "$logs/cpu_$p.txt"; done
+python3 tools/forgotten_tests.py "build/$1" > "$logs/forgotten.txt" 2>&1 || failed=1; tail -8 "$logs/forgotten.txt"
 if [ "$kind" = all ]; then for p in "${gpu_presets[@]}"; do "$heavy" ctest --preset "$p" -L gpu -R "$timed" -j1 > "$logs/timed_$p.txt" 2>&1 & done; fi
 wait
 if [ "$kind" != none ]; then
