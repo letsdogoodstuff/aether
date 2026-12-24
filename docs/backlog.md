@@ -229,7 +229,7 @@ A new project must look as good as Unreal does out of the box, with no tuning by
 
 Target values, sources and the gap table: `docs/research/default-look.md`. Order: automatic exposure as the camera default,
 consistent sun and sky values and a default scene; ACES-based tone curve; bloom, then local exposure; height fog and aerial
-perspective; environment maps and clouds; vignette, motion blur, upscaling. Done up to local exposure, and the default scene.
+perspective; environment maps and clouds; vignette, upscaling (motion blur only as an option that is off by default: the user, 2026-12-24). Done up to local exposure, and the default scene.
 
 Defaults are part of the engine and are tested: `render.default_look` holds nine stored pictures against new ones. Missing: the
 village at night in radiance mode. One of them stores a known fault, see the header of `default_look_test.cpp`.
@@ -452,10 +452,37 @@ manner of Ghibli and the graphics of Genshin Impact. Built after Ekadia; until t
 - [ ] Kept music was never heard by ear, only its samples were tested
 - `window.window` runs alone: two window tests at the same time disturb each other (pace, full screen, recordings)
 
+**Left by version I**
+- [ ] Entities made in a run take their ids from the project's counter, which only goes up. So a run that creates entities never shows the same `sim.hash` twice
+      (Mac, 8 runs, 8 values). With the new ids renumbered in the text the entities are equal in 6 of 6 runs of 120 ticks; scripts and physics hold ids as plain numbers
+      and were not compared that way, so "only names differ" is not proven. Direction: a range of their own, counted from the same start in every run; `sim.keep` gives
+      a real id; a saved game holds the counter; answers would need a run number, so that a tool does not take an old id for a new entity
+- [ ] Closing while the TypeScript compiler checks takes 62 to 126 ms on Windows (limit 100; beside seven other runs up to 174). Cause not known
+- [ ] The reflections' grain test ("something that glows evenly while it is carried about", limit 1.05) stands at 1.042 on version G, mean of six runs, one of them 1.053:
+      it can fail without a fault. When it was written it gave 1.00 to 1.02. Suspect, not proven: 883fb14, which picks glowing things by the root of their power
+- [ ] After a door slams, the brightest pixel of the dark room keeps half the light before for over 120 pictures
+- [ ] In a window on Windows (RTX A4500, 119.88 Hz, radiance, 1920x1080 native) 86 pictures a second are shown at the start of the vault and 79 in its fight,
+      though one costs the GPU 6.6 to 6.7 ms and the CPU 4.6 to 4.7: from its beginning to the end of its GPU work it takes 11.3 ms, more than one refresh, and 172 of
+      428 stayed for two. `fps` agreed in all four recordings with the refreshes that showed a new picture. Once in the fight nothing moved for 300 ms, 129 of them
+      while the buffer `materials` was made; no pipeline was. Why that takes so long is open
+- [ ] On Windows the first picture of a finished game in radiance mode comes after 9.2 s (fast mode: 3.3 s, later about 1 s): no pipelines are made ready there yet
+
+**Speed at native resolution: begun and parked** (the lead, 2026-12-24). What the user sees comes first, and drawing at 1280x720 for 1920x1080 is there for 60 pictures a second
+(15.0 to 9.7 ms in the village by day, `overview.md`; the vault's fight is not measured yet). If that is not enough, in this order:
+- [ ] Soft reflections from the light the GI has gathered: 1.20 ms less in the vault's fight (1920x1080, radiance, M4), but blotches of up to 30 of 255 on black balls in motion,
+      cause not known; the version that averages over pictures was never built
+- [ ] Water mirrors what the picture shows: 82 % of the points its rays meet in Twin Cascades, 75 % at Mossbell; estimate 1.7 to 2.3 ms there. Compiles, never run
+- [ ] Shadow rays of lamps only where a tile does not agree: 47 % of the rays and 9.75 to 6.14 ms, but shadows lagged behind what moves. Boxes round everything that moves
+      keep them right (6 of 6 picture tests); what is left of the gain then is not counted
+- [ ] Probes spread over several pictures (estimate 0.8 to 1.5 ms); `gi.integrate` for half the pixels of flat surfaces (estimate 0.3 to 0.4 ms). Not begun
+The patches and notes lie in `build/parked/2026-12-24`, outside of git, with the cases that broke each of them.
+
 **Navigation: crowds jam in narrow doors** (open, 2026-12-23). With six or more from each side through one 0.96 m doorway
 some do not get past (six: 1 of 12 ended `no_path`; ten: 12 of 20), and in the vault run with 20, 8 ended `stuck`. Idea for a cure:
 treat a passage too narrow for two as a one-way lane that one direction holds at a time, with the others queueing clear of its
-mouth, instead of settling it pair by pair.
+mouth, instead of settling it pair by pair. Tried on 2026-12-24 and parked: six and ten from each side get through (before: 3 and 19
+gave up), of twenty a side 2 to 22 still gave up, by when a walker looks for the doorway. Next idea: the lane belongs to the doorway in the
+navmesh, and those who wait have places of their own beside each mouth.
 
 **Scripts compiled on disk** (with the export step, 2026-12-24). The engine keeps compiled scripts only while it runs. A
 finished game ships its scripts compiled and has no TypeScript compiler.

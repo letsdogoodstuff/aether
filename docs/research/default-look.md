@@ -123,7 +123,7 @@ often named; engine defaults cannot fix that, so the showcase scene needs good m
 | Local exposure | 0.8 / 0.8 | none | local exposure | indoor view with window: interior card rises, exterior clips less; flat scene unchanged | high outdoors-from-indoors, else medium |
 | Bloom | on, all pixels | none | energy-conserving bloom | one bright pixel: sum of linear image unchanged +/- 1 % with bloom on; spread radius recorded | high at night, medium by day |
 | Vignette | 0.4 | none | vignette | white field: corner/centre ratio equals the editor's | low-medium |
-| Motion blur | on, 0.5 | none (motion vectors exist) | motion blur | object at set speed: streak length in pixels | low for stills, medium in video |
+| Motion blur | on, 0.5 | none; off by default if it is ever built (the user, 2026-12-24) | an option, later | object at set speed: streak length in pixels | low for stills, medium in video |
 | Lens flare | off | none | nothing | - | none |
 | Grading | neutral | none | not needed for parity | - | low |
 | Antialiasing | TSR | temporal pass for moving views, jittered average for captures (temporal.slang); no upscaling | upscaling; quality check | thin-line and moving-camera sequence against a supersampled reference | medium |
@@ -177,7 +177,7 @@ it again, so adding the stop to today's curve alone would overshoot [E, to be co
 4. Bounce light in the default experience, then scene reflections.
 5. Bloom, then local exposure.
 6. Height fog and aerial perspective; then environment maps and clouds.
-7. Vignette, motion blur, upscaling and antialiasing quality.
+7. Vignette, upscaling and antialiasing quality. Motion blur only as an option: the one default of Unreal that the user does not want on.
 8. Side-by-side showcase stills and video.
 
 ## 6.3 Is the clear sky bright enough?
