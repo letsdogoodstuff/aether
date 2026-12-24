@@ -1,6 +1,7 @@
 # Fails if the player has a command server, an MCP bridge or a compiler in it, or needs a library that the system
 # does not have. SERVER is the control: it must have the first two, or the check is broken. Windows programs carry no
-# symbols, but the linker lists them, with the library that each comes from: PROGRAM_MAP and SERVER_MAP.
+# symbols, but the linker lists them, with the library that each comes from: PROGRAM_MAP and SERVER_MAP. BROUGHT is the folder
+# with the libraries that the export puts beside the game.
 foreach(binary PROGRAM SERVER)
   if(${binary}_MAP)
     file(READ ${${binary}_MAP} symbols)
@@ -25,9 +26,15 @@ if(PROGRAM_MAP)
   string(REGEX MATCHALL "[ \t][A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+[.](dll|DLL)" wanted "${imported}")
   list(TRANSFORM wanted REPLACE ".*:" "")
   list(REMOVE_DUPLICATES wanted)
-  # Of Windows itself, and of Microsoft's C++ library, which the export puts beside the game.
+  # Of Windows itself, and those that the export puts beside the game: all of them, and no other.
   set(there "^(api-ms-win-.*|kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|ws2_32|winmm|imm32|version|setupapi|cfgmgr32|dxgi|d3d12)[.]dll$")
-  set(brought "^(msvcp140|msvcp140_2|msvcp140_atomic_wait|vcruntime140|vcruntime140_1)[.]dll$")
+  file(GLOB brought RELATIVE ${BROUGHT} ${BROUGHT}/*.dll)
+  string(TOLOWER "${wanted}" asked)
+  foreach(library IN LISTS brought)
+    if(NOT library IN_LIST asked)
+      message(FATAL_ERROR "the export brings a library that the player does not need: ${library}")
+    endif()
+  endforeach()
   set(listens "[ \t]__imp_(listen|accept|bind)[ \t]")
   set(compilers "typescript[.]js|slang-compiler|dxcompiler")
   file(STRINGS ${PROGRAM} text REGEX "${compilers}")
@@ -38,7 +45,7 @@ else()
     message(FATAL_ERROR "otool failed on ${PROGRAM}")
   endif()
   set(there "^\n\t(/system/|/usr/lib/)")
-  set(brought "^$")
+  set(brought "")
   execute_process(COMMAND nm -u ${PROGRAM} OUTPUT_VARIABLE imported)
   set(listens "\n_(listen|accept|bind)\n")
   # The compilers are found by what they would say of themselves: Slang as a library, TypeScript as a file to read.
@@ -50,7 +57,7 @@ if(NOT wanted)
 endif()
 foreach(library IN LISTS wanted)
   string(TOLOWER "${library}" name)
-  if(NOT name MATCHES "${there}" AND NOT name MATCHES "${brought}")
+  if(NOT name MATCHES "${there}" AND NOT name IN_LIST brought)
     message(FATAL_ERROR "the player needs a library that the system does not have: ${library}")
   endif()
 endforeach()

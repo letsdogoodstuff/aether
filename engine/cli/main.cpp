@@ -398,7 +398,7 @@ int check_game(const std::string& program, const fs::path& recording, long displ
 // The player is built beside this program.
 int export_game(const Options& options) {
     nexus::ExportOptions what{.project = options.project, .out = options.out, .title = options.name, .id = options.id,
-                              .scene = options.scene, .player = platform::executable_path().parent_path() / "aether_player"};
+                              .scene = options.scene};
     what.mode = options.mode;
     if (!options.size.empty()) {
         int read = 0;

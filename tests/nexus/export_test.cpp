@@ -42,13 +42,30 @@ std::pair<std::string, bool> run(const std::vector<std::string>& words) {
 struct Project {
     TempDir dir;
     fs::path root = dir.path / "game", out = dir.path / "out";
+    std::string id{};
     Project() { REQUIRE(run({AETHER_EXE, "new", root.string()}).second); }
     Result<Json> exported(const std::string& title = {}) {
-        return nexus::export_game({.project = root, .out = out, .title = title, .player = AETHER_PLAYER});
+        return nexus::export_game({.project = root, .out = out, .title = title, .id = id, .player = AETHER_PLAYER});
     }
 };
 
 std::string why(const Result<Json>& result) { return result ? std::string() : result.error().front().message; }
+
+// Where the export has put things, by its answer.
+#ifdef _WIN32
+const fs::path kProgram = "game.exe", kResources = "data";
+constexpr const char* kFolder = "game";  // of a game with the title "game"
+#else
+const fs::path kProgram = "Contents/MacOS/game", kResources = "Contents/Resources";
+constexpr const char* kFolder = "game.app";
+#endif
+fs::path app_of(const Result<Json>& made) { return *made->find("app")->as_string(); }
+
+std::vector<std::string> strings(const Json& list) {
+    std::vector<std::string> out;
+    for (const Json& one : *list.as_array()) out.push_back(*one.as_string());
+    return out;
+}
 
 }  // namespace
 
@@ -66,9 +83,13 @@ TEST_CASE("an export holds compiled scripts, licences and what a computed name m
     fs::create_symlink(p.dir.path / "private.wav", p.root / "sounds/step_3.wav");
     const auto first = p.exported();
     REQUIRE_MESSAGE(first, why(first));
-    const fs::path app = *first->find("app")->as_string(), resources = app / "Contents/Resources";
-    CHECK(fs::exists(app / "Contents/MacOS/game"));
+    const fs::path app = app_of(first), resources = app / kResources;
+    CHECK(app == p.out / kFolder);
+    CHECK(fs::path(*first->find("program")->as_string()) == app / kProgram);
+    CHECK(fs::exists(app / kProgram));
+#ifndef _WIN32
     CHECK(fs::exists(app / "Contents/Info.plist"));
+#endif
     CHECK(fs::exists(resources / "scripts.json"));
     CHECK(fs::exists(resources / "cooked/index.json"));
     CHECK(fs::exists(resources / "game/sounds/step_1.wav"));
@@ -80,13 +101,144 @@ TEST_CASE("an export holds compiled scripts, licences and what a computed name m
     for (const auto& entry : fs::recursive_directory_iterator(app)) CHECK(entry.path().extension() != ".ts");
     const std::string licences = contents(resources / "LICENSES.txt");
     for (const char* part : {"The FreeType Project", "Jolt Physics", "quickjs-ng", "SDL", "HarfBuzz"}) CHECK_MESSAGE(licences.contains(part), part);
-    CHECK_FALSE(contents(app / "Contents/MacOS/game").contains("/Users/"));
+#ifdef NDEBUG  // a debug build names its object files for the debugger, and nobody hands one on
+    const std::string program = contents(app / kProgram);
+    for (const char* ours : {AETHER_SOURCE, AETHER_BUILD}) {
+        CHECK_FALSE(program.contains(ours));
+        CHECK_FALSE(program.contains(fs::path(ours).make_preferred().string()));
+    }
+#ifndef _WIN32
+    CHECK_FALSE(program.contains("/Users/"));
+#endif
+#endif
 
     // The folder of saved games is named by the id, which stays when the title changes.
     CHECK(contents(p.root / "export.json").contains("\"local.game\""));
     const auto renamed = p.exported("Another Name");
     REQUIRE_MESSAGE(renamed, why(renamed));
-    CHECK(contents(fs::path(*renamed->find("app")->as_string()) / "Contents/Resources/game.json").contains("\"local.game\""));
+    CHECK(contents(app_of(renamed) / kResources / "game.json").contains("\"local.game\""));
+}
+
+TEST_CASE("an export names every library in it that others made, with its licence") {
+    Project p;
+    const auto made = p.exported();
+    REQUIRE_MESSAGE(made, why(made));
+    std::vector<std::string> named, there;
+    for (const Json& one : *made->find("libraries")->as_array()) {
+        named.push_back(*one.find("file")->as_string());
+        CHECK_FALSE(one.find("of")->as_string()->empty());
+        CHECK_FALSE(one.find("licence")->as_string()->empty());
+    }
+    const fs::path app = app_of(made);
+    for (const auto& entry : fs::recursive_directory_iterator(app))
+        if (entry.path().extension() == ".dll" || entry.path().extension() == ".dylib") there.push_back(entry.path().lexically_relative(app).generic_string());
+    std::ranges::sort(named);
+    std::ranges::sort(there);
+    CHECK(named == there);
+#ifdef _WIN32
+    for (const char* needed : {"D3D12/D3D12Core.dll", "msvcp140.dll", "vcruntime140.dll"}) CHECK_MESSAGE(std::ranges::contains(there, needed), needed);
+    CHECK(contents(app / "data/LICENSES.txt").contains("DISTRIBUTABLE CODE"));
+#else
+    CHECK(named.empty());
+#endif
+}
+
+TEST_CASE("the exported program starts, and says without a window what is wrong") {
+    Project p;
+    const auto made = p.exported();
+    REQUIRE_MESSAGE(made, why(made));
+    const std::string program = (app_of(made) / kProgram).string();
+    const auto unknown = run({program, "--nothing"});
+    CHECK_FALSE(unknown.second);
+    CHECK_MESSAGE(unknown.first.starts_with("options: "), unknown.first);
+    fs::remove(app_of(made) / kResources / "scripts.json");
+    const auto damaged = run({program, "--ticks", "1", "--data", (p.dir.path / "data").string()});  // with --ticks it shows no box
+    CHECK_FALSE(damaged.second);
+    CHECK_MESSAGE(damaged.first.contains("missing or damaged"), damaged.first);
+}
+
+TEST_CASE("a game and a user may have names outside ASCII") {
+    Project p;
+    const fs::path user = p.dir.path / "Zoë Ångström 雪";
+    fs::create_directories(user);
+    fs::rename(p.root, user / "Spiele");
+    p.root = user / "Spiele";
+    p.out = user / "fertig";
+    const auto made = p.exported("Überfall im Tal");
+    REQUIRE_MESSAGE(made, why(made));
+    const fs::path program = *made->find("program")->as_string();
+    CHECK(program.stem() == "Überfall im Tal");
+    REQUIRE(fs::exists(program));
+    // It makes its own folder with the log in it, and then ends, as its scripts are none: before it opens a window.
+    write(app_of(made) / kResources / "scripts.json", "{}");
+#ifdef _WIN32
+    const char* const name = "LOCALAPPDATA";
+    const fs::path programs = user;
+#else
+    const char* const name = "HOME";
+    const fs::path programs = user / "Library/Application Support";
+#endif
+    const char* const set = std::getenv(name);
+    const std::string before = set ? set : "";
+    test::set_environment(name, user.string().c_str());
+    const auto started = run({program.string(), "--ticks", "1"});
+    test::set_environment(name, set ? before.c_str() : nullptr);
+    CHECK_FALSE(started.second);
+    CHECK_MESSAGE(started.first.contains("Überfall im Tal: the compiled scripts are damaged"), started.first);
+    CHECK_MESSAGE(fs::exists(programs / "local.--berfall-im-tal/game.log"), started.first);
+}
+
+#ifdef _WIN32
+TEST_CASE("an application that runs is not replaced, nor any part of it") {
+    Project p;
+    const auto made = p.exported();
+    REQUIRE_MESSAGE(made, why(made));
+    const fs::path program = app_of(made) / kProgram;
+    const auto count = [&] { return std::distance(fs::recursive_directory_iterator(app_of(made)), fs::recursive_directory_iterator()); };
+    const auto before = count();
+    // The game would open its window. This one waits for what it is told.
+    fs::copy_file(fs::path(std::getenv("SystemRoot")) / "System32/cmd.exe", program, fs::copy_options::overwrite_existing);
+    {
+        const Process running({program.string(), "/q", "/k"});
+        CHECK_MESSAGE(why(p.exported()).contains("does the game run?"), why(p.exported()));
+        CHECK(count() == before);
+    }
+}
+#endif
+
+TEST_CASE("an application exported into the project is no part of the next one") {
+    Project p;
+    p.out = p.root / "build";
+    const auto first = p.exported();
+    REQUIRE_MESSAGE(first, why(first));
+    // As the other system exports, too.
+    write(p.root / "build/Windows/Windows.exe", "x");
+    write(p.root / "build/Windows/data/game.json", "{}");
+    write(p.root / "build/Windows/data/game/main.scene", "not a scene");
+    write(p.root / "build/Mac.app/Contents/Resources/game/main.scene", "not a scene");
+    // But a folder that only looks a little like one is the project's.
+    write(p.root / "levels/data/game.json", "{}");
+    write(p.root / "levels/one.scene", contents(p.root / "main.scene"));
+    const auto second = p.exported();
+    REQUIRE_MESSAGE(second, why(second));
+    const auto before = strings(*first->find("files")), after = strings(*second->find("files"));
+    CHECK(after.size() == before.size() + 1);
+    for (const std::string& file : after) CHECK_MESSAGE((file == "levels/one.scene" || std::ranges::contains(before, file)), file);
+}
+
+TEST_CASE("a title that one of the systems cannot take is refused on both") {
+    Project p;
+    for (const char* title : {"a/b", "a\\b", "a:b", "What?", "a*b", "a\"b", "<a>", "a|b", ".a", "a.", "a ", "a\tb", "con", "NUL", "nul.game", "Aux ", "com1", "LPT9.x", "com\u00b9",
+                              "a title of more than sixty-four characters, which is too long to be one"}) {
+        const auto refused = p.exported(title);
+        CHECK_MESSAGE(why(refused).starts_with("a title has"), title);
+    }
+    CHECK_FALSE(fs::exists(p.out));
+    for (const char* title : {"Console", "com", "com10", "lpt", "a.con", "\u00c9t\u00e9 & Co. (2)"}) {
+        const auto made = p.exported(title);
+        CHECK_MESSAGE(made, title << ": " << why(made));
+        if (made) CHECK_MESSAGE(fs::exists(fs::path(*made->find("program")->as_string())), title);
+    }
 }
 
 TEST_CASE("an export refuses what would not work") {
@@ -100,9 +252,18 @@ TEST_CASE("an export refuses what would not work") {
         CHECK(why(q.exported()).contains("loading.ui"));
     }
     Project p;
-    write(p.out / "game.app/mine.txt", "not an export");
+    const fs::path mine = p.out / kFolder;
+    write(mine / "mine.txt", "not an export");
     CHECK(why(p.exported()).contains("not an exported game"));
-    CHECK(fs::exists(p.out / "game.app/mine.txt"));
+#ifdef _WIN32
+    write(mine / "data/game.json", "the user's own");  // the program is missing
+    CHECK(why(p.exported()).contains("not an exported game"));
+    CHECK(fs::exists(mine / "data/game.json"));
+    p.id = "nul.game";  // names the folder of saved games
+    CHECK(why(p.exported()).contains("cannot name a folder"));
+    p.id.clear();
+#endif
+    CHECK(fs::exists(mine / "mine.txt"));
     fs::remove_all(p.out);
     write(p.root / "export.json", R"({"include": ["nothing/*.wav"]})");
     CHECK(why(p.exported()).contains("names nothing"));
@@ -111,7 +272,7 @@ TEST_CASE("an export refuses what would not work") {
     const auto refused = p.exported();
     REQUIRE_FALSE(refused);
     CHECK(why(refused).contains("scripts/walk.ts:1:"));
-    CHECK_FALSE(fs::exists(p.out / "game.app"));
+    CHECK_FALSE(fs::exists(mine));
     CHECK_FALSE(fs::exists(p.root / "export.json"));
 }
 
@@ -135,14 +296,14 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
     write(p.dir.path / "recording.json", recording);
     const auto exported = p.exported();
     REQUIRE_MESSAGE(exported, why(exported));
-    const std::string app = *exported->find("app")->as_string();
+    const fs::path app = app_of(exported);
     fs::rename(p.root, p.dir.path / "moved");
     const std::vector<std::size_t> displays = displays_for_windows();
     REQUIRE_FALSE(displays.empty());
     const std::string display = std::to_string(displays.front());
     // The game of an application, silent, with its files in `data` and its window where tests may have one.
-    const auto play_in = [&](const std::string& application, const fs::path& data, const std::vector<std::string>& more) {
-        std::vector<std::string> words{application + "/Contents/MacOS/game", "--mute", "--data", data.string(), "--no-focus", "--display", display};
+    const auto play_in = [&](const fs::path& application, const fs::path& data, const std::vector<std::string>& more) {
+        std::vector<std::string> words{(application / kProgram).string(), "--mute", "--data", data.string(), "--no-focus", "--display", display};
         words.insert(words.end(), more.begin(), more.end());
         return run(words);
     };
@@ -205,7 +366,7 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
         CHECK(fs::exists(q.dir.path / "played/saves/last.save"));
         // And where the system puts it, with the keyboard: on the main display.
         if (std::ranges::contains(displays, std::size_t{0})) {
-            const auto alone = run({game + "/Contents/MacOS/game", "--mute", "--data", (q.dir.path / "alone").string()});
+            const auto alone = run({(fs::path(game) / kProgram).string(), "--mute", "--data", (q.dir.path / "alone").string()});
             CHECK_MESSAGE(alone.second, alone.first);
             CHECK(fs::exists(q.dir.path / "alone/saves/last.save"));
             MESSAGE("the game was started on display ", display, ", and once without --display, on the main one");
@@ -214,9 +375,11 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
         }
     }
 
+#ifndef _WIN32
     // Playing has changed nothing in the application: its signature still holds.
-    const auto sealed = run({"/usr/bin/codesign", "--verify", "--strict", app});
+    const auto sealed = run({"/usr/bin/codesign", "--verify", "--strict", app.string()});
     CHECK_MESSAGE(sealed.second, sealed.first);
+#endif
 
     fs::rename(p.dir.path / "moved", p.root);
     const std::vector<std::string> exporting{AETHER_EXE, "export", "--project", p.root.string(), "--out", p.out.string(), "--check", recorded, "--display", display};
@@ -228,7 +391,7 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
     CHECK_FALSE(missed.second);
     CHECK_MESSAGE(missed.first.contains("nds/x.wav"), missed.first);
     // A damaged game says so.
-    fs::remove(fs::path(app) / "Contents/Resources/game.json");
+    fs::remove(app / kResources / "game.json");
     const auto damaged = play({"--ticks", "1"});
     CHECK_FALSE(damaged.second);
     CHECK_MESSAGE(damaged.first.contains("missing or damaged"), damaged.first);

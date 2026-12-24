@@ -117,24 +117,24 @@ target_compile_definitions(nexus_ui_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_
 aether_test(nexus_game_tests nexus/game_test.cpp)
 target_link_libraries(nexus_game_tests PRIVATE aether_nexus_game aether_protocol)
 target_compile_definitions(nexus_game_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs" AETHER_DRAWS=$<TARGET_EXISTS:aether_capture>)
-if(TARGET aether_player)
-  if(APPLE)  # there is no export on Windows yet
-    # The same file twice: what the export writes (no GPU), and how the application plays (opens its window).
-    foreach(kind nexus_export_tests nexus_export_run_tests)
-      nexus_test(${kind} nexus/export_test.cpp)
-      add_dependencies(${kind} aether aether_player)
-      target_compile_definitions(${kind} PRIVATE AETHER_EXE="$<TARGET_FILE:aether>" AETHER_PLAYER="$<TARGET_FILE:aether_player>")
-    endforeach()
-    target_compile_definitions(nexus_export_run_tests PRIVATE AETHER_GPU_TEST)
-    target_link_libraries(nexus_export_run_tests PRIVATE aether_test_display)
-    set_tests_properties(nexus_export_run_tests PROPERTIES LABELS gpu RESOURCE_LOCK gpu)
-  endif()
+if(TARGET aether_player AND NOT (WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Debug"))  # whose runtime nobody may hand on
+  # The same file twice: what the export writes (no GPU), and how the application plays (opens its window).
+  foreach(kind nexus_export_tests nexus_export_run_tests)
+    nexus_test(${kind} nexus/export_test.cpp)
+    add_dependencies(${kind} aether aether_player)
+    target_compile_definitions(${kind} PRIVATE AETHER_EXE="$<TARGET_FILE:aether>" AETHER_PLAYER="$<TARGET_FILE:aether_player>"
+      AETHER_SOURCE="${PROJECT_SOURCE_DIR}" AETHER_BUILD="${PROJECT_BINARY_DIR}")
+  endforeach()
+  target_compile_definitions(nexus_export_run_tests PRIVATE AETHER_GPU_TEST)
+  target_link_libraries(nexus_export_run_tests PRIVATE aether_test_display)
+  set_tests_properties(nexus_export_run_tests PROPERTIES LABELS gpu RESOURCE_LOCK gpu)
   set(maps "")
   if(WIN32)
     foreach(program aether_player aether)
       target_link_options(${program} PRIVATE "/MAP:${CMAKE_CURRENT_BINARY_DIR}/${program}.map")
     endforeach()
-    set(maps -DPROGRAM_MAP=${CMAKE_CURRENT_BINARY_DIR}/aether_player.map -DSERVER_MAP=${CMAKE_CURRENT_BINARY_DIR}/aether.map)
+    set(maps -DPROGRAM_MAP=${CMAKE_CURRENT_BINARY_DIR}/aether_player.map -DSERVER_MAP=${CMAKE_CURRENT_BINARY_DIR}/aether.map
+      -DBROUGHT=${PROJECT_BINARY_DIR}/bin/redist)
   endif()
   add_test(NAME player_program_takes_no_commands
     COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:aether_player> -DSERVER=$<TARGET_FILE:aether> ${maps}

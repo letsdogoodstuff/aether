@@ -144,7 +144,28 @@ Result<void> cook(const fs::path& project, const std::vector<std::string>& sourc
     return write(directory / "index.json", write_json(index, JsonStyle::pretty));
 }
 
+// An application that an export made: of macOS, or a folder with the program and its data as on Windows.
+bool is_application(const fs::path& folder) {
+    const std::string name = folder.filename().string();
+    std::error_code error;
+    return name.ends_with(".app") || (fs::is_regular_file(folder / "data/game.json", error) && fs::is_regular_file(folder / (name + ".exe"), error));
+}
+
 }  // namespace
+
+bool fits_every_system(std::string_view name) {
+    const auto forbidden = [](char c) { return static_cast<unsigned char>(c) < 32 || std::string_view("<>:\"/\\|?*").contains(c); };
+    if (name.empty() || name.ends_with('.') || name.ends_with(' ') || std::ranges::any_of(name, forbidden)) return false;
+    // Windows has devices by these names, with any extension too.
+    std::string stem(name.substr(0, name.find('.')));
+    while (stem.ends_with(' ')) stem.pop_back();
+    for (char& c : stem)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    if (std::ranges::contains(std::initializer_list<std::string_view>{"con", "prn", "aux", "nul", "conin$", "conout$"}, std::string_view(stem))) return false;
+    if (!stem.starts_with("com") && !stem.starts_with("lpt")) return true;
+    const std::string_view port = std::string_view(stem).substr(3);
+    return !(port.size() == 1 && port[0] >= '0' && port[0] <= '9') && port != "\u00b9" && port != "\u00b2" && port != "\u00b3";
+}
 
 Result<Json> export_game(const ExportOptions& options) {
     std::error_code error;
@@ -166,12 +187,12 @@ Result<Json> export_game(const ExportOptions& options) {
     };
     const std::string title = setting(options.title, "name", project.filename().string());
     const std::string mode = setting(options.mode, "mode", "fast");
-    if (title.empty() || title.size() > 64 || title.starts_with('.') || title.find_first_of("/\\:") != std::string::npos)
-        return fail(ErrorCode::invalid_value, "a title has 1 to 64 characters, no / \\ : and no leading dot", "name");
+    // It names files, and a game is made for more than the system it is exported on.
+    if (title.size() > 64 || title.starts_with('.') || !fits_every_system(title))
+        return fail(ErrorCode::invalid_value, "a title has 1 to 64 characters, none of / \\ : * ? \" < > | and no leading dot, does not end in a dot or a space, and is not "
+                                              "the name of a device of Windows, as con and nul are", "name");
     if (options.out.empty()) return fail(ErrorCode::invalid_value, "say where to write the application", "out");
     if (mode != "fast" && mode != "radiance") return fail(ErrorCode::invalid_value, "the mode is fast or radiance", "mode");
-    const auto layout = bundle(fs::absolute(options.out), title);
-    if (!layout) return std::unexpected(layout.error());
     std::string id = setting(options.id, "id");
     if (id.empty()) {
         id = "local.";
@@ -179,7 +200,10 @@ Result<Json> export_game(const ExportOptions& options) {
     }
     if (id.size() > 128 || id.starts_with('.') || !std::ranges::all_of(id, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-'; }))
         return fail(ErrorCode::invalid_value, "a bundle id has letters, digits, dots and hyphens", "id");
-    if (!fs::is_regular_file(options.player, error)) return fail(ErrorCode::not_found, "the player program is not there: " + options.player.string(), "player");
+    const auto layout = bundle(fs::absolute(options.out), title, id);
+    if (!layout) return std::unexpected(layout.error());
+    const fs::path player = options.player.empty() ? built_player() : options.player;
+    if (!fs::is_regular_file(player, error)) return fail(ErrorCode::not_found, "the player program is not there: " + player.string(), "player");
 
     Gathered gathered{.project = project};
     std::vector<std::string> scenes;
@@ -188,7 +212,7 @@ Result<Json> export_game(const ExportOptions& options) {
         const fs::path within = it->path().lexically_relative(project);
         // What a link leads to outside the project is not the game's, as the engine has it too.
         const bool outside = platform::is_link(it->path()) && !platform::resolve_within(project, within);
-        if (it->is_directory() && (outside || it.depth() > 32 || name.starts_with('.') || name.ends_with(".app") || (it.depth() == 0 && name == "saves"))) {
+        if (it->is_directory() && (outside || it.depth() > 32 || name.starts_with('.') || is_application(it->path()) || (it.depth() == 0 && name == "saves"))) {
             it.disable_recursion_pending();
         } else if (!outside && it->is_regular_file()) {
             gathered.all.push_back(within.generic_string());
@@ -246,11 +270,12 @@ Result<Json> export_game(const ExportOptions& options) {
 
     const fs::path &app = layout->app, &resources = layout->resources, game = resources / "game";
     if (fs::exists(app, error)) {
-        // Only what an export made is replaced.
-        if (!fs::is_regular_file(resources / "game.json", error))
+        // Only what an export made is replaced. Its program first: Windows does not let go of one that runs, and then all of it stays.
+        if (!is_application(app) || !fs::is_regular_file(resources / "game.json", error))
             return fail(ErrorCode::conflict, app.string() + " is there and is not an exported game", "out");
-        fs::remove_all(app, error);
-        if (error) return fail(ErrorCode::permission_denied, "cannot replace " + app.string() + ": " + error.message(), "out");
+        fs::remove(layout->program, error);
+        if (!error) fs::remove_all(app, error);
+        if (error) return fail(ErrorCode::permission_denied, "cannot replace " + app.string() + " (does the game run?): " + error.message(), "out");
     }
     std::vector<std::string> files = scenes, cooked;
     // Models and textures go along cooked, without their sources; everything else as it is.
@@ -295,15 +320,16 @@ Result<Json> export_game(const ExportOptions& options) {
     const auto compiled_shaders = precompile_shaders(resources / "shaders", project / ".aether/export/shaders");
     if (!compiled_shaders) return std::unexpected(compiled_shaders.error());
 
-    const fs::path licences = options.licences.empty() ? options.player.parent_path() / "LICENSES.txt" : options.licences;
+    const fs::path licences = options.licences.empty() ? player.parent_path() / "LICENSES.txt" : options.licences;
     if (auto copied = bring(licences, resources / "LICENSES.txt"); !copied) return std::unexpected(copied.error());
 
-    if (auto copied = bring(options.player, layout->program); !copied) return std::unexpected(copied.error());
+    if (auto copied = bring(player, layout->program); !copied) return std::unexpected(copied.error());
     const Json settings(Json::Object{{"title", title}, {"id", id}, {"scene", start}, {"mode", mode},
                                      {"width", options.width}, {"height", options.height}});
     if (auto written = write(resources / "game.json", write_json(settings, JsonStyle::pretty)); !written) return std::unexpected(written.error());
     if (auto written = write(resources / "scripts.json", write_json(Json(Json::Object{{"scripts", scripts}}))); !written) return std::unexpected(written.error());
-    if (auto finished = finish_bundle(*layout, title, id); !finished) return std::unexpected(finished.error());
+    const auto foreign = finish_bundle(*layout, title, id, player);
+    if (!foreign) return std::unexpected(foreign.error());
 
     if (const Json* before = kept.find("id"); !before || !before->as_string() || *before->as_string() != id) {
         kept.set("id", id);
@@ -313,13 +339,14 @@ Result<Json> export_game(const ExportOptions& options) {
     std::uintmax_t bytes = 0;
     for (fs::recursive_directory_iterator it(app, error), end; !error && it != end; it.increment(error))
         if (it->is_regular_file()) bytes += it->file_size();
-    Json listed = Json::make_array(), compiled = Json::make_array(), made = Json::make_array();
+    Json listed = Json::make_array(), compiled = Json::make_array(), made = Json::make_array(), libraries = Json::make_array();
+    for (const Foreign& one : *foreign) libraries.push(Json(Json::Object{{"file", one.file}, {"of", one.of}, {"licence", one.licence}}));
     for (const std::string& source : cooked) made.push(source);
     for (const std::string& file : files) listed.push(file);
     for (const std::string& script : gathered.scripts) compiled.push(script);
     return Json(Json::Object{{"app", app.string()}, {"program", layout->program.string()}, {"scene", start}, {"files", std::move(listed)}, {"cooked", std::move(made)}, {"scripts", std::move(compiled)},
                              {"shaders", *compiled_shaders ? "compiled" : "partly as source: without Xcode, the game takes about ten seconds when it first shows radiance mode"},
-                             {"bytes", bytes}});
+                             {"libraries", std::move(libraries)}, {"bytes", bytes}});
 }
 
 namespace {
@@ -335,8 +362,7 @@ Result<Reply> project_export(Call& call) {
     if (out.empty()) out = "build";
     const auto inside = platform::resolve_within(project, out);
     if (!inside) return std::unexpected(inside.error());
-    ExportOptions what{.project = project, .out = *inside, .title = text("name"), .id = text("id"), .scene = text("scene"), .mode = text("mode"),
-                       .player = platform::executable_path().parent_path() / "aether_player"};
+    ExportOptions what{.project = project, .out = *inside, .title = text("name"), .id = text("id"), .scene = text("scene"), .mode = text("mode")};
     if (const Json* value = call.args.find("width"); value && value->as_uint()) what.width = static_cast<std::uint32_t>(*value->as_uint());
     if (const Json* value = call.args.find("height"); value && value->as_uint()) what.height = static_cast<std::uint32_t>(*value->as_uint());
     auto done = export_game(what);
@@ -353,8 +379,9 @@ Result<Reply> project_export(Call& call) {
 void register_export_commands(Registry& registry) {
     using namespace shape;
     registry.add({.name = "project.export",
-                  .doc = "Make the game an application that runs without the engine: <out>/<name>.app with the player, the scenes, what they "
-                         "and their scripts name, and the scripts compiled. Settings not given come from export.json. Takes a few seconds, "
+                  .doc = "Make the game an application that runs without the engine: <out>/<name>.app, on Windows the folder <out>/<name>, with the "
+                         "player, the scenes, what they and their scripts name, and the scripts compiled. Settings not given come from export.json. "
+                         "An earlier export of that name is replaced as a whole, with whatever was put into it by hand. Takes a few seconds, "
                          "during which the engine does nothing else.",
                   .kind = CommandKind::mutation,
                   .args = object({{"out", string("Folder within the project; default build")},
@@ -365,7 +392,9 @@ void register_export_commands(Registry& registry) {
                                   {"width", integer("Of the window; default 1280", 16, 16384)},
                                   {"height", integer("Default 720", 16, 16384)}}),
                   .result = object({{"app", string("")}, {"program", string("The player inside it")}, {"scene", string("")}, {"files", array(string(""), "Copied")},
-                                    {"cooked", array(string(""), "Models and textures")}, {"shaders", string("compiled, or partly as source and what that costs")}, {"scripts", array(string(""), "Compiled")}, {"bytes", integer("")}}),
+                                    {"cooked", array(string(""), "Models and textures")}, {"shaders", string("compiled, or partly as source and what that costs")}, {"scripts", array(string(""), "Compiled")},
+                                    {"libraries", array(object({{"file", string("Within the application")}, {"of", string("")}, {"licence", string("")}}), "Made by others and put beside the game: read their terms before you ship it")},
+                                    {"bytes", integer("")}}),
                   .permission = "project.write", .handler = &project_export});
 }
 

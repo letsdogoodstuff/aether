@@ -430,12 +430,14 @@ scene, clean and incremental build time. Limits are set from the first real meas
 
 ## Export
 
-`aether export --out DIR` (command `project.export`, `engine/nexus/src/export.cpp`; what is macOS's alone in `export_macos.cpp`) writes `<title>.app`:
+`aether export --out DIR` (command `project.export`, `engine/nexus/src/export.cpp`; what is one system's alone in
+`export_macos.cpp` and `export_windows.cpp`) writes `<title>.app`, on Windows the folder `<title>`:
 
-- `Contents/MacOS/<title>`: the player (`engine/player`), built beside `aether`.
-- `Contents/Resources`: `game.json`, `game/` (scenes, settings files, and the sounds, fonts and other files that they
-  and the scripts name), `cooked/` (models and textures, with `index.json`; no sources), `scripts.json` (the compiled
-  scripts), `shaders/`, `LICENSES.txt` (built from the dependencies' own texts, `engine/player/CMakeLists.txt`).
+- `Contents/MacOS/<title>`, on Windows `<title>.exe`: the player (`engine/player`), built beside `aether`.
+- `Contents/Resources`, on Windows `data`: `game.json`, `game/` (scenes, settings files, and the sounds, fonts and other
+  files that they and the scripts name), `cooked/` (models and textures, with `index.json`; no sources), `scripts.json`
+  (the compiled scripts), `shaders/`, `LICENSES.txt` (built from the dependencies' own texts,
+  `engine/player/CMakeLists.txt`).
 - The window shows at once, with the game's name, or the picture that `project.json` names, and three moving dots:
   `"loading": {"image": "art/title.png", "background": "#101218"}`, both optional, or in place of the picture
   `"ui"`: a screen of its own, a tree as a script's `ui()` returns it. No script runs for it. The renderer draws unseen on another
@@ -443,6 +445,18 @@ scene, clean and incremental build time. Limits are set from the first real meas
   the same way while the game goes on in fast mode.
 - Saved games, the log and caches go to `~/Library/Application Support/<id>`, on Windows to `%LOCALAPPDATA%\<id>`
   (`platform::application_data`). Nothing is written into the app.
+
+On Windows the program needs files of Microsoft's beside it: the C++ runtime (`msvcp140.dll` and four more, from
+`VC\Redist` of Visual Studio) and `D3D12\D3D12Core.dll` of the DirectX 12 Agility SDK. The answer names them under
+`"libraries"`, each with its licence. Microsoft's terms for the second ask that whoever plays the game agrees to terms that
+protect Microsoft as they do: the game's maker has to see to that. A debug build cannot export there, as nobody may hand on
+Microsoft's debug runtime.
+
+An export replaces the application of an earlier one as a whole. What somebody has put into its folder by hand, a readme or a
+`steam_appid.txt`, is gone; `export.json`, `"include"` takes files along each time, but only into `game/`, not yet beside the
+program.
+
+A title has to suit both systems: no `/ \ : * ? " < > |`, no dot or space at its end, no name of a Windows device.
 
 A file is found when a string in a scene or in a compiled script names it, or begins its name up to a folder
 (`"sounds/step_" + n`). What a name computed otherwise needs goes into `export.json`, `"include"`; `--check
@@ -452,6 +466,6 @@ does not take the keyboard, on the display that `--display N` names (0 is the ma
 The app is signed for this Mac alone (`codesign --sign -`): the signature seals its files, and names no developer.
 
 Not done: signing with a developer account and notarising (a downloaded copy is stopped by Gatekeeper; Developer ID,
-`notarytool` and stapling would change only `export_macos.cpp`), an icon (an `.icns` and a key in `Info.plist`),
-Windows (needs the D3D12 backend proven on hardware and an `export_windows.cpp`: a folder with an `.exe` in place of a
-bundle; the player's saves go under `AppData`).
+`notarytool` and stapling would change only `export_macos.cpp`), an icon (an `.icns` and a key in `Info.plist`; on
+Windows a resource of the program). On Windows an exported game has not been played yet: what it writes is tested, its
+window is not. And files of the developer's beside the program, which `"include"` cannot put there.

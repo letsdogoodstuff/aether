@@ -28,12 +28,14 @@ bool run(const std::vector<std::string>& words, const fs::path& output) {
 
 }  // namespace
 
-Result<Bundle> bundle(const fs::path& out, const std::string& title) {
+Result<Bundle> bundle(const fs::path& out, const std::string& title, const std::string&) {
     const fs::path app = out / (title + ".app");
     return Bundle{.app = app, .program = app / "Contents/MacOS" / title, .resources = app / "Contents/Resources"};
 }
 
-Result<void> finish_bundle(const Bundle& made, const std::string& title, const std::string& id) {
+fs::path built_player() { return platform::executable_path().parent_path() / "aether_player"; }
+
+Result<std::vector<Foreign>> finish_bundle(const Bundle& made, const std::string& title, const std::string& id, const fs::path&) {
     const std::string plist =
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
@@ -44,7 +46,7 @@ Result<void> finish_bundle(const Bundle& made, const std::string& title, const s
         "<key>CFBundlePackageType</key><string>APPL</string>\n"
         "<key>NSHighResolutionCapable</key><true/>\n"
         "</dict></plist>\n";
-    if (auto written = platform::write_file_atomic(made.app / "Contents/Info.plist", plist); !written) return written;
+    if (auto written = platform::write_file_atomic(made.app / "Contents/Info.plist", plist); !written) return std::unexpected(written.error());
     // Signed for this Mac alone (no identity): it seals the files, so that a changed one can be told.
     std::error_code error;
     const fs::path said = fs::temp_directory_path(error) / ("aether-sign-" + std::to_string(platform::process_id()));
@@ -52,7 +54,7 @@ Result<void> finish_bundle(const Bundle& made, const std::string& title, const s
     const auto why = platform::read_file(said, 1 << 20);
     fs::remove(said, error);
     if (!signed_) return fail(ErrorCode::internal, "cannot sign the application: " + (why ? why->substr(0, 2000) : std::string()));
-    return {};
+    return std::vector<Foreign>{};
 }
 
 // Some shaders are built as Metal source, which the game would compile when it first needs them: about ten seconds when

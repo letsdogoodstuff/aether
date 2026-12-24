@@ -13,7 +13,7 @@ namespace aether::nexus {
 
 struct ExportOptions {
     std::filesystem::path project = ".";
-    std::filesystem::path out;     // the folder <title>.app is written into
+    std::filesystem::path out;     // the folder that <title>.app is written into, on Windows the folder <title>
     // What is not given here is taken from the project's export.json, {"name", "id", "scene", "mode", "include": [...]}.
     // "include" names files that only a computed name would find: paths, folders ending in "/", or patterns with * and ?.
     std::string title;             // else the project folder's name
@@ -23,12 +23,13 @@ struct ExportOptions {
     std::string scene;             // the one it starts with; empty: main.scene, or the only one
     std::string mode;              // fast (else) or radiance
     std::uint32_t width = 1280, height = 720;  // of the window
-    std::filesystem::path player;  // the aether_player program
+    std::filesystem::path player;  // the aether_player program; empty: the one built with this program, beside it
     std::filesystem::path shaders;  // empty: those of this build
     std::filesystem::path licences;  // the text that goes into the application; empty: LICENSES.txt beside `player`
 };
 
-// What it wrote: {"app", "scene", "files": copied, "cooked": models and textures, "scripts": compiled, "bytes"}.
+// What it wrote: {"app", "scene", "files": copied, "cooked": models and textures, "scripts": compiled,
+// "libraries": made by others and put beside the game, {"file", "of", "licence"} each, "bytes"}.
 Result<Json> export_game(const ExportOptions& options);
 
 }  // namespace aether::nexus
