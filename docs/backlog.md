@@ -130,7 +130,7 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
         have to agree, was tried and left out: strip in the mirror 14.6 to 17.9 % scatter before, 8.4 to 15.2 % after (4 runs each), but
         neither room B (2.9 % in blocks of 32) nor the village at night gets calmer
   - [ ] a strong lamp that a cell cannot see still gets most of its samples: with a hidden lamp 30 or 300 times as strong
-        the light varies by 4.4 and 6.5 % (goal 3). The mean is right within 3 %. Tried on 2026-12-23 and left out: cells remember for 64
+        the light varies by 3.7 and 6.6 % (goal 3; 4.7 and 6.1 % before rays went by the root of the power). The mean is right within 3 %. Tried on 2026-12-23 and left out: cells remember for 64
         lamps whether 12 shadow rays in a row were blocked (2 bits each), and send 3 of 4 rays to the others; points on glowing meshes are
         tried by power and evenly by triangle; probes ask the cell they stand on. Release, M4, tests at 320x192, the vault at 1280x720
 
@@ -302,8 +302,11 @@ Beside all of this since 2026-12-24, 05:20, on a Windows machine of its own (RTX
 **The trial** (2026-12-24, 04:49 to 05:21, engine: 22 parts of version F): an AI that knew only `aether new` and the guide of a new project built a dungeon of four
 rooms with a guard, a key, a locked door, a win and a lose screen in 32 minutes; its scripted runs (win, lose, no key, walls) were repeated by the lead and
 pass. Not tried: a real window, keyboard, gamepad, fast mode. What it got stuck on:
-- [ ] Small bright glows throw blotches in radiance mode when something else in the scene glows much more: rays pick glowing things by power over the whole scene,
-      so a daylight panel behind a door took 95.5 % of them and two eyes 0.7 %. On main as well. Cure in work: by the square root of the power
+- [x] Small bright glows threw blotches in radiance mode when something else in the scene glowed much more: rays picked glowing things by power over the whole scene,
+      so a daylight panel behind a door took 99 % of them. Now by the square root of the power, and a cell says "nothing glows here" only after 32 updates (`radiance.md`)
+- [ ] For the polish stage, from the same hall: close to a skeleton's glowing eyes there is about 6 % too much of their light (the brightest tenth of what they light, in
+      red, against the path tracer; as before the cure). And a few red specks on the dark tops of the walls in front (settled picture of 1280x720, about
+      x 830, y 608 and x 1100, y 613; the second was there before the cure)
 - [ ] `aether.d.ts` in the project keeps the old names after `input.json` changes, and the guide does not say whether a running engine reads it again
 - [ ] A colour written as `rgba(...)` in `ui.show` passes `script.check` and shows up only in `log.query`. The type should name the form
 - [ ] The guide does not name `AudioListener`: with a camera high above the player all sounds are nearly silent

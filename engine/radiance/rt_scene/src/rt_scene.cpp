@@ -884,7 +884,7 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
                 const Placed p = place(world, corners, t);
                 changes[told].glow_moved = std::max(changes[told].glow_moved, length(p.origin - Vec3{x.origin[0], x.origin[1], x.origin[2]}));
                 emissive_dirty |= !(std::abs(p.area - x.origin[3]) <= kSameArea * x.origin[3] + kSameEdges * length(p.edge1) * length(p.edge2));
-                x.origin = four(p.origin, x.origin[3]), x.edge1 = four(p.edge1, x.edge1[3]), x.edge2 = four(p.edge2);
+                x.origin = four(p.origin, x.origin[3]), x.edge1 = four(p.edge1, x.edge1[3]), x.edge2 = four(p.edge2, x.edge2[3]);
             }
         }
         emissive_dirty |= at != end;
@@ -904,6 +904,7 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
 
         emissive.clear();
         std::vector<double> weights;
+        double all_power = 0;
         std::vector<gpu::Geometry> geometries;
         std::vector<gpu::Instance> table(slot_count);
         // For each geometry where its colours are, then the colours, each mesh's once.
@@ -926,11 +927,19 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
                     const float mean = luminance(sent_out(m.value));
                     const Vec3 radiance = m.value.emissive * (m.value.emissive_texture != 0 ? m.value.emissive_texture_mean : 1);
                     const Mat4 world = to_world(mesh, n, g);
+                    double area = 0;
                     for (std::uint32_t t = 0; t < r.geometries[g].index_count / 3; ++t) {
                         const Placed p = place(world, corners, t);
+                        area += static_cast<double>(p.area);
                         emissive.push_back({.origin = four(p.origin, p.area), .edge1 = four(p.edge1), .edge2 = four(p.edge2), .radiance = four(radiance),
                                             .instance = e.slot, .geometry = static_cast<std::uint32_t>(g), .primitive = t});
-                        weights.push_back(static_cast<double>(p.area) * static_cast<double>(mean));
+                    }
+                    // Picked by the root of its power: by the power itself, a panel behind a wall took nearly all rays from a small lamp nearby.
+                    const double power = area * static_cast<double>(mean), per_area = area > 0 ? std::sqrt(power) / area : 0;
+                    all_power += power;
+                    for (std::size_t t = record.first_emissive; t < emissive.size(); ++t) {
+                        emissive[t].edge2[3] = static_cast<float>(per_area);
+                        weights.push_back(static_cast<double>(emissive[t].origin[3]) * per_area);
                     }
                 }
                 geometries.push_back(record);
@@ -954,9 +963,10 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         }
         if (auto r = upload_all(c, color_table, colors); !r) return std::unexpected(r.error());
         const AliasTable picks = make_alias_table(weights);
-        emissive_power = picks.total;
+        emissive_power = all_power;
         for (std::size_t i = 0; i < picks.keep.size(); ++i) {
             emissive[i].edge1[3] = picks.keep[i];
+            emissive[i].edge2[3] /= static_cast<float>(picks.total);
             emissive[i].alias = picks.alias[i];
         }
         if (auto r = upload_all(c, instance_table, table); !r) return std::unexpected(r.error());

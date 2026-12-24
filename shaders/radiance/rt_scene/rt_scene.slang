@@ -56,12 +56,12 @@ public struct RtLight
     public uint two_sided;
     public uint camera_visible;
 }
-// Triangles of instances whose material emits, in world space, with an alias table for picking one by power.
+// Triangles of instances whose material emits, in world space, with an alias table for picking one: a geometry by the root of its power, a triangle in it by area.
 public struct RtEmissive
 {
     public float4 origin;  // w: area
     public float4 edge1;   // w: probability of keeping this entry rather than `alias`
-    public float4 edge2;   // w: unused
+    public float4 edge2;   // w: how likely a square metre here is picked, the same for the whole geometry
     public float4 radiance;  // the untextured mean, nits
     public uint alias;
     public uint instance;

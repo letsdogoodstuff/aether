@@ -204,29 +204,56 @@ An independent review and its CPU models found these limits, and a test the last
 ## How the light gets into the cache, and out of it again
 
 - **Emitters are sampled directly.** Every cell that is lit in a frame sends one shadow ray to a triangle of the scene's list of
-  emissive triangles, picked by power. Its bounce rays can hit the same triangles, so both are weighted by the balance heuristic and
+  emissive triangles. Its bounce rays can hit the same triangles, so both are weighted by the balance heuristic and
   nothing counts twice. A link to a cell stores the material it hit and the share that counted, not the light itself: a lamp whose
   material is dimmed reaches all cells that see it with their next update.
 - **Small lamps in the image.** A lamp's globe of 40 cm fills a hundredth of a map texel at 5 m, so a probe's 64 rays find it once in
-  dozens of frames. Two more rays per probe go straight to emitters: of 16 points drawn by power, two are kept by the light they
+  dozens of frames. Two more rays per probe go straight to emitters: of 16 points drawn from that list, two are kept by the light they
   would give. Rays that find an emitter by chance count for the rest, so nothing counts twice, and near large panels only those count.
   Only probes to which it matters send them: where glowing meshes give the cell below the probe at least 0.25 % of its light, where that
   cell does not know yet, and everywhere just after a switch. The share is each cell's own, so a dim room beside a bright one keeps them.
+  A cell knows after 32 updates, when its count is full.
   Neighbouring probes share these rays. The light comes from the neighbours' rays, but whether it arrives, a probe asks its own
   where they went to nearly the same place; so shadows behind thin posts stay. A ray that a lamp's own near side stops says nothing.
-  Known limits, measured: with a lamp behind a wall that is 30 or 300 times as strong as those in the room, blocks vary by 4.2 and
-  5.9 % instead of 3 %, since most aimed rays go to that lamp; the mean stays right. The cure is a cell that learns which lamps it
+  **Who gets the rays.** A glowing mesh is picked by the square root of its power (area times mean luminance), a triangle in it by its area.
+  By power itself, one strong thing takes the rays from all others wherever it stands: in a dungeon, a daylight panel behind a door had 99 %
+  of the power, and the red light of a skeleton's eyes lay on the carpet in clouds. The root gives it 72 %. What a point brings is divided
+  by its chance either way, so the mean does not depend on the choice, only the noise. The second cause of the clouds were cells that said
+  after 8 updates that nothing glows here, when they had not met the eyes yet. Measured 2026-12-24 in that hall (1280x720 internal and output,
+  radiance, 16 pictures after 64; blocks of 16 pixels and pixel noise of the bounce light, in red, against the path tracer with 4096 samples):
+
+  | rule | blocks, 2 % to 98 % | pixel noise, median | worst twentieth |
+  |---|---|---|---|
+  | by power, a cell knows after 8 updates | 0.71 to 1.38 | 0.085 | 0.331 |
+  | by the root, 8 updates | 0.78 to 1.17 | 0.058 | 0.258 |
+  | by the root, 32 updates | 0.84 to 1.14 | 0.041 | 0.203 |
+  | by the root, every probe aims | 0.83 to 1.13 | 0.041 | 0.201 |
+
+  After 600 pictures instead of 64: blocks 0.84 to 1.18, noise 0.043 and 0.204; by power 0.77 to 1.22, 0.070 and 0.271. Rays that go half
+  by power and half by the root were no better. A room with one strong lamp and 60 faint ones does not get noisier (blocks vary by 1.42 % over
+  time either way), nor does `emissive_room` with its panel (pixel noise 0.006 in the median, 0.071 and 0.070 in the worst twentieth).
+  Known limits, measured: with a lamp behind a wall that is 30 or 300 times as strong as those in the room, blocks vary by 3.7 and
+  6.6 % instead of 3 %, since most aimed rays go to that lamp; the mean stays right. By power it was 4.7 and 6.1 %, so the root is a little
+  worse at 300 times (means of four starts). The cure is a cell that learns which lamps it
   cannot see. Next to large glowing walls the mean is up to 4 % too dark at 0.5 m and up to 2 % too bright at 1.25 m.
   The light of a small glowing thing that is carried at 1.2 m/s is 36 cm behind it, 18 pictures (measured 2026-12-24, a ball of 10 cm in a
   room of 6 x 5 m, mean of five starts; 47 cm and 23 pictures before `RtChange::glow_moved`). While it moves, its light is 8 % brighter
   than at rest, 9 % before; the cause is not known. A carried torch is a lamp as well: its direct light does not trail, only what
   bounces does. So this shows with glowing objects that have no lamp.
-  Open, measured 2026-12-24 in the vault with the figures standing in the middle of a fight (1080p native, four starts, path tracer with
-  4096 samples): the light of the skeletons' eyes, taken as the picture with it less the picture without it, is 41 % above the path
-  tracer's in green, 39 % before they were in the list of emissive triangles. Part of that is the measure's own fault: without that
-  light our rough surfaces do not mirror the eyes either, and the path tracer's do. Beside the eyes, where most of it lies, this explains
-  at most 47, 61 and 80 % of it in R, G and B; the rest is not explained. On floor and walls it is 19 ± 1 %, 14 ± 3 % before; whether
-  that difference is real is not proven. All light together is 4 to 13 % below the path tracer there, before and after. Almost all of
+  The light of a skeleton's eyes itself, in red, taken as the picture with it less one with black eyes (the dungeon hall, standing still, 1280x720
+  internal and output, radiance, five stretches of 16 pictures, path tracer with 4096 samples), as a share of the path tracer's:
+
+  | | all | weakly lit half | middle | brightest tenth, close to the eyes |
+  |---|---|---|---|---|
+  | by power, a cell knows after 8 updates | 1.016 ± 0.021 | 0.978 ± 0.015 | 0.934 ± 0.005 | 1.057 ± 0.032 |
+  | by the root, 32 updates | 1.032 ± 0.017 | 1.001 ± 0.015 | 0.960 ± 0.008 | 1.066 ± 0.030 |
+
+  ± is the standard error over the stretches. The middle is closer to the path tracer by more than the scatter; the other differences are
+  within it, that of the sum too. If the sum did rise, it is because light was missing away from the eyes, which had hidden part of what is too much
+  close to them. That excess of about 6 % was there before, and its cause is not known.
+  An earlier comparison in the vault, 41 % too bright in green, was wrong in its measure: the eyes of the other picture still glowed there
+  without giving light, and the path tracer's rough surfaces mirrored them. The vault has not been measured again.
+  All light together was 4 to 13 % below the path tracer in the vault, with a fight standing still (1080p native, four starts). Almost all of
   that are flames with `emissive_lights` off, which the path tracer mirrors on rough surfaces and we do not. A torch's flame is as bright
   as its lamp (measured beside one: 0.92 to 0.96 of the lamp's highlight), so there the path tracer counts the same light twice. The
   candles' flames are about 25 times brighter than their lamp (estimate from the scene's sizes), so there it is mostly light of its own.
@@ -339,7 +366,7 @@ GPU time: at most 0.04 ms more per frame in the village by day and night and in 
   only what was hidden at the last build costs another one when it is first shown.
   **Parts that glow** and hang on one joint, such as eyes or a gem, are in the list of emissive triangles that rays are aimed at, like
   any other glowing mesh. `RtPosedGeometry` gives their triangles at rest and the matrix of their joint, which may turn, move and
-  stretch them. A pose that only moves them rewrites their places in the list. The table that picks triangles by power is built again
+  stretch them. A pose that only moves them rewrites their places in the list. The table that picks triangles is built again
   only when an area changes by more than 0.1 %, or when parts come or go. `RtChange::glow_moved` says how far a glow went whose
   strength stayed the same: cells then hold on to less of their old light, and it does not count as a switch.
   Known limit: glowing parts that bend, such as cloth, or that hang on several joints, light by rays that meet them by chance only.

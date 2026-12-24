@@ -106,6 +106,16 @@ double restlessness(Stage& s) {
     return variation(sum, squares);
 }
 
+// Two small lamps in the room, and far behind its wall a panel of `strength` times 180 nits that nothing in the room sees.
+SceneData lamps_and_far_panel(float strength) {
+    SceneData d = room_with_window();
+    constexpr float kHalf = 0.05f;
+    for (const Vec3 at : {Vec3{-1.013f, 2.054f, -2.101f}, Vec3{-2.025f, 2.658f, 0.098f}})
+        d.add(box({at.x - kHalf, at.y - kHalf, at.z - kHalf}, {at.x + kHalf, at.y + kHalf, at.z + kHalf}), matte(0.5f, 450));
+    d.add(box({-14.2f, 0.4f, -1.2f}, {-14, 2.5f, 1.2f}), matte(0.5f, 180 * strength));
+    return d;
+}
+
 }  // namespace
 
 TEST_CASE("the light of small lamps is the path tracer's and lies still, however many they are") {
@@ -159,8 +169,8 @@ TEST_CASE("the light of small lamps is the path tracer's and lies still, however
         }
         CHECK(close(whole, 1, 0.05));
         // Aimed rays go by what a lamp would give if nothing stood in the way. Most then go to a strong lamp that a wall hides, and few
-        // to those that light the room. The mean stays right, but 3 % is not met: 4.2 % were measured with a hidden lamp of 30 times
-        // the light and 5.9 % with 300 times. The cure is a cell that learns which lamps it cannot see.
+        // to those that light the room. The mean stays right, but 3 % is not met: 3.7 % were measured with a hidden lamp of 30 times
+        // the light and 6.6 % with 300 times (means of four starts). The cure is a cell that learns which lamps it cannot see.
         if (k.hidden >= 30) {
             WARN(flicker < 0.03);
             CHECK(flicker < 0.08);
@@ -170,6 +180,29 @@ TEST_CASE("the light of small lamps is the path tracer's and lies still, however
         all.push_back(whole);
     }
     for (const double v : all) CHECK(close(v, all[0], 0.03));
+}
+
+// The red clouds on the carpet of a dungeon, 2026-12-24: a daylight panel behind a door had 99 % of all glowing power and took as many of
+// the rays that go to emitters. A skeleton's eyes, small and near, got the rest.
+TEST_CASE("a strong panel that nobody sees leaves small lamps their rays") {
+    SUBCASE("their light is right and lies still") {
+        Stage s(lamps_and_far_panel(1), {-2.6f, 1.5f, 2.1f}, {0.6f, 0.7f, -1});
+        const Regions r = compare(s, "two small lamps, a panel far behind the wall");
+        CHECK(close(r.whole, 1, 0.05));
+        const double flicker = restlessness(s);
+        MESSAGE("blocks vary by ", flicker * 100, " % on average");
+        CHECK(flicker < 0.028);  // four starts gave 2.0 to 2.3 %; 3.5 to 3.7 % where power decided who gets the rays
+    }
+    SUBCASE("a cell that has not met them yet does not say that there are none") {
+        Stage s(lamps_and_far_panel(100), {-2.6f, 1.5f, 2.1f}, {0.6f, 0.7f, -1});
+        const auto aiming = [&] { s.frames(1); const GiStats g = ok(s.runner.gi().read_stats()); return static_cast<double>(g.probes_aiming) / g.probes; };
+        const double first = aiming();  // no cell has light yet: every probe that lies on something
+        double least = first;
+        for (int i = 0; i < 24; ++i) least = std::min(least, aiming());
+        MESSAGE("probes that aim: ", 100 * first, " % in the first image, at least ", 100 * least, " % in the next 24");
+        CHECK(first > 0.5);
+        CHECK(least > 0.95 * first);
+    }
 }
 
 TEST_CASE("lights behind walls do not change the light of a room, and make it only a little more restless") {

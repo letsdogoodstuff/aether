@@ -21,6 +21,11 @@ Probe make(uint2 pixel)
 // what the probe's own rays find of it by chance is enough. The cell of this surface knows, since it samples emitters apart from all
 // else. Where there is none, or one that has not seen enough to tell, and just after a switch, they are.
 // This adds or loses no light: it is decided before the rays are drawn, and without aimed rays those of the map count in full.
+//
+// "Has seen enough" means its count of updates is full. An update draws 4 points on emitters (kGlowTries in gi_cache_light), so a lamp that
+// takes the share s of the picks is still unknown to a share (1 - s)^(4 n) of the cells after n updates. For the two eyes of a
+// skeleton beside a daylight panel, s = 0.07 together: a tenth of the cells after 8 updates, one in ten thousand after 32.
+static const float kFullCount = 32;        // of updates in a cell's account of emitters, where gi_cache_light caps it
 static const float kWorthAiming = 0.0025;  // share of emitters in the light that arrives here, without that of analytic lights
 uint worth_aiming(Probe p)
 {
@@ -29,7 +34,7 @@ uint worth_aiming(Probe p)
     uint cell = gi.cache.locate(p.position.xyz, unpack_normal(p.normal), false);
     if (cell == kNoCell || (gi.cache.flags(cell) & kValid) == 0) return 1;
     float4 emitters = gi.cache.history[cell * kHistory + 3];
-    return emitters.w < 8 || luminance(emitters.rgb) > kWorthAiming * luminance(emitters.rgb + gi.cache.history[cell * kHistory + 1].rgb) ? 1 : 0;
+    return emitters.w < kFullCount - 0.5 || luminance(emitters.rgb) > kWorthAiming * luminance(emitters.rgb + gi.cache.history[cell * kHistory + 1].rgb) ? 1 : 0;
 }
 
 void put(uint number, Probe p)

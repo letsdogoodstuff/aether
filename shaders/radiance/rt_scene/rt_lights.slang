@@ -192,7 +192,7 @@ public struct RtEmissiveSample
     public float3 normal;    // geometric, on the side of the receiving point
     public float extent;     // of the triangle, as in RtSurface
 }
-// One point on all emissive triangles, chosen by power. `u.z` picks the triangle.
+// One point on all emissive triangles, chosen as RtEmissive says. `u.z` picks the triangle.
 public RtEmissiveSample rt_sample_emissive(RtScene scene, float3 p, float4 u)
 {
     RtEmissiveSample o;
@@ -225,7 +225,7 @@ public RtEmissiveSample rt_sample_emissive(RtScene scene, float3 p, float4 u)
         RtHit hit = { o.sample.distance, e.instance, e.geometry, e.primitive, b };
         radiance = rt_material(scene, rt_surface(scene, hit, o.sample.direction)).emissive;
     }
-    o.sample.density = m.emissive.w / scene.emissive_power * d2 / cosine;
+    o.sample.density = e.edge2.w * d2 / cosine;
     // A ray that meets the triangle by chance is stopped by a part of it only, see alpha_threshold. This light must be that part too.
     o.sample.light = radiance * rt_coverage(scene, scene.instances[e.instance].first_geometry + e.geometry, m, e.primitive, b) / o.sample.density;
     return o;
@@ -234,7 +234,7 @@ public RtEmissiveSample rt_sample_emissive(RtScene scene, float3 p, float4 u)
 public float rt_emissive_density(RtScene scene, RtSurface s, float3 direction, float t)
 {
     if (s.first_emissive == kRtNone || scene.emissive_count == 0) return 0;
-    return scene.materials[s.material].emissive.w / scene.emissive_power * t * t / max(abs(dot(s.geometric_normal, direction)), 1e-7);
+    return scene.emissive[s.first_emissive].edge2.w * t * t / max(abs(dot(s.geometric_normal, direction)), 1e-7);
 }
 
 // ---- Sky

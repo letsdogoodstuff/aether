@@ -469,7 +469,7 @@ Result<GiStats> RealtimeGi::read_stats() const {
     std::array<std::uint32_t, gpu::kCacheCounters + gpu::kProbeCounters> v{};
     std::memcpy(v.data(), bytes->data(), sizeof v);
     const auto* p = v.data() + gpu::kCacheCounters;
-    return GiStats{.probes = p[8], .adaptive_wanted = p[1] + p[2], .cells = v[1], .cells_waiting = v[2], .cells_lit = v[3], .cells_split = v[5], .cells_evicted = v[4], .cells_refused = v[0], .rays_unlit = p[12]};
+    return GiStats{.probes = p[8], .adaptive_wanted = p[1] + p[2], .probes_aiming = p[11], .cells = v[1], .cells_waiting = v[2], .cells_lit = v[3], .cells_split = v[5], .cells_evicted = v[4], .cells_refused = v[0], .rays_unlit = p[12]};
 }
 
 }  // namespace aether::radiance

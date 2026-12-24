@@ -1,6 +1,6 @@
 // Sends rays of each screen probe straight to emitters. A lamp's globe of 40 cm fills a hundredth of a map texel at 5 m: the
 // probe's own rays find it once in dozens of frames, and the light on the ground turns into clouds. Here kAimTries points on
-// emitters are picked by power, and kAimed of them kept by the light they would give (resampling, Talbot 2005). Rays found by
+// emitters are picked from the scene's list, and kAimed of them kept by the light they would give (resampling, Talbot 2005). Rays found by
 // chance count for the rest, see aimed_share in gi.slang: near a large panel they are the better ones.
 //
 // The first ray is drawn as if nothing hid a lamp. The second is drawn only among lamps that the probe's own rays saw nothing in

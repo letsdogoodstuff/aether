@@ -65,7 +65,7 @@ struct GiInputs {
 
 // Counters of a finished frame.
 struct GiStats {
-    std::uint32_t probes = 0, adaptive_wanted = 0;
+    std::uint32_t probes = 0, adaptive_wanted = 0, probes_aiming = 0;  // aiming: sent rays straight to emitters
     std::uint32_t cells = 0, cells_waiting = 0, cells_lit = 0, cells_split = 0, cells_evicted = 0, cells_refused = 0;  // refused: rays that found no room for a cell
     std::uint32_t rays_unlit = 0;  // probe rays that hit a cell without light
 };

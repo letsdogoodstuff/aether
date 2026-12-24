@@ -1,6 +1,6 @@
 // Lights the chosen cells of the irradiance cache. Work per cell: one ray to the last sample point and one along the surface to
 // find walls, one shadow ray to a directional light, one to a local light picked by its contribution, one to an emissive triangle
-// picked by its light out of kGlowTries that were picked by power, and `bounce_rays` rays that read the cache where they hit.
+// picked by its light out of kGlowTries from the scene's list, and `bounce_rays` rays that read the cache where they hit.
 //
 // Why feedback cannot gain energy: a cell's bounce light is a mean of radiances, and each is an emission plus an albedo below 1
 // times the irradiance / pi of another cell. A mean never exceeds its largest member, so every trip around loses light.
