@@ -134,6 +134,7 @@ int show(const Options& options, window::Size size, nexus::Engine& engine, nexus
     // Through the engine's own socket, so that the key does what any client can do.
     Caller caller(server.socket(), engine.log());
     desc.choose_mode = [&caller](render::Mode mode) { caller.send("render.settings", Json(Json::Object{{"mode", render::to_string(mode)}})); };
+    desc.input = engine.input_devices();
     auto viewer = window::Viewer::create(desc, engine.live_scene(), engine.log());
     if (!viewer) {
         std::fprintf(stderr, "aether: %s\n", viewer.error().front().message.c_str());

@@ -131,6 +131,13 @@ the time of the simulation. A saved file is compiled again and swapped in, `stat
 outside `state` begins anew); a file with errors never replaces the running one. The binding (`engine/script/runtime.h`,
 `Host`) knows nothing of the scene's types beyond fields, so another language can sit on it.
 
+Input (`input`) is the first system of a tick: one value per action for everything that runs in it. `<project>/input.json`
+names the actions of the first player (defaults: move, look, jump, attack, interact, run); keys are named by their place on
+the keyboard (SDL scancode names), so WASD lies the same on a French or German one. The window reports devices to
+`engine/input` only while a run plays; the simulation never sees a key. `sim.input` sets actions for ticks of a run without
+a window, and `sim.recording` returns what every tick saw, in the form `sim.input` takes back: the same inputs, the same
+run. Scripts read `this.input`; `docs/scripting/walk.ts` and `follow_camera.ts` are a third person game in two files.
+
 ## MCP bridge
 
 Targets revision 2026-07-28 of the specification (https://modelcontextprotocol.io/specification/2026-07-28): stateless

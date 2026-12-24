@@ -10,6 +10,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include "aether/input/input.h"
 #include "aether/core/json.h"
 #include "aether/nexus/engine.h"
 #include "aether/nexus/project.h"
@@ -233,6 +234,8 @@ struct Engine::Impl {
     std::vector<std::unique_ptr<SimSystem>> systems;
     class PhysicsSystem* physics = nullptr;  // the one in `systems`, for the commands that ask it
     class ScriptSystem* scripts = nullptr;   // likewise
+    class InputSystem* input = nullptr;      // likewise
+    std::shared_ptr<input::Devices> devices;  // what the window reports to
     bool ticking = false;                    // systems are running
 
     std::unique_ptr<RecoveryStore> recovery;
@@ -344,6 +347,8 @@ void register_physics_commands(Registry& registry);
 void add_animation(Engine::Impl& engine);
 void add_physics(Engine::Impl& engine);
 void register_script_commands(Registry& registry);
+void register_input_commands(Registry& registry);
+void add_input(Engine::Impl& engine);  // the first system
 void add_scripts(Engine::Impl& engine);  // before physics, which then moves what scripts told it
 // What is within 2 cm of an entity's collider, or in its sensor, as of the last step; ascending.
 std::vector<EntityId> touching(Engine::Impl& engine, EntityId entity);

@@ -1,6 +1,8 @@
 #include "aether/window/viewer.h"
 
 #include <algorithm>
+#include <array>
+#include <iterator>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -8,6 +10,7 @@
 #include <format>
 #include <thread>
 
+#include "aether/input/input.h"
 #include "aether/render/framing.h"
 #include "aether/video/video_writer.h"
 #include "aether/window/fly_camera.h"
@@ -141,6 +144,9 @@ struct Viewer::Impl {
     std::atomic<double> edited = 0;  // when the scene changed, if no picture has begun since
     FlyCamera fly;
     bool flying = false;
+    bool playing = false;  // the keys go to the game
+    bool holding = false;  // the mouse is captured for it
+    std::array<float, 6> pad_axes{};
     render::RenderCamera camera;
     std::optional<float> ev100;
     EntityId followed{};
@@ -210,7 +216,84 @@ struct Viewer::Impl {
 
     // ---- input and camera
 
+    // Hands the game what is the game's while it is being played. True if the event was.
+    bool play(const Event& e) {
+        if (!playing) return false;
+        input::Devices& d = *desc.input;
+        using enum Event::Type;
+        const auto side = [&](bool right) {
+            const PadAxis x = right ? PadAxis::right_x : PadAxis::left_x;
+            d.stick(right, pad_axes[static_cast<std::size_t>(x)], pad_axes[static_cast<std::size_t>(x) + 1]);
+        };
+        static constexpr const char* kPad[]{"a", "b", "x", "y", "back", nullptr, "start", "left_stick", "right_stick",
+                                            "left_shoulder", "right_shoulder", "up", "down", "left", "right"};
+        static constexpr const char* kMouse[]{nullptr, "left", "middle", "right", "back", "forward"};
+        switch (e.type) {
+            case key:
+                if (e.key == Key::escape) {
+                    if (e.down) hold_mouse(false);
+                    return true;
+                }
+                if (!e.repeat) d.key(input::key_name(static_cast<std::uint16_t>(e.key)), e.down);
+                if (!input && !e.repeat) input = e.time;
+                return true;
+            case mouse_button: {
+                const auto at = static_cast<std::size_t>(e.button);
+                if (!holding) {  // the click that takes the mouse is not the game's
+                    if (e.down) hold_mouse(true);
+                } else if (at < std::size(kMouse) && kMouse[at]) {
+                    d.mouse_button(kMouse[at], e.down);
+                }
+                return true;
+            }
+            case mouse_move:
+                if (holding) {
+                    d.mouse_move(e.dx, e.dy);
+                    if (!input) input = e.time;
+                }
+                return true;
+            case wheel: return true;
+            case pad_button: {
+                const auto at = static_cast<std::size_t>(e.pad_button);
+                if (at < std::size(kPad) && kPad[at]) d.pad_button(kPad[at], e.down);
+                return true;
+            }
+            case pad_axis:
+                pad_axes[static_cast<std::size_t>(e.pad_axis)] = e.x;
+                if (e.pad_axis == PadAxis::left_trigger) d.pad_button("left_trigger", e.x > 0.5f);
+                else if (e.pad_axis == PadAxis::right_trigger) d.pad_button("right_trigger", e.x > 0.5f);
+                else side(e.pad_axis == PadAxis::right_x || e.pad_axis == PadAxis::right_y);
+                return true;
+            case pad_removed:
+            case unfocused:
+                hold_mouse(false);
+                d.release_all();
+                pad_axes = {};
+                return false;
+            default: return false;
+        }
+    }
+    void hold_mouse(bool on) {
+        if (holding == on) return;
+        holding = on;
+        window->capture_mouse(on);
+    }
+    // Whether a game is being played here may have changed.
+    void look_for_game() {
+        const bool now = desc.input && desc.input->active();
+        if (now == playing) return;
+        playing = now;
+        if (now) {
+            follow_scene();
+        } else {
+            hold_mouse(false);
+            desc.input->release_all();
+            pad_axes = {};
+        }
+    }
+
     void take(const std::vector<Event>& events) {
+        look_for_game();
         for (const Event& e : events) {
             using enum Event::Type;
             switch (e.type) {
@@ -221,15 +304,18 @@ struct Viewer::Impl {
                     set_rate();
                     break;
                 case key:
+                    if (playing && e.key != Key::home && e.key != Key::f && e.key != Key::m) break;
                     if (e.down && !e.repeat && e.key == Key::home) follow_scene();
                     if (e.down && !e.repeat && e.key == Key::f) (void)window->set_fullscreen(!window->fullscreen());
                     if (e.down && !e.repeat && e.key == Key::m) switch_mode();
                     break;
                 case pad_button:
+                    if (playing) break;  // the game's buttons
                     if (e.down && e.pad_button == PadButton::north) switch_mode();
                     break;
                 default: break;
             }
+            if (play(e)) continue;
             const bool was_turning = fly.turning();
             if (!fly.handle(e)) continue;
             if (fly.turning() != was_turning) window->capture_mouse(fly.turning());

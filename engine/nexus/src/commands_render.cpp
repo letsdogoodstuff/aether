@@ -261,6 +261,7 @@ bool Engine::Impl::live_outdated() const {
 }
 
 void Engine::Impl::publish_live() {
+    devices->set_active(sim.state == Simulation::State::playing);
     if (!live_outdated()) return;
     RenderState& r = render_state(*this);
     const RenderState::Shown now{revision(), assets_version, sim.world ? sim.tick : 0, sim.world.has_value(), r.settings};

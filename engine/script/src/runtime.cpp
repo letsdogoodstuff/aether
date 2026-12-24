@@ -129,6 +129,21 @@ constexpr std::string_view kPrelude = R"js(
   for (const make of [function* () {}, async function () {}, async function* () {}]) lock(Object.getPrototypeOf(make));
   for (const it of [[], new Map(), new Set(), ""]) lock(Object.getPrototypeOf(it[Symbol.iterator]()));
   lock(Object.getPrototypeOf(/a/g[Symbol.matchAll]("")));
+  const action = name => {
+    const a = native.action(String(name));
+    if (a === undefined) throw new Error("there is no action " + name + " (see input.json)");
+    return a;
+  };
+  const pair = name => { const a = action(name); return [a[0], a[1]] };
+  const input = Object.freeze({
+    get move() { return pair("move") },
+    get look() { return pair("look") },
+    axis: pair,
+    held: name => action(name)[2],
+    pressed: name => { const a = action(name); return a[2] && !a[3] },
+    released: name => { const a = action(name); return !a[2] && a[3] },
+  });
+
   const plain = v => v !== null && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype;
   const copy = v => Array.isArray(v) ? v.map(copy)
     : plain(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, copy(x)]))
@@ -176,6 +191,7 @@ constexpr std::string_view kPrelude = R"js(
       const state = keep(copy(definition.state ?? {}), before ?? {});
       Object.defineProperties(self, {
         entity: { value: entity(n), enumerable: true },
+        input: { value: input },
         params: { value: Object.freeze(params), enumerable: true },
       });
       self.state = state;
@@ -583,6 +599,16 @@ struct Runtime::Impl {
             for (const auto& [key, x] : *o) n += size_of(x);
         return n;
     }
+    static JSValue native_action(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        const auto a = of(c).host.action(text_of(c, argv[0]));
+        if (!a) return JS_UNDEFINED;
+        JSValue out = JS_NewArray(c);
+        JS_SetPropertyUint32(c, out, 0, JS_NewFloat64(c, static_cast<double>(a->x)));
+        JS_SetPropertyUint32(c, out, 1, JS_NewFloat64(c, static_cast<double>(a->y)));
+        JS_SetPropertyUint32(c, out, 2, JS_NewBool(c, a->held));
+        JS_SetPropertyUint32(c, out, 3, JS_NewBool(c, a->was_held));
+        return out;
+    }
     static JSValue native_call(JSContext* c, JSValueConst, int, JSValueConst* argv) {
         const std::string command = text_of(c, argv[0]);
         of(c).work += 500;  // a command does far more than a loop turn
@@ -710,6 +736,7 @@ struct Runtime::Impl {
         add("id", &guarded<&native_id>, 1);
         add("time", &native_time, 0);
         add("seed", &native_seed, 0);
+        add("action", &guarded<&native_action>, 1);
         Json components = Json::make_array();
         for (const scene::ComponentSchema& c : scene::component_schemas()) {
             Json fields = Json::make_array();

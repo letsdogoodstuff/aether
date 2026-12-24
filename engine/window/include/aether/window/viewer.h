@@ -8,6 +8,8 @@
 #include "aether/render/live_scene.h"
 #include "aether/window/control.h"
 
+namespace aether::input { class Devices; }
+
 namespace aether::window {
 
 struct ViewerDesc {
@@ -23,6 +25,9 @@ struct ViewerDesc {
     // Asked for with M or the upper button of a gamepad. Runs on the window's thread and must not wait. Whoever owns the
     // scene's settings is to change them, so that everybody sees the same; empty: neither does anything.
     std::function<void(render::Mode)> choose_mode{};
+    // Where the game's input goes while it is played (input->active()): keys and gamepads do; a click in the window
+    // captures the mouse, which then turns, and Escape frees it. Meanwhile there is no flying. Empty: never.
+    std::shared_ptr<input::Devices> input{};
     std::chrono::system_clock::time_point start_time = std::chrono::system_clock::now();  // for Status::first_picture
 };
 

@@ -17,8 +17,16 @@
 
 namespace aether::script {
 
+// An input action as a script sees it in one tick.
+struct Action {
+    float x = 0, y = 0;  // of a direction or a turn
+    bool held = false, was_held = false;  // in this tick and the one before
+};
+
 class Host {
 public:
+    // Empty if there is no action of that name.
+    virtual std::optional<Action> action(std::string_view name) = 0;
     // The command layer, as tools have it.
     virtual Result<Json> call(std::string_view command, const Json& args) = 0;
     // An entity ID or /path.

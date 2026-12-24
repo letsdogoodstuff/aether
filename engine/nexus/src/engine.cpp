@@ -852,6 +852,8 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
 }
 
 Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>(std::move(options))) {
+    impl_->devices = std::make_shared<input::Devices>();
+    add_input(*impl_);
     add_scripts(*impl_);
     add_animation(*impl_);
     add_physics(*impl_);
@@ -956,6 +958,8 @@ Result<void> Engine::claim_project(const std::filesystem::path& socket) {
     return {};
 }
 void Engine::shutdown() { impl_->shutdown(); }
+std::shared_ptr<input::Devices> Engine::input_devices() { return impl_->devices; }
+
 void Engine::add_system(std::unique_ptr<SimSystem> system) { impl_->systems.push_back(std::move(system)); }
 void Engine::bind_thread() { impl_->owner = std::this_thread::get_id(); }
 Logger& Engine::log() { return impl_->logger; }

@@ -566,6 +566,21 @@ interface Commands {
   "animator.play": { args: { entity: string; clip: string; blend?: number; loop?: boolean; speed?: number; time?: number; }; result: { clip: string; } };
 }
 
+// The actions of input.json.
+type ActionName = "attack" | "interact" | "jump" | "look" | "move" | "run";
+type AxisName = "look" | "move";
+interface Input {
+  /** [x right, y forward], no longer than 1. */
+  readonly move: [number, number];
+  /** [right, up]: how far to turn in this tick, in degrees. */
+  readonly look: [number, number];
+  axis(name: AxisName): [number, number];
+  held(name: ActionName): boolean;
+  /** True in the one tick in which it went down. */
+  pressed(name: ActionName): boolean;
+  released(name: ActionName): boolean;
+}
+
 /** An entity of the running scene. Reading and writing a component's field through it acts on the scene at once. */
 declare class Entity {
   private constructor();
@@ -598,6 +613,8 @@ type ParamValue<T> = T extends EntityRef ? Entity : T extends Range ? number : T
 interface ScriptSelf<P, S> {
   /** The entity the script is on. */
   readonly entity: Entity;
+  /** What the player does in this tick. */
+  readonly input: Input;
   readonly params: { readonly [K in keyof P]: ParamValue<P[K]> };
   state: S;
 }

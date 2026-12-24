@@ -18,6 +18,7 @@
 #include "aether/nexus/sim.h"
 #include "aether/scene/world.h"
 
+namespace aether::input { class Devices; }
 namespace aether::render { class LiveScene; }
 namespace aether::window { class Control; }
 
@@ -76,6 +77,8 @@ public:
     // The scene for a window: the running world, or else the authored one. advance() keeps it current while it is
     // watched. Exists only in builds with the renderer (AETHER_RENDER).
     std::shared_ptr<render::LiveScene> live_scene();
+    // Where a window reports keyboard, mouse and gamepad; active() while a run is playing.
+    std::shared_ptr<input::Devices> input_devices();
     // What the window.* commands act on. Must live until no more commands run; null: there is no window. Exists only in
     // builds with a window (AETHER_WINDOW).
     void set_window(window::Control* window);

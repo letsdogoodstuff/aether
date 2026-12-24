@@ -11,6 +11,7 @@
 #include "aether/scene/schema.h"
 #include "aether/script/runtime.h"
 #include "aether/script/toolchain.h"
+#include "input_system.h"
 #include "internal.h"
 
 namespace aether::nexus {
@@ -97,7 +98,7 @@ std::string shape_type(const Shape& s, bool given = false) {
     return "any";
 }
 
-std::string make_types() {
+std::string make_types(const input::Map& map) {
     std::string out =
         "// Generated from the engine's schemas by script.types. Do not edit.\n\n"
         "type Vec3 = [number, number, number];\n"
@@ -150,7 +151,24 @@ std::string make_types() {
                 if (result[at - 1] != '?') result.insert(at++, "?");
         out += std::format("  {}: {{ args: {}; result: {} }};\n", literal(spec->name), args, result);
     }
-    out += R"ts(}
+    out += "}\n\n// The actions of input.json.\n";
+    std::string all, axes;
+    for (const auto& [name, action] : map.actions) {
+        all += (all.empty() ? "" : " | ") + literal(name);
+        if (action.kind != input::Kind::button) axes += (axes.empty() ? "" : " | ") + literal(name);
+    }
+    out += std::format("type ActionName = {};\ntype AxisName = {};\n", all, axes.empty() ? "never" : axes);
+    out += R"ts(interface Input {
+  /** [x right, y forward], no longer than 1. */
+  readonly move: [number, number];
+  /** [right, up]: how far to turn in this tick, in degrees. */
+  readonly look: [number, number];
+  axis(name: AxisName): [number, number];
+  held(name: ActionName): boolean;
+  /** True in the one tick in which it went down. */
+  pressed(name: ActionName): boolean;
+  released(name: ActionName): boolean;
+}
 
 /** An entity of the running scene. Reading and writing a component's field through it acts on the scene at once. */
 declare class Entity {
@@ -184,6 +202,8 @@ type ParamValue<T> = T extends EntityRef ? Entity : T extends Range ? number : T
 interface ScriptSelf<P, S> {
   /** The entity the script is on. */
   readonly entity: Entity;
+  /** What the player does in this tick. */
+  readonly input: Input;
   readonly params: { readonly [K in keyof P]: ParamValue<P[K]> };
   state: S;
 }
@@ -212,10 +232,7 @@ declare const console: { log(...values: unknown[]): void; warn(...values: unknow
     return out;
 }
 
-const std::string& types() {
-    static const std::string text = make_types();
-    return text;
-}
+std::string types(Engine::Impl& engine) { return make_types(engine.input->map()); }
 
 std::string place(const Diagnostic& d) { return d.line > 0 ? std::format("{}:{}:{}: {}", d.file, d.line, d.column, d.message) : std::format("{}: {}", d.file, d.message); }
 
@@ -348,7 +365,7 @@ private:
     std::future<Compiled> submit(const std::string& path) {
         auto result = std::make_shared<std::promise<Compiled>>();
         std::future<Compiled> out = result->get_future();
-        toolchain_.compile(engine_.options.project, path, types(), [result](Compiled c) { result->set_value(std::move(c)); });
+        toolchain_.compile(engine_.options.project, path, types(engine_), [result](Compiled c) { result->set_value(std::move(c)); });
         return out;
     }
 
@@ -459,6 +476,12 @@ private:
         if (!engine_.sim.world) return to_string(entity);
         return running().path(entity).value_or(to_string(entity));
     }
+    std::optional<script::Action> action(std::string_view name) override {
+        if (!engine_.input->map().actions.contains(name)) return std::nullopt;
+        const InputSystem::State s = engine_.input->action(name);
+        return script::Action{s.x, s.y, s.held, s.was_held};
+    }
+
     bool has(EntityId entity, scene::ComponentType type) override { return running().component(entity, type).has_value(); }
 
     std::optional<scene::FieldValue> read(EntityId entity, scene::ComponentType type, std::size_t field) override {
@@ -498,9 +521,9 @@ private:
 
 namespace {
 
-Result<Reply> script_types(Call&) {
+Result<Reply> script_types(Call& call) {
     Reply reply;
-    reply.result.set("text", types());
+    reply.result.set("text", types(call.engine));
     return reply;
 }
 
@@ -562,7 +585,7 @@ Result<Reply> script_check(Call& call) {
     }
 
     Reply reply;
-    reply.later = [gathered, names, system = engine.scripts, project = engine.options.project](std::function<void(Result<Reply>)> done) {
+    reply.later = [gathered, names, system = engine.scripts, project = engine.options.project, declarations = types(engine)](std::function<void(Result<Reply>)> done) {
         const auto finish = [gathered, names, done = std::move(done)] {
             Json errors = Json::make_array();
             Json files = Json::make_array();
@@ -592,7 +615,7 @@ Result<Reply> script_check(Call& call) {
         std::vector<std::string> paths;
         for (const auto& [file, uses] : gathered->uses) paths.push_back(file);
         for (const std::string& path : paths)
-            system->toolchain().compile(project, path, types(), [gathered, path, count, finish](Compiled c) {
+            system->toolchain().compile(project, path, declarations, [gathered, path, count, finish](Compiled c) {
                 bool all = false;
                 {
                     const std::lock_guard guard(gathered->mutex);
