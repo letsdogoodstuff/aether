@@ -40,4 +40,4 @@ aether_fetch_release(harfbuzz https://github.com/harfbuzz/harfbuzz/releases/down
 add_library(aether_harfbuzz STATIC ${harfbuzz_SOURCE_DIR}/src/harfbuzz.cc)
 target_include_directories(aether_harfbuzz SYSTEM PUBLIC ${harfbuzz_SOURCE_DIR}/src)
 target_compile_definitions(aether_harfbuzz PRIVATE HB_LEAN)
-target_compile_options(aether_harfbuzz PRIVATE -w -fno-exceptions -fno-rtti)
+target_compile_options(aether_harfbuzz PRIVATE -w $<IF:$<BOOL:${WIN32}>,/EHs-c-;/GR-,-fno-exceptions;-fno-rtti>)

@@ -1,4 +1,14 @@
-# The Metal backend. Another backend would be another source list behind the same headers.
+if(WIN32)  # Direct3D 12 behind the same headers; until its sources are there, the types alone, which is what the shader compiler needs
+  include(cmake/d3d12.cmake OPTIONAL RESULT_VARIABLE d3d12)
+  if(NOT d3d12)
+    add_library(aether_rhi STATIC src/types.cpp)
+    target_include_directories(aether_rhi PUBLIC include)
+    target_link_libraries(aether_rhi PUBLIC aether_core PRIVATE aether_warnings)
+  endif()
+  return()
+endif()
+
+# The Metal backend.
 add_library(aether_rhi STATIC
   src/types.cpp
   src/metal/commands.mm src/metal/device.mm src/metal/pipelines.mm src/metal/resources.mm

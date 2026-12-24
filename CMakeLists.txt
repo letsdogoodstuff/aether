@@ -7,8 +7,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# CLAUDE.md: at most 6 build jobs, whatever invokes Ninja.
-set_property(GLOBAL PROPERTY JOB_POOLS aether_jobs=6)
+# CLAUDE.md: at most 6 build jobs, whatever invokes Ninja. The machine that builds for Windows has 8 cores to itself.
+set(AETHER_JOBS 6 CACHE STRING "Compile and link jobs at a time")
+set_property(GLOBAL PROPERTY JOB_POOLS aether_jobs=${AETHER_JOBS})
 set(CMAKE_JOB_POOL_COMPILE aether_jobs)
 set(CMAKE_JOB_POOL_LINK aether_jobs)
 
@@ -25,11 +26,18 @@ if(AETHER_SANITIZE)
   add_link_options(-fsanitize=${AETHER_SANITIZE})
 endif()
 
+if(WIN32)
+  include(cmake/windows.cmake)
+endif()
+
 # Warnings are errors for our code only.
 add_library(aether_warnings INTERFACE)
 target_compile_options(aether_warnings INTERFACE
-  -Wall -Wextra -Wpedantic -Werror -Wshadow -Wconversion -Wsign-conversion -Wdouble-promotion
+  $<IF:$<BOOL:${WIN32}>,/W4,-Wall -Wextra> -Wpedantic -Werror -Wshadow -Wconversion -Wsign-conversion -Wdouble-promotion
   -Wold-style-cast -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough)
+if(WIN32)
+  aether_windows_program(aether_warnings)
+endif()
 
 include(cmake/dependencies.cmake)
 
@@ -44,9 +52,13 @@ add_subdirectory(engine/ui)
 add_subdirectory(engine/assets)
 add_subdirectory(engine/animation)
 add_subdirectory(engine/audio)
-if(APPLE)  # rhi has only a Metal backend
-  enable_language(OBJCXX)
-  set(CMAKE_OBJCXX_COMPILER_LAUNCHER ${CMAKE_CXX_COMPILER_LAUNCHER})
+# rhi has a Metal backend; the one for Direct3D 12 is being written.
+option(AETHER_GRAPHICS "Build what draws" ${APPLE})
+if(AETHER_GRAPHICS)
+  if(APPLE)
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_COMPILER_LAUNCHER ${CMAKE_CXX_COMPILER_LAUNCHER})
+  endif()
   add_subdirectory(engine/rhi)
   add_subdirectory(engine/shader)
   add_subdirectory(engine/radiance/rt_scene)
@@ -70,7 +82,7 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(tests)
-  if(APPLE)  # after tests, whose path tracer shader it uses
+  if(APPLE AND AETHER_GRAPHICS)  # after tests, whose path tracer shader it uses
     add_subdirectory(benchmarks/unreal EXCLUDE_FROM_ALL)
   endif()
 endif()
