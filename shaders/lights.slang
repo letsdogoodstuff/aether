@@ -17,7 +17,7 @@ public interface IVisibility
 // In stored values, 1 being the exposure's white: a light that adds less than this is asked with the probability
 // value / kAlwaysAsked, and counts divided by it (Russian roulette). So it adds 0 or kAlwaysAsked, under half of the
 // first step of an 8-bit sRGB display (1/3295): 16 such lights at once still deviate by less than a step.
-static const float kAlwaysAsked = 1.0 / 8192;
+static const float kAlwaysAsked = 1.0 / 12000;
 
 // For the roulette: its own start per pixel and light, and golden-ratio steps over frames, which are independent of
 // those of sample_2d. So the choice says nothing about the point on the light.

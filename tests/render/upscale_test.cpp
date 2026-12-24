@@ -127,7 +127,7 @@ TEST_CASE("a still view converges to the native picture at any scale, and says w
         const auto scene = s.extract();
         render::Settings settings{.mode = radiant ? render::Mode::radiance : render::Mode::fast, .ambient_occlusion = false};  // see below
         const auto camera = radiant ? look({0.4f, 1.6f, 5.6f}, {0, 1.1f, -0.5f}, 48) : look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45);
-        const float ev100 = radiant ? 6 : 14;
+        const float ev100 = radiant ? 6.54f : 14.54f;
         const auto native = draw(scene, camera, {Buffer::final}, [&](auto& q) {
             q.width = kWidth, q.height = kHeight, q.frames = 512, q.frames_before = 256, q.ev100 = ev100;
             q.settings = settings;

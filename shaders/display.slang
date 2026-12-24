@@ -64,13 +64,14 @@ void measure(uint3 id : SV_DispatchThreadID)
 // The look of film as ACES defines it for SDR screens: deep shadows, a long shoulder, and bright colours that fade to white.
 // Our own small curve, fitted to the Academy's published transform by tests/render/tone_reference.py, which also shows how
 // close it comes; blue keeps its hue, where ACES turns it violet. Channels are mixed into wider primaries, bent, and mixed
-// back. It shows everything one stop brighter than ACES does, as Unreal does by default: ACES is made for cinema exposure,
-// and alone puts middle grey at 0.10 of white. Here 0.18 comes out at 0.26 (140 of 255), and white paper in that light at 0.7.
+// back. It shows everything 1.54 stops brighter than ACES does, because ACES is made for cinema exposure and alone puts middle
+// grey at 0.10 of white. One stop is Unreal's default compensation; the rest, 1.45 times, was measured on grey cards that Unreal
+// showed (docs/research/default-look.md). Here 0.18 comes out at 0.39 (168 of 255), and white paper in that light at 0.8.
 float3 filmic(float3 c)
 {
     const float3x3 into = float3x3(0.6039, 0.3777, 0.0184, 0.0741, 0.8993, 0.0266, 0.0267, 0.1438, 0.8295);
     const float3x3 back = float3x3(1.5238, -0.5262, 0.0024, -0.0999, 1.1249, -0.0250, -0.0046, -0.1109, 1.1155);
-    const float a = 4.6507, b = 0.0654, d = 4.5555, e = 2.0889, stop = 2;
+    const float a = 4.6507, b = 0.0654, d = 4.5555, e = 2.0889, stop = 2.9;
     c = mul(into, min(c, 1e6) * stop);
     return mul(back, c * (a * c + b) / (c * (d * c + e) + 1));
 }

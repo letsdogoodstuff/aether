@@ -230,15 +230,16 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   - `kOfTheLight` 0.25: each pixel counts as if this share, in stops, of its surface's albedo were taken out. With 0, as in
     Unreal, a white and a black room look alike; with 0.5, as before, stage3 needs another shift than the village (0.04, and
     0.34 to 0.44 stops) to look as Unreal shows it. With 0.25 one shift does for both, and white rooms stay brighter than black ones.
-  - `kBrighter` 0.48 stops: fitted, not derived. It is what makes the exposure of four pictures from Unreal's own defaults ours
-    (the village by day and in the evening, two views of stage3), to within 0.11 stops for the same light.
+  - `kBrighter` -0.06 stops: fitted, not derived. It is what makes the exposure of four pictures from Unreal's own defaults ours
+    (the village by day and in the evening, two views of stage3), to within 0.11 stops for the same light. It was 0.48 until the tone curve
+    got its gain of 1.45, which is 0.54 stops: that moved from here to there, so automatic pictures stayed as they were.
   - The darkest 10 % and the brightest 5 % of the cells do not count, so that a doorway or a glint does not decide.
-  - `kEvening` 4.78: at and above the light of a dim room, about 145 lux, exposure follows fully. The value keeps the village at
+  - `kEvening` 5.32: at and above the light of a dim room, about 145 lux, exposure follows fully. The value keeps the village at
     night as dark as it was before the two numbers above changed.
   - `kFollowsNight` 0.7: below that it follows 70 % of the way, so that night looks darker than day. A choice, not a fit:
     Unreal's rule follows fully, which shows moonlight as bright as day.
-  - `kLampStops` 3: light sources only count where nothing else is lit, and then are shown 3 stops above middle grey, as lamps.
-  - `kDarkest` -6 and `kBrightest` 18 bound it before the 70 %: from a quarter of moonlight, below which it gets black, to twice the sun on snow.
+  - `kLampStops` 2.46: light sources only count where nothing else is lit, and then are shown 2.46 stops above middle grey, as lamps.
+  - `kDarkest` -5.46 and `kBrightest` 18.54 bound it before the 70 %: from a quarter of moonlight, below which it gets black, to twice the sun on snow.
   - It adapts at 4 stops per second towards more light and 2 towards less, because eyes also take longer to get used to the dark.
   - **Night only under a sky.** `Camera.night_darkness` says how much of `kFollowsNight` holds, 0 to 1. By default, -1, it is all of it in
     scenes with the sky of a sun and none in those without: a dungeon, a cellar, a product on black. There exposure follows lamps
@@ -250,9 +251,10 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   Known limit: a plain surface is shown within half a stop of how the meter before 2026-12-23 or Unreal's would show it, except
   black ground in daylight (albedo 0.04 to 0.06). That lies between the two, about 0.7 stops from the nearer one, because they
   are 1.76 stops apart there.
-- **Tone curve** `filmic`: our own fit of the Academy's ACES 1.3 SDR transform, except that blue keeps its hue, and one stop
-  brighter, as Unreal is by default. The stop is part of the curve, so `exposure_compensation` stays 0 and EV100 keeps its
-  photographic meaning. At the EV100 of its light, a grey card (0.18) is shown as 141 of 255; automatic exposure shows it as about 167.
+- **Tone curve** `filmic`: our own fit of the Academy's ACES 1.3 SDR transform, except that blue keeps its hue, and 1.54 stops
+  brighter: one stop is Unreal's default compensation, and 1.45 times is what grey cards in Unreal were shown brighter still (docs/research/default-look.md).
+  Both are part of the curve, so `exposure_compensation` stays 0, and a number for the exposure shows what it shows in Unreal.
+  At the EV100 of its light, a grey card (0.18) is shown as 168 of 255; automatic exposure shows it as about 165.
   `tests/render/tone_reference.py` computes the reference and the fit; `engine/render/src/image.cpp` holds a copy for the CPU.
 - **Bloom** (`bloom`, 0.05; 0 is off) spreads that share of all light around where it comes from, over seven octaves of
   distance at 1080p. There is no threshold and no clamp on bright pixels: the filters pass on the light they get, so the picture

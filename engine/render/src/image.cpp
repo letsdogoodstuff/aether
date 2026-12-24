@@ -49,7 +49,7 @@ std::uint8_t to_byte(float v) { return static_cast<std::uint8_t>(std::lround(std
 
 // The same curve as shaders/display.slang; tests/render/tone_test.cpp compares them.
 Vec3 filmic(Vec3 c) {
-    constexpr float kA = 4.6507f, kB = 0.0654f, kD = 4.5555f, kE = 2.0889f, kStop = 2, kMost = 1e6f;
+    constexpr float kA = 4.6507f, kB = 0.0654f, kD = 4.5555f, kE = 2.0889f, kStop = 2.9f, kMost = 1e6f;
     c = Vec3{std::min(c.x, kMost), std::min(c.y, kMost), std::min(c.z, kMost)} * kStop;
     c = {dot({0.6039f, 0.3777f, 0.0184f}, c), dot({0.0741f, 0.8993f, 0.0266f}, c), dot({0.0267f, 0.1438f, 0.8295f}, c)};
     const auto curve = [](float v) { return v * (kA * v + kB) / (v * (kD * v + kE) + 1); };

@@ -151,7 +151,7 @@ def codes(c):
 
 # ---- ours
 
-STOP = 2.0  # our curve shows the light one stop brighter than ACES does; see display.slang
+STOP = 2.9  # our curve shows the light 1.54 stops brighter than ACES does; see display.slang
 
 
 def shader_constants():

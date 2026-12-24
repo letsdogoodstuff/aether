@@ -27,7 +27,7 @@ float3 filmic(float3 c)
 {
     const float3x3 into = float3x3(0.6039, 0.3777, 0.0184, 0.0741, 0.8993, 0.0266, 0.0267, 0.1438, 0.8295);
     const float3x3 back = float3x3(1.5238, -0.5262, 0.0024, -0.0999, 1.1249, -0.0250, -0.0046, -0.1109, 1.1155);
-    const float a = 4.6507, b = 0.0654, d = 4.5555, e = 2.0889, stop = 2;
+    const float a = 4.6507, b = 0.0654, d = 4.5555, e = 2.0889, stop = 2.9;
     c = mul(into, min(c, 1e6) * stop);
     return mul(back, c * (a * c + b) / (c * (d * c + e) + 1));
 }

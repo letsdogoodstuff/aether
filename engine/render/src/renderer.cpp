@@ -66,7 +66,7 @@ constexpr std::uint32_t kWarms = 16;  // pictures that MetalFX gathers unseen if
 // What metering chooses from the light it finds; docs/architecture/overview.md has the reason for each number. A grey card in
 // that light is shown kBrighter stops above middle grey. Below kEvening, a dim room of about 145 lux, exposure follows only in
 // part, so that night looks darker than day: a lamplit street by a stop, moonlight by three, and starlight is black.
-constexpr float kDarkest = -6, kBrightest = 18, kBrighter = 0.48f, kEvening = 4.78f, kFollowsNight = 0.7f, kLampStops = 3;
+constexpr float kDarkest = -5.464f, kBrightest = 18.536f, kBrighter = -0.056f, kEvening = 5.316f, kFollowsNight = 0.7f, kLampStops = 2.464f;
 constexpr std::uint32_t kAttributeFloats = 9;
 
 // Returns the error of a failed Result, or names its value.

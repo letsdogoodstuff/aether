@@ -262,6 +262,19 @@ output in both]. Stops against Unreal, from the pictures as the screen shows the
   than the tone curve makes them, 0.00 of the stops between; 0.8 would take back 0.20 [M]. Ours takes back 0.2. So whatever compares finished pictures
   is touched: the tables of this section, the sky and the clouds in clouds.md, the vault, and the four pictures below. Light in nits is not.
   A project made by the editor itself is still to be rendered.
+- **The curve lacked a gain of 1.45** [M]. Five even grey cards in Unreal 5.8.4 at a fixed exposure, bloom and local exposure off, 320 x 180; "exposed" is
+  the light before the curve and before Unreal's default compensation of one stop, ours before the change:
+
+  | exposed | 0.01 | 0.045 | 0.18 | 0.72 | 2.88 |
+  |---|---|---|---|---|---|
+  | Unreal shows, linear | 0.0054 | 0.0647 | 0.4015 | 0.8036 | 0.9712 |
+  | ours showed | 0.0030 | 0.0356 | 0.2674 | 0.7238 | 0.9422 |
+  | light that ours needs for the same | x 1.44 | x 1.45 | x 1.50 | x 1.41 | x 1.59 |
+  | ours with 1.45 | 0.0055 | 0.0650 | 0.3906 | 0.8093 | 0.9665 |
+
+  The number is our own measurement; Epic's public pages on exposure and on the tone mapper give no such gain [AE], [TM]. Pictures with automatic
+  exposure hid it: `kBrighter` had been fitted to Unreal's pictures by day and held it already. It moved from there into the curve, so that a
+  fixed exposure means the same in both engines. The five cards are to be repeated in a project made by the editor.
 - **Unreal's rule** as documented (mean of the picture in stops, without the darkest and brightest 10 %) explains the exposure it chose in
   four pictures if grey comes out 0.61 to 0.73 stops above ours. Taking out a quarter of the albedo and 0.48 stops fits the same four to 0.11.
 - **Where it was not fitted**: a very dark, a white and a black room, snow in the sun, a view with much sky and one with none, the
