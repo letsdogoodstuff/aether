@@ -158,6 +158,48 @@ TEST_CASE("normal maps turn the normal, also on mirrored and unscaled-tangent me
     CHECK(n.z == doctest::Approx(0.8).epsilon(0.02));
 }
 
+// "bare:box" is asset:box without its tangents. Everything else comes from the project.
+class Bare final : public render::MeshSource {
+public:
+    explicit Bare(render::MeshSource& project) : project_(project) {}
+    std::shared_ptr<const render::Mesh> find_mesh(std::string_view name) override {
+        if (name != "bare:box") return project_.find_mesh(name);
+        if (!box_) {
+            render::MeshData data = render::builtin_mesh("asset:box")->data();
+            data.tangents.clear();
+            box_ = ok(render::Mesh::create("bare:box", std::move(data)));
+        }
+        return box_;
+    }
+    render::SurfaceTexture find_texture(std::string_view name) override { return project_.find_texture(name); }
+    std::shared_ptr<const assets::Model> find_model(std::uint64_t model) override { return project_.find_model(model); }
+
+private:
+    render::MeshSource& project_;
+    std::shared_ptr<const render::Mesh> box_;
+};
+
+TEST_CASE("a normal map looks the same on a mesh that comes without tangents, also stretched and mirrored") {
+    Project p;
+    Bare source(p.source);
+    p.s.extractor = render::Extractor(&source);
+    p.file("aslant.png", plain(204, 166, 222));  // (0.6, 0.3, 0.74): to the right and a little up
+    for (const std::string scale : {"[1.2,1.2,1.2]", "[2.2,0.7,1.2]", "[-1.2,1.6,0.8]"}) {
+        std::array<std::vector<float>, 2> seen;
+        for (std::size_t i = 0; i < 2; ++i) {
+            const EntityId id = p.s.add({{"MeshRenderer", std::format(R"({{"mesh":"{}:box"}})", i == 0 ? "asset" : "bare")},
+                                         {"Transform", std::format(R"({{"rotation":{{"deg":[25,35,10]}},"scale":{}}})", scale)}, {"Material", R"({"normal_texture":"aslant.png"})"}});
+            seen[i] = draw(p.s.extract(), kFront, {Buffer::normal}).images[0].values;
+            p.s.patch(id, "MeshRenderer", R"({"visible":false})");
+        }
+        REQUIRE(seen[0].size() == seen[1].size());
+        float most = 0;
+        for (std::size_t i = 0; i < seen[0].size(); ++i) most = std::max(most, std::fabs(seen[0][i] - seen[1][i]));
+        MESSAGE("scale ", scale, ": normals differ by at most ", most);
+        CHECK(most < 0.02f);
+    }
+}
+
 TEST_CASE("light passes through the holes of a masked texture, with maps, rays and global illumination") {
     Project p;
     Gltf g;

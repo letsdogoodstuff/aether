@@ -7,6 +7,9 @@
 // rare bright rays, up to 20% in glossy_room. Lasting changes are noticed there by a second, short average. A mirror has few such
 // rays, and what moved may have left the pixel: the wall behind it stands still, and only the pull removes the old image. So mirrors
 // are pulled as long as something in the scene changed lately.
+//
+// Rays of neighbours, each weighed by the lobe here over the density it was sent with there and divided by the sum of the weights, are from
+// T. Stachowiak, "Stochastic Screen-Space Reflections" (SIGGRAPH 2015), as is a history that follows the image.
 import gi_math;
 import gi_lookup;
 import refl;
@@ -67,7 +70,9 @@ void add_ray(inout Sum sum, Pixel p, uint2 at, bool own)
     float turned = 1;
     if (!own)
     {
-        // The density was per solid angle as seen from there.
+        // The density was per solid angle as seen from there. By how much that differs here is bounded: where a hit lies close to one of the two,
+        // a single ray would count for all others. The factor of 4 either way is a choice; none, 2 and 16 measure alike. The cosine at the hit,
+        // which hardly differs between neighbours, is left out.
         to = position + to * v.w - p.position;
         float away2 = max(dot(to, to), 1e-12);
         to *= rsqrt(away2);
@@ -75,7 +80,10 @@ void add_ray(inout Sum sum, Pixel p, uint2 at, bool own)
     }
     float w = lobe(p, to) / density * turned;
     bool aimed = (tag & kRayAimed) != 0, glows = (tag & kRayGlows) != 0;
-    if (!own) w = (glows ? w : min(w, 4)) * alike;  // limits the noise of rays that suit this lobe badly
+    // The limit keeps down the noise of rays that suit this lobe badly. Up to 0.6 of the rays are aimed at emissive surfaces (refl_trace.slang),
+    // so the others rightly count up to 1 / (1 - 0.6) = 2.5 times; a limit below that loses light. 4 leaves room for lobes that differ a little.
+    // It hardly matters: from 1.5 to no limit at all, glossy_room is 7.2 to 7.3 % off the path tracer in blocks, with the same grain.
+    if (!own) w = (glows ? w : min(w, 4)) * alike;
     if (w > 0)
     {
         sum.nearness += w / max(v.w, 0.01);
@@ -135,7 +143,8 @@ Now glossy_now(uint2 pixel, Pixel p)
     add_ray(rays, p, nearest, all(nearest == pixel));
     if (interval > 1)
     {
-        // In quads. From farther away than the lobe blurs, rays suit it so badly that the limit in add_ray takes their light.
+        // In quads, on a spiral by the golden angle. From farther away than the lobe blurs, rays suit it so badly that the limit in add_ray takes
+        // their light. The limits are a choice: half of all of them gives 7.1 % in blocks in glossy_room and double 7.4 %, against 7.2 %.
         float away = (refl.traced_ray[nearest].y & 0xFFFF) != 0 ? abs(refl.traced[nearest].w) : kFar;
         float radius = min(lerp(1.5, 7, saturate((p.roughness - kSharp) / 0.25)), 0.3 * lobe_blur(refl, p, away));
         float turn = 2 * kPi * gradient_noise(pixel, refl.frame);

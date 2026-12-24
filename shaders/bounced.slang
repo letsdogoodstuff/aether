@@ -39,7 +39,7 @@ void put(uint2 pixel, constexpr bool traced)
     float3 reflected;
     if (traced)
     {
-        // Cavities of the material that no ray sees hide a part of the lobe, as in ambient.slang.
+        // Cavities of the material that no ray sees hide a part of the lobe, as in ambient.slang (Lagarde and de Rousiers 2014, listing 26).
         reflected = params.reflected.Load(int3(pixel, 0)).rgb * saturate(pow(s.n_dot_v + rm.z, exp2(-16 * s.alpha - 1)) - 1 + rm.z);
     }
     else

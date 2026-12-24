@@ -1,5 +1,10 @@
 // The surface model: GGX with height-correlated Smith masking for reflection, compensated for multiple scattering,
 // over a Lambert base that receives what reflection leaves. White surfaces return all light.
+//
+// Lobe, masking and the compensation 1 + f0 (1/r - 1) are written after the documentation of Filament (https://google.github.io/filament/
+// Filament.md.html, "Specular BRDF" and "Energy loss in specular reflectance"), which names E. Heitz (JCGT 2014) for the masking. The split of
+// the table is that of B. Karis, see brdf_table.slang. Visible normals are drawn as in J. Dupuy and A. Benyoub, "Sampling Visible GGX Normals
+// with Spherical Caps" (HPG 2023, https://arxiv.org/abs/2306.05044).
 module brdf;
 import common;
 
@@ -81,8 +86,12 @@ public float3 fresnel(float3 f0, float v_dot_h)
     return f0 + (1 - f0) * (x2 * x2 * x);
 }
 
-// Reflection for one light direction, without the cosine. `widen` is added to alpha squared for lights with an extent;
-// the lobe stays normalised, so the energy does not change. `turns`: see Surface.
+// Reflection for one light direction, without the cosine. `turns`: see Surface. `widen` is added to alpha squared for lights with an extent;
+// the lobe stays normalised, so the energy does not change. Widening the lobe by the light is the "specular D modification" in B. Karis, "Real
+// Shading in Unreal Engine 4" (SIGGRAPH 2013 course notes, equation 10), which adds radius / (2 distance) to alpha. Here the squares are added:
+// for a disk of angular radius r, alpha^2 + r^2 / 4 is exactly the peak of the mean over it where one looks from straight above.
+// Known limit: from the side the disk is wider among the half vectors across the plane of view and light, so the highlight of a lamp that is large
+// beside the lobe is too narrow and too bright, 1.4 to 1.9 times at 60 degrees and 2 to 4 times at 75.
 public float3 specular(Surface s, float3 l, float widen = 0, float turns = 0)
 {
     float n_dot_l = dot(s.normal, l);

@@ -346,6 +346,22 @@ commit or release file, checked by SHA-256). Licenses as audited above.
 | HarfBuzz | 15.2.0 | release archive | "Old MIT" (`docs/licenses/harfbuzz.txt`) | shapes text in `ui`; the one-file build with `HB_LEAN`; no subsetter, ICU, GLib or graphics back ends |
 | Noto Sans | 2.015, Regular, unhinted | release archive, one file kept in `engine/ui/fonts` | SIL OFL 1.1 (`engine/ui/fonts/OFL.txt`) | the engine's own font, part of the binary |
 
+## Code taken over
+
+Small pieces of published code that are written into our own files. Formulas from papers are not listed; the file that uses one names it.
+Each licence was read at its source on 2026-12-24. The notices that have to go with a product are in `docs/licenses/small-code.txt`.
+
+| Code | Author, source | License | Where |
+|---|---|---|---|
+| PCG, the 32-bit output permutation RXS-M-XS with its multiplier and increment | Melissa O'Neill, [pcg-c](https://github.com/imneme/pcg-c), `include/pcg_variants.h` | MIT or Apache-2.0; we take MIT | `hash` in `shaders/common.slang`, `shaders/radiance/realtime/gi_math.slang`, `shaders/radiance/rt_scene/rt_scene.slang` |
+| pcg4d, four random numbers from four | Mark Jarzynski and Marc Olano (JCGT 9(3), 2020), [PCG3D](https://github.com/markjarzynski/PCG3D), `pcg4d.hlsl` | MIT | `Random` in `shaders/radiance/reference/path_trace.slang` |
+| Owen scrambling by a hash. The form is that of Laine and Karras (2011), the constants are Vegdahl's | Nathan Vegdahl, [sobol_burley](https://github.com/cessen/sobol_burley), `src/parts.rs`. His article on it is under CC BY-SA, so the library is the source | MIT or Apache-2.0; we take MIT | `owen_scramble` in `shaders/radiance/realtime/gi_math.slang`, `scramble` in `shaders/radiance/reflections/refl.slang` |
+| Three 32-bit primes of xxHash, as constants only | Yann Collet, [xxHash](https://github.com/Cyan4973/xxHash) | BSD-2-Clause | `shaders/tiles.slang`, `shaders/water.slang` |
+| A multiplier and two shifts from hash-prospector | Christopher Wellons, [hash-prospector](https://github.com/skeeto/hash-prospector) | public domain (Unlicense) | `corner` in `shaders/water.slang` |
+| splitmix64 | Sebastiano Vigna, [splitmix64.c](https://prng.di.unimi.it/splitmix64.c) | public domain (dedication in the file) | `engine/core/src/id.cpp`, `engine/render/src/specks.cpp`, `engine/nexus/src/commands_scene.cpp` |
+| Tables of sunlight and of ozone's absorption, 360 to 830 nm | Eric Bruneton, [precomputed_atmospheric_scattering](https://github.com/ebruneton/precomputed_atmospheric_scattering) (2017) | BSD-3-Clause | development only: `tests/render/sky_reference.py` |
+| Fit of the ACES curve, one line | Krzysztof Narkowicz, [ACES Filmic Tone Mapping Curve](https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve/) (2016) | CC0 or MIT | development only: `tests/radiance/realtime/lab/lab.cpp`, `tests/radiance/reflections/compare.py`, `benchmarks/compare/metrics.py` |
+
 ## Tools of the Windows build
 
 On the machine that builds for Windows (x86-64). None of them is part of what a game ships with, except Microsoft's runtime

@@ -1,5 +1,8 @@
 // Anti-aliasing and noise removal over time, for moving pictures: each frame adds one sample per pixel to what earlier
 // frames gathered, found again by the motion of the surface. Alpha counts the frames in it.
+// Its parts are known ones: samples weighed by their brightness from B. Karis, "High Quality Temporal Supersampling" (SIGGRAPH 2014), bounds
+// by the mean and the deviations of the neighbours from M. Salvi, "An Excursion in Temporal Supersampling" (GDC 2016), and a history read
+// by Catmull-Rom in five bilinear reads from J. Jimenez, "Filmic SMAA" (SIGGRAPH 2016). upscale.slang and clouds.slang share them.
 import common;
 
 struct Params
@@ -22,8 +25,12 @@ struct Params
 ParameterBlock<Params> params;
 
 static const float kLongest = 8, kLongestMirror = 4;  // frames that count while something moves; measured in live_test.cpp
+// Standard deviations that the history may be off. Salvi uses 1, and says that more is calmer and leaves more behind. So it is here: with 1, 1.25,
+// 1.5 and 2 a still view that starts to move changes by 2.2, 1.9, 1.8 and 1.7 of 255 (upscale_test.cpp), and in a fast turn the picture is off
+// by 2.90, 2.95, 2.99 and 3.04 (live_test.cpp). In between, 1.25 is a choice; 2 fails the first of the two.
+static const float kBounds = 1.25;
 
-// Compresses highlights, so that single bright samples do not flicker.
+// Compresses highlights, so that single bright samples do not flicker (Karis), and turns the colour to brightness and two differences (YCoCg).
 float3 pack(float3 c)
 {
     c /= 1 + luminance(c);
@@ -36,7 +43,8 @@ float3 unpack(float3 c)
     return rgb / max(1 - luminance(rgb), 1e-3);
 }
 
-// Catmull-Rom with five bilinear reads. It stays sharp when read again and again, unlike a bilinear one.
+// Catmull-Rom with five bilinear reads (Jimenez): the two middle ones of four share a read, and the corners, whose weights are small, are left
+// out. It stays sharp when read again and again, unlike a bilinear one.
 float3 sharp(float2 p)
 {
     float2 size = float2(params.frame.size), middle = floor(p - 0.5) + 0.5, f = p - middle;
@@ -90,7 +98,7 @@ void temporal(uint3 id : SV_DispatchThreadID)
         return;
     }
     float3 history = pack(sharp(from) * params.rescale);
-    float3 extent = sqrt(max(square - mean * mean, 0)) * 1.25 + 1e-5;
+    float3 extent = sqrt(max(square - mean * mean, 0)) * kBounds + 1e-5;
     float3 off = abs(history - mean) / extent;
     float outside = max(off.x, max(off.y, off.z));
     if (outside > 1) history = mean + (history - mean) / outside;

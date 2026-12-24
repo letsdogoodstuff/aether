@@ -57,7 +57,7 @@ void trace(uint3 id : SV_DispatchThreadID)
     params.target.Store(id.xy, cloud);
 }
 
-float4 history_at(float2 uv, float2 size)  // Catmull-Rom, as in temporal.slang
+float4 history_at(float2 uv, float2 size)  // Catmull-Rom in five reads (Jimenez 2016), as in temporal.slang
 {
     float2 p = uv * size, middle = floor(p - 0.5) + 0.5, f = p - middle;
     float2 w0 = f * (-0.5 + f * (1 - 0.5 * f)), w1 = 1 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);

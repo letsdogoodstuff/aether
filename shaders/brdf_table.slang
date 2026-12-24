@@ -1,4 +1,5 @@
-// Directional albedo of the reflection by cosine (x) and roughness (y), as scale and bias of f0.
+// Directional albedo of the reflection by cosine (x) and roughness (y), as scale and bias of f0. That split is B. Karis's, "Real Shading in
+// Unreal Engine 4" (SIGGRAPH 2013 course notes); the sum here is our own, over visible normals and the masking of brdf.slang.
 import common;
 import brdf;
 

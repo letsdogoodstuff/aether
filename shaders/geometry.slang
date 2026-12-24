@@ -104,15 +104,17 @@ float3 mapped_normal(Geometry g, Varyings i, Material m, float2 uv)
     float3 t = i.tangent.xyz, b = cross(i.normal, t) * i.tangent.w;
     if (dot(t, t) < 1e-6)
     {
-        // The mesh came without tangents: they follow from how uv changes across the surface.
+        // The mesh came without tangents. They are what MikkTSpace stores in others: t is where u grows on the surface, and b lies across it on
+        // the side where v shrinks, as v runs down in a texture. The steps to the next pixels are, with U and V for the change of the place
+        // with u and v, px = U du.x + V dv.x and py = U du.y + V dv.y. Solved for U and V:
         float3 px = ddx(i.world), py = ddy(i.world);
-        float2 ux = ddx(uv), uy = ddy(uv);
-        float3 across = cross(py, i.normal), up = cross(i.normal, px);
-        t = across * ux.x + up * uy.x;
-        b = -(across * ux.y + up * uy.y);  // v runs down
-        float scale = rsqrt(max(max(dot(t, t), dot(b, b)), 1e-30)) * (dot(across, px) < 0 ? -1 : 1);
-        t *= scale;
-        b *= scale;
+        float2 du = float2(ddx(uv.x), ddy(uv.x)), dv = float2(ddx(uv.y), ddy(uv.y));
+        float turned = du.x * dv.y - du.y * dv.x < 0 ? -1 : 1;  // the determinant; its size does not matter here
+        float3 u_grows = (px * dv.y - py * dv.x) * turned, v_grows = (py * du.x - px * du.y) * turned;
+        t = u_grows - i.normal * dot(i.normal, u_grows);
+        t *= rsqrt(max(dot(t, t), 1e-30));
+        b = cross(i.normal, t);
+        if (dot(b, v_grows) > 0) b = -b;
     }
     return t * v.x + b * v.y + i.normal * v.z;
 }

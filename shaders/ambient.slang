@@ -60,7 +60,8 @@ void ambient(uint3 id : SV_DispatchThreadID)
     if ((params.flags & 2) != 0) open = unpack_open(params.occlusion.Load(int3(pixel, 0))).open;
     if ((params.flags & 4) == 0) open = saturate(open);
     open *= rm.z;
-    // A reflection sees a narrower part of the surroundings than the hemisphere the occlusion was measured over.
+    // A reflection sees a narrower part of the surroundings than the hemisphere the occlusion was measured over. The formula is a fit for the eye,
+    // not derived from anything: S. Lagarde and C. de Rousiers, "Moving Frostbite to Physically Based Rendering" (SIGGRAPH 2014), listing 26.
     float open_reflection = saturate(pow(max(s.n_dot_v + open, 0), exp2(-16 * s.alpha - 1)) - 1 + open);
     if ((params.flags & 1) != 0)
     {

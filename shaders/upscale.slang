@@ -1,6 +1,7 @@
 // What temporal.slang does, for pictures drawn with fewer pixels than are shown: each drawn pixel is one sample, somewhere
 // between the pixels shown, and lands in those around it. Over some frames every pixel gets samples of its own.
-// The idea is that of B. Karis, "High Quality Temporal Supersampling" (SIGGRAPH 2014) and of AMD's FSR 2 (GDC 2022).
+// The idea is that of B. Karis, "High Quality Temporal Supersampling" (SIGGRAPH 2014) and of AMD's FSR 2 (GDC 2022). For pack, sharp and
+// the bounds of the history see temporal.slang, which names their sources.
 import common;
 
 struct Params
@@ -27,7 +28,10 @@ struct Params
 }
 ParameterBlock<Params> params;
 
-static const float kNarrow = 2.3, kBounds = 1.25;       // how fast a sample's weight falls with its distance; standard deviations that the history may be off
+// How fast a sample's weight falls with the square of its distance in pixels: the Gaussian closest to a Blackman-Harris window 3.3 pixels wide,
+// the filter that Karis (2014) names, over the plane. Our own fit, tests/render/window_fit.py; along a line it would be 2.22.
+static const float kNarrow = 2.24;
+static const float kBounds = 1.25;                      // standard deviations that the history may be off, as in temporal.slang
 static const float kLongest = 8, kLongestMirror = 4;    // samples that count while something moves, as in temporal.slang
 static const float kGuess = 0.05;                       // what a picture's neighbours count for in a still view, until a sample of its own arrives
 
