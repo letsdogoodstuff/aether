@@ -94,6 +94,14 @@ TEST_CASE("a texture's uses fit together and fit its usage flags") {
     });
 }
 
+TEST_CASE("memory of a depth target is not taken over") {
+    const auto heap = ok(device().create_heap({.size = ok(device().footprint(kColor)).size, .label = "shared"}));
+    const Texture t = ok(device().create_placed_texture(kColor, heap, 0));
+    CHECK(says(rejected([&](rhi::CommandList& c) { c.activate(t, Use::depth_target, Use::color_target); }), "the memory of a depth target"));
+    CHECK(says(rejected([&](rhi::CommandList& c) { c.activate(t, Use::depth_target | Use::compute_write, Use::color_target); }), "the memory of a depth target"));
+    run([&](rhi::CommandList& c) { c.activate(t, Use::color_target, Use::color_target); });
+}
+
 TEST_CASE("pipelines are checked before Metal ends the process") {
     const auto program = compile("raster.slang");
     const auto refused = [&](const rhi::GraphicsPipelineDesc& desc) { return errors(device().create_graphics_pipeline(program, desc)); };

@@ -336,8 +336,7 @@ std::unique_ptr<Recorder> DeviceState::make_recorder(QueueType queue) {
     };
     const D3D12_QUERY_HEAP_DESC queries{.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = kOwnTimestamps + kMaxPasses * 2, .NodeMask = 0};
     if (FAILED(device->CreateCommandAllocator(type, IID_PPV_ARGS(&recorder->allocator))) ||
-        FAILED(device->CreateCommandList1(0, type, D3D12_COMMAND_LIST_FLAG_NONE, IID_PPV_ARGS(&recorder->list))) ||
-        FAILED(heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, recorder->targets)) || FAILED(heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, recorder->depth)) ||
+        !make_list(*recorder) || FAILED(heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, recorder->targets)) || FAILED(heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, recorder->depth)) ||
         FAILED(heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, recorder->clears)) || FAILED(device->CreateQueryHeap(&queries, IID_PPV_ARGS(&recorder->timestamps))))
         return nullptr;
     auto ticks = make_buffer({.size = queries.Count * sizeof(std::uint64_t), .memory = MemoryType::readback, .category = MemoryCategory::staging, .label = "timestamps"});
@@ -345,6 +344,11 @@ std::unique_ptr<Recorder> DeviceState::make_recorder(QueueType queue) {
     recorder->ticks = std::move(*ticks);
     recorder->taken.resize(queries.Count);
     return recorder;
+}
+
+bool DeviceState::make_list(Recorder& recorder) const {
+    const D3D12_COMMAND_LIST_TYPE type = recorder.queue == QueueType::graphics ? D3D12_COMMAND_LIST_TYPE_DIRECT : D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    return SUCCEEDED(device->CreateCommandList1(0, type, D3D12_COMMAND_LIST_FLAG_NONE, IID_PPV_ARGS(&recorder.list)));
 }
 
 void DeviceState::reset(Recorder& recorder) {

@@ -19,10 +19,32 @@ bool meets(D3D12_BARRIER_SYNC sync, D3D12_BARRIER_SYNC group) {
     return (sync & group) != 0;
 }
 
-struct Scope {
-    D3D12_BARRIER_SYNC sync = D3D12_BARRIER_SYNC_NONE;
-    D3D12_BARRIER_ACCESS access = D3D12_BARRIER_ACCESS_COMMON;
-};
+void add(Scope& to, const Scope& more) {
+    to.sync |= more.sync;
+    to.access |= more.access;
+}
+
+// What a global barrier from or to everything names: a compute list takes no accesses of the graphics stages.
+D3D12_BARRIER_ACCESS all_writes(QueueType queue) {
+    constexpr D3D12_BARRIER_ACCESS compute = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS | D3D12_BARRIER_ACCESS_COPY_DEST | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE;
+    return queue == QueueType::compute ? compute : compute | D3D12_BARRIER_ACCESS_RENDER_TARGET;
+}
+D3D12_BARRIER_ACCESS all_reads(QueueType queue) {
+    constexpr D3D12_BARRIER_ACCESS compute = D3D12_BARRIER_ACCESS_CONSTANT_BUFFER | D3D12_BARRIER_ACCESS_SHADER_RESOURCE | D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT | D3D12_BARRIER_ACCESS_COPY_SOURCE | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ;
+    return queue == QueueType::compute ? compute : compute | D3D12_BARRIER_ACCESS_VERTEX_BUFFER | D3D12_BARRIER_ACCESS_INDEX_BUFFER;
+}
+
+// D3D12 refuses the whole list for a global barrier
+// - from COMMON, but to COMMON: see all_writes;
+// - with a stage that has none of its accesses beside it: so both are always added together;
+// - from a depth write, but to depth. What a texture for depth holds has a barrier of its own; here only the order counts;
+// - with an access of the graphics stages, in a compute list.
+// Measured on Agility SDK 1.621.0, driver 565.90, not documented. tests/rhi/barrier_rules_win32.cpp shows it.
+D3D12_GLOBAL_BARRIER global_barrier(const Scope& from, const Scope& to) {
+    D3D12_BARRIER_ACCESS before = from.access;
+    if ((before & D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE) != 0) before = (before & ~D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE) | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ;
+    return {.SyncBefore = from.sync, .SyncAfter = to.sync, .AccessBefore = before, .AccessAfter = to.access};
+}
 
 // Where and how a use reaches memory. For buffers and acceleration structures if there is no texture.
 Scope scope_of(Use use, const Texture* texture) {
@@ -113,6 +135,7 @@ D3D12_TEXTURE_COPY_LOCATION place_in(const Buffer& buffer, std::uint64_t offset,
 }  // namespace
 
 bool CommandState::open() {
+    if (!recorder->list && !device->make_list(*recorder)) return false;
     ID3D12GraphicsCommandList7* list = recorder->list.Get();
     if (FAILED(list->Reset(recorder->allocator.Get(), nullptr))) return false;
     if (!label.empty()) list->SetName(wide(label).c_str());
@@ -135,11 +158,17 @@ void CommandState::close() {
         if (end > first) list->ResolveQueryData(recorder->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(first), static_cast<UINT>(end - first), recorder->ticks->resource.Get(), first * sizeof(std::uint64_t));
         first = end + 1;
     }
-    if (const HRESULT r = list->Close(); FAILED(r)) error(ErrorCode::internal, "submit", std::format("D3D12 refuses the commands ({}); AETHER_D3D12_DEBUG=1 tells which", reason_of(r)));
+    if (const HRESULT r = shut(); FAILED(r)) error(ErrorCode::internal, "submit", std::format("D3D12 refuses the commands ({}); AETHER_D3D12_DEBUG=1 tells which", reason_of(r)));
+}
+
+HRESULT CommandState::shut() {
+    const HRESULT r = recorder->list->Close();
+    if (FAILED(r)) recorder->list.Reset();  // such a list can never be used again; its allocator can
+    return r;
 }
 
 void CommandState::abandon() {
-    if (!finished) recorder->list->Close();
+    if (!finished) shut();
 }
 
 // ---- barriers, timers
@@ -159,20 +188,19 @@ ID3D12GraphicsCommandList7* CommandState::draw() {
 
 void CommandState::worked(D3D12_BARRIER_SYNC stages) {
     for (std::size_t i = 0; i < owed.size(); ++i)
-        if (meets(stages, kStageGroups[i])) owed[i] = D3D12_BARRIER_SYNC_NONE;
+        if (meets(stages, kStageGroups[i])) owed[i] = {};
 }
 
 void CommandState::order(Use before, Use after) {
     const Scope from = scope_of(before, nullptr);
     Scope to = scope_of(after, nullptr);
-    // Fragments trace, too. D3D12 allows this access only with the stages of all shaders together.
-    if (any(before & Use::accel_write) && any(after & Use::fragment_read)) to.sync |= D3D12_BARRIER_SYNC_ALL_SHADING, to.access |= D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ;
+    // Fragments trace, too. D3D12 allows this access only with the stages of all shaders together, so it is asked for only where a
+    // build may lie before: also behind a barrier for others that read the structure, whose flush did not reach the fragments.
+    if ((before == Use::none || any(before & (Use::accel_write | Use::accel_read))) && any(after & Use::fragment_read)) add(to, {D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ});
     if (to.sync == D3D12_BARRIER_SYNC_NONE || (from.sync == D3D12_BARRIER_SYNC_NONE && before != Use::none)) return;
     if (before == Use::none) waits_for_all = true;
-    global.SyncBefore |= from.sync;
-    global.AccessBefore |= from.access;
-    global.SyncAfter |= to.sync;
-    global.AccessAfter |= to.access;
+    add(global_from, from);
+    add(global_to, to);
 }
 
 void CommandState::transition(const Texture& texture, Use before, Use after, std::uint32_t first_mip, std::uint32_t mip_count) {
@@ -190,37 +218,52 @@ void CommandState::transition(const Texture& texture, Use before, Use after, std
 // discarding does.
 void CommandState::take_over(const Texture& texture, Use previous, Use after) {
     flush_barriers();
-    const Scope from = scope_of(previous, nullptr), to = scope_of(after, &texture);
     if (after == Use::none) return;
-    global = {.SyncBefore = from.sync, .SyncAfter = to.sync, .AccessBefore = from.access, .AccessAfter = to.access};
-    waits_for_all = from.sync == D3D12_BARRIER_SYNC_NONE;
+    global_from = scope_of(previous, nullptr);
+    global_to = scope_of(after, &texture);
+    waits_for_all = global_from.sync == D3D12_BARRIER_SYNC_NONE;
+    const D3D12_BARRIER_SYNC reached = global_to.sync;
     flush_barriers();
     D3D12_TEXTURE_BARRIER b = layout_barrier(texture, Use::none, after, 0, texture.desc.mips);
-    b.SyncBefore = to.sync;
+    b.SyncBefore = reached;
     layouts.push_back(b);
     flush_barriers();
 }
 
 void CommandState::flush_barriers() {
-    std::array<D3D12_BARRIER_GROUP, 2> groups{};
-    UINT32 count = 0;
-    if (waits_for_all) global.SyncBefore = D3D12_BARRIER_SYNC_ALL, global.AccessBefore = D3D12_BARRIER_ACCESS_COMMON;
-    if (device->full_barriers && waits_for_all) global.SyncAfter = D3D12_BARRIER_SYNC_ALL, global.AccessAfter = D3D12_BARRIER_ACCESS_COMMON;
+    const Scope everything{D3D12_BARRIER_SYNC_ALL, all_writes(queue)};
+    if (waits_for_all) global_from = everything;
+    if (device->full_barriers && waits_for_all) global_to = {D3D12_BARRIER_SYNC_ALL, all_writes(queue) | all_reads(queue)};
     const auto before = owed;  // barriers of one call have no order among them
-    const auto pass_on = [&](D3D12_BARRIER_SYNC& from, D3D12_BARRIER_SYNC to) {
-        if (from == D3D12_BARRIER_SYNC_NONE) return;
+    Scope passed_from, passed_to;
+    const auto pass_on = [&](Scope from, const Scope& to) {
+        if (from.sync == D3D12_BARRIER_SYNC_NONE || to.sync == D3D12_BARRIER_SYNC_NONE) return;
+        Scope earlier;
+        if (from.sync != D3D12_BARRIER_SYNC_ALL)
+            for (std::size_t i = 0; i < owed.size(); ++i)
+                if (meets(from.sync, kStageGroups[i])) add(earlier, before[i]);
+        if ((earlier.sync & D3D12_BARRIER_SYNC_ALL) != 0) earlier = everything;  // the bit goes alone
+        if (earlier.sync != D3D12_BARRIER_SYNC_NONE) add(passed_from, earlier), add(passed_to, to);
+        // A texture whose contents are dropped has no access before.
+        if (from.access == D3D12_BARRIER_ACCESS_NO_ACCESS) from = from.sync == D3D12_BARRIER_SYNC_ALL ? everything : Scope{};
+        add(from, earlier);
+        if ((from.sync & D3D12_BARRIER_SYNC_ALL) != 0) from = everything;
         for (std::size_t i = 0; i < owed.size(); ++i)
-            if (meets(from, kStageGroups[i])) from |= before[i];
-        if ((from & D3D12_BARRIER_SYNC_ALL) != 0) from = D3D12_BARRIER_SYNC_ALL;
-        for (std::size_t i = 0; i < owed.size(); ++i)
-            if (meets(to, kStageGroups[i])) owed[i] |= from;
+            if (meets(to.sync, kStageGroups[i])) add(owed[i], from);
     };
-    pass_on(global.SyncBefore, global.SyncAfter);
-    for (D3D12_TEXTURE_BARRIER& b : layouts) pass_on(b.SyncBefore, b.SyncAfter);
-    if (global.SyncAfter != D3D12_BARRIER_SYNC_NONE) {
+    pass_on(global_from, global_to);
+    for (const D3D12_TEXTURE_BARRIER& b : layouts) pass_on({b.SyncBefore, b.AccessBefore}, {b.SyncAfter, b.AccessAfter});
+    if ((passed_from.sync & D3D12_BARRIER_SYNC_ALL) != 0) passed_from = everything;
+
+    std::array<D3D12_GLOBAL_BARRIER, 2> globals{};
+    std::array<D3D12_BARRIER_GROUP, 2> groups{};
+    UINT32 global_count = 0, count = 0;
+    if (global_to.sync != D3D12_BARRIER_SYNC_NONE) globals[global_count++] = global_barrier(global_from, global_to);
+    if (passed_to.sync != D3D12_BARRIER_SYNC_NONE) globals[global_count++] = global_barrier(passed_from, passed_to);
+    if (global_count > 0) {
         groups[count].Type = D3D12_BARRIER_TYPE_GLOBAL;
-        groups[count].NumBarriers = 1;
-        groups[count++].pGlobalBarriers = &global;
+        groups[count].NumBarriers = global_count;
+        groups[count++].pGlobalBarriers = globals.data();
     }
     if (!layouts.empty()) {
         groups[count].Type = D3D12_BARRIER_TYPE_TEXTURE;
@@ -228,7 +271,7 @@ void CommandState::flush_barriers() {
         groups[count++].pTextureBarriers = layouts.data();
     }
     if (count > 0) recorder->list->Barrier(count, groups.data());
-    global = {};
+    global_from = global_to = {};
     waits_for_all = false;
     layouts.clear();
 }

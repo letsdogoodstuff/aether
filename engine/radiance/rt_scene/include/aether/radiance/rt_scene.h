@@ -255,8 +255,10 @@ public:
     // changes nothing.
     Result<RtFrame> update(rhi::CommandList& commands, const RtSceneInput& input);
 
-    // For every pipeline that traces with rt_closest or rt_any. Stays valid for the life of the scene.
+    // For every pipeline that traces with rt_closest or rt_any. Stays valid for the life of the scene. Empty with D3D12.
     rhi::IntersectionDesc intersection() const;
+    // RtSceneView::table of such a pipeline; view() puts it in by itself.
+    Result<rhi::Descriptor> table(rhi::PipelineHandle pipeline) const;
     // For blocks of pipelines created with intersection(). Without a pipeline, only the rt_*_opaque functions may be used.
     Result<RtSceneView> view(rhi::PipelineHandle pipeline = {}) const;
 

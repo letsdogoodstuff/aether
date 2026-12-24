@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <bit>
+#include <cstdio>
 #include <cstdlib>
 #include <format>
 #include <limits>
@@ -253,6 +254,8 @@ void DeviceShared::collect_finished() {
             const std::vector<double> taken = self().read_times(*it, span);
             const double before = std::max(last_ends[queue], span.start * 1000);
             timings[queue].push_back({it->submission.value, std::max(0.0, span.end * 1000 - before), resolve(taken, *it->passes, span, last_ends[queue])});
+            if (list_times >= 0 && timings[queue].back().milliseconds >= list_times)
+                std::fprintf(stderr, "list '%s': %.2f ms\n", it->label.c_str(), timings[queue].back().milliseconds);
             if (timings[queue].size() > 64) timings[queue].pop_front();
             return_recorder(std::move(it->recorder), it->serial);
             live_serials.erase(it->serial);
@@ -434,6 +437,7 @@ Result<Device> Device::create(const DeviceDesc& desc) {
     auto state = std::make_shared<DeviceState>();
     const char* const full = std::getenv("AETHER_FULL_BARRIERS");
     state->full_barriers = full != nullptr && std::string_view(full) == "1";
+    if (const char* const least = std::getenv("AETHER_LIST_TIMES")) state->list_times = std::strtod(least, nullptr);
     if (auto ok = state->init(desc); !ok) return std::unexpected(std::move(ok.error()));
     if (state->full_barriers && desc.logger != nullptr) desc.logger->log(LogLevel::warn, "rhi", "AETHER_FULL_BARRIERS is on: every command waits for all before it");
     {
@@ -507,7 +511,7 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
     const Submission submission{commands.queue, value};
     {
         const std::lock_guard guard(state_->lifetime_mutex);
-        state_->pending.push_back({submission, commands.serial, std::move(commands.recorder), passes, std::move(commands.held)});
+        state_->pending.push_back({submission, commands.serial, std::move(commands.recorder), passes, std::move(commands.held), commands.label});
         commands.submitted = true;
     }
     lock.unlock();

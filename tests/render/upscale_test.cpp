@@ -331,7 +331,7 @@ TEST_CASE("the change between moving and resting shows no more than in the nativ
 }
 
 TEST_CASE("our own upscaler draws while the size changes, until there is a scaler for the last size") {
-    if (!has_metalfx()) return;
+    if (!has_metalfx()) return skip("MetalFX");
     Stage s;
     benchmark_outdoors(s);
     const auto scene = s.extract();
@@ -376,7 +376,7 @@ TEST_CASE("our own upscaler draws while the size changes, until there is a scale
 }
 
 TEST_CASE("where MetalFX does not work, our own upscaler draws every picture") {
-    if (!has_metalfx()) return;
+    if (!has_metalfx()) return skip("MetalFX");
     Stage s;
     benchmark_outdoors(s);
     const render::LiveRequest q{.scene = s.extract(), .camera = look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45), .ev100 = 14.0f, .settings = {.resolution_scale = 0.5f}};

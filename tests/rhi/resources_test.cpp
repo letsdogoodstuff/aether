@@ -277,12 +277,18 @@ TEST_CASE("what loading needed for uploads goes back, and what keeps coming is n
         }
         ok(d.wait(ok(d.submit(std::move(list)))));
     };
+    // What a list needs that uploads nothing: with D3D12 the buffer that its times come back in.
+    ok(d.wait(ok(d.submit(ok(d.begin_commands())))));
+    ok(d.wait_idle());
+    const rhi::MemoryUse empty = d.memory()[rhi::MemoryCategory::staging];
+    MESSAGE("staging memory of an empty list: ", empty.bytes, " bytes in ", empty.count, " buffers");
+    CHECK(empty.bytes <= 64 << 10);
     send(large, 3);  // loading
     ok(d.wait_idle());
     CHECK(staging() >= 12 << 20);
     for (int i = 0; i < 100; ++i) send(small, 1);  // frames
     ok(d.wait_idle());
-    CHECK(staging() <= 1 << 20);
+    CHECK(staging() <= empty.bytes + (1 << 20));
     // Streaming: one large upload every few frames keeps its block.
     send(large, 1);
     for (int i = 0; i < 10; ++i) send(small, 1);

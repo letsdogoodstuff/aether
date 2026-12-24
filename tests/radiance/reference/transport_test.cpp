@@ -44,7 +44,7 @@ TEST_CASE("sampling lights, surfaces or both gives the same image") {
     };
     // Direct light needs more surface samples: with 2048, one dark block that they seldom light has an error estimated from
     // the few that did, and alone brings chi2 to 7. The median is right at any count.
-    for (const auto [name, first, last] : {std::tuple{"direct", 1u, 1u}, {"first bounce", 2u, 2u}, {"full", 0u, kMaxBounces}}) {
+    for (const auto& [name, first, last] : {std::tuple{"direct", 1u, 1u}, {"first bounce", 2u, 2u}, {"full", 0u, kMaxBounces}}) {
         const ReferenceImage both = image(Sampling::combined, 1024, first, last), lights = image(Sampling::lights_only, 2048, first, last), surfaces = image(Sampling::surfaces_only, last == 1 ? 8192 : 2048, first, last);
         compare_images(std::string(name) + ": combined, lights only", both, lights);
         compare_images(std::string(name) + ": combined, surfaces only", both, surfaces);

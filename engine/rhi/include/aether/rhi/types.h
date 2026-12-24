@@ -171,7 +171,7 @@ enum class Use : std::uint32_t {
     accel_input = 1u << 7,  // geometry read by a bottom-level build
     accel_read = 1u << 8,   // traced in compute, or referenced by a top-level build
     present = 1u << 9,
-    compute_write = 1u << 16,  // includes reads and atomics
+    compute_write = 1u << 16,  // includes atomics, and reads: of textures only with one or four channels (a D3D12 rule)
     fragment_write = 1u << 17,
     color_target = 1u << 18,
     depth_target = 1u << 19,

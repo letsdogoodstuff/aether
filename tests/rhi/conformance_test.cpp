@@ -1,4 +1,5 @@
 // The language and binding cases of spikes/slang-rhi, now through engine/shader and engine/rhi.
+#include <algorithm>
 #include <cmath>
 
 #include "aether/core/math.h"
@@ -256,6 +257,61 @@ TEST_CASE("texture reads, writes and atomics") {
     for (const float v : read_texture_as<float>(accum, accum_desc, Use::compute_write)) CHECK(v == 42);
     CHECK(static_cast<float>(read_texture_as<_Float16>(color, color_desc, Use::compute_write)[27 * 4]) == 0.5f);
     CHECK(read_texture_as<std::uint32_t>(counter, counter_desc, Use::compute_write)[0] == 64);
+}
+
+TEST_CASE("what a format cannot hold is rounded") {
+    const auto usage = rhi::TextureUsage::storage | rhi::TextureUsage::attachment;
+    const rhi::TextureDesc halves{.format = rhi::Format::rgba16_float, .width = 64, .height = 1, .usage = usage, .label = "halves"};
+    const rhi::TextureDesc bytes{.format = rhi::Format::rgba8_unorm, .width = 64, .height = 1, .usage = usage, .label = "bytes"};
+    const Texture stored = texture(halves), drawn = texture(halves), stored_bytes = texture(bytes), drawn_bytes = texture(bytes);
+    const Buffer packed = readback(64 * 4);
+    struct { rhi::Descriptor halves, bytes, packed; } params{ok(device().storage_descriptor(stored)), ok(device().storage_descriptor(stored_bytes)), ok(device().buffer_descriptor(packed))};
+    const rhi::ShaderProgram program = compile("rounding.slang");
+    const Pipeline p = compute_pipeline(program, "computeMain");
+    const Pipeline draws = ok(device().create_graphics_pipeline(program, {.vertex = "cover", .fragment = "fragmentMain", .colors = {{halves.format}, {bytes.format}}, .cull = rhi::CullMode::none, .label = "rounding"}));
+    run([&](rhi::CommandList& c) {
+        for (const auto& [t, use] : {std::pair{stored.get(), Use::compute_write}, std::pair{stored_bytes.get(), Use::compute_write}, std::pair{drawn.get(), Use::color_target}, std::pair{drawn_bytes.get(), Use::color_target}}) c.barrier(t, Use::none, use);
+        c.bind_pipeline(p);
+        c.bind_block(0, params);
+        c.dispatch(1);
+        c.begin_rendering({.colors = {{.texture = drawn}, {.texture = drawn_bytes}}});
+        c.bind_pipeline(draws);
+        c.bind_block(0, params);  // which its program names, too
+        c.draw({.vertex_count = 3});
+        c.end_rendering();
+    });
+    // Of 64 values between two steps, how many go to the upper one, and that no lower one does after a higher one stayed.
+    const auto up = [](std::string_view what, const std::vector<std::uint32_t>& got, std::uint32_t below) {
+        const auto count = std::ranges::count(got, below + 1);
+        CHECK(count + std::ranges::count(got, below) == 64);
+        CHECK(std::ranges::is_sorted(got));
+        MESSAGE(std::string(what), ": ", count, " of 64 values between two steps go up");
+        return count;
+    };
+    const auto of_halves = [&](const Texture& t, Use use) {
+        std::vector<std::uint32_t> out;
+        const auto raw = read_texture_as<std::uint16_t>(t, halves, use);
+        for (std::size_t i = 0; i < 64; ++i) out.push_back(raw[i * 4]);
+        return out;
+    };
+    const auto of_bytes = [&](const Texture& t, Use use) {
+        std::vector<std::uint32_t> out;
+        const auto raw = read_texture_as<std::uint8_t>(t, bytes, use);
+        for (std::size_t i = 0; i < 64; ++i) out.push_back(raw[i * 4]);
+        return out;
+    };
+    const auto words = mapped<std::uint32_t>(packed);
+    // Half floats are cut off by D3D12 (the same, 3.2.2: "round-to-zero must be used"), so on average half a step is lost each time. The M4
+    // cuts off in textures, too, but its f32tof16 rounds to the nearest: 32 of 64. Metal promises neither. Whoever adds up what it has
+    // stored rounds by itself before it stores, see round_to_half in gi_math.slang.
+    for (const auto count : {up("rgba16_float, written by compute", of_halves(stored, Use::compute_write), 0x3C00), up("rgba16_float, drawn", of_halves(drawn, Use::color_target), 0x3C00),
+                             up("f32tof16", {words.begin(), words.end()}, 0x3C00)}) {
+        if (kD3D12) CHECK(count == 0);
+    }
+    // To the nearest. D3D12 lets a system be off by 0.1 of a step there: 7 of these 64
+    // (https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm, 3.2.3.6).
+    CHECK(std::abs(up("rgba8_unorm, written by compute", of_bytes(stored_bytes, Use::compute_write), 100) - 32) <= 7);
+    CHECK(std::abs(up("rgba8_unorm, drawn", of_bytes(drawn_bytes, Use::color_target), 100) - 32) <= 7);
 }
 
 TEST_CASE("vertex and fragment stages with a vertex buffer and a block") {

@@ -1,5 +1,7 @@
 #pragma once
 
+#pragma clang diagnostic ignored "-Wlanguage-extension-token"  // __uuidof, which IID_PPV_ARGS is made of
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -202,6 +204,7 @@ public:
     void ask_driver(MemoryReport& report) const;
 
     std::unique_ptr<Recorder> make_recorder(QueueType queue);  // null if D3D12 refuses
+    bool make_list(Recorder& recorder) const;                  // when it has none
     void reset(Recorder& recorder);                            // needs lifetime_mutex; the GPU is through with it
     std::vector<double> read_times(const Pending& pending, Feedback::Span& list);
     void execute(CommandState& commands, std::span<const Submission> waits, std::uint64_t value);  // needs submit_mutex
@@ -245,6 +248,12 @@ private:
     friend class rhi::Device;
 };
 
+// Where and how memory is reached.
+struct Scope {
+    D3D12_BARRIER_SYNC sync = D3D12_BARRIER_SYNC_NONE;
+    D3D12_BARRIER_ACCESS access = D3D12_BARRIER_ACCESS_COMMON;
+};
+
 class CommandState : public CommandShared {
 public:
     CommandState() = default;
@@ -255,6 +264,7 @@ public:
 
     // The shared part calls these after its checks.
     bool open();
+    HRESULT shut();  // the list of the recorder
     void close();
     void abandon();  // the list was dropped
     void expect_pass(std::uint32_t) {}
@@ -305,10 +315,11 @@ public:
 
     // A barrier passes on what its first stage was made to wait for, even if nothing ran there. D3D12 promises that only for a
     // barrier whose SyncBefore has all of the SyncAfter before it. So this keeps, for each of kStageGroups, what it waits for since
-    // its last command, and a barrier from there names that too. Nothing at first: a list begins when all before it is over.
-    std::array<D3D12_BARRIER_SYNC, 6> owed{};
+    // its last command, and with a barrier from there goes a global one from that. Nothing at first: a list begins when all before
+    // it is over.
+    std::array<Scope, 6> owed{};
     bool waits_for_all = false;  // the barrier to come is behind everything
-    D3D12_GLOBAL_BARRIER global{};
+    Scope global_from, global_to;
     std::vector<D3D12_TEXTURE_BARRIER> layouts;
     std::uint64_t vertices = 0;  // address
 };

@@ -338,6 +338,48 @@ TEST_CASE("alpha-tested traces agree with a RayQuery candidate loop") {
     CHECK(different == 0);
 }
 
+// Whoever multiplies what each surface lets through counts one that is told twice as two.
+TEST_CASE("a ray is told of each triangle once") {
+    constexpr std::uint32_t kRays = 4096;
+    const rhi::ShaderProgram program = compile("candidates.slang");
+    const Pipeline p = compute_pipeline(program, "computeMain");
+    const Buffer rays = upload(random_rays(kRays), "rays");
+    // Large ones across each other, small ones, and long thin ones, which a builder may put into several boxes.
+    for (const auto& [name, count, size] : {std::tuple{"large", 500u, 1.0f}, std::tuple{"small", 20000u, 0.05f}, std::tuple{"long and thin", 2000u, 0.0f}}) {
+        Buffer triangles = random_triangles(count, size);
+        if (size == 0) {
+            std::mt19937 random(5);
+            std::uniform_real_distribution<float> at(-1, 1);
+            std::vector<float> v;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const std::array<float, 3> a{at(random), at(random), at(random)}, b{at(random), at(random), at(random)};
+                for (const float c : a) v.push_back(c);
+                for (const float c : b) v.push_back(c);
+                for (const float c : b) v.push_back(c + 0.05f);
+            }
+            triangles = upload(v, "triangles");
+        }
+        const Accel blas = ok(device().create_blas({.triangles = {{.vertices = triangles, .vertex_count = count * 3, .triangle_count = count, .opaque = false}}, .label = "soup"}));
+        const Accel tlas = ok(device().create_tlas({.max_instances = 1}));
+        const std::vector<rhi::TlasInstance> instances{{.transform = at(0, 0, 0), .blas = blas}};
+        build(blas, tlas, instances);
+        const Buffer out = readback(kRays * 32);
+        struct { rhi::Descriptor scene, rays, output; } params{ok(device().tlas_descriptor(tlas)), ok(device().buffer_descriptor(rays)), ok(device().buffer_descriptor(out))};
+        run([&](rhi::CommandList& c) {
+            c.bind_pipeline(p);
+            c.bind_block(0, params);
+            c.dispatch(kRays / 64);
+        });
+        std::uint64_t met = 0, again = 0, left_out = 0, elsewhere = 0;
+        std::uint32_t apart = 0;
+        for (const auto& r : mapped<std::array<std::uint32_t, 8>>(out)) met += r[0], again += r[1], left_out += r[2], elsewhere += r[4], apart = std::max(apart, r[5]);
+        MESSAGE(std::string(name), ": ", met, " triangles met by ", kRays, " rays, told again ", again, " times, ", elsewhere, " of them at other barycentrics, at most ", apart, " others in between");
+        CHECK(met > kRays);
+        CHECK(left_out == 0);
+        CHECK(again == 0);
+    }
+}
+
 TEST_CASE("the generated any-hit trace stops at the first hit") {
     // ADR 0002: Slang's RayQuery drops this on Metal, which is why the helper exists.
     if (kD3D12) return skip("Metal");

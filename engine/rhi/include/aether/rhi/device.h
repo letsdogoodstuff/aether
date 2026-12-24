@@ -191,7 +191,8 @@ public:
     void barrier(Use before, Use after);  // buffers and acceleration structures
     void barrier(TextureHandle texture, Use before, Use after, std::uint32_t first_mip = 0,
                  std::uint32_t mip_count = kAllMips);
-    // Starts using a placed texture whose memory other resources used as `previous`. Its contents are undefined.
+    // Starts using a placed texture whose memory other resources used as `previous`, which cannot be depth_target. Its contents
+    // are undefined.
     void activate(TextureHandle texture, Use previous, Use after);
 
     // Binding a pipeline clears all slots. Every slot the program declares must be bound before a draw or dispatch.

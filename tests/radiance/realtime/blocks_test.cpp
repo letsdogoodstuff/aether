@@ -85,7 +85,11 @@ TEST_CASE("packed normals and colors keep their precision") {
         CHECK(r[2] == 1);
     }
     CHECK(normal < 1e-4f);
+#ifdef _WIN32
+    CHECK(half < 1.0f / 1024);  // f32tof16 cuts off there: a whole step instead of half of one
+#else
     CHECK(half < 1.0f / 2048);
+#endif
     CHECK(shared < 1.0f / 500);
 }
 

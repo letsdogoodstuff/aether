@@ -1224,7 +1224,14 @@ Result<RtFrame> RtScene::update(rhi::CommandList& c, const RtSceneInput& in) {
     return RtFrame{.number = s.frame, .changes = s.changes, .all_changed = s.all_changed, .distant_light_changed = s.distant_changed, .stats = s.stats, .sky_strength = s.sky_strength, .sun_strength = s.sun_strength, .sun_turned = s.sun_turned};
 }
 
+// Metal runs the alpha test as a function within the ray. Elsewhere the loop of the shader does it (trace_tested), without one.
+#if defined(__APPLE__)
 rhi::IntersectionDesc RtScene::intersection() const { return {.function = "aether_alpha_intersection", .arguments = state_->alpha_tables}; }
+Result<rhi::Descriptor> RtScene::table(rhi::PipelineHandle pipeline) const { return state_->device->intersection_table(pipeline); }
+#else
+rhi::IntersectionDesc RtScene::intersection() const { return {}; }
+Result<rhi::Descriptor> RtScene::table(rhi::PipelineHandle) const { return rhi::Descriptor{}; }
+#endif
 
 Result<RtSceneView> RtScene::view(rhi::PipelineHandle pipeline) const {
     const State& s = *state_;
@@ -1237,7 +1244,7 @@ Result<RtSceneView> RtScene::view(rhi::PipelineHandle pipeline) const {
         return rhi::Descriptor{};
     };
     v.tlas = take(s.device->tlas_descriptor(s.tlas));
-    if (pipeline) v.table = take(s.device->intersection_table(pipeline));
+    if (pipeline) v.table = take(table(pipeline));
     v.instances = take(s.device->buffer_descriptor(s.instance_table.buffer));
     v.geometries = take(s.device->buffer_descriptor(s.geometry_table.buffer));
     v.materials = take(s.device->buffer_descriptor(s.material_table.buffer));

@@ -80,6 +80,9 @@ error has the same text on both systems, and what D3D12 forbids fails on the Mac
   environment: each command then waits for all before it, in earlier lists too. If a picture or a number then differs from that of a
   normal run by more than two normal runs do, look for a missing barrier. Equal ones prove nothing: a race may go well. Draws of one
   rendering, and the two queues against each other, stay as they are.
+- `AETHER_LIST_TIMES=100` tells on stderr of every command list that held the GPU for 100 ms or longer. Windows resets a graphics card
+  that a list holds for more than two seconds, for every program that draws
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/display/timeout-detection-and-recovery).
 
 ## Swapchain
 
@@ -277,11 +280,12 @@ error at an exported function with a pointer, called or not.
 
 ## Mapping to D3D12 (unvalidated)
 
-From Microsoft's documentation, read 2026-12-22 and 2026-12-24. The backend in `src/d3d12/` is written and compiles on
-the Mac against the headers of the Agility SDK and MinGW, but **it was never linked and never ran**. What has run: on 2026-12-24 Slang 2026.24.2 and DXC
-1.10.2611 compiled every shader of the engine to DXIL for shader model 6.8 on Windows, and `dxv` accepted each (measured). Of the
-tests' shaders, 13 entry points failed: 12 in files that use pointers or intersection functions, and one named like an HLSL keyword,
-renamed since. The last list is enforced on Metal already.
+From Microsoft's documentation, read 2026-12-22 and 2026-12-24. The backend in `src/d3d12/` runs on one PC (RTX A4500, driver 565.90,
+Agility SDK 1.621.0, DXC 1.10.2611, Slang 2026.24.2). Measured there on 2026-12-24, **without the debug layer**, which is not installed
+there: the groups conformance, sync, resources and raytracing of `rhi_tests` have no failure; the 37 groups of `render_tests`,
+`realtime_tests` and `reflections_tests` run, with two cases that are at their limits (`docs/backlog.md`, known faults); and stills of three scenes in
+radiance mode at 1920x1080 are close to the Mac's. It stays unvalidated until the tests have run with the layer. A real loss of the device, other
+PCs and other makers' GPUs were never tried.
 
 - **Bindless.** `ResourceDescriptorHeap[index]` needs shader model 6.6, resource binding tier 3 and a root signature flag [1].
   Slang lowers `DescriptorHandle` to a `uint2` of heap indices, 8 bytes like our `Descriptor` [2]. Slang does not list HLSL
@@ -306,15 +310,30 @@ renamed since. The last list is enforced on Metal already.
 - **Barriers.** Enhanced barriers are optional for drivers (`EnhancedBarriersSupported`) [7]. `barrier(before, after)` maps to
   a global barrier, which covers buffers but changes no texture layout; textures need texture barriers. Compute queues lack the
   render target, depth-stencil and resolve layouts [8]. A texture that comes from `Use::none` is discarded in its barrier. `activate`
-  makes two barriers in turn, as one that discards must not run beside one that still writes the same memory out [8].
+  makes two barriers in turn, as one that discards must not run beside one that still writes the same memory out [8]. After a depth
+  target it is an error with every backend: D3D12 has no global barrier for that. Which global barriers it refuses, and the whole
+  list with them, is not documented; `tests/rhi/barrier_rules_win32.cpp` has what was measured on Agility SDK 1.621.0, driver 565.90.
 - **Memory.** Each object has memory of its own (committed resources), so that it can be evicted alone. D3D12 Memory Allocator is not
   used: heaps and placed textures are ours to order already.
 - **A lost device.** A thread waits for the fences. When D3D12 reports the device removed, the reason has what its own records say of
   the command that ran and the address that failed; these records are on only with `AETHER_D3D12_DEBUG`.
 - **Looking for errors.** `AETHER_D3D12_DEBUG=1` turns the debug layer on, `=2` GPU validation too. Both write to the standard error
   output, as `D3D12 ERROR:` and `D3D12 warning:`, and a test that sees the first one fails.
+- **Taking times.** Take them from long captures (600 pictures, of which every eighth is measured), never from the default 32. A card at
+  rest needs a quarter of a second to wake. Measured on the RTX A4500 with the village in fast mode: after 6 s of rest it ran at about
+  1035 MHz with its memory at 810 MHz, and reached 1830 and 8000 MHz 0.21 to 0.25 s after the capture began. Short captures begun
+  then took 7.7 and 9.3 ms a picture; the same capture straight after another took 1.6 ms.
 - **Ray tracing.** An inline ray runs no other shader. `trace_tested` in `aether.trace_alpha` is therefore a `RayQuery` loop that
-  commits non-opaque candidates itself [9], and `rt_closest` and `rt_any` use it on every target but Metal. Never run.
+  commits non-opaque candidates itself [9], and `rt_closest` and `rt_any` use it on every target but Metal.
+  By default a ray may be told of the same triangle twice, and `light_through`, which multiplies, then counts one pane as two. On the
+  RTX A4500 that came to 11 repeats for 100 small triangles met, 4 for long thin ones, none for large ones. Geometry that is not opaque
+  is therefore built with `NO_DUPLICATE_ANYHIT_INVOCATION`: no repeats there since, and the same triangles met. Microsoft describes the
+  flag for any-hit shaders and does not say that it holds for inline rays [22], so other cards have to show it: "a ray is told of each
+  triangle once" in `tests/rhi/raytracing_test.cpp` counts.
+- **Rounding.** What is stored in a half float is cut off, not rounded to the nearest [14]. The M4 does the same in textures, but not in
+  `f32tof16`, which rounds there and cuts off here (32 and 0 of 64 values between two steps go up). Something that adds up what it
+  stored would lose light by that; ours rounds by chance before it stores (`round_to_half`). Rounding to 8 bits may be off by 0.1 of a
+  step [14], so a dithered picture may differ by 2 of 255 from the exact one, not by 1.
 - **Swapchain.** A flip-model swapchain with a frame latency waitable object [15] takes the place of the display link: `acquire` waits
   until DXGI takes another picture. `frame_latency` is how many it takes ahead. `max_fps` keeps each picture for whole refreshes. A new
   size or format waits for the GPU, because DXGI wants all its images back. `present_timings` asks DXGI for the picture that was shown
@@ -349,7 +368,7 @@ renamed since. The last list is enforced on Metal already.
 [11]: https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html
 [12]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_raytracing_instance_desc
 [13]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_d3d12_options8
-[14]: https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm (19.5.2, 3.2.3.7)
+[14]: https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm (19.5.2, 3.2.2, 3.2.3.6, 3.2.3.7)
 [15]: https://learn.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains
 [16]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_heap_type
 [17]: https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/
@@ -357,5 +376,6 @@ renamed since. The last list is enforced on Metal already.
 [19]: https://devblogs.microsoft.com/directx/agility-sdk-1-613-0/
 [20]: https://devblogs.microsoft.com/directx/agility-sdk-1-608-0/
 [21]: https://learn.microsoft.com/en-us/windows/win32/direct3darticles/high-dynamic-range
+[22]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_raytracing_geometry_flags
 [M1]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink
 [M2]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink/preferredframelatency

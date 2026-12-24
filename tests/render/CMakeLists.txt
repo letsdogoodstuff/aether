@@ -1,13 +1,18 @@
-# GPU tests, with Metal API validation. AETHER_UPDATE_REFERENCES=1 rewrites the stored pictures: look at them afterwards.
-find_package(ZLIB REQUIRED)  # the tests read PNG and EXR files with it
-add_executable(render_tests ../support/main.cpp gpu.cpp ../rhi/metalfx.mm scenes.cpp look_test.cpp sky_test.cpp cloud_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp figure_test.cpp glass_test.cpp flow_test.cpp mist_test.cpp specks_test.cpp overlay_test.cpp ready_test.cpp)
+# GPU tests, with the checks of the graphics system. AETHER_UPDATE_REFERENCES=1 rewrites the stored pictures: look at them afterwards.
+if(APPLE)
+  find_package(ZLIB REQUIRED)  # the tests read PNG and EXR files with it; elsewhere it is the one of engine/render
+endif()
+add_executable(render_tests ../support/main.cpp gpu.cpp scenes.cpp look_test.cpp sky_test.cpp cloud_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp figure_test.cpp glass_test.cpp flow_test.cpp mist_test.cpp specks_test.cpp overlay_test.cpp ready_test.cpp)
 target_include_directories(render_tests PRIVATE ../support ${PROJECT_SOURCE_DIR}/engine/render/src ${PROJECT_SOURCE_DIR}/engine/nexus/src)  # lens_test.cpp tests lens.h alone, reflection_test.cpp needs ray_scene.h, and ready_test.cpp export_platform.h
 target_compile_definitions(render_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references"
   AETHER_PACKAGES="$<JOIN:$<TARGET_PROPERTY:aether_render_shaders,AETHER_PACKAGES>,|>" AETHER_PLAYER="$<$<TARGET_EXISTS:aether_player>:$<TARGET_FILE:aether_player>>")
-target_link_libraries(render_tests PRIVATE aether_nexus aether_shader_pipelines aether_capture aether_render aether_ui aether_reference aether_rt_scene aether_realtime_gi aether_shader_package aether_assets aether_stb aether_platform aether_doctest aether_test_system aether_warnings ZLIB::ZLIB
-  "-framework Foundation" "-framework Metal" "-framework MetalFX")
-target_compile_options(render_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+target_link_libraries(render_tests PRIVATE aether_nexus aether_shader_pipelines aether_capture aether_render aether_ui aether_reference aether_rt_scene aether_realtime_gi aether_shader_package aether_assets aether_stb aether_platform aether_doctest aether_test_system aether_warnings ZLIB::ZLIB)
+if(APPLE)
+  target_sources(render_tests PRIVATE ../rhi/metalfx.mm)
+  target_link_libraries(render_tests PRIVATE "-framework Foundation" "-framework Metal" "-framework MetalFX")
+  target_compile_options(render_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+endif()
 # What lens_test.cpp compares with; not among the engine's shaders.
 set(plain_display ${CMAKE_CURRENT_BINARY_DIR}/plain_display.shader)
 add_custom_command(OUTPUT ${plain_display}

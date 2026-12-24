@@ -94,7 +94,7 @@ Result<Reflections> Reflections::create(rhi::Device& device, const RtScene& scen
         s->pipelines[i] = std::move(*pipeline);
     }
     for (const auto& [out, kernel] : {std::pair{&s->trace_table, trace}, {&s->onward_table, go_on}}) {
-        auto table = device.intersection_table(s->pipelines[kernel]);
+        auto table = scene.table(s->pipelines[kernel]);
         if (!table) return std::unexpected(table.error());
         *out = *table;
     }

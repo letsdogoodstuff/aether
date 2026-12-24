@@ -1,7 +1,7 @@
 # GPU tests, split by source file so each holds the shared lock briefly. Every group runs with the API validation;
 # the label "shader-validation" selects a second pass that adds GPU-side checks.
 set(groups conformance resources sync raytracing images bc chain misuse ready lost window)
-set(system layer_win32.cpp)
+set(system layer_win32.cpp barrier_rules_win32.cpp)
 if(APPLE)
   set(system layer.mm metalfx.mm)
 endif()
@@ -38,6 +38,13 @@ set_tests_properties(rhi.shader_validation_catches_errors PROPERTIES LABELS "gpu
 # The chain that races without barriers does not with one after every command.
 add_test(NAME rhi.full_barriers COMMAND rhi_tests "--test-case=control: the same chain without barriers races")
 set_tests_properties(rhi.full_barriers PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1;AETHER_FULL_BARRIERS=1")
+
+if(NOT APPLE)  # without the layer, which reports what this tries
+  add_test(NAME rhi.barrier_rules COMMAND rhi_tests --no-skip "--test-case=which barriers D3D12 refuses")
+  set_tests_properties(rhi.barrier_rules PROPERTIES LABELS gpu RESOURCE_LOCK gpu)
+  add_test(NAME rhi.storage_formats COMMAND rhi_tests "--test-case=storage formats")
+  set_tests_properties(rhi.storage_formats PROPERTIES LABELS gpu RESOURCE_LOCK gpu)
+endif()
 
 # Costs quoted in docs/architecture/rhi.md. Run by hand in a release build, without validation.
 add_executable(rhi_bench bench.cpp gpu.cpp ../support/main.cpp)

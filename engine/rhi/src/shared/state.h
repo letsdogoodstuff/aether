@@ -203,6 +203,7 @@ public:
     std::string name;
     std::string gpu_type;
     DeviceDesc desc;
+    double list_times = -1;  // AETHER_LIST_TIMES=MS: tells on stderr of every list that held the GPU for at least so long
     bool full_barriers = false;  // AETHER_FULL_BARRIERS=1: everything waits for everything before it, to find where a barrier is missing
     Limits limits;
     std::array<bool, static_cast<std::size_t>(Capability::count)> available{};
@@ -224,6 +225,7 @@ public:
         std::unique_ptr<Recorder> recorder;
         std::shared_ptr<const std::vector<PassRecord>> passes;
         std::vector<std::shared_ptr<void>> held;
+        std::string label;
     };
     struct Retired {
         std::uint64_t serial = 0;

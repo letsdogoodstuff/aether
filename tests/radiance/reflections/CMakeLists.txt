@@ -22,12 +22,14 @@ add_test(NAME reflections.energy.shader_validation COMMAND reflections_tests --s
 set_tests_properties(reflections.energy.shader_validation PROPERTIES LABELS "gpu;shader-validation" RESOURCE_LOCK gpu
   ENVIRONMENT "${gpu_validation}" FAIL_REGULAR_EXPRESSION "${gpu_errors}")
 
-# Runs reflections on the scenes of benchmarks/. The scene loader is the one of the GI lab.
-add_executable(refl_lab lab/lab.cpp ../realtime/lab/benchmark_scene.cpp)
-target_include_directories(refl_lab PRIVATE ../realtime/lab)
-target_compile_definitions(refl_lab PRIVATE
-  AETHER_SHADER_ROOT="${root}/shaders"
-  AETHER_GI_SHADER_DIR="${AETHER_GI_SHADER_DIR}"
-  AETHER_LAB_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/shaders/lab.slang"
-  AETHER_LAB_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(refl_lab PRIVATE aether_reflections aether_realtime_gi aether_reference aether_rt_scene aether_shader aether_rhi aether_platform aether_core aether_warnings)
+# Runs reflections on the scenes of benchmarks/. The scene loader is the one of the GI lab, and it needs macOS as that does.
+if(APPLE)
+  add_executable(refl_lab lab/lab.cpp ../realtime/lab/benchmark_scene.cpp)
+  target_include_directories(refl_lab PRIVATE ../realtime/lab)
+  target_compile_definitions(refl_lab PRIVATE
+    AETHER_SHADER_ROOT="${root}/shaders"
+    AETHER_GI_SHADER_DIR="${AETHER_GI_SHADER_DIR}"
+    AETHER_LAB_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/shaders/lab.slang"
+    AETHER_LAB_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(refl_lab PRIVATE aether_reflections aether_realtime_gi aether_reference aether_rt_scene aether_shader aether_rhi aether_platform aether_core aether_warnings)
+endif()

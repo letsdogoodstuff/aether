@@ -6,8 +6,10 @@
 #include "aether/animation/player.h"
 #include "aether/platform/files.h"
 #include "aether/render/image.h"
-#include "aether/window/control.h"
 #include "render_state.h"
+#ifdef AETHER_WINDOW
+#include "aether/window/control.h"
+#endif
 
 namespace aether::nexus {
 namespace {
@@ -114,7 +116,9 @@ Result<Reply> render_settings(Call& call) {
     Reply reply;
     reply.result = to_json(*next);
     reply.result.set("indirect_light", indirect_light(*next));
+#ifdef AETHER_WINDOW
     if (next->resolution_scale < 1 && call.engine.window) upscaler_warning(call.engine.window->status().upscaler_problem, reply.warnings);
+#endif
     return reply;
 }
 }  // namespace
@@ -263,7 +267,9 @@ Json Engine::Impl::gpu_status() const {
         out.set(who, Json(Json::Object{{"devices_lost", l.count}, {"reason", l.last}, {"works_again", l.replaced}}));
     };
     if (rendering) add("captures", rendering->service.losses());
+#ifdef AETHER_WINDOW
     if (window) add("window", window->status().losses);
+#endif
     return out;
 }
 

@@ -223,7 +223,7 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
         if (!pipeline) return std::unexpected(pipeline.error());
         s->pipelines[i] = std::move(*pipeline);
         if (k.traces) {
-            auto table = device.intersection_table(s->pipelines[i]);
+            auto table = scene.table(s->pipelines[i]);
             if (!table) return std::unexpected(table.error());
             s->tables[i] = *table;
         }

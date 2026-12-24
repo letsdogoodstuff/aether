@@ -31,10 +31,13 @@ foreach(group truth leak slip door)
   set_tests_properties(realtime.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")
 endforeach()
 
-# Runs the GI on the scenes of benchmarks/, with images, timings and a comparison with the reference path tracer.
-add_executable(gi_lab lab/lab.cpp lab/runner.cpp lab/benchmark_scene.cpp)
-target_compile_definitions(gi_lab PRIVATE
-  AETHER_SHADER_ROOT="${PROJECT_SOURCE_DIR}/shaders"
-  AETHER_LAB_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/shaders/lab.slang"
-  AETHER_LAB_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(gi_lab PRIVATE aether_realtime_gi aether_reference aether_rt_scene aether_shader aether_rhi aether_platform aether_core aether_warnings)
+# Runs the GI on the scenes of benchmarks/, with images, timings and a comparison with the reference path tracer. It reads the
+# machine's load as macOS gives it.
+if(APPLE)
+  add_executable(gi_lab lab/lab.cpp lab/runner.cpp lab/benchmark_scene.cpp)
+  target_compile_definitions(gi_lab PRIVATE
+    AETHER_SHADER_ROOT="${PROJECT_SOURCE_DIR}/shaders"
+    AETHER_LAB_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/shaders/lab.slang"
+    AETHER_LAB_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(gi_lab PRIVATE aether_realtime_gi aether_reference aether_rt_scene aether_shader aether_rhi aether_platform aether_core aether_warnings)
+endif()

@@ -361,6 +361,8 @@ void CommandList::activate(TextureHandle handle, Use previous, Use after) {
     if (!s.outside("activate")) return;
     const auto texture = s.texture(handle, "activate");
     if (!texture || !s.allowed(previous, "activate") || !s.allowed(after, *texture, "activate")) return;
+    // D3D12 writes the depth out only in a barrier of the depth texture itself, which is not named here.
+    if (any(previous & Use::depth_target)) return s.error(ErrorCode::invalid_value, "activate", std::format("texture '{}' cannot take over the memory of a depth target", texture->desc.label));
     s.texture_uses.try_emplace(texture, texture->desc.mips).first->second.transition(0, texture->desc.mips, Use::none, after);
     s.take_over(*texture, previous, after);
 }

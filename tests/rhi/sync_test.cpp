@@ -603,6 +603,55 @@ TEST_CASE("a barrier reaches past commands of other stages") {
     CHECK(std::ranges::count(mapped<float>(out), 0.0f) == 0);
 }
 
+// D3D12 refuses a whole list for one barrier whose stages and accesses do not go together.
+TEST_CASE("every use may follow every other, also past commands of other stages") {
+    const std::vector<Use> compute{Use::none, Use::indirect_args, Use::compute_read, Use::copy_read, Use::accel_input, Use::accel_read, Use::compute_write, Use::copy_write, Use::accel_write};
+    std::vector<Use> graphics = compute;
+    graphics.insert(graphics.end(), {Use::vertex_input, Use::vertex_read, Use::fragment_read, Use::fragment_write, Use::color_target, Use::depth_target, Use::depth_read});
+    const Buffer from = upload(std::vector<std::uint32_t>(4)), to = gpu_buffer(16);
+    const auto taken = [&](rhi::QueueType queue, const std::string& what, const std::function<void(rhi::CommandList&)>& record) {
+        auto list = ok(device().begin_commands(queue, "uses"));
+        record(list);
+        const auto done = device().submit(std::move(list));
+        CHECK_MESSAGE(done.has_value(), what, ": ", done ? "" : done.error().front().message);
+        if (done) ok(device().wait(*done));
+    };
+    for (const rhi::QueueType queue : {rhi::QueueType::graphics, rhi::QueueType::compute}) {
+        const std::vector<Use>& uses = queue == rhi::QueueType::graphics ? graphics : compute;
+        for (const Use first : uses)
+            for (const Use second : uses)
+                taken(queue, rhi::to_string(first) + " to " + rhi::to_string(second), [&](rhi::CommandList& c) {
+                    for (const Use third : uses) {
+                        c.barrier(first, second);
+                        c.copy_buffer(from, 0, to, 0, 16);  // a barrier is made for the command after it
+                        c.barrier(second, third);
+                        c.copy_buffer(from, 0, to, 0, 16);
+                    }
+                });
+    }
+    constexpr auto usage = rhi::TextureUsage::sampled | rhi::TextureUsage::attachment;
+    const Texture color = texture({.format = rhi::Format::rgba16_float, .width = 16, .height = 16, .usage = usage | rhi::TextureUsage::storage, .label = "color"});
+    const Texture depth = texture({.format = rhi::Format::d32_float, .width = 16, .height = 16, .usage = usage, .label = "depth"});
+    const std::vector<Use> reads{Use::vertex_read, Use::fragment_read, Use::compute_read, Use::copy_read, Use::fragment_read | Use::compute_read};
+    std::vector<Use> of_color = reads, of_depth = reads;
+    of_color.insert(of_color.end(), {Use::compute_write, Use::fragment_write, Use::color_target, Use::copy_write});
+    of_depth.insert(of_depth.end(), {Use::depth_target, Use::depth_read, Use::depth_read | Use::fragment_read});
+    for (const auto& [t, uses] : {std::pair{&color, &of_color}, std::pair{&depth, &of_depth}})
+        for (const Use first : *uses)
+            for (const Use second : *uses)
+                taken(rhi::QueueType::graphics, "texture from " + rhi::to_string(first) + " to " + rhi::to_string(second), [&](rhi::CommandList& c) {
+                    c.barrier(*t, Use::none, first);
+                    for (const Use third : graphics) {
+                        c.copy_buffer(from, 0, to, 0, 16);
+                        c.barrier(*t, first, second);
+                        c.copy_buffer(from, 0, to, 0, 16);
+                        c.barrier(second, third);  // passes on what the texture's barrier waited for
+                        c.copy_buffer(from, 0, to, 0, 16);
+                        c.barrier(*t, second, first);
+                    }
+                });
+}
+
 TEST_CASE("a wait that is too short is a timeout that may be retried") {
     rhi::Device d = ok(rhi::Device::create());
     const Pipeline busy = ok(d.create_compute_pipeline(compile("busy.slang"), {.entry = "busy"}));

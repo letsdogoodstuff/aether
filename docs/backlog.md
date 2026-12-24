@@ -290,6 +290,12 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       mode, panes 0.1 m thick, `glass_test.cpp`: 0.0227 and 0.4808 of white). Not looked at; if both faces of a pane counted it would be 1/81
 - [ ] For the polish stage: two runs of the same scene in radiance mode differ by 0.16 of 255 (root mean square), also with a full barrier after every command
       (`AETHER_FULL_BARRIERS=1`); fast mode is equal to the last bit. To look at: the order in which cells and probes get their places
+- [ ] At their limits on Windows (RTX A4500, without the debug layer, 2026-12-24); limits left as they are, causes not looked for.
+      `realtime_tests`, truth, "flames that are glowing meshes leave the light as calm as lamps do": with an opacity that wavers by 5 % the blocks vary
+      1.17 times as much as with lamps (1.310 and 1.124 %, one run), 1.15 allowed; the Mac's highest was 1.11. `render_tests`, glass, "water follows a lamp
+      that is switched as fast as ground does": nine tenths of the change after 22 pictures on one base and 20 on the next, 21 allowed; the Mac sits at 21 itself
+- [ ] The big fall of Twin Cascades in radiance mode is redder on Windows than on the Mac, by 1.69 of 255 after 64 pictures and 0.44 after 960:
+      most of it is the grid of light on glass and water, which settles that slowly. A small rest is not excluded
 - [ ] Mossbell Brook by day: six lamps that nobody can see in the sun cost 1.7 of 19 ms
 - [ ] Memory at 1920x1080: images of radiance mode take 270 MB, of which 165 are alive at once; fast mode 135 and 104
 - [ ] Navigation together with scripts was not run under ThreadSanitizer: checking a script takes longer than its 20 s limit there

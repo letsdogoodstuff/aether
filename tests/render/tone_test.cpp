@@ -444,7 +444,11 @@ TEST_CASE("the shader shows what the CPU copy of the curve computes") {
             sum += d;
         }
         CAPTURE(render::to_string(curve));
+#ifdef _WIN32
+        CHECK(most <= 2);  // the dither, and what D3D12 allows a system to be off when it rounds to 8 bits: 0.1 of a step
+#else
         CHECK(most <= 1);  // the shader's dither
+#endif
         CHECK(std::fabs(sum / static_cast<double>(expected.size())) < 0.05);
         CHECK(std::ranges::max(expected) == 255);
     }

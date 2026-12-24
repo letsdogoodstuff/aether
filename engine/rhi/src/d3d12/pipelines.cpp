@@ -201,6 +201,11 @@ Result<std::shared_ptr<Pipeline>> DeviceState::make_pipeline(const ShaderProgram
 
 // ---- acceleration structures
 
+// Without the second flag a ray may be told of a triangle more than once, and a shader that multiplies what each surface lets through
+// counts it as two. Measured without it on driver 565.90: 4 to 11 % of the triangles met were told again, but for large ones none
+// ("a ray is told of each triangle once"). Microsoft describes the flag for any-hit shaders and says nothing about inline rays.
+static D3D12_RAYTRACING_GEOMETRY_FLAGS geometry_flags(bool opaque) { return opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION; }
+
 Result<std::shared_ptr<Accel>> DeviceState::make_blas(const BlasDesc& desc, std::span<const std::shared_ptr<Buffer>> inputs) {
     Accel plan;
     plan.blas = desc;
@@ -208,7 +213,7 @@ Result<std::shared_ptr<Accel>> DeviceState::make_blas(const BlasDesc& desc, std:
     for (const TriangleGeometry& t : desc.triangles) {
         D3D12_RAYTRACING_GEOMETRY_DESC g{};
         g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-        g.Flags = t.opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+        g.Flags = geometry_flags(t.opaque);
         g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
         g.Triangles.VertexCount = t.vertex_count;
         g.Triangles.VertexBuffer = {.StartAddress = (*input++)->address() + t.vertex_offset, .StrideInBytes = t.vertex_stride};
@@ -224,7 +229,7 @@ Result<std::shared_ptr<Accel>> DeviceState::make_blas(const BlasDesc& desc, std:
     for (const BoxGeometry& b : desc.boxes) {
         D3D12_RAYTRACING_GEOMETRY_DESC g{};
         g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS;
-        g.Flags = b.opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+        g.Flags = geometry_flags(b.opaque);
         g.AABBs = {.AABBCount = b.count, .AABBs = {.StartAddress = (*input++)->address() + b.offset, .StrideInBytes = b.stride}};
         plan.geometry.push_back(g);
     }
