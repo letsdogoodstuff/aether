@@ -19,6 +19,7 @@ namespace fs = std::filesystem;
 std::unexpected<Errors> io_error(std::string_view what, const fs::path& path, int code) {
     const ErrorCode kind = code == ENOENT                   ? ErrorCode::not_found
                            : code == EACCES || code == EPERM ? ErrorCode::permission_denied
+                           : code == ENAMETOOLONG            ? ErrorCode::invalid_value
                                                              : ErrorCode::internal;
     return fail(kind, std::format("{}: {}", what, std::system_category().message(code)), path.string());
 }

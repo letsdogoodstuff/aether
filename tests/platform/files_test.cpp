@@ -21,6 +21,7 @@ TEST_CASE("atomic write and read back") {
     CHECK(errors(read_file(file, 3)).front().code == ErrorCode::limit_exceeded);
     CHECK(errors(read_file(dir.path / "absent")).front().code == ErrorCode::not_found);
     CHECK(errors(read_file(dir.path)).front().code == ErrorCode::invalid_value);
+    CHECK(errors(read_file(dir.path / std::string(300, 'n'))).front().code == ErrorCode::invalid_value);  // no system takes such a name
     CHECK_FALSE(write_file_atomic(dir.path / "no" / "such" / "file", "x"));
     CHECK_FALSE(read_file(fs::path(std::string("a\0b", 3))));
 }

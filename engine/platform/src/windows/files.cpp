@@ -18,6 +18,7 @@ namespace fs = std::filesystem;
 std::unexpected<Errors> io_error(std::string_view what, const fs::path& path, DWORD code) {
     const ErrorCode kind = code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND            ? ErrorCode::not_found
                            : code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION        ? ErrorCode::permission_denied
+                           : code == ERROR_INVALID_NAME || code == ERROR_FILENAME_EXCED_RANGE      ? ErrorCode::invalid_value
                                                                                                     : ErrorCode::internal;
     return fail(kind, std::format("{}: {}", what, std::system_category().message(static_cast<int>(code))), path.string());
 }
