@@ -51,6 +51,76 @@ public bool gi_irradiance(GiLookup gi, RtScene scene, RtSurface s, float2 jitter
     return read(gi, lit ? cell : kNoCell, direct, bounce);
 }
 
+// `bounce` alone at a point on a surface that is seen, where no filter hides what single cells hold. `jitter`: as above, but -1 to 1.
+// False if none of them has light; `bounce` is `otherwise` then.
+//
+// The jitter above waits until it is known that no wall divides a cell, which takes 8 updates. Until then a cell has seen few rays, so in a
+// new scene, and where the camera has just turned to, each one would show as a square of its own color. While a cell is young, all nine
+// around the point count here, by their distance as the jitter has it on average, and by their updates. `otherwise`, what the caller knows
+// from elsewhere, counts as some more, until the cells have seen enough: else the first rays would show as patches.
+static const float kGrownUp = 15;     // updates; as many as a cell counts
+static const float kOtherCounts = 4;  // updates
+public bool gi_bounce_near(GiLookup gi, RtScene scene, RtSurface s, float2 jitter, float3 otherwise, out float3 bounce, out bool young)
+{
+    float3 n = s.geometric_normal, direct;
+    bool lit;
+    uint cell = cell_at(gi.cache, scene, s.position, n, gi.cache.stamp_now(false), lit);
+    bounce = 0;
+    young = false;
+    if (cell == kNoCell) return false;
+    uint flags = gi.cache.flags(cell);
+    float size = lit ? gi.cache.size_of(Cache.level_of(gi.cache.keys[cell])) : gi_cell_size(gi, s.position);
+    if (lit && (flags & kAgeMask) == kAgeMask)
+    {
+        uint from = cell;
+        if ((flags & kCrowded) == 0)
+        {
+            float3 t, b;
+            basis(n, t, b);
+            uint moved = gi.cache.locate(s.position + (t * jitter.x + b * jitter.y) * size, n, false), there = moved == kNoCell ? 0 : gi.cache.flags(moved);
+            if ((there & kValid) != 0 && (there & kCrowded) == 0)
+            {
+                from = moved;
+                young = (there & kAgeMask) != kAgeMask;
+            }
+        }
+        if (!young) return read(gi, from, direct, bounce);
+    }
+    young = true;
+    // The cells lie in rows along two axes, and the surface runs through them. The weights are those of a quadratic B-spline.
+    float3 steep = abs(n);
+    uint up = steep.x >= steep.y && steep.x >= steep.z ? 0 : steep.y >= steep.z ? 1 : 2, u = (up + 1) % 3, v = (up + 2) % 3;  // as in Cache::key_of
+    float2 f = frac(float2(s.position[u], s.position[v]) / size + float2(n[u], n[v]) * 0.2);
+    float2 weights[3] = { 0.5 * (1 - f) * (1 - f), 0.5 + f * (1 - f), 0.5 * f * f };
+    float lift = size * 0.25, known = 0;
+    float3 sum = 0;
+    for (uint i = 0; i < 9; ++i)
+    {
+        uint2 k = uint2(i % 3, i / 3);
+        float2 off = (float2(k) - 0.5 - f) * size;  // to the middle of that cell
+        float3 q = s.position;
+        q[u] += off.x;
+        q[v] += off.y;
+        q[up] -= (n[u] * off.x + n[v] * off.y) / n[up];
+        uint other = gi.cache.locate(q, n, false), there = other == kNoCell ? 0 : gi.cache.flags(other);
+        float3 light;
+        if (other == kNoCell || !read(gi, other, direct, light)) continue;
+        if (other == cell ? !lit : ((flags | there) & kCrowded) != 0)
+        {
+            // A wall is near one of them and may stand between them. Or nobody has looked yet whether the point sees its own cell's light.
+            float3 a = s.position + n * lift, way = gi.cache.point_of(other, 0) + gi.cache.normal_of(other, 0) * lift - a;
+            float apart = max(length(way), 1e-6);
+            if (rt_any(scene, { a, 0, way / apart, apart })) continue;
+        }
+        float w = weights[k.x].x * weights[k.y].y * float((there & kAgeMask) / kAge);
+        sum += light * w;
+        known += w;
+    }
+    float more = kOtherCounts * saturate(1.25 * (1 - known / kGrownUp));  // none when nearly all have grown up
+    bounce = known + more > 0 ? (sum + otherwise * more) / (known + more) : otherwise;
+    return known > 0;
+}
+
 // How often the light at a point was gathered, up to 15. 0: no cell there. Before 4 updates its remembered rays are not complete, and no
 // light may only mean that none has come yet.
 public uint gi_updates(GiLookup gi, RtSurface s)

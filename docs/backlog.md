@@ -277,6 +277,9 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       by 1.3 points; the test takes the mean of four and allows 15 %). Finer cells of the GI cache cured it but showed as squares. Reading the cells
       over 1 cell instead of 1.4 made it 12.6 of 16.2 %
 - [ ] For the polish stage: a narrow band of fine grain at the far edge of a shadow on water, in live pictures of radiance mode (Mossbell's bridge, seen enlarged)
+- [ ] For the polish stage: falls that the camera turns to show fine grain in the first four pictures or so (`flow_test.cpp`'s scene in radiance mode, seen enlarged;
+      hard edges on their white 5.3 % of its light in the first picture, 0.7 % when settled). No squares, those are only in a scene whose light is new. Not looked at:
+      falls so far away at first that the light cache has no cells there yet, and a test for the turning camera
 - [ ] For the polish stage: what grows brighter while it moves is too dark in live pictures, as the average over time (`shaders/temporal.slang`, up to eight
       pictures) also holds it as it was. The streaks of falling water have 0.928 of their light, 0.999 if nothing is averaged. What only moves keeps its light
 - [ ] For the polish stage: in radiance mode the foam at the foot of the big fall in Twin Cascades is a dark band in the shade: 2710 nits, where the sheet above it

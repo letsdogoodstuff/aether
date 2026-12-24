@@ -379,11 +379,14 @@ Kept recall_mirror(uint2 pixel, Then t, float3 n, float alpha, float radius)
 // The light that the nearest surface sends back in all directions, from the irradiance cache in the place of the grid. The cells
 // of the grid are as deep as a third of their distance: far away, what lies in the shade of a bridge was lit by the open sky.
 // It changes slowly over the water: there one pixel of each square of four asks, by turns, for all of them. Each thread has such a square.
+// While the cells there are young every picture knows more than those before, so water averages no more than this many.
+static const float kKeptYoung = 4;
 [shader("compute")][numthreads(8, 8, 1)]
 void light_nearest(uint3 id : SV_DispatchThreadID)
 {
     uint2 turn = turn_of_four(params.frame.index);
     float3 of_square = 0;
+    bool square_young = false;
     float along_square = -1;  // how far away what the square knows was asked; below 0: nothing yet
     for (uint i = 0; i < 4; ++i)
     {
@@ -404,16 +407,18 @@ void light_nearest(uint3 id : SV_DispatchThreadID)
         RtSurface s = {};
         s.position = params.frame.position(at, along);
         s.normal = s.geometric_normal = water ? unpack_slope(matt.y & 0xFFFF) : unpack_normal(matt.y);
-        float3 lamps, others = of_square;  // the first are in the layer already
-        bool known = water && (params.calm & 255) != 0 && along_square > 0 && abs(along - along_square) < 0.05 * along;
+        float3 assumed = light_around(params.around, params.clamped, at / float2(params.frame.size), along, params.range).onto(s.normal);
+        float3 others = of_square;
+        bool young = square_young, known = water && (params.calm & 255) != 0 && along_square > 0 && abs(along - along_square) < 0.05 * along;
         if (!known)
         {
             // Spread over the neighbours, so that the cells do not show.
             float4 u = sample_4d(pixel, 74, params.frame.index);
-            known = gi_irradiance(params.gi, params.scene, s, u.xy + u.zw - 1, lamps, others);
+            known = gi_bounce_near(params.gi, params.scene, s, u.xy + u.zw - 1, assumed, others, young);
             if (water && known)
             {
                 of_square = others;
+                square_young = young;
                 along_square = along;
             }
         }
@@ -422,13 +427,12 @@ void light_nearest(uint3 id : SV_DispatchThreadID)
             Then before = {};
             Kept kept = {};
             if ((params.calm & 255) != 0 && then(params.frame, pixel, surface_motion(params.frame, pixel, s.position, matt.x, near.w), s.position, abs(dot(normalize(way), s.normal)), before)) kept = recall_light(params.old_light, params.frame.size, before);
-            float count = min(kept.count + (known ? 1 : 0), float(params.calm & 255));
+            float count = min(kept.count + (known ? 1 : 0), young ? min(float(params.calm & 255), kKeptYoung) : float(params.calm & 255));
             if (kept.count > 0) others = known ? lerp(kept.light, others, 1 / max(count, 1)) : kept.light;
             known = known || kept.count > 0;
             params.new_light.Store(pixel, known ? keep_light(others, along, max(count, 1), sample_2d(pixel, 76, params.frame.index).x) : float4(0));
         }
         if (!known) continue;
-        float3 assumed = light_around(params.around, params.clamped, at / float2(params.frame.size), along, params.range).onto(s.normal);
         add_to_layer(pixel, as_seen(unpack_share(matt.x) * (others - assumed), at, way, along));
     }
 }

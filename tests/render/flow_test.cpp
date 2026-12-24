@@ -176,9 +176,9 @@ struct Cascade {
     Meshes meshes{river()};
     Stage s;
     float begins = 0;  // how far below the edge it is steep
-    explicit Cascade(double foam = 0) {
+    explicit Cascade(double foam = 0, std::string_view sky = kSky) {
         s.extractor = render::Extractor(&meshes);
-        s.add({{"SkyLight", kSky}});
+        s.add({{"SkyLight", sky}});
         s.add({{"MeshRenderer", kOwn}, {"Transform", place(0, 0, 0)}, {"Material", black_water(kFlow, foam)}});
         s.add({{"MeshRenderer", kBox}, {"Transform", place(0, 1.5, -4.1, 8, 4, 8)}, {"Material", kBlack}});
         begins = kFallen - render::feet_of(meshes.mesh->data(), meshes.mesh->data().parts[0], {})[0].height;
@@ -448,4 +448,54 @@ TEST_CASE("streaks that fall are as sharp in a live picture as those that stand 
         CHECK(live.light > 0.9);
         CHECK(live.light < 1.05);
     }
+}
+
+TEST_CASE("falls show no squares while the light around them is new") {
+    // The light cache holds the light on them in cells of half a metre there. A new cell knows few rays, some of the blue sky, some of the ground in the sun.
+    Cascade c(0, R"({"nits":1500})");
+    c.s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, -0.05, 0, 60, 1, 60)}, {"Material", R"({"base_color":[0.8,0.7,0.5],"roughness":1})"}});
+    c.s.add({{"DirectionalLight", R"({"lux":40000})"}, {"Transform", R"({"rotation":{"deg":[-50,180,0]}})"}});  // from behind the rock, so that the falls lie in its shade
+    const auto scene = at(c.s, 600);  // the streaks stand still
+    CHECK(scene->issues.empty());
+    const Film how{.size = Cascade::kSize, .before = 0, .count = 220, .ev100 = 12, .mirrors = false};  // from the very first picture on
+    const auto pictures = film(how, [&](std::uint32_t) { return scene; }, [](std::uint32_t) { return Cascade::camera(); });
+    // Blocks of an eighth of a metre, four to a cell, with 64 points each. Only the white counts: the rock between the streaks gets its light at another pace.
+    constexpr std::size_t kAcross = 24, kDown = 22, kPoints = 64;
+    std::vector<std::size_t> places;
+    for (std::size_t b = 0; b < kAcross * kDown; ++b)
+        for (std::size_t i = 0; i < kPoints; ++i) {
+            const float x = -1.5f + 0.125f * (static_cast<float>(b % kAcross) + (static_cast<float>(i % 8) + 0.5f) / 8), drop = 0.4f + 0.125f * (static_cast<float>(b / kAcross) + (static_cast<float>(i / 8) + 0.5f) / 8);
+            places.push_back(static_cast<std::size_t>(c.row(drop)) * Cascade::kSize + static_cast<std::size_t>(Cascade::kSize / 2 + static_cast<int>(std::floor(x * c.scale(drop)))));
+        }
+    std::vector<double> last(places.size());
+    for (std::size_t p = 200; p < 220; ++p)
+        for (std::size_t i = 0; i < places.size(); ++i) last[i] += pictures[p][places[i]] / 20;
+    const double white = std::ranges::max(last);
+    CHECK(white < 0.9);  // or the picture's own white would hide it
+    std::string text;
+    double worst = 0;
+    for (const std::size_t number : {0u, 1u, 2u, 4u, 8u, 15u, 30u, 60u, 100u}) {
+        // What each block has of its light in the end; 0 where there is hardly any white.
+        std::vector<double> has(kAcross * kDown);
+        double all = 0, used = 0;
+        for (std::size_t b = 0; b < has.size(); ++b) {
+            double now = 0, then = 0, points = 0;
+            for (std::size_t i = b * kPoints; i < (b + 1) * kPoints; ++i)
+                if (last[i] > 0.6 * white) now += pictures[number][places[i]], then += last[i], ++points;
+            if (points >= kPoints / 4) has[b] = now / then, all += has[b], ++used;
+        }
+        all /= used;
+        // Hard edges: what a step from block to block has more than the steps before and after it. Squares that differ by h count h, a soft change counts nothing.
+        double edges = 0, steps = 0;
+        for (std::size_t b = 0; b < has.size(); ++b)
+            for (const auto& [next, left] : {std::pair{std::size_t{1}, kAcross - b % kAcross}, std::pair{kAcross, kDown - b / kAcross}}) {
+                if (left < 4 || has[b] == 0 || has[b + next] == 0 || has[b + 2 * next] == 0 || has[b + 3 * next] == 0) continue;
+                edges += std::fabs(3 * (has[b + 2 * next] - has[b + next]) - (has[b + 3 * next] - has[b])) / all, ++steps;
+            }
+        CHECK(steps > 300);
+        worst = std::max(worst, edges / steps);
+        text += std::format(" {}: {:.1f} % ({:.2f} of the light);", number, 100 * edges / steps, all);
+    }
+    MESSAGE("hard edges on the white of new falls, in picture", text);
+    CHECK(worst < 0.1);
 }
