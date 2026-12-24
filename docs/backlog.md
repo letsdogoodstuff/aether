@@ -259,22 +259,55 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [ ] Reflections of what has just moved are blotchy: below a fallen figure a quarter of the rays find no cell of the GI cache and are
       dropped. An extra ray for each cures it at 1.9 ms, too much; limit 0.5 ms. In work: room in full buckets of the cache
 - [ ] Vault: one board on the lid of a barrel gets 20 % too much bounced light against the path tracer (`validation.md`)
-- [ ] A flame with `emissive_lights` off is not mirrored by rough walls; the path tracer shows it. Decided: stays so, since the lamp's own
-      highlight stands for the flame. The rule by roughness has to be in `overview.md`
-- [ ] Unreal shows the same light brighter. Two causes, measured 2026-12-23: its curve, by a factor of about 1.45 (five grey cards, fixed
-      exposure, bloom off, 1.41 to 1.59), and our evening rule, which darkens the vault's automatic exposure by 1.48 and 1.17 stops. By day
-      neither shows, since our day value was fitted to Unreal's pictures. Decided: the curve's gain is taken over; the evening rule
-      holds only in scenes with a sky: rooms without one look like Unreal's, and a village at night stays as it is (Unreal's own washes
-      out near its lamps, 17 % of the pixels above 0.8 of white against our 2.5 %)
-- [ ] Our comparison project for Unreal was written by hand and lacks the lines for local exposure that a new project seems to have (0.8;
-      ours is 0.2, the same thing). Next session: a project made by the editor itself. Until then shadows on the display are not comparable
-- [ ] glTF vertex colours are read but not drawn, and nothing said so. In work; from now on an import warns of whatever is not drawn
+- [ ] A flame with `emissive_lights` off is not mirrored by rough walls; the path tracer shows it, and so counts the light of a torch twice: by its lamp
+      and by its flame. That is 5.0, 8.9 and 12.9 % of red, green and blue of the vault in a fight; without it we lack 0.3, 0.5 and 1.3 %. Decided: the path tracer
+      gets the renderer's rule by roughness. The candles' flames are brighter than their lamp, so there light really is missing: they are to light by themselves
+- [ ] Light that a moving figure carries (glowing eyes) trails behind it by 35 cm at 1.2 m/s (limit of the test 40)
+- [x] Unreal showed the same light brighter and in other colours. Measured in six sessions of our own (Unreal 5.8.4) and mended with version F: haze below
+      the horizon, the sky light's share on matt surfaces, the display transform (published ACES 1.3 steps with its blue correction), and the
+      rule for automatic exposure. The evening rule stays for scenes with a sky: a village at night is 0.84 stops darker than Unreal's on purpose
+- [ ] Twin Cascades meters itself 0.44 stops darker than Unreal's picture. Its waterfalls are missing in ours and Unreal's water is a stand-in; look
+      again once both have them
+- [ ] Shadows below the vault's torches: Unreal's holders throw sharp patches of light, ours are soft. Both lamps are 4 cm wide; our whole picture agrees with
+      our path tracer. Not yet: the same view with Unreal's own path tracer, which would settle it
 - [ ] Mossbell Brook by day: six lamps that nobody can see in the sun cost 1.7 of 19 ms
 - [ ] Memory at 1920x1080: images of radiance mode take 270 MB, of which 165 are alive at once; fast mode 135 and 104
 - [ ] Navigation together with scripts was not run under ThreadSanitizer: checking a script takes longer than its 20 s limit there
 - [ ] Saved games: navigation and sound (in work); the record from another engine build is only tested by a changed scene; hostile
       files with scripts are little tested
 - [ ] Fast mode, the played vault: shadows of its torches cost 7.5 of 11.7 ms at the start view, 6.9 of 10.9 further on (1920x1080)
+
+## Order of work (the user's word, 2026-12-24: colours and core features first, then speed)
+1. Version F: Unreal's colours, shade and brightness, mist, text on the screen.
+2. The test of the goal "made for AI", moved forward by the user's word: an AI that has never seen this repository builds a small dungeon game with
+   nothing but the engine and the guide of a new project. What it gets stuck on decides what comes next.
+3. Version G, only this: what the trial showed; the formula audit (below); menus that can be clicked, focus, pause and pictures in them; waterfalls and fog in
+   Twin Cascades; a game exported as an app. One round of tests for each.
+4. Speed and polish, all in one stage: the vault from 34 to 60 FPS in radiance mode at 1920x1080, water, torches. Put aside for it: `lamp_memory` (vault
+   -1.4 ms, Mossbell +1.6 ms), a cheaper mirror of water (8.6 ms), images that share memory (106 MB in radiance mode), opposite rays against the grain below
+   torches, the candles' own light with the path tracer's rule, the CPU time of many glowing figures, the haze's cost in the passes.
+Beside all of this since 2026-12-24, 05:20, on a Windows machine of its own (RTX A4500, Windows 10 22H2): first everything that does not draw, then DirectX 12.
+   DX12 stays unvalidated until the village's picture has been drawn there and compared with the Mac's.
+
+**The trial** (2026-12-24, 04:49 to 05:21, engine: 22 parts of version F): an AI that knew only `aether new` and the guide of a new project built a dungeon of four
+rooms with a guard, a key, a locked door, a win and a lose screen in 32 minutes; its scripted runs (win, lose, no key, walls) were repeated by the lead and
+pass. Not tried: a real window, keyboard, gamepad, fast mode. What it got stuck on:
+- [ ] Small bright glows throw blotches in radiance mode when something else in the scene glows much more: rays pick glowing things by power over the whole scene,
+      so a daylight panel behind a door took 95.5 % of them and two eyes 0.7 %. On main as well. Cure in work: by the square root of the power
+- [ ] `aether.d.ts` in the project keeps the old names after `input.json` changes, and the guide does not say whether a running engine reads it again
+- [ ] A colour written as `rgba(...)` in `ui.show` passes `script.check` and shows up only in `log.query`. The type should name the form
+- [ ] The guide does not name `AudioListener`: with a camera high above the player all sounds are nearly silent
+- [ ] `aether call` from a folder inside the project finds no engine and does not say which folder it took for the project
+- [ ] A capture that waits, compiles or warms up does not say so; here single ones took 2 to 5 minutes, mostly behind our own tests
+- [ ] Brightness by hand: with torches and a fixed exposure the guide's 3000 cd/m2 for a window is far too bright
+- [ ] A script object may hold only the listed hooks; the guide does not say that helpers are plain functions beside it
+
+**Formula audit** (2026-12-24, all shaders and the lighting code, by a reader who opened no Unreal source): about 36 formulas with a named source, 50 of our own.
+- [ ] Weights for "same surface" in GI and reflections, the upscaler's width and the highlight of lamps with a size get a derivation or a form of our own
+- [ ] `reflection_share` in `gi.slang` claims 0.02 and is up to 0.12 off: fitted anew
+- [ ] Sources named where they are missing; licences of small pieces of code in `dependencies.md`
+
+Until 4, each feature gets one short timing at its hand-over, no tuning. Picture tests run two at a time (`tools/heavy.sh`), timings alone.
 
 ## Later stages
 Physics: overlap queries and shape casts are not there yet; neither is a step on more than one thread (2,744 packed crates
@@ -339,16 +372,16 @@ plane (Jolt can lock an axis), text and game UI. Text and UI come first, since t
 4. Joints from outside, for hosts and for ragdolls: `RenderFigure::joints` is all the renderer needs.
 5. A mesh that nodes show with two different skins has the first one's. Far or hidden figures could move every second tick.
 
-**Large open worlds** (wanted by the user for later, 2026-12-23: a game in the manner of Genshin Impact, after Ekadia).
-1. Shared with Ekadia, so first: terrain, water, weather
-   and time of day, text and game UI, sound, particles.
-2. Only for large worlds: loading and unloading the world around the player within the memory-traffic limit of `validation.md`; levels
-   of detail (made at import, but the renderer always draws the first); culling on the GPU, also of what is hidden; grass and trees in
-   great numbers; positions far from the origin (all are 32-bit floats today); a distant form of light and shadow, for the GI's cells
-   and for the acceleration structure, which holds every instance today.
-3. For that look: a toon material with a shadow edge and outlines that still takes part in the GI; climbing, gliding and swimming in
-   the character controller; a camera that follows; enemies with navigation; quests, dialogue, inventory and saved games.
-Open question to measure early: radiance mode over a wide view with dense grass on the M4, before anything is promised.
+**The next game after Ekadia** (the user's word, 2026-12-24): a farm-life game, played like Stardew Valley and Animal Crossing, with a drawn look in the
+manner of Ghibli and the graphics of Genshin Impact. Built after Ekadia; until then only room is left for it.
+1. Shared with Ekadia, so first: terrain, water, weather and time of day, text and game UI, sound, particles.
+2. For the look: a toon material with a shadow edge and outlines that still takes part in the GI; grass and plants in great numbers that move in the
+   wind. Open question to measure early: radiance mode over a meadow of dense grass on the M4, before anything is promised.
+3. For the game: seasons and a calendar; a grid for planting and placing; bags, shops and dialogue menus; villagers with a daily routine; many small
+   lasting changes in a saved game.
+4. Less urgent than for a wide world: loading and unloading the world around the player within the memory-traffic limit of `validation.md`; levels of
+   detail (made at import, but the renderer always draws the first); culling on the GPU, also of what is hidden; positions far from the origin (all are
+   32-bit floats today); a distant form of light and shadow; climbing, gliding and swimming.
 
 **Navigation: crowds jam in narrow doors** (open, 2026-12-23). With six or more from each side through one 0.96 m doorway
 some do not get past (six: 1 of 12 ended `no_path`; ten: 12 of 20), and in the vault run with 20, 8 ended `stuck`. Idea for a cure:
