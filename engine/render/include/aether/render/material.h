@@ -39,10 +39,13 @@ struct SurfaceMaterial {
     using UvTransform = std::array<float, 6>;  // two rows: u' = [0] u + [1] v + [2]
     std::array<UvTransform, slots> uv_transforms = same_for_all({1, 0, 0, 0, 1, 0});
     bool tiles = false;  // kTiles is on it (shaders/tiles.slang). Its mean is 1, and rays see the base colour alone
+    float clear_depth = 0, wave_height = 0;  // metres. As in scene::Material; opacity then only says what rays make of it
+    float foam = 0;
     bool wants_second_uvs = false;  // a texture was made for them; we have only the first, and draw it with those
 
     static constexpr std::array<UvTransform, slots> same_for_all(const UvTransform& t) { return {t, t, t, t, t}; }
     bool see_through() const { return opacity < 1 || reads_alpha; }
+    bool water() const { return clear_depth > 0; }
     // Rays have one transform for the textures they read: that of the first there is.
     static constexpr std::array kReadByRays{base, surface, light};
     UvTransform uv_transform_for_rays() const {

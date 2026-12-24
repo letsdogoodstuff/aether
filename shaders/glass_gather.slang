@@ -24,11 +24,13 @@ struct Params
     Texture2DArray<float4> around;   // the grid of this one
     Texture2DArray<float4> air_light;
     Texture2D<uint4> nearest;        // of the layer
+    Texture2D<uint2> matt;
     RWTexture2D<float4> layer;
     uint turn;
     uint known;   // 1: `before` is from the previous frame, 2: and the view is the same
     float limit;  // of rays that a cell remembers
     uint pad;
+    uint2 end;
 }
 ParameterBlock<Params> params;
 
@@ -211,6 +213,45 @@ void gather_openness(uint3 id : SV_DispatchThreadID)
     keep(id, float4(count, 0, 0, 0), kCount);
 }
 
+// What reaches the eye, times exposure, of light that the nearest surface of the layer sends to it.
+float3 as_seen(float3 light, float2 at, float3 way, float along)
+{
+    light *= params.frame.exposure;
+    if (!params.air.any()) return light;
+    float reach = length(way);
+    float2 uv = at / float2(params.frame.size);
+    return light * (through_air(params.air, params.air_light, params.clamped, 1, uv, way.y / reach, along * reach / 1000) -
+                    through_air(params.air, params.air_light, params.clamped, 0, uv, way.y / reach, along * reach / 1000));
+}
+void add_to_layer(uint2 pixel, float3 light)
+{
+    float4 layer = params.layer[pixel];
+    params.layer[pixel] = float4(clamp(layer.rgb + light, -65000, 65000), layer.a);
+}
+
+// The light that the nearest surface sends back in all directions, from the irradiance cache in the place of the grid. The cells
+// of the grid are as deep as a third of their distance: far away, what lies in the shade of a bridge was lit by the open sky.
+[shader("compute")][numthreads(8, 8, 1)]
+void light_nearest(uint3 id : SV_DispatchThreadID)
+{
+    uint2 pixel = id.xy;
+    if (any(pixel >= params.frame.size)) return;
+    uint2 near = params.nearest.Load(int3(pixel, 0)).xy, matt = params.matt.Load(int3(pixel, 0));
+    if (near.y == 0 || matt.x == 0) return;
+    float along = asfloat(near.y);
+    float2 at = params.frame.sample_point(pixel);
+    float3 way = params.frame.view_direction(at);
+    RtSurface s = {};
+    s.position = params.frame.position(at, along);
+    s.normal = s.geometric_normal = unpack_normal(matt.y);
+    // Spread over the neighbours, so that the cells do not show.
+    float4 u = sample_4d(pixel, 74, params.frame.index);
+    float3 lamps, others;  // the first are in the layer already
+    if (!gi_irradiance(params.gi, params.scene, s, u.xy + u.zw - 1, lamps, others)) return;
+    float3 assumed = light_around(params.around, params.clamped, at / float2(params.frame.size), along).onto(s.normal);
+    add_to_layer(pixel, as_seen(unpack_share(matt.x) * (others - assumed), at, way, along));
+}
+
 // Puts what a ray finds in the place of what the layer took from the grid for the reflection of its nearest surface.
 [shader("compute")][numthreads(8, 8, 1)]
 void mirror(uint3 id : SV_DispatchThreadID)
@@ -240,14 +281,5 @@ void mirror(uint3 id : SV_DispatchThreadID)
     RtHit hit = rt_closest(params.scene, { position + n * (0.0005 + 0.0007 * along), 0, d, 1e5 });
     float3 light;
     if (!light_at(hit, d, pixel_size * along + max(hit.t, 0) * max(pixel_size, alpha * 0.5), u, true, 0, light)) return;
-    float3 adds = share * (light - assumed) * params.frame.exposure;
-    if (params.air.any())
-    {
-        float reach = length(way);
-        float2 uv = at / float2(params.frame.size);
-        adds *= through_air(params.air, params.air_light, params.clamped, 1, uv, way.y / reach, along * reach / 1000) -
-                through_air(params.air, params.air_light, params.clamped, 0, uv, way.y / reach, along * reach / 1000);
-    }
-    float4 layer = params.layer[pixel];
-    params.layer[pixel] = float4(clamp(layer.rgb + adds, 0, 65000), layer.a);
+    add_to_layer(pixel, as_seen(share * (light - assumed), at, way, along));
 }

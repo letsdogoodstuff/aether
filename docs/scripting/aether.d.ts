@@ -88,6 +88,12 @@ interface Components {
     alpha_cutoff: number;
     /** Draw and light back faces */
     double_sided: boolean;
+    /** Above 0 the surface is like water: it mirrors, and what lies below shows through, tinted by how much water is in between. The value is how far one sees into it, until 2 % of the contrast is left: 0.5 in a murky pond, 5 in a lake, 30 in a clear sea. base_color is then the colour that deep water takes on; roughness, metallic, opacity and textures have no effect. Lay a flat mesh of its own over the ground below (m) [0 to 10000] */
+    clear_depth: number;
+    /** With clear_depth: height of the waves, about 25 times as long as they are high: 0.01 in a basin, 0.05 on a pond, 0.3 on a lake. They move while the simulation runs (m) [0 to 100] */
+    wave_height: number;
+    /** Only acts on water, that is with clear_depth above 0; on any other surface it does nothing. How densely foam covers the water at the shore and around what stands in it, as far as it is less deep than five times wave_height. 0 is none, 0.3 a soft rim, 1 is white [0 to 1] */
+    foam: number;
   };
   /** Sun-like light along -Z */
   DirectionalLight: {
@@ -366,6 +372,12 @@ interface ComponentsInput {
     alpha_cutoff?: number;
     /** Draw and light back faces */
     double_sided?: boolean;
+    /** Above 0 the surface is like water: it mirrors, and what lies below shows through, tinted by how much water is in between. The value is how far one sees into it, until 2 % of the contrast is left: 0.5 in a murky pond, 5 in a lake, 30 in a clear sea. base_color is then the colour that deep water takes on; roughness, metallic, opacity and textures have no effect. Lay a flat mesh of its own over the ground below (m) [0 to 10000] */
+    clear_depth?: number;
+    /** With clear_depth: height of the waves, about 25 times as long as they are high: 0.01 in a basin, 0.05 on a pond, 0.3 on a lake. They move while the simulation runs (m) [0 to 100] */
+    wave_height?: number;
+    /** Only acts on water, that is with clear_depth above 0; on any other surface it does nothing. How densely foam covers the water at the shore and around what stands in it, as far as it is less deep than five times wave_height. 0 is none, 0.3 a soft rim, 1 is white [0 to 1] */
+    foam?: number;
   };
   /** Sun-like light along -Z */
   DirectionalLight?: {

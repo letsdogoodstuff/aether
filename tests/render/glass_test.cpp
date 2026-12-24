@@ -1,6 +1,9 @@
 // Surfaces that let light through: what they add, what they hide, and in which order.
 #include <algorithm>
+#include <cmath>
 #include <format>
+#include <numbers>
+#include <numeric>
 
 #include "glass_order.h"
 #include "gpu.h"
@@ -214,7 +217,7 @@ TEST_CASE("a small glowing thing lights a pane as it lights what is opaque, also
     MESSAGE("a small glowing sphere gives an opaque surface ", opaque, " and a pane ", glass, " nits, right is ", right(1.5), "; behind a pane of opacity 0.6 ", behind, ", right is ", right(3.5) * 0.4);
     CHECK(relative(opaque, right(1.5)) < 0.03);
     // The cells of the grid lie on both sides of the pane, which so dims a part of its own light, and are 1.8 m deep here. By
-    // calculation that leaves 0.93 and 0.89 of it; measured 0.88 and 0.79. From other sides it can be more wrong, see overview.md.
+    // calculation that leaves 0.93 and 0.89 of it; measured 0.87 and 0.76. From other sides it can be more wrong, see overview.md.
     CHECK(relative(glass, right(1.5)) < 0.25);
     CHECK(relative(behind, right(3.5) * 0.4) < 0.25);
 }
@@ -259,7 +262,316 @@ TEST_CASE("without anything that lets light through, no pass is for it") {
             const auto r = shown(s, kAbove, how);
             const auto count = std::ranges::count_if(r.passes, [](const auto& p) { return p.name.contains("transparent") || p.name.contains("glass"); });
             CAPTURE(name(how));
-            CHECK(count == (!glass ? 0 : how.mode == render::Mode::radiance ? 3 : r.sky_visibility ? 2 : 1));
+            CHECK(count == (!glass ? 0 : how.mode == render::Mode::radiance ? 4 : r.sky_visibility ? 2 : 1));
         }
     }
+}
+
+namespace {
+std::string water(double clear_depth, double wave_height = 0, std::string_view color = "[0.1,0.3,0.4]") {
+    return std::format(R"({{"base_color":{},"clear_depth":{},"wave_height":{}}})", color, clear_depth, wave_height);
+}
+}  // namespace
+
+TEST_CASE("water shows what is below it as far as clear_depth says, and its own color where it is deep") {
+    const auto seen = [](double deep, double nits, double sky, const How& how) {
+        Stage s;
+        s.add({{"SkyLight", std::format(R"({{"nits":{}}})", sky)}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 40, 1, 40)}, {"Material", water(4)}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, -deep, 0, 40, 1, 40)}, {"Material", std::format(R"({{"base_color":[0,0,0],"roughness":1,"emissive_nits":{},"emissive_lights":false}})", nits)}});
+        return middle(shown(s, look({0, 5, 0.01f}, {0, 0, 0}, 3), how));
+    };
+    for (const How& how : {How{}, How{.shadows = render::Shadows::maps}, How{.mode = render::Mode::radiance}}) {
+        CAPTURE(name(how));
+        for (const double deep : {0.01, 1.0, 4.0}) {
+            const Vec3 lit = seen(deep, 1000, 0.001, how), dark = seen(deep, 0, 0.001, how);
+            // Seen head-on 2 % is reflected. Blue goes farthest; red, of which deep water sends back a quarter as much, a quarter as far.
+            const double blue = 980 * std::exp(-3.912 * deep / 4), red = 980 * std::exp(-3.912 * deep / 4 * 4);
+            CAPTURE(deep);
+            CAPTURE(lit.x - dark.x);
+            CAPTURE(lit.z - dark.z);
+            CHECK(relative(static_cast<double>(lit.z - dark.z), blue) < 0.02);
+            CHECK(std::fabs(static_cast<double>(lit.x - dark.x) - red) < std::max(0.02 * red, 0.02));  // of 1000 nits: next to nothing is left of it at 4 m
+        }
+        // Deep water under an even sky: 2 % mirrored, and of the rest what base_color sends back.
+        const Vec3 deep = seen(100, 1000, 100, how);
+        CHECK(relative(static_cast<double>(deep.x), 2 + 0.1 * 98) < 0.04);
+        CHECK(relative(static_cast<double>(deep.z), 2 + 0.4 * 98) < 0.04);
+    }
+}
+
+TEST_CASE("waves move with the time of the simulation only, and are calm in the distance") {
+    const auto lake = [](Stage& s, double wave_height, std::string_view base) {
+        s.add({{"SkyLight", R"({"clouds":0})"}});  // they move too
+        s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-40,30,0]}})"}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 4000, 1, 4000)}, {"Material", water(5, wave_height, base)}});
+    };
+    const auto drawn = [](Stage& s, std::uint64_t tick, const render::RenderCamera& camera, double hz = 60, std::uint32_t frames = 1) {
+        return draw(s.extractor.extract(s.world, s.world.revision(), tick, nullptr, static_cast<double>(tick) / hz), camera, {Buffer::hdr}, [&](auto& q) { q.ev100 = 14; q.frames = frames; }).images[0];
+    };
+    const auto difference = [](const render::Image& a, const render::Image& b) {
+        double sum = 0, all = 0;
+        for (std::size_t i = 0; i < a.values.size(); ++i) {
+            sum += static_cast<double>(std::fabs(a.values[i] - b.values[i]));
+            all += static_cast<double>(a.values[i]);
+        }
+        return sum / all;
+    };
+    const auto near = look({0, 2, 0}, {0, 0, -4});
+    // A quarter of a second, against waves that stand still: drawn with other random numbers, and calm water while the clock goes on.
+    // A mean over n frames differs from the mean over 2 n by half of what two means over n frames of their own differ by.
+    struct Lake { std::string_view base; std::uint32_t frames; };
+    for (const auto& [base, frames] : {Lake{"[0.1,0.3,0.4]", 1}, Lake{"[0.1,0.3,0.4]", 16}, Lake{"[0,0,0]", 16}}) {  // black: nothing but what is mirrored
+        Stage waves, calm;
+        lake(waves, 0.05, base);
+        lake(calm, 0, base);
+        const auto first = drawn(waves, 60, near, 60, frames);
+        const double moving = difference(first, drawn(waves, 75, near, 60, frames)), noise = 2 * difference(first, drawn(waves, 60, near, 60, 2 * frames)),
+                     without = difference(drawn(calm, 60, near, 60, frames), drawn(calm, 75, near, 60, frames));
+        MESSAGE("water of color ", std::string(base), ", ", frames, " frames: a quarter of a second changes ", moving, " of the picture's light; standing still with other random numbers ", noise, "; calm water ", without);
+        CHECK(moving > 3 * noise);
+        CHECK(moving > 3 * without);
+        CHECK(moving > 0.01);
+    }
+    Stage s;
+    lake(s, 0.05, "[0.1,0.3,0.4]");
+    const auto at = [&](std::uint64_t tick, const render::RenderCamera& camera, double hz = 60) { return drawn(s, tick, camera, hz); };
+    const auto first = at(60, near), same = at(60, near);
+    CHECK(difference(first, same) == 0);
+    CHECK(difference(first, at(20, near, 20)) == 0);  // a simulation of another rate: the seconds count, not the ticks
+    // 1 km away a pixel holds many waves, so that they only make the mirror rough.
+    const auto far = look({0, 20, 0}, {0, 0, -1000}, 1);
+    const double moves = difference(at(60, far), at(75, far));
+    MESSAGE("a quarter of a second changes the picture by ", moves, " of its light a kilometre away");
+    CHECK(moves < 0.02);
+    // The clock of the waves starts again after 1024 s, so that they stay exact in a game that runs for days. Nobody sees it.
+    constexpr std::uint64_t kAgain = 1024 * 60;
+    const double step = difference(first, at(61, near)), again = difference(at(kAgain - 1, near), at(kAgain, near));
+    MESSAGE("from one tick to the next the picture changes by ", step, ", and where the clock starts again by ", again);
+    CHECK(again < 1.5 * step);
+    CHECK(difference(first, at(60 + 300 * kAgain, near)) == 0);
+}
+
+TEST_CASE("foam lies on water where it is shallow, and nowhere else") {
+    const auto scene = [](double clear_depth, double deep, double foam) {
+        Stage s;
+        s.add({{"SkyLight", R"({"nits":100})"}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, -deep, 0, 40, 1, 40)}, {"Material", pane(0, 1, 1)}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 40, 1, 40)},
+               {"Material", std::format(R"({{"base_color":[0.01,0.01,0.01],"clear_depth":{},"wave_height":0.05,"foam":{}}})", clear_depth, foam)}});
+        return s.extract();
+    };
+    const auto seen = [&](double deep, double foam) {
+        return draw(scene(4, deep, foam), look({0, 6, 0.01f}, {0, 0, 0}, 40), {Buffer::hdr}, [](auto& q) { q.ev100 = 8; q.settings.aerial_perspective = 0; }).images[0];
+    };
+    const auto light = [](const render::Image& image) { return static_cast<double>(mean(image, 128, 128, 100).y); };
+    const double without = light(seen(0.02, 0)), half = light(seen(0.02, 0.5)), full = light(seen(0.02, 1));
+    CAPTURE(without);
+    CAPTURE(half);
+    CAPTURE(full);
+    CHECK(without < 5);  // black ground: only what the water mirrors
+    CHECK(half > without + 20);
+    CHECK(full > half + 20);
+    CHECK(full < 82);  // foam sends 80 % back
+    CHECK(seen(1, 1).values == seen(1, 0).values);
+    CHECK(scene(4, 1, 1)->issues.empty());
+    CHECK_FALSE(scene(0, 1, 1)->issues.empty());  // this is no water, and one is told so
+}
+
+TEST_CASE("the sun reaches the ground below water") {
+    // Its own shadow would darken it a second time: what the water takes is told by clear_depth.
+    const auto seen = [](bool filled, const How& how) {
+        Stage s;
+        s.add({{"SkyLight", R"({"intensity":0})"}});
+        s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-60,0,0]}})"}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, -0.5, 0, 40, 1, 40)}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
+        if (filled) s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 40, 1, 40)}, {"Material", water(1000, 0, "[0.001,0.001,0.001]")}});
+        return static_cast<double>(middle(shown(s, look({0, 5, 0.01f}, {0, 0, 0}, 3), how)).y);
+    };
+    for (const How& how : {How{}, How{.shadows = render::Shadows::maps}}) {
+        CAPTURE(name(how));
+        CHECK(relative(seen(true, how), 0.98 * seen(false, how)) < 0.02);
+    }
+}
+
+TEST_CASE("light reaches into clear water below the edge of a shadow, and hardly into murky water") {
+    // The sun stands 60 degrees high and a roof ends so that everything at z < 0 of the surface is in its shadow. 0.2 m inside it, points
+    // deeper than 0.2 m * tan 60 degrees are lit through the open surface. That is where exp(-2 * 3.912 / clear_depth * depth) of the light comes from.
+    const auto seen = [](double clear_depth, bool roof, const How& how) {
+        Stage s;
+        s.add({{"SkyLight", R"({"intensity":0})"}});
+        s.add({{"DirectionalLight", R"({"lux":100000,"angular_diameter":0})"}, {"Transform", R"({"rotation":{"deg":[-60,0,0]}})"}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 40, 1, 40)}, {"Material", water(clear_depth, 0, "[0.5,0.5,0.5]")}});
+        const double end = 2 / std::tan(60 * 0.01745329252);
+        if (roof) s.add({{"MeshRenderer", kBox}, {"Transform", place(0, 2, end - 10, 40, 0.001, 20)}, {"Material", pane(0, 1, 1)}});
+        return static_cast<double>(middle(shown(s, look({0, 1.5f, -0.19f}, {0, 0, -0.2f}, 2), how)).y);
+    };
+    for (const How& how : {How{.frames = 64}, How{.mode = render::Mode::radiance, .frames = 64}}) {
+        CAPTURE(name(how));
+        const double clear = seen(4, true, how) / seen(4, false, how), murky = seen(0.1, true, how) / seen(0.1, false, how);
+        CAPTURE(clear);
+        CAPTURE(murky);
+        CHECK(std::fabs(clear - std::exp(-2 * 3.912 / 4 * 0.2 * std::tan(60 * 0.01745329252))) < 0.05);
+        CHECK(murky < 0.03);
+    }
+}
+
+TEST_CASE("in radiance mode water below a roof is as dark as solid ground there, also far from the camera") {
+    // What is sent back in all directions: the difference to a black surface, which mirrors the same.
+    const auto seen = [](bool filled, bool roof) {
+        const auto light = [&](double base) {
+            Stage s;
+            s.add({{"SkyLight", R"({"nits":100})"}});
+            s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 40, 1, 40)}, {"Material", filled ? water(0.02, 0, std::format("[{0},{0},{0}]", base)) : pane(base, 1, 1)}});
+            if (roof) s.add({{"MeshRenderer", kBox}, {"Transform", place(0, 1.5, 0, 20, 0.1, 4)}, {"Material", pane(0, 1, 1)}});
+            return static_cast<double>(middle(shown(s, look({0, 9, 22}, {0, 0, 0}, 2), {.mode = render::Mode::radiance, .frames = 64})).y);
+        };
+        return light(0.5) - light(0);
+    };
+    const double open = seen(true, false), water_below = seen(true, true), ground_below = seen(false, true);
+    MESSAGE("light sent back below the roof: by water ", water_below, ", by solid ground ", ground_below, "; by water without the roof ", open);
+    const double mirrored = 0.02 + 0.98 * std::pow(1 - 9 / std::hypot(9.0, 22.0), 5);  // at so flat an angle
+    CHECK(relative(open, 50 * (1 - mirrored)) < 0.03);
+    CHECK(ground_below < 0.7 * open);
+    CHECK(relative(water_below, ground_below) < 0.1);
+}
+
+TEST_CASE("the light on still water in the shade does not flicker as that of the grid does") {
+    // Seen straight from above, where water mirrors 2 % and that of a black roof: what is mirrored is another matter.
+    // As a running simulation shows it: every picture has a scene of its own, so that none is averaged with more than a few before it.
+    const auto flicker = [](bool filled) {
+        Stage s;
+        s.add({{"SkyLight", R"({"nits":100})"}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 40, 1, 40)}, {"Material", filled ? water(0.02, 0, "[0.5,0.5,0.5]") : pane(0.5, 1, 1)}});
+        s.add({{"MeshRenderer", kBox}, {"Transform", place(0, 10, 0, 24, 0.1, 24)}, {"Material", pane(0, 1, 1)}});
+        const auto scene = s.extract();
+        constexpr std::uint32_t kSize = 160, kBefore = 120, kCount = 40, kBlock = 8;
+        std::vector<double> sum(std::size_t{kSize} * kSize), squares(sum.size()), blocks(sum.size() / (kBlock * kBlock)), block_squares(blocks.size());
+        const auto linear = [](double c) { return std::pow((c + 0.055) / 1.055, 2.4); };
+        const auto keep = [&](const render::LiveResult& r) {
+            for (const auto& p : r.pictures) {
+                if (p.number < kBefore) continue;
+                std::vector<double> block(blocks.size());
+                for (std::size_t i = 0; i < sum.size(); ++i) {
+                    const double light = linear(std::to_integer<int>(p.rgba[i / kSize * p.pitch + i % kSize * 4 + 1]) / 255.0);
+                    sum[i] += light;
+                    squares[i] += light * light;
+                    block[i / kSize / kBlock * (kSize / kBlock) + i % kSize / kBlock] += light / (kBlock * kBlock);
+                }
+                for (std::size_t i = 0; i < block.size(); ++i) {
+                    blocks[i] += block[i];
+                    block_squares[i] += block[i] * block[i];
+                }
+            }
+        };
+        render::Settings settings{.mode = render::Mode::radiance};
+        settings.tone_curve = render::ToneCurve::linear;
+        settings.bloom = settings.local_exposure = settings.vignette = 0;
+        for (std::uint32_t i = 0; i < kBefore + kCount; ++i)
+            keep(ok(renderer().live({.scene = std::make_shared<const render::RenderScene>(*scene), .camera = look({0, 9, 0.01f}, {0, 0, 0}, 40), .width = kSize, .height = kSize,
+                                     .ev100 = 5.5f, .settings = settings, .cut = i == 0, .read_back = true})));
+        keep(ok(renderer().finish_live()));
+        // Median and 90th percentile of the pixels, then of the blocks, and what a pixel shows that goes to and fro between two values of 8 bits.
+        std::array<double, 5> out{};
+        for (const bool whole : {false, true}) {
+            std::vector<double> changes;
+            for (std::size_t i = 0; i < (whole ? blocks : sum).size(); ++i) {
+                const double mean = (whole ? blocks : sum)[i] / kCount;
+                CHECK(mean > 0.01);
+                changes.push_back(std::sqrt(std::max(0.0, (whole ? block_squares : squares)[i] / kCount - mean * mean)) / mean);
+            }
+            std::ranges::sort(changes);
+            out[whole ? 2 : 0] = changes[changes.size() / 2];
+            out[whole ? 3 : 1] = changes[changes.size() * 9 / 10];
+        }
+        const double middle = std::accumulate(sum.begin(), sum.end(), 0.0) / static_cast<double>(sum.size() * kCount), c = 1.055 * std::pow(middle, 1 / 2.4) - 0.055;
+        out[4] = (linear(c + 0.5 / 255) - linear(c - 0.5 / 255)) / middle / 2;
+        return out;
+    };
+    const auto on_water = flicker(true), on_ground = flicker(false);
+    MESSAGE("deviation over 40 pictures in %, median and 90th percentile: water ", on_water[0] * 100, " ", on_water[1] * 100, ", ground ", on_ground[0] * 100, " ", on_ground[1] * 100,
+            "; in blocks of 8 x 8 pixels: water ", on_water[2] * 100, " ", on_water[3] * 100, ", ground ", on_ground[2] * 100, " ", on_ground[3] * 100, "; half a step of 8 bits ", on_ground[4] * 100);
+    // Where the light all but stands still, a pixel of the ground shows one value for ever, or jumps by a whole step.
+    for (std::size_t i = 0; i < 2; ++i) CHECK(on_water[i] <= std::max(1.5 * on_ground[i], on_ground[4]));
+    // The irradiance cache wavers more than the ground, whose light is filtered: 0.3 and 0.6 % here, see the limits of water in
+    // docs/architecture/overview.md. The goal is 1.5 times the ground; until then this keeps it from getting worse, as by 1.6 and 2.4 %
+    // when the grid over the view lit the water.
+    CHECK(on_water[2] <= std::max(1.5 * on_ground[2], 0.008));
+    CHECK(on_water[3] <= std::max(1.5 * on_ground[3], 0.012));
+}
+
+TEST_CASE("water mirrors the clouds that one sees above it, also when they have drifted on") {
+    constexpr std::uint32_t kSize = 256, kBlock = 16;
+    const double pitch = 30 * std::numbers::pi / 180, half = std::tan(20 * std::numbers::pi / 180);
+    // The light of the clouds alone: with them less without them, in blocks, as clouds behind the scene are drawn sharper than mirrored ones.
+    const auto clouds = [&](const How& how, double seconds, bool down) {
+        std::vector<double> out(std::size_t{kSize / kBlock} * (kSize / kBlock));
+        for (const double cover : {0.6, 0.0}) {
+            Stage s;
+            s.add({{"DirectionalLight", R"({"lux":100000,"cast_shadows":false,"angular_diameter":0})"}, {"Transform", R"({"rotation":{"deg":[-50,90,0]}})"}});
+            s.add({{"SkyLight", std::format(R"({{"clouds":{}}})", cover)}});
+            s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 4000, 1, 4000)}, {"Material", water(5, 0, "[0,0,0]")}});
+            const auto camera = look({0, 2, 0}, {0, static_cast<float>(2 + (down ? -4 : 4) * std::tan(pitch)), -4}, 40);
+            const auto r = draw(s.extractor.extract(s.world, s.world.revision(), 0, nullptr, seconds), camera, {Buffer::hdr}, [&](auto& q) {
+                q.frames = how.frames;
+                q.settings.mode = how.mode;
+                q.settings.aerial_perspective = 0;
+            });
+            for (std::uint32_t y = 0; y < kSize; ++y)
+                for (std::uint32_t x = 0; x < kSize; ++x) {
+                    // Up in the picture is up in the sky; the mirror is the other way round.
+                    const double u = ((x + 0.5) / (kSize / 2) - 1) * half, v = (1 - (y + 0.5) / (kSize / 2)) * half;
+                    const double sine = (std::sin(pitch) + v * std::cos(pitch)) / std::sqrt(1 + u * u + v * v), fresnel = 0.02 + 0.98 * std::pow(1 - sine, 5);
+                    const double light = static_cast<double>(pixel(r.images[0], x, down ? kSize - 1 - y : y).y) * (down ? 1 : fresnel);
+                    out[std::size_t{y / kBlock} * (kSize / kBlock) + x / kBlock] += (cover > 0 ? light : -light) / (kBlock * kBlock);
+                }
+        }
+        return out;
+    };
+    for (const How& how : {How{.frames = 16}, How{.mode = render::Mode::radiance, .frames = 32}}) {
+        CAPTURE(name(how));
+        std::vector<double> earlier;
+        for (const double seconds : {0.0, 600.0}) {
+            const auto above = clouds(how, seconds, false), mirrored = clouds(how, seconds, true);
+            const auto together = [](const std::vector<double>& a, const std::vector<double>& b) {
+                const double n = static_cast<double>(a.size()), ma = std::accumulate(a.begin(), a.end(), 0.0) / n, mb = std::accumulate(b.begin(), b.end(), 0.0) / n;
+                double ab = 0, aa = 0, bb = 0;
+                for (std::size_t i = 0; i < a.size(); ++i) ab += (a[i] - ma) * (b[i] - mb), aa += (a[i] - ma) * (a[i] - ma), bb += (b[i] - mb) * (b[i] - mb);
+                return ab / std::sqrt(aa * bb);
+            };
+            const double all = std::accumulate(mirrored.begin(), mirrored.end(), 0.0) / std::accumulate(above.begin(), above.end(), 0.0);
+            MESSAGE("after ", seconds, " s: the clouds' light in the mirror is ", all, " of what Fresnel's formula takes from the sky; the patterns agree by ", together(above, mirrored),
+                    earlier.empty() ? std::string() : std::format("; with those before by {}", together(above, earlier)));
+            CHECK(all > 0.85);
+            CHECK(all < 1.15);
+            CHECK(together(above, mirrored) > 0.9);
+            if (!earlier.empty()) CHECK(together(above, earlier) < 0.6);  // or this would say nothing about the clock
+            earlier = above;
+        }
+    }
+}
+
+TEST_CASE("a cut through water has no waves") {
+    const auto seen = [](double wave_height, const render::RenderCamera& camera) {
+        Stage s;
+        s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-40,30,0]}})"}});
+        s.add({{"MeshRenderer", kBox}, {"Transform", place(0, 0, 0, 4, 2, 4)}, {"Material", water(2, wave_height)}});
+        return draw(s.extract(), camera, {Buffer::hdr}, [](auto& q) { q.ev100 = 14; }).images[0].values;
+    };
+    const auto side = look({0, 0, 8}, {0, 0, 0}, 8), top = look({0, 8, 0.01f}, {0, 0, 0}, 8);
+    CHECK(seen(0, side) == seen(0.05, side));
+    CHECK(seen(0, top) != seen(0.05, top));
+}
+
+TEST_CASE("calm water mirrors in radiance mode what stands on its shore") {
+    Stage s;
+    s.add({{"SkyLight", R"({"intensity":0})"}});
+    s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 40, 1, 40)}, {"Material", water(2, 0, "[0,0,0.01]")}});
+    s.add({{"MeshRenderer", kBox}, {"Transform", place(0, 2, -5, 8, 4, 0.1)}, {"Material", R"({"base_color":[0,0,0],"emissive_color":[1,0.2,0.1],"emissive_nits":1000})"}});
+    // Down by atan(1 / 4): 14 degrees, where Fresnel's formula for an index of 1.33 gives 0.232 and Schlick's 0.264.
+    const Vec3 c = middle(shown(s, look({0, 1, 4}, {0, 0, 0}, 2), {.mode = render::Mode::radiance, .frames = 64}));
+    MESSAGE("mirrored ", c.x, " ", c.y, " ", c.z, " of 1000 nits");
+    CHECK(static_cast<double>(c.x) > 225);
+    CHECK(static_cast<double>(c.x) < 285);
+    CHECK(static_cast<double>(c.y / c.x) < 0.25);
 }

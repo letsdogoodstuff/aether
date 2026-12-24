@@ -93,14 +93,41 @@ fades below, and what is reflected does not come through. So a window has an opa
 of a texture says where the surface is, and what it covers fully is drawn as opaque. Sun and lamps light them as they light
 everything, with shadows. The light around them comes from a grid of 32 x 18 x 16 cells over the view, which rays fill from
 the irradiance cache in radiance mode, and which holds the openness to the sky in fast mode. In radiance mode one more ray
-per pixel finds what the nearest layer mirrors. A scene without them has none of these passes.
+per pixel finds what the nearest layer mirrors, and what the nearest layer sends back in all directions is lit from one
+of the four cells of the irradiance cache around the point, by chance and the more often the nearer it is, as the grid is too coarse
+far away. A scene without them has none of these passes.
 Limits: one mesh part is one step in the order, so parts that cut through each other can be wrong, and so can the triangles
 within a part; nothing is bent (no refraction) or tinted by the glass; depth, normal and light buffers of a capture show
 what is behind; mirrors, the GI and the shadows on opaque surfaces see them by chance, in proportion to their opacity, so a
 thin pane's shadow is grainy while things move. Shadow maps cannot do that: there they block all light from an opacity of
-0.5 on. Lamps light a pane exactly, but light of glowing surfaces nearer to it than a cell of the grid is deep (1.8 m, seen
-from 5 m) is rough: for a small sphere 1.5 m away, measured from eight sides, between 37 % too little and 69 % too much. One
-cause is the depth of the cells, the other that they lie on both sides of the pane, which so dims a part of its own light.
+0.5 on. Lamps light a pane exactly. All other light is rough where only the grid gives it, that is in fast mode and on layers
+behind the nearest one: the cells are as deep as 0.4 of their distance (1.8 m, seen from 5 m) and lie on both sides of a pane, which
+so dims a part of its own light. Measured in radiance mode while the grid lit all layers: for a small glowing sphere 1.5 m from a pane, from eight sides, between 37 % too
+little and 69 % too much; for water in the shade of a bridge 25 m away, 75 % too much.
+The grid also changes from picture to picture: in the shade under that bridge its light varies by 7 to 9 % (standard deviation over 60
+pictures of a still view). Smooth water and glass show that where `reflections` is off, as they mirror the grid then.
+
+**Water** is such a surface too: `Material.clear_depth` above 0, on a mesh of its own over the ground (`shaders/water.slang`).
+What lies below is tinted by the way through the water; where that is long, `base_color` is what one sees. A colour goes less far
+by as much as `base_color` is darker in it, so shallows are greener than deep blue water. The water casts no shadow of its own, as
+what it takes from the light is in its tint. Its colour comes from inside: shadows on it are found at a point some way below the
+surface, by chance as deep as light comes from, so they are soft on clear water and sharp on murky water, and waves only show in
+what is mirrored and in what they shift. `foam` (0 to 1, only on water) covers it with drifting patches of white where it is
+less deep than five times `wave_height`: at the shore and around what stands in it. It is 0 by default. `wave_height` gives it
+waves of 14 lengths, each as fast as in deep water. They are in metres of the world and move with the time of the simulation, so
+they stand still in the editor and while it is paused, and the same time gives the same picture. They only turn the normals: the
+surface itself stays as it is. What is too fine for a pixel makes the mirror rougher instead. Faces steeper than 45 degrees have
+no waves: they are a cut through the water, as at the edge of a model of a landscape. Limits: in fast mode water mirrors sky and
+ground only, so a bright line can show where a thing stands in it; seen from below it only mirrors, without fog under water; no
+light patterns on the ground; rays of the GI see it without foam, and by chance at an opacity of 0.3. Rivers will want a direction of
+flow, which no field gives yet, and a model whose water is one of several materials needs settings by material name in its import.
+Its light in the shade is a little different in every capture: under a bridge in a village, in radiance mode at 1600x1000 with 192
+frames, what it sends back itself was 11 % too little to 14 % too much in red, 2 to 8 % too much in green and 1 % too little to 3 %
+too much in blue, against Cycles; in the sun 2 to 3 % too little. That red is a fiftieth of the blue beside it. In that shade a still
+view also flickers more than ground does (radiance, 1600x1000, standard deviation over 60 live pictures, median and 90th percentile):
+2.6 and 4.3 % without the mirror, 0.5 and 0.8 % on the ground beside it, and 8.5 and 13.5 % with it, where waves mirror leaves and sky
+by one ray per pixel. That is not good enough: the goal is at most 1.5 times the ground without the mirror, so 0.8 and 1.1 %, and 3
+times the ground with it. The wider limits in `glass_test.cpp` only keep it from getting worse.
 
 `asset:tiles` as `base_color_texture` is built in, for ground of any size: tiles of 1 m with a stronger line every 10 m, and
 the floor of a new scene has it. The pattern is computed in metres of the world (`shaders/tiles.slang`) and averaged over

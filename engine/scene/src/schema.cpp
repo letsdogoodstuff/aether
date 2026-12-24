@@ -248,7 +248,20 @@ std::vector<ComponentSchema> build_schemas() {
          alpha_mode_field(),
          field<&Material::alpha_cutoff>("alpha_cutoff", number, "", {0.0f, 1e6f},
                                         "In mask mode, alpha below this is not drawn"),
-         field<&Material::double_sided>("double_sided", boolean, "", {}, "Draw and light back faces")});
+         field<&Material::double_sided>("double_sided", boolean, "", {}, "Draw and light back faces"),
+         field<&Material::clear_depth>("clear_depth", number, "m", {0.0f, 1e4f},
+                                       "Above 0 the surface is like water: it mirrors, and what lies below shows through, "
+                                       "tinted by how much water is in between. The value is how far one sees into it, until "
+                                       "2 % of the contrast is left: 0.5 in a murky pond, 5 in a lake, 30 in a clear sea. "
+                                       "base_color is then the colour that deep water takes on; roughness, metallic, opacity "
+                                       "and textures have no effect. Lay a flat mesh of its own over the ground below"),
+         field<&Material::wave_height>("wave_height", number, "m", {0.0f, 100.0f},
+                                       "With clear_depth: height of the waves, about 25 times as long as they are high: 0.01 "
+                                       "in a basin, 0.05 on a pond, 0.3 on a lake. They move while the simulation runs"),
+         field<&Material::foam>("foam", number, "", {0.0f, 1.0f},
+                                "Only acts on water, that is with clear_depth above 0; on any other surface it does nothing. How "
+                                "densely foam covers the water at the shore and around what stands in it, as far as it is less "
+                                "deep than five times wave_height. 0 is none, 0.3 a soft rim, 1 is white")});
 
     add(ComponentType::directional_light, "DirectionalLight", "Sun-like light along -Z",
         {field<&DirectionalLight::color>("color", FieldType::color, "", {0.0f, 1.0f},

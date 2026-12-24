@@ -186,6 +186,13 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         use(SurfaceMaterial::light, own.emissive_texture);
         if (own.alpha_mode == scene::AlphaMode::opaque && own.opacity < 1) issue(id, "opacity has no effect while alpha_mode is opaque; use blend or mask");
         set_alpha(out, own.alpha_mode, own.alpha_cutoff);
+        if (own.clear_depth > 0) {
+            // Rays cannot know how deep it is where they meet it. This lets most of them through. It casts no shadow, see below.
+            SurfaceMaterial water{.base_color = own.base_color, .opacity = 0.3f, .emissive = out.emissive, .roughness = 0.05f, .emissive_lights = own.emissive_lights,
+                                  .double_sided = own.double_sided, .clear_depth = own.clear_depth, .wave_height = own.wave_height, .foam = own.foam};
+            return water;
+        }
+        if (own.wave_height > 0 || own.foam > 0) issue(id, "wave_height and foam have no effect while clear_depth is 0");
         return out;
     };
     const auto number_of = [&](const SurfaceMaterial& material) {
@@ -326,7 +333,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                         if (material.wants_second_uvs) issue(id, "a texture is made for the mesh's second set of UVs, which is not supported yet; it is drawn with the first");
                         if (!material.exact_for_rays()) issue(id, "the textures are placed differently (KHR_texture_transform); GI, reflections and shadows of this surface place all as the first");
                     }
-                    out.instances.push_back({.entity = id, .mesh = known.number, .part = part, .material = number_of(material), .cast_shadows = m->cast_shadows, .camera_visible = m->camera_visible,
+                    out.instances.push_back({.entity = id, .mesh = known.number, .part = part, .material = number_of(material), .cast_shadows = m->cast_shadows && !material.water(), .camera_visible = m->camera_visible,
                                              .figure = figure != nullptr ? in.figure : kNoFigure, .transform = stands, .previous_transform = earlier(id, stands), .bounds = bounds});
                 }
             }

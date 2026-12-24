@@ -64,7 +64,7 @@ void put_together(uint2 pixel, constexpr bool glass)
     if (glass)
     {
         float4 layer = combine_params.layer.Load(at);
-        color = color * (1 - layer.a) + layer.rgb;
+        color = max(color * (1 - layer.a) + layer.rgb, 0);  // water takes some colors more than others
         // The image moves with what one sees more of.
         if (layer.a > 0.5)
         {

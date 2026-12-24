@@ -113,7 +113,9 @@ struct GlassInputs {
     gpu::Sky sky{};
     gpu::Air air{};
     Descriptor state{}, lights{}, panorama{}, map{}, brdf_table{}, clamped{}, air_light{}, around{};
-    std::uint32_t flags = 0, pad = 0;
+    std::uint32_t flags = 0;
+    float time = 0;
+    Descriptor depth{}, direct{}, indirect{}, emissive{};
     std::uint64_t end_padding = 0;
 };
 struct GlassRays {
@@ -137,14 +139,15 @@ struct GlassGather {
     radiance::GiLookupView gi{};
     gpu::Frame frame{};
     gpu::Air air{};
-    Descriptor depth{}, clamped{}, before{}, grid{}, around{}, air_light{}, nearest{}, layer{};
+    Descriptor depth{}, clamped{}, before{}, grid{}, around{}, air_light{}, nearest{}, matt{}, layer{};
     std::uint32_t turn = 0, known = 0;
     float limit = 1;
     std::uint32_t pad = 0;
+    std::array<std::uint32_t, 2> end{};
     using Self = GlassGather;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(scene), F(gi), F(frame), F(air), F(depth), F(clamped), F(before), F(grid), F(around), F(air_light),
-                                                  F(nearest), F(layer), F(turn), F(known), F(limit), F(pad)});
+                                                  F(nearest), F(matt), F(layer), F(turn), F(known), F(limit), F(pad), F(end)});
     }
 };
 

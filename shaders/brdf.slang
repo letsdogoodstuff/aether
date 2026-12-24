@@ -28,7 +28,7 @@ public float pack_turns(float turns) { return sqrt(sqrt(saturate(turns / kTurnsM
 public float unpack_turns(float stored) { return stored * stored * stored * stored * kTurnsMost; }
 
 // `table` holds the scale and bias of f0 for the directional albedo of single scattering.
-public Surface make_surface(float3 position, float3 normal, float3 view, float3 base_color, float metallic, float roughness, Texture2D<float2> table, SamplerState clamped)
+public Surface make_surface(float3 position, float3 normal, float3 view, float3 base_color, float metallic, float roughness, Texture2D<float2> table, SamplerState clamped, float dielectric = 0.04)
 {
     Surface s;
     s.position = position;
@@ -38,7 +38,7 @@ public Surface make_surface(float3 position, float3 normal, float3 view, float3 
     s.roughness = max(roughness, kMinRoughness);
     s.alpha = s.roughness * s.roughness;
     s.turns = 0;
-    s.f0 = lerp(float3(0.04), base_color, metallic);
+    s.f0 = lerp(float3(dielectric), base_color, metallic);
     float2 ab = table.SampleLevel(clamped, (float2(s.n_dot_v, s.roughness) * (kTableSize - 1) + 0.5) / kTableSize, 0);
     s.compensation = 1 + s.f0 * (1 / max(ab.x + ab.y, 1e-3) - 1);
     s.reflectance = min((s.f0 * ab.x + ab.y) * s.compensation, 1);

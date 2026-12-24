@@ -63,7 +63,9 @@ public struct Material
     public float occlusion_strength;
     public float4 uv_u[5], uv_v[5];  // rows of the uv transform of each texture
     public uint flags;         // 1 << kMaterial*
-    public uint3 pad;
+    public float clear_depth;  // above 0: water, see water.slang
+    public float wave_height;
+    public float foam;
     public DescriptorHandle<Texture2D<float4>> base_color_texture, surface_texture, normal_texture, emissive_texture, occlusion_texture;
     public DescriptorHandle<SamplerState> base_color_sampler, surface_sampler, normal_sampler, emissive_sampler, occlusion_sampler;
 

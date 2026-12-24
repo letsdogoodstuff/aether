@@ -49,7 +49,8 @@ struct Material {
     float4 base_color, emissive;
     float roughness, metallic, normal_scale, occlusion_strength;
     std::array<float4, 5> uv_u, uv_v;  // these and the next in the order of SurfaceMaterial::Slot
-    std::uint32_t flags = 0, pad[3]{};
+    std::uint32_t flags = 0;
+    float clear_depth = 0, wave_height = 0, foam = 0;
     std::array<rhi::Descriptor, 5> textures{}, samplers{};
 };
 static_assert(sizeof(Material) == 304);

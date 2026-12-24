@@ -38,6 +38,7 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(Buffer::count)> 
 constexpr std::uint32_t kGridWidth = 64, kGridHeight = 36;  // of display.slang
 constexpr std::uint32_t kAirSide = 32, kAirSlices = 16;     // of air.slang
 constexpr std::uint32_t kGlassAcross = 32, kGlassDown = 18, kGlassSlices = 16, kGlassKinds = 4;  // of glass_light.slang
+constexpr double kWavesRepeat = 1024;  // seconds, as in water.slang
 constexpr std::uint8_t kSolidKinds = 6;                      // of pipelines, see kind_of
 constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
 constexpr std::uint32_t kFirstOpennessTurns = 16;  // when nothing is known yet
@@ -150,7 +151,7 @@ struct Renderer::Impl {
     std::vector<std::uint32_t> panes;  // which of the scene's instances they are
     std::array<Pipeline, 4> glass_rays, glass_maps;  // back faces, front faces, and those of mirrored meshes
     std::optional<ShaderProgram> glass_program;      // glass_gather
-    Pipeline gather_light, gather_openness, mirror, combine_with_glass;
+    Pipeline gather_light, gather_openness, light_nearest, mirror, combine_with_glass;
     std::array<Target, 2> glass_grid;  // of the latest frame and the one before
     std::size_t glass_latest = 0;
     std::uint32_t glass_turn = 0;
@@ -256,7 +257,7 @@ struct Renderer::Impl {
         Extent shown;                         // the output: only of `display`, the lens, and what gathers earlier pictures
         bool gathers = false;                 // sum holds the average of many frames in 32 bits, else one frame in 16
         Target depth, normal, albedo, surface, emissive, motion, direct, indirect, openness, sum, display, grid;
-        Target layer, nearest;               // of what lets light through, if any was in view
+        Target layer, nearest, matt;         // of what lets light through, if any was in view
         Target distances, raw_found, found;  // for occlusion, one texel for a block of pixels
         std::array<Target, 2> occlusion;    // of the latest frame and the one before
         std::map<Buffer, Target> inspected;
@@ -847,7 +848,8 @@ struct Renderer::Impl {
         std::vector<gpu::Material> materials;
         for (const SurfaceMaterial& m : scene->materials) {
             gpu::Material out{.base_color = four(m.base_color, m.opacity), .emissive = four(m.emissive, m.alpha_cutoff), .roughness = m.roughness, .metallic = m.metallic,
-                              .normal_scale = m.normal_scale, .occlusion_strength = m.occlusion_strength, .uv_u = {}, .uv_v = {}, .flags = (m.reads_alpha ? 32u : 0u) | (m.tiles ? 64u : 0u)};
+                              .normal_scale = m.normal_scale, .occlusion_strength = m.occlusion_strength, .uv_u = {}, .uv_v = {}, .flags = (m.reads_alpha ? 32u : 0u) | (m.tiles ? 64u : 0u),
+                              .clear_depth = m.clear_depth, .wave_height = m.wave_height, .foam = m.foam};
             for (std::size_t slot = 0; slot < m.textures.size(); ++slot) {
                 const auto& t = m.uv_transforms[slot];
                 out.uv_u[slot] = {t[0], t[1], t[2], 0};
@@ -903,7 +905,7 @@ struct Renderer::Impl {
         direct_alpha = std::move(pipeline);
         AETHER_TRY(second, device.create_compute_pipeline(openness_program, {.entry = "wander_alpha", .intersection = rays->rt().intersection(), .label = "wander_alpha"}));
         wander_alpha = std::move(second);
-        for (Pipeline* old : {&gather_light, &gather_openness, &mirror}) *old = {};  // they belong to the scene for rays before
+        for (Pipeline* old : {&gather_light, &gather_openness, &light_nearest, &mirror}) *old = {};  // they belong to the scene for rays before
         openness_unknown = true;
         return {};
     }
@@ -940,7 +942,7 @@ struct Renderer::Impl {
             AETHER_CHECK(traced ? blocks::check<blocks::GlassRays>(program) : blocks::check<blocks::GlassMaps>(program));
             for (std::size_t i = 0; i < draws.size(); ++i) {
                 AETHER_TRY(pipeline, device.create_graphics_pipeline(program, {
-                    .vertex = "transform", .fragment = "glass", .colors = {{Format::rgba16_float, BlendMode::premultiplied}, {Format::rgba32_uint}},
+                    .vertex = "transform", .fragment = "glass", .colors = {{Format::rgba16_float, BlendMode::premultiplied}, {Format::rgba32_uint}, {Format::rg32_uint}},
                     .depth = Format::d32_float, .depth_write = false, .cull = i % 2 == 0 ? CullMode::front : CullMode::back, .front_counter_clockwise = i < 2,
                     .label = i % 2 == 0 ? "glass, far side" : "glass, near side"}));
                 draws[i] = std::move(pipeline);
@@ -960,6 +962,7 @@ struct Renderer::Impl {
         };
         if (way.radiant) {
             AETHER_CHECK(make(gather_light, "gather_light"));
+            AETHER_CHECK(make(light_nearest, "light_nearest"));
             AETHER_CHECK(make(mirror, "mirror"));
         } else {
             AETHER_CHECK(make(gather_openness, "gather_openness"));
@@ -1371,11 +1374,13 @@ struct Renderer::Impl {
             constexpr TextureUsage usage = TextureUsage::sampled | TextureUsage::attachment;
             AETHER_TRY(layer, make_target("glass", Format::rgba16_float, t.width, t.height, usage | TextureUsage::storage));
             AETHER_TRY(nearest, make_target("nearest glass", Format::rgba32_uint, t.width, t.height, usage));
+            AETHER_TRY(matt, make_target("light share of glass", Format::rg32_uint, t.width, t.height, usage));
             t.layer = std::move(layer);
             t.nearest = std::move(nearest);
+            t.matt = std::move(matt);
         }
         const bool open = !way.radiant && way.sees_sky;
-        blocks::GlassGather b{.frame = frame, .air = air, .depth = t.depth.read, .clamped = clamped_descriptor, .air_light = air_target.read, .nearest = t.nearest.read, .layer = t.layer.write};
+        blocks::GlassGather b{.frame = frame, .air = air, .depth = t.depth.read, .clamped = clamped_descriptor, .air_light = air_target.read, .nearest = t.nearest.read, .matt = t.matt.read, .layer = t.layer.write};
         if (way.radiant) b.gi = gi->lookup();
         const auto shared = [&] { list.barrier(Use::compute_write, Use::compute_read | Use::compute_write | Use::indirect_args); };  // the GI's cells
         if (way.radiant || open) {
@@ -1412,17 +1417,19 @@ struct Renderer::Impl {
         AETHER_TRY(geometry_block, geometry_inputs(way, frame, visible));
         {
             const auto pass = list.pass("transparent");
-            const std::array read{way.sky.cover > 0 ? &whole_target : &panorama_target, &map_target, &brdf_target, &air_target, &around};
+            const std::array read{way.sky.cover > 0 ? &whole_target : &panorama_target, &map_target, &brdf_target, &air_target, &around, &t.direct, &t.indirect, &t.emissive};
             for (Target* r : read) r->to(list, Use::fragment_read);
             if (way.shadows != Shadows::rays)
                 for (Target* maps : {&sun_maps, &local_maps}) maps->to(list, Use::fragment_read);
             list.barrier(Use::compute_write | Use::accel_write, Use::fragment_read);
-            t.depth.to(list, Use::depth_read);
+            t.depth.to(list, Use::depth_read | Use::fragment_read);  // water looks at what is below it
             t.layer.to(list, Use::color_target);
             t.nearest.to(list, Use::color_target);
+            t.matt.to(list, Use::color_target);
             const blocks::GlassInputs inputs{.geometry = geometry_block, .sky = way.sky, .air = air, .state = state, .lights = lights, .panorama = seen_sky(way.sky), .map = map_target.read,
                                              .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .air_light = air_target.read, .around = around.read,
-                                             .flags = way.radiant ? 1u : open ? 2u : 0u};
+                                             .flags = way.radiant ? 1u : open ? 2u : 0u, .time = static_cast<float>(std::fmod(scene->seconds, kWavesRepeat)),
+                                             .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read};
             blocks::GlassRays by_rays{.inputs = inputs};
             blocks::GlassMaps by_maps{.inputs = inputs};
             if (way.shadows == Shadows::rays) {
@@ -1433,7 +1440,7 @@ struct Renderer::Impl {
                 by_maps = {.inputs = inputs, .views = views, .sun_maps = sun_maps.read, .local_maps = local_maps.read, .compare = compare_descriptor,
                            .sun_views = shadows.sun_views, .enabled = way.shadows == Shadows::maps ? 1u : 0u};
             }
-            list.begin_rendering({.colors = {{.texture = t.layer.texture}, {.texture = t.nearest.texture}}, .depth = {.texture = t.depth.texture, .load = LoadOp::load, .read_only = true}});
+            list.begin_rendering({.colors = {{.texture = t.layer.texture}, {.texture = t.nearest.texture}, {.texture = t.matt.texture}}, .depth = {.texture = t.depth.texture, .load = LoadOp::load, .read_only = true}});
             std::size_t bound_draw = ~std::size_t{0};
             const auto draw = [&](const Visible::Pane& pane, bool near_side) {
                 const std::size_t which = (pane.mirrored ? 2u : 0u) + (near_side ? 1u : 0u);
@@ -1455,6 +1462,16 @@ struct Renderer::Impl {
                 for (Target* maps : {&sun_maps, &local_maps}) maps->to(list, Use::compute_read);
             t.depth.to(list, Use::compute_read);
             t.nearest.to(list, Use::compute_read);
+            t.matt.to(list, Use::compute_read);
+        }
+        if (way.radiant) {
+            const auto pass = list.pass("light on glass");
+            t.layer.to(list, Use::compute_write);
+            AETHER_TRY(scene_view, rays->rt().view(light_nearest));
+            b.scene = scene_view;
+            b.around = around.read;
+            dispatch(list, light_nearest, b, (t.width + 7) / 8, (t.height + 7) / 8);
+            shared();
         }
         if (way.radiant && reflected.on()) {
             const auto pass = list.pass("glass reflections");
