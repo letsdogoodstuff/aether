@@ -107,6 +107,15 @@ struct Show {
         });
         return text;
     }
+    // Until a recording that was asked for is under way. It takes a while to begin, the first time perhaps a second, as it needs an
+    // encoder. The window answers in order, so its first answer comes when that is there; a few more pictures are drawn before the
+    // clock starts.
+    void until_recording() {
+        const double begun = num(done("window.status"), "pictures");
+        double drawn = begun;
+        for (const double end = Window::now() + 10; Window::now() < end && drawn < begun + 12; rest(0.01)) drawn = num(done("window.status"), "pictures");
+        REQUIRE(drawn >= begun + 12);
+    }
     // Records, and also gives the title from shortly before the end.
     std::pair<Json, std::string> watched(double seconds) {
         std::string seen;
@@ -401,7 +410,7 @@ TEST_CASE("a recording has the window's own pictures at the times they were show
         // An edit in the middle of it. Commands go on while the answer is still to come.
         std::promise<Json> promise;
         show.engine.submit(1, J(R"({"id":2,"cmd":"window.record","args":{"seconds":1.5,"name":"film"}})"), nullptr, [&](Json j) { promise.set_value(std::move(j)); });
-        rest(0.8);
+        show.until_recording();
         show.done("entity.patch", R"({"entity":"/wall","patch":{"Material":{"base_color":[0.02,0.02,0.6]}}})");
         const Json response = promise.get_future().get();
         REQUIRE_MESSAGE(at(response, "ok") == Json(true), write_json(response));
@@ -622,9 +631,11 @@ TEST_CASE("pictures that do not fit the display are held back, unless that is sw
             const Json::Array paces = *at(on, "pacing.refreshes_per_picture").as_array();
             REQUIRE(paces.size() == 1);
             CHECK(number(paces.front(), "refreshes_per_picture") == chosen);
-            // Pictures that are done on both sides of the time they are due keep the added frame all along.
+            // Pictures that are done on both sides of the time they are due keep the added frame all along. Those that are done a
+            // fifth of a refresh before it, in a second of this recording, give it back by right, once.
             const Json::Array latencies = *at(on, "pacing.frame_latency").as_array();
-            CHECK(latencies.size() == 1);
+            if (number(on, "measured.to_gpu_done_ms.p95") > 1.9 * refresh) CHECK(latencies.size() == 1);
+            CHECK(latencies.size() <= 2);
             if (number(on, "measured.to_gpu_done_ms.p95") > 2 * refresh) CHECK(number(latencies.front(), "frame_latency") == 2);
             if (needed < refresh * 1.7) {  // nearer to two refreshes, a picture may need the third by right
                 CHECK(chosen == 2);
@@ -804,11 +815,11 @@ TEST_CASE("a recording has the engine's own sound, in step with its pictures") {
     Show show;
     write_wav(show.dir.path / "sounds/click.wav", noise(0.3, 0.8));
     std::filesystem::create_directories(show.dir.path / "scripts");
-    // In one tick the wall turns blue and a sound starts.
+    // In one tick the wall turns blue and a sound starts, a second and a half after the bell was moved.
     std::ofstream(show.dir.path / "scripts/bang.ts") << R"(export default script({
   state: { t: 0 },
   update() {
-    if (++this.state.t !== 90) return
+    if (this.entity.transform.position[1] === 0 || ++this.state.t !== 90) return
     find("/wall").get("Material")!.base_color = [0.02, 0.02, 0.6]
     this.entity.play("sounds/click.wav")
   },
@@ -816,11 +827,17 @@ TEST_CASE("a recording has the engine's own sound, in step with its pictures") {
     show.run([&] {
         show.a_scene();
         show.done("entity.create", R"({"path":"/bell","set":{"Transform":{"position":[0,0,6]},"Script":{"file":"scripts/bang.ts"}}})");
+        // The first tick waits for the compiler, which takes long in debug. Neither that nor how long the recording takes to begin
+        // may use up its three seconds.
+        const double first = num(show.done("sim.step", R"({"times":true})"), "times.0.ms");
         show.until_idle();
+        show.done("sim.play");
         std::promise<Json> promise;
         std::future<Json> answer = promise.get_future();
         show.engine.submit(1, J(R"({"id":2,"cmd":"window.record","args":{"seconds":3,"name":"bang"}})"), nullptr, [&](Json j) { promise.set_value(std::move(j)); });
-        show.done("sim.play");
+        show.until_recording();
+        const double moved = num(show.done("status"), "simulation.tick");
+        show.done("entity.patch", R"({"entity":"/bell","patch":{"Transform":{"position":[0,0.5,6]}}})");
         // As the server does while it waits: the clock runs.
         while (answer.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) show.engine.advance(std::chrono::steady_clock::now());
         const Json response = answer.get();
@@ -830,6 +847,8 @@ TEST_CASE("a recording has the engine's own sound, in step with its pictures") {
 
         const std::vector<Frame> frames = decode(*at(r, "path").as_string());
         const std::vector<float> sound = decode_sound(*at(r, "path").as_string());
+        const std::string ticks = std::format("the first tick took {:.0f} ms; {} ticks from the bell to the end", first, num(show.done("status"), "simulation.tick") - moved);
+        INFO(ticks);
         REQUIRE(!frames.empty());
         REQUIRE(!sound.empty());
         const auto blue = std::ranges::find_if(frames, [](const Frame& f) { return f.center[2] > f.center[0]; });
@@ -837,7 +856,7 @@ TEST_CASE("a recording has the engine's own sound, in step with its pictures") {
         REQUIRE(blue != frames.end());
         REQUIRE(loud != sound.end());
         const double seen = blue->time, heard = static_cast<double>(loud - sound.begin()) / 48000;
-        MESSAGE("the wall turns at ", seen, " s, the sound starts at ", heard, " s: ", (heard - seen) * 1000, " ms later, at ", number(r, "display.hz"), " Hz");
+        MESSAGE("the wall turns at ", seen, " s, the sound starts at ", heard, " s: ", (heard - seen) * 1000, " ms later, at ", number(r, "display.hz"), " Hz; ", ticks);
         CHECK(std::abs(heard - seen) < 0.06);
         CHECK(static_cast<double>(sound.size()) / 48000 == doctest::Approx(frames.back().time).epsilon(0.05));
     });

@@ -259,9 +259,14 @@ TEST_CASE("work beyond the limits switches a script off, soon, and the others go
         Project p;
         scripted(p, "bad", std::string("  update() { ") + body + " },");
         scripted(p, "good", kCounter);
+        // Work, not time: this runs next to other tests, where a second of work can take two.
         const auto from = std::chrono::steady_clock::now();
+        const std::clock_t work = std::clock();
         p.step(3);
-        CHECK_MESSAGE(std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() < 5.0 * kSlow, what);
+        const double worked = static_cast<double>(std::clock() - work) / CLOCKS_PER_SEC, took = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+        MESSAGE(what, ": ", worked, " s of work in ", took, " s");
+        CHECK_MESSAGE(worked < 5.0 * kSlow, what);
+        CHECK_MESSAGE(took < 20.0 * kSlow, what);
         CHECK_MESSAGE(p.x("/good") == 3, what);
         const Json status = p.status();
         CHECK_MESSAGE(at(status, "result.scripts.0.running").as_bool() == false, what << " " << write_json(status));
