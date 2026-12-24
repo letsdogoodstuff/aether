@@ -494,12 +494,13 @@ struct Crafter {
     }
 };
 
-// A good save with a bit of everything, and the engine that made it.
-Json good_save(Game& g, const fs::path& project) {
+// A good save with a bit of everything, and the engine that made it. Without `walking` nobody walks on the walkable
+// areas, which then are not saved and not built again at each load.
+Json good_save(Game& g, const fs::path& project, bool walking = true) {
     open(g);
     play(g);
     g.step(1);
-    g.ask("nav.go", R"({"entity":"/runner","to":[6,0,-6]})");
+    if (walking) g.ask("nav.go", R"({"entity":"/runner","to":[6,0,-6]})");
     g.ask("audio.play", R"({"clip":"tone.wav","loop":true,"entity":"/runner"})");
     g.step(59);
     g.ask("game.save", R"({"slot":"good"})");
@@ -568,10 +569,10 @@ struct Damaged {
     std::unique_ptr<Game> game;
     Json body;
     std::string record;
-    Damaged() {
+    explicit Damaged(bool walking = true) {
         build(dir.path, false);
         game = std::make_unique<Game>(dir.path);
-        body = good_save(*game, dir.path);
+        body = good_save(*game, dir.path, walking);
         record = bytes_of(*body.find("physics")->find("exact")->as_string());
     }
     Json patched(std::size_t at, std::uint32_t word, std::size_t length) const {
@@ -582,10 +583,13 @@ struct Damaged {
 };
 
 // Every count and id of the record begins somewhere: all ones over each place in turn finds them all. In parts, so that
-// each takes under a minute under AddressSanitizer.
+// each takes under a minute under AddressSanitizer, and in groups that ctest runs side by side. Building the walkable
+// areas again is most of a load's time and nothing the record decides, so one part has them and the others do not.
 constexpr std::size_t kSweepParts = 48;
 void sweep(std::size_t part) {
-    Damaged d;
+    Damaged d(part == 0);
+    CHECK((d.body.find("navigation") && !d.body.find("navigation")->is_null()) == (part == 0));
+    MESSAGE("record of ", d.record.size(), " bytes");
     Game& g = *d.game;
     const std::size_t size = d.record.size(), first = size * part / kSweepParts, past = size * (part + 1) / kSweepParts;
     for (std::size_t at = first; at < past; ++at) {

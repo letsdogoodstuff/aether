@@ -62,8 +62,21 @@ endif()
 nexus_test(nexus_animation_tests nexus/animation_test.cpp animation/figure_gltf.cpp)
 target_link_libraries(nexus_animation_tests PRIVATE aether_stb)
 nexus_test(nexus_physics_tests nexus/physics_test.cpp)
-nexus_test(nexus_save_tests nexus/save_test.cpp)
-target_link_libraries(nexus_save_tests PRIVATE aether_script)
+# One binary, several CTest entries, so that `ctest -j` runs them side by side: the 48 parts of the sweep over the
+# physics record in four groups, everything else in the first.
+add_executable(nexus_save_tests nexus/save_test.cpp support/main.cpp)
+target_include_directories(nexus_save_tests PRIVATE support)
+target_link_libraries(nexus_save_tests PRIVATE aether_nexus aether_protocol aether_scene aether_platform aether_script
+  aether_doctest aether_warnings)
+add_test(NAME nexus_save_tests COMMAND nexus_save_tests "--test-case-exclude=any four bytes*")
+foreach(group RANGE 1 4)
+  set(parts "")
+  foreach(part RANGE ${group} 48 4)
+    list(APPEND parts "*part ${part} of 48")
+  endforeach()
+  list(JOIN parts "," parts)
+  add_test(NAME nexus_save_sweep_${group} COMMAND nexus_save_tests "--test-case=${parts}")
+endforeach()
 
 nexus_test(nexus_script_tests nexus/script_test.cpp)
 target_link_libraries(nexus_script_tests PRIVATE aether_script_tools)
