@@ -429,7 +429,11 @@ manner of Ghibli and the graphics of Genshin Impact. Built after Ekadia; until t
 **Left by version H**
 - [ ] First in the light: places that are wrong for long. In 9 of 12 fresh starts of the vault one 8x8 block or more is off by over 10 of 255 in the mean of 32
       pictures, after 64 that are not counted (radiance, 1920x1080). Not grain: a probe, a cell or a history in a wrong state. Before anything updates less often
-- [ ] The sky with the sun 8 degrees below the horizon has about a quarter less red to green than Unreal's, and photons have more still
+- [x] The sky with the sun 8 degrees below the horizon has about a quarter less red to green than Unreal's, and photons have more still. The table of the light
+      scattered many times looks in 8 rows of directions and misses the red band low over the sunken sun. It stays so: 12 rows give Unreal's red to green, but also
+      58 % more red to blue and 47 % more light than Unreal has [computed, 2026-12-24]
+- [ ] Clouds long after sunset: with the sun at -8 degrees they were 1.3 to 2.7 stops brighter than Unreal's away from the glow, and orange. Now the light they get is at
+      most twice that on level ground, by calculation 0.8 stops less at -8 degrees; a limit that falls to once that light there would come closer
 - [ ] Recovery after a crash keeps the authored scene, never the running game. A game has only what it saved itself
 - [ ] Loading picture: the moment in which it gives way to the world was not looked at on a screen; the memory of two renderers during a first change to radiance is
       not measured; a recording gets no pictures while it is up

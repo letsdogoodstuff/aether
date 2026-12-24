@@ -50,7 +50,11 @@ void clear_light()
             sum += light;
             ground += light * (2 * up);
         }
-    params.state[kClearSky] = float4(sum / (size.x * size.y), 0);
+    float3 clouds = sum / (size.x * size.y);
+    // Long after sunset the arc over the sunken sun outshines all the rest, and the mean painted every cloud in the sky orange. A cloud sees little of
+    // what is that low, so it gets at most twice the light that falls on level ground. From -4 degrees up the mean stays below that by itself.
+    if (params.sky.sun.y < -0.07) clouds = min(clouds, 2 * ground / (size.x * size.y));
+    params.state[kClearSky] = float4(clouds, 0);
     params.state[kSkyOnGround] = float4(ground / (size.x * size.y), 0);
     params.state[0] = float4(sky_factor(params.sky), 1);  // until `integrate` has the rest
 }

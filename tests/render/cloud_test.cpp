@@ -84,6 +84,21 @@ TEST_CASE("clouds look the same every time, from day to night") {
     }
 }
 
+TEST_CASE("long after sunset the arc over the sunken sun does not light every cloud") {
+    // Away from the sun, a closed layer against the same sky without clouds. With the plain mean of the sky the clouds were far brighter than it, and orange.
+    double light[2]{}, red[2]{};
+    for (const int with : {0, 1}) {
+        Field field(-8, with == 1 ? R"({"clouds":1})" : R"({"clouds":0})");
+        const auto r = draw(field.at(30), look({0, 5, 0}, {0, 15, 10}, 40), {Buffer::hdr}, [](auto& q) { q.frames = 32; q.ev100 = {}; });
+        const Vec3 c = mean(r.images[0], 128, 128, 100);
+        light[with] = luminance(c);
+        red[with] = static_cast<double>(c.x / c.y);
+    }
+    MESSAGE("sun at -8: a closed layer over the clear sky ", light[1] / light[0], ", red to green ", red[0], " and ", red[1]);
+    CHECK(light[1] < 1.35 * light[0]);  // 1.11; with the plain mean 1.64
+    CHECK(red[1] < 2.0);  // 1.70; with the plain mean 2.39
+}
+
 TEST_CASE("the light of drifting clouds follows them without steps") {
     // A minute of the simulation in 900 pictures, and then as long a rest as the tables need.
     Field field(30, "{}");
