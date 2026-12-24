@@ -3,7 +3,7 @@ set(gpu_helper "${CMAKE_CURRENT_SOURCE_DIR}/../../rhi")
 if(DEFINED AETHER_RHI_DIR)
   set(gpu_helper "${AETHER_RHI_DIR}/../../tests/rhi")  # the one that belongs to that copy
 endif()
-add_executable(realtime_tests ../../support/main.cpp ${gpu_helper}/gpu.cpp blocks_test.cpp cache_test.cpp moves_test.cpp placement_test.cpp transport_test.cpp lookup_test.cpp truth_test.cpp slip_test.cpp leak_test.cpp unrest_test.cpp
+add_executable(realtime_tests ../../support/main.cpp ${gpu_helper}/gpu.cpp blocks_test.cpp cache_test.cpp moves_test.cpp placement_test.cpp transport_test.cpp lookup_test.cpp truth_test.cpp slip_test.cpp leak_test.cpp door_test.cpp unrest_test.cpp
   lab/runner.cpp ../reference/scenes.cpp)
 target_include_directories(realtime_tests PRIVATE ../../support ${gpu_helper} ${PROJECT_SOURCE_DIR}/engine/radiance/realtime/src)
 target_compile_definitions(realtime_tests PRIVATE
@@ -26,7 +26,7 @@ foreach(group blocks cache placement transport lookup)
 endforeach()
 
 # Minutes under shader validation, which the groups above already give the same passes.
-foreach(group truth leak slip)
+foreach(group truth leak slip door)
   add_test(NAME realtime.${group} COMMAND realtime_tests --source-file=*${group}_test.cpp)
   set_tests_properties(realtime.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")
 endforeach()

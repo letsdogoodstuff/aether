@@ -315,6 +315,15 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 Beside all of this since 2026-12-24, 05:20, on a Windows machine of its own (RTX A4500, Windows 10 22H2): first everything that does not draw, then DirectX 12.
    DX12 stays unvalidated until the village's picture has been drawn there and compared with the Mac's.
 
+**Tried and dropped in the speed stage: fewer short wall rays near corners** (2026-12-24). A cell of the light cache that has met a wall sends a short ray
+to its lit point at every lookup, for as long as it lives (`cell_at` in `gi.slang`). All short wall rays together cost 0.75 ms in the vault's fight (measured with the
+rays left out). Tried: a mark for cells whose points saw each other 15 times without a wall between them; such a cell was asked by one lookup in 16 only.
+The door test was passed, but in the game the mark saved little: 15 % of the short rays in the vault's fight, 29 % at its start, 5 % in Twin Cascades, 4 % in
+Mossbell (counted; one run each). The rest comes from new cells and from cells that a wall really divides: in the fight 11 % of the rays hit one. Of those walls the
+mark misses about 0.9 % in the fight and 1.6 % at the start (from the hits of the lookups that still asked). By the rays it would gain about 0.1 ms (estimate; never timed on
+a quiet machine), for light through walls and one more rule in three shaders. Leaving the rays out altogether is no way either: `door_test.cpp` then finds
+34 to 68 % of the light in the brightest pixel behind a closed door.
+
 **The trial** (2026-12-24, 04:49 to 05:21, engine: 22 parts of version F): an AI that knew only `aether new` and the guide of a new project built a dungeon of four
 rooms with a guard, a key, a locked door, a win and a lose screen in 32 minutes; its scripted runs (win, lose, no key, walls) were repeated by the lead and
 pass. Not tried: a real window, keyboard, gamepad, fast mode. What it got stuck on:
