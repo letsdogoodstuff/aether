@@ -227,7 +227,7 @@ Result<File> scene_file(const World& world) {
 
 Result<Json> picture(Engine::Impl& engine) {
     if (!engine.sim.world) return fail(ErrorCode::invalid_value, "the simulation is stopped; there is nothing to save");
-    auto authored = scene_file(engine.authored);
+    auto authored = scene_file(engine.sim.base(engine.authored));
     if (!authored) return fail(std::move(authored.error()));
     auto running = scene_file(*engine.sim.world);
     if (!running) return fail(std::move(running.error()));
@@ -246,7 +246,7 @@ Result<Json> picture(Engine::Impl& engine) {
     if (!scripts) return fail(std::move(scripts.error()));
     std::string exact;
     Json bodies = save_physics(engine, exact);
-    return Json(Json::Object{
+    Json out(Json::Object{
         {"game_version", game_version(engine)},
         {"scene_hash", hex(digest(authored->text))},
         {"tick", engine.sim.tick},
@@ -263,6 +263,23 @@ Result<Json> picture(Engine::Impl& engine) {
         {"audio", save_audio(engine)},
         {"not_saved", Json::make_array()},  // what was at work and could not be: nothing, as things are
     });
+    // A save without these is of the authored scene.
+    if (engine.sim.level) out.set("level", engine.sim.level_path).set("carried", engine.sim.carried);
+    return out;
+}
+
+// A scene of the project, for a run to be in.
+constexpr std::size_t kMostCarried = 64 * 1024;
+Result<std::pair<std::string, World>> read_level(const Engine::Impl& engine, std::string path) {
+    if (!fs::path(path).has_extension()) path += ".scene";
+    const auto inside = platform::resolve_within(engine.options.project, path);
+    if (!inside) return fail(inside.error());
+    const auto text = platform::read_file(*inside, scene::kSceneLimits.max_bytes);
+    if (!text) return fail(ErrorCode::not_found, "there is no scene " + path + " in the project", "path");
+    auto world = scene::load_scene(*text);
+    if (!world) return fail(std::move(world.error()));
+    if (world->size() > engine.options.max_entities) return fail(ErrorCode::limit_exceeded, path + " has too many entities", "path");
+    return std::pair(std::move(path), std::move(*world));
 }
 
 // The running world as the picture has it. On failure the run is left half made: the caller puts another in its place.
@@ -278,7 +295,17 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     // Ticks and ids are counted up from here: room is left above them.
     constexpr std::uint64_t kMostCount = std::uint64_t{1} << 53;
     if (*tick->as_uint() > kMostCount || *next->as_uint() > kMostCount) return unfit("a count is beyond all runs");
-    auto file = scene_file(engine.authored);
+    std::optional<std::pair<std::string, World>> level;
+    Json carried;
+    if (const Json* path = saved.find("level")) {
+        if (!path->as_string()) return unfit("the level");
+        auto read = read_level(engine, *path->as_string());
+        if (!read) return fail(std::move(read.error()));
+        level = std::move(*read);
+        if (const Json* value = saved.find("carried"); value && write_json(*value).size() <= kMostCarried) carried = *value;
+    }
+    const World& base = level ? level->second : engine.authored;
+    auto file = scene_file(base);
     if (!file) return fail(std::move(file.error()));
     const bool same_scene = hex(digest(file->text)) == *scene_hash->as_string();
     if (!same_scene) warnings.push_back("the scene has changed since the save: applied by entity id");
@@ -340,7 +367,7 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
             again = true;
         }
     }
-    const std::uint64_t next_id = std::max(*next->as_uint(), engine.authored.next_id());
+    const std::uint64_t next_id = std::max(*next->as_uint(), base.next_id());
     Json::Array all;
     all.reserve(records.size());
     for (auto& [id, record] : records) all.push_back(std::move(record));
@@ -348,6 +375,13 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     if (!built) return fail(std::move(built.error()));
 
     fork_running(engine);
+    if (level) {
+        engine.sim.level_path = level->first;
+        engine.sim.level = std::move(level->second);
+        engine.sim.carried = std::move(carried);
+        engine.sim.world = engine.sim.level->fork();
+        want_assets(engine, *engine.sim.world);
+    }
     engine.sim.world->reserve_ids(next_id);
     std::vector<EntityRecord> upserts;
     std::vector<EntityId> removals;
@@ -480,6 +514,7 @@ Result<Reply> game_load(Call& call) {
         if (auto path = file_of(engine, slot); !path) return fail(std::move(path.error()));
         engine.sim.load = slot;
         engine.sim.restart = false;
+        engine.sim.next_level.reset();
         reply.result.set("tick", engine.sim.tick).set("warnings", Json::make_array());
         return reply;
     }
@@ -488,6 +523,36 @@ Result<Reply> game_load(Call& call) {
     Json warnings = Json::make_array();
     for (const std::string& w : *loaded) warnings.push(w);
     reply.result.set("tick", engine.sim.tick).set("warnings", std::move(warnings));
+    return reply;
+}
+
+Result<Reply> game_load_level(Call& call) {
+    Engine::Impl& engine = call.engine;
+    if (engine.sim.state == Simulation::State::stopped) return fail(ErrorCode::invalid_value, "simulation is stopped");
+    const std::string path = *call.args.find("path")->as_string();
+    Json carried;
+    if (const Json* given = call.args.find("carried")) carried = *given;
+    if (write_json(carried).size() > kMostCarried) return fail(ErrorCode::limit_exceeded, "what is carried to a level may be 64 KB of JSON", "carried");
+    Reply reply;
+    reply.result.set("path", path).set("tick", engine.sim.tick);
+    auto level = read_level(engine, path);
+    if (!level) {
+        // A script that asks goes on, and the run with it: the log says why nothing happened.
+        if (!engine.ticking) return fail(std::move(level.error()));
+        engine.logger.log(LogLevel::error, "script", "game.load_level " + path + ": " + level.error().front().message);
+        return reply;
+    }
+    reply.result.set("path", level->first);
+    engine.sim.next_level = Simulation::Level{std::move(level->first), std::move(level->second), std::move(carried)};
+    engine.sim.load.clear();
+    engine.sim.restart = false;
+    if (!engine.ticking) change_level(engine);
+    return reply;
+}
+
+Result<Reply> game_carried(Call& call) {
+    Reply reply;
+    reply.result.set("carried", call.engine.sim.carried).set("level", call.engine.sim.level_path);
     return reply;
 }
 
@@ -501,7 +566,7 @@ Result<Reply> game_saves(Call& call) {
     for (const fs::path& path : files) {
         Json one(Json::Object{{"slot", path.stem().string()}});
         if (const auto saved = read_save(path)) {
-            for (const char* key : {"tick", "game_version"})
+            for (const char* key : {"tick", "game_version", "level"})
                 if (const Json* v = saved->find(key)) one.set(key, *v);
         } else {
             one.set("error", saved.error().front().message);
@@ -524,6 +589,7 @@ Result<Reply> sim_hash(Call& call) {
     Json parts = Json::make_object();
     parts.set("scene", hex(digest(*running))).set("scripts", of("scripts")).set("physics", of("physics"));
     parts.set("animation", of("animation")).set("input", of("input")).set("nav", of("navigation")).set("audio", of("audio"));
+    if (call.engine.sim.level) parts.set("level", hex(digest(call.engine.sim.level_path + "\n" + write_json(call.engine.sim.carried))));
     Reply reply;
     reply.result.set("tick", call.engine.sim.tick).set("all", hex(digest(write_json(parts)))).set("parts", std::move(parts));
     return reply;
@@ -587,6 +653,17 @@ void register_save_commands(Registry& registry) {
                   .args = slot,
                   .result = object({{"tick", integer("")}, {"warnings", array(string(""), "")}}),
                   .permission = "sim.control", .handler = &game_load});
+    registry.add({.name = "game.load_level", .game = true,
+                  .doc = "Go on in another scene of the project: its scripts start, chance and physics begin as in a new run, the clock and the "
+                         "record of inputs go on. From a script it happens when the tick is over; a path that is not there is an error in the log. "
+                         "sim.reset and game.restart go back to the authored scene.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"path", string("A .scene file of the project", 512), true}, {"carried", any("A value for the next scene, up to 64 KB of JSON; game.carried there")}}),
+                  .result = object({{"path", string("")}, {"tick", integer("")}}),
+                  .permission = "sim.control", .handler = &game_load_level});
+    registry.add({.name = "game.carried", .game = true, .doc = "What game.load_level brought along, and the scene the run is in.",
+                  .kind = CommandKind::query,
+                  .result = object({{"carried", any("null in the authored scene")}, {"level", string("Empty in the authored scene")}}), .handler = &game_carried});
     registry.add({.name = "game.pause", .game = true,
                   .doc = "Stop or go on with the game: physics, navigation, animation and every script stand still, except scripts that say `always: true`. "
                          "From the next tick; asked for from outside a script it is part of the recorded input.",

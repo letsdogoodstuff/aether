@@ -36,6 +36,27 @@ void restart_run(Engine::Impl& engine) {
     engine.sim.next_tick = next;
 }
 
+// Like a restart, in another scene: the clock, the input and its record go on.
+void change_level(Engine::Impl& engine) {
+    Simulation::Level next = std::move(*engine.sim.next_level);
+    const auto state = engine.sim.state;
+    const auto next_tick = engine.sim.next_tick;
+    const std::uint64_t tick = engine.sim.tick, still = engine.sim.still;
+    engine.restarting = engine.changing_level = true;
+    forget_run(engine);
+    engine.restarting = engine.changing_level = false;
+    engine.sim.state = state;
+    engine.sim.next_tick = next_tick;
+    engine.sim.tick = tick;
+    engine.sim.still = still;
+    engine.sim.level = std::move(next.world);
+    engine.sim.level_path = std::move(next.path);
+    engine.sim.carried = std::move(next.carried);
+    engine.sim.world = engine.sim.level->fork();
+    want_assets(engine, *engine.sim.world);
+    engine.level_changed = true;
+}
+
 // A shipped game holds still and tells its player to end it. Elsewhere there is no program to end: the run ends.
 void quit_run(Engine::Impl& engine) {
 #ifdef AETHER_SHIPPED
@@ -67,7 +88,7 @@ Result<Reply> quit(Call& call) {
 Result<Reply> restart(Call& call) {
     Engine::Impl& engine = call.engine;
     if (engine.sim.state == Simulation::State::stopped) return fail(ErrorCode::invalid_value, "simulation is stopped");
-    if (engine.ticking) engine.sim.restart = true, engine.sim.load.clear();
+    if (engine.ticking) engine.sim.restart = true, engine.sim.load.clear(), engine.sim.next_level.reset();
     else restart_run(engine);
     return state_reply(engine);
 }
@@ -230,6 +251,8 @@ Result<Reply> reset(Call& call) {
 Result<Reply> keep(Call& call) {
     Engine::Impl& engine = call.engine;
     if (!engine.sim.world) return fail(ErrorCode::not_found, "simulation is stopped; there is nothing to keep");
+    if (engine.sim.level)
+        return fail(ErrorCode::invalid_value, "the run is in " + engine.sim.level_path + ", not in the authored scene: open that scene to change it");
     const Json::Array& entities = *call.args.find("entities")->as_array();
     const Json::Array& components = *call.args.find("components")->as_array();
     // Forwarding would send the values back where they came from.

@@ -1186,3 +1186,117 @@ TEST_CASE("a script plays sounds at its entity, and the same presses give the sa
     CHECK(second == first);
     CHECK(again == bytes);
 }
+
+TEST_CASE("game.load_level goes on in another scene, and saves, hashes and replays with it") {
+    Project p;
+    p.script("door.ts", R"(export default script({
+  update() {
+    if (this.input.pressed("interact")) game.load_level("two", { coins: 3 })
+    if (this.input.pressed("jump")) game.load_level("nowhere")
+  },
+}))");
+    p.script("walker.ts", R"(export default script({
+  state: { coins: -1 },
+  update() {
+    if (game.carried) this.state.coins = game.carried.coins
+    this.entity.transform.position = [this.entity.transform.position[0] + 1, this.state.coins, 0]
+  },
+}))");
+    p.create(R"({"path":"/walker","set":{"Transform":{"position":[0,0,0]},"Script":{"file":"scripts/walker.ts"}}})");
+    REQUIRE_OK(p.call("scene.save", R"({"path":"two.scene"})"));
+    REQUIRE_OK(p.call("entity.destroy", R"({"entity":"/walker"})"));
+    p.create(R"({"path":"/door","set":{"Script":{"file":"scripts/door.ts"}}})");
+    REQUIRE_OK(p.call("scene.save", R"({"path":"main.scene"})"));
+
+    const auto enter = [&] {
+        REQUIRE_OK(p.call("sim.reset"));
+        REQUIRE_OK(p.call("sim.input", R"({"runs":[{"at":3,"ticks":1,"actions":{"interact":true}}]})"));
+        p.step(8);
+    };
+    enter();
+    CHECK(p.x("/walker") == 5);  // ticks 4 to 8, on from the clock of the first scene
+    CHECK(num(p.call("game.carried"), "result.carried.coins") == 3);
+    CHECK(str(p.call("game.carried"), "result.level") == "two.scene");
+    CHECK(num(p.call("sim.hash"), "result.tick") == 8);
+    const std::string there = str(p.call("sim.hash"), "result.hash");
+
+    // The authored scene is as it was, and an edit of it does not reach into the level.
+    CHECK_FALSE(ok(p.call("sim.keep", R"({"entities":["/walker"],"components":["Transform"]})")));
+    p.create(R"({"path":"/later"})");
+    CHECK(write_json(p.call("scene.query", R"({"world":"running"})")).find("later") == std::string::npos);
+    REQUIRE_OK(p.call("entity.destroy", R"({"entity":"/later"})"));
+
+    REQUIRE_OK(p.call("game.save", R"({"slot":"level"})"));
+    p.step(4);
+    CHECK(p.x("/walker") == 9);
+    REQUIRE_OK(p.call("sim.reset"));
+    CHECK(str(p.call("game.carried"), "result.level") == "");
+    REQUIRE_OK(p.call("sim.step", R"({"ticks":1})"));
+    REQUIRE_OK(p.call("game.load", R"({"slot":"level"})"));
+    CHECK(p.x("/walker") == 5);
+    CHECK(str(p.call("sim.hash"), "result.hash") == there);
+    p.step(4);
+    CHECK(p.x("/walker") == 9);
+
+    // The same input gives the same level at the same tick.
+    enter();
+    CHECK(str(p.call("sim.hash"), "result.hash") == there);
+    const Json recording = p.call("sim.recording");
+    REQUIRE_OK(recording);
+    CHECK(write_json(at(recording, "result")).find("interact") != std::string::npos);
+
+    // A path that is not there is told and changes nothing.
+    REQUIRE_OK(p.call("sim.reset"));
+    REQUIRE_OK(p.call("sim.input", R"({"runs":[{"at":2,"ticks":1,"actions":{"jump":true}}]})"));
+    p.step(4);
+    CHECK(str(p.call("game.carried"), "result.level") == "");
+    CHECK(write_json(p.call("log.query")).find("there is no scene nowhere.scene") != std::string::npos);
+    CHECK_FALSE(ok(p.call("game.load_level", R"({"path":"nowhere"})")));
+    CHECK_FALSE(ok(p.call("game.load_level", R"({"path":"two","carried":")" + std::string(70000, 'a') + "\"}")));
+
+    // Asked from outside a tick it happens at once; game.restart goes back to the authored scene.
+    REQUIRE_OK(p.call("game.load_level", R"({"path":"two.scene"})"));
+    CHECK(p.x("/walker") == 0);
+    REQUIRE_OK(p.call("game.restart"));
+    CHECK(str(p.call("game.carried"), "result.level") == "");
+}
+
+TEST_CASE("a level's assets are there before its first tick") {
+    namespace fs = std::filesystem;
+    Project p;
+    fs::create_directories(p.dir.path / "textures");
+    fs::copy_file(fs::path(AETHER_DOCS) / "../tests/render/references/room.png", p.dir.path / "textures/wall.png");
+    p.create(R"({"path":"/wall","set":{"MeshRenderer":{"mesh":"builtin:cube"},"Material":{"base_color_texture":"textures/wall.png"}}})");
+    REQUIRE_OK(p.call("scene.save", R"({"path":"two.scene"})"));
+    REQUIRE_OK(p.call("scene.new", R"({"discard":true})"));
+    REQUIRE_OK(p.call("scene.save", R"({"path":"main.scene","overwrite":true})"));
+    // Another engine, which has not read the picture.
+    fs::remove_all(p.dir.path / ".aether");
+    Engine engine{{.project = p.dir.path}};
+    const Caller call{engine};
+    REQUIRE_OK(call("scene.load", R"({"path":"main.scene"})"));
+
+    SUBCASE("paused: the call returns with them") {
+        REQUIRE_OK(call("sim.step", R"({"ticks":1})"));
+        REQUIRE_OK(call("game.load_level", R"({"path":"two"})"));
+        CHECK_FALSE(engine.assets_loading());
+    }
+    SUBCASE("playing: the simulation stands until they are") {
+        REQUIRE_OK(call("sim.play"));
+        auto now = std::chrono::steady_clock::now();
+        engine.advance(now);
+        REQUIRE_OK(call("game.load_level", R"({"path":"two"})"));
+        const double asked = num(call("sim.hash"), "result.tick");
+        const auto until = now + std::chrono::seconds(30);
+        MESSAGE("pending right after the call: " << engine.assets_loading());
+        while (engine.assets_loading() && std::chrono::steady_clock::now() < until) {
+            now += std::chrono::milliseconds(20);
+            engine.advance(now);
+            if (engine.assets_loading()) CHECK(num(call("sim.hash"), "result.tick") == asked);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK_FALSE(engine.assets_loading());
+        for (int i = 0; i < 3; ++i) engine.advance(now += std::chrono::milliseconds(20));
+        CHECK(num(call("sim.hash"), "result.tick") > asked);
+    }
+}

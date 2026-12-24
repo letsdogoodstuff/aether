@@ -31,6 +31,9 @@ aether call scene.save
 - `sim.step` runs exactly N ticks of 1/60 s and pauses. `watch` returns values after every tick, `"times":true` what each
   tick cost. The run is a copy: `sim.reset` discards it, the scene is untouched.
 - `game.restart` goes back to the run's first tick (a script may call it: `aether.call("game.restart")`).
+- More than one scene: a script calls `game.load_level("cave", { coins: 3 })`; when the tick is over the run goes on in
+  `cave.scene`, whose scripts read `game.carried`. Saved games keep the scene. `sim.reset` goes back to the authored one;
+  edits made meanwhile are of the authored scene and do not show in the level.
 - A "Quit" button calls `aether.call("game.quit")`: the exported game ends. Under `aether run` only the run stops.
 - `capture` writes `.aether/captures/<name>.final.png`: open it and look. It shows the run while there is one
   (`"world":"authored"`: the scene). `"settings":{"mode":"radiance"}` adds bounced light and reflections.

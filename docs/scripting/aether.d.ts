@@ -754,6 +754,10 @@ interface Commands {
   "game.pause": { args: { paused: boolean; }; result: { paused: boolean; } };
   /** The saved games of the project. */
   "game.saves": { args: { }; result: { saves: (Record<string, any>)[]; } };
+  /** Go on in another scene of the project: its scripts start, chance and physics begin as in a new run, the clock and the record of inputs go on. From a script it happens when the tick is over; a path that is not there is an error in the log. sim.reset and game.restart go back to the authored scene. */
+  "game.load_level": { args: { path: string; carried?: any; }; result: { path: string; tick: number; } };
+  /** What game.load_level brought along, and the scene the run is in. */
+  "game.carried": { args: { }; result: { carried: any; level: string; } };
   /** Play a clip once (or looped) in the running world, from the next tick: at a position, following an entity, or without a place, then the same in both ears. Of the sounds played so (not those of an AudioSource) at most audio.json's max_sounds (64) are kept: the quietest goes first. */
   "audio.play": { args: { clip: string; variants?: string[]; position?: Vec3; entity?: string; volume?: number; pitch?: number; loop?: boolean; while_paused?: boolean; min_distance?: number; max_distance?: number; }; result: { voice: number; seconds: number; clip: string; } };
   /** Stop one voice, those of an entity, or with neither all. An AudioSource stays silent until its restart or clip changes. */
@@ -801,6 +805,14 @@ declare class Entity {
 
 /** What a message carries: a copy of it, as JSON, up to 4 KB. An entity in it arrives as its ID, which find() takes. */
 type Data = null | boolean | number | string | Entity | readonly Data[] | { readonly [key: string]: Data | undefined };
+
+declare const game: {
+  /** Goes on in another scene of the project when this tick is over: its scripts start anew. `carried` (JSON, up to 64 KB)
+      is read there as game.carried. */
+  load_level(path: string, carried?: unknown): void;
+  /** What load_level brought to this scene; null in the first. */
+  readonly carried: any;
+};
 
 declare const scene: {
   /** A message for every script that has on_message, the sender's too. */

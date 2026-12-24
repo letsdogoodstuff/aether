@@ -116,6 +116,10 @@ constexpr std::string_view kPrelude = R"js(
       return e;
     },
     aether: Object.freeze({ call: (command, args) => native.call(String(command), args ?? {}) }),
+    game: Object.freeze({
+      load_level: (path, carried) => { native.call("game.load_level", carried === undefined ? { path: String(path) } : { path: String(path), carried }) },
+      get carried() { return native.call("game.carried", {}).carried },
+    }),
     scene: Object.freeze({ send: (name, data) => { native.send(0, name, data ?? null) } }),
     console: Object.freeze({
       log: (...v) => native.log(2, v.map(show).join(" ")),
@@ -742,7 +746,7 @@ struct Runtime::Impl {
         return out;
     }
     static JSValue native_call(JSContext* c, JSValueConst, int, JSValueConst* argv) {
-        if (of(c).drawing) return JS_ThrowPlainError(c, "ui() only reads: commands are for update()");
+        if (of(c).drawing && text_of(c, argv[0]) != "game.carried") return JS_ThrowPlainError(c, "ui() only reads: commands are for update()");
         const std::string command = text_of(c, argv[0]);
         of(c).work += 500;  // a command does far more than a loop turn
         auto args = to_json_value(c, argv[1]);

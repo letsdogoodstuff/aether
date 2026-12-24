@@ -582,6 +582,31 @@ void request_files(Engine::Impl& engine, const std::vector<std::string>& referen
 }
 }  // namespace
 
+void want_assets(Engine::Impl& engine, const World& world) {
+    request_files(engine, assets::asset_references(world.snapshot()));
+    if (!engine.assets || engine.assets->db->pending() == 0) return;
+    engine.sim.loading_until = Clock::now() + std::chrono::seconds(60);
+    // A run that is playing is held by advance(), which goes on serving its window.
+    if (engine.sim.state != Simulation::State::playing) await_assets(engine);
+}
+
+void await_assets(Engine::Impl& engine) {
+    while (assets_awaited(engine, Clock::now())) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        engine.assets_tick(Clock::now());
+    }
+}
+
+bool assets_awaited(Engine::Impl& engine, Clock::time_point now) {
+    if (!engine.sim.loading_until) return false;
+    if (engine.assets && engine.assets->db->pending() != 0) {
+        if (now < *engine.sim.loading_until) return true;
+        engine.logger.log(LogLevel::warn, "assets", "not every asset of the scene is there after 60 s; it goes on without");
+    }
+    engine.sim.loading_until.reset();
+    return false;
+}
+
 void Engine::Impl::request_referenced(const scene::EntityRecord& record) { request_files(*this, assets::references_of(record)); }
 
 void Engine::Impl::check_pixels() {

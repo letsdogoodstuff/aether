@@ -31,7 +31,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "entity.reparent", "entity.duplicate", "sim.raycast", "sim.contacts", "sim.impulse", "sim.move",
                                       "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees", "game.restart", "game.quit",
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
-                                      "animator.play", "game.save", "game.load", "game.pause", "game.saves",
+                                      "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
                                       "audio.play", "audio.stop", "audio.volume"};
 
 std::vector<const CommandSpec*> allowed_commands() {
@@ -202,6 +202,14 @@ declare class Entity {
 
 /** What a message carries: a copy of it, as JSON, up to 4 KB. An entity in it arrives as its ID, which find() takes. */
 type Data = null | boolean | number | string | Entity | readonly Data[] | { readonly [key: string]: Data | undefined };
+
+declare const game: {
+  /** Goes on in another scene of the project when this tick is over: its scripts start anew. `carried` (JSON, up to 64 KB)
+      is read there as game.carried. */
+  load_level(path: string, carried?: unknown): void;
+  /** What load_level brought to this scene; null in the first. */
+  readonly carried: any;
+};
 
 declare const scene: {
   /** A message for every script that has on_message, the sender's too. */
@@ -584,7 +592,8 @@ public:
             context_ = nullptr;
             return;
         }
-        if (!runtime_) {
+        const bool fresh = !runtime_;
+        if (fresh) {
             said_.clear();
             runtime_ = std::make_unique<script::Runtime>(static_cast<script::Host&>(*this));
         }
@@ -592,7 +601,7 @@ public:
         runtime_->begin_tick(static_cast<double>(context.tick() - engine_.sim.still) * context.dt());  // stands while paused
         const bool frozen = engine_.sim.frozen;
         runtime_->freeze(frozen);
-        if (context.tick() == 1)
+        if (fresh)
             for (auto& [path, file] : files_)
                 if (!file.good.empty() && !runtime_->loaded(path)) static_cast<void>(runtime_->load(path, file.good));
         follow_files();

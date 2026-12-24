@@ -101,6 +101,14 @@ from the authored one as it is now, chance has the same seeds, and scripts run t
 inputs give the same run. From a script it happens when the tick is over. Inputs queued by `sim.input` are dropped and the
 record begins anew; a key still held is not "pressed" again.
 
+`game.load_level {path, carried?}` (tools and scripts) puts the run into another scene of the project. From a script it
+happens at the end of the tick, in the one place where `game.load` and `game.restart` happen; the one asked for last wins.
+The run then is a fork of that scene: the clock, the input and its record go on, everything else begins as in a new run.
+`sim.keep` is refused there and edits of the authored scene are not forwarded. Saved games and recovery hold the scene's
+path and the carried value (up to 64 KB of JSON); a save without them is of the authored scene. The simulation stands
+still until the scene's assets are there (60 s at most), and a playing window keeps its last picture meanwhile. Stepped or
+paused, the call waits instead. `sim.reset` and `game.restart` return to the authored scene.
+
 `sim.step` takes `actions` (held for its ticks, as in `sim.input`) and returns `log`, the first 50 lines those ticks
 logged, `log_left_out`, and `broke`, the scripts switched off in them. A script that does not run (no file, a type error, a
 parameter it does not declare, an error while running) is a warning of every `sim.step`; the commit that puts it on an entity

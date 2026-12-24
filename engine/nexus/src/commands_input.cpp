@@ -134,6 +134,11 @@ const input::Map& InputSystem::map() {
 }
 
 void InputSystem::reset() {
+    if (engine_.changing_level) {  // the same run: what is held, recorded and still to come stays
+        controls_ = {};
+        events_.clear();
+        return;
+    }
     // A run restarted by a key must not see that key pressed again while it is still down.
     if (!engine_.restarting) previous_.clear(), current_.clear();
     record_.clear();

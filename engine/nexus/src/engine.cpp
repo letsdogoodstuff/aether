@@ -186,7 +186,10 @@ Result<std::uint64_t> Engine::Impl::commit(std::vector<Delta> deltas, const std:
         if (d.after) request_referenced(*d.after);
     }
 
-    if (forward_changes && sim.state != Simulation::State::stopped) forward(deltas, reply);
+    if (forward_changes && sim.state != Simulation::State::stopped) {
+        if (sim.level) reply.warnings.emplace_back("the run is in " + sim.level_path + ": the edit is made to the authored scene, not to the running one");
+        else forward(deltas, reply);
+    }
 
     const std::uint64_t number = next_entry++;
     journal_deltas += deltas.size();
@@ -384,6 +387,7 @@ private:
 }  // namespace
 
 void Engine::Impl::run_tick(std::vector<double>* took) {
+    await_assets(*this);
     ++sim.tick;
     Context context(sim, 1.0 / options.tick_hz);
     ticking = true;
@@ -409,6 +413,7 @@ void Engine::Impl::run_tick(std::vector<double>* took) {
     // In this order: the save above; then game.quit, or else the last asked of game.load and game.restart.
     if (std::exchange(sim.quit, false)) quit_run(*this);
     else if (!sim.load.empty()) load_asked(*this, std::exchange(sim.load, {}));
+    else if (sim.next_level) change_level(*this);
     else if (sim.restart) restart_run(*this);
 }
 
@@ -961,15 +966,18 @@ void Engine::advance(Clock::time_point now) {
     for (auto& step : std::exchange(w.waiting, {}))
         if (!step(now)) w.waiting.push_back(std::move(step));
     // The clock begins with the scripts, or how long the compiler takes would decide what they find.
-    if (w.sim.state == Simulation::State::playing && !scripts_ready(w)) {
+    const bool loading = assets_awaited(w, now);
+    if (w.sim.state == Simulation::State::playing && (loading || !scripts_ready(w))) {
         w.sim.next_tick = now + std::chrono::milliseconds(5);
     } else if (w.sim.state == Simulation::State::playing) {
         const auto step = std::chrono::duration_cast<Clock::duration>(
             std::chrono::duration<double>(1.0 / w.options.tick_hz));
         // At most five ticks to catch up; beyond that simulation time slips.
         for (int i = 0; i < 5 && w.sim.next_tick <= now; ++i) {
+            w.level_changed = false;
             w.run_tick();
             w.sim.next_tick += step;
+            if (w.level_changed) break;  // its scripts are compiled before it goes on
             if (w.sim.tick == 0) break;  // restarted: it begins like any run, with its scripts
             if (w.sim.state != Simulation::State::playing) break;  // the tick ended the run
         }
@@ -984,7 +992,7 @@ void Engine::advance(Clock::time_point now) {
         return true;
     });
 #ifdef AETHER_RENDER
-    w.publish_live();
+    if (!w.sim.loading_until) w.publish_live();  // the last picture stays while a scene loads
 #endif
 }
 
@@ -1001,7 +1009,8 @@ std::optional<Clock::time_point> Engine::next_wakeup() const {
     // While a write is in progress an overdue capture must not spin the loop.
     if (impl_->capture_due) consider(std::max(*impl_->capture_due, Clock::now() + std::chrono::milliseconds(20)));
 #ifdef AETHER_RENDER
-    if (impl_->live_outdated()) consider(Clock::now());
+    if (impl_->sim.loading_until) consider(Clock::now() + std::chrono::milliseconds(5));
+    else if (impl_->live_outdated()) consider(Clock::now());
 #endif
     return out;
 }

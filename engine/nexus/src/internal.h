@@ -190,6 +190,20 @@ struct Simulation {
     bool restart = false;  // asked for during the tick, done when it is over
     bool quit = false;     // the same for game.quit
     std::string load;      // the slot of a game.load, the same; of this and a restart the one asked for last
+    // game.load_level: where the run is in another scene than the authored one, that scene, its path in the project, and
+    // the value that came along.
+    std::optional<scene::World> level;
+    std::string level_path;
+    Json carried;
+    struct Level {
+        std::string path;
+        scene::World world;
+        Json carried;
+    };
+    std::optional<Level> next_level;  // asked for during the tick; of this, game.load and restart the one asked for last
+    std::optional<Clock::time_point> loading_until;  // the assets of a new scene are waited for, until then at most
+    // What the run's changes are against: the level, or the authored world.
+    const scene::World& base(const scene::World& authored) const { return level ? *level : authored; }
 };
 
 struct Call {
@@ -262,6 +276,8 @@ struct Engine::Impl {
     bool ticking = false;                    // systems are running
     std::string save_asked;                  // the slot a script asked to save to, done when the tick is over
     bool quit_asked = false;                 // a shipped game has asked to end
+    bool changing_level = false;             // with `restarting`: the record of inputs goes on as well
+    bool level_changed = false;              // by the last tick
     bool restarting = false;                 // while the systems are reset for game.restart: what a new run keeps of the old
     std::optional<bool> freeze_asked;        // game.pause, for the next tick
     std::set<EntityId> scripts_changed;      // whose Script the request being handled has committed
@@ -414,6 +430,12 @@ void forget_run(Engine::Impl& engine);    // likewise: stopped
 void register_save_commands(Registry& registry);
 void save_if_asked(Engine::Impl& engine);
 void load_asked(Engine::Impl& engine, const std::string& slot);  // a script's game.load; commands_save.cpp
+void change_level(Engine::Impl& engine);  // to sim.next_level; commands_sim.cpp
+// For a run that changes its scene; commands_assets.cpp. The simulation stands still until what the scene refers to is
+// there, so that how long an import takes decides nothing in the game. assets_awaited: still to wait for.
+void want_assets(Engine::Impl& engine, const scene::World& world);
+bool assets_awaited(Engine::Impl& engine, Clock::time_point now);
+void await_assets(Engine::Impl& engine);  // blocks, for a tick that is asked for now
 void quit_run(Engine::Impl& engine);     // what game.quit does; commands_sim.cpp
 // Has the reply wait until the scripts that the request put on entities are checked, and adds what is wrong as warnings.
 void check_changed_scripts(Engine::Impl& engine, Reply& reply);  // commands_script.cpp
