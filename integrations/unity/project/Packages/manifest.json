@@ -1,0 +1,9 @@
+{
+  "dependencies": {
+    "com.unity.render-pipelines.universal": "17.7.0",
+    "com.unity.ugui": "7.0.0",
+    "com.unity.modules.imageconversion": "1.0.0",
+    "com.unity.modules.screencapture": "1.0.0",
+    "com.unity.modules.ui": "1.0.0"
+  }
+}

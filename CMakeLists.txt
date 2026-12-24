@@ -57,6 +57,11 @@ add_subdirectory(engine/nexus)
 add_subdirectory(engine/mcp)
 add_subdirectory(engine/cli)
 
+option(AETHER_UNITY "Build the plug-in for Unity in integrations/unity" OFF)
+if(AETHER_UNITY)
+  add_subdirectory(integrations/unity)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(tests)

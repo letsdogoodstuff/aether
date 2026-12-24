@@ -1,0 +1,15 @@
+# name key=number...   the handover alone, unlimited and with the display's clock
+blank mode=blank warm=2 seconds=3
+light mode=load loops=0 warm=1 seconds=3
+light_split mode=load loops=0 split=1 warm=1 seconds=3
+blank2 mode=blank warm=1 seconds=3
+light2 mode=load loops=0 warm=1 seconds=3
+heavy mode=load loops=480 warm=1 seconds=4
+heavy_split mode=load loops=480 split=1 warm=1 seconds=4
+heavy_free mode=load loops=480 events=0 warm=1 seconds=4
+heavy2 mode=load loops=480 warm=1 seconds=4
+checked mode=load loops=480 verify=1 warm=1 seconds=8
+unordered mode=load loops=480 events=0 verify=1 warm=1 seconds=4
+blank_vsync mode=blank vsync=1 warm=1 seconds=5
+light_vsync mode=load loops=0 vsync=1 warm=1 seconds=5
+heavy_vsync mode=load loops=480 vsync=1 warm=1 seconds=5 shot=1

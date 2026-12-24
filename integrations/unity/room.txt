@@ -1,0 +1,18 @@
+# kind name key=numbers. Unity's space: left-handed, metres, degrees. Read by Unity's side and by aether_unity_host.
+camera eye pos=0.3,1.5,0.35 euler=6,-7,0 fov=60
+sky sky color=0.55,0.70,1.0 ambient=0.10,0.12,0.15
+sun sun euler=14.35,276.7,0 color=1,0.93,0.82 power=3 radius=0.00465
+lamp lamp pos=1.7,2.3,5.0 color=1,0.62,0.32 power=1.6 range=9 radius=0.04
+sphere bulb pos=1.7,2.3,5.0 size=0.08,0.08,0.08 color=0,0,0 emit=6,3.7,1.9
+box floor pos=0,-0.1,3 size=6.4,0.2,6.4 color=0.62,0.60,0.57 smooth=0.75
+box ceiling pos=0,3.1,3 size=6.4,0.2,6.4 color=0.80,0.80,0.80 smooth=0.1
+box wall_left pos=-3.1,1.5,3 size=0.2,3,6.4 color=0.75,0.06,0.04 smooth=0.1
+box wall_back pos=0,1.5,6.1 size=6.4,3,0.2 color=0.78,0.77,0.74 smooth=0.1
+box wall_front pos=0,1.5,-0.1 size=6.4,3,0.2 color=0.78,0.77,0.74 smooth=0.1
+box right_low pos=3.1,0.45,3 size=0.2,0.9,6.4 color=0.78,0.77,0.74 smooth=0.1
+box right_high pos=3.1,2.75,3 size=0.2,0.5,6.4 color=0.78,0.77,0.74 smooth=0.1
+box right_near pos=3.1,1.7,1.15 size=0.2,1.6,2.7 color=0.78,0.77,0.74 smooth=0.1
+box right_far pos=3.1,1.7,5.35 size=0.2,1.6,1.7 color=0.78,0.77,0.74 smooth=0.1
+box pillar pos=-1.5,0.8,4.7 size=0.7,1.6,0.7 euler=0,20,0 color=0.10,0.45,0.14 smooth=0.3
+sphere ball pos=1.25,0.45,3.9 size=0.9,0.9,0.9 color=0.95,0.93,0.88 metal=1 smooth=0.95
+box mover pos=-0.2,0.35,3.3 size=0.7,0.7,0.7 euler=0,30,0 color=0.85,0.85,0.85 smooth=0.3 move=0.9 still=0.4

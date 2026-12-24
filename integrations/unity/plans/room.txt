@@ -1,0 +1,10 @@
+# name key=number...   the room by URP and by Aether: pictures at rest, then times with the box moving
+urp_still mode=urp move=0 ui=1 warm=3 seconds=1 shot=1
+urp_probe_still mode=urp probe=1 move=0 ui=1 warm=2 seconds=1 shot=1
+aether_still mode=aether move=0 ui=1 warm=6 seconds=1 shot=1
+aether_look mode=aether move=0 look=1 ui=1 warm=5 seconds=1 shot=1
+urp mode=urp ui=1 warm=3 seconds=6
+aether mode=aether ui=1 warm=3 seconds=8 shot=1
+urp2 mode=urp ui=1 warm=3 seconds=6
+aether2 mode=aether ui=1 warm=3 seconds=8
+aether_67 mode=aether scale=0.67 ui=1 warm=3 seconds=6
