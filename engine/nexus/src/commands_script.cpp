@@ -333,8 +333,24 @@ public:
         return Json(Json::Object{{"screens", std::move(list)}, {"problems", std::move(problems)}});
     }
 
+    // The screens as a renderer's painter takes them, the same object until one of them changes. Null: none.
+    std::shared_ptr<const ui::Picture> picture() {
+        if (picture_ || screens_.empty()) return picture_;
+        auto out = std::make_shared<ui::Picture>();
+        Json problems = Json::make_array();
+        for (const auto& [id, screen] : screens_) {
+            if (!screen.root) continue;
+            fonts_for(*screen.root, problems);
+            out->screens.push_back(screen.root);
+        }
+        out->fonts = std::make_shared<const ui::Fonts>(fonts_);
+        if (!out->screens.empty()) picture_ = std::move(out);
+        return picture_;
+    }
+
     void reset() override {
         screens_.clear();
+        picture_.reset();
         fonts_ = {};
         unread_.clear();
         runtime_.reset();
@@ -554,12 +570,12 @@ private:
     struct Screen {
         std::string shown;  // as JSON
         std::uint64_t version = 0;
-        std::optional<ui::Node> root;
+        std::shared_ptr<const ui::Node> root;
         std::string error;
     };
 
     void draw() {
-        std::erase_if(screens_, [&](const auto& s) { return !context_->world().alive(s.first); });
+        std::size_t gone = std::erase_if(screens_, [&](const auto& s) { return !context_->world().alive(s.first); });
         std::set<EntityId> here;
         for (const EntityId id : runtime_->entities()) {
             here.insert(id);
@@ -567,7 +583,7 @@ private:
             const std::optional<Json> tree = runtime_->draw(id);
             if (!tree) continue;  // the tick is full
             if (tree->is_null()) {
-                screens_.erase(id);
+                gone += screens_.erase(id);
                 continue;
             }
             Screen& screen = screens_[id];
@@ -575,13 +591,15 @@ private:
             if (shown == screen.shown) continue;
             screen.shown = std::move(shown);
             ++screen.version;
+            picture_.reset();
             auto parsed = ui::parse(*tree);
             const std::string error = parsed ? std::string() : parsed.error().front().message;
             if (!error.empty() && error != screen.error) engine_.logger.log(LogLevel::error, "ui", describe(id) + ": " + error);
             screen.error = error;
-            screen.root = parsed ? std::optional(std::move(*parsed)) : std::nullopt;
+            screen.root = parsed ? std::make_shared<const ui::Node>(std::move(*parsed)) : nullptr;
         }
-        std::erase_if(screens_, [&](const auto& s) { return !here.contains(s.first); });
+        gone += std::erase_if(screens_, [&](const auto& s) { return !here.contains(s.first); });
+        if (gone != 0) picture_.reset();
     }
 
     // Reads the font files that styles name, once each. A file of a project is taken as hostile: Font::load says.
@@ -592,7 +610,11 @@ private:
                 problems.push(path + ": " + it->second);
             } else if (!fonts_.named.contains(path)) {
                 const std::string why = read_font(path);
-                if (!why.empty()) unread_[path] = why, problems.push(path + ": " + why);
+                if (!why.empty()) {
+                    unread_[path] = why;
+                    problems.push(path + ": " + why);
+                    engine_.logger.log(LogLevel::error, "ui", path + ": " + why);
+                }
             }
         }
         for (const ui::Node& child : node.children) fonts_for(child, problems);
@@ -613,6 +635,7 @@ private:
 
     static constexpr std::size_t kFonts = 16;
     std::map<EntityId, Screen> screens_;
+    std::shared_ptr<const ui::Picture> picture_;  // of the screens; empty after a change
     ui::Fonts fonts_;
     std::map<std::string, std::string> unread_;  // and why
 
@@ -961,6 +984,8 @@ void register_script_commands(Registry& registry) {
                   .result = object({{"scripts", array(map(""), "")}, {"files", array(map(""), "")}}),
                   .handler = &script_status});
 }
+
+std::shared_ptr<const ui::Picture> ui_picture(Engine::Impl& engine) { return engine.scripts ? engine.scripts->picture() : nullptr; }
 
 void register_ui_commands(Registry& registry) {
     using namespace shape;

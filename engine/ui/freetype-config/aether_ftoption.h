@@ -10,3 +10,4 @@
 #undef TT_CONFIG_OPTION_EMBEDDED_BITMAPS
 #undef TT_CONFIG_OPTION_BDF
 #undef TT_CONFIG_OPTION_GX_VAR_SUPPORT  /* variable fonts, as HarfBuzz is built without them */
+#undef TT_CONFIG_OPTION_BYTECODE_INTERPRETER  /* hinting programs of a font are never run */

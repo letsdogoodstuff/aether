@@ -36,7 +36,7 @@ constexpr Known kKnown[] = {
     BLOCK("direct_maps", DirectMaps), BLOCK("direct_rays", DirectRays), BLOCK("display", Display), BLOCK("gbuffer", GBuffer),
     BLOCK("glass_gather", GlassGather), BLOCK("glass_maps", GlassMaps), BLOCK("glass_rays", GlassRays),
     BLOCK("inspect", Inspect), BLOCK("local_exposure", LocalExposure), BLOCK("occlusion", Occlusion), BLOCK("openness", Openness),
-    BLOCK("present", Present), BLOCK("resolve", Combine), BLOCK("rt_sky", RtSky), BLOCK("shadow_map", ShadowMap), BLOCK("skin", Skin),
+    BLOCK("present", Present), BLOCK("overlay", Overlay), BLOCK("resolve", Combine), BLOCK("rt_sky", RtSky), BLOCK("shadow_map", ShadowMap), BLOCK("skin", Skin),
     BLOCK("sky_blend", SkyBlend), BLOCK("sky_light", SkyLight), BLOCK("sky_tables", SkyTables),
     BLOCK("specks_draw", SpecksDraw), BLOCK("specks_light", SpecksLight), BLOCK("temporal", Temporal), BLOCK("upscale", Upscale),
     {"gi_cache_manage", "gpu::Manage", &radiance::gpu::check_layout},

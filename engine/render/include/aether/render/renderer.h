@@ -14,6 +14,7 @@
 #include "aether/core/error.h"
 #include "aether/render/render_scene.h"
 #include "aether/rhi/device.h"
+#include "aether/ui/overlay.h"
 
 namespace aether::radiance { class RtScene; }
 
@@ -114,6 +115,9 @@ struct RenderRequest {
     std::vector<Buffer> buffers{Buffer::final};
     bool exact_occlusion = false;  // fast mode, for measurements: slow, not filtered; average many frames
     std::function<Result<void>()> checkpoint{};  // asked between frames; a failure ends the work
+    // Text and menus over `final`, after upscaling and tone mapping, in pixels of the output. Made for another size:
+    // left out, with a warning. `hdr` and the other buffers never have it.
+    std::shared_ptr<const ui::Overlay> overlay{};
 };
 
 struct RenderResult {
@@ -148,6 +152,8 @@ struct LiveRequest {
     bool read_back = false;  // return it in LiveResult::pictures, some calls later
     // Instead of a swapchain: a texture of this size in Format::bgra8_unorm with attachment usage, left in Use::fragment_read.
     std::optional<rhi::TextureHandle> target{};
+    // As RenderRequest::overlay. One made for another size is left out: a window that is being resized.
+    std::shared_ptr<const ui::Overlay> overlay{};
 };
 struct LivePicture {
     std::uint64_t number = 0;  // counts from 0 since the last cut

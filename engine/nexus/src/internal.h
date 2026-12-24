@@ -28,6 +28,7 @@ namespace aether::assets { class AssetDatabase; }
 namespace aether::animation { class Library; class Player; }
 namespace aether::physics { struct Geometry; class World; }
 namespace aether::script { struct NavEvent; }
+namespace aether::ui { struct Picture; }
 
 namespace aether::nexus {
 
@@ -378,6 +379,8 @@ physics::World& physics_world(Engine::Impl& engine);  // of the running world, u
 std::shared_ptr<const physics::Geometry> collision_geometry(Engine::Impl& engine, std::string_view reference);
 void register_script_commands(Registry& registry);
 void register_ui_commands(Registry& registry);
+// What the running game's scripts show over its picture; null if nothing.
+std::shared_ptr<const ui::Picture> ui_picture(Engine::Impl& engine);
 void register_input_commands(Registry& registry);
 void add_input(Engine::Impl& engine);  // the first system
 void add_scripts(Engine::Impl& engine);  // before physics, which then moves what scripts told it

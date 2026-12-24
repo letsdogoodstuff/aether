@@ -1,10 +1,10 @@
 # GPU tests, with Metal API validation. AETHER_UPDATE_REFERENCES=1 rewrites the stored pictures: look at them afterwards.
 find_package(ZLIB REQUIRED)  # the tests read PNG and EXR files with it
-add_executable(render_tests ../support/main.cpp gpu.cpp ../rhi/metalfx.mm scenes.cpp look_test.cpp sky_test.cpp cloud_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp figure_test.cpp glass_test.cpp specks_test.cpp)
+add_executable(render_tests ../support/main.cpp gpu.cpp ../rhi/metalfx.mm scenes.cpp look_test.cpp sky_test.cpp cloud_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp figure_test.cpp glass_test.cpp specks_test.cpp overlay_test.cpp)
 target_include_directories(render_tests PRIVATE ../support ${PROJECT_SOURCE_DIR}/engine/render/src)  # lens_test.cpp tests lens.h alone, and reflection_test.cpp needs ray_scene.h
 target_compile_definitions(render_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references")
-target_link_libraries(render_tests PRIVATE aether_capture aether_render aether_reference aether_rt_scene aether_realtime_gi aether_shader_package aether_assets aether_stb aether_platform aether_doctest aether_warnings ZLIB::ZLIB
+target_link_libraries(render_tests PRIVATE aether_capture aether_render aether_ui aether_reference aether_rt_scene aether_realtime_gi aether_shader_package aether_assets aether_stb aether_platform aether_doctest aether_warnings ZLIB::ZLIB
   "-framework Foundation" "-framework Metal" "-framework MetalFX")
 target_compile_options(render_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 # What lens_test.cpp compares with; not among the engine's shaders.
@@ -45,7 +45,7 @@ add_custom_command(OUTPUT ${specks_flight}
 add_custom_target(render_test_shaders DEPENDS ${plain_display} ${path_trace} ${openness_crowd} ${specks_flight})
 set_property(TARGET render_test_shaders PROPERTY AETHER_PACKAGES ${plain_display} ${path_trace} ${openness_crowd} ${specks_flight})
 add_dependencies(render_tests render_test_shaders)
-foreach(group sky cloud light geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost figure glass specks)
+foreach(group sky cloud light geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost figure glass specks overlay)
   add_test(NAME render.${group} COMMAND render_tests --source-file=*${group}_test.cpp)
   set_tests_properties(render.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
 endforeach()

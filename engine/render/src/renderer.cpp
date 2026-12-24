@@ -18,6 +18,7 @@
 #include "glass_order.h"
 #include "lens.h"
 #include "metalfx.h"
+#include "overlay.h"
 #include "posed.h"
 #include "ray_scene.h"
 #include "reflected.h"
@@ -202,6 +203,7 @@ struct Renderer::Impl {
     std::optional<Lens> lens;
     std::optional<Clouds> clouds;  // made with the first sky that has some
     std::optional<Specks> specks;
+    std::optional<OverlayPass> overlay;
     Owned<SamplerHandle> clamped, compare;
     Descriptor clamped_descriptor{}, compare_descriptor{};
 
@@ -419,6 +421,7 @@ struct Renderer::Impl {
         AETHER_TRY(optics, Lens::create(device, shaders));
         lens.emplace(std::move(optics));
         specks.emplace(device, shaders);
+        overlay.emplace(device, shaders);
 
         AETHER_TRY(inspector, load("inspect"));
         AETHER_CHECK(blocks::check<blocks::Inspect>(inspector));
@@ -1159,7 +1162,7 @@ struct Renderer::Impl {
         AETHER_TRY(distances, make_target("distances", Format::r32_float, across, down, computed));
         targets.distances = std::move(distances);
         occlusion_known = false;
-        AETHER_TRY(display, make_target("display", Format::rgba8_unorm, shown.width, shown.height, computed));
+        AETHER_TRY(display, make_target("display", Format::rgba8_unorm, shown.width, shown.height, computed | TextureUsage::attachment));
         targets.display = std::move(display);
         AETHER_TRY(grid, make_target("brightness grid", Format::rg32_float, kGridWidth, kGridHeight, computed));
         targets.grid = std::move(grid);
@@ -1728,6 +1731,18 @@ struct Renderer::Impl {
                  kGridWidth / 8, kGridHeight / 4);
     }
 
+    // Text and menus, over targets.display at its size: after upscaling and tone mapping.
+    Result<void> record_overlay(CommandList& list, const std::shared_ptr<const ui::Overlay>& over) {
+        if (!over || over->quads.empty() || over->width != targets.shown.width || over->height != targets.shown.height) return {};
+        const auto pass = list.pass("ui");
+        AETHER_CHECK(overlay->prepare(list, over));
+        targets.display.to(list, Use::color_target);
+        list.begin_rendering({.colors = {{.texture = targets.display.texture, .load = LoadOp::load}}});
+        overlay->draw(list);
+        list.end_rendering();
+        return {};
+    }
+
     // From the finished light in `picture` to targets.display. `middle`: stops from middle grey that a grey card is meant to have.
     void record_display(CommandList& list, const Settings& settings, Target& picture, float exposure, float middle) {
         picture.to(list, Use::compute_read);
@@ -2102,6 +2117,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     if (alone && specks->any()) AETHER_CHECK(record_specks_over(list, frame, *picture, shown));
     record_measure(list, *picture, shown, exposure);
     record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : meant(*live.ev100, *live.night)));
+    AETHER_CHECK(record_overlay(list, request.overlay));
     if (back) {
         const auto pass = list.pass("window");
         targets.display.to(list, Use::fragment_read);
@@ -2170,6 +2186,8 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         return fail(ErrorCode::invalid_value, std::format("an image is 1 to {} pixels wide and high", kMaxImageSize), "width");
     if (request.frames == 0 || request.frames > kMaxFrames) return fail(ErrorCode::invalid_value, std::format("frames is 1 to {}", kMaxFrames), "frames");
     RenderResult out;
+    if (request.overlay && (request.overlay->width != request.width || request.overlay->height != request.height))
+        out.warnings.push_back("the ui was made for another size than the image and is left out");
     AETHER_TRY(wanted, shadows_for(request.settings));
     out.shadows = wanted;
     // Without meshes nothing casts a shadow, and an acceleration structure cannot be empty.
@@ -2319,6 +2337,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         }
         record_measure(list, picture, shown, frame.exposure);
         record_display(list, request.settings, picture, frame.exposure, compensation + (request.ev100 && !request.metered ? 0 : meant(ev100 + compensation, night)));
+        AETHER_CHECK(record_overlay(list, request.overlay));
         if (index + 1 == request.frames) {
             AETHER_TRY(g, record_readback(list, targets.grid, kGridWidth, kGridHeight));
             grid = std::move(g);

@@ -322,6 +322,13 @@ struct Present {
     static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(picture), F(size)}); }
 };
 
+struct Overlay {
+    Descriptor quads{}, atlas{};
+    gpu::float2 size{};
+    using Self = Overlay;
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(quads), F(atlas), F(size)}); }
+};
+
 struct Display {
     gpu::uint2 size{};
     float to_nits = 1, gain = 1;

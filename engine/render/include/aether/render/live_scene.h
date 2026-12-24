@@ -11,6 +11,8 @@
 
 #include "aether/render/renderer.h"
 
+namespace aether::ui { struct Picture; }
+
 namespace aether::render {
 
 class LiveScene {
@@ -22,6 +24,7 @@ public:
         // between show what moved on its way (between() in render_scene.h). 0: show the scene as it is.
         std::chrono::steady_clock::time_point since{};
         double step = 0;
+        std::shared_ptr<const ui::Picture> ui{};  // over the scene; the same object while it looks the same
     };
     View get() const {
         const std::lock_guard guard(mutex_);

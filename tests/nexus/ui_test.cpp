@@ -2,10 +2,12 @@
 
 #include <filesystem>
 #include <fstream>
+#include <optional>
 
 #include <doctest/doctest.h>
 
 #include "aether/core/json.h"
+#include "aether/nexus/registry.h"
 #include "harness.h"
 
 using namespace aether;
@@ -176,4 +178,50 @@ export default script({
     g.step(1);
     g.ask("game.load", R"({"slot":"menu"})");
     CHECK(write_json(at(g.ask("ui.tree"), "result.screens.0.elements")) == write_json(before));
+}
+
+TEST_CASE("the screen of docs/scripting/hud.ts shows score and health, and a box in the middle when won") {
+    test::TempDir dir;
+    write(dir.path / "scripts/hud.ts", contents(fs::path(AETHER_DOCS) / "scripting/hud.ts"));
+    write(dir.path / "scripts/play.ts", R"ts(
+export default script({
+  state: { ticks: 0 },
+  update() {
+    const t = ++this.state.ticks
+    if (t === 2) scene.send("hurt", 25)
+    if (t >= 3 && t < 6) scene.send("scored")
+  },
+})
+)ts");
+    Game game(dir.path);
+    const Json checked = game.ask("script.check", R"({"file":"scripts/hud.ts"})");
+    CHECK_MESSAGE(at(checked, "result.ok").as_bool() == true, write_json(checked));
+    game.ask("entity.create", R"({"path":"/hud","set":{"Script":{"file":"scripts/hud.ts"}}})");
+    game.ask("entity.create", R"({"path":"/play","set":{"Script":{"file":"scripts/play.ts"}}})");
+    const auto find = [&](std::string_view name) -> std::optional<Json> {
+        const Json screens = game.screens();
+        for (const Json& screen : *screens.as_array())
+            for (const Json& element : *screen.find("elements")->as_array())
+                if (const Json* n = element.find("name"); n && *n->as_string() == name) return element;
+        return std::nullopt;
+    };
+    const auto box = [](const Json& element, std::size_t i) { return *(*element.find("box")->as_array())[i].as_number(); };
+    game.step(1);
+    REQUIRE(find("health"));
+    CHECK(box(*find("health"), 2) == doctest::Approx(320));
+    CHECK_FALSE(find("won"));
+    game.step(10);
+    CHECK(box(*find("health"), 2) == doctest::Approx(240));
+    const auto won = find("won");
+    REQUIRE(won);
+    CHECK(box(*won, 0) + box(*won, 2) / 2 == doctest::Approx(960).epsilon(0.001));
+    CHECK(box(*won, 1) + box(*won, 3) / 2 == doctest::Approx(540).epsilon(0.001));
+    // A capture of the running game has it, unless asked not to.
+    if (!builtin_registry().find("capture")) return;
+    const auto picture = [&](const std::string& more, bool expected) {
+        const Json taken = game.ask("capture", R"({"world":"running","width":320,"height":180,"frames":1,"view":{"position":[0,1,4],"look_at":[0,1,0]})" + more + "}");
+        CHECK(at(taken, "result.ui").as_bool() == expected);
+        return contents(*at(taken, "result.images.0.path").as_string());
+    };
+    CHECK(picture("", true) != picture(R"(,"ui":false,"name":"bare")", false));
 }

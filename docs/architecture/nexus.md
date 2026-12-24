@@ -232,12 +232,16 @@ navigation; one without (an idle script, or only a jump) does not.
   takes are given back. It must not change `this.state`; that is not checked. State stays in `this.state`; the tree is
   never saved, and is drawn again as a saved game loads.
 - **Cost.** A tree equal to the last one is not parsed or laid out again, and its version stays. Layout and text
-  measuring happen only when someone asks (`ui.tree`; drawing, later). Not timed yet.
+  measuring happen only when someone asks (`ui.tree`) and when a changed screen is drawn. Not timed yet.
+- **Drawing.** `ui::Painter` makes an `Overlay` for one size: rectangles and glyphs in pixels, and an atlas of glyph
+  coverage (FreeType, unhinted, at the size drawn). The renderer draws it over `final` after upscaling and tone mapping,
+  in both modes, blended on the displayed values as a browser does. `hdr` and the other buffers never have it.
+  Captures and videos have it in the running world unless `ui` is false. `docs/scripting/hud.ts` is a whole HUD.
 - **`ui.tree`** gives every element with kind, name, text and box, in units of 1/1080 of the picture's height. It works
   without a GPU.
 - **Limits** (a project's trees and fonts are untrusted): 2,000 elements, 32 deep, 4 KB of text each and 64 KB in all;
   font files 32 MB, 65,535 glyphs, outlines only, at most 16 named at once.
-- **Not yet:** drawing, events and focus, pause, themes, fallback fonts of a project (the engine's Noto Sans has Latin,
+- **Not yet:** pictures (`ui.image` takes room and is not drawn), events and focus, pause, themes, fallback fonts of a project (the engine's Noto Sans has Latin,
   Greek and Cyrillic), the natural size of an image (give `width` and `height`), right-to-left text.
 
 ## MCP bridge

@@ -175,11 +175,12 @@ std::vector<Placed> layout(const Node& root, const Fonts& fonts, float width, fl
         if (shown) {
             Placed p{.node = &n, .x = x + YGNodeLayoutGetLeft(yoga), .y = y + YGNodeLayoutGetTop(yoga), .width = YGNodeLayoutGetWidth(yoga),
                      .height = YGNodeLayoutGetHeight(yoga), .parent = parent, .text = {}, .font_size = info->text.size};
-            if (!n.text.empty() && n.children.empty()) {
-                const float inside = p.width - YGNodeLayoutGetPadding(yoga, YGEdgeLeft) - YGNodeLayoutGetPadding(yoga, YGEdgeRight) -
-                                     YGNodeLayoutGetBorder(yoga, YGEdgeLeft) - YGNodeLayoutGetBorder(yoga, YGEdgeRight);
-                p.text = wrap(fonts, n.text, info->text.font, info->text.size, inside);
-            }
+            const auto edge = [&](YGEdge e) { return YGNodeLayoutGetPadding(yoga, e) + YGNodeLayoutGetBorder(yoga, e); };
+            p.inner_x = p.x + edge(YGEdgeLeft);
+            p.inner_y = p.y + edge(YGEdgeTop);
+            p.inner_width = p.width - edge(YGEdgeLeft) - edge(YGEdgeRight);
+            p.inner_height = p.height - edge(YGEdgeTop) - edge(YGEdgeBottom);
+            if (!n.text.empty() && n.children.empty()) p.text = wrap(fonts, n.text, info->text.font, info->text.size, p.inner_width);
             out.push_back(std::move(p));
         }
         const float left = x + YGNodeLayoutGetLeft(yoga), upper = y + YGNodeLayoutGetTop(yoga);

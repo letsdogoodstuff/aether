@@ -12,6 +12,7 @@
 
 #include "aether/input/input.h"
 #include "aether/render/framing.h"
+#include "aether/ui/ui.h"
 #include "aether/video/video_writer.h"
 #include "aether/window/fly_camera.h"
 
@@ -165,6 +166,7 @@ struct Viewer::Impl {
     bool cut = true;
 
     render::LiveScene::View shown;  // what the last picture was drawn from
+    ui::Painter painter;  // of what the scripts show over it
     bool blending = false;          // it showed things between two ticks
     render::Upscaler upscaler{};       // of the last picture
     std::string upscaler_problem;
@@ -451,7 +453,7 @@ struct Viewer::Impl {
     bool wanted() {
         const render::LiveScene::View now = live->get();
         if (!now.scene) return false;
-        const bool changed = now.scene != shown.scene || !(now.settings == shown.settings) || blending;
+        const bool changed = now.scene != shown.scene || now.ui != shown.ui || !(now.settings == shown.settings) || blending;
         if (!problem.empty()) return changed || stale;  // the same again would fail again
         return changed || stale || !settled || recording || fly.moving();
     }
@@ -488,7 +490,8 @@ struct Viewer::Impl {
         render::RenderCamera view = camera;
         if (r && r->desc.camera) view = r->desc.camera(r->start ? begun - *r->start : 0, *now.scene);
         auto drawn = renderer->live({.scene = now.scene, .camera = view, .width = chain.width, .height = chain.height, .ev100 = ev100, .seconds = step,
-                                     .settings = now.settings, .cut = std::exchange(cut, false), .read_back = r != nullptr && r->encoder != nullptr}, swapchain);
+                                     .settings = now.settings, .cut = std::exchange(cut, false), .read_back = r != nullptr && r->encoder != nullptr,
+                                     .overlay = painter.paint(now.ui, chain.width, chain.height)}, swapchain);
         last_begun = begun;
         if (now.settings.mode != shown.settings.mode || now.settings.resolution_scale != shown.settings.resolution_scale) last_title = 0;  // say so at once
         if (!(now.settings == shown.settings)) even.reset();

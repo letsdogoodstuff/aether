@@ -5,6 +5,7 @@
 #include "aether/render/asset_source.h"
 #include "aether/render/camera_path.h"
 #include "aether/render/live_scene.h"
+#include "aether/ui/ui.h"
 #include "aether/render/service.h"
 #include "internal.h"
 
@@ -25,6 +26,7 @@ struct RenderState {
     std::uint64_t captures = 0;
 
     std::shared_ptr<render::LiveScene> live = std::make_shared<render::LiveScene>();
+    ui::Painter painter;  // of captures
     render::Extractor for_live{&source};  // of whichever world is shown
     struct Shown {
         std::uint64_t revision = 0, assets = 0, tick = 0;

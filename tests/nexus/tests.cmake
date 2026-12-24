@@ -96,3 +96,4 @@ aether_test(navigation_tests navigation/navigation_test.cpp)
 target_link_libraries(navigation_tests PRIVATE aether_navigation)
 
 nexus_test(nexus_ui_tests nexus/ui_test.cpp)
+target_compile_definitions(nexus_ui_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs")

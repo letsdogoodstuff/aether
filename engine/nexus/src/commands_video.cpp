@@ -87,7 +87,7 @@ using render::RenderCamera;
 struct Video {
     std::filesystem::path directory;
     std::string name;
-    bool realtime = true, png = false;
+    bool realtime = true, png = false, ui = true;
     std::uint32_t width = 0, height = 0, frames = 16;
     double seconds = 0, fps = 60;
     render::Settings settings;
@@ -163,10 +163,19 @@ Result<void> record(Video& v, render::Renderer& renderer, const std::atomic<bool
         }
         return {};
     };
+    ui::Painter painter;
+    std::shared_ptr<const ui::Picture> screens;  // of the simulation, with its latest scene
+    bool shown = false;
     const auto draw = [&](double t, double step, bool cut) -> Result<void> {
-        if (v.live) v.scene = v.live->get().scene;
+        if (v.live) {
+            const render::LiveScene::View now = v.live->get();
+            v.scene = now.scene;
+            screens = now.ui;
+        }
+        auto overlay = v.ui ? painter.paint(screens, v.width, v.height) : nullptr;
+        shown = shown || overlay != nullptr;
         auto drawn = renderer.live({.scene = v.scene, .camera = v.camera(t, *v.scene), .width = v.width, .height = v.height, .ev100 = v.ev100,
-                                    .seconds = static_cast<float>(step), .settings = v.settings, .cut = cut, .read_back = true});
+                                    .seconds = static_cast<float>(step), .settings = v.settings, .cut = cut, .read_back = true, .overlay = std::move(overlay)});
         if (!drawn) return fail(std::move(drawn.error()));
         shadows = drawn->shadows;
         v.sky_visibility = drawn->sky_visibility;
@@ -210,6 +219,7 @@ Result<void> record(Video& v, render::Renderer& renderer, const std::atomic<bool
         v.warnings.push_back(warning("too_slow", std::format("{} of {} pictures came too late for {} per second; the video shows the real pace", missed, slot, v.fps)));
     v.result.set("ev100", Json(Json::Object{{"first", ev.front()}, {"last", ev.back()}}));
     note_what_was_used(v.result, v.settings, shadows, v.sky_visibility);
+    v.result.set("ui", shown);
     return {};
 }
 
@@ -315,6 +325,7 @@ Result<Reply> capture_video(Call& call) {
         v->watching = render::LiveScene::watch(r.live);
         engine.publish_live();
         v->scene = r.live->get().scene;
+        v->ui = !args.find("ui") || *args.find("ui")->as_bool();
     } else {
         v->scene = r.authored_scene(engine);
     }
@@ -390,8 +401,9 @@ void register_video_commands(Registry& registry) {
                          {"exposure", any("\"camera\" (default for a camera entity: automatic unless it has manual_exposure), \"auto\" (default for a view, adapts like an eye), or an EV100 number")},
                          {"settings", settings_shape("As render.settings, for this video only")},
                          {"world", one_of({"authored", "running"}, "running: the simulation, as it goes on. Default authored")},
-                         {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)}}),
-         .result = object({{"path", string("The video, or the folder of images")}, {"record", string("File with this result")}, {"how", string("Whether in real time")}, {"realtime", boolean("")},
+                         {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)},
+                         {"ui", boolean("With world=running: draw what ui() of the scripts shows over the picture. Default true")}}),
+         .result = object({{"path", string("The video, or the folder of images")}, {"record", string("File with this result")}, {"how", string("Whether in real time")}, {"realtime", boolean("")}, {"ui", boolean("The pictures have the screens of ui() over them")},
                            {"mode", string("")}, {"indirect_light", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, own, or metalfx: Apple's while something moves, and our own accumulation at rest")}, {"output_size", array(integer(""), "")},
                            {"fps", number("As asked for")}, {"measured", map("In real time: fps reached, missed pictures, times per frame, GPU and encoder")}, {"offline", map("")}, {"pictures", integer("")},
                            {"samples_per_picture", any("")}, {"seconds", number("")}, {"settings", map("As used")}, {"world", string("")}, {"scene_revision", integer("")}, {"view", map("At the start")},

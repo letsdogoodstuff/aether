@@ -269,6 +269,8 @@ Json Engine::Impl::gpu_status() const {
 
 bool Engine::Impl::live_outdated() const {
     if (!rendering || !rendering->live->watched()) return false;
+    // ui() may make another screen without any of the rest having changed: a loaded game, a script file saved anew.
+    if (scripts && ui_picture(const_cast<Impl&>(*this)) != rendering->live->get().ui) return true;
     return rendering->shown != RenderState::Shown{revision(), assets_version, sim.world ? sim.tick : 0, sim.world.has_value(), rendering->settings};
 }
 
@@ -286,7 +288,7 @@ void Engine::Impl::publish_live() {
     // Only a new tick starts the way between two ticks anew; an edit within one must not set the picture back.
     const bool ticked = !r.shown || r.shown->tick != now.tick || r.shown->running != now.running;
     const auto before = r.live->get();
-    render::LiveScene::View view{std::move(scene), r.settings, before.since, before.step};
+    render::LiveScene::View view{std::move(scene), r.settings, before.since, before.step, ui_picture(*this)};
     if (view.scene != before.scene && ticked) {
         view.since = std::chrono::steady_clock::now();
         view.step = sim.state == Simulation::State::playing ? 1.0 / options.tick_hz : 0;
@@ -503,6 +505,7 @@ Result<Reply> capture(Call& call) {
     const bool running = shows_run(engine, call.txn, args);
 
     render::RenderRequest request;
+    const Json* with_ui = args.find("ui");
     request.width = static_cast<std::uint32_t>(number_in(args, "width").value_or(1280));
     request.height = static_cast<std::uint32_t>(number_in(args, "height").value_or(720));
     if (std::uint64_t{request.width} * request.height > kMaxPixels) return fail(ErrorCode::limit_exceeded, std::format("an image has at most {} pixels", kMaxPixels), "width");
@@ -545,6 +548,8 @@ Result<Reply> capture(Call& call) {
         request.scene = r.authored_scene(engine);
     }
     const render::RenderScene& scene = *request.scene;
+    // What the scripts show belongs to the game that runs.
+    if (running && !call.txn && (!with_ui || *with_ui->as_bool())) request.overlay = r.painter.paint(ui_picture(engine), request.width, request.height);
     auto view = viewpoint(args, world, scene, static_cast<float>(request.width) / static_cast<float>(request.height));
     if (!view) return fail(std::move(view.error()));
     request.camera = view->camera;
@@ -557,7 +562,7 @@ Result<Reply> capture(Call& call) {
     Json& out = job->result;
     out.set("images", Json::make_array()).set("mode", render::to_string(request.settings.mode)).set("indirect_light", indirect_light(request.settings));
     set_sizes(out, request.settings, request.width, request.height);
-    out.set("frames", request.frames).set("settings", to_json(request.settings));
+    out.set("frames", request.frames).set("settings", to_json(request.settings)).set("ui", request.overlay != nullptr);
     out.set("world", call.txn ? "transaction" : running ? "running" : "authored").set("scene_revision", scene.revision).set("tick", scene.tick);
     out.set("view", describe(*view)).set("exposure", Json(Json::Object{{"source", exposed->source}}));
 
@@ -633,10 +638,11 @@ void register_render_commands(Registry& registry) {
                          {"settings", settings_shape("As render.settings, for this image only")},
                          {"world", one_of({"authored", "running"}, "running: the simulation's copy. authored: the scene as saved and edited. Default: running while there is a run; the result says which was shown")},
                          {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)},
+                         {"ui", boolean("Draw what ui() of the scripts shows over final, in pictures of the running world. Default true")},
                          {"exr", boolean("Also write buffers other than final as linear 32-bit EXR. Default true")},
                          {"inline_size", integer("Also return PNGs in the answer, no larger than this. Default 0: none", 0, 2048)}}),
          .result = object({{"images", array(any(""), "Per buffer: path, exr, unit, statistics")}, {"record", string("File with this result")}, {"mode", string("")},
-                           {"indirect_light", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, or own: our accumulation")}, {"output_size", array(integer(""), "")}, {"frames", integer("")},
+                           {"indirect_light", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, or own: our accumulation")}, {"output_size", array(integer(""), "")}, {"frames", integer("")}, {"ui", boolean("final has the screens of ui() over it")},
                            {"frames_before", integer("Radiance mode: drawn first and not averaged, while light spreads")}, {"settings", map("As used")}, {"world", string("")}, {"scene_revision", integer("")}, {"tick", integer("")}, {"view", map("")},
                            {"exposure", map("source, ev100 and what metering suggests")}, {"nan_pixels", integer("Not finite, in any buffer")},
                            {"gpu", map("Time of one frame and of each pass, in milliseconds")}, {"drawn", map("")}, {"total_ms", number("From the request to the files")}}),

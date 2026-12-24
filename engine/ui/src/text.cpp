@@ -6,17 +6,11 @@
 #include <hb-ot.h>
 #include <hb.h>
 
-#include "aether/ui/ui.h"
+#include "fonts.h"
 
 namespace aether::ui {
-namespace {
 
-const unsigned char kStandard[] = {
-#include "default_font.inc"
-};
-
-// The code point at `at`, which is moved past it; U+FFFD for what is not UTF-8.
-char32_t decode(std::string_view text, std::size_t& at) {
+char32_t decode_utf8(std::string_view text, std::size_t& at) {
     const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(text[i]); };
     const unsigned char first = byte(at);
     const std::size_t n = first < 0x80 ? 1 : (first & 0xe0) == 0xc0 ? 2 : (first & 0xf0) == 0xe0 ? 3 : (first & 0xf8) == 0xf0 ? 4 : 0;
@@ -35,6 +29,39 @@ char32_t decode(std::string_view text, std::size_t& at) {
     at += n;
     return out;
 }
+
+std::vector<const Font*> order_of(const Fonts& fonts, std::string_view name) {
+    static const std::shared_ptr<const Font> standard = Font::standard();
+    std::vector<const Font*> out;
+    if (const auto it = fonts.named.find(name); it != fonts.named.end()) out.push_back(it->second.get());
+    else out.push_back(standard.get());
+    for (const auto& f : fonts.fallbacks) out.push_back(f.get());
+    out.push_back(standard.get());
+    return out;
+}
+
+void runs(const std::vector<const Font*>& fonts, std::string_view text, const std::function<void(const Font&, std::string_view)>& each) {
+    std::size_t from = 0;
+    const Font* run = nullptr;
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t here = at;
+        const char32_t c = decode_utf8(text, at);
+        // A space or an accent stays with the font before it.
+        const Font* font = run && (c == ' ' || (c >= 0x300 && c <= 0x36f)) && run->has(c) ? run : nullptr;
+        for (std::size_t i = 0; !font && i < fonts.size(); ++i)
+            if (fonts[i]->has(c)) font = fonts[i];
+        if (!font) font = fonts.front();  // shows that it is missing
+        if (run && font != run) each(*run, text.substr(from, here - from)), from = here;
+        run = font;
+    }
+    if (run) each(*run, text.substr(from));
+}
+
+namespace {
+
+const unsigned char kStandard[] = {
+#include "default_font.inc"
+};
 
 }  // namespace
 
@@ -99,6 +126,14 @@ bool Font::has(char32_t codepoint) const {
 }
 
 float Font::width(std::string_view utf8, float size) const {
+    std::vector<Shaped> unused;
+    return shape(utf8, size, unused);
+}
+
+float Font::ascent(float size) const { return (impl_->ascender + impl_->gap / 2) / impl_->units * size; }
+std::string_view Font::bytes() const { return impl_->bytes; }
+
+float Font::shape(std::string_view utf8, float size, std::vector<Shaped>& into) const {
     if (utf8.empty()) return 0;
     const std::unique_ptr<hb_buffer_t, decltype(&hb_buffer_destroy)> buffer(hb_buffer_create(), &hb_buffer_destroy);
     hb_buffer_add_utf8(buffer.get(), utf8.data(), static_cast<int>(utf8.size()), 0, static_cast<int>(utf8.size()));
@@ -106,9 +141,14 @@ float Font::width(std::string_view utf8, float size) const {
     hb_shape(impl_->font, buffer.get(), nullptr, 0);
     unsigned count = 0;
     const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buffer.get(), &count);
+    const hb_glyph_info_t* glyphs = hb_buffer_get_glyph_infos(buffer.get(), &count);
+    const double scale = static_cast<double>(size) / static_cast<double>(impl_->units);
     double sum = 0;
-    for (unsigned i = 0; i < count; ++i) sum += positions[i].x_advance;
-    return static_cast<float>(sum * static_cast<double>(size) / static_cast<double>(impl_->units));
+    for (unsigned i = 0; i < count; ++i) {
+        into.push_back({glyphs[i].codepoint, static_cast<float>((sum + positions[i].x_offset) * scale), static_cast<float>(positions[i].y_offset * scale)});
+        sum += positions[i].x_advance;
+    }
+    return static_cast<float>(sum * scale);
 }
 
 float Font::line_height(float size) const { return (impl_->ascender - impl_->descender + impl_->gap) / impl_->units * size; }
@@ -126,34 +166,16 @@ bool closing(char32_t c) {
            c == 0xff1b || c == 0xff1f;
 }
 
-// The width of a piece, each part of it in the first font that has its characters.
 float measured(const std::vector<const Font*>& fonts, std::string_view text, float size) {
     float out = 0;
-    std::size_t from = 0;
-    const Font* run = nullptr;
-    for (std::size_t at = 0; at < text.size();) {
-        const std::size_t here = at;
-        const char32_t c = decode(text, at);
-        const Font* font = run && (c == ' ' || (c >= 0x300 && c <= 0x36f)) && run->has(c) ? run : nullptr;
-        for (std::size_t i = 0; !font && i < fonts.size(); ++i)
-            if (fonts[i]->has(c)) font = fonts[i];
-        if (!font) font = fonts.front();  // shows that it is missing
-        if (run && font != run) out += run->width(text.substr(from, here - from), size), from = here;
-        run = font;
-    }
-    if (run) out += run->width(text.substr(from), size);
+    runs(fonts, text, [&](const Font& font, std::string_view piece) { out += font.width(piece, size); });
     return out;
 }
 
 }  // namespace
 
 Text wrap(const Fonts& fonts, std::string_view text, std::string_view font, float size, float most) {
-    std::vector<const Font*> order;
-    const std::shared_ptr<const Font> standard = Font::standard();
-    if (const auto it = fonts.named.find(font); it != fonts.named.end()) order.push_back(it->second.get());
-    else order.push_back(standard.get());
-    for (const auto& f : fonts.fallbacks) order.push_back(f.get());
-    order.push_back(standard.get());
+    const std::vector<const Font*> order = order_of(fonts, font);
 
     Text out;
     const float line_height = order.front()->line_height(size);
@@ -176,11 +198,11 @@ Text wrap(const Fonts& fonts, std::string_view text, std::string_view font, floa
             continue;
         }
         const std::size_t from = at;
-        char32_t c = decode(text, at);
+        char32_t c = decode_utf8(text, at);
         if (!ideograph(c) && c != ' ') {
             while (at < text.size() && text[at] != ' ' && text[at] != '\n') {
                 std::size_t next = at;
-                const char32_t n = decode(text, next);
+                const char32_t n = decode_utf8(text, next);
                 if (ideograph(n)) break;
                 at = next;
                 if (n == '-') break;
@@ -188,7 +210,7 @@ Text wrap(const Fonts& fonts, std::string_view text, std::string_view font, floa
         }
         while (ideograph(c) && at < text.size()) {
             std::size_t next = at;
-            if (!closing(decode(text, next))) break;
+            if (!closing(decode_utf8(text, next))) break;
             at = next;
         }
         const std::string_view word = text.substr(from, at - from);

@@ -15,6 +15,7 @@
 
 #include "aether/core/error.h"
 #include "aether/core/json.h"
+#include "aether/ui/overlay.h"
 
 namespace aether::ui {
 
@@ -49,6 +50,15 @@ public:
     Font(const Font&) = delete;
     Font& operator=(const Font&) = delete;
 
+    struct Shaped {
+        std::uint32_t glyph = 0;
+        float x = 0, y = 0;  // from the start of the line, y up
+    };
+    // Appends the glyphs of one line and returns how far it goes.
+    float shape(std::string_view utf8, float size, std::vector<Shaped>& into) const;
+    float ascent(float size) const;  // from the top of a line to its baseline
+    std::string_view bytes() const;  // the file
+
     bool has(char32_t codepoint) const;
     float width(std::string_view utf8, float size) const;  // shaped, on one line
     float line_height(float size) const;                   // CSS `line-height: normal`
@@ -80,6 +90,7 @@ Text wrap(const Fonts& fonts, std::string_view text, std::string_view font, floa
 struct Placed {
     const Node* node = nullptr;
     float x = 0, y = 0, width = 0, height = 0;  // in the picture
+    float inner_x = 0, inner_y = 0, inner_width = 0, inner_height = 0;  // inside border and padding
     std::size_t parent = 0;                     // index of it; of the root: 0
     Text text;                                  // of a text node
     float font_size = 0;
@@ -87,5 +98,29 @@ struct Placed {
 // Every node shown, parents before their children; `display: "none"` leaves a node and what is in it out. The tree's root
 // fills the picture unless its style says otherwise.
 std::vector<Placed> layout(const Node& root, const Fonts& fonts, float width, float height);
+
+// What there is to draw at one moment: every screen, the first at the back. Not changed once handed on.
+struct Picture {
+    std::vector<std::shared_ptr<const Node>> screens;
+    std::shared_ptr<const Fonts> fonts;  // null: the engine's own
+};
+
+inline constexpr std::size_t kMostQuads = 20'000;
+
+// Lays a picture out for a size and makes what a renderer draws, with its own glyph cache and atlas. For one thread. The
+// same picture at the same size gives the same object again.
+class Painter {
+public:
+    Painter();
+    ~Painter();
+    Painter(const Painter&) = delete;
+    Painter& operator=(const Painter&) = delete;
+    // Null if there is nothing to draw.
+    std::shared_ptr<const Overlay> paint(const std::shared_ptr<const Picture>& picture, std::uint32_t width, std::uint32_t height);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 }  // namespace aether::ui
