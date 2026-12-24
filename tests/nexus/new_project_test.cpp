@@ -8,7 +8,6 @@
 #include <sstream>
 #include <thread>
 
-#include "../audio/wav.h"
 #include "aether/nexus/registry.h"
 #include "aether/scene/schema.h"
 #include "harness.h"
@@ -53,12 +52,14 @@ struct Running {
     }
 };
 
-// A glb with one triangle.
+// A glb with one triangle that a clip "Attack" lifts for a second.
 void write_glb(const fs::path& path) {
-    const float corners[9]{0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const float corners[17]{0, 0, 0, 1, 0, 0, 0, 1, 0, /* times */ 0, 1, /* positions */ 0, 0, 0, 0, 1, 0};
     std::string json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],)"
-                       R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],)"
-                       R"("bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36}]})";
+                       R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},)"
+                       R"({"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},{"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}],)"
+                       R"("animations":[{"name":"Attack","samplers":[{"input":1,"output":2}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],)"
+                       R"("bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":8},{"buffer":0,"byteOffset":44,"byteLength":24}],"buffers":[{"byteLength":68}]})";
     while (json.size() % 4) json += ' ';
     std::string out;
     const auto word = [&](std::uint32_t v) { out.append(reinterpret_cast<const char*>(&v), 4); };
@@ -126,7 +127,7 @@ TEST_CASE("new makes a project in a new or empty folder and in no other") {
 TEST_CASE("the new project plays: 120 ticks without a script error, and a key moves the figure") {
     TempDir dir;
     REQUIRE(aether_new(dir.path / "game") == 0);
-    const Running run(dir.path / "game", dir.path / "s", {"--play"});
+    const Running run(dir.path / "game", dir.path / "s", {"--play", "--mode", "radiance", "--mute"});  // as the guide has a person play
     for (int i = 0; i < 600 && num(run.call("status"), "result.simulation.tick") < 120; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     const Json status = run.call("status");
     REQUIRE_MESSAGE(num(status, "result.simulation.tick") >= 120, write_json(status));
@@ -201,7 +202,6 @@ TEST_CASE("every example in AGENTS.md works, in its order") {
     TempDir dir;
     const fs::path game = dir.path / "game";
     REQUIRE(aether_new(game) == 0);
-    write_wav(game / "sounds/door.wav", sine(0.4, 180, 0.5));
     write_glb(game / "models/thing.glb");
     const Guide guide = read(contents(game / "AGENTS.md"));
     REQUIRE(guide.scripts.size() >= 2);
@@ -210,11 +210,12 @@ TEST_CASE("every example in AGENTS.md works, in its order") {
         REQUIRE(!path.empty());
         std::ofstream(game / path) << text;
     }
-    const Running run(game, dir.path / "s");
+    const Running run(game, dir.path / "s", {"--mute"});
     bool told = false, arrived = false;
     for (const auto& [command, args] : guide.calls) {
         const Json out = run.call(command, args);
         CHECK_MESSAGE(at(out, "ok") == Json(true), command, " ", args, " -> ", write_json(out));
+        if (const Json* warned = out.find("warnings"); warned && !warned->as_array()->empty()) MESSAGE(command, " ", args, " warns ", write_json(*warned));
         if (command == "assets.inspect") {
             Json now = out;
             for (int i = 0; i < 600 && str(now, "result.status") == "pending"; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50)), now = run.call(command, args);
