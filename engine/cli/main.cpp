@@ -21,6 +21,7 @@
 #include "aether/nexus/registry.h"
 #include "aether/nexus/server.h"
 #include "aether/scene/schema.h"
+#include "new_project.h"
 #ifdef AETHER_WINDOW
 #include <sys/sysctl.h>
 
@@ -36,6 +37,7 @@ namespace fs = std::filesystem;
 
 constexpr const char* kUsage =
     "usage:\n"
+    "  aether new DIR                       a project that runs at once, in a new or empty folder\n"
     "  aether run [--headless] [--project DIR] [--scene FILE | --empty] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
     "             [--size WIDTHxHEIGHT] [--display N] [--max-fps N] [--no-even-pace] [--fullscreen] [--no-focus]\n"
     "             [--play] [--mode fast|radiance] [--mute]\n"
@@ -393,6 +395,10 @@ int main(int argc, char** argv) {
     Options options;
     std::string problem;
     if (!parse(argc, argv, options, problem)) return usage(problem);
+    if (mode == "new") {
+        if (options.words.size() != 1) return usage("new takes one folder");
+        return aether::cli::new_project(options.words[0], self(argv[0]));
+    }
     if (mode == "run") return run(options);
     if (mode == "call") return call(options);
     if (mode == "describe") return describe(options);

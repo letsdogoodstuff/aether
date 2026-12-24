@@ -16,6 +16,10 @@ target_compile_definitions(nexus_mcp_tests PRIVATE
   AETHER_TRANSCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/nexus/mcp_room_transcript.jsonl"
   AETHER_TRANSCRIPT_OUT="${CMAKE_CURRENT_BINARY_DIR}/mcp_room_actual.jsonl")
 
+nexus_test(nexus_new_project_tests nexus/new_project_test.cpp)
+add_dependencies(nexus_new_project_tests aether)
+target_compile_definitions(nexus_new_project_tests PRIVATE AETHER_EXE="$<TARGET_FILE:aether>")
+
 nexus_test(nexus_review_tests nexus/review_test.cpp)
 target_link_libraries(nexus_review_tests PRIVATE aether_mcp)
 add_dependencies(nexus_review_tests aether)

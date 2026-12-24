@@ -184,7 +184,7 @@ Json tool_list() {
         "spot lumens, rect nits; directional, spot and rect lights and cameras face their -Z, so "
         "{\"deg\":[-90,0,0]} points straight down. Surfaces use the Material component. Meshes are asset "
         "references in MeshRenderer.mesh: asset:box, sphere, plane, cylinder, cone and capsule are built in and 1 m in "
-        "size, so scale is the size in metres; Material.base_color_texture asset:tiles gives any ground tiles of 1 m, "
+        "size (the capsule 0.5 across), so scale is the size in metres; Material.base_color_texture asset:tiles gives any ground tiles of 1 m, "
         "which show scale; glTF models in the "
         "project are imported with assets.import and placed with assets.instantiate (run them with aether_command; see "
         "aether_describe). A DirectionalLight also makes a sky; a SkyLight is only needed to scale it (intensity) or for a uniform sky instead (nits).\n"
@@ -206,7 +206,7 @@ Json tool_list() {
         "Simulation control. play or step run a copy of the scene (the running world, read it with aether_query "
         "world=\"running\"); reset discards it and the saved scene is untouched. step advances exactly N ticks of "
         "1/60 s and stays paused. keep copies chosen components from the running world back into the scene. "
-        "This build has no physics or animation systems yet, so nothing moves by itself.",
+        "Scripts, physics, animation and sound run only here. To press keys first: aether_command sim.input.",
         action_schema(sim_actions()), false));
 
     if (nexus::builtin_registry().find("capture")) {

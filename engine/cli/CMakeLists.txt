@@ -1,4 +1,20 @@
-add_executable(aether main.cpp)
+# What `aether new` writes is carried in the program.
+set(project_files "#pragma once\n#include <string_view>\nnamespace aether::cli {\n")
+foreach(pair "kAgents|${CMAKE_CURRENT_SOURCE_DIR}/project/AGENTS.md" "kWalk|${PROJECT_SOURCE_DIR}/docs/scripting/walk.ts"
+             "kFollowCamera|${PROJECT_SOURCE_DIR}/docs/scripting/follow_camera.ts")
+  string(REPLACE "|" ";" pair "${pair}")
+  list(GET pair 0 name)
+  list(GET pair 1 file)
+  file(READ "${file}" text)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+  string(APPEND project_files "inline constexpr std::string_view ${name} = R\"aether(${text})aether\";\n")
+endforeach()
+string(APPEND project_files "}\n")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/project_files.h.new" "${project_files}")
+configure_file("${CMAKE_CURRENT_BINARY_DIR}/generated/project_files.h.new" "${CMAKE_CURRENT_BINARY_DIR}/generated/project_files.h" COPYONLY)
+
+add_executable(aether main.cpp new_project.cpp)
+target_include_directories(aether PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(aether PRIVATE aether_nexus aether_mcp aether_warnings)
 if(TARGET aether_viewer)
   target_link_libraries(aether PRIVATE aether_viewer)

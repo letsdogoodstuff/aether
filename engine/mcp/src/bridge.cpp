@@ -38,12 +38,18 @@ constexpr int kInvalidParams = -32602;
 constexpr int kUnsupportedVersion = -32022;
 
 constexpr const char* kInstructions =
-    "Aether is a game engine; these tools build and inspect a 3D scene in a running headless engine. Start with "
-    "aether_status, then aether_apply to create many things at once and aether_query to read them back. "
-    "Look at what exists before you create: a new project already has a floor (/floor), a sun that also makes the sky "
-    "(/sun) and a camera (/camera), so patch those. "
-    "aether_describe lists commands, components, fields and units. Changes are kept in memory until "
-    "scene.save (via aether_command). aether_capture shows what the scene looks like: use it after changes.";
+    "Aether is a game engine; these tools build and run a game in a running engine without a window. "
+    "Read AGENTS.md in the project folder first: how to import, light, script, run and check.\n"
+    "1. aether_status, then aether_query: see what exists before you create.\n"
+    "2. aether_apply creates and changes many things at once, all or nothing.\n"
+    "3. aether_describe gives every command's arguments and every component's fields, units and defaults. Do not guess names.\n"
+    "4. Units are metres and seconds, Y is up, cameras and lights face -Z, a figure's front is +Z.\n"
+    "5. Only what has a Collider is solid.\n"
+    "6. aether_sim step runs the game; script.status and log.query (via aether_command) show script errors and output.\n"
+    "7. aether_capture shows a picture: look at it after changes; world \"running\" shows the run.\n"
+    "8. sim.input plays by command; the same inputs give the same run.\n"
+    "9. Scripts are files in scripts/, declared by aether.d.ts; script.check checks them.\n"
+    "10. Nothing is on disk until scene.save (via aether_command).";
 
 std::string text_of(const Json& object, std::string_view key) {
     const Json* v = object.find(key);

@@ -1,0 +1,120 @@
+# Working on this Aether game
+
+Aether is a game engine that you drive with commands. A running engine holds the scene; you change it, run it, and look at
+pictures of it. There is no editor to click in.
+
+## The project
+- `main.scene`: the world (entities with components). Opened when an engine starts here. Change it with commands, not by hand.
+- `scripts/*.ts`: game logic. `aether.d.ts` declares everything a script has.
+- `input.json`: what keyboard, mouse and gamepad do. `.mcp.json`: starts the tools. `.aether/`: engine's own, captures in it.
+- Models (`.glb`, `.gltf`), images and sounds (`.wav`, `.ogg`, `.mp3`, `.flac`): anywhere in the folder.
+
+## Giving commands
+With MCP: the `aether_*` tools; `aether_command` runs any command by name with its arguments.
+Without: `aether run --headless &` in this folder, then `aether call <command> '<json>'`. The examples below are written so.
+A person plays with `aether run --play --mode radiance` (a window; `--mute` for silence).
+`aether describe` lists all commands and components; `aether describe <name>` gives arguments, fields, units, defaults.
+`scene.query` lists what there is, `entity.patch` changes some fields of one entity, `entity.destroy` removes it.
+`scene.apply` does many changes in one, all or nothing. Changes to the scene are undoable (`txn.undo`).
+
+## The loop
+```sh
+aether call scene.apply '{"ops":[{"op":"create","path":"/crate","set":{"Transform":{"position":[2,0.5,0]},"MeshRenderer":{"mesh":"asset:box"},"Material":{"base_color":{"srgb":"#8a5a2b"}},"Collider":{}}}]}'
+aether call sim.step '{"ticks":60}'
+aether call script.status
+aether call capture '{"world":"running","width":960,"height":540,"name":"look"}'
+aether call sim.reset
+aether call scene.save
+```
+- `capture` writes `.aether/captures/<name>.final.png`: open it and look. Without `"world":"running"` it shows the scene as
+  authored, not the run. `"settings":{"mode":"radiance"}` adds bounced light and reflections.
+- `sim.step` runs exactly N ticks of 1/60 s and pauses. The run is a copy: `sim.reset` discards it, the scene is untouched.
+- `script.status` says which scripts are switched off and why; `log.query` has what they printed.
+- The same inputs give the same run: `sim.recording` returns them, `sim.input` takes `{"runs":...}` back after `sim.reset`.
+- Nothing is on disk until `scene.save`.
+
+## Units and axes
+Metres, seconds, kilograms. Y is up. Forward for cameras and spot, rect and sun lights is their -Z; a figure's front is +Z.
+Rotations: `{"deg":[x,y,z]}` or a quaternion `[x,y,z,w]`. `{"deg":[-90,0,0]}` points a light straight down.
+Colours are linear `[r,g,b]` or `{"srgb":"#ffb070"}`. Built-in meshes `asset:box`, `sphere`, `plane`, `cylinder`, `cone`,
+`capsule` are 1 m (the capsule 0.5 across), so `Transform.scale` is the size in metres. A child's Transform is relative to its parent.
+
+## Solid things and walking
+Only what has a `Collider` is solid (`/floor` for 100 m around the middle); its box fits the built-in meshes and follows the scale. `RigidBody` makes it fall.
+A figure has a `CharacterController` (its position is the middle: 0.9 for a 1.8 m figure on the ground) and is moved by
+`sim.move` (velocity, jump) or `nav.go`.
+Navigation needs no build step: the way is found on the colliders when asked.
+```sh
+aether call sim.step '{"ticks":1}'
+aether call nav.go '{"entity":"/player","to":[4,0,-3]}'
+aether call sim.step '{"ticks":200}'
+aether call nav.state
+aether call sim.reset
+```
+
+## Models
+The file must be in the project. The import runs in the background: ask until `status` is `ready`, then place it.
+```sh
+aether call assets.import '{"path":"models/thing.glb"}'
+aether call assets.inspect '{"asset":"models/thing.glb"}'
+aether call assets.instantiate '{"asset":"models/thing.glb","name":"thing","position":[-2,0,0]}'
+aether call entity.patch '{"entity":"/thing","patch":{"Collider":{"size":[1,1,1],"offset":[0,0.5,0]}}}'
+```
+That box is a guess at its size: fit it to the model, or give each child that has a `MeshRenderer` a
+`{"Collider":{"shape":"mesh"}}` (for what stands still).
+
+## Light
+A `DirectionalLight` (`/sun`, about 100000 lux) also makes the sky; nothing else is needed outdoors. For a dark place set
+its `lux` to 0. Exposure follows the light by itself. Starting values: candle 12 lm, torch 600 lm, room lamp 800 lm,
+a window as `RectLight` of 3000 cd/m2, a flame as `Material.emissive_nits` 5000. Emissive surfaces and bounced light
+light a room in radiance mode only. A room is boxes for floor, walls and roof; give the walls and roof that stand
+between the camera and the room `MeshRenderer.camera_visible` false, so that it looks in and they still block light.
+```sh
+aether call scene.apply '{"ops":[{"op":"create","path":"/torch","set":{"Transform":{"position":[1,2,-1]},"PointLight":{"color":{"srgb":"#ff9a45"},"lumens":600,"range":12,"source_radius":0.08}}},{"op":"create","path":"/window","set":{"Transform":{"position":[0,1.5,-3],"rotation":{"deg":[0,180,0]}},"RectLight":{"nits":3000,"width":1,"height":1.2}}}]}'
+```
+
+## Scripts
+A script is put on an entity (`Script.file`) and runs while the simulation does. `update(dt)` is each tick; `this.entity`,
+`this.state`, `this.params`, `this.input`; also `start`, `on_enter(other)` and `on_leave` (a `Collider` with `sensor`),
+`on_message`, `on_arrive`. `find("/path")` gives another entity. Writing `this.entity.transform.position` or a field of
+`this.entity.get("PointLight")` acts at once; `aether.call` runs the commands a script may use. `params` are set per
+entity (see `scripts/walk.ts`). `script.check` type-checks without running.
+After writing a script and putting it on, run `script.check`: a missing file or a mistake is not reported by the command
+that put it on, nor by `sim.step`.
+```ts
+// scripts/door.ts
+export default script({
+  state: { open: false },
+  update() {
+    // A key: the actions of input.json. pressed is true for one tick.
+    if (this.input.pressed("interact")) {
+      this.state.open = !this.state.open;
+      // A sound at this entity (a file of the project).
+      this.entity.play("sounds/door.wav", { volume: 0.8 });
+      // A message: entity.send to one, scene.send to all.
+      scene.send("door", { open: this.state.open });
+    }
+  },
+});
+```
+```ts
+// scripts/bell.ts
+export default script({
+  on_message(name, data) {
+    if (name === "door") console.log(`the door is open: ${data.open}`);
+  },
+});
+```
+```sh
+aether call scene.apply '{"ops":[{"op":"create","path":"/door","set":{"Transform":{"position":[-3,1,-3]},"MeshRenderer":{"mesh":"asset:box"},"Script":{"file":"scripts/door.ts"}}},{"op":"create","path":"/bell","set":{"Transform":{},"Script":{"file":"scripts/bell.ts"}}}]}'
+aether call script.check
+aether call sim.input '{"actions":{"interact":true},"ticks":1}'
+aether call sim.step '{"ticks":30}'
+aether call log.query '{"category":"script"}'
+aether call sim.reset
+```
+`sim.input` sets actions for coming ticks and `sim.step` runs them; `{"move":[0,1]}` walks forward.
+A new action: add `"actions":{"wave":{"keys":["G"],"pad":["b"]}}` to `input.json`.
+
+## Saving a game
+`game.save` `{"slot":"one"}` keeps a running game, `game.load` puts it back. `scene.save` saves the authored world.

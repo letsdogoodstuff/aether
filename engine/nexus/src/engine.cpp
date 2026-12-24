@@ -546,7 +546,16 @@ bool has_scene_file(const std::filesystem::path& project) {
 
 void Engine::open_default_scene() {
     Impl& e = *impl_;
-    if (e.authored.size() != 0 || e.dirty() || e.restored_at_start || !e.recovery_problem.empty() || has_scene_file(e.options.project)) return;
+    if (e.authored.size() != 0 || e.dirty() || e.restored_at_start || !e.recovery_problem.empty()) return;
+    // A project's main.scene is what it opens with.
+    std::error_code error;
+    if (std::filesystem::is_regular_file(e.options.project / "main.scene", error)) {
+        const Json loaded = handle(0, Json(Json::Object{{"id", 0}, {"cmd", "scene.load"}, {"args", Json(Json::Object{{"path", "main.scene"}})}}));
+        const Json* const opened = loaded.find("ok");
+        if (!opened || !opened->as_bool().value_or(false)) e.logger.log(LogLevel::error, "scene", "cannot open main.scene: " + write_json(loaded));
+        return;
+    }
+    if (has_scene_file(e.options.project)) return;
     const Json reply = handle(0, Json(Json::Object{{"id", 0}, {"cmd", "scene.new"}, {"args", Json(Json::Object{{"content", "default"}})}}));
     const Json* const ok = reply.find("ok");
     if (ok && ok->as_bool().value_or(false)) e.logger.log(LogLevel::info, "scene", "a new project: opened the default scene with /floor, /sun and /camera; --empty starts without them");
