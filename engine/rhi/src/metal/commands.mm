@@ -122,6 +122,7 @@ id<MTL4ComputeCommandEncoder> CommandState::compute(std::string_view command, MT
         compute_encoder.label = ns(open_passes.empty() ? label : passes[open_passes.back()].name);
         [compute_encoder setArgumentTable:recorder->table];
     }
+    if (device->full_barriers) add_barrier(MTLStageAll, MTLStageAll);
     flush_barrier(compute_encoder, kComputeStages);
     worked(stage);
     start_passes();
@@ -253,6 +254,7 @@ bool CommandState::open_rendering(const RenderingDesc& desc, const std::vector<T
         }
         render_encoder.label = ns(open_passes.empty() ? label : passes[open_passes.back()].name);
         [render_encoder setArgumentTable:recorder->table atStages:MTLRenderStageVertex | MTLRenderStageFragment | MTLRenderStageObject | MTLRenderStageMesh];
+        if (device->full_barriers) add_barrier(MTLStageAll, MTLStageAll);
         flush_barrier(render_encoder, kRenderStages);
         start_passes();
         encoder_used = true;

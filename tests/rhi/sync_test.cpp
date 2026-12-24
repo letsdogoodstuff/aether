@@ -3,6 +3,7 @@
 #include <map>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <numeric>
 #include <thread>
 
@@ -60,7 +61,8 @@ TEST_CASE("barriers order dependent dispatches within one encoder") {
 }
 
 TEST_CASE("control: the same chain without barriers races") {
-    // Shows that the barrier tests can fail. Only a warning, as nothing guarantees that a race is visible.
+    // Shows that the barrier tests can fail. Only a warning, as nothing guarantees that a race is visible. With AETHER_FULL_BARRIERS=1
+    // there is none.
     const Chain chain;
     run([&](rhi::CommandList& c) {
         chain.start(c);
@@ -68,7 +70,8 @@ TEST_CASE("control: the same chain without barriers races") {
         chain.finish(c, 32);
     });
     MESSAGE("without barriers: ", chain.wrong(32), " of ", kCount, " values wrong");
-    WARN(chain.wrong(32) > 0);
+    if (std::getenv("AETHER_FULL_BARRIERS") != nullptr) CHECK(chain.wrong(32) == 0);
+    else WARN(chain.wrong(32) > 0);
 }
 
 TEST_CASE("barriers order passes, submissions and queues") {

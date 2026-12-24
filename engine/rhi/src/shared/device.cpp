@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <bit>
+#include <cstdlib>
 #include <format>
 #include <limits>
 
@@ -429,7 +430,10 @@ Device::~Device() {
 
 Result<Device> Device::create(const DeviceDesc& desc) {
     auto state = std::make_shared<DeviceState>();
+    const char* const full = std::getenv("AETHER_FULL_BARRIERS");
+    state->full_barriers = full != nullptr && std::string_view(full) == "1";
     if (auto ok = state->init(desc); !ok) return std::unexpected(std::move(ok.error()));
+    if (state->full_barriers && desc.logger != nullptr) desc.logger->log(LogLevel::warn, "rhi", "AETHER_FULL_BARRIERS is on: every command waits for all before it");
     {
         const std::lock_guard lock(all_mutex);
         std::erase_if(all, [](const auto& one) { return one.expired(); });

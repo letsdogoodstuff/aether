@@ -191,6 +191,7 @@ public:
 
     std::string name;
     DeviceDesc desc;
+    bool full_barriers = false;  // AETHER_FULL_BARRIERS=1: everything waits for everything before it, to find where a barrier is missing
     Limits limits;
     std::array<bool, static_cast<std::size_t>(Capability::count)> available{};
     std::array<std::string, static_cast<std::size_t>(Capability::count)> why_missing{};  // empty: the GPU does not offer it

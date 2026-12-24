@@ -27,6 +27,10 @@ add_test(NAME rhi.shader_validation_catches_errors COMMAND rhi_tests --no-skip "
 set_tests_properties(rhi.shader_validation_catches_errors PROPERTIES LABELS "gpu;shader-validation" RESOURCE_LOCK gpu
   ENVIRONMENT "${shader_validation}" PASS_REGULAR_EXPRESSION "${shader_errors}")
 
+# The chain that races without barriers does not with one after every command.
+add_test(NAME rhi.full_barriers COMMAND rhi_tests "--test-case=control: the same chain without barriers races")
+set_tests_properties(rhi.full_barriers PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1;AETHER_FULL_BARRIERS=1")
+
 # Costs quoted in docs/architecture/rhi.md. Run by hand in a release build, without validation.
 add_executable(rhi_bench bench.cpp gpu.cpp ../support/main.cpp)
 target_include_directories(rhi_bench PRIVATE ../support)

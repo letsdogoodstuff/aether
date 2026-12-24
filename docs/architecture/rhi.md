@@ -71,6 +71,10 @@ would be another source list behind the same headers.
 - A barrier also passes on what its first stage was made to wait for, as in D3D12, even if nothing ran in that stage. Metal
   does not do that by itself, so each list tracks it. At the start of a list the earlier ones are unknown, and the first barrier
   from a stage waits for all of them. This cost nothing measurable in fast mode and about 0.1 of 12.7 ms in radiance mode.
+- Nothing checks the barriers of buffers. To look for a missing one, run the same thing with `AETHER_FULL_BARRIERS=1` in the
+  environment: each command then waits for all before it, in earlier lists too. If a picture or a number then differs from that of a
+  normal run by more than two normal runs do, look for a missing barrier. Equal ones prove nothing: a race may go well. Draws of one
+  rendering, and the two queues against each other, stay as they are.
 
 ## Swapchain
 
