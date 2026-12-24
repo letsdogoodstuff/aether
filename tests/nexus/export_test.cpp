@@ -137,6 +137,31 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
     REQUIRE_MESSAGE(rest.second, rest.first);
     CHECK_MESSAGE(rest.first.contains(expected), rest.first);
 
+    // A script's game.load puts the game back when the tick is over: the same sim.hash as at the save.
+    {
+        Project q;
+        write(q.root / "scripts/walk.ts", "export default script({ state: { n: 0 }, update() { this.entity.transform.position = [++this.state.n, 1, 0]; "
+                                          "if (this.input.pressed(\"jump\")) aether.call(\"game.save\", { slot: \"one\" }); "
+                                          "if (this.input.pressed(\"attack\")) aether.call(\"game.load\", { slot: \"one\" }) } })\n");
+        write(q.dir.path / "menu.json", R"({"tick":8,"runs":[{"at":3,"ticks":1,"actions":{"jump":true}},{"at":8,"ticks":1,"actions":{"attack":true}}]})");
+        const auto made = q.exported();
+        REQUIRE_MESSAGE(made, why(made));
+        const std::string game = "cd / && '" + *made->find("app")->as_string() + "/Contents/MacOS/game' --mute --no-focus --display 1 --data '";
+        const std::string inputs = "' --inputs '" + (q.dir.path / "menu.json").string() + "' --ticks ";
+        const auto hash = [](const std::string& printed) {
+            const std::size_t at = printed.find("\"all\":");
+            return at == std::string::npos ? std::string() : printed.substr(at, 24);
+        };
+        const auto saved = run(game + (q.dir.path / "a").string() + inputs + "3");
+        const auto loaded = run(game + (q.dir.path / "b").string() + inputs + "8");
+        REQUIRE_MESSAGE(saved.second, saved.first);
+        REQUIRE_MESSAGE(loaded.second, loaded.first);
+        CHECK_MESSAGE(loaded.first.contains("\"tick\":3"), loaded.first);
+        CHECK_FALSE(loaded.first.contains("problem:"));
+        CHECK(!hash(saved.first).empty());
+        CHECK(hash(saved.first) == hash(loaded.first));
+    }
+
     // A script's game.quit ends the program with 0, after the save of the same tick.
     {
         Project q;
@@ -150,7 +175,7 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
         CHECK_MESSAGE(counted.first.contains("\"tick\":5"), counted.first);
         CHECK(fs::exists(q.dir.path / "counted/saves/last.save"));
         // As a player starts it, with nothing that would end it but the game itself.
-        const auto played = run(game + (q.dir.path / "played").string() + "'");
+        const auto played = run(game + (q.dir.path / "played").string() + "' --no-focus --display 1");
         CHECK_MESSAGE(played.second, played.first);
         CHECK(fs::exists(q.dir.path / "played/saves/last.save"));
     }

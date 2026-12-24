@@ -744,6 +744,10 @@ interface Commands {
   "animator.play": { args: { entity: string; clip: string; blend?: number; loop?: boolean; speed?: number; time?: number; }; result: { clip: string; } };
   /** Save the running game to <project>/saves/<slot>.save. From a script it happens when the tick is over. */
   "game.save": { args: { slot: string; }; result: { path: string; tick: number; bytes: number; not_saved: string[]; } };
+  /** Put a saved game in place of the running world, starting the run if it is stopped; start() does not run again. On failure what ran goes on. From a script it happens when the tick is over, and a failure is in the log. */
+  "game.load": { args: { slot: string; }; result: { tick: number; warnings: string[]; } };
+  /** The saved games of the project. */
+  "game.saves": { args: { }; result: { saves: (Record<string, any>)[]; } };
   /** Play a clip once (or looped) in the running world, from the next tick: at a position, following an entity, or without a place, then the same in both ears. Of the sounds played so (not those of an AudioSource) at most audio.json's max_sounds (64) are kept: the quietest goes first. */
   "audio.play": { args: { clip: string; variants?: string[]; position?: Vec3; entity?: string; volume?: number; pitch?: number; loop?: boolean; min_distance?: number; max_distance?: number; }; result: { voice: number; seconds: number; clip: string; } };
   /** Stop one voice, those of an entity, or with neither all. An AudioSource stays silent until its restart or clip changes. */

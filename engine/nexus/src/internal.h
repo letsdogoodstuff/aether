@@ -185,6 +185,7 @@ struct Simulation {
     std::set<std::pair<EntityId, ComponentType>> driven;
     bool restart = false;  // asked for during the tick, done when it is over
     bool quit = false;     // the same for game.quit
+    std::string load;      // the slot of a game.load, the same; of this and a restart the one asked for last
 };
 
 struct Call {
@@ -406,6 +407,7 @@ void forget_run(Engine::Impl& engine);    // likewise: stopped
 // Saved games (commands_save.cpp). Each system writes and reads its own part.
 void register_save_commands(Registry& registry);
 void save_if_asked(Engine::Impl& engine);
+void load_asked(Engine::Impl& engine, const std::string& slot);  // a script's game.load; commands_save.cpp
 void quit_run(Engine::Impl& engine);     // what game.quit does; commands_sim.cpp
 void restart_run(Engine::Impl& engine);  // back to the first tick, playing or paused as before; commands_sim.cpp
 // on_message(name) of each entity that an animation event fired on; commands_script.cpp.

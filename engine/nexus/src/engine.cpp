@@ -394,7 +394,9 @@ void Engine::Impl::run_tick(std::vector<double>* took) {
     }
     ticking = false;
     save_if_asked(*this);
+    // In this order: the save above; then game.quit, or else the last asked of game.load and game.restart.
     if (std::exchange(sim.quit, false)) quit_run(*this);
+    else if (!sim.load.empty()) load_asked(*this, std::exchange(sim.load, {}));
     else if (sim.restart) restart_run(*this);
 }
 

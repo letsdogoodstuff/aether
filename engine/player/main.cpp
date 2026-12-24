@@ -135,7 +135,7 @@ struct Game {
 };
 
 int usage() {
-    std::fprintf(stderr, "options: --mute, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE\n");
+    std::fprintf(stderr, "options: --mute, --no-focus, --display N, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE\n");
     return 2;
 }
 
@@ -143,13 +143,21 @@ int usage() {
 
 int main(int argc, char** argv) {
     const auto start = std::chrono::system_clock::now();
-    bool mute = false;
+    bool mute = false, focus = true;
+    std::optional<std::uint32_t> display;
     fs::path data, film, inputs;
     std::string load, save;
     std::uint64_t ticks = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--mute") mute = true;
+        else if (arg == "--no-focus") focus = false;
+        else if (arg == "--display" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            std::uint32_t n = 0;
+            if (std::from_chars(value.data(), value.data() + value.size(), n).ec != std::errc{}) return usage();
+            display = n;
+        }
         else if (arg == "--data" && i + 1 < argc) data = argv[++i];
         else if (arg == "--film" && i + 1 < argc) film = fs::absolute(argv[++i]);
         else if (arg == "--inputs" && i + 1 < argc) inputs = fs::absolute(argv[++i]);
@@ -205,12 +213,16 @@ int main(int argc, char** argv) {
         return value && value->as_uint() ? static_cast<std::uint32_t>(std::clamp<std::uint64_t>(*value->as_uint(), 16, 16384)) : otherwise;
     };
     Game* running = nullptr;
-    window::ViewerDesc desc{.window = {.pixels = {size("width", 1280), size("height", 720)}, .focus = ticks == 0},
+    window::ViewerDesc desc{.window = {.pixels = {size("width", 1280), size("height", 720)}, .display = display, .focus = focus && ticks == 0},
                             .shaders = resources / "shaders", .title = title, .measurements = false, .start_time = start};
     desc.window.title = title;
     desc.choose_mode = [&running](render::Mode mode) { running->asked_mode = static_cast<int>(mode); };
     desc.input = engine.input_devices();
     auto viewer = window::Viewer::create(desc, engine.live_scene(), engine.log());
+    if (!viewer && desc.window.display) {  // there is no such display: where the system puts it
+        desc.window.display.reset();
+        viewer = window::Viewer::create(desc, engine.live_scene(), engine.log());
+    }
     if (!viewer) {
         return give_up(viewer.error().front().message);
     }

@@ -67,7 +67,7 @@ Result<Reply> quit(Call& call) {
 Result<Reply> restart(Call& call) {
     Engine::Impl& engine = call.engine;
     if (engine.sim.state == Simulation::State::stopped) return fail(ErrorCode::invalid_value, "simulation is stopped");
-    if (engine.ticking) engine.sim.restart = true;
+    if (engine.ticking) engine.sim.restart = true, engine.sim.load.clear();
     else restart_run(engine);
     return state_reply(engine);
 }

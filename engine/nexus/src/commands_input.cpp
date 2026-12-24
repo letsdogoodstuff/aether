@@ -112,6 +112,7 @@ void InputSystem::reset() {
     // A run restarted by a key must not see that key pressed again while it is still down.
     if (!engine_.restarting) previous_.clear(), current_.clear();
     record_.clear();
+    kept_.clear();
     // What was asked for before the run began is for the run that begins.
     if (!early_) queued_.clear();
     early_ = false;
@@ -140,6 +141,8 @@ void InputSystem::tick(SimContext& context) {
     }
     queued_.erase(queued_.begin(), queued_.upper_bound(context.tick()));
     previous_ = std::move(current_);
+    for (const auto& [name, value] : std::exchange(kept_, {}))
+        if (now.contains(name)) previous_.emplace(name, value);
     current_ = now;
     if (now.empty()) return;
     if (!record_.empty() && record_.back().at + record_.back().ticks == context.tick() && record_.back().frame == now) {

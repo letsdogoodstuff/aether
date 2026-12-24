@@ -709,6 +709,42 @@ TEST_CASE("game.quit stops the run when the tick is over, a game.save of that ti
     REQUIRE_OK(p.call("scene.query"));
 }
 
+TEST_CASE("a script loads a saved game when the tick is over; a failed load leaves the run; quit, then the last asked, wins") {
+    Project p;
+    p.script("menu.ts", "export default script({\n  state: { n: 0 },\n  update() {\n    this.entity.transform.position = [++this.state.n, 0, 0]\n"
+                        "    const call = (name: \"game.save\" | \"game.load\", slot: string) => aether.call(name, { slot })\n"
+                        "    if (this.input.pressed(\"jump\")) call(\"game.save\", \"one\")\n"
+                        "    if (this.input.pressed(\"attack\")) { call(\"game.load\", \"one\"); console.log(\"slots\", aether.call(\"game.saves\").saves.length) }\n"
+                        "    if (this.input.pressed(\"interact\")) { call(\"game.load\", \"none\"); console.log(\"asked\") }\n"
+                        "    if (this.input.pressed(\"run\")) { call(\"game.load\", \"one\"); aether.call(\"game.restart\") }\n  },\n})\n");
+    p.create(R"({"path":"/menu","set":{"Transform":{},"Script":{"file":"scripts/menu.ts"}}})");
+    const auto press = [&](const char* action) {
+        REQUIRE_OK(p.call("sim.input", std::string(R"({"actions":{")") + action + R"(":true}})"));
+        p.step(1);
+    };
+    const auto tick = [&] { return num(p.call("sim.hash"), "result.tick"); };
+    const auto hash = [&] { return str(p.call("sim.hash"), "result.all"); };
+    p.step(2);
+    press("jump");  // tick 3
+    const std::string saved = hash();
+    p.step(4);
+    CHECK(p.x("/menu") == 7);
+    press("attack");  // tick 8, and back at 3
+    CHECK(tick() == 3);
+    CHECK(hash() == saved);
+    CHECK(logged(p).find("slots 1") != std::string::npos);
+    p.step(1);
+    CHECK(p.x("/menu") == 4);
+    press("interact");  // there is no such save: the run goes on
+    CHECK(tick() == 5);
+    CHECK(logged(p).find("asked") != std::string::npos);
+    CHECK(write_json(p.call("log.query", R"({"category":"sim"})")).find("game.load none:") != std::string::npos);
+    p.step(1);
+    CHECK(p.x("/menu") == 6);
+    press("run");  // load, then restart: the restart was asked last
+    CHECK(tick() == 0);
+}
+
 TEST_CASE("game.restart goes back to the first tick, from a script when the tick is over, and the run repeats") {
     Project p;
     p.script("die.ts", "export default script({\n  state: { n: 0 },\n  update() {\n    this.state.n++\n"

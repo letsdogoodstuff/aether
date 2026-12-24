@@ -446,10 +446,9 @@ Result<Reply> game_save(Call& call) {
     return reply;
 }
 
-Result<Reply> game_load(Call& call) {
-    Engine::Impl& engine = call.engine;
-    if (engine.ticking) return fail(ErrorCode::invalid_value, "a game cannot be loaded in the middle of a tick");
-    auto path = file_of(engine, *call.args.find("slot")->as_string());
+// Puts the saved game of `slot` in place of what runs, and gives what did not fit. On failure what ran goes on.
+Result<std::vector<std::string>> load(Engine::Impl& engine, const std::string& slot) {
+    auto path = file_of(engine, slot);
     if (!path) return fail(std::move(path.error()));
     auto saved = read_save(*path);
     if (!saved) return fail(std::move(saved.error()));
@@ -467,9 +466,25 @@ Result<Reply> game_load(Call& call) {
     }
     if (playing) engine.sim.state = Simulation::State::playing;
     engine.sim.next_tick = Clock::now();
+    return std::move(*loaded);
+}
+
+Result<Reply> game_load(Call& call) {
+    Engine::Impl& engine = call.engine;
+    const std::string slot = *call.args.find("slot")->as_string();
+    Reply reply;
+    // A script asks in the middle of a tick: it happens when that is over.
+    if (engine.ticking) {
+        if (auto path = file_of(engine, slot); !path) return fail(std::move(path.error()));
+        engine.sim.load = slot;
+        engine.sim.restart = false;
+        reply.result.set("tick", engine.sim.tick).set("warnings", Json::make_array());
+        return reply;
+    }
+    auto loaded = load(engine, slot);
+    if (!loaded) return fail(std::move(loaded.error()));
     Json warnings = Json::make_array();
     for (const std::string& w : *loaded) warnings.push(w);
-    Reply reply;
     reply.result.set("tick", engine.sim.tick).set("warnings", std::move(warnings));
     return reply;
 }
@@ -520,6 +535,18 @@ void save_if_asked(Engine::Impl& engine) {
     if (auto written = write_save(engine, slot); !written) engine.logger.log(LogLevel::error, "sim", "game.save " + slot + ": " + written.error().front().message);
 }
 
+void load_asked(Engine::Impl& engine, const std::string& slot) {
+    // The keys that are down stay down: the one that asked for the game must not count as pressed again in it.
+    const input::Frame held = engine.input->current();
+    const auto loaded = load(engine, slot);
+    if (!loaded) {
+        engine.logger.log(LogLevel::error, "sim", "game.load " + slot + ": " + loaded.error().front().message);
+        return;
+    }
+    engine.input->keep_held(held);
+    for (const std::string& warning : *loaded) engine.logger.log(LogLevel::info, "sim", "game.load " + slot + ": " + warning);
+}
+
 void register_save_commands(Registry& registry) {
     using namespace shape;
     const Shape slot = object({{"slot", string("Name of the saved game: letters, digits, _ and -", 64), true}});
@@ -532,7 +559,7 @@ void register_save_commands(Registry& registry) {
                   .permission = "sim.control", .handler = &game_save});
     registry.add({.name = "game.load", .game = true,
                   .doc = "Put a saved game in place of the running world, starting the run if it is stopped; start() does not run again. "
-                         "On failure what ran goes on.",
+                         "On failure what ran goes on. From a script it happens when the tick is over, and a failure is in the log.",
                   .kind = CommandKind::mutation,
                   .args = slot,
                   .result = object({{"tick", integer("")}, {"warnings", array(string(""), "")}}),

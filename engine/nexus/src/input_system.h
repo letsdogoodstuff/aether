@@ -32,13 +32,15 @@ public:
     const input::Frame& previous() const { return previous_; }
     const input::Frame& current() const { return current_; }
     void restore(input::Frame previous, input::Frame current) { previous_ = std::move(previous), current_ = std::move(current); }
+    // Actions that are still down from before a restore(): in the next tick they are held, not pressed.
+    void keep_held(input::Frame held) { kept_ = std::move(held); }
 
 private:
     std::filesystem::file_time_type written() const;
     std::optional<std::filesystem::file_time_type> read_;  // the time of the input.json that was read
     Engine::Impl& engine_;
     std::optional<input::Map> map_;
-    input::Frame previous_, current_;
+    input::Frame previous_, current_, kept_;
     std::map<std::uint64_t, input::Frame> queued_;  // by tick
     std::vector<Run> record_;
     bool early_ = false;
