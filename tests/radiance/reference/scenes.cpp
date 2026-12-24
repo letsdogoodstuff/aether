@@ -1,7 +1,9 @@
 #include "scenes.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 
 namespace test {
 namespace {

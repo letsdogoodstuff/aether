@@ -1,5 +1,8 @@
 // The tracer against itself: ways of sampling, bounces, convergence, and interrupted images.
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <tuple>
 
 #include "scenes.h"
 

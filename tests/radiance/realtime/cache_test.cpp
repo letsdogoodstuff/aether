@@ -2,9 +2,11 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <random>
 #include <set>
+#include <vector>
 
 #include "gi_gpu.h"
 

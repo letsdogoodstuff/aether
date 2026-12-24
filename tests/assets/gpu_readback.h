@@ -2,7 +2,9 @@
 
 // Uploads a model through AssetGpu and reads every vertex, index and texel back from the GPU.
 
+#include <algorithm>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 

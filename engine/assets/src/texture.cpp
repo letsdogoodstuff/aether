@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <memory>
 
 #include "hash.h"

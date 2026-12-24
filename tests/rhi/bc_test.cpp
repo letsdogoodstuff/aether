@@ -1,4 +1,5 @@
 // Block-compressed formats: random blocks sampled on the GPU against a CPU decode.
+#include <bit>
 #include <cmath>
 #include <random>
 

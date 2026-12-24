@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <format>
+#include <limits>
 
 #include "aether/assets/cooked.h"
 #include "aether/assets/import.h"

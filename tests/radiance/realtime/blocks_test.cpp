@@ -1,7 +1,9 @@
 // The GPU building blocks against known answers.
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <set>
+#include <vector>
 
 #include "gi_gpu.h"
 

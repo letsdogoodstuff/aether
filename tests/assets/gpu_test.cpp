@@ -1,5 +1,6 @@
 // engine/asset_gpu on the real device.
 
+#include <cmath>
 #include <set>
 
 #include "aether/asset_gpu/mesh_source.h"

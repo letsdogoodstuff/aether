@@ -1,6 +1,7 @@
 // RtScene against a brute-force tracer on the CPU, and its behaviour from frame to frame.
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <deque>
 #include <functional>
 

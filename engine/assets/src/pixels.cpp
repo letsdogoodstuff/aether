@@ -3,6 +3,7 @@
 #include <chrono>
 #include <deque>
 #include <map>
+#include <stop_token>
 #include <thread>
 #include <utility>
 

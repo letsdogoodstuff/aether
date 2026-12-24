@@ -1,6 +1,7 @@
 // Pictures taken while textures are previews or not yet compressed: they wait, or they say so.
 
 #include <atomic>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <memory>

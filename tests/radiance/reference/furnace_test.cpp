@@ -1,5 +1,7 @@
 // Energy: places where the answer is the same everywhere, whatever the geometry.
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 #include "scenes.h"
 

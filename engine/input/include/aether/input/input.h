@@ -4,6 +4,7 @@
 // reports the devices here, and the simulation takes one Frame of actions from them for each tick.
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>

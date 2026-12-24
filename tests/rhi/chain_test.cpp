@@ -1,6 +1,9 @@
 // A resource goes on to a second stage while the first one it was meant for had nothing to do: the last reader still has
 // to wait for the writer. Metal's own barriers do not do that; those of D3D12 and Vulkan do.
 #include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
 #include <thread>
 
 #include "rays.h"
