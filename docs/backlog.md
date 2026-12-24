@@ -268,8 +268,8 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [x] Unreal showed the same light brighter and in other colours. Measured in six sessions of our own (Unreal 5.8.4) and mended with version F: haze below
       the horizon, the sky light's share on matt surfaces, the display transform (published ACES 1.3 steps with its blue correction), and the
       rule for automatic exposure. The evening rule stays for scenes with a sky: a village at night is 0.84 stops darker than Unreal's on purpose
-- [ ] Twin Cascades meters itself 0.44 stops darker than Unreal's picture. Its waterfalls are missing in ours and Unreal's water is a stand-in; look
-      again once both have them
+- [ ] Twin Cascades meters itself 0.44 stops darker than Unreal's picture. Measured without its waterfalls, which ours has since version G; Unreal's water is a
+      stand-in. Look again in the next Unreal session
 - [ ] Shadows below the vault's torches: Unreal's holders throw sharp patches of light, ours are soft. Both lamps are 4 cm wide; our whole picture agrees with
       our path tracer. Not yet: the same view with Unreal's own path tracer, which would settle it
 - [ ] For the polish stage: water below a roof is 12.6 % too bright in radiance mode, far from the camera (mean of 48 measurements, of which one scatters
@@ -278,6 +278,12 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [ ] For the polish stage: a narrow band of fine grain at the far edge of a shadow on water, in live pictures of radiance mode (Mossbell's bridge, seen enlarged)
 - [ ] For the polish stage: what grows brighter while it moves is too dark in live pictures, as the average over time (`shaders/temporal.slang`, up to eight
       pictures) also holds it as it was. The streaks of falling water have 0.928 of their light, 0.999 if nothing is averaged. What only moves keeps its light
+- [ ] For the polish stage: in radiance mode the foam at the foot of the big fall in Twin Cascades is a dark band in the shade: 1570 nits, where the sheet above it
+      has 3370. It reads its light rightly: foam that covers all has 2280 nits there, a matt strip of its albedo (0.8) in the same place 2430. But rays of the GI and
+      of the mirror see the sheet as plain dark water, without its white, and foam covers only 0.5 to 0.6 of the water, which mirrors that between
+- [ ] For the polish stage: with the eyes black, the vault's hall is about 4 % darker than the path tracer
+- [ ] For the polish stage: two runs of the same scene in radiance mode differ by 0.16 of 255 (root mean square), also with a full barrier after every command
+      (`AETHER_FULL_BARRIERS=1`); fast mode is equal to the last bit. To look at: the order in which cells and probes get their places
 - [ ] Mossbell Brook by day: six lamps that nobody can see in the sun cost 1.7 of 19 ms
 - [ ] Memory at 1920x1080: images of radiance mode take 270 MB, of which 165 are alive at once; fast mode 135 and 104
 - [ ] Navigation together with scripts was not run under ThreadSanitizer: checking a script takes longer than its 20 s limit there
@@ -289,16 +295,17 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 1. Version F: Unreal's colours, shade and brightness, mist, text on the screen.
 2. The test of the goal "made for AI", moved forward by the user's word: an AI that has never seen this repository builds a small dungeon game with
    nothing but the engine and the guide of a new project. What it gets stuck on decides what comes next.
-3. Version G, only this: what the trial showed; the formula audit (below); menus that can be clicked, focus, pause and pictures in them; waterfalls and fog in
-   Twin Cascades; a game exported as an app. One round of tests for each.
+3. Version G: what the trial showed; the formula audit (below); menus that can be clicked, focus, pause and pictures in them, load and quit; flowing
+   water; a game exported as an app; the groundwork for Windows. Version H, before the speed stage: levels that a script loads, a loading picture and
+   a faster first start.
 4. Speed and polish, all in one stage: the vault from 34 to 60 FPS in radiance mode at 1920x1080, water, torches. Put aside for it: `lamp_memory` (vault
    -1.4 ms, Mossbell +1.6 ms), a cheaper mirror of water (8.6 ms), images that share memory (106 MB in radiance mode), opposite rays against the grain below
    torches, the candles' own light with the path tracer's rule, the CPU time of many glowing figures, the haze's cost in the passes.
    An exported game's first start in radiance mode shows its first picture after 4.5 s (accepted for G; 0.5 s from the second start on): 4.2 s of it are 82
    compute pipelines made one after another, the longest `refl_trace.trace` 564 ms, `refl_trace.go_on` 352, `gi_cache_light` bounce and direct 277 and 270,
    `gi_probes_trace` 245 and 242, `gi_probes_aim` and `direct_alpha` 235, `gi_integrate` 231 and 230, `wander_alpha` 213; the 17 render pipelines take 0.18 s
-   and loading the libraries nothing (vault, M4, 1280x720, 2026-12-24, measured on the tree of part 19 of G with a timing print). To try: making them on
-   several threads, or Metal binary archives made by the export.
+   and loading the libraries nothing (vault, M4, 1280x720, 2026-12-24, measured on the tree of part 19 of G with a timing print). Making them on
+   several threads does not work: Apple's compiler crashed in 4 of 4 tries when two new programs were compiled at once. Version H: a Metal archive made by the export.
 Beside all of this since 2026-12-24, 05:20, on a Windows machine of its own (RTX A4500, Windows 10 22H2): first everything that does not draw, then DirectX 12.
    DX12 stays unvalidated until the village's picture has been drawn there and compared with the Mac's.
 
@@ -310,20 +317,23 @@ pass. Not tried: a real window, keyboard, gamepad, fast mode. What it got stuck 
 - [ ] For the polish stage, from the same hall: close to a skeleton's glowing eyes there is about 6 % too much of their light (the brightest tenth of what they light, in
       red, against the path tracer; as before the cure). And a few red specks on the dark tops of the walls in front (settled picture of 1280x720, about
       x 830, y 608 and x 1100, y 613; the second was there before the cure)
-- [ ] `aether.d.ts` in the project keeps the old names after `input.json` changes, and the guide does not say whether a running engine reads it again
-- [ ] A colour written as `rgba(...)` in `ui.show` passes `script.check` and shows up only in `log.query`. The type should name the form
-- [ ] The guide does not name `AudioListener`: with a camera high above the player all sounds are nearly silent
-- [ ] `aether call` from a folder inside the project finds no engine and does not say which folder it took for the project
-- [ ] A capture that waits, compiles or warms up does not say so; here single ones took 2 to 5 minutes, mostly behind our own tests
-- [ ] Brightness by hand: with torches and a fixed exposure the guide's 3000 cd/m2 for a window is far too bright
-- [ ] A script object may hold only the listed hooks; the guide does not say that helpers are plain functions beside it
+- [x] `aether.d.ts` kept the old names after `input.json` changed: a running engine reads it again and makes the types anew
+- [x] A colour written as `rgba(...)` was refused without a word: it is taken, and script.check, script.status and the command that puts a script on
+      name what is wrong with it
+- [x] With a camera high above the player sounds were nearly silent: without an `AudioListener` the ears are where the character is
+- [x] `aether call` works from a folder inside the project and names the project it took
+- [x] A capture says where its seconds went. In the trial they went mostly into waiting for our own tests
+- [x] The guide's value for a window at night is 20 cd/m2 (an estimate), no longer 3000
+- [x] A script may have methods of its own beside the hooks
 
 **Formula audit** (2026-12-24, all shaders and the lighting code, by a reader who opened no Unreal source): about 36 formulas with a named source, 50 of our own.
 - [x] Weights for "same surface" in GI and reflections have a form of our own and widths with a reason (`radiance.md`)
-- [ ] The upscaler's width and the highlight of lamps with a size get a derivation or a form of our own
+- [x] The upscaler's width is a fit of our own (`tests/render/window_fit.py`)
+- [ ] The highlight of lamps with a size: the old form stays, its source and its limit are named in `brdf.slang`. A new one that is exact at the brightest
+      point was left out, because on the screen its skirt was too wide. Next: a lobe with an edge, judged by the picture as it is shown
 - [x] `reflection_share` in `gi.slang` claimed 0.02 and was up to 0.12 off: fitted anew, at most 0.038 off from cosine 0.1 on, 0.011 on rough surfaces, and right in the
       mean for matte ones (`reflection_share.py`). A first fit gave those a third too much, which showed as light below a black roof
-- [ ] Sources named where they are missing; licences of small pieces of code in `dependencies.md`
+- [x] Sources named where they were missing; licences of small pieces of code in `dependencies.md`, their notices in every exported game
 
 Until 4, each feature gets one short timing at its hand-over, no tuning. Picture tests run two at a time (`tools/heavy.sh`), timings alone.
 
