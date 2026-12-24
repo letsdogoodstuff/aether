@@ -103,6 +103,47 @@ TEST_CASE("an error of the GPU ends a wait at once, though its event is never si
     run([&](rhi::CommandList& list) { list.fill_buffer(other, 0, 256, 1); });
 }
 
+TEST_CASE("the reason tells which work was in flight, for how long, and what it waited for") {
+    Lab lab;
+    if (!lab.device.has(rhi::Capability::compute_queue)) return test::skip("a compute queue");
+    const auto work = [&](std::string_view label, rhi::QueueType queue, std::span<const rhi::Submission> waits, std::initializer_list<std::string_view> names) {
+        auto list = ok(lab.device.begin_commands(queue, label));
+        for (const std::string_view name : names) list.begin_pass(name);  // one in the other
+        list.fill_buffer(lab.target, 0, 256, 1);
+        for (std::size_t p = 0; p < names.size(); ++p) list.end_pass();
+        return ok(lab.device.submit(std::move(list), waits));
+    };
+    ok(lab.device.wait(work("over before", rhi::QueueType::graphics, {}, {"early"})));
+    SUBCASE("when the GPU reports an error") {
+        const auto held = rhi::testing::hold(kLabel);
+        const rhi::Submission rays = work("rays", rhi::QueueType::compute, {}, {"trace"});
+        work("picture", rhi::QueueType::graphics, std::array{rays}, {"light", "shadows"});
+        work("next picture", rhi::QueueType::graphics, {}, {"light", "shadows"});
+        std::this_thread::sleep_for(milliseconds(120));
+        REQUIRE(rhi::testing::fail_oldest(kLabel, "made up") == 1);
+        const std::string why = lab.device.lost().value_or("");
+        MESSAGE(why);
+        CHECK(why.starts_with("made up in 'rays' (compute 1, submitted 0.1"));
+        CHECK(why.contains("; passes: trace)"));
+        CHECK(why.contains("'picture' (graphics 2, submitted 0.1"));
+        CHECK(why.contains("; waits for compute 1, which is not finished; passes: light, >shadows)"));
+        CHECK(why.contains("'next picture' (graphics 3, "));
+        CHECK(why.contains("; the same passes)"));
+        CHECK(why.contains("the GPU gave no times for it"));
+        CHECK_FALSE(why.contains("over before"));
+    }
+    SUBCASE("when it stands still") {
+        rhi::testing::set_stall_limit(kLabel, 0.5);
+        const auto held = rhi::testing::hold(kLabel);
+        const rhi::Submission s = work("picture", rhi::QueueType::graphics, {}, {"light"});
+        is_lost(lab.device.wait(s), "finished nothing");
+        const std::string why = lab.device.lost().value_or("");
+        MESSAGE(why);
+        CHECK(why.contains("; not finished: 'picture' (graphics 2, submitted 0.5"));
+        CHECK(why.contains("; passes: light)"));
+    }
+}
+
 TEST_CASE("a GPU that finishes nothing is lost at the limit, and its device goes without waiting for it") {
     auto lab = std::make_unique<Lab>();
     ok(lab->device.wait(lab->submit()));

@@ -219,11 +219,24 @@ struct PassRecord {
     int start = kNoTimestamp, end = kNoTimestamp;  // indices; a pass without commands has none
 };
 
+// What a submission was, for the message when the GPU fails.
+struct Note {
+    std::string label;
+    std::shared_ptr<const std::vector<PassRecord>> passes;
+    double begun = 0;               // when it was submitted, in seconds of CACurrentMediaTime
+    std::vector<Submission> waits;  // of the other queue
+    bool outside = false;           // it also waits for an event of somebody else: Device::wait_for_native
+};
+
 // Outcome of submissions, filled from Metal's callback thread, which may run after the event was signalled.
 struct Feedback {
     // Metal is through with a submission; `error` is empty if all went well.
     void report(std::size_t queue, std::uint64_t value, double start, double end, std::string error);
     void lose(std::string reason);  // needs the mutex; only the first reason counts
+    void lose(std::string reason, std::size_t queue, std::uint64_t value, double start, double end);  // the same, with what is known of a submission
+    // Both need the mutex. One submission: its label, age, passes and what it waits for. And everything that is not over, but for one.
+    std::string describe(std::size_t queue, std::uint64_t value, const std::vector<PassRecord>** passes) const;
+    std::string unfinished(std::size_t queue = 0, std::uint64_t value = 0) const;
     // Until `done`, or the device is lost, or so many seconds have passed, or the GPU has stood still for stall_limit. Returns
     // whether it is done.
     bool wait(std::unique_lock<std::mutex>& lock, double seconds, const std::function<bool()>& done);
@@ -234,6 +247,8 @@ struct Feedback {
     std::array<std::set<std::uint64_t>, 2> early{};  // reported out of turn
     std::optional<std::string> lost;                  // why
     double stall_limit = 10;  // seconds in which nothing of what was submitted is finished, after which the device counts as lost
+    std::array<std::map<std::uint64_t, Note>, 2> notes;  // of what is not over
+    double scaler_made = 0;  // when the last one of MetalFX was, in seconds of CACurrentMediaTime
     double progress = 0;  // when the last report came, or work was given to an idle GPU, in seconds of CACurrentMediaTime
     struct Span { double start = 0, end = 0; };  // seconds on the clock of the timestamps
     std::array<std::map<std::uint64_t, Span>, 2> spans;  // of submissions whose timings were not read out yet
@@ -244,6 +259,7 @@ struct Queue {
     id<MTL4CommandQueue> metal;
     id<MTLSharedEvent> event;
     std::uint64_t submitted = 0;
+    bool outside = false;  // the next submission waits for somebody else's event
 };
 
 class DeviceState : public std::enable_shared_from_this<DeviceState> {
@@ -301,7 +317,7 @@ public:
         Submission submission;
         std::uint64_t serial = 0;
         std::unique_ptr<Recorder> recorder;
-        std::vector<PassRecord> passes;
+        std::shared_ptr<const std::vector<PassRecord>> passes;
         std::vector<std::uint32_t> chunks;
         std::vector<std::shared_ptr<void>> held;
     };

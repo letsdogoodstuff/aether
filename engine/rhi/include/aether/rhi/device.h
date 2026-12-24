@@ -276,9 +276,10 @@ public:
     // Runs after everything submitted earlier to the same queue has started, and after `waits` have finished.
     Result<Submission> submit(CommandList list, std::span<const Submission> waits = {});
     bool finished(Submission submission) const;  // or the device is lost: there is nothing to wait for
-    // Why the device is lost, if it is: the first error that the GPU reported, or that a wait saw the GPU
-    // finish nothing for ten seconds, which ends every wait, however long it may take. From then on begin_commands, submit, wait, acquire and present fail at once with
-    // ErrorCode::device_lost, also for work that was finished, as nothing made since can be trusted. Only a new device helps.
+    // Why the device is lost, if it is: the first error that the GPU reported, or that a wait saw the GPU finish nothing for ten
+    // seconds, which ends every wait, however long it may take; and which work was in flight then. From then on begin_commands,
+    // submit, wait, acquire and present fail at once with ErrorCode::device_lost, also for work that was finished, as nothing
+    // made since can be trusted. Only a new device helps.
     std::optional<std::string> lost() const;
     Result<void> wait(Submission submission, std::chrono::milliseconds timeout = std::chrono::seconds(10));
     Result<void> wait_idle(std::chrono::milliseconds timeout = std::chrono::seconds(10));

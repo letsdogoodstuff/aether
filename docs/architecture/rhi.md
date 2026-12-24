@@ -23,8 +23,10 @@ would be another source list behind the same headers.
   the window make one, while the scene and the simulation, which are on the CPU, go on. The ten seconds stand still while the
   Mac sleeps, and `wait` looks again for half a second before it calls the device lost, as the reports come late after the
   process was paused. It listens to Metal's report alone, not to the queue's event, which a failed submission seems not to
-  signal: on 2026-12-23 a test waited ten seconds for each picture after a GPU timeout. Tests lose a device with
-  `engine/rhi/src/testing.h`; what a new device does after a real GPU timeout is **unvalidated**.
+  signal: on 2026-12-23 a test waited ten seconds for each picture after a GPU timeout. The reason names the work that
+  failed: label, queue, age, passes and what it waited for, then up to four others that were not finished, and when the last
+  MetalFX scaler was made. Tests lose a device with `engine/rhi/src/testing.h`; what a new device does after a real GPU
+  timeout is **unvalidated**.
 - **GPU errors** also go to the `Logger`. Metal 4 on the M4 does
   not report writes to an invalid, freed or evicted address: `MTL4CommitFeedback.error` stayed nil for all of them. Shader
   validation logged each one, so run it on every new shader.

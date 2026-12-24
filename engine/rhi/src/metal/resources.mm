@@ -407,6 +407,10 @@ Result<Owned<UpscalerHandle>> Device::create_upscaler(const UpscalerDesc& desc) 
             return state_->failure("create upscaler", Error{.code = ErrorCode::invalid_value,
                 .message = std::format("no scaler for {}x{} {} to {}x{} {}", desc.input_width, desc.input_height, to_string(desc.color),
                                        desc.output_width, desc.output_height, to_string(desc.output))});
+        {
+            const std::lock_guard lock(state_->feedback->mutex);
+            state_->feedback->scaler_made = CACurrentMediaTime();
+        }
         return Owned<UpscalerHandle>(state_, state_->upscalers.insert(std::move(upscaler)));
     }
 }

@@ -127,10 +127,59 @@ void Feedback::lose(std::string reason) {
     changed.notify_all();
 }
 
+void Feedback::lose(std::string reason, std::size_t queue, std::uint64_t value, double start, double end) {
+    if (lost) return;  // the first is the cause, and the others follow by the dozen
+    reason += unfinished(queue, value);
+    reason += end > start ? std::format("; the GPU worked on it for {:.3f} s", end - start) : "; the GPU gave no times for it";
+    lose(std::move(reason));
+}
+
+std::string Feedback::describe(std::size_t queue, std::uint64_t value, const std::vector<PassRecord>** passes) const {
+    const auto name = [](std::size_t q) { return q == 0 ? "graphics" : "compute"; };
+    const auto found = notes[queue].find(value);
+    if (found == notes[queue].end()) return std::format("{} {}", name(queue), value);
+    const Note& note = found->second;
+    std::string out = std::format("'{}' ({} {}, submitted {:.2f} s ago", note.label, name(queue), value, CACurrentMediaTime() - note.begun);
+    for (const Submission& w : note.waits) {
+        const auto other = static_cast<std::size_t>(w.queue);
+        out += std::format("; waits for {} {}, which is {}", name(other), w.value, reported[other] >= w.value ? "finished" : "not finished");
+    }
+    if (note.outside) out += "; waits for an event from outside the engine";
+    constexpr std::size_t kNames = 60;
+    const auto same = [](const PassRecord& a, const PassRecord& b) { return a.name == b.name; };
+    if (note.passes->empty()) out += "; no passes";
+    else if (*passes != nullptr && std::ranges::equal(**passes, *note.passes, same)) out += "; the same passes";
+    else {
+        out += "; passes: ";
+        for (std::size_t p = 0; p < std::min(note.passes->size(), kNames); ++p)
+            out += std::format("{}{}{}", p == 0 ? "" : ", ", std::string((*note.passes)[p].depth, '>'), (*note.passes)[p].name);
+        if (note.passes->size() > kNames) out += std::format(" and {} more", note.passes->size() - kNames);
+    }
+    *passes = note.passes.get();
+    return out + ")";
+}
+
+std::string Feedback::unfinished(std::size_t queue, std::uint64_t value) const {
+    std::string out;
+    const std::vector<PassRecord>* passes = nullptr;
+    if (value != 0) out = " in " + describe(queue, value, &passes);
+    std::size_t told = 0, more = 0;
+    for (std::size_t q = 0; q < notes.size(); ++q)
+        for (const auto& [v, note] : notes[q]) {
+            if (q == queue && v == value) continue;
+            if (told == 4) ++more;
+            else out += (told++ == 0 ? "; not finished: " : ", ") + describe(q, v, &passes);
+        }
+    if (more > 0) out += std::format(" and {} more", more);
+    if (scaler_made > 0) out += std::format("; the last MetalFX scaler was made {:.2f} s ago", CACurrentMediaTime() - scaler_made);
+    return out;
+}
+
 void Feedback::report(std::size_t queue, std::uint64_t value, double start, double end, std::string error) {
     const std::lock_guard guard(mutex);
     progress = CACurrentMediaTime();
-    if (!error.empty()) lose(std::move(error));
+    if (!error.empty()) lose(std::move(error), queue, value, start, end);
+    notes[queue].erase(value);
     if (value <= reported[queue]) return;
     spans[queue][value] = {start, end};
     ends[queue][value] = end;
@@ -160,7 +209,7 @@ bool DeviceState::wait_reported() {
     const auto done = [&] { return feedback->reported[0] >= values[0] && feedback->reported[1] >= values[1]; };
     std::unique_lock lock(feedback->mutex);
     if (feedback->wait(lock, feedback->stall_limit, done)) return true;
-    feedback->lose(std::format("the GPU did not finish within {} s", feedback->stall_limit));
+    feedback->lose(std::format("the GPU did not finish within {} s{}", feedback->stall_limit, feedback->unfinished()));
     // Metal reports what a failed GPU leaves undone within milliseconds.
     return feedback->changed.wait_for(lock, std::chrono::seconds(1), done);
 }
@@ -333,7 +382,7 @@ void DeviceState::collect() {
             }
             const Feedback::Span span = spans[queue][it->submission.value];
             const double before = std::max(last_ends[queue], span.start * 1000);
-            timings[queue].push_back({it->submission.value, std::max(0.0, span.end * 1000 - before), resolve(counters, it->chunks, it->passes, ms_per_tick, span, last_ends[queue])});
+            timings[queue].push_back({it->submission.value, std::max(0.0, span.end * 1000 - before), resolve(counters, it->chunks, *it->passes, ms_per_tick, span, last_ends[queue])});
             if (timings[queue].size() > 64) timings[queue].pop_front();
             return_chunks(it->chunks);
             return_recorder(std::move(it->recorder), it->serial);
@@ -515,8 +564,12 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
         detail::Queue& queue = state_->queues[static_cast<std::size_t>(commands.queue)];
         for (const Submission& wait : waits)
             if (wait.value > 0) [queue.metal waitForEvent:state_->queues[static_cast<std::size_t>(wait.queue)].event value:wait.value];
+        const auto passes = std::make_shared<const std::vector<detail::PassRecord>>(std::move(commands.passes));
         {
+            detail::Note note{.label = commands.label, .passes = passes, .begun = CACurrentMediaTime(), .waits = {}, .outside = std::exchange(queue.outside, false)};
+            std::ranges::copy_if(waits, std::back_inserter(note.waits), [&](const Submission& w) { return w.value > 0 && w.queue != commands.queue; });
             const std::lock_guard guard(state_->feedback->mutex);
+            state_->feedback->notes[static_cast<std::size_t>(commands.queue)].emplace(queue.submitted + 1, std::move(note));
             if (state_->feedback->reported[0] >= state_->queues[0].submitted && state_->feedback->reported[1] >= state_->queues[1].submitted) state_->feedback->progress = CACurrentMediaTime();
         }
         const std::uint64_t value = ++queue.submitted;
@@ -527,7 +580,9 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
           std::string error;
           if (result.error != nil) {
               const char* const text = result.error.localizedDescription.UTF8String;
-              error = std::format("{} ({} {})", text != nullptr ? text : "no description", result.error.domain.UTF8String, result.error.code);
+              constexpr std::array kCodes{"none", "timeout", "not permitted", "out of memory", "device removed", "access revoked", "internal"};
+              const bool known = [result.error.domain isEqualToString:MTL4CommandQueueErrorDomain] && result.error.code >= 0 && result.error.code < static_cast<NSInteger>(kCodes.size());
+              error = std::format("{} ({} {}{}{})", text != nullptr ? text : "no description", result.error.domain.UTF8String, result.error.code, known ? ", " : "", known ? kCodes[static_cast<std::size_t>(result.error.code)] : "");
           }
           feedback->report(queue_index, value, result.GPUStartTime, result.GPUEndTime, std::move(error));
         }];
@@ -538,7 +593,7 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
         const Submission submission{commands.queue, value};
         {
             const std::lock_guard guard(state_->lifetime_mutex);
-            state_->pending.push_back({submission, commands.serial, std::move(commands.recorder), std::move(commands.passes), std::move(commands.chunks), std::move(commands.held)});
+            state_->pending.push_back({submission, commands.serial, std::move(commands.recorder), passes, std::move(commands.chunks), std::move(commands.held)});
             commands.submitted = true;
         }
         lock.unlock();
@@ -559,6 +614,7 @@ void Device::wait_for_native(QueueType queue, void* event, std::uint64_t value) 
     @autoreleasepool {
         const std::lock_guard lock(state_->submit_mutex);
         [state_->queues[static_cast<std::size_t>(queue)].metal waitForEvent:(__bridge id<MTLSharedEvent>)event value:value];
+        state_->queues[static_cast<std::size_t>(queue)].outside = true;
     }
 }
 
@@ -594,7 +650,7 @@ Result<void> Device::wait(Submission submission, std::chrono::milliseconds timeo
                 feedback.changed.wait_for(lock, std::chrono::duration<double>(feedback.stall_limit * detail::kSecondLook), [&] { return over() || feedback.lost; });
                 done = over();
             }
-            if (!done && stalled()) feedback.lose(std::format("the GPU finished nothing for {:.1f} s", CACurrentMediaTime() - feedback.progress));
+            if (!done && stalled()) feedback.lose(std::format("the GPU finished nothing for {:.1f} s{}", CACurrentMediaTime() - feedback.progress, feedback.unfinished()));
         }
         if (auto ok = state_->alive("wait"); !ok) return ok;
         if (!done)

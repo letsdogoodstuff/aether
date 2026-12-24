@@ -10,6 +10,8 @@
 namespace aether::rhi::testing {
 
 std::size_t lose(std::string_view label, std::string_view reason);  // as when Metal reports an error; returns how many
+// The same, but for the oldest submission that is not over, as Metal would: the reason then tells what that was.
+std::size_t fail_oldest(std::string_view label, std::string_view reason);
 void set_stall_limit(std::string_view label, double seconds);
 // What is submitted from now on does not start before the returned object goes, or after four seconds: then the system lets
 // it run without an error (docs/architecture/rhi.md). So set a stall limit below that first.
