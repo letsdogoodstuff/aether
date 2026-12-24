@@ -153,7 +153,8 @@ constexpr std::string_view kPrelude = R"js(
   // What was there stays, unless the new script declares the same name with another kind of value.
   const keep = (fresh, old) => {
     if (plain(fresh) && plain(old)) {
-      for (const [k, v] of Object.entries(old)) fresh[k] = k in fresh ? keep(fresh[k], v) : v;
+      // Own properties only, and defined rather than assigned: a key may be called constructor or __proto__.
+      for (const [k, v] of Object.entries(old)) define(fresh, k, Object.hasOwn(fresh, k) ? keep(fresh[k], v) : v);
       return fresh;
     }
     return fresh === null || fresh === undefined || old === null || kind(fresh) === kind(old) ? old : fresh;
@@ -207,6 +208,7 @@ constexpr std::string_view kPrelude = R"js(
     const root = value(state, "this.state", 0);
     return JSON.stringify([root, nodes]);
   };
+  const index = x => Number.isSafeInteger(x) && x >= 0;
   const unpack = text => {
     const [root, nodes] = JSON.parse(text);
     const made = nodes.map(([kind, a]) => kind === "O" ? (a ? Object.create(null) : {}) : kind === "A" ? new Array(a) : kind === "S" ? new Set()
@@ -214,11 +216,11 @@ constexpr std::string_view kPrelude = R"js(
     const value = v => {
       if (v === null || typeof v !== "object") return v;
       const [tag, x] = v;
-      if (tag === "o") { if (made[x] === null || made[x] === undefined) throw new Error("not a saved state"); return made[x] }
+      if (tag === "o") { if (!index(x) || x >= made.length || !made[x]) throw new Error("not a saved state"); return made[x] }
       if (tag === "n") return Number(x);
       if (tag === "u") return undefined;
       if (tag === "b") return BigInt(x);
-      if (tag === "e") return entity(x);
+      if (tag === "e" && index(x)) return entity(x);
       throw new Error("not a saved state");
     };
     // Those made from numbers first: others refer to them.

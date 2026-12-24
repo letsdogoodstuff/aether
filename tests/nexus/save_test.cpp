@@ -1,4 +1,5 @@
 // Saved games: the same inputs after a load make the same run, and what is damaged or does not fit is refused or said.
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -13,6 +14,7 @@
 #include <doctest/doctest.h>
 
 #include "aether/core/json.h"
+#include "aether/script/runtime.h"
 #include "harness.h"
 
 using namespace aether;
@@ -405,7 +407,7 @@ TEST_CASE("a crafted save is loaded or refused, whatever is in it") {
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds ? std::atoi(seconds) : 600);
     const std::uint64_t most = seconds || sweep ? ~0ull : 300;  // counted, so that a busy computer does the same work
     std::uint64_t tried = 0, took = 0;
-    for (std::uint64_t i = first; i < first + most && std::chrono::steady_clock::now() < until; ++i, ++tried) {
+    for (std::uint64_t i = first; i - first < most && std::chrono::steady_clock::now() < until; ++i, ++tried) {
         // Each one from its own number, so that one can be made again alone.
         Crafter crafter{std::mt19937_64(seed * 1'000'003 + i)};
         if (sweep) {
@@ -469,6 +471,198 @@ TEST_CASE("a save with a count, an id, a flag or a number that cannot be is refu
     }
     g.ask("game.load", R"({"slot":"good"})");
     g.step(5);
+}
+
+// ---- hostile this.state: the script runtime alone, loaded once, restored many times
+
+struct Nowhere final : script::Host {
+    std::optional<script::Action> action(std::string_view) override { return script::Action{}; }
+    Result<Json> call(std::string_view, const Json&) override { return Json::make_object(); }
+    std::optional<EntityId> find(std::string_view reference) override { return reference == "/a" ? std::optional(EntityId{1}) : std::nullopt; }
+    bool alive(EntityId entity) override { return entity.value == 1; }
+    std::string describe(EntityId entity) override { return alive(entity) ? "/a" : "nothing"; }
+    bool has(EntityId, scene::ComponentType) override { return false; }
+    std::optional<scene::FieldValue> read(EntityId, scene::ComponentType, std::size_t) override { return std::nullopt; }
+    Result<void> write(EntityId, scene::ComponentType, std::size_t, const scene::FieldValue&) override { return {}; }
+    void log(LogLevel, std::string_view) override {}
+};
+
+// Uses each thing as what it was declared to be.
+constexpr std::string_view kKeeper = R"js(
+export default script({
+  state: { n: 0, name: "x", list: [1, 2], seen: new Set([1]), by: new Map([["a", { v: 1 }]]), grid: new Float32Array(3),
+           when: new Date(), big: 1n, friend: null, deep: { er: { est: 0 } }, constructor: 1, toString: 2 },
+  update() {
+    const s = this.state
+    s.n += 1
+    s.list.push(s.list.reduce((a, b) => a + b, 0) % 100)
+    if (s.list.length > 8) s.list.shift()
+    for (const v of s.seen) if (s.seen.size < 8) s.seen.add(v + 1)
+    s.by.get("a").v++
+    s.grid[0] += 1
+    s.when.getTime()
+    s.big += 1n
+    s.deep.er.est += s.name.length
+    s.friend = tryFind("/a")
+    s.shared = s.deep
+    s.deep.back = s
+    if (s.friend.exists) s.friend.has("Transform")
+    s.constructor += 1
+  },
+})
+)js";
+
+struct Keeper {
+    Nowhere host;
+    std::unique_ptr<script::Runtime> runtime;
+    Keeper() { again(); }
+    void again() {
+        runtime = std::make_unique<script::Runtime>(host);
+        REQUIRE_FALSE(runtime->load("s.js", {{"s.js", std::string(kKeeper)}}));
+        runtime->attach(EntityId{1}, "s.js", Json::make_object());
+    }
+    bool turn() {
+        runtime->begin_tick(1.0);
+        runtime->tick(EntityId{1}, {}, 1.0 / 60);
+        runtime->take_problems();
+        return runtime->stopped(EntityId{1}).empty();
+    }
+};
+
+// The saved scripts with another state for the one instance, as if written by this code or (keeps false) by other code,
+// which takes the longer way in.
+Json with_state(const Json& saved, const std::string& state, bool same_code) {
+    Json out = with(saved, {"instances", "0", "state"}, state);
+    if (!same_code) out = with(out, {"files", "0", "code"}, std::uint64_t{7});
+    return out;
+}
+
+// Well formed, but with what no script put there: a few nodes more, and keys of the state led to them or to odd values.
+std::string rewired(Crafter& crafter, const Json& tree) {
+    static const char* kKeys[] = {"n", "name", "list", "seen", "by", "grid", "when", "big", "friend", "deep", "constructor", "toString",
+                                  "shared", "__proto__", "prototype", "valueOf", "length", "0"};
+    const Json::Array& parts = *tree.as_array();
+    Json::Array nodes = *parts[1].as_array();
+    const std::size_t count = nodes.size() + 4;
+    const auto value = [&]() -> std::string {
+        static const char* kPlain[] = {"null", "true", "0", "-1", "1e300", "\"\"", "\"x\"", "[\"u\"]", "[\"n\",\"NaN\"]", "[\"n\",\"-Infinity\"]",
+                                       "[\"b\",\"-99\"]", "[\"e\",1]", "[\"e\",77]", "[\"e\",9007199254740991]"};
+        if (crafter.below(2)) return "[\"o\"," + std::to_string(crafter.below(count)) + "]";
+        return kPlain[crafter.below(std::size(kPlain))];
+    };
+    const auto entry = [&] { return "[\"" + std::string(kKeys[crafter.below(std::size(kKeys))]) + "\"," + value() + "]"; };
+    const auto node = [&]() -> std::string {
+        const std::string frozen = crafter.below(4) ? "false" : "true";
+        switch (crafter.below(6)) {
+            case 0: return "[\"O\"," + std::string(crafter.below(2) ? "false" : "true") + ",[" + entry() + "," + entry() + "]," + frozen + "]";
+            case 1: return "[\"A\"," + std::to_string(crafter.below(3) * 100) + ",[[\"0\"," + value() + "]]," + frozen + "]";
+            case 2: return "[\"S\",[" + value() + "," + value() + "]," + frozen + "]";
+            case 3: return "[\"M\",[[" + value() + "," + value() + "]]," + frozen + "]";
+            case 4: return "[\"D\"," + std::to_string(crafter.below(2)) + "," + frozen + "]";
+            default: return "[\"T\",\"Int8Array\",[" + value() + ",1],false]";
+        }
+    };
+    for (int i = 0; i < 4; ++i) nodes.push_back(*parse_json(node()));
+    Json::Array state = *nodes.front().as_array();
+    Json::Array entries = *state[2].as_array();
+    for (std::uint64_t n = 1 + crafter.below(4); n > 0; --n) {
+        const Json put = *parse_json(entry());
+        const auto same = std::find_if(entries.begin(), entries.end(), [&](const Json& one) { return (*one.as_array())[0] == (*put.as_array())[0]; });
+        if (same != entries.end()) *same = put;
+        else entries.push_back(put);
+    }
+    state[2] = Json(std::move(entries));
+    nodes.front() = Json(std::move(state));
+    return write_json(Json(Json::Array{parts[0], Json(std::move(nodes))}));
+}
+
+TEST_CASE("a saved this.state that no script wrote is refused, or stops its script at worst") {
+    Keeper keeper;
+    REQUIRE_MESSAGE(keeper.turn(), keeper.runtime->stopped(EntityId{1}));
+    REQUIRE_MESSAGE(keeper.turn(), keeper.runtime->stopped(EntityId{1}));
+    auto saved = keeper.runtime->save();
+    REQUIRE(saved);
+    const std::string good = *saved->find("instances")->as_array()->front().find("state")->as_string();
+    auto tree = parse_json(good);
+    REQUIRE(tree);
+    // What it saved goes on, taken as it is or merged into new code, keys like constructor included.
+    for (const bool same_code : {true, false}) {
+        keeper.again();
+        REQUIRE(keeper.runtime->restore(with_state(*saved, good, same_code)));
+        CHECK_MESSAGE(keeper.turn(), keeper.runtime->stopped(EntityId{1}));
+        CHECK(keeper.runtime->save());
+    }
+
+    const auto tried = [&](const std::string& state) {
+        keeper.again();
+        for (const bool same_code : {true, false}) {
+            if (keeper.runtime->restore(with_state(*saved, state, same_code))) {
+                keeper.turn();
+                (void)keeper.runtime->save();
+            }
+        }
+    };
+    const auto object = [](const std::string& entries) { return R"([["o",0],[["O",false,[)" + entries + R"(],false]]])"; };
+    // Cycles the format can say, and keys that mean something to the language.
+    tried(object(R"(["self",["o",0]],["deep",["o",0]],["list",["o",0]])"));
+    tried(object(R"(["__proto__",["o",0]],["constructor",["o",0]],["prototype",null],["hasOwnProperty",1],["deep",["o",0]])"));
+    tried(object(R"(["__proto__",5],["constructor","x"],["toString",null],["valueOf",["u"]])"));
+    // Numbers where a script has lists, and the other way round.
+    tried(object(R"(["n","many"],["list",5],["seen",null],["by",["n","NaN"]],["grid","x"],["big",1],["when",["u"]],["deep",false],["name",7])"));
+    // Ids of nothing, and what is no id.
+    for (const char* id : {"999999999", "-1", "1.5", "1e300", "\"x\"", "{}", "[\"o\",0]", "null"})
+        tried(object(R"(["friend",["e",)" + std::string(id) + R"(]])"));
+    for (const char* at : {"1", "-1", "0.5", "\"length\"", "\"__proto__\"", "\"map\"", "4294967295", "null"})
+        tried(object(R"(["deep",["o",)" + std::string(at) + R"(]])"));
+    // Sizes the memory of a script has no room for.
+    for (const char* length : {"4294967295", "4294967296", "-1", "1e300", "\"x\"", "100000000"})
+        tried(R"([["o",0],[["A",)" + std::string(length) + R"(,[],false]]])");
+    for (const char* from : {R"({"length":1000000000})", R"({"length":4294967295})", "5", "\"abc\"", "null", "[[\"o\",0]]"})
+        for (const char* name : {"Float64Array", "BigInt64Array", "__proto__", "Object"})
+            tried(R"([["o",0],[["T",")" + std::string(name) + "\"," + from + "]]]");
+    tried(object(R"(["name",")" + std::string(20'000'000, 'a') + "\"]"));
+    tried(object(R"(["big",["b",")" + std::string(1'000'000, '9') + "\"]]"));
+    // Nesting: of the text itself, and of the graph it describes, each node holding the next.
+    tried(std::string(2'000'000, '['));
+    tried(R"([["o",0],)" + std::string(100'000, '[') + std::string(100'000, ']') + "]");
+    std::string chain = R"([["o",0],[)";
+    for (int i = 0; i < 20'000; ++i) chain += R"(["O",false,[["deep",["o",)" + std::to_string(i + 1) + "]]],false],";
+    tried(chain + R"(["O",false,[],false]]])");
+    // And what is no state at all.
+    for (const char* other : {"", "null", "0", "\"x\"", "{}", "[]", "[1,[]]", "[[\"o\",0],[]]", "[0,[[\"Z\"]]]", "[0,[null]]", "[0,5]",
+                              "[0,[[\"D\",[\"o\",0]]]]", "[0,[[\"S\",5]]]", "[0,[[\"M\",[1]]]]", "[0,[[\"O\",false,[1]]]]"})
+        tried(other);
+
+    // Then what chance makes of the good one. AETHER_FUZZ_STATES and AETHER_FUZZ_SEED for more of it.
+    const char* more = std::getenv("AETHER_FUZZ_STATES");
+    const char* seeded = std::getenv("AETHER_FUZZ_SEED");
+    const std::uint64_t seed = seeded ? std::strtoull(seeded, nullptr, 10) : 1;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(more ? std::atoi(more) : 600);
+    const std::uint64_t most = more ? ~0ull : 400;
+    std::uint64_t count = 0, took = 0, ran = 0;
+    keeper.again();
+    for (std::uint64_t i = 0; i < most && std::chrono::steady_clock::now() < until; ++i, ++count) {
+        Crafter crafter{std::mt19937_64(seed * 1'000'003 + i)};
+        std::string state;
+        if (crafter.below(2)) {
+            state = rewired(crafter, *tree);
+        } else if (crafter.below(8) == 0) {
+            state = good;
+            crafter.damage(state);
+        } else {
+            Json out = *tree;
+            for (std::uint64_t n = 1 + crafter.below(4); n > 0; --n) out = crafter.somewhere(out);
+            state = write_json(out);
+        }
+        if (more) std::cerr << "state " << seed << ':' << i << ' ' << state.substr(0, 4000) << std::endl;
+        if (keeper.runtime->restore(with_state(*saved, state, crafter.below(2) == 0))) {
+            ++took;
+            ran += keeper.turn() ? 1u : 0u;
+            (void)keeper.runtime->save();
+        }
+        if (i % 8 == 7 || !keeper.runtime->stopped(EntityId{1}).empty()) keeper.again();
+    }
+    MESSAGE("seed ", seed, ": ", count, " states, ", took, " taken, ", ran, " ran on");
 }
 
 }  // namespace
