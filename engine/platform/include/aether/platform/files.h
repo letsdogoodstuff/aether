@@ -28,4 +28,7 @@ Result<void> write_file_atomic(const std::filesystem::path& path, std::string_vi
 // The answer reflects the file system at the time of the call.
 Result<std::filesystem::path> resolve_within(const std::filesystem::path& root, const std::filesystem::path& path);
 
+// Whether something else stands behind this path: a symbolic link, or a junction on Windows.
+bool is_link(const std::filesystem::path& path);
+
 }  // namespace aether::platform

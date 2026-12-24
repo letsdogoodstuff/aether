@@ -1,12 +1,12 @@
 #include "aether/platform/pages.h"
 
-#include <sys/mman.h>
-
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
+
+#include "map.h"
 
 // Sanitizers only watch what comes from malloc.
 #if defined(__has_feature)
@@ -29,13 +29,12 @@ bool mapped(std::size_t bytes) noexcept {
 
 void* obtain(std::size_t bytes) noexcept {
     if (!mapped(bytes)) return std::malloc(std::max<std::size_t>(bytes, 1));
-    void* memory = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    return memory == MAP_FAILED ? nullptr : memory;
+    return map_pages(bytes);
 }
 
 void release(void* memory, std::size_t bytes) noexcept {
     if (!mapped(bytes)) std::free(memory);
-    else ::munmap(memory, bytes);
+    else unmap_pages(memory, bytes);
 }
 
 // Keeps what follows it aligned for any type.

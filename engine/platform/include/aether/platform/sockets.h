@@ -1,0 +1,48 @@
+#pragma once
+
+// Streams between processes of one user on one machine: Unix sockets, which Windows has as well. A socket is a small number, -1 for
+// none. What fails returns -1 or false, and socket_error() is the system's code for it (std::system_category) until the next call.
+
+#include <cstddef>
+#include <filesystem>
+#include <span>
+#include <string_view>
+
+namespace aether::platform {
+
+// Longest path of a socket, in bytes.
+std::size_t max_socket_path();
+// Where the sockets of this user are, unless told otherwise.
+std::filesystem::path runtime_directory();
+// Creates a directory that only this user can enter, if there is none. True if it is there, whoever made it.
+bool make_private_directory(const std::filesystem::path& directory);
+// Whether the directory itself, not a link to one, belongs to this user and nobody else can enter it.
+bool is_private_directory(const std::filesystem::path& directory);
+
+// Listens at `path`, in place of any file there, for this user only. Accepting never waits, nor do the sockets accepted.
+int listen_local(const std::filesystem::path& path);
+int accept_local(int listener);
+int connect_local(const std::filesystem::path& path);  // waits when it reads and writes
+// Two ends joined to each other. Neither waits.
+bool join_local(int& a, int& b);
+void set_waiting(int socket, bool waits);
+// Whether the process at the other end runs as this user.
+bool is_same_user(int socket);
+void close_socket(int socket);
+
+// Bytes sent or received, 0 at the end of the stream, or -1; then again() tells whether it is only not possible now.
+std::ptrdiff_t send_some(int socket, std::string_view bytes);
+std::ptrdiff_t receive_some(int socket, std::span<char> into);
+std::ptrdiff_t peek(int socket);  // looks for a byte without taking it or waiting
+bool again();
+int socket_error();
+
+struct Waiting {
+    int socket = -1;  // -1 is passed over
+    bool read = false, write = false;
+    bool ready = false;  // set: it can be read or written, or has ended
+};
+// Waits until one is ready or the time is over (negative: for ever). False only on a failure, not when nothing happened.
+bool wait_sockets(std::span<Waiting> sockets, int timeout_ms);
+
+}  // namespace aether::platform

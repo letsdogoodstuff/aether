@@ -1,0 +1,236 @@
+#include "aether/platform/sockets.h"
+
+#include "win.h"
+
+#include <afunix.h>
+#include <aclapi.h>
+#include <shlobj.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <format>
+#include <memory>
+#include <string>
+#include <vector>
+
+// Windows 10 has Unix sockets since version 1803: https://devblogs.microsoft.com/commandline/af_unix-comes-to-windows/
+// It has no datagrams, no socketpair and no passing of handles, none of which we need, and tells the ID of the peer's process.
+
+namespace aether::platform {
+namespace {
+
+void start_sockets() {
+    // Never cleaned up: the system does so with the process.
+    static const int started = [] {
+        WSADATA data{};
+        return ::WSAStartup(MAKEWORD(2, 2), &data);
+    }();
+    (void)started;
+}
+
+bool address_of(const std::filesystem::path& path, sockaddr_un& address) {
+    address.sun_family = AF_UNIX;
+    // The system takes the bytes for UTF-8.
+    const std::u8string text = path.u8string();
+    if (text.size() > max_socket_path()) {
+        ::WSASetLastError(WSAENAMETOOLONG);
+        return false;
+    }
+    std::memcpy(address.sun_path, text.data(), text.size());
+    return true;
+}
+
+SOCKET large_socket(int socket) { return static_cast<SOCKET>(static_cast<std::intptr_t>(socket)); }
+int small_socket(SOCKET socket) { return socket == INVALID_SOCKET ? -1 : static_cast<int>(socket); }
+
+SOCKET make() {
+    start_sockets();
+    return ::WSASocketW(AF_UNIX, SOCK_STREAM, 0, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+}
+
+int failed(SOCKET socket) {
+    const int code = ::WSAGetLastError();
+    ::closesocket(socket);
+    ::WSASetLastError(code);
+    return -1;
+}
+
+// The ID of a user, as bytes that can be compared.
+std::vector<std::byte> user_of(HANDLE process) {
+    HANDLE opened = nullptr;
+    if (!::OpenProcessToken(process, TOKEN_QUERY, &opened)) return {};
+    const Handle token(opened);
+    DWORD size = 0;
+    ::GetTokenInformation(token.get(), TokenUser, nullptr, 0, &size);
+    std::vector<std::byte> bytes(size);
+    if (!::GetTokenInformation(token.get(), TokenUser, bytes.data(), size, &size)) return {};
+    const PSID sid = reinterpret_cast<const TOKEN_USER*>(bytes.data())->User.Sid;
+    const auto* first = static_cast<const std::byte*>(sid);
+    return {first, first + ::GetLengthSid(sid)};
+}
+
+}  // namespace
+
+bool runs_as_us(unsigned long process) {
+    if (process == ::GetCurrentProcessId()) return true;
+    const Handle other(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process));
+    if (!other) return false;
+    const auto theirs = user_of(other.get());
+    return !theirs.empty() && theirs == user_of(::GetCurrentProcess());
+}
+
+std::size_t max_socket_path() { return sizeof(sockaddr_un::sun_path) - 1; }
+
+// The user's own folder, which the system closes to others. The same in every kind of session, unlike the folder for temporary files.
+std::filesystem::path runtime_directory() {
+    static const std::filesystem::path directory = [] {
+        PWSTR text = nullptr;
+        std::filesystem::path base;
+        if (::SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &text) == S_OK) base = text;
+        ::CoTaskMemFree(text);
+        return base.empty() ? std::filesystem::temp_directory_path() / L"aether" : base / L"Aether";
+    }();
+    return directory;
+}
+
+bool make_private_directory(const std::filesystem::path& directory) {
+    return ::CreateDirectoryW(long_path(directory).c_str(), nullptr) || ::GetLastError() == ERROR_ALREADY_EXISTS;
+}
+
+bool is_private_directory(const std::filesystem::path& directory) {
+    const DWORD attributes = ::GetFileAttributesW(long_path(directory).c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+    // Nobody may write there but the user, the system and administrators, who can do everything anyway.
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    PACL list = nullptr;
+    if (::GetNamedSecurityInfoW(directory.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &list, nullptr, &descriptor) != ERROR_SUCCESS) return false;
+    const std::unique_ptr<void, decltype(&::LocalFree)> owned(descriptor, &::LocalFree);
+    if (!list) return false;  // open to everybody
+    const auto us = user_of(::GetCurrentProcess());
+    if (us.empty()) return false;
+    for (DWORD i = 0; i < list->AceCount; ++i) {
+        void* entry = nullptr;
+        if (!::GetAce(list, i, &entry)) return false;
+        const auto* const header = static_cast<const ACE_HEADER*>(entry);
+        if (header->AceType == ACCESS_DENIED_ACE_TYPE) continue;
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) return false;
+        auto* const allowed = static_cast<ACCESS_ALLOWED_ACE*>(entry);
+        const PSID sid = &allowed->SidStart;
+        const auto* const first = static_cast<const std::byte*>(sid);
+        const bool trusted = ::IsWellKnownSid(sid, WinLocalSystemSid) || ::IsWellKnownSid(sid, WinBuiltinAdministratorsSid) ||
+                             ::IsWellKnownSid(sid, WinCreatorOwnerSid) || std::vector<std::byte>(first, first + ::GetLengthSid(sid)) == us;
+        if (!trusted && (allowed->Mask & (FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL)) != 0) return false;
+    }
+    return true;
+}
+
+int listen_local(const std::filesystem::path& path) {
+    sockaddr_un address{};
+    if (!address_of(path, address)) return -1;
+    const SOCKET socket = make();
+    if (socket == INVALID_SOCKET) return -1;
+    ::DeleteFileW(path.c_str());
+    // The file gets the rights of its directory; connecting needs the right to write it. Who connects is asked besides (is_same_user).
+    if (::bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 || ::listen(socket, 64) != 0) return failed(socket);
+    set_waiting(small_socket(socket), false);
+    return small_socket(socket);
+}
+
+int accept_local(int listener) {
+    const SOCKET socket = ::accept(large_socket(listener), nullptr, nullptr);
+    if (socket == INVALID_SOCKET) return -1;
+    ::SetHandleInformation(reinterpret_cast<HANDLE>(socket), HANDLE_FLAG_INHERIT, 0);
+    set_waiting(small_socket(socket), false);
+    return small_socket(socket);
+}
+
+int connect_local(const std::filesystem::path& path) {
+    sockaddr_un address{};
+    if (!address_of(path, address)) return -1;
+    const SOCKET socket = make();
+    if (socket == INVALID_SOCKET) return -1;
+    return ::connect(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0 ? small_socket(socket) : failed(socket);
+}
+
+bool join_local(int& a, int& b) {
+    static std::atomic<unsigned> counter{0};
+    const std::filesystem::path directory = runtime_directory();
+    if (!make_private_directory(directory)) return false;
+    const std::filesystem::path path = directory / std::format(L"pair-{:x}-{:x}", ::GetCurrentProcessId(), counter++);
+    const int listener = listen_local(path);
+    if (listener < 0) return false;
+    const int one = connect_local(path);
+    // Accepting does not wait here, but the connection is there once connect_local has returned.
+    const int other = one < 0 ? -1 : accept_local(listener);
+    close_socket(listener);
+    ::DeleteFileW(path.c_str());
+    if (other < 0 || !is_same_user(other)) {
+        close_socket(one);
+        close_socket(other);
+        return false;
+    }
+    set_waiting(one, false);
+    a = one;
+    b = other;
+    return true;
+}
+
+void set_waiting(int socket, bool waits) {
+    u_long never = waits ? 0 : 1;
+    ::ioctlsocket(large_socket(socket), static_cast<long>(FIONBIO), &never);
+}
+
+bool is_same_user(int socket) {
+    ULONG process = 0;
+    DWORD size = 0;
+    return ::WSAIoctl(large_socket(socket), SIO_AF_UNIX_GETPEERPID, nullptr, 0, &process, sizeof(process), &size, nullptr, nullptr) == 0 && runs_as_us(process);
+}
+
+void close_socket(int socket) {
+    if (socket >= 0) ::closesocket(large_socket(socket));
+}
+
+std::ptrdiff_t send_some(int socket, std::string_view bytes) {
+    return ::send(large_socket(socket), bytes.data(), static_cast<int>(std::min(bytes.size(), std::size_t{1} << 30)), 0);
+}
+
+std::ptrdiff_t receive_some(int socket, std::span<char> into) {
+    return ::recv(large_socket(socket), into.data(), static_cast<int>(std::min(into.size(), std::size_t{1} << 30)), 0);
+}
+
+std::ptrdiff_t peek(int socket) {
+    WSAPOLLFD entry{large_socket(socket), POLLRDNORM, 0};
+    const int ready = ::WSAPoll(&entry, 1, 0);
+    if (ready == 0) ::WSASetLastError(WSAEWOULDBLOCK);
+    if (ready <= 0) return -1;
+    char byte = 0;
+    return ::recv(large_socket(socket), &byte, 1, MSG_PEEK);
+}
+
+bool again() {
+    const int code = ::WSAGetLastError();
+    return code == WSAEWOULDBLOCK || code == WSAEINTR;
+}
+int socket_error() { return ::WSAGetLastError(); }
+
+bool wait_sockets(std::span<Waiting> sockets, int timeout_ms) {
+    std::vector<WSAPOLLFD> entries;
+    std::vector<Waiting*> meant;  // -1 is no socket to WSAPoll but an error
+    entries.reserve(sockets.size());
+    for (Waiting& each : sockets) {
+        each.ready = false;
+        if (each.socket < 0) continue;
+        entries.push_back({large_socket(each.socket), static_cast<short>((each.read ? POLLRDNORM : 0) | (each.write ? POLLWRNORM : 0)), 0});
+        meant.push_back(&each);
+    }
+    if (entries.empty()) {
+        ::Sleep(timeout_ms < 0 ? INFINITE : static_cast<DWORD>(timeout_ms));
+        return true;
+    }
+    if (::WSAPoll(entries.data(), static_cast<ULONG>(entries.size()), timeout_ms) < 0) return false;
+    for (std::size_t i = 0; i < entries.size(); ++i) meant[i]->ready = entries[i].revents != 0;
+    return true;
+}
+
+}  // namespace aether::platform
