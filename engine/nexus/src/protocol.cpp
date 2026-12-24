@@ -1,20 +1,14 @@
 #include "aether/nexus/protocol.h"
 
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <unistd.h>
-
+#include <algorithm>
 #include <array>
-#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <format>
 #include <system_error>
 #include <utility>
+
+#include "aether/platform/sockets.h"
 
 namespace aether::nexus {
 namespace {
@@ -25,19 +19,16 @@ std::unexpected<Errors> socket_error(std::string_view what, int code) {
                       .retryable = true});
 }
 
-std::string default_directory() { return std::format("/tmp/aether-{}", ::getuid()); }
-
+// For as long as it exists, the socket does not wait.
 struct Nonblocking {
-    int fd, flags = 0;
-    explicit Nonblocking(int socket) : fd(socket) {
-        if (fd < 0) return;
-        flags = ::fcntl(fd, F_GETFL);
-        ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    int socket;
+    explicit Nonblocking(int which) : socket(which) {
+        if (socket >= 0) platform::set_waiting(socket, false);
     }
     Nonblocking(const Nonblocking&) = delete;
     Nonblocking& operator=(const Nonblocking&) = delete;
     ~Nonblocking() {
-        if (fd >= 0) ::fcntl(fd, F_SETFL, flags);
+        if (socket >= 0) platform::set_waiting(socket, true);
     }
 };
 
@@ -81,48 +72,31 @@ std::filesystem::path default_socket_path(const std::filesystem::path& project) 
     if (const char* env = std::getenv("AETHER_SOCKET"); env && *env) return env;
     std::error_code error;
     auto canonical = std::filesystem::weakly_canonical(std::filesystem::absolute(project, error), error).string();
-    while (canonical.size() > 1 && canonical.ends_with('/')) canonical.pop_back();
+    while (canonical.size() > 1 && (canonical.ends_with('/') || canonical.ends_with(static_cast<char>(std::filesystem::path::preferred_separator)))) canonical.pop_back();
     std::uint64_t hash = 0xcbf29ce484222325u;  // FNV-1a
     for (const char c : canonical) hash = (hash ^ static_cast<unsigned char>(c)) * 0x100000001b3u;
-    return std::format("{}/{:016x}.sock", default_directory(), hash);
+    return platform::runtime_directory() / std::format("{:016x}.sock", hash);
 }
 
 Result<void> prepare_socket_directory(const std::filesystem::path& socket) {
-    const std::string directory = socket.parent_path().string();
+    const std::filesystem::path directory = socket.parent_path();
     if (directory.empty()) return {};
-    if (::mkdir(directory.c_str(), 0700) != 0 && errno != EEXIST) return socket_error("cannot create " + directory, errno);
-    if (directory == default_directory()) {
-        // /tmp is shared: refuse a directory somebody else made or can enter.
-        struct stat info {};
-        if (::lstat(directory.c_str(), &info) != 0) return socket_error("cannot stat " + directory, errno);
-        if (!S_ISDIR(info.st_mode) || info.st_uid != ::getuid() || (info.st_mode & 077) != 0) {
-            return fail(ErrorCode::permission_denied, directory + " must be a directory owned by you with mode 0700");
-        }
+    if (!platform::make_private_directory(directory)) return socket_error("cannot create " + directory.string(), platform::socket_error());
+    // The default one may be in a place that others share: refuse a directory somebody else made or can enter.
+    if (directory == platform::runtime_directory() && !platform::is_private_directory(directory)) {
+        return fail(ErrorCode::permission_denied, directory.string() + " must be a directory owned by you that nobody else can enter (mode 0700)");
     }
     return {};
 }
 
 Result<Client> Client::connect(const std::filesystem::path& socket) {
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
     const std::string path = socket.string();
-    if (path.size() >= sizeof(address.sun_path)) return fail(ErrorCode::invalid_value, "socket path is too long", path);
-    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return socket_error("cannot create a socket", errno);
+    if (path.size() > platform::max_socket_path()) return fail(ErrorCode::invalid_value, "socket path is too long", path);
+    const int fd = platform::connect_local(socket);
+    if (fd < 0) return socket_error("cannot connect to the engine at " + path, platform::socket_error());
     Client client(fd);
-    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
-    const int on = 1;
-    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
-    if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
-        return socket_error("cannot connect to the engine at " + path, errno);
-    }
     // Only talk to an engine run by the same user.
-    uid_t uid = 0;
-    gid_t gid = 0;
-    if (::getpeereid(fd, &uid, &gid) != 0 || uid != ::getuid()) {
-        return fail(ErrorCode::permission_denied, "the socket belongs to another user", path);
-    }
+    if (!platform::is_same_user(fd)) return fail(ErrorCode::permission_denied, "the socket belongs to another user", path);
     return client;
 }
 
@@ -130,7 +104,7 @@ Client::Client(Client&& other) noexcept : fd_(std::exchange(other.fd_, -1)), buf
 
 Client& Client::operator=(Client&& other) noexcept {
     if (this != &other) {
-        if (fd_ >= 0) ::close(fd_);
+        platform::close_socket(fd_);
         fd_ = std::exchange(other.fd_, -1);
         buffer_ = std::move(other.buffer_);
     }
@@ -138,7 +112,7 @@ Client& Client::operator=(Client&& other) noexcept {
 }
 
 Client::~Client() {
-    if (fd_ >= 0) ::close(fd_);
+    platform::close_socket(fd_);
 }
 
 Result<void> Client::send_raw(std::string_view bytes, std::chrono::milliseconds timeout,
@@ -148,16 +122,16 @@ Result<void> Client::send_raw(std::string_view bytes, std::chrono::milliseconds 
     // The socket itself must not block: macOS does so despite MSG_DONTWAIT.
     const Nonblocking nonblocking(bounded ? fd_ : -1);
     while (!bytes.empty()) {
-        const ssize_t n = ::send(fd_, bytes.data(), bytes.size(), MSG_NOSIGNAL);
+        const std::ptrdiff_t n = platform::send_some(fd_, bytes);
         if (n < 0) {
-            if (errno == EINTR) continue;
-            if (!bounded || (errno != EAGAIN && errno != EWOULDBLOCK)) return socket_error("cannot send to the engine", errno);
+            if (!platform::again()) return socket_error("cannot send to the engine", platform::socket_error());
+            if (!bounded) continue;
             if (std::chrono::steady_clock::now() >= deadline) {
                 return fail(Error{.code = ErrorCode::timeout, .message = "the engine is not reading"});
             }
             if (waiting) waiting();
-            pollfd entry{fd_, POLLOUT, 0};
-            ::poll(&entry, 1, 20);
+            std::array wait{platform::Waiting{.socket = fd_, .write = true}};
+            (void)platform::wait_sockets(wait, 20);
             continue;
         }
         bytes.remove_prefix(static_cast<std::size_t>(n));
@@ -187,13 +161,14 @@ Result<std::string> Client::receive(std::chrono::milliseconds timeout) {
                 deadline - std::chrono::steady_clock::now());
             wait = static_cast<int>(std::max<std::int64_t>(left.count(), 0));
         }
-        pollfd entry{fd_, POLLIN, 0};
-        const int ready = ::poll(&entry, 1, wait);
-        if (ready < 0 && errno == EINTR) continue;
-        if (ready < 0) return socket_error("cannot wait for the engine", errno);
-        if (ready == 0) return fail(Error{.code = ErrorCode::timeout, .message = "no response from the engine"});
-        const ssize_t n = ::recv(fd_, chunk.data(), chunk.size(), 0);
-        if (n < 0 && errno == EINTR) continue;
+        std::array entry{platform::Waiting{.socket = fd_, .read = true}};
+        if (!platform::wait_sockets(entry, wait)) return socket_error("cannot wait for the engine", platform::socket_error());
+        if (!entry[0].ready) {
+            if (wait < 0 || std::chrono::steady_clock::now() < deadline) continue;  // a signal came
+            return fail(Error{.code = ErrorCode::timeout, .message = "no response from the engine"});
+        }
+        const std::ptrdiff_t n = platform::receive_some(fd_, chunk);
+        if (n < 0 && platform::again()) continue;
         if (n <= 0) {
             return fail(Error{.code = ErrorCode::internal, .message = "the engine closed the connection",
                               .retryable = true});
@@ -203,9 +178,8 @@ Result<std::string> Client::receive(std::chrono::milliseconds timeout) {
 }
 
 bool Client::alive() const {
-    char byte = 0;
-    const ssize_t n = ::recv(fd_, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
-    return n > 0 || (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR));
+    const std::ptrdiff_t n = platform::peek(fd_);
+    return n > 0 || (n < 0 && platform::again());
 }
 
 }  // namespace aether::nexus

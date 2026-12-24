@@ -1,12 +1,4 @@
-#include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <array>
-#include <cerrno>
 #include <deque>
 #include <format>
 #include <optional>
@@ -17,9 +9,9 @@
 #include "aether/nexus/project.h"
 #include "aether/nexus/protocol.h"
 #include "aether/nexus/registry.h"
+#include "aether/platform/process.h"
+#include "aether/platform/sockets.h"
 #include "tools.h"
-
-extern char** environ;
 
 namespace aether::mcp {
 namespace {
@@ -78,9 +70,9 @@ public:
                 if (broken_) return 1;
             }
             if (ended_) return 0;
-            pollfd entry{in_, POLLIN, 0};
-            if (::poll(&entry, 1, -1) < 0 && errno != EINTR) return 1;
-            read_input();
+            std::array entry{platform::Waiting{.socket = in_.socket(), .read = true}};
+            if (!platform::wait_sockets(entry, -1)) return 1;
+            if (entry[0].ready) read_input();
         }
     }
 
@@ -94,21 +86,7 @@ private:
         }
         std::string line = write_json(message);
         line += '\n';
-        std::string_view rest = line;
-        while (!rest.empty()) {
-            const ssize_t n = ::write(out_, rest.data(), rest.size());
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                if (errno == EAGAIN) {
-                    pollfd entry{out_, POLLOUT, 0};
-                    ::poll(&entry, 1, -1);
-                    continue;
-                }
-                broken_ = true;
-                return;
-            }
-            rest.remove_prefix(static_cast<std::size_t>(n));
-        }
+        if (!platform::write_all(out_, line)) broken_ = true;
     }
 
     void respond(const Json& id, Json result) {
@@ -131,8 +109,8 @@ private:
 
     void read_input() {
         std::array<char, 1 << 16> chunk;
-        const ssize_t n = ::read(in_, chunk.data(), chunk.size());
-        if (n < 0 && (errno == EINTR || errno == EAGAIN)) return;
+        const std::ptrdiff_t n = in_.read_some(chunk);
+        if (n < 0 && platform::again()) return;
         if (n <= 0) {
             ended_ = true;
             return;
@@ -359,32 +337,19 @@ private:
         if (options_.executable.empty()) return "there is no engine to start";
         if (auto ok = nexus::prepare_socket_directory(options_.socket); !ok) return ok.error().front().message;
         const std::string log = options_.socket.string() + ".log";
-        posix_spawn_file_actions_t files;
-        posix_spawnattr_t attributes;
-        posix_spawn_file_actions_init(&files);
-        posix_spawnattr_init(&attributes);
-        posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
-        posix_spawn_file_actions_addopen(&files, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
-        posix_spawn_file_actions_adddup2(&files, 1, 2);
-        // Its own session, so that it outlives the bridge and its terminal, with none of our fds.
-        sigset_t all;
-        sigfillset(&all);
-        posix_spawnattr_setsigdefault(&attributes, &all);
-        posix_spawnattr_setflags(&attributes,
-                                 POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF);
         std::vector<std::string> words{options_.executable.string(), "run",     "--headless",
                                        "--socket",                   options_.socket.string(),
                                        "--project",                  options_.project.string()};
         if (options_.empty) words.emplace_back("--empty");
-        std::vector<char*> argv;
-        for (std::string& word : words) argv.push_back(word.data());
-        argv.push_back(nullptr);
-        pid_t pid = 0;
-        const int code = posix_spawn(&pid, words.front().c_str(), &files, &attributes, argv.data(), environ);
-        posix_spawn_file_actions_destroy(&files);
-        posix_spawnattr_destroy(&attributes);
-        if (code != 0) return std::format("cannot start {}: error {}", words.front(), code);
+        auto started = platform::Background::start(words, log);
+        if (!started) return started.error().front().message;
+        started_.push_back(std::move(*started));
         return std::nullopt;
+    }
+
+    // Whether an engine that this bridge started has ended since it was last asked.
+    bool one_ended() {
+        return std::erase_if(started_, [](platform::Background& each) { return each.ended(); }) > 0;
     }
 
     // Empty on success, otherwise why there is no connection.
@@ -403,8 +368,7 @@ private:
         dropped_ = false;
         if (engine_ && engine_->alive()) return {};
         engine_.reset();
-        while (::waitpid(-1, nullptr, WNOHANG) > 0) {
-        }
+        (void)one_ended();
         auto client = nexus::Client::connect(options_.socket);
         if (!client) {
             if (options_.executable.empty()) return client.error().front().message;
@@ -412,7 +376,7 @@ private:
             const auto deadline = Clock::now() + options_.start_timeout;
             while (!(client = nexus::Client::connect(options_.socket)) && Clock::now() < deadline) {
                 // Ours gave up because an engine on another socket has the project: waiting is no use.
-                if (::waitpid(-1, nullptr, WNOHANG) > 0) {
+                if (one_ended()) {
                     const auto holder = nexus::project_holder(options_.project);
                     if (holder && !holder->socket.empty() && holder->socket != options_.socket.string()) {
                         refused_ = std::format("another engine (pid {}) has this project open on socket {}; use "
@@ -430,7 +394,7 @@ private:
         engine_.emplace(std::move(*client));
         const std::string session = !options_.session.empty()
                                         ? options_.session
-                                        : std::format("{}-{}", client_name_.empty() ? "mcp" : client_name_, ::getpid());
+                                        : std::format("{}-{}", client_name_.empty() ? "mcp" : client_name_, platform::process_id());
         Json args = Json::make_object();
         args.set("name", session);
         std::error_code ignored;
@@ -494,8 +458,8 @@ private:
             envelope.set("id", id);
             const auto deadline = Clock::now() + options_.call_timeout;
             const auto serve_client = [&] {
-                pollfd entry{ended_ ? -1 : in_, POLLIN, 0};
-                if (::poll(&entry, 1, 0) > 0) read_input();
+                std::array entry{platform::Waiting{.socket = ended_ ? -1 : in_.socket(), .read = true}};
+                if (platform::wait_sockets(entry, 0) && entry[0].ready) read_input();
             };
             if (auto sent = engine_->send(write_json(envelope), options_.call_timeout, serve_client); !sent) {
                 engine_.reset();
@@ -517,9 +481,10 @@ private:
                                                    {"args", Json(Json::Object{{"id", id}})}});
                     (void)engine_->send(write_json(cancel), std::chrono::seconds(1));
                 }
-                std::array<pollfd, 2> fds{pollfd{engine_->fd(), POLLIN, 0}, pollfd{ended_ ? -1 : in_, POLLIN, 0}};
-                ::poll(fds.data(), 2, 50);
-                if (fds[1].revents) read_input();
+                std::array sockets{platform::Waiting{.socket = engine_->fd(), .read = true},
+                                   platform::Waiting{.socket = ended_ ? -1 : in_.socket(), .read = true}};
+                (void)platform::wait_sockets(sockets, 50);
+                if (sockets[1].ready) read_input();
                 auto frame = engine_->receive(std::chrono::milliseconds(0));
                 if (frame) {
                     auto response = parse_json(*frame, {.max_bytes = nexus::kMaxResponseBytes, .max_depth = 68});
@@ -619,8 +584,9 @@ private:
     }
 
     BridgeOptions options_;
-    int in_;
+    platform::Input in_;
     int out_;
+    std::vector<platform::Background> started_;  // engines, which go on when this ends
     Json tools_;
     std::string line_;
     bool skipping_ = false;
@@ -646,7 +612,7 @@ private:
 }  // namespace
 
 int run_bridge(BridgeOptions options, int input, int output) {
-    ::signal(SIGPIPE, SIG_IGN);
+    platform::ignore_hang_ups();
     return Bridge(std::move(options), input, output).run();
 }
 

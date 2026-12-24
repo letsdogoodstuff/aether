@@ -1,18 +1,8 @@
 #include "aether/nexus/server.h"
 
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/file.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <unistd.h>
-
 #include <array>
 #include <atomic>
-#include <cerrno>
 #include <condition_variable>
-#include <cstring>
 #include <deque>
 #include <format>
 #include <map>
@@ -21,6 +11,8 @@
 #include <thread>
 
 #include "aether/core/json.h"
+#include "aether/platform/locks.h"
+#include "aether/platform/sockets.h"
 
 namespace aether::nexus {
 namespace {
@@ -32,12 +24,7 @@ constexpr JsonLimits kRequestLimits{.max_bytes = kMaxRequestBytes, .max_depth = 
 constexpr std::size_t kPauseUnsent = std::size_t{8} << 20;
 
 std::unexpected<Errors> os_error(std::string_view what) {
-    return fail(ErrorCode::internal, std::format("{}: {}", what, std::system_category().message(errno)));
-}
-
-void set_nonblocking(int fd) {
-    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fail(ErrorCode::internal, std::format("{}: {}", what, std::system_category().message(platform::socket_error())));
 }
 
 struct Work {
@@ -109,7 +96,7 @@ struct Server::Impl {
     ServerOptions options;
     int listener = -1;
     int lock = -1;
-    std::array<int, 2> wake{-1, -1};
+    std::array<int, 2> wake{-1, -1};  // what is written to the second wakes the IO thread at the first
     std::thread io;
     std::atomic<bool> stopping = false;
 
@@ -134,19 +121,18 @@ struct Server::Impl {
         stopping = true;
         poke();
         if (io.joinable()) io.join();
-        for (auto& [id, peer] : peers) ::close(peer.fd);
+        for (auto& [id, peer] : peers) platform::close_socket(peer.fd);
         if (listener >= 0) {
-            ::close(listener);
-            ::unlink(options.socket.c_str());
+            platform::close_socket(listener);
+            std::error_code ignored;
+            std::filesystem::remove(options.socket, ignored);
         }
-        for (const int fd : {wake[0], wake[1], lock}) {
-            if (fd >= 0) ::close(fd);
-        }
+        for (const int end : wake) platform::close_socket(end);
+        platform::unlock(lock);
     }
 
     void poke() const {
-        const char byte = 1;
-        if (wake[1] >= 0) (void)!::write(wake[1], &byte, 1);  // a full pipe already wakes
+        if (wake[1] >= 0) (void)platform::send_some(wake[1], "!");  // a full one already wakes
     }
 
     void send(Peer& peer, const Json& body) {
@@ -238,14 +224,14 @@ struct Server::Impl {
         std::array<char, 1 << 16> chunk;
         // Bounded per turn, so one client cannot keep the others waiting.
         for (int i = 0; i < 16 && wants_input(peer); ++i) {
-            const ssize_t n = ::recv(peer.fd, chunk.data(), chunk.size(), 0);
+            const std::ptrdiff_t n = platform::receive_some(peer.fd, chunk);
             if (n > 0) {
                 peer.input.append({chunk.data(), static_cast<std::size_t>(n)});
                 peer.read_progress = Clock::now();
                 take_frames(id, peer);
                 continue;
             }
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
+            if (n < 0 && platform::again()) return;
             peer.dead = true;  // closed; a partial frame is discarded
             return;
         }
@@ -254,9 +240,9 @@ struct Server::Impl {
     void write_to(Peer& peer) {
         while (!peer.output.empty()) {
             const std::string& front = peer.output.front();
-            const ssize_t n = ::send(peer.fd, front.data() + peer.sent, front.size() - peer.sent, MSG_NOSIGNAL);
+            const std::ptrdiff_t n = platform::send_some(peer.fd, std::string_view(front).substr(peer.sent));
             if (n < 0) {
-                if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) peer.dead = true;
+                if (!platform::again()) peer.dead = true;
                 return;
             }
             peer.write_progress = Clock::now();
@@ -271,13 +257,10 @@ struct Server::Impl {
 
     void accept_clients() {
         for (;;) {
-            const int fd = ::accept(listener, nullptr, nullptr);
+            const int fd = platform::accept_local(listener);
             if (fd < 0) return;
-            set_nonblocking(fd);
-            uid_t uid = 0;
-            gid_t gid = 0;
-            if (::getpeereid(fd, &uid, &gid) != 0 || uid != ::getuid()) {
-                ::close(fd);
+            if (!platform::is_same_user(fd)) {
+                platform::close_socket(fd);
                 continue;
             }
             if (peers.size() >= options.max_clients) {
@@ -285,7 +268,7 @@ struct Server::Impl {
                 reject(refused, {Error{.code = ErrorCode::limit_exceeded, .message = "too many clients",
                                        .retryable = true}});
                 write_to(refused);
-                ::close(fd);
+                platform::close_socket(fd);
                 continue;
             }
             peers.emplace(next_connection++, Peer{.fd = fd, .input = FrameBuffer(options.max_request_bytes)});
@@ -334,7 +317,7 @@ struct Server::Impl {
                 ++it;
                 continue;
             }
-            ::close(peer.fd);
+            platform::close_socket(peer.fd);
             for (const auto& [key, cancel] : peer.cancels) cancel->store(true);  // nobody waits for it
             {
                 const std::lock_guard guard(mutex);
@@ -346,33 +329,32 @@ struct Server::Impl {
     }
 
     void serve() {
-        std::vector<pollfd> fds;
+        std::vector<platform::Waiting> sockets;
         std::vector<std::uint64_t> ids;
         while (!stopping) {
-            fds.clear();
+            sockets.clear();
             ids.clear();
-            fds.push_back({wake[0], POLLIN, 0});
-            fds.push_back({listener, POLLIN, 0});
+            sockets.push_back({.socket = wake[0], .read = true});
+            sockets.push_back({.socket = listener, .read = true});
             for (auto& [id, peer] : peers) {
-                const int events = (wants_input(peer) ? POLLIN : 0) | (peer.output.empty() ? 0 : POLLOUT);
+                const bool read = wants_input(peer), write = !peer.output.empty();
                 // A client that is not to be read is left out entirely unless there is output,
                 // or a hang-up would spin the loop.
-                fds.push_back({events ? peer.fd : -1, static_cast<short>(events), 0});
+                sockets.push_back({.socket = read || write ? peer.fd : -1, .read = read, .write = write});
                 ids.push_back(id);
             }
-            if (::poll(fds.data(), static_cast<nfds_t>(fds.size()), 200) < 0 && errno != EINTR) break;
-            if (fds[0].revents) {
+            if (!platform::wait_sockets(sockets, 200)) break;
+            if (sockets[0].ready) {
                 std::array<char, 256> sink;
-                while (::read(wake[0], sink.data(), sink.size()) > 0) {
+                while (platform::receive_some(wake[0], sink) > 0) {
                 }
             }
             deliver_responses();
-            for (std::size_t i = 2; i < fds.size(); ++i) {
+            for (std::size_t i = 2; i < sockets.size(); ++i) {
                 const auto it = peers.find(ids[i - 2]);
-                if (it == peers.end()) continue;
-                if (fds[i].revents & (POLLIN | POLLHUP | POLLERR)) read_from(it->first, it->second);
+                if (it != peers.end() && sockets[i].ready) read_from(it->first, it->second);
             }
-            if (fds[1].revents) accept_clients();
+            if (sockets[1].ready) accept_clients();
             for (auto& [id, peer] : peers) {
                 take_frames(id, peer);  // frames held back by back-pressure
                 if (!peer.dead) write_to(peer);
@@ -396,33 +378,20 @@ Result<std::unique_ptr<Server>> Server::start(Engine& engine, ServerOptions opti
     const std::filesystem::path path = impl->options.socket;
     if (auto ok = prepare_socket_directory(path); !ok) return fail(std::move(ok.error()));
 
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    if (path.string().size() >= sizeof(address.sun_path)) {
+    if (path.string().size() > platform::max_socket_path()) {
         return fail(ErrorCode::invalid_value, "socket path is too long", path.string());
     }
-    std::memcpy(address.sun_path, path.c_str(), path.string().size() + 1);
 
     // The lock, not the socket file, says whether an engine is alive: a killed one leaves its file.
-    impl->lock = ::open((path.string() + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
-    if (impl->lock < 0) return os_error("cannot open the lock file");
-    if (::flock(impl->lock, LOCK_EX | LOCK_NB) != 0) {
-        return fail(ErrorCode::conflict, "an engine is already serving " + path.string());
-    }
-    if (::pipe(impl->wake.data()) != 0) return os_error("cannot create a pipe");
-    set_nonblocking(impl->wake[0]);
-    set_nonblocking(impl->wake[1]);
-    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return os_error("cannot create a socket");
-    ::unlink(path.c_str());
-    if (::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
-        ::chmod(path.c_str(), 0600) != 0 || ::listen(fd, 64) != 0) {
-        auto error = os_error("cannot listen on " + path.string());
-        ::close(fd);
-        return error;
-    }
-    set_nonblocking(fd);
-    impl->listener = fd;
+    std::filesystem::path lock = path;
+    lock += ".lock";
+    const platform::LockAttempt attempt = platform::lock_file(lock);
+    if (attempt.held) return fail(ErrorCode::conflict, "an engine is already serving " + path.string());
+    if (attempt.lock == -1) return os_error("cannot open the lock file");
+    impl->lock = attempt.lock;
+    if (!platform::join_local(impl->wake[0], impl->wake[1])) return os_error("cannot create a pair of sockets");
+    impl->listener = platform::listen_local(path);
+    if (impl->listener < 0) return os_error("cannot listen on " + path.string());
     impl->io = std::thread([state = impl.get()] { state->serve(); });
     return std::unique_ptr<Server>(new Server(std::move(impl)));
 }

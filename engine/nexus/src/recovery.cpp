@@ -1,16 +1,12 @@
 #include "recovery.h"
 
-#include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
-
 #include <algorithm>
-#include <cerrno>
 #include <cstring>
 #include <format>
 
 #include "aether/core/json.h"
 #include "aether/platform/files.h"
+#include "aether/platform/locks.h"
 #include "aether/scene/serialize.h"
 
 // The file is one line of JSON describing it, then a scene document. The line carries the length
@@ -29,10 +25,7 @@ namespace {
 namespace fs = std::filesystem;
 constexpr std::size_t kMaxHeader = 8192;
 
-bool linked(const fs::path& path) {
-    std::error_code error;
-    return fs::is_symlink(fs::symlink_status(path, error));
-}
+bool linked(const fs::path& path) { return platform::is_link(path); }
 
 // IDs are promised this far ahead of those issued, and the promise renewed at half. One command
 // issues far fewer than half, so a killed engine never issued an ID at or above the record.
@@ -65,10 +58,10 @@ Result<std::unique_ptr<RecoveryStore>> RecoveryStore::open(const fs::path& proje
     std::unique_ptr<RecoveryStore> store(new RecoveryStore);
     store->directory_ = *directory;
     store->project_ = project;
-    const fs::path lock = *directory / "lock";
-    store->lock_ = ::open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    const platform::LockAttempt attempt = platform::lock_file(*directory / "lock");
+    store->lock_ = attempt.lock;
     // Without a lock file (a read-only directory) nothing can be written, but a file can be read.
-    if (store->lock_ >= 0 && ::flock(store->lock_, LOCK_EX | LOCK_NB) != 0) {
+    if (attempt.held) {
         return fail(ErrorCode::conflict, "another engine has this project open; this one keeps no recovery file");
     }
 
@@ -123,7 +116,7 @@ RecoveryStore::~RecoveryStore() {
     }
     changed_.notify_all();
     if (thread_.joinable()) thread_.join();
-    if (lock_ >= 0) ::close(lock_);
+    platform::unlock(lock_);
 }
 
 bool RecoveryStore::write_state() {

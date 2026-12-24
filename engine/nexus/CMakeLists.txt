@@ -1,7 +1,7 @@
 # The client side of the socket: what the CLI, MCP bridge and Preview need.
 add_library(aether_protocol STATIC src/protocol.cpp src/project.cpp)
 target_include_directories(aether_protocol PUBLIC include)
-target_link_libraries(aether_protocol PUBLIC aether_core PRIVATE aether_warnings)
+target_link_libraries(aether_protocol PUBLIC aether_core PRIVATE aether_platform aether_warnings)
 
 # The engine side. The player must not link this.
 add_library(aether_nexus STATIC

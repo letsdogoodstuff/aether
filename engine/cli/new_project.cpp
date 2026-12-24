@@ -1,15 +1,13 @@
 #include "new_project.h"
 
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <string>
 #include <string_view>
 
-#include <unistd.h>
-
 #include "aether/core/json.h"
 #include "aether/nexus/engine.h"
+#include "aether/platform/process.h"
 #include "project_files.h"  // made at configure time from the sources: see CMakeLists.txt
 
 namespace aether::cli {
@@ -46,23 +44,15 @@ bool write(const fs::path& path, std::string_view text) {
     file << text;
     file.close();
     if (file) return true;
-    std::fprintf(stderr, "aether: cannot write %s\n", path.c_str());
+    std::fprintf(stderr, "aether: cannot write %s\n", path.string().c_str());
     return false;
 }
 
 // "aether" if that is what a shell would run, else where this program is.
 std::string command_for(const fs::path& self) {
-    const char* path = std::getenv("PATH");
-    std::string_view rest = path ? path : "";
-    while (!rest.empty()) {
-        const std::size_t end = rest.find(':');
-        const fs::path candidate = fs::path(rest.substr(0, end)) / "aether";
-        std::error_code error;
-        if (::access(candidate.c_str(), X_OK) == 0) return fs::equivalent(candidate, self, error) ? "aether" : self.string();
-        if (end == std::string_view::npos) break;
-        rest.remove_prefix(end + 1);
-    }
-    return self.string();
+    std::error_code error;
+    const fs::path found = platform::find_program("aether");
+    return !found.empty() && fs::equivalent(found, self, error) ? "aether" : self.string();
 }
 
 }  // namespace
@@ -71,19 +61,19 @@ int new_project(const fs::path& directory, const fs::path& self) {
     std::error_code error;
     if (fs::exists(directory, error)) {
         if (!fs::is_directory(directory, error)) {
-            std::fprintf(stderr, "aether: %s is a file; aether new takes a folder\n", directory.c_str());
+            std::fprintf(stderr, "aether: %s is a file; aether new takes a folder\n", directory.string().c_str());
             return 1;
         }
         for (fs::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
             const std::string name = it->path().filename().string();
             if (name == ".git" || name == ".DS_Store") continue;
-            std::fprintf(stderr, "aether: %s is not empty (it has %s); aether new takes a new or empty folder\n", directory.c_str(), name.c_str());
+            std::fprintf(stderr, "aether: %s is not empty (it has %s); aether new takes a new or empty folder\n", directory.string().c_str(), name.c_str());
             return 1;
         }
     }
     fs::create_directories(directory, error);
     if (error) {
-        std::fprintf(stderr, "aether: cannot create %s: %s\n", directory.c_str(), error.message().c_str());
+        std::fprintf(stderr, "aether: cannot create %s: %s\n", directory.string().c_str(), error.message().c_str());
         return 1;
     }
     const fs::path project = fs::canonical(directory);
@@ -113,7 +103,7 @@ int new_project(const fs::path& directory, const fs::path& self) {
     }
     engine.shutdown();
     if (!made) return 1;
-    std::printf("A new project in %s. Play it:  aether run --project %s --play --mode radiance\nAn AI starts from AGENTS.md there.\n", project.c_str(), directory.c_str());
+    std::printf("A new project in %s. Play it:  aether run --project %s --play --mode radiance\nAn AI starts from AGENTS.md there.\n", project.string().c_str(), directory.string().c_str());
     return 0;
 }
 

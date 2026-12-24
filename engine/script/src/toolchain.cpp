@@ -2,8 +2,6 @@
 
 #include <quickjs.h>
 
-#include <pthread.h>
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -16,6 +14,7 @@
 
 #include "aether/core/json.h"
 #include "aether/platform/files.h"
+#include "aether/platform/process.h"
 
 namespace aether::script {
 namespace {
@@ -273,11 +272,11 @@ struct Toolchain::Impl {
     std::deque<Job> jobs;
     std::atomic<bool> stopping = false;  // also looked at while the compiler works
     bool started = false;
-    pthread_t thread{};
+    platform::DeepThread thread;
     CheckLimits limits;
 
-    static void* work(void* opaque) {
-        Impl& s = *static_cast<Impl*>(opaque);
+    void work() {
+        Impl& s = *this;
         Compiler compiler(s.limits, s.stopping);
         for (;;) {
             Job job;
@@ -288,12 +287,12 @@ struct Toolchain::Impl {
                 if (!compiler.running() && !s.jobs.empty() && !s.jobs.front().done)
                     s.ready.wait_for(guard, std::chrono::milliseconds(250),
                                      [&] { return s.stopping || std::ranges::any_of(s.jobs, [](const Job& j) { return static_cast<bool>(j.done); }); });
-                if (s.stopping) return nullptr;
+                if (s.stopping) return;
                 job = std::move(s.jobs.front());
                 s.jobs.pop_front();
             }
             const Compiled answer = compiler.run(job);
-            if (s.stopping) return nullptr;  // cut short, or nobody is left to hear it
+            if (s.stopping) return;  // cut short, or nobody is left to hear it
             if (job.done) job.done(answer);
         }
     }
@@ -307,7 +306,7 @@ Toolchain::~Toolchain() {
         impl_->stopping = true;
     }
     impl_->ready.notify_all();
-    if (impl_->started) pthread_join(impl_->thread, nullptr);
+    if (impl_->started) impl_->thread.join();
 }
 
 void Toolchain::compile(fs::path project, std::string entry, std::string types, std::function<void(Compiled)> done) {
@@ -315,11 +314,9 @@ void Toolchain::compile(fs::path project, std::string entry, std::string types, 
         const std::lock_guard guard(impl_->mutex);
         if (!impl_->started) {
             // The compiler recurses deeply; a thread's usual stack is too small for it.
-            pthread_attr_t attributes;
-            pthread_attr_init(&attributes);
-            pthread_attr_setstacksize(&attributes, (std::size_t{16} << 20) * kStackScale);
-            impl_->started = pthread_create(&impl_->thread, &attributes, &Impl::work, impl_.get()) == 0;
-            pthread_attr_destroy(&attributes);
+            auto thread = platform::DeepThread::start((std::size_t{16} << 20) * kStackScale, [impl = impl_.get()] { impl->work(); });
+            impl_->started = thread.has_value();
+            if (thread) impl_->thread = std::move(*thread);
         }
         if (impl_->started) {
             impl_->jobs.push_back({std::move(project), std::move(entry), std::move(types), std::move(done)});

@@ -1,13 +1,8 @@
 // The `aether` executable: run the engine, call it, describe it, or bridge it to MCP.
 
-#include <pthread.h>
-#include <signal.h>
-#include <unistd.h>
-
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <iterator>
@@ -20,12 +15,10 @@
 #include "aether/nexus/protocol.h"
 #include "aether/nexus/registry.h"
 #include "aether/nexus/server.h"
+#include "aether/platform/process.h"
 #include "aether/scene/schema.h"
 #include "new_project.h"
 #ifdef AETHER_WINDOW
-#include <sys/sysctl.h>
-
-
 #include "aether/window/viewer.h"
 #include "caller.h"
 #endif
@@ -119,24 +112,14 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
 }
 
 nexus::Server* g_server = nullptr;
-extern "C" void on_signal(int) {
+void on_stop() {
     if (g_server) g_server->stop();  // only stores a flag and writes to a pipe
 }
 
 #ifdef AETHER_WINDOW
-// When the system started this process, before any of its code ran.
-std::chrono::system_clock::time_point process_start() {
-    int name[]{CTL_KERN, KERN_PROC, KERN_PROC_PID, ::getpid()};
-    kinfo_proc info{};
-    std::size_t size = sizeof info;
-    if (::sysctl(name, 4, &info, &size, nullptr, 0) != 0) return std::chrono::system_clock::now();
-    const timeval t = info.kp_proc.p_starttime;
-    return std::chrono::system_clock::time_point(std::chrono::seconds(t.tv_sec) + std::chrono::microseconds(t.tv_usec));
-}
-
 // The window needs the main thread, so the engine and its server work on another. Returns when either ends.
 int show(const Options& options, window::Size size, nexus::Engine& engine, nexus::Server& server) {
-    window::ViewerDesc desc{.window = {.pixels = size, .focus = options.focus}, .fullscreen = options.fullscreen, .max_fps = static_cast<std::uint32_t>(options.max_fps), .even_pace = options.even_pace, .shaders = AETHER_SHADER_DIR, .start_time = process_start()};
+    window::ViewerDesc desc{.window = {.pixels = size, .focus = options.focus}, .fullscreen = options.fullscreen, .max_fps = static_cast<std::uint32_t>(options.max_fps), .even_pace = options.even_pace, .shaders = AETHER_SHADER_DIR, .start_time = platform::process_start()};
     if (options.display >= 0) desc.window.display = static_cast<std::uint32_t>(options.display);
     if (!options.scene.empty()) desc.title = "Aether | " + fs::path(options.scene).filename().string();
     desc.window.title = desc.title;
@@ -155,20 +138,15 @@ int show(const Options& options, window::Size size, nexus::Engine& engine, nexus
         (*viewer)->stop();
     };
     // As much stack as the main thread, which has this work without a window. A std::thread would get 512 KB, half of which a script may use.
-    pthread_attr_t attributes;
-    pthread_attr_init(&attributes);
-    pthread_attr_setstacksize(&attributes, std::size_t{8} << 20);
-    pthread_t thread{};
-    const int refused = pthread_create(&thread, &attributes, [](void* run) -> void* { (*static_cast<decltype(work)*>(run))(); return nullptr; }, const_cast<void*>(static_cast<const void*>(&work)));
-    pthread_attr_destroy(&attributes);
-    if (refused) {
+    auto thread = platform::DeepThread::start(std::size_t{8} << 20, work);
+    if (!thread) {
         engine.set_window(nullptr);
-        std::fprintf(stderr, "aether: no thread for the engine: %s\n", std::strerror(refused));
+        std::fputs("aether: no thread for the engine\n", stderr);
         return 1;
     }
     const auto ended = (*viewer)->run();
     server.stop();
-    pthread_join(thread, nullptr);
+    thread->join();
     engine.bind_thread();
     engine.set_window(nullptr);
     if (!ended) std::fprintf(stderr, "aether: %s\n", ended.error().front().message.c_str());
@@ -237,9 +215,9 @@ int run(const Options& options) {
     if (!options.mode.empty() && !ask("render.settings", Json(Json::Object{{"mode", options.mode}}))) return 1;
     if (options.play && !ask("sim.play", Json::make_object())) return 1;
     g_server = server->get();
-    ::signal(SIGPIPE, SIG_IGN);
-    ::signal(SIGINT, on_signal);
-    ::signal(SIGTERM, on_signal);
+    platform::ignore_hang_ups();
+    platform::on_stop_request(on_stop);
+    const platform::FineTimer timer;
     engine.log().log(LogLevel::info, "server", "listening on " + (*server)->socket().string());
     int code = 0;
 #ifdef AETHER_WINDOW
@@ -366,38 +344,22 @@ int describe(const Options& options) {
     return usage("no command or component named " + options.words[0]);
 }
 
-// Where this program is, to start an engine from the bridge.
-fs::path self(const char* argv0) {
-    const std::string name = argv0;
-    std::error_code error;
-    if (name.contains('/')) return fs::absolute(name, error);
-    const char* path = std::getenv("PATH");
-    std::string_view rest = path ? path : "";
-    while (!rest.empty()) {
-        const std::size_t end = rest.find(':');
-        const fs::path candidate = fs::path(rest.substr(0, end)) / name;
-        if (::access(candidate.c_str(), X_OK) == 0) return fs::absolute(candidate, error);
-        if (end == std::string_view::npos) break;
-        rest.remove_prefix(end + 1);
-    }
-    return {};
-}
-
 int bridge_mode(const Options& options, const char* argv0) {
     mcp::BridgeOptions bridge;
     bridge.socket = options.socket;
     std::error_code error;
     bridge.project = fs::absolute(options.project, error);
-    if (options.autostart) bridge.executable = self(argv0);
+    if (options.autostart) bridge.executable = platform::this_program(argv0);
     bridge.session = options.session;
     bridge.scopes = options.scopes;
     bridge.empty = options.empty;
-    return mcp::run_bridge(std::move(bridge), STDIN_FILENO, STDOUT_FILENO);
+    return mcp::run_bridge(std::move(bridge), 0, 1);
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+    platform::use_plain_stdio();
     if (argc < 2) return usage("no subcommand");
     const std::string mode = argv[1];
     if (mode == "--help" || mode == "-h" || mode == "help") {
@@ -414,7 +376,7 @@ int main(int argc, char** argv) {
     if (!parse(argc, argv, options, problem)) return usage(problem);
     if (mode == "new") {
         if (options.words.size() != 1) return usage("new takes one folder");
-        return aether::cli::new_project(options.words[0], self(argv[0]));
+        return aether::cli::new_project(options.words[0], platform::this_program(argv[0]));
     }
     if (mode == "run") return run(options);
     if (mode == "call") return call(options);

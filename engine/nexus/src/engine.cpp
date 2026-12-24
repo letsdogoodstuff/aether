@@ -3,11 +3,11 @@
 #include <format>
 #include <future>
 #include <random>
-#include <unistd.h>
 
 #include "input_system.h"
 #include "internal.h"
 #include "aether/platform/files.h"
+#include "aether/platform/process.h"
 
 namespace aether::nexus {
 
