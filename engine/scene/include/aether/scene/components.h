@@ -73,6 +73,7 @@ struct Material {
     float clear_depth = 0.0f;  // metres. Above 0 the surface is the top of something clear, such as water
     float wave_height = 0.0f;  // metres, on such a surface
     float foam = 0.0f;         // 0 to 1, on such a surface only, where it is shallow
+    float flow = 0.0f;         // metres per second along such a surface: towards rising V; where it is steep, down, and this at the upper edge only
     friend bool operator==(const Material&, const Material&) = default;
 };
 

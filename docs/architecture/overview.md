@@ -139,8 +139,8 @@ they stand still in the editor and while it is paused, and the same time gives t
 surface itself stays as it is. What is too fine for a pixel makes the mirror rougher instead. Faces steeper than 45 degrees have
 no waves: they are a cut through the water, as at the edge of a model of a landscape. Limits: in fast mode water mirrors sky and
 ground only, so a bright line can show where a thing stands in it; seen from below it only mirrors, without fog under water; no
-light patterns on the ground; rays of the GI see it without foam, and by chance at an opacity of 0.3. Rivers will want a direction of
-flow, which no field gives yet, and a model whose water is one of several materials needs settings by material name in its import.
+light patterns on the ground; rays of the GI see it without foam, and by chance at an opacity of 0.3. A model whose water is one of
+several materials needs settings by material name in its import.
 Its light in the shade is a little different in every capture: under a bridge in a village, in radiance mode at 1600x1000 with 192
 frames, what it sends back itself was 11 % too little to 14 % too much in red, 2 to 8 % too much in green and 1 % too little to 3 %
 too much in blue, against Cycles; in the sun 2 to 3 % too little. That red is a fiftieth of the blue beside it. In that shade a still
@@ -148,6 +148,25 @@ view also flickers more than ground does (radiance, 1600x1000, standard deviatio
 2.6 and 4.3 % without the mirror, 0.5 and 0.8 % on the ground beside it, and 8.5 and 13.5 % with it, where waves mirror leaves and sky
 by one ray per pixel. That is not good enough: the goal is at most 1.5 times the ground without the mirror, so 0.8 and 1.1 %, and 3
 times the ground with it. The wider limits in `glass_test.cpp` only keep it from getting worse.
+
+**Flowing water:** `Material.flow` (metres per second, 0 by default) takes the waves and the foam of level water along, towards rising
+V of the mesh, so a river follows the texture coordinates of its mesh round every bend; `asset:plane` runs towards its +Z, and a
+negative value turns the stream round. Give a river V in metres along its course: today only the direction of V counts, later its
+spacing may say where the river runs faster. Where V is the same all over a mesh, level water stays still, with an issue. A pattern is
+carried about three waves far and then replaced by another, of which two take turns, so that bends do not tear it. The speed is the
+same everywhere on one material.
+
+Where such water is steeper than 45 degrees it is a **falling sheet**, whatever V says: white streaks between clear water, 0.1 m thick at
+the upper edge. It leaves that edge with `flow` and gets faster as gravity makes it. That draws the streaks out, turns more of it white
+and tears thin gaps into it, through which the rock shows; the sides (U of 0 and 1) are torn. Where it arrives, `foam` says how white
+the water becomes: on the sheet, and on any water around its foot, 0.4 m and a quarter of the height wide. Small waves run off
+from there as well, 1.5 m and half the height far. That water has to lie within 0.5 m of the height of the lower edge and needs neither foam nor waves nor a flow of its
+own. The renderer finds the falls in the mesh (stretches at least 0.3 m high, `engine/render/src/falls.cpp`), so one mesh may run
+level, fall and run on. It takes the four nearest to the camera; farther ones fall at an even speed and leave the water below as it
+is. Motion vectors follow foam and streaks, so that averaging over pictures does not smear them. A falling sheet mirrors nothing sharp and
+sends no ray for it. Where sun and lamps have ray-traced shadows it sends one ray for each, and in radiance mode water behind it sends one instead of
+two. Spray is not part of it: that is for specks. Limits: a mirror shows a falling sheet as plain water, without streaks; and
+between two ticks of the simulation the waves of water without `flow` stand still, unless something else in the scene is on its way.
 
 `asset:tiles` as `base_color_texture` is built in, for ground of any size: tiles of 1 m with a stronger line every 10 m, and
 the floor of a new scene has it. The pattern is computed in metres of the world (`shaders/tiles.slang`) and averaged over

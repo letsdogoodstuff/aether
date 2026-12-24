@@ -140,7 +140,7 @@ struct RenderScene {
     std::uint64_t world = 0;     // another number: another world, which has nothing to do with this one, not even its light
     std::uint64_t revision = 0;  // of the world, as the caller counts it
     std::uint64_t tick = 0;
-    double seconds = 0;           // of the simulation: clouds and specks move with it
+    double seconds = 0;           // of the simulation: clouds, specks and water move with it
     double previous_seconds = 0;  // at the previous tick that was extracted
     std::vector<std::shared_ptr<const Mesh>> meshes;
     std::vector<SurfaceMaterial> materials;

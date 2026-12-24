@@ -43,7 +43,7 @@ struct SurfaceMaterial {
     std::array<UvTransform, slots> uv_transforms = same_for_all({1, 0, 0, 0, 1, 0});
     bool tiles = false;  // kTiles is on it (shaders/tiles.slang). Its mean is 1, and rays see the base colour alone
     float clear_depth = 0, wave_height = 0;  // metres. As in scene::Material; opacity then only says what rays make of it
-    float foam = 0;
+    float foam = 0, flow = 0;
     bool wants_second_uvs = false;  // a texture was made for them; we have only the first, and draw it with those
 
     static constexpr std::array<UvTransform, slots> same_for_all(const UvTransform& t) { return {t, t, t, t, t}; }

@@ -214,7 +214,7 @@ std::size_t SurfaceMaterialHash::operator()(const SurfaceMaterial& m) const {
     std::size_t h = 0;
     const auto add = [&](std::size_t v) { h = h * 1099511628211u + v; };
     for (const float f : {m.base_color.x, m.base_color.y, m.base_color.z, m.opacity, m.emissive.x, m.emissive.y, m.emissive.z, m.roughness, m.metallic, m.double_sided ? 1.0f : 0.0f,
-                          m.reads_alpha ? 1.0f : 0.0f, m.alpha_cutoff, m.normal_scale, m.occlusion_strength, m.emissive_texture_mean, m.clear_depth, m.wave_height, m.foam,
+                          m.reads_alpha ? 1.0f : 0.0f, m.alpha_cutoff, m.normal_scale, m.occlusion_strength, m.emissive_texture_mean, m.clear_depth, m.wave_height, m.foam, m.flow,
                           m.blends ? 1.0f : 0.0f, m.mask_at, m.mask_opacity})
         add(std::hash<float>{}(f));
     for (const auto& t : m.uv_transforms)

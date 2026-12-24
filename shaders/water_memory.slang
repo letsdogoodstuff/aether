@@ -26,6 +26,17 @@ public uint pack_slope(float3 n)
 }
 public float3 unpack_slope(uint v) { return unpack_normal((v & 0xFF) << 8 | 0x80 | (v >> 8 & 0xFF) << 24 | 0x800000); }
 
+// In Layer.matt, beside the share of the light.
+public static const uint kShare = (1u << 30) - 1, kIsWater = 1u << 30;
+public static const uint kCarries = 1u << 31;  // the motion in Layer.nearest is that of what flows there, and not of the surface, which stands still
+// The motion of the surface at a pixel. `matt`, `motion`: as they are in the layer.
+public float2 surface_motion(Frame frame, uint2 pixel, float3 position, uint matt, uint motion)
+{
+    if ((matt & kCarries) == 0) return unpack_motion(motion);
+    float4 clip = mul(float4(position, 1), frame.previous_clip_from_world);
+    return (clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5) * float2(frame.size) - 0.5 - frame.jitter - float2(pixel);
+}
+
 public struct Kept { public float3 light; public float count, weight; }
 // Where the surface at a pixel was in the picture before, and how far away. False if that is not known.
 public struct Then { public float2 at; public float along, slack; }
@@ -56,6 +67,14 @@ public Kept recall_light(Texture2D<float4> old, uint2 size, Then t)
     }
     if (o.weight > 0) { o.light /= o.weight; o.count /= o.weight; }
     return o;
+}
+// Whether something nearer was in front of it then.
+public bool was_covered(Texture2D<float4> old, uint2 size, Then t)
+{
+    int2 q = int2(round(t.at));
+    if (any(q < 0) || any(q >= int2(size))) return false;
+    uint age = f32tof16(old.Load(int3(q, 0)).a);
+    return age_of(age) > 0 && distance_from(age) < t.along - 2 * t.slack;
 }
 // As it is remembered. Between two neighbouring half floats by chance, as what a picture adds is less than a step.
 public float4 keep_light(float3 light, float along, float count, float u)

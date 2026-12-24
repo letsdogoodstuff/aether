@@ -6,6 +6,7 @@
 #include <deque>
 #include <format>
 #include <map>
+#include <ranges>
 #include <unordered_map>
 #include <utility>
 
@@ -15,6 +16,7 @@
 #include "blocks.h"
 #include "aether/asset_gpu/asset_gpu.h"
 #include "clouds.h"
+#include "falls.h"
 #include "glass_order.h"
 #include "lens.h"
 #include "local_air.h"
@@ -152,6 +154,7 @@ struct Renderer::Impl {
     std::array<bool, kSolidKinds + 1> kinds_present{};
     // Surfaces that let light through, see glass_pass.slang. All of it is made with the first of them.
     std::vector<std::uint32_t> panes;  // which of the scene's instances they are
+    Falls falls;                       // of water
     std::array<Pipeline, 8> glass_rays, glass_maps;  // back faces, front faces, and those of mirrored meshes; then the same for radiance mode
     std::optional<ShaderProgram> glass_program;      // glass_gather
     Pipeline gather_light, share_light, gather_openness, light_nearest, lamps_in_water, mirror, combine_with_glass, combine_with_specks, combine_onto, combine_onto_with_glass;
@@ -830,6 +833,7 @@ struct Renderer::Impl {
             kinds_present[kinds.emplace_back(kind_of(i))] = true;
             if (i.camera_visible && blended(s.materials[i.material])) panes.push_back(static_cast<std::uint32_t>(&i - s.instances.data()));
         }
+        falls.find(s);
         shadows = std::move(planned);
         local_ready = false;
         sun_ready.clear();
@@ -895,7 +899,7 @@ struct Renderer::Impl {
         for (const SurfaceMaterial& m : scene->materials) {
             gpu::Material out{.base_color = four(m.base_color, m.opacity), .emissive = four(m.emissive, m.alpha_cutoff), .roughness = m.roughness, .metallic = m.metallic,
                               .normal_scale = m.normal_scale, .occlusion_strength = m.occlusion_strength, .uv_u = {}, .uv_v = {}, .flags = (m.reads_alpha ? 32u : 0u) | (m.tiles ? 64u : 0u),
-                              .clear_depth = m.clear_depth, .wave_height = m.wave_height, .foam = m.foam};
+                              .clear_depth = m.clear_depth, .wave_height = m.wave_height, .foam = m.foam, .flow = m.flow};
             for (std::size_t slot = 0; slot < m.textures.size(); ++slot) {
                 const auto& t = m.uv_transforms[slot];
                 out.uv_u[slot] = {t[0], t[1], t[2], 0};
@@ -1676,11 +1680,19 @@ struct Renderer::Impl {
             t.layer.to(list, Use::color_target);
             t.nearest.to(list, Use::color_target);
             t.matt.to(list, Use::color_target);
-            const blocks::GlassInputs inputs{.geometry = geometry_block, .sky = way.sky, .air = air, .state = state, .lights = lights, .panorama = seen_sky(way.sky), .map = map_target.read,
+            blocks::GlassInputs inputs{.geometry = geometry_block, .sky = way.sky, .air = air, .state = state, .lights = lights, .panorama = seen_sky(way.sky), .map = map_target.read,
                                              .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .air_light = air_target.read, .around = around.read,
                                              .flags = way.radiant ? 1u : open ? 2u : 0u, .time = static_cast<float>(std::fmod(scene->seconds, kWavesRepeat)),
                                              .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read,
                                              .old_lit = old_lit.read, .range = glass_range, .remembers = remembered && light_calm >= 4 && way.shadows == Shadows::rays ? 1u : 0u};
+            for (const Falls::Fall& fall : falls.nearest_first({frame.eye[0], frame.eye[1], frame.eye[2]}) | std::views::take(inputs.foot.size() / 2)) {
+                inputs.foot[inputs.feet * 2] = four(fall.foot.a, fall.foam);
+                inputs.foot[inputs.feet * 2 + 1] = four(fall.foot.b, fall.foot.height);
+                ++inputs.feet;
+            }
+            // What water carries has moved on since the picture before, which history is taken from.
+            const double before = !way.live ? scene->previous_seconds : live.scene && !way.cut ? live.scene->seconds : scene->seconds;
+            inputs.passed = static_cast<float>(std::clamp(scene->seconds - before, 0.0, 0.25));
             blocks::GlassRays by_rays{.inputs = inputs};
             blocks::GlassMaps by_maps{.inputs = inputs};
             if (way.shadows == Shadows::rays) {

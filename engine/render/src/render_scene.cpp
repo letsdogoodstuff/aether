@@ -7,6 +7,7 @@
 #include <format>
 #include <map>
 #include <numbers>
+#include <span>
 #include <tuple>
 
 #include "aether/animation/player.h"
@@ -51,6 +52,13 @@ const RenderFigure* figure_of(const RenderScene* scene, EntityId entity) {
 
 // How many joints the skin of a mesh can name.
 std::size_t joints_of(const Mesh& mesh) { return mesh.joint_bounds().empty() ? 0 : mesh.joint_bounds().back().joint + std::size_t{1}; }
+
+// Whether V of the texture coordinates changes anywhere in the part, so that it can say which way water flows.
+bool v_changes(const MeshData& mesh, const MeshPart& part) {
+    if (mesh.uvs.empty()) return false;
+    const auto of = std::span(mesh.indices).subspan(part.first_index, part.index_count);
+    return std::ranges::any_of(of, [&](std::uint32_t i) { return mesh.uvs[i][1] != mesh.uvs[of.front()][1]; });
+}
 
 // Of an entity, in the space of the Animator above it. It is the identity for what instantiate() places, up to rounding,
 // which is taken away so that parts share their joints.
@@ -120,7 +128,9 @@ std::shared_ptr<const RenderScene> between(const std::shared_ptr<const RenderSce
     };
     const auto bent = [](const RenderFigure& f) { return f.joints != f.previous_joints; };
     const auto drifts = [](const RenderMist& m) { return m.look.noise > 0 && m.look.wind != Vec3{}; };
-    const bool flies = scene && ((scene->seconds != scene->previous_seconds && (!scene->specks.empty() || std::ranges::any_of(scene->mists, drifts))) || std::ranges::any_of(scene->mists, moved));
+    const auto flows = [](const auto& m) { return m.flow != 0; };
+    const bool flies = scene && ((scene->seconds != scene->previous_seconds && (!scene->specks.empty() || std::ranges::any_of(scene->mists, drifts) || std::ranges::any_of(scene->materials, flows))) ||
+                                 std::ranges::any_of(scene->mists, moved));
     if (!scene || part >= 1 || (!flies && std::ranges::none_of(scene->instances, moved) && std::ranges::none_of(scene->cameras, moved) && std::ranges::none_of(scene->figures, bent))) return scene;
     auto out = std::make_shared<RenderScene>(*scene);
     part = std::max(part, 0.0f);
@@ -149,7 +159,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
     out.world = world_;
     out.revision = revision;
     out.tick = tick;
-    out.seconds = seconds;
+    out.seconds = out.previous_seconds = seconds;
     if (last_ && tick < last_->tick) reset();
     if (last_ && tick > last_->tick) {
         before_.clear();
@@ -198,10 +208,10 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         if (own.clear_depth > 0) {
             // Rays cannot know how deep it is where they meet it. This lets most of them through. It casts no shadow, see below.
             SurfaceMaterial water{.base_color = own.base_color, .opacity = 0.3f, .emissive = out.emissive, .roughness = 0.05f, .emissive_lights = own.emissive_lights,
-                                  .double_sided = own.double_sided, .clear_depth = own.clear_depth, .wave_height = own.wave_height, .foam = own.foam};
+                                  .double_sided = own.double_sided, .clear_depth = own.clear_depth, .wave_height = own.wave_height, .foam = own.foam, .flow = own.flow};
             return water;
         }
-        if (own.wave_height > 0 || own.foam > 0) issue(id, "wave_height and foam have no effect while clear_depth is 0");
+        if (own.wave_height > 0 || own.foam > 0 || own.flow != 0) issue(id, "wave_height, foam and flow have no effect while clear_depth is 0");
         return out;
     };
     const auto number_of = [&](const SurfaceMaterial& material) {
@@ -339,6 +349,8 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                     SurfaceMaterial material = whole ? *whole : part < known.materials.size() ? known.materials[part] : SurfaceMaterial{};
                     if (mesh.vertex_alpha()) read_vertex_alpha(material);
                     if (material.opacity <= 0) continue;  // masked away, or fully transparent
+                    if (material.flow != 0 && !v_changes(mesh.data(), mesh.data().parts[part]))
+                        issue(id, "V of the mesh's texture coordinates says which way water flows, and is the same all over this mesh: what is level stays still");
                     if (!material_numbers.contains(material)) {  // once for all that share it
                         if (material.wants_second_uvs) issue(id, "a texture is made for the mesh's second set of UVs, which is not supported yet; it is drawn with the first");
                         if (!material.exact_for_rays()) issue(id, "the textures are placed differently (KHR_texture_transform); GI, reflections and shadows of this surface place all as the first");

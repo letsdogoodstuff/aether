@@ -68,6 +68,8 @@ public struct Material
     public float clear_depth;  // above 0: water, see water.slang
     public float wave_height;
     public float foam;
+    public float flow;         // metres per second, towards rising v; down where it is steep
+    public uint pad[3];
     public DescriptorHandle<Texture2D<float4>> base_color_texture, surface_texture, normal_texture, emissive_texture, occlusion_texture;
     public DescriptorHandle<SamplerState> base_color_sampler, surface_sampler, normal_sampler, emissive_sampler, occlusion_sampler;
 

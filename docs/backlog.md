@@ -276,6 +276,8 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       by 1.1 points; the test takes the mean of four and allows 15 %). Finer cells of the GI cache cured it but showed as squares. Reading the cells
       over 1 cell instead of 1.4 made it 13.5 of 17.1 %
 - [ ] For the polish stage: a narrow band of fine grain at the far edge of a shadow on water, in live pictures of radiance mode (Mossbell's bridge, seen enlarged)
+- [ ] For the polish stage: what grows brighter while it moves is too dark in live pictures, as the average over time (`shaders/temporal.slang`, up to eight
+      pictures) also holds it as it was. The streaks of falling water have 0.928 of their light, 0.999 if nothing is averaged. What only moves keeps its light
 - [ ] Mossbell Brook by day: six lamps that nobody can see in the sun cost 1.7 of 19 ms
 - [ ] Memory at 1920x1080: images of radiance mode take 270 MB, of which 165 are alive at once; fast mode 135 and 104
 - [ ] Navigation together with scripts was not run under ThreadSanitizer: checking a script takes longer than its 20 s limit there

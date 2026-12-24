@@ -52,10 +52,11 @@ struct Material {
     float roughness, metallic, normal_scale, occlusion_strength;
     std::array<float4, 5> uv_u, uv_v;  // these and the next in the order of SurfaceMaterial::Slot
     std::uint32_t flags = 0;
-    float clear_depth = 0, wave_height = 0, foam = 0;
+    float clear_depth = 0, wave_height = 0, foam = 0, flow = 0;
+    std::array<std::uint32_t, 3> pad{};
     std::array<rhi::Descriptor, 5> textures{}, samplers{};
 };
-static_assert(sizeof(Material) == 304);
+static_assert(sizeof(Material) == 320);
 
 struct Light {
     float4 position, direction, color, right, up;

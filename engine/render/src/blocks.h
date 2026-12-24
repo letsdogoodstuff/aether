@@ -116,7 +116,10 @@ struct GlassInputs {
     float time = 0;
     Descriptor depth{}, direct{}, indirect{}, emissive{}, old_lit{};
     gpu::float2 range{};
-    std::uint32_t remembers = 0, pad0 = 0;
+    std::uint32_t remembers = 0, feet = 0;
+    float passed = 0;
+    std::array<std::uint32_t, 3> pad{};
+    std::array<gpu::float4, 8> foot{};
 };
 struct GlassRays {
     radiance::RtSceneView scene{};

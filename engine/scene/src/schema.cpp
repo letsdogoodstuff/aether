@@ -303,7 +303,15 @@ std::vector<ComponentSchema> build_schemas() {
          field<&Material::foam>("foam", number, "", {0.0f, 1.0f},
                                 "Only acts on water, that is with clear_depth above 0; on any other surface it does nothing. How "
                                 "densely foam covers the water at the shore and around what stands in it, as far as it is less "
-                                "deep than five times wave_height. 0 is none, 0.3 a soft rim, 1 is white")});
+                                "deep than five times wave_height. 0 is none, 0.3 a soft rim, 1 is white"),
+         field<&Material::flow>("flow", number, "m/s", {-100.0f, 100.0f},
+                                "Only acts on water, that is with clear_depth above 0. How fast it flows. Level water runs towards "
+                                "rising V of the mesh's texture coordinates, which so lead a river round its bends, and takes waves and "
+                                "foam along. Where the mesh is steeper than 45 degrees water falls, however V runs, as a sheet of white "
+                                "streaks. There this is the speed at the upper edge only: below it gravity makes it faster, by itself. "
+                                "foam then says how white it is at its foot; any water that it falls into foams and ripples there. U has "
+                                "to run from 0 to 1 across a sheet that falls. 0 is still, 0.3 a slow river, 1.5 a brook. Where V is the "
+                                "same all over a mesh, level water stays still, and the scene's issues say so")});
 
     add(ComponentType::directional_light, "DirectionalLight", "Sun-like light along -Z",
         {field<&DirectionalLight::color>("color", FieldType::color, "", {0.0f, 1.0f},

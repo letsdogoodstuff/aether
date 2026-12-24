@@ -393,10 +393,10 @@ void light_nearest(uint3 id : SV_DispatchThreadID)
         uint4 near = params.nearest.Load(int3(pixel, 0));
         uint2 matt = params.matt.Load(int3(pixel, 0));
         bool water = near.y != 0 && (matt.x & kIsWater) != 0;
-        if (!water || (matt.x & ~kIsWater) == 0)
+        if (!water || (matt.x & kShare) == 0)
         {
             if ((params.calm & 512) != 0) params.new_light.Store(pixel, float4(0));
-            if (near.y == 0 || (matt.x & ~kIsWater) == 0) continue;
+            if (near.y == 0 || (matt.x & kShare) == 0) continue;
         }
         float along = asfloat(near.y);
         float2 at = params.frame.sample_point(pixel);
@@ -421,7 +421,7 @@ void light_nearest(uint3 id : SV_DispatchThreadID)
         {
             Then before = {};
             Kept kept = {};
-            if ((params.calm & 255) != 0 && then(params.frame, pixel, unpack_motion(near.w), s.position, abs(dot(normalize(way), s.normal)), before)) kept = recall_light(params.old_light, params.frame.size, before);
+            if ((params.calm & 255) != 0 && then(params.frame, pixel, surface_motion(params.frame, pixel, s.position, matt.x, near.w), s.position, abs(dot(normalize(way), s.normal)), before)) kept = recall_light(params.old_light, params.frame.size, before);
             float count = min(kept.count + (known ? 1 : 0), float(params.calm & 255));
             if (kept.count > 0) others = known ? lerp(kept.light, others, 1 / max(count, 1)) : kept.light;
             known = known || kept.count > 0;
@@ -563,7 +563,8 @@ bool mirror_at(uint2 pixel, out Mirror m)
     float4 how = unpack_mirror(near.z);
     m.share = how.rgb * (1 - smoothstep(0.4, 0.6, how.w));  // the grid is enough for rough ones
     if (all(m.share <= 0)) return false;
-    m.water = (params.matt.Load(int3(pixel, 0)).x & kIsWater) != 0;
+    uint matt = params.matt.Load(int3(pixel, 0)).x;
+    m.water = (matt & kIsWater) != 0;
     m.along = asfloat(near.y);
     m.at = params.frame.sample_point(pixel);
     m.way = params.frame.view_direction(m.at);
@@ -576,7 +577,7 @@ bool mirror_at(uint2 pixel, out Mirror m)
     m.alpha = rough * rough;
     m.blur = m.alpha / pixel_size();  // how many pixels wide a point is mirrored, about
     if (m.water && m.blur > 1 && (params.calm & 256) == 0 && (params.calm & 255) != 0 &&
-        then(params.frame, pixel, unpack_motion(near.w), m.position, abs(dot(m.v, m.n)), m.before))
+        then(params.frame, pixel, surface_motion(params.frame, pixel, m.position, matt, near.w), m.position, abs(dot(m.v, m.n)), m.before))
         m.kept = recall_mirror(pixel, m.before, m.n, m.alpha, min(0.3 * m.blur, 6));
     return true;
 }
