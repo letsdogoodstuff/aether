@@ -158,6 +158,11 @@ Result<std::uint64_t> Engine::Impl::commit(std::vector<Delta> deltas, const std:
         return fail(ErrorCode::limit_exceeded, std::format("a scene holds at most {} entities", options.max_entities));
     }
     if (auto applied = authored.apply(upserts, removals); !applied) return fail(std::move(applied.error()));
+    for (const Delta& d : deltas) {
+        const ComponentValue* now = d.after ? component_in(*d.after, ComponentType::script) : nullptr;
+        const ComponentValue* was = d.before ? component_in(*d.before, ComponentType::script) : nullptr;
+        if (now && (!was || !(*was == *now))) scripts_changed.insert(d.id);
+    }
     if (sync_scratch) {
         if (!scratch.apply(upserts, removals)) scratch = authored.fork();
     }
@@ -845,6 +850,7 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
     if (auto live = call.checkpoint(); !live) return failure(live.error());
 
     note_references();
+    scripts_changed.clear();
     Result<Reply> reply = fail(ErrorCode::internal, "no handler");
     try {
         reply = spec->handler(call);
@@ -863,6 +869,7 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
     }
 
     note_references();  // a load replaces the whole scene
+    check_changed_scripts(*this, *reply);
     later = std::move(reply->later);
     Json out = Json::make_object();
     out.set("id", id).set("ok", true).set("result", std::move(reply->result));

@@ -99,17 +99,15 @@ void build(const fs::path& project, bool scripted = true) {
     Game g(project);
     const auto create = [&](const char* args) { g.ask("entity.create", args); };
     create(R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[40,1,40]},"Collider":{}}})");
-    create(R"({"path":"/zone","set":{"Transform":{"position":[0,1,0]},"Collider":{"sensor":true,"size":[2,2,2]},"Script":{"file":"scripts/zone.ts"}}})");
-    create(R"({"path":"/walker","set":{"Transform":{"position":[0,0.95,4]},"CharacterController":{},"Script":{"file":"scripts/walker.ts"}}})");
+    // Without the scripts where nothing runs them: putting one on starts the compiler, to check it.
+    const auto with = [&](const char* file) { return scripted ? std::string(R"(,"Script":{"file":")") + file + R"("})" : std::string(); };
+    create((R"({"path":"/zone","set":{"Transform":{"position":[0,1,0]},"Collider":{"sensor":true,"size":[2,2,2]})" + with("scripts/zone.ts") + "}}").c_str());
+    create((R"({"path":"/walker","set":{"Transform":{"position":[0,0.95,4]},"CharacterController":{})" + with("scripts/walker.ts") + "}}").c_str());
     for (int i = 0; i < 6; ++i)
         g.ask("entity.create", R"({"path":"/crate)" + std::to_string(i) + R"(","set":{"Transform":{"position":[)" + std::to_string(0.15 * i - 0.4) + "," +
                                    std::to_string(1 + 0.7 * i) + R"(,0.2]},"Collider":{"size":[0.5,0.5,0.5]},"RigidBody":{}}})");
     create(R"({"path":"/runner","set":{"Transform":{"position":[-6,0.95,-6]},"CharacterController":{}}})");
     write(project / "tone.wav", tone());
-    if (!scripted) {
-        g.ask("entity.remove", R"({"entity":"/zone","components":["Script"]})");
-        g.ask("entity.remove", R"({"entity":"/walker","components":["Script"]})");
-    }
     g.ask("scene.save", R"({"path":"level.scene"})");
 }
 

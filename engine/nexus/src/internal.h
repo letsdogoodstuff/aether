@@ -264,6 +264,7 @@ struct Engine::Impl {
     bool quit_asked = false;                 // a shipped game has asked to end
     bool restarting = false;                 // while the systems are reset for game.restart: what a new run keeps of the old
     std::optional<bool> freeze_asked;        // game.pause, for the next tick
+    std::set<EntityId> scripts_changed;      // whose Script the request being handled has committed
     void between_ticks(const std::function<void(SimContext&)>& work);  // with a context, as a system has in a tick
 
     class AudioSystem* audio = nullptr;      // likewise, commands_audio.cpp
@@ -414,6 +415,10 @@ void register_save_commands(Registry& registry);
 void save_if_asked(Engine::Impl& engine);
 void load_asked(Engine::Impl& engine, const std::string& slot);  // a script's game.load; commands_save.cpp
 void quit_run(Engine::Impl& engine);     // what game.quit does; commands_sim.cpp
+// Has the reply wait until the scripts that the request put on entities are checked, and adds what is wrong as warnings.
+void check_changed_scripts(Engine::Impl& engine, Reply& reply);  // commands_script.cpp
+// Every script that does not run now; the same file.
+std::vector<Json> script_warnings(Engine::Impl& engine);
 void restart_run(Engine::Impl& engine);  // back to the first tick, playing or paused as before; commands_sim.cpp
 // on_message(name) of each entity that an animation event fired on; commands_script.cpp.
 void compile_scripts_ahead(Engine::Impl& engine);                       // of the authored scene; returns at once

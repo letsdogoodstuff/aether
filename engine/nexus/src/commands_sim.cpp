@@ -183,6 +183,7 @@ Result<Reply> step(Call& call) {
     reply.result.set("stepped", done);
     if (!wanted->empty()) reply.result.set("samples", std::move(samples));
     if (timed) reply.result.set("times", std::move(spent));
+    for (Json& warning : script_warnings(engine)) reply.warnings.push_back(std::move(warning));
     return reply;
 }
 

@@ -938,6 +938,39 @@ TEST_CASE("what a script did wrong without being switched off is told by script.
     CHECK_MESSAGE(write_json(p.status()).find("last_error") == std::string::npos, write_json(p.status()));
 }
 
+TEST_CASE("a script that is missing or wrong is told of by the change that puts it there, by sim.step and by script.status") {
+    Project p;
+    p.script("warm.ts", "export default script({})\n");  // the compiler starts now, not within the 2 s of a change
+    p.check("scripts/warm.ts");
+    const Json missing = p.call("entity.create", R"({"path":"/a","set":{"Script":{"file":"scripts/nope.ts"}}})");
+    REQUIRE_OK(missing);
+    CHECK(str(missing, "result.created.0").starts_with("e_"));  // the answer is all there
+    CHECK_MESSAGE(write_json(missing).find("scripts/nope.ts: there is no such file in the project") != std::string::npos, write_json(missing));
+    p.script("bad.ts", "export default script({\n  update() {\n    this.entity.transform.position = 3\n  },\n})\n");
+    const Json wrong = p.call("scene.apply", R"({"ops":[{"op":"create","path":"/b","set":{"Script":{"file":"scripts/bad.ts"}}}]})");
+    REQUIRE_OK(wrong);
+    CHECK_MESSAGE(write_json(wrong).find("scripts/bad.ts:3:") != std::string::npos, write_json(wrong));
+    CHECK(write_json(wrong).find("Root file") == std::string::npos);
+    p.script("fine.ts", "export default script({\n  params: { n: 1 },\n  update() { console.log(\"tick\") },\n})\n");
+    const Json given = p.call("entity.create", R"({"path":"/c","set":{"Script":{"file":"scripts/fine.ts"}}})");
+    CHECK_MESSAGE(at(given, "warnings").as_array()->empty(), write_json(given));
+    const Json param = p.call("entity.patch", R"({"entity":"/c","patch":{"Script":{"params":{"m":2}}}})");
+    CHECK_MESSAGE(write_json(param).find("declares no such parameter") != std::string::npos, write_json(param));
+    REQUIRE_OK(p.call("entity.patch", R"({"entity":"/c","patch":{"Script":{"params":{}}}})"));
+
+    const Json before = p.status();  // no run: all are listed all the same
+    CHECK_MESSAGE(write_json(before).find("scripts/bad.ts:3:") != std::string::npos, write_json(before));
+    CHECK_MESSAGE(at(before, "result.scripts").as_array()->size() == 3, write_json(before));
+    const Json stepped = p.call("sim.step", R"({"ticks":2})");
+    REQUIRE_OK(stepped);
+    const std::string said = write_json(stepped);
+    CHECK_MESSAGE(said.find("scripts/nope.ts: there is no such file") != std::string::npos, said);
+    CHECK_MESSAGE(said.find("scripts/bad.ts:3:") != std::string::npos, said);
+    const Json after = p.status();
+    CHECK(at(after, "result.scripts").as_array()->size() == 3);
+    CHECK(times(write_json(after), "\"running\":true") == 1);
+}
+
 }  // namespace
 
 TEST_CASE("a script plays sounds at its entity, and the same presses give the same sounds") {

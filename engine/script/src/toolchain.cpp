@@ -347,6 +347,12 @@ void Toolchain::compile(fs::path project, std::string entry, std::string types, 
     static_cast<void>(project), static_cast<void>(types);
     if (done) done(broken(entry, "this game has no compiled form of this script"));
 #else
+    // What the compiler says of these names nothing that helps.
+    std::error_code error;
+    const auto found = platform::resolve_within(project, entry);
+    if (!found || !fs::is_regular_file(*found, error))
+        return done(broken(entry, "there is no such file in the project; write it, or point Script.file at one that is there"));
+    if (!entry.ends_with(".ts") && !entry.ends_with(".js")) return done(broken(entry, "a script is a .ts or .js file"));
     {
         const std::lock_guard guard(impl_->mutex);
         if (!impl_->started) {

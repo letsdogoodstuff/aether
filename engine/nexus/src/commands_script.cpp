@@ -668,23 +668,61 @@ public:
         context_ = nullptr;
     }
 
+    // What the check of a committed Script found, for script.status while no run has read the file.
+    void remember(EntityId id, const std::string& file, const std::string& message) { checked_[id] = {file, stamp(file).second, message}; }
+
+    // Why the script of an entity does not run; empty if it does, or has not had its turn and nothing is known against it.
+    std::string trouble(EntityId id, const scene::Script& component) const {
+        if (component.file.empty()) return {};
+        const auto file = files_.find(component.file);
+        if (file != files_.end() && !file->second.errors.empty() && !(runtime_ && runtime_->loaded(component.file))) return place(file->second.errors.front());
+        if (file == files_.end())
+            if (const auto found = checked_.find(id); found != checked_.end() && found->second.file == component.file &&
+                                                      found->second.time == stamp(component.file).second && !found->second.message.empty())
+                return found->second.message;
+        if (runtime_)
+            if (std::string stopped = runtime_->stopped(id); !stopped.empty()) return stopped;
+        std::error_code error;
+        const auto resolved = platform::resolve_within(engine_.options.project, component.file);
+        if (!resolved || !fs::is_regular_file(*resolved, error)) return component.file + ": there is no such file in the project; write it, or point Script.file at one that is there";
+        return {};
+    }
+
+    std::vector<Json> warnings(const World& world) const {
+        std::vector<Json> out;
+        for (const EntityId id : world.query(std::array{scene::ComponentType::script})) {
+            const scene::Script& component = *world.get<scene::Script>(id);
+            std::string why = trouble(id, component);
+            // A file with errors whose earlier version goes on running.
+            if (why.empty()) {
+                const auto file = files_.find(component.file);
+                if (file != files_.end() && !file->second.errors.empty()) why = place(file->second.errors.front()) + " (the version that ran goes on)";
+            }
+            if (why.empty()) continue;
+            if (out.size() == 20) break;
+            out.push_back(Json(Json::Object{{"code", "script"}, {"entity", world.path(id).value_or(to_string(id))}, {"file", component.file},
+                                            {"message", why + ". Fix it and save the file (it is read again by itself), or change Script"}}));
+        }
+        return out;
+    }
+
     Json status(const World& world) const {
         Json list = Json::make_array();
+        std::set<EntityId> attached;
         if (runtime_)
-            for (const EntityId id : runtime_->entities()) {
-                const std::string error = runtime_->stopped(id);
-                Json one(Json::Object{{"entity", to_string(id)}, {"running", error.empty()}, {"error", error}});
-                if (auto path = world.path(id)) one.set("entity_path", *path);
-                if (const auto* s = world.get<scene::Script>(id)) one.set("file", s->file);
-                if (const auto said = said_.find(id); said != said_.end() && said->second.message != error) one.set("last_error", said->second.message);
-                list.push(std::move(one));
-            }
-        else
-            for (const auto& [id, said] : said_) {  // the run is over; what went wrong in it is still told
-                Json one(Json::Object{{"entity", to_string(id)}, {"running", false}, {"error", ""}, {"last_error", said.message}, {"file", said.file}});
-                if (auto path = world.path(id)) one.set("entity_path", *path);
-                list.push(std::move(one));
-            }
+            for (const EntityId id : runtime_->entities()) attached.insert(id);
+        // Every entity that has a Script, whether or not it got as far as running.
+        for (const EntityId id : world.query(std::array{scene::ComponentType::script})) {
+            const scene::Script& component = *world.get<scene::Script>(id);
+            if (component.file.empty()) continue;
+            std::string error = trouble(id, component);
+            const bool running = error.empty() && attached.contains(id);
+            if (error.empty() && !running) error = "not begun: sim.step or sim.play starts it; script.check finds mistakes without";
+            Json one(Json::Object{{"entity", to_string(id)}, {"running", running}, {"error", error}, {"file", component.file}});
+            if (auto path = world.path(id)) one.set("entity_path", *path);
+            if (const auto said = said_.find(id); said != said_.end() && said->second.message != error) one.set("last_error", said->second.message);
+            list.push(std::move(one));
+        }
         Json files = Json::make_array();
         for (const auto& [path, file] : files_) {
             Json errors = Json::make_array();
@@ -1082,6 +1120,12 @@ private:
     std::map<EntityId, std::vector<script::Contact>> waiting_;  // for those who have had no turn
     std::map<EntityId, std::vector<script::NavEvent>> ways_;    // likewise, of nav.go
     EntityId next_{};                                    // who goes first
+    struct Found {
+        std::string file;
+        std::filesystem::file_time_type time;
+        std::string message;
+    };
+    std::map<EntityId, Found> checked_;
     Clock::time_point looked_{};
 };
 
@@ -1145,17 +1189,65 @@ void check_use(const std::string& file, const Compiled& compiled, const Use& use
         }
 }
 
+// Everything about the scene is read before; the compiler answers on its own thread.
+struct Gathered {
+    std::mutex mutex;
+    std::map<std::string, std::vector<Use>> uses;
+    std::map<std::string, Compiled> done;
+    std::set<std::string> names;  // of every entity, to find those that params name
+};
+
+void gather_names(const World& world, Gathered& into) {
+    for (const EntityId id : world.entities()) {
+        into.names.insert(to_string(id));
+        if (auto path = world.path(id)) into.names.insert(*path);
+    }
+}
+
+// What is wrong with one file of the check and with what entities give it.
+void problems_of(const Gathered& gathered, const std::string& file, const Compiled& compiled, Json& errors) {
+    for (const Diagnostic& d : compiled.errors) errors.push(describe(d));
+    if (!compiled.errors.empty()) return;
+    const auto uses = gathered.uses.find(file);
+    if (uses == gathered.uses.end()) return;
+    for (const Use& use : uses->second) {
+        check_use(file, compiled, use, errors);
+        if (const Json::Object* declared = compiled.params.as_object())
+            for (const auto& [name, value] : *declared) {
+                if (!value.find("entity")) continue;
+                const Json* given = use.params.find(name);
+                const Json& named = given ? *given : *value.find("entity");
+                if (const std::string* at = named.as_string(); at && !gathered.names.contains(*at))
+                    errors.push(Json(Json::Object{{"file", file}, {"line", 0}, {"column", 0}, {"entity", use.entity},
+                                                  {"message", "params." + name + ": there is no entity at " + *at}}));
+            }
+    }
+}
+
+// Compiles the files of the uses, then calls `done`: on the compiler's thread, or at once if there are none.
+void compile_all(script::Toolchain& toolchain, const fs::path& project, const std::string& declarations, const std::shared_ptr<Gathered>& gathered,
+                 const std::function<void()>& done) {
+    const std::size_t count = gathered->uses.size();
+    if (count == 0) return done();
+    std::vector<std::string> paths;
+    for (const auto& [file, uses] : gathered->uses) paths.push_back(file);
+    for (const std::string& path : paths)
+        toolchain.compile(project, path, declarations, [gathered, path, count, done](Compiled c) {
+            bool all = false;
+            {
+                const std::lock_guard guard(gathered->mutex);
+                gathered->done[path] = std::move(c);
+                all = gathered->done.size() == count;
+            }
+            if (all) done();
+        });
+}
+
 Result<Reply> script_check(Call& call) {
     Engine::Impl& engine = call.engine;
     const World& world = engine.sim.world ? *engine.sim.world : engine.authored;
     const Json* only = call.args.find("file");
 
-    // Everything about the scene is read here; the compiler answers on its own thread.
-    struct Gathered {
-        std::mutex mutex;
-        std::map<std::string, std::vector<Use>> uses;
-        std::map<std::string, Compiled> done;
-    };
     auto gathered = std::make_shared<Gathered>();
     if (only) gathered->uses[*only->as_string()];
     for (const EntityId id : world.query(std::array{scene::ComponentType::script})) {
@@ -1163,20 +1255,15 @@ Result<Reply> script_check(Call& call) {
         if (component.file.empty() || (only && component.file != *only->as_string())) continue;
         gathered->uses[component.file].push_back({.entity = world.path(id).value_or(to_string(id)), .params = component.params});
     }
-    // Entities that params name, given or by default, are looked for once the defaults are known.
-    auto names = std::make_shared<std::set<std::string>>();
-    for (const EntityId id : world.entities()) {
-        names->insert(to_string(id));
-        if (auto path = world.path(id)) names->insert(*path);
-    }
+    gather_names(world, *gathered);
 
     std::vector<std::string> last_run;
     for (const auto& [file, what] : engine.scripts->went_wrong())
         if (!only || file == *only->as_string()) last_run.push_back(what);
 
     Reply reply;
-    reply.later = [gathered, names, last_run, system = engine.scripts, project = engine.options.project, declarations = types(engine)](std::function<void(Result<Reply>)> done) {
-        const auto finish = [gathered, names, last_run, done = std::move(done)] {
+    reply.later = [gathered, last_run, system = engine.scripts, project = engine.options.project, declarations = types(engine)](std::function<void(Result<Reply>)> done) {
+        compile_all(system->toolchain(), project, declarations, gathered, [gathered, last_run, done = std::move(done)] {
             Json errors = Json::make_array();
             Json warnings = Json::make_array();
             Json files = Json::make_array();
@@ -1185,41 +1272,14 @@ Result<Reply> script_check(Call& call) {
                 files.push(file);
                 for (const Diagnostic& d : compiled.warnings)
                     if (warned.insert(std::format("{}:{}:{}", d.file, d.line, d.column)).second) warnings.push(describe(d));
-                for (const Diagnostic& d : compiled.errors) errors.push(describe(d));
-                if (!compiled.errors.empty()) continue;
-                for (const Use& use : gathered->uses[file]) {
-                    check_use(file, compiled, use, errors);
-                    if (const Json::Object* declared = compiled.params.as_object())
-                        for (const auto& [name, value] : *declared) {
-                            if (!value.find("entity")) continue;
-                            const Json* given = use.params.find(name);
-                            const Json& named = given ? *given : *value.find("entity");
-                            if (const std::string* at = named.as_string(); at && !names->contains(*at))
-                                errors.push(Json(Json::Object{{"file", file}, {"line", 0}, {"column", 0}, {"entity", use.entity},
-                                                              {"message", "params." + name + ": there is no entity at " + *at}}));
-                        }
-                }
+                problems_of(*gathered, file, compiled, errors);
             }
             Reply answer;
             answer.result.set("ok", errors.as_array()->empty()).set("files", std::move(files)).set("errors", std::move(errors));
             for (const std::string& what : last_run) warnings.push(Json(Json::Object{{"message", "in the last run, " + what}}));
             answer.result.set("warnings", std::move(warnings));
             done(std::move(answer));
-        };
-        const std::size_t count = gathered->uses.size();
-        if (count == 0) return finish();
-        std::vector<std::string> paths;
-        for (const auto& [file, uses] : gathered->uses) paths.push_back(file);
-        for (const std::string& path : paths)
-            system->toolchain().compile(project, path, declarations, [gathered, path, count, finish](Compiled c) {
-                bool all = false;
-                {
-                    const std::lock_guard guard(gathered->mutex);
-                    gathered->done[path] = std::move(c);
-                    all = gathered->done.size() == count;
-                }
-                if (all) finish();
-            });
+        });
     };
     return reply;
 }
@@ -1272,6 +1332,74 @@ Result<void> Engine::ship_scripts(const Json& shipped) {
 }
 
 void script_events(Engine::Impl& engine, SimContext& context, std::span<const animation::Player::Fired> fired) { engine.scripts->events(context, fired); }
+
+std::vector<Json> script_warnings(Engine::Impl& engine) {
+    return engine.sim.world ? engine.scripts->warnings(*engine.sim.world) : std::vector<Json>{};
+}
+
+void check_changed_scripts(Engine::Impl& engine, Reply& reply) {
+    if (engine.scripts_changed.empty() || reply.later) return;
+    auto gathered = std::make_shared<Gathered>();
+    for (const EntityId id : std::exchange(engine.scripts_changed, {})) {
+        const auto* component = engine.authored.alive(id) ? engine.authored.get<scene::Script>(id) : nullptr;
+        if (component && !component->file.empty())
+            gathered->uses[component->file].push_back({.entity = engine.authored.path(id).value_or(to_string(id)), .params = component->params});
+    }
+    if (gathered->uses.empty()) return;
+    gather_names(engine.authored, *gathered);
+    // What the command answered stays; the warnings are added to it. It waits for the compiler, but not for long: the
+    // answer then says so, and script.status tells once the check is done.
+    struct Checked {
+        std::mutex mutex;
+        bool ready = false;
+    };
+    reply.later = [gathered, result = reply.result, &engine, declarations = types(engine)](std::function<void(Result<Reply>)> done) {
+        auto state = std::make_shared<Checked>();
+        compile_all(engine.scripts->toolchain(), engine.options.project, declarations, gathered, [state] {
+            const std::lock_guard guard(state->mutex);
+            state->ready = true;
+        });
+        engine.waiting.push_back([gathered, state, result, done = std::move(done), &engine, until = Clock::now() + std::chrono::seconds(2)](Clock::time_point now) mutable {
+            Reply answer;
+            answer.result = result;
+            {
+                const std::lock_guard guard(state->mutex);
+                if (!state->ready) {
+                    if (done && now >= until) {
+                        answer.warnings.push_back(Json(Json::Object{{"code", "script"}, {"message", "still checking the script after 2 s, see script.status"}}));
+                        std::exchange(done, nullptr)(std::move(answer));
+                    }
+                    return false;
+                }
+            }
+            for (const auto& [file, compiled] : gathered->done) {
+                Json errors = Json::make_array();
+                problems_of(*gathered, file, compiled, errors);
+                std::map<std::string, std::string> first;  // by entity, for script.status
+                for (const Json& error : *errors.as_array()) {
+                    const auto text = [&](std::string_view key) { const Json* v = error.find(key); return v && v->as_string() ? *v->as_string() : std::string(); };
+                    const Json* line = error.find("line");
+                    const double at = line ? line->as_number().value_or(0) : 0;
+                    std::string where = text("file");
+                    if (at > 0) where += std::format(":{}:{}", static_cast<int>(at), static_cast<int>(error.find("column")->as_number().value_or(0)));
+                    const std::string named = text("entity");
+                    for (const Use& use : gathered->uses[file]) {
+                        if (!named.empty() && use.entity != named) continue;
+                        first.try_emplace(use.entity, where + ": " + text("message"));
+                        if (answer.warnings.size() < 20)
+                            answer.warnings.push_back(Json(Json::Object{
+                                {"code", "script"}, {"entity", use.entity}, {"file", text("file")}, {"line", at},
+                                {"message", where + ": " + text("message") + ". The script of " + use.entity + " does not run as written until this is fixed: edit the file, or change Script"}}));
+                    }
+                }
+                for (const Use& use : gathered->uses[file])
+                    if (const auto id = engine.authored.resolve(use.entity)) engine.scripts->remember(*id, file, first[use.entity]);
+            }
+            if (done) std::exchange(done, nullptr)(std::move(answer));
+            return true;
+        });
+    };
+}
 
 Result<Json> save_scripts(Engine::Impl& engine) { return engine.scripts->save(); }
 
