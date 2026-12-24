@@ -1,5 +1,6 @@
 #include "aether/render/service.h"
 
+#include <algorithm>
 #include <chrono>
 #include <optional>
 
@@ -16,15 +17,21 @@ CaptureService::~CaptureService() {
 
 Result<void> CaptureService::submit(RenderRequest request, Done done) {
     auto result = std::make_shared<Result<RenderResult>>(fail(ErrorCode::internal, "not rendered"));
+    const auto asked_at = std::chrono::steady_clock::now();
     return submit(
-        [result, request = std::move(request)](Renderer& renderer, const std::atomic<bool>& stopping) mutable -> Result<void> {
+        [this, result, asked_at, request = std::move(request)](Renderer& renderer, const std::atomic<bool>& stopping) mutable -> Result<void> {
             request.checkpoint = [&stopping, asked = std::move(request.checkpoint)]() -> Result<void> {
                 if (stopping) return fail(ErrorCode::cancelled, "the engine is shutting down");
                 return asked ? asked() : Result<void>{};
             };
             if (auto go = request.checkpoint(); !go) return go;
+            const auto from = std::chrono::steady_clock::now();
+            const double setup = setup_s_;
             *result = renderer.render(request);
             if (!*result) return fail(result->error());
+            (*result)->setup_s = setup;
+            (*result)->queued_s = std::max(0.0, std::chrono::duration<double>(from - asked_at).count() - setup);
+            (*result)->drawing_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
             return {};
         },
         [result, done = std::move(done)](Result<void> ended, const std::string& gpu) {
@@ -89,7 +96,9 @@ void CaptureService::run() {
         Result<void> result;
         // Out of memory, essentially. The renderer may hold half of something then.
         try {
+            const auto begun = std::chrono::steady_clock::now();
             result = stopping_ ? fail(ErrorCode::cancelled, "the engine is shutting down") : prepare();
+            setup_s_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count();
             if (result) result = job.work(*renderer, stopping_);
         } catch (const std::exception& e) {
             renderer.reset();

@@ -193,6 +193,7 @@ struct Call {
     const std::atomic<bool>* cancel_flag = nullptr;
     Clock::time_point deadline{};
     bool script = false;  // from a script: acts on the running world, and is not journalled
+    double waited_assets_s = 0;  // before this call: the command was put off until assets were in
 
     // Fails once the request is cancelled or out of time.
     Result<void> checkpoint() const;

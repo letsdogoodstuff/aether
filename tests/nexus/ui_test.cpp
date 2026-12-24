@@ -220,6 +220,7 @@ export default script({
     if (!builtin_registry().find("capture")) return;
     const auto picture = [&](const std::string& more, bool expected) {
         const Json taken = game.ask("capture", R"({"world":"running","width":320,"height":180,"frames":1,"view":{"position":[0,1,4],"look_at":[0,1,0]})" + more + "}");
+        for (const char* part : {"result.seconds.assets", "result.seconds.queued", "result.seconds.setup", "result.seconds.drawing"}) CHECK_MESSAGE(at(taken, part).as_number().has_value(), part);
         CHECK(at(taken, "result.ui").as_bool() == expected);
         return contents(*at(taken, "result.images.0.path").as_string());
     };

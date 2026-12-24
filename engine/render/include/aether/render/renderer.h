@@ -130,6 +130,9 @@ struct RenderResult {
     std::vector<PassTime> passes;
     double gpu_ms = 0;  // one frame alone on the GPU, until its last pass ends, median
     std::uint32_t frames_measured = 0;
+    // Where a picture's time went, filled by CaptureService: behind other work, making the device and the renderer (its
+    // shaders are compiled then), and drawing, warm-up frames and all.
+    double queued_s = 0, setup_s = 0, drawing_s = 0;
     std::uint32_t draws = 0, instances = 0, instances_drawn = 0;
     std::uint64_t triangles_drawn = 0;
     std::uint32_t lights = 0, lights_dropped = 0;

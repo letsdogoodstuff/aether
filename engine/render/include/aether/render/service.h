@@ -43,6 +43,7 @@ public:
     DeviceLosses losses() const;
 
 private:
+    double setup_s_ = 0;  // of the job at hand; the service's thread only
     struct Job { Work work; End end; };
     void run();
 

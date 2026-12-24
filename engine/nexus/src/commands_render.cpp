@@ -347,7 +347,7 @@ Reply after_assets(Call& call, Result<Reply> (*handler)(Call&)) {
     Reply reply;
     reply.later = [&engine = call.engine, args = std::move(args), handler, until, connection = call.connection, session = call.session,
                    txn = call.txn ? call.txn->id : std::string(), cancel = call.cancel_flag, deadline = call.deadline](std::function<void(Result<Reply>)> done) {
-        engine.waiting.push_back([&engine, args, handler, until, connection, session, txn, cancel, deadline, done = std::move(done)](Clock::time_point tick) mutable {
+        engine.waiting.push_back([&engine, args, handler, until, now = Clock::now(), connection, session, txn, cancel, deadline, done = std::move(done)](Clock::time_point tick) mutable {
             const bool cancelled = cancel && cancel->load(std::memory_order_relaxed);
             Txn* open = nullptr;
             if (!txn.empty()) {
@@ -361,6 +361,7 @@ Reply after_assets(Call& call, Result<Reply> (*handler)(Call&)) {
             }
             if (!cancelled && tick < until && !engine.incomplete_assets(*world_of(engine, open, args)).empty()) return false;
             Call again{.engine = engine, .args = args, .connection = connection, .session = session, .txn = open, .cancel_flag = cancel, .deadline = deadline};
+            again.waited_assets_s = std::chrono::duration<double>(tick - now).count();
             Result<Reply> reply = fail(ErrorCode::internal, "no answer");
             try {
                 if (auto live = again.checkpoint(); !live) reply = fail(std::move(live.error()));
@@ -402,6 +403,7 @@ Json numbers_of(const render::Statistics& s) {
 
 // What the thread that renders needs to finish the answer.
 struct Capture {
+    double waited_assets_s = 0;
     std::filesystem::path directory;
     std::string name;
     std::size_t shown = 0;     // leading buffers that the client asked for; the rest are only checked
@@ -462,6 +464,7 @@ Result<Reply> finish(Capture& c, Result<render::RenderResult> rendered, const st
     out.set("drawn", Json(Json::Object{{"instances", r.instances_drawn}, {"of_instances", r.instances}, {"triangles", r.triangles_drawn}, {"draws", r.draws},
                                        {"lights", r.lights}, {"shadow_maps", r.shadow_views}}));
     out.set("total_ms", std::chrono::duration<double, std::milli>(Clock::now() - c.started).count());
+    out.set("seconds", Json(Json::Object{{"assets", c.waited_assets_s}, {"queued", r.queued_s}, {"setup", r.setup_s}, {"drawing", r.drawing_s}}));
 
     for (std::string& w : r.warnings) {
         constexpr std::string_view kIncomplete = "textures_incomplete: ";
@@ -525,6 +528,7 @@ Result<Reply> capture(Call& call) {
         }
     }
     job->settings = request.settings;
+    job->waited_assets_s = call.waited_assets_s;
     job->shown = request.buffers.size();
     // Always checked for values that are not finite.
     if (std::ranges::find(request.buffers, Buffer::hdr) == request.buffers.end()) request.buffers.push_back(Buffer::hdr);
