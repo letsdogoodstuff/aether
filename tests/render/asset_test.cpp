@@ -322,6 +322,40 @@ TEST_CASE("light that bounces has the colour of the texture that it bounced off,
     }
 }
 
+TEST_CASE("two models that use the same image are drawn for rays as two with images of their own") {
+    // The same picture to the eye; with "own" the second differs in an alpha that opaque surfaces do not read.
+    const auto picture = [](bool own) {
+        Project p;
+        for (int m = 0; m < 2; ++m) {
+            Gltf g;
+            const std::uint8_t alpha = own && m == 1 ? 254 : 255;
+            const auto t = texture(g, quarters({{{230, 120, 40, alpha}, {230, 120, 40, 255}, {40, 120, 230, 255}, {40, 120, 230, 255}}}));
+            g.add("materials", json(std::format(R"({{"pbrMetallicRoughness":{{"metallicFactor":0,"baseColorTexture":{{"index":{}}}}}}})", t)));
+            mesh(g, "tile", square(g, -1, 1, 0));
+            p.file(std::format("tile{}.glb", m), g.glb());
+            p.s.add({{"MeshRenderer", std::format(R"({{"mesh":"tile{}.glb#mesh/tile"}})", m)}, {"Transform", std::format(R"({{"position":[{},0,0]}})", m == 0 ? -1.05 : 1.05)}});
+        }
+        p.s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,-1.6,0.5],"scale":[8,1,3]})"}, {"Material", R"({"base_color":[0.8,0.8,0.8],"roughness":1})"}});
+        p.s.add({{"DirectionalLight", R"({"lux":50000})"}, {"Transform", R"({"rotation":{"deg":[-45,0,0]}})"}});
+        const auto scene = p.s.extract();
+        REQUIRE(scene->issues.empty());
+        return draw(scene, look({0, 0, 6}, {0, -0.3f, 0}, 40), {Buffer::albedo, Buffer::direct, Buffer::indirect}, [](auto& q) {
+                   q.settings.mode = render::Mode::radiance;
+                   q.frames_before = 64;
+                   q.frames = 64;
+               }).images;
+    };
+    const auto shared = picture(false), own = picture(true);
+    REQUIRE(shared.size() == own.size());
+    CHECK(render::statistics(shared[2]).channels[0].mean > 0.01);
+    for (std::size_t image = 0; image < shared.size(); ++image)
+        for (std::size_t c = 0; c < 3; ++c) {
+            CAPTURE(image);
+            CAPTURE(c);
+            CHECK(render::statistics(shared[image]).channels[c].mean == doctest::Approx(render::statistics(own[image]).channels[c].mean).epsilon(0.01));
+        }
+}
+
 TEST_CASE("textures repeat, mirror and end separately across and down, for the camera and for rays") {
     constexpr int kRepeat = 10497, kMirror = 33648, kClamp = 33071;
     struct Case { int u, v; bool right, bottom; };  // which quarter shows at (1.25, 1.25)
