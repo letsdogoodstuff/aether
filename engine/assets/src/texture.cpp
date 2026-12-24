@@ -23,6 +23,7 @@
 #include <memory>
 
 #include "hash.h"
+#include "store.h"
 
 namespace aether::assets {
 namespace {
@@ -169,6 +170,11 @@ Result<Mip> decode_image(std::string_view bytes, const ImportLimits& limits, boo
     Mip mip{(*size)[0], (*size)[1], {}};
     mip.bytes.assign(pixels.get(), pixels.get() + std::size_t{mip.width} * mip.height * 4);
     return mip;
+}
+
+bool reduced_precision(std::string_view bytes) {
+    return bytes.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
+           stbi_is_16_bit_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size())) != 0;
 }
 
 float alpha_coverage(const Mip& mip, float cutoff) {

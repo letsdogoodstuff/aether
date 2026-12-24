@@ -12,8 +12,10 @@
 #include <format>
 #include <map>
 #include <numbers>
+#include <set>
 #include <span>
 #include <tuple>
+#include <atomic>
 
 #include "aether/assets/import.h"
 #include "aether/assets/mesh.h"
@@ -22,7 +24,9 @@
 #include "aether/scene/schema.h"
 #include "bake.h"
 #include "budget.h"
+#include "hash.h"
 #include "source.h"
+#include "store.h"
 
 namespace aether::assets {
 namespace {
@@ -132,12 +136,20 @@ Warning preview_warning() {
     return {"texture_preview", "textures are shown reduced until the full ones are ready", ""};
 }
 
+// What a texture is made from and how: equal keys make equal textures, for equal compression.
+std::string texture_key(const std::string& digest, const TextureData& how, bool weighted, const ImportSettings& settings) {
+    return digest_of(std::format("{} {} {} {} {} {} {} {} {} {} {}", kImporterVersion, digest, static_cast<int>(how.usage),
+                                 how.srgb, static_cast<int>(how.wrap_u), static_cast<int>(how.wrap_v), how.nearest,
+                                 how.alpha_cutoff, weighted, settings.max_texture_size, static_cast<int>(settings.compression)));
+}
+
 struct Importer {
     const SourceBundle& bundle;
     const ImportSettings& settings;
     const ImportLimits& limits;
     JobSystem* jobs;
     const KeepUncompressed& keep_uncompressed;
+    TextureStore* textures_elsewhere;  // may be null
     fg::Asset asset{};
     Model model{};
     Decoded owned{};
@@ -550,89 +562,102 @@ struct Importer {
     }
 
     Result<void> textures() {
-        std::map<std::size_t, Mip> images;
-        std::map<std::size_t, std::array<std::uint32_t, 2>> sizes;
-        std::size_t total = 0;
-        for (const TextureRequest& r : requests) {
+        TextureStore alone;
+        TextureStore& shared = textures_elsewhere ? *textures_elsewhere : alone;
+        std::map<std::size_t, std::string> digests;  // of each image's bytes
+        std::set<std::string> counted;
+        struct Slot {
+            Bytes bytes;
+            std::array<std::uint32_t, 2> size{};
+            std::string key;
+            Errors errors;
+            bool reduced = false;
+        };
+        std::vector<Slot> slots(requests.size());
+        std::size_t total = 0, unknown = 0;
+        for (std::size_t i = 0; i < requests.size(); ++i) {
+            const TextureRequest& r = requests[i];
+            Slot& s = slots[i];
             auto bytes = image_bytes(r.image);
             if (!bytes) return std::unexpected(std::move(bytes.error()));
+            s.bytes = *bytes;
             const std::string_view text(reinterpret_cast<const char*>(bytes->data()), bytes->size());
             auto size = image_size(text, limits);
             if (!size) {
                 size.error().front().path = index_path("images", r.image);
                 return std::unexpected(std::move(size.error()));
             }
-            // Every variant holds its own copy of the pixels.
-            total += std::size_t{(*size)[0]} * (*size)[1] * 4;
+            s.size = *size;
+            s.reduced = reduced_precision(text);
+            const std::size_t rgba8 = std::size_t{s.size[0]} * s.size[1] * 4;
+            total += rgba8;
             if (total > limits.max_texture_bytes) {
                 return fail(ErrorCode::limit_exceeded, "decoded textures exceed the limit", index_path("images", r.image));
             }
-            images.try_emplace(r.image);
-            sizes[r.image] = *size;
+            std::string& digest = digests[r.image];
+            if (digest.empty()) digest = digest_of(text);
+            s.key = texture_key(digest, {.usage = r.usage, .srgb = r.srgb, .wrap_u = r.wrap_u, .wrap_v = r.wrap_v,
+                                         .nearest = r.nearest, .alpha_cutoff = r.cutoff}, r.weighted, settings);
+            // What is there already costs nothing: only new textures are held for the encoder.
+            if (counted.insert(s.key).second && !shared.known(s.key)) unknown += rgba8;
         }
-        struct Slot {
-            std::size_t image;
-            Mip* mip;
-            Bytes bytes;
-            std::array<std::uint32_t, 2> size{};
-            Errors errors;
-            bool reduced = false;
-            bool previewed = false;
-        };
-        const bool preview = keep_uncompressed && settings.compression != TextureCompression::none &&
-                             !keep_uncompressed(total + total / 3);
-        std::vector<Slot> slots;
-        for (auto& [index, mip] : images) slots.push_back({index, &mip, *image_bytes(index), sizes.at(index), {}});
-        auto decode = for_each(slots.size(), [&](std::size_t i) {
-            Slot& s = slots[i];
-            // The decoder's own buffers and the pixels, twice over while they are copied.
-            const std::size_t texels = std::size_t{s.size[0]} * s.size[1];
-            const DecodeBudget::Hold hold(texels * 10, limits.max_decoding_bytes);
-            const std::string_view text(reinterpret_cast<const char*>(s.bytes.data()), s.bytes.size());
-            auto mip = decode_image(text, limits, &s.reduced);
-            if (!mip) {
-                s.errors = std::move(mip.error());
-                return;
-            }
-            if (preview) s.previewed = shrink_to_preview(*mip, settings);
-            *s.mip = std::move(*mip);
-        });
-        if (!decode) return decode;
-        for (Slot& s : slots) {
-            if (!s.errors.empty()) {
-                s.errors.front().path = index_path("images", s.image);
-                return fail(std::move(s.errors));
-            }
-            if (s.reduced) warn("reduced_precision", "16-bit image was reduced to 8 bits", index_path("images", s.image));
-        }
-        if (std::ranges::any_of(slots, &Slot::previewed)) model.warnings.push_back(preview_warning());
-        // Pixels that several variants use are copied for all but the last of them, which takes them.
-        std::map<std::size_t, std::size_t> uses;
-        for (const TextureRequest& r : requests) ++uses[r.image];
-        std::vector<Mip> tops;
-        for (const TextureRequest& r : requests) {
-            tops.push_back(--uses.at(r.image) == 0 ? std::move(images.at(r.image)) : images.at(r.image));
-        }
+        const bool preview = unknown != 0 && keep_uncompressed && settings.compression != TextureCompression::none &&
+                             !keep_uncompressed(unknown + unknown / 3);
         std::vector<TextureStatistics> statistics(requests.size());
         model.textures.resize(requests.size());
+        std::atomic<bool> previewed = false;
         auto built = for_each(requests.size(), [&](std::size_t i) {
             const TextureRequest& r = requests[i];
-            TextureData& t = model.textures[i];
+            Slot& s = slots[i];
+            const auto make = [&]() -> Result<StoredTexture> {
+                // The decoder's own buffers and the pixels, the float level and the mips.
+                const std::size_t texels = std::size_t{s.size[0]} * s.size[1];
+                const DecodeBudget::Hold hold(texels * 10, limits.max_decoding_bytes);
+                const std::string_view text(reinterpret_cast<const char*>(s.bytes.data()), s.bytes.size());
+                auto mip = decode_image(text, limits);
+                if (!mip) return std::unexpected(std::move(mip.error()));
+                if (preview && shrink_to_preview(*mip, settings)) previewed = true;
+                StoredTexture out;
+                TextureData& t = out.texture;
+                t.usage = r.usage;
+                t.srgb = r.srgb;
+                t.wrap_u = r.wrap_u;
+                t.wrap_v = r.wrap_v;
+                t.nearest = r.nearest;
+                t.alpha_cutoff = r.cutoff;
+                t.mips.push_back(std::move(*mip));
+                build_mips(t, r.weighted, settings.max_texture_size);
+                out.statistics = texture_statistics(t);
+                return out;
+            };
+            // Reduced pictures are shared too, under a key of their own, so that a large load holds one of each: a copy
+            // for every waiting model was most of its memory. A small image is the same either way.
+            const bool reduced_here = preview && std::max(s.size[0], s.size[1]) > std::min(kPreviewTextureSize, settings.max_texture_size);
+            Result<StoredTexture> texture = [&]() -> Result<StoredTexture> {
+                if (!reduced_here) return shared.get(s.key, make);
+                if (auto found = shared.find(s.key)) return std::move(*found);
+                previewed = true;  // whoever made it: this model needs the full one
+                return shared.get_reduced(s.key, make);
+            }();
+            if (!texture) {
+                s.errors = std::move(texture.error());
+                return;
+            }
             const fg::Image& image = asset.images[r.image];
-            t.name = image.name.empty() ? std::format("image{}", r.image) : std::string(image.name);
-            t.usage = r.usage;
-            t.srgb = r.srgb;
-            t.wrap_u = r.wrap_u;
-            t.wrap_v = r.wrap_v;
-            t.nearest = r.nearest;
-            t.alpha_cutoff = r.cutoff;
-            // The float level and the mips.
-            const DecodeBudget::Hold hold(std::size_t{tops[i].width} * tops[i].height * 8, limits.max_decoding_bytes);
-            t.mips.push_back(std::move(tops[i]));
-            build_mips(t, r.weighted, settings.max_texture_size);
-            statistics[i] = texture_statistics(t);
+            texture->texture.name = image.name.empty() ? std::format("image{}", r.image) : std::string(image.name);
+            model.textures[i] = std::move(texture->texture);
+            statistics[i] = texture->statistics;
         });
         if (!built) return built;
+        for (std::size_t i = 0; i < slots.size(); ++i) {
+            const std::string path = index_path("images", requests[i].image);
+            if (!slots[i].errors.empty()) {
+                slots[i].errors.front().path = path;
+                return fail(std::move(slots[i].errors));
+            }
+            if (slots[i].reduced) warn("reduced_precision", "16-bit image was reduced to 8 bits", path);
+        }
+        if (previewed) model.warnings.push_back(preview_warning());
         return for_each(model.materials.size(), [&](std::size_t i) {
             bake_hit_material(model.materials[i], model.textures, statistics);
         });
@@ -1082,33 +1107,54 @@ struct Importer {
 };
 
 Result<Model> import_image(const SourceBundle& bundle, const ImportSettings& settings, const ImportLimits& limits,
-                           const KeepUncompressed& keep_uncompressed) {
-    bool reduced = false;
-    auto mip = decode_image(bundle.bytes, limits, &reduced);
-    if (!mip) return std::unexpected(std::move(mip.error()));
-    Model model;
+                           const KeepUncompressed& keep_uncompressed, TextureStore* store) {
+    TextureStore alone;
+    TextureStore& shared = store ? *store : alone;
+    const std::string_view text(bundle.bytes.data(), bundle.bytes.size());
+    auto size = image_size(text, limits);
+    if (!size) return std::unexpected(std::move(size.error()));
     // A lone image has no material to say how it is used: colour unless its name says otherwise.
     const std::string stem = std::filesystem::path(bundle.path).stem().string();
-    TextureData t;
-    t.name = stem;
-    if (stem.ends_with("_normal") || stem.ends_with("_n")) t.usage = TextureUsage::normal;
-    else if (stem.ends_with("_data") || stem.ends_with("_orm")) t.usage = TextureUsage::data;
-    t.srgb = t.usage == TextureUsage::color;
-    const std::size_t full = mip->bytes.size();
-    const bool previewed = keep_uncompressed && settings.compression != TextureCompression::none &&
-                           !keep_uncompressed(full + full / 3) && shrink_to_preview(*mip, settings);
-    t.mips.push_back(std::move(*mip));
-    build_mips(t, false, settings.max_texture_size);
-    model.textures.push_back(std::move(t));
+    TextureData how;
+    if (stem.ends_with("_normal") || stem.ends_with("_n")) how.usage = TextureUsage::normal;
+    else if (stem.ends_with("_data") || stem.ends_with("_orm")) how.usage = TextureUsage::data;
+    how.srgb = how.usage == TextureUsage::color;
+    const std::string key = texture_key(digest_of(text), how, false, settings);
+    const std::size_t full = std::size_t{(*size)[0]} * (*size)[1] * 4;
+    const bool preview = !shared.known(key) && keep_uncompressed && settings.compression != TextureCompression::none &&
+                         !keep_uncompressed(full + full / 3);
+    bool previewed = false;
+    const auto make = [&]() -> Result<StoredTexture> {
+        auto mip = decode_image(text, limits);
+        if (!mip) return std::unexpected(std::move(mip.error()));
+        previewed = preview && shrink_to_preview(*mip, settings);
+        StoredTexture out;
+        out.texture = how;
+        out.texture.mips.push_back(std::move(*mip));
+        build_mips(out.texture, false, settings.max_texture_size);
+        out.statistics = texture_statistics(out.texture);
+        return out;
+    };
+    const bool reduced_here = preview && std::max((*size)[0], (*size)[1]) > std::min(kPreviewTextureSize, settings.max_texture_size);
+    Result<StoredTexture> texture = [&]() -> Result<StoredTexture> {
+        if (!reduced_here) return shared.get(key, make);
+        if (auto found = shared.find(key)) return std::move(*found);
+        previewed = true;  // whoever made it
+        return shared.get_reduced(key, make);
+    }();
+    if (!texture) return std::unexpected(std::move(texture.error()));
+    texture->texture.name = stem;
+    Model model;
+    model.textures.push_back(std::move(texture->texture));
     if (previewed) model.warnings.push_back(preview_warning());
-    if (reduced) model.warnings.push_back({"reduced_precision", "16-bit image was reduced to 8 bits", ""});
+    if (reduced_precision(text)) model.warnings.push_back({"reduced_precision", "16-bit image was reduced to 8 bits", ""});
     return model;
 }
 
 }  // namespace
 
 Result<Model> import_source(const SourceBundle& bundle, const ImportSettings& settings, const ImportLimits& limits,
-                            JobSystem* jobs, const KeepUncompressed& keep_uncompressed) {
+                            JobSystem* jobs, const KeepUncompressed& keep_uncompressed, TextureStore* store) {
     static const bool meshopt_allocator = [] {
         meshopt_setAllocator(platform::aether_large_malloc, platform::aether_large_free);
         return true;
@@ -1116,10 +1162,10 @@ Result<Model> import_source(const SourceBundle& bundle, const ImportSettings& se
     (void)meshopt_allocator;
     if (auto valid = validate(settings); !valid) return std::unexpected(std::move(valid.error()));
     try {
-        if (bundle.kind == SourceKind::image) return import_image(bundle, settings, limits, keep_uncompressed);
+        if (bundle.kind == SourceKind::image) return import_image(bundle, settings, limits, keep_uncompressed, store);
         auto document = gltf_document(bundle.bytes, limits);
         if (!document) return std::unexpected(std::move(document.error()));
-        Importer importer{bundle, settings, limits, jobs, keep_uncompressed};
+        Importer importer{bundle, settings, limits, jobs, keep_uncompressed, store};
         if (auto r = importer.run(*document); !r) return std::unexpected(std::move(r.error()));
         return std::move(importer.model);
     } catch (const std::exception& e) {

@@ -43,12 +43,14 @@ std::string cache_key(const SourceBundle& bundle, const ImportSettings& settings
 // Asked before textures are decoded, with the bytes their RGBA8 mip chains will take. False gives a preview:
 // each image is reduced to kPreviewTextureSize as soon as it is decoded, so that the full ones are never held,
 // and the model carries a "texture_preview" warning. The caller imports again for the full textures.
+class TextureStore;  // textures shared between imports (the database's)
+
 inline constexpr std::uint32_t kPreviewTextureSize = 512;
 using KeepUncompressed = std::function<bool(std::size_t bytes)>;
 
 // Parses, converts and processes. `jobs`, if given, runs meshes and textures in parallel.
 Result<Model> import_source(const SourceBundle& bundle, const ImportSettings& settings = {},
                             const ImportLimits& limits = {}, JobSystem* jobs = nullptr,
-                            const KeepUncompressed& keep_uncompressed = {});
+                            const KeepUncompressed& keep_uncompressed = {}, TextureStore* store = nullptr);
 
 }  // namespace aether::assets

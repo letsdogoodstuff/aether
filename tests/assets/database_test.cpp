@@ -591,3 +591,73 @@ TEST_CASE("a settings file that is newer, strange, broken or elsewhere is kept a
     CHECK_FALSE(f.db->request_import("a.glb", settings).has_value());
     CHECK(text_of(outside.path / "theirs") == R"({"scale":2})");  // nor written
 }
+
+namespace {
+
+// A grid textured by "tex/shared.png" beside the model; `cells` makes models that differ.
+std::string borrowing(int cells) {
+    Gltf g;
+    g.add("images", json(R"({"uri":"tex/shared.png"})"));
+    g.add("textures", json(R"({"source":0})"));
+    g.add("materials", json(R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}})"));
+    test::add_grid(g, test::grid(cells), 0);
+    return g.glb();
+}
+
+std::string checks(std::uint8_t tone) {
+    std::vector<std::uint8_t> texels(64 * 64 * 4, 255);
+    for (std::size_t i = 0; i < texels.size(); i += 4) texels[i] = (i / 4 % 2) != 0 ? tone : 0;
+    return test::png(64, 64, texels);
+}
+
+std::size_t files_ending(const std::filesystem::path& dir, std::string_view extension) {
+    std::size_t n = 0;
+    for (const auto& e : std::filesystem::directory_iterator(dir)) n += e.path().extension() == extension;
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("one image used by several models is held, encoded and cached once, and a change reaches all of them") {
+    Fixture f;
+    f.dir.write("m/tex/shared.png", checks(200));
+    f.dir.write("m/a.glb", borrowing(4));
+    f.dir.write("m/b.glb", borrowing(5));
+    const AssetHandle a = ok(f.db->request_import("m/a.glb"));
+    const AssetHandle b = ok(f.db->request_import("m/b.glb"));
+    const auto settle = [&] {
+        do {
+            f.db->wait_idle();
+            f.db->apply_completed();
+        } while (f.db->pending() != 0 || f.db->encoding() != 0);
+    };
+    settle();
+    const auto levels = [&](AssetHandle h) { return f.db->model(h)->textures.at(0).mips.share(); };
+    CHECK(f.db->model(a)->textures[0].format == TextureFormat::bc7);
+    CHECK(levels(a) == levels(b));
+    CHECK(files_ending(f.dir.path / ".cache", ".aetex") == 1);
+    CHECK(files_ending(f.dir.path / ".cache", ".aecook") == 2);
+
+    // A third model of the same image needs no encode: it is final when it first appears.
+    f.dir.write("m/c.glb", borrowing(6));
+    const AssetHandle c = ok(f.db->import_now("m/c.glb"));
+    CHECK_FALSE(f.db->info(c)->encoding);
+    CHECK(levels(c) == levels(a));
+
+    // A restart reads three cooked models and one texture.
+    f.reopen();
+    const AssetHandle a2 = ok(f.db->import_now("m/a.glb"));
+    const AssetHandle b2 = ok(f.db->import_now("m/b.glb"));
+    CHECK(f.db->model(a2)->textures[0].format == TextureFormat::bc7);
+    CHECK(levels(a2) == levels(b2));
+
+    std::weak_ptr<const MipChain::Levels> old = levels(a2);
+    const std::string before = f.db->model(a2)->textures[0].content_hash;
+    f.dir.write("m/tex/shared.png", checks(90));
+    CHECK(f.db->poll_files().empty());
+    CHECK(f.db->poll_files().size() == 2);
+    settle();
+    CHECK(f.db->model(a2)->textures[0].content_hash != before);
+    CHECK(levels(a2) == levels(b2));
+    CHECK(old.expired());  // the last user let it go
+}

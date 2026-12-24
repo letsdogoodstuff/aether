@@ -42,17 +42,17 @@ struct TextureResource {
     std::uint64_t bytes = 0;
     std::vector<std::string> problems;
     float mean_luminance = 1;
+    // One for all the models that use it, so ray tracing knows it once.
+    std::uint64_t rt_id = 0;
+    assets::MipChain levels;  // what is still to be copied
+    bool uploaded = false;
 };
 
 rhi::AddressMode address_of(assets::Wrap wrap) {
     return wrap == assets::Wrap::clamp ? rhi::AddressMode::clamp : wrap == assets::Wrap::mirror ? rhi::AddressMode::mirror : rhi::AddressMode::repeat;
 }
 
-std::uint64_t texture_rt_id(std::uint64_t key, std::size_t index) {
-    return kRtIdBase | key << 24 | 0x800000u | static_cast<std::uint64_t>(index + 1);
-}
-
-// One version of one model on the GPU. Resources may be shared with the version before.
+// One version of one model on the GPU. Meshes may be shared with the version before, textures with any model.
 struct Version {
     std::shared_ptr<const assets::Model> source;
     std::vector<std::shared_ptr<MeshResource>> meshes;
@@ -61,7 +61,8 @@ struct Version {
     std::vector<radiance::RtMaterial> rt_materials;
     Model view;
     std::vector<std::string> problems;  // of its materials
-    std::uint64_t new_bytes = 0;  // what it does not share with the version before
+    std::uint64_t new_bytes = 0;  // of its meshes and materials, what the version before does not have
+    std::uint64_t texture_bytes = 0;  // of view.bytes: textures, which are counted once however many use them
     // The texel bytes that the steps point into, where `source` does not hold them.
     std::shared_ptr<const std::vector<assets::TextureData>> texels;
 };
@@ -72,7 +73,8 @@ struct Step {
     std::uint64_t offset = 0;
     std::shared_ptr<const std::vector<std::byte>> owned;  // made for this upload
     std::span<const std::byte> bytes;
-    std::shared_ptr<TextureResource> texture;
+    std::weak_ptr<TextureResource> texture;  // nobody has to wait for a texture that no model holds any more
+    bool to_texture = false;
     std::uint32_t mip = 0;
     const assets::Mip* level = nullptr;  // the source of `bytes`
     bool decode = false;  // BC blocks to RGBA8 as they go
@@ -100,7 +102,10 @@ std::uint64_t mip_bytes(const assets::TextureData& t, std::size_t level, bool de
 
 std::uint64_t pending_of(const std::deque<Step>& steps) {
     std::uint64_t total = 0;
-    for (const Step& s : steps) total += s.texture && s.decode ? s.bytes.size() * 4 : s.bytes.size();
+    for (const Step& s : steps) {
+        if (s.to_texture && s.texture.expired()) continue;
+        total += s.to_texture && s.decode ? s.bytes.size() * 4 : s.bytes.size();
+    }
     return total;
 }
 
@@ -218,6 +223,10 @@ struct AssetGpu::Impl {
     std::deque<Step> stand_in_steps;
     std::uint64_t frame = 0;
     std::uint64_t next_rt_version = 1;
+    // Textures on the GPU by content, held by the models that use them; and what is still to be copied into them.
+    std::map<std::pair<std::string, assets::TextureFormat>, std::weak_ptr<TextureResource>> shared;
+    std::deque<Step> texture_steps;
+    std::uint64_t next_texture = 1;
     // Texture assets named by the last update: model and index.
     std::map<AssetHandle, std::pair<AssetHandle, std::uint32_t>> named;
     Stats stats;
@@ -315,7 +324,14 @@ struct AssetGpu::Impl {
         return out;
     }
 
-    Result<std::shared_ptr<TextureResource>> make_texture(const assets::TextureData& t, std::deque<Step>& steps) {
+    std::shared_ptr<TextureResource> find_texture(const assets::TextureData& t) const {
+        const auto it = shared.find({t.content_hash, t.format});
+        return it == shared.end() ? nullptr : it->second.lock();
+    }
+
+    // The one there is of this content, or a new one with its copies queued.
+    Result<std::shared_ptr<TextureResource>> make_texture(const assets::TextureData& t) {
+        if (auto there = find_texture(t)) return there;
         auto out = std::make_shared<TextureResource>();
         const bool decode = t.format != assets::TextureFormat::rgba8 && !bc;
         const rhi::Format format = format_of(t, decode);
@@ -330,10 +346,15 @@ struct AssetGpu::Impl {
         out->view = {.handle = texture.get(), .descriptor = descriptor, .sampler = sample, .format = format,
                      .width = t.mips[0].width, .height = t.mips[0].height, .mips = static_cast<std::uint32_t>(t.mips.size()), .address = {address_of(t.wrap_u), address_of(t.wrap_v)}};
         out->texture = std::move(texture);
+        out->rt_id = kRtIdBase | next_texture++ << 24 | 0x800000u;
+        out->levels = t.mips;
         if (decode) ++stats.decoded_textures;
-        for (std::uint32_t mip = 0; mip < t.mips.size(); ++mip) {
-            steps.push_back({.bytes = std::as_bytes(std::span(t.mips[mip].bytes)), .texture = out, .mip = mip, .level = &t.mips[mip], .decode = decode});
+        const assets::MipChain& levels = out->levels;
+        for (std::uint32_t mip = 0; mip < levels.size(); ++mip) {
+            texture_steps.push_back({.bytes = std::as_bytes(std::span(levels[mip].bytes)), .texture = out, .to_texture = true,
+                                     .mip = mip, .level = &levels[mip], .decode = decode});
         }
+        shared[{t.content_hash, t.format}] = out;
         return out;
     }
 
@@ -367,7 +388,7 @@ struct AssetGpu::Impl {
                 g.flags |= flag;
                 if (ref.uv_set != 0) v.problems.push_back("material '" + m.name + "' uses a second UV set, which is not uploaded");
                 if (uv_rows(ref) != g.uv_transform) v.problems.push_back("material '" + m.name + "' transforms its textures differently; the base colour's is used");
-                return texture_rt_id(key, static_cast<std::size_t>(ref.texture));
+                return v.textures[static_cast<std::size_t>(ref.texture)]->rt_id;
             };
             radiance::RtMaterial rt{.id = kRtIdBase | key << 24 | (i + 1), .base_color = m.base_color, .opacity = m.opacity, .emissive = nits,
                                     .roughness = m.roughness, .metallic = m.metallic, .alpha_cutoff = cutoff};
@@ -400,25 +421,20 @@ struct AssetGpu::Impl {
         }
         return nullptr;
     }
-    static std::shared_ptr<TextureResource> kept_texture(const Version* old, const assets::TextureData& t) {
-        if (!old) return nullptr;
-        for (const auto& r : old->textures) {
-            if (r->content_hash == t.content_hash && r->format == t.format) return r;
-        }
-        return nullptr;
-    }
-
     std::uint64_t bytes_needed(const assets::Model& model, const Version* old) const {
         std::uint64_t total = 0;
         if (config.geometry) {
             total = (model.materials.size() + 1) * sizeof(GpuMaterial);
             for (const assets::MeshData& m : model.meshes) total += kept_mesh(old, m) ? 0 : mesh_bytes(m);
         }
-        for (const assets::TextureData& t : model.textures) total += kept_texture(old, t) ? 0 : texture_bytes(t);
+        std::set<std::pair<std::string_view, assets::TextureFormat>> counted;
+        for (const assets::TextureData& t : model.textures) {
+            if (counted.emplace(t.content_hash, t.format).second && !find_texture(t)) total += texture_bytes(t);
+        }
         return total;
     }
 
-    // `texels`: the textures with their bytes; null if `source` holds them or `old` has them all.
+    // `texels`: the textures with their bytes; null if `source` holds them or they are all on the GPU already.
     Result<std::unique_ptr<Version>> make_version(std::shared_ptr<const assets::Model> source, std::uint64_t key,
                                                   const Version* old, std::deque<Step>& steps,
                                                   std::shared_ptr<const std::vector<assets::TextureData>> texels = {}) {
@@ -427,15 +443,11 @@ struct AssetGpu::Impl {
         v->texels = std::move(texels);
         for (std::size_t i = 0; i < source->textures.size(); ++i) {
             const assets::TextureData& t = v->texels ? (*v->texels)[i] : source->textures[i];
-            auto resource = kept_texture(old, t);
-            if (!resource) {
-                AETHER_GPU_TRY(made, make_texture(t, steps));
-                v->new_bytes += made->bytes;
-                resource = std::move(made);
-            }
+            AETHER_GPU_TRY(resource, make_texture(t));
             v->view.bytes += resource->bytes;
+            v->texture_bytes += resource->bytes;
             v->view.textures.push_back(resource->view);
-            v->view.textures.back().rt_id = texture_rt_id(key, i);
+            v->view.textures.back().rt_id = resource->rt_id;
             v->view.textures.back().rt_version = std::uint64_t{resource->view.handle.generation} << 32 | resource->view.handle.index;
             v->textures.push_back(std::move(resource));
         }
@@ -474,16 +486,21 @@ struct AssetGpu::Impl {
     void upload(std::deque<Step>& steps, rhi::CommandList& commands, std::uint64_t allowance, bool& wrote_buffers) {
         while (!steps.empty()) {
             Step& step = steps.front();
-            if (step.texture) {
+            if (step.to_texture) {
+                const auto resource = step.texture.lock();
+                if (!resource) {
+                    steps.pop_front();
+                    continue;
+                }
                 const std::uint64_t size = step.decode ? step.bytes.size() * 4 : step.bytes.size();
                 if (stats.uploaded_bytes != 0 && stats.uploaded_bytes + size > allowance) return;
-                const rhi::TextureHandle texture = step.texture->view.handle;
+                const rhi::TextureHandle texture = resource->view.handle;
                 commands.barrier(texture, Use::none, Use::copy_write, step.mip, 1);
                 if (step.decode) {
                     const assets::Mip& mip = *step.level;
                     std::vector<std::byte> decoded(std::size_t{mip.width} * mip.height * 4);
                     assets::TextureData one;
-                    one.format = step.texture->format;
+                    one.format = resource->format;
                     one.mips = {mip};
                     for (std::uint32_t y = 0; y < mip.height; ++y) {
                         for (std::uint32_t x = 0; x < mip.width; ++x) {
@@ -497,6 +514,10 @@ struct AssetGpu::Impl {
                 }
                 commands.barrier(texture, Use::copy_write, kTextureUses, step.mip, 1);
                 stats.uploaded_bytes += size;
+                if (step.mip + 1 == resource->view.mips) {
+                    resource->uploaded = true;
+                    resource->levels.clear();
+                }
             } else {
                 const std::uint64_t room = allowance > stats.uploaded_bytes ? allowance - stats.uploaded_bytes : 0;
                 const std::size_t size = static_cast<std::size_t>(std::min<std::uint64_t>(step.bytes.size(), room & ~std::uint64_t{3}));
@@ -514,23 +535,26 @@ struct AssetGpu::Impl {
         }
     }
 
-    std::uint64_t held_bytes() const {
-        std::uint64_t total = stand_in ? stand_in->view.bytes : 0;
+    // Meshes and materials per model, each texture once. `only_wanted`: of what this frame asks for.
+    std::uint64_t held_bytes(bool only_wanted = false) const {
+        std::uint64_t total = 0;
+        std::set<const TextureResource*> seen;
+        const auto textures = [&](const Version& v) {
+            for (const auto& t : v.textures) total += seen.insert(t.get()).second ? t->bytes : 0;
+        };
+        if (stand_in) total += stand_in->view.bytes - stand_in->texture_bytes, textures(*stand_in);
         for (const auto& [handle, entry] : entries) {
-            if (entry.resident) total += entry.resident->view.bytes;
-            if (entry.loading) total += entry.loading->new_bytes;
+            if (only_wanted && entry.wanted_at != frame) continue;
+            if (entry.resident) total += entry.resident->view.bytes - entry.resident->texture_bytes, textures(*entry.resident);
+            if (entry.loading) total += entry.loading->new_bytes, textures(*entry.loading);
         }
         return total;
     }
 
     // Drops resident models nobody wants this frame, oldest first, until `extra` more bytes fit.
     bool make_room(std::uint64_t extra) {
-        std::uint64_t unwanted = 0;
-        for (const auto& [handle, entry] : entries) {
-            if (entry.wanted_at == frame) continue;
-            unwanted += (entry.resident ? entry.resident->view.bytes : 0) + (entry.loading ? entry.loading->new_bytes : 0);
-        }
-        if (held_bytes() - unwanted + extra > config.max_bytes) return false;  // evicting would not help
+        if (held_bytes() + extra <= config.max_bytes) return true;
+        if (held_bytes(true) + extra > config.max_bytes) return false;  // evicting would not help
         while (held_bytes() + extra > config.max_bytes) {
             auto oldest = entries.end();
             for (auto it = entries.begin(); it != entries.end(); ++it) {
@@ -554,6 +578,9 @@ Result<std::unique_ptr<AssetGpu>> AssetGpu::create(rhi::Device& device, const Co
     auto made = impl->make_version(std::make_shared<const assets::Model>(placeholder_model()), 0, nullptr, impl->stand_in_steps);
     if (!made) return std::unexpected(std::move(made.error()));
     impl->stand_in = std::move(*made);
+    // The stand-in goes ahead of everything, its texture included.
+    std::ranges::move(impl->texture_steps, std::back_inserter(impl->stand_in_steps));
+    impl->texture_steps.clear();
     impl->stand_in->view.placeholder = true;
     return std::unique_ptr<AssetGpu>(new AssetGpu(std::move(impl)));
 }
@@ -629,7 +656,7 @@ Result<void> AssetGpu::update(rhi::CommandList& commands, std::span<const Wanted
         entry.problem.clear();
         std::shared_ptr<const std::vector<assets::TextureData>> texels;
         const bool needs = source->pixels && std::ranges::any_of(source->textures, [&](const assets::TextureData& t) {
-            return !Impl::kept_texture(entry.resident.get(), t);
+            return !s.find_texture(t);
         });
         if (needs) {
             const auto busy = std::ranges::count_if(s.entries, [](const auto& e) {
@@ -658,10 +685,13 @@ Result<void> AssetGpu::update(rhi::CommandList& commands, std::span<const Wanted
         entry.loading = std::move(*made);
     }
 
+    s.upload(s.texture_steps, commands, s.config.upload_bytes_per_frame, wrote_buffers);
     for (auto& [handle, entry] : s.entries) {
         if (!entry.loading) continue;
         s.upload(entry.steps, commands, s.config.upload_bytes_per_frame, wrote_buffers);
         if (!entry.steps.empty()) break;  // the allowance is spent
+        // A texture another model brought may still be on its way.
+        if (!std::ranges::all_of(entry.loading->textures, [](const auto& t) { return t->uploaded; })) continue;
         entry.resident = std::move(entry.loading);  // releases the old version
         entry.resident->texels.reset();
         if (entry.resident->source->pixels) entry.resident->source->pixels->uploaded();
@@ -684,7 +714,7 @@ Result<void> AssetGpu::update(rhi::CommandList& commands, std::span<const Wanted
     }
 
     s.stats.resident_bytes = s.held_bytes();
-    s.stats.pending_bytes = 0;
+    s.stats.pending_bytes = pending_of(s.texture_steps);
     s.stats.resident_models = s.stats.loading_models = 0;
     for (const auto& [handle, entry] : s.entries) {
         s.stats.resident_models += entry.resident != nullptr;
@@ -719,6 +749,7 @@ const Model& AssetGpu::placeholder() const { return impl_->stand_in->view; }
 
 void AssetGpu::append_rt(std::vector<radiance::RtMesh>& meshes, std::vector<radiance::RtTexture>& textures,
                          std::vector<radiance::RtMaterial>& materials) const {
+    std::set<std::uint64_t> appended;  // textures that several models use
     const auto append = [&](const Version& v) {
         for (const Mesh& m : v.view.meshes) {
             meshes.push_back({.id = m.rt_id, .version = m.rt_version, .positions = m.ray->positions, .normals = m.ray->normals,
@@ -726,6 +757,7 @@ void AssetGpu::append_rt(std::vector<radiance::RtMesh>& meshes, std::vector<radi
         }
         for (std::size_t i = 0; i < v.textures.size(); ++i) {
             const TextureResource& t = *v.textures[i];
+            if (!appended.insert(t.rt_id).second) continue;
             // The handle changes whenever the content or its format does, so it serves as the version.
             textures.push_back({.id = v.view.textures[i].rt_id,
                                 .version = v.view.textures[i].rt_version,

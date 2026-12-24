@@ -14,6 +14,8 @@
 
 namespace aether::assets {
 
+class TextureStore;
+
 // PNG or JPEG to RGBA8. Dimensions are checked before any pixel is decoded.
 Result<Mip> decode_image(std::string_view bytes, const ImportLimits& limits = {}, bool* reduced_precision = nullptr);
 // Width and height from the header alone.
@@ -32,8 +34,9 @@ Result<void> compress_textures(Model& model, TextureCompression level, JobSystem
                                unsigned parallelism = 0, const std::atomic<bool>* stop = nullptr);
 
 // The same as a new model, without ever holding a second copy of the rgba8 pixels it replaces.
+// A texture that `store` already has encoded is taken from it.
 Result<Model> compressed(const Model& model, TextureCompression level, JobSystem* jobs = nullptr,
-                         unsigned parallelism = 0, const std::atomic<bool>* stop = nullptr);
+                         unsigned parallelism = 0, const std::atomic<bool>* stop = nullptr, TextureStore* store = nullptr);
 
 // compress_textures for one texture, on the calling thread. False, and unchanged, if it cannot be.
 bool compress_texture(TextureData& texture, TextureCompression level);

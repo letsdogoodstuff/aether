@@ -26,7 +26,7 @@ const Table& table() {
 }
 
 Float4 texel(const TextureData& texture, const Mip& mip, std::size_t index) {
-    const auto level = static_cast<std::size_t>(&mip - texture.mips.data());
+    const auto level = static_cast<std::size_t>(&mip - &texture.mips[0]);
     const auto p = read_texel(texture, level, static_cast<std::uint32_t>(index % mip.width),
                               static_cast<std::uint32_t>(index / mip.width));
     const auto& colour = texture.srgb ? table().srgb : table().linear;

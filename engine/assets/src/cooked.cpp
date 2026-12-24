@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "hash.h"
+#include "store.h"
 
 namespace aether::assets {
 namespace {
@@ -37,6 +38,8 @@ inline constexpr bool kRaw<Meshlet> = sizeof(Meshlet) == 48;
 struct Writer {
     platform::LargeString out;
     static constexpr bool reading = false;
+    // Textures whose bytes are kept in their own files, and so are not written here.
+    const std::function<bool(const TextureData&)>* elsewhere = nullptr;
     void bytes(const void* data, std::size_t size) {
         if (size != 0) out.append(static_cast<const char*>(data), size);
     }
@@ -158,7 +161,21 @@ void io(A& a, TextureData& v) {
     io(a, v.srgb);
     io_enum(a, v.wrap_u, Wrap::mirror);
     io_enum(a, v.wrap_v, Wrap::mirror);
-    io(a, v.nearest, v.alpha_cutoff, v.mips, v.content_hash);
+    io(a, v.nearest, v.alpha_cutoff);
+    // The levels as a list. Writing takes them as they are, without a copy and without unsharing them.
+    std::vector<Mip> own;
+    std::vector<Mip>* levels = &own;
+    if constexpr (!A::reading) {
+        if (const auto shared = v.mips.share()) {
+            if (a.elsewhere && (*a.elsewhere)(v)) {
+                for (const Mip& mip : *shared) own.push_back({mip.width, mip.height, {}});
+            } else {
+                levels = const_cast<std::vector<Mip>*>(shared.get());
+            }
+        }
+    }
+    io(a, *levels, v.content_hash, v.key);
+    if constexpr (A::reading) v.mips = std::move(own);
 }
 template <class A>
 void io(A& a, TextureRef& v) {
@@ -288,9 +305,7 @@ const char* check_mesh(const MeshData& mesh, std::size_t materials) {
     return nullptr;
 }
 
-}  // namespace
-
-Result<void> check_model(const Model& model) {
+Result<void> check(const Model& model, bool textures_elsewhere) {
     const auto bad = [](std::string message, std::string path) {
         return fail(ErrorCode::invalid_value, std::move(message), std::move(path));
     };
@@ -302,9 +317,11 @@ Result<void> check_model(const Model& model) {
     for (std::size_t i = 0; i < model.textures.size(); ++i) {
         const TextureData& t = model.textures[i];
         if (t.mips.empty()) return bad("a texture has no mips", index_path("textures", i));
+        const bool elsewhere = textures_elsewhere && !t.key.empty() &&
+                               std::ranges::all_of(t.mips, [](const Mip& m) { return m.bytes.empty(); });
         for (const Mip& mip : t.mips) {
             if (mip.width == 0 || mip.height == 0 || mip.width > 32768 || mip.height > 32768 ||
-                mip.bytes.size() != mip_byte_size(t.format, mip.width, mip.height)) {
+                (!elsewhere && mip.bytes.size() != mip_byte_size(t.format, mip.width, mip.height))) {
                 return bad("a mip has the wrong size", index_path("textures", i));
             }
         }
@@ -340,14 +357,16 @@ Result<void> check_model(const Model& model) {
     return {};
 }
 
-platform::LargeString write_cooked(const Model& model, std::string_view key) {
+platform::LargeString write(const Model& model, std::string_view key,
+                            const std::function<bool(const TextureData&)>* elsewhere) {
     // What almost all of it will be, so that the buffer does not double its way there.
     std::size_t expected = std::size_t{1} << 16;
-    for (const TextureData& t : model.textures) expected += t.byte_size();
+    for (const TextureData& t : model.textures) expected += elsewhere && (*elsewhere)(t) ? 0 : t.byte_size();
     for (const MeshData& m : model.meshes) expected += m.byte_size();
     // One buffer: the header is filled in once the body behind it is known.
     constexpr std::size_t kHeader = kMagic.size() + sizeof(std::uint32_t) + 2 * sizeof(std::uint64_t);
     Writer file;
+    file.elsewhere = elsewhere;
     file.out.reserve(expected);
     file.out.resize(kHeader);
     std::string key_copy(key);
@@ -362,6 +381,17 @@ platform::LargeString write_cooked(const Model& model, std::string_view key) {
     io(header, version, size, checksum);
     file.out.replace(0, kHeader, header.out);
     return std::move(file.out);
+}
+
+}  // namespace
+
+Result<void> check_model(const Model& model) { return check(model, false); }
+
+platform::LargeString write_cooked(const Model& model, std::string_view key) { return write(model, key, nullptr); }
+
+platform::LargeString write_cooked(const Model& model, std::string_view key,
+                                   const std::function<bool(const TextureData&)>& elsewhere) {
+    return write(model, key, &elsewhere);
 }
 
 Result<Cooked> read_cooked(std::string_view bytes) {
@@ -381,7 +411,35 @@ Result<Cooked> read_cooked(std::string_view bytes) {
     io(body, out.key);
     io(body, out.model);
     if (body.failed || !body.in.empty()) return bad("malformed content");
-    if (auto checked = check_model(out.model); !checked) return std::unexpected(std::move(checked.error()));
+    if (auto checked = check(out.model, true); !checked) return std::unexpected(std::move(checked.error()));
+    return out;
+}
+
+// A texture's own file: the statistics, then a cooked model that holds nothing but it.
+platform::LargeString write_texture(const TextureData& texture, const TextureStatistics& statistics) {
+    Model one;
+    one.textures.push_back(texture);  // shares the bytes
+    Writer head;
+    auto& s = const_cast<TextureStatistics&>(statistics);
+    io(head, s.mean, s.deviation, s.alpha);
+    platform::LargeString out = std::move(head.out);
+    out += write_cooked(one, texture.key);
+    return out;
+}
+
+Result<StoredTexture> read_texture(std::string_view bytes, const std::string& key) {
+    StoredTexture out;
+    Reader head{bytes};
+    io(head, out.statistics.mean, out.statistics.deviation, out.statistics.alpha);
+    if (head.failed) return fail(ErrorCode::invalid_value, "truncated texture file", "cooked");
+    auto cooked = read_cooked(head.in);
+    if (!cooked) return std::unexpected(std::move(cooked.error()));
+    const auto& textures = std::as_const(cooked->model.textures);
+    if (cooked->key != key || textures.size() != 1 || textures[0].key != key ||
+        std::ranges::any_of(textures[0].mips, [](const Mip& m) { return m.bytes.empty(); })) {
+        return fail(ErrorCode::invalid_value, "not the texture it is named after", "cooked");
+    }
+    out.texture = std::move(cooked->model.textures[0]);
     return out;
 }
 

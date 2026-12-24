@@ -58,7 +58,13 @@ never touches the file system; accessors, sparse data and views are read with ou
   one, and a failed import keeps the last good content (status `stale`, with errors).
 - **Watching.** `poll_files()` compares size and modification time; a change must be seen unchanged twice.
   `forget_deleted()` drops sources whose files are gone, with their handles.
-- **Cache.** Least recently used cooked files are removed above `max_cache_bytes` (default 4 GiB; `trim_cache()`).
+- **Textures by content.** `TextureData::key` names what a texture was made from: the image's bytes and the settings
+  that change the result. One key is decoded, encoded, cached and held once, whichever models use it; who asks while
+  another job is making it waits for that one. A cooked file (version 5) holds no bytes for a texture that has its own
+  file, `<key>.aetex` beside it. Bytes are held by the models that use them and go with the last one. A changed image
+  has another key, so every model that names it gets the new one when it is imported again.
+- **Cache.** Least recently used cooked and texture files are removed above `max_cache_bytes` (default 4 GiB;
+  `trim_cache()`). A texture file that is gone makes the model import again.
 - **Untrusted input.** Paths are confined to the asset root after resolving symlinks. Unsupported required extensions
   fail; ignored ones are warnings.
 
@@ -71,7 +77,8 @@ builds use malloc throughout. Peak is bounded by `ImportLimits::max_decoding_byt
 on) and `DatabaseConfig::max_uncompressed_bytes` (192 MiB of RGBA8 waiting for the encoder). A model alone is always
 published at full size. One that does not fit while others are held is published as a **preview**: each image is
 halved to at most 512 px as soon as it is decoded, the model carries the warning `texture_preview` and `encoding`
-stays true. The encoder starts when no import is running; it first compresses what is held as RGBA8, then imports the
+stays true. Reduced pictures are shared by content like full ones, so a large load holds one of each image, not one
+per waiting model. The encoder starts when no import is running; it first compresses what is held as RGBA8, then imports the
 previewed sources again, smallest first, one at a time, and publishes the full textures. Pictures say so: `capture` and
 `capture.video` wait for what the scene uses to be final (`wait_for_assets`, default true; false for
 `window.record` and for a video of the running world), at most 30 s (`wait_limit_s`), without holding up other

@@ -51,11 +51,13 @@ private:
     class Reader;
     std::shared_ptr<const Textures> get_locked();
     void read();  // on the reader's thread
+    std::string fill(Textures& textures) const;  // there too; why not, if it cannot
     void fail_locked(std::string why);
 
     const std::filesystem::path file_;
     const std::string key_;
     std::vector<std::string> hashes_;  // of the textures, to know them again
+    std::vector<std::filesystem::path> own_files_;  // of those textures that have one
     mutable std::mutex mutex_;
     std::condition_variable arrived_;
     std::shared_ptr<const Textures> kept_;  // until uploaded() the first time, and after each read

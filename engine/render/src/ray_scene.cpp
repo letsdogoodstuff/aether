@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <set>
 
 namespace aether::render {
 using namespace radiance;
@@ -29,7 +30,10 @@ void RayScene::set_sky(rhi::TextureHandle panorama, std::uint32_t width, std::ui
 void RayScene::set_textures(Textures textures) {
     textures_ = std::move(textures);
     texture_list_.clear();
-    for (const auto& [key, texture] : textures_) texture_list_.push_back(texture);
+    std::set<std::uint64_t> listed;  // models that use the same picture share one texture
+    for (const auto& [key, texture] : textures_) {
+        if (listed.insert(texture.id).second) texture_list_.push_back(texture);
+    }
     scene_ = nullptr;  // materials name them
 }
 

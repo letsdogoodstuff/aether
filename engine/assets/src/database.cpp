@@ -19,6 +19,7 @@
 #include "aether/platform/files.h"
 #include "hash.h"
 #include "source.h"
+#include "store.h"
 
 namespace aether::assets {
 namespace {
@@ -86,7 +87,7 @@ std::uint64_t trim(const fs::path& directory, std::uint64_t limit, const fs::pat
     std::error_code ec;
     for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code each;
-        if (it->path().extension() != ".aecook" || it->symlink_status(each).type() != fs::file_type::regular) continue;
+        if ((it->path().extension() != ".aecook" && it->path().extension() != kTextureSuffix) || it->symlink_status(each).type() != fs::file_type::regular) continue;
         File file{it->last_write_time(each), 0, it->path()};
         if (each) continue;
         file.size = it->file_size(each);
@@ -105,10 +106,16 @@ std::uint64_t trim(const fs::path& directory, std::uint64_t limit, const fs::pat
     return total;
 }
 
-void write_cache(const fs::path& cached, std::uint64_t limit, const Model& model, std::string_view key,
+// Gives every texture its final, shared form, then writes the model. A texture that has its own file is not written again.
+void write_cache(const fs::path& cached, std::uint64_t limit, Model& model, std::string_view key, TextureStore& store,
                  std::vector<Warning>& warnings) {
+    for (TextureData& t : model.textures) {
+        if (auto kept = store.keep_final(t); !kept) {
+            warnings.push_back({"cache_write_failed", kept.error().front().message, store.file_of(t.key).string()});
+        }
+    }
     if (cached.empty()) return;
-    const platform::LargeString bytes = write_cooked(model, key);
+    const platform::LargeString bytes = write_cooked(model, key, [&](const TextureData& t) { return store.filed(t.key); });
     if (limit != 0 && bytes.size() > limit) {
         warnings.push_back({"cache_skipped", "cooked file is larger than the cache limit", cached.string()});
         return;
@@ -117,7 +124,9 @@ void write_cache(const fs::path& cached, std::uint64_t limit, const Model& model
         warnings.push_back({"cache_write_failed", written.error().front().message, cached.string()});
         return;
     }
-    trim(cached.parent_path(), limit, cached);
+    std::uint64_t written = bytes.size();
+    for (const TextureData& t : model.textures) written += t.byte_size();  // at most: their files may have been there
+    if (store.due_for_trim(written, limit)) trim(cached.parent_path(), limit, cached);
 }
 
 // Publishes without texel bytes what the cache can give back.
@@ -224,7 +233,21 @@ struct Request {
     std::string published{};
     Stamp settings_stamp{};  // of "<path>.import", taken before the settings were read from it
     bool release_pixels = false;
+    std::shared_ptr<TextureStore> textures{};
 };
+
+// Fills in the textures a cooked model left to their own files; false if one of those is gone.
+bool take_textures(Model& model, TextureStore& store) {
+    for (TextureData& t : model.textures) {
+        const MipChain& mips = t.mips;
+        if (!mips.empty() && !mips[0].bytes.empty()) continue;
+        auto found = store.find(t.key);
+        if (!found) return false;
+        found->texture.name = t.name;
+        t = std::move(found->texture);
+    }
+    return true;
+}
 
 
 
@@ -268,11 +291,12 @@ Done run_import(const Request& r, JobSystem& jobs) {
             auto bytes = platform::read_large_file(cached);
             const bool gone = !bytes && bytes.error().front().code == ErrorCode::not_found;  // just evicted
             Result<Cooked> cooked = bytes ? read_cooked(*bytes) : Result<Cooked>(std::unexpected(std::move(bytes.error())));
-            if (cooked && cooked->key == done.key) {
+            const bool whole = cooked && cooked->key == done.key && take_textures(cooked->model, *r.textures);
+            if (whole) {
                 model = std::move(cooked->model);
                 done.cache_hit = true;
                 fs::last_write_time(cached, fs::file_time_type::clock::now(), ec);  // recently used
-            } else if (!gone) {
+            } else if (!gone && !(cooked && cooked->key == done.key)) {  // a texture file trimmed away is no damage
                 cache_warnings.push_back({"cache_corrupt", "cached file was unreadable and has been rebuilt", cached.string()});
             }
         }
@@ -288,7 +312,7 @@ Done run_import(const Request& r, JobSystem& jobs) {
                 preview = true;
                 return false;
             };
-            auto imported = import_source(*bundle, r.settings, r.limits, &jobs, keep);
+            auto imported = import_source(*bundle, r.settings, r.limits, &jobs, keep, r.textures.get());
             if (!imported) {
                 done.errors = std::move(imported.error());
             } else {
@@ -297,10 +321,12 @@ Done run_import(const Request& r, JobSystem& jobs) {
         }
         if (model) {
             done.preview = preview && !model->textures.empty();
-            done.final_form = done.cache_hit || r.settings.compression == TextureCompression::none || model->textures.empty();
+            // Textures that others have had encoded already leave nothing to do.
+            done.final_form = done.cache_hit || r.settings.compression == TextureCompression::none ||
+                              std::ranges::all_of(model->textures, [](const TextureData& t) { return t.format != TextureFormat::rgba8; });
             // Nothing to encode, so the cooked file is already final.
             if (!done.cache_hit && done.final_form) {
-                write_cache(cached, r.cache_limit, *model, done.key, cache_warnings);
+                write_cache(cached, r.cache_limit, *model, done.key, *r.textures, cache_warnings);
             }
             done.items = describe(*model);
             done.warnings = model->warnings;
@@ -355,6 +381,7 @@ Json to_json(const AssetInfo& a) {
 }
 
 struct AssetDatabase::Impl {
+    std::shared_ptr<TextureStore> textures;
     struct Source {
         std::string path;
         ImportSettings settings;
@@ -460,7 +487,7 @@ struct AssetDatabase::Impl {
             auto bundle = read_source(r.root, r.path, r.limits, &dependencies);
             // Changed or gone since the preview: the next poll imports it again.
             if (!bundle || cache_key(*bundle, r.settings) != task.key) return std::nullopt;
-            auto full = import_source(*bundle, r.settings, r.limits, jobs);
+            auto full = import_source(*bundle, r.settings, r.limits, jobs, {}, r.textures.get());
             if (!full) {
                 report(LogLevel::error, "full texture import failed", Json(full.error().front().message));
                 return std::nullopt;
@@ -469,14 +496,14 @@ struct AssetDatabase::Impl {
         }
         // Two workers stay free for imports.
         const unsigned workers = jobs->worker_count() > 2 ? jobs->worker_count() - 2 : 1;
-        auto encoded = compressed(*source, r.settings.compression, jobs, workers, &stopping);
+        auto encoded = compressed(*source, r.settings.compression, jobs, workers, &stopping, r.textures.get());
         if (!encoded) {
             if (!stopping) report(LogLevel::error, "texture encode failed", Json(encoded.error().front().message));
             return std::nullopt;
         }
         Model& model = *encoded;
         std::vector<Warning> cache_warnings;
-        write_cache(cache_file(r.cache, task.key), r.cache_limit, model, task.key, cache_warnings);
+        write_cache(cache_file(r.cache, task.key), r.cache_limit, model, task.key, *r.textures, cache_warnings);
         Done done;
         done.path = r.path;
         done.sequence = r.sequence;
@@ -587,7 +614,7 @@ struct AssetDatabase::Impl {
         Request request{config.root,   config.cache_dir, source.path,      source.settings,
                         config.limits, source.requested, config.max_cache_bytes,
                         &backlog,      config.max_uncompressed_bytes, source.final_form && !source.recook ? source.key : std::string(),
-                        settings_stamp,   config.release_pixels};
+                        settings_stamp,   config.release_pixels, textures};
         {
             const std::lock_guard lock(mutex);
             ++imports_in_flight;
@@ -730,6 +757,7 @@ Result<std::unique_ptr<AssetDatabase>> AssetDatabase::open(DatabaseConfig config
     }
     auto impl = std::make_unique<Impl>();
     impl->config = std::move(config);
+    impl->textures = std::make_shared<TextureStore>(impl->config.cache_dir);
     impl->jobs = &jobs;
     impl->log = log;
     if (!impl->config.cache_dir.empty()) trim(impl->config.cache_dir, impl->config.max_cache_bytes);

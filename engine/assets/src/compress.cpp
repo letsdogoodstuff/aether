@@ -11,6 +11,10 @@
 
 #include "aether/assets/texture.h"
 
+#include <optional>
+
+#include "store.h"
+
 namespace aether::assets {
 namespace {
 
@@ -47,7 +51,8 @@ struct Row {
 };
 
 Result<Encoded> encode_textures(const Model& model, TextureCompression level, JobSystem* jobs, unsigned parallelism,
-                                const std::atomic<bool>* stop, std::vector<std::size_t>& skipped) {
+                                const std::atomic<bool>* stop, std::vector<std::size_t>& skipped,
+                                const std::vector<bool>& taken = {}) {
     initialise_encoders();
     bc7enc_compress_block_params params;
     bc7enc_compress_block_params_init(&params);
@@ -60,14 +65,14 @@ Result<Encoded> encode_textures(const Model& model, TextureCompression level, Jo
     std::vector<Row> rows;
     for (std::size_t i = 0; i < model.textures.size(); ++i) {
         const TextureData& t = model.textures[i];
-        if (t.format != TextureFormat::rgba8 || t.mips.empty()) continue;
+        if (t.format != TextureFormat::rgba8 || t.mips.empty() || (i < taken.size() && taken[i])) continue;
         if (t.mips[0].width % 4 != 0 || t.mips[0].height % 4 != 0) {
             skipped.push_back(i);
             continue;
         }
         const bool normal = t.usage == TextureUsage::normal;
         const TextureFormat format = normal ? TextureFormat::bc5 : TextureFormat::bc7;
-        for (const Mip& mip : t.mips) {
+        for (const Mip& mip : t.mips) {  // `t` is const: the shared levels stay where they are
             auto& out = encoded[i].emplace_back(mip_byte_size(format, mip.width, mip.height));
             const std::size_t row_bytes = (std::size_t{mip.width} + 3) / 4 * 16;
             for (std::uint32_t by = 0; by < (mip.height + 3) / 4; ++by) {
@@ -137,17 +142,31 @@ Result<void> compress_textures(Model& model, TextureCompression level, JobSystem
         if ((*encoded)[i].empty()) continue;
         TextureData& t = model.textures[i];
         t.format = compressed_format(t.usage);
-        for (std::size_t m = 0; m < t.mips.size(); ++m) t.mips[m].bytes = std::move((*encoded)[i][m]);
+        std::vector<Mip> levels;
+        const MipChain& from = t.mips;
+        for (std::size_t m = 0; m < from.size(); ++m) levels.push_back({from[m].width, from[m].height, std::move((*encoded)[i][m])});
+        t.mips = std::move(levels);
     }
     note_skipped(model.warnings, skipped);
     return {};
 }
 
 Result<Model> compressed(const Model& model, TextureCompression level, JobSystem* jobs, unsigned parallelism,
-                         const std::atomic<bool>* stop) {
+                         const std::atomic<bool>* stop, TextureStore* store) {
     if (level == TextureCompression::none) return Model(model);
+    std::vector<std::optional<TextureData>> found(model.textures.size());
+    std::vector<bool> taken(model.textures.size());
+    for (std::size_t i = 0; store && i < model.textures.size(); ++i) {
+        const TextureData& t = model.textures[i];
+        if (t.format != TextureFormat::rgba8 || t.key.empty()) continue;
+        auto have = store->find(t.key);
+        if (!have || have->texture.format == TextureFormat::rgba8) continue;
+        have->texture.name = t.name;
+        found[i] = std::move(have->texture);
+        taken[i] = true;
+    }
     std::vector<std::size_t> skipped;
-    auto encoded = encode_textures(model, level, jobs, parallelism, stop, skipped);
+    auto encoded = encode_textures(model, level, jobs, parallelism, stop, skipped, taken);
     if (!encoded) return std::unexpected(std::move(encoded.error()));
     // Every member by name, so that a new one cannot be forgotten.
     const auto& [meshes, materials, textures, nodes, lights, cameras, skins, animations, warnings, pixels] = model;
@@ -155,13 +174,17 @@ Result<Model> compressed(const Model& model, TextureCompression level, JobSystem
     out.textures.reserve(textures.size());
     for (std::size_t i = 0; i < textures.size(); ++i) {
         const TextureData& from = textures[i];
+        if (found[i]) {
+            out.textures.push_back(std::move(*found[i]));
+            continue;
+        }
         if ((*encoded)[i].empty()) {
             out.textures.push_back(from);
             continue;
         }
         TextureData to{.name = from.name, .usage = from.usage, .format = compressed_format(from.usage),
                        .srgb = from.srgb, .wrap_u = from.wrap_u, .wrap_v = from.wrap_v, .nearest = from.nearest,
-                       .alpha_cutoff = from.alpha_cutoff, .mips = {}, .content_hash = from.content_hash};
+                       .alpha_cutoff = from.alpha_cutoff, .mips = {}, .content_hash = from.content_hash, .key = from.key};
         for (std::size_t m = 0; m < from.mips.size(); ++m) {
             to.mips.push_back({from.mips[m].width, from.mips[m].height, std::move((*encoded)[i][m])});
         }

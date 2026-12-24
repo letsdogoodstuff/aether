@@ -2,11 +2,13 @@
 
 #include <chrono>
 #include <deque>
+#include <map>
 #include <thread>
 #include <utility>
 
 #include "aether/assets/cooked.h"
 #include "aether/platform/files.h"
+#include "store.h"
 
 namespace aether::assets {
 
@@ -54,7 +56,12 @@ private:
 
 Pixels::Pixels(std::filesystem::path cooked, std::string key, std::shared_ptr<const Textures> textures)
     : file_(std::move(cooked)), key_(std::move(key)), kept_(std::move(textures)), held_(kept_) {
-    for (const TextureData& t : *kept_) hashes_.push_back(t.content_hash);
+    for (const TextureData& t : *kept_) {
+        hashes_.push_back(t.content_hash);
+        std::error_code ec;
+        const auto own = file_.parent_path() / (t.key + std::string(kTextureSuffix));
+        if (!t.key.empty() && std::filesystem::exists(own, ec)) own_files_.push_back(own);
+    }
 }
 
 void Pixels::detach(Model& model, std::filesystem::path cooked, std::string key) {
@@ -62,7 +69,7 @@ void Pixels::detach(Model& model, std::filesystem::path cooked, std::string key)
     described.reserve(model.textures.size());
     for (const TextureData& t : model.textures) {
         TextureData d{.name = t.name, .usage = t.usage, .format = t.format, .srgb = t.srgb, .wrap_u = t.wrap_u, .wrap_v = t.wrap_v,
-                      .nearest = t.nearest, .alpha_cutoff = t.alpha_cutoff, .mips = {}, .content_hash = t.content_hash};
+                      .nearest = t.nearest, .alpha_cutoff = t.alpha_cutoff, .mips = {}, .content_hash = t.content_hash, .key = t.key};
         d.mips.reserve(t.mips.size());
         for (const Mip& mip : t.mips) d.mips.push_back({mip.width, mip.height, {}});
         described.push_back(std::move(d));
@@ -119,9 +126,36 @@ void Pixels::fail_locked(std::string why) {
 void Pixels::check() {
     const std::lock_guard lock(mutex_);
     std::error_code ec;
-    if (failure_.empty() && !reading_ && held_.expired() && !std::filesystem::exists(file_, ec) && !ec) {
-        fail_locked("the cooked file is gone");
+    if (!failure_.empty() || reading_ || !held_.expired()) return;
+    if (!std::filesystem::exists(file_, ec) && !ec) return fail_locked("the cooked file is gone");
+    for (const auto& own : own_files_) {
+        if (!std::filesystem::exists(own, ec) && !ec) return fail_locked("a cooked texture file is gone");
     }
+}
+
+// The textures that have their own files. One file is read once however many models are asking for it at a time: only
+// this thread reads, and what is still held somewhere is taken from there.
+std::string Pixels::fill(Textures& textures) const {
+    static std::map<std::string, std::weak_ptr<const MipChain::Levels>> held;
+    for (TextureData& t : textures) {
+        const MipChain& mips = t.mips;
+        if (mips.empty() || !mips[0].bytes.empty()) continue;
+        const auto own = file_.parent_path() / (t.key + std::string(kTextureSuffix));
+        std::weak_ptr<const MipChain::Levels>& known = held[own.string()];
+        if (auto levels = known.lock()) {
+            t.mips = MipChain::of(std::move(levels));
+            continue;
+        }
+        auto bytes = platform::read_large_file(own);
+        if (!bytes) return "a cooked texture file cannot be read: " + bytes.error().front().message;
+        auto read = read_texture(*bytes, t.key);
+        if (!read) return "a cooked texture file is damaged";
+        std::error_code ec;
+        std::filesystem::last_write_time(own, std::filesystem::file_time_type::clock::now(), ec);  // recently used
+        t.mips = std::move(read->texture.mips);
+        known = t.mips.share();
+    }
+    return {};
 }
 
 void Pixels::read() {
@@ -133,13 +167,14 @@ void Pixels::read() {
             why = "the cooked file cannot be read: " + bytes.error().front().message;
         } else {
             auto cooked = read_cooked(*bytes);
-            bool same = cooked && cooked->key == key_ && cooked->model.textures.size() == hashes_.size();
+            if (cooked) why = fill(cooked->model.textures);
+            bool same = why.empty() && cooked && cooked->key == key_ && cooked->model.textures.size() == hashes_.size();
             for (std::size_t i = 0; same && i < hashes_.size(); ++i) same = cooked->model.textures[i].content_hash == hashes_[i];
             if (same) {
                 textures = std::make_shared<const Textures>(std::move(cooked->model.textures));
                 std::error_code ec;
                 std::filesystem::last_write_time(file_, std::filesystem::file_time_type::clock::now(), ec);  // recently used
-            } else {
+            } else if (why.empty()) {
                 why = "the cooked file is damaged";
             }
         }

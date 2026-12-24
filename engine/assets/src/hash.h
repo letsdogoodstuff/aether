@@ -25,6 +25,13 @@ private:
     std::uint64_t length_ = 0;
 };
 
+// The same of one piece of text.
+inline std::string digest_of(std::string_view text) {
+    Sha256 hash;
+    hash.update(text);
+    return hash.hex();
+}
+
 // XXH64, a fast checksum against accidental damage.
 std::uint64_t xxh64(std::string_view data);
 

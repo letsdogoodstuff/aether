@@ -1,5 +1,7 @@
 // engine/asset_gpu on the real device.
 
+#include <set>
+
 #include "aether/asset_gpu/mesh_source.h"
 #include "aether/assets/texture.h"
 #include "aether/shader/compiler.h"
@@ -54,6 +56,13 @@ struct Fixture {
         CHECK(mips > 0);
     }
 };
+
+// How many textures of different content a model has: what the GPU holds, however many of its materials' uses share one.
+std::size_t unique_textures(const Model& model) {
+    std::set<std::string> hashes;
+    for (const TextureData& t : model.textures) hashes.insert(t.content_hash);
+    return hashes.size();
+}
 
 }  // namespace
 
@@ -144,7 +153,7 @@ TEST_CASE("without BC the textures are decoded to RGBA8") {
     const asset_gpu::Model& model = gpu->model(h);
     REQUIRE_FALSE(model.placeholder);
     CHECK(model.textures[0].format == rhi::Format::rgba8_srgb);
-    CHECK(gpu->stats().decoded_textures == f.db->model(h)->textures.size());
+    CHECK(gpu->stats().decoded_textures == unique_textures(*f.db->model(h)));
     const TextureData& source = f.db->model(h)->textures[0];
     const auto texels = test::Readback{f.device}.texture(model.textures[0], 0);
     REQUIRE(texels.size() == 64 * 64 * 4);
@@ -164,7 +173,7 @@ TEST_CASE("the ray scene takes the proxies and shares a BC texture and an RGBA8 
     std::vector<radiance::RtMaterial> materials;
     gpu->append_rt(meshes, textures, materials);
     REQUIRE(meshes.size() == 3);  // the placeholder's first
-    CHECK(textures.size() == 1 + f.db->model(bc)->textures.size() + f.db->model(plain)->textures.size());
+    CHECK(textures.size() == 1 + unique_textures(*f.db->model(bc)) + unique_textures(*f.db->model(plain)));
     CHECK(materials.size() == 6);
     for (const auto& m : meshes) CHECK((m.id & asset_gpu::kRtIdBase) != 0);
     std::vector<radiance::RtInstance> instances;
@@ -341,8 +350,11 @@ TEST_CASE("without geometry only the textures are uploaded and offered") {
     gpu->append_rt(meshes, textures, materials);
     CHECK(meshes.empty());
     CHECK(materials.empty());
-    CHECK(textures.size() == 1 + model.textures.size());
-    CHECK(gpu->stats().resident_bytes == gpu->placeholder().bytes + model.bytes);
+    // The base colour and the emission are the same content here: one texture on the GPU, one for ray tracing.
+    CHECK(model.textures.size() == 3);
+    CHECK(textures.size() == 1 + unique_textures(*f.db->model(h)));
+    CHECK(model.textures[0].handle == model.textures[2].handle);
+    CHECK(gpu->stats().resident_bytes == gpu->placeholder().bytes + model.bytes / 3 * 2);  // three of one size, two on the GPU
 }
 
 TEST_CASE("problems are those of the models asked for") {

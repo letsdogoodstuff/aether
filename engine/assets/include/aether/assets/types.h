@@ -112,6 +112,57 @@ struct Mip {
     friend bool operator==(const Mip&, const Mip&) = default;
 };
 
+// The levels of a texture, largest first. Copies share the storage, which is how models that use the same image hold its
+// bytes once; a write through a copy that is not alone first makes its own. Reading through a const reference never copies.
+class MipChain {
+public:
+    using Levels = std::vector<Mip>;
+    MipChain() = default;
+    MipChain(Levels levels) : data_(std::make_shared<Levels>(std::move(levels))) {}
+    MipChain(std::initializer_list<Mip> levels) : MipChain(Levels(levels)) {}
+
+    std::size_t size() const { return data_ ? data_->size() : 0; }
+    bool empty() const { return size() == 0; }
+    const Mip& operator[](std::size_t i) const { return (*data_)[i]; }
+    const Mip& front() const { return data_->front(); }
+    const Mip& back() const { return data_->back(); }
+    Levels::const_iterator begin() const { return levels().begin(); }
+    Levels::const_iterator end() const { return levels().end(); }
+
+    Mip& operator[](std::size_t i) { return own()[i]; }
+    Mip& front() { return own().front(); }
+    Mip& back() { return own().back(); }
+    Levels::iterator begin() { return own().begin(); }
+    Levels::iterator end() { return own().end(); }
+    void push_back(Mip mip) { own().push_back(std::move(mip)); }
+    void resize(std::size_t n) { own().resize(n); }
+    void reserve(std::size_t n) { own().reserve(n); }
+    void clear() { data_.reset(); }
+    void erase(Levels::iterator first, Levels::iterator last) { own().erase(first, last); }
+
+    // The storage itself, for whoever wants to find the same bytes again (null if empty), and the way back.
+    std::shared_ptr<const Levels> share() const { return data_; }
+    static MipChain of(std::shared_ptr<const Levels> levels) {
+        MipChain out;
+        out.data_ = std::const_pointer_cast<Levels>(std::move(levels));
+        return out;
+    }
+
+    friend bool operator==(const MipChain& a, const MipChain& b) { return a.data_ == b.data_ || a.levels() == b.levels(); }
+
+private:
+    const Levels& levels() const {
+        static const Levels none;
+        return data_ ? *data_ : none;
+    }
+    Levels& own() {
+        if (!data_) data_ = std::make_shared<Levels>();
+        else if (data_.use_count() > 1) data_ = std::make_shared<Levels>(*data_);
+        return *data_;
+    }
+    std::shared_ptr<Levels> data_;
+};
+
 struct TextureData {
     std::string name;
     TextureUsage usage = TextureUsage::color;
@@ -120,8 +171,11 @@ struct TextureData {
     Wrap wrap_u = Wrap::repeat, wrap_v = Wrap::repeat;
     bool nearest = false;
     float alpha_cutoff = -1;  // >= 0: mips preserve alpha-test coverage at this cutoff
-    std::vector<Mip> mips;    // mips[0] is the largest
+    MipChain mips;             // mips[0] is the largest
     std::string content_hash;  // of the rgba8 mip chain and how it is sampled; compression keeps it
+    // What it was made from: the image's bytes and how they were processed. Equal keys are the same texture, whichever
+    // file it came from, and are decoded, encoded and cached once. Empty for a texture that was not imported.
+    std::string key{};
     friend bool operator==(const TextureData&, const TextureData&) = default;
 
     std::size_t byte_size() const;

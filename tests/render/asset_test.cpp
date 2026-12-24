@@ -211,7 +211,10 @@ TEST_CASE("a live picture shows textures that arrive late as if they had always 
     constexpr int kSize = 2048;
     std::vector<std::uint8_t> texels(std::size_t{kSize} * kSize * 4, 255);
     for (std::size_t i = 0; i < texels.size(); i += 4) texels[i] = 200, texels[i + 1] = static_cast<std::uint8_t>(i / 4 * 2654435761u >> 27), texels[i + 2] = 10;
-    for (int i = 0; i < 6; ++i) p.file(std::format("big{}.png", i), png(kSize, kSize, texels));
+    for (int i = 0; i < 6; ++i) {
+        texels[2] = static_cast<std::uint8_t>(i);  // or all of them would be one texture
+        p.file(std::format("big{}.png", i), png(kSize, kSize, texels));
+    }
     p.s.add({{"DirectionalLight", R"({"lux":50000})"}});
     for (int i = 0; i < 6; ++i)
         p.s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", std::format(R"({{"position":[{},{},0],"scale":[0.7,0.7,0.7]}})", (i % 3 - 1) * 0.8, i / 3 * 0.8 - 0.4)},
