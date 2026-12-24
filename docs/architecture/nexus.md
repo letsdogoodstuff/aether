@@ -58,6 +58,7 @@ client is disconnected for a frame over 32 MiB, 256 MiB of unread responses, or 
   `aether call --txn` cannot span separate invocations.
 - Journal: 1,000 entries or 250,000 entity changes, oldest dropped first. Snapshots: 64, copy-on-write.
 - `scene.new` makes an empty scene, or with `content` `default` one to start from: `/sun`, `/floor` and `/camera`.
+  `plain` is the same with a floor of one grey instead of tiles, albedo 0.18, for measurements.
   `aether run` and an engine that `aether mcp` starts open that one in a project without any scene file and without recovered
   work. `--empty` starts without it.
 - `scene.load` and `scene.new` clear journal, undo, snapshots and transactions; with unsaved changes or open

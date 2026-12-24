@@ -70,7 +70,7 @@ public struct Material
     public float2 uv(uint texture, float2 at) { return float2(dot(uv_u[texture].xyz, float3(at, 1)), dot(uv_v[texture].xyz, float3(at, 1))); }  // kMaterialBase to kMaterialOcclusion
 }
 // The first five: has that texture.
-public static const uint kMaterialBase = 0, kMaterialSurface = 1, kMaterialNormal = 2, kMaterialEmissive = 3, kMaterialOcclusion = 4, kMaterialReadsAlpha = 5;
+public static const uint kMaterialBase = 0, kMaterialSurface = 1, kMaterialNormal = 2, kMaterialEmissive = 3, kMaterialOcclusion = 4, kMaterialReadsAlpha = 5, kMaterialTiles = 6;
 
 public static const uint kDirectional = 0, kPoint = 1, kSpot = 2, kRect = 3;
 public struct Light

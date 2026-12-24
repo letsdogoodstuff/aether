@@ -219,6 +219,8 @@ perspective; environment maps and clouds; vignette, motion blur, upscaling. Done
 Defaults are part of the engine and are tested: `render.default_look` holds nine stored pictures against new ones. Missing: the
 village at night in radiance mode. One of them stores a known fault, see the header of `default_look_test.cpp`.
 
+- [ ] A general size of repeat for textures, in metres ("one repeat is 2 m"), so that any texture can cover large ground;
+      `asset:tiles` stays as it is
 - [ ] Sky with the sun between 0 and 10 degrees: at most 15 % error against the photon simulation (now 28 to 53 % at 2 degrees)
 - [ ] A new project beside Unreal's (pictures of 2026-12-23): theirs has clouds and a tiled floor, ours looks bare. First a tiled
       floor in `scene.new` (own design, 1 m tiles, no shimmer far away), then clouds as the first item after the gate

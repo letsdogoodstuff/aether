@@ -82,6 +82,11 @@ material, unless the entity or its `MeshRenderer.material` names one for all of 
 frames: a window shows the material's constants until they arrive, a capture waits for them. Rays (shadows of masked
 surfaces, GI) read base colour, alpha, surface and emissive textures, but no normal or occlusion maps.
 
+`asset:tiles` as `base_color_texture` is built in, for ground of any size: tiles of 1 m with a stronger line every 10 m, and
+the floor of a new scene has it. The pattern is computed in metres of the world (`shaders/tiles.slang`) and averaged over
+one and a half times what a pixel covers, so that far lines do not crawl. Its mean is 1, so `base_color` stays the mean colour.
+Limits: on an object that moves the tiles slide, and rays (GI, reflections) see the mean, so mirrors show no joints.
+
 A surface with `Material.emissive_lights = false` looks bright to the camera and in reflections but lights nothing: the glass
 of a lamp that has a light of its own. GI and path tracer follow the same rule. For the brightness of such a glass, a sphere of
 diameter d around a light of F lumens has F / (pi d)^2 nits: 1500 lm in 0.42 m are 860.

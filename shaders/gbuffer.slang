@@ -1,5 +1,6 @@
 // Visible geometry. Normals face the eye, so open meshes are lit from both sides.
 import common;
+import tiles;
 
 struct Params
 {
@@ -99,7 +100,7 @@ Targets shade(Varyings i, Material m)
     float3 n = m.has(kMaterialNormal) ? normalize(mapped_normal(i, m, m.uv(kMaterialNormal, i.uv))) : smooth;
     float3 away = params.frame.orthographic() ? params.frame.forward.xyz : i.world - params.frame.eye.xyz;
     // The geometric normal decides, or smooth normals would flip near the silhouette.
-    float3 facing = cross(ddy(i.world), ddx(i.world));
+    float3 dx = ddx(i.world), dy = ddy(i.world), facing = cross(dy, dx);
     if (dot(facing, away) > 0) facing = -facing;
     if (dot(facing, smooth) < 0) n = -n;
     o.normal = uint2(pack_normal(n), i.instance + 1);
@@ -107,6 +108,7 @@ Targets shade(Varyings i, Material m)
     float2 rough_metal = float2(m.roughness, m.metallic);
     float open = 1;
     if (m.has(kMaterialBase)) { Texture2D<float4> t = nonuniform(m.base_color_texture); SamplerState s = nonuniform(m.base_color_sampler); base *= texel(t, s, m.uv(kMaterialBase, i.uv)).rgb; }
+    if (m.has(kMaterialTiles)) base *= tiles_on(i.world, i.normal, dx * params.footprint, dy * params.footprint);
     if (m.has(kMaterialSurface)) { Texture2D<float4> t = nonuniform(m.surface_texture); SamplerState s = nonuniform(m.surface_sampler); rough_metal *= texel(t, s, m.uv(kMaterialSurface, i.uv)).gb; }
     if (m.has(kMaterialEmissive)) { Texture2D<float4> t = nonuniform(m.emissive_texture); SamplerState s = nonuniform(m.emissive_sampler); emissive *= texel(t, s, m.uv(kMaterialEmissive, i.uv)).rgb; }
     if (m.has(kMaterialOcclusion)) { Texture2D<float4> t = nonuniform(m.occlusion_texture); SamplerState s = nonuniform(m.occlusion_sampler); open = 1 + m.occlusion_strength * (texel(t, s, m.uv(kMaterialOcclusion, i.uv)).r - 1); }

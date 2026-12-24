@@ -230,3 +230,49 @@ TEST_CASE("malformed captures and videos are refused and harm nothing") {
     CHECK(std::filesystem::is_empty(outside));
     std::filesystem::remove_all(outside);
 }
+
+TEST_CASE("a name near a built-in one is answered with that name") {
+    Session s;
+    Rpc rpc(s.dir.path / "s");
+    const auto told = [&](std::string_view component, std::string_view field, std::string_view name) {
+        REQUIRE_OK(rpc("scene.apply", std::format(R"({{"ops":[{{"op":"patch","entity":"/ball","patch":{{"{}":{{"{}":"{}"}}}}}}]}})", component, field, name)));
+        const Json found = rpc("scene.validate");
+        REQUIRE_OK(found);
+        const Json& issues = *found.find("result")->find("issues");
+        return issues.as_array()->empty() ? std::string() : str(issues, "0.code") + " " + str(issues, "0.message");
+    };
+    CHECK(told("Material", "base_color_texture", "asset:tiles").empty());
+    const std::string near = told("Material", "base_color_texture", "asset:tile");
+    MESSAGE(near);
+    CHECK(near.starts_with("asset_missing asset:tile: "));
+    CHECK(near.contains("did you mean asset:tiles?"));
+    // A capture says it, too.
+    CHECK(write_json(s.tool("aether_capture", R"({"camera":"/cam","width":160,"height":90,"frames":1})")).contains("did you mean asset:tiles?"));
+    // Too far from all: no guess, but what there is.
+    const std::string far = told("Material", "base_color_texture", "asset:marble");
+    CHECK_FALSE(far.contains("did you mean"));
+    CHECK(far.contains("asset:tiles"));
+    CHECK(told("Material", "base_color_texture", "").empty());
+    CHECK(told("MeshRenderer", "mesh", "Plane").contains("did you mean asset:plane?"));
+}
+
+TEST_CASE("saving and loading a scene keeps built-in textures, and names that nothing has") {
+    Session s;
+    Rpc rpc(s.dir.path / "s");
+    REQUIRE_OK(rpc("scene.apply", R"({"ops":[{"op":"patch","entity":"/ground","patch":{"Material":{"base_color_texture":"asset:tiles"}}},
+        {"op":"patch","entity":"/ball","patch":{"Material":{"base_color_texture":"asset:tile"}}}]})"));
+    const auto text = [&](const char* name) {
+        std::ifstream f(s.dir.path / name);
+        return std::string(std::istreambuf_iterator<char>(f), {});
+    };
+    REQUIRE_OK(rpc("scene.save", R"({"path":"a.scene"})"));
+    REQUIRE_OK(rpc("scene.new", R"({"discard":true})"));
+    REQUIRE_OK(rpc("scene.load", R"({"path":"a.scene"})"));
+    REQUIRE_OK(rpc("scene.save", R"({"path":"b.scene"})"));
+    CHECK(text("a.scene").contains("\"asset:tiles\""));
+    CHECK(text("a.scene").contains("\"asset:tile\""));
+    CHECK(text("a.scene") == text("b.scene"));
+    const Json found = rpc("scene.validate");
+    CHECK(at(found, "result.issues").as_array()->size() == 1);
+    CHECK(str(found, "result.issues.0.reference") == "asset:tile");
+}

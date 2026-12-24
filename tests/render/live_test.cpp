@@ -116,6 +116,42 @@ TEST_CASE("a moving view is closer to the averaged picture than single frames ar
     }
 }
 
+TEST_CASE("asset:tiles does not shimmer far away while the camera walks") {
+    // How the error of a picture, against the averaged one from the same place, changes from one picture to the next. The true
+    // motion of the pattern is in both, so it does not count.
+    constexpr std::uint32_t w = 1920, h = 1080, first = 410, last = 745;  // rows from the horizon to 5 m ahead
+    constexpr int kBefore = 40, kSeen = 5;
+    Stage s;
+    s.add({{"DirectionalLight", "{}"}, {"Transform", R"({"rotation":{"deg":[-35,-80,0]}})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"},
+           {"Material", R"({"base_color":[0.18,0.18,0.18],"roughness":0.8,"base_color_texture":"asset:tiles"})"}});
+    const auto scene = s.extract();
+    const auto camera = [](int i) {  // aslant to the joints, 0.5 m/s at 60 pictures per second
+        const float along = static_cast<float>(i) * 0.0059f;
+        const Vec3 from{along, 1.7f, 6 - along};
+        return look(from, {from.x + 0.4185f, from.y - 0.1392f, from.z - 0.8975f}, 60);
+    };
+    Film film;
+    for (int i = 0; i < kBefore + kSeen; ++i)
+        film.take(ok(renderer().live({.scene = scene, .camera = camera(i), .width = w, .height = h, .ev100 = 14.0f, .cut = i == 0, .read_back = true})));
+    film.take(ok(renderer().finish_live()));
+    REQUIRE(film.pictures.size() == static_cast<std::size_t>(kBefore + kSeen));
+    std::vector<int> before, now((last - first) * w);
+    double sum = 0;
+    for (int i = kBefore; i < kBefore + kSeen; ++i) {
+        const auto exact = draw(scene, camera(i), {Buffer::final}, [&](auto& q) { q.width = w; q.height = h; q.frames = 64; q.ev100 = 14.0f; }).images[0].bytes;
+        for (std::size_t p = 0; p < now.size(); ++p) {
+            const std::size_t green = (std::size_t{first} * w + p) * 4 + 1;
+            now[p] = int{film.pictures[static_cast<std::size_t>(i)][green]} - int{exact[green]};
+            if (!before.empty()) sum += (now[p] - before[p]) * (now[p] - before[p]);
+        }
+        before = now;
+    }
+    const double flicker = std::sqrt(sum / (static_cast<double>(now.size()) * (kSeen - 1)));
+    MESSAGE("flicker of the far tiles, of 255: ", flicker);
+    CHECK(flicker < 0.5);
+}
+
 TEST_CASE("a moving object leaves nothing behind") {
     Stage s;
     s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-60,20,0]}})"}});

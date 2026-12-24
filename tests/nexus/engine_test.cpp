@@ -468,6 +468,21 @@ TEST_CASE("a new scene is empty, or has a floor, a sun and a camera as they come
     CHECK((call("scene.validate").find("warnings") == nullptr || call("scene.validate").find("warnings")->as_array()->empty()));
     REQUIRE_OK(call("entity.create", R"({"path":"/sky","set":{"SkyLight":{"nits":100}}})"));
     CHECK(at(call("scene.validate"), "result").find("hints") == nullptr);
+    // Its floor has tiles, or is of one grey for measurements. Nothing else differs.
+    const auto parts = [&](const char* content) {
+        REQUIRE_OK(call("scene.new", std::format(R"({{"content":"{}","discard":true}})", content)));
+        CHECK(engine.authored().size() == 3);
+        const auto part = [&]<class T>(const char* path, T) { return *engine.authored().get<T>(*engine.authored().find_path(path)); };
+        return std::tuple(part("/floor", scene::Material{}), part("/floor", scene::Transform{}), part("/floor", scene::MeshRenderer{}),
+                          part("/sun", scene::DirectionalLight{}), part("/sun", scene::Transform{}), part("/camera", scene::Camera{}), part("/camera", scene::Transform{}));
+    };
+    auto tiled = parts("default");
+    const auto plain = parts("plain");
+    CHECK(std::get<0>(tiled).base_color_texture == "asset:tiles");
+    CHECK(std::get<0>(plain).base_color_texture.empty());
+    CHECK(std::get<0>(plain).base_color == Vec3{0.18f, 0.18f, 0.18f});
+    std::get<0>(tiled).base_color_texture.clear();
+    CHECK((tiled == plain));
     REQUIRE_OK(call("scene.new", R"({"discard":true})"));
     CHECK(engine.authored().size() == 0);
     CHECK(str(call("scene.new", R"({"content":"other"})"), "error.path") == "content");

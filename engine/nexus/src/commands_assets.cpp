@@ -11,6 +11,9 @@
 #include "aether/assets/scene.h"
 #include "aether/platform/files.h"
 #include "internal.h"
+#if defined(AETHER_RENDER)
+#include "builtin_names.h"
+#endif
 
 namespace aether::nexus {
 
@@ -456,6 +459,11 @@ Json::Array Engine::Impl::asset_issues(const World& world) const {
     for (const auto& record : world.snapshot().records()) {
         for (const std::string& reference : assets::references_of(*record)) {
             const std::string path = source_file(reference);
+#if defined(AETHER_RENDER)
+            if (const std::string why = unknown_builtin(reference); !why.empty() && out.size() < kMost)
+                out.push_back(Json(Json::Object{{"code", "asset_missing"}, {"entity", to_string(record->id)},
+                                                {"reference", reference}, {"message", reference.substr(0, 200) + ": " + why}}));
+#endif
             if (path.empty()) continue;
             const auto handle = assets ? assets->db->find(path) : std::nullopt;
             const auto info = handle ? assets->db->info(*handle) : std::nullopt;

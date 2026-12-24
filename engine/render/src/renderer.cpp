@@ -743,7 +743,7 @@ struct Renderer::Impl {
         std::vector<gpu::Material> materials;
         for (const SurfaceMaterial& m : scene->materials) {
             gpu::Material out{.base_color = four(m.base_color, m.opacity), .emissive = four(m.emissive, m.alpha_cutoff), .roughness = m.roughness, .metallic = m.metallic,
-                              .normal_scale = m.normal_scale, .occlusion_strength = m.occlusion_strength, .uv_u = {}, .uv_v = {}, .flags = m.reads_alpha ? 32u : 0u};
+                              .normal_scale = m.normal_scale, .occlusion_strength = m.occlusion_strength, .uv_u = {}, .uv_v = {}, .flags = (m.reads_alpha ? 32u : 0u) | (m.tiles ? 64u : 0u)};
             for (std::size_t slot = 0; slot < m.textures.size(); ++slot) {
                 const auto& t = m.uv_transforms[slot];
                 out.uv_u[slot] = {t[0], t[1], t[2], 0};

@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 #include "aether/core/math.h"
 
@@ -15,6 +16,9 @@ struct SurfaceTexture {
     explicit operator bool() const { return model != 0; }
     friend bool operator==(const SurfaceTexture&, const SurfaceTexture&) = default;
 };
+
+// The built-in texture for ground, as Material.base_color_texture: tiles of 1 m in the world, whatever the mesh's size and UVs.
+inline constexpr std::string_view kTiles = "asset:tiles";
 
 // How a surface looks. Each value is a factor of its texture, if there is one.
 struct SurfaceMaterial {
@@ -34,6 +38,7 @@ struct SurfaceMaterial {
     std::array<SurfaceTexture, slots> textures{};
     using UvTransform = std::array<float, 6>;  // two rows: u' = [0] u + [1] v + [2]
     std::array<UvTransform, slots> uv_transforms = same_for_all({1, 0, 0, 0, 1, 0});
+    bool tiles = false;  // kTiles is on it (shaders/tiles.slang). Its mean is 1, and rays see the base colour alone
     bool wants_second_uvs = false;  // a texture was made for them; we have only the first, and draw it with those
 
     static constexpr std::array<UvTransform, slots> same_for_all(const UvTransform& t) { return {t, t, t, t, t}; }

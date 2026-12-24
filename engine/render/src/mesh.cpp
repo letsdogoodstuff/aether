@@ -180,7 +180,7 @@ std::size_t SurfaceMaterialHash::operator()(const SurfaceMaterial& m) const {
         add(std::hash<float>{}(f));
     for (const auto& t : m.uv_transforms)
         for (const float f : t) add(std::hash<float>{}(f));
-    add((m.wants_second_uvs ? 1u : 0u) | (m.emissive_lights ? 2u : 0u));
+    add((m.wants_second_uvs ? 1u : 0u) | (m.emissive_lights ? 2u : 0u) | (m.tiles ? 4u : 0u));
     for (const SurfaceTexture& t : m.textures) add(static_cast<std::size_t>(t.model * 31 + t.index));
     return h;
 }

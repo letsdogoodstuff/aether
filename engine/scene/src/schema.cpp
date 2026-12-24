@@ -199,7 +199,10 @@ std::vector<ComponentSchema> build_schemas() {
                                            "false: looks bright but lights nothing, for the glass of a lamp that has a "
                                            "light of its own"),
          field<&Material::opacity>("opacity", number, "", {0.0f, 1.0f}, "1 is opaque"),
-         field<&Material::base_color_texture>("base_color_texture", asset, "", {}, "Texture asset reference"),
+         field<&Material::base_color_texture>("base_color_texture", asset, "", {},
+                                              "Texture asset reference; multiplies base_color. asset:tiles is built in, for "
+                                              "ground: tiles of 1 m in the world, whatever the mesh's size, so they slide "
+                                              "over an object that moves; reflections show their mean colour, no joints"),
          field<&Material::normal_texture>("normal_texture", asset, "", {}, "Texture asset reference"),
          field<&Material::metallic_roughness_texture>("metallic_roughness_texture", asset, "", {},
                                                       "Texture asset reference, glTF channel layout"),

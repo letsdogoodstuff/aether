@@ -91,9 +91,11 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             const auto [known, fresh] = textures.try_emplace(reference);
             if (fresh && meshes_ != nullptr) known->second = meshes_->find_texture(reference);
             out.textures[slot] = known->second;
-            if (!known->second) issue(id, "texture '" + reference.substr(0, 100) + "' is not available, so the material's constant is shown");
+            if (reference == kTiles) issue(id, "asset:tiles works as base_color_texture only, so the material's constant is shown here");
+            else if (!known->second) issue(id, "texture '" + reference.substr(0, 100) + "' is not available, so the material's constant is shown");
         };
-        use(SurfaceMaterial::base, own.base_color_texture);
+        if (own.base_color_texture == kTiles) out.tiles = true;
+        else use(SurfaceMaterial::base, own.base_color_texture);
         use(SurfaceMaterial::surface, own.metallic_roughness_texture);
         use(SurfaceMaterial::normal, own.normal_texture);
         use(SurfaceMaterial::light, own.emissive_texture);

@@ -777,7 +777,8 @@ Result<void> may_replace(const Call& call) {
 }
 
 // What a new project looks at: a floor in the sun, which also makes the sky, and a camera. All else is at its defaults.
-Result<void> furnish(World& world) {
+// The floor has tiles to judge sizes by, or is of one grey for measurements; its mean albedo is 0.18 either way.
+Result<void> furnish(World& world, bool tiles) {
     struct Part { std::string_view name, component, fields, transform; };
     static constexpr std::array<Part, 3> kParts{{
         // To the left of the view and a little behind it: things have a lit and a shaded side, and their shadows can be seen.
@@ -790,8 +791,10 @@ Result<void> furnish(World& world) {
         if (!id) return fail(std::move(id.error()));
         for (const auto& [component, fields] : {std::pair{p.component, p.fields}, std::pair{std::string_view("Transform"), p.transform}})
             if (auto ok = world.patch(*id, component, *parse_json(fields)); !ok) return ok;
-        if (p.name == "floor")
-            if (auto ok = world.patch(*id, "Material", *parse_json(R"({"base_color":[0.18,0.18,0.18],"roughness":0.8})")); !ok) return ok;
+        if (p.name != "floor") continue;
+        if (auto ok = world.patch(*id, "Material", *parse_json(R"({"base_color":[0.18,0.18,0.18],"roughness":0.8})")); !ok) return ok;
+        if (!tiles) continue;
+        if (auto ok = world.patch(*id, "Material", *parse_json(R"({"base_color_texture":"asset:tiles"})")); !ok) return ok;
     }
     return {};
 }
@@ -800,8 +803,8 @@ Result<Reply> scene_new(Call& call) {
     if (auto ok = may_replace(call); !ok) return fail(std::move(ok.error()));
     World world;
     world.reserve_ids(call.engine.authored.next_id());
-    if (text_of(call.args, "content") == "default")
-        if (auto ok = furnish(world); !ok) return fail(std::move(ok.error()));
+    if (const std::string content = text_of(call.args, "content"); content == "default" || content == "plain")
+        if (auto ok = furnish(world, content == "default"); !ok) return fail(std::move(ok.error()));
     call.engine.replace_world(std::move(world));
     call.engine.scene_path.clear();
     call.engine.scene_hash = 0;
@@ -1005,9 +1008,10 @@ void register_scene_commands(Registry& registry) {
     const Shape discard = boolean("Drop unsaved changes and open transactions");
     registry.add({.name = "scene.new", .doc = "Start a new scene. Clears history and snapshots.",
                   .kind = CommandKind::mutation,
-                  .args = object({{"content", one_of({"empty", "default"}, "default: a floor (/floor), a sun, which also "
-                                                                           "makes the sky (/sun), and a camera "
-                                                                           "(/camera). Default empty")},
+                  .args = object({{"content", one_of({"empty", "default", "plain"},
+                                                     "default: a floor with tiles of 1 m (/floor), a sun, which also makes "
+                                                     "the sky (/sun), and a camera (/camera). plain: the same with a floor "
+                                                     "of one grey, albedo 0.18, for measurements. Default empty")},
                                   {"discard", discard}}),
                   .permission = "project.write", .handler = &scene_new});
     registry.add({.name = "recovery.discard",

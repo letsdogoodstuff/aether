@@ -1,4 +1,5 @@
 // Depth, motion, faces and transparency.
+#include <algorithm>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -115,6 +116,33 @@ TEST_CASE("alpha modes") {
     CHECK(brightness(R"({"opacity":0.6,"alpha_mode":"mask"})").first == 0);
     CHECK(relative(brightness(R"({"opacity":0.4,"alpha_mode":"mask"})").first, 100) < 0.001);
     CHECK(relative(brightness(R"({"opacity":0,"alpha_mode":"blend"})").first, 100) < 0.001);
+}
+
+TEST_CASE("asset:tiles lies in metres of the world and keeps the mean of the base colour") {
+    const auto albedo = [](double size, const char* texture, const render::RenderCamera& camera) {
+        Stage s;
+        s.add({{"MeshRenderer", kPlane}, {"Transform", at(0, 0, 0, size, 1, size)},
+               {"Material", std::format(R"({{"base_color":[0.18,0.18,0.18],"base_color_texture":"{}"}})", texture)}});
+        const auto scene = s.extract();
+        CHECK(scene->issues.empty());
+        return draw(scene, camera, {Buffer::albedo}, [](auto& q) { q.frames = 32; }).images[0];
+    };
+    // From above, 5 m in 256 pixels, the middle of a tile in the middle of the picture. A joint is 25.6 pixels from there.
+    const auto above = look({0.5f, 20, 0.501f}, {0.5f, 0, 0.5f}, 14.25f);
+    const render::Image small = albedo(12, "asset:tiles", above), large = albedo(1000, "asset:tiles", above);
+    double apart = 0, least = 1, most = 0;
+    for (std::uint32_t x = 8; x < 248; ++x) {
+        const double a = static_cast<double>(pixel(small, x, 128).x), b = static_cast<double>(pixel(large, x, 128).x);
+        apart = std::max(apart, std::fabs(a - b)), least = std::min(least, a), most = std::max(most, a);
+    }
+    MESSAGE("albedo across the tiles from ", least, " to ", most, "; ground of 12 m and of 1000 m differ by ", apart);
+    CHECK(apart < 0.004);
+    CHECK(least < 0.165);  // a joint
+    CHECK(most > 0.18);
+    CHECK(relative(static_cast<double>(mean(large, 128, 128, 120).x), 0.18) < 0.03);  // few tiles, each with a tone of its own
+    // Over hundreds of tiles, and at a flat angle.
+    CHECK(relative(static_cast<double>(mean(albedo(1000, "asset:tiles", look({0.5f, 100, 0.501f}, {0.5f, 0, 0.5f}, 40)), 128, 128, 120).x), 0.18) < 0.01);
+    CHECK(relative(static_cast<double>(mean(albedo(1000, "asset:tiles", look({0.3f, 1.7f, 0}, {40, 0, -90}, 5)), 128, 160, 30).x), 0.18) < 0.02);
 }
 
 TEST_CASE("nothing produces values that are not finite") {
