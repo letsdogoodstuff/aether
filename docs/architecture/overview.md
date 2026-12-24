@@ -297,7 +297,8 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   strong colours towards wider primaries, by saturation and brightness. It is within 0.71 of 255 of the cards on average and 14.4 at
   worst. Of the 1.54 stops one is Unreal's default compensation and 1.45 times is what grey cards were shown brighter still.
   Both are part of the curve, so `exposure_compensation` stays 0, and a number for the exposure shows what it shows in Unreal.
-  At the EV100 of its light, a grey card (0.18) is shown as 169 of 255; automatic exposure shows it as about 165.
+  At the EV100 of its light, a grey card (0.18) is shown as 169 of 255; automatic exposure shows it as 167, and as 175
+  with the default vignette in the middle of the picture, which makes up for the darker corners [M: 320x180, `fast`, an even floor].
   `tests/render/tone_reference.py` compares and fits; `engine/render/src/image.cpp` holds a copy for the CPU.
 - **Bloom** (`bloom`, 0.05; 0 is off) spreads that share of all light around where it comes from, over seven octaves of
   distance at 1080p. There is no threshold and no clamp on bright pixels: the filters pass on the light they get, so the picture
@@ -310,8 +311,9 @@ Everything before the last pass is in cd/m2. A new scene must look right without
 - **Local exposure** (`local_exposure`, 0.2; 0 is off) takes back that share of the stops between an area and middle grey, so
   that a dim room and its sunny window both show detail; contrast within an area stays. A guided filter on cells of 12 pixels at
   1080p finds the areas and follows their borders. `shaders/local_exposure.slang`.
-- **Vignette** (`vignette`, 0.4; 0 is off) is that share of the natural falloff of a 35 mm lens: a fifth of the light in the
-  corners, nothing in the centre. Metering looks at the picture before it.
+- **Vignette** (`vignette`, 0.85; 0 is off) is that share of the natural falloff of a 35 mm lens: two fifths of the light in the
+  corners, nothing in the centre. Metering looks at the picture before it, and automatic exposure makes up for what it takes from the
+  picture as a whole, 0.17 stops at the default. A set exposure stays as it is.
 - **Sun** 100,000 lux, and with it a computed sky. `color` is that above the air, so a white sun shines warm and shadows are
   blue; `lux` is what reaches the ground from overhead, and 1.219 times that is above the air. `SkyLight {}` changes nothing:
   `intensity` scales that sky, and `nits` puts a uniform one in its place. `scene.new {"content":"default"}` makes a floor, a

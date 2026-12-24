@@ -159,7 +159,7 @@ it again, so adding the stop to today's curve alone would overshoot [E, to be co
 | Tone curve | ACES-based with slope 0.88, toe 0.55, shoulder 0.26, black clip 0, white clip 0.04 [S] |
 | Local exposure | highlight 0.8, shadow 0.8, detail 1 [S] |
 | Bloom | on, no threshold, energy conserving; a fraction of about 0.05 of the light spread. Unreal's 0.675 is not this unit |
-| Vignette | 0.4 [S3] |
+| Vignette | 0.4 [S3]; our 0.85 is as strong [M], see below 6.3 |
 | Motion blur | 0.5 (half the frame's motion), off in captures of still scenes |
 | Lens flare, chromatic aberration, grain | off |
 | Materials | keep metallic 0, f0 0.04, roughness 0.5; floor of the default scene base colour 0.18 |
@@ -266,6 +266,19 @@ output in both]. Stops against Unreal, from the pictures as the screen shows the
 | sky, 10 degrees up | -0.68 | -0.20 | -0.57 | -0.16 |
 | sky, 2 and 4 degrees up | -0.69 | -0.32 | -0.64 | -0.30 |
 | ground in shadow | +0.22 | +0.98 | -0.01 | +0.66 |
+
+- **Unreal's 0.4 of vignette is not ours** [M, 2026-12-24, radiance against Unreal 5.8.4, both by default, internal = output]. In its new project and in two views of
+  Mossbell its corners are as dark as ours at 0.8 to 0.9 of a 35 mm lens; our 0.4 was half of that. So the default is 0.85. Pictures as a whole got 0.12
+  stops darker by it, and automatic exposure makes up for that with 0.17 stops. The table is the median over the picture, and over its inner half,
+  in stops against Unreal, of seven pictures (new project, Mossbell and the vault from three places each):
+
+  | vignette, exposure | whole picture | inner half |
+  |---|---|---|
+  | 0.4, as metered | 0.00 | -0.12 |
+  | 0.85, as metered | -0.12 | -0.16 |
+  | 0.85, 0.20 stops more | +0.05 | +0.01 |
+
+  0.17 lies between: +0.02 and -0.02 [E, interpolated].
 
 - **Unreal's pictures here have local exposure off.** The settings of our comparison project were written by hand and lack two lines that a public
   project file has (https://huggingface.co/datasets/Ximaa/56/blob/main/Config/DefaultEngine.ini): `r.DefaultFeature.LocalExposure.HighlightContrastScale=0.8`

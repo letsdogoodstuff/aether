@@ -2029,11 +2029,14 @@ struct Renderer::Impl {
         return out;
     }
 
-    // The EV100 that shows the picture's typical light as middle grey, or at night darker.
-    Result<std::optional<float>> read_ev100(const Readback& grid, float night) {
+    // The EV100 that shows the picture's typical light as middle grey, or at night darker. brighter: by so many stops, for what the vignette takes.
+    Result<std::optional<float>> read_ev100(const Readback& grid, float night, float brighter) {
         AETHER_TRY(bytes, read(grid));
-        return metering::ev100_of(as_floats(bytes), night);
+        std::optional<float> out = metering::ev100_of(as_floats(bytes), night);
+        if (out) *out -= brighter;
+        return out;
     }
+    static float through_lens(const Settings& s) { return metering::kThroughLens * std::clamp(s.vignette, 0.0f, 1.0f); }
 
     // Uploads and computes what frames of this scene need and is not there yet. While `live`, motion is from the last live
     // picture, and large meshes may appear in the rays' scene some frames later.
@@ -2116,7 +2119,7 @@ struct Renderer::Impl {
 
     // The EV100 that metering suggests. Measures one frame, and again if the first guess was so far off that stored values
     // were clipped or coarse. Nothing if all is black.
-    Result<std::optional<float>> meter(const Way& way, const RenderCamera& camera, const Visible& visible, float night) {
+    Result<std::optional<float>> meter(const Way& way, const RenderCamera& camera, const Visible& visible, float night, float brighter) {
         std::optional<float> found;
         float ev100 = kGuess;
         for (int attempt = 0; attempt < 3; ++attempt) {
@@ -2127,7 +2130,7 @@ struct Renderer::Impl {
             AETHER_TRY(grid, record_readback(list, targets.grid, kGridWidth, kGridHeight));
             AETHER_TRY(submission, device.submit(std::move(list)));
             AETHER_CHECK(device.wait(submission));
-            AETHER_TRY(measured, read_ev100(grid, night));
+            AETHER_TRY(measured, read_ev100(grid, night, brighter));
             if (!measured) break;
             found = measured;
             const float before = std::exchange(ev100, *measured);
@@ -2157,7 +2160,7 @@ struct Renderer::Impl {
 
     // ---- live pictures
 
-    struct Pending { Submission done; std::uint64_t number = 0; Readback grid; std::shared_ptr<Readback> picture; float night = 0; };
+    struct Pending { Submission done; std::uint64_t number = 0; Readback grid; std::shared_ptr<Readback> picture; float night = 0, brighter = 0; };
     struct Live {
         std::uint64_t number = 0;  // of the next picture
         std::uint32_t still = 0;
@@ -2190,7 +2193,7 @@ Result<void> Renderer::Impl::collect(LiveResult& out) {
     Pending p = std::move(live.running.front());
     live.running.pop_front();
     AETHER_CHECK(device.wait(p.done));
-    AETHER_TRY(measured, read_ev100(p.grid, p.night));
+    AETHER_TRY(measured, read_ev100(p.grid, p.night, p.brighter));
     if (measured && p.number >= live.counts_from) live.measured = measured;
     if (const auto timings = device.timings(p.done)) {
         double end = 0;
@@ -2274,7 +2277,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     const Rest& rest = way.radiant ? kRestOfGi : way.sees_sky ? kRestOfOpenness : kRestOfTheOthers;
     AETHER_TRY(visible, visible_in(now, request.width, request.height));
 
-    const float compensation = request.settings.exposure_compensation, night = night_of(*request.scene, now), seconds = std::max(request.seconds, 0.0f);
+    const float compensation = request.settings.exposure_compensation, night = night_of(*request.scene, now), seconds = std::max(request.seconds, 0.0f), brighter = through_lens(request.settings);
     live.night = std::clamp(night, live.night.value_or(night) - seconds, live.night.value_or(night) + seconds);
     // A picture is shown with the exposure that belongs to it after a cut, and also when something is in it only now that the world named when it
     // was new: that is no light that changed, for eyes to get used to. A black picture has none, so whatever is lit first gives it.
@@ -2284,7 +2287,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     if (request.ev100) {
         live.ev100 = *request.ev100;
     } else if (!live.ev100 || arrived || first_light) {
-        AETHER_TRY(metered, meter(way, now, visible, night));
+        AETHER_TRY(metered, meter(way, now, visible, night, brighter));
         live.ev100 = metered.value_or(live.ev100.value_or(kGuess));
         live.measured.reset();
         live.counts_from = live.number;
@@ -2368,7 +2371,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     }
     if (alone && specks->any()) AETHER_CHECK(record_specks_over(list, frame, *picture, shown));
     record_measure(list, *picture, shown, exposure);
-    record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : metering::meant(*live.ev100, *live.night)));
+    record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : brighter + metering::meant(*live.ev100 + brighter, *live.night)));
     AETHER_CHECK(record_overlay(list, request.overlay));
     if (back) {
         const auto pass = list.pass("window");
@@ -2381,7 +2384,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         list.end_rendering();
         list.barrier(*back, Use::color_target, onto ? Use::present : Use::fragment_read);
     }
-    Pending pending{.done = {}, .number = live.number, .grid = {}, .picture = {}, .night = night};
+    Pending pending{.done = {}, .number = live.number, .grid = {}, .picture = {}, .night = night, .brighter = brighter};
     AETHER_TRY(grid, record_readback(list, targets.grid, kGridWidth, kGridHeight));
     pending.grid = std::move(grid);
     if (request.read_back) {
@@ -2486,7 +2489,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     out.draws = visible.draw_count;
 
     const auto frame_at = [&](std::uint32_t index, float ev100) { return frame_of(request.camera, index, exposure_scale(ev100), true); };
-    const float compensation = request.settings.exposure_compensation;
+    const float compensation = request.settings.exposure_compensation, brighter = through_lens(request.settings);
     if (way.radiant) {
         // Each capture starts in the dark, so that it does not depend on those before. The camera stands still meanwhile.
         AETHER_CHECK(device.wait(preparation));
@@ -2511,7 +2514,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     const float night = night_of(*request.scene, request.camera);
     float ev100 = request.ev100.value_or(0) - compensation;
     if (!request.ev100) {
-        AETHER_TRY(metered, meter(way, request.camera, visible, night));
+        AETHER_TRY(metered, meter(way, request.camera, visible, night, brighter));
         ev100 = metered.value_or(kGuess) - compensation;
     }
     out.ev100 = ev100;
@@ -2595,7 +2598,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
             record_upscale(list, frame, larger[1 - index % 2], picture, index > 0, true, 1, 0);
         }
         record_measure(list, picture, shown, frame.exposure);
-        record_display(list, request.settings, picture, frame.exposure, compensation + (request.ev100 && !request.metered ? 0 : metering::meant(ev100 + compensation, night)));
+        record_display(list, request.settings, picture, frame.exposure, compensation + (request.ev100 && !request.metered ? 0 : brighter + metering::meant(ev100 + compensation + brighter, night)));
         AETHER_CHECK(record_overlay(list, request.overlay));
         if (index + 1 == request.frames) {
             AETHER_TRY(g, record_readback(list, targets.grid, kGridWidth, kGridHeight));
@@ -2623,7 +2626,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     for (const std::string& name : order) out.passes.push_back({name, median(times[name]), true});
     out.gpu_ms = median(totals);
     out.frames_measured = static_cast<std::uint32_t>(totals.size());
-    AETHER_TRY(measured, read_ev100(*grid, night));
+    AETHER_TRY(measured, read_ev100(*grid, night, brighter));
     if (measured) out.measured_ev100 = *measured - compensation;
 
     const float to_nits = 1 / exposure_scale(ev100);

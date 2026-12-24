@@ -67,7 +67,7 @@ struct Settings {
     float exposure_compensation = 0;  // stops, added to manual and automatic exposure
     float bloom = 0.05f;              // the share of all light that spreads around where it comes from. 0: off
     float local_exposure = 0.2f;      // how much closer dark and bright areas come to middle grey, in stops; the contrast within them stays. 0: off
-    float vignette = 0.4f;            // how much of a lens's falloff towards the corners there is, a fifth of the light at the default. 0: off
+    float vignette = 0.85f;           // how much of a lens's falloff towards the corners there is, two fifths of the light at the default. 0: off
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 

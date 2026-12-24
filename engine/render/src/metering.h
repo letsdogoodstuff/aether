@@ -19,6 +19,9 @@ constexpr float kDarkest = -5.464f, kBrightest = 18.536f, kEvening = 5.316f, kFo
 constexpr float kLampStops = 2.464f;  // above middle grey, where light sources are all there is to see
 
 inline float follows_at(float night) { return std::lerp(1.0f, kFollowsNight, night); }
+// The panels were read without a vignette. With one, pictures as a whole would be darker than Unreal's, so they are exposed by this many stops more, times
+// the share of the falloff: measured on seven pictures of three scenes beside Unreal's (docs/research/default-look.md).
+constexpr float kThroughLens = 0.2f;
 // How many stops above middle grey a grey card is meant to be at what automatic exposure chose.
 inline float meant(float ev100, float night) { return -std::max(kEvening - ev100, 0.0f) * (1 / follows_at(night) - 1); }
 

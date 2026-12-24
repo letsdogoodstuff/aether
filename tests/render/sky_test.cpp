@@ -213,7 +213,7 @@ TEST_CASE("light falls as published while the sun goes down, without jumps") {
         const double sun_lux = luminance(sun.color) * static_cast<double>(sun.intensity);
         const OnGround light = on_ground(e, kHazy);
         // Away from the sun: its glow would come into view as it sinks.
-        const double ev = static_cast<double>(draw(scene, look({0, 2, 0}, {0, 1.5f, -5}), {Buffer::final}, [](auto& q) { q.ev100 = {}; }).ev100);
+        const double ev = static_cast<double>(draw(scene, look({0, 2, 0}, {0, 1.5f, -5}), {Buffer::final}, [](auto& q) { q.ev100 = {}; q.settings.vignette = 0; }).ev100);
         if (e > 5 ? std::fmod(e, 10) == 0 : std::fmod(e, 2) == 0)
             MESSAGE(e, " degrees: sun ", sun_lux, " lx (", sun.color.x, " ", sun.color.y, " ", sun.color.z, "), sky on level ground ", light.sky, " lx, both ", light.sky + light.sun, ", published ", published(e), ", EV100 ", ev);
 

@@ -347,11 +347,11 @@ TEST_CASE("night looks darker than day only under a sky, or as far as the camera
 }
 
 TEST_CASE("an even picture is middle grey whatever its colour, and a lamp in the dark looks like a lamp") {
-    // Ground of one colour in even light, and lamps in a black room: in fast mode they light nothing.
+    // Ground of one colour in even light, and lamps in a black room: in fast mode they light nothing. Without a vignette, as Unreal's panels were read.
     const auto seen = [](const std::function<void(Stage&)>& build, std::array<std::size_t, 2> at) {
         Stage s;
         build(s);
-        const auto r = draw(s.extract(), look({0, 2, 4}, {0, 0, 0}), {Buffer::final}, [&](auto& q) { q.width = 320; q.height = 180; q.frames = 8; q.ev100 = {}; });
+        const auto r = draw(s.extract(), look({0, 2, 4}, {0, 0, 0}), {Buffer::final}, [&](auto& q) { q.width = 320; q.height = 180; q.frames = 8; q.ev100 = {}; q.settings.vignette = 0; });
         std::array<int, 3> out{};
         for (std::size_t c = 0; c < 3; ++c) out[c] = r.images[0].bytes[(at[1] * 320 + at[0]) * 4 + c];
         MESSAGE("EV100 ", r.ev100, " shows ", out[0], " ", out[1], " ", out[2]);

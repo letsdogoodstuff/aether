@@ -5,12 +5,14 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <optional>
 
 #include "aether/radiance/rt_scene.h"
 #include "aether/shader/package.h"
 #include "blocks.h"
 #include "gpu.h"
 #include "lens.h"
+#include "metering.h"
 #include "view.h"
 
 using namespace test;
@@ -354,7 +356,7 @@ TEST_CASE("an effect that is off leaves the picture byte for byte as if it did n
     for (std::size_t i = 1; i < pictures.size(); ++i) CHECK(pictures[0] != pictures[i]);
 }
 
-TEST_CASE("the vignette takes a fifth of the light in the corners and none in the centre") {
+TEST_CASE("the vignette takes two fifths of the light in the corners and none in the centre") {
     Stage s;
     s.add({{"SkyLight", R"({"nits":100})"}});
     for (const auto& [width, height] : {std::pair{640u, 360u}, std::pair{360u, 360u}}) {
@@ -370,9 +372,33 @@ TEST_CASE("the vignette takes a fifth of the light in the corners and none in th
             const auto at = [&](std::size_t x, std::size_t y) { return linear(r.images[0].bytes[(y * width + x) * 4 + 1]); };
             return std::array{at(width / 2, height / 2), at(0, 0), at(width - 1, height - 1)};
         };
-        const auto off = shown(0), usual = shown(0.4f);
+        const auto off = shown(0), usual = shown(render::Settings{}.vignette);
         MESSAGE(width, " x ", height, ": centre ", usual[0] / off[0], ", corners ", usual[1] / off[1], " ", usual[2] / off[2]);
         CHECK(std::fabs(usual[0] / off[0] - 1) < 0.015);
-        for (const std::size_t corner : {1u, 2u}) CHECK(std::fabs(usual[corner] / off[corner] - 0.81) < 0.02);
+        for (const std::size_t corner : {1u, 2u}) CHECK(std::fabs(usual[corner] / off[corner] - 0.595) < 0.02);
     }
+}
+
+TEST_CASE("automatic exposure makes up for what the vignette takes, a set one stays") {
+    Stage s;
+    s.add({{"SkyLight", R"({"nits":100})"}});
+    const auto shown = [&](float vignette, std::optional<float> ev100) {
+        const auto r = draw(s.extract(), look({0, 0, 0}, {0, 0, -1}), {Buffer::final}, [&](auto& q) {
+            q.width = 640;
+            q.height = 360;
+            q.ev100 = ev100;
+            q.settings.tone_curve = render::ToneCurve::linear;
+            q.settings.bloom = q.settings.local_exposure = 0;
+            q.settings.vignette = vignette;
+        });
+        REQUIRE(r.measured_ev100.has_value());
+        return std::array{r.ev100, *r.measured_ev100, static_cast<float>(linear(r.images[0].bytes[(180 * 640 + 320) * 4 + 1]))};
+    };
+    const float usual = render::Settings{}.vignette;
+    const auto off = shown(0, {}), on = shown(usual, {}), set = shown(usual, 9.0f);
+    MESSAGE("EV100 without ", off[0], ", with ", on[0], "; the middle is ", on[2] / off[2], " times as bright");
+    CHECK(std::fabs(off[0] - on[0] - render::metering::kThroughLens * usual) < 0.01f);
+    CHECK(std::fabs(on[1] - on[0]) < 0.01f);  // what it measures afterwards is what it chose
+    CHECK(std::fabs(on[2] / off[2] - std::exp2(render::metering::kThroughLens * usual)) < 0.03f);
+    CHECK(set[0] == 9.0f);
 }
