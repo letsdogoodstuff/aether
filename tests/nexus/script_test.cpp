@@ -200,6 +200,11 @@ int times(const std::string& text, std::string_view what) {
     for (std::size_t at = 0; (at = text.find(what, at)) != std::string::npos; ++at) ++n;
     return n;
 }
+// Back to no scene and no run, in the same engine: what is loaded once, the compiler above all, is not loaded again.
+void cleared(const Project& p) {
+    REQUIRE_OK(p.call("sim.reset"));
+    REQUIRE_OK(p.call("scene.new", R"({"discard":true})"));
+}
 // Counts its ticks into x.
 const char* const kCounter = "  state: { n: 0 },\n  update() { this.state.n++; this.entity.transform.position = [this.state.n, 0, 0] },";
 
@@ -218,16 +223,26 @@ TEST_CASE("a script cannot get at the native functions through a stack trace") {
 }
 
 TEST_CASE("one script cannot change what another sees") {
-    for (const char* change : {"(globalThis as any).find = () => null", "Array.prototype.indexOf = () => 77", "(find(\"/b\") as any).__n = 1", "Object.getPrototypeOf(find(\"/b\")).has = () => 1"}) {
-        Project p;
-        scripted(p, "b", "  start() { console.log(\"b sees\", [1, 2].indexOf(2), find(\"/b\").path, find(\"/b\").has(\"Transform\")) },");
+    const char* const changes[]{"(globalThis as any).find = () => null", "Array.prototype.indexOf = () => 77", "(find(\"/b\") as any).__n = 1", "Object.getPrototypeOf(find(\"/b\")).has = () => 1"};
+    const auto tried = [](const Project& p, const char* change, const std::string& round) {
+        const std::string says = " sees\", [1, 2].indexOf(2), find(\"/b\").path, find(\"/b\").has(\"Transform\")) },";
+        scripted(p, "b", "  start() { console.log(\"b" + round + says);
         scripted(p, "a", std::string("  start() { ") + change + " },");
         p.step(1);
-        scripted(p, "c", "  start() { console.log(\"c sees\", [1, 2].indexOf(2), find(\"/b\").path, find(\"/b\").has(\"Transform\")) },");
+        scripted(p, "c", "  start() { console.log(\"c" + round + says);
         p.step(1);
-        CHECK_MESSAGE(logged(p).find("b sees 1 /b true") != std::string::npos, change);
-        CHECK_MESSAGE(logged(p).find("c sees 1 /b true") != std::string::npos, change);
+        CHECK_MESSAGE(logged(p).find("b" + round + " sees 1 /b true") != std::string::npos, change);
+        CHECK_MESSAGE(logged(p).find("c" + round + " sees 1 /b true") != std::string::npos, change);
+    };
+    // The first three in one engine, one after the other; the log goes on, so each has lines of its own.
+    Project shared;
+    for (int i = 0; i < 3; ++i) {
+        tried(shared, changes[i], std::to_string(i));
+        cleared(shared);
     }
+    // The last in an engine that no other has used.
+    const Project fresh;
+    tried(fresh, changes[3], "3");
 }
 
 TEST_CASE("the same start gives the same run: chance and time come from the simulation") {
@@ -255,8 +270,9 @@ TEST_CASE("work beyond the limits switches a script off, soon, and the others go
         {"a large number as text", "for (;;) (3n ** 400000n).toString()"},
         {"a promise that queues itself", "const f = (): any => Promise.resolve().then(f); f()"},
     };
+    const Project p;
     for (const auto& [what, body] : cases) {
-        Project p;
+        cleared(p);
         scripted(p, "bad", std::string("  update() { ") + body + " },");
         scripted(p, "good", kCounter);
         // Work, not time: this runs next to other tests, where a second of work can take two.
@@ -410,8 +426,9 @@ TEST_CASE("searching, splitting and dropping through long texts and lengths is s
         {"String.raw", "String.raw({ raw: { length: 2 ** 52 } } as any)"},
         {"drop", "(new Array(4e9).values() as any).drop(4e9).next()"},
     };
+    const Project p;
     for (const auto& [what, body] : cases) {
-        Project p;
+        cleared(p);
         scripted(p, "bad", std::string("  state: { n: 0 },\n  update() { if (++this.state.n > 1) ") + body + " },");
         scripted(p, "good", kCounter);
         p.step(1);  // both compiled and running
