@@ -5,6 +5,7 @@
 
 #include "aether/nexus/engine.h"
 #include "aether/nexus/export.h"
+#include "display.h"
 #include "harness.h"
 #include "process.h"
 
@@ -136,9 +137,12 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
     REQUIRE_MESSAGE(exported, why(exported));
     const std::string app = *exported->find("app")->as_string();
     fs::rename(p.root, p.dir.path / "moved");
-    // The game of an application, silent and with its files in `data`.
-    const auto play_in = [](const std::string& application, const fs::path& data, const std::vector<std::string>& more) {
-        std::vector<std::string> words{application + "/Contents/MacOS/game", "--mute", "--data", data.string()};
+    const std::vector<std::size_t> displays = displays_for_windows();
+    REQUIRE_FALSE(displays.empty());
+    const std::string display = std::to_string(displays.front());
+    // The game of an application, silent, with its files in `data` and its window where tests may have one.
+    const auto play_in = [&](const std::string& application, const fs::path& data, const std::vector<std::string>& more) {
+        std::vector<std::string> words{application + "/Contents/MacOS/game", "--mute", "--data", data.string(), "--no-focus", "--display", display};
         words.insert(words.end(), more.begin(), more.end());
         return run(words);
     };
@@ -173,8 +177,8 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
             const std::size_t at = printed.find("\"all\":");
             return at == std::string::npos ? std::string() : printed.substr(at, 24);
         };
-        const auto saved = play_in(game, q.dir.path / "a", {"--no-focus", "--display", "1", "--inputs", inputs, "--ticks", "3"});
-        const auto loaded = play_in(game, q.dir.path / "b", {"--no-focus", "--display", "1", "--inputs", inputs, "--ticks", "8"});
+        const auto saved = play_in(game, q.dir.path / "a", {"--inputs", inputs, "--ticks", "3"});
+        const auto loaded = play_in(game, q.dir.path / "b", {"--inputs", inputs, "--ticks", "8"});
         REQUIRE_MESSAGE(saved.second, saved.first);
         REQUIRE_MESSAGE(loaded.second, loaded.first);
         CHECK_MESSAGE(loaded.first.contains("\"tick\":3"), loaded.first);
@@ -196,9 +200,18 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
         CHECK_MESSAGE(counted.first.contains("\"tick\":5"), counted.first);
         CHECK(fs::exists(q.dir.path / "counted/saves/last.save"));
         // As a player starts it, with nothing that would end it but the game itself.
-        const auto played = play_in(game, q.dir.path / "played", {"--no-focus", "--display", "1"});
+        const auto played = play_in(game, q.dir.path / "played", {});
         CHECK_MESSAGE(played.second, played.first);
         CHECK(fs::exists(q.dir.path / "played/saves/last.save"));
+        // And where the system puts it, with the keyboard: on the main display.
+        if (std::ranges::contains(displays, std::size_t{0})) {
+            const auto alone = run({game + "/Contents/MacOS/game", "--mute", "--data", (q.dir.path / "alone").string()});
+            CHECK_MESSAGE(alone.second, alone.first);
+            CHECK(fs::exists(q.dir.path / "alone/saves/last.save"));
+            MESSAGE("the game was started on display ", display, ", and once without --display, on the main one");
+        } else {
+            MESSAGE("the game was started on display ", display, " only. SKIPPED: a start without --display, which would open on the main one; AETHER_TEST_MAIN_DISPLAY=1 asks for it");
+        }
     }
 
     // Playing has changed nothing in the application: its signature still holds.
@@ -206,7 +219,7 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
     CHECK_MESSAGE(sealed.second, sealed.first);
 
     fs::rename(p.dir.path / "moved", p.root);
-    const std::vector<std::string> exporting{AETHER_EXE, "export", "--project", p.root.string(), "--out", p.out.string(), "--check", recorded};
+    const std::vector<std::string> exporting{AETHER_EXE, "export", "--project", p.root.string(), "--out", p.out.string(), "--check", recorded, "--display", display};
     const auto checked = run(exporting);
     CHECK_MESSAGE(checked.second, checked.first);
     // A name that the export cannot see is found by playing.

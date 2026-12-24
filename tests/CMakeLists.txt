@@ -7,6 +7,11 @@ else()
 endif()
 target_include_directories(aether_test_system PUBLIC support)
 target_link_libraries(aether_test_system PRIVATE aether_doctest aether_warnings)
+if(TARGET aether_window)  # where tests open windows
+  add_library(aether_test_display STATIC support/display.cpp)
+  target_include_directories(aether_test_display PUBLIC support)
+  target_link_libraries(aether_test_display PRIVATE SDL3::SDL3 aether_warnings)
+endif()
 
 # GPU tests run with the checks of the graphics system: `layer` looks at the calls, `validation` at what shaders do as well. Metal
 # ends the process at a wrong call; what else is found is only told, and `errors` matches that.

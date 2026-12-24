@@ -6,6 +6,8 @@
 #endif
 #include <windows.h>
 
+#include <algorithm>
+
 #include "layer.h"
 
 namespace test {
@@ -28,6 +30,7 @@ struct Monitor {
     HMONITOR handle = nullptr;
     RECT work{};
     Screen screen;
+    bool main = false;
 };
 std::vector<Monitor> monitors() {
     std::vector<Monitor> out;
@@ -39,10 +42,11 @@ std::vector<Monitor> monitors() {
         if (!GetMonitorInfoW(handle, &about) || !EnumDisplaySettingsW(about.szDevice, ENUM_CURRENT_SETTINGS, &mode)) return TRUE;
         std::string name;
         for (const wchar_t* c = about.szDevice; *c != 0; ++c) name += static_cast<char>(*c);  // \\.\DISPLAY1
-        reinterpret_cast<std::vector<Monitor>*>(to)->push_back({handle, about.rcWork, {.name = name, .hz = static_cast<double>(mode.dmDisplayFrequency)}});
+        reinterpret_cast<std::vector<Monitor>*>(to)->push_back({handle, about.rcWork, {.name = name, .hz = static_cast<double>(mode.dmDisplayFrequency)}, (about.dwFlags & MONITORINFOF_PRIMARY) != 0});
         return TRUE;
     };
     EnumDisplayMonitors(nullptr, nullptr, add, reinterpret_cast<LPARAM>(&out));
+    std::ranges::stable_partition(out, [](const Monitor& m) { return m.main; });  // first, as NSScreen has it
     return out;
 }
 

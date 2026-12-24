@@ -1,6 +1,7 @@
 // The swapchain: on a layer without a window, and in windows on every display that is attached.
 #include <thread>
 
+#include "display.h"
 #include "gpu.h"
 #include "layer.h"
 
@@ -169,7 +170,11 @@ TEST_CASE("swapchains reject what they cannot show") {
 TEST_CASE("windows run at the rate of their display, and survive resizing, hiding, moving and HDR") {
     const auto all = screens();
     if (all.empty()) MESSAGE("SKIPPED: no display");
-    for (std::size_t i = 0; i < all.size(); ++i) {
+    std::vector<double> rates;
+    for (const Screen& s : all) rates.push_back(s.hz);
+    const auto usable = displays_for_windows(rates);
+    for (std::size_t k = 0; k < usable.size(); ++k) {
+        const std::size_t i = usable[k];
         CAPTURE(all[i].name);
         const double hz = all[i].hz;
         const auto window = visible_window(i);
@@ -235,8 +240,9 @@ TEST_CASE("windows run at the rate of their display, and survive resizing, hidin
             for (int n = 0; n < 5; ++n) shown.frame();
         }
 
-        if (all.size() > 1) {
-            const std::size_t next = (i + 1) % all.size();
+        if (usable.size() < 2) MESSAGE("SKIPPED: moving to another display. Tests stay off the main one, unless AETHER_TEST_MAIN_DISPLAY=1");
+        else {
+            const std::size_t next = usable[(k + 1) % usable.size()];
             window->move_to(next);
             for (int n = 0; n < 20; ++n) shown.frame();
             shown.configure(sdr);  // the scale may differ

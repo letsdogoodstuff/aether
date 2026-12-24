@@ -124,6 +124,7 @@ if(TARGET aether_player)
     target_compile_definitions(${kind} PRIVATE AETHER_EXE="$<TARGET_FILE:aether>" AETHER_PLAYER="$<TARGET_FILE:aether_player>")
   endforeach()
   target_compile_definitions(nexus_export_run_tests PRIVATE AETHER_GPU_TEST)
+  target_link_libraries(nexus_export_run_tests PRIVATE aether_test_display)
   set_tests_properties(nexus_export_run_tests PROPERTIES LABELS gpu RESOURCE_LOCK gpu)
   add_test(NAME player_program_takes_no_commands
     COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:aether_player> -DSERVER=$<TARGET_FILE:aether>

@@ -445,7 +445,8 @@ scene, clean and incremental build time. Limits are set from the first real meas
 
 A file is found when a string in a scene or in a compiled script names it, or begins its name up to a folder
 (`"sounds/step_" + n`). What a name computed otherwise needs goes into `export.json`, `"include"`; `--check
-recording.json` (what `sim.recording` answered) plays it in the app and fails on any warning.
+recording.json` (what `sim.recording` answered) plays it in the app and fails on any warning, in a window that
+does not take the keyboard, on the display that `--display N` names (0 is the main one).
 
 The app is signed for this Mac alone (`codesign --sign -`): the signature seals its files, and names no developer.
 

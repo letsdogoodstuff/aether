@@ -12,6 +12,7 @@
 #include "aether/render/image.h"
 #include "aether/window/viewer.h"
 #include "caller.h"
+#include "display.h"
 #include "nexus/harness.h"
 #include "support.h"
 #include "system.h"
@@ -27,16 +28,10 @@ namespace {
 
 void rest(double seconds) { std::this_thread::sleep_for(std::chrono::duration<double>(seconds)); }
 
-// The display with the highest refresh rate; a virtual one may not say when it shows a picture.
-std::uint32_t fastest_display() {
-    int count = 0;
-    SDL_DisplayID* all = SDL_GetDisplays(&count);
-    std::uint32_t best = 0;
-    float hz = 0;
-    for (int i = 0; i < count; ++i)
-        if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(all[i]); m && m->refresh_rate > hz) hz = m->refresh_rate, best = static_cast<std::uint32_t>(i);
-    SDL_free(all);
-    return best;
+std::uint32_t test_display() {
+    const auto all = displays_for_windows();
+    REQUIRE_FALSE(all.empty());
+    return static_cast<std::uint32_t>(all.front());
 }
 
 void push(SDL_Event e) {
@@ -58,10 +53,7 @@ struct Show {
     std::unique_ptr<Viewer> viewer;
 
     explicit Show(Size size = {320, 200}, std::function<void(render::Mode)> choose_mode = {}, std::optional<Loading> loading = {}) {
-        SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");  // or this would take the keyboard from the user
-        REQUIRE(SDL_Init(SDL_INIT_VIDEO));              // to look at the displays first
-        viewer = ok(Viewer::create({.window = {.title = "aether test", .pixels = size, .display = fastest_display(), .focus = false}, .shaders = AETHER_SHADER_DIR, .choose_mode = std::move(choose_mode), .loading = std::move(loading)}, engine.live_scene(), engine.log()));
-        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        viewer = ok(Viewer::create({.window = {.title = "aether test", .pixels = size, .display = test_display(), .focus = false}, .shaders = AETHER_SHADER_DIR, .choose_mode = std::move(choose_mode), .loading = std::move(loading)}, engine.live_scene(), engine.log()));
         engine.set_window(viewer.get());
     }
     Json call(std::string_view command, std::string_view args = "{}") {
@@ -240,7 +232,7 @@ double number(const Json& j, std::string_view path) {
 }  // namespace
 
 TEST_CASE("the system's events arrive translated and in order") {
-    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .display = fastest_display(), .focus = false}));
+    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .display = test_display(), .focus = false}));
     rest(0.3);
     (void)w->poll();
     CHECK(w->visible());
@@ -284,7 +276,7 @@ TEST_CASE("the system's events arrive translated and in order") {
 
 // SDL builds its virtual gamepads only with HIDAPI, which is left out, so this starts at SDL's own events.
 TEST_CASE("a gamepad's events are translated") {
-    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .display = fastest_display(), .focus = false}));
+    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .display = test_display(), .focus = false}));
     (void)w->poll();
     SDL_Event e{};
     e.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
@@ -398,7 +390,7 @@ TEST_CASE("a level that takes longer gets the loading picture, a quick one does 
 }
 
 TEST_CASE("waiting costs nothing and ends at once when woken") {
-    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .display = fastest_display(), .focus = false}));
+    const auto w = ok(Window::create({.title = "aether test", .pixels = {320, 200}, .display = test_display(), .focus = false}));
     rest(0.3);
     (void)w->wait(0.5);
     const double cpu = cpu_seconds(), start = Window::now();

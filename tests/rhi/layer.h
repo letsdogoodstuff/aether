@@ -17,7 +17,7 @@ struct Screen {
     double hz = 0, scale = 1;
     double headroom = 1;  // how much brighter than SDR white it can get
 };
-std::vector<Screen> screens();
+std::vector<Screen> screens();  // the main one first
 
 // A window with a CAMetalLayer or of Windows, for the thread that runs main(). It does not take the focus.
 class Window {

@@ -41,7 +41,7 @@ constexpr const char* kUsage =
     "                                   [--dry-run] [--txn ID] [--timeout-ms N] [--project DIR]\n"
     "  aether describe [command | component] [--json]\n"
     "  aether export --out DIR [--project DIR] [--name TITLE] [--id ID] [--scene FILE] [--mode fast|radiance] [--size WIDTHxHEIGHT]\n"
-    "                [--check RECORDING]\n"
+    "                [--check RECORDING [--display N]]\n"
     "                                       the project as an application, <TITLE>.app, that runs without the engine\n"
     "  aether mcp [--project DIR] [--socket PATH] [--session NAME] [--scope S]... [--no-autostart] [--empty]\n"
     "  A project without scenes starts with a floor, a sun and a camera, or with --empty without them.\n";
@@ -369,7 +369,7 @@ int bridge_mode(const Options& options, const char* argv0) {
 
 // Plays a recording (what sim.recording answered) in the exported application, silently, and tells what went wrong in
 // it: an asset that a computed name asks for and the export could not see shows up here.
-int check_game(const std::string& program, const fs::path& recording) {
+int check_game(const std::string& program, const fs::path& recording, long display) {
     std::error_code error;
     const auto text = platform::read_file(recording, std::size_t{64} << 20);
     const auto parsed = text ? parse_json(*text, {.max_bytes = std::size_t{64} << 20}) : Result<Json>(std::unexpected(text.error()));
@@ -379,9 +379,9 @@ int check_game(const std::string& program, const fs::path& recording) {
     fs::remove_all(data, error);
     if (!fs::create_directories(data, error)) return usage("--check cannot make a folder to play in");
     const fs::path said = data / "said";
-    auto started = platform::Background::start({program, "--mute", "--data", data.string(), "--ticks", std::to_string(*tick->as_uint()),
-                                                "--inputs", fs::absolute(recording, error).string()},
-                                               said);
+    std::vector<std::string> words{program, "--mute", "--no-focus", "--data", data.string(), "--ticks", std::to_string(*tick->as_uint()), "--inputs", fs::absolute(recording, error).string()};
+    if (display >= 0) words.insert(words.end(), {"--display", std::to_string(display)});
+    auto started = platform::Background::start(words, said);
     const int code = started ? started->wait() : -1;
     const auto printed = platform::read_file(said, std::size_t{1} << 20);
     fs::remove_all(data, error);
@@ -411,7 +411,7 @@ int export_game(const Options& options) {
         return 1;
     }
     std::printf("%s\n", write_json(*done, JsonStyle::pretty).c_str());
-    return options.check.empty() ? 0 : check_game(*done->find("program")->as_string(), options.check);
+    return options.check.empty() ? 0 : check_game(*done->find("program")->as_string(), options.check, options.display);
 }
 
 }  // namespace
