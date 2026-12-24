@@ -205,7 +205,8 @@ void DeviceShared::return_recorder(std::unique_ptr<Recorder> recorder, std::uint
 
 namespace {
 // `taken` are the timestamps in milliseconds, `list` is when this submission ran, `last_end` the end of those before it on this queue.
-std::vector<PassTiming> resolve(const std::vector<double>& taken, const std::vector<PassRecord>& passes, Feedback::Span list, double& last_end) {
+// `told`: null, or the label of a list whose times that cannot be are told of.
+std::vector<PassTiming> resolve(const std::vector<double>& taken, const std::vector<PassRecord>& passes, Feedback::Span list, double& last_end, const char* told) {
     std::vector<PassTiming> out;
     // Lists overlap where no barrier forbids it. What ran while an older list did counts for that one.
     const bool known = list.start > 0 && list.end >= list.start;
@@ -222,6 +223,8 @@ std::vector<PassTiming> resolve(const std::vector<double>& taken, const std::vec
         // There is no timestamp, or one that cannot be, as a pass with work takes some time: rather no time than a wrong one. The
         // clocks of Metal's report and of its timestamps agree to a microsecond.
         const bool sound = from && to && *from >= start - 0.001 && *to > *from && *to <= end + 0.001;
+        if (told != nullptr && from && to && !sound)
+            std::fprintf(stderr, "list '%s', pass '%s': its time cannot be, %.6f to %.6f ms in a list that ends at %.6f ms\n", told, std::string(pass.name).c_str(), *from - start, *to - start, end - start);
         out.push_back({.name = pass.name, .depth = pass.depth, .measured = sound, .start_ms = sound ? std::max(0.0, *from - start) : previous, .duration_ms = sound ? *to - *from : 0});
         if (sound) previous = *to - start;
     }
@@ -253,7 +256,7 @@ void DeviceShared::collect_finished() {
             Feedback::Span span = spans[queue][it->submission.value];
             const std::vector<double> taken = self().read_times(*it, span);
             const double before = std::max(last_ends[queue], span.start * 1000);
-            timings[queue].push_back({it->submission.value, std::max(0.0, span.end * 1000 - before), resolve(taken, *it->passes, span, last_ends[queue])});
+            timings[queue].push_back({it->submission.value, std::max(0.0, span.end * 1000 - before), resolve(taken, *it->passes, span, last_ends[queue], list_times >= 0 ? it->label.c_str() : nullptr)});
             if (list_times >= 0 && timings[queue].back().milliseconds >= list_times)
                 std::fprintf(stderr, "list '%s': %.2f ms\n", it->label.c_str(), timings[queue].back().milliseconds);
             if (timings[queue].size() > 64) timings[queue].pop_front();

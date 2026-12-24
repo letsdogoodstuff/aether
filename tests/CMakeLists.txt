@@ -16,11 +16,11 @@ endif()
 # GPU tests run with the checks of the graphics system: `layer` looks at the calls, `validation` at what shaders do as well. Metal
 # ends the process at a wrong call; what else is found is only told, and `errors` matches that.
 if(APPLE)
-  set(gpu_layer "MTL_DEBUG_LAYER=1")
+  set(gpu_layer "MTL_DEBUG_LAYER=1;AETHER_LIST_TIMES=1000")  # with the second, passes whose times cannot be are told of
   set(gpu_validation "MTL_DEBUG_LAYER=1;MTL_SHADER_VALIDATION=1;MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1")
   set(gpu_errors "executing [a-z]+ function")
 else()
-  set(gpu_layer "AETHER_D3D12_DEBUG=1")
+  set(gpu_layer "AETHER_D3D12_DEBUG=1;AETHER_LIST_TIMES=1000")
   set(gpu_validation "AETHER_D3D12_DEBUG=2")
   set(gpu_errors "D3D12 ERROR")
 endif()

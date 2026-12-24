@@ -83,6 +83,8 @@ error has the same text on both systems, and what D3D12 forbids fails on the Mac
 - `AETHER_LIST_TIMES=100` tells on stderr of every command list that held the GPU for 100 ms or longer. Windows resets a graphics card
   that a list holds for more than two seconds, for every program that draws
   (https://learn.microsoft.com/en-us/windows-hardware/drivers/display/timeout-detection-and-recovery).
+  With it on, a pass whose time cannot be is told of as well, with its timestamps: `PassTiming::measured` is false for it, and lists of
+  passes leave it out. That is rare: on the M4 one pass of 13,068 in the same test (2026-12-24). GPU tests run with it, at 1000 ms.
 
 ## Swapchain
 
