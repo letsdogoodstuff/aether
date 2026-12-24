@@ -124,6 +124,27 @@ function unsaved(file, checker, warnings) {
   }
 }
 
+// A script may have methods of its own, so the types let any name through; a hook that was meant and misspelt would
+// never be called. One letter off, two swapped, or "on_" and no such event.
+const HOOKS = ["params", "state", "start", "update", "ui", "on_enter", "on_leave", "on_message", "on_arrive", "on_no_path"];
+function misspelt(file, object, report) {
+  const names = object.properties.map(p => p.name?.getText(file).replace(/^["']|["']$/g, ""));
+  const near = (a, b) => {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    const swapped = a.length === b.length && a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2);
+    return swapped || a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i);
+  };
+  object.properties.forEach((p, k) => {
+    const name = names[k];
+    if (name === undefined || HOOKS.includes(name)) return;
+    const meant = HOOKS.find(hook => hook.length > 3 && !names.includes(hook) && near(name, hook));
+    if (meant || name.startsWith("on_"))
+      report(file, p.getStart(file), 0, "there is no hook " + name + (meant ? "; did you mean " + meant + "?" : "; the hooks are " + HOOKS.slice(2).join(", ") + " (a method of your own takes another name)"));
+  });
+}
+
 // The `params` of `export default script({...})`, read off the text: nothing is run.
 function declared(file, report) {
   const out = {};
@@ -135,6 +156,7 @@ function declared(file, report) {
   const call = exported.expression;
   const object = ts.isCallExpression(call) ? call.arguments[0] : call;
   if (!object || !ts.isObjectLiteralExpression(object)) return out;
+  misspelt(file, object, report);
   const params = object.properties.find(p => ts.isPropertyAssignment(p) && p.name.getText(file) === "params");
   if (!params || !ts.isObjectLiteralExpression(params.initializer)) return out;
   const number = node => ts.isNumericLiteral(node) ? Number(node.text)

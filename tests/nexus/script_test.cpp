@@ -835,6 +835,26 @@ TEST_CASE("closing does not wait for the compiler") {
     }
 }
 
+TEST_CASE("a script may have methods of its own, and a hook that is misspelt is still told of") {
+    Project p;
+    p.script("own.ts", "export default script({\n  state: { n: 0 },\n  add(by: number) { this.state.n += by; this.place() },\n"
+                       "  place() { this.entity.transform.position = [this.state.n, 0, 0] },\n  update(dt) { this.add(dt > 0 ? 2 : 0) },\n})\n");
+    const Json good = p.check("scripts/own.ts");
+    REQUIRE_MESSAGE(at(good, "result.ok").as_bool() == true, write_json(good));
+    p.create(R"({"path":"/own","set":{"Script":{"file":"scripts/own.ts"}}})");
+    p.step(3);
+    CHECK_MESSAGE(p.x("/own") == 6, write_json(p.status()));
+    p.script("wrong.ts", "export default script({\n  udpate() {},\n  on_arive() {},\n  on_click() {},\n  updated() {},\n  update() {},\n})\n");
+    const std::string wrong = write_json(p.check("scripts/wrong.ts"));
+    CHECK_MESSAGE(wrong.find("did you mean on_arrive?") != std::string::npos, wrong);
+    CHECK_MESSAGE(wrong.find("there is no hook on_click") != std::string::npos, wrong);
+    CHECK_MESSAGE(wrong.find("udpate") == std::string::npos, wrong);  // update() is there: a method of its own
+    p.script("swapped.ts", "export default script({\n  udpate() {},\n})\n");
+    CHECK(write_json(p.check("scripts/swapped.ts")).find("did you mean update?") != std::string::npos);
+    p.script("untyped.ts", "export default script({\n  add(by) {},\n})\n");
+    CHECK(at(p.check("scripts/untyped.ts"), "result.ok").as_bool() == false);
+}
+
 }  // namespace
 
 TEST_CASE("a script plays sounds at its entity, and the same presses give the same sounds") {

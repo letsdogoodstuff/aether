@@ -247,7 +247,7 @@ interface ScriptDefinition<P, S> {
   on_no_path?(why: { reason: "blocked" | "gap" | "no_ground_at_from" | "no_ground_at_to" | "stuck" | "target_gone"; nearest: Vec3; blocked_by: Entity[] }): void;
 }
 /** A script file is `export default script({...})`. */
-declare function script<P extends object = {}, S extends object = {}>(definition: ScriptDefinition<P, S> & ThisType<ScriptSelf<P, S>>): ScriptDefinition<P, S>;
+declare function script<P extends object = {}, S extends object = {}, M extends object = {}>(definition: ScriptDefinition<P, S> & M & ThisType<ScriptSelf<P, S> & M>): ScriptDefinition<P, S>;
 
 /** Lengths in units of 1/1080 of the picture's height, or "N%". */
 type UILength = number | `${number}%`;
