@@ -86,8 +86,14 @@ foreach(group RANGE 1 4)
   add_test(NAME nexus_save_sweep_${group} COMMAND nexus_save_tests "--test-case=${parts}")
 endforeach()
 
-nexus_test(nexus_script_tests nexus/script_test.cpp)
-target_link_libraries(nexus_script_tests PRIVATE aether_script_tools)
+# One binary, two CTest entries: nearly every case starts the TypeScript compiler, which takes over a second on a slow
+# processor. Divided by place in the file, so that a case is always in one of them, a new one too.
+add_executable(nexus_script_tests nexus/script_test.cpp support/main.cpp)
+target_include_directories(nexus_script_tests PRIVATE support)
+target_link_libraries(nexus_script_tests PRIVATE aether_nexus aether_protocol aether_scene aether_platform aether_script_tools
+  aether_doctest aether_test_system aether_warnings)
+add_test(NAME nexus_script_tests COMMAND nexus_script_tests --last=25)
+add_test(NAME nexus_script_later_tests COMMAND nexus_script_tests --first=26)
 target_compile_definitions(nexus_script_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs")
 nexus_test(nexus_input_tests nexus/input_test.cpp)
 target_link_libraries(nexus_input_tests PRIVATE aether_input)
