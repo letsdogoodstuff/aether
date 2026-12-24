@@ -78,7 +78,7 @@ public struct CloudLayer
     public float4 seen(float3 d, float offset, uint most_steps)
     {
         const float r = kGround + kEyeHeight, mu = d.y;
-        if (to_ground(r, mu) >= 0) return float4(0, 0, 0, 1);
+        if (sky.cover <= 0 || to_ground(r, mu) >= 0) return float4(0, 0, 0, 1);
         float2 shells = kGround + float2(kLayerBottom, kLayerTop);
         float2 way = -r * mu + sqrt(max(r * r * (mu * mu - 1) + shells * shells, 0));
         way.y = min(way.y, kFarthest);

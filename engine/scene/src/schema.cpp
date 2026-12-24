@@ -342,7 +342,8 @@ std::vector<ComponentSchema> build_schemas() {
          field<&RectLight::two_sided>("two_sided", boolean, "", {}, "Emit from both faces"),
          shadows_field<RectLight>()});
 
-    add(ComponentType::sky_light, "SkyLight", "Light from the surrounding environment",
+    add(ComponentType::sky_light, "SkyLight", "Light from the surrounding environment. A computed sky has a light blue haze near the ground by default, from 15 m from the camera on and whole from 75 m: "
+        "far things fade in it, and it lies where the scene has no ground. A HeightFog replaces it; one with density 0 removes it",
         {color_field<SkyLight>(),
          field<&SkyLight::intensity>("intensity", number, "", {0.0f, 1e6f}, "Factor on the light of the sky, computed or uniform; 0 turns it off"),
          field<&SkyLight::nits>("nits", number, "cd/m2", {0.0f, 1e9f},
@@ -358,12 +359,14 @@ std::vector<ComponentSchema> build_schemas() {
                                   "How much of the computed sky clouds cover: 0 none, 0.4, the default, scattered heaps, 1 all. They drift with the "
                                   "simulation, light the scene as a part of the sky and are seen in reflections; they do not shade the sun yet")});
 
-    add(ComponentType::height_fog, "HeightFog", "Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it",
+    add(ComponentType::height_fog, "HeightFog", "Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it. "
+        "It replaces the light blue haze near the ground that a computed sky has by default, from 15 m from the camera on; density 0 removes that haze and adds nothing",
         {color_field<HeightFog>(),
          field<&HeightFog::visual_range>("visual_range", number, "m", {1.0f, 1e6f},
                                          "Distance at which 2 % of the contrast is left, at the height of the entity: 20000 on a clear day, 5000 in haze, below 1000 in fog"),
          field<&HeightFog::falloff>("falloff", number, "m", {1.0f, 1e6f}, "Height above the entity over which the density falls to 37 %"),
-         field<&HeightFog::start>("start", number, "m", {0.0f, 1e6f}, "What is nearer to the camera stays clear, so that rooms do; 0 for thick fog")});
+         field<&HeightFog::start>("start", number, "m", {0.0f, 1e6f}, "What is nearer to the camera stays clear, so that rooms do; 0 for thick fog"),
+         field<&HeightFog::density>("density", number, "", {0.0f, 1000.0f}, "Factor on the density that visual_range gives. 0: no fog, and none of the haze that a computed sky has by default; the clear air of the sky before distant things stays, see aerial_perspective")});
 
     add(ComponentType::fog_volume, "FogVolume", "Haze in a room or mist over water: fills a box or a ball as large as the entity's scale. The sun, lamps with their shadows, and in radiance mode the light around "
         "light it. Reflections and bounced light do not have it. At most 32 are drawn at once",

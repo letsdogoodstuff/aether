@@ -11,6 +11,7 @@ struct Params
     Air air;
     Texture2D<float4> transmittance;
     Texture2D<float4> scattering;
+    StructuredBuffer<float4> state;  // see sky_light.slang
     SamplerState clamped;
     WTexture2DArray<float4> target;  // stored values
 }
@@ -29,7 +30,7 @@ void aerial(uint3 id : SV_DispatchThreadID)
     // Fog lies near the ground: the sun reaches it as it reaches surfaces, and so does the light of the sky.
     float3 around = params.sky.kind == kSkyUniform ? params.sky.scale.rgb
                   : computed ? lux * scattering_at(params.scattering, params.clamped, to_sun.y, kEyeHeight) : float3(0);
-    float3 from_fog = air.fog_color.rgb * (air.sun.rgb * phase_m + around);
+    float3 from_fog = air.fog_color.rgb * (air.own() ? params.state[kSkyOnGround].rgb : air.sun.rgb * phase_m + around);
     params.target.Store(uint3(id.xy, kAirSlices), float4(min(from_fog * params.frame.exposure, 65000), 1));
 
     float3 start = float3(0, kGround + kEyeHeight, 0), sent = 0, passed = 1, weight = 0;
@@ -55,7 +56,7 @@ void aerial(uint3 id : SV_DispatchThreadID)
                 extinction = m.extinction * air.fog_color.w;
                 forward = m.forward * air.fog_color.w;
             }
-            float fog = air.fog.x * density(air.fog.z + d.y * t, air.fog.y);
+            float fog = air.own() ? (fog_depth(air, d.y, next) - fog_depth(air, d.y, next - dt)) / dt : air.fog.x * density(air.fog.z + d.y * t, air.fog.y);
             light += from_fog * fog;
             extinction += fog;
             float3 passes = exp(-extinction * dt), stopped = passed * (1 - passes);

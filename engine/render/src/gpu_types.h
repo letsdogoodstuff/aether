@@ -75,8 +75,9 @@ struct Sky {
     std::uint32_t kind = 0;
     float stored = 1;
     float haze = 0, cover = 0;
+    float4 low{};
 };
-static_assert(sizeof(Sky) == 80 && starts_defined<Sky>());
+static_assert(sizeof(Sky) == 96 && starts_defined<Sky>());
 
 struct LocalAir {  // local_air.slang
     rhi::Descriptor seen{};

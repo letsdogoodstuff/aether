@@ -12,6 +12,7 @@ using namespace test;
 namespace {
 double luminance(Vec3 c) { return static_cast<double>(0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z); }
 constexpr const char* kHazy = R"({"visual_range":54000,"clouds":0})";  // what the numbers from photons and from measured skies are for
+constexpr const char* kNoHaze = R"({"density":0})";  // and that is all of their haze: none near the ground, which a scene has only without a HeightFog
 std::string sun_at(double elevation) { return std::format(R"({{"rotation":{{"deg":[{},0,0]}}}})", -elevation); }
 }  // namespace
 
@@ -24,6 +25,7 @@ TEST_CASE("sky light relative to sunlight is that of a clear sky") {
         const std::string turn = sun_at(elevation);
         s.add({{"DirectionalLight", R"({"cast_shadows":false,"lux":100000})"}, {"Transform", turn}});
         s.add({{"SkyLight", kHazy}});
+        s.add({{"HeightFog", kNoHaze}});
         s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"}, {"Material", R"({"base_color":[1,1,1],"roughness":1})"}});
         const auto scene = s.extract();
         const auto r = draw(scene, look({0, 5, 0}, {0, 0, 0.01f}), {Buffer::direct, Buffer::indirect, Buffer::albedo}, [](auto& q) { q.settings.ambient_occlusion = false; });
@@ -106,6 +108,7 @@ TEST_CASE("the sky is that of photons followed through the same air") {
         const std::string turn = sun_at(sun);
         s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", turn}});
         s.add({{"SkyLight", kHazy}});
+        s.add({{"HeightFog", kNoHaze}});
         const auto scene = s.extract();
         double sum = 0, worst = 0;
         int n = 0;
@@ -130,6 +133,7 @@ TEST_CASE("the sky around a low sun is that of photons too") {
         const std::string turn = sun_at(p.sun);
         s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", turn}});
         s.add({{"SkyLight", kHazy}});
+        s.add({{"HeightFog", kNoHaze}});
         const auto miss = off(s.extract(), p);
         MESSAGE("sun at ", p.sun, ", ", p.elevation, " up, ", p.azimuth, " beside it: off by ", 100 * miss[0], " ", 100 * miss[1], " ", 100 * miss[2], " %");
         // Up to 53 % if the peak of haze's pattern does not lose what is scattered forwards: mie_peak in atmosphere.slang.
@@ -167,6 +171,7 @@ OnGround on_ground(double elevation, std::string_view sky = {}) {
         const std::string turn = sun_at(elevation);
         s.add({{"DirectionalLight", R"({"cast_shadows":false,"lux":100000})"}, {"Transform", turn}});
         if (!sky.empty()) s.add({{"SkyLight", sky}});
+        s.add({{"HeightFog", kNoHaze}});
         s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"}, {"Material", white ? R"({"base_color":[1,1,1],"roughness":1})" : R"({"base_color":[0,0,0],"roughness":1})"}});
         const auto r = draw(s.extract(), look({0, 5, 0}, {0, 0, 0}, 2), {Buffer::indirect, Buffer::direct}, [](auto& q) { q.width = q.height = 32; q.ev100 = {}; q.settings.ambient_occlusion = false; });
         for (const std::size_t i : {0u, 1u}) lit[white][i] = pixel(r.images[i], 16, 16);
@@ -196,6 +201,7 @@ TEST_CASE("light falls as published while the sun goes down, without jumps") {
         const std::string turn = sun_at(e);
         s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", turn}});
         s.add({{"SkyLight", kHazy}});
+        s.add({{"HeightFog", kNoHaze}});
         s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"}, {"Material", R"({"base_color":[0.2,0.2,0.2],"roughness":1})"}});
         const auto scene = s.extract();
         const render::RenderLight& sun = *scene->sun();
@@ -240,6 +246,7 @@ TEST_CASE("the sun's colour is that of the published air") {
         const std::string turn = sun_at(e);
         s.add({{"DirectionalLight", R"({"lux":100000,"color":[1,1,1]})"}, {"Transform", turn}});
         s.add({{"SkyLight", kHazy}});
+        s.add({{"HeightFog", kNoHaze}});
         const auto scene = s.extract();
         const Vec3 c = scene->sun()->color, above = scene->sky.above_air;
         MESSAGE(e, " degrees: ", c.x, " ", c.y, " ", c.z, ", luminance ", luminance(c), ", above the air ", above.x, " ", above.y, " ", above.z);
@@ -258,6 +265,7 @@ TEST_CASE("the visual range clears the air of the sky, of the sunlight and in fr
         const std::string turn = sun_at(elevation);
         s.add({{"DirectionalLight", R"({"lux":100000,"cast_shadows":false})"}, {"Transform", turn}});
         if (sky != nullptr) s.add({{"SkyLight", sky}});
+        s.add({{"HeightFog", kNoHaze}});
         s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"}, {"Material", R"({"base_color":[0.2,0.18,0.14],"roughness":1})"}});
         const auto scene = s.extract();
         CHECK(scene->issues.empty());

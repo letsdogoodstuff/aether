@@ -602,7 +602,7 @@ Shape settings_shape(std::string doc) {
                    {"bloom", number("The share of all light that spreads around bright things, as in a lens or an eye. Default 0.05; 0: off", 0, 1)},
                    {"local_exposure", number("How much closer dark and bright areas come to middle grey, as a share of the stops between; the contrast within them stays. Default 0.2; 0: off", 0, 1)},
                    {"vignette", number("How much of a lens's falloff towards the corners there is. Default 0.4, which takes a fifth of the light there; 0: off", 0, 1)},
-                   {"aerial_perspective", number("Factor on the haze that the air of a computed sky puts in front of distant surfaces, from 100 m on. Default 1, as in the sky; 0: off. See also the component HeightFog", 0, 100)}}, std::move(doc));
+                   {"aerial_perspective", number("Factor on the haze that the air of a computed sky puts in front of distant surfaces, from 100 m on, and on the light haze near the ground that it has where the scene has no HeightFog. Default 1, as in the sky; 0: off", 0, 100)}}, std::move(doc));
 }
 Shape point_shape(std::string doc) { return shape::array(shape::number("", -1e7, 1e7), std::move(doc), 3, 3); }
 Shape view_shape() {

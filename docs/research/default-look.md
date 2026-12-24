@@ -235,8 +235,9 @@ our three channels were fitted to the spectrum (Rayleigh 7.182, 13.736, 32.225 a
   [computed, 215 km]. Not changed, because of the next point.
 - **Shadows against sunlit floor** [M, light in nits, 1920 x 1080, radiance and hardware Lumen, the same places in both pictures]: in both new projects, with clouds, Unreal has 0.159
   and ours 0.140, 0.18 stops darker; our path tracer says 0.133. The same scene without clouds: Unreal 0.085, ours 0.108, 0.34 stops brighter; our path tracer 0.109.
-  There our sky is 0.18 to 0.25 stops darker than Unreal's from 1 to 21 degrees up, so what is seen of it does not explain a brighter shadow. Higher up no picture shows
-  Unreal's clear sky, and one straight up would tell whether that is darker or Lumen loses light.
+  There our sky is 0.18 to 0.25 stops darker than Unreal's from 1 to 21 degrees up, so what is seen of it does not explain a brighter shadow.
+  Pictures straight up have since shown it [M, sun 35 degrees up]: there ours is 0.29 stops darker still, so Unreal's sky is the brighter one everywhere, and it lights
+  the ground with 0.43 stops less than it shows ([validation.md](../architecture/validation.md)).
 - **Measured clear skies** (Granada, sun and view at many heights) have 3800 K to infinity and lie close to, but not on, the CIE
   daylight locus [abstract of GRA]. Its fit, y = -0.24770 + 2.72203 x - 2.77935 x^2, is known only from a search extract of the
   paper. Our sky before the published air, with the sun in its true colour, was within 0.0072 of that curve in y, the spectral calculation within 0.0071
@@ -291,7 +292,9 @@ since 2026-12-23 the default is 215 km, by our formula what the haze of Unreal's
 - The shade of the evening is bluer than Unreal's, and was so before: R:G:B on the plaza 0.75:1:1.27, 0.86:1:1.15 with 54 km, Unreal 1.02:1:1.04 [M].
   The cause is not known.
 - Such air is rare near the ground [E]: the measured clear skies above fit 54 km better. It is chosen for the look; `SkyLight.visual_range` sets another.
-- Distant things hardly fade. A `HeightFog` brings depth back, as Unreal's own new project has one.
+- In that air alone distant things hardly fade. Since 2026-12-24 a computed sky has the haze of Unreal's template near the ground [M, Unreal 5.8, Cascades,
+  1920 x 1080, bloom off]: the darkest things at 16.6, 22.3, 28.9 and 37.0 m give 0.81, 0.83, 0.82 and 0.77 per km, the three channels within 2 %, and
+  the sky 0.5 to 1 degree up gives a height of about 70 m. Ours: 0.8 per km, 70 m, whole from 75 m on.
 
 ## 6.4 Plan for clouds and environment maps
 

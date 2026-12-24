@@ -127,11 +127,13 @@ struct SkyLight {
 };
 
 // Fog that is densest at the height of its entity and below, and thins upwards. It shows what the sun and the sky send into it.
+// It takes the place of the light haze near the ground that a computed sky has by default.
 struct HeightFog {
     Vec3 color{1, 1, 1};
     float visual_range = 20000.0f;  // metres at which 2 % of the contrast is left, at the height of the entity
     float falloff = 500.0f;         // metres upwards to 1/e of the density
     float start = 100.0f;           // metres from the eye that stay clear, so that rooms do
+    float density = 1.0f;           // factor on what visual_range says; 0: neither fog nor haze
     friend bool operator==(const HeightFog&, const HeightFog&) = default;
 };
 

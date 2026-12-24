@@ -204,7 +204,7 @@ struct Renderer::Impl {
     std::uint32_t openness_calm = 0;   // frames since something moved
     Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, pick, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
     std::optional<Lens> lens;
-    std::optional<Clouds> clouds;  // made with the first sky that has some
+    std::optional<Clouds> clouds;  // made with the first sky that has some, or haze near the ground: they draw the whole sky
     std::optional<Specks> specks;
     std::optional<OverlayPass> overlay;
     std::optional<LocalAir> local_air;
@@ -512,7 +512,7 @@ struct Renderer::Impl {
         onto.to(list, Use::compute_read);
     }
 
-    gpu::Sky make_sky(const RenderScene& s) const {
+    gpu::Sky make_sky(const RenderScene& s, const Settings& settings) const {
         gpu::Sky out;
         const RenderLight* sun = s.sun();
         const Vec3 to_sun = sun != nullptr ? sun->direction * -1 : Vec3{0, 1, 0};
@@ -536,6 +536,7 @@ struct Renderer::Impl {
         out.stored = atmosphere::stored_scale(to_sun.y);
         out.haze = s.sky.haze;
         out.cover = s.sky.clouds;
+        if (!s.fog) out.low = {atmosphere::kLowHaze * std::max(settings.aerial_perspective, 0.0f), atmosphere::kLowHazeHeight, 0, 0};
         return out;
     }
 
@@ -543,7 +544,10 @@ struct Renderer::Impl {
         gpu::Air out;
         out.fog_color[3] = s.sky.kind == RenderSky::Kind::atmosphere ? std::max(settings.aerial_perspective, 0.0f) : 0;
         out.sun[3] = s.sky.haze;
-        if (!s.fog) return out;
+        if (!s.fog) {
+            if (out.fog_color[3] > 0) out.fog = {atmosphere::kLowHaze * out.fog_color[3], atmosphere::kLowHazeHeight, 0, -atmosphere::kLowHazeStart}, out.fog_color = four({1, 1, 1}, out.fog_color[3]);
+            return out;
+        }
         out.fog = {s.fog->extinction, s.fog->falloff, -s.fog->base, s.fog->start};
         out.fog_color = four(s.fog->color, out.fog_color[3]);
         if (const RenderLight* sun = s.sun()) out.sun = four(sun->color * sun->intensity, s.sky.haze);
@@ -557,13 +561,15 @@ struct Renderer::Impl {
     }
     // Whether `b` may follow `a` in small steps. All else, such as another time of day, is shown at once.
     static bool follows(const gpu::Sky& a, const gpu::Sky& b) {
-        if (a.kind != 2 || b.kind != 2 || a.haze != b.haze || a.cover != b.cover) return false;  // other air is other tables
+        if (a.kind != 2 || b.kind != 2 || a.haze != b.haze || a.cover != b.cover || a.low != b.low) return false;  // other air is other tables
         for (std::size_t i = 0; i < 3; ++i) {
             const auto near = [](float x, float y) { return std::fabs(x - y) <= 0.02f * std::max(x, y); };
             if (!near(a.light[i], b.light[i]) || !near(a.scale[i], b.scale[i])) return false;
         }
         return length(Vec3{a.sun[0] - b.sun[0], a.sun[1] - b.sun[1], a.sun[2] - b.sun[2]}) <= kSkyFollows;
     }
+    // Whether something lies before the clear sky, so that there is a picture of the whole.
+    static bool composed(const gpu::Sky& sky) { return sky.cover > 0 || sky.low[0] > 0; }
     // `follow`: this is the next picture of a live view. eye: where it is among the clouds. To whole metres, so that views from almost
     // the same place share their tables, and a capture does not depend on which of them was first.
     Result<void> prepare_sky(CommandList& list, const gpu::Sky& sky, Clouds::Place eye, bool follow) {
@@ -581,8 +587,8 @@ struct Renderer::Impl {
         const bool new_sun = !sky_ready || !sky_way.ended() || sky_ready->sun != sky.sun;
         sky_way.makes = sky_way.goes = false;
         const bool draws = panorama_target.use == Use::none || (sky.kind == 2 && new_sun);
-        if (sky.cover > 0) AETHER_CHECK(need_whole(whole_target));
-        const SkyParts& parts = sky.cover > 0 ? kCloudyParts : kClearParts;
+        if (composed(sky)) AETHER_CHECK(need_whole(whole_target));
+        const SkyParts& parts = composed(sky) ? kCloudyParts : kClearParts;
         AETHER_CHECK(make_tables(list, shown_sky(), sky, place, parts, draws ? 0 : parts.panorama, parts.all()));
         sky_ready = sky;
         sky_place = place;
@@ -644,7 +650,7 @@ struct Renderer::Impl {
     // Makes part of a set of tables, and takes those that are shown a step further. drifts: only the clouds, so there is no hurry.
     Result<void> follow_sky(CommandList& list, const gpu::Sky& sky, Clouds::Place place, bool drifts) {
         SkyWay& way = sky_way;
-        const bool cloudy = sky.cover > 0;
+        const bool cloudy = composed(sky);
         const SkyParts& parts = cloudy ? kCloudyParts : kClearParts;
         const TextureUsage usage = TextureUsage::sampled | TextureUsage::storage;
         for (SkySet* s : {&way.from, &way.to, &way.next}) {
@@ -704,7 +710,7 @@ struct Renderer::Impl {
         way.goes = way.makes;
         if (way.goes) std::swap(way.to, way.next);
         const SkySet& last = way.goes ? way.to : way.from;
-        way.makes = !same(last.sky, sky) || (cloudy && far(last.place, place, kDrift));
+        way.makes = !same(last.sky, sky) || (sky.cover > 0 && far(last.place, place, kDrift));
         way.next.sky = sky;
         way.next.place = place;
         return {};
@@ -1034,7 +1040,7 @@ struct Renderer::Impl {
         if (rays) rays->set_sky(radiance::RtSky::Kind::none, {});
     }
     // What everything but the background sees the sky in: see sky_radiance in sky.slang.
-    Descriptor seen_sky(const gpu::Sky& sky) const { return sky.cover > 0 ? whole_target.read : panorama_target.read; }
+    Descriptor seen_sky(const gpu::Sky& sky) const { return composed(sky) ? whole_target.read : panorama_target.read; }
     // Draws the sky that rays see. They read it on the GPU, so nobody waits for it: a sun that moves changes it every frame.
     Result<void> record_rt_sky(CommandList& list, const gpu::Sky& sky) {
         const bool drifts = rt_sky_ready == sky_version;  // the GI and reflections are not told of clouds that drift: they need not start anew
@@ -1063,7 +1069,7 @@ struct Renderer::Impl {
     Result<const radiance::RtScene*> ray_scene_for_reference() {
         if (!rays || !scene) return nullptr;
         // An atmosphere or a panorama reaches rays as a texture, which has no table to pick directions from.
-        if (rt_sky_target.texture && make_sky(*scene).kind == 2) {
+        if (rt_sky_target.texture && scene->sky.kind == RenderSky::Kind::atmosphere) {
             AETHER_TRY(out, device.begin_commands(QueueType::graphics, "sky for the reference"));
             AETHER_TRY(readback, record_readback(out, rt_sky_target, kRtSkyWidth, kRtSkyHeight));
             AETHER_TRY(copied, device.submit(std::move(out)));
@@ -1421,7 +1427,7 @@ struct Renderer::Impl {
         if (air.fog[0] > 0 || air.fog_color[3] > 0) {
             const auto pass = list.pass("air");
             air_target.to(list, Use::compute_write);
-            dispatch(list, aerial, blocks::Aerial{.frame = frame, .sky = sky, .air = air, .transmittance = transmittance_target.read, .scattering = scattering_target.read,
+            dispatch(list, aerial, blocks::Aerial{.frame = frame, .sky = sky, .air = air, .transmittance = transmittance_target.read, .scattering = scattering_target.read, .state = state,
                                                   .clamped = clamped_descriptor, .target = air_target.write}, kAirSide / 8, kAirSide / 8);
         }
         if (air_target.use != Use::compute_read) air_target.to(list, Use::compute_read);
@@ -1636,7 +1642,7 @@ struct Renderer::Impl {
         AETHER_TRY(geometry_block, geometry_inputs(way, frame, visible));
         {
             const auto pass = list.pass("transparent");
-            const std::array read{way.sky.cover > 0 ? &whole_target : &panorama_target, &map_target, &brdf_target, &air_target, &around, &t.direct, &t.indirect, &t.emissive};
+            const std::array read{composed(way.sky) ? &whole_target : &panorama_target, &map_target, &brdf_target, &air_target, &around, &t.direct, &t.indirect, &t.emissive};
             for (Target* r : read) r->to(list, Use::fragment_read);
             if (way.shadows != Shadows::rays)
                 for (Target* maps : {&sun_maps, &local_maps}) maps->to(list, Use::fragment_read);
@@ -1927,15 +1933,14 @@ struct Renderer::Impl {
             tell_rays_of_textures();
             // Without a computed sky, those that are there will do.
             AETHER_CHECK(prepare_tables(list, sky.kind == 2 ? sky.haze : tables_ready.value_or(0)));
-            if (sky.cover > 0) {
+            if (composed(sky)) {
                 if (!clouds) {
                     AETHER_TRY(made, Clouds::create(device, shaders));
                     clouds.emplace(std::move(made));
                 }
                 clouds->prepare(list);
-            } else if (clouds) {
-                clouds->forget(true);
             }
+            if (clouds && sky.cover <= 0) clouds->forget(true);
             AETHER_CHECK(prepare_sky(list, sky, way.place, is_live && !way.cut && !way.forget));
             AETHER_CHECK(prepare_geometry(list, *next));
             AETHER_CHECK(prepare_scene(list, next, is_live));
@@ -2086,7 +2091,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     LiveResult out;
     AETHER_TRY(wanted, shadows_for(request.settings));
     out.shadows = wanted;
-    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : wanted, .sky = make_sky(*request.scene), .air = make_air(*request.scene, request.settings),
+    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : wanted, .sky = make_sky(*request.scene, request.settings), .air = make_air(*request.scene, request.settings),
             .place = Clouds::place_of(column(request.camera.transform, 3), request.scene->seconds)};
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;
@@ -2280,7 +2285,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     AETHER_TRY(wanted, shadows_for(request.settings));
     out.shadows = wanted;
     // Without meshes nothing casts a shadow, and an acceleration structure cannot be empty.
-    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : out.shadows, .sky = make_sky(*request.scene), .air = make_air(*request.scene, request.settings),
+    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : out.shadows, .sky = make_sky(*request.scene, request.settings), .air = make_air(*request.scene, request.settings),
             .place = Clouds::place_of(column(request.camera.transform, 3), request.scene->seconds)};
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;

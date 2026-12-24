@@ -36,19 +36,22 @@ void overhead()
     params.state[10] = float4(sum / (size.x * size.y), 0);
 }
 
-// What lights the clouds. Here `panorama` is that of the sky without them.
+// What lights the clouds, and the haze near the ground. Here `panorama` is that of the sky without them.
 [shader("compute")][numthreads(1, 1, 1)]
 void clear_light()
 {
     const uint2 size = uint2(32, 16);
-    float3 sum = 0;
+    float3 sum = 0, ground = 0;
     for (uint y = 0; y < size.y; ++y)
         for (uint x = 0; x < size.x; ++x)
         {
             float up = (y + 0.5) / size.y, phi = 2 * kPi * (x + 0.5) / size.x, r = sqrt(1 - up * up);  // equal solid angles
-            sum += clear_sky(params.sky, params.panorama, params.clamped, sky_factor(params.sky), float3(r * cos(phi), up, r * sin(phi)));
+            float3 light = clear_sky(params.sky, params.panorama, params.clamped, sky_factor(params.sky), float3(r * cos(phi), up, r * sin(phi)));
+            sum += light;
+            ground += light * (2 * up);
         }
     params.state[kClearSky] = float4(sum / (size.x * size.y), 0);
+    params.state[kSkyOnGround] = float4(ground / (size.x * size.y), 0);
     params.state[0] = float4(sky_factor(params.sky), 1);  // until `integrate` has the rest
 }
 

@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <format>
+#include <numbers>
 #include <optional>
 
 #include "gpu.h"
@@ -18,6 +19,9 @@ render::RenderCamera far_camera(Vec3 from, Vec3 at, float fov = 40) {
     camera.far_plane = static_cast<float>(kFar);
     return camera;
 }
+
+// Leaves no haze near the ground: a scene has it only without a HeightFog.
+constexpr const char* kNoHaze = R"({"density":0})";
 
 struct Air {
     std::optional<double> sun = 45;  // elevation in degrees
@@ -65,7 +69,7 @@ TEST_CASE("the air lets through what its density says") {
     // Level ways 100 m up, where the haze is at exp(-0.1 / 1.2) and clean air at exp(-0.1 / 8) of the ground's. See atmosphere.slang.
     const std::array<double, 3> haze{0.759, 1, 1.337}, clean{5.802e-3, 13.558e-3, 33.1e-3};
     for (const double distance : {10.0, 100.0, 1000.0, 10000.0}) {
-        const Vec3 found = passes(distance, {});
+        const Vec3 found = passes(distance, {.fog = kNoHaze});
         const double way = std::max(distance / 1000 - 0.1, 0.0);
         for (std::size_t c = 0; c < 3; ++c) {
             const double expected = std::exp(-way * ((3.912 / 54 - 13.558e-3) * haze[c] * std::exp(-0.1 / 1.2) + clean[c] * std::exp(-0.1 / 8)));
@@ -105,10 +109,10 @@ TEST_CASE("what is far away takes the colour of the sky behind it") {
         MESSAGE("a black card at ", distance, " m has ", brightness(dark) / sky, " of the light of the sky above it; the air lets ", brightness(through), " through");
         return brightness(dark) / sky;
     };
-    for (const char* fog : {static_cast<const char*>(nullptr), R"({"visual_range":20000})"}) {
+    for (const char* fog : {kNoHaze, static_cast<const char*>(nullptr), R"({"visual_range":20000})"}) {
         const Air air{.fog = fog};
         const double near = differs(100, air), middle = differs(1000, air), distant = differs(10000, air), beyond = differs(50000, air);
-        CHECK(std::fabs(near) < 0.001);
+        CHECK(std::fabs(near) < (fog == nullptr ? 0.08 : 0.001));  // the haze near the ground has begun there
         CHECK(middle > near + 0.03);
         CHECK(distant > middle);
         CHECK(beyond > 0.9);  // some light of the sky comes from still farther away
@@ -141,9 +145,9 @@ TEST_CASE("at night the air does not glow") {
 
 TEST_CASE("rooms by day hold no haze from outside") {
     // A closed, dark room of 12 m with a lamp, in full sun. What is nearer than `start` stays as it is, byte for byte.
-    const auto room = [](const char* fog, float aerial) {
+    const auto room = [](const char* fog, float aerial, const char* sky = R"({"visual_range":54000,"clouds":0})") {
         Stage s;
-        add_air(s, {.fog = fog, .aerial = aerial});
+        add_air(s, {.fog = fog, .aerial = aerial, .sky = sky});
         const auto wall = [&](double x, double y, double z, double w, double h, double d) {
             s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", std::format(R"({{"position":[{},{},{}],"scale":[{},{},{}]}})", x, y, z, w, h, d)}, {"Material", R"({"base_color":[0.05,0.05,0.05]})"}});
         };
@@ -159,7 +163,9 @@ TEST_CASE("rooms by day hold no haze from outside") {
         for (std::size_t i = 0; i < clear.size(); ++i) most = std::max(most, static_cast<double>(std::fabs(other[i] - clear[i])));
         return most;
     };
-    CHECK(largest(room(nullptr, 1)) == 0);
+    // The haze near the ground also changes the sky, and with sky visibility off that lights the room: so under a black sky.
+    constexpr const char* kBlack = R"({"color":[0,0,0],"clouds":0})";
+    CHECK(room(nullptr, 1, kBlack) == room(nullptr, 0, kBlack));
     CHECK(largest(room(R"({"visual_range":8000})", 1)) == 0);
     // Told to start at the eye, fog adds what the distance gives, and no more: 10 m of 8 km are 0.5 % of its light.
     const auto foggy = room(R"({"visual_range":8000,"start":0})", 0);
@@ -168,6 +174,56 @@ TEST_CASE("rooms by day hold no haze from outside") {
     MESSAGE("fog from the eye on adds at most ", most, " nits in the room, of ", sent);
     CHECK(most < 0.02 * sent);
     CHECK(most > 0);
+}
+
+TEST_CASE("without a ground there is haze in the colour of the sky below the horizon") {
+    const auto toward = [](double azimuth, double elevation, const char* fog) {
+        Stage s;
+        add_air(s, {.fog = fog, .sky = R"({"clouds":0})"});
+        const double a = azimuth * std::numbers::pi / 180, e = elevation * std::numbers::pi / 180;
+        const Vec3 at{static_cast<float>(std::cos(e) * std::sin(a)), 1.7f + static_cast<float>(std::sin(e)), static_cast<float>(-std::cos(e) * std::cos(a))};
+        return mean(draw(s.extract(), far_camera({0, 1.7f, 0}, at, kLevel), {Buffer::hdr}, [](auto& q) { q.width = q.height = 64; q.ev100 = 14.0f; }).images[0], 32, 32, 4);
+    };
+    const Vec3 below = toward(0, -5, nullptr);
+    MESSAGE("below the horizon: ", below.x, " ", below.y, " ", below.z, " nits");
+    CHECK(below.z > 1.5f * below.y);
+    CHECK(below.x < 0.7f * below.y);
+    for (const double azimuth : {0.0, 90.0, 210.0})
+        for (const double elevation : {-2.0, -20.0, -60.0}) CHECK(brightness(toward(azimuth, elevation, nullptr)) == doctest::Approx(brightness(below)).epsilon(0.03));
+    // High up it is thin: 0.8 per km over 70 m. What it hides, it replaces by its own light, which is what one sees below the horizon.
+    const double passes = std::exp(-0.8 * 0.07 * std::exp(-1.7 / 70) / std::sin(60 * std::numbers::pi / 180));
+    CHECK(brightness(toward(0, 60, nullptr)) == doctest::Approx(brightness(toward(0, 60, kNoHaze)) * passes + brightness(below) * (1 - passes)).epsilon(0.01));
+    const Vec3 ground = toward(0, -20, kNoHaze);
+    CHECK(ground.x > ground.z);
+}
+
+TEST_CASE("the haze near the ground takes hold of far things and leaves near ones") {
+    const Air plain{.fog = kNoHaze}, hazy{};
+    for (const double distance : {10.0, 100.0, 300.0}) {
+        const double through = brightness(passes(distance, hazy)) / brightness(passes(distance, plain));
+        MESSAGE("at ", distance, " m the haze lets ", through, " through");
+        CHECK(through == doctest::Approx(distance < 15 ? 1 : std::exp(-0.8 * std::exp(-1.7 / 70) * distance / 1000)).epsilon(0.005));
+    }
+    Air none = hazy;
+    none.aerial = 0;
+    CHECK(brightness(passes(300, none)) == doctest::Approx(1).epsilon(0.001));
+    // Without the haze the clear air of the sky is still there.
+    const double air = brightness(passes(10000, plain));
+    CHECK(air < 0.6);
+    CHECK(air > 0.3);
+}
+
+TEST_CASE("what faces the horizon is lit by the haze below it") {
+    const auto wall = [](const char* fog) {
+        Stage s;
+        add_air(s, {.fog = fog, .sky = R"({"clouds":0})"});
+        s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,5,-5],"scale":[4,4,0.1]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
+        return mean(draw(s.extract(), look({0, 5, 5}, {0, 5, -5}, 20), {Buffer::indirect}, [](auto& q) { q.width = q.height = 64; q.ev100 = 14.0f; q.settings.sky_visibility = q.settings.ambient_occlusion = false; }).images[0], 32, 32, 4);
+    };
+    const Vec3 with = wall(nullptr), without = wall(kNoHaze);
+    MESSAGE("a wall gets ", brightness(with) / brightness(without), " of the light, blue to red ", with.z / with.x, " instead of ", without.z / without.x);
+    CHECK(brightness(with) < 0.95 * brightness(without));
+    CHECK(with.z / with.x > 1.1f * without.z / without.x);
 }
 
 TEST_CASE("haze has no steps, in the picture or as the camera moves") {

@@ -411,7 +411,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         if (const auto* f = world.get<scene::HeightFog>(id)) {
             // Koschmieder: 2 % of the contrast is left after an optical depth of 3.912.
             if (out.fog) issue(id, "there is already a HeightFog; this one is ignored");
-            else out.fog = RenderFog{.color = f->color, .extinction = 3912 / f->visual_range, .falloff = f->falloff / 1000, .base = transform_point(transform, {}).y / 1000, .start = f->start / 1000};
+            else out.fog = RenderFog{.color = f->color, .extinction = f->density * 3912 / f->visual_range, .falloff = f->falloff / 1000, .base = transform_point(transform, {}).y / 1000, .start = f->start / 1000};
         }
         if (const auto* f = world.get<scene::FogVolume>(id)) out.mists.push_back({.entity = id, .transform = transform, .previous_transform = transform, .look = *f});
         if (const auto* p = world.get<scene::Particles>(id); p != nullptr && p->rate > 0) {

@@ -307,6 +307,7 @@ TEST_CASE("water shows what is below it as far as clear_depth says, and its own 
 TEST_CASE("waves move with the time of the simulation only, and are calm in the distance") {
     const auto lake = [](Stage& s, double wave_height, std::string_view base) {
         s.add({{"SkyLight", R"({"clouds":0})"}});  // they move too
+        s.add({{"HeightFog", R"({"density":0})"}});  // what the waves mirror is the clear sky down to the horizon
         s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-40,30,0]}})"}});
         s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 4000, 1, 4000)}, {"Material", water(5, wave_height, base)}});
     };

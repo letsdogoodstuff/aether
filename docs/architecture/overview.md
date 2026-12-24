@@ -285,6 +285,12 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   alike; the tables of the sky are computed again when it changes. Its default, 215 km, is very clear air, the haze that Unreal's
   default has: shadows are deep, and at 3 km 97 % of the contrast is left. 54 km is a slightly hazy day: brighter shadows, a
   whiter sky, and 85 % at 3 km. The component `HeightFog` adds haze or fog that thins with height, lit by the sun and the sky.
+- **Haze near the ground** is there by default with a computed sky, as in Unreal's template: it takes 0.8 per km at the ground, thins by
+  a factor of e every 70 m of height, begins 15 m from the eye and is whole from 75 m. It sends as much as white level ground would under the clear
+  sky without the sun, the same in all directions. It hides what lies below the horizon, for the eye and for the light that comes from there, so an open scene without far ground is
+  not lit from below by a second, sunlit earth. A `HeightFog` replaces it, and one with `density` 0 removes it and keeps the air of the sky;
+  `aerial_perspective` 0 turns off both. Scenes with a uniform sky, or none, have no such haze.
+- **How the air is computed.**
   What passes is computed exactly for each pixel, and the light that the air sends comes from a grid of 32 x 32 directions and
   16 distances (after Hillaire, EGSR 2020): `shaders/air.slang`, `shaders/aerial.slang`. The first 100 m stay clear, so that dark
   rooms do not glow; `HeightFog.start` sets that for fog.

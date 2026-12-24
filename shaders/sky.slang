@@ -6,7 +6,8 @@ import atmosphere;
 public static const uint kSkyNone = 0, kSkyUniform = 1, kSkyAtmosphere = 2;
 public static const uint kMapLayers = 8;               // roughness 0, 1/7 ... 1
 public static const float2 kMapSize = float2(128, 64);  // longitude, latitude
-public static const uint kClearSky = 24;  // where `state` holds the mean light of the sky above the horizon without its clouds
+// Where `state` holds the light of the sky without its clouds: the mean above the horizon, for clouds; what level ground gets, over pi, for the haze near the ground.
+public static const uint kClearSky = 24, kSkyOnGround = 25;
 
 public struct Sky
 {
@@ -17,7 +18,11 @@ public struct Sky
     public uint kind;
     public float stored;  // factor on the radiance in the panorama, which is for 1 lux above the air
     public float haze;    // see atmosphere.slang
-    public float cover;   // how much of an atmosphere's sky clouds cover, 0 to 1. More than 0: see sky_radiance
+    public float cover;   // how much of an atmosphere's sky clouds cover, 0 to 1
+    public float4 low;    // the haze that an atmosphere has near the ground, see air.slang. x: extinction per km at height 0, y: height over which it falls to 1/e
+
+    // Whether something lies before the clear sky: then all but the background read a picture of the whole, see sky_radiance.
+    public bool composed() { return cover > 0 || low.x > 0; }
 }
 
 // The factor on what the panorama of an atmosphere holds.
@@ -30,10 +35,10 @@ public float3 clear_sky(Sky sky, Texture2D<float4> panorama, SamplerState clampe
     return panorama.SampleLevel(clamped, texel_uv(panorama_uv(direction, sky.sun.xyz), kPanoramaSize), 0).rgb * factor;
 }
 
-// With its clouds. If there are any, `panorama` is the picture of the whole sky that cloud_sky.slang makes, laid out as the map.
+// With its clouds and the haze near the ground. If there are any, `panorama` is the picture of the whole sky that cloud_sky.slang makes, laid out as the map.
 public float3 sky_radiance(Sky sky, Texture2D<float4> panorama, SamplerState clamped, float3 factor, float3 direction)
 {
-    if (sky.cover > 0) return panorama.SampleLevel(clamped, map_uv(direction), 0).rgb * factor;
+    if (sky.composed()) return panorama.SampleLevel(clamped, map_uv(direction), 0).rgb * factor;
     return clear_sky(sky, panorama, clamped, factor, direction);
 }
 

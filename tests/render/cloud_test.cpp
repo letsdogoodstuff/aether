@@ -30,7 +30,7 @@ struct Field {
 const render::RenderCamera kDown = look({0, 5, 0}, {0, 0, 0.01f}, 2);
 
 double sky_on_ground(const std::shared_ptr<const render::RenderScene>& scene) {
-    const auto r = draw(scene, kDown, {Buffer::indirect}, [](auto& q) { q.width = q.height = 32; q.settings.ambient_occlusion = q.settings.sky_visibility = false; });
+    const auto r = draw(scene, kDown, {Buffer::indirect}, [](auto& q) { q.width = q.height = 32; q.settings.ambient_occlusion = q.settings.sky_visibility = false; q.settings.aerial_perspective = 0; });
     return luminance(mean(r.images[0], 16, 16, 4));
 }
 }  // namespace

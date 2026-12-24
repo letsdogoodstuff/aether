@@ -155,7 +155,7 @@ interface Components {
     /** Whether it casts shadows */
     cast_shadows: boolean;
   };
-  /** Light from the surrounding environment */
+  /** Light from the surrounding environment. A computed sky has a light blue haze near the ground by default, from 15 m from the camera on and whole from 75 m: far things fade in it, and it lies where the scene has no ground. A HeightFog replaces it; one with density 0 removes it */
   SkyLight: {
     /** Linear RGB [0 to 1] */
     color: Vec3;
@@ -172,7 +172,7 @@ interface Components {
     /** How much of the computed sky clouds cover: 0 none, 0.4, the default, scattered heaps, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; they do not shade the sun yet [0 to 1] */
     clouds: number;
   };
-  /** Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it */
+  /** Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it. It replaces the light blue haze near the ground that a computed sky has by default, from 15 m from the camera on; density 0 removes that haze and adds nothing */
   HeightFog: {
     /** Linear RGB [0 to 1] */
     color: Vec3;
@@ -182,6 +182,8 @@ interface Components {
     falloff: number;
     /** What is nearer to the camera stays clear, so that rooms do; 0 for thick fog (m) [0 to 1e+06] */
     start: number;
+    /** Factor on the density that visual_range gives. 0: no fog, and none of the haze that a computed sky has by default; the clear air of the sky before distant things stays, see aerial_perspective [0 to 1000] */
+    density: number;
   };
   /** Haze in a room or mist over water: fills a box or a ball as large as the entity's scale. The sun, lamps with their shadows, and in radiance mode the light around light it. Reflections and bounced light do not have it. At most 32 are drawn at once */
   FogVolume: {
@@ -485,7 +487,7 @@ interface ComponentsInput {
     /** Whether it casts shadows */
     cast_shadows?: boolean;
   };
-  /** Light from the surrounding environment */
+  /** Light from the surrounding environment. A computed sky has a light blue haze near the ground by default, from 15 m from the camera on and whole from 75 m: far things fade in it, and it lies where the scene has no ground. A HeightFog replaces it; one with density 0 removes it */
   SkyLight?: {
     /** Linear RGB [0 to 1] */
     color?: Color;
@@ -502,7 +504,7 @@ interface ComponentsInput {
     /** How much of the computed sky clouds cover: 0 none, 0.4, the default, scattered heaps, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; they do not shade the sun yet [0 to 1] */
     clouds?: number;
   };
-  /** Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it */
+  /** Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it. It replaces the light blue haze near the ground that a computed sky has by default, from 15 m from the camera on; density 0 removes that haze and adds nothing */
   HeightFog?: {
     /** Linear RGB [0 to 1] */
     color?: Color;
@@ -512,6 +514,8 @@ interface ComponentsInput {
     falloff?: number;
     /** What is nearer to the camera stays clear, so that rooms do; 0 for thick fog (m) [0 to 1e+06] */
     start?: number;
+    /** Factor on the density that visual_range gives. 0: no fog, and none of the haze that a computed sky has by default; the clear air of the sky before distant things stays, see aerial_perspective [0 to 1000] */
+    density?: number;
   };
   /** Haze in a room or mist over water: fills a box or a ball as large as the entity's scale. The sun, lamps with their shadows, and in radiance mode the light around light it. Reflections and bounced light do not have it. At most 32 are drawn at once */
   FogVolume?: {

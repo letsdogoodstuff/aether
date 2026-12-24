@@ -254,10 +254,11 @@ struct Aerial {
     gpu::Frame frame{};
     gpu::Sky sky{};
     gpu::Air air{};
-    Descriptor transmittance{}, scattering{}, clamped{}, target{};
+    Descriptor transmittance{}, scattering{}, state{}, clamped{}, target{};
+    std::array<std::uint32_t, 2> end_padding{};
     using Self = Aerial;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(air), F(transmittance), F(scattering), F(clamped), F(target)});
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(air), F(transmittance), F(scattering), F(state), F(clamped), F(target)});
     }
 };
 

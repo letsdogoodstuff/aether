@@ -5,6 +5,10 @@
 // average along the way. It hardly changes over the picture, so aerial.slang computes it for a coarse grid over the view, as
 // Hillaire (EGSR 2020, 5.4) does. Storing S rather than S * (1 - T) keeps short distances exact, whatever the grid.
 //
+// Without fog of its own, a scene under a computed sky has a light haze near the ground, as the default level of Unreal has: it takes the
+// place of the ground that nothing shows, below the horizon, and lets far things fade. It sends what the clear sky gives level ground, over pi, the same in
+// all directions. Near the eye there is none, or it would glow in rooms; from a little further on it is as dense as if there were.
+//
 // Lengths are kilometres, as in atmosphere.slang.
 module air;
 import common;
@@ -13,12 +17,13 @@ import local_air;
 
 public struct Air
 {
-    public float4 fog;        // extinction per km at its base, height over which it falls to 1/e, height of the eye above its base, distance at which it starts
+    public float4 fog;        // extinction per km at its base, height over which it falls to 1/e, height of the eye above its base, distance at which it starts; less than 0: it is the sky's own haze
     public float4 fog_color;  // what it scatters. w: factor on the density of the sky's air, 0: none is seen
     public float4 sun;        // light of the sun at the ground, in lux on a facing surface. w: haze in the sky's air, see atmosphere.slang
     public LocalAir local;    // haze and mist that fill a part of the scene. What is read through this file is seen through them too
 
     public bool any() { return fog.x > 0 || fog_color.w > 0 || local.any(); }
+    public bool own() { return fog.w < 0; }
 }
 
 // Directions across the view; the slices lie at far * ((i + 1) / slices)^2. One more holds what fog alone sends.
@@ -27,7 +32,7 @@ public static const float kAirFar = 32;
 // Nearer than this, the sky's air is left out: it would dim by 1 % at most, but in a dark room, where the sun does not reach
 // the air, its glow would show. Fog has a setting of its own for that.
 public static const float kAirStart = 0.1;
-static const float kBeyond = 300;  // stands for no end
+public static const float kBeyond = 300;  // stands for no end
 
 // The density at a height, of what is 1 at 0 and below and falls to 1/e over `falloff`.
 public float density(float height, float falloff) { return exp(-max(height, 0) / falloff); }
@@ -57,6 +62,7 @@ public float3 air_depth(float share, float haze, float slope, float distance)
 public float fog_depth(Air air, float slope, float distance)
 {
     if (air.fog.x <= 0) return 0;
+    if (air.own()) return air.fog.x * column(air.fog.z, slope, distance, air.fog.y) * smoothstep(-air.fog.w, -5 * air.fog.w, distance);
     return air.fog.x * column(air.fog.z + slope * air.fog.w, slope, max(distance - air.fog.w, 0), air.fog.y);
 }
 
@@ -87,10 +93,11 @@ public float3 sky_through_fog(Air air, Texture2DArray<float4> light, SamplerStat
     }
     if (air.fog.x <= 0) return color;
     float ground = to_ground(kGround + kEyeHeight, slope);
-    float passes = exp(-fog_depth(air, slope, ground >= 0 ? ground : kBeyond));
+    float passes = exp(-fog_depth(air, slope, ground >= 0 && !air.own() ? ground : kBeyond));
     // Behind thin fog all the air is in `color`. Where fog is thick, what is seen is fog and air mixed, as in front of a distant
     // mountain, and the two have to meet without an edge.
     float2 p = texel_uv(uv, float2(kAirSide));
-    float3 mixed = light.SampleLevel(clamped, float3(p, kAirSlices - 1), 0).rgb, fog = light.SampleLevel(clamped, float3(p, kAirSlices), 0).rgb;
+    // The sky's own haze is shallow and lies before all the rest, so it is only itself, as in cloud_sky.slang: mirrors show the sky that is seen.
+    float3 fog = light.SampleLevel(clamped, float3(p, kAirSlices), 0).rgb, mixed = air.own() ? fog : light.SampleLevel(clamped, float3(p, kAirSlices - 1), 0).rgb;
     return color * passes + lerp(mixed, fog, passes) * (1 - passes);
 }

@@ -65,6 +65,21 @@ So streaming in a game has to stay under 8 GB/s of memory traffic in total, read
 Only the lead starts one, alone on the machine and through `tools/heavy.sh`. Everything needed is prepared as one batch,
 captured to disk, and Unreal is quit. Stored references record engine version, settings and scene hash.
 
+## Light of the sky on level ground against Lumen and the path tracer
+
+Measured 2026-12-24: an empty level floor (albedo 0.18, roughness 0.8), clear sky without clouds, sun 35 degrees up, Radiance mode, no fog. "Seen"
+is the light that five pictures of the sky bring to a level surface; "arrives" is what the floor sends up without the sun's part, times
+pi over its albedo. Sky pictures 256x256; floor 160x90 (path tracer), 320x180 (Aether and Unreal). The floor's own gloss is in it, so the exact quotient is not 1 but 1.105.
+
+| | seen, lux | arrives, lux | arrives / seen |
+|---|---|---|---|
+| path tracer, 4096 samples | 6093 | 6736 | 1.105 |
+| Aether | 6090 | 6788 | 1.115 |
+| Unreal 5.8, hardware Lumen | 7198 | 5898 | 0.819 |
+
+Aether is within 1 % of the path tracer. Unreal shows a sky 0.24 stops brighter than ours and lights the ground with 0.43 stops less than that sky
+gives; the cause is not known. Without gloss the path tracer has 0.977, and 0.999 with the 2.2 % that the gloss takes from the matte part, so the measure holds.
+
 ## The Sunken Vault against Lumen and the path tracer
 
 Measured 2026-12-23: Ekadia's vault, seven lamps with traced shadows, 1920x1080 native, still camera, engine commit 62127a5 in

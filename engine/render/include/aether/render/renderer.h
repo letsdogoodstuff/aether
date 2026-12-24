@@ -62,7 +62,7 @@ struct Settings {
     // These two only in radiance mode.
     bool reflections = true;  // of the scene. Off: smooth surfaces show the sky, even indoors, and rough ones the mean light around them
     bool fewer_rays = false;  // for reflections: a little faster, with more noise on polish. Nothing turns it on by itself
-    float aerial_perspective = 1;     // how dense the air of the computed sky is in front of surfaces, compared with the sky's own. 0: off
+    float aerial_perspective = 1;     // how dense the air of the computed sky is in front of surfaces, compared with the sky's own; also of its haze near the ground. 0: off
     ToneCurve tone_curve = ToneCurve::filmic;
     float exposure_compensation = 0;  // stops, added to manual and automatic exposure
     float bloom = 0.05f;              // the share of all light that spreads around where it comes from. 0: off

@@ -26,6 +26,11 @@ struct Sunlight {
 };
 Sunlight sunlight(float sine, float angular_radius, float haze);
 
+// The light haze near the ground that a computed sky has in a scene without a HeightFog: extinction per km at height 0, height in km over which it
+// falls to 1/e, and distance in km up to which there is none, so that rooms stay clear; from five times that on it is whole.
+// The first two are measured on the default level of Unreal 5.8: docs/research/default-look.md.
+inline constexpr float kLowHaze = 0.8f, kLowHazeHeight = 0.07f, kLowHazeStart = 0.015f;
+
 // A power of ten that brings the sky's radiance, which falls a millionfold in twilight, into the range of half floats.
 float stored_scale(float sine);
 
