@@ -1,4 +1,7 @@
 #pragma once
+#include <cstdint>
+#include <optional>
+#include <string_view>
 
 // Text and menus: a tree of boxes with a part of CSS flexbox, laid out and its text measured. Nothing here knows of
 // scenes, scripts or a GPU. Lengths are units of 1/1080 of the height of the picture.
@@ -44,6 +47,8 @@ struct Node {
 
 // {"kind": "box", "name", "style": {...}, "children": [...], ...}. Refuses what is not known, naming it and where it is.
 Result<Node> parse(const Json& tree);
+// A colour of a style: "#rrggbb", "#rrggbbaa", or rgb() and rgba() as CSS has them. Red in the lowest byte.
+std::optional<std::uint32_t> color_from(std::string_view text);
 
 // A font file, read and checked. TrueType or OpenType; the first face.
 class Font {

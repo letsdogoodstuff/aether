@@ -44,6 +44,34 @@ constexpr double kMostLength = 100'000;
 
 bool within(double v, double least) { return v >= least && v <= kMostLength; }
 
+// The arguments of rgb() and rgba(): between commas, or blanks with "/" before the alpha.
+std::optional<std::uint32_t> functional(std::string_view text) {
+    if (!text.ends_with(')')) return std::nullopt;
+    text.remove_suffix(1);
+    if (text.starts_with("rgba(")) text.remove_prefix(5);
+    else if (text.starts_with("rgb(")) text.remove_prefix(4);
+    else return std::nullopt;
+    std::uint32_t out = 0;
+    std::size_t at = 0, n = 0;
+    const auto skip = [&] {
+        while (at < text.size() && (text[at] == ' ' || text[at] == ',' || text[at] == '/')) ++at;
+    };
+    for (skip(); at < text.size(); skip(), ++n) {
+        double v = 0;
+        const auto [end, error] = std::from_chars(text.data() + at, text.data() + text.size(), v);
+        if (error != std::errc() || n > 3 || !std::isfinite(v)) return std::nullopt;
+        at = static_cast<std::size_t>(end - text.data());
+        const bool percent = at < text.size() && text[at] == '%';
+        if (percent) ++at;
+        // A channel is 0 to 255 or a percentage, the alpha 0 to 1 or a percentage; beyond is held to the range, as CSS does.
+        const double share = percent ? v / 100 : n == 3 ? v : v / 255;
+        out |= static_cast<std::uint32_t>(std::lround(std::clamp(share, 0.0, 1.0) * 255)) << (8 * n);
+    }
+    if (n == 3) out |= 0xff000000u;
+    else if (n != 4) return std::nullopt;
+    return out;
+}
+
 std::string_view wrong_with(const Property& p, const Json& value) {
     const std::string* text = value.as_string();
     switch (p.takes) {
@@ -66,16 +94,30 @@ std::string_view wrong_with(const Property& p, const Json& value) {
             const std::string bars = "|" + std::string(p.choices) + "|";
             return bars.find("|" + *text + "|") != std::string::npos ? "" : "not one of its values";
         }
-        case Takes::color: {
-            const auto hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); };
-            return text && (text->size() == 7 || text->size() == 9) && text->front() == '#' && std::all_of(text->begin() + 1, text->end(), hex)
-                       ? ""
-                       : "expected \"#rrggbb\" or \"#rrggbbaa\"";
-        }
+        case Takes::color:
+            return text && color_from(*text) ? "" : "expected \"#rrggbb\", \"#rrggbbaa\", \"rgb(r, g, b)\" or \"rgba(r, g, b, a)\"";
         case Takes::word: return text && !text->empty() && text->size() <= 256 ? "" : "expected a path";
     }
     return "not known";
 }
+
+}  // namespace
+
+std::optional<std::uint32_t> color_from(std::string_view text) {
+    if (!text.starts_with('#')) return functional(text);
+    if (text.size() != 7 && text.size() != 9) return std::nullopt;
+    std::uint32_t out = 0xff000000u;
+    for (std::size_t i = 0; 1 + 2 * i < text.size(); ++i) {
+        unsigned byte = 0;
+        const char* from = text.data() + 1 + 2 * i;
+        const auto [end, error] = std::from_chars(from, from + 2, byte, 16);
+        if (error != std::errc() || end != from + 2) return std::nullopt;
+        out = (out & ~(0xffu << (8 * i))) | byte << (8 * i);
+    }
+    return out;
+}
+
+namespace {
 
 struct Parser {
     std::size_t nodes = 0, text = 0;

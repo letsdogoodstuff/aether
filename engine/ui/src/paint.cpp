@@ -15,19 +15,11 @@ namespace {
 constexpr std::uint32_t kSide = 1024, kLargestSide = 2048;
 constexpr unsigned kLargestGlyph = 512;  // pixels; a larger one is left out
 
-// "#rrggbb" or "#rrggbbaa", as parse() checked it, with red in the lowest byte.
+// As parse() checked it, with red in the lowest byte.
 std::uint32_t color_of(const Node& n, std::string_view key, std::uint32_t otherwise) {
     const Json* v = n.style.find(key);
     const std::string* text = v ? v->as_string() : nullptr;
-    if (!text || (text->size() != 7 && text->size() != 9)) return otherwise;
-    const auto digit = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
-    std::uint32_t out = 0;
-    for (std::size_t i = 0; i < 4; ++i) {
-        const std::size_t at = 1 + 2 * i;
-        const int byte = at + 1 < text->size() ? digit((*text)[at]) * 16 + digit((*text)[at + 1]) : 255;
-        out |= static_cast<std::uint32_t>(byte) << (8 * i);
-    }
-    return out;
+    return text ? color_from(*text).value_or(otherwise) : otherwise;
 }
 std::uint32_t faded(std::uint32_t color, float opacity) {
     const auto alpha = static_cast<std::uint32_t>(std::lround(static_cast<float>(color >> 24) * std::clamp(opacity, 0.0f, 1.0f)));

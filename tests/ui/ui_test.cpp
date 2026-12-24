@@ -203,6 +203,16 @@ TEST_CASE("a tree holds only what it may, and says where it does not") {
     CHECK(contains(refusal(R"({"kind":"box","style":{"padding":-1}})"), "style.padding"));
     CHECK(refusal(R"({"kind":"box","style":{"margin":-1,"width":"50%","color":"#aabbcc80"}})").empty());
     CHECK(contains(refusal(R"({"kind":"box","style":{"color":"red"}})"), "style.color"));
+    // Colours as CSS writes them; red in the lowest byte.
+    CHECK(refusal(R"j({"kind":"box","style":{"color":"rgb(255, 0, 0)","backgroundColor":"rgba(0,0,0,0.55)"}})j").empty());
+    CHECK(color_from("#ff8000") == 0xff0080ffu);
+    CHECK(color_from("#ff800040") == 0x400080ffu);
+    CHECK(color_from("rgb(255, 128, 0)") == 0xff0080ffu);
+    CHECK(color_from("rgba(255,128,0,0.25)") == 0x400080ffu);
+    CHECK(color_from("rgb(100% 50.2% 0% / 25%)") == 0x400080ffu);
+    CHECK(color_from("rgba(300, -5, 0, 2)") == 0xff0000ffu);
+    for (const char* bad : {"rgb(1,2)", "rgb(1,2,3,4,5)", "rgb(a,b,c)", "rgb(1,2,3", "rgb(nan,0,0)", "#ff", "#gg0000", "#+f0000", "hsl(1,2%,3%)", ""})
+        CHECK_MESSAGE(!color_from(bad), bad);
     CHECK(contains(refusal(R"({"kind":"box","style":{"flexDirection":"row|column"}})"), "style.flexDirection"));
     CHECK(contains(refusal(R"({"kind":"text","children":[{"kind":"box"}]})"), "holds no elements"));
     CHECK(contains(refusal(R"({"kind":"box","onClick":1})"), "onClick"));

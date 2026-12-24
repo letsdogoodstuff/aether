@@ -840,6 +840,8 @@ declare function script<P extends object = {}, S extends object = {}>(definition
 
 /** Lengths in units of 1/1080 of the picture's height, or "N%". */
 type UILength = number | `${number}%`;
+/** "#rrggbb", "#rrggbbaa", "rgb(255, 0, 0)" or "rgba(0, 0, 0, 0.55)"; no names such as "red". */
+type UIColor = `#${string}` | `rgb(${string})` | `rgba(${string})` | (string & {});
 type UIAlign = "stretch" | "flex-start" | "center" | "flex-end" | "baseline";
 type UIJustify = "flex-start" | "center" | "flex-end" | "space-between" | "space-around" | "space-evenly";
 /** A part of CSS flexbox; `flexDirection` is "row" unless said. */
@@ -854,7 +856,7 @@ interface UIStyle {
   top?: UILength; right?: UILength; bottom?: UILength; left?: UILength;
   gap?: UILength; rowGap?: UILength; columnGap?: UILength;
   borderWidth?: number; borderRadius?: number; opacity?: number; fontSize?: number;
-  color?: string; backgroundColor?: string; borderColor?: string;
+  color?: UIColor; backgroundColor?: UIColor; borderColor?: UIColor;
   /** A font file of the project; Noto Sans without it. */
   font?: string;
 }
