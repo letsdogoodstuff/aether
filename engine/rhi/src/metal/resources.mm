@@ -382,6 +382,8 @@ Result<Owned<UpscalerHandle>> Device::create_upscaler(const UpscalerDesc& desc) 
     @autoreleasepool {
         if (auto ok = state_->alive("create upscaler"); !ok) return std::unexpected(std::move(ok.error()));  // MetalFX may use the GPU for it
         if (auto ok = state_->need(Capability::temporal_upscaler, "an upscaler"); !ok) return state_->failure("create upscaler", std::move(ok.error()));
+        if (no_more_scalers)
+            return state_->failure("create upscaler", Error{.code = ErrorCode::capability_missing, .message = "MetalFX is not used any more until this process ends, as the GPU failed soon after a scaler was made"});
         const auto plain = [](Format f) { return f != Format::undefined && f < Format::count && !is_depth(f) && !is_block(f) && !is_integer(f); };
         if (!plain(desc.color) || !plain(desc.output) || !plain(desc.motion) || !(is_depth(desc.depth) || desc.depth == Format::r32_float))
             return state_->failure("create upscaler", Error{.code = ErrorCode::invalid_value, .message = std::format("cannot scale {} with depth {} and motion {} to {}", to_string(desc.color), to_string(desc.depth),
@@ -402,15 +404,17 @@ Result<Owned<UpscalerHandle>> Device::create_upscaler(const UpscalerDesc& desc) 
         upscaler->desc = desc;
         upscaler->fence = [state_->metal newFence];
         const auto turn = compile_turn();
+        const auto note = [&] {
+            const std::lock_guard lock(state_->feedback->mutex);
+            state_->feedback->scaler_made = CACurrentMediaTime();
+        };
+        note();
         upscaler->metal = sized ? [d newTemporalScalerWithDevice:state_->metal compiler:state_->compiler] : nil;
         if (upscaler->metal == nil)
             return state_->failure("create upscaler", Error{.code = ErrorCode::invalid_value,
                 .message = std::format("no scaler for {}x{} {} to {}x{} {}", desc.input_width, desc.input_height, to_string(desc.color),
                                        desc.output_width, desc.output_height, to_string(desc.output))});
-        {
-            const std::lock_guard lock(state_->feedback->mutex);
-            state_->feedback->scaler_made = CACurrentMediaTime();
-        }
+        note();
         return Owned<UpscalerHandle>(state_, state_->upscalers.insert(std::move(upscaler)));
     }
 }

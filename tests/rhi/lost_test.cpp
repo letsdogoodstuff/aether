@@ -1,5 +1,7 @@
 // A GPU that fails or stands still: every wait ends, and says so. Here it only waits for something that does not come, which is
 // legal and disturbs no other program, or an error is made up.
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <thread>
 
@@ -142,6 +144,34 @@ TEST_CASE("the reason tells which work was in flight, for how long, and what it 
         CHECK(why.contains("; not finished: 'picture' (graphics 2, submitted 0.5"));
         CHECK(why.contains("; passes: light)"));
     }
+}
+
+TEST_CASE("a GPU that fails soon after MetalFX made a scaler gets no more of them") {
+    using rhi::Capability;
+    const auto scaler = [](Lab& lab) { return lab.device.create_upscaler({.color = rhi::Format::rgba16_float, .input_width = 64, .input_height = 64, .output_width = 128, .output_height = 128}); };
+    if (!Lab{}.device.has(Capability::temporal_upscaler)) return test::skip("MetalFX");
+    {
+        Lab lab;
+        CHECK(rhi::testing::lose(kLabel, "without one") == 1);
+        CHECK(Lab{}.device.has(Capability::temporal_upscaler));
+    }
+    aether::Logger log;
+    const auto warnings = [&] { return std::ranges::count_if(log.query(), [](const auto& r) { return r.message.contains("MetalFX is not used any more"); }); };
+    {
+        Lab lab;
+        ok(scaler(lab));
+        REQUIRE(rhi::testing::lose(kLabel, "soon after") == 1);
+        CHECK(lab.device.lost()->contains("soon after"));
+    }
+    const rhi::Device next = ok(rhi::Device::create({.logger = &log}));
+    CHECK_FALSE(next.has(Capability::temporal_upscaler));
+    CHECK(warnings() == 1);
+    Lab after;
+    CHECK(errors(scaler(after)).front().code == ErrorCode::capability_missing);
+    ok(after.device.wait(after.submit()));
+    rhi::testing::allow_scalers();
+    Lab again;
+    ok(scaler(again));
 }
 
 TEST_CASE("a GPU that finishes nothing is lost at the limit, and its device goes without waiting for it") {

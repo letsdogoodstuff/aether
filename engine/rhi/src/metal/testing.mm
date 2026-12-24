@@ -30,6 +30,8 @@ std::size_t fail_oldest(std::string_view label, std::string_view reason) {
     return failed;
 }
 
+void allow_scalers() { detail::no_more_scalers = false; }
+
 void set_stall_limit(std::string_view label, double seconds) {
     for (const auto& d : detail::devices(label)) {
         const std::lock_guard lock(d->feedback->mutex);

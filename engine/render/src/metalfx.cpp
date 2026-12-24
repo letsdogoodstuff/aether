@@ -1,5 +1,6 @@
 #include "metalfx.h"
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
 
@@ -55,21 +56,33 @@ MetalFx::Made MetalFx::make(Device& device, const Sizes& s, bool try_it) {
 
 void MetalFx::take(Made made) {
     tried_ = tried_ || made.scaler;
-    problem_ = made.problem;
-    if (!made.works) usable_ = false;
-    made_ = std::move(made);
+    if (!made.works) give_up(made.problem);
+    made_.insert(made_.begin(), std::move(made));
+    std::size_t kept = 0;
+    for (std::uint64_t pixels = 0; kept < std::min(made_.size(), kKept); ++kept) {
+        pixels += std::uint64_t{made_[kept].sizes.shown.width} * made_[kept].sizes.shown.height;
+        if (kept > 0 && pixels > kKeptPixels) break;
+    }
+    made_.erase(made_.begin() + static_cast<std::ptrdiff_t>(kept), made_.end());
 }
 
 UpscalerHandle MetalFx::scaler(Extent drawn, Extent shown, Need need) {
     if (!usable_) return {};
     const Sizes sizes{drawn, shown};
     if (making_.valid() && (need == Need::now || making_.wait_for(std::chrono::seconds(0)) != std::future_status::timeout)) take(making_.get());
-    if (usable_ && !(made_ && made_->sizes == sizes) && !making_.valid()) {
+    const auto find = [&] { return std::ranges::find_if(made_, [&](const Made& m) { return m.sizes == sizes; }); };
+    if (usable_ && find() == made_.end() && !making_.valid()) {
         if (need == Need::now) take(make(device_, sizes, !tried_));
         // Without a policy, it is made here if there cannot be another thread.
         if (need == Need::soon) making_ = std::async(&MetalFx::make, std::ref(device_), sizes, !tried_);
     }
-    return usable_ && made_ && made_->sizes == sizes ? made_->scaler.get() : UpscalerHandle{};
+    if (!usable_) return {};
+    problem_.clear();
+    const auto found = find();
+    if (found == made_.end()) return {};
+    std::rotate(made_.begin(), found, found + 1);
+    problem_ = made_.front().problem;
+    return made_.front().scaler.get();
 }
 
 void MetalFx::give_up(std::string why) {

@@ -84,7 +84,10 @@ Result<void> DeviceState::init(const DeviceDesc& d) {
     offer(Capability::mesh_shaders, true);  // every Metal 4 GPU
     offer(Capability::compute_queue, true);
     offer(Capability::bc_textures, metal.supportsBCTextureCompression);
-    offer(Capability::temporal_upscaler, [MTLFXTemporalScalerDescriptor supportsMetal4FX:metal]);
+    const bool scalers = [MTLFXTemporalScalerDescriptor supportsMetal4FX:metal];
+    offer(Capability::temporal_upscaler, scalers && !no_more_scalers);
+    if (scalers && no_more_scalers && desc.logger != nullptr)
+        desc.logger->log(LogLevel::warn, "rhi", std::format("MetalFX is not used any more until this process ends, as the GPU failed within {} s of making a scaler", kScalerSuspect));
 
     limits.max_buffer_size = metal.maxBufferLength;
     limits.max_texture_size_2d = 16384;
@@ -122,8 +125,13 @@ std::mutex all_mutex;
 std::vector<std::weak_ptr<DeviceState>> all;
 }  // namespace
 
+std::atomic<bool> no_more_scalers = false;
+
 void Feedback::lose(std::string reason) {
-    if (!lost) lost = std::move(reason);
+    if (!lost) {
+        lost = std::move(reason);
+        if (scaler_made > 0 && CACurrentMediaTime() - scaler_made < kScalerSuspect) no_more_scalers = true;
+    }
     changed.notify_all();
 }
 

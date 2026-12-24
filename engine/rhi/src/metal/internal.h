@@ -228,6 +228,11 @@ struct Note {
     bool outside = false;           // it also waits for an event of somebody else: Device::wait_for_native
 };
 
+// Set for the rest of the process when the GPU fails within kScalerSuspect seconds of making a MetalFX scaler, which has happened
+// (docs/architecture/rhi.md): devices then have no Capability::temporal_upscaler, and no more scalers are made.
+extern std::atomic<bool> no_more_scalers;
+constexpr double kScalerSuspect = 10;
+
 // Outcome of submissions, filled from Metal's callback thread, which may run after the event was signalled.
 struct Feedback {
     // Metal is through with a submission; `error` is empty if all went well.
@@ -248,7 +253,7 @@ struct Feedback {
     std::optional<std::string> lost;                  // why
     double stall_limit = 10;  // seconds in which nothing of what was submitted is finished, after which the device counts as lost
     std::array<std::map<std::uint64_t, Note>, 2> notes;  // of what is not over
-    double scaler_made = 0;  // when the last one of MetalFX was, in seconds of CACurrentMediaTime
+    double scaler_made = 0;  // when the last one of MetalFX was, or was begun, in seconds of CACurrentMediaTime
     double progress = 0;  // when the last report came, or work was given to an idle GPU, in seconds of CACurrentMediaTime
     struct Span { double start = 0, end = 0; };  // seconds on the clock of the timestamps
     std::array<std::map<std::uint64_t, Span>, 2> spans;  // of submissions whose timings were not read out yet

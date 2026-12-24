@@ -189,6 +189,13 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
 - An event that nobody signals holds a Metal 4 queue for 4.00 s; then the work behind it runs, and Metal reports no error
   (measured on macOS 26.6.1 with one, two and four such waits). So a missing signal shows as a pause and perhaps a wrong
   picture, never as an error.
+- Making a MetalFX scaler can stop the GPU. Twice on 2026-12-23 (macOS 26.6.1, debug, other GPU tests beside it) it reported a
+  timeout 4.10 and 4.13 s after MetalFX had opened the neural engine for a new scaler. The system's log names two classic
+  `_MTLCommandBuffer` as the cause, and the engine and its tests make none, so they are not ours. Why they do not end is **not
+  known**. A classic command buffer that waits for an event nobody signals ends with the same error after 5.0 s (measured without
+  the engine, 3 of 3), so such a wait could look like this; that it is one is not shown. The renderer keeps its last two
+  scalers, each 70 to 81 MB at 1080p, so that going back to a size makes none. After a GPU that failed within ten seconds of
+  making one, this process makes no more: new devices lack `Capability::temporal_upscaler`, and our own upscaler draws.
 - MetalFX reads memory out of bounds with 48 uses in flight (none at 40), so more than 8 is an error.
 - MetalFX throws under API validation while Metal's tracing flag for the whole system (`MTLTraceEnabled`) is on: it sends
   `globalTraceObjectID` to its encoder, which the validation layer's encoder does not have, and leaves that encoder open
