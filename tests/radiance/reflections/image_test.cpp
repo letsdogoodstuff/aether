@@ -17,6 +17,40 @@ SceneData room(std::span<const float> roughness) {
 }
 constexpr Vec3 kFrom{0, 1.5f, 1.8f}, kTo{0, 0.3f, -0.5f};
 
+
+// A dim room whose only light, a panel beside a doorway, does not shine into the room behind it. A mirror opposite shows both.
+SceneData doorway() {
+    SceneData d;
+    const RtMaterial dim = matte(0.05f), white = matte(0.8f);
+    d.add(box({-2, 0, 0}, {-1.9f, 2.6f, 3.1f}), dim);
+    d.add(box({1.9f, 0, 0}, {2, 2.6f, 3.1f}), dim);
+    d.add(box({-2, 0, 3}, {2, 2.6f, 3.1f}), dim);
+    d.add(box({-2, -0.1f, 0}, {2, 0, 3.1f}), dim);
+    d.add(box({-2, 2.6f, 0}, {2, 2.7f, 3.1f}), dim);
+    d.add(box({-2, 0, -0.1f}, {0.3f, 2.6f, 0}), dim);  // the wall with the doorway, 0.9 m wide
+    d.add(box({1.2f, 0, -0.1f}, {2, 2.6f, 0}), dim);
+    d.add(box({0.3f, 2, -0.1f}, {1.2f, 2.6f, 0}), dim);
+    d.add(quad({-0.8f, 1.3f, 0.02f}, {0.7f, 0, 0}, {0, 0.7f, 0}), matte(0, 400));
+    d.add(box({-2.1f, 0, -4}, {-2, 2.6f, -0.1f}), white);
+    d.add(box({2, 0, -4}, {2.1f, 2.6f, -0.1f}), white);
+    d.add(box({-2, 0, -4.1f}, {2, 2.6f, -4}), white);
+    d.add(box({-2, -0.1f, -4}, {2, 0, -0.1f}), white);
+    d.add(box({-2, 2.6f, -4}, {2, 2.7f, -0.1f}), white);
+    d.add(quad({0, 1.2f, 2.98f}, {-1.7f, 0, 0}, {0, 1.1f, 0}), metal(0));
+    return d;
+}
+
+// Whether a pixel of the mirror shows what is behind the doorway, a little away from its edges.
+bool through_the_door(const Stage& s, std::size_t i) {
+    const GiView& v = s.eye.view;
+    const float x = (static_cast<float>(i % s.width) + 0.5f) / static_cast<float>(s.width) * 2 - 1, y = 1 - (static_cast<float>(i / s.width) + 0.5f) / static_cast<float>(s.height) * 2;
+    const Vec3 way{v.forward.x + v.right.x * x + v.up.x * y, v.forward.y + v.right.y * x + v.up.y * y, v.forward.z + v.right.z * x + v.up.z * y};
+    if (way.z <= 0) return false;
+    const float length = (2 * 2.98f - v.eye.z) / way.z;  // to the mirror at z = 2.98 and back to the wall at z = 0
+    const float across = v.eye.x + way.x * length, high = v.eye.y + way.y * length;
+    return across > 0.38f && across < 1.12f && high > 0.08f && high < 1.92f;
+}
+
 }  // namespace
 
 TEST_CASE("mirrors and glossy metals show the room as the path tracer does") {
@@ -70,4 +104,37 @@ TEST_CASE("no seam where rays hand over to probes") {
         MESSAGE("just below and above roughness ", threshold, ": ours / reference ", a, " and ", b, ", a step of ", (a / b - 1) * 100, "%");
         CHECK(std::fabs(a / b - 1) < 0.02);
     }
+}
+
+// Where no light is known, a mirror takes the light around it for a while. It must not go on with that where there is none.
+// Only too much light is a fault here. Too little is another matter, and one of the GI: it takes the mirror for a matte surface, so the mirror's
+// beam through the doorway is missing. The room has 29 % of its true light today (radiance.md, known limits), with or without that stand-in.
+TEST_CASE("a mirror shows a dark room behind a doorway no brighter than it is, whatever shines next to the mirror") {
+    Stage s(doorway(), {-0.2f, 1.5f, 0.4f}, {0.1f, 1.2f, 3});
+    s.frames(1);
+    std::string course;
+    const Truth t = truth(s, 1024);
+    double usual = 0, all = 0, there = 0, dark = 0;
+    for (std::size_t i = 0; i < t.light.size(); ++i)
+        if (t.valid[i]) usual += t.light[i], all += 1;
+    usual /= all;
+    std::vector<bool> behind(t.light.size());
+    for (std::size_t i = 0; i < t.light.size(); ++i)
+        if (t.valid[i] && through_the_door(s, i)) behind[i] = true, there += t.light[i], dark += 1;
+    REQUIRE(dark > 800);
+    there /= dark;
+    double shown = 0;
+    int after = 0;
+    for (const int frames : {1, 5, 15, 30, 60}) {
+        if (frames > 1) s.frames(frames - after);
+        after = frames;
+        const std::vector<double> now = reflected(s);
+        shown = 0;
+        for (std::size_t i = 0; i < now.size(); ++i)
+            if (behind[i]) shown += now[i] / dark;
+        course += " " + std::to_string(shown / usual);
+    }
+    MESSAGE("the dark room in the mirror, over the mean of the whole mirror: ", there / usual, " by the path tracer; after 1, 5, 15, 30 and 60 frames:", course);
+    CHECK(shown - there < 0.01 * usual);
+    CHECK(shown > 0);
 }

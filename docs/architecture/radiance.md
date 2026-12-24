@@ -155,10 +155,28 @@ Against the path tracer (village at night at rest, 2048 samples, linear light, 8
 
 `change_test.cpp` holds what may not get slower: 90 % of a lamp's light within 8 frames of its switch, also on rough floors.
 
+## Reflections: a mirror that finds no light yet (2026-12-24)
+
+Rays whose hit no lit cell knows do not count. A mirror has no others, and stayed black where a ball touches the floor: 1,754 to 2,566 of
+50,000 pixels in the first picture after a cut, up to 24 in the fifth, up to 3 in the 65th (1920x1080, eight cases, measured). Now:
+
+- **No light from a cell that is still new is not known light.** Below 4 updates (`gi_updates`), its remembered rays are not complete.
+- **A pixel that has nothing at all takes a guess**: the rays of the 8 pixels around it, else the screen probes in the mirrored directions, else
+  the mean of the nearest probe, else of those 16 to 128 pixels away. It counts little (confidence 0.05), so that the first known light
+  replaces it.
+
+No pixel is black in pictures 5 and 65 any more; in the first 0.40 % are, in the mean of seven runs with eight cases each, and 1.92 % in
+the worst case. The goal was 1.5 % for every case; 3 of the 56 miss it. How many are left is chance: the same ball had 36 in one run and 926 in
+the next. In some of these pixels a ray says black, for others no guess is found. A dark room that a mirror shows beside a bright panel is too
+bright in the first picture after a cut only (`image_test.cpp`).
+
+GPU time of the frame, 1920x1080, `radiance`, release, M4, before the last addition (probes farther away, places in the shadow):
++0.02 ms in the village by day, +0.01 at night, −0.06 with the lamps off, and +0.03 in a dark hall with one torch, where the reflection
+passes alone take 0.054 ms more.
+
 ## Reflections: known limits (2026-12-23)
 
-An independent review and its CPU models found these limits,
-which are not fixed:
+An independent review and its CPU models found these limits, and a test the last one. They are not fixed:
 
 - **Small, very bright emissive surfaces.** The density of an aimed ray is stored as a half float of at most 60,000 per
   steradian, and radiance is cut at 60,000 nits. By the model, at roughness 0.2, a 3 mm LED of 50,000 nits comes out 2.5 times
@@ -172,6 +190,10 @@ which are not fixed:
   model: if that ray was aimed at the lamp, all other light counts as none.
 - **Wide lobes show highlights only on average.** Where a ray's bundle is wider than a cell of the irradiance cache, light of
   RtLights on what it hits comes from the cell, which does not know from where it came.
+- **The GI takes metals for matte surfaces of their color.** What a mirror throws on as a beam is spread around it instead. In a test, a room
+  lit through a doorway shows 29 % of the light that the path tracer finds in it. With a matte plate in place of the mirror opposite, the
+  path tracer itself finds 38 %: so the missing beam is most of the gap, and the step from 38 to 29 % is not explained (320x192, measured,
+  `image_test.cpp`). This is a matter of the GI, not of the reflections, which show what it knows.
 
 ## How the light gets into the cache, and out of it again
 

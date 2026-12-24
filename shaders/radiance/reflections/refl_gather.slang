@@ -257,6 +257,35 @@ void gather(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
         }
     }
     float4 old = past.light, trend = past.trend;
+    if (now.confidence <= 0 && old.w < 0.5)
+    {
+        // Its rays found no light that is known, and nothing is remembered: what the rays next to it brought, or else the probes, until one does.
+        float3 sum = 0;
+        float nearness = 0, count = 0;
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x)
+            {
+                uint2 q = clamp(int2(pixel) + int2(x, y), 0, int2(refl.size) - 1);
+                uint ray = refl.traced_ray[q].y;
+                float4 v = refl.traced[q];
+                Near n = Near(refl.packed[q]);
+                if ((ray >> 16 & kRayNow) != (refl.frame & kRayNow) || (ray & 0xFFFF) == 0 || v.w < 0 || all(v.rgb <= 0) || n.along <= 0 || abs(n.roughness - p.roughness) > 0.1 || dot(n.normal, p.normal) < 0.8) continue;
+                sum += v.rgb;
+                nearness += 1 / max(v.w, 0.01);
+                count += 1;
+            }
+        Gathered probes = {};
+        if (count <= 0) probes = gather_probes(refl, pixel, p);
+        now.light = count > 0 ? sum / count : probes.light;
+        if (count <= 0 && all(now.light <= 0)) now.light = mean_around(refl, pixel, p);
+        if (count > 0 || any(now.light > 0))
+        {
+            now.distance = min(1 / max(count > 0 ? nearness / count : probes.nearness, 1e-6), kFar);
+            now.spread = now.light;
+            now.confidence = 0.05;
+            brightness = spread = luminance(now.light);
+        }
+    }
     if (past.weight <= 0.01)
     {
         old = trend = 0;

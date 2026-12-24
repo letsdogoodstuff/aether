@@ -187,6 +187,7 @@ bool follow(inout Path a, uint k, uint seed, inout First first)
         direct = lit_directly(s, m, -direction, f0, float4(points(refl.frame, hash(own, 4)), u.z, 0), highlight);
         highlight *= scale;
     }
+    if (known && all(direct + bounce <= 0) && gi_updates(refl.gi, s) < 4) known = false;
     a.sum += a.through * (m.emissive + diffuse * (direct + bounce) + clear * highlight);
     // Black for light that is not known yet would stay in the averages for many frames. Such a ray does not count instead.
     if (!known && !glows && luminance(a.through * (sampled ? diffuse : diffuse + clear * share)) > 0.02) { a.unknown = true; return false; }
@@ -206,7 +207,12 @@ bool follow(inout Path a, uint k, uint seed, inout First first)
     from.albedo = from.f0 * ab.x + ab.y;
     a.opening = max(a.opening, from.alpha);
     a.origin = rt_offset(s);
-    if (!depart(from, a.origin, luminance(direct + bounce), hash(own, 5), a.next) || dot(a.next.direction, s.geometric_normal) <= 0 || a.next.lobe_density <= 0) return false;
+    if (!depart(from, a.origin, luminance(direct + bounce), hash(own, 5), a.next) || dot(a.next.direction, s.geometric_normal) <= 0 || a.next.lobe_density <= 0)
+    {
+        // It would have gone on into the surface, as on a ball of flat pieces. A metal has no other light than what the ray did not bring.
+        if (!known && all(a.sum <= 0)) a.unknown = true;
+        return false;
+    }
     // The lobe of the BRDF over its own reflectance, over the density: about 1.
     a.through *= share * (clear / chance * lobe(from, a.next.direction) / (a.next.lobe_density * from.albedo));
     return true;

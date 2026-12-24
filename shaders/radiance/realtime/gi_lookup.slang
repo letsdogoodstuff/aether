@@ -51,6 +51,14 @@ public bool gi_irradiance(GiLookup gi, RtScene scene, RtSurface s, float2 jitter
     return read(gi, lit ? cell : kNoCell, direct, bounce);
 }
 
+// How often the light at a point was gathered, up to 15. 0: no cell there. Before 4 updates its remembered rays are not complete, and no
+// light may only mean that none has come yet.
+public uint gi_updates(GiLookup gi, RtSurface s)
+{
+    uint cell = gi.cache.locate(s.position, s.geometric_normal, false);
+    return cell == kNoCell ? 0 : (gi.cache.flags(cell) & kAgeMask) / kAge;
+}
+
 // ---- The screen probes
 
 public static const uint kNoProbe = ~0u;

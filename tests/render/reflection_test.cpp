@@ -32,6 +32,58 @@ void yard(Stage& s, bool with_mirror) {
     put(s, "box", "[1.6,0.7,5.5]", "[0.8,1.4,0.8]", surface("[0.05,0.1,0.7]", 1, 0));
     if (with_mirror) put(s, "box", "[0,1.5,-0.05]", "[4,3,0.1]", surface("[1,1,1]", 0, 1));
 }
+
+// Balls of 1 m, coarser than Aether's own, as other programs make them: "blown:8" is a cube of 8 x 8 squares on each side, blown up.
+class Blown final : public render::MeshSource {
+public:
+    std::shared_ptr<const render::Mesh> find_mesh(std::string_view name) override {
+        if (!name.starts_with("blown:")) return nullptr;
+        const std::uint32_t n = static_cast<std::uint32_t>(std::stoul(std::string(name.substr(6))));
+        render::MeshData m;
+        for (std::uint32_t side = 0; side < 6; ++side) {
+            const auto first = static_cast<std::uint32_t>(m.positions.size());
+            const std::uint32_t axis = side / 2;
+            const float to = side % 2 == 0 ? 1.0f : -1.0f;
+            for (std::uint32_t j = 0; j <= n; ++j)
+                for (std::uint32_t i = 0; i <= n; ++i) {
+                    float p[3];
+                    p[axis] = to;
+                    p[(axis + 1) % 3] = to * (2 * static_cast<float>(i) / static_cast<float>(n) - 1);
+                    p[(axis + 2) % 3] = 2 * static_cast<float>(j) / static_cast<float>(n) - 1;
+                    const float length = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+                    m.normals.push_back({p[0] / length, p[1] / length, p[2] / length});
+                    m.positions.push_back({0.5f * p[0] / length, 0.5f * p[1] / length, 0.5f * p[2] / length});
+                }
+            for (std::uint32_t j = 0; j < n; ++j)
+                for (std::uint32_t i = 0; i < n; ++i) {
+                    const std::uint32_t a = first + j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+                    for (const std::uint32_t v : {a, b, d, a, d, c}) m.indices.push_back(v);
+                }
+        }
+        auto made = render::Mesh::create(std::string(name), std::move(m));
+        return made ? *made : nullptr;
+    }
+};
+
+// A room with windows on one side, and a ball of polished metal, `lift` above its floor.
+void room_with_ball(Stage& s, std::string_view ball, float lift) {
+    s.add({{"DirectionalLight", R"({"lux":60000})"}, {"Transform", R"({"rotation":{"deg":[-14.35,83.3,0]}})"}});
+    s.add({{"SkyLight", R"({"nits":3000})"}});
+    s.add({{"PointLight", R"({"lumens":1200,"color":[1,0.62,0.32]})"}, {"Transform", R"({"position":[1.7,2.3,-5]})"}});
+    const std::string white = surface("[0.78,0.77,0.74]", 0.9, 0);
+    put(s, "box", "[0,-0.1,-3]", "[6.4,0.2,6.4]", surface("[0.62,0.6,0.57]", 0.25, 0));
+    put(s, "box", "[0,3.1,-3]", "[6.4,0.2,6.4]", white);
+    put(s, "box", "[-3.1,1.5,-3]", "[0.2,3,6.4]", surface("[0.75,0.06,0.04]", 0.9, 0));
+    put(s, "box", "[0,1.5,-6.1]", "[6.4,3,0.2]", white);
+    put(s, "box", "[0,1.5,0.1]", "[6.4,3,0.2]", white);
+    put(s, "box", "[3.1,0.45,-3]", "[0.2,0.9,6.4]", white);
+    put(s, "box", "[3.1,2.75,-3]", "[0.2,0.5,6.4]", white);
+    put(s, "box", "[3.1,1.7,-1.15]", "[0.2,1.6,2.7]", white);
+    put(s, "box", "[3.1,1.7,-5.35]", "[0.2,1.6,1.7]", white);
+    put(s, "box", "[-1.5,0.8,-4.7]", "[0.7,1.6,0.7]", surface("[0.1,0.45,0.14]", 0.7, 0));
+    put(s, "box", "[-0.2,0.35,-3.3]", "[0.7,0.7,0.7]", surface("[0.85,0.85,0.85]", 0.7, 0));
+    s.add({{"MeshRenderer", std::format(R"({{"mesh":"{}"}})", ball)}, {"Transform", std::format(R"({{"position":[1.25,{},-3.9],"scale":[0.9,0.9,0.9]}})", 0.45f + lift)}, {"Material", surface("[0.95,0.93,0.88]", 0.05, 1)}});
+}
 }  // namespace
 
 TEST_CASE("a mirror shows what stands behind the camera, as the camera behind the mirror sees it") {
@@ -187,6 +239,60 @@ TEST_CASE("a golden ball over a fountain in a village shows what the path tracer
         CHECK(relative(middle, 1) < 0.05);
         CHECK(error / static_cast<double>(blocks) < 0.1);
     }
+}
+
+// Where two bodies touch, the points at which the cells of the GI collect light can all be hidden from the place that a ray meets. Such rays
+// did not count, and a mirror has no others: its pixels stayed black for good.
+TEST_CASE("a polished ball that touches the floor has no pixel without mirrored light") {
+    Blown balls;
+    std::size_t without_any = 0;
+    // In the picture after a cut hardly any cell is lit, and at the edge of the ball there may be no probe either. How many pixels that leaves
+    // is chance: in seven runs, 56 cases, none to 1.92 %, 0.40 % in the mean. So the mean of the eight cases is judged, and a ceiling holds for
+    // each. The goal for that was 1.5 % and is missed in 3 of the 56. The ceiling is the worst case and a reserve; without guesses
+    // 3.5 to 5.1 % were black.
+    double at_first = 0, worst_at_first = 0;
+    for (const char* ball : {"blown:8", "blown:6", "blown:12", "asset:sphere"})
+        for (const float lift : {0.0f, 0.002f}) {
+            Stage s;
+            s.extractor = render::Extractor(&balls);
+            room_with_ball(s, ball, lift);
+            const auto scene = s.extract();
+            const auto camera = look({0.3f, 1.5f, -0.35f}, {-0.1359f, 1.1269f, -3.9f}, 60);
+            std::string counts;
+            for (const std::uint32_t before : {0u, 4u, 64u}) {
+                const auto r = draw(scene, camera, {Buffer::hdr, Buffer::direct, Buffer::metallic}, [&](auto& q) { radiant(q); q.width = 1920; q.height = 1080; q.frames_before = before; });
+                // A metal sends out nothing but what it mirrors: the lights, which are in `direct`, and everything else.
+                struct Seen { std::uint32_t x, y; double lights, rest; };
+                std::vector<Seen> seen;
+                double usual = 0;
+                for (std::uint32_t y = 0; y < 1080; ++y)
+                    for (std::uint32_t x = 0; x < 1920; ++x) {
+                        if (pixel(r.images[2], x, y).x < 0.99f) continue;
+                        const double lights = luminance(pixel(r.images[1], x, y));
+                        seen.push_back({x, y, lights, luminance(pixel(r.images[0], x, y)) - lights});
+                        usual += seen.back().rest;
+                    }
+                REQUIRE(seen.size() > 20000);
+                usual /= static_cast<double>(seen.size());
+                std::size_t black = 0;
+                counts += "\n   ";
+                for (const Seen& p : seen) {
+                    // Both are half floats. In the image of a lamp the rest is lost in their rounding.
+                    if (p.lights > 0.1 * usual || p.rest > 2e-3 * p.lights) continue;
+                    if (++black <= 8) counts += std::format(" {},{}", p.x, p.y);
+                }
+                counts += std::format(" = {} of {}", black, seen.size());
+                const double share = static_cast<double>(black) / static_cast<double>(seen.size());
+                if (before == 0) at_first += share / 8, worst_at_first = std::max(worst_at_first, share);
+                else without_any += black;
+                if (before == 64 && lift == 0) save(r.images[0], std::string("reflection_") + (ball[0] == 'b' ? "blown" + std::string(ball + 6) : "sphere"), 11);
+            }
+            MESSAGE(std::string(ball), ", lifted by ", lift, " m: pixels without mirrored light in pictures 1, 5 and 65:", counts);
+        }
+    MESSAGE("pixels without mirrored light in picture 1: ", 100 * at_first, " % in the mean, ", 100 * worst_at_first, " % in the worst case");
+    CHECK(without_any == 0);
+    CHECK(at_first < 0.01);
+    CHECK(worst_at_first < 0.025);
 }
 
 TEST_CASE("reflections come and go in a live view with the settings, the mode, cuts and sizes, and a still picture converges") {

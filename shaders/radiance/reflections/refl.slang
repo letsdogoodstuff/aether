@@ -311,6 +311,36 @@ float4 look_up(Refl r, uint probe, float3 direction)  // radiance, 1 / distance
 }
 // `number` counts the sets of `count` directions drawn from the sequence that `seed` names. `at` in 0 to 1 decides on the first probes,
 // and if `even`, also on the others.
+// The mean light around a pixel, from the nearest screen probe: a guess for a mirror that nothing better is known for yet.
+public float3 mean_of_probe(Refl r, uint2 pixel, Pixel p)
+{
+    uint probe = gi_probe_near(r.gi, pixel, p.position, p.normal, p.along, 0.5);
+    if (probe == kNoProbe) return 0;
+    float4 sum = 0;
+    for (uint i = 0; i < kMapTexels; i += 3)
+    {
+        float4 v = unpack_half4(r.blurred[probe * kMapTexels + i]);
+        if (v.w >= 0) sum += float4(v.rgb, 1);
+    }
+    return sum.rgb / max(sum.w, 1);
+}
+// Or, where that one knows none yet either, from those 16, 32, 64 and 128 pixels away.
+public float3 mean_around(Refl r, uint2 pixel, Pixel p)
+{
+    static const int2 kSides[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
+    float3 near = mean_of_probe(r, pixel, p);
+    for (uint ring = 0; ring < 4 && all(near <= 0); ++ring)
+    {
+        float count = 0;
+        for (uint i = 0; i < 4; ++i)
+        {
+            float3 v = mean_of_probe(r, uint2(clamp(int2(pixel) + kSides[i] * (16 << ring), 0, int2(r.size) - 1)), p);
+            if (any(v > 0)) { near += v; count += 1; }
+        }
+        near /= max(count, 1);
+    }
+    return near;
+}
 public Gathered gather_probes(Refl r, uint2 pixel, Pixel p, uint count, uint number, uint seed, float2 at, bool even)
 {
     Gathered o = {};
