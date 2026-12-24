@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <tuple>
 
 #include <DetourAlloc.h>
 #include <DetourNavMeshBuilder.h>
@@ -209,20 +210,55 @@ void Mesh::Impl::assemble() {
     params.maxTiles = kMaxTiles;
     params.maxPolys = 1024;
     mesh->init(&params);
-    for (const auto& [tile, bytes] : data) {
-        // Detour writes its links into what it is given.
-        auto* const copy = static_cast<unsigned char*>(dtAlloc(bytes.size(), DT_ALLOC_PERM));
-        if (!copy) {
-            overflow = true;
-            continue;
-        }
-        std::memcpy(copy, bytes.data(), bytes.size());
-        if (dtStatusFailed(mesh->addTile(copy, static_cast<int>(bytes.size()), DT_TILE_FREE_DATA, 0, nullptr))) {
-            dtFree(copy);
-            overflow = true;
+    std::set<Tile> all;
+    for (const auto& [tile, slot] : slot_of) put(tile, slot), all.insert(tile);
+    order_links(all);
+    query->init(mesh.get(), 8192);
+}
+
+void Mesh::Impl::put(const Tile& tile, int slot) {
+    const std::vector<unsigned char>& bytes = data.at(tile);
+    // Detour writes its links into what it is given.
+    auto* const copy = static_cast<unsigned char*>(dtAlloc(bytes.size(), DT_ALLOC_PERM));
+    if (!copy) {
+        overflow = true;
+        return;
+    }
+    std::memcpy(copy, bytes.data(), bytes.size());
+    const dtTileRef at = mesh->encodePolyId(salts[static_cast<std::size_t>(slot)], static_cast<unsigned>(slot), 0);
+    if (dtStatusFailed(mesh->addTile(copy, static_cast<int>(bytes.size()), DT_TILE_FREE_DATA, at, nullptr))) {
+        dtFree(copy);
+        overflow = true;
+    }
+}
+
+void Mesh::Impl::take(const Tile& tile) {
+    if (const dtTileRef ref = mesh->getTileRefAt(tile.first, tile.second, 0)) mesh->removeTile(ref, nullptr, nullptr);
+}
+
+void Mesh::Impl::order_links(const std::set<Tile>& around) {
+    std::set<Tile> tiles;
+    for (const auto& [x, z] : around)
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) tiles.insert({x + dx, z + dz});
+    std::vector<unsigned> chain;
+    for (const Tile& at : tiles) {
+        // The mesh gives its tiles out as constant; the arrays they point to are not.
+        const dtMeshTile* tile = mesh->getTileAt(at.first, at.second, 0);
+        if (!tile || !tile->header) continue;
+        const auto key = [tile](unsigned i) {
+            const dtLink& l = tile->links[i];
+            return std::tuple(l.ref, l.edge, l.side, l.bmin, l.bmax);
+        };
+        for (int p = 0; p < tile->header->polyCount; ++p) {
+            chain.clear();
+            for (unsigned i = tile->polys[p].firstLink; i != DT_NULL_LINK; i = tile->links[i].next) chain.push_back(i);
+            std::ranges::sort(chain, {}, key);
+            unsigned next = DT_NULL_LINK;
+            for (auto i = chain.rbegin(); i != chain.rend(); ++i) tile->links[*i].next = next, next = *i;
+            tile->polys[p].firstLink = next;
         }
     }
-    query->init(mesh.get(), 8192);
 }
 
 Mesh::Impl::~Impl() {
@@ -269,13 +305,38 @@ void Mesh::Impl::apply() {
     for (const JobSystem::Handle& job : running) (void)jobs.wait(job);
     running.clear();
     if (!results) return;
+    std::set<Tile> changed;
+    // What goes, first: its slot is free for what comes. A tile that is only built anew keeps its slot.
+    for (const Built& b : *results) {
+        take(b.tile);
+        changed.insert(b.tile);
+        if (b.data) continue;
+        data.erase(b.tile);
+        if (const auto it = slot_of.find(b.tile); it != slot_of.end()) free_slots.insert(it->second), slot_of.erase(it);
+    }
     for (Built& b : *results) {
-        if (b.data) data[b.tile].assign(b.data, b.data + b.size);
-        else data.erase(b.tile);
+        if (!b.data) continue;
+        data[b.tile].assign(b.data, b.data + b.size);
         dtFree(b.data);
         b.data = nullptr;
+        auto it = slot_of.find(b.tile);
+        if (it == slot_of.end()) {
+            int slot = static_cast<int>(salts.size());
+            if (!free_slots.empty()) slot = *free_slots.begin(), free_slots.erase(free_slots.begin());
+            else if (slot < kMaxTiles) salts.push_back(0);
+            else {
+                overflow = true;
+                data.erase(b.tile);
+                continue;
+            }
+            it = slot_of.emplace(b.tile, slot).first;
+        }
+        // Another one each time, so that a reference to what was there before is one no longer. Never 0.
+        std::uint32_t& salt = salts[static_cast<std::size_t>(it->second)];
+        salt = salt % kMostSalt + 1;
+        put(b.tile, it->second);
     }
-    assemble();
+    order_links(changed);
     applied = launched;
     building.clear();
     results = nullptr;
@@ -288,6 +349,9 @@ Mesh::Kept Mesh::kept() const {
              .waiting = {m.dirty.begin(), m.dirty.end()}, .due = m.due, .version = m.version};
     if (!m.building.empty()) out.launched = m.launched;
     else out.due = 0;
+    out.slots.resize(m.salts.size());
+    for (std::size_t i = 0; i < m.salts.size(); ++i) out.slots[i].salt = m.salts[i];
+    for (const auto& [tile, slot] : m.slot_of) out.slots[static_cast<std::size_t>(slot)].tile = tile;
     return out;
 }
 
@@ -295,6 +359,25 @@ void Mesh::restore(const Kept& kept) {
     Impl& m = *impl_;
     set(kept.applied);
     m.applied = kept.applied;
+    // The tiles are those just built; each goes where it was. One that was not saved (another build made this) goes last.
+    std::map<Tile, int> slots;
+    m.salts.clear();
+    m.free_slots.clear();
+    for (std::size_t i = 0; i < std::min<std::size_t>(kept.slots.size(), kMaxTiles); ++i) {
+        m.salts.push_back((kept.slots[i].salt + kMostSalt - 1) % kMostSalt + 1);
+        const auto& tile = kept.slots[i].tile;
+        if (!tile || !m.data.contains(*tile) || !slots.emplace(*tile, static_cast<int>(i)).second) m.free_slots.insert(static_cast<int>(i));
+    }
+    for (const auto& [tile, bytes] : m.data) {
+        if (slots.contains(tile)) continue;
+        int slot = static_cast<int>(m.salts.size());
+        if (!m.free_slots.empty()) slot = *m.free_slots.begin(), m.free_slots.erase(m.free_slots.begin());
+        else if (slot < kMaxTiles) m.salts.push_back(1);
+        else continue;
+        slots.emplace(tile, slot);
+    }
+    m.slot_of = std::move(slots);
+    m.assemble();
     if (kept.launched && !kept.building.empty()) {
         m.seen = kept.launched;
         m.dirty = {kept.building.begin(), kept.building.end()};

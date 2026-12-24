@@ -358,6 +358,27 @@ Json tiles_json(const std::vector<std::pair<int, int>>& tiles) {
     for (const auto& [x, z] : tiles) out.push_back(Json(Json::Array{std::int64_t{x}, std::int64_t{z}}));
     return Json(std::move(out));
 }
+Json slots_json(const std::vector<navigation::Mesh::Slot>& slots) {
+    Json::Array out;
+    for (const navigation::Mesh::Slot& slot : slots) {
+        Json::Array one{std::uint64_t{slot.salt}};
+        if (slot.tile) one.push_back(std::int64_t{slot.tile->first}), one.push_back(std::int64_t{slot.tile->second});
+        out.push_back(Json(std::move(one)));
+    }
+    return Json(std::move(out));
+}
+std::vector<navigation::Mesh::Slot> slots_from(Saved& read, const Json& v) {
+    std::vector<navigation::Mesh::Slot> out;
+    for (const Json& one : read.list(v, 4096)) {
+        const Json::Array& a = read.list(one, 3);
+        read.good = read.good && (a.size() == 1 || a.size() == 3);
+        if (!read.good) break;
+        navigation::Mesh::Slot slot{.tile = {}, .salt = static_cast<std::uint32_t>(read.whole(a[0], 1023))};
+        if (a.size() == 3) slot.tile = std::pair(static_cast<int>(read.number(a[1])), static_cast<int>(read.number(a[2])));
+        out.push_back(slot);
+    }
+    return out;
+}
 std::vector<std::pair<int, int>> tiles_from(Saved& read, const Json& v) {
     std::vector<std::pair<int, int>> out;
     for (const Json& one : read.list(v, 16384)) {
@@ -442,7 +463,7 @@ Json NavSystem::save(const scene::World& world) {
             {"radius", key.size.radius}, {"height", key.size.height}, {"step", key.size.step}, {"slope", key.size.slope},
             {"layer", key.layer}, {"mask", key.mask}, {"version", k.version}, {"due", k.due}, {"building", tiles_json(k.building)},
             {"waiting", tiles_json(k.waiting)}, {"applied", pieces_json(k.applied, now)}, {"launched", pieces_json(k.launched, now)},
-            {"seen", pieces_json(k.seen, now)}}));
+            {"seen", pieces_json(k.seen, now)}, {"slots", slots_json(k.slots)}}));
     }
     for (const navigation::Walker& w : walkers_->kept()) walkers.push_back(walker_json(w));
     for (const auto& [agent, target] : follows_) follows.push_back(Json(Json::Array{agent.value, target.value}));
@@ -525,6 +546,7 @@ Result<void> NavSystem::load(const scene::World& world, const Json& saved, bool 
         k.due = read.whole(read.at(one, "due"));
         k.building = tiles_from(read, read.at(one, "building"));
         k.waiting = tiles_from(read, read.at(one, "waiting"));
+        k.slots = slots_from(read, read.at(one, "slots"));
         k.applied = pieces_from(read, read.at(one, "applied"), now);
         k.seen = pieces_from(read, read.at(one, "seen"), now);
         if (const Json& launched = read.at(one, "launched"); !launched.is_null()) k.launched = pieces_from(read, launched, now);

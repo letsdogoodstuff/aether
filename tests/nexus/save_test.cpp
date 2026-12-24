@@ -562,22 +562,61 @@ TEST_CASE("a crafted save is loaded or refused, whatever is in it") {
     g.step(5);
 }
 
+// A good save, and the same with four bytes of Jolt's record changed.
+struct Damaged {
+    TempDir dir;
+    std::unique_ptr<Game> game;
+    Json body;
+    std::string record;
+    Damaged() {
+        build(dir.path, false);
+        game = std::make_unique<Game>(dir.path);
+        body = good_save(*game, dir.path);
+        record = bytes_of(*body.find("physics")->find("exact")->as_string());
+    }
+    Json patched(std::size_t at, std::uint32_t word, std::size_t length) const {
+        std::string out = record;
+        std::memcpy(out.data() + at, &word, length);
+        return with(body, {"physics", "exact"}, base64_of(out));
+    }
+};
+
+// Every count and id of the record begins somewhere: all ones over each place in turn finds them all. In parts, so that
+// each takes under a minute under AddressSanitizer.
+constexpr std::size_t kSweepParts = 48;
+void sweep(std::size_t part) {
+    Damaged d;
+    Game& g = *d.game;
+    const std::size_t size = d.record.size(), first = size * part / kSweepParts, past = size * (part + 1) / kSweepParts;
+    for (std::size_t at = first; at < past; ++at) {
+        write(d.dir.path / "saves/bad.save", sealed(write_json(d.patched(at, 0xffffffffu, std::min<std::size_t>(4, size - at)))));
+        if (ok(g.call("game.load", R"({"slot":"bad"})"))) g.call("sim.step", R"({"ticks":1})");
+    }
+    g.ask("game.load", R"({"slot":"good"})");
+    g.step(5);
+}
+#define SWEEP(n) \
+    TEST_CASE("any four bytes of the physics record all ones, part " #n " of 48") { sweep(n - 1); }
+SWEEP(1) SWEEP(2) SWEEP(3) SWEEP(4) SWEEP(5) SWEEP(6) SWEEP(7) SWEEP(8)
+SWEEP(9) SWEEP(10) SWEEP(11) SWEEP(12) SWEEP(13) SWEEP(14) SWEEP(15) SWEEP(16)
+SWEEP(17) SWEEP(18) SWEEP(19) SWEEP(20) SWEEP(21) SWEEP(22) SWEEP(23) SWEEP(24)
+SWEEP(25) SWEEP(26) SWEEP(27) SWEEP(28) SWEEP(29) SWEEP(30) SWEEP(31) SWEEP(32)
+SWEEP(33) SWEEP(34) SWEEP(35) SWEEP(36) SWEEP(37) SWEEP(38) SWEEP(39) SWEEP(40)
+SWEEP(41) SWEEP(42) SWEEP(43) SWEEP(44) SWEEP(45) SWEEP(46) SWEEP(47) SWEEP(48)
+#undef SWEEP
+
 // What Jolt would take on trust from its record, and the numbers and ids around it: each is refused.
 TEST_CASE("a save with a count, an id, a flag or a number that cannot be is refused") {
-    TempDir dir;
-    build(dir.path, false);
-    Game g(dir.path);
-    const Json body = good_save(g, dir.path);
-    const std::string record = bytes_of(*body.find("physics")->find("exact")->as_string());
+    Damaged d;
+    TempDir& dir = d.dir;
+    Game& g = *d.game;
+    const Json& body = d.body;
+    const std::string& record = d.record;
     const auto refused = [&](const Json& crafted, const char* what) {
         write(dir.path / "saves/bad.save", sealed(write_json(crafted)));
         CHECK_MESSAGE(!ok(g.call("game.load", R"({"slot":"bad"})")), what);
     };
-    const auto patched = [&](std::size_t at, std::uint32_t word, std::size_t length) {
-        std::string out = record;
-        std::memcpy(out.data() + at, &word, length);
-        return with(body, {"physics", "exact"}, base64_of(out));
-    };
+    const auto patched = [&](std::size_t at, std::uint32_t word, std::size_t length) { return d.patched(at, word, length); };
     // The record starts: what is in it (1 byte), the last step, gravity, how many bodies; then each: id, awake, place.
     refused(patched(0, 0, 1), "another part of Jolt's state");
     refused(patched(17, 0xffffffffu, 4), "more bodies than there are");
@@ -594,12 +633,6 @@ TEST_CASE("a save with a count, an id, a flag or a number that cannot be is refu
             "a freed id that a body has");
     const Json walker = body.find("navigation")->find("walkers")->as_array()->front();  // it crashed Detour, found by fuzzing
     refused(with(body, {"navigation", "walkers"}, Json(Json::Array{walker, walker})), "one walker twice");
-    g.ask("game.load", R"({"slot":"good"})");
-    // Every count and id of the record begins somewhere: all ones over each place in turn finds them all.
-    for (std::size_t at = 0; at < record.size(); ++at) {
-        write(dir.path / "saves/bad.save", sealed(write_json(patched(at, 0xffffffffu, std::min<std::size_t>(4, record.size() - at)))));
-        if (ok(g.call("game.load", R"({"slot":"bad"})"))) g.call("sim.step", R"({"ticks":1})");
-    }
     g.ask("game.load", R"({"slot":"good"})");
     g.step(5);
 }

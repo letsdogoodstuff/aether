@@ -1,5 +1,7 @@
 // The mesh alone: what a change rebuilds, and when it shows.
 
+#include <map>
+
 #include <doctest/doctest.h>
 
 #include "aether/navigation/navigation.h"
@@ -57,4 +59,73 @@ TEST_CASE("a size is rounded to the safe side") {
     CHECK(s.height == doctest::Approx(1.35));
     CHECK(s.step == doctest::Approx(0.3));
     CHECK(s.slope == doctest::Approx(0.85));
+}
+
+// What a saved game rests on: a mesh changed tile by tile and one put together from what the first keeps are the same to
+// the walkers on them, whatever came and went before.
+TEST_CASE("a mesh restored from what it keeps walks the same walkers the same way") {
+    JobSystem jobs(3);
+    // Posts, of which a third comes and goes at a time, and ground that grows where a mesh built at once would hold its
+    // tiles first: tiles change, empty and fill again, in other slots than a new mesh would give them.
+    const auto town = [](int phase) {
+        auto out = std::make_shared<Pieces>(Pieces{slab(1, {0, -1, 0}, {30, 0, 30}), slab(2, {phase % 2 ? -14.0f : -3.0f, -1, 0}, {0, 0, 30})});
+        for (std::uint64_t i = 0; i < 60; ++i) {
+            const float x = static_cast<float>((i * 7) % 29) + 0.5f, z = static_cast<float>((i * 11) % 27) + 1;
+            if (i % 3 != static_cast<std::uint64_t>(phase % 3)) out->push_back(slab(10 + i, {x, 0, z}, {x + 0.4f, 2, z + 2}));
+        }
+        return out;
+    };
+    struct Run {
+        Mesh mesh;
+        Walkers walkers;
+        std::vector<Body> bodies;
+        explicit Run(JobSystem& j) : mesh(Size{}, j) {}
+        // One tick: what the walkers were told, and what a saved game would hold then, references to polygons and all.
+        std::vector<double> tick(const std::shared_ptr<const Pieces>& pieces, std::uint64_t t) {
+            mesh.update(pieces, t);
+            std::vector<Event> events;
+            std::vector<double> out;
+            for (const Steer& s : walkers.update(bodies, t, events)) {
+                out.push_back(static_cast<double>(s.velocity.x)), out.push_back(static_cast<double>(s.velocity.z));
+                for (Body& b : bodies)
+                    if (b.id == s.id) b.velocity = s.velocity, b.feet.x += s.velocity.x / 60, b.feet.z += s.velocity.z / 60;
+            }
+            for (const Event& e : events) out.push_back(static_cast<double>(e.id.value)), out.push_back(e.arrived ? 1 : 0);
+            out.push_back(static_cast<double>(mesh.version()));
+            for (const Walker& w : walkers.kept()) {
+                for (const std::uint64_t ref : w.polys) out.push_back(static_cast<double>(ref));
+                for (const Vec3& c : w.corners) out.push_back(static_cast<double>(c.x)), out.push_back(static_cast<double>(c.z));
+            }
+            for (const Mesh::Slot& slot : mesh.kept().slots)
+                out.push_back(slot.salt), out.push_back(slot.tile ? slot.tile->first * 1000 + slot.tile->second : -1);
+            return out;
+        }
+    };
+    const auto pieces_at = [&](std::uint64_t t) { return town(static_cast<int>(t / 20)); };
+    std::map<int, std::shared_ptr<const Pieces>> made;  // the same object while nothing changes
+    const auto at = [&](std::uint64_t t) {
+        auto& p = made[static_cast<int>(t / 20)];
+        if (!p) p = pieces_at(t);
+        return p;
+    };
+    Run whole(jobs);
+    whole.mesh.update(at(1), 1);
+    for (std::uint64_t i = 0; i < 30; ++i) {
+        const float z = static_cast<float>(i) * 0.9f + 1.5f;
+        whole.bodies.push_back({.id = EntityId{200 + i}, .feet = {i % 2 ? 31.0f : 0.2f, 0, z}, .velocity = {}, .speed = 3, .mesh = &whole.mesh});
+        whole.walkers.go(whole.bodies.back().id, {.point = {i % 2 ? 0.5f : 31.5f, 0, 29.0f - z + 1}});
+    }
+    std::uint64_t t = 2;
+    for (const std::uint64_t save : {23u, 67u, 101u, 166u, 250u}) {
+        for (; t <= save; ++t) whole.tick(at(t), t);
+        Run again(jobs);
+        again.mesh.restore(whole.mesh.kept());
+        again.bodies = whole.bodies;
+        for (Body& b : again.bodies) b.mesh = &again.mesh;
+        again.walkers.restore(whole.walkers.kept(), [&](EntityId) { return &again.mesh; });
+        CHECK(again.mesh.tiles() == whole.mesh.tiles());
+        // Both go on, beside each other, past two more changes.
+        for (std::uint64_t n = 0; n < 45; ++n, ++t) REQUIRE_MESSAGE(again.tick(at(t), t) == whole.tick(at(t), t), "saved at " << save << ", tick " << t);
+    }
+    CHECK(whole.mesh.version() > 5);
 }

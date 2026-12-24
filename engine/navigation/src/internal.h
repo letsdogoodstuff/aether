@@ -15,6 +15,7 @@ inline constexpr int kTileCells = 48;
 inline constexpr float kCellHeight = 0.05f;
 inline constexpr int kMaxTiles = 4096;
 inline constexpr int kMaxPath = 512;
+inline constexpr std::uint32_t kMostSalt = 1023;  // what a reference has room for, beside 4096 tiles of 1024 polygons
 
 using Tile = std::pair<int, int>;  // x, z
 
@@ -43,9 +44,13 @@ struct Mesh::Impl {
     std::shared_ptr<const Pieces> seen, launched, applied;  // the newest, those being built, those the tiles show
     std::set<Tile> dirty;
     std::vector<Tile> building;
-    // Each tile as it was built. The mesh is put together from all of them in order whenever one changes, so that it is the
-    // same, links and references too, whether it grew or was built at once: what a loaded game has must be what was saved.
+    // Each tile as it was built, and where the mesh holds it. A change touches only the tiles it is about, yet the mesh is
+    // the same, links and references too, as one put together at once from these: the slot and salt of a tile are chosen
+    // here, and the links of a polygon are kept in one order. A loaded game has what was saved.
     std::map<Tile, std::vector<unsigned char>> data;
+    std::map<Tile, int> slot_of;
+    std::vector<std::uint32_t> salts;  // by slot
+    std::set<int> free_slots;
     // Tiles being built, and when they take effect.
     std::vector<JobSystem::Handle> running;
     std::shared_ptr<std::vector<Built>> results;
@@ -57,7 +62,10 @@ struct Mesh::Impl {
     void mark(const Pieces& old, const Pieces& now);
     void launch(std::uint64_t tick);
     void apply();
-    void assemble();
+    void assemble();                       // all of `data` into a new mesh
+    void put(const Tile& tile, int slot);  // of `data`, with the salt of the slot
+    void take(const Tile& tile);
+    void order_links(const std::set<Tile>& around);  // of these tiles and their neighbours
     // The path's polygons from `from` towards `to`. `at`, `end`: the two on the mesh; `end` is the nearest that is reached.
     struct Found {
         Reason reason = Reason::none;

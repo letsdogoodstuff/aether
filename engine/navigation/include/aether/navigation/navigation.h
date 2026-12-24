@@ -81,8 +81,13 @@ public:
 
     // What of a mesh a saved game holds: the pieces its tiles show, and what is on the way. The tiles themselves are built
     // again from these, the same to the last polygon reference.
+    struct Slot {  // where Detour holds a tile, which is part of every reference to its polygons
+        std::optional<std::pair<int, int>> tile;  // null: free
+        std::uint32_t salt = 0;                   // of what is or was last in it
+    };
     struct Kept {
         std::shared_ptr<const Pieces> applied, launched, seen;  // launched: null if nothing is being built
+        std::vector<Slot> slots;                                // by index
         std::vector<std::pair<int, int>> building, waiting;     // tiles
         std::uint64_t due = 0, version = 0;
     };
