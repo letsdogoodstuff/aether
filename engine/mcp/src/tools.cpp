@@ -214,7 +214,7 @@ Json tool_list() {
             "aether_capture",
             "See the scene: renders an image, returned inline and saved to the path in the result, with statistics, GPU "
             "times and the settings used. With no arguments it shows the active camera, or the whole scene if there is "
-            "no camera. Examples: {\"camera\":\"/cam\"}; {\"view\":{\"frame\":\"/room/table\"}}; {\"view\":"
+            "no camera. While there is a run it shows the running world; world=\"authored\" shows the scene itself. Examples: {\"camera\":\"/cam\"}; {\"view\":{\"frame\":\"/room/table\"}}; {\"view\":"
             "{\"position\":[4,2,6],\"look_at\":[0,1,0]},\"exposure\":\"auto\"}. Look at the warnings and at "
             "exposure: it follows the light, unless a camera has manual_exposure; then a night scene needs a lower "
             "exposure_ev100. To find faults ask for "

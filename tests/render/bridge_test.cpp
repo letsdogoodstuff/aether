@@ -108,6 +108,22 @@ TEST_CASE("reflections can be turned off, and every capture tells whether it has
     CHECK(lasting(R"({"reflections":true})"));
 }
 
+TEST_CASE("a capture shows the run while there is one, says so, and the scene itself on request") {
+    Session s;
+    const auto shown = [&](std::string_view more) {
+        const Json r = s.tool("aether_capture", std::format(R"({{"camera":"/cam","width":64,"height":64,"frames":1{}}})", more));
+        return std::string(*content(r).find("world")->as_string());
+    };
+    CHECK(shown("") == "authored");
+    s.tool("aether_sim", R"({"action":"step"})");
+    CHECK(shown("") == "running");
+    CHECK(shown(R"(,"world":"authored")") == "authored");
+    CHECK(shown(R"(,"world":"running")") == "running");
+    s.tool("aether_sim", R"({"action":"reset"})");
+    CHECK(shown("") == "authored");
+    s.tool("aether_capture", R"({"world":"running"})", false);
+}
+
 TEST_CASE("render.settings switches the mode for what follows, and one capture can differ") {
     Session s;
     const auto mode_of = [&](std::string_view args) { return *content(s.tool("aether_capture", args)).find("mode")->as_string(); };

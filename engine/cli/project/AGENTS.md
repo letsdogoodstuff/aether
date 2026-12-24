@@ -22,12 +22,12 @@ A person plays with `aether run --play --mode radiance` (a window; `--mute` for 
 aether call scene.apply '{"ops":[{"op":"create","path":"/crate","set":{"Transform":{"position":[2,0.5,0]},"MeshRenderer":{"mesh":"asset:box"},"Material":{"base_color":{"srgb":"#8a5a2b"}},"Collider":{}}}]}'
 aether call sim.step '{"ticks":60}'
 aether call script.status
-aether call capture '{"world":"running","width":960,"height":540,"name":"look"}'
+aether call capture '{"width":960,"height":540,"name":"look"}'
 aether call sim.reset
 aether call scene.save
 ```
-- `capture` writes `.aether/captures/<name>.final.png`: open it and look. Without `"world":"running"` it shows the scene as
-  authored, not the run. `"settings":{"mode":"radiance"}` adds bounced light and reflections.
+- `capture` writes `.aether/captures/<name>.final.png`: open it and look. While there is a run it shows the run
+  (`"world":"authored"`: the scene itself). `"settings":{"mode":"radiance"}` adds bounced light and reflections.
 - `sim.step` runs exactly N ticks of 1/60 s and pauses. The run is a copy: `sim.reset` discards it, the scene is untouched.
 - `script.status` says which scripts are switched off and why; `log.query` has what they printed.
 - The same inputs give the same run: `sim.recording` returns them, `sim.input` takes `{"runs":...}` back after `sim.reset`.

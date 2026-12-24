@@ -288,9 +288,14 @@ void Engine::Impl::publish_live() {
 namespace {
 constexpr double kLongestWait = 30;
 
+// While there is a run it is what a picture shows, unless the authored world is asked for.
+bool shows_run(const Engine::Impl& engine, const Txn* txn, const Json& args) {
+    return !txn && engine.sim.world && text_of(args, "world") != "authored";
+}
+
 const World* world_of(const Engine::Impl& engine, const Txn* txn, const Json& args) {
     if (txn) return &txn->overlay;
-    return text_of(args, "world") == "running" && engine.sim.world ? &*engine.sim.world : &engine.authored;
+    return shows_run(engine, txn, args) ? &*engine.sim.world : &engine.authored;
 }
 }  // namespace
 
@@ -478,12 +483,12 @@ Result<Reply> capture(Call& call) {
     Engine::Impl& engine = call.engine;
     const Json& args = call.args;
     RenderState& r = render_state(engine);
-    const bool running = text_of(args, "world") == "running";
-    if (running && !engine.sim.world) {
+    if (text_of(args, "world") == "running" && !engine.sim.world) {
         return fail({.code = ErrorCode::not_found, .message = "simulation is stopped, so there is no running world", .path = "world", .hint = "Use sim.play or sim.step first"});
     }
-    if (running && call.txn) return fail(ErrorCode::invalid_value, "a transaction shows its own scene, not the running world", "world");
+    if (text_of(args, "world") == "running" && call.txn) return fail(ErrorCode::invalid_value, "a transaction shows its own scene, not the running world", "world");
     if (waits_for_assets(call, *world_of(engine, call.txn, args), true)) return after_assets(call, &capture);
+    const bool running = shows_run(engine, call.txn, args);
 
     render::RenderRequest request;
     request.width = static_cast<std::uint32_t>(number_in(args, "width").value_or(1280));
@@ -614,7 +619,7 @@ void register_render_commands(Registry& registry) {
                                                                 "since the last captured tick. All but final and hdr have the size drawn, see resolution_scale", 1, 8)},
                          {"exposure", any("\"camera\" (default for a camera entity: automatic unless it has manual_exposure), \"auto\" (default for a view), or an EV100 number")},
                          {"settings", settings_shape("As render.settings, for this image only")},
-                         {"world", one_of({"authored", "running"}, "running: the simulation's copy. Default authored")},
+                         {"world", one_of({"authored", "running"}, "running: the simulation's copy. authored: the scene as saved and edited. Default: running while there is a run; the result says which was shown")},
                          {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)},
                          {"exr", boolean("Also write buffers other than final as linear 32-bit EXR. Default true")},
                          {"inline_size", integer("Also return PNGs in the answer, no larger than this. Default 0: none", 0, 2048)}}),

@@ -46,7 +46,7 @@ constexpr const char* kInstructions =
     "4. Units are metres and seconds, Y is up, cameras and lights face -Z, a figure's front is +Z.\n"
     "5. Only what has a Collider is solid.\n"
     "6. aether_sim step runs the game; script.status and log.query (via aether_command) show script errors and output.\n"
-    "7. aether_capture shows a picture: look at it after changes; world \"running\" shows the run.\n"
+    "7. aether_capture shows a picture: look at it after changes; while there is a run it shows the run.\n"
     "8. sim.input plays by command; the same inputs give the same run.\n"
     "9. Scripts are files in scripts/, declared by aether.d.ts; script.check checks them.\n"
     "10. Nothing is on disk until scene.save (via aether_command).";
