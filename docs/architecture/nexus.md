@@ -192,7 +192,9 @@ and saved games keep it. It does not press the buttons of screens without a wind
 `document.write` keep text of up to 4 MB under a name in `saves/documents/` (an exported game: its user data folder), at
 most 1000 and 256 MB. A name is up to four parts of a-z, 0-9, `_`, `-` and `.`, so that it is the same file on macOS and
 Windows; scripts never see a path. A write replaces the file whole or not at all, and the version it replaces is kept in
-`saves/documents-before/` (`previous: true`). What a script reads is not in `sim.recording`. Import and export through a
+`saves/documents-before/` (`previous: true`). `document.remove` takes a document away and keeps its last text there, so
+`document.list {removed: true}` names it and reading with `previous` and writing brings it back; removed ones count
+against the same limits and the oldest go first. What a script reads is not in `sim.recording`. Import and export through a
 file dialog are not there yet: they would copy between a chosen file and a document.
 
 **Meshes made while the game runs.** `mesh.set` takes positions, indices and optionally normals, UVs, vertex colours and

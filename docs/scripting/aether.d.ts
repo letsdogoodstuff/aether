@@ -773,9 +773,11 @@ interface Commands {
   /** The meshes that mesh.set made in this run. */
   "mesh.list": { args: { }; result: { meshes: (Record<string, any>)[]; } };
   /** The documents of the game: its own files, kept beside its saved games. */
-  "document.list": { args: { folder?: string; }; result: { documents: (Record<string, any>)[]; } };
+  "document.list": { args: { folder?: string; removed?: boolean; }; result: { documents: (Record<string, any>)[]; } };
   /** The text of a document, or with previous the version before its last change. What a script reads is not in sim.recording: a run that depends on it repeats only with the same documents. */
   "document.read": { args: { name: string; previous?: boolean; }; result: { content: string; bytes: number; when: string; } };
+  /** Remove a document. Its last text is kept as the version before: document.read with previous gives it, to write it again, and document.list with removed names it. Removed ones count against the limits, and the oldest go first. */
+  "document.remove": { args: { name: string; }; result: { name: string; previous: boolean; } };
   /** Write a document: all of it or nothing, and the version it replaces is kept (document.read with previous). Text of at most 4 MB; for data, JSON.stringify it. */
   "document.write": { args: { name: string; content: string; }; result: { name: string; bytes: number; previous: boolean; } };
 }

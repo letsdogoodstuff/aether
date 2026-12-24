@@ -17,7 +17,7 @@ TEST_CASE("a game registers the commands marked for games and no others") {
     std::ranges::sort(names);
     // Adding to this list gives every exported game, and so its scripts' authors, that command.
     std::vector<std::string> expected{
-        "animator.play", "audio.play", "audio.stop", "audio.volume", "document.list", "document.read", "document.write", "entity.create", "entity.destroy", "entity.duplicate", "entity.patch",
+        "animator.play", "audio.play", "audio.stop", "audio.volume", "document.list", "document.read", "document.remove", "document.write", "entity.create", "entity.destroy", "entity.duplicate", "entity.patch",
         "entity.remove", "entity.reparent", "entity.set", "game.carried", "game.cursor", "game.load", "game.load_level", "game.pause", "game.quit", "game.restart", "game.save", "game.saves",
         "mesh.list", "mesh.remove", "mesh.set", "nav.go", "nav.path", "nav.state", "nav.stop", "render.settings", "scene.apply", "scene.load", "scene.query",
         "sim.animation", "sim.contacts", "sim.hash", "sim.impulse", "sim.input", "sim.motion", "sim.move", "sim.place",

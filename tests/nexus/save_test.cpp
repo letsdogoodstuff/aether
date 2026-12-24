@@ -961,3 +961,58 @@ export default script({
     CHECK_MESSAGE(write_json(large).find("4194304") != std::string::npos, write_json(large).substr(0, 500));
     CHECK(contents(dir.path / "saves/documents/empty").empty());
 }
+
+TEST_CASE("a removed document can be brought back, and what is kept of removed ones has the documents' limits") {
+    test::TempDir dir;
+    Game game(dir.path);
+    const auto done = [&](const char* command, const std::string& args) { return game.call(command, args).find("error") == nullptr; };
+    const auto listed = [&](const std::string& args = "{}") { return write_json(at(game.ask("document.list", args), "result.documents")); };
+    const auto text = [&](const std::string& name) {
+        return write_json(at(game.ask("document.read", R"({"name":")" + name + R"(","previous":true})"), "result.content"));
+    };
+
+    CHECK_FALSE(done("document.remove", R"({"name":"campaigns/ash"})"));  // it is not there
+    game.ask("document.write", R"({"name":"campaigns/ash","content":"one"})");
+    game.ask("document.write", R"({"name":"campaigns/ash","content":"two"})");
+    const Json gone = game.ask("document.remove", R"({"name":"campaigns/ash"})");
+    CHECK(at(gone, "result.previous").as_bool() == true);
+    CHECK_FALSE(done("document.remove", R"({"name":"campaigns/ash"})"));
+    CHECK_FALSE(done("document.read", R"({"name":"campaigns/ash"})"));
+    CHECK(listed() == "[]");
+    CHECK(listed(R"({"removed":true})").find(R"("name":"campaigns/ash")") != std::string::npos);
+    CHECK(text("campaigns/ash") == R"("two")");
+
+    // The name again: what was removed stays the version before, until the new one changes.
+    CHECK(at(game.ask("document.write", R"({"name":"campaigns/ash","content":"three"})"), "result.previous").as_bool() == true);
+    CHECK(text("campaigns/ash") == R"("two")");
+    CHECK(listed(R"({"removed":true})") == "[]");
+
+    // A folder that is left empty frees its name, also against what was removed from it.
+    game.ask("document.remove", R"({"name":"campaigns/ash"})");
+    CHECK(done("document.write", R"({"name":"campaigns","content":"now a document"})"));
+    CHECK(done("document.write", R"({"name":"campaigns","content":"and changed"})"));
+    game.ask("document.remove", R"({"name":"campaigns"})");
+
+    // 1000 documents, removed ones among them: the one removed longest ago goes.
+    for (const char* name : {"old", "young"}) {
+        game.ask("document.write", std::string(R"({"name":")") + name + R"(","content":"x"})");
+        game.ask("document.remove", std::string(R"({"name":")") + name + "\"}");
+    }
+    const fs::path before = dir.path / "saves/documents-before";
+    fs::last_write_time(before / "campaigns", fs::file_time_type::clock::now() - std::chrono::hours(3));
+    fs::last_write_time(before / "old", fs::file_time_type::clock::now() - std::chrono::hours(2));
+    for (int i = 0; i < 998; ++i) write(dir.path / "saves/documents" / ("n" + std::to_string(i)), "x");
+    CHECK(done("document.write", R"({"name":"one-more","content":"x"})"));  // 999, and three removed
+    const std::string kept = listed(R"({"removed":true})");
+    CHECK(kept.find(R"("name":"young")") != std::string::npos);
+    CHECK(kept.find(R"("name":"old")") == std::string::npos);
+    CHECK(kept.find(R"("name":"campaigns")") == std::string::npos);
+    CHECK(done("document.write", R"({"name":"last","content":"x"})"));
+    CHECK(listed(R"({"removed":true})") == "[]");
+    CHECK_FALSE(done("document.write", R"({"name":"too-many","content":"x"})"));
+    // What is removed makes room, and can still be read until the room is taken.
+    game.ask("document.remove", R"({"name":"n0"})");
+    CHECK(text("n0") == R"("x")");
+    CHECK(done("document.write", R"({"name":"too-many","content":"x"})"));
+    CHECK_FALSE(done("document.read", R"({"name":"n0","previous":true})"));
+}
