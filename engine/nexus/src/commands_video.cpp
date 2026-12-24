@@ -106,6 +106,7 @@ struct Video {
     Clock::time_point deadline;
     Json result = Json::make_object();
     Json::Array warnings;
+    Logger* log = nullptr;  // of the engine
 
     RenderCamera camera(double t, const render::RenderScene& now) const {
         RenderCamera base = start;
@@ -163,7 +164,7 @@ Result<void> record(Video& v, render::Renderer& renderer, const std::atomic<bool
         }
         return {};
     };
-    ui::Painter painter;
+    ui::Painter painter{v.log};
     std::shared_ptr<const ui::Picture> screens;  // of the simulation, with its latest scene
     bool shown = false;
     const auto draw = [&](double t, double step, bool cut) -> Result<void> {
@@ -291,6 +292,7 @@ Result<Reply> capture_video(Call& call) {
     const Json& args = call.args;
     RenderState& r = render_state(engine);
     auto v = std::make_shared<Video>();
+    v->log = &engine.logger;
     const bool running = text_of(args, "world") == "running";
     const auto flag = [&](std::string_view key, bool otherwise) { return args.find(key) ? *args.find(key)->as_bool() : otherwise; };
     v->realtime = flag("realtime", true);

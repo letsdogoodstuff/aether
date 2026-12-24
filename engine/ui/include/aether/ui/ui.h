@@ -17,6 +17,10 @@
 #include "aether/core/json.h"
 #include "aether/ui/overlay.h"
 
+namespace aether {
+class Logger;
+}
+
 namespace aether::ui {
 
 inline constexpr std::size_t kMostNodes = 2000;
@@ -108,10 +112,11 @@ struct Picture {
 inline constexpr std::size_t kMostQuads = 20'000;
 
 // Lays a picture out for a size and makes what a renderer draws, with its own glyph cache and atlas. For one thread. The
-// same picture at the same size gives the same object again.
+// same picture at the same size gives the same object again. Glyphs that find no room in the largest atlas are left out;
+// `log` is told so, once for each picture.
 class Painter {
 public:
-    Painter();
+    explicit Painter(Logger* log = nullptr);
     ~Painter();
     Painter(const Painter&) = delete;
     Painter& operator=(const Painter&) = delete;

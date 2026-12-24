@@ -166,7 +166,7 @@ struct Viewer::Impl {
     bool cut = true;
 
     render::LiveScene::View shown;  // what the last picture was drawn from
-    ui::Painter painter;  // of what the scripts show over it
+    ui::Painter painter{&log};  // of what the scripts show over it
     bool blending = false;          // it showed things between two ticks
     render::Upscaler upscaler{};       // of the last picture
     std::string upscaler_problem;

@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 
+#include "aether/core/log.h"
 #include "aether/ui/ui.h"
 
 using namespace aether;
@@ -218,4 +219,39 @@ TEST_CASE("a tree holds only what it may, and says where it does not") {
     for (std::size_t i = 1; i < kMostDepth; ++i) deep = R"({"kind":"box","children":[)" + deep + "]}";
     CHECK(refusal(deep).empty());
     CHECK(contains(refusal(R"({"kind":"box","children":[)" + deep + "]}"), "deep"));
+}
+
+TEST_CASE("letters that find no room in the largest atlas are left out, the others are drawn, and that is said") {
+    const auto picture = [](std::string_view tree) {
+        auto out = std::make_shared<Picture>();
+        auto node = parse(*parse_json(tree));
+        REQUIRE(node.has_value());
+        out->screens.push_back(std::make_shared<const Node>(std::move(*node)));
+        return std::shared_ptr<const Picture>(std::move(out));
+    };
+    // 62 different letters, each a few hundred pixels high: more than 2048 x 2048 holds.
+    const auto large = picture(R"({"kind":"text","text":"ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789","style":{"fontSize":500}})");
+    aether::Logger log;
+    Painter painter(&log);
+    const auto drawn = painter.paint(large, 1920, 1080);
+    REQUIRE(drawn);
+    REQUIRE(drawn->atlas);
+    CHECK(drawn->quads.size() > 5);
+    CHECK(drawn->quads.size() < 62);
+    // Each has its glyph in the atlas that goes with it, from the first one on.
+    for (const Quad& q : drawn->quads) {
+        const Atlas& atlas = *drawn->atlas;
+        std::uint32_t covered = 0;
+        for (std::uint32_t y = 0; y < static_cast<std::uint32_t>(q.height); ++y)
+            for (std::uint32_t x = 0; x < static_cast<std::uint32_t>(q.width); ++x)
+                covered = std::max<std::uint32_t>(covered, atlas.coverage.at((static_cast<std::size_t>(q.atlas_y) + y) * atlas.side + static_cast<std::size_t>(q.atlas_x) + x));
+        CHECK(covered == 255);
+    }
+    CHECK(painter.paint(large, 1920, 1080) == drawn);
+    CHECK(log.query({.contains = "no room"}).size() == 1);
+    // The next picture starts over.
+    const auto small = painter.paint(picture(R"({"kind":"text","text":"Score 3","style":{"fontSize":40}})"), 1920, 1080);
+    REQUIRE(small);
+    CHECK(small->quads.size() == 6);
+    CHECK(log.query({.contains = "no room"}).size() == 1);
 }

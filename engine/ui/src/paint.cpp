@@ -6,6 +6,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 
+#include "aether/core/log.h"
 #include "fonts.h"
 
 namespace aether::ui {
@@ -49,6 +50,7 @@ struct Glyph {
 }  // namespace
 
 struct Painter::Impl {
+    Logger* log = nullptr;
     FT_Library library = nullptr;
     // A face of its own for each font: FreeType's faces are for one thread.
     std::map<std::shared_ptr<const Font>, FT_Face> faces;
@@ -221,7 +223,7 @@ struct Painter::Impl {
     }
 };
 
-Painter::Painter() : impl_(std::make_unique<Impl>()) {}
+Painter::Painter(Logger* log) : impl_(std::make_unique<Impl>()) { impl_->log = log; }
 Painter::~Painter() = default;
 
 std::shared_ptr<const Overlay> Painter::paint(const std::shared_ptr<const Picture>& picture, std::uint32_t width, std::uint32_t height) {
@@ -237,14 +239,18 @@ std::shared_ptr<const Overlay> Painter::paint(const std::shared_ptr<const Pictur
         s.empty(s.atlas.side);
     }
     auto out = std::make_shared<Overlay>();
-    // Once more from an empty atlas if it filled up, and then with a larger one.
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    // Once more from an empty atlas if it filled up, and then with a larger one. The last attempt keeps its atlas: what
+    // found room is drawn.
+    for (int attempt = 0;; ++attempt) {
+        s.full = false;
         *out = Overlay{.width = width, .height = height, .quads = {}, .atlas = {}};
         for (const auto& root : picture->screens)
             if (root) s.screen(*root, fonts, *out);
-        if (!s.full) break;
+        if (!s.full || attempt == 2) break;
         s.empty(attempt == 0 ? s.atlas.side : kLargestSide);
     }
+    if (s.full && s.log)
+        s.log->log(LogLevel::warn, "ui", "some text is not drawn: its glyphs found no room in the atlas. Use fewer or smaller large letters");
     if (std::ranges::any_of(out->quads, [](const Quad& q) { return q.glyph != 0; })) {
         if (s.changed || !s.handed) s.handed = std::make_shared<const Atlas>(s.atlas), s.changed = false;
         out->atlas = s.handed;

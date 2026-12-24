@@ -13,7 +13,7 @@ namespace aether::nexus {
 
 // Everything rendering needs to remember between commands. Made by the first of them, on the engine's thread.
 struct RenderState {
-    explicit RenderState(Engine::Impl& engine) : source([&engine] { return engine.asset_database(); }), service({.shaders = AETHER_SHADER_DIR, .logger = &engine.logger}) {}
+    explicit RenderState(Engine::Impl& engine) : source([&engine] { return engine.asset_database(); }), painter(&engine.logger), service({.shaders = AETHER_SHADER_DIR, .logger = &engine.logger}) {}
 
     render::Settings settings;
     render::AssetSource source;
