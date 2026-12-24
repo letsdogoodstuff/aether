@@ -13,9 +13,16 @@ using namespace aether;
 namespace fs = std::filesystem;
 namespace {
 
+// What is made here: text for Metal everywhere, and DXIL where Microsoft's compiler is.
+#if defined(_WIN32)
+constexpr std::array kFormats{rhi::ShaderFormat::msl, rhi::ShaderFormat::dxil};
+#else
+constexpr std::array kFormats{rhi::ShaderFormat::msl};
+#endif
+
 struct Folder {
-    fs::path path;
-    explicit Folder(std::string_view name) : path(fs::path(AETHER_TEST_BUILD_DIR) / name) {
+    fs::path path;  // as the system writes it
+    explicit Folder(std::string_view name) : path((fs::path(AETHER_TEST_BUILD_DIR) / name).make_preferred()) {
         fs::remove_all(path);
         fs::create_directories(path);
     }
@@ -62,6 +69,11 @@ TEST_CASE("a syntax or type error is reported with file, line and message") {
     const Errors errors = shader::to_errors(out.diagnostics);
     CHECK(errors.front().code == ErrorCode::compile_failed);
     CHECK(errors.front().path == broken.string() + ":5:21");
+    // However the path was given: Windows takes both kinds of slashes.
+    out = compiler.compile({.source = broken.generic_string()});
+    d = find_error(out, "missing");
+    REQUIRE(d != nullptr);
+    CHECK(d->file == broken.string());
 
     // An error in an imported module names that module.
     folder.write("lib.slang", "module lib;\n\npublic float twice(float x) { return y * 2; }\n");
@@ -138,7 +150,12 @@ TEST_CASE("the cache returns the same program until something that matters chang
         CHECK(cached(two));
         folder.write("first/common.h", "#define SCALE 6.0\n");  // found before "second"
         CHECK_FALSE(cached(two));
-        CHECK(compiler->compile(two).program->code.contains("6.0"));
+        // DXIL cannot be searched for the number. So: it is what comes out where no other header can be found.
+        const auto only = compiler->compile(request);
+        REQUIRE(only.program);
+        CHECK(compiler->compile(two).program->code == only.program->code);
+        CHECK(only.program->code != first.program->code);
+        if (only.program->format == rhi::ShaderFormat::msl) CHECK(only.program->code.contains("6.0"));
     }
     SUBCASE("defines and the format") {
         shader::CompileRequest changed = request;
@@ -190,12 +207,41 @@ TEST_CASE("the cache forgets what was not used for longest") {
     CHECK(fs::exists(cache / "note.txt"));
 }
 
-TEST_CASE("a metallib belongs to the compiler that made it") {
+TEST_CASE("a metallib belongs to the compiler that made it, and DXIL is made on Windows only") {
     const std::string& version = shader::Compiler::metal_version();
+    const Folder folder("foreign");
+    const fs::path source = folder.write("a.slang", "RWStructuredBuffer<uint> o;\n[shader(\"compute\")][numthreads(1, 1, 1)] void f() { o[0] = 1; }\n");
+    shader::Compiler compiler;
+#if defined(_WIN32)
+    CHECK(version.empty());
+    CHECK(compiler.compile({.source = source, .format = rhi::ShaderFormat::dxil}).program);
+#else
     MESSAGE(version);
     CHECK(version.contains("metal version"));
+    const auto out = compiler.compile({.source = source, .format = rhi::ShaderFormat::dxil});
+    CHECK_FALSE(out.program);
+    CHECK(find_error(out, "can only be compiled on Windows") != nullptr);
+#endif
 }
 
+#if defined(_WIN32)
+TEST_CASE("Microsoft's compiler is asked for no warnings, so none is told and none stops a build") {
+    const Folder folder("warned");
+    // Called directly, dxc says "implicit truncation of vector type" of this. Slang calls it with -no-warnings (2026.24.2).
+    const fs::path source = folder.write("cut.slang", "RWStructuredBuffer<uint> o;\nuint cut() { __target_switch { case hlsl: __intrinsic_asm \"dot(float2(1, 2), float4(1, 2, 3, 4))\"; default: return 5; } }\n"
+                                                      "[shader(\"compute\")][numthreads(1, 1, 1)]\nvoid f() { o[0] = cut(); }\n");
+    Logger log;
+    shader::Compiler compiler({.logger = &log});
+    const auto out = compiler.compile({.source = source, .format = rhi::ShaderFormat::dxil});
+    CHECK(out.program);
+    CHECK(out.diagnostics.empty());
+    CHECK(log.query().empty());
+    // cmd takes the outermost quotes away.
+    const std::string words = std::format("\"\"{}\" \"{}\" -o \"{}\"\"", fs::path(AETHER_SHADERC).make_preferred().string(), source.string(), (folder.path / "cut.shader").string());
+    CHECK(std::system(words.c_str()) == 0);
+    CHECK(fs::exists(folder.path / "cut.shader"));
+}
+#else
 TEST_CASE("a warning of Apple's compiler is told once and stops only a build") {
     if (shader::Compiler::metal_version().empty()) return test::skip("this computer has no compiler for metallibs");
     const Folder folder("warned");
@@ -226,6 +272,7 @@ TEST_CASE("a warning of Apple's compiler is told once and stops only a build") {
     CHECK_FALSE(fs::exists(folder.path / "count.shader"));
     CHECK(build("--msl") == 0);
 }
+#endif
 
 TEST_CASE("defines reach the shader") {
     const Folder folder("defines");
@@ -236,11 +283,21 @@ TEST_CASE("defines reach the shader") {
     CHECK(out.program->entry_point("f")->group_size == std::array<std::uint32_t, 3>{37, 1, 1});
 }
 
-TEST_CASE("reflection gives slots, byte offsets and stages") {
+namespace {
+void check_reflection(rhi::ShaderFormat format) {
+    CAPTURE(rhi::to_string(format));
+    const bool dxil = format == rhi::ShaderFormat::dxil;  // has neither pointers nor a bool of one byte; the rest is the same
     const Folder folder("reflection");
     const fs::path source = folder.write("r.slang", R"(
-struct Inner { float3 a; uint b; float3x3 c; uint2 d[2]; bool e; half2 f; }
-struct P { float4x4 m; float3 v; float w; uint n; Texture2D<float4> t; SamplerState s; RWStructuredBuffer<float> o; DescriptorHandle<Texture2D<float>> h; uint* ptr; Texture2D<float> many[4]; Inner inner; }
+#ifdef AETHER_NO_POINTERS
+typedef uint2 Pointer;
+typedef uint Bool;
+#else
+typedef uint* Pointer;
+typedef bool Bool;
+#endif
+struct Inner { float3 a; uint b; float3x3 c; uint2 d[2]; Bool e; half2 f; }
+struct P { float4x4 m; float3 v; float w; uint n; Texture2D<float4> t; SamplerState s; RWStructuredBuffer<float> o; DescriptorHandle<Texture2D<float>> h; Pointer ptr; Texture2D<float> many[4]; Inner inner; }
 ParameterBlock<P> params;
 StructuredBuffer<uint> data;
 RaytracingAccelerationStructure scene;
@@ -249,7 +306,7 @@ RaytracingAccelerationStructure scene;
 [shader("fragment")] float4 fs() : SV_Target { return float4(params.inner.a, 1); }
 )");
     shader::Compiler compiler;
-    const auto out = compiler.compile({.source = source});
+    const auto out = compiler.compile({.source = source, .format = format});
     for (const auto& d : out.diagnostics) MESSAGE(d.message);
     REQUIRE(out.program);
     const rhi::ShaderProgram& p = *out.program;
@@ -262,7 +319,7 @@ RaytracingAccelerationStructure scene;
     CHECK(p.entry_point("fs")->stage == rhi::ShaderStage::fragment);
     struct Field { const char* name; const char* type; std::uint32_t offset, size; };
     const std::vector<Field> expected{{"m", "data", 0, 64}, {"v", "data", 64, 12}, {"w", "data", 80, 4}, {"n", "data", 84, 4}, {"t", "texture", 88, 8}, {"s", "sampler", 96, 8},
-                                      {"o", "buffer", 104, 8}, {"h", "texture", 112, 8}, {"ptr", "pointer", 120, 8}, {"many", "texture", 128, 32}, {"inner", "data", 160, 112}};
+                                      {"o", "buffer", 104, 8}, {"h", "texture", 112, 8}, {"ptr", dxil ? "data" : "pointer", 120, 8}, {"many", "texture", 128, 32}, {"inner", "data", 160, 112}};
     REQUIRE(p.bindings[0].fields.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const rhi::ShaderField& f = p.bindings[0].fields[i];
@@ -279,7 +336,8 @@ RaytracingAccelerationStructure scene;
     CHECK(layout(1) == std::vector<Scalars>{{0, 4, 3}});
     CHECK(layout(7) == std::vector<Scalars>{{0, 8, 1}});
     CHECK(layout(9) == std::vector<Scalars>{{0, 8, 4}});
-    CHECK(layout(10) == std::vector<Scalars>{{0, 4, 3}, {16, 4, 1}, {32, 4, 3}, {48, 4, 3}, {64, 4, 3}, {80, 4, 4}, {96, 1, 1}, {100, 2, 2}});
+    if (dxil) CHECK(layout(10) == std::vector<Scalars>{{0, 4, 3}, {16, 4, 1}, {32, 4, 3}, {48, 4, 3}, {64, 4, 3}, {80, 4, 5}, {100, 2, 2}});
+    else CHECK(layout(10) == std::vector<Scalars>{{0, 4, 3}, {16, 4, 1}, {32, 4, 3}, {48, 4, 3}, {64, 4, 3}, {80, 4, 4}, {96, 1, 1}, {100, 2, 2}});
 
     // A package keeps all of it.
     const rhi::ShaderProgram copy = test::ok(shader::read_package(shader::write_package(p)));
@@ -300,6 +358,11 @@ RaytracingAccelerationStructure scene;
     }
     for (std::size_t size = 0; size < good.size(); size += 7) accepted += shader::read_package(std::string_view(good).substr(0, size)).has_value();
     CHECK(accepted == 0);
+}
+}  // namespace
+
+TEST_CASE("reflection gives slots, byte offsets and stages") {
+    for (const rhi::ShaderFormat format : kFormats) check_reflection(format);
 }
 
 TEST_CASE("a package for D3D12 says where everything lies, and one for Metal has nothing of that") {
@@ -334,7 +397,17 @@ TEST_CASE("a package for D3D12 says where everything lies, and one for Metal has
     folder.write("lib.slang", kLib);
     folder.write("common.h", "#define SCALE 3.0\n");
     shader::Compiler compiler;
-    const auto metal = compiler.compile({.source = folder.write("main.slang", kMain)});
+    const fs::path main = folder.write("main.slang", kMain);
+#if defined(_WIN32)
+    // One that was really made for D3D12.
+    const auto local = compiler.compile({.source = main, .format = rhi::ShaderFormat::dxil});
+    REQUIRE(local.program);
+    const std::string its = shader::write_package(*local.program);
+    CHECK(its.contains("\"native\""));
+    CHECK(its.contains("\"code\""));
+    CHECK(local.program->entry_points.at(0).code_size == local.program->code.size());
+#endif
+    const auto metal = compiler.compile({.source = main, .format = rhi::ShaderFormat::msl});
     REQUIRE(metal.program);
     const std::string package = shader::write_package(*metal.program);
     CHECK_FALSE(package.contains("\"native\""));
@@ -382,9 +455,13 @@ TEST_CASE("globals the RHI cannot bind are errors") {
     shader::Compiler compiler;
     const std::string entry = "RWStructuredBuffer<float> o;\n[shader(\"compute\")][numthreads(1,1,1)] void f() { o[0] = ";
     const auto rejects = [&](std::string_view name, const std::string& text, std::string_view message) {
-        const auto out = compiler.compile({.source = folder.write(name, text)});
-        CHECK_FALSE(out.program);
-        CHECK(find_error(out, message) != nullptr);
+        for (const rhi::ShaderFormat format : kFormats) {
+            CAPTURE(name);
+            CAPTURE(rhi::to_string(format));
+            const auto out = compiler.compile({.source = folder.write(name, text), .format = format});
+            CHECK_FALSE(out.program);
+            CHECK(find_error(out, message) != nullptr);
+        }
     };
     rejects("texture.slang", "Texture2D<float> t;\n" + entry + "t.Load(int3(0)); }\n", "'t' must be a ParameterBlock");
     rejects("unbounded.slang", "Texture2D<float> t[];\n" + entry + "t[3].Load(int3(0)); }\n", "'t' must be a ParameterBlock");
@@ -393,7 +470,20 @@ TEST_CASE("globals the RHI cannot bind are errors") {
     rejects("constants.slang", "struct C { float4 tint; Texture2D<float> t; }\nConstantBuffer<C> c;\n" + entry + "c.t.Load(int3(0)) * c.tint.x; }\n", "'c' contains resources");
     rejects("nested.slang", "struct I { SamplerState s[2]; }\nstruct C { float4 tint; I i; }\nConstantBuffer<C> c;\n" + entry + "c.tint.x; }\n", "'c' contains resources");
     rejects("cbuffer.slang", "cbuffer c { float4 tint; RWStructuredBuffer<float> t; }\n" + entry + "t[0] * tint.x; }\n", "contains resources");
-    const auto plain = compiler.compile({.source = folder.write("plain.slang", "struct C { float4 tint; DescriptorHandle<Texture2D<float>> h; uint* p; }\nConstantBuffer<C> c;\n" + entry + "c.tint.x + *c.p; }\n")});
-    CHECK(plain.program);
+    const fs::path plain = folder.write("plain.slang", "struct C { float4 tint; DescriptorHandle<Texture2D<float>> h; uint* p; }\nConstantBuffer<C> c;\n" + entry + "c.tint.x + *c.p; }\n");
+    CHECK(compiler.compile({.source = plain, .format = rhi::ShaderFormat::msl}).program);
+#if defined(_WIN32)
+    // What HLSL does not have is refused by the name of the field.
+    const auto refuses = [&](std::string_view field, std::string_view message) {
+        CAPTURE(field);
+        const auto out = compiler.compile({.source = folder.write("field.slang", std::format("struct C {{ float4 tint; {}; }}\nConstantBuffer<C> c;\n{}c.tint.x; }}\n", field, entry)), .format = rhi::ShaderFormat::dxil});
+        CHECK_FALSE(out.program);
+        CHECK(find_error(out, message) != nullptr);
+    };
+    refuses("uint* p", "'c.p' is or holds a pointer");
+    refuses("bool b", "'c.b' is or holds a bool");
+    refuses("double2x2 m", "'c.m' is or holds a matrix of bool or of 64-bit numbers");
+    CHECK(compiler.compile({.source = folder.write("handle.slang", "struct C { float4 tint; DescriptorHandle<Texture2D<float>> h; }\nConstantBuffer<C> c;\n" + entry + "c.tint.x; }\n"), .format = rhi::ShaderFormat::dxil}).program);
+#endif
     rejects("parameter.slang", "RWStructuredBuffer<float> o;\n[shader(\"compute\")][numthreads(1,1,1)] void f(uniform float x) { o[0] = x; }\n", "is uniform");
 }
