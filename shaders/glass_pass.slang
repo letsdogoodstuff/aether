@@ -32,6 +32,7 @@ public struct GlassInputs
     public float time;                     // seconds, for waves
     public Texture2D<float> depth;         // of the opaque picture, and its light times exposure
     public Texture2D<float4> direct, indirect, emissive;
+    public float2 range;                   // of the slices of `around`
 }
 
 public struct Layer
@@ -78,12 +79,12 @@ float3 all_around_on(GlassInputs p, Surface s, float3 faces, float2 uv, float al
     float3 light = 0, r = reflect(-s.view, s.normal);
     if ((p.flags & 1) != 0)
     {
-        Around around = light_around(p.around, p.clamped, uv, along);
+        Around around = light_around(p.around, p.clamped, uv, along, p.range);
         light += (s.diffuse * around.onto(faces) + s.reflectance * around.from(r)) * open;
     }
     else if (p.sky.kind != kSkyNone)
     {
-        if ((p.flags & 2) != 0) open *= grid_value(p.around, p.clamped, uv, slice_at(along), kOpen).x;
+        if ((p.flags & 2) != 0) open *= grid_value(p.around, p.clamped, uv, slice_at(along, p.range), kOpen).x;
         light += (s.diffuse * sky_irradiance(p.state, faces) + s.reflectance * reflected_sky(p.sky, p.panorama, p.map, p.clamped, p.state, r, s.roughness)) * open;
     }
     return light;

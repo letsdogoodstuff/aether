@@ -3,15 +3,17 @@
 module glass_light;
 import common;
 
-public static const uint3 kGlassGrid = uint3(32, 18, 16);  // as in renderer.cpp. Slices at even steps of the distance's logarithm
-static const float kNearest = 0.25, kDoublings = 9;        // to 128 m
+// Its slices are at even steps of the distance's logarithm, over a `range` that holds what lets light through and is in view: from x
+// metres, y times twice as far.
+public static const uint3 kGlassGrid = uint3(32, 18, 16);  // as in renderer.cpp
 
-// In layers of kGlassGrid.z each: red, green and blue as mean and direction (see below), and x: of how many rays.
+// In layers of kGlassGrid.z each: red, green and blue as mean and direction (see below), and of how many rays, x. Then the sum
+// of the three means over few of them, y, and over all, z, and for how many frames a new cell has waited for light, w.
 // Without global illumination only the first: x: how open the place is to the sky.
 public static const uint kRed = 0, kCount = 3, kOpen = 0;
 
-public float slice_at(float distance) { return log2(max(distance, 1e-6) / kNearest) * (kGlassGrid.z / kDoublings) - 0.5; }
-public float distance_of(float slice) { return kNearest * exp2((slice + 0.5) * (kDoublings / kGlassGrid.z)); }
+public float slice_at(float distance, float2 range) { return log2(max(distance, 1e-6) / range.x) * (kGlassGrid.z / range.y) - 0.5; }
+public float distance_of(float slice, float2 range) { return range.x * exp2((slice + 0.5) * (range.y / kGlassGrid.z)); }
 
 public float4 grid_value(Texture2DArray<float4> grid, SamplerState clamped, float2 uv, float slice, uint kind)
 {
@@ -37,8 +39,8 @@ float facing(float4 light, float3 n)
     float q = saturate(0.5 + 0.5 * dot(light.yzw, n) / max(size, 1e-20)), p = 1 + 2 * one_way, a = (1 - one_way) / (1 + one_way);
     return max(light.x, 0) * (a + (1 - a) * (p + 1) * pow(q, p));
 }
-public Around light_around(Texture2DArray<float4> grid, SamplerState clamped, float2 uv, float distance)
+public Around light_around(Texture2DArray<float4> grid, SamplerState clamped, float2 uv, float distance, float2 range)
 {
-    float z = slice_at(distance);
+    float z = slice_at(distance, range);
     return { grid_value(grid, clamped, uv, z, kRed), grid_value(grid, clamped, uv, z, kRed + 1), grid_value(grid, clamped, uv, z, kRed + 2) };
 }

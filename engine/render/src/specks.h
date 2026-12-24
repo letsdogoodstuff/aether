@@ -5,6 +5,7 @@
 #include <array>
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <vector>
 
 #include "aether/radiance/rt_scene.h"
@@ -38,10 +39,12 @@ public:
     Result<void> prepare(const RenderScene& scene, const Frustum& frustum, Vec3 eye);
     bool any() const { return !draws_.empty(); }
     bool any_matt() const { return matt_ != 0; }
+    std::span<const Bounds> matt() const { return matt_bounds_; }  // where those in view can be
 
     struct Surroundings {
         gpu::Sky sky{};
         rhi::Descriptor lights{}, state{}, around{}, clamped{};  // ready for compute_read
+        gpu::float2 range{};      // of the slices of `around`, see glass_light.slang
         std::uint32_t flags = 0;  // of specks_light.slang
         const radiance::RtScene* rays = nullptr;  // casts the shadows, if any
     };
@@ -70,6 +73,7 @@ private:
     rhi::Owned<rhi::BufferHandle> emitters_, lit_;
     std::uint64_t lit_size_ = 0;
     rhi::Descriptor emitters_read_{}, lit_read_{};
+    std::vector<Bounds> matt_bounds_;
     std::vector<Draw> draws_, matts_;  // of the emitters in view: from the farthest to the nearest; the matt ones
     std::uint32_t matt_ = 0;           // specks of theirs
 };

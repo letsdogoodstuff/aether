@@ -92,7 +92,12 @@ other from far to near, into a layer that the last pass lays over the picture (`
 fades below, and what is reflected does not come through. So a window has an opacity of 0.1 and a roughness of 0. The alpha
 of a texture says where the surface is, and what it covers fully is drawn as opaque. Sun and lamps light them as they light
 everything, with shadows. The light around them comes from a grid of 32 x 18 x 16 cells over the view, which rays fill from
-the irradiance cache in radiance mode, and which holds the openness to the sky in fast mode. In radiance mode one more ray
+the irradiance cache in radiance mode, and which holds the openness to the sky in fast mode. It lies no nearer and no farther than
+what lets light through in the view. In radiance mode a cell remembers up to 1024 rays, two for each picture. Where its light
+changes, and for 120 pictures after a lamp was switched, moved or turned, it remembers 48. A new cell begins again while the cache
+does not know what most of its rays hit, for at most 12 pictures, and is darker than right meanwhile. What is read is the mean of a cell and the 26 around it that no wall
+hides from it, each as much as it knows, and less and less so from 256 rays on: a few rays that met something bright would show as
+a blob after a cut. In radiance mode one more ray
 per pixel finds what the nearest layer mirrors, and what the nearest layer sends back in all directions is lit from one
 of the four cells of the irradiance cache around the point, by chance and the more often the nearer it is, as the grid is too coarse
 far away. A scene without them has none of these passes.
@@ -101,7 +106,7 @@ within a part; nothing is bent (no refraction) or tinted by the glass; depth, no
 what is behind; mirrors, the GI and the shadows on opaque surfaces see them by chance, in proportion to their opacity, so a
 thin pane's shadow is grainy while things move. Shadow maps cannot do that: there they block all light from an opacity of
 0.5 on. Lamps light a pane exactly. All other light is rough where only the grid gives it, that is in fast mode and on layers
-behind the nearest one: the cells are as deep as 0.4 of their distance (1.8 m, seen from 5 m) and lie on both sides of a pane, which
+behind the nearest one: where such surfaces are near and far at once, the cells are as deep as 0.4 of their distance, and they lie on both sides of a pane, which
 so dims a part of its own light. Measured in radiance mode while the grid lit all layers: for a small glowing sphere 1.5 m from a pane, from eight sides, between 37 % too
 little and 69 % too much; for water in the shade of a bridge 25 m away, 75 % too much.
 The grid also changes from picture to picture: in the shade under that bridge its light varies by 7 to 9 % (standard deviation over 60

@@ -25,6 +25,8 @@ struct Params
     uint count;
     uint flags;  // 1: `around` holds the light, 2: `around` holds the openness, 4: shadows are traced
     uint pad;
+    float2 range;  // of its slices
+    uint pad1, pad2;
 }
 ParameterBlock<Params> params;
 
@@ -63,12 +65,12 @@ void light_specks(uint3 id : SV_DispatchThreadID)
         float along = dot(p - frame.eye.xyz, frame.forward.xyz);
         if ((params.flags & 1) != 0)
         {
-            Around a = light_around(params.around, params.clamped, uv, along);
+            Around a = light_around(params.around, params.clamped, uv, along, params.range);
             light += max(float3(a.red.x, a.green.x, a.blue.x) + 4.0 / 9 * float3(dot(a.red.yzw, eye), dot(a.green.yzw, eye), dot(a.blue.yzw, eye)), 0);
         }
         else if (params.sky.kind != kSkyNone)
         {
-            float open = (params.flags & 2) != 0 ? grid_value(params.around, params.clamped, uv, slice_at(along), kOpen).x : 1;
+            float open = (params.flags & 2) != 0 ? grid_value(params.around, params.clamped, uv, slice_at(along, params.range), kOpen).x : 1;
             light += sky_irradiance(params.state, eye) * open;
         }
         light *= e.color.rgb;

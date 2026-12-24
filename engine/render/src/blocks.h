@@ -115,7 +115,7 @@ struct GlassInputs {
     std::uint32_t flags = 0;
     float time = 0;
     Descriptor depth{}, direct{}, indirect{}, emissive{};
-    std::uint64_t end_padding = 0;
+    gpu::float2 range{};
 };
 struct GlassRays {
     radiance::RtSceneView scene{};
@@ -140,13 +140,13 @@ struct GlassGather {
     gpu::Air air{};
     Descriptor depth{}, clamped{}, before{}, grid{}, around{}, air_light{}, nearest{}, matt{}, layer{};
     std::uint32_t turn = 0, known = 0;
-    float limit = 1;
-    std::uint32_t pad = 0;
+    float limit = 1, quick = 1;
+    gpu::float2 range{}, before_range{};
     std::array<std::uint32_t, 2> end{};
     using Self = GlassGather;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(scene), F(gi), F(frame), F(air), F(depth), F(clamped), F(before), F(grid), F(around), F(air_light),
-                                                  F(nearest), F(matt), F(layer), F(turn), F(known), F(limit), F(pad), F(end)});
+                                                  F(nearest), F(matt), F(layer), F(turn), F(known), F(limit), F(quick), F(range), F(before_range), F(end)});
     }
 };
 
@@ -165,9 +165,11 @@ struct SpecksLight {
     gpu::Sky sky{};
     Descriptor emitters{}, lights{}, state{}, around{}, clamped{}, lit{};
     std::uint32_t emitter = 0, count = 0, flags = 0, pad = 0;
+    gpu::float2 range{};
+    std::uint32_t pad1 = 0, pad2 = 0;
     using Self = SpecksLight;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(scene), F(frame), F(sky), F(emitters), F(lights), F(state), F(around), F(clamped), F(lit), F(emitter), F(count), F(flags), F(pad)});
+        return rhi::check_block(b, sizeof(Self), {F(scene), F(frame), F(sky), F(emitters), F(lights), F(state), F(around), F(clamped), F(lit), F(emitter), F(count), F(flags), F(pad), F(range), F(pad1), F(pad2)});
     }
 };
 

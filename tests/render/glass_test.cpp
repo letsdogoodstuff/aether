@@ -1,9 +1,12 @@
 // Surfaces that let light through: what they add, what they hide, and in which order.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
+#include <functional>
 #include <numbers>
 #include <numeric>
+#include <ranges>
 
 #include "glass_order.h"
 #include "gpu.h"
@@ -549,6 +552,103 @@ TEST_CASE("water mirrors the clouds that one sees above it, also when they have 
             if (!earlier.empty()) CHECK(together(above, earlier) < 0.6);  // or this would say nothing about the clock
             earlier = above;
         }
+    }
+}
+
+namespace {
+// What only the grid lights: black smooth water without traced reflections mirrors it. Mean and deviation of each pixel over the last `count`
+// of live pictures, each with a scene of its own as in a running simulation, and the mean of every picture.
+struct Seen { std::vector<double> means, deviations, pictures; };
+Seen watch(const std::function<std::shared_ptr<const render::RenderScene>(std::uint32_t)>& scene_at, const render::RenderCamera& camera, float ev100, std::uint32_t before, std::uint32_t count) {
+    constexpr std::uint32_t kSize = 160;
+    std::vector<double> sum(std::size_t{kSize} * kSize), squares(sum.size());
+    Seen out;
+    const auto keep = [&](const render::LiveResult& r) {
+        for (const auto& p : r.pictures) {
+            double all = 0;
+            for (std::size_t i = 0; i < sum.size(); ++i) {
+                const double c = std::to_integer<int>(p.rgba[i / kSize * p.pitch + i % kSize * 4 + 1]) / 255.0, light = c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+                all += light;
+                if (p.number < before) continue;
+                sum[i] += light;
+                squares[i] += light * light;
+            }
+            out.pictures.push_back(all / static_cast<double>(sum.size()));
+        }
+    };
+    render::Settings settings{.mode = render::Mode::radiance};
+    settings.tone_curve = render::ToneCurve::linear;
+    settings.reflections = false;
+    settings.bloom = settings.local_exposure = settings.vignette = 0;
+    for (std::uint32_t i = 0; i < before + count; ++i)
+        keep(ok(renderer().live({.scene = std::make_shared<const render::RenderScene>(*scene_at(i)), .camera = camera, .width = kSize, .height = kSize, .ev100 = ev100, .settings = settings, .cut = i == 0, .read_back = true})));
+    keep(ok(renderer().finish_live()));
+    for (std::size_t i = 0; i < sum.size(); ++i) {
+        out.means.push_back(sum[i] / count);
+        out.deviations.push_back(std::sqrt(std::max(0.0, squares[i] / count - out.means[i] * out.means[i])) / std::max(out.means[i], 1e-6));
+    }
+    std::ranges::sort(out.deviations);
+    return out;
+}
+// The median over the pixels, over a second of a running simulation.
+double wavers(std::uint32_t before) {
+    Stage s;
+    s.add({{"SkyLight", R"({"nits":100})"}});
+    s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 40, 1, 40)}, {"Material", water(0.02, 0, "[0,0,0]")}});
+    s.add({{"MeshRenderer", kBox}, {"Transform", place(0, 1.5, 0, 20, 0.1, 4)}, {"Material", pane(0.5, 1, 1)}});
+    const auto scene = s.extract();
+    const Seen seen = watch([&](std::uint32_t) { return scene; }, look({0, 9, 22}, {0, 0, 0}, 8), 4.0f, before, 60);
+    MESSAGE("mean of the picture ", seen.pictures.back(), " of white");
+    CHECK(seen.pictures.back() > 0.1);
+    CHECK(seen.pictures.back() < 0.95);  // or white would hide it
+    return seen.deviations[seen.deviations.size() / 2];
+}
+// Pictures until half and nine tenths of the change by a lamp that is switched, which lights a wall that the water mirrors.
+std::array<int, 2> pictures_until(bool on, bool moves = false) {  // moves: it comes nearer or goes, in half a second
+    Stage s;
+    s.add({{"SkyLight", R"({"nits":2})"}});
+    s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 40, 1, 40)}, {"Material", water(0.02, 0, "[0,0,0]")}});
+    s.add({{"MeshRenderer", kBox}, {"Transform", place(0, 3, -6, 12, 6, 0.2)}, {"Material", pane(0.8, 1, 1)}});
+    const EntityId lamp = s.add({{"PointLight", R"({"lumens":40000,"range":30})"}, {"Transform", place(5, 3, -3)}});
+    const auto set = [&](bool lit) { s.patch(lamp, "PointLight", std::format(R"({{"lumens":{}}})", lit ? 40000 : 0)); return s.extract(); };
+    const auto first = set(!on), then = set(on), rest = s.extract();
+    constexpr std::uint32_t kSwitched = 400, kEnd = 800;
+    if (moves) set(true);
+    const Seen seen = watch([&](std::uint32_t i) {
+        if (!moves) return i < kSwitched ? first : i == kSwitched ? then : rest;
+        const double part = std::clamp((static_cast<double>(i) - kSwitched + 1) / 30, 0.0, 1.0);
+        s.patch(lamp, "Transform", place(5, 3, 9 - 12 * (on ? part : 1 - part)));
+        return s.extract();
+    }, look({0, 3, 6}, {0, 0, -1}, 10), 5.0f, kEnd - 60, 60);
+    const auto over = [&](std::uint32_t from, std::uint32_t to) { return std::accumulate(seen.pictures.begin() + from, seen.pictures.begin() + to, 0.0) / (to - from); };
+    const double start = over(kSwitched - 60, kSwitched), end = over(kEnd - 60, kEnd);
+    CHECK(std::fabs(end - start) > 0.005);
+    std::array<int, 2> out{-1, -1};
+    for (std::uint32_t i = kSwitched; i < kEnd; ++i)
+        for (std::size_t k = 0; k < 2; ++k)
+            if (out[k] < 0 && (seen.pictures[i] - start) / (end - start) > (k == 0 ? 0.5 : 0.9)) out[k] = static_cast<int>(i - kSwitched);
+    MESSAGE("the lamp ", std::string(moves ? on ? "comes nearer" : "goes away" : on ? "goes on" : "goes off"), ": from ", start, " to ", end, " of white; half of it after ", out[0], " pictures, nine tenths after ", out[1]);
+    return out;
+}
+}  // namespace
+
+TEST_CASE("the grid of light around glass is calm while a game runs") {
+    // 3.6 % when each cell remembered 48 rays. Since it remembers 1024 after two seconds without a change, 0.3 %, and later less than 8 bits show.
+    const double soon = wavers(180), later = wavers(420);
+    MESSAGE("the light of the grid varies by ", 100 * soon, " % over 60 pictures after 180, and by ", 100 * later, " % after 420");
+    CHECK(soon < 0.005);
+    CHECK(later < 0.005);
+}
+
+TEST_CASE("the grid of light around glass follows a lamp that is switched or moves") {
+    // As fast as when each cell remembered 48 rays: 17 and 58 pictures after a switch, 43 and 81 for a lamp that moves for 30.
+    for (const bool on : {true, false}) {
+        const auto [half, most] = pictures_until(on);
+        CHECK(half <= 25);
+        CHECK(most <= 75);
+        const auto [half_way, nearly] = pictures_until(on, true);
+        CHECK(half_way <= 55);
+        CHECK(nearly <= 105);
     }
 }
 

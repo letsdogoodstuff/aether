@@ -29,12 +29,14 @@ struct Params
     uint turn;
     uint known;   // 1: `before` is from the previous frame, 2: and the view is the same
     float limit;  // of rays that a cell remembers
-    uint pad;
+    float quick;  // and where the light changes, see `follow`
+    float2 range, before_range;  // of the slices of the grid, and of `before`
     uint2 end;
 }
 ParameterBlock<Params> params;
 
 static const uint kRays = 2, kAtFirst = 12;  // per cell and frame
+static const float kTries = 12;              // frames that a new cell waits for the light cache to know what its rays hit
 static const uint kSteps = 3;                // until a ray must be outside, as in openness.slang
 static const float kReachesSky = 0.8;        // of them where nothing is in the way; the same
 
@@ -52,7 +54,7 @@ float3 on_sphere(float2 u)
     return float3(r * cos(phi), r * sin(phi), z);
 }
 
-struct Cell { float3 position; float4 value[4]; float count; float width; }
+struct Cell { float3 position; float4 value[4]; float count; float width; float recent, tries; float3 before; }
 // A new point in it for each frame, which lies in front of what is opaque: so no light comes through walls. And what is known.
 Cell cell_at(uint3 id, uint kinds)
 {
@@ -60,23 +62,49 @@ Cell cell_at(uint3 id, uint kinds)
     float2 size = float2(params.frame.size);
     float4 u = sample_4d(id.xy, 100 + id.z, params.turn);
     float2 at = min((float2(id.xy) + u.xy) / float2(kGlassGrid.xy) * size, size - 0.5);
-    float along = distance_of(id.z - 0.5 + u.z);
+    float along = distance_of(id.z - 0.5 + u.z, params.range);
     float depth = params.depth.Load(int3(uint2(at), 0));
     if (depth > 0) along = min(along, params.frame.distance(depth) * 0.98);
     c.position = params.frame.position(at, along);
     c.width = 2 * length(params.frame.up.xyz) / kGlassGrid.y * (params.frame.orthographic() ? 1 : along);
     if (params.known == 0) return c;
-    float3 before = float3((float2(id.xy) + 0.5) / float2(kGlassGrid.xy), id.z);
+    float middle = distance_of(id.z, params.range);
+    float3 before = float3((float2(id.xy) + 0.5) / float2(kGlassGrid.xy), slice_at(middle, params.before_range));
     if ((params.known & 2) == 0)
     {
-        float4 clip = mul(float4(params.frame.position(before.xy * size, distance_of(id.z)), 1), params.frame.previous_clip_from_world);
+        float4 clip = mul(float4(params.frame.position(before.xy * size, middle), 1), params.frame.previous_clip_from_world);
         if (clip.w <= 1e-6) return c;
-        before = float3(clip.xy / clip.w * float2(0.5, -0.5) + 0.5, slice_at(params.frame.distance(clip.z / clip.w)));
+        before = float3(clip.xy / clip.w * float2(0.5, -0.5) + 0.5, slice_at(params.frame.distance(clip.z / clip.w), params.before_range));
         if (any(before.xy < 0) || any(before.xy > 1)) return c;
     }
+    if (before.z < -0.6 || before.z > kGlassGrid.z - 0.4) return c;  // the range has grown
     for (uint k = 0; k < kinds; ++k) c.value[k] = grid_value(params.before, params.clamped, before.xy, before.z, k);
-    c.count = grid_value(params.before, params.clamped, before.xy, before.z, kCount).x;
+    float4 known = grid_value(params.before, params.clamped, before.xy, before.z, kCount);
+    c.count = known.x;
+    c.recent = known.y;
+    c.tries = known.w;
+    c.before = before;
     return c;
+}
+// A cell that remembers many rays is calm, but would follow a change slowly. So each also keeps the mean brightness over few rays. Where
+// that is far from the one over many, the light has changed: the cell takes over that brightness and remembers few again. The few alone
+// vary by a tenth, and by a third where the light comes from small bright places, so the cells around are asked as well: noise differs
+// from cell to cell, a lamp does not.
+void follow(inout Cell c)
+{
+    if (c.count <= params.quick) return;
+    float many = c.value[0].x + c.value[1].x + c.value[2].x, own = abs(c.recent - many) / max(max(c.recent, many), 1e-20), all = 0;
+    for (uint i = 0; i < 8; ++i)
+    {
+        float3 step = float3(i & 1, i >> 1 & 1, i >> 2) * 2 - 1;
+        float2 near = grid_value(params.before, params.clamped, c.before.xy + step.xy / float2(kGlassGrid.xy), c.before.z + step.z, kCount).yz;
+        all += (near.x - near.y) / max(max(near.x, near.y), 1e-20);
+    }
+    float changed = max(smoothstep(0.15, 0.3, abs(all) / 8), smoothstep(0.7, 0.95, own));
+    if (changed <= 0) return;
+    float scale = lerp(1, clamp(c.recent / max(many, 1e-20), 0.25, 4), changed);
+    for (uint k = 0; k < 3; ++k) c.value[k] *= scale;
+    c.count *= pow(params.quick / c.count, changed);
 }
 void keep(uint3 id, float4 value, uint kind)
 {
@@ -142,11 +170,12 @@ void gather_light(uint3 id : SV_DispatchThreadID)
 {
     if (any(id >= kGlassGrid)) return;
     Cell c = cell_at(id, 3);
+    follow(c);
     uint rays = c.count < kAtFirst ? kAtFirst : kRays, aimed = params.scene.emissive_count > 0 ? rays / 2 : 0;
     float usual = luminance(float3(c.value[0].x, c.value[1].x, c.value[2].x));
-    float3 mean = 0;
+    float3 mean = 0, got[kAtFirst], from[kAtFirst];
     float3x3 toward = 0;
-    float found = 0;
+    float found = 0, bright = 0;
     for (uint i = 0; i < rays; ++i)
     {
         uint number = params.turn * kAtFirst + i;
@@ -154,14 +183,32 @@ void gather_light(uint3 id : SV_DispatchThreadID)
         float3 d = on_sphere(u.xy), light;
         RtHit hit = rt_closest(params.scene, { c.position, 0, d, 1e5 });
         if (!light_at(hit, d, c.width + max(hit.t, 0) * 0.5, float4(u.zw, 0, 0), false, float(aimed) / float(rays), light)) continue;
-        // A ray that happens on a small lamp would show for many frames.
-        if (c.count >= kAtFirst) light *= min(1, 16 * usual / max(luminance(light), 1e-9) + 1e-3);
-        mean += light;
-        toward[0] += light.r * d;
-        toward[1] += light.g * d;
-        toward[2] += light.b * d;
+        // A ray that happens on a small lamp would show for many frames. So one ray moves a cell by no more than 4/3 of its light, and cells
+        // that remember so few rays show the mean of 27, see share_light. The limit must not be lower: it is measured by the cell's own
+        // light, which it lowers. At 16 times that, half the light was missing of a bright wall that one ray of eight meets.
+        if (c.count >= kAtFirst && usual > 0) light *= min(1, clamp(c.count * 4 / 3, 16, 64) * usual / max(luminance(light), 1e-9) + 1e-3);
+        got[uint(found)] = light;
+        from[uint(found)] = d;
+        bright += luminance(light);
         ++found;
     }
+    for (uint i = 0; i < uint(found); ++i)
+    {
+        // Nor is it known in a new cell what is usual, but for what the other rays found.
+        float3 light = got[i];
+        float own = luminance(light), others = bright - own;
+        if (c.count < kAtFirst && others > 0) light *= min(1, 4 * others / ((found - 1) * own + 1e-20));
+        mean += light;
+        toward[0] += light.r * from[i];
+        toward[1] += light.g * from[i];
+        toward[2] += light.b * from[i];
+    }
+    // Not known yet is not dark. While the cache has no light for most of what a new cell's rays hit, the cell shows the mean of what they
+    // did find in these pictures, with the rest dark, and begins again in the next one. Else one ray that meets a flame would stand for
+    // all, for many pictures. Some places never get light in the cache: after a few pictures the cell goes on with what its rays found.
+    bool early = c.count < kAtFirst && found * 2 < rays, wait = early && c.tries < kTries;
+    float cast = early && !wait ? float(rays) : found;
+    if (wait) found = rays;
     // Rays alone would find a small lamp so seldom that its light came in patches.
     for (uint i = 0; i < aimed; ++i)
     {
@@ -177,9 +224,62 @@ void gather_light(uint3 id : SV_DispatchThreadID)
         toward[1] += light.g * e.sample.direction;
         toward[2] += light.b * e.sample.direction;
     }
-    float count = min(c.count + found, params.limit), weight = found > 0 ? 1 / max(count, found) : 0;
-    for (uint k = 0; k < 3; ++k) keep(id, c.value[k] + (float4(mean[k], 3 * toward[k]) - c.value[k] * found) * weight, k);
-    keep(id, float4(count, 0, 0, 0), kCount);
+    float count = wait ? 0 : min(c.count + cast, params.limit), weight = found > 0 ? 1 / (wait ? found * (c.tries + 1) : max(count, found)) : 0;
+    float many = 0;
+    for (uint k = 0; k < 3; ++k)
+    {
+        float4 value = c.value[k] + (float4(mean[k], 3 * toward[k]) - c.value[k] * found) * weight;
+        many += value.x;
+        keep(id, value, k);
+    }
+    float few = c.recent + (mean.r + mean.g + mean.b - c.recent * found) * (wait || found <= 0 ? weight : 1 / max(min(count, params.quick), found));
+    keep(id, float4(count, few, many, wait ? c.tries + 1 : 0), kCount);
+}
+
+// A few rays that met something bright make a cell of a new grid far too bright, which shows as a blob. Its neighbours do not share that
+// mistake. So what is read is the mean of a cell and the 26 around it, each as much as it knows. The older a cell, the less it asks:
+// not at all from kGrown rays on. Not across walls: a neighbour does not count if it lies behind what is seen at the cell, or the cell
+// behind what is seen at the neighbour. Rays of a cell that is behind something itself begin in front of that, see `cell_at`.
+// Cells that still wait for the light cache (0 rays) hold what is not known as dark, so only others that wait ask them.
+static const float2 kGrown = float2(256, 1024);
+float slice_of_scene(int2 cell)
+{
+    float2 at = (float2(cell) + 0.5) / float2(kGlassGrid.xy) * float2(params.frame.size);
+    float depth = params.depth.Load(int3(int2(at), 0));
+    return depth > 0 ? slice_at(params.frame.distance(depth), params.range) : 1e6;
+}
+[shader("compute")][numthreads(4, 4, 4)]
+void share_light(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id >= kGlassGrid)) return;
+    float4 sum[3], state = params.around.Load(int4(id.xy, kCount * kGlassGrid.z + id.z, 0));
+    bool waits = state.x <= 0;
+    float weight = waits ? kAtFirst : state.x, young = 1 - smoothstep(kGrown.x, kGrown.y, state.x);
+    for (uint k = 0; k < 3; ++k) sum[k] = params.around.Load(int4(id.xy, k * kGlassGrid.z + id.z, 0)) * weight;
+    if (young > 0)
+    {
+        float wall = slice_of_scene(int2(id.xy)), own = min(id.z, wall);
+        for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+        {
+            int2 at = int2(id.xy) + int2(x, y);
+            if (any(at < 0) || any(at >= int2(kGlassGrid.xy))) continue;
+            float behind = slice_of_scene(at);
+            for (int z = int(id.z) - 1; z <= int(id.z) + 1; ++z)
+            {
+                if (z < 0 || z >= int(kGlassGrid.z) || all(int3(at, z) == int3(id))) continue;
+                if (z > behind ? abs(behind - own) > 1 : z > wall || own > behind) continue;
+                float knows = params.around.Load(int4(at, int(kCount * kGlassGrid.z) + z, 0)).x;
+                if (knows <= 0 && waits) knows = kAtFirst;
+                if (knows <= 0) continue;
+                knows *= young;
+                for (uint k = 0; k < 3; ++k) sum[k] += params.around.Load(int4(at, int(k * kGlassGrid.z) + z, 0)) * knows;
+                weight += knows;
+            }
+        }
+    }
+    for (uint k = 0; k < 3; ++k) params.grid.Store(uint3(id.xy, k * kGlassGrid.z + id.z), sum[k] / weight);
+    params.grid.Store(uint3(id.xy, kCount * kGlassGrid.z + id.z), state);
 }
 
 [shader("compute")][numthreads(4, 4, 4)]
@@ -248,7 +348,7 @@ void light_nearest(uint3 id : SV_DispatchThreadID)
     float4 u = sample_4d(pixel, 74, params.frame.index);
     float3 lamps, others;  // the first are in the layer already
     if (!gi_irradiance(params.gi, params.scene, s, u.xy + u.zw - 1, lamps, others)) return;
-    float3 assumed = light_around(params.around, params.clamped, at / float2(params.frame.size), along).onto(s.normal);
+    float3 assumed = light_around(params.around, params.clamped, at / float2(params.frame.size), along, params.range).onto(s.normal);
     add_to_layer(pixel, as_seen(unpack_share(matt.x) * (others - assumed), at, way, along));
 }
 
@@ -268,7 +368,7 @@ void mirror(uint3 id : SV_DispatchThreadID)
     float2 at = params.frame.sample_point(pixel);
     float3 way = params.frame.view_direction(at), n = unpack_normal(near.x), v = -normalize(way);
     float3 position = params.frame.position(at, along), r = reflect(-v, n);
-    float3 assumed = light_around(params.around, params.clamped, at / float2(params.frame.size), along).from(r);
+    float3 assumed = light_around(params.around, params.clamped, at / float2(params.frame.size), along, params.range).from(r);
 
     float rough = max(how.w, kMinRoughness), alpha = rough * rough;
     float3 t, b;

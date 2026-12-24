@@ -102,6 +102,7 @@ Result<void> Specks::need(bool matt) {
 Result<void> Specks::prepare(const RenderScene& scene, const Frustum& frustum, Vec3 eye) {
     draws_.clear();
     matts_.clear();
+    matt_bounds_.clear();
     matt_ = 0;
     std::vector<const RenderSpecks*> seen;
     for (const RenderSpecks& s : scene.specks)
@@ -122,6 +123,7 @@ Result<void> Specks::prepare(const RenderScene& scene, const Frustum& frustum, V
         if (matt) {
             matts_.push_back({.first_instance = number, .count = count});
             matt_ += count;
+            matt_bounds_.push_back(reach_of(*s));
         }
         all.push_back(e);
     }
@@ -153,7 +155,7 @@ Result<void> Specks::prepare(const RenderScene& scene, const Frustum& frustum, V
 Result<void> Specks::light(CommandList& list, const gpu::Frame& frame, const Surroundings& from) {
     if (matts_.empty()) return {};
     const auto pass = list.pass("light on specks");
-    blocks::SpecksLight b{.frame = frame, .sky = from.sky, .emitters = emitters_read_, .lights = from.lights, .state = from.state, .around = from.around, .clamped = from.clamped, .lit = lit_read_, .flags = from.flags};
+    blocks::SpecksLight b{.frame = frame, .sky = from.sky, .emitters = emitters_read_, .lights = from.lights, .state = from.state, .around = from.around, .clamped = from.clamped, .lit = lit_read_, .flags = from.flags, .range = from.range};
     if (from.rays != nullptr) {
         auto view = from.rays->view();
         if (!view) return fail(std::move(view.error()));
