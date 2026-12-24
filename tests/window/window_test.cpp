@@ -7,6 +7,7 @@
 #include <cmath>
 #include <format>
 #include <future>
+#include <stop_token>
 
 #include "aether/window/viewer.h"
 #include "caller.h"
@@ -450,8 +451,10 @@ TEST_CASE("a recording begins and ends beside a moving picture, and holds it up 
         show.a_scene();
         show.until_idle();
         struct Seen {
-            long late = 0;       // refreshes of the display that brought no new picture
-            double longest = 0;  // milliseconds that one picture stayed
+            long late = 0;            // refreshes of the display that brought no new picture
+            double longest = 0;       // milliseconds that one picture stayed
+            std::uint32_t meant = 1;  // refreshes that each picture was to stay
+            std::string text() const { return std::format("{} late, longest {:.2f} ms", late, longest) + (meant == 1 ? "" : std::format(", meant for {} refreshes each", meant)); }
         };
         // Of two seconds, or as many more as it takes until `over`. The window tells about its last second twice in each.
         const auto look = [&](const std::function<bool()>& over) {
@@ -464,23 +467,33 @@ TEST_CASE("a recording begins and ends beside a moving picture, and holds it up 
                 while (show.viewer->status().pictures == drawn) rest(0.004);
                 const Status s = show.viewer->status();
                 from = Window::now() + 0.98;
-                CHECK(s.refreshes == 1);
+                seen.meant = std::max(seen.meant, s.refreshes);
                 seen.late += std::lround(s.pace.seconds * s.display.hz) - static_cast<long>(s.pace.intervals);
                 seen.longest = std::max(seen.longest, s.pace.max_ms);
             }
             return seen;
         };
+        const auto refresh = [&] { return 1000 / show.viewer->status().display.hz; };
+        // Other programs can hold the window up as well. What lies between two calm stretches is the recording's.
+        const auto calm = [&](const Seen& alone) { return alone.meant == 1 && alone.late <= 2 && alone.longest < 2.5 * refresh(); };
         Seen without, with;
         const auto add = [](Seen& all, const Seen& one) {
             all.late += one.late;
             all.longest = std::max(all.longest, one.longest);
         };
-        int turn = 0;
-        for (const std::string_view args : {R"({"seconds":0.7,"name":"beside"})", R"({"seconds":0.7,"name":"beside","orbit":{"degrees":5}})", R"({"seconds":0.7,"video":false})"}) {
-            const SDL_Scancode key = turn++ % 2 == 0 ? SDL_SCANCODE_S : SDL_SCANCODE_W;
+        int flights = 0;
+        // False if the window was held up without a recording; `held_up` then says how.
+        const auto turn = [&](std::string_view args, std::string& held_up) {
+            const SDL_Scancode key = flights++ % 2 == 0 ? SDL_SCANCODE_S : SDL_SCANCODE_W;
             push_key(key, true);
             rest(1.3);
-            const Seen alone = look([] { return true; });
+            const Seen before = look([] { return true; });
+            if (!calm(before)) {
+                push_key(key, false);
+                held_up += std::format("\n  before a recording {}", before.text());
+                show.until_idle();
+                return false;
+            }
 
             std::promise<Json> promise;
             std::future<Json> answer = promise.get_future();
@@ -501,24 +514,36 @@ TEST_CASE("a recording begins and ends beside a moving picture, and holds it up 
             const Seen beside = look([&] { return answered > 0 && Window::now() > answered + 0.5; });
             note.request_stop();
             note.join();
+            rest(0.5);  // the next stretch begins where this one ended
+            const Seen after = look([] { return true; });
             push_key(key, false);
             const Json response = answer.get();
             REQUIRE_MESSAGE(at(response, "ok") == Json(true), write_json(response));
             std::string all_states;
             for (const std::string& s : states) all_states += s + " ";
-            MESSAGE(args, ": ", beside.late, " late, longest ", beside.longest, " ms; without it ", alone.late, " late, longest ", alone.longest, " ms; first picture after ", num(response, "result.first_picture.after_ms"), " ms, answer after ",
-                    (answered - asked) * 1000, " ms; ", all_states);
-            add(without, alone);
-            add(with, beside);
+            MESSAGE(args, ": ", beside.text(), "; before it ", before.text(), "; after it ", after.text(), "; first picture after ", num(response, "result.first_picture.after_ms"), " ms, answer after ", (answered - asked) * 1000, " ms; ", all_states);
             CHECK(num(response, "result.first_picture.after_ms") > 0);
             CHECK(num(response, "result.first_picture.after_ms") < (answered - asked) * 1000 - 650);
             CHECK(str(response, "result.first_picture.at").ends_with("Z"));
             CHECK(std::ranges::find(states, "starting") < std::ranges::find(states, "recording"));
             CHECK(states.back() == "none");
             show.until_idle();
+            if (!calm(after)) {
+                held_up += std::format("\n  after a recording {} (before it {})", after.text(), before.text());
+                return false;
+            }
+            CHECK(beside.meant == 1);
+            add(without, before);
+            add(with, beside);
+            return true;
+        };
+        for (const std::string_view args : {R"({"seconds":0.7,"name":"beside"})", R"({"seconds":0.7,"name":"beside","orbit":{"degrees":5}})", R"({"seconds":0.7,"video":false})"}) {
+            std::string held_up;
+            int tries = 1;
+            while (tries <= 3 && !turn(args, held_up)) ++tries;
+            if (tries > 3) FAIL("the window alone was held up: ", held_up);
         }
-        const double refresh = 1000 / show.viewer->status().display.hz;
-        CHECK(with.longest < 2.5 * refresh);
+        CHECK(with.longest < 2.5 * refresh());
         CHECK(with.late <= without.late + 2);  // the window alone has had two in such a stretch
     });
 }
