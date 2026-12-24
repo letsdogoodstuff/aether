@@ -286,6 +286,8 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       has 4110 (2540 before rays saw the white of the sheet; the fog before both is in these numbers). The light that gets there is right, by the path tracer.
       But foam covers only 0.5 to 0.6 of the water; where it covers all, the band is nearly as bright as a matt strip of its albedo in the same place
 - [ ] For the polish stage: with the eyes black, the vault's hall is about 4 % darker than the path tracer
+- [ ] For the polish stage: water below a pane that stops 0.9 of the light has 1/21 of what it has below one that stops 0.1, where one would expect 1/9 (radiance
+      mode, panes 0.1 m thick, `glass_test.cpp`: 0.0227 and 0.4808 of white). Not looked at; if both faces of a pane counted it would be 1/81
 - [ ] For the polish stage: two runs of the same scene in radiance mode differ by 0.16 of 255 (root mean square), also with a full barrier after every command
       (`AETHER_FULL_BARRIERS=1`); fast mode is equal to the last bit. To look at: the order in which cells and probes get their places
 - [ ] Mossbell Brook by day: six lamps that nobody can see in the sun cost 1.7 of 19 ms

@@ -813,3 +813,25 @@ TEST_CASE("calm water mirrors in radiance mode what stands on its shore") {
     CHECK(static_cast<double>(c.x) < 285);
     CHECK(static_cast<double>(c.y / c.x) < 0.25);
 }
+
+TEST_CASE("water has the shadows of the scene in view after the renderer has let go of another one") {
+    // As the service does when nobody has asked for a picture for a while. What rays know of surfaces that let light through belongs to one scene.
+    const auto lit = [](double opacity) {
+        renderer().trim();
+        Stage s;
+        s.add({{"SkyLight", R"({"intensity":0})"}});
+        s.add({{"DirectionalLight", R"({"lux":10000})"}, {"Transform", R"({"rotation":{"deg":[-90,0,0]}})"}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 40, 1, 40)}, {"Material", water(0.02, 0, "[0.5,0.5,0.5]")}});
+        s.add({{"MeshRenderer", kBox}, {"Transform", place(0, 3, 0, 12, 0.1, 12)}, {"Material", pane(0, opacity, 1)}});
+        const auto scene = s.extract();
+        const Film how{.size = 64, .before = 200, .count = 20, .ev100 = 10, .mirrors = false};
+        double sum = 0;
+        for (const auto& picture : film(how, [&](std::uint32_t) { return scene; }, [](std::uint32_t) { return look({0, 1.5f, 14}, {0, 0, 0}, 4); })) sum += middle_of(picture) / how.count;
+        return sum;
+    };
+    const double thin = lit(0.1), dense = lit(0.9), again = lit(0.1);
+    MESSAGE("below a pane that stops 0.1 of the light water has ", thin, " of white, below one that stops 0.9 ", dense, ", and below the first again ", again);
+    CHECK(thin < 0.9);  // or white would hide it
+    CHECK(dense < 0.2 * thin);  // or a mix-up of the two would not show
+    CHECK(relative(again, thin) < 0.05);
+}

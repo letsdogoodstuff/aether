@@ -993,7 +993,7 @@ struct Renderer::Impl {
         direct_alpha = std::move(pipeline);
         AETHER_TRY(second, device.create_compute_pipeline(openness_program, {.entry = "wander_alpha", .intersection = rays->rt().intersection(), .label = "wander_alpha"}));
         wander_alpha = std::move(second);
-        for (Pipeline* old : {&gather_light, &share_light, &gather_openness, &light_nearest, &mirror}) *old = {};  // they belong to the scene for rays before
+        for (Pipeline* old : {&gather_light, &share_light, &gather_openness, &light_nearest, &lamps_in_water, &mirror}) *old = {};  // they belong to the scene for rays before
         openness_unknown = true;
         return {};
     }
