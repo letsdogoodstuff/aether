@@ -10,7 +10,8 @@ AI-native C++23 game engine. Top objective: real-time GI and reflections as clos
 2. **Only the lead starts Unreal**, without asking (the user's word, 2026-12-23). This Mac has 16 GB; Unreal runs alone.
 3. **Heavy local work is serialized.** One full build or GPU benchmark at a time. Use `tools/heavy.sh <cmd>`.
    Limit build parallelism to 6 jobs.
-4. **Local commits only.** Never push. Never create a remote.
+4. **Only the lead pushes**, and only `main` to `origin` (github.com/letsdogoodstuff/aether, public, MIT; the user's word, 2026-12-24), after a
+   version has passed its checks. Never force. What is committed is public: no keys, no addresses of computers, no bought assets.
 5. **No unvalidated claims.** Label each statement measured (with command and output), sourced (with URL), or estimate.
    DX12 is "unvalidated" until run on Windows hardware.
 6. **Never silently reduce quality.** Every capture and benchmark records render mode, internal and output
