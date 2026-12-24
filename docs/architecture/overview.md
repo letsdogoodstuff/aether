@@ -86,6 +86,22 @@ material, unless the entity or its `MeshRenderer.material` names one for all of 
 frames: a window shows the material's constants until they arrive, a capture waits for them. Rays (shadows of masked
 surfaces, GI) read base colour, alpha, surface and emissive textures, but no normal or occlusion maps.
 
+**Surfaces that let light through** (`alpha_mode: blend`) are drawn after the light of the opaque scene is known, over each
+other from far to near, into a layer that the last pass lays over the picture (`shaders/glass_pass.slang`, `record_glass` in
+`renderer.cpp`). `opacity` scales their own colour and emission; the reflection stays whole down to an opacity of 0.1 and
+fades below, and what is reflected does not come through. So a window has an opacity of 0.1 and a roughness of 0. The alpha
+of a texture says where the surface is, and what it covers fully is drawn as opaque. Sun and lamps light them as they light
+everything, with shadows. The light around them comes from a grid of 32 x 18 x 16 cells over the view, which rays fill from
+the irradiance cache in radiance mode, and which holds the openness to the sky in fast mode. In radiance mode one more ray
+per pixel finds what the nearest layer mirrors. A scene without them has none of these passes.
+Limits: one mesh part is one step in the order, so parts that cut through each other can be wrong, and so can the triangles
+within a part; nothing is bent (no refraction) or tinted by the glass; depth, normal and light buffers of a capture show
+what is behind; mirrors, the GI and the shadows on opaque surfaces see them by chance, in proportion to their opacity, so a
+thin pane's shadow is grainy while things move. Shadow maps cannot do that: there they block all light from an opacity of
+0.5 on. Lamps light a pane exactly, but light of glowing surfaces nearer to it than a cell of the grid is deep (1.8 m, seen
+from 5 m) is rough: for a small sphere 1.5 m away, measured from eight sides, between 37 % too little and 69 % too much. One
+cause is the depth of the cells, the other that they lie on both sides of the pane, which so dims a part of its own light.
+
 `asset:tiles` as `base_color_texture` is built in, for ground of any size: tiles of 1 m with a stronger line every 10 m, and
 the floor of a new scene has it. The pattern is computed in metres of the world (`shaders/tiles.slang`) and averaged over
 one and a half times what a pixel covers, so that far lines do not crawl. Its mean is 1, so `base_color` stays the mean colour.

@@ -112,7 +112,10 @@ TEST_CASE("alpha modes") {
         return std::pair(static_cast<double>(mean(r.images[0], 128, 128, 20).y), scene->issue_count);
     };
     CHECK(brightness(R"({"opacity":0.25})") == std::pair(0.0, std::uint64_t{1}));  // opaque: it has no effect, and says so
-    CHECK(relative(brightness(R"({"opacity":0.25,"alpha_mode":"blend"})").first, 75) < 0.02);
+    // Seen head-on, a smooth surface of refractive index 1.5 reflects ((1.5 - 1) / (1.5 + 1))^2 = 4 % (Fresnel). That share does not
+    // come through, and of the rest a quarter is hidden by the surface's own black.
+    const double reflected = std::pow((1.5 - 1) / (1.5 + 1), 2), passes = (1 - 0.25) * (1 - reflected);
+    CHECK(relative(brightness(R"({"base_color":[0,0,0],"roughness":0,"opacity":0.25,"alpha_mode":"blend"})").first, 100 * passes) < 0.002);
     CHECK(brightness(R"({"opacity":0.6,"alpha_mode":"mask"})").first == 0);
     CHECK(relative(brightness(R"({"opacity":0.4,"alpha_mode":"mask"})").first, 100) < 0.001);
     CHECK(relative(brightness(R"({"opacity":0,"alpha_mode":"blend"})").first, 100) < 0.001);

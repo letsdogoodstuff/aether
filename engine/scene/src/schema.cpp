@@ -72,7 +72,7 @@ FieldSchema alpha_mode_field() {
     out.name = "alpha_mode";
     out.type = FieldType::enumeration;
     out.enum_values = {kAlphaModes.begin(), kAlphaModes.end()};
-    out.doc = "How base colour alpha is used: ignored, tested against alpha_cutoff, or blended";
+    out.doc = "How opacity and the base colour texture's alpha are used: ignored; tested against alpha_cutoff; or blended, for glass and thin cloth: opacity is how much of the surface's own colour shows, its reflection stays. A window: opacity 0.1, roughness 0";
     out.default_value = std::string(kAlphaModes[0]);
     out.get = [](const ComponentValue& value) -> FieldValue {
         const auto index = static_cast<std::size_t>(std::get<Material>(value).alpha_mode);

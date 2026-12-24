@@ -5,6 +5,7 @@
 #include <array>
 #include <string_view>
 
+#include "aether/radiance/realtime.h"
 #include "aether/rhi/device.h"
 #include "gpu_types.h"
 
@@ -63,16 +64,17 @@ struct Skin {
         return rhi::check_block(b, sizeof(Self), {F(groups), F(jobs), F(matrices), F(positions), F(attributes), F(posed), F(group_count)});
     }
 };
-struct GBuffer {
+struct Geometry {
     gpu::Frame frame{};
     Descriptor instances{}, visible{}, materials{};
     MeshVertices vertices{};
     float footprint = 1, bias = 0;
-    std::uint64_t end_padding = 0;
+    gpu::uint2 pad{};
+};
+struct GBuffer {
+    Geometry geometry{};
     using Self = GBuffer;
-    static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(frame), F(instances), F(visible), F(materials), F(vertices), F(footprint), F(bias)});
-    }
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(geometry)}); }
 };
 
 struct DirectInputs {
@@ -105,6 +107,47 @@ struct DirectMaps {
         return rhi::check_block(b, sizeof(Self), {F(inputs), F(views), F(sun_maps), F(local_maps), F(compare), F(sun_views), F(enabled)});
     }
 };
+// Surfaces that let light through, see glass_pass.slang.
+struct GlassInputs {
+    Geometry geometry{};
+    gpu::Sky sky{};
+    gpu::Air air{};
+    Descriptor state{}, lights{}, panorama{}, map{}, brdf_table{}, clamped{}, air_light{}, around{};
+    std::uint32_t flags = 0, pad = 0;
+    std::uint64_t end_padding = 0;
+};
+struct GlassRays {
+    radiance::RtSceneView scene{};
+    GlassInputs inputs{};
+    using Self = GlassRays;
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(scene), F(inputs)}); }
+};
+struct GlassMaps {
+    GlassInputs inputs{};
+    Descriptor views{}, sun_maps{}, local_maps{}, compare{};
+    std::uint32_t sun_views = 0, enabled = 1;
+    std::uint64_t end_padding = 0;
+    using Self = GlassMaps;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(inputs), F(views), F(sun_maps), F(local_maps), F(compare), F(sun_views), F(enabled)});
+    }
+};
+struct GlassGather {
+    radiance::RtSceneView scene{};
+    radiance::GiLookupView gi{};
+    gpu::Frame frame{};
+    gpu::Air air{};
+    Descriptor depth{}, clamped{}, before{}, grid{}, around{}, air_light{}, nearest{}, layer{};
+    std::uint32_t turn = 0, known = 0;
+    float limit = 1;
+    std::uint32_t pad = 0;
+    using Self = GlassGather;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(scene), F(gi), F(frame), F(air), F(depth), F(clamped), F(before), F(grid), F(around), F(air_light),
+                                                  F(nearest), F(layer), F(turn), F(known), F(limit), F(pad)});
+    }
+};
+
 struct ShadowMap {
     gpu::ShadowView view{};
     Descriptor instances{}, visible{};
@@ -182,11 +225,12 @@ struct Combine {
     gpu::Air air{};
     Descriptor state{}, panorama{}, clamped{}, depth{}, direct{}, indirect{}, emissive{}, motion{}, sum{}, air_light{};
     std::uint32_t average = 1, half_floats = 0;
+    Descriptor layer{}, nearest{};
     std::uint64_t end_padding = 0;
     using Self = Combine;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(air), F(state), F(panorama), F(clamped), F(depth), F(direct), F(indirect), F(emissive),
-                                                  F(motion), F(sum), F(air_light), F(average), F(half_floats)});
+                                                  F(motion), F(sum), F(air_light), F(average), F(half_floats), F(layer), F(nearest)});
     }
 };
 

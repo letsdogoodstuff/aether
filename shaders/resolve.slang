@@ -21,14 +21,14 @@ struct Combine
     Texture2DArray<float4> air_light;  // see air.slang
     uint average;             // else only this frame
     uint half_floats;         // are in sum, which holds one frame then. 2: rounded up or down by chance
+    Texture2D<float4> layer;    // only for combine_with_glass, see glass_pass.slang
+    Texture2D<uint4> nearest;
 }
 ParameterBlock<Combine> combine_params;
 
-[shader("compute")][numthreads(8, 8, 1)]
-void combine(uint3 id : SV_DispatchThreadID)
+void put_together(uint2 pixel, constexpr bool glass)
 {
     Frame frame = combine_params.frame;
-    uint2 pixel = id.xy;
     if (any(pixel >= frame.size)) return;
     int3 at = int3(pixel, 0);
     float3 color;
@@ -55,6 +55,17 @@ void combine(uint3 id : SV_DispatchThreadID)
         float4 now = mul(float4(d, 0), frame.clip_from_world_still), before = mul(float4(d, 0), frame.previous_clip_from_world);
         combine_params.motion[pixel] = before.w > 1e-6 && now.w > 1e-6 ? (before.xy / before.w - now.xy / now.w) * float2(0.5, -0.5) * float2(frame.size) : float2(0);
     }
+    if (glass)
+    {
+        float4 layer = combine_params.layer.Load(at);
+        color = color * (1 - layer.a) + layer.rgb;
+        // The image moves with what one sees more of.
+        if (layer.a > 0.5)
+        {
+            uint motion = combine_params.nearest.Load(at).w;
+            combine_params.motion[pixel] = float2(f16tof32(motion & 0xFFFF), f16tof32(motion >> 16));
+        }
+    }
     if (combine_params.half_floats != 0) color = min(color, 65000);
     if (combine_params.half_floats == 2)
     {
@@ -65,3 +76,9 @@ void combine(uint3 id : SV_DispatchThreadID)
     if (combine_params.average != 0 && frame.index > 0) color = lerp(combine_params.sum[pixel].rgb, color, 1.0 / (frame.index + 1));
     combine_params.sum[pixel] = float4(color, 1);
 }
+
+[shader("compute")][numthreads(8, 8, 1)]
+void combine(uint3 id : SV_DispatchThreadID) { put_together(id.xy, false); }
+// Where surfaces that let light through are in view.
+[shader("compute")][numthreads(8, 8, 1)]
+void combine_with_glass(uint3 id : SV_DispatchThreadID) { put_together(id.xy, true); }

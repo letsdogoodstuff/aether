@@ -14,6 +14,7 @@
 #include "aether/radiance/realtime.h"
 #include "blocks.h"
 #include "aether/asset_gpu/asset_gpu.h"
+#include "glass_order.h"
 #include "lens.h"
 #include "metalfx.h"
 #include "posed.h"
@@ -35,6 +36,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(Buffer::count)> 
 
 constexpr std::uint32_t kGridWidth = 64, kGridHeight = 36;  // of display.slang
 constexpr std::uint32_t kAirSide = 32, kAirSlices = 16;     // of air.slang
+constexpr std::uint32_t kGlassAcross = 32, kGlassDown = 18, kGlassSlices = 16, kGlassKinds = 4;  // of glass_light.slang
+constexpr std::uint8_t kSolidKinds = 6;                      // of pipelines, see kind_of
 constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
 constexpr std::uint32_t kFirstOpennessTurns = 16;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
@@ -142,9 +145,19 @@ struct Renderer::Impl {
 
     using Pipeline = Owned<PipelineHandle>;
     Pipeline brdf_table, transmittance, scattering, panorama, overhead, integrate, reflections, aerial;
-    std::array<Pipeline, 6> geometry;  // by kind_of an instance
+    std::array<Pipeline, kSolidKinds> geometry;  // by kind_of an instance
     std::vector<std::uint8_t> kinds;   // of the scene's instances
-    std::array<bool, 6> kinds_present{};
+    std::array<bool, kSolidKinds + 1> kinds_present{};
+    // Surfaces that let light through, see glass_pass.slang. All of it is made with the first of them.
+    std::vector<std::uint32_t> panes;  // which of the scene's instances they are
+    std::array<Pipeline, 4> glass_rays, glass_maps;  // back faces, front faces, and those of mirrored meshes
+    std::optional<ShaderProgram> glass_program;      // glass_gather
+    Pipeline gather_light, gather_openness, mirror, combine_with_glass;
+    std::array<Target, 2> glass_grid;  // of the latest frame and the one before
+    std::size_t glass_latest = 0;
+    std::uint32_t glass_turn = 0;
+    bool glass_known = false;                        // glass_grid[glass_latest] belongs to the picture before
+    bool glass_of_live = false, glass_lit = false;   // and it was one of the live view, with global illumination
     bool motion_is_live = false, at_rest = false;  // what instance_buffer holds as previous transforms
 
     // Textures of imported models. Made with the first of them.
@@ -226,6 +239,7 @@ struct Renderer::Impl {
         Extent shown;                         // the output: only of `display`, the lens, and what gathers earlier pictures
         bool gathers = false;                 // sum holds the average of many frames in 32 bits, else one frame in 16
         Target depth, normal, albedo, surface, emissive, motion, direct, indirect, openness, sum, display, grid;
+        Target layer, nearest;               // of what lets light through, if any was in view
         Target distances, raw_found, found;  // for occlusion, one texel for a block of pixels
         std::array<Target, 2> occlusion;    // of the latest frame and the one before
         std::map<Buffer, Target> inspected;
@@ -312,12 +326,12 @@ struct Renderer::Impl {
         AETHER_TRY(surfaces, load("gbuffer"));
         AETHER_CHECK(blocks::check<blocks::GBuffer>(surfaces));
         for (std::size_t kind = 0; kind < geometry.size(); ++kind) {
-            const bool dither = kind >= 3;
+            const bool holes = kind >= 3;
             AETHER_TRY(pipeline, device.create_graphics_pipeline(surfaces, {
-                .vertex = "transform", .fragment = dither ? "dithered" : "opaque",
+                .vertex = "transform", .fragment = holes ? "cut" : "opaque",
                 .colors = {{Format::rg32_uint}, {Format::rgba8_srgb}, {Format::rgba8_unorm}, {Format::rgba16_float}, {Format::rg16_float}},
                 .depth = Format::d32_float, .cull = kind % 3 == 0 ? CullMode::none : CullMode::back, .front_counter_clockwise = kind % 3 != 2,
-                .label = dither ? "dithered geometry" : "opaque geometry"}));
+                .label = holes ? "geometry with holes" : "opaque geometry"}));
             geometry[kind] = std::move(pipeline);
         }
 
@@ -360,6 +374,7 @@ struct Renderer::Impl {
         AETHER_TRY(resolve, load("resolve"));
         AETHER_CHECK(blocks::check<blocks::Combine>(resolve, "combine_params"));
         AETHER_CHECK(compute_pipeline(combine, resolve, "combine"));
+        AETHER_CHECK(compute_pipeline(combine_with_glass, resolve, "combine_with_glass"));
 
         AETHER_TRY(display, load("display"));
         AETHER_CHECK(blocks::check<blocks::Display>(display));
@@ -700,7 +715,11 @@ struct Renderer::Impl {
         scene = next;
         kinds.clear();
         kinds_present = {};
-        for (const RenderInstance& i : s.instances) kinds_present[kinds.emplace_back(kind_of(i))] = true;
+        panes.clear();
+        for (const RenderInstance& i : s.instances) {
+            kinds_present[kinds.emplace_back(kind_of(i))] = true;
+            if (i.camera_visible && blended(s.materials[i.material])) panes.push_back(static_cast<std::uint32_t>(&i - s.instances.data()));
+        }
         shadows = std::move(planned);
         local_ready = false;
         sun_ready.clear();
@@ -820,6 +839,7 @@ struct Renderer::Impl {
         direct_alpha = std::move(pipeline);
         AETHER_TRY(second, device.create_compute_pipeline(openness_program, {.entry = "wander_alpha", .intersection = rays->rt().intersection(), .label = "wander_alpha"}));
         wander_alpha = std::move(second);
+        for (Pipeline* old : {&gather_light, &gather_openness, &mirror}) *old = {};  // they belong to the scene for rays before
         openness_unknown = true;
         return {};
     }
@@ -846,6 +866,47 @@ struct Renderer::Impl {
             gi_result = result;
         }
         return reflected.prepare(device, rays->rt(), *gi, width, height, settings, from_package);
+    }
+    // What draws surfaces that let light through in this way.
+    Result<void> need_glass(const Way& way) {
+        const bool traced = way.shadows == Shadows::rays;
+        std::array<Pipeline, 4>& draws = traced ? glass_rays : glass_maps;
+        if (!draws[0]) {
+            AETHER_TRY(program, load(traced ? "glass_rays" : "glass_maps"));
+            AETHER_CHECK(traced ? blocks::check<blocks::GlassRays>(program) : blocks::check<blocks::GlassMaps>(program));
+            for (std::size_t i = 0; i < draws.size(); ++i) {
+                AETHER_TRY(pipeline, device.create_graphics_pipeline(program, {
+                    .vertex = "transform", .fragment = "glass", .colors = {{Format::rgba16_float, BlendMode::premultiplied}, {Format::rgba32_uint}},
+                    .depth = Format::d32_float, .depth_write = false, .cull = i % 2 == 0 ? CullMode::front : CullMode::back, .front_counter_clockwise = i < 2,
+                    .label = i % 2 == 0 ? "glass, far side" : "glass, near side"}));
+                draws[i] = std::move(pipeline);
+            }
+        }
+        if (!way.radiant && !way.sees_sky) return {};
+        if (!glass_program) {
+            AETHER_TRY(program, load("glass_gather"));
+            AETHER_CHECK(blocks::check<blocks::GlassGather>(program));
+            glass_program = std::move(program);
+        }
+        const auto make = [&](Pipeline& out, const char* entry) -> Result<void> {
+            if (out) return {};
+            AETHER_TRY(pipeline, device.create_compute_pipeline(*glass_program, {.entry = entry, .intersection = rays->rt().intersection(), .label = entry}));
+            out = std::move(pipeline);
+            return {};
+        };
+        if (way.radiant) {
+            AETHER_CHECK(make(gather_light, "gather_light"));
+            AETHER_CHECK(make(mirror, "mirror"));
+        } else {
+            AETHER_CHECK(make(gather_openness, "gather_openness"));
+        }
+        for (Target& t : glass_grid) {
+            if (t.texture) continue;
+            AETHER_TRY(made, make_target("light for glass", Format::rgba16_float, kGlassAcross, kGlassDown, TextureUsage::sampled | TextureUsage::storage, kGlassSlices * kGlassKinds));
+            t = std::move(made);
+            glass_known = false;
+        }
+        return {};
     }
     void drop_radiance() {
         reflected.reset();
@@ -1037,16 +1098,20 @@ struct Renderer::Impl {
     struct Draw { std::uint32_t first_index, index_count, first_instance, count; };
     struct Visible {
         Buffers numbers;
-        std::array<std::vector<Draw>, 6> draws;  // by kind
+        std::array<std::vector<Draw>, kSolidKinds> draws;  // by kind
+        struct Pane { Draw draw; bool mirrored = false, both_sides = false; };
+        std::vector<Pane> panes;  // that let light through, from the farthest to the nearest
         std::uint32_t instances = 0, draw_count = 0;
         std::uint64_t triangles = 0;
     };
-    // Which pipeline draws it: 0 both sides, 1 front faces, 2 front faces of a mirrored mesh; plus 3 if it lets light through.
+    static bool mirrored(const Mat4& t) { return dot(cross(column(t, 0), column(t, 1)), column(t, 2)) < 0; }
+    static bool blended(const SurfaceMaterial& m) { return m.see_through() && m.alpha_cutoff < 0; }
+    // Which pipeline draws what is opaque of it: 0 both sides, 1 front faces, 2 front faces of a mirrored mesh; plus 3 if it has
+    // holes. kSolidKinds: all of it lets light through.
     std::uint8_t kind_of(const RenderInstance& i) const {
         const SurfaceMaterial& m = scene->materials[i.material];
-        const Mat4& t = i.transform;
-        const bool mirrored = dot(cross(column(t, 0), column(t, 1)), column(t, 2)) < 0;
-        return static_cast<std::uint8_t>((m.double_sided ? 0 : mirrored ? 2 : 1) + (m.see_through() ? 3 : 0));
+        if (blended(m) && m.opacity < 1) return kSolidKinds;
+        return static_cast<std::uint8_t>((m.double_sided ? 0 : mirrored(i.transform) ? 2 : 1) + (m.see_through() ? 3 : 0));
     }
     // One instanced draw per part of a mesh. Appends the instances' numbers.
     template <class Wanted>
@@ -1066,7 +1131,8 @@ struct Renderer::Impl {
             numbers.push_back(static_cast<std::uint32_t>(i));
         }
     }
-    Result<Visible> visible_in(const Frustum& frustum) {
+    Result<Visible> visible_in(const RenderCamera& camera, std::uint32_t width, std::uint32_t height) {
+        const Frustum frustum(clip_from_world(camera, camera.transform, width, height));
         Visible out;
         std::vector<std::uint32_t> numbers;
         for (std::size_t kind = 0; kind < out.draws.size(); ++kind) {
@@ -1075,10 +1141,41 @@ struct Renderer::Impl {
             for (const Draw& d : out.draws[kind]) out.triangles += std::uint64_t{d.index_count / 3} * d.count;
             out.draw_count += static_cast<std::uint32_t>(out.draws[kind].size());
         }
+        std::vector<std::uint32_t> seen;
+        std::vector<Bounds> around;
+        for (const std::uint32_t i : panes) {
+            if (!frustum.touches(scene->instances[i].bounds)) continue;
+            seen.push_back(i);
+            around.push_back(scene->instances[i].bounds);
+        }
+        Vec3 eye = column(camera.transform, 3);
+        if (camera.orthographic) eye = eye + column(camera.transform, 2) * 1e6f;  // they are seen along parallel lines
         out.instances = static_cast<std::uint32_t>(numbers.size());
+        for (const std::uint32_t at : far_to_near(around, eye)) {
+            const RenderInstance& n = scene->instances[seen[at]];
+            const MeshPart& p = scene->meshes[n.mesh]->data().parts[n.part];
+            out.panes.push_back({.draw = {meshes.at(scene->meshes[n.mesh]->id()).first_index + p.first_index, p.index_count, static_cast<std::uint32_t>(numbers.size()), 1},
+                                 .mirrored = mirrored(n.transform), .both_sides = scene->materials[n.material].double_sided});
+            numbers.push_back(seen[at]);
+            const std::uint32_t times = out.panes.back().both_sides ? 2 : 1;
+            out.draw_count += times;
+            out.triangles += std::uint64_t{p.index_count / 3} * times;
+            if (kinds[seen[at]] == kSolidKinds) ++out.instances;  // else it was counted
+        }
         AETHER_TRY(buffer, make_buffer("visible instances", bytes_of(numbers)));
         out.numbers = std::move(buffer);
         return out;
+    }
+
+    Result<blocks::Geometry> geometry_inputs(const Way& way, const gpu::Frame& frame, const Visible& visible) {
+        AETHER_TRY(instances, describe(instance_buffer));
+        AETHER_TRY(numbers, describe(visible.numbers));
+        AETHER_TRY(materials, describe(material_buffer));
+        AETHER_TRY(vertices, describe_vertices());
+        const float scale = static_cast<float>(targets.width) / static_cast<float>(targets.shown.width);
+        const bool rests = !way.live || way.still;
+        return blocks::Geometry{.frame = frame, .instances = instances, .visible = numbers, .materials = materials, .vertices = vertices,
+                                .footprint = rests ? scale : 1, .bias = rests ? 0 : std::log2(scale)};
     }
 
     // Leaves the frame in targets.sum, averaged with those since index 0 or on its own.
@@ -1100,14 +1197,8 @@ struct Renderer::Impl {
             list.begin_rendering({.colors = {{.texture = t.normal.texture}, {.texture = t.albedo.texture}, {.texture = t.surface.texture},
                                              {.texture = t.emissive.texture}, {.texture = t.motion.texture}}, .depth = {.texture = t.depth.texture}});
             if (visible.instances != 0) {
-                AETHER_TRY(instances, describe(instance_buffer));
-                AETHER_TRY(numbers, describe(visible.numbers));
-                AETHER_TRY(materials, describe(material_buffer));
-                AETHER_TRY(vertices, describe_vertices());
-                const float scale = static_cast<float>(t.width) / static_cast<float>(t.shown.width);
-                const bool rests = !way.live || way.still;
-                const blocks::GBuffer block{.frame = frame, .instances = instances, .visible = numbers, .materials = materials, .vertices = vertices,
-                                            .footprint = rests ? scale : 1, .bias = rests ? 0 : std::log2(scale)};
+                AETHER_TRY(inputs, geometry_inputs(way, frame, visible));
+                const blocks::GBuffer block{inputs};
                 for (std::size_t kind = 0; kind < geometry.size(); ++kind) {
                     if (visible.draws[kind].empty()) continue;
                     list.bind_pipeline(geometry[kind]);
@@ -1184,15 +1275,124 @@ struct Renderer::Impl {
                                                   .clamped = clamped_descriptor, .target = air_target.write}, kAirSide / 8, kAirSide / 8);
         }
         if (air_target.use != Use::compute_read) air_target.to(list, Use::compute_read);
+        const bool glass = !visible.panes.empty();
+        glass_known = glass_known && glass;
+        if (glass) AETHER_CHECK(record_glass(list, way, frame, visible, air, average));
         {
             const auto pass = list.pass("combine");
             t.motion.to(list, Use::compute_write);
             t.sum.to(list, Use::compute_write);
-            dispatch(list, combine, blocks::Combine{.frame = frame, .sky = sky, .air = air, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor,
+            dispatch(list, glass ? combine_with_glass : combine, blocks::Combine{.frame = frame, .sky = sky, .air = air, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor,
                                                     .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read,
-                                                    .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read, .average = average ? 1u : 0u, .half_floats = targets.gathers ? 0u : scaled() ? 1u : 2u}, gx, gy);
+                                                    .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read, .average = average ? 1u : 0u, .half_floats = targets.gathers ? 0u : scaled() ? 1u : 2u,
+                                                    .layer = glass ? t.layer.read : t.emissive.read, .nearest = glass ? t.nearest.read : t.normal.read}, gx, gy);
             t.motion.to(list, Use::compute_read);
         }
+        return {};
+    }
+
+    // Surfaces that let light through, over each other into targets.layer. Needs the frame's depth, and the light of the air.
+    Result<void> record_glass(CommandList& list, const Way& way, const gpu::Frame& frame, const Visible& visible, const gpu::Air& air, bool average) {
+        Targets& t = targets;
+        if (!t.layer.texture) {
+            constexpr TextureUsage usage = TextureUsage::sampled | TextureUsage::attachment;
+            AETHER_TRY(layer, make_target("glass", Format::rgba16_float, t.width, t.height, usage | TextureUsage::storage));
+            AETHER_TRY(nearest, make_target("nearest glass", Format::rgba32_uint, t.width, t.height, usage));
+            t.layer = std::move(layer);
+            t.nearest = std::move(nearest);
+        }
+        const bool open = !way.radiant && way.sees_sky;
+        blocks::GlassGather b{.frame = frame, .air = air, .depth = t.depth.read, .clamped = clamped_descriptor, .air_light = air_target.read, .nearest = t.nearest.read, .layer = t.layer.write};
+        if (way.radiant) b.gi = gi->lookup();
+        const auto shared = [&] { list.barrier(Use::compute_write, Use::compute_read | Use::compute_write | Use::indirect_args); };  // the GI's cells
+        if (way.radiant || open) {
+            const auto pass = list.pass("light for glass");
+            glass_known = glass_known && !way.cut && !way.forget && glass_of_live == way.live && glass_lit == way.radiant;
+            if (!glass_known) glass_turn = 0;  // so that a capture can be repeated exactly
+            const bool same_view = !way.live || frame.previous_clip_from_world == frame.clip_from_world_still;
+            const bool settled = way.live ? way.still : average;
+            const Pipeline& pipeline = open ? gather_openness : gather_light;
+            AETHER_TRY(scene_view, rays->rt().view(pipeline));
+            b.scene = scene_view;
+            b.limit = settled ? 256 : 48;
+            const int turns = glass_known ? 1 : 4;
+            for (int i = 0; i < turns; ++i) {
+                Target &before = glass_grid[glass_latest], &next = glass_grid[1 - glass_latest];
+                if (before.use == Use::none) before.to(list, Use::compute_read);  // bound, though not read
+                next.to(list, Use::compute_write);
+                b.before = b.around = before.read;
+                b.grid = next.write;
+                b.turn = ++glass_turn;
+                b.known = !glass_known ? 0 : same_view || i > 0 ? 3 : 1;
+                dispatch(list, pipeline, b, kGlassAcross / 4, (kGlassDown + 3) / 4, kGlassSlices / 4);
+                next.to(list, Use::compute_read);
+                if (way.radiant) shared();
+                glass_latest = 1 - glass_latest;
+                glass_known = true;
+            }
+            glass_of_live = way.live;
+            glass_lit = way.radiant;
+        }
+        Target& around = way.radiant || open ? glass_grid[glass_latest] : air_target;
+        AETHER_TRY(state, describe(sky_state));
+        AETHER_TRY(lights, describe(light_buffer));
+        AETHER_TRY(geometry_block, geometry_inputs(way, frame, visible));
+        {
+            const auto pass = list.pass("transparent");
+            const std::array read{&panorama_target, &map_target, &brdf_target, &air_target, &around};
+            for (Target* r : read) r->to(list, Use::fragment_read);
+            if (way.shadows != Shadows::rays)
+                for (Target* maps : {&sun_maps, &local_maps}) maps->to(list, Use::fragment_read);
+            list.barrier(Use::compute_write | Use::accel_write, Use::fragment_read);
+            t.depth.to(list, Use::depth_read);
+            t.layer.to(list, Use::color_target);
+            t.nearest.to(list, Use::color_target);
+            const blocks::GlassInputs inputs{.geometry = geometry_block, .sky = way.sky, .air = air, .state = state, .lights = lights, .panorama = panorama_target.read, .map = map_target.read,
+                                             .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .air_light = air_target.read, .around = around.read,
+                                             .flags = way.radiant ? 1u : open ? 2u : 0u};
+            blocks::GlassRays by_rays{.inputs = inputs};
+            blocks::GlassMaps by_maps{.inputs = inputs};
+            if (way.shadows == Shadows::rays) {
+                AETHER_TRY(scene_view, rays->rt().view());
+                by_rays.scene = scene_view;
+            } else {
+                AETHER_TRY(views, describe(view_buffer));
+                by_maps = {.inputs = inputs, .views = views, .sun_maps = sun_maps.read, .local_maps = local_maps.read, .compare = compare_descriptor,
+                           .sun_views = shadows.sun_views, .enabled = way.shadows == Shadows::maps ? 1u : 0u};
+            }
+            list.begin_rendering({.colors = {{.texture = t.layer.texture}, {.texture = t.nearest.texture}}, .depth = {.texture = t.depth.texture, .load = LoadOp::load, .read_only = true}});
+            std::size_t bound_draw = ~std::size_t{0};
+            const auto draw = [&](const Visible::Pane& pane, bool near_side) {
+                const std::size_t which = (pane.mirrored ? 2u : 0u) + (near_side ? 1u : 0u);
+                if (which != std::exchange(bound_draw, which)) {
+                    list.bind_pipeline(way.shadows == Shadows::rays ? glass_rays[which] : glass_maps[which]);
+                    if (way.shadows == Shadows::rays) list.bind_block(0, by_rays);
+                    else list.bind_block(0, by_maps);
+                    list.set_index_buffer(indices);
+                }
+                list.draw_indexed({.index_count = pane.draw.index_count, .instance_count = 1, .first_index = pane.draw.first_index, .first_instance = pane.draw.first_instance});
+            };
+            for (const Visible::Pane& pane : visible.panes) {
+                if (pane.both_sides) draw(pane, false);
+                draw(pane, true);
+            }
+            list.end_rendering();
+            for (Target* r : read) r->to(list, Use::compute_read);
+            if (way.shadows != Shadows::rays)
+                for (Target* maps : {&sun_maps, &local_maps}) maps->to(list, Use::compute_read);
+            t.depth.to(list, Use::compute_read);
+            t.nearest.to(list, Use::compute_read);
+        }
+        if (way.radiant && reflected.on()) {
+            const auto pass = list.pass("glass reflections");
+            t.layer.to(list, Use::compute_write);
+            AETHER_TRY(scene_view, rays->rt().view(mirror));
+            b.scene = scene_view;
+            b.around = around.read;
+            dispatch(list, mirror, b, (t.width + 7) / 8, (t.height + 7) / 8);
+            shared();
+        }
+        t.layer.to(list, Use::compute_read);
         return {};
     }
 
@@ -1410,6 +1610,7 @@ struct Renderer::Impl {
             AETHER_CHECK(prepare_geometry(list, *next));
             AETHER_CHECK(prepare_scene(list, next, is_live));
             AETHER_CHECK(prepare_materials());
+            if (!panes.empty()) AETHER_CHECK(need_glass(way));
             if (how != Shadows::rays) AETHER_CHECK(prepare_shadows(list, how == Shadows::maps, camera, static_cast<float>(width) / static_cast<float>(height)));
             // In radiance mode every frame updates the rays' scene, see record_frame. A capture still needs all of it at once.
             if (traces && !(radiant && is_live) && !rays->holds(next)) {
@@ -1603,7 +1804,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
                        sky_version == sky_before;  // it may still follow a sun that has come to rest
     way.still = still;
     const Rest& rest = way.radiant ? kRestOfGi : way.sees_sky ? kRestOfOpenness : kRestOfTheOthers;
-    AETHER_TRY(visible, visible_in(Frustum(clip_from_world(now, now.transform, request.width, request.height))));
+    AETHER_TRY(visible, visible_in(now, request.width, request.height));
 
     const float compensation = request.settings.exposure_compensation;
     if (request.ev100) live.ev100 = *request.ev100;
@@ -1742,7 +1943,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
     openness_unknown = true;  // so that a capture does not depend on those before
     lit_world.reset();        // whatever comes of it, the caches no longer hold what they held
-    occlusion_known = false;
+    occlusion_known = glass_known = false;
     const Extent shown{request.width, request.height}, drawn = drawn_size(request.settings, shown);
     AETHER_CHECK(prepare_targets(drawn, shown, drawn == shown));
     std::array<Target, 2> larger;  // what is gathered at the size shown, if that is not the size drawn
@@ -1765,7 +1966,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         for (const std::string& problem : t.problems) out.warnings.push_back(problem);
     }
 
-    AETHER_TRY(visible, visible_in(Frustum(clip_from_world(request.camera, request.camera.transform, request.width, request.height))));
+    AETHER_TRY(visible, visible_in(request.camera, request.width, request.height));
     out.instances_drawn = visible.instances;
     out.triangles_drawn = visible.triangles;
     out.draws = visible.draw_count;

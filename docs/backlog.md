@@ -41,6 +41,10 @@ MCP by the lead, and size, startup and idle use are recorded. Deliver images and
       (idea, to be measured after the gate: a small share of the Radiance caches in fast mode)
 - [x] Benchmark scene generator shared with Cycles
 - [ ] Glass and clearcoat of imported materials are drawn (wrap modes and a transform per texture are)
+- [ ] Glass costs too much where it is in view: the first thing to make cheaper. Measured on 2026-12-23, M4, 1920x1080 native, still
+      camera, medians of 8 pairs of 48 frames: five things of glass and water before a wall add 5.71 ms in radiance mode (12.1 to 17.9 ms)
+      and 2.87 ms in fast mode (5.5 to 8.3 ms). Transparent pass 2.2 ms (fast 2.3), reflections 1.9 ms, light for glass 0.2 ms (0.1);
+      where the rest goes is not measured. Scenes without glass pay nothing: village and vault within 0.06 ms in both modes
 
 Accepted when Fast mode holds 60 FPS at 1080p on the defined typical scene, direct lighting matches Cycles within limits
 set beforehand, a broken shader edit keeps the old image and reports the error, and an unchanged paused scene uses almost no GPU.

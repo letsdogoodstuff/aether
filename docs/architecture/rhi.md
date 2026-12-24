@@ -114,6 +114,8 @@ Rules, each from a failure seen here with Slang 2026.24.2:
 2. A mesh output struct must share no type with any other stage's input or output. Otherwise the pipeline fails to link.
 3. A block with a `DescriptorHandle` field cannot be used with `RayDesc`: the generated Metal does not compile. Use the trace
    helpers, or plain resource fields, which have the same layout.
+   Where neither will do, as in a fragment shader with alpha tests, declare `RayDesc` for Metal with `__requirePrelude`:
+   `shaders/light_through.slang` does. That can go when a newer Slang emits the declaration.
 4. `SV_InstanceID` starts at 0. Read `SV_StartInstanceLocation` for `first_instance`.
 
 ## Measured costs

@@ -126,6 +126,17 @@ double differing(const render::Image& a, const render::Image& b, double within) 
     return static_cast<double>(off) / (static_cast<double>(a.width) * static_cast<double>(a.height));
 }
 
+// Means over blocks of `side` pixels. What is found by chance, as the dots in the shadow of glass, is alike only on average.
+render::Image coarse(const render::Image& a, std::uint32_t side) {
+    render::Image out{.buffer = a.buffer, .width = a.width / side, .height = a.height / side, .channels = a.channels};
+    out.values.assign(std::size_t{a.channels} * out.width * out.height, 0);
+    for (std::uint32_t y = 0; y < out.height * side; ++y)
+        for (std::uint32_t x = 0; x < out.width * side; ++x)
+            for (std::size_t c = 0; c < a.channels; ++c)
+                out.values[a.channels * (std::size_t{y / side} * out.width + x / side) + c] += a.values[a.channels * (std::size_t{y} * a.width + x) + c] / static_cast<float>(side * side);
+    return out;
+}
+
 const render::RenderCamera kCamera = look({2.5f, 1.8f, 4}, {-0.4f, 0.9f, 0}, 45);
 
 void same_as_on_the_cpu(const std::vector<Mat4>& joints, const char* what) {
@@ -150,6 +161,40 @@ TEST_CASE("a bent mesh looks like the same mesh bent on the CPU, also in shadow 
     same_as_on_the_cpu(bent(0), "straight");
     same_as_on_the_cpu(bent(0.6f), "leaning");    // the same figure: a refit
     same_as_on_the_cpu(bent(-1.8f), "folded");    // far from what the tree was built for
+}
+
+TEST_CASE("a figure of glass is bent like any other") {
+    const std::vector<Mat4> joints = bent(0.6f), before = bent(0.55f);
+    const Scene ours = stage(), theirs = stage(), empty = stage();
+    add_figure(*ours, joints, before, stands());
+    add_plain(*theirs, joints, stands());
+    for (const Scene& s : {ours, theirs}) s->materials.back().opacity = 0.4f;
+    for (const render::Shadows shadows : {render::Shadows::maps, render::Shadows::rays}) {
+        CAPTURE(render::to_string(shadows));
+        const auto change = [&](render::RenderRequest& q) { q.settings.shadows = shadows; q.frames = 4; };
+        const auto a = draw(ours, kCamera, {Buffer::hdr}, change), b = draw(theirs, kCamera, {Buffer::hdr}, change), c = draw(empty, kCamera, {Buffer::hdr}, change);
+        CHECK(std::ranges::any_of(a.passes, [](const auto& p) { return p.name.contains("transparent"); }));
+        CHECK(differing(a.images[0], c.images[0], 0.05) > 0.03);
+        if (shadows == render::Shadows::maps) CHECK(differing(a.images[0], b.images[0], 0.05) < 5e-3);
+        else save(a.images[0], "figure_of_glass");
+    }
+    {
+        // Whether glass stops a shadow ray hangs on the last bits of where it is hit, and those are others on the GPU than on the CPU. So both
+        // shadows have other dots, and must be alike in the mean; one of a figure that leans a little less must not.
+        const Scene other = stage();
+        add_plain(*other, bent(0.5f), stands());
+        other->materials.back().opacity = 0.4f;
+        const auto rays = [](render::RenderRequest& q) { q.settings.shadows = render::Shadows::rays; q.frames = 32; };
+        const auto mean = [&](const Scene& s) { return coarse(draw(s, kCamera, {Buffer::hdr}, rays).images[0], 16); };
+        const render::Image a = mean(ours), b = mean(theirs), c = mean(other);
+        CHECK(differing(a, b, 0.02) < 0.01);
+        CHECK(differing(c, b, 0.02) > 0.03);
+    }
+    const auto radiance = [](render::RenderRequest& q) { q.settings.mode = render::Mode::radiance; q.frames = 32; };
+    const auto a = draw(ours, kCamera, {Buffer::hdr}, radiance), b = draw(theirs, kCamera, {Buffer::hdr}, radiance);
+    const double share = differing(a.images[0], b.images[0], 0.1);
+    MESSAGE("in radiance mode ", share, " of the pixels differ by more than a tenth from the same glass bent on the CPU");
+    CHECK(share < 0.02);
 }
 
 TEST_CASE("the shadow of a figure is where it is now") {
