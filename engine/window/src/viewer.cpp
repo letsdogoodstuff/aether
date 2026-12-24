@@ -114,6 +114,7 @@ struct Drawn {
 };
 
 constexpr double kStalled = 5;  // seconds without a picture that end a recording
+constexpr double kDeviceLasts = 10;  // seconds that a device has to last to be replaced when it is lost, if it replaced one itself
 
 struct Running {  // a recording
     RecordDesc desc;
@@ -173,6 +174,9 @@ struct Viewer::Impl {
     double last_begun = 0, last_title = 0;
     std::optional<double> input;  // the oldest event since the last picture
     std::uint64_t presents = 0;
+    std::uint64_t presents_before = 0;  // with devices that were lost; the swapchain counts its own
+    render::DeviceLosses losses;
+    double device_since = 0;
     std::deque<Drawn> recent;     // the last second of pictures
     std::deque<std::pair<double, double>> gpu, needed;  // when it was reported, milliseconds
     std::deque<double> latencies, edit_latencies;
@@ -184,7 +188,7 @@ struct Viewer::Impl {
     bool closed = false;
     Status public_status;
 
-    Impl(ViewerDesc d, std::shared_ptr<render::LiveScene> scene, Logger& logger) : desc(std::move(d)), live(std::move(scene)), log(logger) {}
+    Impl(ViewerDesc d, std::shared_ptr<render::LiveScene> scene, Logger& logger) : desc(std::move(d)), live(std::move(scene)), log(logger), max_fps(desc.max_fps) {}
     ~Impl() {
         live->on_change({});
         close();
@@ -200,19 +204,8 @@ struct Viewer::Impl {
         window = std::move(*made);
         if (desc.fullscreen)
             if (auto ok = window->set_fullscreen(true); !ok) return ok;
-        auto gpu_device = rhi::Device::create({.logger = &log, .label = "window"});
-        if (!gpu_device) return fail(std::move(gpu_device.error()));
-        device.emplace(std::move(*gpu_device));
+        if (auto ok = make_device(); !ok) return ok;
         const Size size = window->pixels();
-        max_fps = desc.max_fps;
-        hz = window->display().hz;
-        chain = {.native_layer = window->native_layer(), .format = rhi::Format::bgra8_unorm, .width = size.width, .height = size.height, .vsync = desc.vsync, .max_fps = rate(), .frame_latency = even.latency()};
-        auto images = device->create_swapchain(chain);
-        if (!images) return fail(std::move(images.error()));
-        swapchain = std::move(*images);
-        auto drawing = render::Renderer::create(*device, {.shaders = desc.shaders});
-        if (!drawing) return fail(std::move(drawing.error()));
-        renderer = std::move(*drawing);
         if (size != desc.window.pixels && !desc.fullscreen)
             say(LogLevel::warn, std::format("the display has room for {}x{} pixels, not the {}x{} asked for", size.width, size.height, desc.window.pixels.width, desc.window.pixels.height));
         window->on_live_resize([this] { resize(); draw(true); });
@@ -222,6 +215,53 @@ struct Viewer::Impl {
             window->wake();
         });
         watching = render::LiveScene::watch(live);
+        return {};
+    }
+
+    // And everything on it.
+    Result<void> make_device() {
+        renderer.reset();
+        swapchain = {};
+        device.reset();
+        auto gpu_device = rhi::Device::create({.logger = &log, .label = "window"});
+        if (!gpu_device) return fail(std::move(gpu_device.error()));
+        device.emplace(std::move(*gpu_device));
+        const Size size = window->pixels();
+        hz = window->display().hz;
+        chain = {.native_layer = window->native_layer(), .format = rhi::Format::bgra8_unorm, .width = size.width, .height = size.height, .vsync = desc.vsync, .max_fps = rate(), .frame_latency = even.latency()};
+        auto images = device->create_swapchain(chain);
+        if (!images) return fail(std::move(images.error()));
+        swapchain = std::move(*images);
+        auto drawing = render::Renderer::create(*device, {.shaders = desc.shaders});
+        if (!drawing) return fail(std::move(drawing.error()));
+        renderer = std::move(*drawing);
+        device_since = Window::now();
+        return {};
+    }
+
+    // Nothing can be drawn with a lost device, but the scene and the simulation know nothing of it, so the window goes on with
+    // a new one. Not again and again: then something is wrong that a new one does not help against.
+    Result<void> replace_lost_device() {
+        const auto why = device->lost();
+        if (!why) return {};
+        const bool again = losses.count > 0 && Window::now() - device_since < kDeviceLasts;
+        losses = {.count = losses.count + 1, .last = *why, .replaced = false};
+        if (recording) end_recording(fail(Error{.code = ErrorCode::device_lost, .message = "the GPU failed during the recording: " + *why, .hint = "Ask again: the window goes on with a new device", .retryable = true}));
+        if (again) return fail(ErrorCode::device_lost, std::format("the GPU failed again within {} seconds, so the window closes. The reason it gave: {}", kDeviceLasts, *why));
+        say(LogLevel::error, "the GPU failed, so the window starts it anew. The scene is not affected. The reason it gave: " + *why);
+        problem = "the GPU failed and is started anew";
+        publish();
+        take(window->poll());  // draws the title
+        if (auto ok = make_device(); !ok) return ok;
+        presents_before = presents;
+        recent.clear();
+        gpu.clear();
+        needed.clear();
+        even.reset();
+        problem.clear();
+        losses.replaced = cut = stale = true;
+        last_title = 0;
+        say(LogLevel::info, "the window draws again, with a new device");
         return {};
     }
 
@@ -464,7 +504,7 @@ struct Viewer::Impl {
         upscaler = drawn->upscaler;
         upscaler_problem = drawn->upscaler_problem;
         ++presents;
-        Drawn mark{.present = presents, .begun = begun, .waited = begun - asked, .cpu = Window::now() - begun, .refreshes = even.refreshes(), .latency = chain.frame_latency, .input = std::exchange(input, std::nullopt)};
+        Drawn mark{.present = presents - presents_before, .begun = begun, .waited = begun - asked, .cpu = Window::now() - begun, .refreshes = even.refreshes(), .latency = chain.frame_latency, .input = std::exchange(input, std::nullopt)};
         if (edit > 0) mark.edit = edit;
         recent.push_back(mark);
         for (const double ms : drawn->gpu_ms) {
@@ -505,7 +545,7 @@ struct Viewer::Impl {
         say(LogLevel::error, "cannot draw: " + problem);
         (void)renderer->finish_live();
         cut = true;
-        if (recording) end_recording(fail(errors));
+        if (recording && !device->lost()) end_recording(fail(errors));  // else replace_lost_device does
     }
 
     // ---- what became of the pictures
@@ -729,6 +769,7 @@ struct Viewer::Impl {
         if (!latencies.empty()) s.input_ms = percentile({latencies.begin(), latencies.end()}, 0.5);
         if (!edit_latencies.empty()) s.edit_ms = percentile({edit_latencies.begin(), edit_latencies.end()}, 0.5);
         s.problem = problem;
+        s.losses = losses;
 
         const render::Extent drawn = render::drawn_size(shown.settings, {chain.width, chain.height});
         const std::string sizes = std::format("{} mode, {}x{} drawn, {}x{} shown", render::to_string(shown.settings.mode), drawn.width, drawn.height, chain.width, chain.height);
@@ -766,8 +807,13 @@ struct Viewer::Impl {
         task.refuse({.code = ErrorCode::cancelled, .message = "the window was closed"});
     }
 
-    void run() {
+    Result<void> run() {
         while (!stopping) {
+            if (auto ok = replace_lost_device(); !ok) {
+                say(LogLevel::error, ok.error().front().message);
+                close();
+                return ok;
+            }
             work();
             resize();
             const bool visible = window->visible();
@@ -779,7 +825,7 @@ struct Viewer::Impl {
                 }
                 draw();
                 read_timings();
-                if (recording) advance_recording();
+                if (recording && !device->lost()) advance_recording();
                 if (const double now = Window::now(); now - last_title > 0.5) {
                     last_title = now;
                     publish();
@@ -800,6 +846,7 @@ struct Viewer::Impl {
             if (std::ranges::any_of(events, [](const Event& e) { return e.type != Event::Type::woken; })) publish();
         }
         close();
+        return {};
     }
 };
 
@@ -812,10 +859,7 @@ Result<std::unique_ptr<Viewer>> Viewer::create(const ViewerDesc& desc, std::shar
     return std::unique_ptr<Viewer>(new Viewer(std::move(impl)));
 }
 
-Result<void> Viewer::run() {
-    impl_->run();
-    return {};
-}
+Result<void> Viewer::run() { return impl_->run(); }
 void Viewer::stop() {
     impl_->stopping = true;
     impl_->window->wake();

@@ -343,25 +343,32 @@ TEST_CASE("our own upscaler draws while the size changes, until there is a scale
         CHECK(r.upscaler_problem.empty());
         return r.upscaler;
     };
+    // Not in one CHECK, which catches what a failed picture throws: the other seventy would be drawn then, and a GPU that has
+    // failed may take its time for each.
+    const auto shows = [&](std::uint32_t width, bool cut, render::Upscaler expected) {
+        const render::Upscaler by_whom = show(width, cut);
+        CHECK(by_whom == expected);
+    };
     const auto becomes_metalfx = [&](std::uint32_t width) {
         for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20); std::chrono::steady_clock::now() < end;)
             if (show(width, false) == render::Upscaler::metalfx) return true;
         return false;
     };
     // A cut waits for it.
-    CHECK(show(480, true) == render::Upscaler::metalfx);
+    shows(480, true, render::Upscaler::metalfx);
     slowest = 0;
     // Too short for each size.
     for (std::uint32_t width = 482; width < 520; width += 2)
-        for (int i = 0; i < 3; ++i) CHECK(show(width, false) == render::Upscaler::own);
+        for (int i = 0; i < 3; ++i) shows(width, false, render::Upscaler::own);
     // Long enough for one to be begun, which is then not wanted any more.
-    for (int i = 0; i < 12; ++i) CHECK(show(600, false) == render::Upscaler::own);
-    CHECK(show(640, false) == render::Upscaler::own);
-    CHECK(becomes_metalfx(640));
+    for (int i = 0; i < 12; ++i) shows(600, false, render::Upscaler::own);
+    shows(640, false, render::Upscaler::own);
+    const bool became = becomes_metalfx(640);
+    CHECK(became);
     MESSAGE("slowest picture meanwhile, values: ", slowest, " ms");
     // A picture of another size in between costs nothing: the scaler is still there.
     ok(by->render({.scene = scene, .camera = look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45), .width = 200, .height = 100, .frames = 1, .ev100 = 14.0f, .buffers = {Buffer::final}}));
-    CHECK(show(640, false) == render::Upscaler::metalfx);
+    shows(640, false, render::Upscaler::metalfx);
     // The renderer may go while one is being made.
     for (int i = 0; i < 10; ++i) show(700, false);
     ok(by->finish_live());

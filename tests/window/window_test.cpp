@@ -11,6 +11,7 @@
 #include "caller.h"
 #include "nexus/harness.h"
 #include "support.h"
+#include "testing.h"
 #include "window/film.h"
 #include "audio/wav.h"
 
@@ -74,7 +75,8 @@ struct Show {
         REQUIRE_MESSAGE(at(response, "ok") == Json(true), write_json(response));
         return at(response, "result");
     }
-    void run(const std::function<void()>& script) {
+    void run(const std::function<void()>& script) { ok(run_until_it_ends(script)); }
+    Result<void> run_until_it_ends(const std::function<void()>& script) {
         std::exception_ptr failed;
         std::thread work([&] {
             engine.bind_thread();
@@ -85,10 +87,11 @@ struct Show {
             }
             viewer->stop();
         });
-        ok(viewer->run());
+        auto ended = viewer->run();
         work.join();
         engine.bind_thread();
         if (failed) std::rethrow_exception(failed);
+        return ended;
     }
     // For what only the main thread may do.
     void on_main(std::function<void(Window&)> f) {
@@ -860,4 +863,45 @@ TEST_CASE("a recording has the engine's own sound, in step with its pictures") {
         CHECK(std::abs(heard - seen) < 0.06);
         CHECK(static_cast<double>(sound.size()) / 48000 == doctest::Approx(frames.back().time).epsilon(0.05));
     });
+}
+
+TEST_CASE("when the GPU fails, the window goes on with a new device, and ends if that one fails soon as well") {
+    Show show;
+    show.a_scene();
+    const Json scene = at(show.done("status"), "scene.entities");
+    const auto ended = show.run_until_it_ends([&] {
+        const double drawn = num(show.until_idle(), "pictures");
+        CHECK(drawn > 0);
+        show.done("sim.play");
+        std::promise<Json> promise;
+        show.engine.submit(1, J(R"({"id":2,"cmd":"window.record","args":{"video":false,"orbit":{"degrees":2},"seconds":3}})"), nullptr, [&](Json j) { promise.set_value(std::move(j)); });
+        show.until_recording();
+        CHECK(rhi::testing::lose("window", "made up by a test") == 1);
+        const Json refused = promise.get_future().get();
+        INFO(write_json(refused));
+        CHECK(str(refused, "error.code") == "device_lost");
+        CHECK(at(refused, "error.retryable") == Json(true));
+        Json now;
+        for (const double end = Window::now() + 8; Window::now() < end && !(num(now, "pictures") > drawn && num(now, "devices_lost") == 1); rest(0.02)) now = show.done("window.status");
+        INFO(write_json(now));
+        CHECK(num(now, "devices_lost") == 1);
+        CHECK(num(now, "pictures") > drawn);
+        CHECK(at(now, "problem").is_null());
+        CHECK(str(now, "last_loss") == "made up by a test");
+        // It measures again, so the display shows what the new device draws, and the simulation never stopped.
+        const Json again = show.done("window.record", R"({"video":false,"orbit":{"degrees":2},"seconds":0.5})");
+        CHECK(num(again, "pictures") > 5);
+        const Json status = show.done("status");
+        CHECK(str(status, "simulation.state") == "playing");
+        CHECK(at(status, "gpu_failures.window.works_again") == Json(true));
+
+        CHECK(rhi::testing::lose("window", "made up again") == 1);
+        show.done("entity.patch", R"({"entity":"/wall","patch":{"Material":{"base_color":[0.02,0.02,0.6]}}})");
+        rest(2);  // the window has ended by itself long before the script does
+    });
+    const auto e = errors(ended).front();
+    CHECK(e.code == ErrorCode::device_lost);
+    CHECK_MESSAGE(e.message.contains("failed again within 10 seconds"), e.message);
+    CHECK(e.message.contains("made up again"));
+    CHECK(at(show.done("status"), "scene.entities") == scene);
 }

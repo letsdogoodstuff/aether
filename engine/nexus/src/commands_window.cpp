@@ -45,6 +45,7 @@ Json describe(const window::Status& s) {
     if (s.input_ms) out.set("input_ms", *s.input_ms);
     if (s.edit_ms) out.set("edit_ms", *s.edit_ms);
     if (!s.problem.empty()) out.set("problem", s.problem);
+    if (s.losses.count > 0) out.set("devices_lost", s.losses.count).set("last_loss", s.losses.last);
     if (!s.upscaler_problem.empty()) out.set("upscaler_problem", s.upscaler_problem);
     return out;
 }
@@ -313,7 +314,7 @@ void register_window_commands(Registry& registry) {
                                 {"pacing", map("even_pace (as asked for), limited_by (none, max_fps or even_pace: what holds the rate back), refreshes_per_picture, frame_latency (2: pictures are begun and shown a frame later, see why_a_frame_later), to_gpu_done_ms (from the start of a picture until the GPU was done, 95th percentile), needed_ms (for a picture on the CPU or the GPU, whichever took longer), possible_fps (what that would allow; a GPU that is held back clocks down, so without it there may be more)")}, {"idle", boolean("Nothing changes, so nothing is drawn")},
                                 {"pictures", integer("Drawn since the start")}, {"not_shown", integer("Of those, dropped by the system")}, {"fps", number("During the last second in which it drew")}, {"frame_ms", map("")}, {"gpu_ms", number("")},
                                 {"timed_by", string("What fps and frame_ms are measured from")}, {"camera", map("What the window looks from; not an entity once it was flown")}, {"first_picture_ms", number("From the start of the process to the first picture on the display")},
-                                {"input_ms", number("Median from an input event to the display showing its effect")}, {"edit_ms", number("The same from a change of the scene")}, {"problem", string("Why nothing is drawn")}, {"previews", integer("Models whose textures are still reduced")}, {"issues", array(map("code, entity, reference, message"), "Asset references that show nothing, or not yet")}});
+                                {"input_ms", number("Median from an input event to the display showing its effect")}, {"edit_ms", number("The same from a change of the scene")}, {"problem", string("Why nothing is drawn")}, {"devices_lost", integer("How often the GPU failed, if it did; the window then goes on with a new device")}, {"last_loss", string("Why")}, {"previews", integer("Models whose textures are still reduced")}, {"issues", array(map("code, entity, reference, message"), "Asset references that show nothing, or not yet")}});
     registry.add({.name = "window.status", .doc = "What the engine's window shows, and how fast.", .result = status, .handler = &window_status});
     registry.add({.name = "window.set", .doc = "Change the window: its size, display, or where its camera is. The scene and its cameras stay as they are.",
                   .args = object({{"width", integer("Pixels", 16, 8192)}, {"height", integer("Pixels", 16, 8192)}, {"fullscreen", boolean("")}, {"display", integer("0 is the main one", 0, 63)},

@@ -39,14 +39,18 @@ public:
     using End = std::function<void(Result<void>, const std::string& gpu)>;
     Result<void> submit(Work work, End end);
 
+    // Work whose device is lost ends with ErrorCode::device_lost, and what comes after it gets a new device.
+    DeviceLosses losses() const;
+
 private:
     struct Job { Work work; End end; };
     void run();
 
     Options options_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable wake_;
-    std::deque<Job> jobs_;  // guarded by mutex_
+    std::deque<Job> jobs_;  // guarded by mutex_, as losses_
+    DeviceLosses losses_;
     std::atomic<bool> stopping_ = false;
     std::thread thread_;  // started by the first job
 };

@@ -8,3 +8,9 @@ target_compile_options(aether_rhi PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-ar
 target_link_libraries(aether_rhi
   PUBLIC aether_core
   PRIVATE aether_warnings "-framework CoreGraphics" "-framework Foundation" "-framework Metal" "-framework MetalFX" "-framework QuartzCore")
+
+# For tests only: devices that fail or stand still.
+add_library(aether_rhi_testing STATIC EXCLUDE_FROM_ALL src/metal/testing.mm)
+target_include_directories(aether_rhi_testing PUBLIC src)
+target_compile_options(aether_rhi_testing PRIVATE -fobjc-arc)
+target_link_libraries(aether_rhi_testing PUBLIC aether_rhi PRIVATE aether_warnings)

@@ -17,7 +17,15 @@ would be another source list behind the same headers.
 
 - **Handles** are an index and a generation. `Owned<H>` owns one. A stale handle is a `not_found` error.
 - **Recording** never fails at the call. `submit` returns all errors with their pass path and then executes nothing.
-- **GPU errors** that Metal reports come back from `wait`, and all errors also go to the `Logger`. Metal 4 on the M4 does
+- **A lost device.** The first GPU error that Metal reports, or a `wait` that ends after ten seconds in which the GPU finished
+  nothing, loses the device: `Device::lost()` has the reason, and `begin_commands`, `submit`, `wait`, `acquire` and `present`
+  fail with it at once (`device_lost`), also for work that was finished. Only a new device helps: `CaptureService` and
+  the window make one, while the scene and the simulation, which are on the CPU, go on. The ten seconds stand still while the
+  Mac sleeps, and `wait` looks again for half a second before it calls the device lost, as the reports come late after the
+  process was paused. It listens to Metal's report alone, not to the queue's event, which a failed submission seems not to
+  signal: on 2026-12-23 a test waited ten seconds for each picture after a GPU timeout. Tests lose a device with
+  `engine/rhi/src/testing.h`; what a new device does after a real GPU timeout is **unvalidated**.
+- **GPU errors** also go to the `Logger`. Metal 4 on the M4 does
   not report writes to an invalid, freed or evicted address: `MTL4CommitFeedback.error` stayed nil for all of them. Shader
   validation logged each one, so run it on every new shader.
 - **Binding** is by slot, in the order the shader declares its globals. A global is a `ParameterBlock`, a buffer or an
@@ -93,7 +101,9 @@ BC7 match exactly, the others within 2.0 to 2.6 of 255, which is inside the tole
 - Everything is resident until `set_resident(false)`; `MemoryReport::resident` counts it. Upload and scratch memory
   belongs to the list and is reused; what a list needed beyond its keep size is freed when it finishes. Unused lists keep at
   most 128 MiB together, there are at most 64 of them, and one that was not needed for 256 lists goes.
-- Destroying the `Device` waits for the GPU, up to ten seconds, also if a list is still open. The logger is not used after that.
+- Destroying the `Device` waits for the GPU, up to ten seconds, also if a list is still open; if the device is lost, one second.
+  If the GPU is still not through, everything the device had is leaked, as Metal ends the process when a command allocator in
+  use is freed. The logger is not used after that.
 
 ## Shaders
 
@@ -174,6 +184,9 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
 - Nothing here uses `MTL4PipelineStageDynamicLinkingDescriptor`. Whoever needs it: under shader validation, the asynchronous
   calls free their own copy of it twice and the process ends (macOS 26.6.1, reproduced without the engine); the synchronous
   ones do not. Its `maxCallStackDepth` is for calls through function pointers only, so alpha tests do not need it.
+- An event that nobody signals holds a Metal 4 queue for 4.00 s; then the work behind it runs, and Metal reports no error
+  (measured on macOS 26.6.1 with one, two and four such waits). So a missing signal shows as a pause and perhaps a wrong
+  picture, never as an error.
 - MetalFX reads memory out of bounds with 48 uses in flight (none at 40), so more than 8 is an error.
 - MetalFX throws under API validation while Metal's tracing flag for the whole system (`MTLTraceEnabled`) is on: it sends
   `globalTraceObjectID` to its encoder, which the validation layer's encoder does not have, and leaves that encoder open

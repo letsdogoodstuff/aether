@@ -171,6 +171,7 @@ int show(const Options& options, window::Size size, nexus::Engine& engine, nexus
     pthread_join(thread, nullptr);
     engine.bind_thread();
     engine.set_window(nullptr);
+    if (!ended) std::fprintf(stderr, "aether: %s\n", ended.error().front().message.c_str());
     return ended ? 0 : 1;
 }
 #endif

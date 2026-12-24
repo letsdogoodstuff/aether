@@ -1,0 +1,18 @@
+#pragma once
+
+#include <cstddef>
+#include <memory>
+#include <string_view>
+
+// For tests only: what a GPU that fails or stands still looks like from above, without a GPU error, which would reach other
+// programs too. Not part of aether_rhi, so nothing in the engine can use it. All of it works on every device with this
+// DeviceDesc::label and returns or concerns only those that exist now.
+namespace aether::rhi::testing {
+
+std::size_t lose(std::string_view label, std::string_view reason);  // as when Metal reports an error; returns how many
+void set_stall_limit(std::string_view label, double seconds);
+// What is submitted from now on does not start before the returned object goes, or after four seconds: then the system lets
+// it run without an error (docs/architecture/rhi.md). So set a stall limit below that first.
+std::shared_ptr<void> hold(std::string_view label);
+
+}  // namespace aether::rhi::testing

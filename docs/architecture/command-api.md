@@ -27,7 +27,7 @@ Failure:
 ```
 When there are several errors, `error` holds the first and also an `errors` array with all of them, capped at 100.
 Codes: `unknown_command`, `invalid_value`, `not_found`, `ambiguous`, `conflict`, `permission_denied`, `limit_exceeded`,
-`capability_missing`, `compile_failed`, `cancelled`, `timeout`, `internal`.
+`capability_missing`, `compile_failed`, `cancelled`, `timeout`, `device_lost`, `internal`.
 
 ## Identity
 

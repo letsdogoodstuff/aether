@@ -49,6 +49,7 @@ struct Status {
     std::optional<double> input_ms;  // median from an input event to the display showing its effect
     std::optional<double> edit_ms;   // the same from a change of the scene
     std::string problem;  // why nothing is drawn, if it should be
+    render::DeviceLosses losses{};
 };
 
 struct Change {

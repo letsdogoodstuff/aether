@@ -17,6 +17,7 @@ std::string_view to_string(ErrorCode code) {
         case ErrorCode::compile_failed: return "compile_failed";
         case ErrorCode::cancelled: return "cancelled";
         case ErrorCode::timeout: return "timeout";
+        case ErrorCode::device_lost: return "device_lost";
         case ErrorCode::internal: return "internal";
     }
     return "internal";

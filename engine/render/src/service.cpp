@@ -24,6 +24,7 @@ Result<void> CaptureService::submit(RenderRequest request, Done done) {
             };
             if (auto go = request.checkpoint(); !go) return go;
             *result = renderer.render(request);
+            if (!*result) return fail(result->error());
             return {};
         },
         [result, done = std::move(done)](Result<void> ended, const std::string& gpu) {
@@ -43,6 +44,11 @@ Result<void> CaptureService::submit(Work work, End end) {
     return {};
 }
 
+DeviceLosses CaptureService::losses() const {
+    const std::lock_guard guard(mutex_);
+    return losses_;
+}
+
 void CaptureService::run() {
     // Kept between images: creating them takes far longer than a frame.
     std::optional<rhi::Device> device;
@@ -58,6 +64,8 @@ void CaptureService::run() {
             auto created = Renderer::create(*device, {.shaders = options_.shaders});
             if (!created) return fail(std::move(created.error()));
             renderer = std::move(*created);
+            const std::lock_guard guard(mutex_);
+            losses_.replaced = losses_.count > 0;
         }
         return {};
     };
@@ -89,7 +97,21 @@ void CaptureService::run() {
         }
         trimmed = false;
         job.work = nullptr;
+        const std::optional<std::string> lost = device ? device->lost() : std::nullopt;
+        if (lost) {
+            {
+                const std::lock_guard guard(mutex_);
+                losses_ = {.count = losses_.count + 1, .last = *lost, .replaced = false};
+            }
+            if (!result)
+                for (Error& e : result.error())
+                    if (e.code == ErrorCode::device_lost) e.retryable = true, e.hint = "Ask again: the next picture is drawn with a new device";
+        }
         job.end(std::move(result), device ? device->name() : std::string());
+        if (lost) {
+            renderer.reset();
+            device.reset();
+        }
     }
 }
 

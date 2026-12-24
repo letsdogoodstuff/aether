@@ -297,8 +297,9 @@ struct Engine::Impl {
     Result<void> check_scopes(const Connection& session, const World& after, const std::vector<Delta>& deltas) const;
     void forward(const std::vector<Delta>& deltas, Reply& reply);
     void run_tick(std::vector<double>* took = nullptr);  // ms of each system, in their order
-    bool live_outdated() const;  // these two in commands_render.cpp, only with AETHER_RENDER
+    bool live_outdated() const;  // these three in commands_render.cpp, only with AETHER_RENDER
     void publish_live();
+    Json gpu_status() const;  // null if the GPU never failed
     void replace_world(World world);
 
     Json handle(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled);

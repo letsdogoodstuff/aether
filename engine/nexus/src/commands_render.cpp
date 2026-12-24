@@ -255,6 +255,18 @@ std::shared_ptr<render::LiveScene> Engine::live_scene() {
     return r.live;
 }
 
+Json Engine::Impl::gpu_status() const {
+    Json out;
+    const auto add = [&](std::string_view who, const render::DeviceLosses& l) {
+        if (l.count == 0) return;
+        if (out.is_null()) out = Json::make_object();
+        out.set(who, Json(Json::Object{{"devices_lost", l.count}, {"reason", l.last}, {"works_again", l.replaced}}));
+    };
+    if (rendering) add("captures", rendering->service.losses());
+    if (window) add("window", window->status().losses);
+    return out;
+}
+
 bool Engine::Impl::live_outdated() const {
     if (!rendering || !rendering->live->watched()) return false;
     return rendering->shown != RenderState::Shown{revision(), assets_version, sim.world ? sim.tick : 0, sim.world.has_value(), rendering->settings};

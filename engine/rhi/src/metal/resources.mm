@@ -380,6 +380,7 @@ Result<void> Device::set_resident(TextureHandle handle, bool resident) {
 
 Result<Owned<UpscalerHandle>> Device::create_upscaler(const UpscalerDesc& desc) {
     @autoreleasepool {
+        if (auto ok = state_->alive("create upscaler"); !ok) return std::unexpected(std::move(ok.error()));  // MetalFX may use the GPU for it
         if (auto ok = state_->need(Capability::temporal_upscaler, "an upscaler"); !ok) return state_->failure("create upscaler", std::move(ok.error()));
         const auto plain = [](Format f) { return f != Format::undefined && f < Format::count && !is_depth(f) && !is_block(f) && !is_integer(f); };
         if (!plain(desc.color) || !plain(desc.output) || !plain(desc.motion) || !(is_depth(desc.depth) || desc.depth == Format::r32_float))

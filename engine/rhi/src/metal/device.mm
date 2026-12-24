@@ -116,14 +116,73 @@ Result<void> DeviceState::init(const DeviceDesc& d) {
     return {};
 }
 
-void DeviceState::wait_reported() {
+namespace {
+constexpr double kSecondLook = 0.05;  // of the stall limit, before the device counts as lost
+std::mutex all_mutex;
+std::vector<std::weak_ptr<DeviceState>> all;
+}  // namespace
+
+void Feedback::lose(std::string reason) {
+    if (!lost) lost = std::move(reason);
+    changed.notify_all();
+}
+
+void Feedback::report(std::size_t queue, std::uint64_t value, double start, double end, std::string error) {
+    const std::lock_guard guard(mutex);
+    progress = CACurrentMediaTime();
+    if (!error.empty()) lose(std::move(error));
+    if (value <= reported[queue]) return;
+    spans[queue][value] = {start, end};
+    ends[queue][value] = end;
+    while (ends[queue].size() > 64) ends[queue].erase(ends[queue].begin());
+    early[queue].insert(value);
+    while (early[queue].erase(reported[queue] + 1) != 0) ++reported[queue];
+    changed.notify_all();
+}
+
+// By a clock that stands still while the computer sleeps, as the GPU does.
+bool Feedback::wait(std::unique_lock<std::mutex>& lock, double seconds, const std::function<bool()>& done) {
+    const double deadline = CACurrentMediaTime() + seconds;
+    for (;;) {
+        if (done()) return true;
+        const double left = std::min(deadline, progress + stall_limit) - CACurrentMediaTime();
+        if (lost || left <= 0) return false;
+        changed.wait_for(lock, std::chrono::duration<double>(left));
+    }
+}
+
+bool DeviceState::wait_reported() {
     std::array<std::uint64_t, 2> values;
     {
         const std::lock_guard lock(submit_mutex);
         values = {queues[0].submitted, queues[1].submitted};
     }
+    const auto done = [&] { return feedback->reported[0] >= values[0] && feedback->reported[1] >= values[1]; };
     std::unique_lock lock(feedback->mutex);
-    feedback->changed.wait_for(lock, std::chrono::seconds(10), [&] { return feedback->reported[0] >= values[0] && feedback->reported[1] >= values[1]; });
+    if (feedback->wait(lock, feedback->stall_limit, done)) return true;
+    feedback->lose(std::format("the GPU did not finish within {} s", feedback->stall_limit));
+    // Metal reports what a failed GPU leaves undone within milliseconds.
+    return feedback->changed.wait_for(lock, std::chrono::seconds(1), done);
+}
+
+std::vector<std::shared_ptr<DeviceState>> devices(std::string_view label) {
+    std::vector<std::shared_ptr<DeviceState>> out;
+    const std::lock_guard lock(all_mutex);
+    for (const auto& one : all)
+        if (auto device = one.lock(); device && device->desc.label == label) out.push_back(std::move(device));
+    return out;
+}
+
+Result<void> DeviceState::alive(std::string_view operation) {
+    std::string reason;
+    {
+        const std::lock_guard guard(feedback->mutex);
+        if (!feedback->lost) return {};
+        reason = *feedback->lost;
+    }
+    Error error{.code = ErrorCode::device_lost, .message = "the GPU device is lost: " + reason, .hint = "only a new device helps"};
+    if (told_lost.exchange(true)) return fail(std::move(error));
+    return failure(operation, std::move(error));
 }
 
 DeviceState::~DeviceState() {
@@ -338,7 +397,8 @@ Device& Device::operator=(Device&& other) noexcept {
 // A command list that is still open keeps the state alive, but the GPU's work and the use of the logger end here.
 Device::~Device() {
     if (!state_) return;
-    state_->wait_reported();
+    // What the GPU may still use can never be freed: without its command allocators, Metal ends the process.
+    if (!state_->wait_reported()) (void)new std::shared_ptr<DeviceState>(state_);
     state_->collect();
     state_->desc.logger = nullptr;
 }
@@ -347,6 +407,11 @@ Result<Device> Device::create(const DeviceDesc& desc) {
     @autoreleasepool {
         auto state = std::make_shared<DeviceState>();
         if (auto ok = state->init(desc); !ok) return std::unexpected(std::move(ok.error()));
+        {
+            const std::lock_guard lock(detail::all_mutex);
+            std::erase_if(detail::all, [](const auto& one) { return one.expired(); });
+            detail::all.push_back(state);
+        }
         return Device(std::move(state));
     }
 }
@@ -378,6 +443,7 @@ MemoryReport Device::memory() {
 
 Result<CommandList> Device::begin_commands(QueueType queue, std::string_view label) {
     @autoreleasepool {
+        if (auto ok = state_->alive("begin commands"); !ok) return std::unexpected(std::move(ok.error()));
         if (queue == QueueType::compute)
             if (auto ok = state_->need(Capability::compute_queue, "a compute command list"); !ok)
                 return state_->failure("begin commands", std::move(ok.error()));
@@ -395,6 +461,7 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
         detail::CommandState& commands = *list.state_;
         if (commands.device != state_)
             return state_->failure("submit", Error{.code = ErrorCode::invalid_value, .message = "the command list belongs to another device"});
+        if (auto ok = state_->alive("submit"); !ok) return std::unexpected(std::move(ok.error()));
         commands.finish();
         if (!commands.errors.empty()) return state_->failure("submit", std::move(commands.errors));
 
@@ -448,22 +515,21 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
         detail::Queue& queue = state_->queues[static_cast<std::size_t>(commands.queue)];
         for (const Submission& wait : waits)
             if (wait.value > 0) [queue.metal waitForEvent:state_->queues[static_cast<std::size_t>(wait.queue)].event value:wait.value];
+        {
+            const std::lock_guard guard(state_->feedback->mutex);
+            if (state_->feedback->reported[0] >= state_->queues[0].submitted && state_->feedback->reported[1] >= state_->queues[1].submitted) state_->feedback->progress = CACurrentMediaTime();
+        }
         const std::uint64_t value = ++queue.submitted;
         MTL4CommitOptions* options = [MTL4CommitOptions new];
         const std::shared_ptr<detail::Feedback> feedback = state_->feedback;
-        const int queue_index = static_cast<int>(commands.queue);
+        const auto queue_index = static_cast<std::size_t>(commands.queue);
         [options addFeedbackHandler:^(id<MTL4CommitFeedback> result) {
-          const std::lock_guard guard(feedback->mutex);
-          feedback->spans[static_cast<std::size_t>(queue_index)][value] = {result.GPUStartTime, result.GPUEndTime};
-          auto& ends = feedback->ends[static_cast<std::size_t>(queue_index)];
-          ends[value] = result.GPUEndTime;
-          while (ends.size() > 64) ends.erase(ends.begin());
-          if (result.error != nil) feedback->errors[{queue_index, value}] = result.error.localizedDescription.UTF8String;
-          auto& reported = feedback->reported[static_cast<std::size_t>(queue_index)];
-          auto& early = feedback->early[static_cast<std::size_t>(queue_index)];
-          early.insert(value);
-          while (early.erase(reported + 1) != 0) ++reported;
-          feedback->changed.notify_all();
+          std::string error;
+          if (result.error != nil) {
+              const char* const text = result.error.localizedDescription.UTF8String;
+              error = std::format("{} ({} {})", text != nullptr ? text : "no description", result.error.domain.UTF8String, result.error.code);
+          }
+          feedback->report(queue_index, value, result.GPUStartTime, result.GPUEndTime, std::move(error));
         }];
         const id<MTL4CommandBuffer> buffer = commands.recorder->buffer;
         [queue.metal commit:&buffer count:1 options:options];
@@ -498,9 +564,15 @@ void Device::wait_for_native(QueueType queue, void* event, std::uint64_t value) 
 
 bool Device::finished(Submission submission) const {
     const std::lock_guard lock(state_->feedback->mutex);
-    return state_->feedback->reported[static_cast<std::size_t>(submission.queue)] >= submission.value;
+    return state_->feedback->lost || state_->feedback->reported[static_cast<std::size_t>(submission.queue)] >= submission.value;
 }
 
+std::optional<std::string> Device::lost() const {
+    const std::lock_guard lock(state_->feedback->mutex);
+    return state_->feedback->lost;
+}
+
+// Only Metal's report counts, as the queue's event is not signalled after an error, and otherwise before Metal is through.
 Result<void> Device::wait(Submission submission, std::chrono::milliseconds timeout) {
     @autoreleasepool {
         const auto index = static_cast<std::size_t>(submission.queue);
@@ -509,28 +581,27 @@ Result<void> Device::wait(Submission submission, std::chrono::milliseconds timeo
             if (submission.value > state_->queues[index].submitted)
                 return state_->failure("wait", Error{.code = ErrorCode::invalid_value, .message = "waits for a value that was never submitted"});
         }
-        if (submission.value == 0) return {};
-        const auto expired = [&] {
-            return state_->failure("wait", Error{.code = ErrorCode::timeout,
-                                                 .message = std::format("the GPU did not finish within {} ms", timeout.count()),
-                                                 .retryable = true});
-        };
-        const auto deadline = std::chrono::steady_clock::now() + timeout;
-        if (![state_->queues[index].event waitUntilSignaledValue:submission.value
-                                                       timeoutMS:static_cast<std::uint64_t>(timeout.count())])
-            return expired();
-        std::string message;
+        bool done = false;
         {
             detail::Feedback& feedback = *state_->feedback;
             std::unique_lock lock(feedback.mutex);
-            if (!feedback.changed.wait_until(lock, std::max(deadline, std::chrono::steady_clock::now() + std::chrono::seconds(1)),
-                                             [&] { return feedback.reported[index] >= submission.value; }))
-                return expired();
-            const auto it = feedback.errors.find({static_cast<int>(submission.queue), submission.value});
-            if (it != feedback.errors.end()) message = it->second;
+            const auto over = [&] { return feedback.reported[index] >= submission.value; };
+            // Slow is not lost: while other programs keep the GPU busy, some of our work still comes to an end.
+            const auto stalled = [&] { return !feedback.lost && CACurrentMediaTime() - feedback.progress >= feedback.stall_limit; };
+            done = feedback.wait(lock, std::chrono::duration<double>(timeout).count(), over);
+            // If this process was paused, the reports of what the GPU did meanwhile come only now, after this thread went on.
+            if (!done && stalled()) {
+                feedback.changed.wait_for(lock, std::chrono::duration<double>(feedback.stall_limit * detail::kSecondLook), [&] { return over() || feedback.lost; });
+                done = over();
+            }
+            if (!done && stalled()) feedback.lose(std::format("the GPU finished nothing for {:.1f} s", CACurrentMediaTime() - feedback.progress));
         }
+        if (auto ok = state_->alive("wait"); !ok) return ok;
+        if (!done)
+            return state_->failure("wait", Error{.code = ErrorCode::timeout,
+                                                 .message = std::format("the GPU did not finish within {} ms", timeout.count()),
+                                                 .retryable = true});
         state_->collect();
-        if (!message.empty()) return state_->failure("wait", Error{.message = "GPU error: " + message});
         return {};
     }
 }

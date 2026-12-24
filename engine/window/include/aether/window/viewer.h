@@ -40,7 +40,9 @@ public:
     static Result<std::unique_ptr<Viewer>> create(const ViewerDesc& desc, std::shared_ptr<render::LiveScene> scene, Logger& log);
     ~Viewer() override;
 
-    Result<void> run();  // until the window is closed or stop() is called
+    // Until the window is closed or stop() is called. If the GPU fails, the window goes on with a new device, once: this fails
+    // if that one does not last ten seconds, or if there is none.
+    Result<void> run();
     void stop();         // from any thread
 
     Status status() const override;

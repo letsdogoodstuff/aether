@@ -54,6 +54,9 @@ target_link_libraries(nexus_bench PRIVATE aether_nexus aether_protocol aether_wa
 if(TARGET aether_render)
   nexus_test(nexus_ticks_tests nexus/ticks_test.cpp)
   target_link_libraries(nexus_ticks_tests PRIVATE aether_render)
+  nexus_test(nexus_lost_tests nexus/lost_test.cpp)
+  target_link_libraries(nexus_lost_tests PRIVATE aether_rhi_testing)
+  set_tests_properties(nexus_lost_tests PROPERTIES TIMEOUT 120 LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
 endif()
 
 nexus_test(nexus_animation_tests nexus/animation_test.cpp animation/figure_gltf.cpp)

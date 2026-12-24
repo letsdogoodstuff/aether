@@ -221,11 +221,20 @@ struct PassRecord {
 
 // Outcome of submissions, filled from Metal's callback thread, which may run after the event was signalled.
 struct Feedback {
+    // Metal is through with a submission; `error` is empty if all went well.
+    void report(std::size_t queue, std::uint64_t value, double start, double end, std::string error);
+    void lose(std::string reason);  // needs the mutex; only the first reason counts
+    // Until `done`, or the device is lost, or so many seconds have passed, or the GPU has stood still for stall_limit. Returns
+    // whether it is done.
+    bool wait(std::unique_lock<std::mutex>& lock, double seconds, const std::function<bool()>& done);
+
     std::mutex mutex;
     std::condition_variable changed;
     std::array<std::uint64_t, 2> reported{};          // per queue: these and all before them are over
     std::array<std::set<std::uint64_t>, 2> early{};  // reported out of turn
-    std::map<std::pair<int, std::uint64_t>, std::string> errors;
+    std::optional<std::string> lost;                  // why
+    double stall_limit = 10;  // seconds in which nothing of what was submitted is finished, after which the device counts as lost
+    double progress = 0;  // when the last report came, or work was given to an idle GPU, in seconds of CACurrentMediaTime
     struct Span { double start = 0, end = 0; };  // seconds on the clock of the timestamps
     std::array<std::map<std::uint64_t, Span>, 2> spans;  // of submissions whose timings were not read out yet
     std::array<std::map<std::uint64_t, double>, 2> ends;  // of the last few, for present timings, which come later
@@ -247,6 +256,7 @@ public:
     template <class T>
     std::unexpected<Errors> failure(std::string_view operation, T error);  // logs
     void log(const Errors& errors, std::string_view operation);
+    Result<void> alive(std::string_view operation);  // fails if the device is lost, and logs that once
 
     // Runs `free` work once every command list begun so far is finished.
     void retire(std::shared_ptr<void> object, std::uint64_t bytes = 0, std::function<void()> then = {});
@@ -254,7 +264,9 @@ public:
     void drop_serial(std::uint64_t serial);
     std::unique_ptr<Recorder> take_recorder();
     void return_recorder(std::unique_ptr<Recorder> recorder, std::uint64_t serial);  // needs lifetime_mutex
-    void wait_reported();  // until Metal is through with everything submitted, or ten seconds have passed
+    // Until Metal is through with everything submitted. If it is not after stall_limit, the device is lost; false if it is not
+    // a second after that either.
+    bool wait_reported();
     std::uint32_t take_chunk();                                     // kNoChunk if all are in use
     void return_chunks(const std::vector<std::uint32_t>& chunks);  // needs lifetime_mutex
     void collect();  // recycles finished submissions and releases retired objects; takes submit_mutex
@@ -283,6 +295,7 @@ public:
     std::mutex submit_mutex;
     std::array<Queue, 2> queues;
     std::shared_ptr<Feedback> feedback = std::make_shared<Feedback>();
+    std::atomic<bool> told_lost = false;
 
     struct Pending {
         Submission submission;
@@ -327,6 +340,8 @@ public:
     HandleTable<SwapchainHandle, Swapchain> swapchains;
     std::set<const void*> layers;  // that have a swapchain; under submit_mutex
 };
+
+std::vector<std::shared_ptr<DeviceState>> devices(std::string_view label);  // that exist now, for testing.mm
 
 template <class T>
 std::unexpected<Errors> DeviceState::failure(std::string_view operation, T error) {

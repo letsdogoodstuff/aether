@@ -14,7 +14,7 @@ namespace aether {
 // The codes of docs/architecture/command-api.md.
 enum class ErrorCode : std::uint8_t {
     unknown_command, invalid_value, not_found, ambiguous, conflict, permission_denied,
-    limit_exceeded, capability_missing, compile_failed, cancelled, timeout, internal,
+    limit_exceeded, capability_missing, compile_failed, cancelled, timeout, device_lost, internal,
 };
 
 std::string_view to_string(ErrorCode code);

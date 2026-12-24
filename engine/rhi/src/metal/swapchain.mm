@@ -220,6 +220,7 @@ Result<TextureHandle> Device::acquire(SwapchainHandle handle) {
     @autoreleasepool {
         const auto swapchain = state_->swapchains.get(handle);
         if (!swapchain) return state_->failure("acquire", stale(handle, "swapchain"));
+        if (auto ok = state_->alive("acquire"); !ok) return std::unexpected(std::move(ok.error()));
         if (swapchain->image) {
             if (used(*state_, *swapchain)) return state_->failure("acquire", Error{.code = ErrorCode::conflict, .message = "the last image was not presented"});
             return swapchain->image;
@@ -244,6 +245,7 @@ Result<std::uint64_t> Device::present(SwapchainHandle handle) {
     @autoreleasepool {
         const auto swapchain = state_->swapchains.get(handle);
         if (!swapchain) return state_->failure("present", stale(handle, "swapchain"));
+        if (auto ok = state_->alive("present"); !ok) return std::unexpected(std::move(ok.error()));
         const auto texture = state_->textures.get(swapchain->image);
         if (!texture) return state_->failure("present", Error{.code = ErrorCode::conflict, .message = "no image was acquired"});
         {

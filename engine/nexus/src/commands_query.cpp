@@ -56,6 +56,9 @@ Result<Reply> status(Call& call) {
     sim.set("state", state_name(e.sim.state)).set("tick", e.sim.tick).set("tick_hz", e.options.tick_hz);
     sim.set("systems", e.systems.size());
     out.set("simulation", std::move(sim));
+#ifdef AETHER_RENDER
+    if (Json gpu = e.gpu_status(); !gpu.is_null()) out.set("gpu_failures", std::move(gpu));
+#endif
     out.set("session", call.session.session);
     Json scopes = Json::make_array();
     for (const std::string& s : call.session.scopes) scopes.push(s);

@@ -169,6 +169,13 @@ struct LiveResult {
     std::vector<double> gpu_ms;         // of frames that finished since the last call. Includes waiting where frames overlap
 };
 
+// What became of a part of the engine that draws and makes itself a new device when the GPU fails.
+struct DeviceLosses {
+    std::uint32_t count = 0;
+    std::string last;       // why
+    bool replaced = false;  // the last one, so it draws again
+};
+
 struct RendererDesc {
     std::filesystem::path shaders;  // directory with the compiled packages
     bool metalfx = true;            // where the system has it
