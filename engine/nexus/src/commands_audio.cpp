@@ -84,6 +84,7 @@ std::uint32_t frames_of(std::uint64_t tick, double dt) {
 class AudioSystem final : public SimSystem {
 public:
     explicit AudioSystem(Engine::Impl& engine) : engine_(engine) {}
+    bool sounding() const { return sounds_ && !sounds_->voices().empty(); }
     std::string_view name() const override { return "audio"; }
 
     void reset() override {
@@ -464,6 +465,8 @@ Result<Reply> capture_audio(Call& call) {
 }
 
 }  // namespace
+
+bool sounding(Engine::Impl& engine) { return engine.audio->sounding(); }
 
 void add_audio(Engine::Impl& engine) {
     auto system = std::make_unique<AudioSystem>(engine);

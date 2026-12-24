@@ -26,7 +26,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "entity.reparent", "entity.duplicate", "sim.raycast", "sim.contacts", "sim.impulse", "sim.move",
                                       "sim.motion", "sim.velocity", "sim.place", "sim.animation",
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
-                                      "animator.play"};
+                                      "animator.play", "game.save"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;
@@ -258,6 +258,82 @@ public:
     }
 
     script::Toolchain& toolchain() { return toolchain_; }
+
+    // For a saved game: the runtime's part and what this system keeps beside it. Null before the first tick with a script.
+    Result<Json> save() {
+        if (!runtime_) return Json();
+        auto runtime = runtime_->save();
+        if (!runtime) return fail(std::move(runtime.error()));
+        const auto ids = [](const std::vector<EntityId>& all) {
+            Json out = Json::make_array();
+            for (const EntityId id : all) out.push(id.value);
+            return out;
+        };
+        Json inside = Json::make_array(), waiting = Json::make_array();
+        for (const auto& [id, others] : inside_) inside.push(Json(Json::Array{id.value, ids(others)}));
+        for (const auto& [id, contacts] : waiting_) {
+            Json list = Json::make_array();
+            for (const script::Contact& c : contacts) list.push(Json(Json::Array{c.other.value, c.entered}));
+            if (!contacts.empty()) waiting.push(Json(Json::Array{id.value, std::move(list)}));
+        }
+        return Json(Json::Object{{"runtime", std::move(*runtime)}, {"inside", std::move(inside)}, {"waiting", std::move(waiting)}, {"next", next_.value}});
+    }
+
+    // Into a system that has been reset, with the running world in place.
+    Result<void> load(SimContext& context, const Json& saved) {
+        if (saved.is_null()) return {};
+        const auto unfit = [](const std::string& why) { return fail(ErrorCode::invalid_value, "the saved scripts do not fit: " + why, "scripts"); };
+        const Json *runtime = saved.find("runtime"), *inside = saved.find("inside"), *waiting = saved.find("waiting"), *next = saved.find("next");
+        if (!runtime || !inside || !inside->as_array() || !waiting || !waiting->as_array() || !next || !next->as_uint()) return unfit("not as written");
+        const World& world = context.world();
+        std::vector<std::string> wanted;
+        if (const Json* files = runtime->find("files"); files && files->as_array())
+            for (const Json& one : *files->as_array())
+                if (const Json* file = one.find("file"); file && file->as_string()) wanted.push_back(*file->as_string());
+        const std::vector<EntityId> ids = world.query(std::array{scene::ComponentType::script});
+        for (const EntityId id : ids)
+            if (const std::string& file = world.get<scene::Script>(id)->file; !file.empty()) wanted.push_back(file);
+        runtime_ = std::make_unique<script::Runtime>(static_cast<script::Host&>(*this));
+        context_ = &context;
+        runtime_->begin_tick(static_cast<double>(context.tick()) * context.dt());
+        for (const std::string& path : wanted) {
+            // Only what the running world names, or has a file in the project.
+            std::error_code error;
+            const auto resolved = platform::resolve_within(engine_.options.project, path);
+            if (files_.contains(path) || !resolved || !fs::is_regular_file(*resolved, error)) continue;
+            File& file = files_[path];
+            file.watched = {stamp(path)};
+            file.submitted = fs::file_time_type::clock::now();
+            file.pending = submit(path);
+            load(path, file, file.pending.get());
+        }
+        for (const EntityId id : ids) {
+            const scene::Script component = *world.get<scene::Script>(id);
+            if (!component.file.empty() && runtime_->loaded(component.file)) runtime_->attach(id, component.file, component.params);
+        }
+        auto restored = runtime_->restore(*runtime);
+        context_ = nullptr;
+        report();
+        if (!restored) return restored;
+        for (const Json& one : *inside->as_array()) {
+            const Json::Array* a = one.as_array();
+            if (!a || a->size() != 2 || !(*a)[0].as_uint() || !(*a)[1].as_array()) return unfit("who is inside");
+            std::vector<EntityId>& others = inside_[EntityId{*(*a)[0].as_uint()}];
+            for (const Json& other : *(*a)[1].as_array()) others.push_back(EntityId{other.as_uint().value_or(0)});
+        }
+        for (const Json& one : *waiting->as_array()) {
+            const Json::Array* a = one.as_array();
+            if (!a || a->size() != 2 || !(*a)[0].as_uint() || !(*a)[1].as_array()) return unfit("what waits");
+            std::vector<script::Contact>& contacts = waiting_[EntityId{*(*a)[0].as_uint()}];
+            for (const Json& c : *(*a)[1].as_array()) {
+                const Json::Array* pair = c.as_array();
+                if (!pair || pair->size() != 2 || !(*pair)[0].as_uint() || !(*pair)[1].as_bool()) return unfit("a contact");
+                contacts.push_back({EntityId{*(*pair)[0].as_uint()}, *(*pair)[1].as_bool()});
+            }
+        }
+        next_ = EntityId{*next->as_uint()};
+        return {};
+    }
 
     // Asks for the files of a world that has not begun; true once each has an answer.
     bool ready(const World& world) {
@@ -597,9 +673,13 @@ Result<Reply> script_check(Call& call) {
     reply.later = [gathered, names, system = engine.scripts, project = engine.options.project, declarations = types(engine)](std::function<void(Result<Reply>)> done) {
         const auto finish = [gathered, names, done = std::move(done)] {
             Json errors = Json::make_array();
+            Json warnings = Json::make_array();
             Json files = Json::make_array();
+            std::set<std::string> warned;  // an import that several files share is told of once
             for (const auto& [file, compiled] : gathered->done) {
                 files.push(file);
+                for (const Diagnostic& d : compiled.warnings)
+                    if (warned.insert(std::format("{}:{}:{}", d.file, d.line, d.column)).second) warnings.push(describe(d));
                 for (const Diagnostic& d : compiled.errors) errors.push(describe(d));
                 if (!compiled.errors.empty()) continue;
                 for (const Use& use : gathered->uses[file]) {
@@ -617,6 +697,7 @@ Result<Reply> script_check(Call& call) {
             }
             Reply answer;
             answer.result.set("ok", errors.as_array()->empty()).set("files", std::move(files)).set("errors", std::move(errors));
+            answer.result.set("warnings", std::move(warnings));
             done(std::move(answer));
         };
         const std::size_t count = gathered->uses.size();
@@ -639,6 +720,15 @@ Result<Reply> script_check(Call& call) {
 
 }  // namespace
 
+Result<Json> save_scripts(Engine::Impl& engine) { return engine.scripts->save(); }
+
+Result<void> load_scripts(Engine::Impl& engine, const Json& saved) {
+    Result<void> out;
+    engine.scripts->reset();
+    engine.between_ticks([&](SimContext& context) { out = engine.scripts->load(context, saved); });
+    return out;
+}
+
 bool scripts_ready(Engine::Impl& engine) { return !engine.scripts || !engine.sim.world || engine.scripts->ready(*engine.sim.world); }
 
 void add_scripts(Engine::Impl& engine) {
@@ -655,7 +745,8 @@ void register_script_commands(Registry& registry) {
                   .kind = CommandKind::query,
                   .args = object({{"file", string("Path within the project", 1024)}}),
                   .result = object({{"ok", boolean("")}, {"files", array(string(""), "")},
-                                    {"errors", array(map(""), "file, line, column, message; code, expected and found where TypeScript says; entity for params")}}),
+                                    {"errors", array(map(""), "file, line, column, message; code, expected and found where TypeScript says; entity for params")},
+                                    {"warnings", array(map(""), "file, line, column, message: what runs but will surprise")}}),
                   .handler = &script_check});
     registry.add({.name = "script.types",
                   .doc = "aether.d.ts: the TypeScript declarations of everything a script has.",

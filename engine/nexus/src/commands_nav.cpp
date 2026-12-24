@@ -124,6 +124,7 @@ public:
         follows_.erase(id);
     }
 
+    bool busy() const { return !walkers_->empty(); }
     std::vector<script::NavEvent> take(EntityId id) {
         const auto it = events_.find(id);
         if (it == events_.end()) return {};
@@ -410,6 +411,7 @@ void add_nav(Engine::Impl& engine) {
     engine.systems.push_back(std::move(system));
 }
 void nav_release(Engine::Impl& engine, EntityId id) { engine.nav->release(id); }
+bool navigation_busy(Engine::Impl& engine) { return engine.nav->busy(); }
 std::vector<script::NavEvent> take_nav_events(Engine::Impl& engine, EntityId id) { return engine.nav->take(id); }
 
 void register_nav_commands(Registry& registry) {

@@ -45,6 +45,19 @@ const Figure* Player::find(EntityId animator) const {
     return it != figures_.end() && it->entity == animator ? &*it : nullptr;
 }
 
+std::vector<Player::Kept> Player::kept() const {
+    std::vector<Kept> out;
+    out.reserve(states_.size());
+    for (const auto& [id, state] : states_) out.push_back({id, state.seen, state.layers});
+    std::ranges::sort(out, {}, &Kept::entity);
+    return out;
+}
+
+void Player::restore(std::vector<Kept> kept) {
+    forget();
+    for (Kept& k : kept) states_[k.entity] = {std::move(k.seen), std::move(k.layers)};
+}
+
 void Player::forget() {
     states_.clear();
     caches_.clear();

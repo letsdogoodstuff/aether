@@ -66,6 +66,15 @@ public:
     };
     std::span<const Problem> problems() const { return problems_; }
 
+    // What an Animator is in, for a saved game.
+    struct Kept {
+        EntityId entity{};
+        scene::Animator seen;  // the component as last taken in
+        std::vector<Playing> layers;
+    };
+    std::vector<Kept> kept() const;  // ascending by entity
+    void restore(std::vector<Kept> kept);  // forgets the rest
+
     // Oldest first.
     std::vector<Playing> playing(const scene::World& world, EntityId animator) const;
     Library& library() { return library_; }

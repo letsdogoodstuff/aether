@@ -159,10 +159,96 @@ constexpr std::string_view kPrelude = R"js(
     return fresh === null || fresh === undefined || old === null || kind(fresh) === kind(old) ? old : fresh;
   };
   const kind = v => typeof v === "object" ? Object.prototype.toString.call(v) : typeof v;
+  // A saved game's state: a graph of nodes, so that what was one object is one again.
+  const typed = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array };
+  const protoOf = Object.getPrototypeOf, define = (o, k, value) => Object.defineProperty(o, k, { value, writable: true, enumerable: true, configurable: true });
+  const pack = state => {
+    const nodes = [], known = new Map(), buffers = new Set();
+    const bad = (at, what) => { throw new Error(at + ": " + what + " cannot be saved") };
+    const value = (v, at, depth) => {
+      if (v === null || typeof v === "boolean" || typeof v === "string") return v;
+      if (typeof v === "number") return Object.is(v, -0) ? ["n", "-0"] : Number.isFinite(v) ? v : ["n", String(v)];
+      if (v === undefined) return ["u"];
+      if (typeof v === "bigint") return ["b", String(v)];
+      if (typeof v !== "object") bad(at, "a " + typeof v);
+      if (v instanceof Entity) return ["e", v.__n];
+      let index = known.get(v);
+      if (index !== undefined) return ["o", index];
+      if (depth > 100) bad(at, "something nested this deeply");
+      known.set(v, index = nodes.length);
+      const node = [];
+      nodes.push(node);
+      const proto = protoOf(v), next = (x, key) => value(x, at + "." + String(key), depth + 1);
+      const own = skip => {
+        const out = [];
+        for (const k of Reflect.ownKeys(v)) {
+          if (k === skip) continue;
+          const d = Reflect.getOwnPropertyDescriptor(v, k);
+          if (typeof k === "symbol" || !("value" in d) || !d.enumerable) bad(at + "." + String(k), "a symbol, getter or hidden property");
+          out.push([k, next(d.value, k)]);
+        }
+        return out;
+      };
+      if (proto === Object.prototype || proto === null) node.push("O", proto === null, own());
+      else if (proto === Array.prototype) node.push("A", v.length, own("length"));
+      else if (proto === Set.prototype) { node.push("S", [...v].map((x, i) => next(x, i))) }
+      else if (proto === Map.prototype) node.push("M", [...v].map(([k, x], i) => [next(k, i), next(x, i)]));
+      else if (v instanceof RealDate && proto === RealDate.prototype) node.push("D", value(+v, at, depth));
+      else {
+        const name = Object.keys(typed).find(n => typed[n].prototype === proto);
+        if (name === undefined) bad(at, "an object of a class of its own (" + Object.prototype.toString.call(v).slice(8, -1) + ")");
+        if (buffers.has(v.buffer) || v.byteOffset !== 0 || v.byteLength !== v.buffer.byteLength) bad(at, "a view on a shared or larger buffer");
+        buffers.add(v.buffer);
+        node.push("T", name, Array.from(v, (x, i) => next(x, i)));
+      }
+      node.push(Object.isFrozen(v));
+      return ["o", index];
+    };
+    const root = value(state, "this.state", 0);
+    return JSON.stringify([root, nodes]);
+  };
+  const unpack = text => {
+    const [root, nodes] = JSON.parse(text);
+    const made = nodes.map(([kind, a]) => kind === "O" ? (a ? Object.create(null) : {}) : kind === "A" ? new Array(a) : kind === "S" ? new Set()
+      : kind === "M" ? new Map() : kind === "D" ? null : kind === "T" ? null : (() => { throw new Error("not a saved state") })());
+    const value = v => {
+      if (v === null || typeof v !== "object") return v;
+      const [tag, x] = v;
+      if (tag === "o") { if (made[x] === null || made[x] === undefined) throw new Error("not a saved state"); return made[x] }
+      if (tag === "n") return Number(x);
+      if (tag === "u") return undefined;
+      if (tag === "b") return BigInt(x);
+      if (tag === "e") return entity(x);
+      throw new Error("not a saved state");
+    };
+    // Those made from numbers first: others refer to them.
+    nodes.forEach((node, i) => {
+      if (node[0] === "D") made[i] = new SimDate(value(node[1]));
+      if (node[0] === "T") { if (!Object.hasOwn(typed, node[1])) throw new Error("not a saved state"); made[i] = typed[node[1]].from(node[2], value) }
+    });
+    nodes.forEach((node, i) => {
+      const o = made[i];
+      if (node[0] === "O" || node[0] === "A") for (const [k, x] of node[2]) define(o, k, value(x));
+      else if (node[0] === "S") for (const x of node[1]) o.add(value(x));
+      else if (node[0] === "M") for (const [k, x] of node[1]) o.set(value(k), value(x));
+      if (node[node.length - 1] === true && node[0] !== "T") Object.freeze(o);
+    });
+    return value(root);
+  };
   soft.forEach(lock);
   lock(globalThis);
   return {
     entity,
+    seed(value) { if (value !== undefined) seed = value | 0; return seed },
+    save(self) {
+      for (const k of Reflect.ownKeys(self))
+        if (k !== "entity" && k !== "input" && k !== "params" && k !== "state") throw new Error("this." + String(k) + ": only this.state is saved");
+      return pack(self.state);
+    },
+    load(self, text, same) {
+      const state = unpack(text);
+      self.state = same ? state : keep(self.state, state);
+    },
     // The declared parameters in the terms of param_problem().
     declared(definition) {
       const out = {};
@@ -400,6 +486,7 @@ struct Unit {
     Value prelude, api, definition;  // definition: empty until a version has loaded
     Json declared;
     std::uint32_t seed = 0;
+    std::uint64_t code = 0;  // of the modules that run, for saved games
 
     Unit() = default;
     Unit(const Unit&) = delete;
@@ -859,6 +946,10 @@ std::optional<Problem> Runtime::load(const std::string& file, const std::vector<
     }
     unit.definition = std::move(definition);
     unit.declared = std::move(*json);
+    unit.code = 14695981039346656037ull;
+    for (const Module& m : modules)
+        for (const std::string_view part : {std::string_view(m.path), std::string_view(m.code)})
+            for (const char byte : part) unit.code = (unit.code ^ static_cast<unsigned char>(byte)) * 1099511628211ull;
     for (auto& [id, i] : s.instances)
         if (i.file == file) s.make(id, i);
     if (s.full && !anew) return load(file, modules, true);
@@ -975,5 +1066,81 @@ std::string Runtime::stopped(EntityId entity) const {
 }
 
 std::vector<Problem> Runtime::take_problems() { return std::exchange(impl_->problems, {}); }
+
+Result<Json> Runtime::save() {
+    Impl& s = *impl_;
+    Json instances = Json::make_array(), files = Json::make_array();
+    for (const auto& [name, unit] : s.units) {
+        s.current = unit.get();
+        s.arm(s.limits.call_steps);
+        const Value seed = s.invoke(unit->api, "seed", {});
+        std::int32_t at = 0;
+        if (seed.failed() || JS_ToInt32(unit->context, &at, seed) != 0) return fail(ErrorCode::internal, name + ": cannot read its random numbers");
+        files.push(Json(Json::Object{{"file", name}, {"random", std::int64_t{at}}, {"code", unit->code}}));
+    }
+    for (auto& [id, i] : s.instances) {
+        Json inside = Json::make_array();
+        for (const std::uint64_t other : i.inside) inside.push(other);
+        Json one(Json::Object{{"entity", id.value}, {"file", i.file}, {"started", i.started}, {"inside", std::move(inside)}, {"stopped", i.stopped}});
+        const auto unit = s.units.find(i.file);
+        if (unit != s.units.end() && i.self.context && i.stopped.empty()) {
+            s.current = unit->second.get();
+            s.arm(s.limits.start_steps);
+            const Value text = s.invoke(unit->second->api, "save", {i.self});
+            if (text.failed() || !s.finish_jobs())
+                return fail(ErrorCode::invalid_value, to_string(id) + " " + s.exception(i.file, s.limits.start_steps).message, "scripts");
+            one.set("state", text_of(unit->second->context, text));
+        }
+        instances.push(std::move(one));
+    }
+    s.deadline = Clock::time_point::max();
+    return Json(Json::Object{{"files", std::move(files)}, {"instances", std::move(instances)}});
+}
+
+Result<void> Runtime::restore(const Json& saved) {
+    Impl& s = *impl_;
+    const auto unfit = [](const std::string& why) { return fail(ErrorCode::invalid_value, "the saved scripts do not fit: " + why, "scripts"); };
+    const Json* files = saved.find("files");
+    const Json* instances = saved.find("instances");
+    if (!files || !files->as_array() || !instances || !instances->as_array()) return unfit("not as written");
+    std::map<std::string, bool> same;  // the file's code is the code that saved
+    for (const Json& one : *files->as_array()) {
+        const Json *file = one.find("file"), *random = one.find("random"), *code = one.find("code");
+        if (!file || !file->as_string() || !random || !random->as_number() || !code || !code->as_uint()) return unfit("not as written");
+        const auto unit = s.units.find(*file->as_string());
+        if (unit == s.units.end()) continue;  // no entity runs it any more
+        same[unit->first] = unit->second->code == *code->as_uint();
+        const double at = std::clamp(*random->as_number(), -2147483648.0, 2147483647.0);
+        s.current = unit->second.get();
+        s.arm(s.limits.call_steps);
+        const Value value(unit->second->context, JS_NewInt32(unit->second->context, static_cast<std::int32_t>(at)));
+        if (s.invoke(unit->second->api, "seed", {value}).failed()) return unfit("random numbers");
+    }
+    for (const Json& one : *instances->as_array()) {
+        const Json *entity = one.find("entity"), *file = one.find("file"), *started = one.find("started"), *inside = one.find("inside"),
+                   *stopped = one.find("stopped"), *state = one.find("state");
+        if (!entity || !entity->as_uint() || !file || !file->as_string() || !started || !started->as_bool() || !inside || !inside->as_array() ||
+            !stopped || !stopped->as_string() || (state && !state->as_string()))
+            return unfit("not as written");
+        const auto it = s.instances.find(EntityId{*entity->as_uint()});
+        if (it == s.instances.end() || it->second.file != *file->as_string()) continue;  // skipped, or the scene has another script there
+        Instance& i = it->second;
+        i.started = *started->as_bool();
+        i.inside.clear();
+        for (const Json& other : *inside->as_array()) i.inside.insert(other.as_uint().value_or(0));
+        if (same[i.file] || !stopped->as_string()->empty()) i.stopped = *stopped->as_string();
+        const auto unit = s.units.find(i.file);
+        if (!state || unit == s.units.end() || !i.self.context) continue;
+        s.current = unit->second.get();
+        JSContext* const c = unit->second->context;
+        s.arm(s.limits.start_steps);
+        const Value text(c, new_string(c, *state->as_string()));
+        const Value keeps(c, JS_NewBool(c, same[i.file]));
+        if (s.invoke(unit->second->api, "load", {i.self, text, keeps}).failed() || !s.finish_jobs())
+            return unfit(s.exception(i.file, s.limits.start_steps).message);
+    }
+    s.deadline = Clock::time_point::max();
+    return {};
+}
 
 }  // namespace aether::script

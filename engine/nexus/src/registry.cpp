@@ -28,6 +28,7 @@ const Registry& builtin_registry() {
         register_physics_commands(out);
         register_script_commands(out);
         register_nav_commands(out);
+        register_save_commands(out);
         register_input_commands(out);
         register_audio_commands(out);
         register_asset_commands(out);

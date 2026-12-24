@@ -13,12 +13,12 @@ Reply state_reply(const Engine::Impl& engine) {
     return reply;
 }
 
+}  // namespace
+
 void forget_run(Engine::Impl& engine) {
     engine.sim = Simulation{};
     for (const auto& system : engine.systems) system->reset();
 }
-
-}  // namespace
 
 void fork_running(Engine::Impl& engine) {
     forget_run(engine);

@@ -390,6 +390,14 @@ void Engine::Impl::run_tick() {
         }
     }
     ticking = false;
+    save_if_asked(*this);
+}
+
+void Engine::Impl::between_ticks(const std::function<void(SimContext&)>& work) {
+    Context context(sim, 1.0 / options.tick_hz);
+    ticking = true;
+    work(context);
+    ticking = false;
 }
 
 SessionName Engine::Impl::writer_name(const std::string& session) {

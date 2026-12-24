@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "aether/core/error.h"
+#include "aether/core/json.h"
 #include "aether/scene/world.h"
 
 namespace aether::physics {
@@ -74,8 +75,20 @@ struct Contact {
     bool sensor = false;     // one of them is
 };
 
+// What the bodies know beyond what the scene says, for a saved game.
+struct State {
+    Json bodies;        // readable: which body is whose, what each was told, who touches whom
+    std::string exact;  // Jolt's own record and each character's, as bytes; only the same build may read them
+};
+
 class World {
 public:
+    State save() const;
+    // Into a World that has not been used, with the scene as it was when save() was called. With `exact` the next steps are
+    // those the saved one would have made, bit for bit; without (another build), positions and velocities are right and the
+    // rest is found anew. Fails, leaving this World to be thrown away, if the two do not fit the scene.
+    Result<void> load(const scene::World& scene, const Json& bodies, std::string_view exact);
+
     // `layers`: the names the project declares, at most 32 with "default"; none: any name is a layer once it is used.
     explicit World(MeshSource meshes = {}, std::vector<std::string> layers = {});
     ~World();

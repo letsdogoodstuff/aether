@@ -240,6 +240,8 @@ struct Engine::Impl {
     class InputSystem* input = nullptr;      // likewise
     std::shared_ptr<input::Devices> devices;  // what the window reports to
     bool ticking = false;                    // systems are running
+    std::string save_asked;                  // the slot a script asked to save to, done when the tick is over
+    void between_ticks(const std::function<void(SimContext&)>& work);  // with a context, as a system has in a tick
 
     class AudioSystem* audio = nullptr;      // likewise, commands_audio.cpp
 
@@ -373,6 +375,17 @@ void add_audio(Engine::Impl& engine);
 void audio_follow(Engine::Impl& engine);  // tells a device of play and pause
 bool audio_outdated(const Engine::Impl& engine);
 void fork_running(Engine::Impl& engine);  // commands_sim.cpp: a new run, paused
+void forget_run(Engine::Impl& engine);    // likewise: stopped
+
+// Saved games (commands_save.cpp). Each system writes and reads its own part.
+void register_save_commands(Registry& registry);
+void save_if_asked(Engine::Impl& engine);
+Result<Json> save_scripts(Engine::Impl& engine);                        // commands_script.cpp
+Result<void> load_scripts(Engine::Impl& engine, const Json& saved);     // likewise
+Json save_physics(Engine::Impl& engine, std::string& exact);            // commands_physics.cpp
+Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact);
+bool navigation_busy(Engine::Impl& engine);                             // commands_nav.cpp
+bool sounding(Engine::Impl& engine);                                    // commands_audio.cpp
 void register_asset_commands(Registry& registry);
 void register_render_commands(Registry& registry);
 

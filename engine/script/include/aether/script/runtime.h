@@ -110,6 +110,14 @@ public:
     std::string stopped(EntityId entity) const;
     std::vector<Problem> take_problems();
 
+    // For a saved game, between two ticks: each instance's `this.state`, whether it has started, who is inside it, why it is
+    // switched off, and where each file's random numbers are. Fails, naming the entity and the field, on a value that cannot
+    // be written down (a function, a class instance, a promise). Module-level variables are not saved.
+    Result<Json> save();
+    // Onto instances that have been attached anew, of files loaded anew; start() does not run again. Where a file's code is
+    // not the code that saved, state is taken over as after a change of the file.
+    Result<void> restore(const Json& saved);
+
     struct Impl;
 
 private:

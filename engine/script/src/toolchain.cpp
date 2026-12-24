@@ -118,6 +118,9 @@ private:
             for (const Json& e : *errors->as_array())
                 out.errors.push_back({.file = text(e, "file"), .line = number(e, "line"), .column = number(e, "column"), .code = number(e, "code"),
                                       .message = text(e, "message"), .expected = text(e, "expected"), .found = text(e, "found")});
+        if (const Json* warnings = json.find("warnings"); warnings && warnings->as_array())
+            for (const Json& e : *warnings->as_array())
+                out.warnings.push_back({.file = text(e, "file"), .line = number(e, "line"), .column = number(e, "column"), .message = text(e, "message")});
         if (const Json* files = json.find("files"); files && files->as_array())
             for (const Json& f : *files->as_array()) out.files.push_back({text(f, "path"), text(f, "code")});
         if (const Json* params = json.find("params")) out.params = *params;

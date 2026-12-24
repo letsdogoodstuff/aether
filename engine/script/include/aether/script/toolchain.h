@@ -25,6 +25,7 @@ struct Diagnostic {
 struct Compiled {
     std::string entry;
     std::vector<Diagnostic> errors;  // none: the script may run
+    std::vector<Diagnostic> warnings;  // it runs, but will surprise: state that a saved game does not hold
     // The entry and all it imports, as JavaScript.
     struct File {
         std::string path, code;

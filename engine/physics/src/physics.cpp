@@ -23,11 +23,13 @@
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/StateRecorderImpl.h>
 #include <Jolt/RegisterTypes.h>
 
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -38,6 +40,7 @@ constexpr float kGravity = 9.81f;
 constexpr float kContactDistance = 0.02f;
 // Of dynamic bodies: a car's wheel at motorway speed turns some 100 rad/s.
 constexpr float kMostSpeed = 500, kMostSpin = 400;
+constexpr std::uint32_t kMostBodies = 65536;
 // Beyond this, positions turn into infinities and then into nothing.
 bool finite(Vec3 v) { return std::abs(v.x) <= 1e6f && std::abs(v.y) <= 1e6f && std::abs(v.z) <= 1e6f; }
 
@@ -190,6 +193,7 @@ struct Entry {
     bool present = false;       // during a sync
     bool failed = false;        // not tried again until the recipe changes
     bool touched = false;       // made or moved since contacts were last looked at
+    std::vector<Part> shaped;   // the parts as `shape` was built from them, which may differ from the recipe's by less than matters
     bool rest = false;          // still, and nothing about it to read until something that bears on it changes
 };
 
@@ -283,7 +287,7 @@ struct World::Impl {
         layers_named = std::move(names);
         if (std::ranges::find(layers_named, "default") == layers_named.end()) layers_named.insert(layers_named.begin(), "default");
         if (layers_named.size() > 32) layers_named.resize(32);
-        system.Init(65536, 0, 65536, 65536, layers, against_broadphase, against_layer);
+        system.Init(kMostBodies, 0, 65536, 65536, layers, against_broadphase, against_layer);
         system.SetGravity({0, -kGravity, 0});
         system.SetContactListener(&listener);
     }
@@ -334,6 +338,24 @@ struct World::Impl {
 
     JPH::BodyInterface& bodies() { return system.GetBodyInterface(); }
 
+    // Body ids are handed out here and not by Jolt, so that a loaded game has the same ones and goes on handing out the same.
+    std::uint32_t next_index = 0;
+    std::vector<std::pair<std::uint32_t, std::uint8_t>> freed;  // index, and the sequence number of its next body
+    std::map<EntityId, std::uint32_t> wanted_ids;               // while loading
+    std::map<EntityId, std::vector<Part>> wanted_shapes;        // likewise, their places only
+    JPH::BodyID take_id(EntityId entity) {
+        if (const auto it = wanted_ids.find(entity); it != wanted_ids.end()) return JPH::BodyID(it->second);
+        if (!freed.empty()) {
+            const auto [index, sequence] = freed.back();
+            freed.pop_back();
+            return JPH::BodyID(index, sequence);
+        }
+        return next_index < kMostBodies ? JPH::BodyID(next_index++, 1) : JPH::BodyID();
+    }
+    void give_back(JPH::BodyID id) {
+        if (!id.IsInvalid()) freed.emplace_back(id.GetIndex(), static_cast<std::uint8_t>(id.GetSequenceNumber() % 255 + 1));
+    }
+
     // The bit of a layer's name; 0 if there is no such layer.
     std::uint32_t bit_of(std::string_view name, bool create = true) {
         if (name.empty()) return 1u << index_of("default", create);
@@ -376,13 +398,16 @@ struct World::Impl {
     }
 
     void drop(Entry& e) {
-        if (e.character) e.character = nullptr;  // takes its inner body with it
-        else if (!e.id.IsInvalid()) {
+        if (e.character) {
+            e.character = nullptr;  // takes its inner body with it
+            give_back(e.id);
+        } else if (!e.id.IsInvalid()) {
             // What rests on it has to notice.
             JPH::AABox box = bodies().GetTransformedShape(e.id).GetWorldSpaceBounds();
             box.ExpandBy(JPH::Vec3::sReplicate(0.1f));
             bodies().RemoveBody(e.id);
             bodies().DestroyBody(e.id);
+            give_back(e.id);
             bodies().ActivateBodiesInAABox(box, {}, {});
         }
         e.id = JPH::BodyID();
@@ -400,6 +425,9 @@ struct World::Impl {
             settings->mMaxSlopeAngle = c.max_slope;
             settings->mMaxStrength = c.push_force;
             settings->mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), c.height / 2 - radius);
+            settings->mID = JPH::CharacterID(static_cast<std::uint32_t>(entity.value));  // not a count of the process
+            settings->mInnerBodyIDOverride = take_id(entity);
+            if (settings->mInnerBodyIDOverride.IsInvalid()) return fail(ErrorCode::limit_exceeded, "there are too many bodies");
             e.character = new JPH::CharacterVirtual(settings, jolt(pose.position), JPH::Quat::sIdentity(), entity.value, &system);
             e.id = e.character->GetInnerBodyID();
             if (e.id.IsInvalid()) {
@@ -411,7 +439,11 @@ struct World::Impl {
         }
         const bool dynamic = r.kind == Kind::dynamic;
         if (!e.shape) {
-            auto shape = shape_of(r.parts, dynamic);
+            e.shaped = r.parts;
+            if (const auto it = wanted_shapes.find(entity); it != wanted_shapes.end() && it->second.size() == e.shaped.size())
+                for (std::size_t i = 0; i < e.shaped.size(); ++i)
+                    e.shaped[i].position = it->second[i].position, e.shaped[i].rotation = it->second[i].rotation, e.shaped[i].scale = it->second[i].scale;
+            auto shape = shape_of(e.shaped, dynamic);
             if (!shape) return fail(std::move(shape.error()));
             e.shape = *shape;
         }
@@ -432,8 +464,10 @@ struct World::Impl {
             settings.mMaxAngularVelocity = kMostSpin;
             if (r.continuous) settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
         }
-        e.id = bodies().CreateAndAddBody(settings, r.kind == Kind::still ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
-        if (e.id.IsInvalid()) return fail(ErrorCode::limit_exceeded, "there are too many bodies");
+        const JPH::BodyID wanted = take_id(entity);
+        if (wanted.IsInvalid() || !bodies().CreateBodyWithID(wanted, settings)) return fail(ErrorCode::limit_exceeded, "there are too many bodies");
+        e.id = wanted;
+        bodies().AddBody(e.id, r.kind == Kind::still ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
         return {};
     }
 
@@ -753,6 +787,14 @@ struct World::Impl {
         const JPH::IgnoreSingleBodyFilter others(e.id);
         system.GetNarrowPhaseQuery().CollideShape(shape.mShape, shape.GetShapeScale(), shape.GetCenterOfMassTransform(), settings,
                                                   JPH::RVec3::sZero(), hits, {}, {}, others);
+        // The order of the hits depends on how the broad phase came to be, which a loaded game does not share. The deepest
+        // of a pair speaks for it.
+        std::ranges::sort(hits.mHits, [](const JPH::CollideShapeResult& a, const JPH::CollideShapeResult& b) {
+            if (a.mPenetrationDepth != b.mPenetrationDepth) return a.mPenetrationDepth > b.mPenetrationDepth;
+            if (a.mBodyID2 != b.mBodyID2) return a.mBodyID2 < b.mBodyID2;
+            if (a.mSubShapeID1.GetValue() != b.mSubShapeID1.GetValue()) return a.mSubShapeID1.GetValue() < b.mSubShapeID1.GetValue();
+            return a.mSubShapeID2.GetValue() < b.mSubShapeID2.GetValue();
+        });
         for (const JPH::CollideShapeResult& hit : hits.mHits) {
             const EntityId other{interface.GetUserData(hit.mBodyID2)};
             const auto theirs = entries.find(other);
@@ -845,6 +887,204 @@ World::~World() {
 }
 
 void World::meshes_changed() { impl_->lineage = 0; }
+
+namespace {
+
+Json numbers(std::initializer_list<float> values) {
+    Json out = Json::make_array();
+    for (const float v : values) out.push(v);
+    return out;
+}
+Json of(Vec3 v) { return numbers({v.x, v.y, v.z}); }
+Json of(Quat q) { return numbers({q.x, q.y, q.z, q.w}); }
+Json of(JPH::Quat q) { return numbers({q.GetX(), q.GetY(), q.GetZ(), q.GetW()}); }
+
+// Reads a saved record, remembering whether anything in it was not as written.
+struct Reader {
+    bool good = true;
+    const Json& at(const Json& object, std::string_view key) {
+        static const Json kNothing;
+        const Json* found = object.find(key);
+        if (!found) good = false;
+        return found ? *found : kNothing;
+    }
+    std::uint64_t whole(const Json& v, std::uint64_t most = std::numeric_limits<std::uint64_t>::max()) {
+        const auto n = v.as_uint();
+        if (!n || *n > most) good = false;
+        return good ? *n : 0;
+    }
+    bool flag(const Json& v) {
+        if (!v.as_bool()) good = false;
+        return v.as_bool().value_or(false);
+    }
+    template <std::size_t N>
+    std::array<float, N> floats(const Json& v) {
+        std::array<float, N> out{};
+        const Json::Array* a = v.as_array();
+        if (!a || a->size() != N) good = false;
+        for (std::size_t i = 0; good && i < N; ++i) {
+            const auto n = (*a)[i].as_number();
+            if (!n || !(std::abs(*n) <= 3.4e38)) good = false;
+            else out[i] = static_cast<float>(*n);
+        }
+        return out;
+    }
+    Vec3 vector(const Json& v) {
+        const auto f = floats<3>(v);
+        return {f[0], f[1], f[2]};
+    }
+    const Json::Array& list(const Json& v) {
+        static const Json::Array kNone;
+        if (!v.as_array()) good = false;
+        return v.as_array() ? *v.as_array() : kNone;
+    }
+};
+
+}  // namespace
+
+State World::save() const {
+    Impl& s = *impl_;
+    State out;
+    JPH::StateRecorderImpl record;
+    s.system.SaveState(record);
+    Json entries = Json::make_array();
+    for (const auto& [id, e] : s.entries) {
+        if (e.character) e.character->SaveState(record);
+        Json one(Json::Object{{"id", id.value}, {"body", e.id.IsInvalid() ? Json() : Json(static_cast<std::uint64_t>(e.id.GetIndexAndSequenceNumber()))}});
+        if (!e.rest) {
+            const scene::Transform& l = e.local;
+            one.set("seen", Json(Json::Array{of(e.seen.position), of(e.seen.rotation), of(e.seen.scale)}));
+            one.set("local", Json(Json::Array{of(l.position), of(l.rotation), of(l.scale)})).set("parent", e.parent.value);
+            Json parts = Json::make_array();
+            for (const Part& p : e.shaped) parts.push(Json(Json::Array{of(p.position), of(p.rotation), of(p.scale)}));
+            one.set("shape", std::move(parts));
+            one.set("wish", of(e.wish)).set("actual", of(e.actual)).set("jump", e.jump).set("touched", e.touched);
+            if (!e.id.IsInvalid() && Impl::moves(e)) {
+                one.set("velocity", of(e.character ? ours(e.character->GetLinearVelocity()) : ours(s.bodies().GetLinearVelocity(e.id))));
+                one.set("angular", of(ours(s.bodies().GetAngularVelocity(e.id))));
+            }
+        }
+        entries.push(std::move(one));
+    }
+    Json freed = Json::make_array(), touching = Json::make_array(), events = Json::make_array(), layers = Json::make_array();
+    for (const auto& [index, sequence] : s.freed) freed.push(Json(Json::Array{std::uint64_t{index}, std::uint64_t{sequence}}));
+    for (const auto& [pair, c] : s.touching)
+        touching.push(Json(Json::Array{pair.first.value, pair.second.value, c.a.value, c.b.value, of(c.point), of(c.normal), c.sensor}));
+    for (const ContactEvent& e : s.events) events.push(Json(Json::Array{e.a.value, e.b.value, e.begin, e.sensor}));
+    for (const std::string& name : s.layers_named) layers.push(name);
+    out.bodies = Json(Json::Object{{"entries", std::move(entries)}, {"next", std::uint64_t{s.next_index}}, {"freed", std::move(freed)},
+                                   {"touching", std::move(touching)}, {"events", std::move(events)}, {"layers", std::move(layers)}});
+    out.exact = record.GetData();
+    return out;
+}
+
+Result<void> World::load(const scene::World& scene, const Json& bodies, std::string_view exact) {
+    Impl& s = *impl_;
+    const auto unfit = [](std::string_view why) { return fail(ErrorCode::invalid_value, "the saved bodies do not fit: " + std::string(why), "physics"); };
+    Reader read;
+    // Layers get their bits in the order they were first named.
+    const Json::Array& layers = read.list(read.at(bodies, "layers"));
+    if (!s.declared && layers.size() <= 32) {
+        s.layers_named.clear();
+        for (const Json& name : layers)
+            if (name.as_string()) s.layers_named.push_back(*name.as_string());
+    }
+    const Json::Array& entries = read.list(read.at(bodies, "entries"));
+    std::set<std::uint32_t> taken;
+    for (const Json& one : entries) {
+        const EntityId id{read.whole(read.at(one, "id"))};
+        if (const Json& body = read.at(one, "body"); !body.is_null()) {
+            const JPH::BodyID wanted(static_cast<std::uint32_t>(read.whole(body, 0xffffffffu)));
+            if (wanted.IsInvalid() || wanted.GetIndex() >= kMostBodies || !taken.insert(wanted.GetIndex()).second) return unfit("a body id is not one");
+            s.wanted_ids.emplace(id, wanted.GetIndexAndSequenceNumber());
+        }
+    }
+    for (const Json& one : entries) {
+        const Json* shape = one.find("shape");
+        if (!shape) continue;
+        std::vector<Part>& parts = s.wanted_shapes[EntityId{read.whole(read.at(one, "id"))}];
+        for (const Json& p : read.list(*shape)) {
+            const Json::Array& a = read.list(p);
+            if (a.size() != 3) return unfit("a part is not one");
+            const auto turn = read.floats<4>(a[1]);
+            parts.push_back({.position = read.vector(a[0]), .rotation = JPH::Quat(turn[0], turn[1], turn[2], turn[3]), .scale = read.vector(a[2])});
+        }
+    }
+    if (!read.good) return unfit("the record is not as written");
+    // Without Jolt's record the scene may be another one: then bodies get ids of their own, and what is gone is passed over.
+    const bool bit_for_bit = !exact.empty();
+    if (!bit_for_bit) s.wanted_ids.clear();
+    s.next_index = bit_for_bit ? kMostBodies / 2 : 0;  // out of the way of those wanted, should the scene ask for one that is not
+    s.sync(scene, 0);
+    s.wanted_ids.clear();
+    s.wanted_shapes.clear();
+    std::size_t with_body = 0;
+    for (const auto& [id, e] : s.entries) with_body += e.id.IsInvalid() ? 0u : 1u;
+    if (bit_for_bit && with_body != taken.size()) return unfit("the scene has other bodies");
+
+    if (!exact.empty()) {
+        JPH::StateRecorderImpl record;
+        record.WriteBytes(exact.data(), exact.size());
+        record.Rewind();
+        if (!s.system.RestoreState(record)) return unfit("Jolt refuses its record");
+        for (auto& [id, e] : s.entries)
+            if (e.character) e.character->RestoreState(record);
+        if (record.IsFailed()) return unfit("Jolt's record ends early");
+    }
+    // Nothing of them is new: what rests has been looked at long ago, and only saying so keeps a later full reading from
+    // asking it, which would answer with contacts seen from the other side.
+    for (auto& [id, e] : s.entries) e.touched = false;
+    for (const Json& one : entries) {
+        const auto it = s.entries.find(EntityId{read.whole(read.at(one, "id"))});
+        if (it == s.entries.end()) {
+            if (bit_for_bit) return unfit("an entity of it has no body");
+            continue;
+        }
+        Entry& e = it->second;
+        if (!one.find("seen")) continue;  // at rest: all it has is in the scene
+        const Json::Array& seen = read.list(read.at(one, "seen"));
+        const Json::Array& local = read.list(read.at(one, "local"));
+        if (seen.size() != 3 || local.size() != 3) return unfit("a pose is not one");
+        const auto turn = read.floats<4>(seen[1]), own = read.floats<4>(local[1]);
+        e.seen = {read.vector(seen[0]), JPH::Quat(turn[0], turn[1], turn[2], turn[3]), read.vector(seen[2])};
+        e.local = {.position = read.vector(local[0]), .rotation = {own[0], own[1], own[2], own[3]}, .scale = read.vector(local[2])};
+        e.parent = EntityId{read.whole(read.at(one, "parent"))};
+        e.wish = read.vector(read.at(one, "wish"));
+        e.actual = read.vector(read.at(one, "actual"));
+        e.jump = read.flag(read.at(one, "jump"));
+        e.touched = read.flag(read.at(one, "touched"));
+        if (exact.empty() && !e.id.IsInvalid() && one.find("velocity")) {
+            const Vec3 v = read.vector(read.at(one, "velocity"));
+            if (e.character) e.character->SetLinearVelocity(jolt(v));
+            else s.bodies().SetLinearAndAngularVelocity(e.id, jolt(v), jolt(read.vector(read.at(one, "angular"))));
+        }
+    }
+    if (bit_for_bit) s.next_index = static_cast<std::uint32_t>(read.whole(read.at(bodies, "next"), kMostBodies)), s.freed.clear();
+    static const Json::Array kNoneFreed;
+    for (const Json& one : bit_for_bit ? read.list(read.at(bodies, "freed")) : kNoneFreed) {
+        const Json::Array& pair = read.list(one);
+        if (pair.size() != 2) return unfit("a freed id is not one");
+        s.freed.emplace_back(static_cast<std::uint32_t>(read.whole(pair[0], kMostBodies - 1)), static_cast<std::uint8_t>(read.whole(pair[1], 255)));
+    }
+    s.touching.clear();
+    for (const Json& one : read.list(read.at(bodies, "touching"))) {
+        const Json::Array& c = read.list(one);
+        if (c.size() != 7) return unfit("a contact is not one");
+        if (!s.entries.contains(EntityId{read.whole(c[0])}) || !s.entries.contains(EntityId{read.whole(c[1])})) continue;
+        s.touching.emplace(Pair{EntityId{read.whole(c[0])}, EntityId{read.whole(c[1])}},
+                           Contact{EntityId{read.whole(c[2])}, EntityId{read.whole(c[3])}, read.vector(c[4]), read.vector(c[5]), read.flag(c[6])});
+    }
+    s.events.clear();
+    for (const Json& one : read.list(read.at(bodies, "events"))) {
+        const Json::Array& c = read.list(one);
+        if (c.size() != 4) return unfit("an event is not one");
+        s.events.push_back({EntityId{read.whole(c[0])}, EntityId{read.whole(c[1])}, read.flag(c[2]), read.flag(c[3])});
+    }
+    s.all_touched = false;
+    s.listener.added.clear();
+    if (!read.good) return unfit("the record is not as written");
+    return {};
+}
 
 void World::sync(const scene::World& scene) {
     if (impl_->synced != scene.revision() || impl_->lineage != scene.lineage()) impl_->sync(scene, 0);

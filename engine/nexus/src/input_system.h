@@ -26,6 +26,10 @@ public:
     Result<void> queue(const std::vector<Run>& runs);
     State action(std::string_view name) const;  // of this tick
     const std::vector<Run>& record() const { return record_; }
+    // For saved games: what "pressed" and "released" compare. The record starts anew.
+    const input::Frame& previous() const { return previous_; }
+    const input::Frame& current() const { return current_; }
+    void restore(input::Frame previous, input::Frame current) { previous_ = std::move(previous), current_ = std::move(current); }
 
 private:
     Engine::Impl& engine_;

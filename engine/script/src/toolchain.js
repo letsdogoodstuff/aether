@@ -83,8 +83,46 @@ globalThis.compile = function (entry, types) {
   }
   const main = program.getSourceFile(start);
   if (!main) errors.push({ file: entry, line: 0, column: 0, code: 0, message: "there is no such file", expected: "", found: "" });
-  return { errors, files, params: main ? declared(main, report) : {} };
+  const warnings = [];
+  for (const file of program.getSourceFiles())
+    if (file.fileName.startsWith("/project/") && !file.isDeclarationFile) unsaved(file, program.getTypeChecker(), warnings);
+  return { errors, warnings, files, params: main ? declared(main, report) : {} };
 };
+
+// A module-level `let` or `var` that a function assigns is state that a saved game does not hold.
+function unsaved(file, checker, warnings) {
+  const top = new Map();
+  for (const statement of file.statements)
+    if (ts.isVariableStatement(statement) && !(statement.declarationList.flags & ts.NodeFlags.Const))
+      for (const d of statement.declarationList.declarations)
+        if (ts.isIdentifier(d.name)) top.set(checker.getSymbolAtLocation(d.name), d.name);
+  if (!top.size) return;
+  const assigned = new Set();
+  const targets = node => {
+    if (ts.isIdentifier(node)) {
+      const symbol = node.parent && ts.isShorthandPropertyAssignment(node.parent)
+        ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+      if (top.has(symbol)) assigned.add(symbol);
+    } else if (ts.isArrayLiteralExpression(node) || ts.isObjectLiteralExpression(node) || ts.isSpreadElement(node) || ts.isParenthesizedExpression(node) ||
+               ts.isShorthandPropertyAssignment(node)) ts.forEachChild(node, targets);
+    else if (ts.isPropertyAssignment(node)) targets(node.initializer);
+  };
+  const walk = (node, inside) => {
+    if (inside) {
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment)
+        targets(node.left);
+      if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+          (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) targets(node.operand);
+    }
+    ts.forEachChild(node, child => walk(child, inside || ts.isFunctionLike(node)));
+  };
+  walk(file, false);
+  for (const symbol of assigned) {
+    const name = top.get(symbol), where = file.getLineAndCharacterOfPosition(name.getStart(file));
+    warnings.push({ file: file.fileName.replace(/^\/project\//, ""), line: where.line + 1, column: where.character + 1, code: 0,
+      message: name.text + " is not saved in a saved game; keep it in this.state", expected: "", found: "" });
+  }
+}
 
 // The `params` of `export default script({...})`, read off the text: nothing is run.
 function declared(file, report) {

@@ -620,6 +620,8 @@ interface Commands {
   "nav.path": { args: { from: any; to: any; radius?: number; height?: number; step_height?: number; max_slope?: number; }; result: { found: boolean; length: number; points: Vec3[]; nearest: Vec3; reason: string; blocked_by: ({ entity: string; path: string; })[]; tiles: number; size: { radius: number; height: number; step_height: number; max_slope: number; }; } };
   /** Play a clip from its start on an entity with an Animator, also the one that it is in already. It sets Animator.clip and what else is given, and counts Animator.restart. A running simulation goes over to it from what it shows, unless a script sets that Animator there. */
   "animator.play": { args: { entity: string; clip: string; blend?: number; loop?: boolean; speed?: number; time?: number; }; result: { clip: string; } };
+  /** Save the running game to <project>/saves/<slot>.save. From a script it happens when the tick is over. */
+  "game.save": { args: { slot: string; }; result: { path: string; tick: number; bytes: number; not_saved: string[]; } };
 }
 
 // The actions of input.json.

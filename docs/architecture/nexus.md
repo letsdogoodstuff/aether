@@ -140,6 +140,25 @@ run. Scripts read `this.input`; `docs/scripting/walk.ts` and `follow_camera.ts` 
 
 Audio ([audio.md](audio.md)) is the last system: it hears where the others have put things.
 
+### Saved games
+
+`game.save {slot}` writes the running world, between two ticks, to `<project>/saves/<slot>.save`: the scene's entities as far
+as they differ from the loaded scene, the tick, each script's `this.state` and each file's random numbers, the bodies (with
+Jolt's own record), clip times and the last tick's input. `game.load {slot}` puts it in place of the run; on any failure what
+ran goes on. A script may call `game.save`; it happens when the tick is over. **The same inputs after a load make the same
+run**, tick for tick (`sim.hash` gives a fingerprint per part; tested).
+
+- `this.state` may hold what JSON holds, plus `Set`, `Map`, `Date`, typed arrays, `NaN`, infinities and entities; anything
+  else makes `game.save` fail, naming the entity and field. Module-level `let` and `var` and waiting promises are **not**
+  saved; `script.check` warns of module-level variables that a function assigns.
+- The first line of the file holds its format, the length and a hash (FNV-1a) of the rest, which is JSON. A file that does
+  not fit them is refused unread. This finds damage, not intent: Jolt's record is read only when both fit, and only by the
+  build that wrote it, but a file made to mislead with a right hash reaches Jolt's reader, which was not written for that.
+- Scene file changed since the save: applied by entity id, with warnings; an entity that is now another kind of thing (other
+  name and no component but Name and Transform in common) is left as the file has it. Bodies then keep places and
+  velocities, and contacts are found anew.
+- Not saved yet, and said in the answer when at work: navigation and sound.
+
 ## Navigation
 
 `engine/navigation` (Recast and Detour; `commands_nav.cpp` connects it). Any CharacterController walks: `nav.go`

@@ -62,6 +62,9 @@ public:
     // The full-detail triangles of a built-in mesh or a mesh asset.
     std::shared_ptr<const physics::Geometry> shape(std::string_view reference) { return geometry(reference); }
 
+    physics::World* made() { return world_.get(); }  // null until something needed it
+    physics::World& unused() { return world(); }       // after reset(), for a saved game
+
     // Of the running world, which there must be, brought up to date. That moves nothing the next step would move.
     physics::World& asked() {
         physics::World& w = world();
@@ -145,6 +148,21 @@ private:
 
 std::shared_ptr<const physics::Geometry> collision_geometry(Engine::Impl& engine, std::string_view reference) { return engine.physics->shape(reference); }
 physics::World& physics_world(Engine::Impl& engine) { return engine.physics->asked(); }
+
+Json save_physics(Engine::Impl& engine, std::string& exact) {
+    physics::World* world = engine.physics->made();
+    if (!world) return Json();
+    physics::State state = world->save();
+    exact = std::move(state.exact);
+    return std::move(state.bodies);
+}
+
+Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact) {
+    engine.physics->reset();
+    auto loaded = engine.physics->unused().load(*engine.sim.world, bodies, exact);
+    if (!loaded) engine.physics->reset();
+    return loaded;
+}
 
 namespace {
 
