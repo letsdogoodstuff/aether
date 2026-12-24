@@ -97,7 +97,7 @@ struct Watch {
     const scene::ComponentSchema* component = nullptr;
     const scene::FieldSchema* field = nullptr;  // null: the whole component
 };
-constexpr std::size_t kMostValues = 10'000, kMostTimed = 3'600, kMostBytes = 4u << 20;
+constexpr std::size_t kMostValues = 10'000, kMostTimed = 3'600, kMostBytes = 4u << 20, kMostLines = 50;
 
 Result<std::vector<Watch>> watches(const Json* given, std::uint64_t ticks) {
     std::vector<Watch> out;
@@ -137,12 +137,23 @@ Result<Reply> step(Call& call) {
     if (timed && ticks > kMostTimed) return fail(ErrorCode::limit_exceeded, std::format("times are given for at most {} ticks", kMostTimed), "times");
     auto wanted = watches(call.args.find("watch"), ticks);
     if (!wanted) return fail(std::move(wanted.error()));
+    std::optional<input::Frame> actions;
+    if (const Json* given = call.args.find("actions")) {
+        auto frame = actions_of(engine, *given);
+        if (!frame) return fail(std::move(frame.error()));
+        actions = std::move(*frame);
+    }
     if (engine.sim.state == Simulation::State::stopped) fork_running(engine);
     engine.sim.state = Simulation::State::paused;
     Json samples = Json::make_array(), spent = Json::make_array();
     std::vector<double> took;
     std::size_t bytes = 0;
     std::uint64_t done = 0;
+    if (actions)
+        if (auto queued = queue_actions(engine, std::move(*actions), ticks); !queued) return fail(std::move(queued.error()));
+    const auto newest = engine.logger.query({.limit = 1});
+    const std::uint64_t logged_before = newest.empty() ? 0 : newest.back().sequence;
+    static_cast<void>(take_broken_scripts(engine));
     Reply reply;
     for (; done < ticks; ++done) {
         if (auto live = call.checkpoint(); !live) {
@@ -183,6 +194,30 @@ Result<Reply> step(Call& call) {
     reply.result.set("stepped", done);
     if (!wanted->empty()) reply.result.set("samples", std::move(samples));
     if (timed) reply.result.set("times", std::move(spent));
+    // What the ticks said, so that one call tells how it went.
+    Json lines = Json::make_array();
+    std::size_t shown = 0, left_out = 0;
+    for (const LogRecord& r : engine.logger.query({.after_sequence = logged_before, .limit = 100'000, .from_oldest = true})) {
+        if (r.category == "command") continue;
+        if (shown == kMostLines) {
+            ++left_out;
+            continue;
+        }
+        ++shown;
+        constexpr std::array<std::string_view, 5> kLevels{"trace", "debug", "info", "warn", "error"};
+        std::string_view text = r.message;
+        std::string cut;
+        if (text.size() > 500) {
+            std::size_t end = 500;
+            while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) --end;  // not within a character
+            cut = std::string(text.substr(0, end)) + " …";
+            text = cut;
+        }
+        lines.push(Json(Json::Object{{"level", std::string(kLevels[static_cast<std::size_t>(r.level)])}, {"category", r.category}, {"message", std::string(text)}}));
+    }
+    if (shown) reply.result.set("log", std::move(lines));
+    if (left_out) reply.result.set("log_left_out", left_out);
+    if (Json broke = take_broken_scripts(engine); !broke.as_array()->empty()) reply.result.set("broke", std::move(broke));
     for (Json& warning : script_warnings(engine)) reply.warnings.push_back(std::move(warning));
     return reply;
 }
@@ -245,16 +280,21 @@ void register_sim_commands(Registry& registry) {
             object({}), &play, true);
     control("sim.pause", "Stop the clock; the running world is kept.", object({}), &pause);
     registry.add({.name = "sim.step", .game = true,
-                  .doc = "Advance exactly N fixed ticks, then stay paused. Starts a paused run if stopped. Can report values and times of every tick.",
+                  .doc = "Advance exactly N fixed ticks, then stay paused. Starts a paused run if stopped. Takes the input for them, and returns what they "
+                         "logged and which scripts broke; scripts that do not run are warnings. Can report values and times of every tick.",
                   .kind = CommandKind::mutation,
                   .args = object({{"ticks", integer("Default 1", 1, 36'000)},
                                   {"watch", array(object({{"entity", string("ID or /path"), true}, {"component", component_name(""), true},
                                                           {"field", string("Default: the whole component")}}),
                                                   "Values to read after every tick; ticks times these is at most 10000", 1, 64)},
-                                  {"times", boolean("Report what each tick took; at most 3600 ticks")}}),
+                                  {"times", boolean("Report what each tick took; at most 3600 ticks")},
+                                  {"actions", map("Actions held for these ticks, as sim.input takes them")}}),
                   .result = object({{"state", string("paused")}, {"tick", integer("")}, {"stepped", integer("")},
                                     {"samples", array(object({{"tick", integer("")}, {"values", array(any(""), "In the order of watch; null: no such entity or component then")}}), "With watch")},
-                                    {"times", array(object({{"tick", integer("")}, {"ms", number("All systems together")}, {"systems", map("ms by system")}}), "With times")}}),
+                                    {"times", array(object({{"tick", integer("")}, {"ms", number("All systems together")}, {"systems", map("ms by system")}}), "With times")},
+                                    {"log", array(object({{"level", string("")}, {"category", string("")}, {"message", string("")}}), "What was logged in these ticks, the first 50 lines")},
+                                    {"log_left_out", integer("Lines beyond those")},
+                                    {"broke", array(map("entity, file, message"), "Scripts switched off in these ticks")}}),
                   .permission = "sim.control", .handler = &step});
     control("game.restart",
             "The run goes back to its first tick, playing or paused as it was: the running world as authored now, the same random numbers. "

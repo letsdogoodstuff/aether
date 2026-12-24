@@ -971,6 +971,29 @@ TEST_CASE("a script that is missing or wrong is told of by the change that puts 
     CHECK(times(write_json(after), "\"running\":true") == 1);
 }
 
+TEST_CASE("sim.step takes the input for its ticks and returns what they logged and which scripts broke, 50 lines at most") {
+    Project p;
+    scripted(p, "talks", R"ts(
+  state: { n: 0 },
+  update() {
+    this.state.n++
+    console.log("tick", this.state.n, this.input.held("jump"))
+    if (this.state.n === 3) throw new Error("that was enough")
+  },)ts");
+    scripted(p, "many", "  update() { for (let i = 0; i < 30; i++) console.log(\"line\", i) },");
+    const Json out = p.call("sim.step", R"({"ticks":4,"actions":{"jump":true}})");
+    REQUIRE_OK(out);
+    CHECK_MESSAGE(write_json(out).find("tick 1 true") != std::string::npos, write_json(out));
+    CHECK(at(out, "result.log").as_array()->size() == 50);
+    CHECK(num(out, "result.log_left_out") > 50);
+    CHECK(str(out, "result.broke.0.entity") == "/talks");
+    CHECK(str(out, "result.broke.0.message").find("that was enough") != std::string::npos);
+    const Json next = p.call("sim.step", "{}");
+    CHECK(at(next, "result.broke").is_null());
+    CHECK(write_json(next).find("that was enough") != std::string::npos);  // still a warning
+    CHECK_FALSE(ok(p.call("sim.step", R"({"actions":{"fly":true}})")));
+}
+
 }  // namespace
 
 TEST_CASE("a script plays sounds at its entity, and the same presses give the same sounds") {

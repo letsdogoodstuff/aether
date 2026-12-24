@@ -89,7 +89,7 @@ aether call entity.patch '{"entity":"/camera","patch":{"Camera":{"night_darkness
 A script is put on an entity (`Script.file`) and runs while the simulation does: `update(dt)` each tick, also `start`,
 `on_enter` and `on_leave` (a `Collider` with `sensor`), `on_message`, `on_arrive`. `aether.d.ts` has the rest; `params`
 are set per entity (see `scripts/walk.ts`). The command that puts a script on answers with warnings for a missing file or a
-mistake, with file and line, and so does `sim.step`.
+mistake, with file and line; `sim.step` takes `actions` and returns `log`, what scripts printed, and `broke`, those that failed.
 A script may have methods of its own beside these, called as `this.strike()`, with the types of their arguments said.
 ```ts
 // scripts/door.ts

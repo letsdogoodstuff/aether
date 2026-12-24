@@ -216,6 +216,16 @@ void add_input(Engine::Impl& engine) {
     engine.systems.push_back(std::move(system));
 }
 
+Result<input::Frame> actions_of(Engine::Impl& engine, const Json& actions) {
+    auto frame = input::frame_from_json(engine.input->map(), actions);
+    if (!frame && !frame.error().front().path.empty()) frame.error().front().path = "actions." + frame.error().front().path;
+    return frame;
+}
+
+Result<void> queue_actions(Engine::Impl& engine, input::Frame frame, std::uint64_t ticks) {
+    return engine.input->queue({{.at = engine.sim.tick + 1, .ticks = ticks, .frame = std::move(frame)}});
+}
+
 void register_input_commands(Registry& registry) {
     using namespace shape;
     registry.add({.name = "sim.input", .game = true,

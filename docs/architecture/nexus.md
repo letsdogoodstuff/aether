@@ -101,7 +101,8 @@ from the authored one as it is now, chance has the same seeds, and scripts run t
 inputs give the same run. From a script it happens when the tick is over. Inputs queued by `sim.input` are dropped and the
 record begins anew; a key still held is not "pressed" again.
 
-A script that does not run (no file, a type error, a
+`sim.step` takes `actions` (held for its ticks, as in `sim.input`) and returns `log`, the first 50 lines those ticks
+logged, `log_left_out`, and `broke`, the scripts switched off in them. A script that does not run (no file, a type error, a
 parameter it does not declare, an error while running) is a warning of every `sim.step`; the commit that puts it on an entity
 (`entity.create`, `entity.set`, `entity.patch`, `scene.apply`, a transaction) is answered once the compiler has checked it, with a
 warning naming file, line, what is wrong and what to do; after 2 s it is answered anyway, with "still checking". `script.status` lists every entity with a `Script`.

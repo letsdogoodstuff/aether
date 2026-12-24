@@ -668,6 +668,7 @@ public:
         context_ = nullptr;
     }
 
+    Json take_broke() { return Json(std::exchange(broke_, {})); }
     // What the check of a committed Script found, for script.status while no run has read the file.
     void remember(EntityId id, const std::string& file, const std::string& message) { checked_[id] = {file, stamp(file).second, message}; }
 
@@ -1018,6 +1019,8 @@ private:
     void report() {
         for (const script::Problem& p : runtime_->take_problems()) {
             const std::string where = p.line > 0 ? std::format("{}:{}:{}", p.file, p.line, p.column) : p.file;
+            if (broke_.size() < 50)
+                broke_.push_back(Json(Json::Object{{"entity", describe(p.entity)}, {"file", p.file}, {"message", where + ": " + p.message}}));
             engine_.logger.log(LogLevel::error, "script", std::format("{} on {}: {}; this script is switched off until it changes", where, describe(p.entity), p.message));
             if (p.entity) note(p.entity, where + ": " + p.message);
         }
@@ -1120,6 +1123,7 @@ private:
     std::map<EntityId, std::vector<script::Contact>> waiting_;  // for those who have had no turn
     std::map<EntityId, std::vector<script::NavEvent>> ways_;    // likewise, of nav.go
     EntityId next_{};                                    // who goes first
+    Json::Array broke_;                                  // since take_broke()
     struct Found {
         std::string file;
         std::filesystem::file_time_type time;
@@ -1333,6 +1337,7 @@ Result<void> Engine::ship_scripts(const Json& shipped) {
 
 void script_events(Engine::Impl& engine, SimContext& context, std::span<const animation::Player::Fired> fired) { engine.scripts->events(context, fired); }
 
+Json take_broken_scripts(Engine::Impl& engine) { return engine.scripts->take_broke(); }
 std::vector<Json> script_warnings(Engine::Impl& engine) {
     return engine.sim.world ? engine.scripts->warnings(*engine.sim.world) : std::vector<Json>{};
 }

@@ -417,8 +417,12 @@ void load_asked(Engine::Impl& engine, const std::string& slot);  // a script's g
 void quit_run(Engine::Impl& engine);     // what game.quit does; commands_sim.cpp
 // Has the reply wait until the scripts that the request put on entities are checked, and adds what is wrong as warnings.
 void check_changed_scripts(Engine::Impl& engine, Reply& reply);  // commands_script.cpp
-// Every script that does not run now; the same file.
+// Scripts that went wrong since the last call, and every one that does not run now; the same file.
+Json take_broken_scripts(Engine::Impl& engine);
 std::vector<Json> script_warnings(Engine::Impl& engine);
+// sim.step's "actions": checked first, then queued for the next `ticks`; commands_input.cpp.
+Result<input::Frame> actions_of(Engine::Impl& engine, const Json& actions);
+Result<void> queue_actions(Engine::Impl& engine, input::Frame frame, std::uint64_t ticks);
 void restart_run(Engine::Impl& engine);  // back to the first tick, playing or paused as before; commands_sim.cpp
 // on_message(name) of each entity that an animation event fired on; commands_script.cpp.
 void compile_scripts_ahead(Engine::Impl& engine);                       // of the authored scene; returns at once
