@@ -124,6 +124,8 @@ private:
 
 struct Measuring {  // the passes of pictures
     std::uint32_t pictures = 0;  // still to be drawn
+    std::uint32_t wanted = 0;    // in the answer
+    std::uint32_t spare = 60;    // to be drawn at most instead of some that have no time
     std::shared_ptr<const std::atomic<bool>> cancelled;
     std::function<void(Result<PassTimes>)> done;
     std::deque<rhi::Submission> drawn{};  // not yet read
@@ -1063,6 +1065,7 @@ struct Viewer::Impl {
     void begin_measuring(Measuring asked) {
         if (!live->get().scene) return asked.done(fail(ErrorCode::not_found, "there is no scene"));
         if (!window->visible()) return asked.done(fail({.code = ErrorCode::conflict, .message = "the window is hidden, minimised or covered, so nothing is drawn", .path = "passes", .hint = "Uncover it, or see gpu.passes_ms of `capture`"}));
+        asked.wanted = asked.pictures;
         measuring.push_back(std::move(asked));
     }
     void end_measuring(const Error& why) {
@@ -1081,6 +1084,14 @@ struct Viewer::Impl {
             if (m.pictures > 0 && Window::now() - m.last > kStalled) return end(fail(ErrorCode::timeout, std::format("the display asked for no picture for {} seconds", kStalled)));
             for (; !m.drawn.empty() && device->finished(m.drawn.front()); m.drawn.pop_front()) read_passes(m, m.drawn.front());
             if (m.pictures > 0 || !m.drawn.empty()) return false;
+            // Now and then the GPU gives no time for a picture that can be trusted. Another one is drawn for it.
+            const auto known = static_cast<std::uint32_t>(m.gpu_ms.size());
+            if (known < m.wanted && m.spare > 0) {
+                m.pictures = std::min(m.wanted - known, m.spare);
+                m.spare -= m.pictures;
+                m.last = Window::now();
+                return false;
+            }
             if (m.gpu_ms.empty()) return end(fail(ErrorCode::capability_missing, "this GPU does not say how long its passes took"));
             PassTimes times{.gpu_ms = m.gpu_ms};
             for (auto& [name, ms] : m.passes) {
