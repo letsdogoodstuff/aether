@@ -114,6 +114,9 @@ struct RenderRequest {
     Settings settings{};
     std::vector<Buffer> buffers{Buffer::final};
     bool exact_occlusion = false;  // fast mode, for measurements: slow, not filtered; average many frames
+    // For comparisons with the path tracer, which knows no air: no air, fog or mist is in front of anything. The computed sky
+    // keeps the haze that Settings::aerial_perspective gives it near the ground, as a picture and as light.
+    bool without_air = false;
     std::function<Result<void>()> checkpoint{};  // asked between frames; a failure ends the work
     // Text and menus over `final`, after upscaling and tone mapping, in pixels of the output. Made for another size:
     // left out, with a warning. `hdr` and the other buffers never have it.

@@ -388,12 +388,53 @@ def new_level(name, template=None):
         raise RuntimeError("the editor did not make the level " + path)
 
 
+def basic_level():
+    """The editor's own Basic template."""
+    found = [a.split(".")[0] for a in assets.list_assets("/Engine/Maps/Templates", recursive=False)]
+    template = next((a for a in found if a.endswith("Template_Default")), None) or next((a for a in found if "Default" in a or "Basic" in a), None)
+    fact("level templates", found)
+    if template is None:
+        raise RuntimeError("no Basic level among " + str(found))
+    return template
+
+
+class WrongLevel(Exception):
+    """A level holds something else than it should. This ends the batch: its pictures would look right and be wrong."""
+
+
+def keep_fog_only(name):
+    """Of a copy of the template: its height fog as it is, values and place. Everything else goes."""
+    editor = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    is_fog = lambda actor: actor.get_class().get_name() == "ExponentialHeightFog"
+    called = lambda actor: f"{actor.get_actor_label()} ({actor.get_class().get_name()})"
+    for actor in [a for a in editor.get_all_level_actors() if not is_fog(a)]:
+        label = called(actor)
+        try:
+            why = "" if editor.destroy_actor(actor) else "destroy_actor said no"
+        except Exception as error:
+            why = str(error)
+        if why:
+            raise WrongLevel(f"{name}: the editor kept {label} of its Basic level: {why}")
+    left = list(editor.get_all_level_actors())  # what it says is one thing, what is there another
+    fogs = [a for a in left if is_fog(a)]
+    if len(fogs) != 1 or len(left) != 1:
+        raise WrongLevel(f"{name}: one height fog should be left of the Basic level, there is: {', '.join(called(a) for a in left) or 'nothing'}")
+    component = fogs[0].get_component_by_class(unreal.ExponentialHeightFogComponent)
+    fact(name + " haze", {"height_cm": float(fogs[0].get_actor_location().z),
+                          **{k: str(component.get_editor_property(k)) for k in ("fog_density", "fog_height_falloff", "start_distance", "fog_max_opacity")}})
+
+
 def build_level(level):
-    """The level for the numbers: exactly what the file says, on nothing."""
+    """The level for the numbers: what the file says, on nothing. Under a computed sky also the height fog that the editor's
+    Basic level has, as ours has such a haze by default; no clouds."""
     name = level["name"]
     doc = C.read_json(level["doc"])
     mapping, by_node = import_scene(level)
-    new_level(name)
+    if doc.get("sky", {}).get("type") == "atmosphere":
+        new_level(name, basic_level())
+        keep_fog_only(name)
+    else:
+        new_level(name)
     spawn_meshes(doc, by_node)
     add_lights(doc, mapping)
     add_sky(name, doc)
@@ -456,11 +497,7 @@ def build_template_level(level):
     name, setup = level["name"], level["setup"]
     doc = C.read_json(level["doc"])
     mapping, by_node = import_scene(level)
-    found = [a.split(".")[0] for a in assets.list_assets("/Engine/Maps/Templates", recursive=False)]
-    template = next((a for a in found if a.endswith("Template_Default")), None) or next((a for a in found if "Default" in a or "Basic" in a), None)
-    fact("level templates", found)
-    if template is None:
-        raise RuntimeError("no Basic level among " + str(found))
+    template = basic_level()
     new_level(name, template)
     actors = list(unreal.get_editor_subsystem(unreal.EditorActorSubsystem).get_all_level_actors())
     fact("read back " + setup, read_back(actors))
@@ -727,6 +764,8 @@ def steps():
             work()
             done(key, {"seconds": round(time.time() - started, 1)})
             log(f"done {key} in {time.time() - started:.0f} s")
+        except WrongLevel:
+            raise
         except Exception:
             failed(key, traceback.format_exc())
 
@@ -785,6 +824,10 @@ def tick(delta):
     try:
         next(STEPS)
     except StopIteration:
+        finish()
+    except WrongLevel as error:  # neither done nor failed: run.py ends with this, and the next start tries it again
+        fact("stopped", str(error))
+        log("STOPPED: " + str(error))
         finish()
     except Exception:
         failed("batch", traceback.format_exc())

@@ -560,8 +560,15 @@ struct Renderer::Impl {
         return out;
     }
 
-    gpu::Air make_air(const RenderScene& s, const Settings& settings) const {
+    // `without`: RenderRequest::without_air.
+    gpu::Air make_air(const RenderScene& s, const Settings& settings, bool without = false) const {
         gpu::Air out;
+        if (without) {
+            // The sky's haze begins behind all surfaces, 50 km away. The sky stands at 300 km (kBeyond in air.slang), where it is complete.
+            const float share = s.fog || s.sky.kind != RenderSky::Kind::atmosphere ? 0 : std::max(settings.aerial_perspective, 0.0f);
+            if (share > 0) out.fog = {atmosphere::kLowHaze * share, atmosphere::kLowHazeHeight, 0, -50}, out.fog_color = {1, 1, 1, 0};
+            return out;
+        }
         out.fog_color[3] = s.sky.kind == RenderSky::Kind::atmosphere ? std::max(settings.aerial_perspective, 0.0f) : 0;
         out.sun[3] = s.sky.haze;
         if (!s.fog) {
@@ -970,6 +977,7 @@ struct Renderer::Impl {
         bool radiant = false;
         bool sees_sky = false;  // fast: the sky ambient is dimmed by openness
         bool exact_occlusion = false;
+        bool without_air = false;
         bool live = false;
         bool still = true;  // every pixel shows what it showed in the frame before
         bool specks_later = false;  // they are drawn over what the upscaler makes
@@ -1511,7 +1519,7 @@ struct Renderer::Impl {
             AETHER_CHECK(clouds->record(list, {.sky = sky, .state = state, .panorama = panorama_target.read, .transmittance = transmittance_target.read}, way.place, frame, t.depth.read,
                                         way.cut ? Clouds::After::nothing : way.still ? Clouds::After::same : Clouds::After::moved));
         }
-        const bool glass = !visible.panes.empty(), flying = specks->any(), misty = local_air->any(), lights_air = glass || misty || specks->any_matt();
+        const bool glass = !visible.panes.empty(), flying = specks->any(), misty = local_air->any() && !way.without_air, lights_air = glass || misty || specks->any_matt();
         glass_known = glass_known && lights_air;
         if (lights_air) AETHER_CHECK(record_around(list, way, frame, visible, air, average));
         if (misty) {
@@ -2437,11 +2445,12 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     AETHER_TRY(wanted, shadows_for(request.settings));
     out.shadows = wanted;
     // Without meshes nothing casts a shadow, and an acceleration structure cannot be empty.
-    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : out.shadows, .sky = make_sky(*request.scene, request.settings), .air = make_air(*request.scene, request.settings),
+    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : out.shadows, .sky = make_sky(*request.scene, request.settings), .air = make_air(*request.scene, request.settings, request.without_air),
             .place = Clouds::place_of(column(request.camera.transform, 3), request.scene->seconds)};
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;
     way.exact_occlusion = request.exact_occlusion;
+    way.without_air = request.without_air;
     way.shows_indirect = std::ranges::contains(request.buffers, Buffer::indirect);
     out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
     openness_unknown = true;  // so that a capture does not depend on those before

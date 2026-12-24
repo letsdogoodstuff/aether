@@ -44,8 +44,15 @@ See "How the light was mapped" in the report (`evaluate.py`, `MAPPING_TEXT`) wit
 picture:
 
 - **for the numbers** ("flat"): a level with only what the file says; manual exposure; bloom, vignette, grain, motion
-  blur, fringe, local exposure off; no tone curve; linear EXR; screen percentage 100.
-- **for the eye** ("default"): the editor's Basic level with its values (`<village>/default_look.json`), PNG.
+  blur, fringe, local exposure off; no tone curve; linear EXR; screen percentage 100. Under a computed sky the air is on in
+  both, with the haze near the ground that each engine gives a new scene, and clouds are in neither. Such views are not
+  compared with the path tracer, which knows no air. That is the only reason: no view, the village at night included, was
+  left out for its result. Our capture without air (`RenderRequest::without_air`, as `reference_view` uses it) can bring the
+  rows back for surfaces nearby, if Unreal's pictures are made without fog too.
+- **for the eye** ("default"): the editor's Basic level with its values (`<village>/default_look.json`), PNG. "Same sun"
+  (`same_light`) shows the light of the same sun and sky on the same things: no fog and no clouds in either engine, also in the flight
+  through the village. "Untouched" and "new project" show each engine as it comes, with fog and clouds in both. The frame times
+  are taken with fog and clouds on our side, and without them on Unreal's.
 
 ## Limits of what it shows
 
@@ -59,7 +66,10 @@ picture:
 ## The scripts as they ran
 
 `run.py`, `ue_batch.py`, `common.py` and `rect_test.py` are those of the sessions of 2026-12-23, changed since only in
-which folders they take by default and which arguments they ask for.
+which folders they take by default, which arguments they ask for, and on 2026-12-24 in the haze and clouds of the pictures for the
+numbers. That last change to `ue_batch.py` has not run in the editor yet, only with a stand-in `unreal` module; the sessions before
+it had no height fog in Unreal's pictures for the numbers, and no air in ours. It deletes all of the Basic level but its fog; if the
+editor keeps an actor, the script stops and names it.
 `aether.py` and `switch_end.py` need `benchmarks/gate/live.py` and `live.cpp`, the gate's program on the live picture.
 
 | script | what |
@@ -71,8 +81,8 @@ which folders they take by default and which arguments they ask for.
 
 ## The reference of a view
 
-Aether, Lumen HW and Lumen SW are compared against one picture: the engine's own path tracer on the ray scene that the
-renderer keeps. The tracer of a JSON scene would ignore textures.
+In scenes without a computed sky Aether, Lumen HW and Lumen SW are compared against one picture: the engine's own path tracer
+on the ray scene that the renderer keeps. The tracer of a JSON scene would ignore textures.
 
     tools/heavy.sh cmake --build --preset release --target reference_view -j 6
     tools/heavy.sh build/release/benchmarks/unreal/reference_view job.json     # exit 3: run the same line again
@@ -87,6 +97,12 @@ those of the camera; `ev100` is that of the pictures compared.
 
 It writes `night.exr.ours.exr`, the radiance capture of 64 pictures (`frames`), and `night.exr`, the reference in linear
 light; both in nits. With `samples` 0 or left out, only our picture is drawn.
+
+**Compare `night.exr` with `night.exr.ours.exr`, not with a capture of the game.** Both have the light of the game, with the sky's
+clouds and its haze below the horizon, but no air, fog or mist in front of anything, as the path tracer knows none. Ours is also
+without lens effects and tone curve, and has particles, which the path tracer does not see. Until version I this program took the
+haze out of the sky as well. Below the horizon the path tracer then saw sunlit ground, 1.9 to 9 times as bright as the haze, so that walls in
+the open had 18 to 24 % less bounced light in the game's capture than in `night.exr` (Mossbell by day, 2026-12-24): an error of the comparison.
 
 ## Is the reference the same as the stored one
 

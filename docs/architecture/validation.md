@@ -73,12 +73,19 @@ pi over its albedo. Sky pictures 256x256; floor 160x90 (path tracer), 320x180 (A
 
 | | seen, lux | arrives, lux | arrives / seen |
 |---|---|---|---|
-| path tracer, 4096 samples | 6093 | 6736 | 1.105 |
-| Aether | 6090 | 6788 | 1.115 |
+| path tracer, 4096 samples, before version F | 6093 | 6736 | 1.105 |
+| Aether, before version F | 6090 | 6788 | 1.115 |
+| path tracer, 1024 samples, version I | as Aether | 5843 | 0.860 |
+| Aether, version I | 6795 | 5893 | 0.867 |
 | Unreal 5.8, hardware Lumen | 7198 | 5898 | 0.819 |
 
-Aether is within 1 % of the path tracer. Unreal shows a sky 0.24 stops brighter than ours and lights the ground with 0.43 stops less than that sky
-gives; the cause is not known. Without gloss the path tracer has 0.977, and 0.999 with the 2.2 % that the gloss takes from the matte part, so the measure holds.
+The rows from before version F (captured 2026-12-24, 01:28 and 02:02) are without the haze near the ground, and with `SkyLight.diffuse`
+at 1 where it is 0.75 since. Those of version I (14:11) are as Aether is by default, with the haze, but for the clouds, which are
+off in all rows; Unreal's row has no fog. With
+`SkyLight.diffuse` at 1 the path tracer has 7501 lux and 1.104 in version I, so the haze changes the sky and not the quotient.
+
+Aether is within 1 % of the path tracer in both. Unreal shows a sky 0.08 stops brighter than ours in version I (0.24 before version F) and lights the
+ground with 0.43 stops less than that sky gives, ours with 0.35 stops less; the cause in Unreal is not known. Without gloss the path tracer has 0.977, and 0.999 with the 2.2 % that the gloss takes from the matte part, so the measure holds.
 
 ## The Sunken Vault against Lumen and the path tracer
 

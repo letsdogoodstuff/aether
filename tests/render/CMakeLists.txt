@@ -2,8 +2,8 @@
 if(APPLE)
   find_package(ZLIB REQUIRED)  # the tests read PNG and EXR files with it; elsewhere it is the one of engine/render
 endif()
-add_executable(render_tests ../support/main.cpp gpu.cpp scenes.cpp look_test.cpp sky_test.cpp cloud_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp figure_test.cpp glass_test.cpp flow_test.cpp mist_test.cpp specks_test.cpp overlay_test.cpp ready_test.cpp)
-target_include_directories(render_tests PRIVATE ../support ${PROJECT_SOURCE_DIR}/engine/render/src ${PROJECT_SOURCE_DIR}/engine/nexus/src)  # lens_test.cpp tests lens.h alone, reflection_test.cpp needs ray_scene.h, and ready_test.cpp export_platform.h
+add_executable(render_tests ../support/main.cpp gpu.cpp scenes.cpp look_test.cpp sky_test.cpp cloud_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp figure_test.cpp glass_test.cpp flow_test.cpp mist_test.cpp specks_test.cpp overlay_test.cpp ready_test.cpp reference_view_test.cpp)
+target_include_directories(render_tests PRIVATE ../support ${PROJECT_SOURCE_DIR}/engine/render/src ${PROJECT_SOURCE_DIR}/engine/nexus/src ${PROJECT_SOURCE_DIR}/benchmarks/unreal)  # lens_test.cpp tests lens.h alone, reflection_test.cpp needs ray_scene.h, ready_test.cpp export_platform.h, and reference_view_test.cpp reference_request.h
 target_compile_definitions(render_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references"
   AETHER_PACKAGES="$<JOIN:$<TARGET_PROPERTY:aether_render_shaders,AETHER_PACKAGES>,|>" AETHER_PLAYER="$<$<TARGET_EXISTS:aether_player>:$<TARGET_FILE:aether_player>>")
@@ -54,7 +54,7 @@ add_dependencies(render_tests render_test_shaders)
 if(TARGET aether_player)
   add_dependencies(render_tests aether_player)
 endif()
-foreach(group sky cloud light geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost figure glass flow mist specks overlay ready)
+foreach(group sky cloud light geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost figure glass flow mist specks overlay ready reference_view)
   add_test(NAME render.${group} COMMAND render_tests --source-file=*${group}_test.cpp)
   set_tests_properties(render.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")
 endforeach()

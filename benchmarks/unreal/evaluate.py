@@ -247,6 +247,9 @@ def stills(side, report_dir):
             a, b = M.luminance(pictures["UNREAL HW"]), M.luminance(pictures["UNREAL SW"])
             entry["hw_sw_mean_difference"] = float(np.abs(a - b).mean() / max(b.mean(), 1e-9))
         sealed = "sealed" in level
+        if side.document(level).get("sky", {}).get("type") == "atmosphere":
+            truth = None  # both engines show the air, which the path tracer does not know
+            entry["in_air"] = True
         if truth and not sealed:
             entry["against_path_tracer"] = {k: errors(v, truth, regions_of(side.document(level), camera)) for k, v in pictures.items()}
         entry["mean_nits"] = {k: float(M.luminance(v).mean()) for k, v in pictures.items()}
@@ -280,10 +283,12 @@ def defaults_sheets(side, report_dir):
         ours = side.aether.get("views", {}).get(name)
         if not files or not ours:
             continue
-        a = io.read_rgb(ours["look"]) if ours["look"].endswith(".exr") else np.stack([io.read(ours["look"])[c] for c in "RGB"], -1)
+        clear = render["setup"] == "same_light" and "same_light" in ours  # Unreal's level with the same sun has no fog and no clouds
+        picture = ours["same_light" if clear else "look"]
+        a = io.read_rgb(picture) if picture.endswith(".exr") else np.stack([io.read(picture)[c] for c in "RGB"], -1)
         u = np.stack([io.read(files[-1])[c] for c in "RGB"], -1)
         path = os.path.join(report_dir, f"{name}_default_{render['setup']}.png")
-        io.write_png(path, draw.grid([draw.labelled(a, "AETHER AS SHIPPED"), draw.labelled(u, "UNREAL " + {"same_light": "BASIC LEVEL, SAME SUN", "untouched": "BASIC LEVEL, UNTOUCHED", "new_project": "NEW PROJECT"}[render["setup"]])], 2))
+        io.write_png(path, draw.grid([draw.labelled(a, "AETHER, NO FOG OR CLOUDS" if clear else "AETHER AS SHIPPED"), draw.labelled(u, "UNREAL " + {"same_light": "BASIC LEVEL, SAME SUN, NO FOG OR CLOUDS", "untouched": "BASIC LEVEL, UNTOUCHED", "new_project": "NEW PROJECT"}[render["setup"]])], 2))
         sheets.append(path)
     return sheets
 
@@ -471,6 +476,7 @@ def report_text(result):
     for name, entry in result["views"].items():
         lines.append(f"- {name}: mean nits {({k: round(v, 2) for k, v in entry['mean_nits'].items()})}; bias "
                      f"{({k: (None if v['bias'] is None else round(v['bias'], 3)) for k, v in entry.get('against_path_tracer', {}).items()})}"
+                     + ("; with air, so not against the path tracer" if entry.get("in_air") else "")
                      + (f"; hardware against software Lumen differ by {entry['hw_sw_mean_difference']:.2%}" if "hw_sw_mean_difference" in entry else ""))
         if entry.get("hw_sw_mean_difference", 1) < 1e-4:
             lines.append("  - hardware and software pictures are the same: hardware ray tracing was probably NOT active")
@@ -492,6 +498,7 @@ MAPPING_TEXT = """- Units: metres to centimetres; axes measured from the importe
 - Spot: candela computed from our cone (lm / (2 pi ((1 - cos inner) + (cos inner - cos outer) / 2))), since Unreal's lumen rule uses the cone differently; the falloff between the two angles is each engine's own.
 - Colour: Unreal does not normalise, so colour / max and intensity x max. Attenuation radius: the file's range.
 - Sun of scenes with an atmosphere (village, starter): Aether's lux are at the ground under a sun overhead, Unreal's above the air, so Unreal is given lux x 1.2192 (computed from Aether's atmosphere.cpp).
+- Air, in scenes with an atmosphere: on in both. Unreal: SkyAtmosphere and the height fog of its Basic level. Aether: `aerial_perspective` 1, with the haze near the ground. Clouds: in neither.
 - Cameras for the numbers: tone curve amount, expand gamut and blue correction 0.
 - The calibration planes above are the measured check of each."""
 

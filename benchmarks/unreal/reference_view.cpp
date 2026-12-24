@@ -1,5 +1,5 @@
 // One view of a project twice: as a radiance capture draws it, and as the reference path tracer draws the renderer's
-// own ray scene, so that both have the project's materials, textures, lights and sky. See README.md.
+// own ray scene, so that both have the project's materials, textures, lights and sky. See kHelp and README.md.
 //   reference_view <job.json>
 #include <chrono>
 #include <cmath>
@@ -15,11 +15,22 @@
 #include "aether/render/live_scene.h"
 #include "aether/render/renderer.h"
 #include "aether/shader/package.h"
+#include "reference_request.h"
 
 using namespace aether;
 using Clock = std::chrono::steady_clock;
 
 namespace {
+
+constexpr const char* kHelp = R"(reference_view <job.json>
+Draws a view of a project twice, in linear light in nits: <out> by the path tracer, <out>.ours.exr as radiance mode draws it.
+Both show the same light, with the sky's clouds and its haze below the horizon.
+Left out of both: the air in front of surfaces, a scene's fog and mist.
+Left out of ours, which the path tracer has none of: bloom, vignette, local exposure, exposure compensation, the tone curve.
+Only in ours: particles.
+So compare <out> with <out>.ours.exr. A capture of the game has air in front of what is far away, and is no match for <out>.
+Exit 3: the samples are not all there yet; run it again.
+)";
 
 [[noreturn]] void stop(const std::string& why) {
     std::fprintf(stderr, "reference_view: %s\n", why.c_str());
@@ -100,7 +111,7 @@ void write(const std::string& path, std::uint32_t width, std::uint32_t height, c
 
 // Exit 3: the samples are not all there yet; run it again, it goes on from <out>.state.
 int main(int argc, char** argv) {
-    if (argc != 2) return std::fprintf(stderr, "reference_view <job.json>\n"), 2;
+    if (argc != 2 || std::string_view(argv[1]).starts_with("-")) return std::fputs(kHelp, stderr), 2;
     const Json job = take(parse_json(take(platform::read_file(argv[1]))));
     const auto width = static_cast<std::uint32_t>(number(job, "width", 1280)), height = static_cast<std::uint32_t>(number(job, "height", 720));
     const auto samples = static_cast<std::uint32_t>(number(job, "samples", 0));
@@ -111,17 +122,10 @@ int main(int argc, char** argv) {
     const auto view = scene_of(engine, need(job, "setup"));
     auto device = take(rhi::Device::create());
     auto renderer = take(render::Renderer::create(device, {.shaders = AETHER_SHADER_DIR}));
-    // A linear picture with no lens and no grading, so that it can be compared with the path tracer's.
-    render::Settings settings = view.settings;
-    settings.mode = render::Mode::radiance;
-    settings.tone_curve = render::ToneCurve::linear;
-    settings.bloom = settings.local_exposure = settings.vignette = settings.exposure_compensation = 0;
-    settings.aerial_perspective = false;
     const render::RenderCamera camera = camera_of(need(job, "camera"));
-    const auto drawn = take(renderer->render({.scene = view.scene, .camera = camera, .width = width, .height = height,
-                                              .frames = static_cast<std::uint32_t>(number(job, "frames", 64)),
-                                              .ev100 = static_cast<float>(number(job, "ev100", 10)), .settings = settings,
-                                              .buffers = {render::Buffer::hdr}}));
+    const auto drawn = take(renderer->render(benchmarks::as_the_path_tracer({.scene = view.scene, .camera = camera, .width = width, .height = height,
+                                                                             .frames = static_cast<std::uint32_t>(number(job, "frames", 64)),
+                                                                             .ev100 = static_cast<float>(number(job, "ev100", 10)), .settings = view.settings})));
     const auto& image = drawn.images.at(0);
     std::vector<radiance::ExrChannel> channels;
     for (const auto& [name, at] : {std::pair{"B", 2}, std::pair{"G", 1}, std::pair{"R", 0}}) {

@@ -106,16 +106,39 @@ def session(job_path):
             engine_step.load(client, {"project": job["project"], "glb": job["glb"], "scene": job["doc"]})
             client.command("scene.save", path="compare.scene", overwrite=True)
         known = client.command("render.settings")[0]
-        plain = {k: 0 for k in ("bloom", "local_exposure", "exposure_compensation", "aerial_perspective", "vignette") if k in known}
-        for shot in job["shots"]:
+        # The lens and the grading are off, the air is on: both engines give every new scene its haze.
+        plain = {k: 0 for k in ("bloom", "local_exposure", "exposure_compensation", "vignette") if k in known}
+        computed = doc.get("sky", {}).get("type") == "atmosphere"
+
+        def take_away(*what):
+            """Clouds, haze: what Unreal's level for the same picture has not. The air of the computed sky stays, as there."""
+            if not computed:
+                return
+            find = lambda kind: [e["path"] for e in client.command("scene.query", **{"with": [kind]}, fields=["path"])[0]["entities"]]
+            sky = (find("SkyLight") or find("DirectionalLight"))[0]
+            for thing in what:
+                if thing == "clouds":
+                    client.command("entity.patch", entity=sky, patch={"SkyLight": {"clouds": 0}})
+                else:  # a HeightFog takes the place of the haze that a new scene has; without density it is none
+                    for entity in find("HeightFog") or [sky]:
+                        client.command("entity.patch", entity=entity, patch={"HeightFog": {"density": 0}})
+
+        # Beside Unreal's levels: as shipped, all there is; for the numbers, no clouds; with the same sun, neither clouds nor haze.
+        lacks = lambda shot: ("clouds", "haze") if shot.get("same_light") else () if shot.get("look") else ("clouds",)
+        gone_already = ()
+        for shot in sorted(job["shots"], key=lambda s: len(lacks(s))):
             cam = next(c for c in doc["cameras"] if c["name"] == shot["camera"])
             look = shot.get("look", False)
+            if lacks(shot) != gone_already:
+                gone_already = lacks(shot)
+                take_away(*gone_already)
             record, warnings = client.command(
                 "capture", view={"position": cam["position"], "look_at": cam["target"], "fov_y": {"deg": cam["vfov_deg"]}},
                 width=shot["size"][0], height=shot["size"][1], frames=4 if REHEARSAL else shot.get("frames", 64), exposure="auto" if look or cam.get("ev100") is None else cam["ev100"],
                 buffers=shot["buffers"], settings=dict({"mode": "radiance"}, **({} if look else plain)), name=shot["name"], exr=not look)
             result[shot["name"]] = {i["buffer"]: i.get("exr") or i["path"] for i in record["images"]}
         if job.get("path") is not None:
+            take_away("clouds", "haze")  # Unreal's flight is in the level with the same sun
             live = job["path"] == "realtime"  # the whole path in one go, for its pictures per second
             first = 0 if live else job["path"] * PATH_SECONDS
             length = PATH_PARTS * PATH_SECONDS if live else PATH_SECONDS
@@ -260,6 +283,8 @@ def main():
                       {"name": f"flat1080_{camera}", "camera": camera, "size": [1920, 1080], "buffers": ["hdr"]},
                       {"name": f"look_{camera}", "camera": camera, "size": [1920, 1080], "buffers": ["final"], "look": True}]
         shots += [{"name": f"look_{camera}", "camera": camera, "size": [1920, 1080], "buffers": ["final"], "look": True} for camera in others]
+        if C.read_json(scene["doc"]).get("sky", {}).get("type") == "atmosphere":  # else there is neither haze nor cloud to take away
+            shots += [dict(s, name="same_light_" + s["camera"], same_light=True) for s in shots if s.get("look")]
         job = dict(scene, aether=a.aether, root=root, gate_dir=a.gate_dir, shots=shots, result=os.path.join(out, name + ".result.json"))
         job_path = os.path.join(out, name + ".job.json")
         C.write_json(job_path, job)
@@ -356,11 +381,12 @@ def main():
     for name, cameras, others, path in stills:
         if os.path.exists(path):
             result = C.read_json(path)
+            as_unreal = lambda camera: {"same_light": result[f"same_light_{camera}"]["final"]} if f"same_light_{camera}" in result else {}
             for camera in cameras:
                 manifest["views"][f"{name}-{camera}"] = {"flat720": result[f"flat720_{camera}"], "flat1080": result[f"flat1080_{camera}"],
-                                                         "look": result[f"look_{camera}"]["final"]}
+                                                         "look": result[f"look_{camera}"]["final"], **as_unreal(camera)}
             for camera in others:
-                manifest["views"][f"{name}-{camera}"] = {"look": result[f"look_{camera}"]["final"]}
+                manifest["views"][f"{name}-{camera}"] = {"look": result[f"look_{camera}"]["final"], **as_unreal(camera)}
     if parts and all(os.path.exists(x) for x in parts):
         joined = os.path.join(out, "path_frames")
         os.makedirs(joined, exist_ok=True)
