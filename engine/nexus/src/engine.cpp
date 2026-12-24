@@ -826,7 +826,10 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
     return out;
 }
 
-Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>(std::move(options))) { add_animation(*impl_); }
+Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>(std::move(options))) {
+    add_animation(*impl_);
+    add_physics(*impl_);
+}
 Engine::~Engine() = default;
 
 Json Engine::handle(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled) {

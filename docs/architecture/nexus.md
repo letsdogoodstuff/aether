@@ -94,8 +94,18 @@ Symbolic links in `.aether` are not followed: recovery is off and says why.
 `sim.play` forks the authored world; `pause`, `step N` and `reset` act on the fork. Edits during play apply to the
 authored world and are forwarded to the fork, except components the simulation has written. `sim.keep` commits chosen
 simulated values back. A `SimSystem` hears `reset()` when the running world is new or gone.
-Between ticks a window draws what moved part of the way (`render::between`), one tick behind; jumps over 10 m are not drawn
-on the way.
+
+Physics (`physics`, Jolt) is such a system. An entity with `Collider` is solid; `RigidBody` lets it move (kinematic: it
+follows its `Transform` and pushes), and the colliders below it are parts of its shape; `CharacterController` is an
+upright capsule that walks. Sensors, and what hangs under a character, are bodies of their own that go along. Every tick
+compares the running world with what physics saw, so edits and script writes need no other call, and writes back the
+`Transform` of what moved; those count as driven. A dynamic body is teleported only when its own `Transform` is changed, not
+when a parent moves. Layers: `layer` and `mask` on `Collider` and `CharacterController`; `<project>/physics.json`
+(`{"layers": [...]}`) fixes the names, else any name is one. `sim.raycast` (with `layers`), `sim.contacts` (touching now,
+and what began or ended in the last tick) and `sim.motion` ask; `sim.impulse`, `sim.velocity`, `sim.place` (also a
+character) and `sim.move` (walking velocity until told otherwise, one jump) tell. All need a run; asking changes nothing
+that the next tick does. Contacts are asked of the shapes, within 2 cm, so sleeping bodies still touch. Between ticks a
+window draws what moved part of the way (`render::between`), one tick behind; jumps over 10 m are not drawn on the way.
 
 Animation (`animation`, ozz) is such a system. Systems run in this order: scripts, animation, physics, so that a script's
 choice of clip shows in the same tick and physics has the last word on places. `assets.instantiate` puts an `Animator` on

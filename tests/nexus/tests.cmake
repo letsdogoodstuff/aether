@@ -54,3 +54,4 @@ endif()
 
 nexus_test(nexus_animation_tests nexus/animation_test.cpp animation/figure_gltf.cpp)
 target_link_libraries(nexus_animation_tests PRIVATE aether_stb)
+nexus_test(nexus_physics_tests nexus/physics_test.cpp)

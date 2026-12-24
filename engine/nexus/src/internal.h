@@ -230,6 +230,7 @@ struct Engine::Impl {
 
     Simulation sim;
     std::vector<std::unique_ptr<SimSystem>> systems;
+    class PhysicsSystem* physics = nullptr;  // the one in `systems`, for the commands that ask it
 
     std::unique_ptr<RecoveryStore> recovery;
     std::string recovery_problem;  // why there is no store, or what was wrong at start
@@ -335,8 +336,10 @@ void register_query_commands(Registry& registry);
 void register_txn_commands(Registry& registry);
 void register_sim_commands(Registry& registry);
 void register_animation_commands(Registry& registry);
-// Puts it among the systems of a new engine. They run in the order in which they are put there.
+void register_physics_commands(Registry& registry);
+// Put these among the systems of a new engine, in the order in which they run: physics finds what animation has moved.
 void add_animation(Engine::Impl& engine);
+void add_physics(Engine::Impl& engine);
 void register_asset_commands(Registry& registry);
 void register_render_commands(Registry& registry);
 

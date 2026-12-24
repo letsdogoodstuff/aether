@@ -15,6 +15,8 @@ add_executable(scene_bench bench/scene_bench.cpp)
 target_link_libraries(scene_bench PRIVATE aether_scene aether_platform aether_warnings)
 add_custom_target(bench COMMAND scene_bench DEPENDS scene_bench USES_TERMINAL)
 
+aether_test(physics_tests physics/physics_test.cpp)
+target_link_libraries(physics_tests PRIVATE aether_physics)
 aether_test(animation_tests animation/animation_test.cpp)
 target_link_libraries(animation_tests PRIVATE aether_animation aether_assets)
 if(TARGET aether_render)

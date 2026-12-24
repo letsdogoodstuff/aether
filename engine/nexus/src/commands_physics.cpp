@@ -1,0 +1,367 @@
+// Physics in the simulation, and the commands that ask it.
+
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <map>
+
+#include "aether/assets/database.h"
+#include "aether/physics/physics.h"
+#include "aether/scene/schema.h"
+#include "internal.h"
+#ifdef AETHER_RENDER
+#include "aether/render/mesh.h"
+#endif
+
+#define AETHER_CHECK(expression) \
+    if (auto checked = (expression); !checked) return fail(std::move(checked.error()))
+
+namespace aether::nexus {
+
+class PhysicsSystem final : public SimSystem {
+public:
+    explicit PhysicsSystem(Engine::Impl& engine) : engine_(engine) {}
+    std::string_view name() const override { return "physics"; }
+    void reset() override {
+        world_.reset();
+        told_.clear();
+    }
+    void tick(SimContext& context) override {
+        const auto moved = world().step(context.world(), static_cast<float>(context.dt()));
+        for (const physics::Moved& m : moved)
+            if (auto set = context.set(m.id, m.transform); !set) engine_.logger.log(LogLevel::warn, "physics", set.error().front().message);
+        for (const std::string& error : world_->take_errors()) engine_.logger.log(LogLevel::error, "physics", error);
+        for (const auto& [id, problem] : world_->problems())
+            if (told_[id] != problem) {
+                told_[id] = problem;
+                const std::string where = context.world().path(id).value_or(to_string(id));
+                engine_.logger.log(LogLevel::warn, "physics", where + ": " + problem);
+            }
+    }
+
+    // Of the running world, which there must be, brought up to date. That moves nothing the next step would move.
+    physics::World& asked() {
+        physics::World& w = world();
+        w.sync(*engine_.sim.world);
+        return w;
+    }
+
+private:
+    physics::World& world() {
+        if (!world_) world_ = std::make_unique<physics::World>([this](std::string_view reference) { return geometry(reference); }, layers());
+        return *world_;
+    }
+
+    // <project>/physics.json: {"layers": ["default", "player", ...]}; without it, any name is a layer.
+    std::vector<std::string> layers() {
+        std::vector<std::string> names;
+        std::ifstream file(engine_.options.project / "physics.json", std::ios::binary);
+        if (!file) return names;
+        const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        const auto parsed = parse_json(text);
+        const Json* list = parsed ? parsed->find("layers") : nullptr;
+        const Json::Array* array = list ? list->as_array() : nullptr;
+        if (array)
+            for (const Json& one : *array)
+                if (const std::string* name = one.as_string()) names.push_back(*name);
+        if (names.empty() || names.size() > 31)
+            engine_.logger.log(LogLevel::warn, "physics", "physics.json: \"layers\" must list 1 to 31 names");
+        return names;
+    }
+
+    // The full-detail triangles of a built-in mesh or a mesh asset.
+    std::shared_ptr<const physics::Geometry> geometry(std::string_view reference) {
+        const assets::AssetDatabase* db = engine_.asset_database();
+        const std::uint64_t version = engine_.assets_version;
+        // After an import, meshes are read again, but one that came out the same stays the same object, and so do its shapes.
+        if (version != version_) {
+            old_.merge(cache_);
+            cache_.clear();
+        }
+        version_ = version;
+        if (const auto it = cache_.find(reference); it != cache_.end()) return it->second;
+        auto made = std::make_shared<physics::Geometry>();
+#ifdef AETHER_RENDER
+        if (const auto builtin = render::builtin_mesh(reference)) {
+            made->positions = builtin->data().positions;
+            made->indices = builtin->data().indices;
+        }
+#endif
+        if (made->indices.empty() && db) {
+            const auto handle = db->find(reference);
+            const auto info = handle ? db->info(*handle) : std::nullopt;
+            const auto content = handle ? db->model(*handle) : nullptr;
+            const auto index = handle ? db->index_of(*handle) : std::nullopt;
+            if (info && info->type == assets::AssetType::mesh && content && index && *index < content->meshes.size()) {
+                const assets::MeshData& mesh = content->meshes[*index];
+                made->positions.assign(mesh.positions.begin(), mesh.positions.end());
+                for (const assets::Submesh& s : mesh.submeshes) {
+                    const assets::Lod& lod = s.lods.front();
+                    made->indices.insert(made->indices.end(), mesh.indices.begin() + lod.index_offset, mesh.indices.begin() + lod.index_offset + lod.index_count);
+                }
+            }
+        }
+        if (made->indices.empty()) return nullptr;  // perhaps not imported yet
+        std::shared_ptr<const physics::Geometry> out = std::move(made);
+        if (const auto it = old_.find(reference); it != old_.end() && it->second->positions == out->positions && it->second->indices == out->indices)
+            out = it->second;
+        old_.erase(std::string(reference));
+        return cache_.emplace(reference, std::move(out)).first->second;
+    }
+
+    Engine::Impl& engine_;
+    std::unique_ptr<physics::World> world_;
+    std::map<std::string, std::shared_ptr<const physics::Geometry>, std::less<>> cache_;
+    std::map<std::string, std::shared_ptr<const physics::Geometry>, std::less<>> old_;
+    std::uint64_t version_ = 0;
+    std::map<EntityId, std::string> told_;
+};
+
+namespace {
+
+Json triple(Vec3 v) { return Json(Json::Array{v.x, v.y, v.z}); }
+Vec3 vec3_of(const Json& v) {
+    const Json::Array& a = *v.as_array();
+    return {static_cast<float>(*a[0].as_number()), static_cast<float>(*a[1].as_number()), static_cast<float>(*a[2].as_number())};
+}
+
+Result<EntityId> running_entity(const Engine::Impl& engine, const Json& args, std::string_view key) {
+    const Json& reference = *args.find(key);
+    auto id = engine.sim.world->resolve(*reference.as_string());
+    if (!id || !engine.sim.world->alive(*id)) return fail(ErrorCode::not_found, "there is no such entity in the running world", std::string(key));
+    return *id;
+}
+
+Result<void> need_run(const Engine::Impl& engine) {
+    if (engine.sim.world) return {};
+    return fail({.code = ErrorCode::invalid_value, .message = "simulation is stopped", .hint = "sim.play or sim.step starts a run"});
+}
+
+void name_entity(Json& out, const scene::World& world, const std::string& key, EntityId id) {
+    out.set(key, to_string(id));
+    if (auto path = world.path(id)) out.set(key + "_path", *path);
+}
+
+Result<Reply> raycast(Call& call) {
+    Engine::Impl& engine = call.engine;
+    AETHER_CHECK(need_run(engine));
+    EntityId ignore{};
+    if (call.args.find("ignore")) {
+        auto id = running_entity(engine, call.args, "ignore");
+        if (!id) return fail(std::move(id.error()));
+        ignore = *id;
+    }
+    const Json* distance = call.args.find("max_distance");
+    const Vec3 direction = vec3_of(*call.args.find("direction"));
+    if (direction.x == 0 && direction.y == 0 && direction.z == 0) return fail(ErrorCode::invalid_value, "direction has no length", "direction");
+    physics::World& world = engine.physics->asked();
+    const Json* layers = call.args.find("layers");
+    const auto hit = world.raycast(*engine.sim.world, vec3_of(*call.args.find("origin")), direction,
+                                   distance ? static_cast<float>(*distance->as_number()) : 1000.0f, ignore,
+                                   layers ? std::string_view(*layers->as_string()) : std::string_view{});
+    Reply reply;
+    if (layers)
+        if (const std::string unknown = world.unknown_layer(*layers->as_string()); !unknown.empty())
+            reply.warnings.push_back(Json(Json::Object{{"code", "unknown_layer"}, {"message", unknown}}));
+    reply.result.set("hit", hit.has_value());
+    if (hit) {
+        name_entity(reply.result, *engine.sim.world, "entity", hit->entity);
+        reply.result.set("point", triple(hit->point)).set("normal", triple(hit->normal)).set("distance", hit->distance);
+    }
+    return reply;
+}
+
+Result<Reply> impulse(Call& call) {
+    Engine::Impl& engine = call.engine;
+    AETHER_CHECK(need_run(engine));
+    auto id = running_entity(engine, call.args, "entity");
+    if (!id) return fail(std::move(id.error()));
+    const Json* point = call.args.find("point");
+    AETHER_CHECK(engine.physics->asked().impulse(*id, vec3_of(*call.args.find("impulse")), point ? std::optional(vec3_of(*point)) : std::nullopt));
+    return Reply{};
+}
+
+Result<Reply> move(Call& call) {
+    Engine::Impl& engine = call.engine;
+    AETHER_CHECK(need_run(engine));
+    auto id = running_entity(engine, call.args, "entity");
+    if (!id) return fail(std::move(id.error()));
+    const Json* velocity = call.args.find("velocity");
+    const Json* jump = call.args.find("jump");
+    physics::World& world = engine.physics->asked();
+    AETHER_CHECK(world.move(*id, velocity ? vec3_of(*velocity) : Vec3{}, jump && *jump->as_bool()));
+    Reply reply;
+    reply.result.set("on_ground", world.on_ground(*id));
+    return reply;
+}
+
+Result<Reply> contacts(Call& call) {
+    Engine::Impl& engine = call.engine;
+    AETHER_CHECK(need_run(engine));
+    EntityId only{};
+    if (call.args.find("entity")) {
+        auto id = running_entity(engine, call.args, "entity");
+        if (id) {
+            only = *id;
+        } else {
+            // One that is gone may still be asked about while an event tells of it.
+            const auto gone = parse_entity_id(*call.args.find("entity")->as_string());
+            const auto& events = engine.physics->asked().events();
+            if (!gone || std::ranges::none_of(events, [&](const physics::ContactEvent& e) { return e.a == *gone || e.b == *gone; }))
+                return fail(std::move(id.error()));
+            only = *gone;
+        }
+    }
+    Json list = Json::make_array();
+    const auto found = engine.physics->asked().contacts(only);
+    const std::size_t shown = std::min<std::size_t>(found.size(), engine.options.max_page);
+    for (std::size_t i = 0; i < shown; ++i) {
+        const physics::Contact& c = found[i];
+        Json one = Json::make_object();
+        name_entity(one, *engine.sim.world, "a", c.a);
+        name_entity(one, *engine.sim.world, "b", c.b);
+        one.set("point", triple(c.point)).set("normal", triple(c.normal)).set("sensor", c.sensor);
+        list.push(std::move(one));
+    }
+    Json events = Json::make_array();
+    const auto& happened = engine.physics->asked().events();
+    std::size_t matched = 0;
+    for (const physics::ContactEvent& e : happened) {
+        if (only.value != 0 && e.a != only && e.b != only) continue;
+        if (++matched > engine.options.max_page) continue;
+        Json one = Json::make_object();
+        name_entity(one, *engine.sim.world, "a", e.a);
+        name_entity(one, *engine.sim.world, "b", e.b);
+        one.set("begin", e.begin).set("sensor", e.sensor);
+        events.push(std::move(one));
+    }
+    Reply reply;
+    reply.result.set("contacts", std::move(list)).set("total", found.size()).set("events", std::move(events)).set("events_total", matched);
+    return reply;
+}
+
+Result<Reply> motion_reply(Engine::Impl& engine, EntityId id) {
+    const auto motion = engine.physics->asked().motion(id);
+    if (!motion) return fail(ErrorCode::invalid_value, "the entity has no body", "entity");
+    Reply reply;
+    reply.result.set("velocity", triple(motion->velocity)).set("angular", triple(motion->angular)).set("on_ground", motion->on_ground);
+    return reply;
+}
+
+Result<Reply> motion(Call& call) {
+    Engine::Impl& engine = call.engine;
+    AETHER_CHECK(need_run(engine));
+    auto id = running_entity(engine, call.args, "entity");
+    if (!id) return fail(std::move(id.error()));
+    return motion_reply(engine, *id);
+}
+
+Result<Reply> velocity(Call& call) {
+    Engine::Impl& engine = call.engine;
+    AETHER_CHECK(need_run(engine));
+    auto id = running_entity(engine, call.args, "entity");
+    if (!id) return fail(std::move(id.error()));
+    const Json* linear = call.args.find("velocity");
+    const Json* angular = call.args.find("angular");
+    AETHER_CHECK(engine.physics->asked().set_motion(*id, linear ? std::optional(vec3_of(*linear)) : std::nullopt,
+                                                    angular ? std::optional(vec3_of(*angular)) : std::nullopt));
+    return motion_reply(engine, *id);
+}
+
+Result<Reply> place(Call& call) {
+    Engine::Impl& engine = call.engine;
+    AETHER_CHECK(need_run(engine));
+    auto id = running_entity(engine, call.args, "entity");
+    if (!id) return fail(std::move(id.error()));
+    const auto* current = engine.sim.world->get<scene::Transform>(*id);
+    scene::Transform transform = current ? *current : scene::Transform{};
+    if (const Json* position = call.args.find("position")) {
+        const Vec3 p = vec3_of(*position);
+        if (!(std::abs(p.x) <= 1e6f && std::abs(p.y) <= 1e6f && std::abs(p.z) <= 1e6f))
+            return fail(ErrorCode::invalid_value, "a position is at most a million metres out", "position");
+        transform.position = p;
+    }
+    if (const Json* rotation = call.args.find("rotation")) {
+        // Degrees round x, y and z, as in a Transform.
+        Json degrees = Json::make_object();
+        degrees.set("deg", *rotation);
+        Json given = Json::make_object();
+        given.set("rotation", std::move(degrees));
+        auto read = scene::component_from_json(scene::ComponentValue(transform), given, "rotation");
+        if (!read) return fail(std::move(read.error()));
+        transform.rotation = std::get<scene::Transform>(*read).rotation;
+    }
+    AETHER_CHECK(engine.sim.world->set(*id, scene::ComponentValue(transform)));
+    engine.sim.driven.emplace(*id, scene::ComponentType::transform);
+    Reply reply;
+    physics::World& world = engine.physics->asked();
+    // Also where it already was, a body comes to rest; what has no body or does not move has no speed to take.
+    if (call.args.find("position")) static_cast<void>(world.set_motion(*id, Vec3{}, engine.sim.world->get<scene::CharacterController>(*id) ? std::nullopt : std::optional(Vec3{})));
+    if (world.blocked(*id))
+        reply.warnings.push_back(Json(Json::Object{{"code", "inside_something"}, {"message", "the character is inside something solid there"}}));
+    return reply;
+}
+
+}  // namespace
+
+void add_physics(Engine::Impl& engine) {
+    auto system = std::make_unique<PhysicsSystem>(engine);
+    engine.physics = system.get();
+    engine.systems.push_back(std::move(system));
+}
+
+void register_physics_commands(Registry& registry) {
+    using namespace shape;
+    const auto three = [](std::string doc) { return array(number(""), std::move(doc), 3, 3); };
+    registry.add({.name = "sim.raycast",
+                  .doc = "The first solid thing along a ray in the running world. Sensors are passed through.",
+                  .kind = CommandKind::query,
+                  .args = object({{"origin", three("World space, m"), true}, {"direction", three("Any length"), true},
+                                  {"max_distance", number("m; default 1000", 0, 1e6)}, {"ignore", string("ID or /path not to hit, with what hangs under it")},
+                                  {"layers", string("Layers that can be hit, separated by spaces; default all")}}),
+                  .result = object({{"hit", boolean("")}, {"entity", string("ID")}, {"entity_path", string("")}, {"point", three("")},
+                                    {"normal", three("Of the surface")}, {"distance", number("m")}}),
+                  .handler = &raycast});
+    registry.add({.name = "sim.contacts",
+                  .doc = "What is touching (closer than 2 cm) in the running world: pairs in which one can move. a is the sensor or the mover; the normal points from b to a.",
+                  .kind = CommandKind::query,
+                  .args = object({{"entity", string("ID or /path; only its contacts")}}),
+                  .result = object({{"contacts", array(object({{"a", string("")}, {"a_path", string("")}, {"b", string("")}, {"b_path", string("")},
+                                                                {"point", three("")}, {"normal", three("")}, {"sensor", boolean("")}}), "")},
+                                    {"total", integer("")},
+                                    {"events_total", integer("More than listed if it is above the page limit")},
+                                    {"events", array(object({{"a", string("")}, {"a_path", string("")}, {"b", string("")}, {"b_path", string("")},
+                                                              {"begin", boolean("false: they parted")}, {"sensor", boolean("")}}), "What began and ended in the last tick")}}),
+                  .handler = &contacts});
+    registry.add({.name = "sim.impulse",
+                  .doc = "Push a dynamic body in the running world.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"entity", string("ID or /path"), true}, {"impulse", three("kg m/s"), true}, {"point", three("World space; default the centre of mass")}}),
+                  .permission = "sim.control", .handler = &impulse});
+    registry.add({.name = "sim.move",
+                  .doc = "Tell a CharacterController where to walk, until told otherwise, and to jump once. The vertical part of velocity is ignored; gravity and jump_speed have it.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"entity", string("ID or /path"), true}, {"velocity", three("m/s, world space; default standing still")}, {"jump", boolean("Jump now, if on the ground")}}),
+                  .result = object({{"on_ground", boolean("Whether it stood on something at the last tick")}}),
+                  .permission = "sim.control", .handler = &move});
+    registry.add({.name = "sim.motion",
+                  .doc = "How fast a body of the running world moves, and whether a character stands.",
+                  .kind = CommandKind::query,
+                  .args = object({{"entity", string("ID or /path"), true}}),
+                  .result = object({{"velocity", three("m/s")}, {"angular", three("rad/s")}, {"on_ground", boolean("Of a character")}}),
+                  .handler = &motion});
+    registry.add({.name = "sim.velocity",
+                  .doc = "Set the velocity of a dynamic body or a character in the running world.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"entity", string("ID or /path"), true}, {"velocity", three("m/s")}, {"angular", three("rad/s; dynamic bodies")}}),
+                  .result = object({{"velocity", three("m/s")}, {"angular", three("rad/s")}, {"on_ground", boolean("")}}),
+                  .permission = "sim.control", .handler = &velocity});
+    registry.add({.name = "sim.place",
+                  .doc = "Put an entity somewhere in the running world, a character too; what is not given stays. A body comes to rest there.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"entity", string("ID or /path"), true}, {"position", three("As in its Transform: relative to the parent")},
+                                  {"rotation", three("Degrees, as in its Transform")}}),
+                  .permission = "sim.control", .handler = &place});
+}
+
+}  // namespace aether::nexus

@@ -86,6 +86,26 @@ FieldSchema alpha_mode_field() {
     return out;
 }
 
+constexpr std::array<std::string_view, 4> kColliderShapes{"box", "sphere", "capsule", "mesh"};
+
+FieldSchema collider_shape_field() {
+    FieldSchema out;
+    out.name = "shape";
+    out.type = FieldType::enumeration;
+    out.enum_values = {kColliderShapes.begin(), kColliderShapes.end()};
+    out.doc = "mesh: the triangles of an asset; a dynamic body takes their convex hull";
+    out.default_value = std::string(kColliderShapes[0]);
+    out.get = [](const ComponentValue& value) -> FieldValue {
+        const auto index = static_cast<std::size_t>(std::get<Collider>(value).shape);
+        return std::string(index < kColliderShapes.size() ? kColliderShapes[index] : "invalid");
+    };
+    out.set = [](ComponentValue& value, const FieldValue& in) {
+        const auto found = std::ranges::find(kColliderShapes, std::get<std::string>(in));
+        std::get<Collider>(value).shape = static_cast<ColliderShape>(found == kColliderShapes.end() ? 0 : found - kColliderShapes.begin());
+    };
+    return out;
+}
+
 template <class C>
 FieldSchema color_field() {
     return field<&C::color>("color", FieldType::color, "", {0.0f, 1.0f}, "Linear RGB");
@@ -270,6 +290,38 @@ std::vector<ComponentSchema> build_schemas() {
          field<&HeightFog::falloff>("falloff", number, "m", {1.0f, 1e6f}, "Height above the entity over which the density falls to 37 %"),
          field<&HeightFog::start>("start", number, "m", {0.0f, 1e6f}, "What is nearer to the camera stays clear, so that rooms do; 0 for thick fog")});
 
+
+    add(ComponentType::collider, "Collider", "Makes the entity solid, or with sensor a region that reports what is in it. Sizes are multiplied by the entity's scale, so the defaults fit the built-in meshes",
+        {collider_shape_field(),
+         field<&Collider::size>("size", vec3, "m", {0.0f, 1e5f}, "box: full extent"),
+         field<&Collider::radius>("radius", number, "m", {0.01f, 1e4f}, "sphere and capsule"),
+         field<&Collider::height>("height", number, "m", {0.01f, 1e4f}, "capsule: from end to end, along Y"),
+         field<&Collider::offset>("offset", vec3, "m", {-1e5f, 1e5f}, "Of the shape from the entity"),
+         field<&Collider::friction>("friction", number, "", {0.0f, 2.0f}, "0 slides like ice"),
+         field<&Collider::restitution>("restitution", number, "", {0.0f, 1.0f}, "How much it bounces"),
+         field<&Collider::sensor>("sensor", boolean, "", {}, "Nothing bumps into it"),
+         field<&Collider::mesh>("mesh", asset, "", {}, "shape mesh: the mesh; empty: the MeshRenderer's"),
+         field<&Collider::layer>("layer", string, "", {}, "Physics layer; empty: default"),
+         field<&Collider::mask>("mask", string, "", {}, "Names of the layers it meets, separated by spaces; empty: all. Two meet if each mask has the other's layer")});
+
+    add(ComponentType::rigid_body, "RigidBody", "Lets an entity with a Collider move: fall and be pushed, or with kinematic follow its Transform and push",
+        {field<&RigidBody::mass>("mass", number, "kg", {0.001f, 1e6f}, "Weight"),
+         field<&RigidBody::kinematic>("kinematic", boolean, "", {}, "Moved only by its Transform: a door, a lift"),
+         field<&RigidBody::gravity_scale>("gravity_scale", number, "", {-10.0f, 10.0f}, "1 falls as everything does"),
+         field<&RigidBody::linear_damping>("linear_damping", number, "", {0.0f, 1.0f}, "Slows movement"),
+         field<&RigidBody::angular_damping>("angular_damping", number, "", {0.0f, 1.0f}, "Slows turning"),
+         field<&RigidBody::continuous>("continuous", boolean, "", {}, "Looks along its way, so that a fast small thing does not pass through walls")});
+
+    add(ComponentType::character_controller, "CharacterController", "An upright capsule that walks and jumps, centred on the entity; sim.move says where to. The entity's scale does not change it",
+        {field<&CharacterController::radius>("radius", number, "m", {0.05f, 10.0f}, "Of the capsule"),
+         field<&CharacterController::height>("height", number, "m", {0.1f, 20.0f}, "From end to end"),
+         field<&CharacterController::speed>("speed", number, "m/s", {0.0f, 100.0f}, "At most"),
+         field<&CharacterController::jump_speed>("jump_speed", number, "m/s", {0.0f, 100.0f}, "Upwards at the start of a jump"),
+         field<&CharacterController::step_height>("step_height", number, "m", {0.0f, 2.0f}, "What it climbs without jumping"),
+         field<&CharacterController::max_slope>("max_slope", number, "rad", {0.0f, 1.5f}, "Steepest ground it stands on"),
+         field<&CharacterController::push_force>("push_force", number, "N", {0.0f, 1e5f}, "Against dynamic bodies"),
+         field<&CharacterController::layer>("layer", string, "", {}, "Physics layer; empty: default"),
+         field<&CharacterController::mask>("mask", string, "", {}, "Layers it meets; empty: all")});
 
     add(ComponentType::animator, "Animator", "Plays the clips of an imported model on the skinned meshes and Sockets below the entity while the simulation runs. "
         "Set clip to change over smoothly; the engine never writes this component",

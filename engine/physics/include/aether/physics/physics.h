@@ -1,0 +1,105 @@
+#pragma once
+
+// Rigid bodies and characters for the entities of a scene::World that have a Collider, a RigidBody or a
+// CharacterController. Colliders below a RigidBody are parts of its shape; sensors and what hangs under a character are
+// bodies of their own that go along, and a character walks through what it carries. The scene
+// is the input of every step and is compared with what was there before, so that whoever changes it (a command, a script)
+// needs no other call: new entities get bodies, a moved one is put there, a moved kinematic body pushes its way there.
+// The output is the new local Transform of what physics moved. Nothing here is thread-safe.
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "aether/core/error.h"
+#include "aether/scene/world.h"
+
+namespace aether::physics {
+
+// The triangles behind a Collider of shape mesh, in the mesh's own space.
+struct Geometry {
+    std::vector<Vec3> positions;
+    std::vector<std::uint32_t> indices;
+};
+// Null while there is none: it is asked again at the next step.
+using MeshSource = std::function<std::shared_ptr<const Geometry>(std::string_view reference)>;
+
+struct Moved {
+    EntityId id{};
+    scene::Transform transform;
+};
+// Two bodies came within 2 cm (begin) or parted, in the last step; a and b as in Contact. What comes and goes within one
+// step is reported as both.
+struct ContactEvent {
+    EntityId a{}, b{};
+    bool begin = false, sensor = false;
+};
+struct Motion {
+    Vec3 velocity{};  // m/s
+    Vec3 angular{};   // rad/s; a character has none
+    bool on_ground = false;  // of a character
+};
+struct RayHit {
+    EntityId entity{};
+    Vec3 point{}, normal{};
+    float distance = 0;
+};
+// Two bodies closer than 2 cm, at least one of which can move.
+struct Contact {
+    EntityId a{}, b{};  // a moves, or is the sensor
+    Vec3 point{}, normal{};  // on b; the normal points from b towards a
+    bool sensor = false;     // one of them is
+};
+
+class World {
+public:
+    // `layers`: the names the project declares, at most 32 with "default"; none: any name is a layer once it is used.
+    explicit World(MeshSource meshes = {}, std::vector<std::string> layers = {});
+    ~World();
+    World(const World&) = delete;
+    World& operator=(const World&) = delete;
+
+    // Brings the bodies in line with the scene without letting time pass, for asking and telling between steps. It does
+    // not change what the next step does: kinematic bodies are left where they are until then.
+    void sync(const scene::World& scene);
+    // sync(), then `dt` seconds.
+    std::vector<Moved> step(const scene::World& scene, float dt);
+
+    // Sensors are not hit. `ignore` and what hangs under it are not either. `layers`: names; none: all.
+    std::optional<RayHit> raycast(const scene::World& scene, Vec3 origin, Vec3 direction, float max_distance, EntityId ignore = {},
+                                  std::string_view layers = {}) const;
+    // kg m/s, on a dynamic body; at `point` in world space, or else at its centre of mass.
+    Result<void> impulse(EntityId entity, Vec3 impulse, std::optional<Vec3> point = {});
+    // Where a character wants to go, m/s on the ground plane, until told otherwise; `jump` once, if it stands on something.
+    Result<void> move(EntityId entity, Vec3 velocity, bool jump);
+    bool on_ground(EntityId entity) const;
+    // Of a body that is there; empty otherwise.
+    std::optional<Motion> motion(EntityId entity) const;
+    // A dynamic body or a character. A character's ground velocity is overruled by move() at the next step.
+    Result<void> set_motion(EntityId entity, std::optional<Vec3> velocity, std::optional<Vec3> angular = {});
+    // Those of the last step, ordered: begins, ends, then what did both.
+    const std::vector<ContactEvent>& events() const;
+    // What went wrong in the steps themselves, each thing once.
+    std::vector<std::string> take_errors();
+    // All contacts as of now, or those of one entity; ordered by a, then b.
+    std::vector<Contact> contacts(EntityId entity = {}) const;
+
+    // What a ray's `layers` names that there is no layer of, with the names there are; empty if all are known.
+    std::string unknown_layer(std::string_view layers) const;
+    // Whether a character is well inside something solid that does not give way, as after being put into a wall.
+    bool blocked(EntityId entity) const;
+    std::size_t built() const;  // bodies made so far: a body that only moves, turns or slides stays the same one
+    std::size_t bodies() const;
+    // Entities that have no body although they ask for one, with the reason.
+    std::vector<std::pair<EntityId, std::string>> problems() const;
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace aether::physics

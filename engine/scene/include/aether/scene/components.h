@@ -129,6 +129,49 @@ struct HeightFog {
     friend bool operator==(const HeightFog&, const HeightFog&) = default;
 };
 
+// Physics. An entity with a Collider is solid; without a RigidBody it never moves by itself. Lengths are before the
+// entity's scale, so the defaults fit the built-in meshes.
+enum class ColliderShape : std::uint8_t { box, sphere, capsule, mesh };
+
+struct Collider {
+    ColliderShape shape = ColliderShape::box;
+    Vec3 size{1, 1, 1};     // box: full extent
+    float radius = 0.5f;    // sphere, capsule
+    float height = 2.0f;    // capsule: from end to end, along Y
+    Vec3 offset{};          // of the shape from the entity
+    float friction = 0.5f;
+    float restitution = 0.0f;
+    bool sensor = false;    // nothing bumps into it; it only reports what is inside
+    std::string mesh{};     // shape mesh; empty: the MeshRenderer's
+    std::string layer{};    // empty: "default"
+    std::string mask{};     // layers it meets, separated by spaces; empty: all
+    friend bool operator==(const Collider&, const Collider&) = default;
+};
+
+struct RigidBody {
+    float mass = 10.0f;      // kg
+    bool kinematic = false;  // goes where its Transform is put, and pushes
+    float gravity_scale = 1.0f;
+    float linear_damping = 0.05f;
+    float angular_damping = 0.05f;
+    bool continuous = false;  // for what is fast and small: it does not pass through walls
+    friend bool operator==(const RigidBody&, const RigidBody&) = default;
+};
+
+// An upright capsule that walks, centred on the entity. It needs no Collider, and takes no notice of the entity's scale.
+struct CharacterController {
+    float radius = 0.3f;
+    float height = 1.8f;
+    float speed = 4.0f;        // m/s at most
+    float jump_speed = 4.5f;   // m/s upwards
+    float step_height = 0.3f;  // what it climbs without jumping
+    float max_slope = 0.87f;   // rad
+    float push_force = 150.0f;  // N against dynamic bodies
+    std::string layer{};        // as of a Collider
+    std::string mask{};
+    friend bool operator==(const CharacterController&, const CharacterController&) = default;
+};
+
 // Plays the clips of an imported model on everything below its entity: meshes with a skin, and entities with a Socket. The engine
 // never writes it, so edits reach a running simulation. Changing `clip` while it runs goes over from what is shown just then.
 struct Animator {
@@ -152,11 +195,11 @@ struct Socket {
 
 using ComponentValue = std::variant<Name, Transform, Camera, MeshRenderer, Material, DirectionalLight,
                                     PointLight, SpotLight, RectLight, SkyLight, HeightFog,
-                                    Animator, Socket>;
+                                    Collider, RigidBody, CharacterController, Animator, Socket>;
 
 enum class ComponentType : std::uint8_t {
     name, transform, camera, mesh_renderer, material, directional_light, point_light, spot_light,
-    rect_light, sky_light, height_fog, animator, socket,
+    rect_light, sky_light, height_fog, collider, rigid_body, character_controller, animator, socket,
 };
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<ComponentValue>;

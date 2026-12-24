@@ -242,6 +242,13 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       1 ms (`default-look.md`, 6.4); an own upscaler that keeps thin lines, as the path for systems without MetalFX
 
 ## Later stages
+Physics: overlap queries and shape casts are not there yet; neither is a step on more than one thread (2,744 packed crates
+take about 39 ms a tick, measured by the review of the physics patch, 2026-12-23).
+- Physics: a sensor under a character touches its own character and follows a tick late.
+- Physics: a body refused because there are 65,536 already is not tried again when there is room.
+- Physics: a mesh that arrives while the run is paused is hit by a ray only after the next tick.
+- Physics: velocities are not saved with a scene, so a run loaded from one goes on differently.
+
 4 full Radiance: reflections in motion, denoising, invalidation,
 optimization, upscaling; many lamps: the cost of their shadows grows with their number (64 at night: about 90 ms, disturbed
 measurement), so a fixed number of shadow rays per pixel spent on the lamps that matter (reservoir sampling, as published in

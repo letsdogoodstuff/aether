@@ -1,0 +1,168 @@
+#include <set>
+#include <map>
+#include <fstream>
+#include <thread>
+
+#include "harness.h"
+#include "aether/nexus/registry.h"
+
+using namespace test;
+
+namespace {
+
+void village_corner(const Caller& call) {
+    REQUIRE_OK(call("entity.create", R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[40,1,40]},"Collider":{}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/crate","set":{"Transform":{"position":[0,3,0]},"Collider":{},"RigidBody":{}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/person","set":{"Transform":{"position":[-4,0.95,0]},"CharacterController":{}}})"));
+}
+
+TEST_CASE("physics runs in the simulation and is asked and told through commands") {
+    TempDir dir;
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    village_corner(call);
+    CHECK_FALSE(ok(call("sim.raycast", R"({"origin":[0,9,0],"direction":[0,-1,0]})")));
+
+    REQUIRE_OK(call("sim.step", R"({"ticks":120})"));
+    const Json ray = call("sim.raycast", R"({"origin":[0,9,0],"direction":[0,-1,0]})");
+    REQUIRE_OK(ray);
+    CHECK(str(ray, "result.entity_path") == "/crate");
+    CHECK(num(ray, "result.distance") == doctest::Approx(8).epsilon(0.02));
+    const Json touching = call("sim.contacts", R"({"entity":"/crate"})");
+    REQUIRE_OK(touching);
+    CHECK(str(touching, "result.contacts.0.b_path") == "/floor");
+
+    REQUIRE_OK(call("sim.impulse", R"({"entity":"/crate","impulse":[0,0,60]})"));
+    CHECK_FALSE(ok(call("sim.impulse", R"({"entity":"/floor","impulse":[0,0,60]})")));
+    REQUIRE_OK(call("sim.move", R"({"entity":"/person","velocity":[0,0,-3]})"));
+    REQUIRE_OK(call("sim.step", R"({"ticks":60})"));
+    const Json later = call("sim.raycast", R"({"origin":[-4,9,-3],"direction":[0,-1,0]})");
+    CHECK(str(later, "result.entity_path") == "/person");
+    CHECK(str(call("sim.raycast", R"({"origin":[0,9,0],"direction":[0,-1,0]})"), "result.entity_path") == "/floor");
+
+    // The authored world is as it was, and a new run starts from it.
+    REQUIRE_OK(call("sim.reset"));
+    REQUIRE_OK(call("sim.step"));
+    CHECK(str(call("sim.raycast", R"({"origin":[-4,9,0],"direction":[0,-1,0]})"), "result.entity_path") == "/person");
+}
+
+TEST_CASE("asking about many contacts and unknown layers") {
+    TempDir dir;
+    Engine engine({.project = dir.path, .max_page = 4});
+    const Caller call{engine};
+    REQUIRE_OK(call("entity.create", R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[40,1,40]},"Collider":{}}})"));
+    for (int i = 0; i < 6; ++i)
+        REQUIRE_OK(call("entity.create", R"({"path":"/c)" + std::to_string(i) + R"(","set":{"Transform":{"position":[)" + std::to_string(3 * i - 8) + R"(,0.5,0]},"Collider":{},"RigidBody":{}}})"));
+    REQUIRE_OK(call("sim.step"));
+    // All six began in one tick; the last is told of though only four fit the page.
+    const Json one = call("sim.contacts", R"({"entity":"/c5"})");
+    CHECK(num(one, "result.events_total") == 1);
+    CHECK(str(one, "result.events.0.a_path") == "/c5");
+    CHECK(num(call("sim.contacts"), "result.events_total") == 6);
+
+    const Json ray = call("sim.raycast", R"({"origin":[0,9,0],"direction":[0,-1,0],"layers":"ghost"})");
+    REQUIRE_OK(ray);
+    CHECK(at(ray, "result.hit").as_bool() == false);
+    CHECK_MESSAGE(write_json(ray).find("there is no layer named 'ghost'; there are: default") != std::string::npos, write_json(ray));
+    // Asking did not make it one.
+    CHECK(write_json(call("sim.raycast", R"({"origin":[0,9,0],"direction":[0,-1,0],"layers":"ghost"})")).find("there are: default\"") != std::string::npos);
+}
+
+TEST_CASE("bodies are told and asked during a run") {
+    TempDir dir;
+    std::ofstream(dir.path / "physics.json") << R"({"layers":["default","player"]})";
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    village_corner(call);
+    REQUIRE_OK(call("sim.step", R"({"ticks":30})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/other","set":{"Transform":{"position":[4,0.95,0]},"CharacterController":{"layer":"player"}}})"));
+    REQUIRE_OK(call("sim.move", R"({"entity":"/other","velocity":[1,0,0]})"));
+    CHECK_FALSE(ok(call("sim.move", R"({"entity":"/other","velocity":[1e300,0,0]})")));
+    CHECK_FALSE(ok(call("sim.place", R"({"entity":"/other","position":[1e300,0,0]})")));
+
+    REQUIRE_OK(call("sim.place", R"({"entity":"/other","position":[8,0.95,0],"rotation":[0,90,0]})"));
+    REQUIRE_OK(call("sim.step"));
+    const Json placed = call("sim.raycast", R"({"origin":[8,9,0],"direction":[0,-1,0],"layers":"player"})");
+    CHECK(str(placed, "result.entity_path") == "/other");
+
+    REQUIRE_OK(call("sim.velocity", R"({"entity":"/crate","velocity":[0,4,0]})"));
+    CHECK(num(call("sim.motion", R"({"entity":"/crate"})"), "result.velocity.1") == doctest::Approx(4));
+    CHECK_FALSE(ok(call("sim.velocity", R"({"entity":"/floor","velocity":[0,4,0]})")));
+    REQUIRE_OK(call("sim.place", R"({"entity":"/crate","position":[0,0.6,0]})"));
+    bool landed = false;
+    for (int i = 0; i < 30 && !landed; ++i) {
+        REQUIRE_OK(call("sim.step"));
+        const Json contacts = call("sim.contacts", R"({"entity":"/crate"})");
+        landed = write_json(contacts).find("\"begin\":true") != std::string::npos;
+    }
+    CHECK(landed);
+
+    REQUIRE_OK(call("entity.destroy", R"({"entity":"/other"})"));
+    CHECK(str(call("sim.raycast", R"({"origin":[8,9,0],"direction":[0,-1,0]})"), "result.entity_path") == "/floor");
+}
+
+
+// Every string under a key that names an entity, anywhere in an answer.
+void named(const Json& value, std::string_view key, std::vector<std::string>& out) {
+    const bool names = key == "entity" || key == "a" || key == "b" || key == "parent" || key == "created" || key == "changed" ||
+                       key == "destroyed" || key == "entities" || key == "affected";
+    if (const std::string* text = value.as_string(); text && names) out.push_back(*text);
+    if (const Json::Array* list = value.as_array())
+        for (const Json& one : *list) named(one, key, out);
+    if (const Json::Object* object = value.as_object())
+        for (const auto& [k, v] : *object) named(v, key == "entities" && k == "id" ? std::string_view("entity") : std::string_view(k), out);
+}
+
+TEST_CASE("an ID in an answer is one the next command takes, for every command there is") {
+    TempDir dir;
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("entity.create", R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[20,1,20]},"Collider":{}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/crate","set":{"Transform":{"position":[0,0.5,0]},"Collider":{},"RigidBody":{}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/man","set":{"Transform":{"position":[3,0.95,0]},"CharacterController":{}}})"));
+    REQUIRE_OK(call("sim.step", R"({"ticks":2})"));
+
+    // What a command needs besides nothing at all, to say something about entities.
+    const std::map<std::string, std::string> args = {
+        {"sim.raycast", R"({"origin":[0,9,0],"direction":[0,-1,0]})"}, {"sim.motion", R"({"entity":"/crate"})"},
+        {"sim.move", R"({"entity":"/man"})"},                           {"sim.velocity", R"({"entity":"/crate","velocity":[0,0,0]})"},
+        {"sim.place", R"({"entity":"/man","position":[3,0.95,0]})"},    {"sim.impulse", R"({"entity":"/crate","impulse":[0,0,0]})"},
+        {"scene.query", R"({"world":"running"})"},                      {"entity.create", R"({"path":"/more"})"},
+    };
+    // These replace the scene or end the run.
+    const std::set<std::string> left_out = {"scene.new", "scene.load", "snapshot.restore", "sim.reset", "sim.play", "sim.pause", "capture.video"};
+    int seen = 0;
+    const auto check = [&](const std::string& command, const Json& answer) {
+        std::vector<std::string> ids;
+        if (const Json* result = answer.find("result")) named(*result, "", ids);
+        for (const std::string& id : ids) {
+            if (id.starts_with('/')) continue;
+            ++seen;
+            INFO(command << " said " << id);
+            REQUIRE(parse_entity_id(id));
+            // Straight into the next command. What entity.create made is in the authored world only.
+            const char* world = command == "entity.create" ? "authored" : "running";
+            const Json found = call("scene.query", R"({"ids":[")" + id + R"("],"world":")" + world + R"("})");
+            CHECK_MESSAGE(ok(found), write_json(found));
+        }
+    };
+    // Those with arguments first: among the rest are ones that end the run.
+    for (const bool with_args : {true, false})
+    for (const CommandSpec& spec : builtin_registry().all()) {
+        const auto given = args.find(spec.name);
+        if (left_out.contains(spec.name) || (given != args.end()) != with_args) continue;
+        const Json answer = call(spec.name, given == args.end() ? "{}" : std::string_view(given->second));
+        if (given != args.end()) CHECK_MESSAGE(ok(answer), spec.name << ": " << write_json(answer));
+        check(spec.name, answer);
+    }
+    CHECK(seen > 6);
+    REQUIRE_OK(call("sim.reset"));
+    REQUIRE_OK(call("sim.step"));
+
+    // And one that was deleted keeps a name that can be asked with.
+    const Json hit = call("sim.raycast", R"({"origin":[0,9,0],"direction":[0,-1,0]})");
+    const std::string crate = str(hit, "result.entity");
+    REQUIRE_OK(call("sim.impulse", R"({"entity":")" + crate + R"(","impulse":[0,1,0]})"));
+}
+
+}  // namespace
