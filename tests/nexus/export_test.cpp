@@ -148,6 +148,14 @@ TEST_CASE("the exported program starts, and says without a window what is wrong"
     const auto made = p.exported();
     REQUIRE_MESSAGE(made, why(made));
     const std::string program = (app_of(made) / kProgram).string();
+#ifdef _WIN32
+    // The system opens no console for it: in the header of the program, 2 is one with windows and 3 one with a console.
+    const std::string bytes = contents(program);
+    const auto number = [&](std::size_t at) { return static_cast<std::size_t>(static_cast<unsigned char>(bytes.at(at))) + 256 * static_cast<std::size_t>(static_cast<unsigned char>(bytes.at(at + 1))); };
+    const std::size_t header = number(0x3c);
+    REQUIRE(bytes.substr(header, 2) == "PE");
+    CHECK(number(header + 0x5c) == 2);
+#endif
     const auto unknown = run({program, "--nothing"});
     CHECK_FALSE(unknown.second);
     CHECK_MESSAGE(unknown.first.starts_with("options: "), unknown.first);

@@ -8,6 +8,7 @@
 //   --load SLOT   with --ticks: first load that saved game
 //   --save SLOT   with --ticks: at the end, save the game there
 //   --film FILE   with --ticks: before quitting, record a second of what the window shows (.mp4)
+// On Windows it has no console: what it prints is only there for who redirects it, as `aether export --check` does.
 
 #include <algorithm>
 #include <atomic>

@@ -3,7 +3,8 @@ add_executable(aether_player main.cpp)
 target_link_libraries(aether_player PRIVATE aether_nexus_game aether_viewer aether_assets aether_ui aether_platform aether_warnings)
 # Without the functions nobody calls, among them those of the platform layer that would listen for connections.
 target_link_options(aether_player PRIVATE $<IF:$<PLATFORM_ID:Windows>,/OPT:REF,LINKER:-dead_strip>)
-set_target_properties(aether_player PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
+# On Windows a program with windows, for which the system opens no console.
+set_target_properties(aether_player PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin WIN32_EXECUTABLE ON)
 
 # The licences of what the program links, as one file that the export puts into the game. See docs/dependencies.md.
 set(kept ${PROJECT_SOURCE_DIR}/docs/licenses)
