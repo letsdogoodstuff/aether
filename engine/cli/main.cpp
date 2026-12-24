@@ -255,6 +255,21 @@ int run(const Options& options) {
     return code;
 }
 
+// Where `call` works from: the folder given, or else the nearest folder from here upward that looks like a project, as git
+// looks for its own.
+fs::path project_from_here(const Options& options) {
+    std::error_code error;
+    const fs::path here = fs::absolute(options.project, error);
+    if (options.project_given) return here;
+    const char* home = std::getenv("HOME");
+    for (fs::path at = here; !at.empty(); at = at.parent_path()) {
+        for (const char* sign : {"main.scene", "aether.d.ts", ".aether"})
+            if (fs::exists(at / sign, error)) return at;
+        if (at == at.parent_path() || (home && at == fs::path(home))) break;
+    }
+    return here;
+}
+
 int call(const Options& options) {
     if (options.words.empty() || options.words.size() > 2) return usage("call takes a command and optional JSON");
     std::string text = options.words.size() > 1 ? options.words[1] : "{}";
@@ -262,11 +277,12 @@ int call(const Options& options) {
     auto args = parse_json(text);
     if (!args) return usage("arguments are not valid JSON: " + args.error().front().message);
 
-    auto client = nexus::Client::connect(options.socket.empty() ? nexus::default_socket_path(options.project)
+    const fs::path project = project_from_here(options);
+    auto client = nexus::Client::connect(options.socket.empty() ? nexus::default_socket_path(project)
                                                                 : options.socket);
     if (!client) {
-        std::fprintf(stderr, "aether: %s\nStart one with: aether run\n",
-                     client.error().front().message.c_str());
+        std::fprintf(stderr, "aether: %s\nThe project is %s. Start an engine for it with: aether run --project '%s'\n",
+                     client.error().front().message.c_str(), project.string().c_str(), project.string().c_str());
         return 2;
     }
     const auto exchange = [&](const Json& request) -> Result<Json> {
@@ -283,7 +299,7 @@ int call(const Options& options) {
         else if (!options.scopes.empty()) open_args.set("name", "cli");
         if (check_project) {
             std::error_code error;
-            open_args.set("project", fs::absolute(options.project, error).string());
+            open_args.set("project", project.string());
         }
         if (!options.scopes.empty()) {
             Json scopes = Json::make_array();

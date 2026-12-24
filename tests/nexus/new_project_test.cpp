@@ -108,6 +108,29 @@ Guide read(const std::string& text) {
     return out;
 }
 
+TEST_CASE("call works from a folder inside the project, and names the project when no engine is there") {
+    TempDir dir;
+    const fs::path game = dir.path / "game";
+    REQUIRE(aether_new(game) == 0);
+    fs::create_directories(game / "tools" / "deep");
+    const auto from_inside = [&] {
+        Process p({"/bin/sh", "-c", "cd '" + (game / "tools" / "deep").string() + "' && '" AETHER_EXE "' call status 2>&1"});
+        std::string all;
+        for (std::string line = p.read_line(); !line.empty(); line = p.read_line()) all += line + "\n";
+        return all;
+    };
+    const std::string without = from_inside();
+    CHECK_MESSAGE(without.find("The project is " + fs::canonical(game).string()) != std::string::npos, without);
+    Process engine({AETHER_EXE, "run", "--headless", "--project", game.string()});
+    std::string answer;
+    for (int i = 0; i < 500; ++i) {
+        answer = from_inside();
+        if (answer.find("\"ok\": true") != std::string::npos || answer.find("\"ok\":true") != std::string::npos) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK_MESSAGE(answer.find("true") != std::string::npos, answer);
+}
+
 }  // namespace
 
 TEST_CASE("new makes a project in a new or empty folder and in no other") {
