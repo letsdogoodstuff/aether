@@ -229,7 +229,8 @@ TEST_CASE("a glowing pane lights a floor and another pane as an opaque sheet doe
         s.add({{"MeshRenderer", kPlane}, {"Transform", place(0.9, 1.2, 0, 0.4, 1, 0.4)}, {"Material", pane(0, there, 1, std::format(R"(,"double_sided":true,"emissive_nits":{})", 5000 / there))}});
         s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 4, 1, 4)}, {"Material", pane(base, opacity, 1)}});
         s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, -2, 0, 40, 1, 40)}, {"Material", R"({"base_color":[0,0,0],"roughness":1})"}});
-        return static_cast<double>(middle(shown(s, look({0, 4, 3}, {0, 0, 0}, 10), {.mode = render::Mode::radiance, .frames = 64})).y);
+        // The pane is lit from the irradiance cache, whose cells differ a little in every run: over 1 m, so that many of them count.
+        return static_cast<double>(mean(shown(s, look({0, 4, 3}, {0, 0, 0}, 14), {.mode = render::Mode::radiance, .frames = 64}).images[0], 128, 128, 100).y);
     };
     for (const double opacity : {1.0, 0.5}) {
         const double sheet = lit(1, opacity, 1) - lit(0, opacity, 1), glass = lit(1, opacity, 0.25) - lit(0, opacity, 0.25);
