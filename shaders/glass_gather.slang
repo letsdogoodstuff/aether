@@ -408,9 +408,9 @@ void light_nearest(uint3 id : SV_DispatchThreadID)
         bool known = water && (params.calm & 255) != 0 && along_square > 0 && abs(along - along_square) < 0.05 * along;
         if (!known)
         {
-            // Spread over the neighbours, so that the cells do not show. On water farther, as each of them wavers a little.
+            // Spread over the neighbours, so that the cells do not show.
             float4 u = sample_4d(pixel, 74, params.frame.index);
-            known = gi_irradiance(params.gi, params.scene, s, (u.xy + u.zw - 1) * (water ? 1.4 : 1), lamps, others);
+            known = gi_irradiance(params.gi, params.scene, s, u.xy + u.zw - 1, lamps, others);
             if (water && known)
             {
                 of_square = others;

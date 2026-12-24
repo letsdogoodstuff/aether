@@ -433,7 +433,9 @@ TEST_CASE("in radiance mode water below a roof is as dark as solid ground there,
         };
         return light(0.5) - light(0);
     };
-    const double open = seen(true, false), water_below = seen(true, true), ground_open = seen(false, false), ground_below = seen(false, true);
+    double water_below = 0;  // one measurement scatters by 1 %
+    for (int i = 0; i < 4; ++i) water_below += seen(true, true) / 4;
+    const double open = seen(true, false), ground_open = seen(false, false), ground_below = seen(false, true);
     // What a smooth surface mirrors is lost for what lies in it (Schlick): so water, which mirrors 2 % head on, may not send back quite what ground does, at 4 %.
     const auto kept = [](double head_on) { return 1 - (head_on + (1 - head_on) * std::pow(1 - 9 / std::hypot(9.0, 22.0), 5)); };
     const double right = ground_below * kept(0.02) / kept(0.04);
@@ -441,8 +443,8 @@ TEST_CASE("in radiance mode water below a roof is as dark as solid ground there,
     CHECK(relative(open, 50 * kept(0.02)) < 0.03);
     CHECK(relative(ground_open, 50 * kept(0.04)) < 0.03);
     CHECK(ground_below < 0.7 * open);
-    // Water takes this light from the cells of the GI cache as they are, and is 13.6 to 13.9 % too bright here: 1.2 nits, 2.7 % of the light in the open.
-    // Finer cells kept it within 10 %, but their borders showed as squares on calm water. To be mended in the polish stage, see docs/backlog.md.
+    // Water takes this light from the cells of the GI cache as they are, and is 13.5 % too bright here (mean of 48 measurements): a known fault,
+    // to be mended in the polish stage, see docs/backlog.md. Finer cells kept it within 10 %, but their borders showed as squares on calm water.
     CHECK(relative(water_below, right) < 0.15);
 }
 

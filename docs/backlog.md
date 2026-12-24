@@ -272,8 +272,9 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       again once both have them
 - [ ] Shadows below the vault's torches: Unreal's holders throw sharp patches of light, ours are soft. Both lamps are 4 cm wide; our whole picture agrees with
       our path tracer. Not yet: the same view with Unreal's own path tracer, which would settle it
-- [ ] For the polish stage: water below a roof is 13.6 to 13.9 % too bright in radiance mode, far from the camera (2.7 % of the light in the open; the test allows
-      15 %). Finer cells of the GI cache cured it but showed as squares. Reading the cells over 1 cell instead of 1.4 does not help (14.2 %)
+- [ ] For the polish stage: water below a roof is 13.5 % too bright in radiance mode, far from the camera (mean of 48 measurements, of which one scatters
+      by 1.1 points; the test takes the mean of four and allows 15 %). Finer cells of the GI cache cured it but showed as squares. Reading the cells
+      over 1 cell instead of 1.4 made it 13.5 of 17.1 %
 - [ ] For the polish stage: a narrow band of fine grain at the far edge of a shadow on water, in live pictures of radiance mode (Mossbell's bridge, seen enlarged)
 - [ ] Mossbell Brook by day: six lamps that nobody can see in the sun cost 1.7 of 19 ms
 - [ ] Memory at 1920x1080: images of radiance mode take 270 MB, of which 165 are alive at once; fast mode 135 and 104
