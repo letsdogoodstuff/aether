@@ -44,6 +44,9 @@ struct MeshData {
     std::vector<std::uint32_t> indices{};
     std::vector<MeshPart> parts{};                  // empty: one with all indices. Mesh::data() always has them
     std::vector<SkinVertex> skin{};                 // one per position, or empty: nothing bends it
+    // One per position, or empty: linear, not sRGB, as glTF has COLOR_0. They multiply the base colour, and alpha the
+    // opacity where the material reads alpha. Held to 0 to 1.
+    std::vector<std::array<float, 4>> colors{};
 };
 
 // Immutable and shared by every scene snapshot that shows it. A changed asset is a new Mesh with a new id.
@@ -63,6 +66,7 @@ public:
     };
     // Every pose lies within these boxes, each moved by its joint. Empty without a skin.
     const std::vector<JointBounds>& joint_bounds() const { return joint_bounds_; }
+    bool vertex_alpha() const { return vertex_alpha_; }  // some colour lets something through
 
 private:
     Mesh() = default;
@@ -71,6 +75,7 @@ private:
     MeshData data_;
     Bounds bounds_;
     std::vector<JointBounds> joint_bounds_;
+    bool vertex_alpha_ = false;
 };
 
 // Where scene extraction finds what references name; see asset_source.h. It is asked on the thread that owns the world and

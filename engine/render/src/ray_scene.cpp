@@ -53,10 +53,10 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
             const auto known = material_ids_.find(m);
             slot->second = known != material_ids_.end() ? known->second : next_material_++;
             RtMaterial out{.id = slot->second, .base_color = m.base_color, .opacity = m.opacity, .emissive = m.emissive, .emissive_lights = m.emissive_lights, .roughness = m.roughness, .metallic = m.metallic,
-                           .alpha_cutoff = m.alpha_cutoff, .base_color_texture = texture(m.textures[SurfaceMaterial::base]), .surface_texture = texture(m.textures[SurfaceMaterial::surface]),
+                           .alpha_cutoff = m.alpha_cutoff, .reads_alpha = m.reads_alpha, .base_color_texture = texture(m.textures[SurfaceMaterial::base]), .surface_texture = texture(m.textures[SurfaceMaterial::surface]),
                            .emissive_texture = texture(m.textures[SurfaceMaterial::light]), .emissive_texture_mean = m.emissive_texture_mean, .uv_transform = m.uv_transform_for_rays()};
             // There, a surface of full opacity without a cutoff does not look at its texture's alpha.
-            if (m.reads_alpha && m.alpha_cutoff < 0 && out.base_color_texture != 0) out.opacity = std::min(m.opacity, 0.9999f);
+            if (m.reads_alpha && m.alpha_cutoff < 0 && (out.base_color_texture != 0 || !m.textures[SurfaceMaterial::base])) out.opacity = std::min(m.opacity, 0.9999f);
             materials_.push_back(out);
         }
         return slot->second;
@@ -98,7 +98,7 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
         for (const MeshPart& p : d.parts) parts.push_back({p.first_index, p.index_count});
         for (const bool see_through : {false, true})
             if (used[m][see_through ? 1 : 0])
-                meshes_.push_back({.id = mesh_id(m, see_through), .version = 1, .positions = d.positions, .normals = d.normals, .uvs = d.uvs, .indices = d.indices, .geometries = parts});
+                meshes_.push_back({.id = mesh_id(m, see_through), .version = 1, .positions = d.positions, .normals = d.normals, .uvs = d.uvs, .colors = d.colors, .indices = d.indices, .geometries = parts});
     }
     instances_.clear();
     part_materials_.clear();
@@ -142,6 +142,8 @@ void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::ui
             std::vector<RtPosedGeometry> geometries;
             std::vector<std::uint64_t> materials;
             std::vector<bool> visible;
+            std::vector<std::array<float, 4>> colors;
+            bool coloured = false;
             std::optional<Bounds> bounds;
             boxes_.clear();
             for (const RenderFigure::Part& part : f.parts) {
@@ -150,7 +152,10 @@ void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::ui
                 const Posed::Part at = posed.part(part.entity);
                 const auto of = shown.find(part.entity);
                 const auto& parts = mesh.data().parts;
+                coloured |= !mesh.data().colors.empty();
                 for (std::size_t p = 0; p < parts.size(); ++p) {
+                    if (mesh.data().colors.empty()) colors.resize(colors.size() + at.vertices, {1, 1, 1, 1});
+                    else colors.insert(colors.end(), mesh.data().colors.begin(), mesh.data().colors.end());
                     geometries.push_back({.positions = at.first, .previous = at.first + at.vertices * 3, .attributes = at.first + at.vertices * 6, .vertex_count = at.vertices,
                                           .indices = at.indices + parts[p].first_index, .index_count = parts[p].index_count});
                     materials.push_back(of != shown.end() ? of->second[p] : part.visible ? absent : hidden);
@@ -175,6 +180,7 @@ void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::ui
                 ++g.version;
                 g.layout = posed.layout();
                 g.geometries = std::move(geometries);
+                g.colors = coloured ? std::move(colors) : decltype(colors){};
             }
             g.materials = std::move(materials);
             g.visible = std::move(visible);
@@ -188,7 +194,7 @@ void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::ui
                 g.built = g.visible;
             }
             order.push_back(&g);
-            meshes_.push_back({.id = id, .version = g.version, .pose = f.pose, .deforming = true,
+            meshes_.push_back({.id = id, .version = g.version, .pose = f.pose, .deforming = true, .colors = g.colors,
                                .posed = {.buffer = posed.buffer(), .geometries = g.geometries, .min = bounds->min, .max = bounds->max, .shape = 0}});
             instances_.push_back({.id = id, .mesh = id, .materials = g.materials, .transform = f.transform, .cast_shadows = casts, .camera_visible = seen});
         }

@@ -31,6 +31,9 @@ struct SurfaceMaterial {
     bool double_sided = false;  // else back faces are not drawn. They cast shadows either way
     bool reads_alpha = false;   // the alpha of the base colour texture counts
     float alpha_cutoff = -1;    // 0 or more: drawn where opacity reaches it, and nowhere else
+    // What the alpha mode said, for a mesh whose vertex colours have alpha: see set_alpha.
+    bool blends = false;
+    float mask_at = -1, mask_opacity = 1;
     float normal_scale = 1, occlusion_strength = 1;
     float emissive_texture_mean = 1;  // luminance, 0 to 1; only steers where rays look for light
     // Base colour and alpha; G roughness and B metallic; normal; emissive; R ambient occlusion.

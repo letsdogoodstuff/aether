@@ -19,6 +19,7 @@ void Mesh::append(const Mesh& other) {
     positions.insert(positions.end(), other.positions.begin(), other.positions.end());
     normals.insert(normals.end(), other.normals.begin(), other.normals.end());
     uvs.insert(uvs.end(), other.uvs.begin(), other.uvs.end());
+    colors.insert(colors.end(), other.colors.begin(), other.colors.end());
     for (const std::uint32_t i : other.indices) indices.push_back(base + i);
 }
 
@@ -115,7 +116,7 @@ RtSceneInput SceneData::input() {
     mesh_views_.clear();
     for (const Geometry& g : meshes)
         mesh_views_.push_back({.id = g.id, .version = g.version, .pose = g.pose, .deforming = g.deforming, .positions = g.data.positions, .normals = g.data.normals, .uvs = g.data.uvs,
-                               .indices = g.data.indices, .geometries = g.data.geometries});
+                               .colors = g.data.colors, .indices = g.data.indices, .geometries = g.data.geometries});
     instance_views_.clear();
     for (const Object& o : objects) instance_views_.push_back({.id = o.id, .mesh = o.mesh, .materials = o.materials, .transform = o.transform, .cast_shadows = o.cast_shadows});
     sky.texels = sky_texels;

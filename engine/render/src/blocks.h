@@ -53,7 +53,7 @@ struct SkyBlend {
 };
 
 struct MeshVertices {  // vertices.slang
-    Descriptor positions{}, attributes{}, posed{};
+    Descriptor positions{}, attributes{}, posed{}, colors{};
 };
 struct Skin {
     static constexpr std::uint32_t kRow = 1024;
@@ -68,8 +68,7 @@ struct Geometry {
     gpu::Frame frame{};
     Descriptor instances{}, visible{}, materials{};
     MeshVertices vertices{};
-    float footprint = 1, bias = 0;
-    gpu::uint2 pad{};
+    float footprint = 1, bias = 0;  // other blocks go on behind it, at 16 bytes
 };
 struct GBuffer {
     Geometry geometry{};
@@ -177,6 +176,7 @@ struct ShadowMap {
     Descriptor instances{}, visible{};
     MeshVertices vertices{};
     Descriptor materials{};
+    std::uint64_t end_padding = 0;
     using Self = ShadowMap;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(view), F(instances), F(visible), F(vertices), F(materials)});

@@ -64,7 +64,7 @@ struct SkyTexel {
 static_assert(sizeof(SkyTexel) == 16);
 
 struct AlphaTables {
-    rhi::Descriptor instances, geometries, materials;
+    rhi::Descriptor instances, geometries, materials, colors;  // colors: zero without any
 };
 
 static_assert(sizeof(RtSceneView) == 160);

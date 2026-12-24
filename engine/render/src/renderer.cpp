@@ -41,7 +41,7 @@ constexpr std::uint32_t kGridWidth = 64, kGridHeight = 36;  // of display.slang
 constexpr std::uint32_t kAirSide = 32, kAirSlices = 16;     // of air.slang
 constexpr std::uint32_t kGlassAcross = 32, kGlassDown = 18, kGlassSlices = 16, kGlassKinds = 4;  // of glass_light.slang
 constexpr double kWavesRepeat = 1024;  // seconds, as in water.slang
-constexpr std::uint8_t kSolidKinds = 6;                      // of pipelines, see kind_of
+constexpr std::uint8_t kSolidKinds = 12;                     // of pipelines, see kind_of
 constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
 constexpr std::uint32_t kFirstOpennessTurns = 16;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
@@ -245,10 +245,12 @@ struct Renderer::Impl {
     // ---- geometry: all meshes in shared buffers
     struct Placed {
         std::shared_ptr<const Mesh> mesh;
-        std::uint32_t first_index = 0, base_vertex = 0;
+        std::uint32_t first_index = 0, base_vertex = 0, color = 0;
     };
     std::unordered_map<std::uint64_t, Placed> meshes;
-    Buffers positions, attributes, indices;
+    Buffers positions, attributes, indices, colors;
+    std::vector<std::uint32_t> color_words;  // what `colors` holds; its first word is not used
+    std::uint64_t color_capacity = 0;
     std::uint64_t vertex_capacity = 0, vertices_used = 0, index_capacity = 0, indices_used = 0;
     std::optional<Posed> posed;  // the same for figures
 
@@ -358,9 +360,10 @@ struct Renderer::Impl {
         AETHER_TRY(surfaces, load("gbuffer"));
         AETHER_CHECK(blocks::check<blocks::GBuffer>(surfaces));
         for (std::size_t kind = 0; kind < geometry.size(); ++kind) {
-            const bool holes = kind >= 3;
+            const bool holes = kind % 6 >= 3, tinted = kind >= 6;
             AETHER_TRY(pipeline, device.create_graphics_pipeline(surfaces, {
-                .vertex = "transform", .fragment = holes ? "cut" : "opaque",
+                .vertex = tinted ? "transform_tinted" : "transform",
+                .fragment = tinted ? (holes ? "cut_tinted" : "opaque_tinted") : (holes ? "cut" : "opaque"),
                 .colors = {{Format::rg32_uint}, {Format::rgba8_srgb}, {Format::rgba8_unorm}, {Format::rgba16_float}, {Format::rg16_float}},
                 .depth = Format::d32_float, .cull = kind % 3 == 0 ? CullMode::none : CullMode::back, .front_counter_clockwise = kind % 3 != 2,
                 .label = holes ? "geometry with holes" : "opaque geometry"}));
@@ -718,6 +721,7 @@ struct Renderer::Impl {
             // Start again with the meshes in use and some room to grow.
             meshes.clear();
             vertices_used = indices_used = 0;
+            color_words.clear();
             vertex_capacity = std::max<std::uint64_t>(all_vertices + all_vertices / 2, 65536);
             index_capacity = std::max<std::uint64_t>(all_indices + all_indices / 2, 262144);
             const auto make = [&](Buffers& out, std::string label, std::uint64_t size) -> Result<void> {
@@ -729,6 +733,8 @@ struct Renderer::Impl {
             AETHER_CHECK(make(attributes, "attributes", vertex_capacity * kAttributeFloats * 4));
             AETHER_CHECK(make(indices, "indices", index_capacity * 4));
         }
+        if (color_words.empty()) color_words = {0}, color_capacity = 0;
+        const std::size_t colors_before = color_words.size();
         list.barrier(Use::vertex_input | Use::vertex_read | Use::compute_read, Use::copy_write);
         for (const auto& mesh : s.meshes) {
             if (meshes.contains(mesh->id())) continue;
@@ -744,9 +750,18 @@ struct Renderer::Impl {
             list.update_buffer(attributes, vertices_used * kAttributeFloats * 4, bytes_of(packed));
             list.update_buffer(indices, indices_used * 4, bytes_of(d.indices));
             meshes.emplace(mesh->id(), Placed{.mesh = mesh, .first_index = static_cast<std::uint32_t>(indices_used),
-                                              .base_vertex = static_cast<std::uint32_t>(vertices_used)});
+                                              .base_vertex = static_cast<std::uint32_t>(vertices_used),
+                                              .color = d.colors.empty() ? 0 : radiance::pack_colors(d.colors, color_words)});
             vertices_used += d.positions.size();
             indices_used += d.indices.size();
+        }
+        if (color_words.size() > color_capacity) {
+            color_capacity = std::max<std::uint64_t>(color_words.size() + color_words.size() / 2, 16);
+            AETHER_TRY(b, device.create_buffer({.size = color_capacity * 4, .category = MemoryCategory::geometry, .label = "vertex colours"}));
+            colors = std::move(b);
+            list.update_buffer(colors, 0, bytes_of(color_words));
+        } else if (color_words.size() > colors_before) {
+            list.update_buffer(colors, colors_before * 4, std::as_bytes(std::span(color_words).subspan(colors_before)));
         }
         list.barrier(Use::copy_write, Use::vertex_input | Use::vertex_read | Use::compute_read);
         return {};
@@ -755,7 +770,8 @@ struct Renderer::Impl {
     Result<blocks::MeshVertices> describe_vertices() {
         AETHER_TRY(p, describe(positions));
         AETHER_TRY(a, describe(attributes));
-        return blocks::MeshVertices{.positions = p, .attributes = a, .posed = posed->descriptor()};
+        AETHER_TRY(c, describe(colors));
+        return blocks::MeshVertices{.positions = p, .attributes = a, .posed = posed->descriptor(), .colors = c};
     }
 
     // With `live_motion`, motion is from the last live picture and not from the last extraction.
@@ -780,7 +796,7 @@ struct Renderer::Impl {
             at_rest = at_rest && t == p;
             const Posed::Part bent = i.figure != kNoFigure ? posed->part(i.entity) : Posed::Part{};
             instances.push_back({.world = {row(t, 0), row(t, 1), row(t, 2)}, .previous = {row(p, 0), row(p, 1), row(p, 2)}, .material = i.material,
-                                 .base_vertex = meshes.at(s.meshes[i.mesh]->id()).base_vertex, .posed = bent.first, .posed_count = bent.vertices});
+                                 .base_vertex = meshes.at(s.meshes[i.mesh]->id()).base_vertex, .posed = bent.first, .posed_count = bent.vertices, .color = meshes.at(s.meshes[i.mesh]->id()).color});
         }
         AETHER_TRY(a, make_buffer("instances", bytes_of(instances)));
         instance_buffer = std::move(a);
@@ -1203,11 +1219,12 @@ struct Renderer::Impl {
     static bool mirrored(const Mat4& t) { return dot(cross(column(t, 0), column(t, 1)), column(t, 2)) < 0; }
     static bool blended(const SurfaceMaterial& m) { return m.see_through() && m.alpha_cutoff < 0; }
     // Which pipeline draws what is opaque of it: 0 both sides, 1 front faces, 2 front faces of a mirrored mesh; plus 3 if it has
-    // holes. kSolidKinds: all of it lets light through.
+    // holes; plus 6 if its mesh has vertex colours. kSolidKinds: all of it lets light through.
     std::uint8_t kind_of(const RenderInstance& i) const {
         const SurfaceMaterial& m = scene->materials[i.material];
         if (blended(m) && m.opacity < 1) return kSolidKinds;
-        return static_cast<std::uint8_t>((m.double_sided ? 0 : mirrored(i.transform) ? 2 : 1) + (m.see_through() ? 3 : 0));
+        const bool tinted = !scene->meshes[i.mesh]->data().colors.empty();
+        return static_cast<std::uint8_t>((m.double_sided ? 0 : mirrored(i.transform) ? 2 : 1) + (m.see_through() ? 3 : 0) + (tinted ? 6 : 0));
     }
     // One instanced draw per part of a mesh. Appends the instances' numbers.
     template <class Wanted>

@@ -96,14 +96,15 @@ float3 below(GlassInputs p, uint2 pixel)
     return p.direct.Load(at).rgb + p.indirect.Load(at).rgb + p.emissive.Load(at).rgb;
 }
 
-public Layer draw_glass<V : IVisibility>(GlassInputs p, Varyings i, V visibility)
+public Layer draw_glass<V : IVisibility>(GlassInputs p, Tinted tinted, V visibility)
 {
     Frame frame = p.geometry.frame;
+    Varyings i = tinted.at;
     Material m = p.geometry.material(i);
     bool water = m.clear_depth > 0;
-    float opacity = m.base_color.a, there = water ? 1 : p.geometry.alpha(i, m);
+    float opacity = m.base_color.a, there = water ? 1 : p.geometry.alpha(i, m, tinted.color.a);
     if (opacity * there >= kCovers || opacity * there <= 0) discard;
-    Look l = look(p.geometry, i, m);
+    Look l = look(p.geometry, i, m, tinted.color.rgb);
 
     uint2 pixel = uint2(i.position.xy);
     float2 at = frame.sample_point(pixel);

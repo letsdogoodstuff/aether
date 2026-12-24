@@ -69,6 +69,6 @@ struct Maps : IVisibility
 }
 
 [shader("vertex")]
-Varyings transform(uint vertex : SV_VertexID, uint number : SV_InstanceID, uint first : SV_StartInstanceLocation) { return place(params.inputs.geometry, vertex, first + number); }
+Tinted transform(uint vertex : SV_VertexID, uint number : SV_InstanceID, uint first : SV_StartInstanceLocation) { return place_tinted(params.inputs.geometry, vertex, first + number); }
 [shader("fragment")]
-Layer glass(Varyings i) { Maps v; return draw_glass(params.inputs, i, v); }
+Layer glass(Tinted i) { Maps v; return draw_glass(params.inputs, i, v); }

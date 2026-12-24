@@ -20,6 +20,7 @@ struct Mesh {
     std::vector<std::array<float, 2>> uvs;
     std::vector<std::uint32_t> indices;
     std::vector<RtGeometry> geometries{};
+    std::vector<std::array<float, 4>> colors{};  // vertex colours, or none
 
     void append(const Mesh& other);  // as one more geometry
 };

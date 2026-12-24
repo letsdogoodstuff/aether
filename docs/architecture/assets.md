@@ -29,6 +29,22 @@ never touches the file system; accessors, sparse data and views are read with ou
 - **Material extensions.** Imported into `MaterialData`, cooked, shown by `assets.inspect` (`material`) and reloaded:
   `KHR_materials_emissive_strength` (drawn: it is part of `emissive_nits`), and `_ior`, `_specular`, `_clearcoat`,
   `_transmission` and `_volume`, which are **not drawn yet**: neither raster nor rays read them.
+- **Vertex colours.** `COLOR_0` multiplies the base colour, linear, and its alpha the opacity where the alpha mode is
+  `mask` or `blend`, for the camera and every ray. A material of the entity's own keeps the mesh's colours. They are held
+  in 8 bits per channel if every value is a step of those, else 16; a mesh without costs no memory and
+  nothing extra for the camera. Not drawn on
+  unlit materials. The camera has pipelines of its own for coloured meshes; rays ask every hit whether there are colours.
+
+  What that asking costs where no mesh has any (measured on an M4, 1920x1080 native, headless, 1024 frames a run,
+  medians of three runs, main 853881d without and with vertex colours; GPU ms of the whole picture, of `gi.trace`):
+
+  | view | radiance | radiance `gi.trace` | fast |
+  |---|---|---|---|
+  | village at eye level | 19.55 to 19.63 (+0.08) | 2.16 to 2.24 (+0.08) | 9.16 to 9.08 (noise) |
+  | vault at eye level | 19.33 to 19.39 (+0.06) | 1.40 to 1.47 (+0.06) | 10.41 to 10.40 (noise) |
+
+  Handing the colour of a hit on as one packed 32-bit number instead of floats was no faster and lost precision.
+- **Said, not dropped.** What an import reads and the renderer does not draw is a warning of the model (`not_drawn`).
 - **Per-texture sampling.** `MaterialData` keeps each reference's UV set and transform, and each texture its wrap modes.
   The camera draws each texture with its own transform and wrap modes for U and V. Rays (shadows of masked surfaces, GI,
   reflections) place and wrap all textures of a material like its first one, and only UV set 0 exists. The scene reports an
@@ -157,7 +173,7 @@ opacity, metallic-roughness and emissive, not normal or occlusion maps (`RtMater
 
 ## Not imported
 
-Morph targets, `TEXCOORD_2+`, `JOINTS_1`, points and lines, GPU instancing, Draco, meshopt compression, KTX2 and WebP,
+Morph targets, `TEXCOORD_2+`, `COLOR_1+`, `JOINTS_1`, points and lines, GPU instancing, Draco, meshopt compression, KTX2 and WebP,
 sheen, iridescence, anisotropy and other material extensions (warnings; specular-glossiness is approximated).
 16-bit images become 8-bit. Skins and animations are played by `animation`; cubic curves are resampled at 60 Hz there.
 

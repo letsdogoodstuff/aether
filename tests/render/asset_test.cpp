@@ -322,6 +322,98 @@ TEST_CASE("light that bounces has the colour of the texture that it bounced off,
     }
 }
 
+// A square of two by two quarters between -1 and 1, facing +Z: with vertex colours (linear), or all of a quarter's uvs in the
+// middle of that quarter of a texture.
+std::string quartered(Gltf& g, const std::array<std::array<float, 4>, 4>& colors, bool by_vertices, std::size_t material) {
+    std::vector<float> p, n, uv, c;
+    std::vector<std::uint16_t> indices;
+    for (std::size_t q = 0; q < 4; ++q) {
+        const float x = q % 2 == 0 ? -1.0f : 0.0f, y = q < 2 ? 1.0f : 0.0f;
+        const auto base = static_cast<std::uint16_t>(q * 4);
+        for (const auto& [dx, dy] : {std::pair{0.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, -1.0f}, {1.0f, -1.0f}}) {
+            p.insert(p.end(), {x + dx, y + dy, 0});
+            n.insert(n.end(), {0, 0, 1});
+            uv.insert(uv.end(), {q % 2 == 0 ? 0.25f : 0.75f, q < 2 ? 0.25f : 0.75f});
+            c.insert(c.end(), colors[q].begin(), colors[q].end());
+        }
+        for (const int i : {0, 2, 1, 1, 2, 3}) indices.push_back(static_cast<std::uint16_t>(base + i));
+    }
+    const auto position = g.accessor(p, "VEC3", 3);
+    Json list = *g.doc.find("accessors");
+    Json::Array changed = *list.as_array();
+    changed[position].set("min", Json(Json::Array{-1, -1, 0})).set("max", Json(Json::Array{1, 1, 0}));
+    g.doc.set("accessors", Json(std::move(changed)));
+    const auto normal = g.accessor(n, "VEC3", 3), at = g.accessor(uv, "VEC2", 2), index = g.accessor(indices, "SCALAR", 1);
+    const std::string color = by_vertices ? std::format(R"(,"COLOR_0":{})", g.accessor(c, "VEC4", 4)) : std::string{};
+    return std::format(R"({{"attributes":{{"POSITION":{},"NORMAL":{},"TEXCOORD_0":{}{}}},"indices":{},"material":{}}})", position, normal, at, color, index, material);
+}
+
+TEST_CASE("vertex colours are drawn like a texture with the same colours, for the camera and for rays") {
+    // The texture's values are sRGB; a vertex colour is linear, so it is what they decode to.
+    constexpr std::array<std::array<std::uint8_t, 4>, 4> texels{{{230, 120, 40, 255}, {40, 120, 230, 255}, {188, 188, 188, 255}, {40, 200, 60, 0}}};
+    std::array<std::array<float, 4>, 4> colors{};
+    for (std::size_t q = 0; q < 4; ++q) colors[q] = {linear(texels[q][0]), linear(texels[q][1]), linear(texels[q][2]), static_cast<float>(texels[q][3]) / 255};
+    for (const bool holes : {false, true}) {
+        CAPTURE(holes);
+        const auto picture = [&](bool by_vertices) {
+            Project p;
+            Gltf g;
+            std::string texture_part;
+            if (!by_vertices) texture_part = std::format(R"(,"baseColorTexture":{{"index":{}}})", texture(g, quarters(texels)));
+            // Without holes the alpha mode is opaque, and the last quarter's alpha of 0 does not count.
+            g.add("materials", json(std::format(R"({{"alphaMode":"{}","doubleSided":true,"pbrMetallicRoughness":{{"metallicFactor":0,"roughnessFactor":1{}}}}})", holes ? "MASK" : "OPAQUE", texture_part)));
+            mesh(g, "panel", quartered(g, colors, by_vertices, 0));
+            p.file("panel.glb", g.glb());
+            p.s.add({{"MeshRenderer", R"({"mesh":"panel.glb#mesh/panel"})"}});
+            p.s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,0,-1.5],"scale":[8,8,0.2]})"}, {"Material", R"({"base_color":[0.8,0.8,0.8],"roughness":1})"}});
+            // A mirror beside what the camera sees of the panel, below it.
+            p.s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,-1.6,0.5],"scale":[8,1,3]})"}, {"Material", R"({"base_color":[0.9,0.9,0.9],"metallic":1,"roughness":0.05})"}});
+            p.s.add({{"DirectionalLight", R"({"lux":50000})"}, {"Transform", R"({"rotation":{"deg":[-30,0,0]}})"}});
+            const auto scene = p.s.extract();
+            REQUIRE(scene->issues.empty());
+            std::vector<render::Image> out;
+            const render::RenderCamera camera = look({0, 0.8f, 6}, {0, -0.3f, 0}, 40);
+            for (const auto shadows : {render::Shadows::maps, render::Shadows::rays}) {
+                auto r = draw(scene, camera, {Buffer::albedo, Buffer::direct}, [&](auto& q) { q.settings.shadows = shadows; });
+                for (auto& image : r.images) out.push_back(std::move(image));
+            }
+            auto r = draw(scene, camera, {Buffer::hdr, Buffer::indirect}, [](auto& q) {
+                q.settings.mode = render::Mode::radiance;
+                q.frames_before = 96;
+                q.frames = 64;
+            });
+            for (auto& image : r.images) out.push_back(std::move(image));
+            return out;
+        };
+        const auto textured = picture(false), coloured = picture(true);
+        REQUIRE(textured.size() == coloured.size());
+        for (std::size_t image = 0; image < textured.size(); ++image)
+            for (std::size_t c = 0; c < 3; ++c) {
+                CAPTURE(image);
+                CAPTURE(c);
+                const auto x = render::statistics(textured[image]).channels[c], y = render::statistics(coloured[image]).channels[c];
+                CHECK(y.mean == doctest::Approx(x.mean).epsilon(0.01));
+            }
+    }
+}
+
+TEST_CASE("a vertex colour of one half is one half of the albedo, with the entity's own material too") {
+    Project p;
+    Gltf g;
+    g.add("materials", json(R"({"pbrMetallicRoughness":{"metallicFactor":0}})"));
+    mesh(g, "panel", quartered(g, {{{0.5f, 0.5f, 0.5f, 1}, {0.5f, 0.5f, 0.5f, 1}, {0.5f, 0.5f, 0.5f, 1}, {0.5f, 0.5f, 0.5f, 1}}}, true, 0));
+    p.file("panel.glb", g.glb());
+    const EntityId id = p.s.add({{"MeshRenderer", R"({"mesh":"panel.glb#mesh/panel"})"}});
+    const auto albedo = [&] { return pixel(draw(p.s.extract(), kFront, {Buffer::albedo}).images[0], 100, 100); };
+    const Vec3 of_model = albedo();
+    p.s.patch(id, "Material", R"({"base_color":[1,0.5,1]})");
+    const Vec3 own = albedo();
+    // Its own material's base colour of 1 is multiplied by the mesh's colour.
+    CHECK(own.x == doctest::Approx(0.5).epsilon(0.01));
+    CHECK(own.y == doctest::Approx(0.25).epsilon(0.02));
+    CHECK(of_model.x == doctest::Approx(0.5).epsilon(0.01));
+}
+
 TEST_CASE("two models that use the same image are drawn for rays as two with images of their own") {
     // The same picture to the eye; with "own" the second differs in an alpha that opaque surfaces do not read.
     const auto picture = [](bool own) {

@@ -21,6 +21,7 @@ std::shared_ptr<const render::Mesh> AssetMeshSource::find_mesh(std::string_view 
     data.tangents.assign(source.tangents.begin(), source.tangents.end());
     data.uvs.reserve(source.uv0.size());
     for (const assets::Vec2& uv : source.uv0) data.uvs.push_back({uv.x, uv.y});
+    data.colors.assign(source.colors.begin(), source.colors.end());
     for (const assets::Submesh& submesh : source.submeshes) {
         const assets::Lod& full = submesh.lods.front();
         const auto first = source.indices.begin() + full.index_offset;

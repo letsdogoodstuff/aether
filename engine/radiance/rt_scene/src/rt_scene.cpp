@@ -28,6 +28,7 @@ constexpr std::size_t kMaxChanges = 4096;         // beyond this, everything cou
 constexpr std::uint32_t kMaxSlots = 1u << 24;     // TlasInstance::id
 constexpr std::uint32_t kInUse = 1;
 constexpr std::uint32_t kHasBaseColor = 1, kHasSurface = 2, kHasEmissive = 4, kOpaque = 8, kOnlySeen = 16;
+constexpr std::uint32_t kVertexColors = 16;  // of RtSceneView::flags
 
 Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -126,6 +127,8 @@ struct Resident {
     rhi::Descriptor address;
     std::vector<RtPosedGeometry> geometries;  // words of `data`, or of the buffer that the caller wrote
     std::vector<bool> opaque;
+    std::vector<std::uint32_t> colors;  // packed, after a word that is not used; empty without
+    std::vector<std::uint32_t> color_at;  // by geometry: what pack_colors returned
     Box bounds;
     std::uint64_t triangles = 0;
     bool compacting = false;
@@ -209,6 +212,9 @@ std::uint64_t triangle_count(const RtMesh& m) {
 Result<void> check_mesh(const RtMesh& m, const std::string& path) {
     const auto bad = [&](std::string message) { return fail(ErrorCode::invalid_value, std::move(message), path); };
     if (m.posed.buffer) {
+        std::size_t vertices = 0;
+        for (const RtPosedGeometry& g : m.posed.geometries) vertices += g.vertex_count;
+        if (!m.colors.empty() && m.colors.size() != vertices) return bad(std::format("{} colors for {} vertices", m.colors.size(), vertices));
         if (!m.positions.empty() || !m.indices.empty()) return bad("a mesh has vertices or a buffer with posed ones, not both");
         if (m.posed.geometries.empty()) return bad("a posed mesh needs geometries");
         for (const RtPosedGeometry& g : m.posed.geometries)
@@ -220,6 +226,7 @@ Result<void> check_mesh(const RtMesh& m, const std::string& path) {
     if (m.positions.size() > (1u << 28) || m.indices.size() > (1u << 30)) return fail(ErrorCode::limit_exceeded, "the mesh is too large", path);
     if (m.normals.size() != m.positions.size()) return bad(std::format("{} normals for {} positions", m.normals.size(), m.positions.size()));
     if (!m.uvs.empty() && m.uvs.size() != m.positions.size()) return bad(std::format("{} uvs for {} positions", m.uvs.size(), m.positions.size()));
+    if (!m.colors.empty() && m.colors.size() != m.positions.size()) return bad(std::format("{} colors for {} positions", m.colors.size(), m.positions.size()));
     for (std::size_t g = 0; g < geometry_count(m); ++g) {
         const RtGeometry r = geometry(m, g);
         if (r.index_count == 0 || r.index_count % 3 != 0 || std::uint64_t{r.first_index} + r.index_count > m.indices.size())
@@ -244,6 +251,20 @@ void fill_vertices(const RtMesh& m, std::vector<std::uint32_t>& out) {
 }
 
 }  // namespace
+
+std::uint32_t pack_colors(std::span<const std::array<float, 4>> colors, std::vector<std::uint32_t>& words) {
+    const bool wide = !std::ranges::all_of(colors, [](const std::array<float, 4>& c) {
+        return std::ranges::all_of(c, [](float v) { return std::fabs(v * 255 - std::round(v * 255)) < 1e-3f; });
+    });
+    const auto ref = static_cast<std::uint32_t>(words.size() * 2 + (wide ? 1 : 0));
+    const float top = wide ? 65535.0f : 255.0f;
+    const auto step = [&](float v) { return static_cast<std::uint32_t>(std::clamp(v, 0.0f, 1.0f) * top + 0.5f); };
+    for (const std::array<float, 4>& c : colors) {
+        if (wide) words.insert(words.end(), {step(c[0]) | step(c[1]) << 16, step(c[2]) | step(c[3]) << 16});
+        else words.push_back(step(c[0]) | step(c[1]) << 8 | step(c[2]) << 16 | step(c[3]) << 24);
+    }
+    return ref;
+}
 
 struct RtScene::State {
     State(rhi::Device& d, const RtSceneDesc& options) : device(&d), desc(options) {}
@@ -270,7 +291,9 @@ struct RtScene::State {
     std::uint32_t slot_count = 0, material_slots = 0, generations = 0;
 
     Table instance_table{.label = "rt instances"}, geometry_table{.label = "rt geometries"}, material_table{.label = "rt materials"}, light_table{.label = "rt lights"},
-        emissive_table{.label = "rt emissive triangles"}, change_table{.label = "rt changes"}, sky_table{.label = "rt sky table"};
+        emissive_table{.label = "rt emissive triangles"}, change_table{.label = "rt changes"}, sky_table{.label = "rt sky table"},
+        color_table{.label = "rt vertex colours"};
+    bool colored = false;  // some geometry in color_table has colours
     Buffer alpha_tables;
     std::array<rhi::Owned<rhi::SamplerHandle>, 9> samplers;  // for each mode of u, those of v
     std::array<rhi::Descriptor, 9> sampler_descriptors{};
@@ -335,7 +358,7 @@ Result<void> RtScene::State::create() {
     if (!blas) return std::unexpected(blas.error());
     empty_blas = std::move(*blas);
 
-    for (Table* t : {&instance_table, &geometry_table, &material_table, &light_table, &emissive_table, &change_table, &sky_table})
+    for (Table* t : {&instance_table, &geometry_table, &material_table, &light_table, &emissive_table, &change_table, &sky_table, &color_table})
         if (auto r = reserve(*t, 256); !r) return std::unexpected(r.error());
     auto texture = device->create_texture({.format = rhi::Format::rgba32_float, .label = "rt sky"});
     if (!texture) return std::unexpected(texture.error());
@@ -514,7 +537,7 @@ Result<void> RtScene::State::sync_materials(rhi::CommandList& c, const RtSceneIn
         }
         e.value = m;
         // A texture's alpha is not looked at, so a textured cutout must say so through its cutoff.
-        e.opaque = m.opacity >= 1 && !(m.alpha_cutoff >= 0 && m.base_color_texture != 0);
+        e.opaque = m.opacity >= 1 && !(m.alpha_cutoff >= 0 && (m.base_color_texture != 0 || m.reads_alpha));
     }
     auto grown = reserve(material_table, std::uint64_t{material_slots} * sizeof(gpu::Material));
     if (!grown) return std::unexpected(grown.error());
@@ -600,6 +623,15 @@ Result<void> RtScene::State::build(rhi::CommandList& c, MeshEntry& entry, std::v
         c.update_buffer(r.data, 0, std::as_bytes(std::span(words)));
         for (std::size_t g = 0; g < geometry_count(m); ++g)
             r.geometries.push_back({.attributes = n * 3, .vertex_count = n, .indices = n * 6 + geometry(m, g).first_index, .index_count = geometry(m, g).index_count});
+    }
+    if (!m.colors.empty()) {
+        r.colors = {0};
+        if (!r.posed) r.color_at.assign(r.geometries.size(), pack_colors(m.colors, r.colors));
+        else
+            for (std::size_t first = 0; const RtPosedGeometry& part : r.geometries) {
+                r.color_at.push_back(pack_colors(m.colors.subspan(first, part.vertex_count), r.colors));
+                first += part.vertex_count;
+            }
     }
     const bool bends = m.deforming || r.posed;
     rhi::BlasDesc d{.allow_refit = bends, .label = "rt mesh"};
@@ -824,6 +856,8 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         std::vector<double> weights;
         std::vector<gpu::Geometry> geometries;
         std::vector<gpu::Instance> table(slot_count);
+        // For each geometry where its colours are, then the colours, each mesh's once.
+        std::vector<const Resident*> of_geometry;
         for (std::size_t i = 0; i < entries.size(); ++i) {
             InstanceEntry& e = *entries[i];
             if (!e.visible) continue;
@@ -849,8 +883,24 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
                     }
                 }
                 geometries.push_back(record);
+                of_geometry.push_back(&r);
             }
         }
+        std::vector<std::uint32_t> colors;
+        colored = std::ranges::any_of(of_geometry, [](const Resident* r) { return !r->colors.empty(); });
+        if (colored) {
+            colors.assign(of_geometry.size(), 0);
+            std::unordered_map<const Resident*, std::uint32_t> placed;  // word of the mesh's word 0
+            for (std::size_t i = 0, g = 0; i < of_geometry.size(); ++i, ++g) {
+                const Resident& r = *of_geometry[i];
+                if (i == 0 || of_geometry[i - 1] != &r) g = 0;
+                if (r.colors.empty()) continue;
+                const auto [at, fresh] = placed.try_emplace(&r, static_cast<std::uint32_t>(colors.size()) - 1);
+                if (fresh) colors.insert(colors.end(), r.colors.begin() + 1, r.colors.end());
+                colors[i] = r.color_at[g] + at->second * 2;
+            }
+        }
+        if (auto r = upload_all(c, color_table, colors); !r) return std::unexpected(r.error());
         const AliasTable picks = make_alias_table(weights);
         emissive_power = picks.total;
         for (std::size_t i = 0; i < picks.keep.size(); ++i) {
@@ -1032,7 +1082,8 @@ Result<RtFrame> RtScene::update(rhi::CommandList& c, const RtSceneInput& in) {
     s.sky_strength = s.sun_strength = s.sun_turned = 0;
 
     c.barrier(Use::compute_read | Use::accel_read | Use::accel_input, Use::copy_write | Use::accel_write);
-    const rhi::BufferHandle tables_before[]{s.instance_table.buffer, s.geometry_table.buffer, s.material_table.buffer};
+    const rhi::BufferHandle tables_before[]{s.instance_table.buffer, s.geometry_table.buffer, s.material_table.buffer, s.color_table.buffer};
+    const bool colored_before = s.colored;
     // A failure in the middle (out of memory) makes the next update start from scratch.
     const auto sync = [&]() -> Result<void> {
         if (auto r = s.sync_textures(c, in); !r) return r;
@@ -1061,13 +1112,18 @@ Result<RtFrame> RtScene::update(rhi::CommandList& c, const RtSceneInput& in) {
         s.resynchronise = true;
         return std::unexpected(r.error());
     }
-    const rhi::BufferHandle tables_after[]{s.instance_table.buffer, s.geometry_table.buffer, s.material_table.buffer};
-    if (s.resynchronise || !std::ranges::equal(tables_before, tables_after)) {
+    const rhi::BufferHandle tables_after[]{s.instance_table.buffer, s.geometry_table.buffer, s.material_table.buffer, s.color_table.buffer};
+    if (s.resynchronise || colored_before != s.colored || !std::ranges::equal(tables_before, tables_after)) {
         gpu::AlphaTables tables;
         for (auto [handle, out] : {std::pair{tables_after[0], &tables.instances}, {tables_after[1], &tables.geometries}, {tables_after[2], &tables.materials}}) {
             auto d = s.device->buffer_descriptor(handle);
             if (!d) return std::unexpected(d.error());
             *out = *d;
+        }
+        if (s.colored) {
+            auto d = s.device->buffer_descriptor(tables_after[3]);
+            if (!d) return std::unexpected(d.error());
+            tables.colors = *d;
         }
         c.update_buffer(s.alpha_tables, 0, std::as_bytes(std::span(&tables, 1)));
     }
@@ -1124,6 +1180,7 @@ Result<RtSceneView> RtScene::view(rhi::PipelineHandle pipeline) const {
     v.sky = s.sky_descriptor;
     v.sky_sampler = s.sampler_descriptors[0];
     v.sky_table = take(s.device->buffer_descriptor(s.sky_table.buffer));
+    v.colors = take(s.device->buffer_descriptor(s.color_table.buffer));
     if (!errors.empty()) return fail(std::move(errors));
     v.sky_radiance = four(s.sky.radiance, s.sky_mean);
     v.sky_kind = static_cast<std::uint32_t>(s.sky.kind);
@@ -1135,7 +1192,7 @@ Result<RtSceneView> RtScene::view(rhi::PipelineHandle pipeline) const {
     v.emissive_count = s.emissive_power > 0 ? static_cast<std::uint32_t>(s.emissive.size()) : 0;
     v.change_count = static_cast<std::uint32_t>(s.changes.size());
     v.emissive_power = static_cast<float>(s.emissive_power);
-    v.flags = (s.all_changed ? 1u : 0u) | (s.distant_changed ? 2u : 0u) | (s.needs_alpha ? 4u : 0u) | (s.sky.kind == RtSky::Kind::panorama && s.sky.handle ? kRtNoSkyTable : 0u);
+    v.flags = (s.colored ? kVertexColors : 0u) | (s.all_changed ? 1u : 0u) | (s.distant_changed ? 2u : 0u) | (s.needs_alpha ? 4u : 0u) | (s.sky.kind == RtSky::Kind::panorama && s.sky.handle ? kRtNoSkyTable : 0u);
     return v;
 }
 

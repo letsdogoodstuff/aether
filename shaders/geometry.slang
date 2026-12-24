@@ -13,8 +13,7 @@ public struct Geometry
     public StructuredBuffer<Material> materials;
     public MeshVertices vertices;
     public float footprint;  // of what a texture is read for, as a share of the pixel drawn
-    public float bias;       // and of the mip level
-    public uint2 pad;        // other blocks go on behind it, at 16 bytes
+    public float bias;       // and of the mip level. Other blocks go on behind it, at 16 bytes
 
     // Where fewer pixels are drawn than shown, textures need more detail than the pixels drawn would give them. At rest it is
     // exactly that of the size shown, by the footprint: a mip bias alone still reads along the whole length of the pixel drawn,
@@ -26,12 +25,13 @@ public struct Geometry
     }
     public Material material(Varyings i) { return materials[instances[i.instance].material]; }
     // The alpha of the base color texture. 1 without one.
-    public float alpha(Varyings i, Material m)
+    public float alpha(Varyings i, Material m, float vertex = 1)
     {
-        if (!m.has(kMaterialReadsAlpha) || !m.has(kMaterialBase)) return 1;
+        if (!m.has(kMaterialReadsAlpha)) return 1;
+        if (!m.has(kMaterialBase)) return vertex;
         Texture2D<float4> t = nonuniform(m.base_color_texture);
         SamplerState s = nonuniform(m.base_color_sampler);
-        return texel(t, s, m.uv(kMaterialBase, i.uv)).a;
+        return texel(t, s, m.uv(kMaterialBase, i.uv)).a * vertex;
     }
 }
 
@@ -80,6 +80,20 @@ public Varyings place(Geometry g, uint vertex, uint number)
     return o;
 }
 
+// Of a mesh with vertex colours, which has pipelines of its own: others neither fetch nor interpolate any.
+public struct Tinted
+{
+    public Varyings at;
+    public float4 color : COLOR;
+}
+public Tinted place_tinted(Geometry g, uint vertex, uint number)
+{
+    Tinted o;
+    o.at = place(g, vertex, number);
+    o.color = g.vertices.color(g.instances[o.at.instance], vertex);
+    return o;
+}
+
 float3 mapped_normal(Geometry g, Varyings i, Material m, float2 uv)
 {
     Texture2D<float4> map = nonuniform(m.normal_texture);
@@ -112,7 +126,7 @@ public struct Look
     public float open;       // occlusion from a texture
     public float turns;      // how far the normal turns within the pixel, see Surface in brdf.slang
 }
-public Look look(Geometry g, Varyings i, Material m)
+public Look look(Geometry g, Varyings i, Material m, float3 tint = 1)
 {
     Look o;
     float3 smooth = normalize(i.normal);
@@ -129,7 +143,7 @@ public Look look(Geometry g, Varyings i, Material m)
     if (dot(facing, away) > 0) facing = -facing;
     if (dot(facing, smooth) < 0) n = -n;
     o.normal = n;
-    o.base = m.base_color.rgb;
+    o.base = m.base_color.rgb * tint;
     o.emissive = m.emissive.rgb;
     o.rough_metal = float2(m.roughness, m.metallic);
     o.open = 1;

@@ -172,6 +172,13 @@ Result<std::shared_ptr<const Mesh>> Mesh::create(std::string name, MeshData data
     if (!data.uvs.empty() && data.uvs.size() != count) return bad("there must be one uv per position, or none");
     if (!data.tangents.empty() && data.tangents.size() != count) return bad("there must be one tangent per position, or none");
     if (!data.skin.empty() && data.skin.size() != count) return bad("there must be joints for every position, or none");
+    if (!data.colors.empty() && data.colors.size() != count) return bad("there must be one colour per position, or none");
+    bool alpha = false;
+    for (auto& colour : data.colors)
+        for (std::size_t c = 0; c < 4; ++c) {
+            colour[c] = colour[c] > 0 ? std::min(colour[c], 1.0f) : 0;  // not a number: 0
+            alpha |= c == 3 && colour[c] < 1;
+        }
     if (std::ranges::any_of(data.indices, [&](std::uint32_t i) { return i >= count; })) return bad("an index is out of range");
     if (!std::ranges::all_of(data.positions, finite) || !std::ranges::all_of(data.normals, finite)) return bad("a position or normal is not finite");
     if (data.parts.empty()) data.parts.push_back({0, static_cast<std::uint32_t>(data.indices.size())});
@@ -198,6 +205,7 @@ Result<std::shared_ptr<const Mesh>> Mesh::create(std::string name, MeshData data
     mesh->name_ = std::move(name);
     mesh->data_ = std::move(data);
     mesh->bounds_ = bounds;
+    mesh->vertex_alpha_ = alpha;
     for (const auto& [joint, box] : by_joint) mesh->joint_bounds_.push_back({joint, box});
     return mesh;
 }
@@ -206,7 +214,8 @@ std::size_t SurfaceMaterialHash::operator()(const SurfaceMaterial& m) const {
     std::size_t h = 0;
     const auto add = [&](std::size_t v) { h = h * 1099511628211u + v; };
     for (const float f : {m.base_color.x, m.base_color.y, m.base_color.z, m.opacity, m.emissive.x, m.emissive.y, m.emissive.z, m.roughness, m.metallic, m.double_sided ? 1.0f : 0.0f,
-                          m.reads_alpha ? 1.0f : 0.0f, m.alpha_cutoff, m.normal_scale, m.occlusion_strength, m.emissive_texture_mean, m.clear_depth, m.wave_height, m.foam})
+                          m.reads_alpha ? 1.0f : 0.0f, m.alpha_cutoff, m.normal_scale, m.occlusion_strength, m.emissive_texture_mean, m.clear_depth, m.wave_height, m.foam,
+                          m.blends ? 1.0f : 0.0f, m.mask_at, m.mask_opacity})
         add(std::hash<float>{}(f));
     for (const auto& t : m.uv_transforms)
         for (const float f : t) add(std::hash<float>{}(f));

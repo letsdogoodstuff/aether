@@ -528,6 +528,22 @@ struct Importer {
                 m.metallic = 0;
                 m.roughness = 1;
             }
+            // What is read but not drawn is said, never dropped in silence.
+            std::string undrawn;
+            const auto note = [&](bool there, std::string_view what) {
+                if (there) undrawn += std::format("{}{}", undrawn.empty() ? "" : ", ", what);
+            };
+            note(in.ior != 1.5f, "KHR_materials_ior");
+            note(static_cast<bool>(in.specular), "KHR_materials_specular");
+            note(in.clearcoat && in.clearcoat->clearcoatFactor > 0, "KHR_materials_clearcoat");
+            note(in.transmission && in.transmission->transmissionFactor > 0, "KHR_materials_transmission");
+            note(static_cast<bool>(in.volume), "KHR_materials_volume");
+            for (const TextureRef* t : {&m.base_color_texture, &m.metallic_roughness_texture, &m.normal_texture, &m.emissive_texture, &m.occlusion_texture})
+                if (t->texture >= 0 && t->uv_set != 0) {
+                    note(true, "a texture on TEXCOORD_1 (it is placed by TEXCOORD_0)");
+                    break;
+                }
+            if (!undrawn.empty()) warn("not_drawn", "imported but not drawn: " + undrawn, path);
             model.materials.push_back(std::move(m));
         }
         return {};
@@ -702,6 +718,9 @@ struct Importer {
         if (!p.targets.empty()) warn("unsupported_morph_targets", "morph targets are not imported", path);
         if (find(p, "TEXCOORD_2")) warn("unsupported_uv_set", "only TEXCOORD_0 and TEXCOORD_1 are imported", path);
         if (find(p, "JOINTS_1")) warn("unsupported_skin_weights", "only four joints per vertex are imported", path);
+        if (find(p, "COLOR_1")) warn("unsupported_vertex_color", "only COLOR_0 is imported", path);
+        if (find(p, "COLOR_0") && p.materialIndex && *p.materialIndex < asset.materials.size() && asset.materials[*p.materialIndex].unlit)
+            warn("not_drawn", "imported but not drawn: COLOR_0 of an unlit material", path);
 
         PrimitiveInput in;
         if (p.materialIndex) {

@@ -7,6 +7,7 @@ public struct MeshVertices
     public StructuredBuffer<float> positions;   // 3 per vertex
     public StructuredBuffer<float> attributes;  // 9 per vertex: normal, uv, tangent
     public StructuredBuffer<uint> posed;        // words, see posed_* below
+    public StructuredBuffer<uint> colors;       // vertex colours of the meshes that have some, see pack_colors() in rt_scene.h
 
     float3 fetch(StructuredBuffer<float> from, uint at) { return float3(from[at], from[at + 1], from[at + 2]); }
     float3 fetch(StructuredBuffer<uint> from, uint at) { return asfloat(uint3(from[at], from[at + 1], from[at + 2])); }
@@ -25,6 +26,19 @@ public struct MeshVertices
     {
         uint at = (n.base_vertex + vertex) * 9 + 3;
         return float2(attributes[at], attributes[at + 1]);
+    }
+    // Linear; 1 for a mesh without. A figure's vertices keep theirs.
+    public float4 color(Instance n, uint vertex)
+    {
+        if (n.color == 0) return 1;
+        if ((n.color & 1) != 0)
+        {
+            uint at = (n.color >> 1) + vertex * 2;
+            uint a = colors[at], b = colors[at + 1];
+            return float4(a & 0xFFFF, a >> 16, b & 0xFFFF, b >> 16) / 65535.0;
+        }
+        uint v = colors[(n.color >> 1) + vertex];
+        return float4(v & 0xFF, v >> 8 & 0xFF, v >> 16 & 0xFF, v >> 24) / 255.0;
     }
     public float3 normal(Instance n, uint vertex)
     {

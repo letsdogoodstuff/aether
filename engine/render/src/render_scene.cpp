@@ -333,7 +333,8 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                 }
                 const Bounds bounds = transform_bounds(stands, own);
                 for (std::uint32_t part = 0; part < mesh.data().parts.size(); ++part) {
-                    const SurfaceMaterial material = whole ? *whole : part < known.materials.size() ? known.materials[part] : SurfaceMaterial{};
+                    SurfaceMaterial material = whole ? *whole : part < known.materials.size() ? known.materials[part] : SurfaceMaterial{};
+                    if (mesh.vertex_alpha()) read_vertex_alpha(material);
                     if (material.opacity <= 0) continue;  // masked away, or fully transparent
                     if (!material_numbers.contains(material)) {  // once for all that share it
                         if (material.wants_second_uvs) issue(id, "a texture is made for the mesh's second set of UVs, which is not supported yet; it is drawn with the first");

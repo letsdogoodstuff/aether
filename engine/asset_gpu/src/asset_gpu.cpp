@@ -151,6 +151,7 @@ RayMesh ray_mesh(const assets::MeshData& mesh) {
                 out.positions.push_back(mesh.positions[v]);
                 out.normals.push_back(v < mesh.normals.size() ? mesh.normals[v] : Vec3{0, 1, 0});
                 if (!mesh.uv0.empty()) out.uvs.push_back({mesh.uv0[v].x, mesh.uv0[v].y});
+                if (!mesh.colors.empty()) out.colors.push_back(mesh.colors[v]);
             }
             out.indices.push_back(remap[v]);
         }
@@ -753,7 +754,7 @@ void AssetGpu::append_rt(std::vector<radiance::RtMesh>& meshes, std::vector<radi
     const auto append = [&](const Version& v) {
         for (const Mesh& m : v.view.meshes) {
             meshes.push_back({.id = m.rt_id, .version = m.rt_version, .positions = m.ray->positions, .normals = m.ray->normals,
-                              .uvs = m.ray->uvs, .indices = m.ray->indices, .geometries = m.ray->geometries});
+                              .uvs = m.ray->uvs, .colors = m.ray->colors, .indices = m.ray->indices, .geometries = m.ray->geometries});
         }
         for (std::size_t i = 0; i < v.textures.size(); ++i) {
             const TextureResource& t = *v.textures[i];

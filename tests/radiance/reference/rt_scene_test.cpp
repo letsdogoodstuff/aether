@@ -163,6 +163,72 @@ void write_sky(rhi::CommandList& c, const Texture& to, Use before, const std::ve
 
 Mesh floor_tile() { return quad({0, 0, 0}, {0.5f, 0, 0}, {0, 0, -0.5f}); }  // faces up
 
+// A panel of four quarters, facing up: each coloured by its vertices, or by the texel of `texture_of` it is all mapped to.
+Mesh quartered(const std::array<std::array<float, 4>, 4>& colors, bool by_vertices) {
+    Mesh m;
+    for (std::size_t q = 0; q < 4; ++q) {
+        Mesh part = quad({q % 2 == 0 ? -0.25f : 0.25f, 0, q < 2 ? -0.25f : 0.25f}, {0.25f, 0, 0}, {0, 0, -0.25f});
+        for (auto& uv : part.uvs) uv = {q % 2 == 0 ? 0.25f : 0.75f, q < 2 ? 0.25f : 0.75f};
+        if (by_vertices) part.colors.assign(part.positions.size(), colors[q]);
+        m.append(part);
+    }
+    m.geometries.clear();
+    return m;
+}
+
+TEST_CASE("vertex colours reach rays and the path tracer like the texels of a texture, alpha included") {
+    constexpr auto step = [](int v) { return static_cast<float>(v) / 255; };
+    const std::array<std::array<float, 4>, 4> colors{{{step(230), step(40), step(20), 1}, {step(30), step(128), step(230), 1}, {step(128), step(128), step(128), 1}, {step(20), step(230), step(40), 0}}};
+    std::vector<std::uint8_t> texels;
+    for (const auto& c : colors)
+        for (const float v : c) texels.push_back(static_cast<std::uint8_t>(std::lround(v * 255)));
+    const auto make = [&](bool by_vertices) {
+        SceneData data;
+        data.textures.push_back({.id = 900, .version = 1, .mips = {{2, 2, std::as_bytes(std::span(texels))}}});
+        const RtMaterial panel{.base_color = {1, 1, 1}, .roughness = 1, .alpha_cutoff = 0.5f, .reads_alpha = true, .base_color_texture = by_vertices ? 0u : 900u};
+        data.instance(data.mesh(quartered(colors, by_vertices)), {data.material(panel)});
+        data.add(quad({0, -0.4f, 0}, {1.5f, 0, 0}, {0, 0, -1.5f}), {.base_color = {0.8f, 0.8f, 0.8f}, .roughness = 1});
+        data.light({.type = RtLightType::directional, .direction = {0.282216f, -0.940721f, -0.188144f}, .intensity = 10});
+        data.uniform_sky(2);
+        return data;
+    };
+    SceneData textured = make(false), coloured = make(true);
+    // A nearest texel: all uvs of a quarter are its middle, so no filter mixes them.
+    std::vector<Ray> rays;
+    for (std::size_t q = 0; q < 4; ++q) rays.push_back(down(q % 2 == 0 ? -0.2f : 0.2f, q < 2 ? -0.2f : 0.2f));
+    const RtScene a = make_scene(textured), b = make_scene(coloured);
+    const auto of_texels = Probe(a).trace(rays), of_vertices = Probe(b).trace(rays);
+    for (std::size_t q = 0; q < 4; ++q) {
+        CAPTURE(q);
+        for (std::size_t c = 0; c < 3; ++c) CHECK(of_vertices[q].base_color[c] == doctest::Approx(of_texels[q].base_color[c]).epsilon(0.002));
+        CHECK(of_vertices[q].position[1] == doctest::Approx(of_texels[q].position[1]));  // the last quarter is a hole: the floor
+    }
+    CHECK(of_vertices[3].position[1] == doctest::Approx(-0.4f));
+    const Render view{.settings = {.width = 64, .height = 64}, .camera = {.transform = look({0.2f, 1.6f, 1.0f}, {0, -0.1f, 0}), .fov_y = 0.8f}, .samples = 512};
+    const ReferenceImage x = render(textured, view), y = render(coloured, view);
+    for (std::size_t c = 0; c < 3; ++c) {
+        CAPTURE(c);
+        double albedo_x = 0, albedo_y = 0, light_x = 0, light_y = 0;
+        for (std::size_t p = 0; p < x.albedo.size(); ++p) {
+            albedo_x += static_cast<double>(x.albedo[p][c]), albedo_y += static_cast<double>(y.albedo[p][c]);
+            light_x += static_cast<double>(x.total(p)[c]), light_y += static_cast<double>(y.total(p)[c]);
+        }
+        CHECK(albedo_y == doctest::Approx(albedo_x).epsilon(0.005));
+        CHECK(light_y == doctest::Approx(light_x).epsilon(0.005));
+    }
+}
+
+TEST_CASE("a colour in the middle stays in the middle, with more than 8 bits too") {
+    SceneData data;
+    Mesh tile = floor_tile();
+    tile.colors.assign(tile.positions.size(), {0.5f, 0.2501f, 1, 1});
+    data.add(std::move(tile), {.base_color = {1, 1, 1}});
+    const RtScene scene = make_scene(data);
+    const auto found = Probe(scene).trace({down(0.1f, 0.1f)});
+    CHECK(found[0].base_color[0] == doctest::Approx(0.5f).epsilon(0.0001));  // linear, not sRGB
+    CHECK(found[0].base_color[1] == doctest::Approx(0.2501f).epsilon(0.0001));
+}
+
 }  // namespace
 
 TEST_CASE("the shader block matches RtSceneView") {

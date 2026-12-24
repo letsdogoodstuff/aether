@@ -93,12 +93,12 @@ public struct RtScene
     public Texture2D<float4> sky;
     public SamplerState sky_sampler;
     public StructuredBuffer<RtSkyTexel> sky_table;
-    public uint2 reserved;
+    public DescriptorHandle<StructuredBuffer<uint>> colors;  // by geometry where the vertex colours are (0: none), then those
     public float4 sky_radiance;
     public uint sky_kind, sky_width, sky_height, frame;
     public uint instance_slots, light_count, emissive_count, change_count;
     public float emissive_power;
-    public uint flags;  // 1: everything changed, 2: a distant light changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable
+    public uint flags;  // 1: everything changed, 2: a distant light changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable, 16: has vertex colours
     public uint2 pad;
 }
 
@@ -147,6 +147,7 @@ public struct RtSurface
     public float3 geometric_normal;   // unit length, on the side the ray came from
     public float3 normal;             // interpolated, unit length, on the same side
     public float2 uv;
+    public float4 color;              // the vertex colour, linear; 1 without
     public float uv_density;          // uv area per world area
     public float extent;              // metres, about the triangle's longest edge; for rt_offset
     public uint material;             // into RtScene.materials
@@ -177,6 +178,38 @@ float3 unpack_normal(uint v)
     return n;
 }
 float3 fetch3(StructuredBuffer<uint> data, uint at) { return asfloat(uint3(data[at], data[at + 1], data[at + 2])); }
+
+// The colour of a point of a triangle: `ref` as pack_colors() in rt_scene.h returns it, `indices` those of its vertices.
+// No buffer goes to a function as such: Slang 2026.24.2 stops at that with "unknown address space".
+[ForceInline]
+float4 point_color(RtScene scene, uint geometry, uint primitive, float2 barycentrics)
+{
+    StructuredBuffer<uint> colors = nonuniform(scene.colors);
+    uint ref = colors[geometry];
+    if (ref == 0) return 1;
+    RtGeometry g = scene.geometries[geometry];
+    StructuredBuffer<uint> data = nonuniform(g.data);
+    uint first = g.indices + primitive * 3;
+    float3 w = float3(1 - barycentrics.x - barycentrics.y, barycentrics);
+    float4 sum = 0;
+    for (uint k = 0; k < 3; ++k)
+    {
+        uint vertex = data[first + k];
+        if ((ref & 1) != 0)
+        {
+            uint at = (ref >> 1) + vertex * 2;
+            uint a = colors[at], b = colors[at + 1];
+            sum += w[k] * float4(a & 0xFFFF, a >> 16, b & 0xFFFF, b >> 16) / 65535.0;
+        }
+        else
+        {
+            uint v = colors[(ref >> 1) + vertex];
+            sum += w[k] * float4(v & 0xFF, v >> 8 & 0xFF, v >> 16 & 0xFF, v >> 24) / 255.0;
+        }
+    }
+    return sum;
+}
+public float4 rt_point_color(RtScene scene, uint geometry, uint primitive, float2 barycentrics) { return point_color(scene, geometry, primitive, barycentrics); }
 
 public RtSurface rt_surface(RtScene scene, RtHit hit, float3 ray_direction)
 {
@@ -213,6 +246,8 @@ public RtSurface rt_surface(RtScene scene, RtHit hit, float3 ray_direction)
     n = l > 1e-20 ? n / l : s.geometric_normal;
     s.normal = dot(n, s.geometric_normal) < 0 ? -n : n;
     s.uv = uv0 + uv1 * w.y + uv2 * w.z;
+    s.color = 1;
+    if ((scene.flags & 16) != 0) s.color = point_color(scene, instance.first_geometry + hit.geometry, hit.primitive, hit.barycentrics);
     s.uv_density = abs(uv1.x * uv2.y - uv1.y * uv2.x) / max(twice, 1e-30);
     float3 w1 = rt_transform_vector(instance.world, e1), w2 = rt_transform_vector(instance.world, e2);
     s.extent = sqrt(max(dot(w1, w1), max(dot(w2, w2), dot(w2 - w1, w2 - w1))));
@@ -249,6 +284,8 @@ public RtHitMaterial rt_material(RtScene scene, RtSurface s, float width = 0, fl
 {
     RtMaterial m = scene.materials[s.material];
     RtHitMaterial o = { m.base_color.rgb, m.base_color.a, m.emissive.rgb, m.roughness, m.metallic, m.specular, (m.flags & 16) != 0 };
+    o.base_color *= s.color.rgb;
+    if ((m.flags & 8) == 0) o.opacity *= s.color.a;
     if ((m.flags & 7) == 0) return o;
     float2 uv = float2(dot(m.uv_u.xyz, float3(s.uv, 1)), dot(m.uv_v.xyz, float3(s.uv, 1)));
     float stretch = abs(m.uv_u.x * m.uv_v.y - m.uv_u.y * m.uv_v.x);
@@ -287,9 +324,9 @@ uint hash(uint v)
 }
 
 [ForceInline]
-float alpha_opacity(RtGeometry g, RtMaterial m, uint primitive, float2 barycentrics)
+float alpha_opacity(RtGeometry g, RtMaterial m, uint primitive, float2 barycentrics, float vertex_alpha)
 {
-    float opacity = m.base_color.a;
+    float opacity = m.base_color.a * vertex_alpha;
     if ((m.flags & 1) != 0)
     {
         StructuredBuffer<uint> data = nonuniform(g.data);
@@ -305,10 +342,12 @@ float alpha_opacity(RtGeometry g, RtMaterial m, uint primitive, float2 barycentr
     return opacity;
 }
 // The share of the rays that this point stops, on average. Of its own light it sends out the same share.
-public float rt_coverage(RtGeometry g, RtMaterial m, uint primitive, float2 barycentrics)
+public float rt_coverage(RtScene scene, uint geometry, RtMaterial m, uint primitive, float2 barycentrics)
 {
     if ((m.flags & 8) != 0) return 1;
-    float opacity = alpha_opacity(g, m, primitive, barycentrics);
+    RtGeometry g = scene.geometries[geometry];
+    float a = (scene.flags & 16) != 0 ? point_color(scene, geometry, primitive, barycentrics).a : 1;
+    float opacity = alpha_opacity(g, m, primitive, barycentrics, a);
     return m.alpha_cutoff >= 0 ? float(opacity >= m.alpha_cutoff) : saturate(opacity);
 }
 // The low bits of the hit point are as good as random between rays that differ at all.
@@ -320,7 +359,7 @@ float alpha_threshold(uint instance, uint primitive, float2 barycentrics)
 }
 
 #ifndef AETHER_NO_POINTERS  // HLSL has none, and Slang 2026.24.2 stops there at any exported function that takes one
-struct AlphaTables { RtInstance* instances; RtGeometry* geometries; RtMaterial* materials; }
+struct AlphaTables { RtInstance* instances; RtGeometry* geometries; RtMaterial* materials; uint* colors; }
 
 export __extern_cpp bool aether_alpha_accept(uint instance, uint geometry, uint primitive, float2 barycentrics, uint* args)
 {
@@ -332,10 +371,24 @@ export __extern_cpp bool aether_alpha_accept(uint instance, uint geometry, uint 
     default: break;
     }
     AlphaTables* tables = (AlphaTables*)args;
-    RtGeometry g = tables.geometries[tables.instances[instance].first_geometry + geometry];
+    uint at = tables.instances[instance].first_geometry + geometry;
+    RtGeometry g = tables.geometries[at];
     RtMaterial m = tables.materials[g.material];
     if ((m.flags & 8) != 0) return true;
-    float opacity = alpha_opacity(g, m, primitive, barycentrics);
+    float a = 1;
+    if (tables.colors != nullptr && tables.colors[at] != 0)
+    {
+        // As point_color, by pointer: this function may make no calls and takes no handles.
+        uint ref = tables.colors[at];
+        StructuredBuffer<uint> data = nonuniform(g.data);
+        uint first = g.indices + primitive * 3;
+        uint3 v = uint3(data[first], data[first + 1], data[first + 2]);
+        float3 w = float3(1 - barycentrics.x - barycentrics.y, barycentrics);
+        a = 0;
+        for (uint k = 0; k < 3; ++k)
+            a += w[k] * ((ref & 1) != 0 ? (tables.colors[(ref >> 1) + v[k] * 2 + 1] >> 16) / 65535.0 : (tables.colors[(ref >> 1) + v[k]] >> 24) / 255.0);
+    }
+    float opacity = alpha_opacity(g, m, primitive, barycentrics, a);
     if (m.alpha_cutoff >= 0) return opacity >= m.alpha_cutoff;
     return alpha_threshold(instance, primitive, barycentrics) < opacity;
 }
@@ -347,10 +400,12 @@ struct SceneAlpha : AlphaTest  // the same without pointers, for trace_tested
     __init(RtScene s) { scene = s; }
     bool accept(uint instance, uint geometry, uint primitive, float2 barycentrics)
     {
-        RtGeometry g = scene.geometries[scene.instances[instance].first_geometry + geometry];
+        uint at = scene.instances[instance].first_geometry + geometry;
+        RtGeometry g = scene.geometries[at];
         RtMaterial m = scene.materials[g.material];
         if ((m.flags & 8) != 0) return true;
-        float opacity = alpha_opacity(g, m, primitive, barycentrics);
+        float a = (scene.flags & 16) != 0 ? point_color(scene, at, primitive, barycentrics).a : 1;
+        float opacity = alpha_opacity(g, m, primitive, barycentrics, a);
         return m.alpha_cutoff >= 0 ? opacity >= m.alpha_cutoff : alpha_threshold(instance, primitive, barycentrics) < opacity;
     }
 }

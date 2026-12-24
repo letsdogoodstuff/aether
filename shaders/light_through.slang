@@ -6,9 +6,11 @@ import rt_scene;
 // The opacity at a candidate, or 0 and 1 where the material is cut out.
 float stops(RtScene scene, uint instance, uint geometry, uint primitive, float2 barycentrics)
 {
-    RtGeometry g = scene.geometries[scene.instances[instance].first_geometry + geometry];
+    uint at = scene.instances[instance].first_geometry + geometry;
+    RtGeometry g = scene.geometries[at];
     RtMaterial m = scene.materials[g.material];
     float opacity = m.base_color.a;
+    if ((scene.flags & 16) != 0 && (m.flags & 8) == 0) opacity *= rt_point_color(scene, at, primitive, barycentrics).a;
     if ((m.flags & 1) != 0)
     {
         StructuredBuffer<uint> data = nonuniform(g.data);

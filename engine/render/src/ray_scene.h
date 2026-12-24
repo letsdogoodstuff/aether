@@ -57,6 +57,7 @@ private:
     struct Group {
         std::vector<radiance::RtPosedGeometry> geometries;
         std::vector<std::uint64_t> materials;
+        std::vector<std::array<float, 4>> colors;  // as RtMesh::colors of a posed mesh
         std::uint64_t layout = 0, version = 0;
         ShapeWatch shape;
         std::vector<bool> visible, built;  // by geometry: now, and when the BLAS was last built

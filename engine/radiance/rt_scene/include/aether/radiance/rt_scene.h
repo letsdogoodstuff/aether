@@ -49,9 +49,13 @@ struct RtMesh {
     std::span<const Vec3> positions{};
     std::span<const Vec3> normals{};                 // one per position
     std::span<const std::array<float, 2>> uvs{};     // one per position, or empty
+    // Vertex colours, or empty: linear, as glTF has COLOR_0, within 0 to 1. They multiply the base colour, and the alpha
+    // multiplies the opacity where the material reads alpha. One per position; of a posed mesh, one per vertex of each
+    // geometry, geometry after geometry. Another set of colours is another `version`.
+    std::span<const std::array<float, 4>> colors{};
     std::span<const std::uint32_t> indices{};
     std::span<const RtGeometry> geometries{};        // empty: one that covers all indices
-    // In place of the five spans above, if it has a buffer; `deforming` is implied. Raise `version` when the buffer or a place in
+    // In place of the spans above but `colors`, if it has a buffer; `deforming` is implied. Raise `version` when the buffer or a place in
     // it is another. Its light is found by rays that hit it and is not sampled by a table. Nothing here waits for the budget, as
     // the vertices have changed already.
     RtPosed posed{};
@@ -83,6 +87,7 @@ struct RtMaterial {
     float metallic = 0;
     float specular = 1;      // scales the dielectric reflection; 0 is a Lambert surface
     float alpha_cutoff = -1;  // 0 or more: opaque where opacity reaches it, else absent
+    bool reads_alpha = false;  // with a cutoff: what decides is not this opacity alone, but vertex colours or a texture
     std::uint64_t base_color_texture = 0;  // RGB, A opacity
     std::uint64_t surface_texture = 0;     // G roughness, B metallic (glTF)
     std::uint64_t emissive_texture = 0;    // RGB
@@ -90,6 +95,10 @@ struct RtMaterial {
     std::array<float, 6> uv_transform{1, 0, 0, 0, 1, 0};  // two rows: u' = [0] u + [1] v + [2]
     friend bool operator==(const RtMaterial&, const RtMaterial&) = default;
 };
+
+// Appends vertex colours to `words` as shaders read them: 4 x 8 bits each if every value is a step of those, else 4 x 16.
+// Returns where they are: the first word times two, plus one for 16 bits. `words` must not be empty, so that 0 means none.
+std::uint32_t pack_colors(std::span<const std::array<float, 4>> colors, std::vector<std::uint32_t>& words);
 
 struct RtInstance {
     std::uint64_t id = 0;
@@ -200,12 +209,12 @@ struct RtSceneView {
     rhi::Descriptor tlas, table;
     rhi::Descriptor instances, geometries, materials, lights, emissive, changes;
     rhi::Descriptor sky, sky_sampler, sky_table;
-    rhi::Descriptor reserved;
+    rhi::Descriptor colors;  // per geometry where its vertex colours are, then those
     std::array<float, 4> sky_radiance{};  // w: mean luminance times 4 pi of the panorama, before the factor
     std::uint32_t sky_kind = 0, sky_width = 0, sky_height = 0, frame = 0;
     std::uint32_t instance_slots = 0, light_count = 0, emissive_count = 0, change_count = 0;
     float emissive_power = 0;             // sum of area times mean luminance over the emissive list
-    std::uint32_t flags = 0;              // 1: all_changed, 2: distant_light_changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable
+    std::uint32_t flags = 0;              // 1: all_changed, 2: distant_light_changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable, 16: has vertex colours
     std::array<std::uint32_t, 2> pad{};
 };
 

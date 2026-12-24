@@ -85,6 +85,7 @@ struct Submesh {
 struct RayMesh {
     std::vector<Vec3> positions, normals;
     std::vector<std::array<float, 2>> uvs;
+    std::vector<std::array<float, 4>> colors;  // linear; empty without
     std::vector<std::uint32_t> indices;
     std::vector<radiance::RtGeometry> geometries;  // one per submesh
 };

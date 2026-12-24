@@ -79,6 +79,7 @@ std::shared_ptr<const Mesh> AssetSource::find_mesh(std::string_view reference) {
     data.tangents.assign(from.tangents.begin(), from.tangents.end());
     data.uvs.reserve(from.uv0.size());
     for (const assets::Vec2& uv : from.uv0) data.uvs.push_back({uv.x, uv.y});
+    data.colors.assign(from.colors.begin(), from.colors.end());
     if (from.joints.size() == from.positions.size() && from.weights.size() == from.positions.size()) {
         data.skin.reserve(from.joints.size());
         for (std::size_t i = 0; i < from.joints.size(); ++i) data.skin.push_back(skin_vertex(from.joints[i], from.weights[i]));
