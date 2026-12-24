@@ -20,6 +20,7 @@ for shared in downloads gltf-samples; do [ -d "$repo/.cache/$shared" ] && ln -sf
 cd "$folder" || exit 2
 export CCACHE_BASEDIR="$folder" CCACHE_NOHASHDIR=1  # objects of other copies of the tree fit too
 export AETHER_HEAVY_FIRST=1  # everybody waits for what this decides
+export AETHER_HEAVY_LIMIT=1800  # all builds of a tree in one turn, or all tests
 heavy="$repo/tools/heavy.sh"; logs="$folder/build/logs"; mkdir -p "$logs"; failed=0
 fail() { echo "$1"; failed=1; }
 
