@@ -1,0 +1,929 @@
+#include "aether/script/runtime.h"
+
+#include <quickjs.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <format>
+#include <map>
+#include <set>
+
+#include "aether/core/json.h"
+
+namespace aether::script {
+namespace {
+
+// A sanitizer's frames are many times as large.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define AETHER_DEEP_FRAMES
+#endif
+#endif
+#ifdef AETHER_DEEP_FRAMES
+constexpr std::size_t kStackScale = 12;
+#else
+constexpr std::size_t kStackScale = 1;
+#endif
+
+using Clock = std::chrono::steady_clock;
+using scene::ComponentType, scene::FieldType, scene::FieldValue;
+
+// The part of the runtime that is JavaScript: the script's own globals and Entity. It gets the native functions and the
+// component names as arguments, so none of them is a global that a script could reach.
+constexpr std::string_view kPrelude = R"js(
+(function (native, components) {
+  "use strict";
+  // What a stack trace hands out includes the functions below.
+  Object.defineProperty(Error, "prepareStackTrace", { value: undefined, writable: false, configurable: false });
+  // The same start gives the same run: chance from a seed, the time of the simulation, nothing that tells of the machine.
+  const RealDate = Date, trunc = Math.trunc;
+  let seed = native.seed() | 0;
+  Math.random = () => { seed = seed + 0x6d2b79f5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 };
+  const now = () => trunc(native.time());
+  const SimDate = function Date(...a) { return new.target ? Reflect.construct(RealDate, a.length ? a : [now()], new.target) : new RealDate(now()).toString() };
+  SimDate.prototype = RealDate.prototype; SimDate.now = now; SimDate.parse = RealDate.parse; SimDate.UTC = RealDate.UTC; RealDate.prototype.constructor = SimDate;
+  globalThis.Date = SimDate; delete globalThis.performance; delete globalThis.WeakRef; delete globalThis.FinalizationRegistry;
+  const views = Object.create(null), types = Object.create(null);
+  components.forEach((c, t) => {
+    types[c.name] = t;
+    const View = class { constructor(n) { this.__n = n } };
+    c.fields.forEach((field, f) => Object.defineProperty(View.prototype, field, {
+      enumerable: true,
+      get() { return native.read(this.__n, t, f) },
+      set(value) { native.write(this.__n, t, f, value) },
+    }));
+    views[c.name] = View;
+  });
+  const typeOf = name => {
+    if (!(name in types)) throw new Error("there is no component " + name);
+    return types[name];
+  };
+  const cache = new Map();
+  class Entity {
+    constructor(n) {
+      Object.defineProperty(this, "__n", { value: n });
+      Object.defineProperty(this, "transform", { value: Object.freeze(new views.Transform(n)) });
+      Object.freeze(this);
+    }
+    get id() { return native.id(this.__n) }
+    get path() { return native.describe(this.__n) }
+    get exists() { return native.alive(this.__n) }
+    has(name) { return native.has(this.__n, typeOf(name)) }
+    get(name) { return this.has(name) ? new views[name](this.__n) : undefined }
+    get animator() { return Object.freeze({ play: (clip, options) => { native.call("animator.play", { ...options, entity: this, clip: String(clip) }) } }) }
+    animation() { return native.call("sim.animation", { entity: this }).playing }
+  }
+  const entity = n => {
+    let e = cache.get(n);
+    if (e === undefined) cache.set(n, e = new Entity(n));
+    return e;
+  };
+  const tryFind = path => { const n = native.find(String(path)); return n === undefined ? undefined : entity(n) };
+  const show = v => typeof v === "string" ? v : v instanceof Entity ? v.path : JSON.stringify(v);
+  Object.assign(globalThis, {
+    script: definition => definition,
+    entityRef: path => ({ __entity: String(path) }),
+    range: (value, min, max) => ({ __range: [value, min, max] }),
+    tryFind,
+    find: path => {
+      const e = tryFind(path);
+      if (e === undefined) throw new Error("there is no entity at " + path);
+      return e;
+    },
+    aether: Object.freeze({ call: (command, args) => native.call(String(command), args ?? {}) }),
+    console: Object.freeze({
+      log: (...v) => native.log(2, v.map(show).join(" ")),
+      warn: (...v) => native.log(3, v.map(show).join(" ")),
+      error: (...v) => native.log(4, v.map(show).join(" ")),
+    }),
+  });
+
+  Object.freeze(Entity.prototype); Object.freeze(Entity);
+  for (const v of Object.values(views)) { Object.freeze(v.prototype); Object.freeze(v) }
+  // Frozen, a property of a prototype could not be set on an object below it either (this.name = "MyError").
+  const soft = [];
+  for (const p of [Object, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError, AggregateError, Array, Map, Set, Date, Function, Promise].map(c => c.prototype))
+    for (const k of ["name", "message", "toString", "toLocaleString", "valueOf", "toJSON", "constructor"]) {
+      const d = Reflect.getOwnPropertyDescriptor(p, k);
+      if (!d || !("value" in d) || !d.configurable) continue;
+      soft.push(d.value);
+      Object.defineProperty(p, k, { get() { return d.value }, set(value) {
+        if (this === p) throw new TypeError("'" + k + "' is read-only");
+        Object.defineProperty(this, k, { value, writable: true, enumerable: true, configurable: true });
+      } });
+    }
+  // The entities of one file share these: nothing in them can be changed.
+  const seen = new Set();
+  const lock = o => {
+    if (o === null || (typeof o !== "object" && typeof o !== "function") || seen.has(o)) return;
+    seen.add(o);
+    for (const k of Reflect.ownKeys(o)) {
+      const d = Reflect.getOwnPropertyDescriptor(o, k);
+      if ("value" in d) lock(d.value);
+      else { lock(d.get); lock(d.set) }
+    }
+    lock(Object.getPrototypeOf(o));
+    Object.freeze(o);
+  };
+  for (const make of [function* () {}, async function () {}, async function* () {}]) lock(Object.getPrototypeOf(make));
+  for (const it of [[], new Map(), new Set(), ""]) lock(Object.getPrototypeOf(it[Symbol.iterator]()));
+  lock(Object.getPrototypeOf(/a/g[Symbol.matchAll]("")));
+  const plain = v => v !== null && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype;
+  const copy = v => Array.isArray(v) ? v.map(copy)
+    : plain(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, copy(x)]))
+    : v instanceof Map ? new Map([...v].map(([k, x]) => [copy(k), copy(x)]))
+    : v instanceof Set ? new Set([...v].map(copy))
+    : v instanceof RealDate ? new SimDate(+v) : ArrayBuffer.isView(v) && v.slice ? v.slice() : v;
+  // What was there stays, unless the new script declares the same name with another kind of value.
+  const keep = (fresh, old) => {
+    if (plain(fresh) && plain(old)) {
+      for (const [k, v] of Object.entries(old)) fresh[k] = k in fresh ? keep(fresh[k], v) : v;
+      return fresh;
+    }
+    return fresh === null || fresh === undefined || old === null || kind(fresh) === kind(old) ? old : fresh;
+  };
+  const kind = v => typeof v === "object" ? Object.prototype.toString.call(v) : typeof v;
+  soft.forEach(lock);
+  lock(globalThis);
+  return {
+    entity,
+    // The declared parameters in the terms of param_problem().
+    declared(definition) {
+      const out = {};
+      for (const [k, v] of Object.entries(definition.params ?? {})) {
+        if (v && typeof v === "object" && "__entity" in v) out[k] = { entity: v.__entity };
+        else if (v && typeof v === "object" && "__range" in v) out[k] = { range: v.__range };
+        else if (typeof v === "number" || typeof v === "boolean" || typeof v === "string" ||
+                 (Array.isArray(v) && v.length === 3 && v.every(x => typeof x === "number"))) out[k] = v;
+        else throw new Error("params." + k + " must be a number, range(), boolean, string, [x, y, z] or entityRef()");
+      }
+      return out;
+    },
+    instance(definition, n, declared, given, before) {
+      const self = Object.create(definition);
+      const params = {};
+      for (const [k, d] of Object.entries(declared)) {
+        const ref = d && d.entity !== undefined;
+        const value = k in given ? given[k] : ref ? d.entity : d && d.range ? d.range[0] : d;
+        if (ref) Object.defineProperty(params, k, { enumerable: true, get() {
+          const e = tryFind(value);
+          if (e === undefined) throw new Error("params." + k + ": there is no entity at " + value);
+          return e;
+        } });
+        else params[k] = copy(value);
+      }
+      const state = keep(copy(definition.state ?? {}), before ?? {});
+      Object.defineProperties(self, {
+        entity: { value: entity(n), enumerable: true },
+        params: { value: Object.freeze(params), enumerable: true },
+      });
+      self.state = state;
+      return self;
+    },
+  };
+})
+)js";
+
+struct Value {  // owns one JSValue
+    JSContext* context = nullptr;
+    JSValue value = JS_UNDEFINED;
+    Value() = default;
+    Value(JSContext* c, JSValue v) : context(c), value(v) {}
+    Value(Value&& other) noexcept : context(other.context), value(std::exchange(other.value, JS_UNDEFINED)) {}
+    Value& operator=(Value&& other) noexcept {
+        std::swap(context, other.context);
+        std::swap(value, other.value);
+        return *this;
+    }
+    ~Value() {
+        if (context) JS_FreeValue(context, value);
+    }
+    operator JSValueConst() const { return value; }  // NOLINT: it stands for the value
+    bool failed() const { return JS_IsException(value); }
+    JSValue release() { return std::exchange(value, JS_UNDEFINED); }
+};
+
+std::string text_of(JSContext* c, JSValueConst v) {
+    std::size_t length = 0;
+    const char* text = JS_ToCStringLen(c, &length, v);
+    if (!text) {
+        JS_FreeValue(c, JS_GetException(c));
+        return {};
+    }
+    std::string out(text, length);
+    JS_FreeCString(c, text);
+    return out;
+}
+
+JSValue new_string(JSContext* c, std::string_view s) { return JS_NewStringLen(c, s.data(), s.size()); }
+
+JSValue numbers(JSContext* c, std::initializer_list<float> values) {
+    JSValue out = JS_NewArray(c);
+    std::uint32_t i = 0;
+    for (const float f : values) JS_SetPropertyUint32(c, out, i++, JS_NewFloat64(c, static_cast<double>(f)));
+    return out;
+}
+
+JSValue to_js(JSContext* c, const Json& json) {
+    if (const auto b = json.as_bool()) return JS_NewBool(c, *b);
+    if (const auto n = json.as_number()) return JS_NewFloat64(c, *n);
+    if (const std::string* s = json.as_string()) return new_string(c, *s);
+    if (const Json::Array* a = json.as_array()) {
+        JSValue out = JS_NewArray(c);
+        for (std::size_t i = 0; i < a->size(); ++i) JS_SetPropertyUint32(c, out, static_cast<std::uint32_t>(i), to_js(c, (*a)[i]));
+        return out;
+    }
+    if (const Json::Object* o = json.as_object()) {
+        JSValue out = JS_NewObject(c);
+        for (const auto& [key, value] : *o) JS_SetPropertyStr(c, out, key.c_str(), to_js(c, value));
+        return out;
+    }
+    return JS_NULL;
+}
+
+// What JSON can say of a value. `budget` bounds the whole of it.
+Result<Json> to_json_value(JSContext* c, JSValueConst v, int depth, std::size_t& budget) {
+    if (depth > 24 || budget == 0) return fail(ErrorCode::limit_exceeded, "the value is too deep or too large to pass to a command");
+    --budget;
+    if (JS_IsNull(v) || JS_IsUndefined(v)) return Json();
+    if (JS_IsBool(v)) return Json(JS_ToBool(c, v) != 0);
+    if (JS_IsNumber(v)) {
+        double d = 0;
+        JS_ToFloat64(c, &d, v);
+        if (!std::isfinite(d)) return fail(ErrorCode::invalid_value, "a number is NaN or infinite");
+        // Whole numbers go as such: counts and ticks are integers to commands.
+        if (d == std::floor(d) && std::abs(d) < 9e15) return Json(static_cast<std::int64_t>(d));
+        return Json(d);
+    }
+    if (JS_IsString(v)) return Json(text_of(c, v));
+    if (JS_IsFunction(c, v) || !JS_IsObject(v)) return fail(ErrorCode::invalid_value, "only plain values can be passed to a command");
+    // An entity stands for its ID.
+    if (Value n(c, JS_GetPropertyStr(c, v, "__n")); JS_IsNumber(n)) {
+        double d = 0;
+        JS_ToFloat64(c, &d, n);
+        return Json(to_string(EntityId{static_cast<std::uint64_t>(d)}));
+    }
+    if (JS_IsArray(v)) {
+        std::int64_t length = 0;
+        JS_GetLength(c, v, &length);
+        if (static_cast<std::size_t>(length) > budget) return fail(ErrorCode::limit_exceeded, "the value is too large to pass to a command");
+        Json out = Json::make_array();
+        for (std::int64_t i = 0; i < length; ++i) {
+            Value item(c, JS_GetPropertyUint32(c, v, static_cast<std::uint32_t>(i)));
+            if (item.failed()) return fail(ErrorCode::invalid_value, "an element cannot be read");
+            auto made = to_json_value(c, item, depth + 1, budget);
+            if (!made) return made;
+            out.push(std::move(*made));
+        }
+        return out;
+    }
+    JSPropertyEnum* names = nullptr;
+    std::uint32_t count = 0;
+    if (JS_GetOwnPropertyNames(c, &names, &count, v, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) return fail(ErrorCode::invalid_value, "an object cannot be read");
+    Json::Object out;
+    Errors errors;
+    for (std::uint32_t i = 0; i < count && errors.empty(); ++i) {
+        Value item(c, JS_GetProperty(c, v, names[i].atom));
+        if (JS_IsUndefined(item)) continue;
+        const char* key = JS_AtomToCString(c, names[i].atom);
+        auto made = to_json_value(c, item, depth + 1, budget);
+        if (made) out.emplace_back(key ? key : "", std::move(*made));
+        else errors = std::move(made.error());
+        if (key) JS_FreeCString(c, key);
+    }
+    JS_FreePropertyEnum(c, names, count);
+    if (!errors.empty()) return fail(std::move(errors));
+    return Json(std::move(out));
+}
+Result<Json> to_json_value(JSContext* c, JSValueConst v) {
+    std::size_t budget = 1'000'000;
+    return to_json_value(c, v, 0, budget);
+}
+
+JSValue to_js(JSContext* c, const FieldValue& value) {
+    if (const bool* b = std::get_if<bool>(&value)) return JS_NewBool(c, *b);
+    if (const float* f = std::get_if<float>(&value)) return JS_NewFloat64(c, static_cast<double>(*f));
+    if (const auto* s = std::get_if<std::string>(&value)) return new_string(c, *s);
+    if (const Vec3* v = std::get_if<Vec3>(&value)) return numbers(c, {v->x, v->y, v->z});
+    if (const Quat* q = std::get_if<Quat>(&value)) return numbers(c, {q->x, q->y, q->z, q->w});
+    return to_js(c, std::get<Json>(value));
+}
+
+template <std::size_t N>
+bool read_numbers(JSContext* c, JSValueConst v, std::array<float, N>& out) {
+    if (!JS_IsArray(v)) return false;
+    std::int64_t length = 0;
+    JS_GetLength(c, v, &length);
+    if (length != static_cast<std::int64_t>(N)) return false;
+    for (std::size_t i = 0; i < N; ++i) {
+        Value item(c, JS_GetPropertyUint32(c, v, static_cast<std::uint32_t>(i)));
+        double d = 0;
+        if (!JS_IsNumber(item) || JS_ToFloat64(c, &d, item) != 0 || !std::isfinite(d)) return false;
+        out[i] = static_cast<float>(d);
+    }
+    return true;
+}
+
+// The value for a field, or why the given one is none.
+Result<FieldValue> field_value(JSContext* c, const scene::FieldSchema& field, JSValueConst v) {
+    const auto wrong = [&](std::string_view wanted) { return fail(ErrorCode::invalid_value, std::format("{} takes {}", field.name, wanted)); };
+    switch (field.type) {
+        case FieldType::boolean:
+            if (!JS_IsBool(v)) return wrong("true or false");
+            return FieldValue(JS_ToBool(c, v) != 0);
+        case FieldType::number: {
+            double d = 0;
+            if (!JS_IsNumber(v) || JS_ToFloat64(c, &d, v) != 0 || !std::isfinite(d)) return wrong("a number");
+            return FieldValue(static_cast<float>(d));
+        }
+        case FieldType::string:
+        case FieldType::asset:
+            if (!JS_IsString(v)) return wrong("a string");
+            return FieldValue(text_of(c, v));
+        case FieldType::enumeration: {
+            std::string s = JS_IsString(v) ? text_of(c, v) : std::string();
+            if (std::ranges::find(field.enum_values, std::string_view(s)) == field.enum_values.end()) return wrong("one of the values of its schema");
+            return FieldValue(std::move(s));
+        }
+        case FieldType::vec3:
+        case FieldType::color: {
+            std::array<float, 3> a{};
+            if (!read_numbers(c, v, a)) return wrong("[x, y, z]");
+            return FieldValue(Vec3{a[0], a[1], a[2]});
+        }
+        case FieldType::rotation: {
+            std::array<float, 4> a{};
+            const bool read = read_numbers(c, v, a);
+            const float length = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3]);
+            if (!read || !(length > 1e-6f)) return wrong("a quaternion [x, y, z, w]");
+            return FieldValue(Quat{a[0] / length, a[1] / length, a[2] / length, a[3] / length});
+        }
+        case FieldType::json: {
+            auto json = to_json_value(c, v);
+            if (!json) return fail(std::move(json.error()));
+            return FieldValue(std::move(*json));
+        }
+    }
+    return wrong("something else");
+}
+
+struct Instance {
+    std::string file;
+    Json params;
+    Value self;  // empty until made
+    bool started = false, watches = false;
+    std::set<std::uint64_t> inside;  // who it has been told came and not yet left
+    std::string stopped;
+};
+
+// One script file, with a heap, globals and promises of its own.
+struct Unit {
+    JSRuntime* runtime = nullptr;  // owned, and the context with it
+    JSContext* context = nullptr;
+    Value prelude, api, definition;  // definition: empty until a version has loaded
+    Json declared;
+    std::uint32_t seed = 0;
+
+    Unit() = default;
+    Unit(const Unit&) = delete;
+    Unit& operator=(const Unit&) = delete;
+    ~Unit() {
+        definition = {};
+        api = {};
+        prelude = {};
+        if (context) JS_FreeContext(context);
+        if (runtime) JS_FreeRuntime(runtime);
+    }
+};
+
+}  // namespace
+
+std::string param_problem(const Json& declared, const Json& given) {
+    if (declared.as_bool()) return given.as_bool() ? "" : "expected true or false";
+    if (declared.as_number()) return given.as_number() ? "" : "expected a number";
+    if (declared.as_string()) return given.as_string() ? "" : "expected a string";
+    if (declared.as_array()) {
+        const Json::Array* a = given.as_array();
+        return a && a->size() == 3 && std::ranges::all_of(*a, [](const Json& x) { return x.as_number().has_value(); }) ? "" : "expected [x, y, z]";
+    }
+    if (declared.find("entity")) return given.as_string() ? "" : "expected the path or ID of an entity";
+    if (const Json* range = declared.find("range"); range && range->as_array() && range->as_array()->size() == 3) {
+        const double least = (*range->as_array())[1].as_number().value_or(0), most = (*range->as_array())[2].as_number().value_or(0);
+        const auto n = given.as_number();
+        return n && *n >= least && *n <= most ? "" : std::format("expected a number from {} to {}", least, most);
+    }
+    return "this parameter cannot be set";
+}
+
+struct Runtime::Impl {
+    Impl(Host& h, Limits l) : host(h), limits(l) {}
+
+    Host& host;
+    Limits limits;
+    std::map<std::string, std::unique_ptr<Unit>> units;  // by file
+    std::map<EntityId, Instance> instances;              // after the units: freed before them
+    std::vector<Problem> problems;
+    std::map<std::string, std::string> sources;  // module name in the context to code, while loading
+    std::uint64_t generation = 0;
+    Clock::time_point deadline = Clock::time_point::max();
+    // In loop turns and calls of the script, of which a step of Limits is 100.
+    static constexpr std::uint64_t kStep = 100;
+    std::uint64_t work = 0, work_limit = ~std::uint64_t{0}, tick_used = 0;
+    enum class Over { none, steps, clock } over = Over::none;
+    bool told_late = false, full = false;
+    double sim_ms = 0;
+    Unit* current = nullptr;                             // whose code is running
+    std::vector<std::pair<void*, Value>> refused;        // rejected promises nobody has taken
+    int lines = 0;                                       // logged in this tick
+
+    static Impl& of(JSContext* c) { return *static_cast<Impl*>(JS_GetContextOpaque(c)); }
+
+    // Without a context: a built-in has returned, and only the clock is looked at.
+    static int interrupt(JSContext* c, void* opaque) { return static_cast<Impl*>(opaque)->look(c != nullptr); }
+    int look(bool counted) {
+        if (counted) work += kStep;
+        if (over != Over::none) return 1;
+        if (work > work_limit) over = Over::steps;
+        else if (Clock::now() >= deadline) over = Over::clock;
+        return over == Over::none ? 0 : 1;
+    }
+
+    void arm(std::uint64_t allowed) {
+        over = Over::none;
+        work_limit = work + allowed * kStep;
+        deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(limits.backstop_ms));
+    }
+
+    // ---- modules
+
+    static char* normalize(JSContext* c, const char* base, const char* name, void* opaque) {
+        Impl& s = *static_cast<Impl*>(opaque);
+        const std::string_view from(base), wanted(name);
+        const std::size_t mark = from.find('?');
+        std::vector<std::string> parts;
+        const auto walk = [&](std::string_view path) {
+            while (!path.empty()) {
+                const std::size_t end = std::min(path.find('/'), path.size());
+                const std::string_view part = path.substr(0, end);
+                path.remove_prefix(std::min(end + 1, path.size()));
+                if (part == "..") {
+                    if (!parts.empty()) parts.pop_back();
+                } else if (part != "." && !part.empty()) {
+                    parts.emplace_back(part);
+                }
+            }
+        };
+        if (wanted.starts_with(".")) {
+            walk(from.substr(0, mark));
+            if (!parts.empty()) parts.pop_back();
+        }
+        walk(wanted);
+        std::string joined;
+        for (const std::string& p : parts) joined += joined.empty() ? p : "/" + p;
+        const std::string suffix = mark == std::string_view::npos ? "" : std::string(from.substr(mark));
+        for (const char* ending : {"", ".ts", ".js", "/index.ts"})
+            if (s.sources.contains(joined + ending + suffix)) return js_strdup(c, (joined + ending + suffix).c_str());
+        JS_ThrowPlainError(c, "cannot import '%s' from %s", name, std::string(from.substr(0, mark)).c_str());
+        return nullptr;
+    }
+
+    static JSModuleDef* load_module(JSContext* c, const char* name, void* opaque) {
+        Impl& s = *static_cast<Impl*>(opaque);
+        const auto it = s.sources.find(name);
+        if (it == s.sources.end()) {
+            JS_ThrowPlainError(c, "there is no module %s", name);
+            return nullptr;
+        }
+        Value made(c, JS_Eval(c, it->second.data(), it->second.size(), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY));
+        if (made.failed()) return nullptr;
+        return static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(made.value));  // the context keeps it
+    }
+
+    // ---- native functions, reached through the prelude only
+
+    static std::uint64_t number_of(JSContext* c, JSValueConst v) {
+        double d = 0;
+        JS_ToFloat64(c, &d, v);
+        return d >= 0 && d < 9e15 ? static_cast<std::uint64_t>(d) : 0;
+    }
+    static JSValue throw_text(JSContext* c, const Errors& errors) {
+        std::string text = errors.front().message;
+        if (!errors.front().path.empty()) text = errors.front().path + ": " + text;
+        return JS_ThrowPlainError(c, "%s", text.c_str());
+    }
+
+    static JSValue interrupted(JSContext* c) {
+        JS_ThrowInternalError(c, "interrupted");
+        JSValue e = JS_GetException(c);
+        JS_SetUncatchableError(c, e);
+        return JS_Throw(c, e);
+    }
+    // Every native function: the limits, then the range of the component and field, and no C++ exception may go through
+    // the engine's C frames.
+    template <JSCFunction* F, int Typed = 0>
+    static JSValue guarded(JSContext* c, JSValueConst self, int count, JSValueConst* argv) {
+        Impl& s = of(c);
+        if (s.over != Over::none || s.work > s.work_limit || Clock::now() >= s.deadline) {
+            if (s.over == Over::none) s.over = s.work > s.work_limit ? Over::steps : Over::clock;
+            return interrupted(c);
+        }
+        if constexpr (Typed > 0) {
+            const std::uint64_t type = number_of(c, argv[1]);
+            const auto all = scene::component_schemas();
+            if (type >= all.size() || (Typed > 1 && number_of(c, argv[2]) >= all[type].fields.size()))
+                return JS_ThrowPlainError(c, "there is no such component or field");
+        }
+        try {
+            return F(c, self, count, argv);
+        } catch (const std::exception& e) {
+            return JS_ThrowPlainError(c, "%s", e.what());
+        }
+    }
+    static JSValue native_time(JSContext* c, JSValueConst, int, JSValueConst*) { return JS_NewFloat64(c, of(c).sim_ms); }
+    static JSValue native_seed(JSContext* c, JSValueConst, int, JSValueConst*) { return JS_NewUint32(c, of(c).current->seed); }
+
+    static JSValue native_find(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        const auto found = of(c).host.find(text_of(c, argv[0]));
+        return found ? JS_NewFloat64(c, static_cast<double>(found->value)) : JS_UNDEFINED;
+    }
+    static JSValue native_describe(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        return new_string(c, of(c).host.describe(EntityId{number_of(c, argv[0])}));
+    }
+    static JSValue native_alive(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        return JS_NewBool(c, of(c).host.alive(EntityId{number_of(c, argv[0])}));
+    }
+    static JSValue native_has(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        return JS_NewBool(c, of(c).host.has(EntityId{number_of(c, argv[0])}, static_cast<ComponentType>(number_of(c, argv[1]))));
+    }
+    static JSValue native_read(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        of(c).work += 8;  // about what eight loop turns take
+        Impl& s = of(c);
+        const EntityId id{number_of(c, argv[0])};
+        const auto type = static_cast<ComponentType>(number_of(c, argv[1]));
+        const auto value = s.host.read(id, type, number_of(c, argv[2]));
+        if (value) return to_js(c, *value);
+        return JS_ThrowPlainError(c, "%s has no %s", s.host.describe(id).c_str(), std::string(scene::schema_of(type).name).c_str());
+    }
+    static JSValue native_write(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        of(c).work += 8;  // about what eight loop turns take
+        const auto type = static_cast<ComponentType>(number_of(c, argv[1]));
+        const std::size_t field = number_of(c, argv[2]);
+        const scene::ComponentSchema& schema = scene::schema_of(type);
+        auto value = field_value(c, schema.fields[field], argv[3]);
+        if (!value) return JS_ThrowPlainError(c, "%s.%s", std::string(schema.name).c_str(), value.error().front().message.c_str());
+        if (auto done = of(c).host.write(EntityId{number_of(c, argv[0])}, type, field, *value); !done) return throw_text(c, done.error());
+        return JS_UNDEFINED;
+    }
+    static std::uint64_t size_of(const Json& v) {
+        std::uint64_t n = 1;
+        if (const Json::Array* a = v.as_array())
+            for (const Json& x : *a) n += size_of(x);
+        if (const Json::Object* o = v.as_object())
+            for (const auto& [key, x] : *o) n += size_of(x);
+        return n;
+    }
+    static JSValue native_call(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        const std::string command = text_of(c, argv[0]);
+        of(c).work += 500;  // a command does far more than a loop turn
+        auto args = to_json_value(c, argv[1]);
+        if (!args) return throw_text(c, args.error());
+        auto result = of(c).host.call(command, *args);
+        if (result) of(c).work += size_of(*result) * 10;
+        if (!result) return JS_ThrowPlainError(c, "%s: %s%s%s", command.c_str(), result.error().front().path.c_str(),
+                                               result.error().front().path.empty() ? "" : ": ", result.error().front().message.c_str());
+        return to_js(c, *result);
+    }
+    static JSValue native_id(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        return new_string(c, to_string(EntityId{number_of(c, argv[0])}));
+    }
+    static constexpr int kLines = 100;
+    static constexpr std::size_t kLine = 4096;
+    static JSValue native_log(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        Impl& s = of(c);
+        s.work += 1000;
+        if (++s.lines > kLines) {
+            if (s.lines == kLines + 1) s.host.log(LogLevel::warn, std::format("more than {} lines in one tick; the rest are left out", kLines));
+            return JS_UNDEFINED;
+        }
+        std::string text = text_of(c, argv[1]);
+        if (text.size() > kLine) {
+            std::size_t end = kLine;
+            while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) --end;  // not within a character
+            text = text.substr(0, end) + std::format(" … ({} bytes)", text.size());
+        }
+        s.host.log(static_cast<LogLevel>(std::min<std::uint64_t>(number_of(c, argv[0]), 4)), text);
+        return JS_UNDEFINED;
+    }
+
+    // ---- promises
+
+    static void rejected(JSContext* c, JSValueConst promise, JSValueConst reason, bool handled, void* opaque) {
+        Impl& s = *static_cast<Impl*>(opaque);
+        void* const key = JS_VALUE_GET_PTR(promise);
+        if (handled) std::erase_if(s.refused, [&](const auto& r) { return r.first == key; });
+        else s.refused.emplace_back(key, Value(c, JS_DupValue(c, reason)));
+    }
+    // Runs what the call has queued, under its limits. False with an exception pending.
+    bool finish_jobs() {
+        for (JSContext* ran = nullptr;;) {
+            if (over != Over::none || work > work_limit || Clock::now() >= deadline) {
+                if (over == Over::none) over = work > work_limit ? Over::steps : Over::clock;
+                JS_ThrowInternalError(current->context, "interrupted");
+                return false;
+            }
+            const int r = JS_ExecutePendingJob(current->runtime, &ran);
+            if (r < 0) return false;
+            if (r == 0) break;
+        }
+        if (refused.empty()) return true;
+        JS_Throw(current->context, refused.front().second.release());
+        refused.clear();
+        return false;
+    }
+
+    // ---- errors
+
+    // The exception that is pending, with the place in a script's own file where it came up.
+    Problem exception(const std::string& file, std::uint64_t allowed) {
+        JSContext* const context = current->context;
+        Value thrown(context, JS_GetException(context));
+        Problem out{.file = file};
+        // Reading it must not be interrupted again.
+        const Over was = over;
+        refused.clear();
+        arm(1000);
+        out.message = text_of(context, thrown);
+        // With no memory left for an error object, what is thrown is null.
+        JSMemoryUsage use{};
+        JS_ComputeMemoryUsage(current->runtime, &use);
+        if (JS_IsNull(thrown) || out.message == "InternalError" || out.message.find("out of memory") != std::string::npos ||
+            static_cast<std::size_t>(use.malloc_size) > limits.memory / 10 * 9) {
+            full = true;
+            out.message = std::format("needs more than the {} MB of memory a script file has", limits.memory >> 20);
+        }
+        if (was == Over::steps) out.message = std::format("did more than {} steps of work in one call (an endless loop?)", allowed);
+        if (was == Over::clock)
+            out.message = std::format("took more than {} ms of the clock in one call; this run may now differ from that of another computer", limits.backstop_ms);
+        std::string stack;
+        if (JS_IsObject(thrown))
+            if (Value s(context, JS_GetPropertyStr(context, thrown, "stack")); JS_IsString(s)) stack = text_of(context, s);
+        // Frames read "at name (path?gen:line:column)"; the prelude's have no '?'.
+        if (const std::size_t mark = stack.find('?'); mark != std::string::npos) {
+            std::size_t start = stack.find_last_of("( \n", mark);
+            start = start == std::string::npos ? 0 : start + 1;
+            out.file = stack.substr(start, mark - start);
+            if (const std::size_t colon = stack.find(':', mark); colon != std::string::npos) {
+                out.line = std::atoi(stack.c_str() + colon + 1);
+                if (const std::size_t second = stack.find(':', colon + 1); second != std::string::npos) out.column = std::atoi(stack.c_str() + second + 1);
+            }
+        }
+        return out;
+    }
+
+    std::unique_ptr<Unit> make_unit(const std::string& file) {
+        auto unit = std::make_unique<Unit>();
+        for (const char c : file) unit->seed = (unit->seed ^ static_cast<unsigned char>(c)) * 16777619u;
+        unit->runtime = JS_NewRuntime();
+        if (!unit->runtime) return nullptr;
+        JS_SetMemoryLimit(unit->runtime, limits.memory);
+        JS_SetMaxStackSize(unit->runtime, 256 * 1024 * kStackScale);
+        JS_SetInterruptHandler(unit->runtime, &interrupt, this);
+        JS_SetModuleLoaderFunc(unit->runtime, &normalize, &load_module, this);
+        JS_SetHostPromiseRejectionTracker(unit->runtime, &rejected, this);
+        JSContext* const context = unit->context = JS_NewContext(unit->runtime);
+        if (!context) return nullptr;
+        JS_SetContextOpaque(context, this);
+        current = unit.get();
+        arm(limits.start_steps);
+        Value function(context, JS_Eval(context, kPrelude.data(), kPrelude.size(), "<aether>", JS_EVAL_TYPE_GLOBAL));
+        Value native(context, JS_NewObject(context));
+        const auto add = [&](const char* name, JSCFunction* f, int count) { JS_SetPropertyStr(context, native, name, JS_NewCFunction(context, f, name, count)); };
+        add("find", &guarded<&native_find>, 1);
+        add("describe", &guarded<&native_describe>, 1);
+        add("alive", &guarded<&native_alive>, 1);
+        add("has", &guarded<&native_has, 1>, 2);
+        add("read", &guarded<&native_read, 2>, 3);
+        add("write", &guarded<&native_write, 2>, 4);
+        add("call", &guarded<&native_call>, 2);
+        add("log", &guarded<&native_log>, 2);
+        add("id", &guarded<&native_id>, 1);
+        add("time", &native_time, 0);
+        add("seed", &native_seed, 0);
+        Json components = Json::make_array();
+        for (const scene::ComponentSchema& c : scene::component_schemas()) {
+            Json fields = Json::make_array();
+            for (const scene::FieldSchema& f : c.fields) fields.push(std::string(f.name));
+            components.push(Json(Json::Object{{"name", std::string(c.name)}, {"fields", std::move(fields)}}));
+        }
+        Value list(context, to_js(context, components));
+        JSValueConst args[]{native, list};
+        unit->api = Value(context, JS_Call(context, function, JS_UNDEFINED, 2, args));
+        if (unit->api.failed()) return nullptr;
+        return unit;
+    }
+
+    Value invoke(JSValueConst self, const char* method, std::initializer_list<JSValueConst> args) {
+        JSContext* const context = current->context;
+        Value function(context, JS_GetPropertyStr(context, self, method));
+        if (!JS_IsFunction(context, function)) return Value(context, function.failed() ? JS_EXCEPTION : JS_UNDEFINED);
+        std::vector<JSValueConst> list(args);
+        return Value(context, JS_Call(context, function, self, static_cast<int>(list.size()), list.data()));
+    }
+
+    void stop(EntityId entity, Instance& i, Problem problem) {
+        problem.entity = entity;
+        i.stopped = problem.line > 0 ? std::format("{}:{}:{}: {}", problem.file, problem.line, problem.column, problem.message)
+                                     : std::format("{}: {}", problem.file, problem.message);
+        problems.push_back(std::move(problem));
+    }
+
+    // Makes (or makes anew) the object of an entity's script, keeping the state of the one before.
+    void make(EntityId entity, Instance& i) {
+        const auto found = units.find(i.file);
+        if (found == units.end()) return;
+        current = found->second.get();
+        Unit& script = *current;
+        JSContext* const context = script.context;
+        i.stopped.clear();
+        const Json::Object* given = i.params.as_object();
+        if (given)
+            for (const auto& [name, value] : *given) {
+                const Json* declared = script.declared.find(name);
+                const std::string wrong = declared ? param_problem(*declared, value) : "the script declares no such parameter";
+                if (!wrong.empty()) return stop(entity, i, {.file = i.file, .message = "params." + name + ": " + wrong});
+            }
+        Value before(context, i.self.context ? JS_GetPropertyStr(context, i.self, "state") : JS_UNDEFINED);
+        Value n(context, JS_NewFloat64(context, static_cast<double>(entity.value)));
+        Value declared(context, to_js(context, script.declared));
+        Value params(context, given ? to_js(context, i.params) : JS_NewObject(context));
+        arm(limits.call_steps);
+        Value self = invoke(script.api, "instance", {script.definition, n, declared, params, before});
+        if (self.failed() || !finish_jobs()) return stop(entity, i, exception(i.file, limits.call_steps));
+        i.self = std::move(self);
+        const auto function = [&](const char* name) {
+            Value f(context, JS_GetPropertyStr(context, i.self, name));
+            return JS_IsFunction(context, f);
+        };
+        i.watches = function("on_enter") || function("on_leave");
+    }
+};
+
+Runtime::Runtime(Host& host, Limits limits) : impl_(std::make_unique<Impl>(host, limits)) {}
+Runtime::~Runtime() = default;
+
+std::optional<Problem> Runtime::load(const std::string& file, const std::vector<Module>& modules) {
+    auto problem = load(file, modules, false);
+    // Whatever went wrong may be for want of memory, which has many faces: only a new heap can tell.
+    if (problem && impl_->units.contains(file)) problem = load(file, modules, true);
+    return problem;
+}
+
+std::optional<Problem> Runtime::load(const std::string& file, const std::vector<Module>& modules, bool anew) {
+    Impl& s = *impl_;
+    s.full = false;
+    const std::string suffix = "?" + std::to_string(++s.generation);
+    s.sources.clear();
+    for (const Module& m : modules) s.sources[m.path + suffix] = m.code;
+    const auto entry = s.sources.find(file + suffix);
+    if (entry == s.sources.end()) return Problem{.file = file, .message = "there is no code for it"};
+
+    // The new version goes into the heap of the old one, where the states are; one that is full or has work left over
+    // gets a new one, and its entities begin again.
+    std::unique_ptr<Unit> fresh;
+    const auto old = s.units.find(file);
+    if (anew || old == s.units.end() || JS_IsJobPending(old->second->runtime)) {
+        fresh = s.make_unit(file);
+        if (!fresh) return Problem{.file = file, .message = "the script engine could not start"};
+    }
+    Unit& unit = fresh ? *fresh : *old->second;
+    s.current = &unit;
+    JSContext* const c = unit.context;
+    const auto failed = [&] { return s.exception(file, s.limits.start_steps); };
+
+    s.arm(s.limits.start_steps);
+    Value compiled(c, JS_Eval(c, entry->second.data(), entry->second.size(), entry->first.c_str(), JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY));
+    if (compiled.failed()) return failed();
+    auto* const module = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(compiled.value));
+    if (JS_ResolveModule(c, compiled) < 0) return failed();
+    Value promise(c, JS_EvalFunction(c, compiled.release()));
+    if (promise.failed()) return failed();
+    const bool finished = s.finish_jobs();
+    if (JS_PromiseState(c, promise) == JS_PROMISE_REJECTED) {
+        if (!finished) JS_FreeValue(c, JS_GetException(c));
+        JS_Throw(c, JS_PromiseResult(c, promise));
+        return failed();
+    }
+    if (!finished) return failed();
+    if (JS_PromiseState(c, promise) == JS_PROMISE_PENDING) return Problem{.file = file, .message = "a script must not wait at its top level"};
+    Value exports(c, JS_GetModuleNamespace(c, module));
+    Value definition(c, exports.failed() ? JS_EXCEPTION : JS_GetPropertyStr(c, exports, "default"));
+    if (definition.failed()) return failed();
+    if (!JS_IsObject(definition)) return Problem{.file = file, .message = "has no `export default script({...})`"};
+    Value declared = s.invoke(unit.api, "declared", {definition});
+    if (declared.failed()) return failed();
+    auto json = to_json_value(c, declared);
+    if (!json) return Problem{.file = file, .message = json.error().front().message};
+
+    if (fresh) {
+        for (auto& [id, i] : s.instances)
+            if (i.file == file) i.self = {}, i.started = false, i.inside.clear();
+        s.units[file] = std::move(fresh);
+    }
+    unit.definition = std::move(definition);
+    unit.declared = std::move(*json);
+    for (auto& [id, i] : s.instances)
+        if (i.file == file) s.make(id, i);
+    if (s.full && !anew) return load(file, modules, true);
+    return std::nullopt;
+}
+
+bool Runtime::loaded(const std::string& file) const { return impl_->units.contains(file); }
+
+void Runtime::attach(EntityId entity, const std::string& file, const Json& params) {
+    Impl& s = *impl_;
+    Instance& i = s.instances[entity];
+    if (i.file == file && i.params == params && (i.self.context || !i.stopped.empty())) return;  // what is wrong is told once
+    if (i.file != file) i = Instance{};
+    i.file = file;
+    i.params = params;
+    s.make(entity, i);
+}
+
+void Runtime::detach(EntityId entity) { impl_->instances.erase(entity); }
+
+std::vector<EntityId> Runtime::entities() const {
+    std::vector<EntityId> out;
+    out.reserve(impl_->instances.size());
+    for (const auto& [id, i] : impl_->instances) out.push_back(id);
+    return out;
+}
+
+bool Runtime::watches(EntityId entity) const {
+    const auto it = impl_->instances.find(entity);
+    return it != impl_->instances.end() && it->second.watches && it->second.stopped.empty();
+}
+
+void Runtime::begin_tick(double seconds) {
+    Impl& s = *impl_;
+    s.sim_ms = seconds * 1000;
+    s.tick_used = 0;
+    s.lines = 0;
+    s.deadline = Clock::time_point::max();
+}
+
+bool Runtime::tick(EntityId entity, const std::vector<Contact>& contacts, double dt) {
+    Impl& s = *impl_;
+    const auto it = s.instances.find(entity);
+    if (it == s.instances.end() || !it->second.stopped.empty() || !it->second.self.context) return true;
+    if (s.tick_used >= s.limits.tick_steps * Impl::kStep) {
+        if (!std::exchange(s.told_late, true))
+            s.host.log(LogLevel::warn, std::format("the scripts of one tick did more than {} steps of work; the rest go first in the next", s.limits.tick_steps));
+        return false;
+    }
+    Instance& i = it->second;
+    s.current = s.units.at(i.file).get();
+    Unit& unit = *s.current;
+    JSContext* const c = unit.context;
+    // False once the script is switched off.
+    const auto run = [&](const char* name, std::uint64_t allowed, std::initializer_list<JSValueConst> args) {
+        s.current = &unit;
+        s.arm(allowed);
+        const std::uint64_t before = s.work;
+        const Value result = s.invoke(i.self, name, args);
+        const bool good = !result.failed() && s.finish_jobs();
+        s.tick_used += s.work - before;
+        if (good) {
+            s.deadline = Clock::time_point::max();  // nothing is being held to it until the next call
+            return true;
+        }
+        s.stop(entity, i, s.exception(i.file, allowed));
+        return false;
+    };
+    if (!i.started) {
+        if (!run("start", s.limits.start_steps, {})) return true;
+        i.started = true;
+    }
+    for (const Contact& contact : contacts) {
+        // A script that came after something did is not told that it left.
+        if (contact.entered)
+            i.inside.insert(contact.other.value);
+        else if (i.inside.erase(contact.other.value) == 0)
+            continue;
+        Value n(c, JS_NewFloat64(c, static_cast<double>(contact.other.value)));
+        const Value handle = s.invoke(unit.api, "entity", {n});
+        if (!run(contact.entered ? "on_enter" : "on_leave", s.limits.call_steps, {handle})) return true;
+    }
+    Value seconds(c, JS_NewFloat64(c, dt));
+    (void)run("update", s.limits.call_steps, {seconds});
+    return true;
+}
+
+std::string Runtime::stopped(EntityId entity) const {
+    const auto it = impl_->instances.find(entity);
+    return it == impl_->instances.end() ? std::string() : it->second.stopped;
+}
+
+std::vector<Problem> Runtime::take_problems() { return std::exchange(impl_->problems, {}); }
+
+}  // namespace aether::script

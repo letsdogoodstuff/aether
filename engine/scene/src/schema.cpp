@@ -128,6 +128,23 @@ FieldSchema radius_field() {
                                     "Radius of the emitter, for soft shadows");
 }
 
+// Flat values only: whether they are what the script declares is script.check's to say.
+void check_script(const ComponentValue& value, std::string_view path, Errors& errors) {
+    const Json& params = std::get<Script>(value).params;
+    if (params.is_null()) return;
+    const auto plain = [](const Json& v) {
+        if (v.as_bool() || v.as_number()) return true;
+        if (const std::string* text = v.as_string()) return text->size() <= kMaxStringBytes;
+        const Json::Array* a = v.as_array();
+        return a && a->size() == 3 && std::ranges::all_of(*a, [](const Json& x) { return x.as_number().has_value(); });
+    };
+    const Json::Object* object = params.as_object();
+    if (!object || object->size() > 64 || !std::ranges::all_of(*object, [&](const auto& m) { return m.first.size() <= kMaxNameBytes && plain(m.second); })) {
+        add_error(errors, {.code = ErrorCode::invalid_value, .message = "params is an object of at most 64 numbers, booleans, strings and [x,y,z]",
+                           .path = join_path(path, "params")});
+    }
+}
+
 void check_camera(const ComponentValue& value, std::string_view path, Errors& errors) {
     const auto& camera = std::get<Camera>(value);
     if (camera.far_plane <= camera.near_plane) {
@@ -335,6 +352,11 @@ std::vector<ComponentSchema> build_schemas() {
     add(ComponentType::socket, "Socket", "Goes with a joint of the nearest Animator above, which sets this entity's Transform. Put what a figure holds or wears below it",
         {field<&Socket::joint>("joint", string, "", {}, "Name of the joint, such as handslot.r")});
 
+    add(ComponentType::script, "Script", "Game logic: a TypeScript file of the project, run while the simulation runs",
+        {field<&Script::file>("file", string, "", {}, "Path within the project, e.g. scripts/door.ts"),
+         field<&Script::params>("params", FieldType::json, "", {}, "Values for the parameters the script declares; those left out keep their defaults")},
+        check_script);
+
     return out;
 }
 
@@ -353,6 +375,7 @@ std::string_view type_name(FieldType type) {
         case FieldType::vec3: return "vec3";
         case FieldType::color: return "color";
         case FieldType::rotation: return "rotation";
+        case FieldType::json: return "object";
     }
     return "unknown";
 }
@@ -362,6 +385,7 @@ Json field_to_json(const FieldValue& value) {
     if (const auto* v = std::get_if<float>(&value)) return Json(*v);
     if (const auto* v = std::get_if<std::string>(&value)) return Json(*v);
     if (const auto* v = std::get_if<Vec3>(&value)) return Json(Json::Array{v->x, v->y, v->z});
+    if (const auto* v = std::get_if<Json>(&value)) return v->is_null() ? Json::make_object() : *v;
     const Quat& q = std::get<Quat>(value);
     return Json(Json::Array{q.x, q.y, q.z, q.w});
 }
@@ -504,6 +528,9 @@ std::optional<FieldValue> field_from_json(const FieldSchema& f, const Json& json
             if (const auto v = to_float(json)) return FieldValue(*v);
             return std::nullopt;
         }
+        case FieldType::json:
+            if (json.as_object()) return FieldValue(json);
+            return std::nullopt;
         case FieldType::string:
         case FieldType::asset:
         case FieldType::enumeration:
@@ -540,6 +567,7 @@ std::string_view expected_form(const FieldSchema& f) {
         case FieldType::vec3: return "[x,y,z]";
         case FieldType::color: return "[r,g,b] or {\"srgb\":\"#rrggbb\"}";
         case FieldType::rotation: return "[x,y,z,w], {\"deg\":[x,y,z]} or {\"rad\":[x,y,z]}";
+        case FieldType::json: return "an object";
     }
     return "another type";
 }

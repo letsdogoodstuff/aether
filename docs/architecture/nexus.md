@@ -118,6 +118,19 @@ go with it. How far clips are is state of the run: `sim.animation` tells it, `si
 give the same poses. In the authored world `Animator.time` says what is shown. Meshes with a skin write nothing back into
 the world: `Extractor` asks the `Player` for their joints.
 
+A game script is TypeScript, named by the `Script` component (`file`, `params`); `docs/scripting/door.ts` is the example and
+`docs/scripting/aether.d.ts`, generated from the schemas of the components and commands (`script.types`), is what it is checked
+against. `script.check` reports type and parameter errors with file, line and column without running anything. The TypeScript
+compiler is a development tool (`engine/script/toolchain.h`, its own thread and engine, 20 s and 512 MB for a check); what runs
+is the same text with the types stripped, lines and columns kept. A script reaches the scene through handles (`find`,
+`entity.transform.position = ...`, `entity.animator.play("Attack")`) and through the listed commands (`aether.call`), and
+nothing else: no files, no network. Each script file has a JavaScript heap of its own (16 MB), shared by the entities that run
+it, with the built-in objects frozen; limits count work, not time, and a script that throws or overruns is switched off for its
+entity, with file, line and entity, while the run goes on. A run repeats: `Math.random` has a seed of the run and `Date` tells
+the time of the simulation. A saved file is compiled again and swapped in, `state` kept where its shape allows (a variable
+outside `state` begins anew); a file with errors never replaces the running one. The binding (`engine/script/runtime.h`,
+`Host`) knows nothing of the scene's types beyond fields, so another language can sit on it.
+
 ## MCP bridge
 
 Targets revision 2026-07-28 of the specification (https://modelcontextprotocol.io/specification/2026-07-28): stateless

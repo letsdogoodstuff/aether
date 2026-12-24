@@ -1,0 +1,640 @@
+// Scripts in the simulation, and the commands that check and describe them.
+
+#include <algorithm>
+#include <chrono>
+#include <format>
+#include <future>
+#include <map>
+#include <set>
+
+#include "aether/platform/files.h"
+#include "aether/scene/schema.h"
+#include "aether/script/runtime.h"
+#include "aether/script/toolchain.h"
+#include "internal.h"
+
+namespace aether::nexus {
+namespace {
+
+namespace fs = std::filesystem;
+using script::Compiled, script::Diagnostic;
+
+// What a script may do through aether.call: ask about the scene, change the running one, and ask and tell the
+// simulation. Nothing that reaches files, the project, pictures or the window.
+constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.create", "entity.set", "entity.patch", "entity.remove", "entity.destroy",
+                                      "entity.reparent", "entity.duplicate", "sim.raycast", "sim.contacts", "sim.impulse", "sim.move",
+                                      "sim.motion", "sim.velocity", "sim.place", "sim.animation",
+                                      "animator.play"};
+
+std::vector<const CommandSpec*> allowed_commands() {
+    std::vector<const CommandSpec*> out;
+    for (const std::string_view name : kAllowed)
+        if (const CommandSpec* spec = builtin_registry().find(name)) out.push_back(spec);
+    return out;
+}
+
+// ---- aether.d.ts, from the schemas that validate components and commands
+
+std::string literal(std::string_view s) { return write_json(Json(s)); }
+std::string comment(std::string_view doc, std::string_view indent) {
+    if (doc.empty()) return "";
+    std::string text(doc);
+    for (std::size_t at = 0; (at = text.find("*/", at)) != std::string::npos;) text.replace(at, 2, "* /");
+    for (char& c : text)
+        if (c == '\n') c = ' ';
+    return std::format("{}/** {} */\n", indent, text);
+}
+
+// `input`: in the forms commands take, which are more than those they give.
+std::string field_type(const scene::FieldSchema& f, bool input) {
+    using scene::FieldType;
+    switch (f.type) {
+        case FieldType::boolean: return "boolean";
+        case FieldType::number: return input && f.unit == "rad" ? "Angle" : "number";
+        case FieldType::string:
+        case FieldType::asset: return "string";
+        case FieldType::enumeration: {
+            std::string out;
+            for (const std::string_view v : f.enum_values) out += (out.empty() ? "" : " | ") + literal(v);
+            return out;
+        }
+        case FieldType::vec3: return "Vec3";
+        case FieldType::color: return input ? "Color" : "Vec3";
+        case FieldType::rotation: return input ? "Rotation" : "Quat";
+        case FieldType::json: return "Record<string, number | boolean | string | Vec3>";
+    }
+    return "unknown";
+}
+
+// `given`: a result, whose fields are there unless said otherwise. In arguments only the required ones must be.
+std::string shape_type(const Shape& s, bool given = false) {
+    switch (s.kind) {
+        case ShapeKind::any: return "any";
+        case ShapeKind::boolean: return "boolean";
+        case ShapeKind::integer:
+        case ShapeKind::number: return "number";
+        case ShapeKind::string: {
+            if (s.values.empty()) return "string";
+            std::string out;
+            for (const std::string& v : s.values) out += (out.empty() ? "" : " | ") + literal(v);
+            return out;
+        }
+        case ShapeKind::array: {
+            if (s.items.empty()) return "any[]";
+            const std::string item = shape_type(s.items.front(), given);
+            if (s.min == 3 && s.max == 3 && item == "number") return "Vec3";
+            return item.find(' ') != std::string::npos ? "(" + item + ")[]" : item + "[]";
+        }
+        case ShapeKind::object: {
+            std::string out = "{";
+            for (const Field& f : s.fields) out += std::format(" {}{}: {};", f.name, f.required || given ? "" : "?", shape_type(f.shape, given));
+            return out + " }";
+        }
+        case ShapeKind::map: return "Record<string, any>";
+        case ShapeKind::components: return "ComponentsInput";
+        case ShapeKind::component_name: return "ComponentName";
+    }
+    return "any";
+}
+
+std::string make_types() {
+    std::string out =
+        "// Generated from the engine's schemas by script.types. Do not edit.\n\n"
+        "type Vec3 = [number, number, number];\n"
+        "type Quat = [number, number, number, number];\n"
+        "type EntityId = string;\n"
+        "type Angle = number | { deg: number } | { rad: number };\n"
+        "type Rotation = Quat | { deg: Vec3 } | { rad: Vec3 };\n"
+        "type Color = Vec3 | { srgb: string };\n\n"
+        "// A run repeats: Math.random has a seed of the run, Date tells the time of the simulation, there is no performance.\n"
+        "// Entities with one file share its variables; those outside state begin anew when the file is saved.\n\n";
+    for (const bool input : {false, true}) {
+        out += input ? "/** Components as commands take them. */\ninterface ComponentsInput {\n" : "/** Components as read and written through an entity. Lengths in metres, angles in radians. */\ninterface Components {\n";
+        for (const scene::ComponentSchema& c : scene::component_schemas()) {
+            out += comment(c.doc, "  ");
+            out += std::format("  {}{}: {{\n", c.name, input ? "?" : "");
+            for (const scene::FieldSchema& f : c.fields) {
+                std::string doc(f.doc);
+                if (!f.unit.empty()) doc += std::format(" ({})", f.unit);
+                if (f.min && f.max) doc += std::format(" [{} to {}]", *f.min, *f.max);
+                out += comment(doc, "    ");
+                out += std::format("    {}{}: {};\n", f.name, input ? "?" : "", field_type(f, input));
+            }
+            out += "  };\n";
+        }
+        out += "}\n";
+    }
+    out += "type ComponentName = keyof Components;\n\n";
+
+    out += "/** One operation of scene.apply. */\ntype Operation =";
+    for (const OpSpec& op : scene_ops()) {
+        Shape args = op.args;
+        out += std::format("\n  | ({{ op: {} }} & {})", literal(op.name), shape_type(args));
+    }
+    out += ";\n\ninterface Commands {\n";
+    for (const CommandSpec* spec : allowed_commands()) {
+        std::string args = shape_type(spec->args);
+        if (spec->name == "scene.apply") {
+            Shape rest = spec->args;
+            std::erase_if(rest.fields, [](const Field& f) { return f.name == "ops"; });
+            args = "{ ops: Operation[] } & " + shape_type(rest);
+        }
+        out += comment(spec->doc, "  ");
+        Shape answer = spec->result;
+        // In a script it changes the running scene, which has no journal.
+        if (spec->name == "animator.play") std::erase_if(answer.fields, [](const Field& f) { return f.name == "entry"; });
+        std::string result = answer.fields.empty() ? "Record<string, any>" : shape_type(answer, true);
+        // A ray that hits nothing has only `hit`.
+        if (spec->name == "sim.raycast")
+            for (std::size_t at = result.find(": "); (at = result.find(": ", at + 2)) != std::string::npos;)
+                if (result[at - 1] != '?') result.insert(at++, "?");
+        out += std::format("  {}: {{ args: {}; result: {} }};\n", literal(spec->name), args, result);
+    }
+    out += R"ts(}
+
+/** An entity of the running scene. Reading and writing a component's field through it acts on the scene at once. */
+declare class Entity {
+  private constructor();
+  readonly id: EntityId;
+  readonly path: string;
+  /** False once it has been destroyed. */
+  readonly exists: boolean;
+  has(name: ComponentName): boolean;
+  get<K extends ComponentName>(name: K): Components[K] | undefined;
+  /** Relative to the parent. */
+  readonly transform: Components["Transform"];
+  /** For an entity with an Animator: plays the clip from its start, going over from what is shown. */
+  readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number }): void };
+  /** The clips it is in, the last being the one its Animator names. */
+  animation(): Commands["sim.animation"]["result"]["playing"];
+}
+
+interface EntityRef { readonly __entity: string }
+interface Range { readonly __range: Vec3 }
+/** A parameter that names an entity, by path or ID. */
+declare function entityRef(path: string): EntityRef;
+/** A number parameter with limits. */
+declare function range(value: number, min: number, max: number): Range;
+/** The entity at a path ("/house/door") or with an ID. Throws if there is none. */
+declare function find(path: string): Entity;
+declare function tryFind(path: string): Entity | undefined;
+
+type ParamValue<T> = T extends EntityRef ? Entity : T extends Range ? number : T extends boolean ? boolean : T extends number ? number : T extends string ? string : T extends number[] ? Vec3 : never;
+
+interface ScriptSelf<P, S> {
+  /** The entity the script is on. */
+  readonly entity: Entity;
+  readonly params: { readonly [K in keyof P]: ParamValue<P[K]> };
+  state: S;
+}
+interface ScriptDefinition<P, S> {
+  /** What a scene can set per entity: a default each, as number, range(), boolean, string, [x, y, z] or entityRef(). */
+  params?: P;
+  /** Kept when the file is changed while the game runs. */
+  state?: S;
+  /** Once, before the first update. */
+  start?(): void;
+  /** Every tick, 60 times a second; dt is in seconds. */
+  update?(dt: number): void;
+  /** Something that can move came within 2 cm of this entity's collider, or into its sensor. */
+  on_enter?(other: Entity): void;
+  on_leave?(other: Entity): void;
+}
+/** A script file is `export default script({...})`. */
+declare function script<P extends object = {}, S extends object = {}>(definition: ScriptDefinition<P, S> & ThisType<ScriptSelf<P, S>>): ScriptDefinition<P, S>;
+
+declare const aether: {
+  /** A command of the engine, on the running scene. Fails by throwing. */
+  call<K extends keyof Commands>(command: K, ...args: {} extends Commands[K]["args"] ? [args?: Commands[K]["args"]] : [args: Commands[K]["args"]]): Commands[K]["result"];
+};
+declare const console: { log(...values: unknown[]): void; warn(...values: unknown[]): void; error(...values: unknown[]): void };
+)ts";
+    return out;
+}
+
+const std::string& types() {
+    static const std::string text = make_types();
+    return text;
+}
+
+std::string place(const Diagnostic& d) { return d.line > 0 ? std::format("{}:{}:{}: {}", d.file, d.line, d.column, d.message) : std::format("{}: {}", d.file, d.message); }
+
+}  // namespace
+
+class ScriptSystem final : public SimSystem, private script::Host {
+public:
+    explicit ScriptSystem(Engine::Impl& engine) : engine_(engine) { session_.session = "script"; }
+
+    std::string_view name() const override { return "script"; }
+
+    void reset() override {
+        runtime_.reset();
+        files_.clear();
+        inside_.clear();
+        waiting_.clear();
+        next_ = {};
+    }
+
+    script::Toolchain& toolchain() { return toolchain_; }
+
+    // Asks for the files of a world that has not begun; true once each has an answer.
+    bool ready(const World& world) {
+        if (runtime_) return true;
+        bool all = true;
+        for (const EntityId id : world.query(std::array{scene::ComponentType::script})) {
+            const std::string path = world.get<scene::Script>(id)->file;
+            if (path.empty()) continue;
+            File& file = files_[path];
+            if (file.watched.empty()) {
+                file.watched = {stamp(path)};
+                file.submitted = fs::file_time_type::clock::now();
+                file.pending = submit(path);
+            }
+            if (file.pending.valid() && file.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) all = false;
+        }
+        return all;
+    }
+
+    void tick(SimContext& context) override {
+        const World& world = context.world();
+        const std::vector<EntityId> ids = world.query(std::array{scene::ComponentType::script});
+        if (ids.empty() && !runtime_) return;
+        if (!runtime_) runtime_ = std::make_unique<script::Runtime>(static_cast<script::Host&>(*this));
+        context_ = &context;
+        runtime_->begin_tick(static_cast<double>(context.tick()) * context.dt());
+        follow_files();
+        std::set<EntityId> present;
+        for (const EntityId id : ids) {
+            const scene::Script component = *world.get<scene::Script>(id);  // a copy: scripts change the world
+            if (component.file.empty()) continue;
+            present.insert(id);
+            if (!files_.contains(component.file)) compile(component.file);
+            if (runtime_->loaded(component.file)) runtime_->attach(id, component.file, component.params);
+            else runtime_->detach(id);
+        }
+        for (const EntityId id : runtime_->entities())
+            if (!present.contains(id)) {
+                runtime_->detach(id);
+                inside_.erase(id);
+                waiting_.erase(id);
+            }
+        report();
+
+        // What came and went is noted for everyone, and kept until the script has had its turn.
+        std::vector<EntityId> order = runtime_->entities();
+        for (const EntityId id : order) {
+            if (!runtime_->watches(id)) continue;
+            std::vector<EntityId> now = touching(engine_, id), entered, left;
+            std::vector<EntityId>& before = inside_[id];
+            std::ranges::set_difference(now, before, std::back_inserter(entered));
+            std::ranges::set_difference(before, now, std::back_inserter(left));
+            before = std::move(now);
+            std::vector<script::Contact>& waiting = waiting_[id];
+            for (const EntityId other : entered) waiting.push_back({other, true});
+            for (const EntityId other : left) waiting.push_back({other, false});
+            // What came and went again within one step.
+            for (const EntityId other : passed(engine_, id)) {
+                waiting.push_back({other, true});
+                waiting.push_back({other, false});
+            }
+        }
+        // Those whom the last tick had no room for go first.
+        std::ranges::rotate(order, std::ranges::lower_bound(order, next_));
+        next_ = {};
+        for (const EntityId id : order) {
+            if (!context_->world().alive(id)) continue;
+            if (runtime_->tick(id, waiting_[id], context.dt())) waiting_.erase(id);
+            else if (next_.value == 0) next_ = id;
+        }
+        report();
+        context_ = nullptr;
+    }
+
+    Json status(const World& world) const {
+        Json list = Json::make_array();
+        if (runtime_)
+            for (const EntityId id : runtime_->entities()) {
+                const std::string error = runtime_->stopped(id);
+                Json one(Json::Object{{"entity", to_string(id)}, {"running", error.empty()}, {"error", error}});
+                if (auto path = world.path(id)) one.set("entity_path", *path);
+                if (const auto* s = world.get<scene::Script>(id)) one.set("file", s->file);
+                list.push(std::move(one));
+            }
+        Json files = Json::make_array();
+        for (const auto& [path, file] : files_) {
+            Json errors = Json::make_array();
+            for (const Diagnostic& d : file.errors) errors.push(place(d));
+            files.push(Json(Json::Object{{"file", path}, {"loaded", runtime_ && runtime_->loaded(path)}, {"errors", std::move(errors)}}));
+        }
+        return Json(Json::Object{{"scripts", std::move(list)}, {"files", std::move(files)}});
+    }
+
+private:
+    using Stamp = std::pair<std::string, fs::file_time_type>;
+    struct File {
+        std::vector<Stamp> watched;  // the file and what it imports, as last compiled
+        std::future<Compiled> pending;
+        fs::file_time_type submitted{};
+        std::vector<Diagnostic> errors;
+    };
+
+    Stamp stamp(const std::string& path) const {
+        std::error_code error;
+        const auto resolved = platform::resolve_within(engine_.options.project, path);
+        const auto time = resolved ? fs::last_write_time(*resolved, error) : fs::file_time_type{};
+        return {path, error ? fs::file_time_type{} : time};
+    }
+
+    std::future<Compiled> submit(const std::string& path) {
+        auto result = std::make_shared<std::promise<Compiled>>();
+        std::future<Compiled> out = result->get_future();
+        toolchain_.compile(engine_.options.project, path, types(), [result](Compiled c) { result->set_value(std::move(c)); });
+        return out;
+    }
+
+    // The first time a file is wanted, it is waited for.
+    void compile(const std::string& path) {
+        File& file = files_[path];
+        file.watched = {stamp(path)};
+        file.submitted = fs::file_time_type::clock::now();
+        file.pending = submit(path);
+        // While the clock runs the game goes on; follow_files takes the answer in.
+        if (engine_.sim.state != Simulation::State::playing) load(path, file, file.pending.get());
+    }
+
+    void load(const std::string& path, File& file, Compiled compiled) {
+        file.errors = std::move(compiled.errors);
+        for (const Compiled::File& f : compiled.files)
+            if (f.path != path && std::ranges::none_of(file.watched, [&](const Stamp& s) { return s.first == f.path; })) {
+                Stamp found = stamp(f.path);
+                // Saved while the compiler worked: what it read may be the old text.
+                if (found.second >= file.submitted) found.second = {};
+                file.watched.push_back(std::move(found));
+            }
+        if (file.errors.empty()) {
+            std::vector<script::Module> modules;
+            for (Compiled::File& f : compiled.files) modules.push_back({std::move(f.path), std::move(f.code)});
+            if (const auto problem = runtime_->load(path, modules))
+                file.errors.push_back({.file = problem->file, .line = problem->line, .column = problem->column, .message = problem->message});
+        }
+        for (std::size_t i = 0; i < file.errors.size() && i < 10; ++i)
+            engine_.logger.log(LogLevel::error, "script", place(file.errors[i]) + (runtime_->loaded(path) ? " (the version that ran goes on)" : ""));
+    }
+
+    // Takes in what has changed on disk. While the clock runs, checking goes on beside it; while it is stepped, a step
+    // has the new version.
+    void follow_files() {
+        const bool running = engine_.sim.state == Simulation::State::playing;
+        const auto now = Clock::now();
+        const bool look = !running || now - looked_ >= std::chrono::milliseconds(200);
+        if (look) looked_ = now;
+        for (auto& [path, file] : files_) {
+            if (look && !file.pending.valid() && std::ranges::any_of(file.watched, [&](const Stamp& s) { return stamp(s.first) != s; })) {
+                for (Stamp& s : file.watched) s = stamp(s.first);
+                file.submitted = fs::file_time_type::clock::now();
+                file.pending = submit(path);
+            }
+            if (file.pending.valid() && (!running || file.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready))
+                load(path, file, file.pending.get());
+        }
+    }
+
+    void report() {
+        for (const script::Problem& p : runtime_->take_problems()) {
+            const std::string where = p.line > 0 ? std::format("{}:{}:{}", p.file, p.line, p.column) : p.file;
+            engine_.logger.log(LogLevel::error, "script", std::format("{} on {}: {}; this script is switched off until it changes", where, describe(p.entity), p.message));
+        }
+    }
+
+    // ---- script::Host
+
+    const World& running() const { return *engine_.sim.world; }
+
+    Result<Json> call(std::string_view command, const Json& given) override {
+        if (std::ranges::find(kAllowed, command) == std::end(kAllowed))
+            return fail(ErrorCode::permission_denied, "scripts may not use this command");
+        const CommandSpec* spec = builtin_registry().find(command);
+        if (!spec) return fail(ErrorCode::unknown_command, "unknown command");
+        Json args = given.as_object() ? given : Json::make_object();
+        if (std::ranges::any_of(spec->args.fields, [](const Field& f) { return f.name == "world"; })) args.set("world", "running");
+        Errors errors;
+        validate(spec->args, args, "", errors);
+        if (!errors.empty()) return fail(std::move(errors));
+        // The command itself changes the authored scene and writes the journal; a script acts on the running one.
+        if (command == "animator.play") return play(args);
+        Call call{.engine = engine_, .args = args, .connection = 0, .session = session_};
+        call.script = true;
+        call.deadline = Clock::now() + std::chrono::seconds(1);
+        auto reply = spec->handler(call);
+        if (!reply) return fail(std::move(reply.error()));
+        return std::move(reply->result);
+    }
+
+    Result<Json> play(const Json& args) {
+        const auto id = running().resolve(*args.find("entity")->as_string());
+        if (!id || !running().alive(*id)) return fail(ErrorCode::not_found, "there is no such entity in the running world", "entity");
+        Engine::Impl::Play what{.clip = *args.find("clip")->as_string()};
+        const auto number = [&](std::string_view key) -> std::optional<float> {
+            const Json* given = args.find(key);
+            return given ? std::optional(static_cast<float>(*given->as_number())) : std::nullopt;
+        };
+        what.blend = number("blend");
+        what.speed = number("speed");
+        what.time = number("time");
+        if (const Json* loop = args.find("loop")) what.loop = *loop->as_bool();
+        auto next = engine_.played(running(), *id, what);
+        if (!next) return fail(std::move(next.error()));
+        Json out(Json::Object{{"clip", next->clip}});
+        if (auto set = context_->set(*id, std::move(*next)); !set) return fail(std::move(set.error()));
+        return out;
+    }
+
+    std::optional<EntityId> find(std::string_view reference) override {
+        const auto id = running().resolve(reference);
+        if (!id || !running().alive(*id)) return std::nullopt;
+        return *id;
+    }
+    bool alive(EntityId entity) override { return running().alive(entity); }
+    std::string describe(EntityId entity) override {
+        if (!engine_.sim.world) return to_string(entity);
+        return running().path(entity).value_or(to_string(entity));
+    }
+    bool has(EntityId entity, scene::ComponentType type) override { return running().component(entity, type).has_value(); }
+
+    std::optional<scene::FieldValue> read(EntityId entity, scene::ComponentType type, std::size_t field) override {
+        // The one that is read hundreds of times a tick, without copying the component.
+        if (type == scene::ComponentType::transform) {
+            const auto* t = running().get<scene::Transform>(entity);
+            if (!t) return std::nullopt;
+            if (field == 0) return scene::FieldValue(t->position);
+            if (field == 1) return scene::FieldValue(t->rotation);
+            return scene::FieldValue(t->scale);
+        }
+        const auto value = running().component(entity, type);
+        if (!value) return std::nullopt;
+        return scene::schema_of(type).fields[field].get(*value);
+    }
+
+    Result<void> write(EntityId entity, scene::ComponentType type, std::size_t field, const scene::FieldValue& given) override {
+        auto value = running().component(entity, type);
+        if (!value) return fail(ErrorCode::not_found, std::format("{} has no {}", describe(entity), scene::schema_of(type).name));
+        scene::schema_of(type).fields[field].set(*value, given);
+        return context_->set(entity, std::move(*value));
+    }
+
+    void log(LogLevel level, std::string_view message) override { engine_.logger.log(level, "script", message); }
+
+    Engine::Impl& engine_;
+    Connection session_;
+    script::Toolchain toolchain_;
+    std::unique_ptr<script::Runtime> runtime_;
+    SimContext* context_ = nullptr;  // of the tick that is running
+    std::map<std::string, File> files_;
+    std::map<EntityId, std::vector<EntityId>> inside_;  // what touched each watching entity at the last tick
+    std::map<EntityId, std::vector<script::Contact>> waiting_;  // for those who have had no turn
+    EntityId next_{};                                    // who goes first
+    Clock::time_point looked_{};
+};
+
+namespace {
+
+Result<Reply> script_types(Call&) {
+    Reply reply;
+    reply.result.set("text", types());
+    return reply;
+}
+
+Result<Reply> script_status(Call& call) {
+    Reply reply;
+    reply.result = call.engine.scripts->status(call.engine.sim.world ? *call.engine.sim.world : call.engine.authored);
+    return reply;
+}
+
+Json describe(const Diagnostic& d) {
+    Json out(Json::Object{{"file", d.file}, {"line", d.line}, {"column", d.column}, {"message", d.message}});
+    if (d.code) out.set("code", std::format("TS{}", d.code));
+    if (!d.expected.empty()) out.set("expected", d.expected).set("found", d.found);
+    return out;
+}
+
+// What a scene gives a script's parameters, against what the script declares.
+struct Use {
+    std::string entity;
+    Json params;
+    std::vector<std::string> missing;  // entities named by params that the scene does not have
+};
+
+void check_use(const std::string& file, const Compiled& compiled, const Use& use, Json& errors) {
+    const auto wrong = [&](const std::string& message) {
+        errors.push(Json(Json::Object{{"file", file}, {"line", 0}, {"column", 0}, {"entity", use.entity}, {"message", message}}));
+    };
+    if (const Json::Object* given = use.params.as_object())
+        for (const auto& [name, value] : *given) {
+            const Json* declared = compiled.params.find(name);
+            const std::string problem = declared ? script::param_problem(*declared, value) : "the script declares no such parameter";
+            if (!problem.empty()) wrong("params." + name + ": " + problem);
+        }
+}
+
+Result<Reply> script_check(Call& call) {
+    Engine::Impl& engine = call.engine;
+    const World& world = engine.sim.world ? *engine.sim.world : engine.authored;
+    const Json* only = call.args.find("file");
+
+    // Everything about the scene is read here; the compiler answers on its own thread.
+    struct Gathered {
+        std::mutex mutex;
+        std::map<std::string, std::vector<Use>> uses;
+        std::map<std::string, Compiled> done;
+    };
+    auto gathered = std::make_shared<Gathered>();
+    if (only) gathered->uses[*only->as_string()];
+    for (const EntityId id : world.query(std::array{scene::ComponentType::script})) {
+        const auto& component = *world.get<scene::Script>(id);
+        if (component.file.empty() || (only && component.file != *only->as_string())) continue;
+        gathered->uses[component.file].push_back({.entity = world.path(id).value_or(to_string(id)), .params = component.params});
+    }
+    // Entities that params name, given or by default, are looked for once the defaults are known.
+    auto names = std::make_shared<std::set<std::string>>();
+    for (const EntityId id : world.entities()) {
+        names->insert(to_string(id));
+        if (auto path = world.path(id)) names->insert(*path);
+    }
+
+    Reply reply;
+    reply.later = [gathered, names, system = engine.scripts, project = engine.options.project](std::function<void(Result<Reply>)> done) {
+        const auto finish = [gathered, names, done = std::move(done)] {
+            Json errors = Json::make_array();
+            Json files = Json::make_array();
+            for (const auto& [file, compiled] : gathered->done) {
+                files.push(file);
+                for (const Diagnostic& d : compiled.errors) errors.push(describe(d));
+                if (!compiled.errors.empty()) continue;
+                for (const Use& use : gathered->uses[file]) {
+                    check_use(file, compiled, use, errors);
+                    if (const Json::Object* declared = compiled.params.as_object())
+                        for (const auto& [name, value] : *declared) {
+                            if (!value.find("entity")) continue;
+                            const Json* given = use.params.find(name);
+                            const Json& named = given ? *given : *value.find("entity");
+                            if (const std::string* at = named.as_string(); at && !names->contains(*at))
+                                errors.push(Json(Json::Object{{"file", file}, {"line", 0}, {"column", 0}, {"entity", use.entity},
+                                                              {"message", "params." + name + ": there is no entity at " + *at}}));
+                        }
+                }
+            }
+            Reply answer;
+            answer.result.set("ok", errors.as_array()->empty()).set("files", std::move(files)).set("errors", std::move(errors));
+            done(std::move(answer));
+        };
+        const std::size_t count = gathered->uses.size();
+        if (count == 0) return finish();
+        std::vector<std::string> paths;
+        for (const auto& [file, uses] : gathered->uses) paths.push_back(file);
+        for (const std::string& path : paths)
+            system->toolchain().compile(project, path, types(), [gathered, path, count, finish](Compiled c) {
+                bool all = false;
+                {
+                    const std::lock_guard guard(gathered->mutex);
+                    gathered->done[path] = std::move(c);
+                    all = gathered->done.size() == count;
+                }
+                if (all) finish();
+            });
+    };
+    return reply;
+}
+
+}  // namespace
+
+bool scripts_ready(Engine::Impl& engine) { return !engine.scripts || !engine.sim.world || engine.scripts->ready(*engine.sim.world); }
+
+void add_scripts(Engine::Impl& engine) {
+    auto system = std::make_unique<ScriptSystem>(engine);
+    engine.scripts = system.get();
+    engine.systems.push_back(std::move(system));
+}
+
+void register_script_commands(Registry& registry) {
+    using namespace shape;
+    registry.add({.name = "script.check",
+                  .doc = "Type-check scripts in strict mode without running them, and the params that entities give them. "
+                         "Without file: every script of the scene.",
+                  .kind = CommandKind::query,
+                  .args = object({{"file", string("Path within the project", 1024)}}),
+                  .result = object({{"ok", boolean("")}, {"files", array(string(""), "")},
+                                    {"errors", array(map(""), "file, line, column, message; code, expected and found where TypeScript says; entity for params")}}),
+                  .handler = &script_check});
+    registry.add({.name = "script.types",
+                  .doc = "aether.d.ts: the TypeScript declarations of everything a script has.",
+                  .kind = CommandKind::query,
+                  .result = object({{"text", string("")}}),
+                  .handler = &script_types});
+    registry.add({.name = "script.status",
+                  .doc = "The scripts of the running world: which run, which are switched off and why, and errors of their files.",
+                  .kind = CommandKind::query,
+                  .result = object({{"scripts", array(map(""), "")}, {"files", array(map(""), "")}}),
+                  .handler = &script_status});
+}
+
+}  // namespace aether::nexus

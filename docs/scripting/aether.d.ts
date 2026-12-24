@@ -1,0 +1,624 @@
+// Generated from the engine's schemas by script.types. Do not edit.
+
+type Vec3 = [number, number, number];
+type Quat = [number, number, number, number];
+type EntityId = string;
+type Angle = number | { deg: number } | { rad: number };
+type Rotation = Quat | { deg: Vec3 } | { rad: Vec3 };
+type Color = Vec3 | { srgb: string };
+
+// A run repeats: Math.random has a seed of the run, Date tells the time of the simulation, there is no performance.
+// Entities with one file share its variables; those outside state begin anew when the file is saved.
+
+/** Components as read and written through an entity. Lengths in metres, angles in radians. */
+interface Components {
+  /** Path segment of the entity */
+  Name: {
+    /** Unique among siblings; no '/' */
+    value: string;
+  };
+  /** Placement relative to the parent */
+  Transform: {
+    /** Translation (m) [-1e+09 to 1e+09] */
+    position: Vec3;
+    /** Unit quaternion [x,y,z,w] */
+    rotation: Quat;
+    /** Per-axis scale [-1e+06 to 1e+06] */
+    scale: Vec3;
+  };
+  /** A viewpoint looking along -Z */
+  Camera: {
+    /** Camera projection */
+    projection: "perspective" | "orthographic";
+    /** Vertical field of view (rad) [0.01 to 3.1] */
+    fov_y: number;
+    /** Orthographic view height (m) [0.001 to 1e+06] */
+    ortho_height: number;
+    /** Near clip distance (m) [1e-04 to 1e+06] */
+    near_plane: number;
+    /** Far clip distance (m) [0.001 to 1e+09] */
+    far_plane: number;
+    /** Keep exposure_ev100. Otherwise exposure follows the light */
+    manual_exposure: boolean;
+    /** Used with manual_exposure: about 15 in sunlight, 5 in a lit room, 1 in a lit street at night (EV100) [-20 to 30] */
+    exposure_ev100: number;
+    /** Preferred camera for rendering */
+    active: boolean;
+  };
+  /** Draws a mesh */
+  MeshRenderer: {
+    /** Mesh asset reference */
+    mesh: string;
+    /** Material asset reference */
+    material: string;
+    /** Whether it is there; false takes it out of the picture and the light */
+    visible: boolean;
+    /** false: the camera looks through it, but it still blocks and reflects light, for the near walls and the roof of a room seen from outside */
+    camera_visible: boolean;
+    /** Whether it casts shadows */
+    cast_shadows: boolean;
+  };
+  /** Metallic-roughness surface parameters */
+  Material: {
+    /** Linear RGB albedo [0 to 1] */
+    base_color: Vec3;
+    /** 0 dielectric, 1 metal [0 to 1] */
+    metallic: number;
+    /** Perceptual roughness [0 to 1] */
+    roughness: number;
+    /** Linear RGB [0 to 1] */
+    emissive_color: Vec3;
+    /** Emitted luminance (cd/m2) [0 to 1e+09] */
+    emissive_nits: number;
+    /** false: looks bright but lights nothing, for the glass of a lamp that has a light of its own */
+    emissive_lights: boolean;
+    /** 1 is opaque [0 to 1] */
+    opacity: number;
+    /** Texture asset reference; multiplies base_color. asset:tiles is built in, for ground: tiles of 1 m in the world, whatever the mesh's size, so they slide over an object that moves; reflections show their mean colour, no joints */
+    base_color_texture: string;
+    /** Texture asset reference */
+    normal_texture: string;
+    /** Texture asset reference, glTF channel layout */
+    metallic_roughness_texture: string;
+    /** Texture asset reference; multiplies emissive_color */
+    emissive_texture: string;
+    /** How opacity and the base colour texture's alpha are used: ignored; tested against alpha_cutoff; or blended, for glass and thin cloth: opacity is how much of the surface's own colour shows, its reflection stays. A window: opacity 0.1, roughness 0 */
+    alpha_mode: "opaque" | "mask" | "blend";
+    /** In mask mode, alpha below this is not drawn [0 to 1e+06] */
+    alpha_cutoff: number;
+    /** Draw and light back faces */
+    double_sided: boolean;
+  };
+  /** Sun-like light along -Z */
+  DirectionalLight: {
+    /** Linear RGB. Leave it white for the sun: a computed sky takes it as the colour above the air, which already reddens sunlight, and a tint colours the sky as well [0 to 1] */
+    color: Vec3;
+    /** Illuminance on a facing surface; the sun has about 100000. Where the sky is computed (no SkyLight.nits), the strongest light is its sun, and lux is what it delivers to the ground from overhead, 82 % of what it has above the air: lower down the air dims and reddens it, to nothing as it sets (lx) [0 to 1e+07] */
+    lux: number;
+    /** Apparent size, for soft shadows (rad) [0 to 3.1415927] */
+    angular_diameter: number;
+    /** Whether it casts shadows */
+    cast_shadows: boolean;
+  };
+  /** Light emitting in all directions */
+  PointLight: {
+    /** Linear RGB [0 to 1] */
+    color: Vec3;
+    /** Luminous flux (lm) [0 to 1e+09] */
+    lumens: number;
+    /** Distance at which the light ends (m) [0.01 to 1e+06] */
+    range: number;
+    /** Radius of the emitter, for soft shadows (m) [0 to 1000] */
+    source_radius: number;
+    /** Whether it casts shadows */
+    cast_shadows: boolean;
+  };
+  /** Cone of light along -Z */
+  SpotLight: {
+    /** Linear RGB [0 to 1] */
+    color: Vec3;
+    /** Flux emitted by the cone: peak candela = lumens / (2 pi (1 - (cos inner_angle + cos outer_angle) / 2)) (lm) [0 to 1e+09] */
+    lumens: number;
+    /** Distance at which the light ends (m) [0.01 to 1e+06] */
+    range: number;
+    /** Radius of the emitter, for soft shadows (m) [0 to 1000] */
+    source_radius: number;
+    /** Full-intensity half-angle (rad) [0 to 1.55] */
+    inner_angle: number;
+    /** Cutoff half-angle (rad) [0.001 to 1.55] */
+    outer_angle: number;
+    /** Whether it casts shadows */
+    cast_shadows: boolean;
+  };
+  /** Rectangular area light */
+  RectLight: {
+    /** Linear RGB [0 to 1] */
+    color: Vec3;
+    /** Surface luminance (cd/m2) [0 to 1e+09] */
+    nits: number;
+    /** Size along local X (m) [0.001 to 10000] */
+    width: number;
+    /** Size along local Y (m) [0.001 to 10000] */
+    height: number;
+    /** Distance at which the light ends (m) [0.01 to 1e+06] */
+    range: number;
+    /** Emit from both faces */
+    two_sided: boolean;
+    /** Whether it casts shadows */
+    cast_shadows: boolean;
+  };
+  /** Light from the surrounding environment */
+  SkyLight: {
+    /** Linear RGB [0 to 1] */
+    color: Vec3;
+    /** Factor on the light of the sky, computed or uniform; 0 turns it off [0 to 1e+06] */
+    intensity: number;
+    /** 0: the computed sky that the strongest DirectionalLight makes, which is there without a SkyLight too. More: a uniform sky of this luminance in its place (cd/m2) [0 to 1e+09] */
+    nits: number;
+    /** Environment map asset reference */
+    environment: string;
+    /** Rotation about +Y (rad) [-6.2831855 to 6.2831855] */
+    yaw: number;
+    /** How clear the air of the computed sky is: the distance at which 2 % of the contrast is left near the ground. 20000 in haze, 54000 on a slightly hazy day, 215000, the default, in very clear air, 285000 and more without any haze. Less makes the sky whiter, shadows brighter and a low sun weaker; for fog near the ground add a HeightFog (m) [5000 to 3e+05] */
+    visual_range: number;
+  };
+  /** Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it */
+  HeightFog: {
+    /** Linear RGB [0 to 1] */
+    color: Vec3;
+    /** Distance at which 2 % of the contrast is left, at the height of the entity: 20000 on a clear day, 5000 in haze, below 1000 in fog (m) [1 to 1e+06] */
+    visual_range: number;
+    /** Height above the entity over which the density falls to 37 % (m) [1 to 1e+06] */
+    falloff: number;
+    /** What is nearer to the camera stays clear, so that rooms do; 0 for thick fog (m) [0 to 1e+06] */
+    start: number;
+  };
+  /** Makes the entity solid, or with sensor a region that reports what is in it. Sizes are multiplied by the entity's scale, so the defaults fit the built-in meshes */
+  Collider: {
+    /** mesh: the triangles of an asset; a dynamic body takes their convex hull */
+    shape: "box" | "sphere" | "capsule" | "mesh";
+    /** box: full extent (m) [0 to 1e+05] */
+    size: Vec3;
+    /** sphere and capsule (m) [0.01 to 10000] */
+    radius: number;
+    /** capsule: from end to end, along Y (m) [0.01 to 10000] */
+    height: number;
+    /** Of the shape from the entity (m) [-1e+05 to 1e+05] */
+    offset: Vec3;
+    /** 0 slides like ice [0 to 2] */
+    friction: number;
+    /** How much it bounces [0 to 1] */
+    restitution: number;
+    /** Nothing bumps into it */
+    sensor: boolean;
+    /** shape mesh: the mesh; empty: the MeshRenderer's */
+    mesh: string;
+    /** Physics layer; empty: default */
+    layer: string;
+    /** Names of the layers it meets, separated by spaces; empty: all. Two meet if each mask has the other's layer */
+    mask: string;
+  };
+  /** Lets an entity with a Collider move: fall and be pushed, or with kinematic follow its Transform and push */
+  RigidBody: {
+    /** Weight (kg) [0.001 to 1e+06] */
+    mass: number;
+    /** Moved only by its Transform: a door, a lift */
+    kinematic: boolean;
+    /** 1 falls as everything does [-10 to 10] */
+    gravity_scale: number;
+    /** Slows movement [0 to 1] */
+    linear_damping: number;
+    /** Slows turning [0 to 1] */
+    angular_damping: number;
+    /** Looks along its way, so that a fast small thing does not pass through walls */
+    continuous: boolean;
+  };
+  /** An upright capsule that walks and jumps, centred on the entity; sim.move says where to. The entity's scale does not change it */
+  CharacterController: {
+    /** Of the capsule (m) [0.05 to 10] */
+    radius: number;
+    /** From end to end (m) [0.1 to 20] */
+    height: number;
+    /** At most (m/s) [0 to 100] */
+    speed: number;
+    /** Upwards at the start of a jump (m/s) [0 to 100] */
+    jump_speed: number;
+    /** What it climbs without jumping (m) [0 to 2] */
+    step_height: number;
+    /** Steepest ground it stands on (rad) [0 to 1.5] */
+    max_slope: number;
+    /** Against dynamic bodies (N) [0 to 1e+05] */
+    push_force: number;
+    /** Physics layer; empty: default */
+    layer: string;
+    /** Layers it meets; empty: all */
+    mask: string;
+  };
+  /** Plays the clips of an imported model on the skinned meshes and Sockets below the entity while the simulation runs. Set clip to change over smoothly; the engine never writes this component */
+  Animator: {
+    /** models/knight.glb#animation/Idle, also from another file whose joints have the same names; empty: the pose in the file */
+    clip: string;
+    /** 1 as authored, 0 stands still, below 0 backwards [-100 to 100] */
+    speed: number;
+    /** false: it plays once and stays at the end */
+    loop: boolean;
+    /** Where in the clip it starts, and what is shown without a simulation. Setting it anew jumps there (s) [0 to 1e+05] */
+    time: number;
+    /** How long going over from the clip before takes (s) [0 to 60] */
+    blend_time: number;
+    /** Another number than before plays the clip again from time, within blend_time. The number itself means nothing. animator.play counts it [0 to 1e+06] */
+    restart: number;
+  };
+  /** Goes with a joint of the nearest Animator above, which sets this entity's Transform. Put what a figure holds or wears below it */
+  Socket: {
+    /** Name of the joint, such as handslot.r */
+    joint: string;
+  };
+  /** Game logic: a TypeScript file of the project, run while the simulation runs */
+  Script: {
+    /** Path within the project, e.g. scripts/door.ts */
+    file: string;
+    /** Values for the parameters the script declares; those left out keep their defaults */
+    params: Record<string, number | boolean | string | Vec3>;
+  };
+}
+/** Components as commands take them. */
+interface ComponentsInput {
+  /** Path segment of the entity */
+  Name?: {
+    /** Unique among siblings; no '/' */
+    value?: string;
+  };
+  /** Placement relative to the parent */
+  Transform?: {
+    /** Translation (m) [-1e+09 to 1e+09] */
+    position?: Vec3;
+    /** Unit quaternion [x,y,z,w] */
+    rotation?: Rotation;
+    /** Per-axis scale [-1e+06 to 1e+06] */
+    scale?: Vec3;
+  };
+  /** A viewpoint looking along -Z */
+  Camera?: {
+    /** Camera projection */
+    projection?: "perspective" | "orthographic";
+    /** Vertical field of view (rad) [0.01 to 3.1] */
+    fov_y?: Angle;
+    /** Orthographic view height (m) [0.001 to 1e+06] */
+    ortho_height?: number;
+    /** Near clip distance (m) [1e-04 to 1e+06] */
+    near_plane?: number;
+    /** Far clip distance (m) [0.001 to 1e+09] */
+    far_plane?: number;
+    /** Keep exposure_ev100. Otherwise exposure follows the light */
+    manual_exposure?: boolean;
+    /** Used with manual_exposure: about 15 in sunlight, 5 in a lit room, 1 in a lit street at night (EV100) [-20 to 30] */
+    exposure_ev100?: number;
+    /** Preferred camera for rendering */
+    active?: boolean;
+  };
+  /** Draws a mesh */
+  MeshRenderer?: {
+    /** Mesh asset reference */
+    mesh?: string;
+    /** Material asset reference */
+    material?: string;
+    /** Whether it is there; false takes it out of the picture and the light */
+    visible?: boolean;
+    /** false: the camera looks through it, but it still blocks and reflects light, for the near walls and the roof of a room seen from outside */
+    camera_visible?: boolean;
+    /** Whether it casts shadows */
+    cast_shadows?: boolean;
+  };
+  /** Metallic-roughness surface parameters */
+  Material?: {
+    /** Linear RGB albedo [0 to 1] */
+    base_color?: Color;
+    /** 0 dielectric, 1 metal [0 to 1] */
+    metallic?: number;
+    /** Perceptual roughness [0 to 1] */
+    roughness?: number;
+    /** Linear RGB [0 to 1] */
+    emissive_color?: Color;
+    /** Emitted luminance (cd/m2) [0 to 1e+09] */
+    emissive_nits?: number;
+    /** false: looks bright but lights nothing, for the glass of a lamp that has a light of its own */
+    emissive_lights?: boolean;
+    /** 1 is opaque [0 to 1] */
+    opacity?: number;
+    /** Texture asset reference; multiplies base_color. asset:tiles is built in, for ground: tiles of 1 m in the world, whatever the mesh's size, so they slide over an object that moves; reflections show their mean colour, no joints */
+    base_color_texture?: string;
+    /** Texture asset reference */
+    normal_texture?: string;
+    /** Texture asset reference, glTF channel layout */
+    metallic_roughness_texture?: string;
+    /** Texture asset reference; multiplies emissive_color */
+    emissive_texture?: string;
+    /** How opacity and the base colour texture's alpha are used: ignored; tested against alpha_cutoff; or blended, for glass and thin cloth: opacity is how much of the surface's own colour shows, its reflection stays. A window: opacity 0.1, roughness 0 */
+    alpha_mode?: "opaque" | "mask" | "blend";
+    /** In mask mode, alpha below this is not drawn [0 to 1e+06] */
+    alpha_cutoff?: number;
+    /** Draw and light back faces */
+    double_sided?: boolean;
+  };
+  /** Sun-like light along -Z */
+  DirectionalLight?: {
+    /** Linear RGB. Leave it white for the sun: a computed sky takes it as the colour above the air, which already reddens sunlight, and a tint colours the sky as well [0 to 1] */
+    color?: Color;
+    /** Illuminance on a facing surface; the sun has about 100000. Where the sky is computed (no SkyLight.nits), the strongest light is its sun, and lux is what it delivers to the ground from overhead, 82 % of what it has above the air: lower down the air dims and reddens it, to nothing as it sets (lx) [0 to 1e+07] */
+    lux?: number;
+    /** Apparent size, for soft shadows (rad) [0 to 3.1415927] */
+    angular_diameter?: Angle;
+    /** Whether it casts shadows */
+    cast_shadows?: boolean;
+  };
+  /** Light emitting in all directions */
+  PointLight?: {
+    /** Linear RGB [0 to 1] */
+    color?: Color;
+    /** Luminous flux (lm) [0 to 1e+09] */
+    lumens?: number;
+    /** Distance at which the light ends (m) [0.01 to 1e+06] */
+    range?: number;
+    /** Radius of the emitter, for soft shadows (m) [0 to 1000] */
+    source_radius?: number;
+    /** Whether it casts shadows */
+    cast_shadows?: boolean;
+  };
+  /** Cone of light along -Z */
+  SpotLight?: {
+    /** Linear RGB [0 to 1] */
+    color?: Color;
+    /** Flux emitted by the cone: peak candela = lumens / (2 pi (1 - (cos inner_angle + cos outer_angle) / 2)) (lm) [0 to 1e+09] */
+    lumens?: number;
+    /** Distance at which the light ends (m) [0.01 to 1e+06] */
+    range?: number;
+    /** Radius of the emitter, for soft shadows (m) [0 to 1000] */
+    source_radius?: number;
+    /** Full-intensity half-angle (rad) [0 to 1.55] */
+    inner_angle?: Angle;
+    /** Cutoff half-angle (rad) [0.001 to 1.55] */
+    outer_angle?: Angle;
+    /** Whether it casts shadows */
+    cast_shadows?: boolean;
+  };
+  /** Rectangular area light */
+  RectLight?: {
+    /** Linear RGB [0 to 1] */
+    color?: Color;
+    /** Surface luminance (cd/m2) [0 to 1e+09] */
+    nits?: number;
+    /** Size along local X (m) [0.001 to 10000] */
+    width?: number;
+    /** Size along local Y (m) [0.001 to 10000] */
+    height?: number;
+    /** Distance at which the light ends (m) [0.01 to 1e+06] */
+    range?: number;
+    /** Emit from both faces */
+    two_sided?: boolean;
+    /** Whether it casts shadows */
+    cast_shadows?: boolean;
+  };
+  /** Light from the surrounding environment */
+  SkyLight?: {
+    /** Linear RGB [0 to 1] */
+    color?: Color;
+    /** Factor on the light of the sky, computed or uniform; 0 turns it off [0 to 1e+06] */
+    intensity?: number;
+    /** 0: the computed sky that the strongest DirectionalLight makes, which is there without a SkyLight too. More: a uniform sky of this luminance in its place (cd/m2) [0 to 1e+09] */
+    nits?: number;
+    /** Environment map asset reference */
+    environment?: string;
+    /** Rotation about +Y (rad) [-6.2831855 to 6.2831855] */
+    yaw?: Angle;
+    /** How clear the air of the computed sky is: the distance at which 2 % of the contrast is left near the ground. 20000 in haze, 54000 on a slightly hazy day, 215000, the default, in very clear air, 285000 and more without any haze. Less makes the sky whiter, shadows brighter and a low sun weaker; for fog near the ground add a HeightFog (m) [5000 to 3e+05] */
+    visual_range?: number;
+  };
+  /** Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it */
+  HeightFog?: {
+    /** Linear RGB [0 to 1] */
+    color?: Color;
+    /** Distance at which 2 % of the contrast is left, at the height of the entity: 20000 on a clear day, 5000 in haze, below 1000 in fog (m) [1 to 1e+06] */
+    visual_range?: number;
+    /** Height above the entity over which the density falls to 37 % (m) [1 to 1e+06] */
+    falloff?: number;
+    /** What is nearer to the camera stays clear, so that rooms do; 0 for thick fog (m) [0 to 1e+06] */
+    start?: number;
+  };
+  /** Makes the entity solid, or with sensor a region that reports what is in it. Sizes are multiplied by the entity's scale, so the defaults fit the built-in meshes */
+  Collider?: {
+    /** mesh: the triangles of an asset; a dynamic body takes their convex hull */
+    shape?: "box" | "sphere" | "capsule" | "mesh";
+    /** box: full extent (m) [0 to 1e+05] */
+    size?: Vec3;
+    /** sphere and capsule (m) [0.01 to 10000] */
+    radius?: number;
+    /** capsule: from end to end, along Y (m) [0.01 to 10000] */
+    height?: number;
+    /** Of the shape from the entity (m) [-1e+05 to 1e+05] */
+    offset?: Vec3;
+    /** 0 slides like ice [0 to 2] */
+    friction?: number;
+    /** How much it bounces [0 to 1] */
+    restitution?: number;
+    /** Nothing bumps into it */
+    sensor?: boolean;
+    /** shape mesh: the mesh; empty: the MeshRenderer's */
+    mesh?: string;
+    /** Physics layer; empty: default */
+    layer?: string;
+    /** Names of the layers it meets, separated by spaces; empty: all. Two meet if each mask has the other's layer */
+    mask?: string;
+  };
+  /** Lets an entity with a Collider move: fall and be pushed, or with kinematic follow its Transform and push */
+  RigidBody?: {
+    /** Weight (kg) [0.001 to 1e+06] */
+    mass?: number;
+    /** Moved only by its Transform: a door, a lift */
+    kinematic?: boolean;
+    /** 1 falls as everything does [-10 to 10] */
+    gravity_scale?: number;
+    /** Slows movement [0 to 1] */
+    linear_damping?: number;
+    /** Slows turning [0 to 1] */
+    angular_damping?: number;
+    /** Looks along its way, so that a fast small thing does not pass through walls */
+    continuous?: boolean;
+  };
+  /** An upright capsule that walks and jumps, centred on the entity; sim.move says where to. The entity's scale does not change it */
+  CharacterController?: {
+    /** Of the capsule (m) [0.05 to 10] */
+    radius?: number;
+    /** From end to end (m) [0.1 to 20] */
+    height?: number;
+    /** At most (m/s) [0 to 100] */
+    speed?: number;
+    /** Upwards at the start of a jump (m/s) [0 to 100] */
+    jump_speed?: number;
+    /** What it climbs without jumping (m) [0 to 2] */
+    step_height?: number;
+    /** Steepest ground it stands on (rad) [0 to 1.5] */
+    max_slope?: Angle;
+    /** Against dynamic bodies (N) [0 to 1e+05] */
+    push_force?: number;
+    /** Physics layer; empty: default */
+    layer?: string;
+    /** Layers it meets; empty: all */
+    mask?: string;
+  };
+  /** Plays the clips of an imported model on the skinned meshes and Sockets below the entity while the simulation runs. Set clip to change over smoothly; the engine never writes this component */
+  Animator?: {
+    /** models/knight.glb#animation/Idle, also from another file whose joints have the same names; empty: the pose in the file */
+    clip?: string;
+    /** 1 as authored, 0 stands still, below 0 backwards [-100 to 100] */
+    speed?: number;
+    /** false: it plays once and stays at the end */
+    loop?: boolean;
+    /** Where in the clip it starts, and what is shown without a simulation. Setting it anew jumps there (s) [0 to 1e+05] */
+    time?: number;
+    /** How long going over from the clip before takes (s) [0 to 60] */
+    blend_time?: number;
+    /** Another number than before plays the clip again from time, within blend_time. The number itself means nothing. animator.play counts it [0 to 1e+06] */
+    restart?: number;
+  };
+  /** Goes with a joint of the nearest Animator above, which sets this entity's Transform. Put what a figure holds or wears below it */
+  Socket?: {
+    /** Name of the joint, such as handslot.r */
+    joint?: string;
+  };
+  /** Game logic: a TypeScript file of the project, run while the simulation runs */
+  Script?: {
+    /** Path within the project, e.g. scripts/door.ts */
+    file?: string;
+    /** Values for the parameters the script declares; those left out keep their defaults */
+    params?: Record<string, number | boolean | string | Vec3>;
+  };
+}
+type ComponentName = keyof Components;
+
+/** One operation of scene.apply. */
+type Operation =
+  | ({ op: "create" } & { path?: string; parent?: string; set?: ComponentsInput; as?: string; })
+  | ({ op: "set" } & { entity: string; set: ComponentsInput; })
+  | ({ op: "patch" } & { entity: string; patch: ComponentsInput; })
+  | ({ op: "remove" } & { entity: string; components: ComponentName[]; })
+  | ({ op: "destroy" } & { entity: string; })
+  | ({ op: "reparent" } & { entity: string; parent: any; keep?: "local" | "world"; })
+  | ({ op: "duplicate" } & { entity: string; parent?: string; name?: string; set?: ComponentsInput; as?: string; })
+  | ({ op: "scatter" } & { source?: string; set?: ComponentsInput; count: number; area: { center: Vec3; radius?: number; size?: number[]; }; seed?: number; parent?: string; name?: string; random_yaw?: boolean; scale_range?: number[]; });
+
+interface Commands {
+  /** Find entities; all filters must match. Ordered by ID and paged. */
+  "scene.query": { args: { ids?: string[]; with?: ComponentName[]; name?: string; path_prefix?: string; region?: { center?: Vec3; radius?: number; min?: Vec3; max?: Vec3; }; where?: ({ field: string; op: "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "contains"; value: any; })[]; fields?: string[]; limit?: number; after?: string; count_only?: boolean; world?: "authored" | "running"; }; result: { total: number; entities: (Record<string, any>)[]; next_after: string; } };
+  /** Run a list of operations as one atomic change. Each is {"op": name, ...}:   create {path?, parent?, set?, as?}: Create an entity. A Transform is always added.   set {entity, set}: Add or replace whole components; fields you omit return to their defaults.   patch {entity, patch}: Change only the given fields of components, adding missing components.   remove {entity, components}: Remove components.   destroy {entity}: Destroy an entity and its descendants.   reparent {entity, parent, keep?}: Move an entity under another parent.   duplicate {entity, parent?, name?, set?, as?}: Copy an entity and its descendants.   scatter {source?, set?, count, area, seed?, parent?, name?, random_yaw?, scale_range?}: Place many copies at seeded random positions. Give source or set. */
+  "scene.apply": { args: { ops: Operation[] } & { label?: string; }; result: { created: string[]; created_total: number; changed: number; destroyed: number; aliases: Record<string, any>; entry: number; } };
+  /** Create an entity. A Transform is always added. */
+  "entity.create": { args: { path?: string; parent?: string; set?: ComponentsInput; as?: string; }; result: { created: string[]; created_total: number; changed: number; destroyed: number; aliases: Record<string, any>; entry: number; } };
+  /** Add or replace whole components; fields you omit return to their defaults. */
+  "entity.set": { args: { entity: string; set: ComponentsInput; }; result: { created: string[]; created_total: number; changed: number; destroyed: number; aliases: Record<string, any>; entry: number; } };
+  /** Change only the given fields of components, adding missing components. */
+  "entity.patch": { args: { entity: string; patch: ComponentsInput; }; result: { created: string[]; created_total: number; changed: number; destroyed: number; aliases: Record<string, any>; entry: number; } };
+  /** Remove components. */
+  "entity.remove": { args: { entity: string; components: ComponentName[]; }; result: { created: string[]; created_total: number; changed: number; destroyed: number; aliases: Record<string, any>; entry: number; } };
+  /** Destroy an entity and its descendants. */
+  "entity.destroy": { args: { entity: string; }; result: { created: string[]; created_total: number; changed: number; destroyed: number; aliases: Record<string, any>; entry: number; } };
+  /** Move an entity under another parent. */
+  "entity.reparent": { args: { entity: string; parent: any; keep?: "local" | "world"; }; result: { created: string[]; created_total: number; changed: number; destroyed: number; aliases: Record<string, any>; entry: number; } };
+  /** Copy an entity and its descendants. */
+  "entity.duplicate": { args: { entity: string; parent?: string; name?: string; set?: ComponentsInput; as?: string; }; result: { created: string[]; created_total: number; changed: number; destroyed: number; aliases: Record<string, any>; entry: number; } };
+  /** The first solid thing along a ray in the running world. Sensors are passed through. */
+  "sim.raycast": { args: { origin: Vec3; direction: Vec3; max_distance?: number; ignore?: string; layers?: string; }; result: { hit: boolean; entity?: string; entity_path?: string; point?: Vec3; normal?: Vec3; distance?: number; } };
+  /** What is touching (closer than 2 cm) in the running world: pairs in which one can move. a is the sensor or the mover; the normal points from b to a. */
+  "sim.contacts": { args: { entity?: string; }; result: { contacts: ({ a: string; a_path: string; b: string; b_path: string; point: Vec3; normal: Vec3; sensor: boolean; })[]; total: number; events_total: number; events: ({ a: string; a_path: string; b: string; b_path: string; begin: boolean; sensor: boolean; })[]; } };
+  /** Push a dynamic body in the running world. */
+  "sim.impulse": { args: { entity: string; impulse: Vec3; point?: Vec3; }; result: Record<string, any> };
+  /** Tell a CharacterController where to walk, until told otherwise, and to jump once. The vertical part of velocity is ignored; gravity and jump_speed have it. */
+  "sim.move": { args: { entity: string; velocity?: Vec3; jump?: boolean; }; result: { on_ground: boolean; } };
+  /** How fast a body of the running world moves, and whether a character stands. */
+  "sim.motion": { args: { entity: string; }; result: { velocity: Vec3; angular: Vec3; on_ground: boolean; } };
+  /** Set the velocity of a dynamic body or a character in the running world. */
+  "sim.velocity": { args: { entity: string; velocity?: Vec3; angular?: Vec3; }; result: { velocity: Vec3; angular: Vec3; on_ground: boolean; } };
+  /** Put an entity somewhere in the running world, a character too; what is not given stays. A body comes to rest there. */
+  "sim.place": { args: { entity: string; position?: Vec3; rotation?: Vec3; }; result: Record<string, any> };
+  /** Which clips an Animator is in, in the running world, and how far. The last is what its component names; those before it are being left. animator.play plays something; assets.inspect of a model lists its clips. */
+  "sim.animation": { args: { entity: string; }; result: { playing: ({ clip: string; seconds: number; length: number; ended: boolean; loop: boolean; speed: number; weight: number; })[]; } };
+  /** Play a clip from its start on an entity with an Animator, also the one that it is in already. It sets Animator.clip and what else is given, and counts Animator.restart. A running simulation goes over to it from what it shows, unless a script sets that Animator there. */
+  "animator.play": { args: { entity: string; clip: string; blend?: number; loop?: boolean; speed?: number; time?: number; }; result: { clip: string; } };
+}
+
+/** An entity of the running scene. Reading and writing a component's field through it acts on the scene at once. */
+declare class Entity {
+  private constructor();
+  readonly id: EntityId;
+  readonly path: string;
+  /** False once it has been destroyed. */
+  readonly exists: boolean;
+  has(name: ComponentName): boolean;
+  get<K extends ComponentName>(name: K): Components[K] | undefined;
+  /** Relative to the parent. */
+  readonly transform: Components["Transform"];
+  /** For an entity with an Animator: plays the clip from its start, going over from what is shown. */
+  readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number }): void };
+  /** The clips it is in, the last being the one its Animator names. */
+  animation(): Commands["sim.animation"]["result"]["playing"];
+}
+
+interface EntityRef { readonly __entity: string }
+interface Range { readonly __range: Vec3 }
+/** A parameter that names an entity, by path or ID. */
+declare function entityRef(path: string): EntityRef;
+/** A number parameter with limits. */
+declare function range(value: number, min: number, max: number): Range;
+/** The entity at a path ("/house/door") or with an ID. Throws if there is none. */
+declare function find(path: string): Entity;
+declare function tryFind(path: string): Entity | undefined;
+
+type ParamValue<T> = T extends EntityRef ? Entity : T extends Range ? number : T extends boolean ? boolean : T extends number ? number : T extends string ? string : T extends number[] ? Vec3 : never;
+
+interface ScriptSelf<P, S> {
+  /** The entity the script is on. */
+  readonly entity: Entity;
+  readonly params: { readonly [K in keyof P]: ParamValue<P[K]> };
+  state: S;
+}
+interface ScriptDefinition<P, S> {
+  /** What a scene can set per entity: a default each, as number, range(), boolean, string, [x, y, z] or entityRef(). */
+  params?: P;
+  /** Kept when the file is changed while the game runs. */
+  state?: S;
+  /** Once, before the first update. */
+  start?(): void;
+  /** Every tick, 60 times a second; dt is in seconds. */
+  update?(dt: number): void;
+  /** Something that can move came within 2 cm of this entity's collider, or into its sensor. */
+  on_enter?(other: Entity): void;
+  on_leave?(other: Entity): void;
+}
+/** A script file is `export default script({...})`. */
+declare function script<P extends object = {}, S extends object = {}>(definition: ScriptDefinition<P, S> & ThisType<ScriptSelf<P, S>>): ScriptDefinition<P, S>;
+
+declare const aether: {
+  /** A command of the engine, on the running scene. Fails by throwing. */
+  call<K extends keyof Commands>(command: K, ...args: {} extends Commands[K]["args"] ? [args?: Commands[K]["args"]] : [args: Commands[K]["args"]]): Commands[K]["result"];
+};
+declare const console: { log(...values: unknown[]): void; warn(...values: unknown[]): void; error(...values: unknown[]): void };

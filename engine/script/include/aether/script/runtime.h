@@ -1,0 +1,107 @@
+#pragma once
+
+// Runs the scripts of one scene. Everything a script can do goes through Host, in terms that have nothing to do with the
+// language: a command by name, and components field by field. Nothing here is thread-safe.
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "aether/core/error.h"
+#include "aether/core/id.h"
+#include "aether/core/log.h"
+#include "aether/scene/schema.h"
+
+namespace aether::script {
+
+class Host {
+public:
+    // The command layer, as tools have it.
+    virtual Result<Json> call(std::string_view command, const Json& args) = 0;
+    // An entity ID or /path.
+    virtual std::optional<EntityId> find(std::string_view reference) = 0;
+    virtual bool alive(EntityId entity) = 0;
+    virtual std::string describe(EntityId entity) = 0;  // its path, or else its ID
+    // One field of a component, by the index in its schema. Empty if the entity has no such component.
+    virtual bool has(EntityId entity, scene::ComponentType type) = 0;
+    virtual std::optional<scene::FieldValue> read(EntityId entity, scene::ComponentType type, std::size_t field) = 0;
+    virtual Result<void> write(EntityId entity, scene::ComponentType type, std::size_t field, const scene::FieldValue& value) = 0;
+    virtual void log(LogLevel level, std::string_view message) = 0;
+
+protected:
+    ~Host() = default;
+};
+
+// How much a script may do before it is switched off. Work is counted, not timed, so that a slow or busy computer has
+// the same run as a fast one. A step is 100 loop turns or calls of the script, more for what the engine does for it: about
+// 2 µs on an M4, between 0.6 and 3 by the kind of work.
+struct Limits {
+    std::size_t memory = std::size_t{16} << 20;  // of one script file, shared by the entities that run it
+    std::uint64_t call_steps = 5'000;            // one event of one entity: about 10 ms
+    std::uint64_t start_steps = 50'000;          // start(), and loading a file
+    std::uint64_t tick_steps = 15'000;           // all scripts of one tick together; those that do not fit go first in the next
+    double backstop_ms = 250;                    // of the clock, for what counting does not see
+};
+
+struct Problem {
+    EntityId entity{};  // 0: of the file as a whole
+    std::string file;
+    int line = 0, column = 0;  // 0 if unknown
+    std::string message;
+};
+
+// The JavaScript of a script and of the files it imports, by path within the project.
+struct Module {
+    std::string path, code;
+};
+
+struct Contact {
+    EntityId other{};
+    bool entered = false;
+};
+
+// One JavaScript heap for each script file.
+class Runtime {
+public:
+    explicit Runtime(Host& host, Limits limits = {});
+    ~Runtime();
+    Runtime(const Runtime&) = delete;
+    Runtime& operator=(const Runtime&) = delete;
+
+    // Loads or replaces the script `file`. Entities that run it go on with the new code and keep their state where its
+    // shape allows; one that was switched off starts again. On failure the old code stays.
+    std::optional<Problem> load(const std::string& file, const std::vector<Module>& modules);
+    bool loaded(const std::string& file) const;
+
+    // Puts `file` (loaded) on the entity, or changes its params. Nothing is run yet.
+    void attach(EntityId entity, const std::string& file, const Json& params);
+    void detach(EntityId entity);
+    std::vector<EntityId> entities() const;  // ascending
+    // Whether it has on_enter or on_leave and is running: only then are contacts worth finding.
+    bool watches(EntityId entity) const;
+
+    // `seconds` of the simulation: what Date in a script says.
+    void begin_tick(double seconds);
+    // start() if it has not run yet, on_enter and on_leave for what came and went, update(dt). False if the tick is
+    // full and the entity has had no turn: its contacts are then the caller's to keep.
+    bool tick(EntityId entity, const std::vector<Contact>& contacts, double dt);
+
+    // Why an entity's script is switched off; empty while it runs.
+    std::string stopped(EntityId entity) const;
+    std::vector<Problem> take_problems();
+
+    struct Impl;
+
+private:
+    std::optional<Problem> load(const std::string& file, const std::vector<Module>& modules, bool anew);
+    std::unique_ptr<Impl> impl_;
+};
+
+// What a script file may say about a parameter: its default, and limits for numbers. A default that is an entity is
+// {"entity": "/path"}. Used by Runtime and by whoever checks the params of a scene. Empty if the value fits.
+std::string param_problem(const Json& declared, const Json& given);
+
+}  // namespace aether::script

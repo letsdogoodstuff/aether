@@ -14,10 +14,10 @@
 
 namespace aether::scene {
 
-enum class FieldType : std::uint8_t { boolean, number, string, asset, enumeration, vec3, color, rotation };
+enum class FieldType : std::uint8_t { boolean, number, string, asset, enumeration, vec3, color, rotation, json };
 
-// number -> float; string, asset, enumeration -> std::string; vec3, color -> Vec3; rotation -> Quat.
-using FieldValue = std::variant<bool, float, std::string, Vec3, Quat>;
+// number -> float; string, asset, enumeration -> std::string; vec3, color -> Vec3; rotation -> Quat; json -> Json (an object).
+using FieldValue = std::variant<bool, float, std::string, Vec3, Quat, Json>;
 
 struct FieldSchema {
     std::string_view name;

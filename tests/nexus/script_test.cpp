@@ -1,0 +1,539 @@
+#include <chrono>
+#include <ctime>
+#include <format>
+#include <fstream>
+#include <future>
+#include <sstream>
+
+#include "harness.h"
+#include "aether/script/toolchain.h"
+
+using namespace test;
+
+namespace {
+
+// The bounds on time only tell stopped from running on; the sanitizers make everything several times slower.
+#if defined(__SANITIZE_ADDRESS__)
+constexpr double kSlow = 10;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+constexpr double kSlow = 10;
+#else
+constexpr double kSlow = 1;
+#endif
+#else
+constexpr double kSlow = 1;
+#endif
+
+std::string contents(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream out;
+    out << in.rdbuf();
+    return out.str();
+}
+void write(const std::filesystem::path& path, std::string_view text) {
+    std::filesystem::create_directories(path.parent_path());
+    // A reload is noticed by the file's time, which has to differ.
+    std::error_code error;
+    const auto before = std::filesystem::last_write_time(path, error);
+    std::ofstream(path, std::ios::binary) << text;
+    if (!error) std::filesystem::last_write_time(path, before + std::chrono::seconds(1));
+}
+
+struct Project {
+    TempDir dir;
+    Engine engine{{.project = dir.path}};
+    Caller call{engine};
+    void script(std::string_view name, std::string_view text) const { write(dir.path / "scripts" / name, text); }
+    void create(const std::string& args) const { REQUIRE_OK(call("entity.create", args)); }
+    double x(const char* path, const char* world = "running") const {
+        const Json found = call("scene.query", std::string(R"({"ids":[")") + path + R"("],"fields":["Transform.position"],"world":")" + world + "\"}");
+        REQUIRE_OK(found);
+        const Json position_value = at(found, "result.entities.0.components.Transform.position");
+        const Json* position = position_value.as_array() ? &position_value : nullptr;
+        REQUIRE_MESSAGE(position, write_json(found));
+        return (*position->as_array())[0].as_number().value_or(-1e9);
+    }
+    void step(int ticks) const { REQUIRE_OK(call("sim.step", "{\"ticks\":" + std::to_string(ticks) + "}")); }
+    Json status() const {
+        Json out = call("script.status");
+        REQUIRE_OK(out);
+        return out;
+    }
+    Json check(const char* file) const {
+        Json out = call("script.check", std::string(R"({"file":")") + file + "\"}");
+        REQUIRE_OK(out);
+        return out;
+    }
+};
+
+void house(const Project& p) {
+    p.create(R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[40,1,40]},"Collider":{}}})");
+    p.create(R"({"path":"/house/door","set":{"Transform":{"position":[0,1,0]},"Collider":{"size":[1,2,0.2]},"RigidBody":{"kinematic":true}}})");
+    p.create(R"({"path":"/house/zone","set":{"Transform":{"position":[0,1,0]},"Collider":{"sensor":true,"size":[3,2,4]},"Script":{"file":"scripts/door.ts","params":{"width":1.5}}}})");
+    p.create(R"({"path":"/person","set":{"Transform":{"position":[0,0.95,6]},"CharacterController":{}}})");
+}
+
+TEST_CASE("the door of docs/scripting/door.ts opens for a character and closes behind it") {
+    Project p;
+    p.script("door.ts", contents(std::filesystem::path(AETHER_DOCS) / "scripting/door.ts"));
+    house(p);
+    const Json checked = p.check("scripts/door.ts");
+    CHECK_MESSAGE(at(checked, "result.ok").as_bool() == true, write_json(checked));
+
+    p.step(30);
+    CHECK_MESSAGE(at(p.status(), "result.scripts.0.running").as_bool() == true, write_json(p.status()));
+    CHECK(p.x("/house/door") == doctest::Approx(0));
+    REQUIRE_OK(p.call("sim.move", R"({"entity":"/person","velocity":[0,0,-3]})"));
+    p.step(100);  // into the zone
+    REQUIRE_OK(p.call("sim.move", R"({"entity":"/person"})"));
+    p.step(90);
+    CHECK_MESSAGE(p.x("/house/door") == doctest::Approx(1.5).epsilon(0.02), write_json(p.status()));
+    REQUIRE_OK(p.call("sim.move", R"({"entity":"/person","velocity":[0,0,3]})"));
+    p.step(240);
+    CHECK(p.x("/house/door") == doctest::Approx(0));
+    CHECK(p.x("/house/door", "authored") == doctest::Approx(0));
+}
+
+TEST_CASE("script.check finds type errors and wrong params without running anything") {
+    Project p;
+    p.script("bad.ts", "export default script({\n  state: { n: 0 },\n  update(dt) {\n    this.state.n = \"one\"\n    console.log(dt)\n  },\n})\n");
+    const Json bad = p.check("scripts/bad.ts");
+    CHECK(at(bad, "result.ok").as_bool() == false);
+    CHECK_MESSAGE(num(bad, "result.errors.0.line") == 4, write_json(bad));
+    CHECK(num(bad, "result.errors.0.column") == 5);
+    CHECK(str(bad, "result.errors.0.expected") == "number");
+    CHECK(str(bad, "result.errors.0.found") == "string");
+
+    p.script("door.ts", contents(std::filesystem::path(AETHER_DOCS) / "scripting/door.ts"));
+    p.create(R"({"path":"/a","set":{"Script":{"file":"scripts/door.ts","params":{"width":9,"hight":1}}}})");
+    const Json wrong = p.check("scripts/door.ts");
+    const std::string text = write_json(wrong);
+    CHECK_MESSAGE(text.find("params.width: expected a number from 0 to 5") != std::string::npos, text);
+    CHECK(text.find("params.hight: the script declares no such parameter") != std::string::npos);
+    CHECK(text.find("there is no entity at /house/door") != std::string::npos);
+
+    p.script("enum.ts", "enum Colour { red }\nexport default script({ update() { console.log(Colour.red) } })\n");
+    CHECK(at(p.check("scripts/enum.ts"), "result.ok").as_bool() == false);
+    p.script("outside.ts", "import x from \"../../outside.ts\"\nexport default script({ update() { x() } })\n");
+    CHECK(at(p.check("scripts/outside.ts"), "result.ok").as_bool() == false);
+}
+
+TEST_CASE("an error or an endless loop switches off one script, and a saved file brings it back with its state") {
+    Project p;
+    p.script("count.ts", "export default script({\n  state: { n: 0 },\n  update() {\n    this.state.n++\n    this.entity.transform.position = [this.state.n, 0, 0]\n  },\n})\n");
+    p.script("loop.ts", "export default script({\n  update() {\n    for (;;) {}\n  },\n})\n");
+    p.script("throws.ts", "import { fail } from \"./lib\"\nexport default script({\n  update() {\n    fail()\n  },\n})\n");
+    p.script("lib.ts", "export function fail(): void {\n  throw new Error(\"no\")\n}\n");
+    for (const char* name : {"count", "loop", "throws"})
+        p.create(std::string(R"({"path":"/)") + name + R"(","set":{"Script":{"file":"scripts/)" + name + R"(.ts"}}})");
+    p.step(10);
+    CHECK(p.x("/count") == 10);
+    const std::string status = write_json(p.status());
+    CHECK_MESSAGE(status.find("an endless loop?") != std::string::npos, status);
+    CHECK_MESSAGE(status.find("scripts/lib.ts:2:") != std::string::npos, status);
+
+    // A file that does not check leaves the running one be.
+    p.script("count.ts", "export default script({\n  update() {\n    this.entity.transform.position = 3\n  },\n})\n");
+    p.step(5);
+    CHECK(p.x("/count") == 15);
+    CHECK(write_json(p.status()).find("scripts/count.ts:3:") != std::string::npos);
+
+    p.script("count.ts", "export default script({\n  state: { n: 0, by: 100 },\n  update() {\n    this.state.n += this.state.by\n    this.entity.transform.position = [this.state.n, 0, 0]\n  },\n})\n");
+    p.step(1);
+    CHECK(p.x("/count") == 115);
+    p.script("lib.ts", "export function fail(): void {}\n");
+    p.step(1);
+    CHECK(write_json(p.status()).find("scripts/lib.ts:2:") == std::string::npos);
+}
+
+TEST_CASE("scripts reach the scene through commands and handles, and nothing else") {
+    Project p;
+    p.script("probe.ts", R"ts(export default script({
+  state: { done: false },
+  update() {
+    if (this.state.done) return
+    this.state.done = true
+    const made = aether.call("entity.create", { path: "/made", set: { PointLight: { lumens: 500 } } })
+    const light = find(made.created[0]!).get("PointLight")!
+    light.lumens += 100
+    console.log("same id", find(made.created[0]!).id === made.created[0])
+    let refused = ""
+    try { aether.call("scene.save" as "scene.query", {}) } catch (e) { refused = String(e) }
+    let range = ""
+    try { light.lumens = -1 } catch (e) { range = String(e) }
+    const g = globalThis as Record<string, unknown>
+    this.entity.transform.position = [light.lumens, refused.includes("may not") ? 1 : 0, range ? 1 : 0]
+    console.log(typeof g.process, typeof g.require, typeof g.std, typeof g.os, typeof g.fetch)
+  },
+})
+)ts");
+    p.create(R"({"path":"/probe","set":{"Script":{"file":"scripts/probe.ts"}}})");
+    p.step(2);
+    CHECK_MESSAGE(p.x("/probe") == 600, write_json(p.status()));
+    const Json found = p.call("scene.query", R"({"ids":["/probe"],"fields":["Transform.position"],"world":"running"})");
+    CHECK(write_json(found).find("[600.0,1.0,1.0]") != std::string::npos);
+    CHECK(write_json(p.call("log.query", "{}")).find("undefined undefined undefined undefined undefined") != std::string::npos);
+    CHECK(write_json(p.call("log.query", "{}")).find("same id true") != std::string::npos);
+    CHECK_FALSE(ok(p.call("scene.query", R"({"ids":["/made"],"count_only":true,"world":"authored"})")));
+}
+
+TEST_CASE("docs/scripting/aether.d.ts is what the schemas say") {
+    Project p;
+    const Json types = p.call("script.types");
+    REQUIRE_OK(types);
+    const auto path = std::filesystem::path(AETHER_DOCS) / "scripting/aether.d.ts";
+    if (std::getenv("AETHER_UPDATE_TYPES")) write(path, str(types, "result.text"));
+    CHECK_MESSAGE(contents(path) == str(types, "result.text"), "run this test with AETHER_UPDATE_TYPES=1 and commit the file");
+}
+
+// An entity with a script of its own, whose body is given.
+void scripted(const Project& p, const std::string& name, const std::string& body, const std::string& params = "{}", const std::string& more = "") {
+    p.script(name + ".ts", "export default script({\n" + body + "\n})\n");
+    p.create(R"({"path":"/)" + name + R"(","set":{"Transform":{},"Script":{"file":"scripts/)" + name + R"(.ts","params":)" + params + "}" + more + "}}");
+}
+std::string logged(const Project& p) { return write_json(p.call("log.query", R"({"limit":200,"category":"script"})")); }
+int times(const std::string& text, std::string_view what) {
+    int n = 0;
+    for (std::size_t at = 0; (at = text.find(what, at)) != std::string::npos; ++at) ++n;
+    return n;
+}
+// Counts its ticks into x.
+const char* const kCounter = "  state: { n: 0 },\n  update() { this.state.n++; this.entity.transform.position = [this.state.n, 0, 0] },";
+
+TEST_CASE("a script cannot get at the native functions through a stack trace") {
+    Project p;
+    scripted(p, "a", R"ts(  update() {
+    const got: any = {}
+    ;(Error as any).prepareStackTrace = (_: any, sites: any[]) => { for (const s of sites) { const f = s.getFunction(); if (f) got[f.name] = f } return "" }
+    try { this.entity.transform.position = "x" as any } catch (e) { (e as any).stack }
+    got.write(1, 200, 0, 1)
+  },)ts");
+    scripted(p, "good", kCounter);
+    p.step(5);
+    CHECK(p.x("/good") == 5);
+    CHECK_MESSAGE(write_json(p.status()).find("read-only") != std::string::npos, write_json(p.status()));
+}
+
+TEST_CASE("one script cannot change what another sees") {
+    for (const char* change : {"(globalThis as any).find = () => null", "Array.prototype.indexOf = () => 77", "(find(\"/b\") as any).__n = 1", "Object.getPrototypeOf(find(\"/b\")).has = () => 1"}) {
+        Project p;
+        scripted(p, "b", "  start() { console.log(\"b sees\", [1, 2].indexOf(2), find(\"/b\").path, find(\"/b\").has(\"Transform\")) },");
+        scripted(p, "a", std::string("  start() { ") + change + " },");
+        p.step(1);
+        scripted(p, "c", "  start() { console.log(\"c sees\", [1, 2].indexOf(2), find(\"/b\").path, find(\"/b\").has(\"Transform\")) },");
+        p.step(1);
+        CHECK_MESSAGE(logged(p).find("b sees 1 /b true") != std::string::npos, change);
+        CHECK_MESSAGE(logged(p).find("c sees 1 /b true") != std::string::npos, change);
+    }
+}
+
+TEST_CASE("the same start gives the same run: chance and time come from the simulation") {
+    std::string said[2];
+    for (std::string& out : said) {
+        Project p;
+        scripted(p, "a", "  update() { console.log(\"is\", Math.random(), Date.now(), new Date().getTime(), typeof (globalThis as any).performance) },");
+        p.step(3);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const Json records = at(p.call("log.query", R"({"category":"script"})"), "result.records");
+        for (const Json& one : *records.as_array()) out += str(one, "message") + "\n";
+    }
+    CHECK(said[0] == said[1]);
+    CHECK(said[0].find("undefined") != std::string::npos);
+}
+
+TEST_CASE("work beyond the limits switches a script off, soon, and the others go on") {
+    const std::pair<std::string, const char*> cases[]{
+        {"loop", "for (;;) {}"},
+        {"join", "new Array(3e8).join(\"\")"},
+        {"indexOf on a length", "Array.prototype.indexOf.call({ length: 2 ** 53 - 1 } as any, 1)"},
+        {"indexOf in a loop", "const a = new Array(200000).fill(0); for (;;) a.indexOf(1)"},
+        {"commands", "for (;;) aether.call(\"scene.query\", { count_only: true })"},
+        {"JSON.parse", "const s = \"[\" + \"1,\".repeat(2e6) + \"1]\"; for (;;) JSON.parse(s)"},
+        {"a large number as text", "for (;;) (3n ** 400000n).toString()"},
+        {"a promise that queues itself", "const f = (): any => Promise.resolve().then(f); f()"},
+    };
+    for (const auto& [what, body] : cases) {
+        Project p;
+        scripted(p, "bad", std::string("  update() { ") + body + " },");
+        scripted(p, "good", kCounter);
+        const auto from = std::chrono::steady_clock::now();
+        p.step(3);
+        CHECK_MESSAGE(std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() < 5.0 * kSlow, what);
+        CHECK_MESSAGE(p.x("/good") == 3, what);
+        const Json status = p.status();
+        CHECK_MESSAGE(at(status, "result.scripts.0.running").as_bool() == false, what << " " << write_json(status));
+    }
+}
+
+TEST_CASE("a script that fills its memory fills its own") {
+    Project p;
+    scripted(p, "greedy", "  state: { keep: [] as unknown[] },\n  update() { try { for (;;) this.state.keep.push(new Uint8Array(65536)) } catch {} },");
+    scripted(p, "victim", "  state: { n: 0 },\n  update() { this.state.n++; const a: unknown[] = []; for (let i = 0; i < 20000; i++) a.push({ i }); this.entity.transform.position = [this.state.n, 0, 0] },");
+    p.step(20);
+    CHECK_MESSAGE(p.x("/victim") == 20, write_json(p.status()));
+}
+
+TEST_CASE("a full tick keeps what came and went for those who had no turn") {
+    Project p;
+    // Four that take a tick's whole work, for a while.
+    for (int i = 0; i < 4; ++i)
+        scripted(p, "busy" + std::to_string(i), "  state: { t: 0 },\n  update() { if (++this.state.t <= 30) for (let i = 0; i < 400000; i++) {} },");
+    scripted(p, "zone", "  state: { near: 0 },\n  on_enter() { console.log(\"near\", ++this.state.near) },\n  on_leave() { console.log(\"near\", --this.state.near) },", "{}",
+             R"(,"Collider":{"sensor":true,"size":[3,3,3]})");
+    p.create(R"({"path":"/crate","set":{"Transform":{"position":[0,9,0]},"Collider":{},"RigidBody":{"gravity_scale":0}}})");
+    p.step(1);
+    // In and out again within three ticks.
+    REQUIRE_OK(p.call("sim.place", R"({"entity":"/crate","position":[0,0,0]})"));
+    p.step(1);
+    REQUIRE_OK(p.call("sim.place", R"({"entity":"/crate","position":[0,9,0]})"));
+    p.step(8);
+    const std::string said = logged(p);
+    CHECK_MESSAGE(said.find("did more than") != std::string::npos, "the tick was never full");
+    REQUIRE_MESSAGE(times(said, "\"near ") == 2, said);
+    CHECK(said.find("\"near 1\"") < said.find("\"near 0\""));
+}
+
+TEST_CASE("promises go on within the call, and one that fails is an error of its script") {
+    Project p;
+    scripted(p, "a", "  state: { waited: false },\n  async start() { await Promise.resolve(); this.state.waited = true },\n  update() { if (this.state.waited) this.entity.transform.position = [1, 0, 0] },");
+    scripted(p, "b", "  async update() { throw new Error(\"lost\") },");
+    p.step(3);
+    CHECK(p.x("/a") == 1);
+    CHECK_MESSAGE(times(logged(p), "lost") == 1, logged(p));
+}
+
+TEST_CASE("state is each entity's own, and takes new fields when the file is saved") {
+    Project p;
+    p.script("s.ts", "export default script({\n  state: { seen: new Set<string>(), pos: { x: 1 } },\n  update() { this.state.seen.add(this.entity.path); this.entity.transform.position = [this.state.seen.size, 0, 0] },\n})\n");
+    for (const char* name : {"/one", "/two"}) p.create(std::string(R"({"path":")") + name + R"(","set":{"Transform":{},"Script":{"file":"scripts/s.ts"}}})");
+    p.step(2);
+    CHECK(p.x("/one") == 1);
+    CHECK(p.x("/two") == 1);
+    p.script("s.ts", "export default script({\n  state: { seen: new Set<string>(), pos: { x: 0, y: 7 } },\n  update() { this.entity.transform.position = [this.state.pos.x * 100 + this.state.pos.y, 0, 0] },\n})\n");
+    p.step(1);
+    CHECK_MESSAGE(p.x("/one") == 107, write_json(p.status()));
+}
+
+TEST_CASE("an import saved while the compiler works is not missed") {
+    Project p;
+    p.script("lib.ts", "export const by = 1\n");
+    scripted(p, "c", "  update() { this.entity.transform.position = [1, 0, 0] },");
+    p.step(1);
+    REQUIRE_OK(p.call("sim.play"));
+    p.script("c.ts", "import { by } from \"./lib\"\nexport default script({ update() { this.entity.transform.position = [by, 0, 0] } })\n");
+    const auto spin = [&](int milliseconds) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+        while (std::chrono::steady_clock::now() < until) {
+            p.engine.advance(std::chrono::steady_clock::now());
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+    spin(1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    p.script("lib.ts", "export const by = 5\n");
+    // Until it has arrived, however long the compiler takes on a busy computer; the guard is only for never.
+    const auto guard = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    while (p.x("/c") != 5 && std::chrono::steady_clock::now() < guard) spin(50);
+    CHECK_MESSAGE(p.x("/c") == 5, write_json(p.status()));
+}
+
+TEST_CASE("logs are bounded, what is wrong is told once, and the first compile does not hold a running game") {
+    Project p;
+    scripted(p, "a", "  update() { for (let i = 0; i < 500; i++) console.log(\"x\".repeat(100000)) },");
+    scripted(p, "c", "  start() { console.log(\"has\", this.entity.has(\"constructor\" as any)) },");
+    p.step(30);
+    const std::string said = logged(p);
+    CHECK(said.size() < 2'000'000);
+    CHECK(said.find("has true") == std::string::npos);
+
+    Project r;
+    scripted(r, "b", "  params: { speed: 1 },\n  update() {},", R"({"speed":"fast"})");
+    r.step(30);
+    CHECK_MESSAGE(times(logged(r), "params.speed") == 1, logged(r));
+
+    Project q;
+    scripted(q, "late", "  update() { this.entity.transform.position = [1, 0, 0] },");
+    REQUIRE_OK(q.call("sim.play"));
+    const auto from = std::chrono::steady_clock::now();
+    q.engine.advance(from);
+    q.engine.advance(from + std::chrono::milliseconds(20));
+    CHECK(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count() < 150 * kSlow);
+}
+
+TEST_CASE("a script plays a clip on the running scene only") {
+    Project p;
+    scripted(p, "knight", "  start() { this.entity.animator.play(\"models/knight.glb#animation/Attack\", { blend: 0.1, loop: false }) },", "{}", R"(,"Animator":{})");
+    p.step(2);
+    const auto clip = [&](const char* world) {
+        const Json found = p.call("scene.query", std::string(R"({"ids":["/knight"],"fields":["Animator.clip"],"world":")") + world + "\"}");
+        return write_json(found);
+    };
+    CHECK_MESSAGE(clip("running").find("animation/Attack") != std::string::npos, write_json(p.status()));
+    CHECK(clip("authored").find("animation/Attack") == std::string::npos);
+}
+
+TEST_CASE("a check that does not end is stopped and said so") {
+    Project p;
+    const Json types = p.call("script.types");
+    p.script("t.ts", "type D = 0|1|2|3|4|5|6|7|8|9\ntype A = `${D}${D}${D}${D}a`\ntype B = `${D}${D}${D}${D}${\"a\"|\"b\"}`\nlet x: A[] = []\nlet y: B[] = x\n"
+                     "const f = <T extends A>(v: T): B => v\nexport default script({ update() { y = x; void f } })\n");
+    // Thirty unions of 10,000 names each: more than the memory allowed below.
+    std::string many = "type D = 0|1|2|3|4|5|6|7|8|9\n";
+    for (int i = 0; i < 30; ++i) many += std::format("let v{}: `${{D}}${{D}}${{D}}${{D}}x{}`[] = []\nv{} = v{}\n", i, i, i, i);
+    p.script("m.ts", many + "export default script({})\n");
+    using Case = std::tuple<script::CheckLimits, const char*, const char*>;
+    for (const auto& [limits, file, expected] : {Case{{.seconds = 0.01}, "scripts/t.ts", "took more than"}, Case{{.seconds = 300, .memory = std::size_t{128} << 20}, "scripts/m.ts", "needed more than"}}) {
+        script::Toolchain tools(limits);
+        std::promise<script::Compiled> answer;
+        tools.compile(p.dir.path, file, str(types, "result.text"), [&](script::Compiled c) { answer.set_value(std::move(c)); });
+        const script::Compiled compiled = answer.get_future().get();
+        REQUIRE_MESSAGE(!compiled.errors.empty(), file);
+        CHECK_MESSAGE(compiled.errors[0].message.find(expected) != std::string::npos, compiled.errors[0].message);
+    }
+}
+
+TEST_CASE("searching, splitting and dropping through long texts and lengths is stopped as a loop is") {
+    const std::pair<const char*, const char*> cases[]{
+        {"indexOf", "\"a\".repeat(2e5).indexOf(\"a\".repeat(1e5) + \"b\")"},
+        {"lastIndexOf", "\"a\".repeat(2e5).lastIndexOf(\"b\" + \"a\".repeat(1e5))"},
+        {"includes", "\"a\".repeat(2e5).includes(\"a\".repeat(1e5) + \"b\")"},
+        {"split", "\"a\".repeat(4e5).split(\"a\".repeat(2e5) + \"b\")"},
+        {"replaceAll", "\"a\".repeat(4e5).replaceAll(\"a\".repeat(2e5) + \"b\", \"\")"},
+        {"String.raw", "String.raw({ raw: { length: 2 ** 52 } } as any)"},
+        {"drop", "(new Array(4e9).values() as any).drop(4e9).next()"},
+    };
+    for (const auto& [what, body] : cases) {
+        Project p;
+        scripted(p, "bad", std::string("  state: { n: 0 },\n  update() { if (++this.state.n > 1) ") + body + " },");
+        scripted(p, "good", kCounter);
+        p.step(1);  // both compiled and running
+        const auto from = std::chrono::steady_clock::now();
+        p.step(1);
+        // Stopped by its work or by the clock. The bound is wide: it only tells stopped from running on.
+        CHECK_MESSAGE(std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() < 5.0 * kSlow, what);
+        CHECK_MESSAGE(p.x("/good") == 2, what);
+        const Json status = p.status();
+        CHECK_MESSAGE(write_json(status).find("in one call") != std::string::npos, what << " " << write_json(status));
+    }
+}
+
+TEST_CASE("work is counted: the same loop is stopped on every computer, and a shorter one never") {
+    Project p;
+    // 5,000 steps a call, a step being 100 polls, of which a turn of this loop is one or two. Far below the clock's limit.
+    // With QuickJS as it is fetched, which looks every 10,000 polls, the longer one is not stopped.
+    scripted(p, "under", "  update() { for (let i = 0; i < 200000; i++) {} this.entity.transform.position = [1, 0, 0] },");
+    scripted(p, "over", "  update() { for (let i = 0; i < 600000; i++) {} this.entity.transform.position = [1, 0, 0] },");
+    p.step(1);
+    const std::string status = write_json(p.status());
+    CHECK_MESSAGE(p.x("/under") == 1, status);
+    CHECK_MESSAGE(p.x("/over") == 0, status);
+    CHECK_MESSAGE(status.find("steps of work") != std::string::npos, status);
+}
+
+TEST_CASE("a loop of slow built-ins is stopped by the first that returns too late") {
+    Project p;
+    // Each takes some milliseconds and counts as next to no work: a hundred of them would be seconds.
+    scripted(p, "bad", "  state: { n: 0 },\n  update() { if (++this.state.n > 1) { const s = \"[1\" + \" \".repeat(6e6) + \"]\"; for (;;) try { JSON.parse(s) } catch {} } },");
+    p.step(1);
+    const auto from = std::chrono::steady_clock::now();
+    p.step(1);
+    CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() < 5.0 * kSlow);
+    CHECK_MESSAGE(write_json(p.status()).find("in one call") != std::string::npos, write_json(p.status()));
+}
+
+TEST_CASE("a script that has filled its memory comes back when a mended file is saved") {
+    Project p;
+    scripted(p, "a", "  state: { keep: [] as object[] },\n  update() { for (let i = 0; i < 500; i++) this.state.keep.push({ i, t: \"x\" + i }) },");
+    p.step(400);
+    const std::string full = write_json(p.status());
+    CHECK_MESSAGE(full.find("16 MB") != std::string::npos, full);
+    for (int save = 0; save < 2; ++save) {
+        p.script("a.ts", "export default script({\n  state: { keep: [] as object[] },\n  update() { this.state.keep.length = 0; this.entity.transform.position = [7 + " + std::to_string(save) +
+                             ", 0, 0] },\n})\n");
+        p.step(2);
+        CHECK_MESSAGE(p.x("/a") == 7 + save, write_json(p.status()));
+    }
+}
+
+TEST_CASE("start() runs at the first tick, with the clock running as after a reset") {
+    Project p;
+    scripted(p, "a", "  start() { console.log(\"starts at\", Date.now()) },");
+    const auto play = [&](int runs) {
+        REQUIRE_OK(p.call("sim.play"));
+        const auto guard = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+        while (times(logged(p), "starts at") < runs && std::chrono::steady_clock::now() < guard) {
+            p.engine.advance(std::chrono::steady_clock::now());
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+        REQUIRE_OK(p.call("sim.reset"));
+    };
+    play(1);
+    play(2);
+    p.step(1);
+    const std::string said = logged(p);
+    CHECK_MESSAGE(times(said, "starts at 16\"") == 3, said);
+}
+
+TEST_CASE("a script's own error class can name itself, and the built-ins stay locked") {
+    Project p;
+    scripted(p, "a", R"ts(  update() {
+    class Broken extends Error { constructor(m: string) { super(m); this.name = "Broken" } }
+    try { throw new Broken("the lamp") } catch (e) { console.log("caught", String(e)) }
+    const thing = { x: 1 }
+    ;(thing as any).toString = () => "a thing"
+    console.log("says", String(thing))
+    for (const built of [Error.prototype, Array.prototype, Object.prototype] as any[])
+      try { built.name = "mine"; console.log("changed") } catch { console.log("locked") }
+    try { (Array.prototype as any).push = null; console.log("changed") } catch { console.log("locked") }
+  },)ts");
+    p.step(1);
+    const std::string said = logged(p);
+    CHECK_MESSAGE(said.find("caught Broken: the lamp") != std::string::npos, said << write_json(p.status()));
+    CHECK(said.find("says a thing") != std::string::npos);
+    CHECK_MESSAGE(times(said, "\"locked\"") == 4, said);
+    CHECK(said.find("\"changed\"") == std::string::npos);
+}
+
+TEST_CASE("each entity has typed arrays of its own, and a field that changes its kind starts anew") {
+    Project p;
+    p.script("s.ts", "export default script({\n  state: { grid: new Float32Array(4), seen: new Set<number>(), by: {} as Record<string, number> },\n  update() { this.state.grid[0]!++; this.state.seen.add(1); this.entity.transform.position = [this.state.grid[0]!, 0, 0] },\n})\n");
+    for (const char* name : {"/one", "/two"}) p.create(std::string(R"({"path":")") + name + R"(","set":{"Transform":{},"Script":{"file":"scripts/s.ts"}}})");
+    p.step(3);
+    CHECK(p.x("/one") == 3);
+    CHECK(p.x("/two") == 3);
+    p.script("s.ts", "export default script({\n  state: { grid: new Float32Array(4), seen: new Map<number, number>(), by: new Map<string, number>() },\n  update() { this.state.by.set(\"a\", 2); this.state.seen.set(1, 5); this.entity.transform.position = [this.state.seen.get(1)! + this.state.by.get(\"a\")!, 0, 0] },\n})\n");
+    p.step(1);
+    CHECK_MESSAGE(p.x("/one") == 7, write_json(p.status()));
+}
+
+TEST_CASE("a script that takes over a zone is not told that what it never saw has left") {
+    Project p;
+    const auto body = [](const std::string& who) {
+        return "  state: { near: 0 },\n  on_enter() { console.log(\"" + who + "\", ++this.state.near) },\n  on_leave() { console.log(\"" + who + "\", --this.state.near) },";
+    };
+    p.create(R"({"path":"/crate","set":{"Transform":{"position":[0,0,0]},"Collider":{},"RigidBody":{"gravity_scale":0}}})");
+    p.script("other.ts", "export default script({\n" + body("other") + "\n})\n");
+    scripted(p, "zone", body("zone"), "{}", R"(,"Collider":{"sensor":true,"size":[3,3,3]})");
+    p.step(3);
+    REQUIRE_OK(p.call("entity.set", R"({"entity":"/zone","set":{"Script":{"file":"scripts/other.ts"}}})"));
+    p.step(3);
+    REQUIRE_OK(p.call("sim.place", R"({"entity":"/crate","position":[0,9,0]})"));
+    p.step(3);
+    const std::string said = logged(p);
+    CHECK_MESSAGE(said.find("zone 1") != std::string::npos, said);
+    CHECK_MESSAGE(said.find("other -1") == std::string::npos, said);
+}
+
+TEST_CASE("a script's Date is in UTC on every computer") {
+    ::setenv("TZ", "Asia/Kolkata", 1);
+    ::tzset();
+    Project p;
+    scripted(p, "a", "  update() { const d = new Date(0); this.entity.transform.position = [100 + d.getHours() + d.getTimezoneOffset() + new Date(2000, 0, 1).getTime() - Date.UTC(2000, 0, 1), 0, 0] },");
+    p.step(1);
+    CHECK_MESSAGE(p.x("/a") == 100, write_json(p.status()));
+    ::unsetenv("TZ");
+    ::tzset();
+}
+
+}  // namespace

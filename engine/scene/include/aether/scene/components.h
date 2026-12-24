@@ -9,6 +9,7 @@
 #include <string>
 #include <variant>
 
+#include "aether/core/json_value.h"
 #include "aether/core/math.h"
 
 namespace aether::scene {
@@ -193,17 +194,25 @@ struct Socket {
     friend bool operator==(const Socket&, const Socket&) = default;
 };
 
+// Game logic: a TypeScript file of the project, run while the simulation runs, and the values of the parameters it
+// declares, for this entity.
+struct Script {
+    std::string file{};
+    Json params = Json::make_object();  // what differs from the script's defaults
+    friend bool operator==(const Script&, const Script&) = default;
+};
+
 using ComponentValue = std::variant<Name, Transform, Camera, MeshRenderer, Material, DirectionalLight,
                                     PointLight, SpotLight, RectLight, SkyLight, HeightFog,
-                                    Collider, RigidBody, CharacterController, Animator, Socket>;
+                                    Collider, RigidBody, CharacterController, Animator, Socket, Script>;
 
 enum class ComponentType : std::uint8_t {
     name, transform, camera, mesh_renderer, material, directional_light, point_light, spot_light,
-    rect_light, sky_light, height_fog, collider, rigid_body, character_controller, animator, socket,
+    rect_light, sky_light, height_fog, collider, rigid_body, character_controller, animator, socket, script,
 };
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<ComponentValue>;
-static_assert(static_cast<std::size_t>(ComponentType::socket) + 1 == kComponentTypeCount);
+static_assert(static_cast<std::size_t>(ComponentType::script) + 1 == kComponentTypeCount);
 
 inline ComponentType type_of(const ComponentValue& value) { return static_cast<ComponentType>(value.index()); }
 

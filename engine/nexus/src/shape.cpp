@@ -210,6 +210,7 @@ Json components_schema() {
             };
             switch (f.type) {
                 case scene::FieldType::boolean: out.set("type", "boolean"); break;
+                case scene::FieldType::json: out.set("type", "object"); break;
                 case scene::FieldType::number:
                     if (f.unit == "rad") doc += "; a number or {\"deg\":n}";
                     else out.set("type", "number");

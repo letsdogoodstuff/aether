@@ -39,6 +39,26 @@ public:
             }
     }
 
+    // What touches an entity now, and what came and went again within the last step.
+    std::vector<EntityId> touching(EntityId entity) const {
+        std::vector<EntityId> out;
+        if (world_)
+            for (const physics::Contact& c : world_->contacts(entity)) out.push_back(c.a == entity ? c.b : c.a);
+        std::ranges::sort(out);
+        return out;
+    }
+    std::vector<EntityId> passed(EntityId entity) const {
+        std::vector<EntityId> began, out;
+        if (!world_) return out;
+        for (const physics::ContactEvent& e : world_->events()) {
+            if (e.a != entity && e.b != entity) continue;
+            const EntityId other = e.a == entity ? e.b : e.a;
+            if (e.begin) began.push_back(other);
+            else if (std::ranges::find(began, other) != began.end()) out.push_back(other);
+        }
+        return out;
+    }
+
     // Of the running world, which there must be, brought up to date. That moves nothing the next step would move.
     physics::World& asked() {
         physics::World& w = world();
@@ -309,6 +329,10 @@ void add_physics(Engine::Impl& engine) {
     engine.physics = system.get();
     engine.systems.push_back(std::move(system));
 }
+
+std::vector<EntityId> passed(Engine::Impl& engine, EntityId entity) { return engine.physics->passed(entity); }
+
+std::vector<EntityId> touching(Engine::Impl& engine, EntityId entity) { return engine.physics->touching(entity); }
 
 void register_physics_commands(Registry& registry) {
     using namespace shape;

@@ -37,6 +37,7 @@ add_subdirectory(engine/core)
 add_subdirectory(engine/platform)
 add_subdirectory(engine/scene)
 add_subdirectory(engine/physics)
+add_subdirectory(engine/script)
 add_subdirectory(engine/assets)
 add_subdirectory(engine/animation)
 if(APPLE)  # rhi has only a Metal backend

@@ -1,0 +1,284 @@
+#include "aether/script/toolchain.h"
+
+#include <quickjs.h>
+
+#include <pthread.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <format>
+#include <map>
+#include <mutex>
+
+#include "aether/core/json.h"
+#include "aether/platform/files.h"
+
+namespace aether::script {
+namespace {
+
+namespace fs = std::filesystem;
+constexpr std::size_t kMaxSource = std::size_t{1} << 20;
+// A sanitizer's frames are many times as large, and the compiler recurses deeply.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define AETHER_DEEP_FRAMES
+#endif
+#endif
+#ifdef AETHER_DEEP_FRAMES
+constexpr std::size_t kStackScale = 12;
+#else
+constexpr std::size_t kStackScale = 1;
+#endif
+
+struct Job {
+    fs::path project;
+    std::string entry, types;
+    std::function<void(Compiled)> done;
+};
+
+Compiled broken(const std::string& entry, std::string why) { return {.entry = entry, .errors = {{.file = entry, .message = std::move(why)}}}; }
+
+std::string text_of(JSContext* c, JSValueConst v) {
+    std::size_t length = 0;
+    const char* text = JS_ToCStringLen(c, &length, v);
+    if (!text) return {};
+    std::string out(text, length);
+    JS_FreeCString(c, text);
+    return out;
+}
+
+// The compiler in its own runtime. Lives on the worker thread only.
+class Compiler {
+public:
+    explicit Compiler(CheckLimits limits) : limits_(limits) {}
+    ~Compiler() { close(); }
+
+    Compiled run(const Job& job) {
+        if (!context_ && !start()) return broken(job.entry, "the TypeScript compiler did not start: " + why_);
+        project_ = job.project;
+        JSContext* c = context_;
+        JSValue global = JS_GetGlobalObject(c);
+        JSValue function = JS_GetPropertyStr(c, global, "compile");
+        JSValue args[]{JS_NewStringLen(c, job.entry.data(), job.entry.size()), JS_NewStringLen(c, job.types.data(), job.types.size())};
+        deadline_ = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(limits_.seconds));
+        timed_out_ = false;
+        JSValue result = JS_Call(c, function, JS_UNDEFINED, 2, args);
+        deadline_ = std::chrono::steady_clock::time_point::max();
+        bool spent = false;
+        Compiled out{.entry = job.entry};
+        if (JS_IsException(result)) {
+            const std::string why = exception();
+            // With no memory left for an error object, what is thrown is null.
+            spent = timed_out_ || why.starts_with("null") || why.find("out of memory") != std::string::npos;
+            out = broken(job.entry, timed_out_ ? std::format("checking took more than {} s and was stopped (types that multiply?)", limits_.seconds)
+                                    : spent ? std::format("checking needed more than {} MB and was stopped (types that multiply?)", limits_.memory >> 20)
+                                            : "the TypeScript compiler failed: " + why);
+        } else {
+            JSValue text = JS_JSONStringify(c, result, JS_UNDEFINED, JS_UNDEFINED);
+            const auto json = parse_json(text_of(c, text));
+            JS_FreeValue(c, text);
+            if (!json) out = broken(job.entry, "the TypeScript compiler gave no answer");
+            else read(*json, out);
+        }
+        JS_FreeValue(c, result);
+        JS_FreeValue(c, args[0]);
+        JS_FreeValue(c, args[1]);
+        JS_FreeValue(c, function);
+        JS_FreeValue(c, global);
+        if (spent) close();  // what it was in the middle of cannot be trusted
+        return out;
+    }
+
+private:
+    void close() {
+        if (context_) JS_FreeContext(context_);
+        if (runtime_) JS_FreeRuntime(runtime_);
+        context_ = nullptr;
+        runtime_ = nullptr;
+    }
+
+    static int interrupt(JSContext*, void* opaque) {
+        Compiler& self = *static_cast<Compiler*>(opaque);
+        if (std::chrono::steady_clock::now() < self.deadline_) return 0;
+        self.timed_out_ = true;
+        return 1;
+    }
+
+    static void read(const Json& json, Compiled& out) {
+        const auto text = [](const Json& o, std::string_view key) {
+            const Json* v = o.find(key);
+            return v && v->as_string() ? *v->as_string() : std::string();
+        };
+        const auto number = [](const Json& o, std::string_view key) {
+            const Json* v = o.find(key);
+            return v ? static_cast<int>(v->as_number().value_or(0)) : 0;
+        };
+        if (const Json* errors = json.find("errors"); errors && errors->as_array())
+            for (const Json& e : *errors->as_array())
+                out.errors.push_back({.file = text(e, "file"), .line = number(e, "line"), .column = number(e, "column"), .code = number(e, "code"),
+                                      .message = text(e, "message"), .expected = text(e, "expected"), .found = text(e, "found")});
+        if (const Json* files = json.find("files"); files && files->as_array())
+            for (const Json& f : *files->as_array()) out.files.push_back({text(f, "path"), text(f, "code")});
+        if (const Json* params = json.find("params")) out.params = *params;
+    }
+
+    std::string exception() {
+        JSValue thrown = JS_GetException(context_);
+        std::string out = text_of(context_, thrown);
+        JSValue stack = JS_GetPropertyStr(context_, thrown, "stack");
+        if (JS_IsString(stack)) out += "\n" + text_of(context_, stack).substr(0, 600);
+        JS_FreeValue(context_, stack);
+        JS_FreeValue(context_, thrown);
+        return out;
+    }
+
+    // "/project/..." within the project, "/lib/lib.*.d.ts" of TypeScript.
+    static JSValue host_read(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        Compiler& self = *static_cast<Compiler*>(JS_GetContextOpaque(c));
+        const std::string name = text_of(c, argv[0]);
+        std::optional<fs::path> path;
+        if (name.starts_with("/project/")) {
+            const std::string_view within = std::string_view(name).substr(9);
+            if (within.ends_with(".ts") || within.ends_with(".js"))
+                if (auto resolved = platform::resolve_within(self.project_, within)) path = *resolved;
+        } else if (name.starts_with("/lib/lib.") && name.ends_with(".d.ts") && name.find('/', 5) == std::string::npos) {
+            path = fs::path(AETHER_TYPESCRIPT_DIR) / name.substr(5);
+        }
+        std::error_code error;
+        if (!path || !fs::is_regular_file(*path, error)) return JS_UNDEFINED;
+        const auto text = platform::read_file(*path, name.starts_with("/lib/") ? std::size_t{8} << 20 : kMaxSource);
+        return text ? JS_NewStringLen(c, text->data(), text->size()) : JS_UNDEFINED;
+    }
+
+    static char* normalize(JSContext* c, const char* base, const char* name, void*) {
+        const std::string_view wanted(name), from(base);
+        if (wanted == "typescript" || !wanted.starts_with("./")) return js_strdup(c, name);
+        const std::size_t slash = from.rfind('/');
+        return js_strdup(c, (std::string(from.substr(0, slash + 1)) + std::string(wanted.substr(2))).c_str());
+    }
+    static JSModuleDef* load(JSContext* c, const char* name, void*) {
+        const std::string_view module(name);
+        std::string code;
+        if (module == "typescript") {
+            code = "export default globalThis.ts;";
+        } else if (module.starts_with("blank-space/")) {
+            auto text = platform::read_file(fs::path(AETHER_BLANK_SPACE_DIR) / module.substr(12), kMaxSource);
+            if (!text) {
+                JS_ThrowPlainError(c, "cannot read %s", name);
+                return nullptr;
+            }
+            code = std::move(*text);
+        }
+        JSValue made = JS_Eval(c, code.c_str(), code.size(), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(made)) return nullptr;
+        auto* out = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(made));
+        JS_FreeValue(c, made);
+        return out;
+    }
+
+    bool evaluate(const fs::path& file, const char* name, int flags) {
+        const auto code = platform::read_file(file, std::size_t{32} << 20);
+        if (!code) {
+            why_ = "cannot read " + file.string();
+            return false;
+        }
+        JSValue result = JS_Eval(context_, code->c_str(), code->size(), name, flags);
+        bool good = !JS_IsException(result);
+        for (JSContext* ran = nullptr; good && JS_ExecutePendingJob(runtime_, &ran) > 0;) {}
+        if (good && JS_PromiseState(context_, result) == JS_PROMISE_REJECTED) {
+            JS_Throw(context_, JS_PromiseResult(context_, result));
+            good = false;
+        }
+        if (!good) why_ = exception();
+        JS_FreeValue(context_, result);
+        return good;
+    }
+
+    bool start() {
+        runtime_ = JS_NewRuntime();
+        JS_SetMaxStackSize(runtime_, (std::size_t{12} << 20) * kStackScale);
+        JS_SetMemoryLimit(runtime_, limits_.memory);
+        JS_SetInterruptHandler(runtime_, &interrupt, this);
+        JS_SetModuleLoaderFunc(runtime_, &normalize, &load, nullptr);
+        context_ = JS_NewContext(runtime_);
+        JS_SetContextOpaque(context_, this);
+        JSValue global = JS_GetGlobalObject(context_);
+        JSValue host = JS_NewObject(context_);
+        JS_SetPropertyStr(context_, host, "read", JS_NewCFunction(context_, &host_read, "read", 1));
+        JS_SetPropertyStr(context_, global, "host", host);
+        JS_FreeValue(context_, global);
+        const bool good = evaluate(fs::path(AETHER_TYPESCRIPT_DIR) / "typescript.js", "typescript.js", JS_EVAL_TYPE_GLOBAL) &&
+                          evaluate(AETHER_TOOLCHAIN_JS, "toolchain.js", JS_EVAL_TYPE_MODULE);
+        if (!good) close();
+        return good;
+    }
+
+    JSRuntime* runtime_ = nullptr;  // owned
+    JSContext* context_ = nullptr;
+    fs::path project_;
+    std::string why_;
+    CheckLimits limits_;
+    std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::time_point::max();
+    bool timed_out_ = false;
+};
+
+}  // namespace
+
+struct Toolchain::Impl {
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::deque<Job> jobs;
+    bool stopping = false, started = false;
+    pthread_t thread{};
+    CheckLimits limits;
+
+    static void* work(void* opaque) {
+        Impl& s = *static_cast<Impl*>(opaque);
+        Compiler compiler(s.limits);
+        for (;;) {
+            Job job;
+            {
+                std::unique_lock guard(s.mutex);
+                s.ready.wait(guard, [&] { return s.stopping || !s.jobs.empty(); });
+                if (s.stopping) return nullptr;
+                job = std::move(s.jobs.front());
+                s.jobs.pop_front();
+            }
+            job.done(compiler.run(job));
+        }
+    }
+};
+
+Toolchain::Toolchain(CheckLimits limits) : impl_(std::make_unique<Impl>()) { impl_->limits = limits; }
+
+Toolchain::~Toolchain() {
+    {
+        const std::lock_guard guard(impl_->mutex);
+        impl_->stopping = true;
+    }
+    impl_->ready.notify_all();
+    if (impl_->started) pthread_join(impl_->thread, nullptr);
+}
+
+void Toolchain::compile(fs::path project, std::string entry, std::string types, std::function<void(Compiled)> done) {
+    {
+        const std::lock_guard guard(impl_->mutex);
+        if (!impl_->started) {
+            // The compiler recurses deeply; a thread's usual stack is too small for it.
+            pthread_attr_t attributes;
+            pthread_attr_init(&attributes);
+            pthread_attr_setstacksize(&attributes, (std::size_t{16} << 20) * kStackScale);
+            impl_->started = pthread_create(&impl_->thread, &attributes, &Impl::work, impl_.get()) == 0;
+            pthread_attr_destroy(&attributes);
+        }
+        if (impl_->started) {
+            impl_->jobs.push_back({std::move(project), std::move(entry), std::move(types), std::move(done)});
+            impl_->ready.notify_all();
+            return;
+        }
+    }
+    done(broken(entry, "no thread for the TypeScript compiler"));
+}
+
+}  // namespace aether::script

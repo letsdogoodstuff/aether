@@ -179,6 +179,7 @@ struct Call {
     bool dry_run = false;
     const std::atomic<bool>* cancel_flag = nullptr;
     Clock::time_point deadline{};
+    bool script = false;  // from a script: acts on the running world, and is not journalled
 
     // Fails once the request is cancelled or out of time.
     Result<void> checkpoint() const;
@@ -231,6 +232,8 @@ struct Engine::Impl {
     Simulation sim;
     std::vector<std::unique_ptr<SimSystem>> systems;
     class PhysicsSystem* physics = nullptr;  // the one in `systems`, for the commands that ask it
+    class ScriptSystem* scripts = nullptr;   // likewise
+    bool ticking = false;                    // systems are running
 
     std::unique_ptr<RecoveryStore> recovery;
     std::string recovery_problem;  // why there is no store, or what was wrong at start
@@ -340,6 +343,11 @@ void register_physics_commands(Registry& registry);
 // Put these among the systems of a new engine, in the order in which they run: physics finds what animation has moved.
 void add_animation(Engine::Impl& engine);
 void add_physics(Engine::Impl& engine);
+void register_script_commands(Registry& registry);
+void add_scripts(Engine::Impl& engine);  // before physics, which then moves what scripts told it
+// What is within 2 cm of an entity's collider, or in its sensor, as of the last step; ascending.
+std::vector<EntityId> touching(Engine::Impl& engine, EntityId entity);
+std::vector<EntityId> passed(Engine::Impl& engine, EntityId entity);
 void register_asset_commands(Registry& registry);
 void register_render_commands(Registry& registry);
 

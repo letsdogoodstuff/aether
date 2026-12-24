@@ -207,6 +207,29 @@ Result<std::uint64_t> Engine::Impl::commit(std::vector<Delta> deltas, const std:
 Result<Reply> mutate(Call& call, const std::string& label, const std::string& kind,
                      const std::function<Result<void>(Editor&, Reply&)>& body, bool forward) {
     Engine::Impl& engine = call.engine;
+    if (call.script) {
+        // On the running world, and simulation drives what it writes: no journal, no undo.
+        Editor editor(*engine.sim.world);
+        Reply reply;
+        Result<void> done = body(editor, reply);
+        if (done && engine.sim.world->size() > engine.options.max_entities)
+            done = fail(ErrorCode::limit_exceeded, std::format("a scene holds at most {} entities", engine.options.max_entities));
+        if (!done) {
+            editor.revert();
+            return fail(std::move(done.error()));
+        }
+        for (const Delta& d : editor.deltas()) {
+            reply.affected.push_back(d.id);
+            if (!d.after) continue;
+            engine.request_referenced(*d.after);
+            for (const ComponentValue& value : d.after->components) {
+                const ComponentType type = scene::type_of(value);
+                const ComponentValue* was = d.before ? component_in(*d.before, type) : nullptr;
+                if (!was || !(*was == value)) engine.sim.driven.emplace(d.id, type);
+            }
+        }
+        return reply;
+    }
     World& target = call.txn ? call.txn->overlay : engine.scratch;
     Editor editor(target);
     Reply reply;
@@ -357,6 +380,7 @@ private:
 void Engine::Impl::run_tick() {
     ++sim.tick;
     Context context(sim, 1.0 / options.tick_hz);
+    ticking = true;
     for (const auto& system : systems) {
         try {
             system->tick(context);
@@ -365,6 +389,7 @@ void Engine::Impl::run_tick() {
             sim.state = Simulation::State::paused;
         }
     }
+    ticking = false;
 }
 
 SessionName Engine::Impl::writer_name(const std::string& session) {
@@ -827,6 +852,7 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
 }
 
 Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>(std::move(options))) {
+    add_scripts(*impl_);
     add_animation(*impl_);
     add_physics(*impl_);
 }
@@ -871,6 +897,8 @@ void Engine::disconnect(std::uint64_t connection) {
     impl_->connections.erase(connection);
 }
 
+bool scripts_ready(Engine::Impl& engine);
+
 void Engine::advance(Clock::time_point now) {
     Impl& w = *impl_;
     w.recovery_tick(now);
@@ -878,7 +906,10 @@ void Engine::advance(Clock::time_point now) {
     w.assets_tick(now);
     for (auto& step : std::exchange(w.waiting, {}))
         if (!step(now)) w.waiting.push_back(std::move(step));
-    if (w.sim.state == Simulation::State::playing) {
+    // The clock begins with the scripts, or how long the compiler takes would decide what they find.
+    if (w.sim.state == Simulation::State::playing && !scripts_ready(w)) {
+        w.sim.next_tick = now + std::chrono::milliseconds(5);
+    } else if (w.sim.state == Simulation::State::playing) {
         const auto step = std::chrono::duration_cast<Clock::duration>(
             std::chrono::duration<double>(1.0 / w.options.tick_hz));
         // At most five ticks to catch up; beyond that simulation time slips.

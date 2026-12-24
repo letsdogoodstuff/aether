@@ -1,0 +1,173 @@
+Aether: check the interrupt handler often enough to hold a script to its limits, also inside join() and while an
+element of a sparse or array-like object is read, which run for as long as the length says without it. Big integers are
+held to 16 Kbit: printing a larger one takes a fifth of a second that nothing interrupts. Text searches,
+String.raw and the iterator's drop look at it too. A script's Date is in UTC on every computer. A step of a text search counts by how
+much it compares, and each built-in that returns past the time is the last.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -521,7 +521,7 @@ typedef uint64_t js_dlimb_t;
+ /* Must match the size of short_big_int in JSValueUnion */
+ #define JS_LIMB_BITS 32
+ #define JS_SHORT_BIG_INT_BITS JS_LIMB_BITS
+-#define JS_BIGINT_MAX_SIZE ((1024 * 1024) / JS_LIMB_BITS) /* in limbs */
++#define JS_BIGINT_MAX_SIZE ((16 * 1024) / JS_LIMB_BITS) /* in limbs: a number larger takes too long to print */
+ #define JS_SHORT_BIG_INT_MIN INT32_MIN
+ #define JS_SHORT_BIG_INT_MAX INT32_MAX
+ 
+@@ -555,7 +555,7 @@ enum {
+ 
+ /* must be large enough to have a negligible runtime cost and small
+    enough to call the interrupt callback often. */
+-#define JS_INTERRUPT_COUNTER_INIT 10000
++#define JS_INTERRUPT_COUNTER_INIT 100
+ 
+ struct JSContext {
+     JSGCObjectHeader header; /* must come first */
+@@ -8675,7 +8675,19 @@ static inline __exception int js_poll_interrupts(JSCon
+         return __js_poll_interrupts(ctx);
+     } else {
+         return 0;
++    }
++}
++
++/* Aether: as many polls at once, for one step that takes as long as that many loop turns. */
++static inline __exception int js_poll_work(JSContext *ctx, int turns)
++{
++    while (turns >= ctx->interrupt_counter) {
++        turns -= ctx->interrupt_counter;
++        if (__js_poll_interrupts(ctx))
++            return -1;
+     }
++    ctx->interrupt_counter -= turns;
++    return 0;
+ }
+ 
+ /* return -1 (exception) or true/false */
+@@ -10098,6 +10110,10 @@ static int JS_TryGetPropertyInt64(JSContext *ctx, JSVa
+         if (js_get_fast_array_element(ctx, p, idx, pval))
+             return true;
+     }
++    if (js_poll_interrupts(ctx)) {
++        *pval = JS_UNDEFINED;
++        return -1;
++    }
+     val = JS_EXCEPTION;
+     present = -1;
+     prop = JS_NewAtomInt64(ctx, idx);
+@@ -17984,6 +18000,14 @@ static JSValue js_call_c_function(JSContext *ctx, JSVa
+         break;
+     default:
+         abort();
++    }
++
++    /* Aether: a loop of slow built-ins is stopped at the first one that returns too late, not only at the next poll. The
++       handler is given no context, which says that no work is to be counted. */
++    if (rt->interrupt_handler && rt->interrupt_handler(NULL, rt->interrupt_opaque)) {
++        JS_FreeValue(ctx, ret_val);
++        JS_ThrowInterrupted(ctx);
++        ret_val = JS_EXCEPTION;
+     }
+ 
+     rt->current_stack_frame = sf->prev_frame;
+@@ -44160,6 +44184,8 @@ static JSValue js_array_join(JSContext *ctx, JSValueCo
+                 string_buffer_concat(b, p, 0, p->len);
+             }
+         }
++        if (js_poll_interrupts(ctx))
++            goto fail;
+         el = JS_GetPropertyUint32(ctx, obj, i);
+         if (JS_IsException(el))
+             goto fail;
+@@ -46239,6 +46265,8 @@ static JSValue js_iterator_helper_next(JSContext *ctx,
+                 goto close;
+             while (it->count > 0) {
+                 it->count--;
++                if (js_poll_interrupts(ctx))
++                    goto step_fail;
+                 item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+                 if (JS_IsException(item))
+                     goto step_fail;
+@@ -47115,10 +47143,13 @@ static JSValue js_string_raw(JSContext *ctx, JSValueCo
+         goto exception;
+ 
+     for (i = 0; i < n; i++) {
++        if (js_poll_interrupts(ctx))
++            goto exception;
+         val = JS_ToStringFree(ctx, JS_GetPropertyInt64(ctx, raw, i));
+         if (JS_IsException(val))
+             goto exception;
+-        string_buffer_concat_value_free(b, val);
++        if (string_buffer_concat_value_free(b, val))
++            goto exception;
+         if (i < n - 1 && i + 1 < argc) {
+             if (string_buffer_concat_value(b, argv[i + 1]))
+                 goto exception;
+@@ -47348,7 +47379,8 @@ static int string_indexof_char(JSString *p, int c, int
+     return -1;
+ }
+ 
+-static int string_indexof(JSString *p1, JSString *p2, int from)
++/* -2: interrupted, with the exception pending */
++static int string_indexof(JSContext *ctx, JSString *p1, JSString *p2, int from)
+ {
+     /* assuming 0 <= from <= p1->len */
+     int c, i, j, len1 = p1->len, len2 = p2->len;
+@@ -47358,6 +47390,8 @@ static int string_indexof(JSString *p1, JSString *p2, 
+         j = string_indexof_char(p1, c, i);
+         if (j < 0 || j + len2 > len1)
+             break;
++        if (js_poll_work(ctx, 1 + (len2 >> 6)))
++            return -2;
+         if (!string_cmp(p1, p2, j + 1, 1, len2 - 1))
+             return j;
+     }
+@@ -47498,6 +47532,8 @@ static JSValue js_string_indexOf(JSContext *ctx, JSVal
+     ret = -1;
+     if (len >= v_len && inc * (stop - start) >= 0) {
+         for (i = start;; i += inc) {
++            if (v_len > 16 && js_poll_work(ctx, 1 + (v_len >> 6)))
++                goto fail;
+             if (!string_cmp(p, p1, i, 0, v_len)) {
+                 ret = i;
+                 break;
+@@ -47564,6 +47600,8 @@ static JSValue js_string_includes(JSContext *ctx, JSVa
+     }
+     if (start >= 0 && start <= stop) {
+         for (i = start;; i++) {
++            if (v_len > 16 && js_poll_work(ctx, 1 + (v_len >> 6)))
++                goto fail;
+             if (!string_cmp(p, p1, i, 0, v_len)) {
+                 ret = 1;
+                 break;
+@@ -47833,7 +47871,9 @@ static JSValue js_string_replace(JSContext *ctx, JSVal
+             else
+                 pos = endOfLastMatch + 1;
+         } else {
+-            pos = string_indexof(sp, searchp, endOfLastMatch);
++            pos = string_indexof(ctx, sp, searchp, endOfLastMatch);
++            if (pos == -2)
++                goto exception;
+         }
+         if (pos < 0) {
+             if (is_first) {
+@@ -47944,7 +47984,9 @@ static JSValue js_string_split(JSContext *ctx, JSValue
+     }
+     q = p;
+     for (q = p; (q += !r) <= s - r - !r; q = p = e + r) {
+-        e = string_indexof(sp, rp, q);
++        e = string_indexof(ctx, sp, rp, q);
++        if (e == -2)
++            goto exception;
+         if (e < 0)
+             break;
+         T = js_sub_string(ctx, sp, p, e);
+@@ -49198,6 +49240,8 @@ static int getTimezoneOffset(int64_t time) {
+ /* OS dependent. d = argv[0] is in ms from 1970. Return the difference
+    between UTC time and local time 'd' in minutes */
+ static int getTimezoneOffset(int64_t time) {
++    /* Aether: UTC, or the same run would differ with the computer's time zone. */
++    return 0;
+ #if defined(_WIN32)
+     DWORD r;
+     TIME_ZONE_INFORMATION t;

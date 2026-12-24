@@ -9,7 +9,8 @@ function(aether_fetch name repo commit sha256)
     DOWNLOAD_DIR ${PROJECT_SOURCE_DIR}/.cache/downloads
     DOWNLOAD_NAME ${name}-${commit}.tar.gz
     DOWNLOAD_EXTRACT_TIMESTAMP OFF
-    SOURCE_SUBDIR aether-does-not-add-this)
+    SOURCE_SUBDIR aether-does-not-add-this
+    ${ARGN})
   FetchContent_MakeAvailable(${name})
   set(${name}_SOURCE_DIR "${${name}_SOURCE_DIR}" PARENT_SCOPE)
 endfunction()
