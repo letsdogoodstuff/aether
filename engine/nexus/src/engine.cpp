@@ -433,6 +433,7 @@ void Engine::Impl::scene_replaced(const std::string& by, const std::string& scen
         if (session != by) replaced[session] = {by, scene};
     }
     replaced.erase(by);
+    compile_scripts_ahead(*this);
 }
 
 void Engine::Impl::replace_world(World world) {
@@ -879,6 +880,7 @@ Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>(std::move(o
     add_animation(*impl_);
     add_physics(*impl_);
     add_audio(*impl_);
+    compile_scripts_ahead(*impl_);  // a recovered scene was put there before there was anyone to compile
 }
 Engine::~Engine() = default;
 

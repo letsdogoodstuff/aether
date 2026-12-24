@@ -721,6 +721,75 @@ TEST_CASE("game.restart goes back to the first tick, from a script when the tick
     CHECK(run(29) == first);
 }
 
+TEST_CASE("an answer of the compiler is kept for as long as every file it asked for reads the same") {
+    Project p;
+    p.script("lib.ts", "export const by = 1\n");
+    p.script("a.ts", "import { by } from \"./lib\"\nexport default script({ update() { console.log(by) } })\n");
+    const std::string types = str(p.call("script.types"), "result.text");
+    script::Toolchain toolchain;
+    double seconds = 0;
+    const auto compile = [&] {
+        std::promise<script::Compiled> answer;
+        const auto from = std::chrono::steady_clock::now();
+        toolchain.compile(p.dir.path, "scripts/a.ts", types, [&](script::Compiled c) { answer.set_value(std::move(c)); });
+        script::Compiled out = answer.get_future().get();
+        seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+        return out;
+    };
+    const auto code = [](const script::Compiled& c) {
+        std::string all;
+        for (const auto& file : c.files) all += file.code;
+        return all;
+    };
+    const script::Compiled first = compile();
+    const double cold = seconds;
+    REQUIRE(first.errors.empty());
+    const script::Compiled second = compile();
+    CHECK(code(second) == code(first));
+    CHECK_MESSAGE(seconds < cold / 10, seconds << " s after " << cold << " s");
+    // What is imported counts, by what it says and not by its time.
+    const auto lib = p.dir.path / "scripts/lib.ts";
+    const auto time = std::filesystem::last_write_time(lib);
+    std::ofstream(lib) << "export const by = 2\n";
+    std::filesystem::last_write_time(lib, time);
+    CHECK(code(compile()).find("by = 2") != std::string::npos);
+    // An error is an answer like another; a file that was not there is asked for again.
+    p.script("a.ts", "import { by } from \"./other\"\nexport default script({ update() { console.log(by) } })\n");
+    CHECK_FALSE(compile().errors.empty());
+    p.script("other.ts", "export const by = 3\n");
+    CHECK(compile().errors.empty());
+}
+
+TEST_CASE("after sim.reset a run is the same, a changed file is compiled anew, and an error is logged again") {
+    Project p;
+    scripted(p, "a", "  update() { this.entity.transform.position = [Math.random(), 0, 0] },");
+    scripted(p, "wrong", "  update() { this.entity.transform.position = 3 },");
+    p.step(60);
+    const std::string first = write_json(at(p.call("sim.hash"), "result"));
+    REQUIRE_OK(p.call("sim.reset"));
+    p.step(60);
+    CHECK(write_json(at(p.call("sim.hash"), "result")) == first);
+    CHECK(times(logged(p), "scripts/wrong.ts:2:") == 2);
+    p.script("a.ts", "export default script({\n  update() { this.entity.transform.position = [7, 0, 0] },\n})\n");
+    REQUIRE_OK(p.call("sim.reset"));
+    p.step(1);
+    CHECK(p.x("/a") == 7);
+}
+
+TEST_CASE("opening a scene compiles its scripts beside everything else, and the project can be closed at any time") {
+    Project p;
+    scripted(p, "a", kCounter);
+    REQUIRE_OK(p.call("scene.save", R"({"path":"main.scene"})"));
+    for (const int wait_ms : {0, 30, 300}) {
+        Engine engine{{.project = p.dir.path}};
+        Caller call{engine};
+        const auto from = std::chrono::steady_clock::now();
+        REQUIRE_OK(call("scene.load", R"({"path":"main.scene"})"));
+        CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() < 0.3 * kSlow);
+        std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+    }  // closed before, while and after the compiler has started
+}
+
 }  // namespace
 
 TEST_CASE("a script plays sounds at its entity, and the same presses give the same sounds") {

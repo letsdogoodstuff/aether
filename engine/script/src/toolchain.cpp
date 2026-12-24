@@ -4,12 +4,14 @@
 
 #include <pthread.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <format>
 #include <map>
 #include <mutex>
+#include <optional>
 
 #include "aether/core/json.h"
 #include "aether/platform/files.h"
@@ -30,6 +32,19 @@ constexpr std::size_t kStackScale = 12;
 #else
 constexpr std::size_t kStackScale = 1;
 #endif
+
+// What the compiler asked for of the project, and what it got. Nothing: there was no such file.
+using Reads = std::map<std::string, std::optional<std::string>>;
+
+std::optional<std::string> project_text(const fs::path& project, std::string_view within) {
+    if (!within.ends_with(".ts") && !within.ends_with(".js")) return std::nullopt;
+    const auto path = platform::resolve_within(project, within);
+    std::error_code error;
+    if (!path || !fs::is_regular_file(*path, error)) return std::nullopt;
+    auto text = platform::read_file(*path, kMaxSource);
+    if (!text) return std::nullopt;
+    return std::move(*text);
+}
 
 struct Job {
     fs::path project;
@@ -55,6 +70,12 @@ public:
     ~Compiler() { close(); }
 
     Compiled run(const Job& job) {
+        const auto key = std::pair(job.project, job.entry);
+        if (const auto found = kept_.find(key); found != kept_.end() && found->second.types == job.types &&
+                                                std::ranges::all_of(found->second.reads, [&](const auto& read) { return project_text(job.project, read.first) == read.second; }))
+            return found->second.answer;
+        kept_.erase(key);
+        reads_.clear();
         if (!context_ && !start()) return broken(job.entry, "the TypeScript compiler did not start: " + why_);
         project_ = job.project;
         JSContext* c = context_;
@@ -79,7 +100,13 @@ public:
             const auto json = parse_json(text_of(c, text));
             JS_FreeValue(c, text);
             if (!json) out = broken(job.entry, "the TypeScript compiler gave no answer");
-            else read(*json, out);
+            else {
+                read(*json, out);
+                // An answer about an import that was not found is not kept: the compiler may carry that one over
+                // without asking for the file again, and then the list of what to watch is not whole.
+                const bool lost = std::ranges::any_of(out.errors, [](const Diagnostic& d) { return d.code == 2307 || d.code == 2792; });
+                if (!lost) kept_[key] = {job.types, std::move(reads_), out};
+            }
         }
         JS_FreeValue(c, result);
         JS_FreeValue(c, args[0]);
@@ -140,17 +167,16 @@ private:
     static JSValue host_read(JSContext* c, JSValueConst, int, JSValueConst* argv) {
         Compiler& self = *static_cast<Compiler*>(JS_GetContextOpaque(c));
         const std::string name = text_of(c, argv[0]);
-        std::optional<fs::path> path;
         if (name.starts_with("/project/")) {
-            const std::string_view within = std::string_view(name).substr(9);
-            if (within.ends_with(".ts") || within.ends_with(".js"))
-                if (auto resolved = platform::resolve_within(self.project_, within)) path = *resolved;
-        } else if (name.starts_with("/lib/lib.") && name.ends_with(".d.ts") && name.find('/', 5) == std::string::npos) {
-            path = fs::path(AETHER_TYPESCRIPT_DIR) / name.substr(5);
+            const std::string within = name.substr(9);
+            const auto& text = self.reads_[within] = project_text(self.project_, within);
+            return text ? JS_NewStringLen(c, text->data(), text->size()) : JS_UNDEFINED;
         }
+        if (!name.starts_with("/lib/lib.") || !name.ends_with(".d.ts") || name.find('/', 5) != std::string::npos) return JS_UNDEFINED;
+        const fs::path path = fs::path(AETHER_TYPESCRIPT_DIR) / name.substr(5);
         std::error_code error;
-        if (!path || !fs::is_regular_file(*path, error)) return JS_UNDEFINED;
-        const auto text = platform::read_file(*path, name.starts_with("/lib/") ? std::size_t{8} << 20 : kMaxSource);
+        if (!fs::is_regular_file(path, error)) return JS_UNDEFINED;
+        const auto text = platform::read_file(path, std::size_t{8} << 20);
         return text ? JS_NewStringLen(c, text->data(), text->size()) : JS_UNDEFINED;
     }
 
@@ -220,6 +246,13 @@ private:
     JSRuntime* runtime_ = nullptr;  // owned
     JSContext* context_ = nullptr;
     fs::path project_;
+    Reads reads_;  // of the job at hand
+    struct Kept {
+        std::string types;
+        Reads reads;
+        Compiled answer;
+    };
+    std::map<std::pair<fs::path, std::string>, Kept> kept_;  // by project and entry
     std::string why_;
     CheckLimits limits_;
     std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::time_point::max();

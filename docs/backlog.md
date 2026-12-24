@@ -354,3 +354,6 @@ Open question to measure early: radiance mode over a wide view with dense grass 
 some do not get past (six: 1 of 12 ended `no_path`; ten: 12 of 20), and in the vault run with 20, 8 ended `stuck`. Idea for a cure:
 treat a passage too narrow for two as a one-way lane that one direction holds at a time, with the others queueing clear of its
 mouth, instead of settling it pair by pair.
+
+**Scripts compiled on disk** (with the export step, 2026-12-24). The engine keeps compiled scripts only while it runs. A
+finished game ships its scripts compiled and has no TypeScript compiler.

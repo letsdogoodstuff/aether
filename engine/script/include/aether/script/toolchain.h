@@ -48,7 +48,8 @@ public:
     Toolchain& operator=(const Toolchain&) = delete;
 
     // Checks `entry`, a path within `project`, against the declarations `types` (the text of aether.d.ts). `done` is
-    // called once, on the toolchain's thread.
+    // called once, on the toolchain's thread. An answer is kept, and given again without the compiler for as long as
+    // `types` and every file that was asked for read the same.
     void compile(std::filesystem::path project, std::string entry, std::string types, std::function<void(Compiled)> done);
 
     struct Impl;

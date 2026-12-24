@@ -348,6 +348,17 @@ public:
 
     script::Toolchain& toolchain() { return toolchain_; }
 
+    // The scripts of a scene that has been opened are compiled beside everything else; the first tick finds what is
+    // done and waits for the rest.
+    void compile_ahead(const World& world) {
+        std::set<std::string> paths;
+        for (const EntityId id : world.query(std::array{scene::ComponentType::script}))
+            if (const auto* component = world.get<scene::Script>(id); !component->file.empty()) paths.insert(component->file);
+        if (paths.empty()) return;
+        const std::string declarations = types(engine_);
+        for (const std::string& path : paths) toolchain_.compile(engine_.options.project, path, declarations, [](Compiled) {});
+    }
+
     // For a saved game: the runtime's part and what this system keeps beside it. Null before the first tick with a script.
     Result<Json> save() {
         if (!runtime_) return Json();
@@ -906,6 +917,8 @@ Result<Reply> script_check(Call& call) {
 }
 
 }  // namespace
+
+void compile_scripts_ahead(Engine::Impl& engine) { if (engine.scripts) engine.scripts->compile_ahead(engine.authored); }
 
 void script_events(Engine::Impl& engine, SimContext& context, std::span<const animation::Player::Fired> fired) { engine.scripts->events(context, fired); }
 
