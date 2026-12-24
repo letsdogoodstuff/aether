@@ -164,6 +164,7 @@ Result<Reply> query(Call& call) {
 
     auto parsed = Query::parse(args, engine.options.max_page);
     if (!parsed) return fail(std::move(parsed.error()));
+    parsed->mesh_bounds = [&engine](std::string_view reference) { return mesh_bounds(engine, reference); };
     const Query& q = *parsed;
 
     std::vector<EntityId> candidates;
@@ -288,7 +289,8 @@ void register_query_commands(Registry& registry) {
                                   {"where", array(where, "Field comparisons", 0, 16)},
                                   {"fields", array(string(""),
                                                    "Return these: Component, Component.field, path, parent, children, "
-                                                   "world_position. Default: component names only", 0, 64)},
+                                                   "world_position, bounds (the world box in metres around its meshes and "
+                                                   "those below it: min, max, size). Default: component names only", 0, 64)},
                                   {"limit", integer("Page size, default 50", 1, 200)},
                                   {"after", string("next_after of the previous page")},
                                   {"count_only", boolean("Only the total")},

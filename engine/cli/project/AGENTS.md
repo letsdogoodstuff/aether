@@ -53,15 +53,12 @@ aether call sim.reset
 ```
 
 ## Models
-The file must be in the project. The import runs in the background: ask until `status` is `ready`, then place it.
+The file must be in the project; placing it imports it. `collider` is `"box"` (fitted to it), `"mesh"` (its triangles,
+for what stands still) or left out (not solid). The answer and `scene.query` give its `bounds` in metres.
 ```sh
-aether call assets.import '{"path":"models/thing.glb"}'
-aether call assets.inspect '{"asset":"models/thing.glb"}'
-aether call assets.instantiate '{"asset":"models/thing.glb","name":"thing","position":[-2,0,0]}'
-aether call entity.patch '{"entity":"/thing","patch":{"Collider":{"size":[1,1,1],"offset":[0,0.5,0]}}}'
+aether call assets.instantiate '{"asset":"models/thing.glb","name":"thing","position":[-2,0,0],"collider":"box"}'
+aether call scene.query '{"ids":["/thing"],"fields":["bounds"]}'
 ```
-That box is a guess at its size: fit it to the model, or give each child that has a `MeshRenderer` a
-`{"Collider":{"shape":"mesh"}}` (for what stands still).
 
 ## Light
 A `DirectionalLight` (`/sun`, about 100000 lux) also makes the sky; nothing else is needed outdoors. For a dark place set

@@ -890,6 +890,13 @@ Json Engine::handle(std::uint64_t connection, const Json& request, const std::at
 
 void Engine::submit(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled,
                     std::function<void(Json)> respond) {
+    // A model that is placed before it is imported: the command runs when the import is over.
+    if (impl_->await_import(connection, request, cancelled, [this, connection, request, cancelled, respond](bool gone) {
+            if (!gone) return respond(impl_->handle(connection, request, cancelled));
+            respond(Json(Json::Object{{"id", request.find("id") ? *request.find("id") : Json()}, {"ok", false},
+                                      {"error", to_json(Errors{{.code = ErrorCode::cancelled, .message = "the connection closed"}})}}));
+        }))
+        return;
     impl_->later = nullptr;
     Json response = impl_->handle(connection, request, cancelled);
     const auto later = std::exchange(impl_->later, nullptr);

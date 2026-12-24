@@ -145,6 +145,26 @@ TEST_CASE("the new project plays: 120 ticks without a script error, and a key mo
     CHECK(num(after, "result.entities.0.components.Transform.position.2") < num(before, "result.entities.0.components.Transform.position.2") - 2);  // forward, away from the camera
 }
 
+TEST_CASE("placing a model imports it, fits a collider and tells its bounds") {
+    TempDir dir;
+    const fs::path game = dir.path / "game";
+    REQUIRE(aether_new(game) == 0);
+    write_glb(game / "models/thing.glb");
+    const Running run(game, dir.path / "s");
+    const Json placed = run.call("assets.instantiate", R"({"asset":"models/thing.glb","name":"thing","position":[5,0,0],"scale":[2,2,2],"collider":"box"})");
+    REQUIRE_MESSAGE(at(placed, "ok") == Json(true), write_json(placed));
+    CHECK(num(placed, "result.bounds.size.0") == doctest::Approx(2));
+    CHECK(num(placed, "result.bounds.min.0") == doctest::Approx(5));
+    CHECK(num(placed, "revision") > 0);
+    const Json asked = run.call("scene.query", R"({"ids":["/thing"],"fields":["Collider.size","bounds"]})");
+    CHECK(num(asked, "result.entities.0.components.Collider.size.0") == doctest::Approx(1));  // the scale is the entity's
+    CHECK(num(asked, "result.entities.0.bounds.max.0") == doctest::Approx(7));
+    CHECK(at(run.call("assets.instantiate", R"({"asset":"models/thing.glb","name":"wall","collider":"mesh"})"), "ok") == Json(true));
+    CHECK(num(run.call("scene.query", R"({"path_prefix":"/wall","with":["Collider","MeshRenderer"],"count_only":true})"), "result.total") == 1);
+    const Json missing = run.call("assets.instantiate", R"({"asset":"models/none.glb"})");
+    CHECK(str(missing, "error.message").contains("there is no file models/none.glb"));
+}
+
 TEST_CASE("AGENTS.md names only what there is") {
     TempDir dir;
     REQUIRE(aether_new(dir.path / "game") == 0);

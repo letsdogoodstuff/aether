@@ -11,7 +11,9 @@
 #include "aether/assets/scene.h"
 #include "aether/platform/files.h"
 #include "internal.h"
+#include "query.h"
 #if defined(AETHER_RENDER)
+#include "aether/render/mesh.h"
 #include "builtin_names.h"
 #endif
 
@@ -32,6 +34,7 @@ using assets::AssetInfo;
 constexpr std::chrono::milliseconds kPollEvery{500};
 constexpr std::chrono::milliseconds kBusyWake{20};
 constexpr std::size_t kListed = 100;
+constexpr double kImportWait = 30;  // seconds, the longest assets.instantiate waits
 
 std::string text(const Json& args, std::string_view key) {
     const Json* v = args.find(key);
@@ -370,7 +373,22 @@ Result<Reply> asset_duplicates(Call& call) {
 
 Result<Reply> asset_instantiate(Call& call) {
     auto found = requested_asset(call);
-    if (!found) return fail(std::move(found.error()));
+    if (!found) {
+        // A file that is there was not imported: say why, instead of "no such asset".
+        std::string given = text(call.args, "asset");
+        if (given.starts_with("asset:")) given.erase(0, 6);
+        if (!given.starts_with("a_") && !given.contains('#')) {
+            auto path = project_path(call.engine, given);
+            std::error_code ec;
+            if (path && std::filesystem::is_regular_file(call.engine.options.project / *path, ec)) {
+                if (auto allowed = may_import(call.session, *path); !allowed) return fail(std::move(allowed.error()));
+                if (call.dry_run) return fail(ErrorCode::not_found, "the file is not imported yet, and a dry run imports nothing", "asset");
+            } else if (path && assets::is_importable(*path)) {
+                return fail(ErrorCode::not_found, "there is no file " + *path + " in the project", "asset");
+            }
+        }
+        return fail(std::move(found.error()));
+    }
     auto& [db, info] = *found;
     if (info.type != assets::AssetType::model) {
         return fail({.code = ErrorCode::invalid_value, .message = "only a model can be placed; this is a " + std::string(to_string(info.type)),
@@ -379,11 +397,16 @@ Result<Reply> asset_instantiate(Call& call) {
     const auto model = db->model(info.handle);
     if (!model) {
         if (info.status == assets::AssetStatus::pending) {
-            return fail(Error{.code = ErrorCode::conflict, .message = "the import has not finished", .path = "asset",
-                              .hint = "Ask again when assets.inspect says ready", .retryable = true});
+            return fail(Error{.code = ErrorCode::conflict, .message = "the import of " + info.ref + " has not finished in the time waited", .path = "asset",
+                              .hint = "It goes on: call assets.instantiate again; assets.inspect shows how far it is", .retryable = true});
         }
         std::string why = info.errors.empty() ? "it has no content" : info.errors.front().message;
         return fail(ErrorCode::not_found, "the model was never imported: " + why, "asset");
+    }
+    const std::string collider = text(call.args, "collider");
+    if (collider == "mesh" && !model->skins.empty()) {
+        return fail({.code = ErrorCode::invalid_value, .message = "a mesh collider is for what stands still, and this model has a skeleton",
+                     .path = "collider", .hint = "Use \"box\", or a CharacterController for a figure that walks"});
     }
     return mutate(call, "instantiate " + info.ref, "commit", [&, &asset = info](Editor& editor, Reply& reply) -> Result<void> {
         World& world = editor.world();
@@ -413,11 +436,24 @@ Result<Reply> asset_instantiate(Call& call) {
         World built;
         const auto root = assets::instantiate(built, *model, asset.ref, name);
         if (!root) return std::unexpected(root.error());
+        std::optional<assets::Bounds> whole;  // in the model's own space
+        if (collider == "box") whole = bounds_in_world(built, *root, [&](std::string_view reference) { return mesh_bounds(call.engine, reference); });
         std::unordered_map<EntityId, EntityId> placed{{EntityId{}, parent}};
         EntityId top{};
         for (const EntityId id : subtree(built, *root)) {
             if (auto going = call.checkpoint(); !going) return going;
             auto record = built.record(id);
+            const auto has = [&](auto is) { return std::ranges::any_of(record->components, is); };
+            const bool collides = has([](const scene::ComponentValue& c) { return std::holds_alternative<scene::Collider>(c); });
+            if (collider == "mesh" && !collides && has([](const scene::ComponentValue& c) { return std::holds_alternative<scene::MeshRenderer>(c); })) {
+                record->components.emplace_back(scene::Collider{.shape = scene::ColliderShape::mesh});
+            }
+            if (whole && !collides && id == *root) {
+                const Vec3 a = whole->min, b = whole->max;
+                record->components.emplace_back(scene::Collider{
+                    .size = {std::max(b.x - a.x, 0.01f), std::max(b.y - a.y, 0.01f), std::max(b.z - a.z, 0.01f)},
+                    .offset = {(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2}});
+            }
             auto made = editor.create(std::move(record->components), placed.at(record->parent));
             if (!made) return std::unexpected(std::move(made.error()));
             placed.emplace(id, *made);
@@ -432,6 +468,8 @@ Result<Reply> asset_instantiate(Call& call) {
         }
         reply.result.set("entity", to_string(top)).set("created_total", placed.size() - 1);
         if (const auto path = world.path(top)) reply.result.set("path", *path);
+        if (const auto box = bounds_in_world(world, top, [&](std::string_view reference) { return mesh_bounds(call.engine, reference); }))
+            reply.result.set("bounds", box_json(*box));
         return {};
     });
 }
@@ -445,6 +483,64 @@ void Engine::Impl::assets_tick(Clock::time_point now) {
         assets->next_poll = now + kPollEvery;
         assets->db->poll_files();
     }
+}
+
+std::optional<assets::Bounds> mesh_bounds(const Engine::Impl& engine, std::string_view reference) {
+#if defined(AETHER_RENDER)
+    if (const auto builtin = render::builtin_mesh(reference)) {
+        const render::Bounds& b = builtin->bounds();
+        return assets::Bounds{b.min, b.max};
+    }
+#endif
+    const AssetDatabase* db = engine.asset_database();
+    if (!db) return std::nullopt;
+    const auto handle = db->find(reference);
+    const auto info = handle ? db->info(*handle) : std::nullopt;
+    const auto content = handle ? db->model(*handle) : nullptr;
+    const auto index = handle ? db->index_of(*handle) : std::nullopt;
+    if (!info || info->type != assets::AssetType::mesh || !content || !index || *index >= content->meshes.size()) return std::nullopt;
+    return content->meshes[*index].bounds;
+}
+
+bool Engine::Impl::await_import(std::uint64_t connection_id, const Json& request, const std::atomic<bool>* cancelled, std::function<void(bool)> run) {
+    if (std::this_thread::get_id() != owner) return false;
+    const Json *cmd = request.find("cmd"), *args = request.find("args");
+    if (!cmd || !cmd->as_string() || *cmd->as_string() != "assets.instantiate" || !args || !args->as_object()) return false;
+    std::string given = text(*args, "asset");
+    if (given.starts_with("asset:")) given.erase(0, 6);
+    if (given.empty() || given.starts_with("a_") || given.contains('#')) return false;
+    const auto opened = database(*this);
+    if (!opened) return false;  // the command says what is wrong
+    AssetDatabase* db = *opened;
+    const auto pending = [](const AssetDatabase& in, const std::string& name) {
+        const auto handle = in.find(name);
+        const auto info = handle ? in.info(*handle) : std::nullopt;
+        return info && info->status == assets::AssetStatus::pending;
+    };
+    if (!db->find(given)) {
+        const Json* dry = request.find("dry_run");
+        if (dry && dry->as_bool() && *dry->as_bool()) return false;
+        const auto path = project_path(*this, given);
+        std::error_code ec;
+        if (!path || !assets::is_importable(*path) || !std::filesystem::is_regular_file(options.project / *path, ec)) return false;
+        if (!may_import(connection(connection_id), *path) || !db->request_import(*path)) return false;
+        given = *path;
+    }
+    if (!pending(*db, given)) return false;
+    connection(connection_id);  // so that a disconnect during the wait is seen
+    double seconds = kImportWait;
+    if (const Json* limit = args->find("wait_limit_s"); limit && limit->as_number()) seconds = std::clamp(*limit->as_number(), 0.0, kImportWait);
+    std::chrono::milliseconds timeout = options.command_timeout;
+    if (const Json* v = request.find("timeout_ms"); v && v->as_number()) timeout = std::chrono::milliseconds(static_cast<std::int64_t>(std::clamp(*v->as_number(), 0.0, 3'600'000.0)));
+    // Some of the command's own time must be left for placing it.
+    const auto until = Clock::now() + std::min(std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds)), Clock::duration(timeout) * 3 / 4);
+    waiting.push_back([this, connection_id, given, until, cancelled, pending, run = std::move(run)](Clock::time_point now) {
+        const bool stop = cancelled && cancelled->load(std::memory_order_relaxed);
+        if (!stop && now < until && pending(*assets->db, given)) return false;
+        run(!connections.contains(connection_id));
+        return true;
+    });
+    return true;
 }
 
 const AssetDatabase* Engine::Impl::asset_database() const { return assets ? assets->db.get() : nullptr; }
@@ -646,15 +742,19 @@ void register_asset_commands(Registry& registry) {
                   .result = object({{"groups", array(rows, "First 100 groups")}, {"total", integer("")}, {"pending", integer("")}}),
                   .handler = &asset_duplicates});
     registry.add({.name = "assets.instantiate",
-                  .doc = "Place an imported model in the scene as one undoable change: an entity named after the file with one "
-                         "child per node, carrying MeshRenderer, Camera and light components.",
+                  .doc = "Place a model in the scene as one undoable change: an entity named after the file with one "
+                         "child per node, carrying MeshRenderer, Camera and light components. A file that is not imported yet is "
+                         "imported first, and the command waits for it. The result has its bounds in the world.",
                   .kind = CommandKind::mutation,
                   .args = object({{"asset", asset, true}, {"parent", string("Entity ID or /path; default: a root")},
                                   {"name", string("Name of the new entity; default: the file's", 255)},
                                   {"position", any("[x,y,z] in metres")}, {"rotation", any("[x,y,z,w], or {\"deg\":[x,y,z]}")},
-                                  {"scale", any("[x,y,z]")}}),
+                                  {"scale", any("[x,y,z]")},
+                                  {"collider", one_of({"none", "box", "mesh"},
+                                                      "box: one box fitted to the model. mesh: its triangles, for what stands still. Default none")},
+                                  {"wait_limit_s", number("How long at most to wait for an import. Default 30", 0, kImportWait)}}),
                   .result = object({{"entity", string("ID of the new root")}, {"path", string("")}, {"created_total", integer("")},
-                                    {"entry", integer("Journal entry, for txn.undo")}}),
+                                    {"entry", integer("Journal entry, for txn.undo")}, {"bounds", map("World box in metres: min, max, size")}}),
                   .permission = "scene.write", .undoable = true, .dry_run = true, .in_txn = true, .handler = &asset_instantiate});
 }
 

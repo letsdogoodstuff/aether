@@ -1,6 +1,7 @@
 #include "query.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "aether/scene/schema.h"
 
@@ -114,6 +115,44 @@ Vec3 vec(const Json& v) {
 
 }  // namespace
 
+std::optional<assets::Bounds> bounds_in_world(const scene::World& world, EntityId id,
+                                              const std::function<std::optional<assets::Bounds>(std::string_view)>& mesh_bounds) {
+    std::optional<assets::Bounds> out;
+    std::vector<EntityId> open{id};
+    while (!open.empty()) {
+        const EntityId at = open.back();
+        open.pop_back();
+        for (const EntityId child : world.children(at)) open.push_back(child);
+        const auto* renderer = world.get<scene::MeshRenderer>(at);
+        if (!renderer) continue;
+        const auto box = mesh_bounds(renderer->mesh);
+        if (!box) continue;
+        const Mat4 m = *world.world_transform(at);
+        const float centre[3]{(box->min.x + box->max.x) / 2, (box->min.y + box->max.y) / 2, (box->min.z + box->max.z) / 2};
+        const float half[3]{(box->max.x - box->min.x) / 2, (box->max.y - box->min.y) / 2, (box->max.z - box->min.z) / 2};
+        float low[3], high[3];
+        for (std::size_t row = 0; row < 3; ++row) {
+            float c = m.m[12 + row], h = 0;
+            for (std::size_t column = 0; column < 3; ++column) {
+                c += m.m[column * 4 + row] * centre[column];
+                h += std::fabs(m.m[column * 4 + row]) * half[column];
+            }
+            low[row] = c - h;
+            high[row] = c + h;
+        }
+        if (!out) out = assets::Bounds{{low[0], low[1], low[2]}, {high[0], high[1], high[2]}};
+        out->min = {std::min(out->min.x, low[0]), std::min(out->min.y, low[1]), std::min(out->min.z, low[2])};
+        out->max = {std::max(out->max.x, high[0]), std::max(out->max.y, high[1]), std::max(out->max.z, high[2])};
+    }
+    return out;
+}
+
+Json box_json(const assets::Bounds& b) {
+    const auto three = [](float x, float y, float z) { return Json(Json::Array{x, y, z}); };
+    return Json(Json::Object{{"min", three(b.min.x, b.min.y, b.min.z)}, {"max", three(b.max.x, b.max.y, b.max.z)},
+                             {"size", three(b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z)}});
+}
+
 Result<Query> Query::parse(const Json& args, std::size_t max_page) {
     Query q;
     Errors errors;
@@ -145,11 +184,11 @@ Result<Query> Query::parse(const Json& args, std::size_t max_page) {
     if (const Json* v = args.find("fields")) {
         for (std::size_t i = 0; i < v->as_array()->size(); ++i) {
             const std::string& field = *(*v->as_array())[i].as_string();
-            if (field != "path" && field != "parent" && field != "children" && field != "world_position") {
+            if (field != "path" && field != "parent" && field != "children" && field != "world_position" && field != "bounds") {
                 auto split = split_field(field, index_path("fields", i));
                 if (!split || split->second.size() > 1) {
                     add_error(errors, {.code = ErrorCode::invalid_value,
-                                       .message = "expected path, parent, children, world_position, Component or "
+                                       .message = "expected path, parent, children, world_position, bounds, Component or "
                                                   "Component.field",
                                        .path = index_path("fields", i), .got = summarize(Json(field))});
                     continue;
@@ -231,6 +270,11 @@ Json Query::row(const World& world, EntityId id) const {
     Json components = Json::make_object();
     for (const std::string& field : fields) {
         if (field == "path" || field == "parent") continue;
+        if (field == "bounds") {
+            if (mesh_bounds)
+                if (const auto box = bounds_in_world(world, id, mesh_bounds)) out.set("bounds", box_json(*box));
+            continue;
+        }
         if (field == "children") {
             Json children = Json::make_array();
             for (const EntityId child : world.children(id)) children.push(to_string(child));

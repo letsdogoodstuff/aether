@@ -6,6 +6,10 @@
 #include <string>
 #include <vector>
 
+#include <functional>
+#include <optional>
+
+#include "aether/assets/types.h"
 #include "aether/core/json_value.h"
 #include "aether/scene/world.h"
 
@@ -18,6 +22,11 @@ struct QueryCondition {
     std::string op;
     Json value;
 };
+
+// The world box around the meshes of an entity and of everything below it; none if there is no mesh.
+std::optional<assets::Bounds> bounds_in_world(const scene::World& world, EntityId id,
+                                              const std::function<std::optional<assets::Bounds>(std::string_view)>& mesh_bounds);
+Json box_json(const assets::Bounds& box);  // min, max, size
 
 struct Query {
     std::vector<scene::ComponentType> with;
@@ -32,6 +41,9 @@ struct Query {
     std::size_t limit = 50;
     EntityId after{};
     bool count_only = false;
+
+    // For the field "bounds": the box of a mesh by its reference. Without it no row has bounds.
+    std::function<std::optional<assets::Bounds>(std::string_view)> mesh_bounds{};
 
     // `args` have passed the command's shape.
     static Result<Query> parse(const Json& args, std::size_t max_page);

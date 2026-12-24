@@ -274,7 +274,8 @@ Result<void> verify_reads(Call& call, Txn& txn, Conflicts& conflicts) {
     for (const std::string& text : txn.queries) {
         const auto args = parse_json(text);
         if (!args) continue;
-        const auto parsed = Query::parse(*args, engine.options.max_page);
+        auto parsed = Query::parse(*args, engine.options.max_page);
+        if (parsed) parsed->mesh_bounds = [&engine](std::string_view reference) { return mesh_bounds(engine, reference); };
         if (!parsed) continue;  // it was refused then, so it told nothing
         const Query& q = *parsed;
         const auto resolved = [&](const World& world) {

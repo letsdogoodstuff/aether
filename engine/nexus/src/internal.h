@@ -8,11 +8,13 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
 
+#include "aether/assets/types.h"
 #include "aether/input/input.h"
 #include "aether/core/json.h"
 #include "aether/nexus/engine.h"
@@ -95,6 +97,8 @@ private:
 
 // Parents before children.
 std::vector<EntityId> subtree(const World& world, EntityId root);
+// The box of a mesh, built in or imported, in its own space; none while it is not there.
+std::optional<assets::Bounds> mesh_bounds(const Engine::Impl& engine, std::string_view reference);
 
 struct Connection {
     std::string session;
@@ -314,6 +318,9 @@ struct Engine::Impl {
     window::Control* window = nullptr;                              // not ours
     std::shared_ptr<struct AssetState> assets;                      // commands_assets.cpp, as the next five
     void assets_tick(Clock::time_point now);
+    // True: `request` is assets.instantiate of a file that has to be imported first. `run` is then called once the
+    // import is over or its time is up, with `gone` if the connection has closed meanwhile.
+    bool await_import(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled, std::function<void(bool gone)> run);
     std::optional<Clock::time_point> assets_wakeup() const;
     Json assets_status() const;
     const assets::AssetDatabase* asset_database() const;            // null until a command needs it
