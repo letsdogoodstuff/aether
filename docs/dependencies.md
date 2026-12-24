@@ -342,3 +342,19 @@ commit or release file, checked by SHA-256). Licenses as audited above.
 | FreeType | 2.15.0 | release archive | FreeType License, one of its two (`docs/licenses/freetype-FTL.txt`); it asks that a product's documentation say it uses FreeType; the line is in `docs/licenses/game-credits.txt`, the text a game ships with | reads font files in `ui`; TrueType and CFF outlines only, without zlib, PNG, Brotli, embedded bitmaps, variable fonts or other formats |
 | HarfBuzz | 15.2.0 | release archive | "Old MIT" (`docs/licenses/harfbuzz.txt`) | shapes text in `ui`; the one-file build with `HB_LEAN`; no subsetter, ICU, GLib or graphics back ends |
 | Noto Sans | 2.015, Regular, unhinted | release archive, one file kept in `engine/ui/fonts` | SIL OFL 1.1 (`engine/ui/fonts/OFL.txt`) | the engine's own font, part of the binary |
+
+## Tools of the Windows build
+
+On the machine that builds for Windows (x86-64). None of them is part of what a game ships with, except Microsoft's runtime
+libraries. Licences read at the official repositories on 2026-12-24; Microsoft's terms and that of patch were not read.
+
+| Tool | Version | Source | Licence | Purpose |
+|---|---|---|---|---|
+| Visual Studio Community 2026: MSVC toolset, runtime libraries, linker | 18.13.2; toolset 14.52.37025 | Visual Studio Installer, component VC.Tools.x86.x64 | Microsoft Software License Terms | headers, C++ library and linker; its compiler builds nothing here |
+| Windows SDK | 10.0.26100 | the same, component Windows11SDK.26100 | Microsoft Software License Terms | headers and import libraries of the system |
+| clang-cl (LLVM) | 22.1.3 | the same, component VC.Llvm.Clang | Apache-2.0 WITH LLVM-exception | the compiler |
+| CMake | 4.3.1-msvc1 | the same, component VC.CMake.Project | BSD-3-Clause | configures |
+| Ninja | 1.13.2 | the same | Apache-2.0 | builds |
+| Python | 3.14.11 | https://api.nuget.org/v3-flatcontainer/python/3.14.11/python.3.14.11.nupkg, SHA-256 `8a4fa1ea5416120d30b6488ac4757cd0ccca3f132e3b7da22d696ccad30090ae` | PSF-2.0 | scripts of build and tests |
+| ccache | 4.14.4 | https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-x86_64.zip, SHA-256 `e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e` | GPL-3.0-or-later, a program that is only run | keeps what was compiled |
+| patch (of Git for Windows) | with Git for Windows | was on the machine | GNU patch: GPL-3.0-or-later, from memory; a program that is only run | applies our changes to QuickJS |
