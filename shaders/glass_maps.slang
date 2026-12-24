@@ -70,5 +70,6 @@ struct Maps : IVisibility
 
 [shader("vertex")]
 Tinted transform(uint vertex : SV_VertexID, uint number : SV_InstanceID, uint first : SV_StartInstanceLocation) { return place_tinted(params.inputs.geometry, vertex, first + number); }
-[shader("fragment")]
+// What is behind something opaque sends no rays: without this it is up to the driver, as the shader can discard.
+[shader("fragment")][earlydepthstencil]
 Layer glass(Tinted i) { Maps v; return draw_glass(params.inputs, i, v); }

@@ -114,8 +114,9 @@ struct GlassInputs {
     Descriptor state{}, lights{}, panorama{}, map{}, brdf_table{}, clamped{}, air_light{}, around{};
     std::uint32_t flags = 0;
     float time = 0;
-    Descriptor depth{}, direct{}, indirect{}, emissive{};
+    Descriptor depth{}, direct{}, indirect{}, emissive{}, old_lit{};
     gpu::float2 range{};
+    std::uint32_t remembers = 0, pad0 = 0;
 };
 struct GlassRays {
     radiance::RtSceneView scene{};
@@ -138,15 +139,16 @@ struct GlassGather {
     radiance::GiLookupView gi{};
     gpu::Frame frame{};
     gpu::Air air{};
-    Descriptor depth{}, clamped{}, before{}, grid{}, around{}, air_light{}, nearest{}, matt{}, layer{};
+    Descriptor depth{}, clamped{}, before{}, grid{}, around{}, air_light{}, nearest{}, matt{}, layer{}, old_light{}, old_mirror{}, new_light{}, new_mirror{}, lit{}, lights{};
     std::uint32_t turn = 0, known = 0;
     float limit = 1, quick = 1;
     gpu::float2 range{}, before_range{};
-    std::array<std::uint32_t, 2> end{};
+    std::uint32_t calm = 0, end = 0;
     using Self = GlassGather;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(scene), F(gi), F(frame), F(air), F(depth), F(clamped), F(before), F(grid), F(around), F(air_light),
-                                                  F(nearest), F(matt), F(layer), F(turn), F(known), F(limit), F(quick), F(range), F(before_range), F(end)});
+                                                  F(nearest), F(matt), F(layer), F(old_light), F(old_mirror), F(new_light), F(new_mirror), F(lit), F(lights), F(turn), F(known), F(limit), F(quick), F(range),
+                                                  F(before_range), F(calm), F(end)});
     }
 };
 

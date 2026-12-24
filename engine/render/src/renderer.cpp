@@ -152,16 +152,19 @@ struct Renderer::Impl {
     std::array<bool, kSolidKinds + 1> kinds_present{};
     // Surfaces that let light through, see glass_pass.slang. All of it is made with the first of them.
     std::vector<std::uint32_t> panes;  // which of the scene's instances they are
-    std::array<Pipeline, 4> glass_rays, glass_maps;  // back faces, front faces, and those of mirrored meshes
+    std::array<Pipeline, 8> glass_rays, glass_maps;  // back faces, front faces, and those of mirrored meshes; then the same for radiance mode
     std::optional<ShaderProgram> glass_program;      // glass_gather
-    Pipeline gather_light, share_light, gather_openness, light_nearest, mirror, combine_with_glass, combine_with_specks, combine_onto, combine_onto_with_glass;
+    Pipeline gather_light, share_light, gather_openness, light_nearest, lamps_in_water, mirror, combine_with_glass, combine_with_specks, combine_onto, combine_onto_with_glass;
     bool reacts = false;  // targets.reactive is of this picture
     gpu::Air air_in_view;  // of the latest frame recorded, for what is drawn after it
     std::array<Target, 2> glass_grid;  // of the latest frame and the one before
     Target glass_shared;               // the latest, where new cells have asked their neighbours: what is read in radiance mode
     std::size_t glass_latest = 0;
-    std::uint32_t glass_turn = 0, light_calm = 0;     // frames since a lamp was switched, moved or turned
+    std::uint32_t glass_turn = 0, light_calm = 0;    // frames since a lamp was switched, moved or turned
+    std::uint64_t water_seen = 0, mirror_seen = 0;   // the update of the rays' scene with which water_light and water_mirror were written last
+    std::uint32_t water_latest = 0;                  // which of the two
     bool glass_known = false;                        // glass_grid[glass_latest] belongs to the picture before
+    bool water_of_live = false;                      // and they are of the live view
     bool glass_of_live = false, glass_lit = false;   // and it was one of the live view, with global illumination
     gpu::float2 glass_range{};                       // of its slices, see glass_light.slang
     bool motion_is_live = false, at_rest = false;  // what instance_buffer holds as previous transforms
@@ -271,6 +274,8 @@ struct Renderer::Impl {
         Target depth, normal, albedo, surface, emissive, motion, direct, indirect, openness, sum, display, grid;
         Target layer, nearest, matt;         // of what lets light through, if any was in view
         Target reactive;                     // 1 where earlier pictures do not count
+        std::array<Target, 2> water_lit, water_light, water_mirror;  // what water remembers: of the latest frame and the one before
+        bool water = false;                  // those are as large as the picture. Until there is water in view they have one texel
         Target distances, raw_found, found;  // for occlusion, one texel for a block of pixels
         std::array<Target, 2> occlusion;    // of the latest frame and the one before
         std::map<Buffer, Target> inspected;
@@ -978,14 +983,16 @@ struct Renderer::Impl {
     // What draws surfaces that let light through in this way.
     Result<void> need_glass(const Way& way) {
         const bool traced = way.shadows == Shadows::rays;
-        std::array<Pipeline, 4>& draws = traced ? glass_rays : glass_maps;
-        if (!draws[0]) {
+        std::array<Pipeline, 8>& draws = traced ? glass_rays : glass_maps;
+        if (!draws[way.radiant ? 4 : 0]) {
             AETHER_TRY(program, load(traced ? "glass_rays" : "glass_maps"));
             AETHER_CHECK(traced ? blocks::check<blocks::GlassRays>(program) : blocks::check<blocks::GlassMaps>(program));
-            for (std::size_t i = 0; i < draws.size(); ++i) {
+            for (std::size_t i = way.radiant ? 4 : 0; i < (way.radiant ? 8u : 4u); ++i) {
+                std::vector<rhi::ColorTarget> layers{{Format::rgba16_float, BlendMode::premultiplied}, {Format::rgba32_uint}, {Format::rg32_uint}};
+                if (way.radiant) layers.push_back({Format::rgba16_float});  // what water remembers
                 AETHER_TRY(pipeline, device.create_graphics_pipeline(program, {
-                    .vertex = "transform", .fragment = "glass", .colors = {{Format::rgba16_float, BlendMode::premultiplied}, {Format::rgba32_uint}, {Format::rg32_uint}},
-                    .depth = Format::d32_float, .depth_write = false, .cull = i % 2 == 0 ? CullMode::front : CullMode::back, .front_counter_clockwise = i < 2,
+                    .vertex = "transform", .fragment = "glass", .colors = layers,
+                    .depth = Format::d32_float, .depth_write = false, .cull = i % 2 == 0 ? CullMode::front : CullMode::back, .front_counter_clockwise = i % 4 < 2,
                     .label = i % 2 == 0 ? "glass, far side" : "glass, near side"}));
                 draws[i] = std::move(pipeline);
             }
@@ -1010,6 +1017,7 @@ struct Renderer::Impl {
             AETHER_CHECK(make(gather_light, "gather_light"));
             AETHER_CHECK(make(share_light, "share_light"));
             AETHER_CHECK(make(light_nearest, "light_nearest"));
+            AETHER_CHECK(make(lamps_in_water, "lamps_in_water"));
             AETHER_CHECK(make(mirror, "mirror"));
         } else {
             AETHER_CHECK(make(gather_openness, "gather_openness"));
@@ -1224,6 +1232,7 @@ struct Renderer::Impl {
         struct Pane { Draw draw; bool mirrored = false, both_sides = false; };
         std::vector<Pane> panes;  // that let light through, from the farthest to the nearest
         float panes_from = 0, panes_to = 0;  // along the viewing direction, in metres: of them, and of the matt specks
+        bool water = false;       // is among them
         std::uint32_t instances = 0, draw_count = 0;
         std::uint64_t triangles = 0;
     };
@@ -1287,6 +1296,7 @@ struct Renderer::Impl {
         for (const std::uint32_t at : far_to_near(around, eye)) {
             const RenderInstance& n = scene->instances[seen[at]];
             const MeshPart& p = scene->meshes[n.mesh]->data().parts[n.part];
+            out.water |= scene->materials[n.material].clear_depth > 0;
             out.panes.push_back({.draw = {meshes.at(scene->meshes[n.mesh]->id()).first_index + p.first_index, p.index_count, static_cast<std::uint32_t>(numbers.size()), 1},
                                  .mirrored = mirrored(n.transform), .both_sides = scene->materials[n.material].double_sided});
             numbers.push_back(seen[at]);
@@ -1440,7 +1450,7 @@ struct Renderer::Impl {
             local_air->to(list, Use::compute_read | Use::vertex_read | Use::fragment_read);
             air.local = local_air->view();
         }
-        if (glass) AETHER_CHECK(record_glass(list, way, frame, visible, air));
+        if (glass) AETHER_CHECK(record_glass(list, way, frame, visible, air, traced ? traced->number : 0));
         // Specks go onto the picture itself, or if that gathers many frames, which cannot be blended into, onto a layer before it.
         const bool onto = flying && !t.gathers && !way.specks_later, layered = flying && t.gathers;
         if (flying) AETHER_CHECK(light_specks(list, way, frame));
@@ -1626,18 +1636,39 @@ struct Renderer::Impl {
     static void share_cells(CommandList& list) { list.barrier(Use::compute_write, Use::compute_read | Use::compute_write | Use::indirect_args); }  // of the GI
 
     // Surfaces that let light through, over each other into targets.layer. Needs the frame's depth, and the light in the air.
-    Result<void> record_glass(CommandList& list, const Way& way, const gpu::Frame& frame, const Visible& visible, const gpu::Air& air) {
+    Result<void> record_glass(CommandList& list, const Way& way, const gpu::Frame& frame, const Visible& visible, const gpu::Air& air, std::uint64_t update) {
         Targets& t = targets;
         AETHER_CHECK(need_layer(true));
+        if (way.radiant && (!t.water_light[0].texture || (visible.water && !t.water))) {
+            const std::uint32_t width = visible.water ? t.width : 1, height = visible.water ? t.height : 1;
+            for (std::size_t i = 0; i < 2; ++i) {
+                AETHER_TRY(light, make_target("light on water", Format::rgba16_float, width, height, TextureUsage::sampled | TextureUsage::storage));
+                AETHER_TRY(mirrors, make_target("mirrored by water", Format::rg32_uint, width, height, TextureUsage::sampled | TextureUsage::storage));
+                AETHER_TRY(lit, make_target("lamps in water", Format::rgba16_float, t.width, t.height, TextureUsage::sampled | TextureUsage::attachment | TextureUsage::storage));
+                t.water_lit[i] = std::move(lit);
+                t.water_light[i] = std::move(light);
+                t.water_mirror[i] = std::move(mirrors);
+            }
+            t.water = visible.water;
+            water_seen = mirror_seen = 0;
+        }
         const bool open = !way.radiant && way.sees_sky;
         Target& around = around_of(way);
         AETHER_TRY(state, describe(sky_state));
         AETHER_TRY(lights, describe(light_buffer));
         AETHER_TRY(geometry_block, geometry_inputs(way, frame, visible));
+        // A capture averages its frames, so there each asks anew.
+        const bool remembered = way.radiant && way.live && !way.cut && !way.forget && water_of_live && water_seen + 1 == update;
         {
             const auto pass = list.pass("transparent");
+            // What water remembers is of use if it is of the very picture before, in the same series.
+            if (way.radiant) water_latest = 1 - water_latest;
+            Target* const lit = way.radiant ? &t.water_lit[water_latest] : nullptr;
+            Target& old_lit = way.radiant ? t.water_lit[1 - water_latest] : t.direct;
             const std::array read{composed(way.sky) ? &whole_target : &panorama_target, &map_target, &brdf_target, &air_target, &around, &t.direct, &t.indirect, &t.emissive};
             for (Target* r : read) r->to(list, Use::fragment_read);
+            old_lit.to(list, Use::fragment_read);
+            if (lit) lit->to(list, Use::color_target);
             if (way.shadows != Shadows::rays)
                 for (Target* maps : {&sun_maps, &local_maps}) maps->to(list, Use::fragment_read);
             list.barrier(Use::compute_write | Use::accel_write, Use::fragment_read);
@@ -1648,7 +1679,8 @@ struct Renderer::Impl {
             const blocks::GlassInputs inputs{.geometry = geometry_block, .sky = way.sky, .air = air, .state = state, .lights = lights, .panorama = seen_sky(way.sky), .map = map_target.read,
                                              .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .air_light = air_target.read, .around = around.read,
                                              .flags = way.radiant ? 1u : open ? 2u : 0u, .time = static_cast<float>(std::fmod(scene->seconds, kWavesRepeat)),
-                                             .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read, .range = glass_range};
+                                             .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read,
+                                             .old_lit = old_lit.read, .range = glass_range, .remembers = remembered && light_calm >= 4 && way.shadows == Shadows::rays ? 1u : 0u};
             blocks::GlassRays by_rays{.inputs = inputs};
             blocks::GlassMaps by_maps{.inputs = inputs};
             if (way.shadows == Shadows::rays) {
@@ -1659,10 +1691,12 @@ struct Renderer::Impl {
                 by_maps = {.inputs = inputs, .views = views, .sun_maps = sun_maps.read, .local_maps = local_maps.read, .compare = compare_descriptor,
                            .sun_views = shadows.sun_views, .enabled = way.shadows == Shadows::maps ? 1u : 0u};
             }
-            list.begin_rendering({.colors = {{.texture = t.layer.texture}, {.texture = t.nearest.texture}, {.texture = t.matt.texture}}, .depth = {.texture = t.depth.texture, .load = LoadOp::load, .read_only = true}});
+            std::vector<rhi::ColorAttachment> layers{{.texture = t.layer.texture}, {.texture = t.nearest.texture}, {.texture = t.matt.texture}};
+            if (lit) layers.push_back({.texture = lit->texture});
+            list.begin_rendering({.colors = layers, .depth = {.texture = t.depth.texture, .load = LoadOp::load, .read_only = true}});
             std::size_t bound_draw = ~std::size_t{0};
             const auto draw = [&](const Visible::Pane& pane, bool near_side) {
-                const std::size_t which = (pane.mirrored ? 2u : 0u) + (near_side ? 1u : 0u);
+                const std::size_t which = (way.radiant ? 4u : 0u) + (pane.mirrored ? 2u : 0u) + (near_side ? 1u : 0u);
                 if (which != std::exchange(bound_draw, which)) {
                     list.bind_pipeline(way.shadows == Shadows::rays ? glass_rays[which] : glass_maps[which]);
                     if (way.shadows == Shadows::rays) list.bind_block(0, by_rays);
@@ -1689,17 +1723,42 @@ struct Renderer::Impl {
         }
         blocks::GlassGather b{.gi = gi->lookup(), .frame = frame, .air = air, .depth = t.depth.read, .clamped = clamped_descriptor, .before = around.read, .around = around.read,
                               .air_light = air_target.read, .nearest = t.nearest.read, .matt = t.matt.read, .layer = t.layer.write, .range = glass_range};
-        const auto add = [&](std::string_view name, const Pipeline& pipeline) -> Result<void> {
+        const auto add = [&](std::string_view name, const Pipeline& pipeline, Extent groups) -> Result<void> {
             const auto pass = list.pass(name);
             t.layer.to(list, Use::compute_write);
             AETHER_TRY(scene_view, rays->rt().view(pipeline));
             b.scene = scene_view;
-            dispatch(list, pipeline, b, (t.width + 7) / 8, (t.height + 7) / 8);
+            dispatch(list, pipeline, b, groups.width, groups.height);
             share_cells(list);
             return {};
         };
-        AETHER_CHECK(add("light on glass", light_nearest));
-        if (reflected.on()) AETHER_CHECK(add("glass reflections", mirror));
+        for (Target* old : {&t.water_light[1 - water_latest], &t.water_mirror[1 - water_latest]}) old->to(list, Use::compute_read);
+        for (Target* now : {&t.water_light[water_latest], &t.water_mirror[water_latest]}) now->to(list, Use::compute_write);
+        b.old_light = t.water_light[1 - water_latest].read, b.old_mirror = t.water_mirror[1 - water_latest].read;
+        b.new_light = t.water_light[water_latest].write, b.new_mirror = t.water_mirror[water_latest].write;
+        b.calm = !remembered ? 0 : light_calm < 30 ? 8 : 48;
+        if (b.calm != 0 && mirror_seen != water_seen) b.calm += 256;
+        if (visible.water) {
+            b.calm += 512;
+            water_seen = update;
+        }
+        water_of_live = way.live;
+        AETHER_CHECK(add("light on glass", light_nearest, {(t.width + 15) / 16, (t.height + 15) / 16}));
+        if (visible.water && way.shadows == Shadows::rays) {
+            const auto pass = list.pass("lamps in water");
+            AETHER_TRY(lamps_view, rays->rt().view(lamps_in_water));
+            b.scene = lamps_view;
+            t.layer.to(list, Use::compute_write);
+            t.water_lit[water_latest].to(list, Use::compute_write);
+            b.lit = t.water_lit[water_latest].write;
+            b.lights = lights;
+            dispatch(list, lamps_in_water, b, (t.width + 15) / 16, (t.height + 15) / 16);
+            share_cells(list);
+        }
+        if (reflected.on()) {
+            AETHER_CHECK(add("glass reflections", mirror, {(t.width + 7) / 8, (t.height + 7) / 8}));
+            if (visible.water) mirror_seen = update;
+        }
         t.layer.to(list, Use::compute_read);
         return {};
     }

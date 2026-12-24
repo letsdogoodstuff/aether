@@ -150,24 +150,57 @@ float3 rect_specular(Light light, Surface s, float area, float2 on_light, float2
     return sum;
 }
 
+public bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, out float3 result)
+{
+    Path none;
+    return unshadowed(light, number, s, pixel, frame, false, result, none);
+}
+
+// What one light would send to a white matt surface if nothing were in its way: irradiance over pi. Costs much less than `unshadowed`.
+public float3 open_light(Light light, float3 position, float3 normal)
+{
+    if (light.type == kDirectional) return light.color.rgb * (max(-dot(normal, light.direction.xyz), 0) / kPi);
+    float3 to = light.position.xyz - position;
+    float d2 = dot(to, to), range = light.position.w;
+    if (d2 >= range * range) return 0;
+    float d = sqrt(d2), window = range_window(d, range);
+    if (light.type == kRect)
+    {
+        if (light.two_sided == 0 && dot(light.direction.xyz, to) >= 0) return 0;
+        return light.color.rgb * (window * rect_form_factor(position, normal, light.position.xyz, light.right.xyz, light.up.xyz));
+    }
+    float3 l = to / max(d, 1e-6);
+    float cone = 1, radius = light.direction.w;
+    if (light.type == kSpot)
+    {
+        float t = saturate((dot(-l, light.direction.xyz) - light.right.w) * light.up.w);
+        cone = t * t * (3 - 2 * t);
+    }
+    return light.color.rgb * (cone * window * max(dot(normal, l), 0) / (max(d2, max(radius * radius, 1e-6)) * kPi));
+}
+
 public struct Reflected { public float3 light; public float sun_visibility; }
 
-// Everything one light adds to the radiance leaving the surface, in nits. Where `visible` is costly, this is true only on
-// average over frames for a light that hardly shows at this exposure; `always` asks for it in every frame.
-public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s, V visibility, uint2 pixel, uint frame, float exposure,
-                                             bool always, out float visible)
+// What one light would add to the radiance leaving the surface, in nits, if nothing were in its way, and the way to it. False if it is out
+// of reach or behind the surface.
+public bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, out float3 result, out Path path)
 {
-    visible = 1;
+    return unshadowed(light, number, s, pixel, frame, true, result, path);
+}
+// Without `way` the path is left out, which costs about as much as the light.
+bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, bool way, out float3 result, out Path path)
+{
+    result = 0;
+    path = {};
     float2 u = sample_2d(pixel, number, frame);
-    float3 result;
-    Path path;
     if (light.type == kDirectional)
     {
         float3 l = -light.direction.xyz;
         float n_dot_l = dot(s.normal, l);
-        if (n_dot_l <= 0) return 0;
+        if (n_dot_l <= 0) return false;
         float radius = light.direction.w;
         result = light.color.rgb * n_dot_l * (s.diffuse / kPi + specular(s, l, radius * radius / 4, s.turns));
+        if (!way) return true;
         path.direction = normalize(l + above_horizon(l, on_disk(l, tan(min(radius, 1.5)), u), s.normal));
         path.distance = 1e6;
     }
@@ -175,16 +208,17 @@ public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s
     {
         float3 to = light.position.xyz - s.position;
         float d2 = dot(to, to), range = light.position.w;
-        if (d2 >= range * range) return 0;
+        if (d2 >= range * range) return false;
         float d = sqrt(d2), window = range_window(d, range);
         if (light.type == kRect)
         {
             // Seen from behind there is nothing.
-            if (light.two_sided == 0 && dot(light.direction.xyz, to) >= 0) return 0;
+            if (light.two_sided == 0 && dot(light.direction.xyz, to) >= 0) return false;
             float form = rect_form_factor(s.position, s.normal, light.position.xyz, light.right.xyz, light.up.xyz);
-            if (form <= 0) return 0;
+            if (form <= 0) return false;
             float area = 4 * length(cross(light.right.xyz, light.up.xyz));
             result = light.color.rgb * window * (s.diffuse * form + rect_specular(light, s, area, u, sample_2d(pixel, number + 0x10000, frame)));
+            if (!way) return true;
             float3 at = toward_rect(light, to, s.normal, u);
             path.distance = length(at);
             path.direction = at / path.distance;
@@ -194,22 +228,35 @@ public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s
             float radius = light.direction.w;
             float3 l = to / max(d, 1e-6);
             float n_dot_l = dot(s.normal, l);
-            if (n_dot_l <= 0) return 0;
+            if (n_dot_l <= 0) return false;
             float cone = 1;
             if (light.type == kSpot)
             {
                 float t = saturate((dot(-l, light.direction.xyz) - light.right.w) * light.up.w);
                 cone = t * t * (3 - 2 * t);
-                if (cone <= 0) return 0;
+                if (cone <= 0) return false;
             }
             // Inside the source the falloff stops.
             float reach2 = max(d2, max(radius * radius, 1e-6));
             result = light.color.rgb * (cone * window * n_dot_l / reach2) * (s.diffuse / kPi + specular(s, l, radius * radius / reach2 / 4, s.turns));
+            if (!way) return true;
             float3 at = to + above_horizon(to, on_disk(l, radius, u), s.normal);
             path.distance = length(at);
             path.direction = at / max(path.distance, 1e-6);
         }
     }
+    return true;
+}
+
+// Everything one light adds to the radiance leaving the surface, in nits. Where `visible` is costly, this is true only on
+// average over frames for a light that hardly shows at this exposure; `always` asks for it in every frame.
+public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s, V visibility, uint2 pixel, uint frame, float exposure,
+                                             bool always, out float visible)
+{
+    visible = 1;
+    float3 result;
+    Path path;
+    if (!unshadowed(light, number, s, pixel, frame, result, path)) return 0;
     if (light.casts_shadows == 0) return result;
     float chance = 1;
     if (!always && visibility.costly())
