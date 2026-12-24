@@ -272,8 +272,17 @@ refuses one; textured planes with alpha cut-out. Missing: sprites and sprite she
 surfaces without lighting (`unlit` is imported from glTF but not drawn so), tile maps, pixel-exact scaling, physics in a
 plane (Jolt can lock an axis), text and game UI. Text and UI come first, since the user's 3D game needs them as well.
 
+**Animation, next steps** (after skinned figures, 2026-12-23).
+1. Root motion: the way that a clip moves its root goes to the figure's `Transform` or character controller, not into the pose.
+2. Layers with masks (the upper body fights while the legs walk) and additive clips; ozz has both. Events in clips (a step, a hit).
+3. Morph targets (faces): not imported yet. The place for them is `shaders/skin.slang`, before the joints: offsets of the few
+   vertices that a target moves, added to position and normal, with weights per part beside its joints. Refits, motion and memory
+   stay as they are.
+4. Joints from outside, for hosts and for ragdolls: `RenderFigure::joints` is all the renderer needs.
+5. A mesh that nodes show with two different skins has the first one's. Far or hidden figures could move every second tick.
+
 **Large open worlds** (wanted by the user for later, 2026-12-23: a game in the manner of Genshin Impact, after Ekadia).
-1. Shared with Ekadia, so first: skinned animation with blending (skins and clips are imported but not played), terrain, water, weather
+1. Shared with Ekadia, so first: terrain, water, weather
    and time of day, text and game UI, sound, particles.
 2. Only for large worlds: loading and unloading the world around the player within the memory-traffic limit of `validation.md`; levels
    of detail (made at import, but the renderer always draws the first); culling on the GPU, also of what is hidden; grass and trees in

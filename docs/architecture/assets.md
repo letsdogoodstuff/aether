@@ -152,7 +152,7 @@ opacity, metallic-roughness and emissive, not normal or occlusion maps (`RtMater
 
 Morph targets, `TEXCOORD_2+`, `JOINTS_1`, points and lines, GPU instancing, Draco, meshopt compression, KTX2 and WebP,
 sheen, iridescence, anisotropy and other material extensions (warnings; specular-glossiness is approximated).
-16-bit images become 8-bit. Skins and animations are data only.
+16-bit images become 8-bit. Skins and animations are played by `animation`; cubic curves are resampled at 60 Hz there.
 
 ## Measured import and cook times
 

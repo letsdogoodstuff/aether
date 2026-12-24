@@ -142,9 +142,10 @@ TEST_CASE("a golden ball over a fountain in a village shows what the path tracer
         const auto ours = draw(scene, camera, {Buffer::indirect, Buffer::metallic}, [](auto& q) { radiant(q); q.width = kWidth; q.height = kHeight; q.frames = 32; });
 
         auto rays = ok(render::RayScene::create(device()));
+        const auto posed = ok(render::Posed::create(device(), AETHER_SHADER_DIR));
         rays.set_sky(radiance::RtSky::Kind::panorama, {1, 1, 1}, sky.width, sky.height, sky.texels);
         auto list = ok(device().begin_commands());
-        ok(rays.update(list, scene, 16, false));
+        ok(rays.update(list, scene, posed, 16, false));
         ok(device().wait(ok(device().submit(std::move(list)))));
         const auto trace = ok(shader::load_package(std::filesystem::path(AETHER_TEST_SHADER_DIR) / "path_trace.shader")), table = ok(shader::load_package(std::filesystem::path(AETHER_SHADER_DIR) / "brdf_table.shader"));
         auto tracer = ok(radiance::ReferenceTracer::create(device(), rays.rt(), {.path_trace = trace, .brdf_table = table}));

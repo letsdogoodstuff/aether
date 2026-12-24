@@ -196,6 +196,17 @@ std::vector<Item> describe(const Model& model) {
         item.textures = static_cast<std::uint32_t>(textures.size());
         items.push_back(std::move(item));
     }
+    const auto clip_keys = keys(model.animations);
+    for (std::size_t i = 0; i < model.animations.size(); ++i) {
+        const AnimationData& clip = model.animations[i];
+        Item item{.type = AssetType::animation, .index = static_cast<std::uint32_t>(i), .key = clip_keys[i], .name = clip.name, .content_hash = {}, .uses = {}};
+        for (const AnimationChannel& c : clip.channels) item.memory += (c.times.size() + c.values.size()) * sizeof(float);
+        Model one;
+        one.animations.push_back(clip);
+        one.animations[0].name.clear();
+        item.content_hash = hash_of(one);
+        items.push_back(std::move(item));
+    }
     return items;
 }
 
@@ -305,7 +316,7 @@ Done run_import(const Request& r, JobSystem& jobs) {
 }  // namespace
 
 std::string_view to_string(AssetType type) {
-    constexpr std::string_view names[] = {"model", "mesh", "material", "texture"};
+    constexpr std::string_view names[] = {"model", "mesh", "material", "texture", "animation"};
     return names[static_cast<std::size_t>(type)];
 }
 std::string_view to_string(AssetStatus status) {

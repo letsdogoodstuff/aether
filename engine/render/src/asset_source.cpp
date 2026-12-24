@@ -79,6 +79,10 @@ std::shared_ptr<const Mesh> AssetSource::find_mesh(std::string_view reference) {
     data.tangents.assign(from.tangents.begin(), from.tangents.end());
     data.uvs.reserve(from.uv0.size());
     for (const assets::Vec2& uv : from.uv0) data.uvs.push_back({uv.x, uv.y});
+    if (from.joints.size() == from.positions.size() && from.weights.size() == from.positions.size()) {
+        data.skin.reserve(from.joints.size());
+        for (std::size_t i = 0; i < from.joints.size(); ++i) data.skin.push_back(skin_vertex(from.joints[i], from.weights[i]));
+    }
     for (const assets::Submesh& s : from.submeshes) {
         const assets::Lod& full = s.lods.front();
         data.parts.push_back({static_cast<std::uint32_t>(data.indices.size()), full.index_count});

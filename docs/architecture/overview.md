@@ -62,6 +62,10 @@ Play and owned by simulation. Reset discards the running world.
 - The render thread consumes an immutable `RenderScene`. It never touches ECS storage.
 - Imports, shader compiles and pipeline creation run as jobs and are swapped in at a boundary.
 - Simulation uses a fixed step. `sim.step` advances exactly N ticks, independent of rendering, for repeatable tests.
+- Figures (meshes with a skin): poses are worked out on the simulation thread at extraction, one list of joints per figure in
+  `RenderScene::figures`. One compute pass (`skinning`, `shaders/skin.slang`) then bends all vertices whose pose is new into one
+  buffer, with those of the picture before beside them for motion, and geometry, shadow maps and rays all read that
+  (`shaders/vertices.slang`). A pose has a number; the same number costs nothing.
 - When paused and unchanged, the engine stops rendering: `fast` after 128 pictures that show the same, `radiance` after 256,
   because its light needs time to spread. Newer pictures count more at first, so that the light of before does not stay.
 

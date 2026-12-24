@@ -195,7 +195,7 @@ Result<Reply> asset_search(Call& call) {
     number("limit", query.limit);
     query.limit = std::min(query.limit, call.engine.options.max_page);
     query.text = text(call.args, "text");
-    for (const auto type : {assets::AssetType::model, assets::AssetType::mesh, assets::AssetType::material, assets::AssetType::texture}) {
+    for (const auto type : {assets::AssetType::model, assets::AssetType::mesh, assets::AssetType::material, assets::AssetType::texture, assets::AssetType::animation}) {
         if (text(call.args, "type") == to_string(type)) query.type = type;
     }
     for (const auto status : {assets::AssetStatus::pending, assets::AssetStatus::ready, assets::AssetStatus::failed,
@@ -252,6 +252,19 @@ Json material_json(const AssetDatabase& db, const AssetInfo& info, const assets:
     return out;
 }
 
+// Seconds from the first key to the last, and how many nodes it moves.
+std::pair<double, std::size_t> length_of(const assets::AnimationData& clip) {
+    float begin = std::numeric_limits<float>::max(), end = 0;
+    std::set<std::uint32_t> nodes;
+    for (const assets::AnimationChannel& c : clip.channels) {
+        if (c.times.empty() || c.path == assets::ChannelPath::weights) continue;
+        begin = std::min(begin, c.times.front());
+        end = std::max(end, c.times.back());
+        nodes.insert(c.node);
+    }
+    return {nodes.empty() ? 0.0 : std::max(0.0, static_cast<double>(end) - static_cast<double>(begin)), nodes.size()};
+}
+
 Result<Reply> asset_inspect(Call& call) {
     auto found = requested_asset(call);
     if (!found) return fail(std::move(found.error()));
@@ -272,6 +285,23 @@ Result<Reply> asset_inspect(Call& call) {
     }
     if (model && index && info.type == assets::AssetType::material && *index < model->materials.size()) {
         reply.result.set("material", material_json(*db, info, *model, model->materials[*index]));
+    }
+    if (model && index && info.type == assets::AssetType::animation && *index < model->animations.size()) {
+        const auto [seconds, moved] = length_of(model->animations[*index]);
+        reply.result.set("animation", Json(Json::Object{{"seconds", seconds}, {"joints", moved}}));
+    }
+    if (model && info.type == assets::AssetType::model && !model->animations.empty()) {
+        // What an Animator and a Socket of this model can name.
+        std::vector<std::string> names;
+        for (const assets::AnimationData& clip : model->animations) names.push_back(clip.name);
+        const std::vector<std::string> clip_keys = assets::sub_asset_keys(names), nodes = assets::node_keys(*model);
+        const std::vector<bool> moving = assets::moves(*model);
+        Json clips = Json::make_array(), joints = Json::make_array();
+        for (std::size_t i = 0; i < model->animations.size(); ++i)
+            clips.push(Json(Json::Object{{"ref", info.ref + "#animation/" + clip_keys[i]}, {"seconds", length_of(model->animations[i]).first}}));
+        for (std::size_t i = 0; i < nodes.size(); ++i)
+            if (moving[i]) joints.push(nodes[i]);
+        reply.result.set("clips", std::move(clips)).set("joints", std::move(joints));
     }
     return reply;
 }
@@ -575,8 +605,8 @@ void register_asset_commands(Registry& registry) {
                                     {"pending", integer("Imports not finished; images follow the models")}}),
                   .permission = "asset.write", .handler = &asset_scan});
     registry.add({.name = "assets.search",
-                  .doc = "List imported assets: models and the meshes, materials and textures in them.",
-                  .args = object({{"type", one_of({"model", "mesh", "material", "texture"}, "")},
+                  .doc = "List imported assets: models and the meshes, materials, textures and animations in them.",
+                  .args = object({{"type", one_of({"model", "mesh", "material", "texture", "animation"}, "")},
                                   {"status", one_of({"pending", "ready", "failed", "stale", "removed"}, "stale: the last import failed; the content is older")},
                                   {"text", string("Part of the reference or name, any case", 1024)},
                                   {"min_triangles", integer("", 0)}, {"max_triangles", integer("", 0)},
@@ -594,7 +624,10 @@ void register_asset_commands(Registry& registry) {
                                     {"version", integer("Raised by every change of content")}, {"triangles", integer("")},
                                     {"memory_bytes", integer("")}, {"warnings", array(map(""), "")}, {"error", map("Of a failed import")},
                                     {"texture", map("Of a texture: format, size, mips")},
-                                    {"material", map("Of a material: its values and, under textures, ref, uv_set, transform and wrap of each")}}),
+                                    {"material", map("Of a material: its values and, under textures, ref, uv_set, transform and wrap of each")},
+                                    {"animation", map("Of an animation: seconds, and how many joints it moves")},
+                                    {"clips", array(object({{"ref", string("For Animator.clip")}, {"seconds", number("")}}), "Of a model that has any")},
+                                    {"joints", array(string("For Socket.joint"), "Of a model that moves: the nodes that skins and clips name")}}),
                   .handler = &asset_inspect});
     registry.add({.name = "assets.dependencies",
                   .doc = "What an asset is made of (files, meshes, materials, textures) and which entities reference it.",

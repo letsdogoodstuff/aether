@@ -23,6 +23,14 @@ struct Mat4 {
 
 Mat4 operator*(const Mat4& a, const Mat4& b);
 Mat4 compose(const Vec3& translation, const Quat& rotation, const Vec3& scale);  // T * R * S
+// The parts that compose() would make `m` of. Shear is left out, and a mirrored matrix gets a negative x scale.
+struct Parts {
+    Vec3 translation{};
+    Quat rotation{};
+    Vec3 scale{1, 1, 1};
+};
+Parts decompose(const Mat4& m);
+Mat4 affine_inverse(const Mat4& m);  // of one with the last row 0 0 0 1; the identity if there is none
 Vec3 transform_point(const Mat4& m, const Vec3& p);
 // Rotation about fixed X, then Y, then Z.
 Quat quat_from_euler(float x, float y, float z);

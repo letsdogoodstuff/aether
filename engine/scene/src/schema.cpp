@@ -266,6 +266,19 @@ std::vector<ComponentSchema> build_schemas() {
          field<&HeightFog::falloff>("falloff", number, "m", {1.0f, 1e6f}, "Height above the entity over which the density falls to 37 %"),
          field<&HeightFog::start>("start", number, "m", {0.0f, 1e6f}, "What is nearer to the camera stays clear, so that rooms do; 0 for thick fog")});
 
+
+    add(ComponentType::animator, "Animator", "Plays the clips of an imported model on the skinned meshes and Sockets below the entity while the simulation runs. "
+        "Set clip to change over smoothly; the engine never writes this component",
+        {field<&Animator::clip>("clip", asset, "", {}, "models/knight.glb#animation/Idle, also from another file whose joints have the same names; empty: the pose in the file"),
+         field<&Animator::speed>("speed", number, "", {-100.0f, 100.0f}, "1 as authored, 0 stands still, below 0 backwards"),
+         field<&Animator::loop>("loop", boolean, "", {}, "false: it plays once and stays at the end"),
+         field<&Animator::time>("time", number, "s", {0.0f, 1e5f}, "Where in the clip it starts, and what is shown without a simulation. Setting it anew jumps there"),
+         field<&Animator::blend_time>("blend_time", number, "s", {0.0f, 60.0f}, "How long going over from the clip before takes"),
+         field<&Animator::restart>("restart", number, "", {0.0f, 1e6f}, "Another number than before plays the clip again from time, within blend_time. The number itself means nothing. animator.play counts it")});
+
+    add(ComponentType::socket, "Socket", "Goes with a joint of the nearest Animator above, which sets this entity's Transform. Put what a figure holds or wears below it",
+        {field<&Socket::joint>("joint", string, "", {}, "Name of the joint, such as handslot.r")});
+
     return out;
 }
 

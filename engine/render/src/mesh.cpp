@@ -142,6 +142,26 @@ Bounds transform_bounds(const Mat4& m, const Bounds& b) {
     return {{center.x - e.x, center.y - e.y, center.z - e.z}, {center.x + e.x, center.y + e.y, center.z + e.z}};
 }
 
+SkinVertex skin_vertex(const std::array<std::uint16_t, 4>& joints, const std::array<float, 4>& weights) {
+    SkinVertex out{.joints = joints};
+    std::array<float, 4> w{};
+    float sum = 0;
+    for (std::size_t i = 0; i < 4; ++i) sum += w[i] = std::isfinite(weights[i]) ? std::max(weights[i], 0.0f) : 0.0f;
+    if (!(sum > 0)) return {.joints = {joints[0], 0, 0, 0}};
+    std::uint32_t left = 65535;
+    std::size_t most = 0;
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto part = std::min(static_cast<std::uint32_t>(w[i] / sum * 65535.0f), left);
+        out.weights[i] = static_cast<std::uint16_t>(part);
+        left -= part;
+        if (w[i] > w[most]) most = i;
+        if (part == 0) out.joints[i] = 0;  // no reason to read it
+    }
+    out.joints[most] = joints[most];
+    out.weights[most] = static_cast<std::uint16_t>(out.weights[most] + left);
+    return out;
+}
+
 Result<std::shared_ptr<const Mesh>> Mesh::create(std::string name, MeshData data) {
     const std::size_t count = data.positions.size();
     const auto bad = [&](std::string what) { return fail(ErrorCode::invalid_value, std::format("mesh {}: {}", name, what)); };
@@ -151,6 +171,7 @@ Result<std::shared_ptr<const Mesh>> Mesh::create(std::string name, MeshData data
     if (data.normals.size() != count) return bad("there must be one normal per position");
     if (!data.uvs.empty() && data.uvs.size() != count) return bad("there must be one uv per position, or none");
     if (!data.tangents.empty() && data.tangents.size() != count) return bad("there must be one tangent per position, or none");
+    if (!data.skin.empty() && data.skin.size() != count) return bad("there must be joints for every position, or none");
     if (std::ranges::any_of(data.indices, [&](std::uint32_t i) { return i >= count; })) return bad("an index is out of range");
     if (!std::ranges::all_of(data.positions, finite) || !std::ranges::all_of(data.normals, finite)) return bad("a position or normal is not finite");
     if (data.parts.empty()) data.parts.push_back({0, static_cast<std::uint32_t>(data.indices.size())});
@@ -162,6 +183,14 @@ Result<std::shared_ptr<const Mesh>> Mesh::create(std::string name, MeshData data
     if (covered != data.indices.size()) return bad("its parts must cover the indices in order");
     Bounds bounds{data.positions.front(), data.positions.front()};
     for (const Vec3& p : data.positions) bounds = merge(bounds, {p, p});
+    std::map<std::uint32_t, Bounds> by_joint;
+    for (std::size_t v = 0; v < data.skin.size(); ++v)
+        for (std::size_t i = 0; i < 4; ++i) {
+            if (data.skin[v].weights[i] == 0) continue;
+            const Bounds point{data.positions[v], data.positions[v]};
+            const auto [at, fresh] = by_joint.try_emplace(data.skin[v].joints[i], point);
+            if (!fresh) at->second = merge(at->second, point);
+        }
 
     static std::atomic<std::uint64_t> next{1};
     std::shared_ptr<Mesh> mesh(new Mesh());
@@ -169,6 +198,7 @@ Result<std::shared_ptr<const Mesh>> Mesh::create(std::string name, MeshData data
     mesh->name_ = std::move(name);
     mesh->data_ = std::move(data);
     mesh->bounds_ = bounds;
+    for (const auto& [joint, box] : by_joint) mesh->joint_bounds_.push_back({joint, box});
     return mesh;
 }
 

@@ -23,6 +23,23 @@ struct RtGeometry {
     std::uint32_t first_index = 0;
     std::uint32_t index_count = 0;
 };
+// Vertices that the caller has written on the GPU, for meshes that bend. All places are in 4-byte words of one buffer.
+struct RtPosedGeometry {
+    std::uint32_t positions = 0;     // 3 floats per vertex
+    std::uint32_t previous = 0;      // the same, where they were at the previous update; `positions` if they do not move
+    std::uint32_t attributes = 0;    // per vertex: normal as pack_normal() in common.slang has it, and uv, 2 floats
+    std::uint32_t vertex_count = 0;
+    std::uint32_t indices = 0, index_count = 0;  // counted from this geometry's first vertex
+    friend bool operator==(const RtPosedGeometry&, const RtPosedGeometry&) = default;
+};
+struct RtPosed {
+    // Stays the caller's, who writes it before update() is recorded and ends with a barrier to accel_input and compute_read, and
+    // keeps it as long as an update names it and submissions made meanwhile run.
+    rhi::BufferHandle buffer{};
+    std::span<const RtPosedGeometry> geometries{};
+    Vec3 min{}, max{};               // around all vertices in this pose
+    std::uint64_t shape = 0;         // another number: the pose is too far from what the BLAS was built for, so it is built again
+};
 // Object space, counter-clockwise seen from the front.
 struct RtMesh {
     std::uint64_t id = 0;
@@ -34,6 +51,10 @@ struct RtMesh {
     std::span<const std::array<float, 2>> uvs{};     // one per position, or empty
     std::span<const std::uint32_t> indices{};
     std::span<const RtGeometry> geometries{};        // empty: one that covers all indices
+    // In place of the five spans above, if it has a buffer; `deforming` is implied. Raise `version` when the buffer or a place in
+    // it is another. Its light is found by rays that hit it and is not sampled by a table. Nothing here waits for the budget, as
+    // the vertices have changed already.
+    RtPosed posed{};
 };
 
 struct RtMip {
@@ -147,6 +168,7 @@ struct RtStats {
     std::uint32_t built = 0, refitted = 0, compacted = 0;  // BLASes, in this update
     std::uint64_t triangles_built = 0, triangles_refitted = 0;
     std::uint32_t waiting_meshes = 0;     // builds that did not fit the budget; their instances are missing or show the old mesh
+    std::uint32_t rebuilt = 0;            // of the refitted, those built again for RtPosed::shape
     std::uint32_t waiting_poses = 0;      // refits that did not fit; they show an earlier pose
     std::uint64_t unique_triangles = 0;   // in resident BLASes
     std::uint64_t instanced_triangles = 0;

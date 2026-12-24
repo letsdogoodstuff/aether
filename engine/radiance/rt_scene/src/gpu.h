@@ -21,7 +21,7 @@ static_assert(sizeof(Instance) == 112);
 
 struct Geometry {
     rhi::Descriptor data;
-    std::uint32_t indices = 0, positions = 0, attributes = 0, material = 0, first_emissive = 0, pad = 0;
+    std::uint32_t indices = 0, positions = 0, attributes = 0, material = 0, first_emissive = 0, previous = 0;
 };
 static_assert(sizeof(Geometry) == 32);
 

@@ -29,6 +29,57 @@ Mat4 compose(const Vec3& t, const Quat& q, const Vec3& s) {
     return out;
 }
 
+Parts decompose(const Mat4& m) {
+    Parts out;
+    out.translation = {m.m[12], m.m[13], m.m[14]};
+    std::array<std::array<float, 3>, 3> c{};  // columns
+    std::array<float, 3> s{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        c[i] = {m.m[i * 4], m.m[i * 4 + 1], m.m[i * 4 + 2]};
+        s[i] = std::sqrt(c[i][0] * c[i][0] + c[i][1] * c[i][1] + c[i][2] * c[i][2]);
+    }
+    const float volume = c[0][0] * (c[1][1] * c[2][2] - c[1][2] * c[2][1]) - c[1][0] * (c[0][1] * c[2][2] - c[0][2] * c[2][1]) +
+                         c[2][0] * (c[0][1] * c[1][2] - c[0][2] * c[1][1]);
+    if (volume < 0) s[0] = -s[0];
+    out.scale = {s[0], s[1], s[2]};
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (!(std::fabs(s[i]) > 1e-20f)) return out;  // flat: any rotation would do
+        for (float& v : c[i]) v /= s[i];
+    }
+    // From the largest of the four, which keeps the others exact.
+    const std::array<float, 4> four{1 + c[0][0] - c[1][1] - c[2][2], 1 - c[0][0] + c[1][1] - c[2][2], 1 - c[0][0] - c[1][1] + c[2][2], 1 + c[0][0] + c[1][1] + c[2][2]};
+    std::size_t most = 3;
+    for (std::size_t i = 0; i < 3; ++i)
+        if (four[i] > four[most]) most = i;
+    const float yz = c[1][2] - c[2][1], zx = c[2][0] - c[0][2], xy = c[0][1] - c[1][0];
+    Quat q;
+    if (most == 3) q = {yz, zx, xy, four[3]};
+    else if (most == 0) q = {four[0], c[1][0] + c[0][1], c[2][0] + c[0][2], yz};
+    else if (most == 1) q = {c[1][0] + c[0][1], four[1], c[2][1] + c[1][2], zx};
+    else q = {c[2][0] + c[0][2], c[2][1] + c[1][2], four[2], xy};
+    const float l = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    out.rotation = {q.x / l, q.y / l, q.z / l, q.w / l};
+    return out;
+}
+
+Mat4 affine_inverse(const Mat4& m) {
+    const auto at = [&](std::size_t r, std::size_t c) { return m.m[c * 4 + r]; };
+    Mat4 out;
+    const float a = at(1, 1) * at(2, 2) - at(1, 2) * at(2, 1), b = at(1, 2) * at(2, 0) - at(1, 0) * at(2, 2), c = at(1, 0) * at(2, 1) - at(1, 1) * at(2, 0);
+    const float volume = at(0, 0) * a + at(0, 1) * b + at(0, 2) * c;
+    if (!(std::fabs(volume) > 0) || !std::isfinite(1 / volume)) return out;
+    const float i = 1 / volume;
+    out.m = {a * i, b * i, c * i, 0,
+             (at(0, 2) * at(2, 1) - at(0, 1) * at(2, 2)) * i, (at(0, 0) * at(2, 2) - at(0, 2) * at(2, 0)) * i, (at(0, 1) * at(2, 0) - at(0, 0) * at(2, 1)) * i, 0,
+             (at(0, 1) * at(1, 2) - at(0, 2) * at(1, 1)) * i, (at(0, 2) * at(1, 0) - at(0, 0) * at(1, 2)) * i, (at(0, 0) * at(1, 1) - at(0, 1) * at(1, 0)) * i, 0,
+             0, 0, 0, 1};
+    const Vec3 t = transform_point(out, {m.m[12], m.m[13], m.m[14]});
+    out.m[12] = -t.x;
+    out.m[13] = -t.y;
+    out.m[14] = -t.z;
+    return out;
+}
+
 Vec3 transform_point(const Mat4& a, const Vec3& p) {
     return {a.m[0] * p.x + a.m[4] * p.y + a.m[8] * p.z + a.m[12],
             a.m[1] * p.x + a.m[5] * p.y + a.m[9] * p.z + a.m[13],

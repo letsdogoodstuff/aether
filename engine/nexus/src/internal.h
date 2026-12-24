@@ -18,6 +18,7 @@
 #include "recovery.h"
 
 namespace aether::assets { class AssetDatabase; }
+namespace aether::animation { class Library; class Player; }
 
 namespace aether::nexus {
 
@@ -300,6 +301,28 @@ struct Engine::Impl {
     Json assets_status() const;
     const assets::AssetDatabase* asset_database() const;            // null until a command needs it
     std::uint64_t assets_version = 0;                               // rises when the content of any asset changes
+    std::shared_ptr<struct AnimationState> animation;               // commands_animation.cpp, as the next two
+    animation::Library& clips() const;
+    // Of the running world, or of the authored one. After look() it has what the world shows.
+    animation::Player& poses(bool running) const;
+    // What an Animator is in, in the running world after its last tick. The last is what its component names; those before it are
+    // being left. Empty if it is no Animator. Cheap enough for scripts to ask at every tick.
+    struct ClipState {
+        std::string clip;
+        double seconds = 0, length = 0;  // into the clip, and of it; length 0 while its file is not imported
+        bool ended = false;              // it does not loop and has come to its end
+        bool loop = true;
+        float speed = 1, weight = 1;
+    };
+    std::vector<ClipState> clip_states(EntityId animator) const;
+    // The component of `animator` in `world` changed so that a clip plays from its start, also the one that it is in already. A
+    // name without '#' is looked for in the file of the clip before and in that of the meshes. What is not given stays.
+    struct Play {
+        std::string clip;
+        std::optional<float> blend, speed, time;
+        std::optional<bool> loop;
+    };
+    Result<scene::Animator> played(const World& world, EntityId animator, const Play& what) const;
     std::shared_ptr<struct RenderState> rendering;                  // commands_render.cpp; last, so that it stops first
 };
 
@@ -311,6 +334,9 @@ void register_scene_commands(Registry& registry);
 void register_query_commands(Registry& registry);
 void register_txn_commands(Registry& registry);
 void register_sim_commands(Registry& registry);
+void register_animation_commands(Registry& registry);
+// Puts it among the systems of a new engine. They run in the order in which they are put there.
+void add_animation(Engine::Impl& engine);
 void register_asset_commands(Registry& registry);
 void register_render_commands(Registry& registry);
 

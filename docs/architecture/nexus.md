@@ -97,6 +97,17 @@ simulated values back. A `SimSystem` hears `reset()` when the running world is n
 Between ticks a window draws what moved part of the way (`render::between`), one tick behind; jumps over 10 m are not drawn
 on the way.
 
+Animation (`animation`, ozz) is such a system. Systems run in this order: scripts, animation, physics, so that a script's
+choice of clip shows in the same tick and physics has the last word on places. `assets.instantiate` puts an `Animator` on
+the root of a model that has clips. Its `clip` names one, also of another file whose joints have the same names; another
+name goes over from what is shown within `blend_time`. Any change of `restart` plays the clip again from `time`, the same
+way; the number itself means nothing, so saving and loading does not start anything. `animator.play` (`clip` by name,
+`blend`, `loop`, `speed`, `time`) sets the clip and counts. A model without a skin plays too: its moving nodes carry a
+`Socket`. A `Socket` sets the `Transform` of its entity to where a joint is, so that swords and hats, lights and colliders
+go with it. How far clips are is state of the run: `sim.animation` tells it, `sim.reset` starts over, and the same ticks
+give the same poses. In the authored world `Animator.time` says what is shown. Meshes with a skin write nothing back into
+the world: `Extractor` asks the `Player` for their joints.
+
 ## MCP bridge
 
 Targets revision 2026-07-28 of the specification (https://modelcontextprotocol.io/specification/2026-07-28): stateless

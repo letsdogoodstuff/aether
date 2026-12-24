@@ -222,6 +222,12 @@ which are not fixed:
 - **RHI** exposes one portable operation: an opaque inline ray in compute. Alpha testing, reordering and micromaps are
   optional capabilities. Dispatch must be indirect-capable. Shaders must not assume a wave width.
 - **Render graph** owns aliasing, so Radiance's transient memory is shared with other passes.
+- **Figures** are one acceleration structure each, not one per mesh; two if some parts cast no shadow or the camera does not see
+  them. A new pose is a refit. `ShapeWatch` compares a small tree over the joints' boxes with a new one for the same pose, and
+  has the structure built again where rays would meet 1.5 times the box area; at most one figure per picture, the worst first.
+  Hidden parts (`MeshRenderer.visible`) stay in it as triangles without size, so that showing and hiding is a refit too;
+  only what was hidden at the last build costs another one when it is first shown.
+  A glowing surface on a figure lights by rays that meet it only: it is not in the list of lights that are aimed at.
 - **Scene** reports moved, added, removed and relit regions each frame, to drive cache invalidation.
 
 ## Quality settings

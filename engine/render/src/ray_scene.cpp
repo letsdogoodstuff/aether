@@ -1,6 +1,7 @@
 #include "ray_scene.h"
 
 #include <algorithm>
+#include <optional>
 
 namespace aether::render {
 using namespace radiance;
@@ -34,7 +35,7 @@ void RayScene::set_textures(Textures textures) {
 
 // Both sides use metres, counter-clockwise front faces, perceptual roughness, nits, and RenderLight's units. A dielectric
 // reflects 4% head-on, which is `specular` 1 there. Rays see neither normal nor occlusion textures.
-void RayScene::convert(const RenderScene& s, std::size_t max_lights) {
+void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max_lights) {
     std::unordered_map<SurfaceMaterial, std::uint64_t, SurfaceMaterialHash> ids;
     materials_.clear();
     material_of_.clear();
@@ -63,6 +64,7 @@ void RayScene::convert(const RenderScene& s, std::size_t max_lights) {
     std::vector<Whole> wholes;
     std::unordered_map<EntityId, std::size_t> of_entity;
     for (const RenderInstance& i : s.instances) {
+        if (i.figure != kNoFigure) continue;
         const auto [slot, fresh] = of_entity.try_emplace(i.entity, wholes.size());
         if (fresh) wholes.push_back({&i, false, std::vector<std::uint64_t>(s.meshes[i.mesh]->data().parts.size())});
         Whole& w = wholes[slot->second];
@@ -75,6 +77,8 @@ void RayScene::convert(const RenderScene& s, std::size_t max_lights) {
                 m = add({.opacity = 0});
                 w.see_through = true;
             }
+    const std::uint64_t hidden = s.figures.empty() ? 0 : add({});
+    const std::uint64_t absent = s.figures.empty() ? 0 : add({.opacity = 0});
     material_ids_ = std::move(ids);
 
     // A mesh with any transparent instance is slower to trace for all of them, so those get a copy of their own.
@@ -99,6 +103,7 @@ void RayScene::convert(const RenderScene& s, std::size_t max_lights) {
         part_materials_.push_back(std::move(w.materials));
         instances_.push_back({.id = w.first->entity.value, .mesh = mesh_id(w.first->mesh, w.see_through), .materials = part_materials_.back(), .transform = w.first->transform, .cast_shadows = w.first->cast_shadows, .camera_visible = w.first->camera_visible});
     }
+    convert_figures(s, posed, hidden, absent);
     lights_.clear();
     for (const RenderLight& l : s.lights) {
         if (lights_.size() == max_lights) break;
@@ -115,9 +120,90 @@ void RayScene::convert(const RenderScene& s, std::size_t max_lights) {
     }
 }
 
-Result<RtFrame> RayScene::update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, std::size_t max_lights, bool forget) {
+// A figure is one instance with one BLAS, since many small ones cost more to refit and to trace. Only parts that differ in what
+// rays may see of them are apart. What is hidden stays in, as triangles without size.
+void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::uint64_t hidden, std::uint64_t absent) {
+    for (auto& [id, g] : groups_) g.used = false;
+    std::unordered_map<EntityId, std::vector<std::uint64_t>> shown;  // materials of the parts of each mesh
+    for (const RenderInstance& i : s.instances) {
+        if (i.figure == kNoFigure) continue;
+        auto& of = shown[i.entity];
+        of.resize(s.meshes[i.mesh]->data().parts.size(), absent);
+        of[i.part] = material_of_[i.material];
+    }
+    std::vector<const Group*> order;
+    for (const RenderFigure& f : s.figures) {
+        for (const std::uint64_t kind : {0u, 1u, 2u, 3u}) {
+            const bool casts = (kind & 1) == 0, seen = (kind & 2) == 0;
+            std::vector<RtPosedGeometry> geometries;
+            std::vector<std::uint64_t> materials;
+            std::vector<bool> visible;
+            std::optional<Bounds> bounds;
+            boxes_.clear();
+            for (const RenderFigure::Part& part : f.parts) {
+                if (part.cast_shadows != casts || part.camera_visible != seen) continue;
+                const Mesh& mesh = *s.meshes[part.mesh];
+                const Posed::Part at = posed.part(part.entity);
+                const auto of = shown.find(part.entity);
+                const auto& parts = mesh.data().parts;
+                for (std::size_t p = 0; p < parts.size(); ++p) {
+                    geometries.push_back({.positions = at.first, .previous = at.first + at.vertices * 3, .attributes = at.first + at.vertices * 6, .vertex_count = at.vertices,
+                                          .indices = at.indices + parts[p].first_index, .index_count = parts[p].index_count});
+                    materials.push_back(of != shown.end() ? of->second[p] : part.visible ? absent : hidden);
+                    visible.push_back(part.visible);
+                }
+                for (const Mesh::JointBounds& j : mesh.joint_bounds()) {
+                    Bounds b = transform_bounds(f.joints[part.first_joint + j.joint], j.bounds);
+                    if (!part.visible) {  // see skin.slang: its first vertex, taken by its first joint
+                        const Vec3 point = transform_point(f.joints[part.first_joint], mesh.data().positions.front());
+                        b = {point, point};
+                    }
+                    bounds = bounds ? merge(*bounds, b) : b;
+                    boxes_.push_back(b);
+                }
+            }
+            if (geometries.empty()) continue;
+            const std::uint64_t id = std::uint64_t{1} << 63 | kind << 61 | f.entity.value;
+            Group& g = groups_[id];
+            g.used = true;
+            const bool other = g.version == 0 || g.layout != posed.layout() || g.geometries != geometries;
+            if (other) {
+                ++g.version;
+                g.layout = posed.layout();
+                g.geometries = std::move(geometries);
+            }
+            g.materials = std::move(materials);
+            g.visible = std::move(visible);
+            g.shape.look(boxes_, other);
+            if (other) g.built = g.visible;
+            // What was hidden at the build was one point then, so the tree has nothing to tell its triangles apart by.
+            bool unknown = false;
+            for (std::size_t i = 0; i < g.visible.size(); ++i) unknown |= g.visible[i] && !g.built[i];
+            if (unknown) {
+                g.shape.renew();
+                g.built = g.visible;
+            }
+            order.push_back(&g);
+            meshes_.push_back({.id = id, .version = g.version, .pose = f.pose, .deforming = true,
+                               .posed = {.buffer = posed.buffer(), .geometries = g.geometries, .min = bounds->min, .max = bounds->max, .shape = 0}});
+            instances_.push_back({.id = id, .mesh = id, .materials = g.materials, .transform = f.transform, .cast_shadows = casts, .camera_visible = seen});
+        }
+    }
+    std::erase_if(groups_, [](const auto& g) { return !g.second.used; });
+    // The one whose tree fits worst gets another. One per picture, or a crowd that jumps would cost several milliseconds at once.
+    Group* worst = nullptr;
+    for (auto& [id, g] : groups_)
+        if (g.shape.worn() && (worst == nullptr || g.shape.wear() > worst->shape.wear())) worst = &g;
+    if (worst != nullptr) {
+        worst->shape.renew();
+        worst->built = worst->visible;
+    }
+    for (std::size_t i = 0; i < order.size(); ++i) meshes_[meshes_.size() - order.size() + i].posed.shape = order[i]->shape.number();
+}
+
+Result<RtFrame> RayScene::update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, const Posed& posed, std::size_t max_lights, bool forget) {
     if (scene_ != scene) {
-        convert(*scene, max_lights);
+        convert(*scene, posed, max_lights);
         scene_ = scene;  // keeps the memory that the spans point to
     }
     auto frame = rt_->update(list, {.meshes = meshes_, .textures = texture_list_, .materials = materials_, .instances = instances_, .lights = lights_, .sky = sky_, .reset_history = forget});

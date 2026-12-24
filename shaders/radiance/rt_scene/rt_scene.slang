@@ -28,7 +28,7 @@ public struct RtGeometry  // one per instance and geometry
     public uint attributes;      // packed normal, uv
     public uint material;
     public uint first_emissive;  // + primitive: into RtScene.emissive, or kRtNone
-    public uint pad;
+    public uint previous;        // positions at the previous update; the same as `positions` if nothing bends the mesh
 }
 public struct RtMaterial
 {
@@ -143,7 +143,7 @@ public float3 rt_offset(RtSurface s) { return rt_offset(s.position, s.geometric_
 public struct RtSurface
 {
     public float3 position;           // world space, on the triangle
-    public float3 previous_position;  // of the same point at the previous update; deformation is not included
+    public float3 previous_position;  // of the same point at the previous update
     public float3 geometric_normal;   // unit length, on the side the ray came from
     public float3 normal;             // interpolated, unit length, on the same side
     public float2 uv;
@@ -197,7 +197,9 @@ public RtSurface rt_surface(RtScene scene, RtHit hit, float3 ray_direction)
 
     RtSurface s;
     s.position = rt_transform_point(instance.world, local);
-    s.previous_position = rt_transform_point(instance.previous, local);
+    float3 before = local;
+    if (g.previous != g.positions) before = fetch3(data, g.previous + v.x) * w.x + fetch3(data, g.previous + v.y) * w.y + fetch3(data, g.previous + v.z) * w.z;
+    s.previous_position = rt_transform_point(instance.previous, before);
     // Twice the triangle's area in world space, as a vector.
     float3 face = rt_transform_normal(instance.world, cross(e1, e2));
     float twice = length(face);

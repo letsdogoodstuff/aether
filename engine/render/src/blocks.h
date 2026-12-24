@@ -51,13 +51,27 @@ struct SkyBlend {
     }
 };
 
+struct MeshVertices {  // vertices.slang
+    Descriptor positions{}, attributes{}, posed{};
+};
+struct Skin {
+    static constexpr std::uint32_t kRow = 1024;
+    Descriptor groups{}, jobs{}, matrices{}, positions{}, attributes{}, posed{};
+    std::uint32_t group_count = 0, end_padding = 0;
+    using Self = Skin;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(groups), F(jobs), F(matrices), F(positions), F(attributes), F(posed), F(group_count)});
+    }
+};
 struct GBuffer {
     gpu::Frame frame{};
-    Descriptor instances{}, visible{}, materials{}, positions{}, attributes{};
+    Descriptor instances{}, visible{}, materials{};
+    MeshVertices vertices{};
     float footprint = 1, bias = 0;
+    std::uint64_t end_padding = 0;
     using Self = GBuffer;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(frame), F(instances), F(visible), F(materials), F(positions), F(attributes), F(footprint), F(bias)});
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(instances), F(visible), F(materials), F(vertices), F(footprint), F(bias)});
     }
 };
 
@@ -93,11 +107,12 @@ struct DirectMaps {
 };
 struct ShadowMap {
     gpu::ShadowView view{};
-    Descriptor instances{}, visible{}, positions{}, attributes{}, materials{};
-    std::uint64_t end_padding = 0;
+    Descriptor instances{}, visible{};
+    MeshVertices vertices{};
+    Descriptor materials{};
     using Self = ShadowMap;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(view), F(instances), F(visible), F(positions), F(attributes), F(materials)});
+        return rhi::check_block(b, sizeof(Self), {F(view), F(instances), F(visible), F(vertices), F(materials)});
     }
 };
 

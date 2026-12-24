@@ -28,6 +28,13 @@ struct MeshPart {
     std::uint32_t first_index = 0, index_count = 0;
 };
 
+// Which joints of the mesh's skin place a vertex: the sum of weight / 65535 * joint * position. The weights add up to 65535.
+struct SkinVertex {
+    std::array<std::uint16_t, 4> joints{}, weights{65535, 0, 0, 0};
+    friend bool operator==(const SkinVertex&, const SkinVertex&) = default;
+};
+SkinVertex skin_vertex(const std::array<std::uint16_t, 4>& joints, const std::array<float, 4>& weights);  // of any positive sum
+
 // Triangles in object space, counter-clockwise seen from the front. What an importer produces.
 struct MeshData {
     std::vector<Vec3> positions{};
@@ -36,6 +43,7 @@ struct MeshData {
     std::vector<std::array<float, 4>> tangents{};   // one per position, or empty; w is the bitangent's sign
     std::vector<std::uint32_t> indices{};
     std::vector<MeshPart> parts{};                  // empty: one with all indices. Mesh::data() always has them
+    std::vector<SkinVertex> skin{};                 // one per position, or empty: nothing bends it
 };
 
 // Immutable and shared by every scene snapshot that shows it. A changed asset is a new Mesh with a new id.
@@ -47,7 +55,14 @@ public:
     std::uint64_t id() const { return id_; }  // unique within the process
     const std::string& name() const { return name_; }
     const MeshData& data() const { return data_; }
-    const Bounds& bounds() const { return bounds_; }
+    const Bounds& bounds() const { return bounds_; }  // without a pose
+
+    struct JointBounds {
+        std::uint32_t joint = 0;  // of its skin
+        Bounds bounds{};          // of the vertices that it takes part in placing, without a pose
+    };
+    // Every pose lies within these boxes, each moved by its joint. Empty without a skin.
+    const std::vector<JointBounds>& joint_bounds() const { return joint_bounds_; }
 
 private:
     Mesh() = default;
@@ -55,6 +70,7 @@ private:
     std::string name_;
     MeshData data_;
     Bounds bounds_;
+    std::vector<JointBounds> joint_bounds_;
 };
 
 // Where scene extraction finds what references name; see asset_source.h. It is asked on the thread that owns the world and

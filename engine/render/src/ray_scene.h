@@ -10,6 +10,8 @@
 
 #include "aether/radiance/rt_scene.h"
 #include "aether/render/render_scene.h"
+#include "posed.h"
+#include "shape_watch.h"
 
 namespace aether::render {
 
@@ -27,8 +29,8 @@ public:
     void set_sky(rhi::TextureHandle panorama, std::uint32_t width, std::uint32_t height);
 
     // Once per frame in which rays are traced; cheap if nothing changed. Submit the list. With `forget`, whoever keeps
-    // light over time is told to start over.
-    Result<radiance::RtFrame> update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, std::size_t max_lights, bool forget);
+    // light over time is told to start over. `posed` has been prepared for that scene, in this list or before.
+    Result<radiance::RtFrame> update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, const Posed& posed, std::size_t max_lights, bool forget);
 
     // Some meshes did not fit the build budget of the last update.
     bool waiting() const { return waiting_; }
@@ -37,7 +39,8 @@ public:
     const radiance::RtScene& rt() const { return *rt_; }
 
 private:
-    void convert(const RenderScene& scene, std::size_t max_lights);
+    void convert(const RenderScene& scene, const Posed& posed, std::size_t max_lights);
+    void convert_figures(const RenderScene& scene, const Posed& posed, std::uint64_t hidden, std::uint64_t absent);
 
     std::unique_ptr<radiance::RtScene> rt_;  // in one place, since the GI refers to it
     std::shared_ptr<const RenderScene> scene_;
@@ -50,6 +53,17 @@ private:
     std::vector<radiance::RtTexture> texture_list_;
     std::vector<std::vector<radiance::RtGeometry>> parts_;      // of meshes_
     std::vector<std::vector<std::uint64_t>> part_materials_;    // of instances_
+    // One BLAS for all parts of a figure that light treats alike.
+    struct Group {
+        std::vector<radiance::RtPosedGeometry> geometries;
+        std::vector<std::uint64_t> materials;
+        std::uint64_t layout = 0, version = 0;
+        ShapeWatch shape;
+        std::vector<bool> visible, built;  // by geometry: now, and when the BLAS was last built
+        bool used = false;
+    };
+    std::map<std::uint64_t, Group> groups_;  // by RtMesh::id
+    std::vector<Bounds> boxes_;
     std::vector<radiance::RtMesh> meshes_;
     std::vector<radiance::RtMaterial> materials_;
     std::vector<radiance::RtInstance> instances_;

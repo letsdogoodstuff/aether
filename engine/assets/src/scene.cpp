@@ -38,24 +38,90 @@ std::vector<std::string> sub_asset_keys(const std::vector<std::string>& names) {
     return out;
 }
 
+std::vector<bool> moves(const Model& model) {
+    std::vector<bool> out(model.nodes.size());
+    for (const SkinData& skin : model.skins)
+        for (const std::uint32_t joint : skin.joints)
+            if (joint < out.size()) out[joint] = true;
+    for (const AnimationData& clip : model.animations)
+        for (const AnimationChannel& channel : clip.channels)
+            if (channel.node < out.size() && channel.path != ChannelPath::weights) out[channel.node] = true;
+    return out;
+}
+
+std::vector<std::string> node_keys(const Model& model) {
+    std::set<std::string> taken;
+    std::vector<std::string> out;
+    // Names that are used once stay as they are, whatever number another node would get.
+    std::map<std::string, std::size_t> uses;
+    for (const Node& node : model.nodes) ++uses[clean_name(node.name)];
+    for (const auto& [name, count] : uses)
+        if (count == 1 && !name.empty()) taken.insert(name);
+    for (std::size_t i = 0; i < model.nodes.size(); ++i) {
+        std::string name = clean_name(model.nodes[i].name);
+        if (!name.empty() && uses[name] == 1) {
+            out.push_back(std::move(name));
+            continue;
+        }
+        if (name.empty()) name = std::format("node{}", i);
+        std::string key = name;
+        for (std::size_t n = 2; !taken.insert(key).second; ++n) key = std::format("{}_{}", name, n);
+        out.push_back(std::move(key));
+    }
+    return out;
+}
+
 Result<EntityId> instantiate(scene::World& world, const Model& model, std::string_view asset, std::string name,
                              EntityId parent) {
     std::vector<std::string> mesh_names;
     for (const MeshData& mesh : model.meshes) mesh_names.push_back(mesh.name);
     const std::vector<std::string> mesh_keys = sub_asset_keys(mesh_names);
+    const std::vector<bool> moving = moves(model);
+    const std::vector<std::string> keys = node_keys(model);
+    const bool figure = !model.skins.empty(), animated = std::ranges::contains(moving, true);
 
-    auto root = world.create({scene::Name{std::move(name)}, scene::Transform{}}, parent);
+    // Whether a node shows something, or carries something that does and does not move itself.
+    std::vector<bool> shows(model.nodes.size());
+    for (std::size_t i = model.nodes.size(); i-- > 0;) {
+        const Node& node = model.nodes[i];
+        shows[i] = shows[i] || node.mesh >= 0 || node.camera >= 0 || node.light >= 0;
+        if (shows[i] && node.parent >= 0 && !moving[i] && !(node.mesh >= 0 && node.skin >= 0)) shows[static_cast<std::size_t>(node.parent)] = true;
+    }
+
+    std::vector<scene::ComponentValue> top{scene::Name{std::move(name)}, scene::Transform{}};
+    if (animated) top.emplace_back(scene::Animator{});
+    auto root = world.create(std::move(top), parent);
     if (!root) return std::unexpected(std::move(root.error()));
     std::vector<EntityId> created;
-    std::map<std::int32_t, std::set<std::string>> siblings;
+    std::vector<Mat4> places;  // of the nodes, in the model's space
+    std::map<EntityId, std::set<std::string>> siblings;
     for (std::size_t i = 0; i < model.nodes.size(); ++i) {
         const Node& node = model.nodes[i];
+        const auto above = static_cast<std::size_t>(node.parent);
+        const Mat4 local = compose(node.local.position, node.local.rotation, node.local.scale);
+        places.push_back(node.parent >= 0 ? places[above] * local : local);
+        const bool skinned = figure && node.skin >= 0 && node.mesh >= 0, socket = moving[i] && !skinned;
+        if (figure && !shows[i]) {  // most joints: nothing would be seen of them
+            created.push_back({});
+            continue;
+        }
+        EntityId under = !figure && node.parent >= 0 ? created[above] : *root;
+        scene::Transform place = node.local;
+        if (figure) {
+            // Skinned meshes and sockets stand right below the root, since joints place them, and the rest where it was.
+            if (!skinned && !socket && node.parent >= 0 && created[above]) under = created[above];
+            else {
+                const Parts parts = decompose(places[i]);
+                place = {parts.translation, parts.rotation, parts.scale};
+            }
+        }
+
         std::string base = clean_name(node.name);
         if (base.empty()) base = std::format("node{}", i);
         std::string unique = base;
-        for (std::size_t n = 2; !siblings[node.parent].insert(unique).second; ++n) unique = std::format("{}_{}", base, n);
+        for (std::size_t n = 2; !siblings[under].insert(unique).second; ++n) unique = std::format("{}_{}", base, n);
 
-        std::vector<scene::ComponentValue> components{scene::Name{unique}, node.local};
+        std::vector<scene::ComponentValue> components{scene::Name{unique}, place};
         if (node.mesh >= 0 && static_cast<std::size_t>(node.mesh) < model.meshes.size()) {
             components.emplace_back(scene::MeshRenderer{
                 .mesh = std::format("{}#mesh/{}", asset, mesh_keys[static_cast<std::size_t>(node.mesh)])});
@@ -67,10 +133,8 @@ Result<EntityId> instantiate(scene::World& world, const Model& model, std::strin
             std::visit([&](const auto& light) { components.emplace_back(light); },
                        model.lights[static_cast<std::size_t>(node.light)].light);
         }
-        const EntityId above = node.parent >= 0 && static_cast<std::size_t>(node.parent) < created.size()
-                                   ? created[static_cast<std::size_t>(node.parent)]
-                                   : *root;
-        auto id = world.create(std::move(components), above);
+        if (socket) components.emplace_back(scene::Socket{.joint = keys[i]});
+        auto id = world.create(std::move(components), under);
         if (!id) {
             (void)world.destroy(*root);
             return std::unexpected(std::move(id.error()));
@@ -96,6 +160,8 @@ std::vector<std::string> references_of(const scene::EntityRecord& record) {
             add(material->emissive_texture);
         } else if (const auto* sky = std::get_if<scene::SkyLight>(&value)) {
             add(sky->environment);
+        } else if (const auto* animator = std::get_if<scene::Animator>(&value)) {
+            add(animator->clip);
         }
     }
     return out;

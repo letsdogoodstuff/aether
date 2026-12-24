@@ -1,6 +1,7 @@
 // Visible geometry. Normals face the eye, so open meshes are lit from both sides.
 import common;
 import tiles;
+import vertices;
 
 struct Params
 {
@@ -8,8 +9,7 @@ struct Params
     StructuredBuffer<Instance> instances;
     StructuredBuffer<uint> visible;      // instance numbers, grouped by draw
     StructuredBuffer<Material> materials;
-    StructuredBuffer<float> positions;   // 3 per vertex
-    StructuredBuffer<float> attributes;  // 9 per vertex: normal, uv, tangent
+    MeshVertices vertices;
     float footprint;  // of what a texture is read for, as a share of the pixel drawn
     float bias;       // and of the mip level
 }
@@ -36,28 +36,26 @@ struct Varyings
     nointerpolation uint instance : INSTANCE;
 }
 
-float3 fetch(StructuredBuffer<float> from, uint at) { return float3(from[at], from[at + 1], from[at + 2]); }
-
 [shader("vertex")]
 Varyings transform(uint vertex : SV_VertexID, uint number : SV_InstanceID, uint first : SV_StartInstanceLocation)
 {
     Varyings o;
     o.instance = params.visible[first + number];
     Instance n = params.instances[o.instance];
-    uint v = n.base_vertex + vertex;
-    float3 p = fetch(params.positions, v * 3);
+    float3 p = params.vertices.position(n, vertex);
     o.world = transform_point(n.world, p);
-    o.normal = transform_normal(n.world, fetch(params.attributes, v * 9));
+    o.normal = transform_normal(n.world, params.vertices.normal(n, vertex));
     // The cofactor matrix scales normals by the determinant.
     o.normal /= max(length(o.normal), 1e-20);
-    float3 t = fetch(params.attributes, v * 9 + 5);
+    float4 tangent = params.vertices.tangent(n, vertex);
+    float3 t = tangent.xyz;
     float3 along = float3(dot(n.world[0].xyz, t), dot(n.world[1].xyz, t), dot(n.world[2].xyz, t));
     float mirrored = dot(cross(float3(n.world[0].x, n.world[1].x, n.world[2].x), float3(n.world[0].y, n.world[1].y, n.world[2].y)), float3(n.world[0].z, n.world[1].z, n.world[2].z)) < 0 ? -1 : 1;
-    o.tangent = float4(along / max(length(along), 1e-20), params.attributes[v * 9 + 8] * mirrored);
-    o.uv = float2(params.attributes[v * 9 + 3], params.attributes[v * 9 + 4]);
+    o.tangent = float4(along / max(length(along), 1e-20), tangent.w * mirrored);
+    o.uv = params.vertices.uv(n, vertex);
     o.position = mul(float4(o.world, 1), params.frame.clip_from_world);
     o.clip = mul(float4(o.world, 1), params.frame.clip_from_world_still);
-    o.previous = mul(float4(transform_point(n.previous, p), 1), params.frame.previous_clip_from_world);
+    o.previous = mul(float4(transform_point(n.previous, params.vertices.previous(n, vertex, p)), 1), params.frame.previous_clip_from_world);
     return o;
 }
 

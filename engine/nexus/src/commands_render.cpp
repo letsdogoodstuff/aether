@@ -3,6 +3,7 @@
 #include <format>
 #include <numbers>
 
+#include "aether/animation/player.h"
 #include "aether/platform/files.h"
 #include "aether/render/image.h"
 #include "aether/window/control.h"
@@ -27,7 +28,7 @@ std::optional<double> number_in(const Json& object, std::string_view key) {
 }
 
 const std::shared_ptr<const render::RenderScene>& RenderState::authored_scene(const Engine::Impl& engine) {
-    if (!last_authored || last_authored->revision != engine.revision() || last_assets != engine.assets_version) last_authored = authored.extract(engine.authored, engine.revision(), 0);
+    if (!last_authored || last_authored->revision != engine.revision() || last_assets != engine.assets_version) last_authored = authored.extract(engine.authored, engine.revision(), 0, &engine.poses(false));
     last_assets = engine.assets_version;
     return last_authored;
 }
@@ -267,7 +268,7 @@ void Engine::Impl::publish_live() {
     // Settings alone leave the scene as it is.
     if (!scene || !r.shown || r.shown->revision != now.revision || r.shown->assets != now.assets || r.shown->tick != now.tick || r.shown->running != now.running) {
         if (r.shown && r.shown->running != now.running) r.for_live.reset();
-        scene = r.for_live.extract(sim.world ? *sim.world : authored, now.revision, now.tick);
+        scene = r.for_live.extract(sim.world ? *sim.world : authored, now.revision, now.tick, &poses(now.running));
     }
     // Only a new tick starts the way between two ticks anew; an edit within one must not set the picture back.
     const bool ticked = !r.shown || r.shown->tick != now.tick || r.shown->running != now.running;
@@ -518,9 +519,10 @@ Result<Reply> capture(Call& call) {
 
     const World& world = call.txn ? call.txn->overlay : running ? *engine.sim.world : engine.authored;
     if (call.txn) {
-        request.scene = render::Extractor(&r.source).extract(world, engine.revision(), 0);
+        animation::Player poses(engine.clips());
+        request.scene = render::Extractor(&r.source).extract(world, engine.revision(), 0, &poses);
     } else if (running) {
-        request.scene = r.running.extract(world, engine.revision(), engine.sim.tick);
+        request.scene = r.running.extract(world, engine.revision(), engine.sim.tick, &engine.poses(true));
     } else {
         request.scene = r.authored_scene(engine);
     }

@@ -35,3 +35,12 @@ target_compile_definitions(rhi_bench PRIVATE
   AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(rhi_bench PRIVATE aether_shader aether_rhi aether_platform aether_doctest aether_warnings)
+
+# The same for skinned figures; reads AETHER_FIGURE.
+add_executable(figures_bench figures_bench.cpp gpu.cpp ../support/main.cpp)
+target_include_directories(figures_bench PRIVATE ../support)
+target_compile_definitions(figures_bench PRIVATE
+  AETHER_TEST_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+  AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
+  AETHER_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(figures_bench PRIVATE aether_shader aether_rhi aether_platform aether_doctest aether_warnings)

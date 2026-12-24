@@ -36,9 +36,14 @@ static_assert(sizeof(Frame) == 288);
 struct Instance {
     std::array<float4, 3> world, previous;
     std::uint32_t material, base_vertex;
-    uint2 pad{};
+    std::uint32_t posed = 0, posed_count = 0;
 };
 static_assert(sizeof(Instance) == 112);
+
+struct SkinJob {  // skin.slang
+    std::uint32_t source = 0, skin = 0, target = 0, count = 0, joints = 0, before = 0, hidden = 0, pad = 0;
+};
+static_assert(sizeof(SkinJob) == 32);
 
 struct Material {
     float4 base_color, emissive;

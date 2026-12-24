@@ -1,14 +1,14 @@
 // Depth of the scene as a light sees it.
 import common;
 import shadow_views;
+import vertices;
 
 struct Params
 {
     ShadowView view;
     StructuredBuffer<Instance> instances;
     StructuredBuffer<uint> visible;
-    StructuredBuffer<float> positions;
-    StructuredBuffer<float> attributes;  // as in gbuffer.slang
+    MeshVertices vertices;
     StructuredBuffer<Material> materials;
 }
 ParameterBlock<Params> params;
@@ -17,8 +17,7 @@ ParameterBlock<Params> params;
 float4 cast_shadow(uint vertex : SV_VertexID, uint number : SV_InstanceID, uint first : SV_StartInstanceLocation) : SV_Position
 {
     Instance n = params.instances[params.visible[first + number]];
-    uint v = (n.base_vertex + vertex) * 3;
-    return params.view.clip(transform_point(n.world, float3(params.positions[v], params.positions[v + 1], params.positions[v + 2])));
+    return params.view.clip(transform_point(n.world, params.vertices.position(n, vertex)));
 }
 
 struct Cut { float4 position : SV_Position; float2 uv : UV; nointerpolation uint material : MATERIAL; }
@@ -28,9 +27,8 @@ Cut cast_cut_shadow(uint vertex : SV_VertexID, uint number : SV_InstanceID, uint
 {
     Cut o;
     Instance n = params.instances[params.visible[first + number]];
-    uint v = n.base_vertex + vertex;
-    o.position = params.view.clip(transform_point(n.world, float3(params.positions[v * 3], params.positions[v * 3 + 1], params.positions[v * 3 + 2])));
-    o.uv = float2(params.attributes[v * 9 + 3], params.attributes[v * 9 + 4]);
+    o.position = params.view.clip(transform_point(n.world, params.vertices.position(n, vertex)));
+    o.uv = params.vertices.uv(n, vertex);
     o.material = n.material;
     return o;
 }

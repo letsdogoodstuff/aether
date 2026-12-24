@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <utility>
 
 #include "alias_table.h"
 #include "gpu.h"
@@ -113,18 +114,18 @@ struct MaterialEntry {
 };
 
 struct Resident {
-    std::uint64_t version = 0, pose = 0;
+    std::uint64_t version = 0, pose = 0, shape = 0;
     std::uint64_t serial = 0;  // of the build, unique
     Buffer data;
     Accel blas;
     rhi::Descriptor address;
-    std::uint32_t vertices = 0;
-    std::vector<RtGeometry> geometries;
+    std::vector<RtPosedGeometry> geometries;  // words of `data`, or of the buffer that the caller wrote
     std::vector<bool> opaque;
     Box bounds;
     std::uint64_t triangles = 0;
     bool compacting = false;
     bool refittable = false;
+    bool posed = false;
     std::vector<std::vector<Vec3>> corners;  // of geometries that emit, three per triangle; matches the BLAS
 };
 struct MeshEntry {
@@ -139,7 +140,8 @@ struct MeshEntry {
     // The BLAS must be replaced, not refitted or compacted: either would then name a BLAS that no longer exists.
     bool stale() const {
         if (!resident || resident->version != input->version) return true;
-        if (resident->pose != input->pose && !(input->deforming && resident->refittable)) return true;
+        if (resident->posed != static_cast<bool>(input->posed.buffer)) return true;
+        if (resident->pose != input->pose && !((input->deforming || resident->posed) && resident->refittable)) return true;
         // A geometry that became transparent needs the alpha test; one that became opaque just pays for a needless one.
         for (std::size_t g = 0; g < opaque.size(); ++g)
             if (resident->opaque[g] && !opaque[g]) return true;
@@ -162,8 +164,9 @@ struct InstanceEntry {
     std::uint64_t seen = 0;
 };
 
-std::uint32_t geometry_count(const RtMesh& m) { return m.geometries.empty() ? 1u : static_cast<std::uint32_t>(m.geometries.size()); }
+std::uint32_t geometry_count(const RtMesh& m) { return m.posed.buffer ? static_cast<std::uint32_t>(m.posed.geometries.size()) : m.geometries.empty() ? 1u : static_cast<std::uint32_t>(m.geometries.size()); }
 RtGeometry geometry(const RtMesh& m, std::size_t i) {
+    if (m.posed.buffer) return {m.posed.geometries[i].indices, m.posed.geometries[i].index_count};
     return m.geometries.empty() ? RtGeometry{0, static_cast<std::uint32_t>(m.indices.size())} : m.geometries[i];
 }
 std::uint64_t triangle_count(const RtMesh& m) {
@@ -174,6 +177,14 @@ std::uint64_t triangle_count(const RtMesh& m) {
 
 Result<void> check_mesh(const RtMesh& m, const std::string& path) {
     const auto bad = [&](std::string message) { return fail(ErrorCode::invalid_value, std::move(message), path); };
+    if (m.posed.buffer) {
+        if (!m.positions.empty() || !m.indices.empty()) return bad("a mesh has vertices or a buffer with posed ones, not both");
+        if (m.posed.geometries.empty()) return bad("a posed mesh needs geometries");
+        for (const RtPosedGeometry& g : m.posed.geometries)
+            if (g.index_count == 0 || g.index_count % 3 != 0 || g.vertex_count == 0) return bad("a posed geometry needs vertices and whole triangles");
+        if (!finite(m.posed.min) || !finite(m.posed.max)) return bad("the bounds are not finite");
+        return {};
+    }
     if (m.positions.empty() || m.indices.empty()) return bad("a mesh needs positions and indices");
     if (m.positions.size() > (1u << 28) || m.indices.size() > (1u << 30)) return fail(ErrorCode::limit_exceeded, "the mesh is too large", path);
     if (m.normals.size() != m.positions.size()) return bad(std::format("{} normals for {} positions", m.normals.size(), m.positions.size()));
@@ -340,7 +351,7 @@ Result<void> RtScene::State::check(const RtSceneInput& in) const {
     for (std::size_t i = 0; i < in.meshes.size(); ++i) {
         const RtMesh& m = in.meshes[i];
         const auto known = meshes.find(m.id);
-        if (known != meshes.end() && known->second.checked && known->second.checked_version == m.version) {
+        if (known != meshes.end() && known->second.checked && known->second.checked_version == m.version && !m.posed.buffer) {
             // Its pose may differ, but never its size.
             if (known->second.checked_vertices != m.positions.size() || known->second.checked_indices != m.indices.size() || m.normals.size() != m.positions.size() ||
                 (!m.uvs.empty() && m.uvs.size() != m.positions.size()))
@@ -506,7 +517,7 @@ void RtScene::State::collect_corners(MeshEntry& entry, const std::vector<bool>& 
     const RtMesh& m = *entry.input;
     r.corners.resize(r.geometries.size());
     // Input newer than the BLAS would put the light where no surface is; keep what matches then.
-    if (r.version != m.version || r.pose != m.pose) return;
+    if (r.posed || r.version != m.version || r.pose != m.pose) return;
     for (std::size_t g = 0; g < r.geometries.size(); ++g) {
         if (!wanted[g]) {
             r.corners[g] = {};
@@ -514,42 +525,52 @@ void RtScene::State::collect_corners(MeshEntry& entry, const std::vector<bool>& 
         }
         if (!r.corners[g].empty()) continue;
         r.corners[g].resize(r.geometries[g].index_count);
-        for (std::uint32_t i = 0; i < r.geometries[g].index_count; ++i) r.corners[g][i] = m.positions[m.indices[r.geometries[g].first_index + i]];
+        for (std::uint32_t i = 0; i < r.geometries[g].index_count; ++i) r.corners[g][i] = m.positions[m.indices[geometry(m, g).first_index + i]];
     }
 }
 
 Result<void> RtScene::State::build(rhi::CommandList& c, MeshEntry& entry, std::vector<std::uint32_t>& words) {
     const RtMesh& m = *entry.input;
     const auto n = static_cast<std::uint32_t>(m.positions.size());
-    fill_vertices(m, words);
-    words.insert(words.end(), m.indices.begin(), m.indices.end());
     Resident r;
+    r.posed = static_cast<bool>(m.posed.buffer);
     r.version = m.version;
     r.pose = m.pose;
     r.serial = ++serials;
-    r.vertices = n;
+    r.shape = m.posed.shape;
     r.opaque = entry.opaque;
-    r.bounds = around(m.positions);
-    auto data = device->create_buffer({.size = words.size() * 4, .category = rhi::MemoryCategory::geometry, .label = "rt mesh"});
-    if (!data) return std::unexpected(data.error());
-    r.data = std::move(*data);
-    c.update_buffer(r.data, 0, std::as_bytes(std::span(words)));
-    rhi::BlasDesc d{.allow_refit = m.deforming, .label = "rt mesh"};
-    for (std::size_t g = 0; g < geometry_count(m); ++g) {
-        const RtGeometry range = geometry(m, g);
-        r.geometries.push_back(range);
-        r.triangles += range.index_count / 3;
-        d.triangles.push_back({.vertices = r.data, .vertex_count = n, .indices = r.data, .index_offset = (std::uint64_t{n} * 6 + range.first_index) * 4,
-                               .triangle_count = range.index_count / 3, .opaque = entry.opaque[g]});
+    rhi::BufferHandle from = m.posed.buffer;
+    if (r.posed) {
+        r.bounds = {m.posed.min, m.posed.max};
+        r.geometries.assign(m.posed.geometries.begin(), m.posed.geometries.end());
+    } else {
+        fill_vertices(m, words);
+        words.insert(words.end(), m.indices.begin(), m.indices.end());
+        r.bounds = around(m.positions);
+        auto data = device->create_buffer({.size = words.size() * 4, .category = rhi::MemoryCategory::geometry, .label = "rt mesh"});
+        if (!data) return std::unexpected(data.error());
+        r.data = std::move(*data);
+        from = r.data;
+        c.update_buffer(r.data, 0, std::as_bytes(std::span(words)));
+        for (std::size_t g = 0; g < geometry_count(m); ++g)
+            r.geometries.push_back({.attributes = n * 3, .vertex_count = n, .indices = n * 6 + geometry(m, g).first_index, .index_count = geometry(m, g).index_count});
+    }
+    const bool bends = m.deforming || r.posed;
+    rhi::BlasDesc d{.allow_refit = bends, .label = "rt mesh"};
+    for (std::size_t g = 0; g < r.geometries.size(); ++g) {
+        const RtPosedGeometry& x = r.geometries[g];
+        r.triangles += x.index_count / 3;
+        d.triangles.push_back({.vertices = from, .vertex_offset = std::uint64_t{x.positions} * 4, .vertex_count = x.vertex_count, .indices = from,
+                               .index_offset = std::uint64_t{x.indices} * 4, .triangle_count = x.index_count / 3, .opaque = entry.opaque[g]});
     }
     auto blas = device->create_blas(d);
     if (!blas) return std::unexpected(blas.error());
     r.blas = std::move(*blas);
-    auto address = device->buffer_descriptor(r.data);
+    auto address = device->buffer_descriptor(from);
     if (!address) return std::unexpected(address.error());
     r.address = *address;
-    r.compacting = desc.compact && !m.deforming;
-    r.refittable = m.deforming;
+    r.compacting = desc.compact && !bends;
+    r.refittable = bends;
     to_build.push_back(r.blas);
     ++stats.built;
     stats.triangles_built += r.triangles;
@@ -603,6 +624,19 @@ Result<void> RtScene::State::sync_meshes(rhi::CommandList& c, const RtSceneInput
         if (MeshEntry& e = meshes.at(m.id); used.contains(m.id) && !e.stale() && e.resident->pose != m.pose) poses.push_back(&e);
     std::ranges::stable_sort(poses, {}, &MeshEntry::last_refit);
     for (MeshEntry* e : poses) {
+        if (e->resident->posed) {
+            Resident& r = *e->resident;
+            const RtPosed& now = e->input->posed;
+            r.pose = e->input->pose;
+            r.bounds = {now.min, now.max};
+            const bool again = std::exchange(r.shape, now.shape) != now.shape;
+            (void)afford(r.triangles * (again ? 4 : 1));  // it takes its share, and never waits
+            (again ? to_build : to_refit).push_back(r.blas);
+            stats.rebuilt += again ? 1 : 0;
+            ++stats.refitted;
+            stats.triangles_refitted += r.triangles;
+            continue;
+        }
         if (!afford(e->resident->triangles)) {
             ++stats.waiting_poses;
             continue;
@@ -620,7 +654,7 @@ Result<void> RtScene::State::sync_meshes(rhi::CommandList& c, const RtSceneInput
     for (const RtMesh& m : in.meshes) {
         MeshEntry& e = meshes.at(m.id);
         if (!used.contains(m.id) || !e.stale()) continue;  // one that nobody shows can wait at no cost
-        if (!afford(triangle_count(m) * 4)) {
+        if (!afford(triangle_count(m) * 4) && !m.posed.buffer) {
             ++stats.waiting_meshes;
             continue;
         }
@@ -678,7 +712,7 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
             const MaterialEntry& value = materials.at(m);
             material_changed |= value.changed;
             if (value.changed) strength = std::max(strength, value.strength);
-            emits |= value.emits();
+            emits |= value.emits() && !r.posed;
             solid |= value.value.emissive_lights;
         }
         const bool new_mesh = e.serial != r.serial, moved = !(e.transform == n.transform), deformed = e.pose != r.pose;
@@ -750,8 +784,8 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
             table[e.slot] = {.world = rows(e.transform), .previous = rows(e.previous), .first_geometry = e.first_geometry, .flags = kInUse, .generation = e.generation};
             for (std::size_t g = 0; g < r.geometries.size(); ++g) {
                 const MaterialEntry& m = material_of(n, g);
-                gpu::Geometry record{.data = r.address, .indices = r.vertices * 6 + r.geometries[g].first_index, .positions = 0, .attributes = r.vertices * 3,
-                                     .material = m.slot, .first_emissive = kNone};
+                gpu::Geometry record{.data = r.address, .indices = r.geometries[g].indices, .positions = r.geometries[g].positions, .attributes = r.geometries[g].attributes,
+                                     .material = m.slot, .first_emissive = kNone, .previous = r.geometries[g].previous};
                 if (m.emits() && g < r.corners.size() && !r.corners[g].empty()) {
                     record.first_emissive = static_cast<std::uint32_t>(emissive.size());
                     const float mean = luminance(m.value.emissive) * (m.value.emissive_texture != 0 ? m.value.emissive_texture_mean : 1);

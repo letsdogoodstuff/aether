@@ -15,7 +15,11 @@
 #include "aether/render/mesh.h"
 #include "aether/scene/world.h"
 
+namespace aether::animation { class Player; }
+
 namespace aether::render {
+
+inline constexpr std::uint32_t kNoFigure = ~0u;
 
 // One part of an entity's mesh.
 struct RenderInstance {
@@ -25,9 +29,28 @@ struct RenderInstance {
     std::uint32_t material = 0;  // into RenderScene::materials
     bool cast_shadows = true;
     bool camera_visible = true;  // false: only light meets it
+    std::uint32_t figure = kNoFigure;  // into RenderScene::figures, which places the vertices; `transform` is the figure's then
     Mat4 transform{};            // object to world
     Mat4 previous_transform{};   // at the previous tick that was extracted; equal if the entity is new
     Bounds bounds{};             // world space
+};
+
+// An entity with an Animator, and all that joints bend below it.
+struct RenderFigure {
+    EntityId entity{};
+    std::uint64_t pose = 0;      // the same number: the same parts, joints and meshes. No other figure ever has it
+    Mat4 transform{}, previous_transform{};  // figure to world, as of RenderInstance
+    struct Part {
+        EntityId entity{};
+        std::uint32_t mesh = 0;         // into RenderScene::meshes; it has MeshData::skin
+        std::uint32_t first_joint = 0;  // what the mesh calls joint 0, in `joints`
+        bool visible = true;            // false: no instance shows it
+        bool cast_shadows = true, camera_visible = true;  // as of RenderInstance, also while it is hidden
+        friend bool operator==(const Part&, const Part&) = default;
+    };
+    std::vector<Part> parts;     // ascending by entity
+    std::vector<Mat4> joints;    // from the space of the mesh to that of the figure
+    std::vector<Mat4> previous_joints;  // as many; at the previous tick that was extracted
 };
 
 enum class LightType : std::uint8_t { directional, point, spot, rect };
@@ -101,6 +124,7 @@ struct RenderScene {
     std::vector<std::shared_ptr<const Mesh>> meshes;
     std::vector<SurfaceMaterial> materials;
     std::vector<RenderInstance> instances;  // ascending by mesh, part, entity
+    std::vector<RenderFigure> figures;      // ascending by entity
     std::vector<TextureModel> textures;     // ascending by handle
     std::vector<RenderLight> lights;        // directional ones first, the brightest leading
     std::vector<RenderCamera> cameras;      // ascending by entity
@@ -131,6 +155,7 @@ std::uint64_t new_world();
 
 // The scene with what moved since the previous extraction only `part` of the way there (0 the old places, 1 the scene
 // itself), for pictures drawn more often than the simulation ticks. The same object if nothing moved or part is 1.
+// Vertices of figures go straight from one place to the other.
 std::shared_ptr<const RenderScene> between(const std::shared_ptr<const RenderScene>& scene, float part);
 
 // Builds snapshots of one world and remembers the last one, for motion and changes. Lives on the world's thread.
@@ -138,16 +163,17 @@ class Extractor {
 public:
     explicit Extractor(MeshSource* meshes = nullptr) : meshes_(meshes) {}
     // `tick` must not go back; reset() starts a new history. Motion is reported from the last extraction of an earlier
-    // tick, so extracting the same tick again does not lose it.
-    std::shared_ptr<const RenderScene> extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick);
-    void reset() { last_ = nullptr; before_.clear(); }
+    // tick, so extracting the same tick again does not lose it. `player` has the poses of the world's Animators. Without
+    // one, everything is drawn as it is in its file.
+    std::shared_ptr<const RenderScene> extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick, animation::Player* player = nullptr);
+    void reset() { last_ = nullptr; earlier_ = nullptr; before_.clear(); }
     // From now on it is another world, as after loading a scene: whoever draws it forgets the light of the one before.
     void replace(std::uint64_t world = new_world()) { reset(); world_ = world; }
 
 private:
     MeshSource* meshes_;
     std::uint64_t world_ = new_world();
-    std::shared_ptr<const RenderScene> last_;
+    std::shared_ptr<const RenderScene> last_, earlier_;  // the latest, and the latest of an earlier tick
     std::unordered_map<EntityId, Mat4> before_;  // transforms at the latest earlier tick
 };
 

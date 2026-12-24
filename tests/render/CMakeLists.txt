@@ -1,6 +1,6 @@
 # GPU tests, with Metal API validation. AETHER_UPDATE_REFERENCES=1 rewrites the stored pictures: look at them afterwards.
 find_package(ZLIB REQUIRED)  # the tests read PNG and EXR files with it
-add_executable(render_tests ../support/main.cpp gpu.cpp ../rhi/metalfx.mm scenes.cpp look_test.cpp sky_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp)
+add_executable(render_tests ../support/main.cpp gpu.cpp ../rhi/metalfx.mm scenes.cpp look_test.cpp sky_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp figure_test.cpp)
 target_include_directories(render_tests PRIVATE ../support ${PROJECT_SOURCE_DIR}/engine/render/src)  # lens_test.cpp tests lens.h alone, and reflection_test.cpp needs ray_scene.h
 target_compile_definitions(render_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references")
@@ -36,10 +36,17 @@ add_custom_command(OUTPUT ${openness_crowd}
 add_custom_target(render_test_shaders DEPENDS ${plain_display} ${path_trace} ${openness_crowd})
 set_property(TARGET render_test_shaders PROPERTY AETHER_PACKAGES ${plain_display} ${path_trace} ${openness_crowd})
 add_dependencies(render_tests render_test_shaders)
-foreach(group sky light geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost)
+foreach(group sky light geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost figure)
   add_test(NAME render.${group} COMMAND render_tests --source-file=*${group}_test.cpp)
   set_tests_properties(render.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
 endforeach()
+
+# Built everywhere so it cannot rot; run by hand on a release build.
+add_executable(figure_cost_bench ../support/main.cpp figure_bench.cpp gpu.cpp)
+target_include_directories(figure_cost_bench PRIVATE ../support ${PROJECT_SOURCE_DIR}/engine/render/src)
+target_compile_definitions(figure_cost_bench PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
+  AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references")
+target_link_libraries(figure_cost_bench PRIVATE aether_animation aether_assets aether_stb aether_capture aether_render aether_platform aether_doctest aether_warnings ZLIB::ZLIB)
 
 # Through the real bridge and engine processes.
 add_executable(render_bridge_tests ../support/main.cpp bridge_test.cpp)

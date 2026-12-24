@@ -1,14 +1,14 @@
 # The renderer: scene snapshots, the fast mode, and captures. Loads compiled shaders, so the Player can link it.
-add_library(aether_render STATIC src/mesh.cpp src/render_scene.cpp src/atmosphere.cpp src/view.cpp src/shadow_views.cpp src/framing.cpp src/camera_path.cpp src/asset_source.cpp src/ray_scene.cpp src/reflected.cpp src/lens.cpp src/metalfx.cpp src/renderer.cpp)
+add_library(aether_render STATIC src/mesh.cpp src/render_scene.cpp src/atmosphere.cpp src/view.cpp src/shadow_views.cpp src/framing.cpp src/camera_path.cpp src/asset_source.cpp src/posed.cpp src/ray_scene.cpp src/reflected.cpp src/lens.cpp src/metalfx.cpp src/renderer.cpp)
 target_include_directories(aether_render PUBLIC include PRIVATE src)
-target_link_libraries(aether_render PUBLIC aether_scene aether_rhi aether_shader_package PRIVATE aether_assets aether_asset_gpu aether_reflections aether_realtime_gi aether_rt_scene aether_platform aether_warnings)
+target_link_libraries(aether_render PUBLIC aether_scene aether_rhi aether_shader_package PRIVATE aether_animation aether_assets aether_asset_gpu aether_reflections aether_realtime_gi aether_rt_scene aether_platform aether_warnings)
 
 set(AETHER_SHADER_DIR ${PROJECT_BINARY_DIR}/shaders CACHE INTERNAL "Compiled shader packages")
 set(shader_dir ${PROJECT_SOURCE_DIR}/shaders)
 set(radiance_dir ${shader_dir}/radiance)
 # As aether_add_shaders, with the directories that the shaders of radiance mode import from.
 set(packages)
-foreach(source brdf_table sky_tables sky_light sky_blend aerial gbuffer direct_rays direct_maps shadow_map occlusion openness ambient resolve display bloom local_exposure inspect temporal upscale present
+foreach(source brdf_table skin sky_tables sky_light sky_blend aerial gbuffer direct_rays direct_maps shadow_map occlusion openness ambient resolve display bloom local_exposure inspect temporal upscale present
         rt_sky bounced)
   list(APPEND packages ${shader_dir}/${source}.slang)
 endforeach()

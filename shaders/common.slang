@@ -48,7 +48,8 @@ public struct Instance
     public float4 previous[3];
     public uint material;
     public uint base_vertex;
-    public uint2 pad;
+    public uint posed;        // figures: where their vertices are, see vertices.slang
+    public uint posed_count;  // 0: this is none
 }
 
 // Each value is a factor of its texture, if there is one.

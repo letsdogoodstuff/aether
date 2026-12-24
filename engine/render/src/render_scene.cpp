@@ -8,7 +8,9 @@
 #include <numbers>
 #include <tuple>
 
+#include "aether/animation/player.h"
 #include "atmosphere.h"
+#include "posed.h"
 #include "surface.h"
 #include "vec.h"
 
@@ -35,6 +37,28 @@ Bounds light_bounds(const RenderLight& l) {
 
 Vec3 scaled_color(const Vec3& color, float by) { return color * by; }
 
+std::uint64_t new_pose() {
+    static std::atomic<std::uint64_t> last = 0;
+    return ++last;
+}
+
+const RenderFigure* figure_of(const RenderScene* scene, EntityId entity) {
+    if (scene == nullptr) return nullptr;
+    const auto it = std::ranges::lower_bound(scene->figures, entity, {}, &RenderFigure::entity);
+    return it != scene->figures.end() && it->entity == entity ? &*it : nullptr;
+}
+
+// How many joints the skin of a mesh can name.
+std::size_t joints_of(const Mesh& mesh) { return mesh.joint_bounds().empty() ? 0 : mesh.joint_bounds().back().joint + std::size_t{1}; }
+
+// Of an entity, in the space of the Animator above it. It is the identity for what instantiate() places, up to rounding,
+// which is taken away so that parts share their joints.
+Mat4 tidy(Mat4 m) {
+    const Mat4 unit;
+    for (std::size_t i = 0; i < 16; ++i)
+        if (std::fabs(m.m[i] - unit.m[i]) > 1e-4f) return m;
+    return unit;
+}
 
 }  // namespace
 
@@ -51,6 +75,18 @@ const RenderCamera* RenderScene::default_camera() const {
 std::uint64_t new_world() {
     static std::atomic<std::uint64_t> last = 0;
     return ++last;
+}
+
+std::vector<Mat4> joints_before(const RenderFigure& figure, const RenderScene& scene, const RenderScene* was) {
+    std::vector<Mat4> out = figure.joints;
+    const RenderFigure* old = figure_of(was, figure.entity);
+    if (old == nullptr || old->pose == figure.pose) return out;
+    for (const RenderFigure::Part& p : figure.parts) {
+        const auto before = std::ranges::lower_bound(old->parts, p.entity, {}, &RenderFigure::Part::entity);
+        if (before == old->parts.end() || before->entity != p.entity || was->meshes[before->mesh] != scene.meshes[p.mesh]) continue;
+        std::copy_n(old->joints.begin() + before->first_joint, joints_of(*scene.meshes[p.mesh]), out.begin() + p.first_joint);
+    }
+    return out;
 }
 
 namespace {
@@ -81,17 +117,25 @@ std::shared_ptr<const RenderScene> between(const std::shared_ptr<const RenderSce
         const float dx = a.m[12] - b.m[12], dy = a.m[13] - b.m[13], dz = a.m[14] - b.m[14];
         return !(a == b) && dx * dx + dy * dy + dz * dz <= 100.0f;
     };
-    if (!scene || part >= 1 || (std::ranges::none_of(scene->instances, moved) && std::ranges::none_of(scene->cameras, moved))) return scene;
+    const auto bent = [](const RenderFigure& f) { return f.joints != f.previous_joints; };
+    if (!scene || part >= 1 || (std::ranges::none_of(scene->instances, moved) && std::ranges::none_of(scene->cameras, moved) && std::ranges::none_of(scene->figures, bent))) return scene;
     auto out = std::make_shared<RenderScene>(*scene);
     part = std::max(part, 0.0f);
     for (RenderInstance& i : out->instances)
         if (moved(i)) i.transform = part_way(i.previous_transform, i.transform, part);
+    for (RenderFigure& f : out->figures) {
+        if (moved(f)) f.transform = part_way(f.previous_transform, f.transform, part);
+        if (!bent(f)) continue;
+        for (std::size_t j = 0; j < f.joints.size(); ++j)
+            for (std::size_t k = 0; k < 16; ++k) f.joints[j].m[k] = f.previous_joints[j].m[k] + (f.joints[j].m[k] - f.previous_joints[j].m[k]) * part;
+        f.pose = new_pose();
+    }
     for (RenderCamera& c : out->cameras)
         if (moved(c)) c.transform = part_way(c.previous_transform, c.transform, part);
     return out;
 }
 
-std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick) {
+std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick, animation::Player* player) {
     auto scene = std::make_shared<RenderScene>();
     RenderScene& out = *scene;
     out.world = world_;
@@ -100,6 +144,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
     if (last_ && tick < last_->tick) reset();
     if (last_ && tick > last_->tick) {
         before_.clear();
+        earlier_ = last_;
         for (const RenderInstance& i : last_->instances) before_.emplace(i.entity, i.transform);
         for (const RenderCamera& c : last_->cameras) before_.emplace(c.entity, c.transform);
     }
@@ -156,8 +201,62 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
     std::optional<scene::SkyLight> sky;
     EntityId sky_entity{};
 
-    for (const auto& [id, transform] : world.world_transforms()) {
-        if (const auto* m = world.get<scene::MeshRenderer>(id); m && m->visible) {
+    // Figures: the poses that the player has, the joints that each of their skins has got, and who belongs to which.
+    std::span<const animation::Figure> poses;
+    if (player != nullptr) {
+        player->look(world);
+        poses = player->figures();
+        for (const animation::Player::Problem& p : player->problems()) issue(p.entity, p.message);
+        out.figures.resize(poses.size());
+    }
+    struct Palette {
+        std::uint32_t figure = 0;
+        const animation::Rig* rig = nullptr;
+        std::uint32_t skin = 0;
+        Mat4 extra{};
+        std::uint32_t first = 0;
+    };
+    std::vector<Palette> palettes;
+    struct Below {
+        std::uint32_t figure = kNoFigure;
+        Mat4 place{};       // in the space of the figure
+        bool socket = false;  // it is one, or hangs below one, so that the world's own matrix may be older than the pose
+    };
+    std::unordered_map<EntityId, Below> below;
+    std::unordered_map<EntityId, Mat4> sockets;
+    if (!poses.empty())
+        for (const animation::SocketPlace& s : player->sockets()) sockets.emplace(s.entity, s.place);
+
+    for (const auto& [id, placed] : world.world_transforms()) {
+        Mat4 transform = placed;
+        Below in;
+        if (!poses.empty()) {
+            const auto above = below.find(world.parent(id));
+            if (above != below.end()) {
+                in = above->second;
+                if (const auto at = sockets.find(id); at != sockets.end()) {
+                    in.place = at->second;
+                    in.socket = true;
+                } else if (const auto* t = world.get<scene::Transform>(id)) {
+                    in.place = in.place * compose(t->position, t->rotation, t->scale);
+                }
+                if (in.socket) transform = out.figures[in.figure].transform * in.place;
+            }
+            if (world.get<scene::Animator>(id) != nullptr) {
+                // One figure may stand on the hand of another, so its own matrix can be a moved one too.
+                const bool moved = in.socket;
+                const auto number = static_cast<std::uint32_t>(player->find(id) - poses.data());
+                in = {.figure = number, .place = {}, .socket = moved};
+                out.figures[number] = {.entity = id, .transform = transform, .previous_transform = transform};
+            }
+            if (in.figure != kNoFigure) below.emplace(id, in);
+        }
+        const auto* m = world.get<scene::MeshRenderer>(id);
+        std::optional<animation::SkinUse> skin;
+        if (m && in.figure != kNoFigure) skin = player->library().skin(m->mesh);
+        const animation::Pose* pose = skin ? poses[in.figure].on(skin->rig.get()) : nullptr;
+        // What is hidden stays a part of its figure, so that it can come and go without anything being built anew.
+        if (m && (m->visible || pose != nullptr)) {
             auto [slot, fresh] = meshes.try_emplace(m->mesh);
             Known& known = slot->second;
             if (fresh) {
@@ -171,7 +270,34 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                     out.meshes.push_back(std::move(mesh));
                 }
             }
-            if (known.number == kMissing) {
+            const Mesh* bent = nullptr;
+            std::uint32_t first_joint = 0;
+            if (pose != nullptr && known.number != kMissing && joints_of(*out.meshes[known.number]) > 0) {
+                const Mesh& mesh = *out.meshes[known.number];
+                const animation::Rig::Skin& s = pose->rig->skins()[skin->skin];
+                const Mat4 extra = tidy(in.place * skin->to_model);
+                RenderFigure& figure = out.figures[in.figure];
+                if (joints_of(mesh) > s.joints.size()) {
+                    issue(id, "mesh '" + m->mesh.substr(0, 100) + "' names more joints than its skin has, so it does not move");
+                } else {
+                    auto palette = std::ranges::find_if(palettes, [&](const Palette& p) { return p.figure == in.figure && p.rig == pose->rig.get() && p.skin == skin->skin && p.extra == extra; });
+                    if (palette == palettes.end()) {
+                        palettes.push_back({in.figure, pose->rig.get(), skin->skin, extra, static_cast<std::uint32_t>(figure.joints.size())});
+                        palette = std::prev(palettes.end());
+                        const bool plain = extra == Mat4{};
+                        for (std::size_t j = 0; j < s.joints.size(); ++j) {
+                            const Mat4 bone = pose->joints[s.joints[j]] * s.inverse_bind[j];
+                            figure.joints.push_back(plain ? bone : extra * bone);
+                        }
+                    }
+                    bent = &mesh;
+                    first_joint = palette->first;
+                    figure.parts.push_back({.entity = id, .mesh = known.number, .first_joint = first_joint, .visible = m->visible, .cast_shadows = m->cast_shadows, .camera_visible = m->camera_visible});
+                }
+            }
+            if (!m->visible) {
+                // Nothing to draw.
+            } else if (known.number == kMissing) {
                 issue(id, m->mesh.empty() ? "MeshRenderer.mesh is empty, so nothing is drawn" : "mesh '" + m->mesh.substr(0, 100) + "' is not available, so nothing is drawn");
             } else {
                 // A material asset, or else the entity's own, is for the whole mesh. Otherwise each part has the one it came with.
@@ -184,7 +310,14 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                 }
                 if (const auto* own = world.get<scene::Material>(id); own && !whole) whole = own_material(id, *own);
                 const Mesh& mesh = *out.meshes[known.number];
-                const Bounds bounds = transform_bounds(transform, mesh.bounds());
+                const RenderFigure* figure = bent != nullptr ? &out.figures[in.figure] : nullptr;
+                const Mat4& stands = figure != nullptr ? figure->transform : transform;
+                Bounds own = mesh.bounds();
+                if (figure != nullptr) {
+                    own = transform_bounds(figure->joints[first_joint + mesh.joint_bounds().front().joint], mesh.joint_bounds().front().bounds);
+                    for (const Mesh::JointBounds& j : mesh.joint_bounds()) own = merge(own, transform_bounds(figure->joints[first_joint + j.joint], j.bounds));
+                }
+                const Bounds bounds = transform_bounds(stands, own);
                 for (std::uint32_t part = 0; part < mesh.data().parts.size(); ++part) {
                     const SurfaceMaterial material = whole ? *whole : part < known.materials.size() ? known.materials[part] : SurfaceMaterial{};
                     if (material.opacity <= 0) continue;  // masked away, or fully transparent
@@ -193,7 +326,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                         if (!material.exact_for_rays()) issue(id, "the textures are placed differently (KHR_texture_transform); GI, reflections and shadows of this surface place all as the first");
                     }
                     out.instances.push_back({.entity = id, .mesh = known.number, .part = part, .material = number_of(material), .cast_shadows = m->cast_shadows, .camera_visible = m->camera_visible,
-                                             .transform = transform, .previous_transform = earlier(id, transform), .bounds = bounds});
+                                             .figure = figure != nullptr ? in.figure : kNoFigure, .transform = stands, .previous_transform = earlier(id, stands), .bounds = bounds});
                 }
             }
         }
@@ -272,6 +405,29 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         }
     }
 
+    // Figures with nothing that bends are none to the renderer.
+    std::vector<std::uint32_t> numbers(out.figures.size(), kNoFigure);
+    std::uint32_t kept = 0;
+    for (std::uint32_t f = 0; f < out.figures.size(); ++f) {
+        if (out.figures[f].parts.empty()) continue;
+        numbers[f] = kept;
+        if (kept != f) out.figures[kept] = std::move(out.figures[f]);
+        ++kept;
+    }
+    out.figures.resize(kept);
+    for (RenderInstance& i : out.instances)
+        if (i.figure != kNoFigure) i.figure = numbers[i.figure];
+    for (RenderFigure& f : out.figures) {
+        std::ranges::sort(f.parts, {}, &RenderFigure::Part::entity);
+        f.previous_joints = joints_before(f, out, earlier_.get());
+        if (const RenderFigure* was = figure_of(earlier_.get(), f.entity)) f.previous_transform = was->transform;
+        const RenderFigure* last = figure_of(last_.get(), f.entity);
+        const auto same = [&](const RenderFigure::Part& a, const RenderFigure::Part& b) {
+            return a.entity == b.entity && a.first_joint == b.first_joint && a.visible == b.visible && a.cast_shadows == b.cast_shadows && a.camera_visible == b.camera_visible && out.meshes[a.mesh] == last_->meshes[b.mesh];
+        };
+        f.pose = last != nullptr && last->joints == f.joints && std::ranges::equal(f.parts, last->parts, same) ? last->pose : new_pose();
+    }
+
     // Draws are grouped by part.
     std::ranges::sort(out.instances, {}, [](const RenderInstance& i) { return std::tuple(i.mesh, i.part, i.entity); });
     for (auto& [handle, content] : texture_models) out.textures.push_back({handle, std::move(content)});
@@ -322,7 +478,8 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                 continue;
             }
             const RenderInstance& o = *it->second;
-            if (!(o.transform == i.transform) || old.meshes[o.mesh] != out.meshes[i.mesh] || o.cast_shadows != i.cast_shadows)
+            const auto pose_of = [](const RenderScene& s, const RenderInstance& x) { return x.figure == kNoFigure ? 0 : s.figures[x.figure].pose; };
+            if (!(o.transform == i.transform) || pose_of(old, o) != pose_of(out, i) || old.meshes[o.mesh] != out.meshes[i.mesh] || o.cast_shadows != i.cast_shadows)
                 out.changes.push_back({ChangedRegion::Kind::moved, i.entity, merge(o.bounds, i.bounds)});
             else if (!(old.materials[o.material] == out.materials[i.material])) out.changes.push_back({ChangedRegion::Kind::surface, i.entity, i.bounds});
             were.erase(it);

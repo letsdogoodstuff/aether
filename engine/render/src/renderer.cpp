@@ -16,6 +16,7 @@
 #include "aether/asset_gpu/asset_gpu.h"
 #include "lens.h"
 #include "metalfx.h"
+#include "posed.h"
 #include "ray_scene.h"
 #include "reflected.h"
 #include "shadow_views.h"
@@ -206,6 +207,7 @@ struct Renderer::Impl {
     std::unordered_map<std::uint64_t, Placed> meshes;
     Buffers positions, attributes, indices;
     std::uint64_t vertex_capacity = 0, vertices_used = 0, index_capacity = 0, indices_used = 0;
+    std::optional<Posed> posed;  // the same for figures
 
     // ---- the current scene
     std::shared_ptr<const RenderScene> scene;
@@ -319,6 +321,8 @@ struct Renderer::Impl {
             geometry[kind] = std::move(pipeline);
         }
 
+        AETHER_TRY(bends, Posed::create(device, shaders));
+        posed.emplace(std::move(bends));
         AETHER_TRY(casters, load("shadow_map"));
         AETHER_CHECK(blocks::check<blocks::ShadowMap>(casters));
         AETHER_TRY(cast, device.create_graphics_pipeline(casters, {.vertex = "cast_shadow", .depth = Format::d32_float, .cull = CullMode::none, .label = "shadow map"}));
@@ -622,7 +626,7 @@ struct Renderer::Impl {
             AETHER_CHECK(make(attributes, "attributes", vertex_capacity * kAttributeFloats * 4));
             AETHER_CHECK(make(indices, "indices", index_capacity * 4));
         }
-        list.barrier(Use::vertex_input | Use::vertex_read | Use::accel_input, Use::copy_write);
+        list.barrier(Use::vertex_input | Use::vertex_read | Use::compute_read, Use::copy_write);
         for (const auto& mesh : s.meshes) {
             if (meshes.contains(mesh->id())) continue;
             const MeshData& d = mesh->data();
@@ -641,25 +645,39 @@ struct Renderer::Impl {
             vertices_used += d.positions.size();
             indices_used += d.indices.size();
         }
-        list.barrier(Use::copy_write, Use::vertex_input | Use::vertex_read | Use::accel_input);
+        list.barrier(Use::copy_write, Use::vertex_input | Use::vertex_read | Use::compute_read);
         return {};
     }
 
+    Result<blocks::MeshVertices> describe_vertices() {
+        AETHER_TRY(p, describe(positions));
+        AETHER_TRY(a, describe(attributes));
+        return blocks::MeshVertices{.positions = p, .attributes = a, .posed = posed->descriptor()};
+    }
+
     // With `live_motion`, motion is from the last live picture and not from the last extraction.
-    Result<void> prepare_scene(const std::shared_ptr<const RenderScene>& next, bool live_motion) {
+    Result<void> prepare_scene(CommandList& list, const std::shared_ptr<const RenderScene>& next, bool live_motion) {
         const bool same = scene == next;
         if (same && motion_is_live == live_motion && (!live_motion || at_rest)) return {};
         const RenderScene& s = *next;
+        blocks::MeshVertices vertices;
+        if (!s.figures.empty()) {
+            AETHER_TRY(there, describe_vertices());
+            vertices = there;
+        }
+        const RenderScene& last = live_motion && live.scene ? *live.scene : s;
+        AETHER_CHECK(posed->prepare(list, s, live_motion ? &last : nullptr, {.positions = vertices.positions, .attributes = vertices.attributes, .first_vertex = [this](std::uint64_t mesh) { return meshes.at(mesh).base_vertex; }}));
         std::vector<gpu::Instance> instances;
         instances.reserve(s.instances.size());
-        at_rest = true;
+        at_rest = !posed->moving();
         motion_is_live = live_motion;
         for (const RenderInstance& i : s.instances) {
             const auto shown = live_motion ? live.shown.find(i.entity) : live.shown.end();
             const Mat4 &t = i.transform, &p = !live_motion ? i.previous_transform : shown != live.shown.end() ? shown->second : t;
             at_rest = at_rest && t == p;
+            const Posed::Part bent = i.figure != kNoFigure ? posed->part(i.entity) : Posed::Part{};
             instances.push_back({.world = {row(t, 0), row(t, 1), row(t, 2)}, .previous = {row(p, 0), row(p, 1), row(p, 2)}, .material = i.material,
-                                 .base_vertex = meshes.at(s.meshes[i.mesh]->id()).base_vertex});
+                                 .base_vertex = meshes.at(s.meshes[i.mesh]->id()).base_vertex, .posed = bent.first, .posed_count = bent.vertices});
         }
         AETHER_TRY(a, make_buffer("instances", bytes_of(instances)));
         instance_buffer = std::move(a);
@@ -868,7 +886,7 @@ struct Renderer::Impl {
             std::memcpy(texels.data(), bytes.data(), bytes.size());
             rays->set_sky(radiance::RtSky::Kind::panorama, {1, 1, 1}, kRtSkyWidth, kRtSkyHeight, std::move(texels));
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "rays for the reference"));
-            do AETHER_CHECK(rays->update(list, scene, kMaxLights, false));
+            do AETHER_CHECK(rays->update(list, scene, *posed, kMaxLights, false));
             while (rays->waiting());
             AETHER_TRY(built, device.submit(std::move(list)));
             AETHER_CHECK(device.wait(built));
@@ -895,8 +913,7 @@ struct Renderer::Impl {
         AETHER_TRY(buffer, make_buffer("shadow casters", bytes_of(numbers)));
         AETHER_TRY(visible, describe(buffer));
         AETHER_TRY(instances, describe(instance_buffer));
-        AETHER_TRY(p, describe(positions));
-        AETHER_TRY(a, describe(attributes));
+        AETHER_TRY(vertices, describe_vertices());
         AETHER_TRY(materials, describe(material_buffer));
         const auto pass = list.pass(name);
         maps.to(list, Use::depth_target);
@@ -905,7 +922,7 @@ struct Renderer::Impl {
             for (const std::size_t holes : {0u, 1u}) {
                 if (draws[v][holes].empty()) continue;
                 list.bind_pipeline(holes != 0 ? cut_shadow_map : shadow_map);
-                list.bind_block(0, blocks::ShadowMap{.view = views[v].gpu, .instances = instances, .visible = visible, .positions = p, .attributes = a, .materials = materials});
+                list.bind_block(0, blocks::ShadowMap{.view = views[v].gpu, .instances = instances, .visible = visible, .vertices = vertices, .materials = materials});
                 list.set_index_buffer(indices);
                 for (const Draw& d : draws[v][holes])
                     list.draw_indexed({.index_count = d.index_count, .instance_count = d.count, .first_index = d.first_index, .first_instance = d.first_instance});
@@ -1068,7 +1085,7 @@ struct Renderer::Impl {
         std::optional<radiance::RtFrame> traced;
         if (way.radiant) {
             const auto pass = list.pass("acceleration structures");
-            AETHER_TRY(update, rays->update(list, scene, kMaxLights, way.forget));
+            AETHER_TRY(update, rays->update(list, scene, *posed, kMaxLights, way.forget));
             traced = update;
         }
         const std::uint32_t gx = (t.width + 7) / 8, gy = (t.height + 7) / 8;
@@ -1082,11 +1099,10 @@ struct Renderer::Impl {
                 AETHER_TRY(instances, describe(instance_buffer));
                 AETHER_TRY(numbers, describe(visible.numbers));
                 AETHER_TRY(materials, describe(material_buffer));
-                AETHER_TRY(p, describe(positions));
-                AETHER_TRY(a, describe(attributes));
+                AETHER_TRY(vertices, describe_vertices());
                 const float scale = static_cast<float>(t.width) / static_cast<float>(t.shown.width);
                 const bool rests = !way.live || way.still;
-                const blocks::GBuffer block{.frame = frame, .instances = instances, .visible = numbers, .materials = materials, .positions = p, .attributes = a,
+                const blocks::GBuffer block{.frame = frame, .instances = instances, .visible = numbers, .materials = materials, .vertices = vertices,
                                             .footprint = rests ? scale : 1, .bias = rests ? 0 : std::log2(scale)};
                 for (std::size_t kind = 0; kind < geometry.size(); ++kind) {
                     if (visible.draws[kind].empty()) continue;
@@ -1387,14 +1403,14 @@ struct Renderer::Impl {
             AETHER_CHECK(prepare_tables(list));
             AETHER_CHECK(prepare_sky(list, sky, is_live && !way.cut && !way.forget));
             AETHER_CHECK(prepare_geometry(list, *next));
-            AETHER_CHECK(prepare_scene(next, is_live));
+            AETHER_CHECK(prepare_scene(list, next, is_live));
             AETHER_CHECK(prepare_materials());
             if (how != Shadows::rays) AETHER_CHECK(prepare_shadows(list, how == Shadows::maps, camera, static_cast<float>(width) / static_cast<float>(height)));
             // In radiance mode every frame updates the rays' scene, see record_frame. A capture still needs all of it at once.
             if (traces && !(radiant && is_live) && !rays->holds(next)) {
                 const auto pass = list.pass("acceleration structures");
                 do {
-                    AETHER_TRY(changed, rays->update(list, next, kMaxLights, false));
+                    AETHER_TRY(changed, rays->update(list, next, *posed, kMaxLights, false));
                     if (changed.all_changed) openness_unknown = true;
                     for (const radiance::RtChange& c : changed.changes)
                         if (c.kind != radiance::RtChangeKind::light) openness_calm = 0;
@@ -1415,6 +1431,7 @@ struct Renderer::Impl {
     void forget() {
         meshes.clear();
         vertex_capacity = index_capacity = 0;
+        if (posed) posed->forget();
         scene = described = nullptr;
         targets = {};
         live = {};

@@ -51,3 +51,6 @@ if(TARGET aether_render)
   nexus_test(nexus_ticks_tests nexus/ticks_test.cpp)
   target_link_libraries(nexus_ticks_tests PRIVATE aether_render)
 endif()
+
+nexus_test(nexus_animation_tests nexus/animation_test.cpp animation/figure_gltf.cpp)
+target_link_libraries(nexus_animation_tests PRIVATE aether_stb)

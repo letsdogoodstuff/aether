@@ -128,16 +128,38 @@ struct HeightFog {
     friend bool operator==(const HeightFog&, const HeightFog&) = default;
 };
 
+// Plays the clips of an imported model on everything below its entity: meshes with a skin, and entities with a Socket. The engine
+// never writes it, so edits reach a running simulation. Changing `clip` while it runs goes over from what is shown just then.
+struct Animator {
+    std::string clip{};        // "models/knight.glb#animation/Idle"; empty: the pose in the file
+    float speed = 1.0f;        // backwards below 0
+    bool loop = true;          // false: it stays at the end
+    float time = 0.0f;         // seconds into the clip where it starts; without a simulation, what is shown
+    float blend_time = 0.2f;   // seconds from the clip before to this one
+    // Any change of it plays the clip again from `time`, within `blend_time`: a second stroke of the same sword. The number itself
+    // means nothing, so a scene that is saved and loaded does not start anew because of it, and two runs with the same writes
+    // show the same poses. animator.play counts it.
+    float restart = 0.0f;
+    friend bool operator==(const Animator&, const Animator&) = default;
+};
+
+// Goes with a joint of the nearest Animator above, which sets its Transform. What it carries hangs below it.
+struct Socket {
+    std::string joint{};  // name of the model's node
+    friend bool operator==(const Socket&, const Socket&) = default;
+};
+
 using ComponentValue = std::variant<Name, Transform, Camera, MeshRenderer, Material, DirectionalLight,
-                                    PointLight, SpotLight, RectLight, SkyLight, HeightFog>;
+                                    PointLight, SpotLight, RectLight, SkyLight, HeightFog,
+                                    Animator, Socket>;
 
 enum class ComponentType : std::uint8_t {
     name, transform, camera, mesh_renderer, material, directional_light, point_light, spot_light,
-    rect_light, sky_light, height_fog,
+    rect_light, sky_light, height_fog, animator, socket,
 };
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<ComponentValue>;
-static_assert(static_cast<std::size_t>(ComponentType::height_fog) + 1 == kComponentTypeCount);
+static_assert(static_cast<std::size_t>(ComponentType::socket) + 1 == kComponentTypeCount);
 
 inline ComponentType type_of(const ComponentValue& value) { return static_cast<ComponentType>(value.index()); }
 

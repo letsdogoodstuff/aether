@@ -34,7 +34,7 @@ struct AssetHandle {
     friend auto operator<=>(AssetHandle, AssetHandle) = default;
 };
 
-enum class AssetType : std::uint8_t { model, mesh, material, texture };
+enum class AssetType : std::uint8_t { model, mesh, material, texture, animation };
 enum class AssetStatus : std::uint8_t {
     pending,  // first import not applied yet
     ready,
