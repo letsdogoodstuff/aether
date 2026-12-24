@@ -188,8 +188,11 @@ struct Running {  // a recording
 };
 
 constexpr double kBeforeCover = 0.5;   // a new world that is there sooner is waited for with the last picture left up
-constexpr int kForLight = 8;          // pictures drawn unseen once all is there, while light spreads and exposure settles
-constexpr double kMostForLight = 1.5;  // seconds of them at most
+constexpr double kMostForLight = 1.5;  // seconds of the pictures below at most
+
+// Pictures drawn unseen once all is there, while light spreads and exposure settles. In radiance mode single rays that meet something
+// very bright leave places that are wrong: in the vault 5.0 % of the blocks of 8x8 are off by over 15 % at picture 8, 1.7 % at 16.
+constexpr int for_light(render::Mode mode) { return mode == render::Mode::radiance ? 16 : 8; }
 
 // A renderer being made ready, unseen, on a thread of its own: it draws into a texture until all of the world is in its
 // picture. The thread has the renderer until `done`.
@@ -235,7 +238,7 @@ struct Preparing {
             if (auto ok = device.wait(drawn->done); !ok) return failed(std::move(ok.error()));
             if (!drawn->whole) continue;
             if (!whole) whole = Window::now();
-            if (++after >= kForLight || drawn->settled || Window::now() - *whole > kMostForLight) return;
+            if (++after >= for_light(mode) || drawn->settled || Window::now() - *whole > kMostForLight) return;
         }
     }
 };
