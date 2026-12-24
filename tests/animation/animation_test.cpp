@@ -227,6 +227,57 @@ TEST_CASE("a figure is placed with its meshes, and sockets for what its joints c
     CHECK(plain.get<scene::Socket>(plain.find_path("/moving/chest/lid").value())->joint == "lid");
 }
 
+TEST_CASE("with a skin, the nodes that show or carry something become entities, and no others") {
+    assets::Model m;
+    m.meshes.push_back({.name = "body"});
+    m.meshes.push_back({.name = "glove"});
+    m.lights.push_back({.name = "lamp", .light = scene::PointLight{}});
+    m.cameras.push_back({.name = "eye", .camera = {}});
+    m.nodes.push_back({.name = "armature", .local = {.position = {0, 1, 0}}});            // 0: empty, above the joints
+    m.nodes.push_back({.name = "hips", .parent = 0});                                     // 1: a joint, and no more
+    m.nodes.push_back({.name = "chest", .parent = 1, .local = {.position = {0, 1, 0}}, .light = 0});
+    m.nodes.push_back({.name = "head", .parent = 2, .local = {.position = {0, 1, 0}}, .camera = 0});
+    m.nodes.push_back({.name = "hand", .parent = 2, .local = {.position = {1, 0, 0}}, .mesh = 1});
+    m.nodes.push_back({.name = "grip", .parent = 4});                                     // 5: no joint and empty, but it carries the ring
+    m.nodes.push_back({.name = "ring", .parent = 5, .mesh = 1});
+    m.nodes.push_back({.name = "foot", .parent = 1});                                     // 7: a joint, and no more
+    m.nodes.push_back({.name = "nail", .parent = 7});                                     // 8: empty, below a joint
+    m.nodes.push_back({.name = "body", .parent = 0, .mesh = 0, .skin = 0});
+    m.nodes.push_back({.name = "stand", .mesh = 1});                                      // 10: moves with nothing
+    m.skins.push_back({.name = "skin", .joints = {1, 2, 3, 4, 7}, .inverse_bind = std::vector<Mat4>(5)});
+    scene::World world;
+    ok(assets::instantiate(world, m, "k.glb", "k"));
+
+    struct Expected {
+        const char* path;
+        bool socket, mesh, light, camera;
+    };
+    const std::vector<Expected> all{{"/k", false, false, false, false},          {"/k/chest", true, false, true, false}, {"/k/head", true, false, false, true},
+                                    {"/k/hand", true, true, false, false},       {"/k/hand/grip", false, false, false, false},
+                                    {"/k/hand/grip/ring", false, true, false, false}, {"/k/body", false, true, false, false}, {"/k/stand", false, true, false, false}};
+    CHECK(world.size() == all.size());
+    for (const Expected& e : all) {
+        CAPTURE(std::string(e.path));
+        const auto id = world.find_path(e.path);
+        REQUIRE(id.has_value());
+        CHECK((world.get<scene::Socket>(*id) != nullptr) == e.socket);
+        CHECK((world.get<scene::MeshRenderer>(*id) != nullptr) == e.mesh);
+        CHECK((world.get<scene::PointLight>(*id) != nullptr) == e.light);
+        CHECK((world.get<scene::Camera>(*id) != nullptr) == e.camera);
+    }
+    // The empty nodes above still count for where things are, and the joints without an entity are in the poses.
+    near(world.get<scene::Transform>(world.find_path("/k/head").value())->position, {0, 3, 0}, 1e-6);
+    near(world.get<scene::Transform>(world.find_path("/k/hand").value())->position, {1, 2, 0}, 1e-6);
+    CHECK(ok(Rig::create(m))->find("foot").has_value());
+
+    // The same without the skin: an entity for every node.
+    m.skins.clear();
+    m.nodes[9].skin = -1;
+    scene::World plain;
+    ok(assets::instantiate(plain, m, "k.glb", "k"));
+    CHECK(plain.size() == m.nodes.size() + 1);
+}
+
 TEST_CASE("node keys are unique and leave unique names alone") {
     assets::Model m;
     for (const char* name : {"a", "", "a", "a_2", "node1"}) m.nodes.push_back({.name = name});

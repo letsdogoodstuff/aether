@@ -37,8 +37,10 @@ echo "builds done after $((SECONDS - begun)) s, waiting included"
 [ $failed = 0 ] || exit 1
 
 report() {  # name, log
-  local line; line=$(grep -E "tests passed|No tests were found" "$2")
-  case "$line" in 100%*) echo "$1: $line";; *) fail "$1: ${line:-NO RESULT}"; grep -E "\*\*\*" "$2";; esac
+  local line skipped; line=$(grep -E "tests passed|No tests were found" "$2")
+  case "$line" in 100%*) echo "$1: $line";; *) fail "$1: ${line:-NO RESULT}"; grep -E "\*\*\*" "$2" | grep -v "\*\*\*Skipped";; esac
+  skipped=$(sed -nE 's/^[[:space:]]*[0-9]+ - (.*) \((Skipped|Disabled)\).*/\1/p' "$2")  # ctest counts these as passed
+  [ -z "$skipped" ] || echo "$1: $(echo "$skipped" | wc -l | tr -d ' ') of them SKIPPED, so not tested: $(echo "$skipped" | paste -sd ' ' -)"
 }
 gpu_presets=(); for p in "$@"; do case "$p" in asan|tsan) ;; *) gpu_presets+=("$p");; esac; done
 # These check how long something takes, so nothing else may use the GPU meanwhile. The others compare results.

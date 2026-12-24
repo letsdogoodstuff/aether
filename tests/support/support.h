@@ -10,6 +10,10 @@
 
 namespace test {
 
+// For a case that cannot test anything here, because files are missing: say which, then return. The ctest entry it is in
+// becomes Skipped instead of Passed, also when its other cases ran; a failure among them stays a failure.
+void skip(std::string_view why);  // main.cpp
+
 template <class T>
 T ok(aether::Result<T> result) {
     if (!result) FAIL(result.error().front().path, ": ", result.error().front().message);

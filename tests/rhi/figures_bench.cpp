@@ -63,7 +63,7 @@ constexpr rhi::Use kNext = Use::accel_write | Use::accel_read;
 
 TEST_CASE("figures") {
     const char* path = std::getenv("AETHER_FIGURE");
-    if (path == nullptr) return;
+    REQUIRE_MESSAGE(path != nullptr, "set AETHER_FIGURE");
     const Figure f = read(path);
     std::printf("%s: %zu meshes, %u vertices, %u triangles\n", std::filesystem::path(path).stem().c_str(), f.parts.size(), f.vertices, f.triangles);
     const std::uint64_t bytes = std::uint64_t{f.vertices} * 12;

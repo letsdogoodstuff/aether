@@ -17,10 +17,12 @@ using test::ok;
 namespace {
 
 const std::filesystem::path kRoot = std::filesystem::path(AETHER_SOURCE_DIR) / ".cache/gltf-samples";
+constexpr std::string_view kMissing = "the samples are not downloaded; run tests/assets/fetch_samples.sh";
 
 struct Sample {
     const char* path;
     std::size_t meshes, triangles, textures_at_least;
+    std::size_t entities = 0;  // that it makes; 0: one per node and the root, as every model without a skin
 };
 
 }  // namespace
@@ -29,10 +31,7 @@ namespace {
 
 // One CTest entry per case (tests.cmake), so that each stays near a minute under TSan.
 void check_samples(std::initializer_list<Sample> samples) {
-    if (!std::filesystem::exists(kRoot)) {
-        MESSAGE("samples not downloaded; run tests/assets/fetch_samples.sh");
-        return;
-    }
+    if (!std::filesystem::exists(kRoot)) return test::skip(kMissing);
     JobSystem jobs;
     for (const Sample& sample : samples) {
         CAPTURE(sample.path);
@@ -50,13 +49,21 @@ void check_samples(std::initializer_list<Sample> samples) {
         CHECK(check_model(model).has_value());
         CHECK(ok(read_cooked(write_cooked(model, "k"))).model == model);
         scene::World world;
-        ok(instantiate(world, model, sample.path, "root"));
-        CHECK(world.size() == model.nodes.size() + 1);
+        const EntityId root = ok(instantiate(world, model, sample.path, "root"));
+        CHECK(world.size() == (sample.entities != 0 ? sample.entities : model.nodes.size() + 1));
         const std::string_view path = sample.path;
         if (path.starts_with("Fox")) {
             CHECK(model.skins.size() == 1);
             CHECK(model.animations.size() == 3);
             CHECK(model.meshes[0].joints.size() == model.meshes[0].positions.size());
+            // 24 joints and an empty node above them, whose places the Animator's poses hold, and the node with the mesh.
+            CHECK(model.nodes.size() == 26);
+            CHECK(model.skins[0].joints.size() == 24);
+            CHECK(world.get<scene::Animator>(root) != nullptr);
+            const auto fox = world.find_path("/root/fox");
+            REQUIRE(fox.has_value());
+            CHECK(world.get<scene::MeshRenderer>(*fox) != nullptr);
+            CHECK(world.get<scene::Socket>(*fox) == nullptr);
         }
         if (path.starts_with("LightsPunctualLamp")) CHECK_FALSE(model.lights.empty());
         if (path.starts_with("EmissiveStrengthTest")) {
@@ -76,7 +83,7 @@ TEST_CASE("samples small: import, instantiate and round-trip") {
                    {"AlphaBlendModeTest/glTF-Binary/AlphaBlendModeTest.glb", 0, 0, 3},
                    {"EmissiveStrengthTest/glTF-Binary/EmissiveStrengthTest.glb", 0, 0, 0},
                    {"TextureSettingsTest/glTF-Binary/TextureSettingsTest.glb", 0, 0, 1},
-                   {"Fox/glTF-Binary/Fox.glb", 1, 576, 1}});
+                   {"Fox/glTF-Binary/Fox.glb", 1, 576, 1, 2}});
 }
 TEST_CASE("samples medium: import, instantiate and round-trip") {
     check_samples({{"DamagedHelmet/glTF-Binary/DamagedHelmet.glb", 1, 15452, 5},
@@ -91,7 +98,7 @@ TEST_CASE("samples flight: import, instantiate and round-trip") {
 // the same frames, which fixes the V direction and the handedness sign, including mirrored UVs.
 TEST_CASE("samples tangents: generated ones agree with the ones a sample ships") {
     const char* path = "NormalTangentMirrorTest/glTF-Binary/NormalTangentMirrorTest.glb";
-    if (!std::filesystem::exists(kRoot / path)) return;
+    if (!std::filesystem::exists(kRoot)) return test::skip(kMissing);
     const SourceBundle shipped = ok(read_source(kRoot, path));
     SourceBundle stripped = shipped;
     // Same length, so the GLB framing stays valid: the attribute simply stops being TANGENT.

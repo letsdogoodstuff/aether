@@ -34,3 +34,10 @@ if(TARGET aether_rhi)
   add_subdirectory(radiance/reflections)
   add_subdirectory(window)
 endif()
+
+# What support/main.cpp returns for test::skip(), for every test of this folder and those below it.
+get_property(folders DIRECTORY PROPERTY SUBDIRECTORIES)
+foreach(folder IN LISTS folders ITEMS ${CMAKE_CURRENT_SOURCE_DIR})
+  get_property(tests DIRECTORY ${folder} PROPERTY TESTS)
+  set_property(TEST ${tests} DIRECTORY ${folder} PROPERTY SKIP_RETURN_CODE 77)
+endforeach()
