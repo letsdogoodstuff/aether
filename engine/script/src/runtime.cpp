@@ -899,7 +899,7 @@ void Runtime::begin_tick(double seconds) {
     s.deadline = Clock::time_point::max();
 }
 
-bool Runtime::tick(EntityId entity, const std::vector<Contact>& contacts, double dt) {
+bool Runtime::tick(EntityId entity, const std::vector<Contact>& contacts, double dt, const std::vector<NavEvent>& events) {
     Impl& s = *impl_;
     const auto it = s.instances.find(entity);
     if (it == s.instances.end() || !it->second.stopped.empty() || !it->second.self.context) return true;
@@ -940,6 +940,29 @@ bool Runtime::tick(EntityId entity, const std::vector<Contact>& contacts, double
         Value n(c, JS_NewFloat64(c, static_cast<double>(contact.other.value)));
         const Value handle = s.invoke(unit.api, "entity", {n});
         if (!run(contact.entered ? "on_enter" : "on_leave", s.limits.call_steps, {handle})) return true;
+    }
+    const auto handle_of = [&](EntityId id) {
+        Value n(c, JS_NewFloat64(c, static_cast<double>(id.value)));
+        return s.invoke(unit.api, "entity", {n});
+    };
+    for (const NavEvent& event : events) {
+        Value point(c, JS_NewArray(c));
+        const float at[]{event.at.x, event.at.y, event.at.z};
+        for (std::uint32_t k = 0; k < 3; ++k) JS_SetPropertyUint32(c, point, k, JS_NewFloat64(c, static_cast<double>(at[k])));
+        if (event.arrived) {
+            if (!run("on_arrive", s.limits.call_steps, {point})) return true;
+            continue;
+        }
+        Value blocked(c, JS_NewArray(c));
+        for (std::uint32_t k = 0; k < event.blocked_by.size(); ++k) {
+            Value handle = handle_of(event.blocked_by[k]);
+            JS_SetPropertyUint32(c, blocked, k, JS_DupValue(c, handle));
+        }
+        Value why(c, JS_NewObject(c));
+        JS_SetPropertyStr(c, why, "reason", JS_NewStringLen(c, event.reason.data(), event.reason.size()));
+        JS_SetPropertyStr(c, why, "nearest", JS_DupValue(c, point));
+        JS_SetPropertyStr(c, why, "blocked_by", JS_DupValue(c, blocked));
+        if (!run("on_no_path", s.limits.call_steps, {why})) return true;
     }
     Value seconds(c, JS_NewFloat64(c, dt));
     (void)run("update", s.limits.call_steps, {seconds});

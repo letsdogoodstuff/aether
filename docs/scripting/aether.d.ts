@@ -610,6 +610,14 @@ interface Commands {
   "sim.place": { args: { entity: string; position?: Vec3; rotation?: Vec3; }; result: Record<string, any> };
   /** Which clips an Animator is in, in the running world, and how far. The last is what its component names; those before it are being left. animator.play plays something; assets.inspect of a model lists its clips. */
   "sim.animation": { args: { entity: string; }; result: { playing: ({ clip: string; seconds: number; length: number; ended: boolean; loop: boolean; speed: number; weight: number; })[]; } };
+  /** Walk a CharacterController to a point, or after an entity, around walls, closed doors and other characters. It goes on until it is there, nav.stop, or a sim.move of the entity with a horizontal velocity (standing still does not end it). Needs a run. */
+  "nav.go": { args: { entity: string; to?: Vec3; follow?: string; speed?: number; arrive?: number; }; result: { state: string; length: number; reaches: boolean; } };
+  /** Stop one that nav.go sent, or all. */
+  "nav.stop": { args: { entity?: string; }; result: { stopped: number; } };
+  /** Those that nav.go sent in this run: under way, arrived, or why not and what is in the way. */
+  "nav.state": { args: { entity?: string; }; result: { agents: ({ entity: string; path: string; state: string; target: Vec3; follow: { entity: string; path: string; }; remaining_m: number; reason: string; nearest: Vec3; blocked_by: ({ entity: string; path: string; })[]; })[]; total: number; } };
+  /** The way on foot between two places, in the running world or else the authored one, or why there is none. */
+  "nav.path": { args: { from: any; to: any; radius?: number; height?: number; step_height?: number; max_slope?: number; }; result: { found: boolean; length: number; points: Vec3[]; nearest: Vec3; reason: string; blocked_by: ({ entity: string; path: string; })[]; tiles: number; size: { radius: number; height: number; step_height: number; max_slope: number; }; } };
   /** Play a clip from its start on an entity with an Animator, also the one that it is in already. It sets Animator.clip and what else is given, and counts Animator.restart. A running simulation goes over to it from what it shows, unless a script sets that Animator there. */
   "animator.play": { args: { entity: string; clip: string; blend?: number; loop?: boolean; speed?: number; time?: number; }; result: { clip: string; } };
 }
@@ -678,6 +686,10 @@ interface ScriptDefinition<P, S> {
   /** Something that can move came within 2 cm of this entity's collider, or into its sensor. */
   on_enter?(other: Entity): void;
   on_leave?(other: Entity): void;
+  /** What nav.go sent on its way has arrived, at this point on the ground. */
+  on_arrive?(at: Vec3): void;
+  /** It cannot get there: the nearest it got, and what is in the way. */
+  on_no_path?(why: { reason: "blocked" | "gap" | "no_ground_at_from" | "no_ground_at_to" | "stuck" | "target_gone"; nearest: Vec3; blocked_by: Entity[] }): void;
 }
 /** A script file is `export default script({...})`. */
 declare function script<P extends object = {}, S extends object = {}>(definition: ScriptDefinition<P, S> & ThisType<ScriptSelf<P, S>>): ScriptDefinition<P, S>;

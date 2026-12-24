@@ -312,3 +312,8 @@ plane (Jolt can lock an axis), text and game UI. Text and UI come first, since t
 3. For that look: a toon material with a shadow edge and outlines that still takes part in the GI; climbing, gliding and swimming in
    the character controller; a camera that follows; enemies with navigation; quests, dialogue, inventory and saved games.
 Open question to measure early: radiance mode over a wide view with dense grass on the M4, before anything is promised.
+
+**Navigation: crowds jam in narrow doors** (open, 2026-12-23). With six or more from each side through one 0.96 m doorway
+some do not get past (six: 1 of 12 ended `no_path`; ten: 12 of 20), and in the vault run with 20, 8 ended `stuck`. Idea for a cure:
+treat a passage too narrow for two as a one-way lane that one direction holds at a time, with the others queueing clear of its
+mouth, instead of settling it pair by pair.

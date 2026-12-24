@@ -20,6 +20,8 @@
 
 namespace aether::assets { class AssetDatabase; }
 namespace aether::animation { class Library; class Player; }
+namespace aether::physics { struct Geometry; class World; }
+namespace aether::script { struct NavEvent; }
 
 namespace aether::nexus {
 
@@ -234,6 +236,7 @@ struct Engine::Impl {
     std::vector<std::unique_ptr<SimSystem>> systems;
     class PhysicsSystem* physics = nullptr;  // the one in `systems`, for the commands that ask it
     class ScriptSystem* scripts = nullptr;   // likewise
+    class NavSystem* nav = nullptr;          // likewise
     class InputSystem* input = nullptr;      // likewise
     std::shared_ptr<input::Devices> devices;  // what the window reports to
     bool ticking = false;                    // systems are running
@@ -348,6 +351,15 @@ void register_physics_commands(Registry& registry);
 // Put these among the systems of a new engine, in the order in which they run: physics finds what animation has moved.
 void add_animation(Engine::Impl& engine);
 void add_physics(Engine::Impl& engine);
+// Navigation, commands_nav.cpp. Its system comes after the scripts, which may send, and before animation and physics.
+void register_nav_commands(Registry& registry);
+void add_nav(Engine::Impl& engine);
+void nav_release(Engine::Impl& engine, EntityId id);  // sim.move with a velocity takes over
+// What became of its way in the last tick, for its script; each is handed out once.
+std::vector<script::NavEvent> take_nav_events(Engine::Impl& engine, EntityId id);
+physics::World& physics_world(Engine::Impl& engine);  // of the running world, up to date
+// The triangles behind a mesh collider, as physics takes them; null while there are none. commands_physics.cpp.
+std::shared_ptr<const physics::Geometry> collision_geometry(Engine::Impl& engine, std::string_view reference);
 void register_script_commands(Registry& registry);
 void register_input_commands(Registry& registry);
 void add_input(Engine::Impl& engine);  // the first system

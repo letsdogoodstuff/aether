@@ -310,7 +310,8 @@ Sources: each repository's official URL (listed per entry) and GitHub API output
 
 ## In use by the build
 
-Pinned in `cmake/dependencies.cmake`, and for the import step in `engine/assets/dependencies.cmake` (archive of the
+Pinned in `cmake/dependencies.cmake`, for the import step in `engine/assets/dependencies.cmake`, and for scripts and
+navigation in the `dependencies.cmake` of their modules (archive of the
 commit or release file, checked by SHA-256). Licenses as audited above.
 
 | Library | Version | Commit | License | Purpose |
@@ -318,6 +319,7 @@ commit or release file, checked by SHA-256). Licenses as audited above.
 | EnTT | 4.0.0 | `85c6bba01404` | MIT | entity storage inside `scene` |
 | yyjson | 0.13.0 | `6447536015f3` | MIT | JSON parse and write inside `core` |
 | doctest | 2.5.3 | `2d0a9359a60c` | MIT | tests only |
+| Recast Navigation (Recast, Detour, three files of DetourCrowd) | 1.6.0 | `6dc1667f5803` | Zlib | walkable mesh, paths and steering inside `navigation` |
 | Slang | 2026.24.2 | release archive | Apache-2.0 WITH LLVM-exception | shader compiler; development and build only, never in the Player |
 | fastgltf | 1.0.3 | `9a4233aec7d4` | MIT | glTF JSON parsing inside `assets` |
 | simdjson | 5.3.0 | release files | Apache-2.0 OR MIT | required by fastgltf |

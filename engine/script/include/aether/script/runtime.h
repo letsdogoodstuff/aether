@@ -13,6 +13,7 @@
 #include "aether/core/error.h"
 #include "aether/core/id.h"
 #include "aether/core/log.h"
+#include "aether/core/math.h"
 #include "aether/scene/schema.h"
 
 namespace aether::script {
@@ -71,6 +72,14 @@ struct Contact {
     bool entered = false;
 };
 
+// What became of the way that nav.go sent an entity on: for on_arrive and on_no_path.
+struct NavEvent {
+    bool arrived = false;
+    Vec3 at{};  // where it arrived, or the nearest it got
+    std::string reason;
+    std::vector<EntityId> blocked_by;
+};
+
 // One JavaScript heap for each script file.
 class Runtime {
 public:
@@ -93,9 +102,9 @@ public:
 
     // `seconds` of the simulation: what Date in a script says.
     void begin_tick(double seconds);
-    // start() if it has not run yet, on_enter and on_leave for what came and went, update(dt). False if the tick is
-    // full and the entity has had no turn: its contacts are then the caller's to keep.
-    bool tick(EntityId entity, const std::vector<Contact>& contacts, double dt);
+    // start() if it has not run yet, on_enter and on_leave for what came and went, on_arrive and on_no_path, update(dt).
+    // False if the tick is full and the entity has had no turn: its contacts and events are then the caller's to keep.
+    bool tick(EntityId entity, const std::vector<Contact>& contacts, double dt, const std::vector<NavEvent>& events = {});
 
     // Why an entity's script is switched off; empty while it runs.
     std::string stopped(EntityId entity) const;

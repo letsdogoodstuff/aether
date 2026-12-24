@@ -25,6 +25,7 @@ using script::Compiled, script::Diagnostic;
 constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.create", "entity.set", "entity.patch", "entity.remove", "entity.destroy",
                                       "entity.reparent", "entity.duplicate", "sim.raycast", "sim.contacts", "sim.impulse", "sim.move",
                                       "sim.motion", "sim.velocity", "sim.place", "sim.animation",
+                                      "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play"};
 
 std::vector<const CommandSpec*> allowed_commands() {
@@ -219,6 +220,10 @@ interface ScriptDefinition<P, S> {
   /** Something that can move came within 2 cm of this entity's collider, or into its sensor. */
   on_enter?(other: Entity): void;
   on_leave?(other: Entity): void;
+  /** What nav.go sent on its way has arrived, at this point on the ground. */
+  on_arrive?(at: Vec3): void;
+  /** It cannot get there: the nearest it got, and what is in the way. */
+  on_no_path?(why: { reason: "blocked" | "gap" | "no_ground_at_from" | "no_ground_at_to" | "stuck" | "target_gone"; nearest: Vec3; blocked_by: Entity[] }): void;
 }
 /** A script file is `export default script({...})`. */
 declare function script<P extends object = {}, S extends object = {}>(definition: ScriptDefinition<P, S> & ThisType<ScriptSelf<P, S>>): ScriptDefinition<P, S>;
@@ -294,6 +299,7 @@ public:
                 runtime_->detach(id);
                 inside_.erase(id);
                 waiting_.erase(id);
+                ways_.erase(id);
             }
         report();
 
@@ -320,7 +326,9 @@ public:
         next_ = {};
         for (const EntityId id : order) {
             if (!context_->world().alive(id)) continue;
-            if (runtime_->tick(id, waiting_[id], context.dt())) waiting_.erase(id);
+            std::vector<script::NavEvent>& ways = ways_[id];
+            std::ranges::move(take_nav_events(engine_, id), std::back_inserter(ways));
+            if (runtime_->tick(id, waiting_[id], context.dt(), ways)) waiting_.erase(id), ways_.erase(id);
             else if (next_.value == 0) next_ = id;
         }
         report();
@@ -515,6 +523,7 @@ private:
     std::map<std::string, File> files_;
     std::map<EntityId, std::vector<EntityId>> inside_;  // what touched each watching entity at the last tick
     std::map<EntityId, std::vector<script::Contact>> waiting_;  // for those who have had no turn
+    std::map<EntityId, std::vector<script::NavEvent>> ways_;    // likewise, of nav.go
     EntityId next_{};                                    // who goes first
     Clock::time_point looked_{};
 };

@@ -1017,4 +1017,107 @@ std::size_t World::bodies() const { return impl_->system.GetNumBodies(); }
 
 std::vector<std::pair<EntityId, std::string>> World::problems() const { return {impl_->problems.begin(), impl_->problems.end()}; }
 
+std::vector<Solid> solids(const scene::World& scene, const MeshSource& meshes) {
+    std::vector<Solid> out;
+    for (const EntityId id : scene.query(std::array{scene::ComponentType::collider})) {
+        const scene::Collider& c = *scene.get<scene::Collider>(id);
+        if (c.sensor) continue;
+        Solid one{.entity = id, .transform = *scene.world_transform(id), .collider = c, .geometry = nullptr};
+        bool carried = false;
+        for (EntityId at = id; at.value != 0; at = scene.parent(at)) {
+            if (scene.get<scene::CharacterController>(at)) carried = true;
+            if (const auto* body = scene.get<scene::RigidBody>(at); body && one.moves == Solid::Moves::never)
+                one.moves = body->kinematic ? Solid::Moves::kinematic : Solid::Moves::dynamic;
+        }
+        if (carried) continue;
+        if (c.shape == scene::ColliderShape::mesh) {
+            std::string reference = c.mesh;
+            if (reference.empty())
+                if (const auto* renderer = scene.get<scene::MeshRenderer>(id)) reference = renderer->mesh;
+            if (meshes && !reference.empty()) one.geometry = meshes(reference);
+            if (!one.geometry) continue;
+        }
+        out.push_back(std::move(one));
+    }
+    std::ranges::sort(out, {}, &Solid::entity);
+    return out;
+}
+
+void triangles(const Solid& solid, std::vector<Vec3>& positions, std::vector<std::uint32_t>& indices) {
+    const Pose pose = pose_of(solid.transform);
+    const scene::Collider& c = solid.collider;
+    const Vec3 s{std::abs(pose.scale.x), std::abs(pose.scale.y), std::abs(pose.scale.z)};
+    const auto base = static_cast<std::uint32_t>(positions.size());
+    const auto put = [&](Vec3 local) {
+        const JPH::Vec3 turned = pose.rotation * JPH::Vec3(local.x + c.offset.x * pose.scale.x, local.y + c.offset.y * pose.scale.y, local.z + c.offset.z * pose.scale.z);
+        positions.push_back({turned.GetX() + pose.position.x, turned.GetY() + pose.position.y, turned.GetZ() + pose.position.z});
+    };
+    const auto face = [&](std::uint32_t a, std::uint32_t b, std::uint32_t d) { indices.insert(indices.end(), {base + a, base + b, base + d}); };
+    switch (c.shape) {
+        case scene::ColliderShape::box: {
+            const Vec3 half{std::max(c.size.x * s.x / 2, 0.01f), std::max(c.size.y * s.y / 2, 0.01f), std::max(c.size.z * s.z / 2, 0.01f)};
+            for (int i = 0; i < 8; ++i) put({i & 1 ? half.x : -half.x, i & 2 ? half.y : -half.y, i & 4 ? half.z : -half.z});
+            constexpr std::uint32_t faces[6][4]{{0, 4, 6, 2}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 2, 3, 1}, {4, 5, 7, 6}};
+            for (const auto& f : faces) face(f[0], f[1], f[2]), face(f[0], f[2], f[3]);
+            break;
+        }
+        case scene::ColliderShape::sphere:
+        case scene::ColliderShape::capsule: {
+            // Rings from the bottom to the top; a capsule is a sphere pulled apart at its equator.
+            constexpr int kAround = 12, kUp = 8;
+            float radius = std::max(c.radius * std::max({s.x, s.y, s.z}), 0.01f), straight = 0;
+            if (c.shape == scene::ColliderShape::capsule) {
+                radius = std::max(c.radius * std::max(s.x, s.z), 0.01f);
+                straight = std::max(c.height * s.y / 2 - radius, 0.001f);
+            }
+            std::uint32_t rings = 0;
+            for (int up = 0; up <= kUp; ++up) {
+                const int copies = up == kUp / 2 && straight > 0 ? 2 : 1;
+                for (int copy = 0; copy < copies; ++copy, ++rings) {
+                    const float angle = (static_cast<float>(up) / kUp - 0.5f) * JPH::JPH_PI;
+                    const float lift = straight > 0 ? (up > kUp / 2 || copy == 1 ? straight : -straight) : 0;
+                    for (int i = 0; i < kAround; ++i) {
+                        const float turn = static_cast<float>(i) / kAround * 2 * JPH::JPH_PI;
+                        put({radius * std::cos(angle) * std::cos(turn), radius * std::sin(angle) + lift, radius * std::cos(angle) * std::sin(turn)});
+                    }
+                }
+            }
+            for (std::uint32_t r = 0; r + 1 < rings; ++r)
+                for (std::uint32_t i = 0; i < kAround; ++i) {
+                    const std::uint32_t a = r * kAround + i, b = r * kAround + (i + 1) % kAround;
+                    face(a, a + kAround, b + kAround);
+                    face(a, b + kAround, b);
+                }
+            break;
+        }
+        case scene::ColliderShape::mesh: {
+            if (!solid.geometry) break;
+            const Geometry& g = *solid.geometry;
+            for (const Vec3& p : g.positions) put({p.x * pose.scale.x, p.y * pose.scale.y, p.z * pose.scale.z});
+            const bool mirrored = pose.scale.x * pose.scale.y * pose.scale.z < 0;
+            for (std::size_t i = 0; i + 2 < g.indices.size(); i += 3) {
+                if (std::max({g.indices[i], g.indices[i + 1], g.indices[i + 2]}) >= g.positions.size()) continue;
+                face(g.indices[i], g.indices[i + (mirrored ? 2 : 1)], g.indices[i + (mirrored ? 1 : 2)]);
+            }
+            break;
+        }
+    }
+}
+
+bool layers_meet(std::string_view layer, std::string_view mask, std::string_view other_layer, std::string_view other_mask) {
+    const auto names = [](std::string_view list, std::string_view name) {
+        bool any = false;
+        while (!list.empty()) {
+            const std::size_t end = std::min(list.find_first_of(", "), list.size());
+            const std::string_view one = list.substr(0, end);
+            list.remove_prefix(std::min(end + 1, list.size()));
+            if (one == name) return true;
+            any |= !one.empty();
+        }
+        return !any;  // no mask: all
+    };
+    const auto named = [](std::string_view l) { return l.empty() ? std::string_view("default") : l; };
+    return names(mask, named(other_layer)) && names(other_mask, named(layer));
+}
+
 }  // namespace aether::physics

@@ -27,6 +27,22 @@ struct Geometry {
 // Null while there is none: it is asked again at the next step.
 using MeshSource = std::function<std::shared_ptr<const Geometry>(std::string_view reference)>;
 
+// A collider as the bodies have it, for those who must know the shapes without a simulation, such as navigation.
+struct Solid {
+    enum class Moves : std::uint8_t { never, kinematic, dynamic };
+    EntityId entity{};
+    Mat4 transform;  // of the entity, in the world
+    scene::Collider collider;
+    std::shared_ptr<const Geometry> geometry;  // shape mesh
+    Moves moves = Moves::never;  // of the body that it is part of
+};
+// Every solid collider, ascending by entity. Sensors, characters and what hangs under a character are left out.
+std::vector<Solid> solids(const scene::World& scene, const MeshSource& meshes);
+// Its shape in world space, appended; faces wind counter-clockwise seen from outside.
+void triangles(const Solid& solid, std::vector<Vec3>& positions, std::vector<std::uint32_t>& indices);
+// Whether two that name these layers and masks (as of a Collider) meet.
+bool layers_meet(std::string_view layer, std::string_view mask, std::string_view other_layer, std::string_view other_mask);
+
 struct Moved {
     EntityId id{};
     scene::Transform transform;

@@ -67,3 +67,8 @@ if(TARGET aether_render)
   target_compile_definitions(nexus_input_tests PRIVATE AETHER_RENDER)
 endif()
 nexus_test(nexus_audio_tests nexus/audio_test.cpp)
+
+nexus_test(nexus_nav_tests nexus/nav_test.cpp)
+target_compile_definitions(nexus_nav_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs")
+aether_test(navigation_tests navigation/navigation_test.cpp)
+target_link_libraries(navigation_tests PRIVATE aether_navigation)

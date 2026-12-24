@@ -140,6 +140,38 @@ run. Scripts read `this.input`; `docs/scripting/walk.ts` and `follow_camera.ts` 
 
 Audio ([audio.md](audio.md)) is the last system: it hears where the others have put things.
 
+## Navigation
+
+`engine/navigation` (Recast and Detour; `commands_nav.cpp` connects it). Any CharacterController walks: `nav.go`
+`nav.stop` `nav.state` in a run, `nav.path` in a run or on the authored scene; scripts get `on_arrive` and `on_no_path`
+the tick after. There is no component and no setting. The system runs after scripts and before animation and physics,
+and moves characters as `sim.move` does. A later `sim.move` of the entity with a horizontal velocity takes it back from
+navigation; one without (an idle script, or only a jump) does not.
+
+- **Ground** is what physics has as solid, not what is drawn: static colliders, kinematic ones that have not moved for
+  15 ticks, dynamic ones that have not for 60 and are higher than a step. Sensors and characters are left out. So a door
+  needs nothing: its collider is gone from the mesh while it swings and built in where it comes to rest.
+- **One mesh for each size** of character (radius, height, step, slope, collision mask; radius and height rounded up
+  and step and slope down to 0.05), at most four in a run. Cells are a third of the radius, tiles 48 cells.
+- **A change** rebuilds the tiles that it touches, on three worker threads, and shows 6 ticks after it was seen. The
+  first mesh of a size is waited for in the tick that needs it, and so is a build that is late: a run is the same every
+  time. `nav.path` and `nav.state` change nothing in it.
+- **Others**: characters steer around each other (Detour's obstacle avoidance, all sizes and the player together). Two
+  that want opposite ways where there is no room for both: one steps aside or backs out, and waits, and so do those
+  behind it. Through a 0.96 m doorway four from each side get past each other; **ten from each side jam there**, and
+  most of them end with `stuck`. Waiting in a queue that moves does not count as no progress, for at most 20 s.
+- **Follow** (`follow`): a new path at most every 10 ticks for each follower, spread over the ticks, and only once the
+  target is 0.5 m from where the last path led. One path is one search: 0.8 µs on a mesh of 12 × 8 m, so at the worst
+  (every follower, every 10 ticks) it does not show; it grows with the ground that the search has to cross.
+- **Not getting there**: it walks as near as it can, then `no_path` with `reason`, `nearest` and at most three entities
+  in `blocked_by` (a closed door is named first). No progress for 2 s: a fresh path, and after 2 s more `no_path`,
+  reason `stuck`. It tries again when the mesh changes or a followed target moves, not merely because whoever stood in
+  the way has left.
+- **Measured** (M4, release, 2026-12-23): in the converted Ekadia vault (57 solid colliders, 684 triangles, 8 tiles)
+  the mesh of one size is built in 1.2 ms, and a tick of navigation with 15 to 20 walkers under way takes 0.08 ms at
+  the median, 0.19 ms at the 99th percentile, 0.25 ms at most.
+- Not there: jumps, drops higher than a step, ladders, moving platforms, areas with a cost, a picture of the mesh.
+
 ## MCP bridge
 
 Targets revision 2026-07-28 of the specification (https://modelcontextprotocol.io/specification/2026-07-28): stateless

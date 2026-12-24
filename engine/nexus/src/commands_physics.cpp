@@ -59,6 +59,9 @@ public:
         return out;
     }
 
+    // The full-detail triangles of a built-in mesh or a mesh asset.
+    std::shared_ptr<const physics::Geometry> shape(std::string_view reference) { return geometry(reference); }
+
     // Of the running world, which there must be, brought up to date. That moves nothing the next step would move.
     physics::World& asked() {
         physics::World& w = world();
@@ -137,6 +140,9 @@ private:
     std::map<EntityId, std::string> told_;
 };
 
+std::shared_ptr<const physics::Geometry> collision_geometry(Engine::Impl& engine, std::string_view reference) { return engine.physics->shape(reference); }
+physics::World& physics_world(Engine::Impl& engine) { return engine.physics->asked(); }
+
 namespace {
 
 Json triple(Vec3 v) { return Json(Json::Array{v.x, v.y, v.z}); }
@@ -208,8 +214,11 @@ Result<Reply> move(Call& call) {
     if (!id) return fail(std::move(id.error()));
     const Json* velocity = call.args.find("velocity");
     const Json* jump = call.args.find("jump");
+    const Vec3 wanted = velocity ? vec3_of(*velocity) : Vec3{};
     physics::World& world = engine.physics->asked();
-    AETHER_CHECK(world.move(*id, velocity ? vec3_of(*velocity) : Vec3{}, jump && *jump->as_bool()));
+    AETHER_CHECK(world.move(*id, wanted, jump && *jump->as_bool()));
+    // Standing still is what idle scripts say at every tick: only a walk takes over from navigation.
+    if (wanted.x != 0 || wanted.z != 0) nav_release(engine, *id);
     Reply reply;
     reply.result.set("on_ground", world.on_ground(*id));
     return reply;

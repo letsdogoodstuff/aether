@@ -855,6 +855,7 @@ Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>(std::move(o
     impl_->devices = std::make_shared<input::Devices>();
     add_input(*impl_);
     add_scripts(*impl_);
+    add_nav(*impl_);
     add_animation(*impl_);
     add_physics(*impl_);
     add_audio(*impl_);
