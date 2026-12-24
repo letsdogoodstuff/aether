@@ -25,10 +25,29 @@ ParameterBlock<Params> params;
 
 float3 filmic(float3 c)
 {
-    const float3x3 into = float3x3(0.6039, 0.3777, 0.0184, 0.0741, 0.8993, 0.0266, 0.0267, 0.1438, 0.8295);
-    const float3x3 back = float3x3(1.5238, -0.5262, 0.0024, -0.0999, 1.1249, -0.0250, -0.0046, -0.1109, 1.1155);
-    const float a = 4.6507, b = 0.0654, d = 4.5555, e = 2.0889, stop = 2.9;
-    c = mul(into, min(c, 1e6) * stop);
+    const float3x3 to_ap1 = float3x3(0.613097, 0.339523, 0.047379, 0.070194, 0.916354, 0.013452, 0.020616, 0.109570, 0.869815);
+    const float3 brightness = float3(0.272229, 0.674082, 0.053690);
+    c = mul(to_ap1, min(c, 1e6));
+    // 1. Bright, strong colours move towards wider primaries: by their saturation, times a response curve of their brightness.
+    const float3x3 wider = float3x3(1.4442, -0.3758, -0.0684, -0.0900, 1.1009, -0.0109, -0.0252, -0.0946, 1.1198);
+    const float half_way = 0.0145;  // the cube of the brightness at which the curve is at a half, 0.24
+    float high = max(c.r, max(c.g, c.b)), low = min(c.r, min(c.g, c.b)), y = max(dot(c, brightness), 0), cube = y * y * y;
+    c = lerp(c, mul(wider, c), (high - low) / max(high, 1e-9) * (cube / (cube + half_way)));
+    // 2. Blue light would turn violet where it gets bright: 0.6 of the Academy's cure. It is a way to work, so `back` undoes it after the curve.
+    const float3x3 less_blue = float3x3(0.963184, 0, 0.036816, 0, 0.898476, 0.101524, 0, 0, 1);
+    c = max(mul(less_blue, c), 0);
+    // 3. Strong reds get a little darker, by a smooth bump over 135 degrees of hue around red in the Academy's widest primaries.
+    const float3x3 to_ap0 = float3x3(0.695452, 0.140679, 0.163869, 0.044795, 0.859671, 0.095534, -0.005526, 0.004025, 1.001501);
+    float3 v = mul(to_ap0, c);
+    float most = max(v.r, max(v.g, v.b)), saturation = max(most - max(min(v.r, min(v.g, v.b)), 1e-10), 0) / max(most, 0.01);
+    float along = 2 * v.r - v.g - v.b, across = v.g - v.b;
+    float hue = acos(clamp(along / max(sqrt(along * along + 3 * across * across), 1e-9), -1, 1)) * 1.697653, rest = max(2 - hue, 0);
+    float bump = hue < 1 ? 1 + hue * hue * (0.75 * hue - 1.5) : rest * rest * rest / 4;
+    c = max(c + float3(1.451439, -0.076554, 0.008316) * (bump * saturation * (0.03 - v.r) * 0.18), 0);
+    // 4. A little less colour, the curve for each channel, less colour again, and back to the screen's primaries (all in `back`).
+    c = lerp(dot(c, brightness).xxx, c, 0.96) * 2.9;
+    const float a = 4.7112, b = 0.0619, d = 4.6229, e = 2.0537;
+    const float3x3 back = float3x3(1.665365, -0.596422, -0.068942, -0.106713, 1.228016, -0.121303, -0.004120, -0.086308, 1.090429);
     return mul(back, c * (a * c + b) / (c * (d * c + e) + 1));
 }
 float3 to_srgb(float3 c) { return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 1e-6), 1 / 2.4) - 0.055); }

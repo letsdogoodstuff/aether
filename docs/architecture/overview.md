@@ -251,11 +251,13 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   Known limit: a plain surface is shown within half a stop of how the meter before 2026-12-23 or Unreal's would show it, except
   black ground in daylight (albedo 0.04 to 0.06). That lies between the two, about 0.7 stops from the nearer one, because they
   are 1.76 stops apart there.
-- **Tone curve** `filmic`: our own fit of the Academy's ACES 1.3 SDR transform, except that blue keeps its hue, and 1.54 stops
-  brighter: one stop is Unreal's default compensation, and 1.45 times is what grey cards in Unreal were shown brighter still (docs/research/default-look.md).
+- **Tone curve** `filmic`: set to what Unreal 5.8 shows by default, measured on 256 glowing cards (docs/research/default-look.md): the
+  Academy's ACES 1.3 SDR transform, 1.54 stops brighter, with the Academy's cure for violet blues at 0.6 and a step that moves bright,
+  strong colours towards wider primaries, by saturation and brightness. It is within 0.71 of 255 of the cards on average and 14.4 at
+  worst. Of the 1.54 stops one is Unreal's default compensation and 1.45 times is what grey cards were shown brighter still.
   Both are part of the curve, so `exposure_compensation` stays 0, and a number for the exposure shows what it shows in Unreal.
-  At the EV100 of its light, a grey card (0.18) is shown as 168 of 255; automatic exposure shows it as about 165.
-  `tests/render/tone_reference.py` computes the reference and the fit; `engine/render/src/image.cpp` holds a copy for the CPU.
+  At the EV100 of its light, a grey card (0.18) is shown as 169 of 255; automatic exposure shows it as about 165.
+  `tests/render/tone_reference.py` compares and fits; `engine/render/src/image.cpp` holds a copy for the CPU.
 - **Bloom** (`bloom`, 0.05; 0 is off) spreads that share of all light around where it comes from, over seven octaves of
   distance at 1080p. There is no threshold and no clamp on bright pixels: the filters pass on the light they get, so the picture
   is as bright as without, and what is small and bright moves smoothly. `shaders/bloom.slang`, `engine/render/src/lens.h`.

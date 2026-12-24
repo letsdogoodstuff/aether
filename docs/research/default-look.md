@@ -390,3 +390,30 @@ E = https://dev.epicgames.com/documentation/en-us/unreal-engine
 [BASICS], [WP], [VSM] and [LUMEN-FR] were read only as search summaries; check them before relying on them.
 
 Line numbers were read while other work was in progress; use the function names if they have moved.
+
+## Light to the screen, measured on cards (2026-12-24)
+
+[M: Unreal 5.8.4 on this Mac, default film settings, bloom, vignette, grain and local exposure off, exposure fixed; 16 colours at 16
+strengths of a stop each, from 8 below middle grey to 7 above; medians of 40 x 40 pixels. Each set was shown four times: by default, with
+Blue Correction 0, with Expand Gamut 0, with both 0. The linear picture of the same cards is within 1.1 % of what was asked for.]
+
+| against | set | mean of 255 | worst |
+|---|---|---|---|
+| our curve until now, with its gain of 1.45 | default | 4.66 | 119 |
+| ACES' published steps with our curve, nothing else fitted | both 0 | 0.54 | 5.8 |
+| the same with 0.6 of the published blue cure | Expand Gamut 0 | 0.59 | 19.6 |
+| with the step towards wider primaries instead | Blue Correction 0 | 0.73 | 13.2 |
+| all steps as in the shader | default | 0.71 | 14.4 |
+
+The worst are magenta, green and cyan at full strength (14.4, 13.4 and 8.9); every other colour is within 6 of 255.
+
+Checked on eight pictures that took no part (Mossbell, Cascades, starter, vault; 1920 x 1080, hardware Lumen, brightness solved for
+each block, so that only hue and saturation are judged): the median hue of blue is within 0.7 degrees, of green within 1.4, of orange
+within 0.9; saturation is within 3 of 100, but orange in Cascades is 8 less saturated. Our curve until now was 3.5 degrees off in
+Mossbell's blue and green, and 1.8 in the vault's orange.
+
+Epic's documentation names both settings and what they are for, not how they work [S: Color Grading and the Filmic Tonemapper]. The blue
+cure is the Academy's `LMT.Academy.BlueLightArtifactFix`, at the setting's default of 0.6 [R]. It is undone after the curve, as one undoes
+a working matrix of one's own; both ways were tried, and the cards decided. The step towards wider primaries is ordinary saturation,
+(max - min) / max, times a response curve of brightness, y^3 / (y^3 + 0.0145). It was picked among eight plain forms by its fit to the
+cards; its constants were fitted together with the curve.

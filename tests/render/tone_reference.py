@@ -1,13 +1,18 @@
-"""Reference points for the tone curve: the Academy's own SDR output transform, and how close ours comes to it.
+"""Reference for the way from light to the screen: what Unreal shows, how ours compares, and which published steps explain it.
 
-    python3 tests/render/tone_reference.py          compares the curve in shaders/display.slang with it
+    python3 tests/render/tone_reference.py          compares shaders/display.slang and ACES with Unreal's cards
     python3 tests/render/tone_reference.py --cpp    prints the points that tests/render/tone_test.cpp holds
-    uv run --with numpy --with scipy python tests/render/tone_reference.py --fit    finds the shader's constants again
+    uv run --with numpy --with scipy python tests/render/tone_reference.py --fit    finds the curve and the wider primaries again
 
-What is evaluated is ACES 1.3 as published: the Reference Rendering Transform (RRT.ctl) followed by the output transform for
-Rec. 709 at 100 nits with a dim surround (ODT.Academy.Rec709_100nits_dim.ctl), before its display encoding. This file is
-derived from those CTL files, https://github.com/ampas/aces-dev/tree/v1.3, and so stands under their terms, which are in
-tests/render/references/ACES_LICENSE.md. Nothing of it is part of the engine.
+references/unreal_cards.json holds 256 glowing cards as Unreal 5.8.4 showed them. With Blue Correction and Expand Gamut at 0 they
+are ACES 1.3 as published, 1.54 stops brighter: aces() below is the Reference Rendering Transform (RRT.ctl) followed by the output
+transform for Rec. 709 at 100 nits with a dim surround (ODT.Academy.Rec709_100nits_dim.ctl), before its display encoding. Blue
+Correction is 0.6 (the setting's default, read from the editor) of the Academy's LMT.Academy.BlueLightArtifactFix.ctl. It is undone
+after the curve, as one undoes a working matrix of one's own; both ways were tried, and the cards decided. For Expand Gamut stands
+ordinary saturation times a response curve of brightness, picked among eight plain forms by its fit to the cards.
+What was opened for this: Epic's page on colour grading, which says what the two settings are for, and the Academy's CTL files,
+https://github.com/ampas/aces-dev/tree/v1.3. This file and the steps named in display.slang are derived from the latter and stand under
+the terms in tests/render/references/ACES_LICENSE.md.
 """
 import math
 import sys
@@ -149,109 +154,100 @@ def codes(c):
     return tuple(255 * srgb(min(max(v, 0), 1)) for v in c)
 
 
-# ---- ours
-
-STOP = 2.9  # our curve shows the light 1.54 stops brighter than ACES does; see display.slang
-
+# ---- ours: what shaders/display.slang computes, with its constants read from it
 
 def shader_constants():
     import os
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shaders", "display.slang")
-    text = open(path).read()
+    import re
+    text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shaders", "display.slang")).read()
     text = text[text.index("float3 filmic("):]
     text = text[:text.index("\n}")]
-    import re
-    rows = [[float(v) for v in m.split(",")] for m in re.findall(r"float3x3\(([^)]*)\)", text)]
-    a = [float(re.search(rf"\b{n} = ([0-9.]+)", text).group(1)) for n in ("a", "b", "d", "e")]
-    square = [tuple(tuple(m[3 * i:3 * i + 3]) for i in range(3)) for m in rows]
-    return square[0], square[1], a
+    rows = {n: [float(v) for v in m.split(",")] for n, m in re.findall(r"float3x3 (\w+) = float3x3\(([^)]*)\)", text)}
+    out = {n: tuple(tuple(m[3 * i:3 * i + 3]) for i in range(3)) for n, m in rows.items()}
+    out["curve"] = [float(re.search(rf"\b{n} = ([0-9.]+)", text).group(1)) for n in ("a", "b", "d", "e")]
+    out["half_way"] = float(re.search(r"\bhalf_way = ([0-9.]+)", text).group(1))
+    return out
 
 
-def ours(color, constants):
-    """What the shader shows for `color` with the exposure's middle grey at 0.18, on the scale of aces()."""
-    into, back, (a, b, d, e) = constants
-    c = [v * (a * v + b) / (v * (d * v + e) + 1) for v in apply(into, color)]
-    return tuple(min(max(v, 0), 1) for v in apply(back, c))
+STOP = 2.9  # 1.54 stops: one is Unreal's exposure compensation, the rest was measured
 
 
-COLORS = {
-    "white": (1, 1, 1), "red": (1, 0, 0), "green": (0, 1, 0), "blue": (0, 0, 1), "yellow": (1, 1, 0), "cyan": (0, 1, 1), "magenta": (1, 0, 1),
-    "dark skin": tuple(map(linear, (115, 82, 68))), "light skin": tuple(map(linear, (194, 150, 130))), "foliage": tuple(map(linear, (87, 108, 67))),
-    "sky": tuple(map(linear, (98, 122, 157))), "lamp": (1, 0.55, 0.2), "deep sky": (0.12, 0.3, 0.9),
-}
+def ours(color, k, gamut=True, blue=True):
+    """What the shader shows for light with middle grey at 0.18, 0 to 1. Without `gamut` or `blue`, as with Unreal's settings at 0."""
+    y_of = lambda v: sum(a * b for a, b in zip(AP1_LUMINANCE, v))
+    c = apply(k["to_ap1"], color)
+    if gamut:
+        cube = max(y_of(c), 0) ** 3
+        share = (max(c) - min(c)) / max(max(c), 1e-9) * cube / (cube + k["half_way"])
+        c = tuple(v + (w - v) * share for v, w in zip(c, apply(k["wider"], c)))
+    if blue:
+        c = apply(k["less_blue"], c)
+    c = tuple(max(v, 0) for v in c)
+    r, g, b = apply(k["to_ap0"], c)
+    most, least = max(r, g, b), min(r, g, b)
+    saturation = max(most - max(least, 1e-10), 0) / max(most, 1e-2)
+    hue = math.degrees(math.atan2(math.sqrt(3) * (g - b), 2 * r - g - b)) if most > least else 180
+    pull = basis(hue, 135) * saturation * (0.03 - r) * 0.18
+    c = saturate(tuple(max(v + pull * row[0], 0) for v, row in zip(c, AP0_TO_AP1)), 0.96)
+    a, b, d, e = k["curve"]
+    c = tuple(v * (a * v + b) / (v * (d * v + e) + 1) for v in (v * STOP for v in c))
+    shown = apply(k["back"], c) if blue else apply(AP1_TO_REC709, saturate(c, 0.93))
+    return tuple(min(max(v, 0), 1) for v in shown)
 
 
-def exposed(color, stops):  # the strongest channel is that many stops from 0.18
-    return tuple(v / max(color) * 0.18 * 2.0 ** stops for v in color)
+def cards():
+    import json
+    import os
+    return json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "references", "unreal_cards.json")))
 
 
-def oklab(c):
-    l, m, s = (max(sum(a * b for a, b in zip(row, c)), 0) ** (1 / 3) for row in
-               ((0.4122214708, 0.5363325363, 0.0514459929), (0.2119034982, 0.6806995451, 0.1073969566), (0.0883024619, 0.2817188376, 0.6299787005)))
-    return (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+def light_of(d, r, j):
+    return tuple(c * 0.18 * 2.0 ** d["stops"][j] for c in d["colours"][r])
+
+
+def compare(title, d, kind, show):
+    off = [[max(abs(a - b) for a, b in zip(codes(show(light_of(d, r, j))), d[kind][r][j])) for j in range(len(d["stops"]))] for r in range(len(d["names"]))]
+    every = [abs(a - b) for r in range(len(d["names"])) for j in range(len(d["stops"])) for a, b in zip(codes(show(light_of(d, r, j))), d[kind][r][j])]
+    worst = {n: round(max(o), 1) for n, o in zip(d["names"], off)}
+    print(f"{title}: {sum(every) / len(every):.2f} of 255 on average, {max(every):.1f} at most\n   the most by colour: {worst}")
 
 
 def fit():
-    """All constants together, by least squares in Oklab, weighted towards skin, sky and foliage, and in 8-bit codes for
-    greys. The target is ACES, except that blue keeps its hue: ACES turns bright blue light violet."""
-    import colorsys
+    """The curve and the wider primaries, by least squares on all four sets of cards in 8-bit codes. The rest stays as published."""
     import numpy as np
     from scipy.optimize import least_squares
-    many = [(tuple(map(linear, (255 * v for v in colorsys.hsv_to_rgb(k / 24, s, 1)))), 0.6) for k in range(24) for s in (1, 0.8, 0.5)]
-    many += [(c, 2 if n in ("dark skin", "light skin", "foliage", "sky", "lamp", "deep sky") else 1) for n, c in COLORS.items() if n != "white"]
-    seen, wanted, weight = [], [], []
-    for color, w in many:
-        _, a0, b0 = oklab(color)
-        h0 = math.degrees(math.atan2(b0, a0))
-        blue = max(0, 1 - abs((h0 + 96 + 180) % 360 - 180) / 45)
-        for stops in range(-6, 8):
-            v = exposed(color, stops)
-            l, a, b = oklab(aces(v))
-            if blue > 0:
-                d = (math.degrees(math.atan2(b, a)) - h0 + 180) % 360 - 180
-                h, chroma = math.radians(h0 + d * (1 - blue)), math.hypot(a, b) * (1 - 0.25 * blue * min(1, abs(d) / 45))
-                a, b = chroma * math.cos(h), chroma * math.sin(h)
-            seen.append(v), wanted.append((l, a, b)), weight.append(w)
-    seen, wanted, weight = np.array(seen), np.array(wanted), np.array(weight)[:, None]
-    greys = 0.18 * 2.0 ** np.arange(-8, 8.01, 0.25)
-    grey_codes = np.array([codes(aces((g, g, g)))[0] for g in greys])
-    lms = np.array(((0.4122214708, 0.5363325363, 0.0514459929), (0.2119034982, 0.6806995451, 0.1073969566), (0.0883024619, 0.2817188376, 0.6299787005)))
-    lab = np.array(((0.2104542553, 0.7936177850, -0.0040720468), (1.9779984951, -2.4285922050, 0.4505937099), (0.0259040371, 0.7827717662, -0.8086757660)))
+    d, start = cards(), shader_constants()
+    where = {"shown": (True, True), "noblue": (True, False), "nogamut": (False, True), "neither": (False, False)}
 
-    def matrix(q):  # rows add up to 1, so greys stay grey
-        return np.array(((1 - q[0] - q[1], q[0], q[1]), (q[2], 1 - q[2] - q[3], q[3]), (q[4], q[5], 1 - q[4] - q[5])))
-
-    def curve(x, q):
-        return x * (q[0] * x + q[1]) / (x * (q[2] * x + q[3]) + 1)
+    def constants(q):
+        k = dict(start)
+        k["curve"], k["half_way"] = [math.exp(v) for v in q[:4]], math.exp(q[4])
+        k["wider"] = ((1 - q[5] - q[6], q[5], q[6]), (q[7], 1 - q[7] - q[8], q[8]), (q[9], q[10], 1 - q[9] - q[10]))
+        return k
 
     def errors(q):
-        shown = curve(np.maximum(seen @ matrix(q[:6]).T, 0), q[12:]) @ matrix(q[6:12]).T
-        light = np.clip(shown, 0, 1)
-        grey = np.clip(curve(greys, q[12:]), 1e-9, 1)
-        grey = 255 * np.where(grey <= 0.0031308, grey * 12.92, 1.055 * grey ** (1 / 2.4) - 0.055)
-        return np.concatenate((((np.cbrt(light @ lms.T) @ lab.T - wanted) * 100 * weight).ravel(), (grey - grey_codes) * 4,
-                               (np.minimum(shown, 0) * 3).ravel(), np.minimum(q[:6], 0) * 300))
+        k = constants(q)
+        return np.array([a - b for kind, (gamut, blue) in where.items() for r in range(len(d["names"])) for j in range(len(d["stops"]))
+                         for a, b in zip(codes(ours(light_of(d, r, j), k, gamut, blue)), d[kind][r][j])])
 
-    start = [0.35, 0.05, 0.08, 0.02, 0.03, 0.11, -0.6, -0.07, -0.13, -0.01, -0.02, -0.12, 4.2, 0.09, 4.2, 1.8]
-    q = least_squares(errors, start, x_scale="jac", max_nfev=600).x
-    np.set_printoptions(precision=4, suppress=True)
-    print(matrix(q[:6]), matrix(q[6:12]), "a, b, d, e", q[12:], sep="\n")
+    w = start["wider"]
+    first = [math.log(v) for v in (*start["curve"], start["half_way"])] + [w[0][1], w[0][2], w[1][0], w[1][2], w[2][0], w[2][1]]
+    k = constants(least_squares(errors, first, loss="soft_l1", f_scale=2, max_nfev=60).x)
+    print("a, b, d, e", [round(v, 4) for v in k["curve"]], "\nhalf_way", round(k["half_way"], 4), "\nwider", *(tuple(round(v, 4) for v in row) for row in k["wider"]), sep="\n")
 
 
 if __name__ == "__main__":
+    data = cards()
     if "--fit" in sys.argv:
         fit()
     elif "--cpp" in sys.argv:
-        for name, color in COLORS.items():
-            for s in range(-8, 9) if name == "white" else (-4, -2, 0, 2, 4, 6):
-                v, c = exposed(color, s), codes(aces(exposed(color, s)))
-                print("    {\"%s\", %d, {%s}, {%s}}," % (name, s, ", ".join(f"{x / STOP:.6g}f" if x else "0" for x in v), ", ".join(f"{x:.1f}" for x in c)))
+        for r, name in enumerate(data["names"]):
+            for j in range(16) if name == "grey" else (3, 5, 7, 8, 9, 10, 11, 12, 13, 14):
+                print("    {\"%s\", %d, {%s}, {%s}}," % (name.replace("_", " "), data["stops"][j], ", ".join(f"{x:.6g}f" if x else "0" for x in light_of(data, r, j)),
+                                                         ", ".join(f"{x:.1f}" for x in data["shown"][r][j])))
     else:
-        constants = shader_constants()
-        print("8-bit sRGB codes: stops from 0.18, ACES, ours")
-        for name, color in COLORS.items():
-            print(name)
-            for s in range(-8, 9):
-                a, o = codes(aces(exposed(color, s))), codes(ours(exposed(color, s), constants))
-                print(f"  {s:+d}  " + "  ".join(" ".join(f"{v:5.1f}" for v in c) for c in ((a[:1], o[:1]) if name == "white" else (a, o))))
+        found = shader_constants()
+        compare("ACES as published, 1.54 stops brighter, against Unreal without Blue Correction and Expand Gamut", data, "neither", lambda c: aces(tuple(v * STOP for v in c)))
+        compare("ours without both, against the same", data, "neither", lambda c: ours(c, found, False, False))
+        compare("ours against Unreal's default", data, "shown", lambda c: ours(c, found))
+        compare("ACES as published, 1.54 stops brighter, against Unreal's default", data, "shown", lambda c: aces(tuple(v * STOP for v in c)))

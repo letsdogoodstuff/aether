@@ -47,14 +47,29 @@ float to_srgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow
 float from_srgb(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
 std::uint8_t to_byte(float v) { return static_cast<std::uint8_t>(std::lround(std::clamp(std::isfinite(v) ? v : 0.0f, 0.0f, 1.0f) * 255)); }
 
-// The same curve as shaders/display.slang; tests/render/tone_test.cpp compares them.
+// The same steps as shaders/display.slang, which explains them; tests/render/tone_test.cpp compares the two.
 Vec3 filmic(Vec3 c) {
-    constexpr float kA = 4.6507f, kB = 0.0654f, kD = 4.5555f, kE = 2.0889f, kStop = 2.9f, kMost = 1e6f;
-    c = Vec3{std::min(c.x, kMost), std::min(c.y, kMost), std::min(c.z, kMost)} * kStop;
-    c = {dot({0.6039f, 0.3777f, 0.0184f}, c), dot({0.0741f, 0.8993f, 0.0266f}, c), dot({0.0267f, 0.1438f, 0.8295f}, c)};
-    const auto curve = [](float v) { return v * (kA * v + kB) / (v * (kD * v + kE) + 1); };
+    constexpr Vec3 kBrightness{0.272229f, 0.674082f, 0.053690f};
+    constexpr float kA = 4.7112f, kB = 0.0619f, kD = 4.6229f, kE = 2.0537f, kStop = 2.9f, kMost = 1e6f;
+    const auto lit = [](Vec3 v) { return Vec3{std::max(v.x, 0.0f), std::max(v.y, 0.0f), std::max(v.z, 0.0f)}; };
+    c = {std::min(c.x, kMost), std::min(c.y, kMost), std::min(c.z, kMost)};
+    c = {dot({0.613097f, 0.339523f, 0.047379f}, c), dot({0.070194f, 0.916354f, 0.013452f}, c), dot({0.020616f, 0.109570f, 0.869815f}, c)};
+    const float high = std::max({c.x, c.y, c.z}), low = std::min({c.x, c.y, c.z}), y = std::max(dot(kBrightness, c), 0.0f), cube = y * y * y;
+    const float share = (high - low) / std::max(high, 1e-9f) * (cube / (cube + 0.0145f));
+    const Vec3 wide{dot({1.4442f, -0.3758f, -0.0684f}, c), dot({-0.0900f, 1.1009f, -0.0109f}, c), dot({-0.0252f, -0.0946f, 1.1198f}, c)};
+    c = c + (wide - c) * share;
+    c = lit({dot({0.963184f, 0, 0.036816f}, c), dot({0, 0.898476f, 0.101524f}, c), c.z});
+    const Vec3 v{dot({0.695452f, 0.140679f, 0.163869f}, c), dot({0.044795f, 0.859671f, 0.095534f}, c), dot({-0.005526f, 0.004025f, 1.001501f}, c)};
+    const float most = std::max({v.x, v.y, v.z}), saturation = std::max(most - std::max(std::min({v.x, v.y, v.z}), 1e-10f), 0.0f) / std::max(most, 0.01f);
+    const float along = 2 * v.x - v.y - v.z, across = v.y - v.z;
+    const float hue = std::acos(std::clamp(along / std::max(std::sqrt(along * along + 3 * across * across), 1e-9f), -1.0f, 1.0f)) * 1.697653f;
+    const float rest = std::max(2 - hue, 0.0f), bump = hue < 1 ? 1 + hue * hue * (0.75f * hue - 1.5f) : rest * rest * rest / 4;
+    c = lit(c + Vec3{1.451439f, -0.076554f, 0.008316f} * (bump * saturation * (0.03f - v.x) * 0.18f));
+    const float grey = dot(kBrightness, c) * 0.04f;
+    c = (c * 0.96f + Vec3{grey, grey, grey}) * kStop;
+    const auto curve = [](float x) { return x * (kA * x + kB) / (x * (kD * x + kE) + 1); };
     c = {curve(c.x), curve(c.y), curve(c.z)};
-    return {dot({1.5238f, -0.5262f, 0.0024f}, c), dot({-0.0999f, 1.1249f, -0.0250f}, c), dot({-0.0046f, -0.1109f, 1.1155f}, c)};
+    return {dot({1.665365f, -0.596422f, -0.068942f}, c), dot({-0.106713f, 1.228016f, -0.121303f}, c), dot({-0.004120f, -0.086308f, 1.090429f}, c)};
 }
 
 }  // namespace
