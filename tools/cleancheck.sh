@@ -63,5 +63,12 @@ if [ "$kind" != none ]; then
   for p in "${gpu_presets[@]}"; do report "$p, GPU, $([ "$kind" = all ] && echo results || echo "only $kind")" "$logs/gpu_$p.txt"; done
   if [ "$kind" = all ]; then for p in "${gpu_presets[@]}"; do report "$p, GPU, timing" "$logs/timed_$p.txt"; done; fi
 fi
+# A test can vanish without failing, by a condition in a CMake file: what the last tree that passed here had and this one has not.
+for p in "$@"; do
+  ctest --test-dir "build/$p" -N 2>/dev/null | sed -nE 's/^ *Test +#[0-9]+: (.*)$/\1/p' | sort > "$logs/tests_$p.new"
+  gone=$([ ! -f "$logs/tests_$p.txt" ] || comm -23 "$logs/tests_$p.txt" "$logs/tests_$p.new")
+  [ -z "$gone" ] || echo "$p: tests that were here last time are GONE: $(echo "$gone" | paste -sd ' ' -)"
+  [ $failed != 0 ] || mv "$logs/tests_$p.new" "$logs/tests_$p.txt"
+done
 [ $failed = 0 ] && echo "ALL PASSED: tree $tree in $folder"
 exit $failed
