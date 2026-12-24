@@ -1,6 +1,7 @@
 #include "ray_scene.h"
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 #include <set>
 
@@ -64,17 +65,40 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
     for (const SurfaceMaterial& m : s.materials) material_of_.push_back(add(m));
 
     // One instance per entity, with a material for each part of its mesh. A part that is not drawn lets every ray through.
-    struct Whole { const RenderInstance* first; bool see_through; std::vector<std::uint64_t> materials; };
+    struct Whole { const RenderInstance* first; bool see_through; std::vector<std::uint64_t> materials; std::vector<std::array<float, 4>> colors; };
+    falls_.find(s);
     std::vector<Whole> wholes;
     std::unordered_map<EntityId, std::size_t> of_entity;
     for (const RenderInstance& i : s.instances) {
         if (i.figure != kNoFigure) continue;
         const auto [slot, fresh] = of_entity.try_emplace(i.entity, wholes.size());
-        if (fresh) wholes.push_back({&i, false, std::vector<std::uint64_t>(s.meshes[i.mesh]->data().parts.size())});
+        if (fresh) wholes.push_back({&i, false, std::vector<std::uint64_t>(s.meshes[i.mesh]->data().parts.size()), {}});
         Whole& w = wholes[slot->second];
         w.materials[i.part] = material_of_[i.material];
         w.see_through |= s.materials[i.material].see_through();
+        if (const std::span<const Foot> feet = falls_.feet(s, i); !feet.empty()) {
+            const MeshData& d = s.meshes[i.mesh]->data();
+            if (w.colors.empty()) w.colors = d.colors.empty() ? std::vector<std::array<float, 4>>(d.positions.size(), {1, 1, 1, 1}) : d.colors;
+            mean_colors(d, d.parts[i.part], i.transform, feet, s.materials[i.material], w.colors);
+            SurfaceMaterial by_vertex = s.materials[i.material];
+            by_vertex.base_color = {1, 1, 1};
+            by_vertex.opacity = 0.9999f;  // at 1 rays would not ask the vertices
+            w.materials[i.part] = add(by_vertex);
+        }
     }
+    for (auto& [id, sheet] : sheets_) sheet.used = false;
+    for (Whole& w : wholes) {
+        if (w.colors.empty()) continue;
+        Sheet& sheet = sheets_[w.first->entity];
+        sheet.used = true;
+        // One that moves is as white as before, but for rounding.
+        const auto close = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]) + std::fabs(a[3] - b[3]) < 1e-3f; };
+        if (sheet.mesh == s.meshes[w.first->mesh]->id() && std::ranges::equal(sheet.colors, w.colors, close)) continue;
+        sheet.mesh = s.meshes[w.first->mesh]->id();
+        sheet.colors = std::move(w.colors);
+        ++sheet.version;
+    }
+    std::erase_if(sheets_, [](const auto& one) { return !one.second.used; });
     for (Whole& w : wholes)
         for (std::uint64_t& m : w.materials)
             if (m == 0) {
@@ -88,7 +112,8 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
     // A mesh with any transparent instance is slower to trace for all of them, so those get a copy of their own.
     const auto mesh_id = [&](std::uint32_t mesh, bool see_through) { return s.meshes[mesh]->id() << 1 | (see_through ? 1u : 0u); };
     std::vector<std::array<bool, 2>> used(s.meshes.size());
-    for (const Whole& w : wholes) used[w.first->mesh][w.see_through ? 1 : 0] = true;
+    for (const Whole& w : wholes)
+        if (!sheets_.contains(w.first->entity)) used[w.first->mesh][w.see_through ? 1 : 0] = true;
     meshes_.clear();
     parts_.clear();
     parts_.reserve(s.meshes.size());
@@ -100,12 +125,18 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
             if (used[m][see_through ? 1 : 0])
                 meshes_.push_back({.id = mesh_id(m, see_through), .version = 1, .positions = d.positions, .normals = d.normals, .uvs = d.uvs, .colors = d.colors, .indices = d.indices, .geometries = parts});
     }
+    const auto sheet_id = [](EntityId entity) { return std::uint64_t{1} << 62 | entity.value; };  // no mesh has that number, and figures have the bit above it
+    for (const Whole& w : wholes)
+        if (const auto at = sheets_.find(w.first->entity); at != sheets_.end()) {
+            const MeshData& d = s.meshes[w.first->mesh]->data();
+            meshes_.push_back({.id = sheet_id(w.first->entity), .version = at->second.version, .positions = d.positions, .normals = d.normals, .uvs = d.uvs, .colors = at->second.colors, .indices = d.indices, .geometries = parts_[w.first->mesh]});
+        }
     instances_.clear();
     part_materials_.clear();
     part_materials_.reserve(wholes.size());
     for (Whole& w : wholes) {
         part_materials_.push_back(std::move(w.materials));
-        instances_.push_back({.id = w.first->entity.value, .mesh = mesh_id(w.first->mesh, w.see_through), .materials = part_materials_.back(), .transform = w.first->transform, .cast_shadows = w.first->cast_shadows, .camera_visible = w.first->camera_visible});
+        instances_.push_back({.id = w.first->entity.value, .mesh = sheets_.contains(w.first->entity) ? sheet_id(w.first->entity) : mesh_id(w.first->mesh, w.see_through), .materials = part_materials_.back(), .transform = w.first->transform, .cast_shadows = w.first->cast_shadows, .camera_visible = w.first->camera_visible});
     }
     convert_figures(s, posed, hidden, absent);
     lights_.clear();

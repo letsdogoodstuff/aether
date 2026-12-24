@@ -1,7 +1,8 @@
 #pragma once
 
-// Where water falls, so that shaders/water.slang knows how fast it is, and what it falls into can foam there.
+// Where water falls, so that shaders/water.slang knows how fast it is, what it falls into can foam there, and rays see how white it is.
 
+#include <array>
 #include <memory>
 #include <span>
 #include <vector>
@@ -19,6 +20,11 @@ struct Foot {
 // before it and after it.
 std::vector<Foot> feet_of(const MeshData& mesh, const MeshPart& part, const Mat4& transform);
 
+// What rays see of flowing water with those falls, which know nothing of streaks: writes the mean over them, as shaders/water.slang has it for
+// pixels that are too wide for them, to the vertices of the part.
+// Alpha is the share of the light that it stops, which is the opacity of the material where the water is level.
+void mean_colors(const MeshData& mesh, const MeshPart& part, const Mat4& transform, std::span<const Foot> feet, const SurfaceMaterial& water, std::span<std::array<float, 4>> colors);
+
 // All falls of a scene. Looks through a mesh only once, as long as it stays where it is.
 class Falls {
 public:
@@ -27,7 +33,8 @@ public:
         float foam = 0;  // of its material
     };
     void find(const RenderScene& scene);
-    std::span<const Fall> nearest_first(Vec3 eye);
+    std::span<const Fall> nearest_first(Vec3 eye);  // of those that the camera may see
+    std::span<const Foot> feet(const RenderScene& scene, const RenderInstance& instance) const;  // of the scene that find() saw last
 
 private:
     struct Known {

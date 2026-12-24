@@ -24,7 +24,7 @@ std::string black_water(double flow, double foam = 0, double wave_height = 0) {
 constexpr float kLip = 1.5f, kFallen = 3.6f;  // m/s, m
 constexpr double kFlow = 1.5;                 // as kLip
 float reach_of(float drop) { return kLip * std::sqrt(2 * drop / 9.81f); }
-render::MeshData river(bool falls = true, float after = 10) {
+render::MeshData river(bool falls = true, float after = 10, std::uint32_t columns = 1) {
     std::vector<std::array<float, 2>> course{{-8, kFallen}, {-4, kFallen}, {0, kFallen}};  // z, y
     if (falls) {
         for (int i = 1; i <= 24; ++i) {
@@ -41,14 +41,16 @@ render::MeshData river(bool falls = true, float after = 10) {
         const auto& next = course[std::min(i + 1, course.size() - 1)];
         if (i > 0) v += std::hypot(course[i][0] - before[0], course[i][1] - before[1]);
         const float dz = next[0] - before[0], dy = next[1] - before[1], l = std::hypot(dz, dy);
-        for (const float u : {0.0f, 1.0f}) {
+        for (std::uint32_t k = 0; k <= columns; ++k) {
+            const float u = static_cast<float>(k) / static_cast<float>(columns);
             data.positions.push_back({4 * u - 2, course[i][1], course[i][0]});
             data.normals.push_back({0, dz / l, -dy / l});
             data.tangents.push_back({1, 0, 0, 1});
             data.uvs.push_back({u, v});
         }
-        const auto n = static_cast<std::uint32_t>(2 * i);
-        if (i > 0) data.indices.insert(data.indices.end(), {n - 2, n, n - 1, n - 1, n, n + 1});
+        const std::uint32_t row = columns + 1;
+        for (std::uint32_t n = static_cast<std::uint32_t>(i) * row; i > 0 && n < static_cast<std::uint32_t>(i) * row + columns; ++n)
+            data.indices.insert(data.indices.end(), {n - row, n, n - row + 1, n - row + 1, n, n + 1});
     }
     return data;
 }
@@ -239,6 +241,88 @@ TEST_CASE("a sheet that falls tears into gaps that show the rock, and only where
     CHECK(fast.back() > 0.7);
     CHECK(fast[fast.size() / 2] < 0.3);
     CHECK(slow.back() < 0.5);
+}
+
+TEST_CASE("rays see a sheet that falls as white as the eye does on average") {
+    // What it sends back in even light, by how far it has fallen: the mean over many moments, before black rock, without what mirrors.
+    Cascade c;
+    const render::MeshData& mesh = c.meshes.mesh->data();
+    const auto feet = render::feet_of(mesh, mesh.parts[0], {});
+    const render::SurfaceMaterial water{.base_color = {0.01f, 0.01f, 0.01f}, .opacity = 0.3f, .clear_depth = 4, .flow = kLip};
+    std::vector<std::array<float, 4>> colors(mesh.positions.size());
+    render::mean_colors(mesh, mesh.parts[0], {}, feet, water, colors);
+    for (const auto& level : {colors.front(), colors.back()}) {  // before it falls and after: as all water
+        CHECK(level[1] == doctest::Approx(0.01));
+        CHECK(level[3] == doctest::Approx(0.3));
+    }
+    for (auto& color : colors) color[1] *= color[3];  // what it sends back of the light that arrives, not of the light it stops
+    const auto told = [&](float drop) {  // between the vertices of the sheet
+        for (std::size_t i = 2; i + 2 < colors.size(); i += 2) {
+            const float above = mesh.positions[i].y, below = mesh.positions[i + 2].y, y = kFallen - drop;
+            if (above >= y && below < y) return static_cast<double>(colors[i][1] + (colors[i + 2][1] - colors[i][1]) * (above - y) / (above - below));
+        }
+        return 0.0;
+    };
+    constexpr std::array drops{0.6f, 1.2f, 1.8f, 2.4f, 3.0f};
+    std::array<double, drops.size()> seen{};
+    double whole = 0;  // light times metres, from beyond one side to beyond the other, at drops[2]
+    for (std::uint64_t moment = 0; moment < 12; ++moment) {
+        const auto image = drawn(at(c.s, 600 + moment * 23), Cascade::camera(), {Buffer::hdr}, Cascade::kSize)[0];
+        for (std::size_t k = 0; k < drops.size(); ++k) seen[k] += middle_of(c.across(image, drops[k] - c.begins)) / 12;
+        for (float side = -2.2f; side < 2.2f; side += 0.02f)
+            whole += 0.02 / 12 * green(image, Cascade::kSize / 2 + static_cast<int>(std::floor(side * c.scale(drops[2] - c.begins))), c.row(drops[2] - c.begins));
+    }
+    // The light on it is not known here, but the same over most of its height.
+    std::string text;
+    for (std::size_t k = 0; k < drops.size(); ++k) text += std::format(" {:.1f} m {:.1f} nits, told {:.3f};", drops[k], seen[k], told(drops[k]));
+    MESSAGE("sent back:", text);
+    for (std::size_t k = 0; k < drops.size(); ++k) CHECK(relative(seen[k] / seen[2], told(drops[k]) / told(1.8f)) < 0.15);
+    // Its sides are torn. What is left of its 4 m is the same with any number of columns.
+    const auto left = [&](std::uint32_t columns) {
+        const render::MeshData data = river(true, 10, columns);
+        std::vector<std::array<float, 4>> of(data.positions.size());
+        render::mean_colors(data, {0, static_cast<std::uint32_t>(data.indices.size())}, {}, feet, water, of);
+        const std::size_t row = 20 * (columns + 1);
+        double sum = 0;
+        for (std::size_t k = 0; k < columns; ++k) sum += static_cast<double>(of[row + k][1] * of[row + k][3] + of[row + k + 1][1] * of[row + k + 1][3]) / 2 * 4 / columns;
+        return sum;
+    };
+    const double most = left(1000) / left(1), few = left(8) / left(1), metres = whole / seen[2];
+    MESSAGE("its light is that of ", metres, " m of its middle; with 8 and with 1000 columns it is ", few, " and ", most, " of that with one");
+    CHECK(relative(most, 1.0) < 0.01);
+    CHECK(relative(few, 1.0) < 0.01);
+    CHECK(relative(metres, 4 - 2 * 0.21) < 0.05);
+}
+
+TEST_CASE("in radiance mode a sheet that falls lights the ground before it as a wall of its mean color does, and water mirrors both alike") {
+    const Meshes flowing(river(true, 0));
+    render::MeshData painted = flowing.mesh->data();
+    painted.colors.resize(painted.positions.size());
+    const render::SurfaceMaterial water{.base_color = {0.01f, 0.01f, 0.01f}, .opacity = 0.3f, .clear_depth = 4, .flow = kLip};
+    render::mean_colors(painted, painted.parts[0], {}, render::feet_of(painted, painted.parts[0], {}), water, painted.colors);
+    for (auto& c : painted.colors) c = {c[0] * c[3], c[1] * c[3], c[2] * c[3], 1};  // what it lets through meets the black rock
+    const auto light = [&](render::MeshData data, std::string_view material, bool pool = false) {
+        Meshes meshes(std::move(data));
+        Stage s;
+        s.extractor = render::Extractor(&meshes);
+        s.add({{"SkyLight", kSky}});
+        s.add({{"MeshRenderer", kOwn}, {"Transform", place(0, 0, 0)}, {"Material", material}});
+        s.add({{"MeshRenderer", kBox}, {"Transform", place(0, 1.7, -4.1, 8, 3.6, 8)}, {"Material", kBlack}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, -0.05, 0, 60, 1, 60)}, {"Material", pool ? kBlack : R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
+        if (pool) s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0.05, 0, 60, 1, 60)}, {"Material", black_water(0)}});
+        // The pool is seen where nothing from the foot reaches it. It mirrors the middle of the sheet there, and nothing else is bright: its ground is black.
+        const float z = reach_of(kFallen) + (pool ? 4.0f : 0.6f);
+        const auto image = draw(at(s, 600), pool ? look({0, 1.8f, z + 4}, {0, 0.05f, z}, 3) : look({0, 6, z + 4}, {0, 0, z}, 6), {Buffer::hdr}, [&](auto& q) { q.width = q.height = 96; q.ev100 = 8; q.frames = 64; q.settings.mode = render::Mode::radiance; q.settings.aerial_perspective = 0; }).images[0];
+        return static_cast<double>(mean(image, 48, 48, 20).y);
+    };
+    const double falls = light(river(true, 0), black_water(kFlow)), wall = light(painted, R"({"base_color":[1,1,1]})"), still = light(river(true, 0), black_water(0));
+    MESSAGE("light of the ground before a sheet that falls ", falls, ", before a wall of its mean color ", wall, ", before water that does not flow ", still);
+    CHECK(relative(falls, wall) < 0.03);
+    CHECK(falls > 1.1 * still);
+    const double of_fall = light(river(true, 0), black_water(kFlow), true), of_wall = light(painted, R"({"base_color":[1,1,1]})", true), of_still = light(river(true, 0), black_water(0), true);
+    MESSAGE("a pool before them mirrors ", of_fall, ", ", of_wall, " and ", of_still);
+    CHECK(relative(of_fall, of_wall) < 0.05);
+    CHECK(of_fall > 1.5 * of_still);
 }
 
 TEST_CASE("water foams and ripples where a fall arrives, also if it does neither by itself") {

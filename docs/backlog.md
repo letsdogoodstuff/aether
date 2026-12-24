@@ -279,9 +279,9 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [ ] For the polish stage: a narrow band of fine grain at the far edge of a shadow on water, in live pictures of radiance mode (Mossbell's bridge, seen enlarged)
 - [ ] For the polish stage: what grows brighter while it moves is too dark in live pictures, as the average over time (`shaders/temporal.slang`, up to eight
       pictures) also holds it as it was. The streaks of falling water have 0.928 of their light, 0.999 if nothing is averaged. What only moves keeps its light
-- [ ] For the polish stage: in radiance mode the foam at the foot of the big fall in Twin Cascades is a dark band in the shade: 1570 nits, where the sheet above it
-      has 3370. It reads its light rightly: foam that covers all has 2280 nits there, a matt strip of its albedo (0.8) in the same place 2430. But rays of the GI and
-      of the mirror see the sheet as plain dark water, without its white, and foam covers only 0.5 to 0.6 of the water, which mirrors that between
+- [ ] For the polish stage: in radiance mode the foam at the foot of the big fall in Twin Cascades is a dark band in the shade: 2710 nits, where the sheet above it
+      has 4110 (2540 before rays saw the white of the sheet; the fog before both is in these numbers). The light that gets there is right, by the path tracer.
+      But foam covers only 0.5 to 0.6 of the water; where it covers all, the band is nearly as bright as a matt strip of its albedo in the same place
 - [ ] For the polish stage: with the eyes black, the vault's hall is about 4 % darker than the path tracer
 - [ ] For the polish stage: two runs of the same scene in radiance mode differ by 0.16 of 255 (root mean square), also with a full barrier after every command
       (`AETHER_FULL_BARRIERS=1`); fast mode is equal to the last bit. To look at: the order in which cells and probes get their places

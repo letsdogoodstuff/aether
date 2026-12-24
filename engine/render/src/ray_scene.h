@@ -10,6 +10,7 @@
 
 #include "aether/radiance/rt_scene.h"
 #include "aether/render/render_scene.h"
+#include "falls.h"
 #include "posed.h"
 #include "shape_watch.h"
 
@@ -72,6 +73,14 @@ private:
     };
     const Stiff& stiff(const Mesh& mesh, std::size_t part);
     std::map<std::pair<std::uint64_t, std::size_t>, Stiff> stiff_;  // by Mesh::id and part, of those that glow
+    // Water that falls: a mesh of its own for each entity, whose vertices say how white it is there.
+    struct Sheet {
+        std::vector<std::array<float, 4>> colors;
+        std::uint64_t mesh = 0, version = 0;
+        bool used = false;
+    };
+    Falls falls_;
+    std::unordered_map<EntityId, Sheet> sheets_;
     std::vector<Bounds> boxes_;
     std::vector<radiance::RtMesh> meshes_;
     std::vector<radiance::RtMaterial> materials_;

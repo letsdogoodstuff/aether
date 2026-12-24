@@ -166,8 +166,10 @@ own. The renderer finds the falls in the mesh (stretches at least 0.3 m high, `e
 level, fall and run on. It takes the four nearest to the camera; farther ones fall at an even speed and leave the water below as it
 is. Motion vectors follow foam and streaks, so that averaging over pictures does not smear them. A falling sheet mirrors nothing sharp and
 sends no ray for it. Where sun and lamps have ray-traced shadows it sends one ray for each, and in radiance mode water behind it sends one instead of
-two. Spray is not part of it: that is for specks. Limits: a mirror shows a falling sheet as plain water, without streaks; and
-between two ticks of the simulation the waves of water without `flow` stand still, unless something else in the scene is on its way.
+two. Spray is not part of it: that is for specks. The rays of the GI and of mirrors meet every falling sheet, also those far away, as white
+and as dense as it is there on average over its streaks (`mean_colors` in `falls.cpp`, by vertex, so a sheet needs a few rows of
+them); other water lets 0.7 of them through. Limits: a mirror shows a falling sheet without its streaks; and between two ticks of
+the simulation the waves of water without `flow` stand still, unless something else in the scene is on its way.
 
 `asset:tiles` as `base_color_texture` is built in, for ground of any size: tiles of 1 m with a stronger line every 10 m, and
 the floor of a new scene has it. The pattern is computed in metres of the world (`shaders/tiles.slang`) and averaged over
