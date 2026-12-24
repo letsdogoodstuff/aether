@@ -591,6 +591,9 @@ void want_assets(Engine::Impl& engine, const World& world) {
 }
 
 void await_assets(Engine::Impl& engine) {
+#ifdef AETHER_RENDER
+    if (engine.sim.loading_until) engine.publish_live();  // a window goes on by itself and can say that it waits
+#endif
     while (assets_awaited(engine, Clock::now())) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         engine.assets_tick(Clock::now());

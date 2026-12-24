@@ -992,7 +992,7 @@ void Engine::advance(Clock::time_point now) {
         return true;
     });
 #ifdef AETHER_RENDER
-    if (!w.sim.loading_until) w.publish_live();  // the last picture stays while a scene loads
+    w.publish_live();
 #endif
 }
 

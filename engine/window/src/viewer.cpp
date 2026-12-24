@@ -215,7 +215,7 @@ struct Preparing {
         while (!cancel) {
             const render::LiveScene::View now = live.get();
             // Everything is then in the first picture, shadows included.
-            if (!now.scene || now.scene->awaits) {
+            if (!now.scene || now.waiting || now.scene->awaits) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
             }
@@ -259,6 +259,7 @@ struct Viewer::Impl {
     bool radiance_made = false;           // the renderer has drawn in radiance mode
     bool radiance_failed = false;         // and it could not be made to: the old mode stays
     bool covered = false, told_covered = false;
+    bool world_hidden = false;            // the loading picture is up for a world that is on its way
     rhi::SwapchainDesc chain;  // its max_fps is what comes of the two below
     std::uint32_t max_fps = 0;
     EvenPace even;
@@ -344,6 +345,7 @@ struct Viewer::Impl {
         stop_preparing();
         renderer.reset();
         splash.reset();
+        world_hidden = false;
         swapchain = {};
         device.reset();
         auto gpu_device = rhi::Device::create({.logger = &log, .label = "window"});
@@ -498,21 +500,21 @@ struct Viewer::Impl {
         if (preparing && preparing->done)
             if (auto ok = adopt(); !ok) return std::unexpected(ok.error());
         const render::LiveScene::View now = live->get();
-        const bool new_world = renderer && now.scene && now.scene->awaits;
+        const bool new_world = renderer && now.scene && (now.waiting || now.scene->awaits);
         if (!new_world) awaited_since.reset();
         else if (!awaited_since) awaited_since = Window::now();
         const bool loading = preparing && !preparing->switching;
-        if (renderer && !new_world && !loading) return false;
-        if (new_world && Window::now() - *awaited_since < kBeforeCover) {
-            take(window->wait(0.01));
-            return true;
-        }
-        if (!preparing) {
-            if (!now.scene) {
-                if (auto ok = show_loading(); !ok) return std::unexpected(ok.error());
-                take(window->poll());
+        if (renderer && !new_world && !loading && !world_hidden) return false;
+        if (new_world && !world_hidden) {
+            if (Window::now() - *awaited_since < kBeforeCover) {
+                take(window->wait(0.01));
                 return true;
             }
+            world_hidden = true;
+            say(LogLevel::info, "the loading picture is up again, until the next scene is there");
+        }
+        if (!preparing && now.scene && !now.waiting) {  // what is still on its way cannot be drawn ahead
+            world_hidden = false;
             if (renderer)
                 if (auto ok = finish_pictures(); !ok) return std::unexpected(ok.error());
             if (auto ok = prepare(std::move(renderer), now.settings.mode, false); !ok) return std::unexpected(ok.error());
@@ -748,7 +750,7 @@ struct Viewer::Impl {
 
     // Draws and presents one picture. False if the system had no image for it.
     bool draw(bool in_resize = false) {
-        if (desc.loading && (!renderer || (preparing && !preparing->switching))) {
+        if (desc.loading && (!renderer || world_hidden || (preparing && !preparing->switching))) {
             if (auto ok = show_loading(); !ok) problem = ok.error().front().message;
             return false;
         }
@@ -1158,7 +1160,7 @@ struct Viewer::Impl {
                  .idle = idle && !(window->visible() && wanted()), .flying = flying, .camera = camera, .settings = shown.settings, .upscaler = upscaler, .upscaler_problem = upscaler_problem, .pictures = presents, .not_shown = not_shown_, .max_fps = max_fps,
                  .even_pace = desc.even_pace, .refreshes = even.refreshes(), .latency = chain.frame_latency, .to_done_ms = even.took_ms(), .limit = limit()};
         if (first_picture_ > 0) s.first_picture = first_picture_;
-        s.ready = renderer && presents > 0 && !(preparing && !preparing->switching) && !awaited_since;
+        s.ready = renderer && presents > 0 && !(preparing && !preparing->switching) && !awaited_since && !world_hidden;
         std::vector<double> times, ms;
         for (const Drawn& d : recent)
             if (d.shown || !display_reports) times.push_back(d.shown.value_or(d.begun));

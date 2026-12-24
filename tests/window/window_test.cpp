@@ -5,9 +5,11 @@
 #include <atomic>
 #include <cmath>
 #include <format>
+#include <fstream>
 #include <future>
 #include <stop_token>
 
+#include "aether/render/image.h"
 #include "aether/window/viewer.h"
 #include "caller.h"
 #include "nexus/harness.h"
@@ -339,6 +341,59 @@ TEST_CASE("with a loading picture the world's picture follows, radiance is made 
     show.run([&] {
         show.done("render.settings", R"({"mode":"radiance"})");
         rest(0.05);
+    });
+}
+
+TEST_CASE("a level that takes longer gets the loading picture, a quick one does not, and the world comes back") {
+    Show show({320, 200}, {}, Loading{.name = "Test"});
+    const auto live = show.engine.live_scene();
+    const auto times_up = [&] {
+        const Json found = show.done("log.query", R"({"contains":"the loading picture is up again","limit":1000})");
+        return at(found, "records").as_array()->size();
+    };
+    const auto until_ready = [&] {
+        for (const double end = Window::now() + 40; Window::now() < end; rest(0.02)) {
+            show.done("window.status");
+            if (show.viewer->status().ready && !show.engine.assets_loading()) return true;
+        }
+        return false;
+    };
+    // As the engine says it, for as long as this likes: the engine is not asked meanwhile, or it would take it back.
+    const auto waits = [&](double seconds) {
+        auto view = live->get();
+        view.waiting = true;
+        live->set(view);
+        rest(seconds);
+    };
+    show.run([&] {
+        REQUIRE(until_ready());
+        waits(0.1);
+        show.done("window.status");  // the engine says that it is there
+        REQUIRE(until_ready());
+        CHECK(times_up() == 0);
+        waits(1.5);
+        CHECK_FALSE(show.viewer->status().ready);
+        CHECK(times_up() == 1);
+        const std::uint64_t before = show.viewer->status().pictures;
+        REQUIRE(until_ready());
+        CHECK(show.viewer->status().pictures > before);
+        CHECK(show.viewer->status().problem.empty());
+        CHECK_FALSE(live->get().waiting);
+
+        // The engine says it by itself for a level whose texture has yet to be read.
+        std::vector<std::uint8_t> noise(2048 * 2048 * 4);
+        for (std::uint32_t i = 0, x = 1; i < noise.size(); ++i) noise[i] = static_cast<std::uint8_t>((x = x * 1664525u + 1013904223u) >> 24);
+        std::filesystem::create_directories(show.dir.path / "textures");
+        std::ofstream(show.dir.path / "textures/wall.png", std::ios::binary) << render::encode_png(2048, 2048, noise);
+        show.done("entity.create", R"({"path":"/wall","set":{"MeshRenderer":{"mesh":"builtin:cube"},"Material":{"base_color_texture":"textures/wall.png"}}})");
+        show.done("scene.save", R"({"path":"two.scene"})");
+        show.done("scene.new", R"({"discard":true})");
+        std::filesystem::remove_all(show.dir.path / ".aether/cache");
+        show.done("sim.play");
+        show.done("game.load_level", R"({"path":"two"})");
+        if (show.engine.assets_loading()) CHECK(live->get().waiting);
+        REQUIRE(until_ready());
+        CHECK_FALSE(live->get().waiting);
     });
 }
 

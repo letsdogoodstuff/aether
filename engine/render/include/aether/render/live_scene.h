@@ -25,6 +25,7 @@ public:
         std::chrono::steady_clock::time_point since{};
         double step = 0;
         std::shared_ptr<const ui::Picture> ui{};  // over the scene; the same object while it looks the same
+        bool waiting = false;  // for the next scene, whose assets are being read: `scene` is still the one before
     };
     View get() const {
         const std::lock_guard guard(mutex_);
