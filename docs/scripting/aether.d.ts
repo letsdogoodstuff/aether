@@ -690,6 +690,10 @@ interface Commands {
   "animator.play": { args: { entity: string; clip: string; blend?: number; loop?: boolean; speed?: number; time?: number; }; result: { clip: string; } };
   /** Save the running game to <project>/saves/<slot>.save. From a script it happens when the tick is over. */
   "game.save": { args: { slot: string; }; result: { path: string; tick: number; bytes: number; not_saved: string[]; } };
+  /** Play a clip once (or looped) in the running world, from the next tick: at a position, following an entity, or without a place, then the same in both ears. Of the sounds played so (not those of an AudioSource) at most audio.json's max_sounds (64) are kept: the quietest goes first. */
+  "audio.play": { args: { clip: string; variants?: string[]; position?: Vec3; entity?: string; volume?: number; pitch?: number; loop?: boolean; min_distance?: number; max_distance?: number; }; result: { voice: number; seconds: number; clip: string; } };
+  /** Stop one voice, those of an entity, or with neither all. An AudioSource stays silent until its restart or clip changes. */
+  "audio.stop": { args: { voice?: number; entity?: string; }; result: { stopped: number; } };
 }
 
 // The actions of input.json.
@@ -720,6 +724,9 @@ declare class Entity {
   readonly transform: Components["Transform"];
   /** For an entity with an Animator: plays the clip from its start, going over from what is shown. */
   readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number }): void };
+  /** A sound at this entity, from the next tick; no AudioSource needed. With variants, one of clip and them is taken by
+      the script's random numbers. Returns the voice, for audio.stop. */
+  play(clip: string, options?: { volume?: number; pitch?: number; loop?: boolean; variants?: string[]; min_distance?: number; max_distance?: number }): number;
   /** The clips it is in, the last being the one its Animator names. */
   animation(): Commands["sim.animation"]["result"]["playing"];
   /** A message for on_message of this entity's script, delivered in this tick after all updates. False if it is gone. */

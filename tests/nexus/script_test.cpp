@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <ctime>
 #include <format>
@@ -6,6 +7,7 @@
 #include <sstream>
 
 #include "harness.h"
+#include "../audio/wav.h"
 #include "aether/script/toolchain.h"
 
 using namespace test;
@@ -631,3 +633,39 @@ TEST_CASE("sending to an entity that has gone returns false, and too much data i
 }
 
 }  // namespace
+
+TEST_CASE("a script plays sounds at its entity, and the same presses give the same sounds") {
+    Project p;
+    test::write_wav(p.dir.path / "sounds/a.wav", test::sine(0.1, 300, 0.5));
+    test::write_wav(p.dir.path / "sounds/b.wav", test::sine(0.1, 500, 0.5));
+    p.script("bell.ts", R"(export default script({
+  state: { last: 0 },
+  update() {
+    if (this.input.pressed("interact")) this.state.last = this.entity.play("sounds/a.wav", { variants: ["sounds/b.wav"], volume: 0.5 })
+  },
+}))");
+    p.create(R"({"path":"/camera","set":{"Camera":{"active":true}}})");
+    p.create(R"({"path":"/bell","set":{"Transform":{"position":[2,0,0]},"Script":{"file":"scripts/bell.ts"}}})");
+    std::string runs;
+    for (int i = 0; i < 16; ++i) runs += std::format(R"({}{{"at":{},"ticks":1,"actions":{{"interact":true}}}})", i ? "," : "", 3 + 12 * i);
+    const auto play = [&](const char* name) {
+        REQUIRE_OK(p.call("sim.reset"));
+        REQUIRE_OK(p.call("sim.input", R"({"runs":[)" + runs + "]}"));
+        const Json out = p.call("audio.capture", std::string(R"({"seconds":4,"name":")") + name + "\"}");
+        REQUIRE_OK(out);
+        std::vector<std::string> clips;
+        for (const Json& one : *at(out, "result.heard").as_array()) {
+            CHECK(str(one, "path") == "/bell");
+            CHECK(num(one, "right") > num(one, "left"));  // placed at the entity
+            clips.push_back(str(one, "clip"));
+        }
+        return std::pair{clips, contents(str(out, "result.path"))};
+    };
+    const auto [first, bytes] = play("first");
+    CHECK(first.size() == 16);
+    CHECK(std::ranges::count(first, std::string("sounds/a.wav")) > 0);
+    CHECK(std::ranges::count(first, std::string("sounds/b.wav")) > 0);
+    const auto [second, again] = play("second");
+    CHECK(second == first);
+    CHECK(again == bytes);
+}

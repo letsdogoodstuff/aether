@@ -11,7 +11,8 @@ aether run --project DIR --scene village.scene --size 1920x1080
 
 `--display N` picks a display (0 is the main one), `--fullscreen` fills it, `--no-focus` leaves the keyboard with the program that
 has it, `--max-fps N` limits the rate, `--no-even-pace` never holds pictures back (see Pace), `--headless` opens no window. After a
-run that ended with unsaved changes, `--discard-recovery` drops them. The command server runs as without a window, so the CLI and
+run that ended with unsaved changes, `--discard-recovery` drops them. `--play` starts the game at once, `--mode fast|radiance`
+sets the render mode, and `--mute` plays nothing (the null audio device). The command server runs as without a window, so the CLI and
 MCP work on the same scene.
 
 | Input | Effect |
@@ -33,7 +34,8 @@ and else from when they were begun; `window.status` says which.
 - `window.set`: size, full screen, display, camera, `max_fps`, `even_pace`.
 - `window.record`: the window's own pictures as an MP4 file (hardware encoder), in real time, with a JSON file beside it that has
   the measured rate, 1% low, percentiles, mode, sizes and settings. Each picture has the time at which the display showed it.
-  Dropped pictures are left out and counted. `"video": false` only measures. It fails if the display asks for no picture for five
+  Dropped pictures are left out and counted. The file has the engine's own sound of the ticks that ran meanwhile (audio.md);
+  `"sound": false` leaves it out. `"video": false` only measures. It fails if the display asks for no picture for five
   seconds.
 
 ## Pace

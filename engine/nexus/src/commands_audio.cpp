@@ -1,6 +1,11 @@
 // Sound in the simulation, and the commands that ask and tell it.
 
 #include <algorithm>
+#include <chrono>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <vector>
 #include <cmath>
 #include <format>
 #include <fstream>
@@ -80,6 +85,67 @@ std::uint32_t frames_of(std::uint64_t tick, double dt) {
     return static_cast<std::uint32_t>(upto(tick) - upto(tick - 1));
 }
 
+// The mix of the ticks that run while a window is recorded, each stamped with when it ran. Made and fed on the engine's
+// thread; take() is for the window's.
+class Tap {
+public:
+    using Time = std::chrono::steady_clock::time_point;
+
+    void tick(const audio::Sounds& sounds, const scene::World& world, const audio::Listener& listener, float master, std::uint32_t frames) {
+        if (!mixer_) mixer_ = std::make_unique<audio::Mixer>(master), sink_ = std::make_unique<Direct>(*mixer_);
+        feed_.follow(sounds, world, listener, *sink_, frames);
+        std::vector<float> mixed(2 * std::size_t{frames});
+        mixer_->render(mixed.data(), frames);
+        mixer_->forget_released(mixer_->released().size());
+        Block block{.at = std::chrono::steady_clock::now(), .samples = {}};
+        block.samples.reserve(mixed.size());
+        for (const float value : mixed) block.samples.push_back(static_cast<std::int16_t>(std::lround(std::clamp(value, -1.0f, 1.0f) * 32767.0f)));
+        const std::lock_guard lock(mutex_);
+        blocks_.push_back(std::move(block));
+    }
+
+    // The run was discarded: what sounded stops, and the next run's voices are new ones.
+    void reset() {
+        if (sink_) feed_.clear(*sink_);
+    }
+
+    // Blocks follow each other without a seam as long as they ran within 50 ms of that; a longer break is silence.
+    void take(Time origin, double until, bool last, std::vector<std::int16_t>& out) {
+        const auto end = static_cast<std::int64_t>(std::llround(std::max(0.0, until) * audio::kRate));
+        const auto silence_to = [&](std::int64_t at) {
+            if (at > given_) out.insert(out.end(), static_cast<std::size_t>(2 * (at - given_)), 0), given_ = at;
+        };
+        const std::lock_guard lock(mutex_);
+        while (!blocks_.empty()) {
+            const Block& block = blocks_.front();
+            const auto length = static_cast<std::int64_t>(block.samples.size() / 2);
+            std::int64_t at = std::llround(std::chrono::duration<double>(block.at - origin).count() * audio::kRate);
+            if (next_ && std::abs(at - *next_) <= audio::kRate / 20) at = *next_;
+            if (at >= end) break;
+            next_ = at + length;
+            silence_to(at);
+            const std::int64_t from = std::max<std::int64_t>(0, given_ - at), to = std::min(length, last ? end - at : length);
+            if (from < to) out.insert(out.end(), block.samples.begin() + 2 * from, block.samples.begin() + 2 * to), given_ += to - from;
+            blocks_.pop_front();
+        }
+        // Nothing ran for a while, as when paused: the file's two tracks must not drift apart.
+        silence_to(last ? end : end - static_cast<std::int64_t>(audio::kRate / 4));
+    }
+
+private:
+    struct Block {
+        Time at;
+        std::vector<std::int16_t> samples;
+    };
+    std::unique_ptr<audio::Mixer> mixer_;
+    std::unique_ptr<Direct> sink_;
+    audio::Feed feed_;
+    std::mutex mutex_;
+    std::deque<Block> blocks_;
+    std::int64_t given_ = 0;
+    std::optional<std::int64_t> next_;
+};
+
 }  // namespace
 
 class AudioSystem final : public SimSystem {
@@ -90,6 +156,7 @@ public:
     std::string_view name() const override { return "audio"; }
 
     void reset() override {
+        if (const auto tap = tap_.lock()) tap->reset();
         sounds_.reset();
         if (output_) feed_.clear(*output_);
     }
@@ -102,6 +169,7 @@ public:
                 told_[p.clip] = p.message;
                 engine_.logger.log(LogLevel::warn, "audio", p.clip + ": " + p.message);
             }
+        if (const auto tap = tap_.lock()) tap->tick(*sounds_, context.world(), device_listener(context.world()), master_, frames);
         // A step of a paused run makes no sound.
         if (output_ && !paused_ && engine_.sim.state == Simulation::State::playing)
             feed_.follow(*sounds_, context.world(), device_listener(context.world()), *output_, frames);
@@ -135,11 +203,13 @@ public:
     bool has_device() const { return output_ != nullptr; }
 
     std::uint64_t next_capture() { return ++captures_; }
+    void set_tap(std::shared_ptr<Tap> tap) { tap_ = std::move(tap); }
+    std::size_t most_sounds() const { return most_; }
 
     audio::Sounds& sounds() {
         if (!sounds_) {
             sounds_ = std::make_unique<audio::Sounds>([this](std::string_view path) { return clip(path); });
-            master_ = project_master();
+            read_settings();
             told_.clear();
             if (output_) output_->send({.type = audio::Command::Type::master, .left = master_});
         }
@@ -186,23 +256,31 @@ private:
         return audio::listener_of(world);
     }
 
-    // <project>/audio.json: {"master_volume": 1}.
-    float project_master() {
+    // <project>/audio.json: {"master_volume": 1, "max_sounds": 64}.
+    void read_settings() {
+        master_ = 1;
+        most_ = 64;
         std::ifstream file(engine_.options.project / "audio.json", std::ios::binary);
-        if (!file) return 1;
+        if (!file) return;
         const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
         const auto parsed = parse_json(text);
-        const Json* value = parsed ? parsed->find("master_volume") : nullptr;
-        const auto number = value ? value->as_number() : std::nullopt;
-        if (number && *number >= 0 && *number <= 4) return static_cast<float>(*number);
-        engine_.logger.log(LogLevel::warn, "audio", "audio.json: \"master_volume\" must be a number from 0 to 4; 1 is used");
-        return 1;
+        const auto read = [&](std::string_view key, double least, double most, auto& into) {
+            const Json* value = parsed ? parsed->find(key) : nullptr;
+            if (parsed && !value) return;
+            const auto number = value ? value->as_number() : std::nullopt;
+            if (number && *number >= least && *number <= most) into = static_cast<std::remove_reference_t<decltype(into)>>(*number);
+            else engine_.logger.log(LogLevel::warn, "audio", std::format("audio.json: \"{}\" must be a number from {} to {}; the default is used", key, least, most));
+        };
+        read("master_volume", 0, 4, master_);
+        read("max_sounds", 1, static_cast<double>(kMaxVoices), most_);
     }
 
     Engine::Impl& engine_;
     std::map<std::string, Cached> cache_;
     std::unique_ptr<audio::Sounds> sounds_;  // of this run
     float master_ = 1;
+    std::size_t most_ = 64;  // one-off sounds at once
+    std::weak_ptr<Tap> tap_;
     std::map<std::string, std::string> told_;
     audio::Feed feed_;  // of the device
     std::unique_ptr<audio::Output> output_;
@@ -325,6 +403,14 @@ Result<Reply> play_sound(Call& call) {
     AETHER_CHECK(need_run(engine));
     const Json& args = call.args;
     audio::Sound sound{.path = *args.find("clip")->as_string()};
+    if (const Json* v = args.find("variants")) {
+        const Json::Array& more = *v->as_array();
+        // By the tick and what sounds already, so that the same ticks choose the same.
+        std::uint64_t mixed = (engine.sim.tick + engine.audio->sounds().voices().size() + 1) * 0x9e3779b97f4a7c15ull;
+        mixed ^= mixed >> 29;
+        const std::size_t pick = static_cast<std::size_t>((mixed >> 32) % (more.size() + 1));
+        if (pick > 0) sound.path = *more[pick - 1].as_string();
+    }
     const auto number = [&](std::string_view key, float& into) {
         if (const Json* v = args.find(key)) into = static_cast<float>(*v->as_number());
     };
@@ -356,7 +442,9 @@ Result<Reply> play_sound(Call& call) {
     }
     Reply reply;
     const double seconds = sounds.voices().back().clip->seconds() / static_cast<double>(sound.pitch);
-    reply.result.set("voice", *voice).set("seconds", seconds);
+    const std::string clip = sound.path;
+    sounds.limit(engine.audio->most_sounds(), *engine.sim.world, audio::listener_of(*engine.sim.world));
+    reply.result.set("voice", *voice).set("seconds", seconds).set("clip", clip);
     return reply;
 }
 
@@ -558,6 +646,12 @@ Result<Reply> capture_audio(Call& call) {
 Json save_audio(Engine::Impl& engine) { return engine.audio->save(); }
 Result<void> load_audio(Engine::Impl& engine, const Json& saved, std::vector<std::string>& warnings) { return engine.audio->load(saved, warnings); }
 
+std::function<void(std::chrono::steady_clock::time_point, double, bool, std::vector<std::int16_t>&)> audio_tap(Engine::Impl& engine) {
+    auto tap = std::make_shared<Tap>();
+    engine.audio->set_tap(tap);
+    return [tap](std::chrono::steady_clock::time_point origin, double until, bool last, std::vector<std::int16_t>& out) { tap->take(origin, until, last, out); };
+}
+
 void add_audio(Engine::Impl& engine) {
     auto system = std::make_unique<AudioSystem>(engine);
     engine.audio = system.get();
@@ -572,12 +666,14 @@ void register_audio_commands(Registry& registry) {
     using namespace shape;
     const auto three = [](std::string doc) { return array(number(""), std::move(doc), 3, 3); };
     registry.add({.name = "audio.play",
-                  .doc = "Play a clip once (or looped) in the running world, from the next tick: at a position, following an entity, or without a place, then the same in both ears.",
+                  .doc = "Play a clip once (or looped) in the running world, from the next tick: at a position, following an entity, or without a place, then the same in both ears. "
+                         "Of the sounds played so (not those of an AudioSource) at most audio.json's max_sounds (64) are kept: the quietest goes first.",
                   .kind = CommandKind::mutation,
-                  .args = object({{"clip", string("Project path of a wav, mp3, flac or ogg file"), true}, {"position", three("World space, m")}, {"entity", string("ID or /path to follow")},
+                  .args = object({{"clip", string("Project path of a wav, mp3, flac or ogg file"), true}, {"variants", array(string(""), "Other clips of which one may be played instead, any as likely as `clip`", 0, 16)},
+                                  {"position", three("World space, m")}, {"entity", string("ID or /path to follow")},
                                   {"volume", number("Default 1", 0, 4)}, {"pitch", number("Also the speed; default 1", 0.25, 4)}, {"loop", boolean("")},
                                   {"min_distance", number("m; default 1", 0.01, 1e5)}, {"max_distance", number("m; default 50", 0.01, 1e5)}}),
-                  .result = object({{"voice", integer("For audio.stop")}, {"seconds", number("Length at this pitch")}}),
+                  .result = object({{"voice", integer("For audio.stop")}, {"seconds", number("Length at this pitch")}, {"clip", string("The one that plays")}}),
                   .permission = "sim.control", .handler = &play_sound});
     registry.add({.name = "audio.stop",
                   .doc = "Stop one voice, those of an entity, or with neither all. An AudioSource stays silent until its restart or clip changes.",

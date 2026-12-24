@@ -2,6 +2,7 @@
 #include <SDL3/SDL.h>
 #include <sys/resource.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <future>
@@ -11,6 +12,7 @@
 #include "nexus/harness.h"
 #include "support.h"
 #include "window/film.h"
+#include "audio/wav.h"
 
 using namespace test;
 using namespace aether::window;
@@ -796,4 +798,47 @@ TEST_CASE("closing the window ends it, and what waited for it is told") {
     Engine none;
     const Json r = none.handle(1, J(R"({"id":1,"cmd":"window.status","args":{}})"));
     CHECK(at(r, "error.code") == Json("not_found"));
+}
+
+TEST_CASE("a recording has the engine's own sound, in step with its pictures") {
+    Show show;
+    write_wav(show.dir.path / "sounds/click.wav", noise(0.3, 0.8));
+    std::filesystem::create_directories(show.dir.path / "scripts");
+    // In one tick the wall turns blue and a sound starts.
+    std::ofstream(show.dir.path / "scripts/bang.ts") << R"(export default script({
+  state: { t: 0 },
+  update() {
+    if (++this.state.t !== 90) return
+    find("/wall").get("Material")!.base_color = [0.02, 0.02, 0.6]
+    this.entity.play("sounds/click.wav")
+  },
+}))";
+    show.run([&] {
+        show.a_scene();
+        show.done("entity.create", R"({"path":"/bell","set":{"Transform":{"position":[0,0,6]},"Script":{"file":"scripts/bang.ts"}}})");
+        show.until_idle();
+        std::promise<Json> promise;
+        std::future<Json> answer = promise.get_future();
+        show.engine.submit(1, J(R"({"id":2,"cmd":"window.record","args":{"seconds":3,"name":"bang"}})"), nullptr, [&](Json j) { promise.set_value(std::move(j)); });
+        show.done("sim.play");
+        // As the server does while it waits: the clock runs.
+        while (answer.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) show.engine.advance(std::chrono::steady_clock::now());
+        const Json response = answer.get();
+        REQUIRE_MESSAGE(at(response, "ok") == Json(true), write_json(response));
+        const Json r = at(response, "result");
+        CHECK(at(r, "sound").as_string());
+
+        const std::vector<Frame> frames = decode(*at(r, "path").as_string());
+        const std::vector<float> sound = decode_sound(*at(r, "path").as_string());
+        REQUIRE(!frames.empty());
+        REQUIRE(!sound.empty());
+        const auto blue = std::ranges::find_if(frames, [](const Frame& f) { return f.center[2] > f.center[0]; });
+        const auto loud = std::ranges::find_if(sound, [](float v) { return std::abs(v) > 0.1f; });
+        REQUIRE(blue != frames.end());
+        REQUIRE(loud != sound.end());
+        const double seen = blue->time, heard = static_cast<double>(loud - sound.begin()) / 48000;
+        MESSAGE("the wall turns at ", seen, " s, the sound starts at ", heard, " s: ", (heard - seen) * 1000, " ms later, at ", number(r, "display.hz"), " Hz");
+        CHECK(std::abs(heard - seen) < 0.06);
+        CHECK(static_cast<double>(sound.size()) / 48000 == doctest::Approx(frames.back().time).epsilon(0.05));
+    });
 }

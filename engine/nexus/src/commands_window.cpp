@@ -203,6 +203,8 @@ Result<Reply> window_record(Call& call) {
     const Json* const video = args.find("video");
     const bool film = !video || *video->as_bool();
     window::RecordDesc desc{.path = film ? *directory / (*name + ".mp4") : std::filesystem::path{}, .fps = now.display.hz > 0 ? now.display.hz : 60};
+    const Json* const sound = args.find("sound");
+    if (film && (!sound || *sound->as_bool())) desc.sound = audio_tap(engine);
     const bool moves = args.find("path") || args.find("orbit");
     Json view_json = *describe(now).find("camera");
     Movement movement_;
@@ -253,6 +255,7 @@ Result<Reply> window_record(Call& call) {
             const window::Recording& rec = *ended;
             Json out = Json::make_object();
             if (!path.empty()) out.set("path", path);
+            if (rec.sound) out.set("sound", "the engine's own mix of the ticks that ran while it was recorded, as AAC in the file");
             out.set("how", path.empty() ? "the window's own pictures, measured but not recorded" : "the window's own pictures, captured in real time").set("realtime", true);
             out.set("mode", render::to_string(rec.settings.mode)).set("indirect_light", indirect_light(rec.settings));
             set_sizes(out, rec.settings, rec.pixels.width, rec.pixels.height);
@@ -322,8 +325,9 @@ void register_window_commands(Registry& registry) {
                        .doc = "Record what the window shows, as it shows it, to an MP4 file under .aether/captures, with the measured frame rate beside it. For a video that is truly real time; "
                               "capture.video needs no window. The window keeps following its camera unless view, camera, path or orbit is given.",
                        .args = object({{"camera", string("ID or /path of an entity with a Camera")}, {"view", view_shape()}, {"video", boolean("false: only measure, and write the result file. Default true")},
+                                       {"sound", boolean("The engine's mix in the file, whether or not there is a device to hear it. Default true")},
                                        {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)}}),
-                       .result = object({{"path", string("The video")}, {"record", string("File with this result")}, {"how", string("")}, {"realtime", boolean("")}, {"mode", string("")}, {"indirect_light", string("")},
+                       .result = object({{"path", string("The video")}, {"record", string("File with this result")}, {"how", string("")}, {"realtime", boolean("")}, {"sound", string("What the sound track holds; absent without one")}, {"mode", string("")}, {"indirect_light", string("")},
                                          {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, own, or metalfx: Apple's while something moves, and our own accumulation at rest")}, {"output_size", array(integer(""), "")}, {"display", map("")}, {"fullscreen", boolean("")}, {"pacing", map("even_pace and max_fps as asked for, pictures_held_back, pictures_a_frame_later, and refreshes_per_picture and frame_latency from when on")}, {"pictures", integer("In the video, or measured")},
                                          {"measured", map("fps, low_1_percent_fps (the rate during the slowest hundredth of the frames), frame_ms (between two pictures on the display, in whole refreshes), needed_ms (for one picture, on the CPU or the GPU, whichever took longer), possible_fps (what the median of that would allow), cpu_ms, gpu_ms, encode_ms, input_ms, pictures_by_refreshes (how many stayed for one, two, ... refreshes of the display), pictures lost, and what they are timed by")},
                                          {"settings", map("As used, at the start")}, {"settings_changes", array(map("seconds, settings"), "If they were changed meanwhile")}, {"samples_per_picture", any("")}, {"scene_revision", map("")}, {"view", map("At the start")}, {"ev100", map("")}, {"gpu", string("")}}),

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <array>
+#include <chrono>
+#include <cstdint>
+#include <vector>
 #include <deque>
 #include <functional>
 #include <map>
@@ -374,6 +377,8 @@ void register_audio_commands(Registry& registry);
 void add_audio(Engine::Impl& engine);
 void audio_follow(Engine::Impl& engine);  // tells a device of play and pause
 bool audio_outdated(const Engine::Impl& engine);
+// The engine's own mix from now on, for a recording with sound: see window::RecordDesc::sound. Ends with the function.
+std::function<void(std::chrono::steady_clock::time_point, double, bool, std::vector<std::int16_t>&)> audio_tap(Engine::Impl& engine);
 void fork_running(Engine::Impl& engine);  // commands_sim.cpp: a new run, paused
 void forget_run(Engine::Impl& engine);    // likewise: stopped
 

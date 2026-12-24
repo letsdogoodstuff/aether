@@ -38,6 +38,7 @@ constexpr const char* kUsage =
     "usage:\n"
     "  aether run [--headless] [--project DIR] [--scene FILE | --empty] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
     "             [--size WIDTHxHEIGHT] [--display N] [--max-fps N] [--no-even-pace] [--fullscreen] [--no-focus]\n"
+    "             [--play] [--mode fast|radiance] [--mute]\n"
     "  aether call <command> [json | -] [--socket PATH] [--session NAME] [--scope S]...\n"
     "                                   [--dry-run] [--txn ID] [--timeout-ms N] [--project DIR]\n"
     "  aether describe [command | component] [--json]\n"
@@ -58,6 +59,8 @@ struct Options {
     std::string session, txn;
     std::vector<std::string> scopes;
     bool project_given = false;
+    std::string mode;
+    bool play = false, mute = false;
     bool headless = false, dry_run = false, json = false, autostart = true, discard_recovery = false, empty = false;
     long txn_timeout = 0, timeout_ms = 0;
 };
@@ -86,6 +89,9 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
         std::string text;
         if (arg == "--headless") out.headless = true;
         else if (arg == "--dry-run") out.dry_run = true;
+        else if (arg == "--play") out.play = true;
+        else if (arg == "--mute") out.mute = true;
+        else if (arg == "--mode") { if (!value(out.mode)) return false; }
         else if (arg == "--json") out.json = true;
         else if (arg == "--discard-recovery") out.discard_recovery = true;
         else if (arg == "--empty") out.empty = true;
@@ -179,6 +185,7 @@ int run(const Options& options) {
     if (!options.headless) return usage("this build has no window; use --headless");
 #endif
     if (options.empty && !options.scene.empty()) return usage("--scene and --empty exclude each other");
+    if (!options.mode.empty() && options.mode != "fast" && options.mode != "radiance") return usage("--mode is fast or radiance");
     std::error_code error;
     if (!fs::is_directory(options.project, error)) return usage("--project must be a directory");
     nexus::EngineOptions engine_options;
@@ -216,6 +223,16 @@ int run(const Options& options) {
     } else if (!options.empty) {
         engine.open_default_scene();
     }
+    // What `call render.settings` and `call sim.play` would do, before anyone else can.
+    const auto ask = [&](const char* command, Json args) {
+        const Json done = engine.handle(0, Json(Json::Object{{"id", 0}, {"cmd", command}, {"args", std::move(args)}}));
+        if (done.find("ok") && done.find("ok")->as_bool().value_or(false)) return true;
+        const Json* const problem = done.find("error");
+        std::fprintf(stderr, "aether: %s: %s\n", command, write_json(problem ? *problem : done).c_str());
+        return false;
+    };
+    if (!options.mode.empty() && !ask("render.settings", Json(Json::Object{{"mode", options.mode}}))) return 1;
+    if (options.play && !ask("sim.play", Json::make_object())) return 1;
     g_server = server->get();
     ::signal(SIGPIPE, SIG_IGN);
     ::signal(SIGINT, on_signal);
@@ -224,7 +241,7 @@ int run(const Options& options) {
     int code = 0;
 #ifdef AETHER_WINDOW
     if (!options.headless) {
-        if (auto opened = engine.open_audio_device(); !opened) engine.log().log(LogLevel::warn, "audio", opened.error().front().message);
+        if (auto opened = engine.open_audio_device(options.mute); !opened) engine.log().log(LogLevel::warn, "audio", opened.error().front().message);
         code = show(options, size, engine, **server);
     }
     else

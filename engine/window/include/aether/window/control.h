@@ -3,6 +3,8 @@
 // What commands can ask of the window that shows the engine's scene. Thread-safe.
 
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -66,6 +68,10 @@ struct RecordDesc {
     // The view at a time since the start; empty: whatever the window shows.
     std::function<render::RenderCamera(double, const render::RenderScene&)> camera{};
     std::shared_ptr<const std::atomic<bool>> cancelled{};
+    // What the file is to sound like: appends to `stereo` (48 kHz, left and right in turn) what comes next of the sound
+    // that began at `origin`, up to about `until` seconds after it; with `last`, all of it up to exactly there. Called on
+    // the window's thread. Empty: a file without sound.
+    std::function<void(std::chrono::steady_clock::time_point origin, double until, bool last, std::vector<std::int16_t>& stereo)> sound{};
 };
 struct Recording {
     struct Picture {  // times in seconds from the start of the recording
@@ -82,6 +88,7 @@ struct Recording {
         render::Shadows shadows{};
     };
     std::uint64_t pictures = 0;      // in the file, or measured if there is none
+    bool sound = false;              // the file has a sound track
     std::uint64_t not_shown = 0;     // drawn, but dropped by the system; not in the file
     std::uint64_t not_encoded = 0;   // shown, but the encoder was behind
     Pace pace{};

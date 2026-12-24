@@ -88,6 +88,9 @@ public:
     void tick(const scene::World& scene, std::uint32_t frames);
     // A one-off sound that begins with the next tick. `entity` is followed; without one and with `position` it stays there.
     Result<std::uint64_t> play(const Sound& sound, EntityId entity, std::optional<Vec3> position);
+    // Of the one-off sounds (not those of an AudioSource) at most `most` stay: the quietest to `listener` go, the oldest
+    // of equally quiet ones first. Returns how many went.
+    std::size_t limit(std::size_t most, const scene::World& scene, const Listener& listener);
     // One voice, those of an entity, or all. Returns how many.
     std::size_t stop(std::optional<std::uint64_t> voice, EntityId entity);
 

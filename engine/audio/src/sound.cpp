@@ -139,6 +139,20 @@ Result<std::uint64_t> Sounds::play(const Sound& sound, EntityId entity, std::opt
     return add({.entity = entity, .position = position.value_or(Vec3{}), .sound = sound, .clip = std::move(*clip)});
 }
 
+std::size_t Sounds::limit(std::size_t most, const scene::World& scene, const Listener& listener) {
+    std::vector<std::pair<float, std::uint64_t>> one_offs;  // how loud, and which
+    for (const Voice& v : voices_) {
+        if (v.source) continue;
+        const Ears ears = hear(v, scene, listener).ears;
+        one_offs.emplace_back(std::max(ears.left, ears.right), v.id);
+    }
+    if (one_offs.size() <= most) return 0;
+    std::ranges::sort(one_offs);  // ids ascend with age
+    std::set<std::uint64_t> gone;
+    for (std::size_t i = 0; i < one_offs.size() - most; ++i) gone.insert(one_offs[i].second);
+    return std::erase_if(voices_, [&](const Voice& v) { return gone.contains(v.id); });
+}
+
 std::size_t Sounds::stop(std::optional<std::uint64_t> voice, EntityId entity) {
     return std::erase_if(voices_, [&](const Voice& v) {
         if (voice) return v.id == *voice;

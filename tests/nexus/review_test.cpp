@@ -364,6 +364,27 @@ TEST_CASE("t5: a retry under the same request key is answered, not repeated") {
     CHECK(num(w.a("status"), "result.scene.entities") == 2);
 }
 
+TEST_CASE("run --play --mode starts a running game in that mode; a mode that is none is refused") {
+    TempDir dir;
+    const std::filesystem::path socket = dir.path / "s";
+    Process engine({AETHER_EXE, "run", "--headless", "--empty", "--play", "--mode", "radiance", "--mute", "--project", dir.path.string(), "--socket", socket.string()});
+    const auto ask = [&](const char* command) {
+        for (int i = 0; i < 500 && !std::filesystem::exists(socket); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        Process call({AETHER_EXE, "call", command, "--socket", socket.string()});
+        std::string all;
+        for (std::string line = call.read_line(); !line.empty(); line = call.read_line()) all += line + "\n";
+        return J(all);
+    };
+    const Json first = ask("audio.state");
+    CHECK(at(first, "result.paused") == Json(false));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(num(ask("audio.state"), "result.tick") > num(first, "result.tick"));
+    CHECK(str(ask("render.settings"), "result.mode") == "radiance");
+    Process wrong({AETHER_EXE, "run", "--headless", "--mode", "pretty", "--project", dir.path.string()});
+    const int ended = wrong.wait();
+    CHECK(WEXITSTATUS(ended) == 2);
+}
+
 TEST_CASE("t5: a stalled engine neither hangs the bridge nor invites a second copy") {
     TempDir dir;
     const fs::path socket = dir.path / "s";

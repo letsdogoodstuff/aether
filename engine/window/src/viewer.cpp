@@ -31,15 +31,17 @@ public:
     }
     ~Encoder() { join(); }
 
-    bool add(render::LivePicture picture, double seconds) {  // false if it is too far behind
+    // False if it is too far behind. What it takes of `sound` it empties; the rest waits for the next picture.
+    bool add(render::LivePicture picture, double seconds, std::vector<std::int16_t>& sound) {
         const std::lock_guard lock(mutex_);
         if (queue_.size() >= kMaxQueued) return false;
-        queue_.emplace_back(std::move(picture), seconds);
+        queue_.push_back({std::move(picture), seconds, std::exchange(sound, {})});
         wake_.notify_one();
         return true;
     }
-    Result<void> finish(double seconds) {
+    Result<void> finish(double seconds, std::span<const std::int16_t> sound) {
         join();
+        if (error_ && !sound.empty()) error_ = writer_->add_sound(sound);
         if (!error_) return fail(std::move(error_.error()));
         return writer_->finish(seconds);
     }
@@ -61,10 +63,11 @@ private:
             wake_.wait(lock, [&] { return ending_ || !queue_.empty(); });
             if (queue_.empty()) return;
             // Kept in the queue until it is written, so that the limit counts it.
-            const auto& [picture, seconds] = queue_.front();
+            const auto& [picture, seconds, sound] = queue_.front();
             lock.unlock();
             const double begin = Window::now();
             if (error_) error_ = writer_->add(picture.rgba, picture.pitch, seconds);
+            if (error_ && !sound.empty()) error_ = writer_->add_sound(sound);
             ms_.push_back((Window::now() - begin) * 1000);
             lock.lock();
             queue_.pop_front();
@@ -76,7 +79,12 @@ private:
     std::vector<double> ms_;
     std::mutex mutex_;
     std::condition_variable wake_;
-    std::deque<std::pair<render::LivePicture, double>> queue_;
+    struct Queued {
+        render::LivePicture picture;
+        double seconds = 0;
+        std::vector<std::int16_t> sound;
+    };
+    std::deque<Queued> queue_;
     bool ending_ = false;
     std::thread thread_;
 };
@@ -119,6 +127,9 @@ struct Running {  // a recording
     std::deque<render::LivePicture> pictures;
     std::vector<double> gpu_ms;        // of the pictures as they finish, from warming up on
     std::vector<double> times;         // of those in the file or left out by the encoder
+    std::vector<std::int16_t> sound;   // taken for the file and not yet handed to the encoder
+    std::chrono::steady_clock::time_point sound_origin{};
+    double sound_lag = 0;              // a tick, if a simulation runs
     bool ending = false;               // nothing more is drawn for it
     double last = Window::now();       // when its last picture was drawn
 };
@@ -469,6 +480,7 @@ struct Viewer::Impl {
             } else {
                 if (!r->start) {
                     r->start = begun;
+                    r->sound_lag = now.step;
                     r->result.first_ev100 = drawn->ev100;
                     r->result.first_revision = now.scene->revision;
                     r->result.shadows = drawn->shadows;
@@ -557,7 +569,8 @@ struct Viewer::Impl {
             return refuse(ErrorCode::invalid_value, std::format("a video's width and height must be even, and the window is {}x{}", chain.width, chain.height), "Use window.set");
         std::unique_ptr<Encoder> encoder;
         if (!task.record->path.empty()) {
-            auto made = Encoder::create({.path = task.record->path, .width = chain.width, .height = chain.height, .fps = task.record->fps, .realtime = true});
+            auto made = Encoder::create({.path = task.record->path, .width = chain.width, .height = chain.height, .fps = task.record->fps, .realtime = true,
+                                         .sound = static_cast<bool>(task.record->sound)});
             if (!made) return task.recorded(fail(std::move(made.error())));
             encoder = std::move(*made);
         }
@@ -609,7 +622,16 @@ struct Viewer::Impl {
             }
             const double time = d.shown.value_or(d.begun);
             r.times.push_back(time);
-            if (!r.encoder || r.encoder->add(std::move(picture), time - r.times.front())) ++r.result.pictures;
+            const double since = time - r.times.front();
+            if (r.encoder && r.desc.sound) {
+                // A picture shows the simulation as it was published, one tick on its way behind (see between()), and is
+                // shown a while after it was begun. So the video's first moment sounds like what was published one tick
+                // before the first picture was begun, and not like what is published while that one appears.
+                if (r.times.size() == 1)
+                    r.sound_origin = std::chrono::steady_clock::now() - std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(Window::now() - d.begun + r.sound_lag));
+                r.desc.sound(r.sound_origin, since, false, r.sound);
+            }
+            if (!r.encoder || r.encoder->add(std::move(picture), since, r.sound)) ++r.result.pictures;
             else ++r.result.not_encoded;
         }
         if (!r.ending) return;
@@ -629,7 +651,9 @@ struct Viewer::Impl {
         r.result.gpu = device->name();
         if (r.encoder) {
             const double last = r.times.back() - r.times.front() + r.result.pace.median_ms / 1000;
-            if (auto ok = r.encoder->finish(last); !ok) return end_recording(fail(std::move(ok.error())));
+            if (r.desc.sound) r.desc.sound(r.sound_origin, last, true, r.sound);
+            r.result.sound = static_cast<bool>(r.desc.sound);
+            if (auto ok = r.encoder->finish(last, r.sound); !ok) return end_recording(fail(std::move(ok.error())));
             r.result.encode_ms = r.encoder->take_ms();
         }
         end_recording(std::move(r.result));

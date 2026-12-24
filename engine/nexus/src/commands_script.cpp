@@ -26,7 +26,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "entity.reparent", "entity.duplicate", "sim.raycast", "sim.contacts", "sim.impulse", "sim.move",
                                       "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees",
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
-                                      "animator.play", "game.save"};
+                                      "animator.play", "game.save", "audio.play", "audio.stop"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;
@@ -184,6 +184,9 @@ declare class Entity {
   readonly transform: Components["Transform"];
   /** For an entity with an Animator: plays the clip from its start, going over from what is shown. */
   readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number }): void };
+  /** A sound at this entity, from the next tick; no AudioSource needed. With variants, one of clip and them is taken by
+      the script's random numbers. Returns the voice, for audio.stop. */
+  play(clip: string, options?: { volume?: number; pitch?: number; loop?: boolean; variants?: string[]; min_distance?: number; max_distance?: number }): number;
   /** The clips it is in, the last being the one its Animator names. */
   animation(): Commands["sim.animation"]["result"]["playing"];
   /** A message for on_message of this entity's script, delivered in this tick after all updates. False if it is gone. */

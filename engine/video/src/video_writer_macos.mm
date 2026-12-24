@@ -9,6 +9,7 @@
 namespace aether::video {
 namespace {
 constexpr int kTimescale = 90'000;
+constexpr int kSoundRate = 48'000;
 
 std::string text(NSError* error) { return error ? std::string(error.localizedDescription.UTF8String) : std::string("unknown reason"); }
 std::unexpected<Errors> failed(const std::string& what, NSError* error) { return fail(ErrorCode::internal, what + ": " + text(error)); }
@@ -20,6 +21,12 @@ struct VideoWriter::Impl {
     AVAssetWriter* writer = nil;
     AVAssetWriterInput* input = nil;
     AVAssetWriterInputPixelBufferAdaptor* adaptor = nil;
+    AVAssetWriterInput* sound = nil;
+    CMAudioFormatDescriptionRef format = nullptr;
+    std::int64_t sounded = 0;  // stereo samples written
+    ~Impl() {
+        if (format) CFRelease(format);
+    }
     std::int64_t last = -1;
     bool finished = false;
 };
@@ -80,6 +87,21 @@ Result<std::unique_ptr<VideoWriter>> VideoWriter::create(const Desc& desc) {
                                            (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey : @{},
                                        }];
         [impl->writer addInput:impl->input];
+        if (desc.sound) {
+            AudioStreamBasicDescription pcm{};
+            pcm.mSampleRate = kSoundRate;
+            pcm.mFormatID = kAudioFormatLinearPCM;
+            pcm.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+            pcm.mBytesPerPacket = pcm.mBytesPerFrame = 4;
+            pcm.mFramesPerPacket = 1;
+            pcm.mChannelsPerFrame = 2;
+            pcm.mBitsPerChannel = 16;
+            if (CMAudioFormatDescriptionCreate(nullptr, &pcm, 0, nullptr, 0, nullptr, nullptr, &impl->format) != noErr) return fail(ErrorCode::internal, "cannot describe the video's sound");
+            NSDictionary* aac = @{AVFormatIDKey : @(kAudioFormatMPEG4AAC), AVSampleRateKey : @(kSoundRate), AVNumberOfChannelsKey : @2, AVEncoderBitRateKey : @192000};
+            impl->sound = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:aac];
+            impl->sound.expectsMediaDataInRealTime = desc.realtime;
+            [impl->writer addInput:impl->sound];
+        }
         if (![impl->writer startWriting]) return failed("cannot write the video", impl->writer.error);
         [impl->writer startSessionAtSourceTime:kCMTimeZero];
         return std::unique_ptr<VideoWriter>(new VideoWriter(std::move(impl)));
@@ -117,10 +139,36 @@ Result<void> VideoWriter::add(std::span<const std::byte> rgba, std::uint32_t pit
     return {};
 }
 
+Result<void> VideoWriter::add_sound(std::span<const std::int16_t> stereo) {
+    Impl& w = *impl_;
+    if (!w.sound) return fail(ErrorCode::internal, "the video was made without sound");
+    const auto frames = static_cast<CMItemCount>(stereo.size() / 2);
+    if (frames == 0) return {};
+    @autoreleasepool {
+        while (!w.sound.readyForMoreMediaData && w.writer.status == AVAssetWriterStatusWriting) std::this_thread::sleep_for(std::chrono::microseconds(200));
+        if (w.writer.status != AVAssetWriterStatusWriting) return failed("writing the video failed", w.writer.error);
+        const std::size_t bytes = static_cast<std::size_t>(frames) * 4;
+        CMBlockBufferRef block = nullptr;
+        if (CMBlockBufferCreateWithMemoryBlock(nullptr, nullptr, bytes, nullptr, nullptr, 0, bytes, kCMBlockBufferAssureMemoryNowFlag, &block) != noErr)
+            return fail(ErrorCode::internal, "there is no memory for the video's sound");
+        CMSampleBufferRef buffer = nullptr;
+        OSStatus status = CMBlockBufferReplaceDataBytes(stereo.data(), block, 0, bytes);
+        if (status == noErr)
+            status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(nullptr, block, w.format, frames, CMTimeMake(w.sounded, kSoundRate), nullptr, &buffer);
+        const BOOL ok = status == noErr && [w.sound appendSampleBuffer:buffer];
+        if (buffer) CFRelease(buffer);
+        CFRelease(block);
+        if (!ok) return failed("writing the video's sound failed", w.writer.error);
+        w.sounded += frames;
+    }
+    return {};
+}
+
 Result<void> VideoWriter::finish(double end_seconds) {
     Impl& w = *impl_;
     @autoreleasepool {
         [w.input markAsFinished];
+        [w.sound markAsFinished];
         [w.writer endSessionAtSourceTime:CMTimeMake(std::max(w.last + 1, static_cast<std::int64_t>(end_seconds * kTimescale + 0.5)), kTimescale)];
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         [w.writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(done); }];

@@ -98,6 +98,50 @@ TEST_CASE("the same ticks give the same file, and the master volume of the proje
     CHECK(num(call("audio.state"), "result.master_volume") == 0.5);
 }
 
+TEST_CASE("of the sounds played by command only so many stay, the quietest go first; variants are chosen alike every run") {
+    TempDir dir;
+    clips(dir.path);
+    std::ofstream(dir.path / "audio.json") << R"({"max_sounds":2})";
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("entity.create", R"({"path":"/radio","set":{"Transform":{},"AudioSource":{"clip":"sounds/torch.wav","loop":true}}})"));
+    REQUIRE_OK(call("sim.step"));
+    const auto play = [&](const char* x) {
+        const Json out = call("audio.play", std::string(R"({"clip":"sounds/door.wav","loop":true,"position":[)") + x + ",0,0]}");
+        REQUIRE_OK(out);
+        return num(out, "result.voice");
+    };
+    const auto sounding = [&] {
+        std::vector<double> ids;
+        for (const Json& v : *at(call("audio.state"), "result.voices").as_array())
+            if (str(v, "clip") == "sounds/door.wav") ids.push_back(num(v, "voice"));
+        std::ranges::sort(ids);
+        return ids;
+    };
+    const double near = play("1"), far = play("30"), middle = play("5");
+    CHECK(sounding() == std::vector<double>{near, middle});
+    play("40");  // quieter than all: it is the one that goes
+    CHECK(sounding() == std::vector<double>{near, middle});
+    CHECK(far != middle);
+    CHECK(num(call("audio.state"), "result.total") == 3);  // the AudioSource does not count
+
+    const auto chosen = [&] {
+        REQUIRE_OK(call("sim.reset"));
+        std::vector<std::string> all;
+        for (int i = 0; i < 12; ++i) {
+            REQUIRE_OK(call("sim.step"));
+            const Json out = call("audio.play", R"({"clip":"sounds/door.wav","variants":["sounds/step.wav"]})");
+            REQUIRE_OK(out);
+            all.push_back(str(out, "result.clip"));
+        }
+        return all;
+    };
+    const std::vector<std::string> first = chosen();
+    CHECK(std::ranges::count(first, std::string("sounds/door.wav")) > 0);
+    CHECK(std::ranges::count(first, std::string("sounds/step.wav")) > 0);
+    CHECK(chosen() == first);
+}
+
 TEST_CASE("play, stop, state, restart and the errors") {
     TempDir dir;
     clips(dir.path);

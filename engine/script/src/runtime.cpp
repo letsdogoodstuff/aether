@@ -73,6 +73,11 @@ constexpr std::string_view kPrelude = R"js(
     get(name) { return this.has(name) ? new views[name](this.__n) : undefined }
     get animator() { return Object.freeze({ play: (clip, options) => { native.call("animator.play", { ...options, entity: this, clip: String(clip) }) } }) }
     animation() { return native.call("sim.animation", { entity: this }).playing }
+    play(clip, options) {
+      const { variants = [], ...rest } = options ?? {};
+      const all = [clip, ...variants];
+      return native.call("audio.play", { ...rest, clip: String(all[trunc(Math.random() * all.length)]), entity: this }).voice;
+    }
     send(name, data) { return native.send(this.__n, name, data ?? null) }
   }
   const entity = n => {

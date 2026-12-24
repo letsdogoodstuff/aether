@@ -12,7 +12,9 @@ miniaudio only decodes and drives the device, so that the mixing below is ours t
 - Spatial gain: `volume * min / clamp(distance, min, max)`, fading linearly to 0 over the last fifth before `max_distance`; then
   constant-power panning on the listener's right axis, the far ear never below a quarter of the near one. A stereo clip is mixed
   to mono. `spatial: false`: the clip as it is, times `volume`.
-- `<project>/audio.json`: `{"master_volume": 1}`, read at the start of a run.
+- `<project>/audio.json`: `{"master_volume": 1, "max_sounds": 64}`, read at the start of a run. `max_sounds` is how many
+  one-off sounds (`audio.play`, `entity.play`; not those of an AudioSource) are kept at once: the quietest to the scene's
+  listener goes first.
 
 ## Time and threads
 
@@ -23,12 +25,18 @@ miniaudio only decodes and drives the device, so that the mixing below is ours t
 - Audio thread (only `aether run` with a window): the mixer, with no locks and no allocation. Commands reach it through a ring,
   voices that ended go back through another, and only then is a clip freed. Gains glide from tick to tick; stopping, removing,
   changing the clip and pausing fade over 5 ms. A limiter holds the sum below 0.98 (no look-ahead).
+- A recording of the window (`window.record`) mixes the ticks that run meanwhile with a mixer of its own, stamped with when
+  they ran, and puts that in the file as AAC: no device is needed, and `--mute` changes nothing. A tick's sound is placed
+  where the picture that shows it is; a test measured the sound 19 ms after the picture at 100 Hz (2026-12-23). Where no tick
+  ran (paused) the track is silent.
+- `aether run --mute` opens the null device: everything runs as with one, and nothing is heard.
 - The device is silent while paused, also during `sim.step`. It listens from the window's view when that was flown away from the
   scene, else as above; `audio.state` and `audio.capture` always use the scene's listener.
 
 ## Commands
 
-`audio.play`, `audio.stop`, `audio.state`, `audio.capture` (`aether describe` has their arguments). `audio.capture` steps the
+`audio.play`, `audio.stop`, `audio.state`, `audio.capture` (`aether describe` has their arguments). Scripts have
+`entity.play(clip, options)`, which is `audio.play` at that entity; a variant is picked with the script's random numbers. `audio.capture` steps the
 simulation, writes `.aether/captures/<name>.wav` and returns levels per 0.1 s and which voice was heard when, how loud and where.
 
 ## Missing

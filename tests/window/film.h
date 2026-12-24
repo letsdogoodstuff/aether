@@ -12,5 +12,7 @@ struct Frame {
 };
 // Decodes a video with the system's own reader.
 std::vector<Frame> decode(const std::filesystem::path& file);
+// The left channel of its sound track at 48 kHz, -1 to 1; empty without one.
+std::vector<float> decode_sound(const std::filesystem::path& file);
 
 }  // namespace test
