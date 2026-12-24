@@ -182,6 +182,32 @@ TEST_CASE("a panel whose glow changes a little in every frame does not make refl
     }
 }
 
+// A figure with glowing eyes changes the light a little wherever it walks, but nothing was switched. If its steps counted as that, reflections would
+// be restless for as long as it walks. Nor may those of a dark one count. Limit, measured: with that rule both scatter 1.08 to 1.22 times as much
+// as at rest, without it 1.00 to 1.02 times.
+TEST_CASE("something that glows evenly while it is carried about does not make reflections noisy") {
+    for (const float roughness : {0.3f, 0.7f}) {
+        std::array<double, 3> noise{};  // at rest, a dark one is carried, a glowing one
+        for (const std::size_t kind : {0u, 1u, 2u}) {
+            SceneData d;
+            d.add(box({-2, 0, -2}, {2, 2.6f, 2}, true), matte(0.5f));
+            d.add(quad({0, 0.05f, -0.2f}, {1.5f, 0, 0}, {0, 0, -0.9f}), metal(roughness));
+            d.add(box({0.3f, 2.5f, -0.3f}, {0.9f, 2.55f, 0.3f}), matte(0, 2000));
+            d.add(box({-0.05f, -0.05f, -0.05f}, {0.05f, 0.05f, 0.05f}), matte(0, kind == 2 ? 200.0f : 0.0f), move({0, 0.4f, 1.6f}));  // below the camera, not in the picture
+            Stage s(std::move(d), kFrom, kTo);
+            float way = 0;
+            const auto carry = [&] {
+                if (kind != 0) way += 0.02f, s.data.objects.back().transform = move({std::sin(way), 0.4f, 1.6f});  // 2 cm a frame
+            };
+            s.frames(100);
+            for (int i = 0; i < 40; ++i) carry(), s.frames(1);
+            noise[kind] = grain(s, 32, carry);
+        }
+        MESSAGE("roughness ", roughness, ": grain ", noise[0], " at rest, ", noise[1], " while something dark is carried, ", noise[2], " while it glows");
+        CHECK(std::max(noise[1], noise[2]) < 1.05 * noise[0]);
+    }
+}
+
 TEST_CASE("light that no cell knows yet does not enter the averages as black") {
     // Two closed rooms. After the cut the reflections run for 4 frames without the GI, so their rays find no light.
     for (const float roughness : {0.2f, 0.4f}) {
