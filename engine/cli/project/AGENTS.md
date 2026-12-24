@@ -68,7 +68,8 @@ aether call assets.instantiate '{"asset":"models/thing.glb","name":"thing","posi
 ## Light
 A `DirectionalLight` (`/sun`, about 100000 lux) also makes the sky; nothing else is needed outdoors. For a dark place set
 its `lux` to 0. Exposure follows the light by itself. Starting values: candle 12 lm, torch 600 lm, room lamp 800 lm,
-a window as `RectLight` of 3000 cd/m2, a flame as `Material.emissive_nits` 5000. Emissive surfaces and bounced light
+a window as `RectLight` of 3000 cd/m2 by day with automatic exposure (at night, or beside torches
+at a fixed exposure, about 20), a flame as `Material.emissive_nits` 5000. Emissive surfaces and bounced light
 light a room in radiance mode only. A room is boxes for floor, walls and roof; give the walls and roof that stand
 between the camera and the room `MeshRenderer.camera_visible` false, so that it looks in and they still block light.
 ```sh
