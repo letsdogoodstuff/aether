@@ -1,11 +1,13 @@
 // The `aether` executable: run the engine, call it, describe it, or bridge it to MCP.
 
+#include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
 
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <iterator>
@@ -22,7 +24,6 @@
 #ifdef AETHER_WINDOW
 #include <sys/sysctl.h>
 
-#include <thread>
 
 #include "aether/window/viewer.h"
 #include "caller.h"
@@ -141,13 +142,25 @@ int show(const Options& options, window::Size size, nexus::Engine& engine, nexus
         return 1;
     }
     engine.set_window(viewer->get());
-    std::thread work([&] {
+    const auto work = [&] {
         server.run();
         (*viewer)->stop();
-    });
+    };
+    // As much stack as the main thread, which has this work without a window. A std::thread would get 512 KB, half of which a script may use.
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, std::size_t{8} << 20);
+    pthread_t thread{};
+    const int refused = pthread_create(&thread, &attributes, [](void* run) -> void* { (*static_cast<decltype(work)*>(run))(); return nullptr; }, const_cast<void*>(static_cast<const void*>(&work)));
+    pthread_attr_destroy(&attributes);
+    if (refused) {
+        engine.set_window(nullptr);
+        std::fprintf(stderr, "aether: no thread for the engine: %s\n", std::strerror(refused));
+        return 1;
+    }
     const auto ended = (*viewer)->run();
     server.stop();
-    work.join();
+    pthread_join(thread, nullptr);
     engine.bind_thread();
     engine.set_window(nullptr);
     return ended ? 0 : 1;
