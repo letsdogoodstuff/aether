@@ -169,6 +169,36 @@ TEST_CASE("in radiance mode mist takes the light that walls send") {
     CHECK(red > 1.1 * black);  // 1.16 is right
 }
 
+TEST_CASE("the light in mist has the colors of the lamps, up to the edges of the picture") {
+    // All light is a sum of these two on grey walls, so green is a fifth of red and blue. From a lit room to one with next to no light:
+    // there the steps of half floats once grew into blocks of pure colors, beside what is dark and close to the eye.
+    for (const double lumens : {1e3, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5}) {
+        Stage s;
+        s.add({{"SkyLight", R"({"nits":0})"}});
+        s.add({{"FogVolume", R"({"visual_range":20,"softness":0})"}, {"Transform", R"({"position":[0,0,0],"scale":[7,5,9]})"}});
+        const auto box = [&](const char* place, const char* look) { s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", place}, {"Material", look}}); };
+        const char *grey = R"({"base_color":[0.5,0.5,0.5],"roughness":1})", *black = R"({"base_color":[0.002,0.002,0.002],"roughness":1})";
+        for (const char* wall : {R"({"position":[0,-2.6,0],"scale":[7,0.2,9]})", R"({"position":[0,2.6,0],"scale":[7,0.2,9]})", R"({"position":[-3.6,0,0],"scale":[0.2,5,9]})",
+                                 R"({"position":[3.6,0,0],"scale":[0.2,5,9]})", R"({"position":[0,0,-4.6],"scale":[7,5,0.2]})", R"({"position":[0,0,4.6],"scale":[7,5,0.2]})"}) box(wall, grey);
+        box(R"({"position":[1.2,0,2],"scale":[1.6,5,2.4]})", black);
+        s.add({{"PointLight", std::format(R"({{"lumens":{},"range":30,"color":[1,0.2,0]}})", lumens)}, {"Transform", R"({"position":[-2,1.5,-3]})"}});
+        s.add({{"PointLight", std::format(R"({{"lumens":{},"range":30,"color":[0,0.2,1]}})", lumens)}, {"Transform", R"({"position":[2,-1,-3]})"}});
+        const auto r = shoot(s.extract(), [&](auto& q) { q.settings.mode = render::Mode::radiance; q.frames = 160; q.ev100 = static_cast<float>(std::max(4 + std::log2(lumens / 1e3), -16.0)); }, look({0, 0, 3}, {0, 0, -1}, 70));
+        double most = 0, wrong = 0;
+        std::uint32_t at_x = 0, at_y = 0;
+        for (std::uint32_t y = 0; y < kSide; ++y)
+            for (std::uint32_t x = 0; x < kSide; ++x) {
+                const auto c = mean(r.images[0], x, y, 0);
+                const double both = static_cast<double>(c.x) + static_cast<double>(c.z), off = std::abs(static_cast<double>(c.y) - 0.2 * both) / (both + 1e-4 + 1e-3 * lumens);
+                most = std::max(most, both);
+                if (!(off <= wrong)) { wrong = off; at_x = x; at_y = y; }
+            }
+        MESSAGE("lamps of ", lumens, " lm: at most ", most, " nits; green is off by ", wrong, " of red and blue, most at ", at_x, ", ", at_y);
+        CHECK(wrong < 0.05);
+        CHECK(most < lumens + 1e-3);
+    }
+}
+
 TEST_CASE("the same moment of drifting mist looks the same, and there is nothing to pay where there is none") {
     const char* puffs = R"({"visual_range":4,"noise":1,"noise_size":0.8,"wind":[0.5,0,0.2]})";
     Stage walked, jumped, empty;
