@@ -790,6 +790,51 @@ TEST_CASE("opening a scene compiles its scripts beside everything else, and the 
     }  // closed before, while and after the compiler has started
 }
 
+TEST_CASE("closing does not wait for the compiler") {
+    Project p;
+    p.script("a.ts", "export default script({ update() {} })\n");
+    std::string big = "export default script({ update() {\n";
+    for (int i = 0; i < 4000; ++i) big += "  const v" + std::to_string(i) + ": number = [1, 2, 3].map(x => x * 2).filter(x => x > 1).length\n";
+    p.script("big.ts", big + "} })\n");
+    const std::string types = str(p.call("script.types"), "result.text");
+    const auto closing = [](std::unique_ptr<script::Toolchain>& toolchain) {
+        const auto from = std::chrono::steady_clock::now();
+        toolchain.reset();
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+    };
+    // Opened and closed at once, with a compile ahead: the compiler has not started.
+    for (const int wait_ms : {0, 30, 120}) {
+        auto toolchain = std::make_unique<script::Toolchain>();
+        toolchain->compile_ahead(p.dir.path, "scripts/a.ts", types);
+        std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+        const double took = closing(toolchain);
+        CHECK_MESSAGE(took < 100 * kSlow, "ahead " << wait_ms << ": " << took);
+    }
+    // While it checks: ended, and its answer is not given.
+    for (const int wait_ms : {0, 20, 60}) {
+        auto toolchain = std::make_unique<script::Toolchain>();
+        std::promise<void> first;
+        toolchain->compile(p.dir.path, "scripts/a.ts", types, [&](script::Compiled) { first.set_value(); });
+        first.get_future().wait();
+        std::atomic<int> answered = 0;
+        toolchain->compile(p.dir.path, "scripts/big.ts", types, [&](script::Compiled) { ++answered; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+        const double took = closing(toolchain);
+        CHECK_MESSAGE(took < 100 * kSlow, "checking " << wait_ms << ": " << took);
+        CHECK(answered == 0);
+    }
+    // While it starts: its library is read in one piece that nothing interrupts, but no check follows.
+    for (const int wait_ms : {5, 20, 60}) {
+        auto toolchain = std::make_unique<script::Toolchain>();
+        std::atomic<int> answered = 0;
+        toolchain->compile(p.dir.path, "scripts/big.ts", types, [&](script::Compiled) { ++answered; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+        const double took = closing(toolchain);
+        CHECK_MESSAGE(took < 1000 * kSlow, "starting " << wait_ms << ": " << took);
+        CHECK(answered == 0);
+    }
+}
+
 }  // namespace
 
 TEST_CASE("a script plays sounds at its entity, and the same presses give the same sounds") {

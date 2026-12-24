@@ -138,7 +138,8 @@ against. `script.check` reports type and parameter errors with file, line and co
 compiler is a development tool (`engine/script/toolchain.h`, its own thread and engine, 20 s and 512 MB for a check); what runs
 is the same text with the types stripped, lines and columns kept. What it answered is kept, errors too, while the
 declarations and every file it asked for read the same, so `sim.reset` compiles nothing anew; opening a scene starts the
-compiling of its scripts beside everything else, and the first tick waits only for what is left. A script reaches the scene through handles (`find`,
+compiling of its scripts beside everything else, and the first tick waits only for what is left. A compiler not yet running
+waits a quarter of a second for that, so that a short visit does not pay for it, and closing ends a check under way. A script reaches the scene through handles (`find`,
 `entity.transform.position = ...`, `entity.animator.play("Attack")`) and through the listed commands (`aether.call`), and
 nothing else: no files, no network. Each script file has a JavaScript heap of its own (16 MB), shared by the entities that run
 it, with the built-in objects frozen; limits count work, not time, and a script that throws or overruns is switched off for its

@@ -43,7 +43,7 @@ struct CheckLimits {
 class Toolchain {
 public:
     explicit Toolchain(CheckLimits limits = {});
-    ~Toolchain();  // finishes what it is doing and drops the rest
+    ~Toolchain();  // ends what it is doing and drops the rest; their `done` is not called
     Toolchain(const Toolchain&) = delete;
     Toolchain& operator=(const Toolchain&) = delete;
 
@@ -51,6 +51,11 @@ public:
     // called once, on the toolchain's thread. An answer is kept, and given again without the compiler for as long as
     // `types` and every file that was asked for read the same.
     void compile(std::filesystem::path project, std::string entry, std::string types, std::function<void(Compiled)> done);
+
+    // The same answer, made before anyone has asked for it, to have it at hand. A compiler that is not running yet waits
+    // a quarter of a second before it starts, unless compile() is called: an engine that is opened for one question and
+    // closed again never starts it.
+    void compile_ahead(std::filesystem::path project, std::string entry, std::string types);
 
     struct Impl;
 

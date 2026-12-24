@@ -5,6 +5,7 @@
 #include <pthread.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -49,7 +50,7 @@ std::optional<std::string> project_text(const fs::path& project, std::string_vie
 struct Job {
     fs::path project;
     std::string entry, types;
-    std::function<void(Compiled)> done;
+    std::function<void(Compiled)> done;  // none: compile_ahead()
 };
 
 Compiled broken(const std::string& entry, std::string why) { return {.entry = entry, .errors = {{.file = entry, .message = std::move(why)}}}; }
@@ -66,8 +67,11 @@ std::string text_of(JSContext* c, JSValueConst v) {
 // The compiler in its own runtime. Lives on the worker thread only.
 class Compiler {
 public:
-    explicit Compiler(CheckLimits limits) : limits_(limits) {}
+    // Once `stopping` is set, what the compiler is doing is ended and nothing is made of it.
+    Compiler(CheckLimits limits, const std::atomic<bool>& stopping) : limits_(limits), stopping_(stopping) {}
     ~Compiler() { close(); }
+
+    bool running() const { return context_ != nullptr; }
 
     Compiled run(const Job& job) {
         const auto key = std::pair(job.project, job.entry);
@@ -127,6 +131,7 @@ private:
 
     static int interrupt(JSContext*, void* opaque) {
         Compiler& self = *static_cast<Compiler*>(opaque);
+        if (self.stopping_) return 1;
         if (std::chrono::steady_clock::now() < self.deadline_) return 0;
         self.timed_out_ = true;
         return 1;
@@ -237,7 +242,7 @@ private:
         JS_SetPropertyStr(context_, host, "read", JS_NewCFunction(context_, &host_read, "read", 1));
         JS_SetPropertyStr(context_, global, "host", host);
         JS_FreeValue(context_, global);
-        const bool good = evaluate(fs::path(AETHER_TYPESCRIPT_DIR) / "typescript.js", "typescript.js", JS_EVAL_TYPE_GLOBAL) &&
+        const bool good = !stopping_ && evaluate(fs::path(AETHER_TYPESCRIPT_DIR) / "typescript.js", "typescript.js", JS_EVAL_TYPE_GLOBAL) && !stopping_ &&
                           evaluate(AETHER_TOOLCHAIN_JS, "toolchain.js", JS_EVAL_TYPE_MODULE);
         if (!good) close();
         return good;
@@ -255,6 +260,7 @@ private:
     std::map<std::pair<fs::path, std::string>, Kept> kept_;  // by project and entry
     std::string why_;
     CheckLimits limits_;
+    const std::atomic<bool>& stopping_;
     std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::time_point::max();
     bool timed_out_ = false;
 };
@@ -265,23 +271,30 @@ struct Toolchain::Impl {
     std::mutex mutex;
     std::condition_variable ready;
     std::deque<Job> jobs;
-    bool stopping = false, started = false;
+    std::atomic<bool> stopping = false;  // also looked at while the compiler works
+    bool started = false;
     pthread_t thread{};
     CheckLimits limits;
 
     static void* work(void* opaque) {
         Impl& s = *static_cast<Impl*>(opaque);
-        Compiler compiler(s.limits);
+        Compiler compiler(s.limits, s.stopping);
         for (;;) {
             Job job;
             {
                 std::unique_lock guard(s.mutex);
                 s.ready.wait(guard, [&] { return s.stopping || !s.jobs.empty(); });
+                // Starting takes a while and cannot be cut short: not for an answer that nobody waits for yet.
+                if (!compiler.running() && !s.jobs.empty() && !s.jobs.front().done)
+                    s.ready.wait_for(guard, std::chrono::milliseconds(250),
+                                     [&] { return s.stopping || std::ranges::any_of(s.jobs, [](const Job& j) { return static_cast<bool>(j.done); }); });
                 if (s.stopping) return nullptr;
                 job = std::move(s.jobs.front());
                 s.jobs.pop_front();
             }
-            job.done(compiler.run(job));
+            const Compiled answer = compiler.run(job);
+            if (s.stopping) return nullptr;  // cut short, or nobody is left to hear it
+            if (job.done) job.done(answer);
         }
     }
 };
@@ -314,7 +327,11 @@ void Toolchain::compile(fs::path project, std::string entry, std::string types, 
             return;
         }
     }
-    done(broken(entry, "no thread for the TypeScript compiler"));
+    if (done) done(broken(entry, "no thread for the TypeScript compiler"));
+}
+
+void Toolchain::compile_ahead(fs::path project, std::string entry, std::string types) {
+    compile(std::move(project), std::move(entry), std::move(types), nullptr);
 }
 
 }  // namespace aether::script

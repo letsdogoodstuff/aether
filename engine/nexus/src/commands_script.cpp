@@ -372,7 +372,7 @@ public:
             if (const auto* component = world.get<scene::Script>(id); !component->file.empty()) paths.insert(component->file);
         if (paths.empty()) return;
         const std::string declarations = types(engine_);
-        for (const std::string& path : paths) toolchain_.compile(engine_.options.project, path, declarations, [](Compiled) {});
+        for (const std::string& path : paths) toolchain_.compile_ahead(engine_.options.project, path, declarations);
     }
 
     // For a saved game: the runtime's part and what this system keeps beside it. Null before the first tick with a script.
