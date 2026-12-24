@@ -1,9 +1,12 @@
 // The realtime GI against the reference path tracer, region by region: scenes with one answer everywhere cannot tell whether light
 // comes from the right direction.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <format>
+#include <functional>
 #include <numbers>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -213,6 +216,74 @@ TEST_CASE("a glowing surface that lets light through lights a room as much as it
         Stage s(std::move(d), {-2.6f, 1.5f, 2.1f}, {0.6f, 0.7f, -1});
         CHECK(close(compare(s, std::format("a sheet of {} m, a quarter of it there", 2 * half), 4096, ReferenceSettings::Sampling::surfaces_only).whole, 1, 0.03));
     }
+}
+
+TEST_CASE("flames that are glowing meshes leave the light as calm as lamps do, and an edit of a colour leaves it alone") {
+    // Two flames in tubes, so that the view has bounced light alone, red and blue. As in the engine, an edited material comes under a new id.
+    enum class Flame { lamp, mesh, clear };  // clear: what wavers is its opacity
+    const auto unrest = [](Flame kind, float wavers, int edits) {  // of 16 x 16 blocks in %, without what they all do together
+        SceneData d;
+        d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.6f));
+        d.add(box({-0.2f, 0, -1.6f}, {0.2f, 0.4f, -1.2f}), matte(0.5f));
+        constexpr float h = 0.15f, nits = 60'000;
+        const std::array<Vec3, 2> colors{Vec3{1, 0.3f, 0.2f}, Vec3{0.2f, 0.3f, 1}};
+        const auto bright = [&](std::size_t i, float s) { return Vec3{colors[i].x * nits * s, colors[i].y * nits * s, colors[i].z * nits * s}; };
+        for (std::size_t i = 0; i < 2; ++i) {
+            const float x = i == 0 ? -1.6f : 1.6f, z = 1.8f;
+            for (const float side : {-1.0f, 1.0f}) {
+                d.add(quad({x + side * 0.16f, 2.45f, z}, {0, 0, 0.17f}, {0, 0.45f, 0}), matte(0));
+                d.add(quad({x, 2.45f, z + side * 0.16f}, {0.17f, 0, 0}, {0, 0.45f, 0}), matte(0));
+            }
+            d.add(quad({x, 2.905f, z}, {0.17f, 0, 0}, {0, 0, 0.17f}), matte(0));
+        }
+        for (std::size_t i = 0; i < 2; ++i) {
+            const float x = i == 0 ? -1.6f : 1.6f, z = 1.8f;
+            if (kind == Flame::lamp) d.light({.type = RtLightType::rect, .position = {x, 2.9f, z}, .direction = {0, -1, 0}, .right = {1, 0, 0}, .up = {0, 0, 1}, .color = colors[i], .intensity = nits, .half_width = h, .half_height = h});
+            else d.add(quad({x, 2.9f, z}, {h, 0, 0}, {0, 0, h}), {.base_color = {}, .opacity = kind == Flame::clear ? 0.5f : 1, .emissive = bright(i, kind == Flame::clear ? 2.0f : 1), .roughness = 1, .specular = 0});
+        }
+        Stage s(std::move(d), {0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f});
+        std::uint64_t fresh = 1000;
+        const auto edit = [&](std::size_t object, const std::function<void(RtMaterial&)>& how) {
+            std::uint64_t& used = s.data.objects[object].materials[0];
+            RtMaterial& m = *std::ranges::find(s.data.materials, used, &RtMaterial::id);
+            how(m);
+            used = m.id = fresh++;
+        };
+        std::mt19937 random(5);
+        std::uniform_real_distribution<float> any(-1, 1);
+        constexpr int kSettle = 300, kFrames = 240;
+        std::vector<double> sum(std::size_t{20} * 12), squares(sum.size());
+        for (int f = 0; f < kSettle + kFrames; ++f) {
+            if (wavers > 0 && f % 12 == 0)
+                for (std::size_t i = 0; i < 2; ++i) {
+                    const float strength = 1 + wavers * any(random);
+                    if (kind == Flame::lamp) s.data.lights[i].intensity = nits * strength;
+                    else edit(s.data.objects.size() - 2 + i, [&](RtMaterial& m) { if (kind == Flame::clear) m.opacity = 0.5f * strength; else m.emissive = bright(i, strength); });
+                }
+            if (edits > 0 && f % edits == 0) edit(1, [&](RtMaterial& m) { m.roughness = f % (2 * edits) == 0 ? 0.9f : 1; });
+            s.frames(1);
+            if (f < kSettle) continue;
+            const lab::Image image = ok(s.runner.read("result"));
+            std::vector<double> block(sum.size());
+            double all = 0;
+            for (std::size_t i = 0; i < image.pixels.size(); ++i) {
+                const double v = static_cast<double>(lab::luminance(image.pixels[i]));
+                block[i / image.width / 16 * 20 + i % image.width / 16] += v / 256, all += v / static_cast<double>(image.pixels.size());
+            }
+            for (std::size_t b = 0; b < block.size(); ++b) sum[b] += block[b] / all / kFrames, squares[b] += block[b] / all * block[b] / all / kFrames;
+        }
+        return 100 * variation(sum, squares);
+    };
+    const double lamps_rest = unrest(Flame::lamp, 0, 0), rest = unrest(Flame::mesh, 0, 0);
+    for (const float wavers : {0.05f, 0.3f}) {
+        const double lamps = unrest(Flame::lamp, wavers, 0), meshes = unrest(Flame::mesh, wavers, 0), clear = unrest(Flame::clear, wavers, 0);
+        MESSAGE("flames that waver by ", wavers * 100, " %: blocks vary by ", lamps, " % with lamps (at rest ", lamps_rest, "), by ", meshes, " % with glowing meshes (", rest, "), by ", clear, " % if their opacity wavers");
+        CHECK(meshes < 1.15 * lamps);
+        CHECK(clear < 1.15 * lamps);
+    }
+    const double edited = unrest(Flame::mesh, 0, 20);
+    MESSAGE("with an edit of a surface every 20 frames, blocks vary by ", edited, " %, without by ", rest);
+    CHECK(edited < 1.1 * rest);
 }
 
 TEST_CASE("the shadows of posts beside a small lamp stay dark") {

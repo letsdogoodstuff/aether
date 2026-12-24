@@ -113,7 +113,8 @@ void RealtimeGi::State::sweep(const RtFrame& changed, bool unknown) {
     if (unknown) moves.lose(frame);
     else
         for (const RtChange& e : changed.changes)
-            if (e.kind != RtChangeKind::light && e.kind != RtChangeKind::material) moves.stir(e.slot, {{e.min.x, e.min.y, e.min.z}, {e.max.x, e.max.y, e.max.z}}, frame, e.kind == RtChangeKind::moved);
+            if (const Moves::Box box{{e.min.x, e.min.y, e.min.z}, {e.max.x, e.max.y, e.max.z}}; e.kind == RtChangeKind::material) moves.fade(e.slot, box, frame, e.opacity_before, e.opacity_after);
+            else if (e.kind != RtChangeKind::light) moves.stir(e.slot, box, frame, e.kind == RtChangeKind::moved);
     block.unswept = moves.forgotten();
     block.swept_count = static_cast<std::uint32_t>(moves.sweeps().size());
     std::ranges::transform(moves.sweeps(), block.swept.begin(), [](const Moves::Sweep& s) { return gpu::Swept{s.box.low, s.reach, s.box.high, s.last}; });
@@ -157,8 +158,10 @@ void RealtimeGi::State::note(const RtFrame& changed, bool unknown) {
         };
         for (std::size_t i = 0; i < changed.changes.size(); ++i) {
             const RtChange& e = changed.changes[i];
-            if (e.kind == RtChangeKind::material) add(0, true, {0, 0, 0, kEverywhere}, e.strength, 0);  // one entry for all of them
-            if (e.kind != RtChangeKind::light) continue;
+            if (e.kind != RtChangeKind::light) {  // of what glows: one entry for all of them
+                add(0, true, {0, 0, 0, kEverywhere}, e.strength, 0);
+                continue;
+            }
             gpu::float4 at = place(e);
             float moved = 0;
             if (i + 1 < changed.changes.size() && changed.changes[i + 1].kind == RtChangeKind::light && changed.changes[i + 1].id == e.id) {

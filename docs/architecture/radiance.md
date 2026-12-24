@@ -218,6 +218,8 @@ which are not fixed:
   last movement, and when all its 16 remembered rays are newer it starts over from them. Near means that what moved can fill 0.5 % of
   the cell's directions, weighted by the cosine: a box of 1 m counts up to 10 m away. One box covers a whole movement, so that its
   end reaches every cell that was near on the way; there are 16, and what finds no room joins the one that grows least by it.
+  A surface that turns solid or clear is such a change too, glowing or not, once its opacity has changed by a tenth. If it keeps
+  wavering, it falls silent after two seconds as well.
   Something that moves for more than two seconds without a rest falls silent, and is heard once more where it comes to rest. Movement
   below 1 mm does not count, since animation and physics change the last bit of things at rest, but it adds up. What turns in place
   without changing its box is not noticed after its first frame. The image does not look for changes after a movement: at night it
@@ -230,9 +232,8 @@ which are not fixed:
   stirred again after more than two rests is known for its pauses: from then on only a change of more than half its strength, or of more
   than twice its usual one and a fifth, is a switch, until it has been quiet for 10 s. The price: a lamp that is dimmed by less than half
   for the third time within 10 s is followed by the long average alone.
-  This holds for lamps (measured with seven in The Sunken Vault). A glowing mesh whose material is edited does not profit from it yet: the
-  engine gives every edited material a new number, and `RtFrame` then reports a change by all of its light, however small it was, and
-  even if only the colour changed. So a flame that wavers by its material still counts as switched after each pause.
+  It holds for lamps and for glowing meshes. Of a mesh `RtFrame` tells by how much the light changed that it sends out, emission times
+  opacity, and it does not matter that the engine gives an edited material another number. A change of colour or roughness alone is none.
 - **How calm is measured** (since 2026-12-23). Of every block of 16x16 pixels of a picture of 1280x720 that receives light, that is more
   than 1/1000 of the brightest block's: standard deviation over 200 frames without a change, divided by the mean; then the mean over
   these blocks. Bounced light only. The goal is 2 %, from the table and at eye level. Before, every block with any light at all counted,

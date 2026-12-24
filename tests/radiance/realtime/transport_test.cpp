@@ -215,37 +215,50 @@ TEST_CASE("a glowing surface gives its light however many materials there are") 
 
 TEST_CASE("where one lamp of two is switched, the light follows within 15 frames") {
     // The view is of what the lamps do not reach. Only a part of the light there changes, which noise statistics notice late. Panels that
-    // glow are lamps without a light: only their material tells.
-    for (const auto& [glows, off] : {std::pair{false, true}, {false, false}, {true, true}, {true, false}}) {
+    // glow are lamps without a light: only their material tells. One that turns clear goes out as well, and
+    // so does one that is taken away.
+    // One start alone gets a panel there in 10 to 16 frames, by its random numbers. So those that come or turn clear are judged by the mean of three.
+    enum class Kind { light, glow, clear, comes };
+    for (const auto& [kind, off] : {std::pair{Kind::light, true}, {Kind::light, false}, {Kind::glow, true}, {Kind::glow, false}, {Kind::clear, true}, {Kind::clear, false}, {Kind::comes, true}, {Kind::comes, false}}) {
+        const bool glows = kind != Kind::light;
         SceneData d;
         d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.6f));
         for (const float x : {-1.6f, 1.6f}) {
             if (glows) d.add(box({x - 0.3f, 2.9f, -0.3f}, {x + 0.3f, 2.95f, 0.3f}), matte(0, 2000));
             else d.light({.type = RtLightType::spot, .position = {x, 2.8f, 0}, .direction = {0, -1, 0}, .intensity = 4000, .range = 10, .cos_inner = std::cos(0.35f), .cos_outer = std::cos(0.52f)});
         }
-        const auto turn = [glows](SceneData& scene, bool on) {
-            if (glows) scene.materials[2] = {.id = scene.materials[2].id, .base_color = {}, .emissive = on ? Vec3{2000, 2000, 2000} : Vec3{}, .roughness = 1, .specular = 0};
+        const SceneData::Object panel = d.objects.back();
+        const auto turn = [kind, panel](SceneData& scene, bool on) {
+            if (kind == Kind::comes) {
+                std::erase_if(scene.objects, [&](const SceneData::Object& o) { return o.id == panel.id; });
+                if (on) scene.objects.push_back(panel);
+            } else if (kind == Kind::clear) scene.materials[2].opacity = on ? 0.9f : 0.0f;
+            else if (kind == Kind::glow) scene.materials[2] = {.id = scene.materials[2].id, .base_color = {}, .emissive = on ? Vec3{2000, 2000, 2000} : Vec3{}, .roughness = 1, .specular = 0};
             else scene.lights[1].intensity = on ? 4000 : 0;
         };
         turn(d, off);
-        Stage s(std::move(d), {0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f});
-        s.frames(150);
-        const auto average = [&](int frames) {
-            double sum = 0;
-            for (int i = 0; i < frames; ++i) s.frames(1), sum += s.light().mean / frames;
-            return sum;
-        };
-        const double before = average(10);
-        turn(s.data, !off);
-        std::vector<double> light;
-        for (int i = 0; i < 120; ++i) s.frames(1), light.push_back(s.light().mean);
-        const double after = average(20);
+        const std::uint32_t starts = kind == Kind::clear || kind == Kind::comes ? 3 : 1;
+        double before = 0, after = 0;
+        std::vector<double> light(120);
+        for (std::uint32_t start = 0; start < starts; ++start) {
+            Stage s(SceneData(d), {0, 1.6f, 2.2f}, {0.6f, 2.1f, -2.5f}, {.first_frame = 1000 * start});
+            s.frames(150);
+            const auto average = [&](int frames) {
+                double sum = 0;
+                for (int i = 0; i < frames; ++i) s.frames(1), sum += s.light().mean / frames / starts;
+                return sum;
+            };
+            before += average(10);
+            turn(s.data, !off);
+            for (double& l : light) s.frames(1), l += s.light().mean / starts;
+            after += average(20);
+        }
         const auto until = [&](double part) {
             for (std::size_t i = 0; i < light.size(); ++i)
                 if (std::abs(light[i] - before) >= part * std::abs(after - before)) return static_cast<int>(i) + 1;
             return 1000;
         };
-        MESSAGE(std::string(glows ? "a panel goes " : "a lamp goes "), std::string(off ? "off" : "on"), ": light from ", before, " to ", after, " nits; 90% after ", until(0.9), " frames, 98% after ", until(0.98));
+        MESSAGE(std::string(kind == Kind::comes ? "a panel that comes and goes is " : kind == Kind::clear ? "a panel that turns clear goes " : glows ? "a panel goes " : "a lamp goes "), std::string(off ? "off" : "on"), ": light from ", before, " to ", after, " nits; 90% after ", until(0.9), " frames, 98% after ", until(0.98));
         CHECK(std::abs(before / after - 1) > 0.25);
         CHECK(until(0.9) <= 15);
     }

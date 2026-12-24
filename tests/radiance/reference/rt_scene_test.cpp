@@ -1,6 +1,8 @@
 // RtScene against a brute-force tracer on the CPU, and its behaviour from frame to frame.
+#include <algorithm>
 #include <cmath>
 #include <deque>
+#include <functional>
 
 #include "scenes.h"
 
@@ -645,6 +647,56 @@ TEST_CASE("how much a sky in a texture of the caller changed is known only for i
     data.uniform_sky(5);
     CHECK(update(scene, data).sky_strength == 1);
     CHECK(update(scene, data).sky_strength == 0);
+}
+
+TEST_CASE("an edited material tells how much light and how much opacity changed, whether it keeps its id or not") {
+    for (const bool new_ids : {false, true}) {
+        CAPTURE(new_ids);
+        SceneData data;
+        const auto shape = data.mesh(box({0, 0, 0}, {1, 1, 1}));
+        data.instance(shape, {data.material({.opacity = 0.9f, .emissive = {100, 50, 0}})});
+        data.instance(shape, {data.material({.opacity = 0.9f})}, move({3, 0, 0}));
+        RtScene scene = make_scene(data);
+        std::uint64_t fresh = 1000;
+        const auto edit = [&](std::size_t object, const std::function<void(RtMaterial&)>& how) {
+            std::uint64_t& used = data.objects[object].materials[0];
+            RtMaterial& m = *std::ranges::find(data.materials, used, &RtMaterial::id);
+            how(m);
+            if (new_ids) used = m.id = fresh++;
+            const RtFrame f = update(scene, data);
+            REQUIRE(f.changes.size() == 1);
+            CHECK(f.changes[0].kind == RtChangeKind::material);
+            CHECK(f.changes[0].id == data.objects[object].id);
+            return f.changes[0];
+        };
+        for (const std::size_t object : {0u, 1u}) {
+            const RtChange painted = edit(object, [](RtMaterial& m) { m.base_color = {1, 0, 0}, m.roughness = 0.2f, m.metallic = 1; });
+            CHECK(painted.strength == 0);
+            CHECK(painted.opacity_before == painted.opacity_after);
+        }
+        CHECK(edit(0, [](RtMaterial& m) { m.emissive = {95, 47.5f, 0}; }).strength == doctest::Approx(0.05));
+        const RtChange glow = edit(0, [](RtMaterial& m) { m.opacity = 0.3f; }), wall = edit(1, [](RtMaterial& m) { m.opacity = 0.3f; });
+        CHECK(glow.strength == doctest::Approx(2.0 / 3));
+        CHECK(wall.strength == 0);
+        for (const RtChange& c : {glow, wall}) {
+            CHECK(c.opacity_before == 0.9f);
+            CHECK(c.opacity_after == 0.3f);
+        }
+        // What comes or goes is a change of light if it glows.
+        for (const std::size_t object : {1u, 0u}) {
+            const auto gone = data.objects[object];
+            data.objects.erase(data.objects.begin() + static_cast<std::ptrdiff_t>(object));
+            RtFrame f = update(scene, data);
+            REQUIRE(f.changes.size() == 1);
+            CHECK(f.changes[0].kind == RtChangeKind::removed);
+            CHECK(f.changes[0].strength == (object == 0 ? 1 : 0));
+            data.objects.insert(data.objects.begin() + static_cast<std::ptrdiff_t>(object), gone);
+            f = update(scene, data);
+            REQUIRE(f.changes.size() == 1);
+            CHECK(f.changes[0].kind == RtChangeKind::added);
+            CHECK(f.changes[0].strength == (object == 0 ? 1 : 0));
+        }
+    }
 }
 
 TEST_CASE("a glow that lights nothing any more is a full change of light") {

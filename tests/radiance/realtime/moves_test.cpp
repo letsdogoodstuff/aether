@@ -95,6 +95,29 @@ TEST_CASE("rounding is no movement, however often it comes, and a slow door is o
     CHECK(told(0, 400, [](std::uint32_t f, Moves& m) { if (f <= 100) m.stir(kDoor, at(0), f, false); }).size() == 100);
 }
 
+TEST_CASE("a wall that turns clear is heard, all at once or slowly, and a flame whose opacity wavers a little is not") {
+    const auto sudden = told(0, 200, [](std::uint32_t f, Moves& m) { if (f == 50) m.fade(kDoor, at(1), f, 1, 0); });
+    REQUIRE(sudden.size() == 1);
+    CHECK(sudden[0] == 50);
+    const auto opacity = [](std::uint32_t f) { return 1 - static_cast<float>(std::min(f, 100u)) * 0.01f; };
+    const auto slow = told(0, 300, [&](std::uint32_t f, Moves& m) { m.fade(kDoor, at(1), f, opacity(f - 1), opacity(f)); });
+    REQUIRE(!slow.empty());
+    CHECK(slow.back() >= 90);
+    CHECK(slow.back() <= 100);
+    const auto wavers = [](std::uint32_t f) { return f % 24 < 12 ? 0.5f : 0.45f; };
+    CHECK(told(0, 1000, [&](std::uint32_t f, Moves& m) { m.fade(kDoor, at(1), f, wavers(f - 1), wavers(f)); }).empty());
+    CHECK(told(0, 200, [](std::uint32_t f, Moves& m) { m.fade(kDoor, at(1), f, 1, 1); }).empty());  // another colour
+    // One that wavers by much is heard for two seconds, and once more when it has come to rest.
+    const auto flickers = [](std::uint32_t f) { return f > 600 ? 0.7f : f % 24 < 12 ? 0.7f : 0.3f; };
+    const auto much = told(0, 1000, [&](std::uint32_t f, Moves& m) { m.fade(kDoor, at(1), f, flickers(f - 1), flickers(f)); });
+    CHECK(much.size() == 11);
+    CHECK(std::ranges::count_if(much, [](std::uint32_t f) { return f > 140; }) == 1);
+    CHECK(much.back() > 600);
+    // A door of glass that turns clear and solid every three seconds is heard each time.
+    const auto door = [](std::uint32_t f) { return f / 180 % 2 == 0 ? 1.0f : 0.0f; };
+    CHECK(told(0, 1000, [&](std::uint32_t f, Moves& m) { m.fade(kDoor, at(1), f, door(f - 1), door(f)); }) == std::vector<std::uint32_t>{180, 360, 540, 720, 900});
+}
+
 TEST_CASE("more movements than there are boxes still reach every place") {
     const auto crowd = [](std::uint32_t f, Moves& m) { if (f == 5) for (std::uint32_t i = 0; i < 100; ++i) m.stir(i, at(static_cast<float>(i) * 40), f, true); };
     for (std::uint32_t i = 0; i < 100; ++i) CHECK(told(static_cast<float>(i) * 40, 10, crowd) == std::vector<std::uint32_t>{5});

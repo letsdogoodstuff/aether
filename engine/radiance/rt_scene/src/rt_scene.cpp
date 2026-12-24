@@ -113,7 +113,7 @@ struct MaterialEntry {
     RtMaterial value;
     std::uint32_t slot = 0;
     bool changed = true;
-    float strength = 1;  // of the change, see RtChange
+    bool repainted = false;  // the picture of its light has other texels than before
     bool opaque = true;
     bool emits() const { return value.emissive_lights && luminance(value.emissive) > 0; }  // light
 };
@@ -154,10 +154,36 @@ struct MeshEntry {
     }
 };
 
+// What a surface sends out and lets through, as it was last told.
+struct Shown {
+    Vec3 sent{};
+    std::uint64_t picture = 0;  // of its light
+    float stops = 1;            // the share of the rays
+    bool repainted = false;
+};
+Shown shown_by(const MaterialEntry& m) {
+    const RtMaterial& v = m.value;
+    return {v.emissive_lights ? sent_out(v) : Vec3{}, v.emissive_texture, v.alpha_cutoff < 0 ? std::clamp(v.opacity, 0.0f, 1.0f) : v.opacity >= v.alpha_cutoff ? 1.0f : 0.0f, m.repainted};
+}
+bool glows(const std::vector<Shown>& all) { return std::ranges::any_of(all, [](const Shown& s) { return luminance(s.sent) > 0; }); }
+struct Edit { float strength = 0, opacity_before = 1, opacity_after = 1; };  // see RtChange
+Edit edit_of(const std::vector<Shown>& was, const std::vector<Shown>& is) {
+    Edit o;
+    bool other = was.size() != is.size() && (glows(was) || glows(is));
+    for (std::size_t i = 0; i < std::min(was.size(), is.size()); ++i) {
+        const Shown &a = was[i], &b = is[i];
+        other |= (a.picture != b.picture || b.repainted) && (luminance(a.sent) > 0 || luminance(b.sent) > 0);
+        if (std::abs(b.stops - a.stops) > std::abs(o.opacity_after - o.opacity_before)) o.opacity_before = a.stops, o.opacity_after = b.stops;
+    }
+    o.strength = other ? 1 : relative_change(std::span(was), std::span(is), [](const Shown& s) { return s.sent; });
+    return o;
+}
+
 struct InstanceEntry {
     std::uint32_t slot = 0, generation = 0;
     std::uint64_t mesh = 0;
     std::vector<std::uint64_t> materials;
+    std::vector<Shown> shown;  // by each of them
     bool cast_shadows = true;
     // As traced after the last update.
     bool visible = false;
@@ -272,7 +298,9 @@ struct RtScene::State {
     Result<void> sync_lights(rhi::CommandList& c, const RtSceneInput& in);
     Result<void> sync_sky(rhi::CommandList& c, const RtSky& next);
     void collect_corners(MeshEntry& entry, const std::vector<bool>& wanted);
-    void change(RtChangeKind kind, std::uint32_t slot, std::uint64_t id, const Box& box) { changes.push_back({kind, slot, id, box.min, box.max}); }
+    void change(RtChangeKind kind, std::uint32_t slot, std::uint64_t id, const Box& box, const Edit& edit = {}) {
+        changes.push_back({.kind = kind, .slot = slot, .id = id, .min = box.min, .max = box.max, .strength = edit.strength, .opacity_before = edit.opacity_before, .opacity_after = edit.opacity_after});
+    }
 
     // Work found by sync_meshes and recorded by update().
     std::vector<rhi::AccelHandle> to_build, to_refit;
@@ -449,28 +477,41 @@ Result<void> RtScene::State::sync_materials(rhi::CommandList& c, const RtSceneIn
     std::unordered_map<std::uint64_t, bool> wanted;
     wanted.reserve(in.materials.size());
     for (const RtMaterial& m : in.materials) wanted.emplace(m.id, true);
+    // An edited material may come under another id. It then takes the place of the one before it, since the GI remembers surfaces by
+    // that place: if two were edited at once and changed places, each would have the light of the other for a while.
+    std::unordered_map<std::uint64_t, std::uint32_t> places;
+    if (std::ranges::any_of(in.materials, [&](const RtMaterial& m) { return !materials.contains(m.id); }))
+        for (const RtInstance& n : in.instances) {
+            const auto known = instances.find(n.id);
+            if (known == instances.end() || known->second.materials.size() != n.materials.size()) continue;
+            for (std::size_t i = 0; i < n.materials.size(); ++i) {
+                const std::uint64_t was = known->second.materials[i], is = n.materials[i];
+                if (was == is || wanted.contains(was) || materials.contains(is)) continue;
+                if (const auto old = materials.find(was); old != materials.end()) places.try_emplace(is, old->second.slot);
+            }
+        }
     std::erase_if(materials, [&](const auto& entry) {
         if (wanted.contains(entry.first)) return false;
         free_materials.push_back(entry.second.slot);
         return true;
     });
+    std::erase_if(places, [&](const auto& p) { return std::erase(free_materials, p.second) == 0; });  // two may want the same one
     const auto texture_changed = [&](std::uint64_t id) { return id != 0 && textures.at(id).changed; };
     std::vector<std::uint32_t> dirty;
     for (const RtMaterial& m : in.materials) {
         const auto [at, added] = materials.try_emplace(m.id);
         MaterialEntry& e = at->second;
+        e.repainted = texture_changed(m.emissive_texture);
         e.changed = added || !(e.value == m) || texture_changed(m.base_color_texture) || texture_changed(m.surface_texture) || texture_changed(m.emissive_texture);
         if (!e.changed) continue;
         if (added) {
-            if (free_materials.empty()) e.slot = material_slots++;
+            if (const auto place = places.find(m.id); place != places.end()) e.slot = place->second;
+            else if (free_materials.empty()) e.slot = material_slots++;
             else {
                 e.slot = free_materials.back();
                 free_materials.pop_back();
             }
         }
-        const bool other_picture = m.emissive_texture != e.value.emissive_texture || m.emissive_texture_mean != e.value.emissive_texture_mean || texture_changed(m.emissive_texture);
-        e.strength = added ? 1 : relative_change(std::span<const RtMaterial>(&e.value, 1), std::span<const RtMaterial>(&m, 1), [](const RtMaterial& x) { return x.emissive_lights ? sent_out(x) : Vec3{}; });
-        if (other_picture && (e.emits() || luminance(m.emissive) > 0)) e.strength = 1;
         e.value = m;
         // A texture's alpha is not looked at, so a textured cutout must say so through its cutoff.
         e.opaque = m.opacity >= 1 && !(m.alpha_cutoff >= 0 && m.base_color_texture != 0);
@@ -701,7 +742,7 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         if (!visible) {
             // Waiting for a first BLAS, or for one that fits its new materials. Gone from the TLAS until then.
             if (e.visible) {
-                change(RtChangeKind::removed, e.slot, n.id, e.bounds);
+                change(RtChangeKind::removed, e.slot, n.id, e.bounds, edit_of(e.shown, {}));
                 structure = true;
                 emissive_dirty |= e.emits;
             }
@@ -712,23 +753,26 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         }
         const Resident& r = *mesh.resident;
         bool material_changed = !same_materials, emits = false, solid = n.cast_shadows;
-        float strength = same_materials ? 0 : 1;
         for (const std::uint64_t m : n.materials) {
             const MaterialEntry& value = materials.at(m);
             material_changed |= value.changed;
-            if (value.changed) strength = std::max(strength, value.strength);
             emits |= value.emits() && !r.posed;
             solid |= value.value.emissive_lights;
         }
         const bool new_mesh = e.serial != r.serial, moved = !(e.transform == n.transform), deformed = e.pose != r.pose;
         const Box box = !e.visible || new_mesh || moved || deformed ? transformed(n.transform, r.bounds) : e.bounds;
         const bool was_moving = !(e.previous == e.transform);
-        if (!e.visible) change(RtChangeKind::added, e.slot, n.id, box);
-        else if (moved || new_mesh || deformed) change(moved ? RtChangeKind::moved : RtChangeKind::deformed, e.slot, n.id, merge(e.bounds, box));
-        else if (material_changed) {
-            change(RtChangeKind::material, e.slot, n.id, box);
-            changes.back().strength = strength;
+        Edit edit;
+        if (!e.visible || material_changed) {
+            std::vector<Shown> now;
+            now.reserve(n.materials.size());
+            for (const std::uint64_t m : n.materials) now.push_back(shown_by(materials.at(m)));
+            edit = edit_of(e.visible ? e.shown : std::vector<Shown>{}, now);
+            e.shown = std::move(now);
         }
+        if (!e.visible) change(RtChangeKind::added, e.slot, n.id, box, edit);
+        else if (moved || new_mesh || deformed) change(moved ? RtChangeKind::moved : RtChangeKind::deformed, e.slot, n.id, merge(e.bounds, box), edit);
+        else if (material_changed) change(RtChangeKind::material, e.slot, n.id, box, edit);
 
         if (!e.visible || new_mesh || !same_materials) structure = true;
         if ((e.emits || emits) && (!e.visible || new_mesh || moved || deformed || material_changed)) emissive_dirty = true;
@@ -754,7 +798,7 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
             const InstanceEntry& e = entry.second;
             if (e.seen == frame) return false;
             if (e.visible) {
-                change(RtChangeKind::removed, e.slot, entry.first, e.bounds);
+                change(RtChangeKind::removed, e.slot, entry.first, e.bounds, edit_of(e.shown, {}));
                 structure = true;
                 emissive_dirty |= e.emits;
             }

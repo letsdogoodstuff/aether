@@ -157,10 +157,15 @@ struct RtChange {
     std::uint64_t id = 0;      // the caller's
     Vec3 min{}, max{};         // world space, covering before and after. A light: its range, or its position if endless
     // A light that changes is listed twice, with its bounds before and after; if it moved, they tell how far.
-    // strength: |new - old| / the larger one, of a light's colour times intensity or of a material's emission times opacity.
-    // 1 if the light is new, removed, or of another type, shape or range, and for instances that got other materials.
+    // strength: |new - old| / the larger one, of a light's colour times intensity, or of what an instance sends out: emission times
+    // opacity, summed over its geometries. 1 if the light, or an instance that glows, is new, removed, or shows another picture as
+    // its light, and for a light of another type, shape or range. 0 for an instance that only moved, or got another colour. Whether
+    // its materials have other ids or were edited in place makes no difference.
     float strength = 1;
     float turned = 0;          // the angle between its directions before and after, in radians
+    // The share of the rays that an instance stops, before and after, in the geometry where that changed most. A texture's alpha
+    // is not looked at.
+    float opacity_before = 1, opacity_after = 1;
 };
 
 struct RtStats {

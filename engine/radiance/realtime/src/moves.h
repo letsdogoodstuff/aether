@@ -18,6 +18,7 @@ public:
     static constexpr std::uint32_t kMemory = 64;    // so many frames a box stays. Cells the image needs are lit more often than that
     static constexpr std::size_t kMost = 16;        // boxes at a time
     static constexpr float kStill = 0.001f;         // metres. Less than this is rounding, or physics at rest. It adds up, so that slow doors count
+    static constexpr float kFaded = 0.1f;           // of the rays that an instance stops. Less than this does not count yet
     static constexpr float kNoticed = 0.005f;       // cells notice what can fill this share of their directions, weighted by the cosine
 
     struct Box { std::array<float, 3> low{}, high{}; };
@@ -45,13 +46,19 @@ public:
         const bool small = only_moved && !fresh && !apart(box, r.latest);
         r.latest = box;
         if (only_moved && !fresh && !apart(box, r.counted)) return;
-        // A short rest does not refresh what is tired. What creeps counts only now and then, and is not at rest in between.
-        const std::uint32_t since = frame - r.last;
-        if (since > kTire) r.tired = false;
-        if (since > kTire || (!r.tired && since > kRest && !small)) r.first = frame;
-        r.last = frame, r.creeps = small, r.counted = box;
-        r.owed = r.tired = r.tired || frame - r.first >= kTire;
-        if (!r.tired) announce(slot, box, frame);
+        count(r, slot, box, frame, small);
+    }
+    // An instance stops another share of the rays: some that cells remember went through it and would be stopped now, or the other way
+    // round. Small changes count once they have added up, so that a flame that flickers by a little is not heard all the time. One that
+    // flickers by more falls silent like what never stops moving: between two swings it is not at rest.
+    void fade(std::uint32_t slot, const Box& box, std::uint32_t frame, float before, float after) {
+        if (before == after) return;
+        float& counted = opacity_.try_emplace(slot, before).first->second;
+        if (std::abs(after - counted) < kFaded) return;
+        counted = after;
+        Run& r = runs_.try_emplace(slot, Run{.first = frame, .last = frame, .counted = box, .latest = box}).first->second;
+        r.latest = box;
+        count(r, slot, box, frame, true);
     }
     // Everything may have moved.
     void lose(std::uint32_t frame) {
@@ -59,7 +66,7 @@ public:
         forgotten_ = frame;
     }
     void clear() {
-        runs_.clear(), sweeps_.clear();
+        runs_.clear(), sweeps_.clear(), opacity_.clear();
         forgotten_ = 0;
     }
 
@@ -72,6 +79,15 @@ private:
         bool tired = false, owed = false, creeps = false;  // owed: it changed since it fell silent
         Box counted, latest;                             // at the last change that counts, and at the last one
     };
+    void count(Run& r, std::uint32_t slot, const Box& box, std::uint32_t frame, bool creeps) {
+        // A short rest does not refresh what is tired. What creeps counts only now and then, and is not at rest in between.
+        const std::uint32_t since = frame - r.last;
+        if (since > kTire) r.tired = false;
+        if (since > kTire || (!r.tired && since > kRest && !creeps)) r.first = frame;
+        r.last = frame, r.creeps = creeps, r.counted = box;
+        r.owed = r.tired = r.tired || frame - r.first >= kTire;
+        if (!r.tired) announce(slot, box, frame);
+    }
     static float area(const Box& b) {  // half the surface: twice what it hides on average over all directions
         const float x = b.high[0] - b.low[0], y = b.high[1] - b.low[1], z = b.high[2] - b.low[2];
         return x * y + y * z + z * x;
@@ -101,6 +117,7 @@ private:
     }
     std::map<std::uint32_t, Run> runs_;  // every slot that ever moved: what is known of it keeps rounding from being heard again
     std::vector<Sweep> sweeps_;
+    std::map<std::uint32_t, float> opacity_;  // of slots that ever faded, when it counted last
     std::uint32_t forgotten_ = 0;
 };
 
