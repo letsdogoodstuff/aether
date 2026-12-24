@@ -47,7 +47,7 @@ set_property(TARGET render_test_shaders PROPERTY AETHER_PACKAGES ${plain_display
 add_dependencies(render_tests render_test_shaders)
 foreach(group sky cloud light geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost figure glass mist specks overlay)
   add_test(NAME render.${group} COMMAND render_tests --source-file=*${group}_test.cpp)
-  set_tests_properties(render.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
+  set_tests_properties(render.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")
 endforeach()
 
 # Built everywhere so it cannot rot; run by hand on a release build.

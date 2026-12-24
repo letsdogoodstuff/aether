@@ -115,6 +115,12 @@ static PROCESS_MEMORY_COUNTERS_EX charged() {
 }
 double megabytes_used() { return static_cast<double>(charged().PrivateUsage) / 1e6; }
 double most_megabytes_used() { return static_cast<double>(charged().PeakPagefileUsage) / 1e6; }
+double cpu_seconds() {
+    FILETIME ignored, kernel, user;
+    REQUIRE(::GetProcessTimes(::GetCurrentProcess(), &ignored, &ignored, &kernel, &user));
+    const auto s = [](FILETIME t) { return static_cast<double>(static_cast<std::uint64_t>(t.dwHighDateTime) << 32 | t.dwLowDateTime) * 1e-7; };
+    return s(kernel) + s(user);
+}
 
 Pipe make_pipe() {
     int ends[2];

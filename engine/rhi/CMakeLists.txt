@@ -10,11 +10,11 @@ endif()
 
 # The Metal backend. src/shared is compiled with the internal.h of the backend, which adds what is its own.
 add_library(aether_rhi STATIC
-  src/types.cpp src/shared/commands.cpp src/shared/device.cpp src/shared/feedback.cpp src/shared/pipelines.cpp
+  src/types.cpp src/shared/commands.cpp src/shared/device.cpp src/shared/feedback.cpp src/shared/pipelines.cpp src/shared/swapchain.cpp
   src/metal/commands.mm src/metal/device.mm src/metal/pipelines.mm src/metal/resources.mm
   src/metal/swapchain.mm)
 target_include_directories(aether_rhi PUBLIC include PRIVATE src/metal)
-set_source_files_properties(src/shared/commands.cpp src/shared/device.cpp src/shared/pipelines.cpp src/shared/testing.cpp PROPERTIES LANGUAGE OBJCXX)
+set_source_files_properties(src/shared/commands.cpp src/shared/device.cpp src/shared/pipelines.cpp src/shared/swapchain.cpp src/shared/testing.cpp PROPERTIES LANGUAGE OBJCXX)
 target_compile_options(aether_rhi PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 target_link_libraries(aether_rhi
   PUBLIC aether_core

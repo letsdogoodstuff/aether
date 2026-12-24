@@ -340,6 +340,7 @@ TEST_CASE("alpha-tested traces agree with a RayQuery candidate loop") {
 
 TEST_CASE("the generated any-hit trace stops at the first hit") {
     // ADR 0002: Slang's RayQuery drops this on Metal, which is why the helper exists.
+    if (kD3D12) return skip("Metal");
     const std::string& code = compile("trace.slang").code;
     CHECK(code.contains("accept_any_intersection(true)"));
     CHECK(code.contains("aether_trace_any("));

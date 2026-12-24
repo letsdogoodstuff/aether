@@ -25,9 +25,19 @@ void write_args()
 [shader("compute")][numthreads(1, 1, 1)]
 void count() { InterlockedAdd(params.counter[0], 1); }
 
-[shader("vertex")]
-float4 half_quad(uint id : SV_VertexID) : SV_Position
+// Metal counts from the draw's first vertex, D3D12 from 0.
+uint from_first(uint id, uint first)
 {
+    __target_switch
+    {
+    case metal: return id;
+    default: return id + first;
+    }
+}
+[shader("vertex")]
+float4 half_quad(uint number : SV_VertexID, uint first : SV_StartVertexLocation) : SV_Position
+{
+    uint id = from_first(number, first);
     const float2 corner[6] = { float2(0, -1), float2(1, -1), float2(0, 1), float2(0, 1), float2(1, -1), float2(1, 1) };
     float2 p = corner[id % 6];
     return float4(p.x - (id < 6 ? 1 : 0), p.y, 0.5, 1);

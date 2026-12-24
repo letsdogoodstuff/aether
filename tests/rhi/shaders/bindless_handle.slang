@@ -8,7 +8,7 @@ RWStructuredBuffer<float4> output;
 void computeMain(uint3 tid : SV_DispatchThreadID)
 {
     Entry e = table[tid.x % 8];
-    Texture2D<float4> t = e.tex;
-    StructuredBuffer<float4> b = e.buf;
+    Texture2D<float4> t = nonuniform(e.tex);
+    StructuredBuffer<float4> b = nonuniform(e.buf);
     output[tid.x] = t.Load(int3(0)) + b[0];
 }

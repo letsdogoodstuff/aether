@@ -151,7 +151,7 @@ TEST_CASE("bindless: descriptors stored in a buffer") {
     std::vector<std::uint32_t> index(64);
     for (std::size_t i = 0; i < 8; ++i) {
         table.push_back(ok(device().texture_descriptor(heap.textures[i])));
-        table.push_back(ok(device().buffer_descriptor(heap.buffers[i])));
+        table.push_back(ok(device().buffer_descriptor(heap.buffers[i], 0, sizeof(Float4))));
     }
     for (std::uint32_t i = 0; i < 64; ++i) index[i] = i % 8;
     const Buffer entries = upload(table), output = readback(64 * 16);
@@ -166,6 +166,7 @@ TEST_CASE("bindless: descriptors stored in a buffer") {
 }
 
 TEST_CASE("bindless: raw pointers") {
+    if (kD3D12) return skip("pointers in shaders");
     std::vector<Buffer> keep;
     std::vector<std::uint64_t> table;
     for (std::uint32_t i = 0; i < 8; ++i) {
@@ -323,7 +324,8 @@ TEST_CASE("viewport, scissor, blending and depth that is read while attached") {
 
 TEST_CASE("amplification, mesh and fragment stages") {
     if (!device().has(rhi::Capability::mesh_shaders)) return;
-    const Pipeline p = ok(device().create_graphics_pipeline(compile("mesh.slang"),
+    // D3D12 wants the same struct on both sides, which Slang cannot do for Metal.
+    const Pipeline p = ok(device().create_graphics_pipeline(compile(kD3D12 ? "mesh_shared_struct.slang" : "mesh.slang"),
         {.amplification = "taskMain", .mesh = "meshMain", .fragment = "fragmentMain", .colors = {{rhi::Format::rgba32_float}}, .cull = rhi::CullMode::none, .label = "mesh"}));
     const rhi::TextureDesc desc{.format = rhi::Format::rgba32_float, .width = 16, .height = 16, .usage = rhi::TextureUsage::attachment, .label = "target"};
     const Texture target = texture(desc);
@@ -366,6 +368,7 @@ TEST_CASE("a slice of a volume mip is a render target") {
 }
 
 TEST_CASE("known Slang defect: a struct shared by mesh output and fragment input fails to link") {
+    if (kD3D12) return skip("Metal");
     // Fails with a clear error here. When this test breaks, Slang fixed it and the rule in rhi.md can go.
     const auto e = errors(device().create_graphics_pipeline(compile("mesh_shared_struct.slang"),
         {.amplification = "taskMain", .mesh = "meshMain", .fragment = "fragmentMain", .colors = {{rhi::Format::rgba32_float}}, .label = "shared"}));

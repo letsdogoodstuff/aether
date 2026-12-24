@@ -21,6 +21,9 @@ using Texture = rhi::Owned<rhi::TextureHandle>;
 using Pipeline = rhi::Owned<rhi::PipelineHandle>;
 using Accel = rhi::Owned<rhi::AccelHandle>;
 
+// Direct3D 12 has no pointers in shaders, no intersection functions and no upscaler of its own.
+inline constexpr bool kD3D12 = aether::shader::kLocalFormat == rhi::ShaderFormat::dxil;
+
 rhi::Device& device();  // one for the whole process
 aether::Logger& logger();
 aether::shader::Compiler& compiler();

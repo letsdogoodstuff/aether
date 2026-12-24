@@ -164,7 +164,7 @@ enum class Use : std::uint32_t {
     indirect_args = 1u << 0,
     vertex_input = 1u << 1,  // vertex and index buffers
     vertex_read = 1u << 2,   // shader reads in vertex, amplification and mesh stages
-    fragment_read = 1u << 3,
+    fragment_read = 1u << 3,  // tracing, too
     compute_read = 1u << 4,
     copy_read = 1u << 5,
     depth_read = 1u << 6,
@@ -224,7 +224,8 @@ struct RenderingDesc {
 
 enum class IndexType : std::uint8_t { u16, u32 };
 
-// Argument layouts of indirect commands. Identical on Metal, D3D12 and Vulkan.
+// Argument layouts of indirect commands. Identical on Metal, D3D12 and Vulkan. SV_VertexID is not: on Metal it contains first_vertex
+// or vertex_offset, on D3D12 it does not, and SV_StartVertexLocation has to be added there.
 struct DrawArgs {
     std::uint32_t vertex_count = 0, instance_count = 1, first_vertex = 0, first_instance = 0;
 };
@@ -250,7 +251,7 @@ struct TriangleGeometry {
     bool opaque = true;
 };
 struct BoxGeometry {
-    BufferHandle boxes;  // min and max as six floats
+    BufferHandle boxes;  // min and max as six floats; offset and stride are multiples of 8 (a D3D12 rule)
     std::uint64_t offset = 0;
     std::uint32_t stride = 24;
     std::uint32_t count = 0;

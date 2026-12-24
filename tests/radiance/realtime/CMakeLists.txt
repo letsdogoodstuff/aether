@@ -15,21 +15,20 @@ target_compile_definitions(realtime_tests PRIVATE
   AETHER_LAB_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/shaders/lab.slang")
 target_link_libraries(realtime_tests PRIVATE aether_realtime_gi aether_reference aether_rt_scene aether_shader aether_rhi aether_platform aether_doctest aether_warnings)
 
-set(shader_validation "MTL_DEBUG_LAYER=1;MTL_SHADER_VALIDATION=1;MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1")
 add_test(NAME realtime.unrest COMMAND realtime_tests --source-file=*unrest_test.cpp)
 add_test(NAME realtime.moves COMMAND realtime_tests --source-file=*moves_test.cpp)
 foreach(group blocks cache placement transport lookup)
   add_test(NAME realtime.${group} COMMAND realtime_tests --source-file=*${group}_test.cpp)
-  set_tests_properties(realtime.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
+  set_tests_properties(realtime.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")
   add_test(NAME realtime.${group}.shader_validation COMMAND realtime_tests --source-file=*${group}_test.cpp)
   set_tests_properties(realtime.${group}.shader_validation PROPERTIES LABELS "gpu;shader-validation" RESOURCE_LOCK gpu
-    ENVIRONMENT "${shader_validation}" FAIL_REGULAR_EXPRESSION "executing [a-z]+ function")
+    ENVIRONMENT "${gpu_validation}" FAIL_REGULAR_EXPRESSION "${gpu_errors}")
 endforeach()
 
 # Minutes under shader validation, which the groups above already give the same passes.
 foreach(group truth leak slip)
   add_test(NAME realtime.${group} COMMAND realtime_tests --source-file=*${group}_test.cpp)
-  set_tests_properties(realtime.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
+  set_tests_properties(realtime.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")
 endforeach()
 
 # Runs the GI on the scenes of benchmarks/, with images, timings and a comparison with the reference path tracer.

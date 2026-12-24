@@ -34,12 +34,7 @@ struct Exception {
     std::string_view what, target, reason;
 };
 constexpr Exception kExceptions[] = {
-    {"tests/rhi/shaders/trace.slang", "spirv", "tests Metal's intersection functions; the others use trace_tested"},
-    {"tests/rhi/shaders/trace.slang", "hlsl", "as above"},
     {"tests/rhi/shaders/pointers.slang", "hlsl", "HLSL has no pointers; the engine's shaders use a DescriptorHandle instead"},
-    {"tests/rhi/shaders/matrix.slang", "hlsl", "as above"},
-    {"tests/rhi/shaders/blocks.slang", "hlsl", "as above"},
-    {"tests/rhi/shaders/bindless_handle.slang", "hlsl", "nonuniform() is missing, which Metal does not need"},
 };
 
 // What the engine's shaders ask of a Vulkan device, by SPIR-V's numbers. Something new here is a decision for that backend.

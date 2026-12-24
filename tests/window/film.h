@@ -6,6 +6,13 @@
 
 namespace test {
 
+// Whether videos can be written and read here; see video_writer_none.cpp.
+#ifdef __APPLE__
+inline constexpr bool kFilms = true;
+#else
+inline constexpr bool kFilms = false;
+#endif
+
 struct Frame {
     double time = 0;                  // seconds
     std::array<float, 3> center{};    // mean colour of the middle, 0 to 255

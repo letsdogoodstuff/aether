@@ -1,6 +1,5 @@
 // Real windows on the attached displays, and an engine whose scene they show.
 #include <SDL3/SDL.h>
-#include <sys/resource.h>
 
 #include <algorithm>
 #include <atomic>
@@ -13,6 +12,7 @@
 #include "caller.h"
 #include "nexus/harness.h"
 #include "support.h"
+#include "system.h"
 #include "testing.h"
 #include "validation_layer.h"
 #include "window/film.h"
@@ -23,12 +23,6 @@ using namespace aether::window;
 
 namespace {
 
-double cpu_seconds() {
-    rusage u{};
-    ::getrusage(RUSAGE_SELF, &u);
-    const auto s = [](timeval t) { return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_usec) * 1e-6; };
-    return s(u.ru_utime) + s(u.ru_stime);
-}
 void rest(double seconds) { std::this_thread::sleep_for(std::chrono::duration<double>(seconds)); }
 
 // The display with the highest refresh rate; a virtual one may not say when it shows a picture.
@@ -405,7 +399,7 @@ TEST_CASE("the window shows edits at once, and rests when nothing changes") {
     });
 }
 
-TEST_CASE("a recording has the window's own pictures at the times they were shown") {
+TEST_CASE("a recording has the window's own pictures at the times they were shown" * doctest::skip(!kFilms)) {
     Show show;
     show.run([&] {
         show.a_scene();
@@ -445,7 +439,7 @@ TEST_CASE("a recording has the window's own pictures at the times they were show
     });
 }
 
-TEST_CASE("a recording begins and ends beside a moving picture, and holds it up no more than happens without one") {
+TEST_CASE("a recording begins and ends beside a moving picture, and holds it up no more than happens without one" * doctest::skip(!kFilms)) {
     Show show;
     show.run([&] {
         show.a_scene();
@@ -548,7 +542,7 @@ TEST_CASE("a recording begins and ends beside a moving picture, and holds it up 
     });
 }
 
-TEST_CASE("a recording that is given up before it began leaves no file, and the next of the same name is whole") {
+TEST_CASE("a recording that is given up before it began leaves no file, and the next of the same name is whole" * doctest::skip(!kFilms)) {
     Show show;
     show.run([&] {
         show.a_scene();
@@ -921,7 +915,7 @@ TEST_CASE("resizing, minimising and full screen") {
     });
 }
 
-TEST_CASE("closing the window ends it, and what waited for it is told") {
+TEST_CASE("closing the window ends it, and what waited for it is told" * doctest::skip(!kFilms)) {
     Show show;
     show.run([&] {
         show.a_scene();
@@ -939,7 +933,7 @@ TEST_CASE("closing the window ends it, and what waited for it is told") {
     CHECK(at(r, "error.code") == Json("not_found"));
 }
 
-TEST_CASE("a recording has the engine's own sound, in step with its pictures") {
+TEST_CASE("a recording has the engine's own sound, in step with its pictures" * doctest::skip(!kFilms)) {
     Show show;
     write_wav(show.dir.path / "sounds/click.wav", noise(0.3, 0.8));
     std::filesystem::create_directories(show.dir.path / "scripts");

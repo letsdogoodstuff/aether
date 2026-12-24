@@ -16,11 +16,11 @@ target_compile_definitions(reflections_tests PRIVATE
 target_link_libraries(reflections_tests PRIVATE aether_reflections aether_realtime_gi aether_reference aether_rt_scene aether_shader aether_rhi aether_platform aether_doctest aether_warnings)
 foreach(group energy image change leak light)
   add_test(NAME reflections.${group} COMMAND reflections_tests --source-file=*/${group}_test.cpp)
-  set_tests_properties(reflections.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
+  set_tests_properties(reflections.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")
 endforeach()
 add_test(NAME reflections.energy.shader_validation COMMAND reflections_tests --source-file=*/energy_test.cpp)
 set_tests_properties(reflections.energy.shader_validation PROPERTIES LABELS "gpu;shader-validation" RESOURCE_LOCK gpu
-  ENVIRONMENT "MTL_DEBUG_LAYER=1;MTL_SHADER_VALIDATION=1;MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1" FAIL_REGULAR_EXPRESSION "executing [a-z]+ function")
+  ENVIRONMENT "${gpu_validation}" FAIL_REGULAR_EXPRESSION "${gpu_errors}")
 
 # Runs reflections on the scenes of benchmarks/. The scene loader is the one of the GI lab.
 add_executable(refl_lab lab/lab.cpp ../realtime/lab/benchmark_scene.cpp)

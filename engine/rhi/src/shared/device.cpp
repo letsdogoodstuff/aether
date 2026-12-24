@@ -308,7 +308,9 @@ Result<DeviceShared::Timings> DeviceShared::timings_of(Submission submission) {
 Result<void> DeviceShared::accept(CommandState& commands) {
     Errors errors;
     for (const auto& [texture, uses] : commands.texture_uses)
-        if (const auto problem = uses.check(texture->uses))
+        if (texture->gone)
+            add_error(errors, {.code = ErrorCode::conflict, .message = std::format("texture '{}' is gone: its swapchain was configured or destroyed", texture->desc.label), .path = commands.label});
+        else if (const auto problem = uses.check(texture->uses))
             add_error(errors, {.code = ErrorCode::conflict, .message = std::format("texture '{}': {}", texture->desc.label, *problem),
                                .path = commands.label, .hint = "a barrier is missing before this command list"});
     for (const auto& accel : commands.built_before)

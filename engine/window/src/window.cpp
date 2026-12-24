@@ -9,7 +9,7 @@
 #include <cmath>
 #include <map>
 
-#include "cocoa.h"
+#include "system.h"
 
 namespace aether::window {
 namespace {
@@ -40,7 +40,7 @@ int points(std::uint32_t pixels, float density) { return std::max(1, static_cast
 
 struct Window::Impl {
     std::unique_ptr<SDL_Window, Close> window;
-    SDL_MetalView view = nullptr;
+    void* surface = nullptr;
     std::map<SDL_JoystickID, std::unique_ptr<SDL_Gamepad, Close>> pads;
     Uint32 wake_event = 0;
     std::atomic<bool> waking = false;
@@ -60,7 +60,7 @@ struct Window::Impl {
     ~Impl() {
         SDL_RemoveEventWatch(&watch, this);
         pads.clear();
-        if (view) SDL_Metal_DestroyView(view);
+        if (surface != nullptr) drop_surface(surface);
         window.reset();
         SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
     }
@@ -167,19 +167,19 @@ Result<std::unique_ptr<Window>> Window::create(const WindowDesc& desc) {
     SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, points(desc.pixels.height, density));
     SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_X_NUMBER, static_cast<Sint64>(SDL_WINDOWPOS_CENTERED_DISPLAY(display)));
     SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_Y_NUMBER, static_cast<Sint64>(SDL_WINDOWPOS_CENTERED_DISPLAY(display)));
-    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE);
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, static_cast<Sint64>(kSurfaceFlag | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE));
     impl->window.reset(SDL_CreateWindowWithProperties(p));
     SDL_DestroyProperties(p);
     if (!impl->window) return failed("cannot open a window");
-    impl->view = SDL_Metal_CreateView(impl->window.get());
-    if (!impl->view || !SDL_Metal_GetLayer(impl->view)) return failed("the window has no Metal layer");
+    impl->surface = make_surface(impl->window.get());
+    if (impl->surface == nullptr || layer_of(impl->surface) == nullptr) return failed("nothing can be drawn to the window");
     impl->wake_event = SDL_RegisterEvents(1);
     SDL_AddEventWatch(&Impl::watch, impl.get());
-    bring_to_front(SDL_GetPointerProperty(SDL_GetWindowProperties(impl->window.get()), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr), desc.focus);
+    bring_to_front(impl->window.get(), desc.focus);
     return std::unique_ptr<Window>(new Window(std::move(impl)));
 }
 
-void* Window::native_layer() const { return SDL_Metal_GetLayer(impl_->view); }
+void* Window::native_layer() const { return layer_of(impl_->surface); }
 
 Size Window::pixels() const {
     int w = 0, h = 0;

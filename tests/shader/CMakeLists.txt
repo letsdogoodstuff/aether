@@ -10,14 +10,16 @@ target_compile_definitions(shader_portable_tests PRIVATE AETHER_SOURCE_DIR="${PR
 target_link_libraries(shader_portable_tests PRIVATE slang::slang aether_doctest aether_warnings)
 add_test(NAME shader.portable COMMAND shader_portable_tests)
 
-# The C++ side of every parameter block against the compiled shaders. No GPU.
-add_executable(shader_blocks_tests ../support/main.cpp blocks_test.cpp)
-target_include_directories(shader_blocks_tests PRIVATE ../support)
-target_compile_definitions(shader_blocks_tests PRIVATE
-  AETHER_PACKAGES="$<JOIN:$<TARGET_PROPERTY:aether_render_shaders,AETHER_PACKAGES>,|>|$<JOIN:$<TARGET_PROPERTY:render_test_shaders,AETHER_PACKAGES>,|>")
-target_link_libraries(shader_blocks_tests PRIVATE aether_realtime_gi aether_reflections aether_render aether_rt_scene aether_shader_package aether_rhi aether_doctest aether_warnings)
-add_dependencies(shader_blocks_tests aether_render_shaders render_test_shaders)
-add_test(NAME shader.blocks COMMAND shader_blocks_tests)
+# The C++ side of every parameter block against the compiled shaders. No GPU. render_test_shaders is made later, in tests/render, which is for macOS only.
+if(APPLE)
+  add_executable(shader_blocks_tests ../support/main.cpp blocks_test.cpp)
+  target_include_directories(shader_blocks_tests PRIVATE ../support)
+  target_compile_definitions(shader_blocks_tests PRIVATE
+    AETHER_PACKAGES="$<JOIN:$<TARGET_PROPERTY:aether_render_shaders,AETHER_PACKAGES>,|>|$<JOIN:$<TARGET_PROPERTY:render_test_shaders,AETHER_PACKAGES>,|>")
+  target_link_libraries(shader_blocks_tests PRIVATE aether_realtime_gi aether_reflections aether_render aether_rt_scene aether_shader_package aether_rhi aether_doctest aether_warnings)
+  add_dependencies(shader_blocks_tests aether_render_shaders render_test_shaders)
+  add_test(NAME shader.blocks COMMAND shader_blocks_tests)
+endif()
 
 add_executable(shader_reload_tests ../support/main.cpp ../rhi/gpu.cpp reload_test.cpp)
 target_include_directories(shader_reload_tests PRIVATE ../support)
@@ -36,7 +38,9 @@ target_compile_definitions(shader_player_tests PRIVATE AETHER_TEST_PACKAGE="${CM
 target_link_libraries(shader_player_tests PRIVATE aether_shader_package aether_rhi aether_doctest aether_warnings)
 add_dependencies(shader_player_tests player_test_shaders)
 add_test(NAME shader.player COMMAND shader_player_tests)
-add_test(NAME shader.player_links_no_slang COMMAND otool -L $<TARGET_FILE:shader_player_tests>)
-set_tests_properties(shader.player_links_no_slang PROPERTIES PASS_REGULAR_EXPRESSION "Metal.framework" FAIL_REGULAR_EXPRESSION "slang\\.|slang-")
+if(APPLE)
+  add_test(NAME shader.player_links_no_slang COMMAND otool -L $<TARGET_FILE:shader_player_tests>)
+  set_tests_properties(shader.player_links_no_slang PROPERTIES PASS_REGULAR_EXPRESSION "Metal.framework" FAIL_REGULAR_EXPRESSION "slang\\.|slang-")
+endif()
 
-set_tests_properties(shader.reload shader.player PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
+set_tests_properties(shader.reload shader.player PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")

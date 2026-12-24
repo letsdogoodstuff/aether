@@ -4,7 +4,9 @@
 
 #include "aether/core/math.h"
 #include "gpu.h"
+#if defined(__APPLE__)
 #include "metalfx.h"
+#endif
 
 using namespace test;
 using aether::Mat4;
@@ -269,6 +271,7 @@ TEST_CASE("the temporal upscaler converges to the native image") {
     run([&](rhi::CommandList& c) { c.upscale(upscaler, inputs); });
 }
 
+#if defined(__APPLE__)
 TEST_CASE("a failure inside MetalFX is an error and breaks nothing else") {
     if (!device().has(rhi::Capability::temporal_upscaler)) return;
     const auto make = [](rhi::Format format, std::uint32_t size, const char* label) {
@@ -309,3 +312,4 @@ TEST_CASE("a failure inside MetalFX is an error and breaks nothing else") {
         c.upscale(fresh, inputs);
     });
 }
+#endif

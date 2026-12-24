@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
         else if (arg == "-e") request.entry_points.emplace_back(argv[++i]);
         else if (arg == "-I") request.include_dirs.emplace_back(argv[++i]);
         else if (arg == "--depfile") depfile = argv[++i];
-        else if (arg == "--msl") request.format = rhi::ShaderFormat::msl;
+        else if (arg == "--msl") request.format = shader::kLocalFormat;  // on Windows it is the only one
         else if (arg == "-D") {
             const std::string_view define = argv[++i];
             const std::size_t equals = define.find('=');
@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
         for (const auto& d : result.dependencies) {
             if (d.hash.empty()) continue;
             text += " \\\n  ";
-            for (const char c : d.path.string()) text += c == ' ' ? std::string("\\ ") : std::string(1, c);
+            for (const char c : d.path.generic_string()) text += c == ' ' ? std::string("\\ ") : std::string(1, c);
         }
         written = platform::write_file_atomic(depfile, text + "\n");
     }

@@ -70,7 +70,7 @@ struct Feedback {
     double progress = 0;     // when the last report came, or work was given to an idle GPU, by now()
     struct Span { double start = 0, end = 0; };  // seconds on the clock of the timestamps
     std::array<std::map<std::uint64_t, Span>, 2> spans;  // of submissions whose timings were not read out yet
-    std::array<std::map<std::uint64_t, double>, 2> ends;  // of the last few, for present timings, which come later
+    std::array<std::map<std::uint64_t, double>, 2> ends;  // of the last few, for present timings, which come later; when we heard of it if the report had no times
 };
 
 }  // namespace aether::rhi::detail

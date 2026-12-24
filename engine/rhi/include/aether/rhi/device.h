@@ -125,14 +125,15 @@ struct SwapchainDesc {
     // the two refreshes are those a picture stays, where that is more, and it is shown one refresh after them. 2: the image is
     // offered one frame of max_fps earlier (one refresh, two at half the rate), so the picture has that much longer and is
     // shown that much later. For pictures that are else done sometimes before that time and sometimes after it. 1 and 2 are
-    // the only values: any other is an error.
+    // the only values: any other is an error. On D3D12 it is how many pictures may wait for the display.
     std::uint32_t frame_latency = 1;
 };
 // What became of a presented image. Times are in seconds since the swapchain was created.
 struct PresentTiming {
     std::uint64_t frame = 0;  // what present() returned
     double acquired = 0;
-    std::optional<double> shown;  // empty if it was dropped, and always on displays that do not tell (virtual ones)
+    std::optional<double> shown;  // empty if it was dropped, and always on displays that do not tell (virtual ones). On D3D12 also if
+                                  // the next picture was shown before anyone asked
     // When the GPU was done with all that was submitted up to present(), on the same clock as `acquired` and `shown`; empty if
     // that is not known.
     std::optional<double> finished;
@@ -180,6 +181,7 @@ public:
     void bind_block(std::uint32_t slot, const T& data) {
         bind_block(slot, std::as_bytes(std::span(&data, 1)));
     }
+    // For a buffer, or for a block of numbers alone whose bytes HLSL would lay out as C++ does; D3D12 refuses other blocks.
     void bind_buffer(std::uint32_t slot, BufferHandle buffer, std::uint64_t offset = 0);
     void bind_acceleration_structure(std::uint32_t slot, AccelHandle tlas);
 
@@ -292,7 +294,8 @@ public:
     // Passes of a finished submission, in begin order. Kept for the last 64 submissions of each queue.
     Result<std::vector<PassTiming>> timings(Submission submission);
     // Milliseconds on the GPU for all of a finished submission, beyond the end of those before it on the same queue. Comes
-    // from Metal's report on the list and not from the timers, so it can judge them. Kept as long.
+    // from Metal's report on the list, or on D3D12 from the times at its two ends, and not from the passes, so it can judge
+    // them. Kept as long.
     Result<double> gpu_time(Submission submission);
 
     // For a host that uses the same GPU beside us, such as a game engine whose plug-in we are. Objects of Metal or D3D12, not

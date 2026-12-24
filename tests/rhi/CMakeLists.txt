@@ -1,7 +1,12 @@
-# GPU tests, split by source file so each holds the shared lock briefly. Every group runs with Metal API validation;
+# GPU tests, split by source file so each holds the shared lock briefly. Every group runs with the API validation;
 # the label "shader-validation" selects a second pass that adds GPU-side checks.
-add_executable(rhi_tests ../support/main.cpp gpu.cpp layer.mm metalfx.mm
-  conformance_test.cpp resources_test.cpp sync_test.cpp raytracing_test.cpp images_test.cpp bc_test.cpp window_test.cpp chain_test.cpp misuse_test.cpp lost_test.cpp)
+set(groups conformance resources sync raytracing images bc chain misuse lost window)
+set(system layer_win32.cpp)
+if(APPLE)
+  set(system layer.mm metalfx.mm)
+endif()
+list(TRANSFORM groups APPEND _test.cpp OUTPUT_VARIABLE sources)
+add_executable(rhi_tests ../support/main.cpp gpu.cpp ${system} ${sources})
 target_include_directories(rhi_tests PRIVATE ../support)
 target_compile_options(rhi_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 target_compile_definitions(rhi_tests PRIVATE
@@ -9,23 +14,26 @@ target_compile_definitions(rhi_tests PRIVATE
   AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 # aether_bc7enc (pinned by engine/assets) has the CPU decoders.
-target_link_libraries(rhi_tests PRIVATE aether_shader aether_rhi_testing aether_rhi aether_platform aether_bc7enc aether_doctest aether_warnings
-  "-framework AppKit" "-framework Metal" "-framework MetalFX" "-framework QuartzCore")
+target_link_libraries(rhi_tests PRIVATE aether_shader aether_rhi_testing aether_rhi aether_platform aether_bc7enc aether_doctest aether_warnings)
+if(APPLE)
+  target_link_libraries(rhi_tests PRIVATE "-framework AppKit" "-framework Metal" "-framework MetalFX" "-framework QuartzCore")
+endif()
 
 # Shader validation only logs what it finds and fills in zeros, so the log decides.
-set(shader_validation "MTL_DEBUG_LAYER=1;MTL_SHADER_VALIDATION=1;MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1")
-set(shader_errors "executing [a-z]+ function")
-foreach(group conformance resources sync raytracing images bc window chain misuse lost)
+foreach(group IN LISTS groups)
   add_test(NAME rhi.${group} COMMAND rhi_tests --source-file=*${group}_test.cpp)
-  set_tests_properties(rhi.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "MTL_DEBUG_LAYER=1")
+  set_tests_properties(rhi.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")
+  if(NOT APPLE)  # the layer goes on after an error
+    set_tests_properties(rhi.${group} PROPERTIES FAIL_REGULAR_EXPRESSION "${gpu_errors}")
+  endif()
   add_test(NAME rhi.${group}.shader_validation COMMAND rhi_tests --source-file=*${group}_test.cpp)
   set_tests_properties(rhi.${group}.shader_validation PROPERTIES LABELS "gpu;shader-validation" RESOURCE_LOCK gpu
-    ENVIRONMENT "${shader_validation}" FAIL_REGULAR_EXPRESSION "${shader_errors}")
+    ENVIRONMENT "${gpu_validation}" FAIL_REGULAR_EXPRESSION "${gpu_errors}")
 endforeach()
 # The pass above is only worth something if it can fail: this one writes outside a buffer.
 add_test(NAME rhi.shader_validation_catches_errors COMMAND rhi_tests --no-skip "--test-case=deliberate out-of-bounds write")
 set_tests_properties(rhi.shader_validation_catches_errors PROPERTIES LABELS "gpu;shader-validation" RESOURCE_LOCK gpu
-  ENVIRONMENT "${shader_validation}" PASS_REGULAR_EXPRESSION "${shader_errors}")
+  ENVIRONMENT "${gpu_validation}" PASS_REGULAR_EXPRESSION "${gpu_errors}")
 
 # The chain that races without barriers does not with one after every command.
 add_test(NAME rhi.full_barriers COMMAND rhi_tests "--test-case=control: the same chain without barriers races")

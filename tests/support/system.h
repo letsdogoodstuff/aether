@@ -42,6 +42,7 @@ private:
 void set_time_zone(const char* name);  // of this process; null for the user's own
 double megabytes_used();               // what the system charges this process for
 double most_megabytes_used();          // since it started
+double cpu_seconds();                  // that all its threads have used
 
 // Pipes and processes. Files are file descriptors.
 struct Pipe {

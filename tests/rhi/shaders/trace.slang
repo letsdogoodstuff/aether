@@ -1,6 +1,12 @@
 // The trace helpers against Slang's RayQuery on the same rays.
 import aether.trace;
+#ifdef AETHER_NO_POINTERS  // which intersection functions need
+typealias IntersectionTable = uint2;
+typealias Arguments = StructuredBuffer<uint>;
+#else
 import aether.trace_alpha;
+typealias Arguments = uint*;
+#endif
 
 struct Params
 {
@@ -8,7 +14,7 @@ struct Params
     StructuredBuffer<Ray> rays;
     RWStructuredBuffer<uint4> result;  // two per ray
     IntersectionTable table;
-    uint* alpha;                       // what the pipeline's intersection arguments hold
+    Arguments alpha;                   // what the pipeline's intersection arguments hold
     uint count;
     uint mask;
 }
@@ -31,7 +37,10 @@ uint nested(uint cell, uint* args)
 #endif
 
 // Accepts a checkerboard of 16x16 cells per triangle, by barycentrics, and more on some primitives than on others.
-export __extern_cpp bool aether_alpha_accept(uint instance, uint geometry, uint primitive, float2 barycentrics, uint* args)
+#ifndef AETHER_NO_POINTERS
+export __extern_cpp
+#endif
+bool aether_alpha_accept(uint instance, uint geometry, uint primitive, float2 barycentrics, Arguments args)
 {
     uint2 cell = uint2(barycentrics * 16);
 #if NESTED
@@ -71,11 +80,15 @@ void closest_query(uint3 id : SV_DispatchThreadID) { uint i = index_of(id); if (
 void any(uint3 id : SV_DispatchThreadID) { uint i = index_of(id); if (i < params.count) store_any(i, trace_any(params.scene, params.rays[i], params.mask)); }
 [shader("compute")][numthreads(8, 8, 1)]
 void any_query(uint3 id : SV_DispatchThreadID) { uint i = index_of(id); if (i < params.count) store_any(i, query(params.rays[i], false, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH).valid()); }
+#ifndef AETHER_NO_POINTERS
 [shader("compute")][numthreads(8, 8, 1)]
 void closest_alpha(uint3 id : SV_DispatchThreadID) { uint i = index_of(id); if (i < params.count) store(i, trace_closest_alpha(params.scene, params.table, params.rays[i], params.mask)); }
+#endif
 [shader("compute")][numthreads(8, 8, 1)]
 void closest_alpha_query(uint3 id : SV_DispatchThreadID) { uint i = index_of(id); if (i < params.count) store(i, query(params.rays[i], true, 0)); }
+#ifndef AETHER_NO_POINTERS
 [shader("compute")][numthreads(8, 8, 1)]
 void any_alpha(uint3 id : SV_DispatchThreadID) { uint i = index_of(id); if (i < params.count) store_any(i, trace_any_alpha(params.scene, params.table, params.rays[i], params.mask)); }
+#endif
 [shader("compute")][numthreads(8, 8, 1)]
 void any_alpha_query(uint3 id : SV_DispatchThreadID) { uint i = index_of(id); if (i < params.count) store_any(i, query(params.rays[i], true, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH).valid()); }

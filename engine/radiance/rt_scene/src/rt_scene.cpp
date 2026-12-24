@@ -1148,7 +1148,7 @@ Result<RtFrame> RtScene::update(rhi::CommandList& c, const RtSceneInput& in) {
     s.distant_changed = false;
     s.sky_strength = s.sun_strength = s.sun_turned = 0;
 
-    c.barrier(Use::compute_read | Use::accel_read | Use::accel_input, Use::copy_write | Use::accel_write);
+    c.barrier(Use::compute_read | Use::fragment_read | Use::accel_read | Use::accel_input, Use::copy_write | Use::accel_write);  // glass traces in fragments
     const rhi::BufferHandle tables_before[]{s.instance_table.buffer, s.geometry_table.buffer, s.material_table.buffer, s.color_table.buffer};
     const bool colored_before = s.colored;
     // A failure in the middle (out of memory) makes the next update start from scratch.

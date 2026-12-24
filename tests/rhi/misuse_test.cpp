@@ -44,6 +44,8 @@ TEST_CASE("offsets that wrap around are outside") {
     const Buffer v = random_triangles(16, 0.1f);
     CHECK_FALSE(device().create_blas({.triangles = {{.vertices = v, .vertex_offset = top - 15, .vertex_count = 48, .triangle_count = 16}}}).has_value());
     CHECK_FALSE(device().create_blas({.triangles = {{.vertices = v, .vertex_offset = top - 3, .vertex_count = 48, .triangle_count = 16}}}).has_value());
+    CHECK(says(errors(device().create_blas({.boxes = {{.boxes = v, .offset = 4, .count = 1}}})), "a multiple of 8"));
+    CHECK(says(errors(device().create_blas({.boxes = {{.boxes = v, .stride = 28, .count = 1}}})), "a multiple of 8"));
     CHECK(says(rejected([&](rhi::CommandList& c) { c.fill_buffer(v, top - 3, 8, 0); }), "cannot write upload"));
     CHECK(says(rejected([&](rhi::CommandList& c) { c.copy_buffer(v, top - 3, gpu_buffer(64), 0, 8); }), "is outside buffer"));
 }

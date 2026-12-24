@@ -98,7 +98,8 @@ Result<std::vector<std::shared_ptr<Buffer>>> check(DeviceState& device, const Bl
     for (std::size_t i = 0; i < desc.boxes.size(); ++i) {
         const BoxGeometry& b = desc.boxes[i];
         const std::string path = index_path("boxes", i);
-        if (b.count == 0 || b.stride < 24 || b.stride % 4 != 0) return bad(path, "no boxes, or a stride below 24 bytes");
+        if (b.count == 0 || b.stride < 24 || b.stride % 8 != 0 || b.offset % 8 != 0)
+            return bad(path, std::format("{} boxes at offset {} with stride {}: needs one or more, a stride from 24, and both a multiple of 8", b.count, b.offset, b.stride));
         auto boxes = input(device, b.boxes, b.offset, std::uint64_t{b.stride} * (b.count - 1) + 24, path + ".boxes");
         if (!boxes) return std::unexpected(std::move(boxes.error()));
         inputs.push_back(std::move(*boxes));

@@ -1,6 +1,10 @@
-# Video files; macOS only so far, like the renderer's backend. Development only.
-add_library(aether_video STATIC src/video_writer_macos.mm)
+# Video files. Development only.
+if(APPLE)
+  add_library(aether_video STATIC src/video_writer_macos.mm)
+  target_compile_options(aether_video PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+  target_link_libraries(aether_video PRIVATE "-framework Foundation" "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
+else()
+  add_library(aether_video STATIC src/video_writer_none.cpp)
+endif()
 target_include_directories(aether_video PUBLIC include)
-target_compile_options(aether_video PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
-target_link_libraries(aether_video PUBLIC aether_core
-  PRIVATE aether_warnings "-framework Foundation" "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
+target_link_libraries(aether_video PUBLIC aether_core PRIVATE aether_warnings)

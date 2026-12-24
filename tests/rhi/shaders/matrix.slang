@@ -1,5 +1,10 @@
 // One matrix, reached in every way a shader can: all must transform alike.
-struct Params { float4x4 direct; StructuredBuffer<float4x4> buffer; float4x4* pointer; RWStructuredBuffer<float4> result; float4 v; }
+#ifdef AETHER_NO_POINTERS
+typealias Matrices = StructuredBuffer<float4x4>;
+#else
+typealias Matrices = float4x4*;
+#endif
+struct Params { float4x4 direct; StructuredBuffer<float4x4> buffer; Matrices pointer; RWStructuredBuffer<float4> result; float4 v; }
 ParameterBlock<Params> params;
 
 [shader("compute")][numthreads(1, 1, 1)]

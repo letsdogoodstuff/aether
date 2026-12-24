@@ -91,6 +91,7 @@ struct TextureState {
     std::unique_ptr<Allocation> allocation;  // null when placed in a heap or owned by a swapchain
     std::shared_ptr<Heap> heap;
     std::vector<Use> uses;  // per mip, after everything submitted so far; guarded by DeviceState::submit_mutex
+    bool gone = false;      // a back buffer that its swapchain had to give up; guarded by the same
 };
 struct PipelineState {
     std::string label;
@@ -117,6 +118,13 @@ struct AccelState {
     std::uint32_t instance_count = 0;
 
     const std::string& label() const { return top_level ? tlas.label : blas.label; }
+};
+
+struct SwapchainState {
+    SwapchainDesc desc;
+    TextureHandle image;  // acquired, and not presented yet
+    std::uint64_t frames = 0;
+    double created = 0, acquired = 0;  // by now(); the second is of `image`
 };
 
 // A bump allocator over buffers that are reused once the GPU is done with the command list.
@@ -240,6 +248,7 @@ public:
     HandleTable<AccelHandle, Accel> accels;
     HandleTable<UpscalerHandle, Upscaler> upscalers;
     HandleTable<SwapchainHandle, Swapchain> swapchains;
+    std::set<const void*> layers;  // that have a swapchain; under submit_mutex
 
 private:
     DeviceState& self();

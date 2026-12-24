@@ -83,7 +83,7 @@ public:
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
 
-    void* native_layer() const;  // a CAMetalLayer*, as rhi::SwapchainDesc wants it; its owner sets everything on it
+    void* native_layer() const;  // a CAMetalLayer*, or an HWND on Windows, as rhi::SwapchainDesc wants it; its owner sets everything on it
     Size pixels() const;
     Display display() const;
     bool visible() const;

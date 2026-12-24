@@ -8,7 +8,8 @@
 
 namespace test {
 
-// A CAMetalLayer that is on no screen, as SwapchainDesc::native_layer wants it. Hidden from C++ because it is Objective-C.
+// What SwapchainDesc::native_layer wants, on no screen: a CAMetalLayer, or on Windows a window that is not shown. Hidden here because of
+// Objective-C and windows.h.
 std::shared_ptr<void> make_layer();
 
 struct Screen {
@@ -18,7 +19,7 @@ struct Screen {
 };
 std::vector<Screen> screens();
 
-// A window with a CAMetalLayer, for the thread that runs main(). It does not take the focus.
+// A window with a CAMetalLayer or of Windows, for the thread that runs main(). It does not take the focus.
 class Window {
 public:
     explicit Window(std::size_t screen, int width = 480, int height = 270);  // in points
@@ -27,7 +28,7 @@ public:
     std::uint32_t width() const;  // in pixels
     std::uint32_t height() const;
     void events();  // handles what is waiting
-    std::string layer_colors() const;  // its colour space, and "EDR" if it may exceed SDR white
+    std::string layer_colors() const;  // its colour space, and "EDR" if it may exceed SDR white; empty on Windows
     bool visible() const;
     std::size_t screen() const;
 

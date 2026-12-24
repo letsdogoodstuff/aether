@@ -7,13 +7,14 @@ Numbers are measured on the Mac mini M4 (macOS 26.6.1, Xcode 27.0) unless marked
 
 | Target | Contents | Links Slang |
 |---|---|---|
-| `aether_rhi` | `Device`, `CommandList`, handles, `ShaderProgram`. Apple types only in `src/metal/` | no |
+| `aether_rhi` | `Device`, `CommandList`, handles, `ShaderProgram`. Checks, messages, lifetime and timings in `src/shared/`; Apple's types only in `src/metal/`, Windows' only in `src/d3d12/` | no |
 | `aether_shader_package` | reads and writes compiled programs. All the Player needs | no |
 | `aether_shader` | `Compiler` (cache, diagnostics, reflection), `PipelineSet` (reload) | yes |
 | `aether_shaderc`, `aether_add_shaders()` | build-time packages with prebuilt metallibs | yes |
 
-One backend, so no virtual interface: `Device` and `CommandList` hide their state behind a pointer, and another backend
-would be another source list behind the same headers.
+Two backends, and a program has one of them, so no virtual interface: `Device` and `CommandList` hide their state behind a pointer.
+`src/shared/` is compiled with the backend's `internal.h`. It checks every call and keeps the objects; the backend only encodes. So an
+error has the same text on both systems, and what D3D12 forbids fails on the Mac already.
 
 - **Handles** are an index and a generation. `Owned<H>` owns one. A stale handle is a `not_found` error.
 - **Recording** never fails at the call. `submit` returns all errors with their pass path and then executes nothing.
@@ -68,9 +69,13 @@ would be another source list behind the same headers.
   `Use::depth_read`.
 - Upload memory is never written by the GPU. Readback memory is only written, by copies: a shader writes to a buffer in GPU
   memory, and a copy follows.
-- A barrier also passes on what its first stage was made to wait for, as in D3D12, even if nothing ran in that stage. Metal
-  does not do that by itself, so each list tracks it. At the start of a list the earlier ones are unknown, and the first barrier
-  from a stage waits for all of them. This cost nothing measurable in fast mode and about 0.1 of 12.7 ms in radiance mode.
+- A barrier also passes on what its first stage was made to wait for, even if nothing ran in that stage. Metal does not do that
+  by itself, and D3D12 defines it only for a barrier whose first stages contain all second ones of the barrier before it [8], so
+  each list tracks it. On Metal the earlier lists are unknown at the start of one, and the first barrier from a stage waits for
+  all of them; on D3D12 a list begins when those before it on its queue are over [8]. Metal's part cost nothing measurable in
+  fast mode and about 0.1 of 12.7 ms in radiance mode.
+- A barrier of a texture orders the use of that texture alone. On Metal it orders all else between the two stages too, on D3D12
+  it does not: a buffer needs one of its own.
 - Nothing checks the barriers of buffers. To look for a missing one, run the same thing with `AETHER_FULL_BARRIERS=1` in the
   environment: each command then waits for all before it, in earlier lists too. If a picture or a number then differs from that of a
   normal run by more than two normal runs do, look for a missing barrier. Equal ones prove nothing: a race may go well. Draws of one
@@ -216,8 +221,8 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
 ## Other backends: what is checked without them
 
 `shader.portable` (no GPU, about 3 s) compiles every entry point under `shaders/` and `tests/` with Slang for Vulkan, as SPIR-V that
-Khronos' validator accepts, and for D3D12, as HLSL text. **Compiling is not running: Vulkan and D3D12 stay unvalidated.** No
-DXC has seen the HLSL, and Slang's success says less there: for a pointer it writes `Ptr<uint, ...>`, which is no HLSL. The test
+Khronos' validator accepts, and for D3D12, as HLSL text. **Compiling is not running: Vulkan and D3D12 stay unvalidated.** This
+test has no DXC, and Slang's success says less there: for a pointer it writes `Ptr<uint, ...>`, which is no HLSL. The test
 also fails if
 
 - a structure in a buffer lies differently than on Metal and in C++. For SPIR-V that takes Slang's option for scalar layout and the
@@ -231,7 +236,8 @@ error at an exported function with a pointer, called or not.
 
 ## Mapping to D3D12 (unvalidated)
 
-From Microsoft's documentation, read 2026-12-22 and 2026-12-24. No backend has run yet. What has: on 2026-12-24 Slang 2026.24.2 and DXC
+From Microsoft's documentation, read 2026-12-22 and 2026-12-24. The backend in `src/d3d12/` is written and compiles on
+the Mac against the headers of the Agility SDK and MinGW, but **it was never linked and never ran**. What has run: on 2026-12-24 Slang 2026.24.2 and DXC
 1.10.2611 compiled every shader of the engine to DXIL for shader model 6.8 on Windows, and `dxv` accepted each (measured). Of the
 tests' shaders, 13 entry points failed: 12 in files that use pointers or intersection functions, and one named like an HLSL keyword,
 renamed since. The last list is enforced on Metal already.
@@ -251,13 +257,28 @@ renamed since. The last list is enforced on Metal already.
   `first_vertex`.
 - **Indirect.** All indirect commands go through `ExecuteIndirect` with a command signature, also without a count buffer [5].
   Our argument structs have the layout of `D3D12_DRAW_INDEXED_ARGUMENTS` and its relatives [6].
+- **Binding.** One root signature for each program, made from its reflection. A block becomes a constant buffer by address, a table
+  of views and a table of samplers; a buffer or an acceleration structure goes by its address alone. `bind_buffer` on a block works
+  only if the block is numbers that HLSL lays out as C++ does, and is an error otherwise.
+- **Descriptors.** A `Descriptor` is a place in the one heap that shaders see: 131,072 for views that are kept, and 128 chunks of 1024
+  for the tables of blocks, which go back when their list has finished. An empty `Descriptor` leads to a view of nothing.
 - **Barriers.** Enhanced barriers are optional for drivers (`EnhancedBarriersSupported`) [7]. `barrier(before, after)` maps to
   a global barrier, which covers buffers but changes no texture layout; textures need texture barriers. Compute queues lack the
-  render target, depth-stencil and resolve layouts [8].
+  render target, depth-stencil and resolve layouts [8]. A texture that comes from `Use::none` is discarded in its barrier. `activate`
+  makes two barriers in turn, as one that discards must not run beside one that still writes the same memory out [8].
+- **Memory.** Each object has memory of its own (committed resources), so that it can be evicted alone. D3D12 Memory Allocator is not
+  used: heaps and placed textures are ours to order already.
+- **A lost device.** A thread waits for the fences. When D3D12 reports the device removed, the reason has what its own records say of
+  the command that ran and the address that failed; these records are on only with `AETHER_D3D12_DEBUG`.
+- **Looking for errors.** `AETHER_D3D12_DEBUG=1` turns the debug layer on, `=2` GPU validation too. Both write to the standard error
+  output, as `D3D12 ERROR:` and `D3D12 warning:`, and a test that sees the first one fails.
 - **Ray tracing.** An inline ray runs no other shader. `trace_tested` in `aether.trace_alpha` is therefore a `RayQuery` loop that
   commits non-opaque candidates itself [9], and `rt_closest` and `rt_any` use it on every target but Metal. Never run.
-- **Swapchain.** A flip-model swapchain with a frame latency waitable object [15] takes the place of the display link,
-  `ResizeBuffers` that of `configure_swapchain`, `SetColorSpace1` that of `hdr`, and `GetFrameStatistics` that of `present_timings`.
+- **Swapchain.** A flip-model swapchain with a frame latency waitable object [15] takes the place of the display link: `acquire` waits
+  until DXGI takes another picture. `frame_latency` is how many it takes ahead. `max_fps` keeps each picture for whole refreshes. A new
+  size or format waits for the GPU, because DXGI wants all its images back. `present_timings` asks DXGI for the picture that was shown
+  last, so one that was followed before anyone asked has no time, though it was shown. Differences: no `hdr` yet (an error), and with
+  `rgba16_float` on a display in HDR mode 1 is 80 nits and not the user's SDR white [21].
 - **Upscaling.** MetalFX would be another upscaler behind the same capability.
 - **Which PCs have it.** The backend asks for feature level 12_2, shader model 6.8 and enhanced barriers, and names what is missing.
   - The Agility SDK, which brings its own D3D12 beside the game, needs Windows 10 1909 (revision .1350 or later), or 2004 and 20H2
@@ -270,8 +291,9 @@ renamed since. The last list is enforced on Metal already.
     leave them out [7]. Doing without them means resource states, a second way of tracking. Not written.
 - **Limits already enforced:** copies with rows aligned to 256 bytes at offsets aligned to 512, 65535 groups per dimension [10],
   2^22 mesh groups in total [11], 24-bit instance ids and 3x4 row-major transforms [12], vertices of up to 2048 bytes [10],
-  no vertex, fragment or attachment uses on the compute queue [8], no reads of a texture in a layout for writes [8], and nothing
-  but copies into readback memory and nothing at all into upload memory [16].
+  no vertex, fragment or attachment uses on the compute queue [8], no reads of a texture in a layout for writes [8], nothing
+  but copies into readback memory and nothing at all into upload memory [16], and boxes at offsets and strides that are multiples of
+  8 [9].
 
 [1]: https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html
 [2]: https://docs.shader-slang.org/en/latest/external/slang/docs/user-guide/03-convenience-features.html
@@ -293,5 +315,6 @@ renamed since. The last list is enforced on Metal already.
 [18]: https://wccftech.com/october-2026-steam-hardware-survey-1
 [19]: https://devblogs.microsoft.com/directx/agility-sdk-1-613-0/
 [20]: https://devblogs.microsoft.com/directx/agility-sdk-1-608-0/
+[21]: https://learn.microsoft.com/en-us/windows/win32/direct3darticles/high-dynamic-range
 [M1]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink
 [M2]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink/preferredframelatency

@@ -43,7 +43,17 @@ set_property(TARGET aether_render_shaders PROPERTY AETHER_PACKAGES ${outputs})  
 add_dependencies(aether_render aether_render_shaders)
 
 # Files and statistics of captures; not for the Player.
-find_package(ZLIB REQUIRED)  # part of macOS
+if(APPLE)
+  find_package(ZLIB REQUIRED)  # part of the system
+else()  # zlib 1.4, Zlib licence, without its reading and writing of files
+  aether_fetch(zlib madler/zlib 99623ef7097352da7993ba614161fd6a311e046e f0d590dd90243a12f551ee13359bf6c634249c55b316fa2b7dbecabe7ae9a904)
+  set(sources adler32 compress crc32 deflate infback inffast inflate inftrees trees uncompr zutil)
+  list(TRANSFORM sources REPLACE "(.+)" "${zlib_SOURCE_DIR}/\\1.c")
+  add_library(aether_zlib STATIC ${sources})
+  target_include_directories(aether_zlib SYSTEM PUBLIC ${zlib_SOURCE_DIR})
+  target_compile_options(aether_zlib PRIVATE -w)
+  add_library(ZLIB::ZLIB ALIAS aether_zlib)
+endif()
 add_library(aether_capture STATIC src/image.cpp src/service.cpp)
 target_include_directories(aether_capture PRIVATE src)
 target_link_libraries(aether_capture PUBLIC aether_render PRIVATE ZLIB::ZLIB aether_warnings)

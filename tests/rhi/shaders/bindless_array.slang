@@ -8,6 +8,6 @@ RWStructuredBuffer<float4> output;
 [numthreads(64, 1, 1)]
 void computeMain(uint3 tid : SV_DispatchThreadID)
 {
-    uint i = indices[tid.x];
+    uint i = NonUniformResourceIndex(indices[tid.x]);
     output[tid.x] = heap.textures[i].Load(int3(0)) + heap.buffers[i][0];
 }

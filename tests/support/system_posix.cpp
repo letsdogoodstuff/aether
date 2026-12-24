@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -64,6 +65,13 @@ static task_vm_info_data_t charged() {
 double megabytes_used() { return static_cast<double>(charged().phys_footprint) / 1e6; }
 double most_megabytes_used() { return static_cast<double>(charged().ledger_phys_footprint_peak) / 1e6; }
 #endif
+
+double cpu_seconds() {
+    rusage u{};
+    ::getrusage(RUSAGE_SELF, &u);
+    const auto s = [](timeval t) { return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_usec) * 1e-6; };
+    return s(u.ru_utime) + s(u.ru_stime);
+}
 
 Pipe make_pipe() {
     int ends[2];

@@ -176,7 +176,7 @@ TEST_CASE("windows run at the rate of their display, and survive resizing, hidin
         if (!window) continue;
         const rhi::SwapchainDesc sdr{.format = rhi::Format::bgra8_unorm};
         Shown shown(*window, sdr);
-        CHECK(window->layer_colors() == "kCGColorSpaceSRGB");
+        if (!kD3D12) CHECK(window->layer_colors() == "kCGColorSpaceSRGB");
         REQUIRE(shown.resumes());
         const double rate = shown.rate(0.7);
         CHECK(rate < hz * 1.1);
@@ -225,8 +225,12 @@ TEST_CASE("windows run at the rate of their display, and survive resizing, hidin
             {{.format = rhi::Format::rgba16_float}, "kCGColorSpaceExtendedLinearSRGB"},
             {{.format = rhi::Format::bgra8_srgb}, "kCGColorSpaceSRGB"}};
         for (const auto& [look, colors] : looks) {
+            if (kD3D12 && look.hdr) {
+                CHECK(errors(device().configure_swapchain(shown.swapchain, shown.fill(look))).front().code == ErrorCode::capability_missing);
+                continue;
+            }
             shown.configure(look);
-            CHECK(window->layer_colors() == colors);
+            if (!kD3D12) CHECK(window->layer_colors() == colors);
             CHECK(shown.resumes());
             for (int n = 0; n < 5; ++n) shown.frame();
         }

@@ -43,7 +43,7 @@ std::string_view view(const ComPtr<slang::IBlob>& blob) {
 // Serves files to Slang and records what it read, and where it looked in vain: adding a file there changes the result.
 class RecordingFileSystem final : public ISlangFileSystem {
 public:
-    SlangResult SLANG_MCALL queryInterface(const SlangUUID& id, void** out) override {
+    SLANG_NO_THROW SlangResult SLANG_MCALL queryInterface(const SlangUUID& id, void** out) override {
         if (id != ISlangUnknown::getTypeGuid() && id != ISlangCastable::getTypeGuid() && id != ISlangFileSystem::getTypeGuid()) {
             *out = nullptr;
             return SLANG_E_NO_INTERFACE;
@@ -52,14 +52,14 @@ public:
         return SLANG_OK;
     }
     // Lives on the stack, longer than any session that uses it.
-    std::uint32_t SLANG_MCALL addRef() override { return 1; }
-    std::uint32_t SLANG_MCALL release() override { return 1; }
-    void* SLANG_MCALL castAs(const SlangUUID& id) override {
+    SLANG_NO_THROW std::uint32_t SLANG_MCALL addRef() override { return 1; }
+    SLANG_NO_THROW std::uint32_t SLANG_MCALL release() override { return 1; }
+    SLANG_NO_THROW void* SLANG_MCALL castAs(const SlangUUID& id) override {
         void* out = nullptr;
         queryInterface(id, &out);
         return out;
     }
-    SlangResult SLANG_MCALL loadFile(const char* path, ISlangBlob** out) override {
+    SLANG_NO_THROW SlangResult SLANG_MCALL loadFile(const char* path, ISlangBlob** out) override {
         const auto text = load(path);
         if (!text) return SLANG_E_NOT_FOUND;
         *out = slang_createBlob(text->data(), text->size());

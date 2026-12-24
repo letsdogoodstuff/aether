@@ -82,17 +82,16 @@ struct PresentLog {
     std::mutex mutex;
     std::map<std::uint64_t, PresentTiming> done;
 };
-struct Swapchain {
+struct Swapchain : SwapchainState {
+    Swapchain();
     ~Swapchain();
     CAMetalLayer* layer;
-    SwapchainDesc desc;
     std::unique_ptr<Pacer> pacer;  // with vsync
     id<CAMetalDrawable> drawable;
-    TextureHandle image;
-    std::uint64_t frames = 0;
-    double created = 0, acquired = 0;
     std::shared_ptr<PresentLog> log = std::make_shared<PresentLog>();
 };
+inline constexpr std::string_view kLayer = "a CAMetalLayer";
+bool is_layer(void* native);
 
 // The whole system has 32 timestamp heaps of at most 4096 entries (measured on macOS 26.6.1), so a device uses one and
 // lists take chunks of it.
@@ -136,6 +135,13 @@ public:
     Result<std::shared_ptr<Accel>> make_blas(const BlasDesc& desc, std::span<const std::shared_ptr<Buffer>> inputs);
     Result<std::shared_ptr<Accel>> make_tlas(const TlasDesc& desc);
 
+    Result<void> open(Swapchain& swapchain);  // with the desc it has
+    Result<void> configure(Swapchain& swapchain, const SwapchainDesc& desc, bool only_pace);  // which is max_fps and frame_latency
+    Result<std::shared_ptr<Texture>> next_image(Swapchain& swapchain);  // null if there is none for now
+    Result<void> show(Swapchain& swapchain);
+    std::vector<PresentTiming> take_timings(Swapchain& swapchain);
+    void close(Swapchain& swapchain);  // the layer is free then
+
     id<MTLDevice> metal;
     id<MTL4Compiler> compiler;
     double ms_per_tick = 0;
@@ -149,7 +155,6 @@ public:
     std::array<Queue, 2> queues;
     id<MTL4CounterHeap> counters;  // null without timers
     std::vector<std::uint32_t> free_chunks;
-    std::set<const void*> layers;  // that have a swapchain; under submit_mutex
 };
 
 class CommandState : public CommandShared {

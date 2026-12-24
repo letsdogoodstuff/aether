@@ -320,7 +320,10 @@ commit or release file, checked by SHA-256). Licenses as audited above.
 | yyjson | 0.13.0 | `6447536015f3` | MIT | JSON parse and write inside `core` |
 | doctest | 2.5.3 | `2d0a9359a60c` | MIT | tests only |
 | Recast Navigation (Recast, Detour, three files of DetourCrowd) | 1.6.0 | `6dc1667f5803` | Zlib | walkable mesh, paths and steering inside `navigation` |
-| Slang | 2026.24.2 | release archive | Apache-2.0 WITH LLVM-exception | shader compiler; development and build only, never in the Player |
+| Slang | 2026.24.2 | release archive | Apache-2.0 WITH LLVM-exception | shader compiler; development and build only, never in the Player. On Windows `slang-compiler.dll` lies beside the programs |
+| DirectX Shader Compiler (`dxcompiler.dll`, `dxil.dll`) | 1.10.2611 | release archive `dxc_2026_11_26.zip`, SHA-256 `c3a3a2ae487b` | University of Illinois/NCSA (`LICENSE-LLVM.txt`) for the compiler, Microsoft's terms (`LICENSE-MS.txt`) for `dxil.dll` | Windows only: makes and signs DXIL of the HLSL that Slang writes; development and build only, never in the Player |
+| DirectX 12 Agility SDK (`Microsoft.Direct3D.D3D12`) | 1.621.0 | NuGet package, SHA-256 `560fb6b19048` | Microsoft's terms (`LICENSE.txt`), headers MIT (`LICENSE-CODE.txt`) | Windows only: headers, and the D3D12 runtime `D3D12/D3D12Core.dll`, which the Player has to bring along; `d3d12SDKLayers.dll` for development only |
+| zlib | 1.4 | `99623ef70973` | Zlib | Windows only, as macOS has it: PNG and EXR files of captures, inside `render`'s `aether_capture`; not in the Player |
 | fastgltf | 1.0.3 | `9a4233aec7d4` | MIT | glTF JSON parsing inside `assets` |
 | simdjson | 5.3.0 | release files | Apache-2.0 OR MIT | required by fastgltf |
 | simdutf | 9.3.3 | release files | Apache-2.0 OR MIT | required by fastgltf (base64 only) |

@@ -75,7 +75,7 @@ void Feedback::report(std::size_t queue, std::uint64_t value, double start, doub
     notes[queue].erase(value);
     if (value <= reported[queue]) return;
     spans[queue][value] = {start, end};
-    ends[queue][value] = end;
+    ends[queue][value] = end > 0 ? end : now();
     while (ends[queue].size() > 64) ends[queue].erase(ends[queue].begin());
     early[queue].insert(value);
     while (early[queue].erase(reported[queue] + 1) != 0) ++reported[queue];
