@@ -1,5 +1,9 @@
 // Mistakes that Metal accepts, that end the process, or that only D3D12 would refuse: each has to be a reported error.
 #include <algorithm>
+#include <array>
+#include <barrier>
+#include <chrono>
+#include <format>
 #include <limits>
 #include <thread>
 
@@ -205,6 +209,31 @@ TEST_CASE("a device ends its work and its logging even while a list is open") {
     WARN(running);  // otherwise this shows nothing
     d.reset();
     CHECK(seen[0] == std::byte{0x5A});  // `open` keeps the memory
+}
+
+// The driver itself does not stand two at once (see compile_turn), and only programs it has never seen show it.
+TEST_CASE("two threads compile new programs at the same moment") {
+    const rhi::ShaderProgram program = compile("busy.slang");
+    const std::size_t number = program.code.find("1.7");
+    REQUIRE(number != std::string::npos);
+    const auto salt = static_cast<std::uint64_t>(std::chrono::system_clock::now().time_since_epoch().count()) / 1000 % 1'000'000'000;
+    std::array<rhi::Device, 2> devices{ok(rhi::Device::create({.logger = &logger()})), ok(rhi::Device::create({.logger = &logger()}))};
+    std::array<int, 2> made{};
+    constexpr int kPrograms = 24;
+    std::barrier together(2);
+    const auto work = [&](std::size_t who) {
+        for (int i = 0; i < kPrograms; ++i) {
+            rhi::ShaderProgram fresh = program;
+            fresh.code.replace(number, 3, std::format("1.{:09}{:02}7", salt, i));
+            together.arrive_and_wait();
+            if (devices[who].create_compute_pipeline(fresh, {.entry = "busy", .label = "busy"})) ++made[who];
+        }
+    };
+    std::thread other(work, 1);
+    work(0);
+    other.join();
+    CHECK(made[0] == kPrograms);
+    CHECK(made[1] == kPrograms);
 }
 
 TEST_CASE("memory for uploads goes back after a burst of lists") {

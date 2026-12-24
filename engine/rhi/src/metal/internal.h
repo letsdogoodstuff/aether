@@ -35,6 +35,10 @@ Error stale(H handle, std::string_view kind) {
 // Splits compiler output into one error per diagnostic, with "file:line:column" as path.
 Errors metal_errors(NSError* error, std::string_view what);
 
+// To be held while the driver compiles: one at a time in the whole process. Two at the same moment corrupt the heap inside the
+// driver, even with a device and a compiler each (macOS 26.6.1, also without the engine); see docs/architecture/rhi.md.
+[[nodiscard]] std::unique_lock<std::mutex> compile_turn();
+
 // Memory that is counted and kept resident for as long as this object lives.
 class Allocation {
 public:

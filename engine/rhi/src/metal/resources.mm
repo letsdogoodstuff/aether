@@ -400,6 +400,7 @@ Result<Owned<UpscalerHandle>> Device::create_upscaler(const UpscalerDesc& desc) 
         auto upscaler = std::make_shared<Upscaler>();
         upscaler->desc = desc;
         upscaler->fence = [state_->metal newFence];
+        const auto turn = compile_turn();
         upscaler->metal = sized ? [d newTemporalScalerWithDevice:state_->metal compiler:state_->compiler] : nil;
         if (upscaler->metal == nil)
             return state_->failure("create upscaler", Error{.code = ErrorCode::invalid_value,

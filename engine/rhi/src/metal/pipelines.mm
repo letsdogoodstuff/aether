@@ -38,6 +38,7 @@ template <class T, class Start>
 Compiled<T> await(const Start& start) {
     __block Compiled<T> result;
     const dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    const auto turn = compile_turn();
     start(^(T object, NSError* error) {
       result.object = object;
       result.error = error;
@@ -369,6 +370,11 @@ Result<Owned<PipelineHandle>> Device::create_graphics_pipeline(const ShaderProgr
         if (!pipeline) return state_->failure("create graphics pipeline", std::move(pipeline.error()));
         return Owned<PipelineHandle>(state_, state_->pipelines.insert(std::move(*pipeline)));
     }
+}
+
+std::unique_lock<std::mutex> detail::compile_turn() {
+    static std::mutex turns;
+    return std::unique_lock(turns);
 }
 
 Result<Owned<PipelineHandle>> Device::create_compute_pipeline(const ShaderProgram& program, const ComputePipelineDesc& desc) {

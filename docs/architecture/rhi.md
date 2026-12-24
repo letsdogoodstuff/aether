@@ -163,6 +163,12 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
 - Metal: the synchronous `MTL4Compiler` calls return a freed `NSError` under API validation, so the backend uses the
   asynchronous ones. The system has 32 timestamp heaps in total, so a device shares one: 64 lists of up to 32 passes; a pass
   beyond that has `measured = false`. Heaps are never freed under shader validation, which crashes otherwise.
+- Two threads that have the driver compile a program at the same moment corrupt the heap inside the driver, even with an
+  `MTL4Compiler` each ("memory corruption of free block" below `ReflectionKey::initGPUCompilerSPIOptionsHash`). Measured without
+  the engine on macOS 26.6.1: the process ends in 4 of 4 runs within a second, and in none of 4 when the threads take turns.
+  Programs the system has cached do not show it, so it strikes on the first start. `compile_turn` in the backend is a lock for the
+  whole process around every compilation, MetalFX included. Code outside the engine that compiles, such as a host the engine is
+  a plug-in of, is not covered by it.
 - Under shader validation, 5,000 lists that were recorded but never submitted do no harm, and after 10,000 all later work of the
   process fails with a GPU timeout, on every device. Without it, 100,000 did no harm.
 - Nothing here uses `MTL4PipelineStageDynamicLinkingDescriptor`. Whoever needs it: under shader validation, the asynchronous
