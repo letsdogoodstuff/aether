@@ -323,7 +323,7 @@ village at night in radiance mode. One of them stores a known fault, see the hea
    `gi_probes_trace` 245 and 242, `gi_probes_aim` and `direct_alpha` 235, `gi_integrate` 231 and 230, `wander_alpha` 213; the 17 render pipelines take 0.18 s
    and loading the libraries nothing (vault, M4, 1280x720, 2026-12-24, measured on the tree of part 19 of G with a timing print). Making them on
    several threads does not work: Apple's compiler crashed in 4 of 4 tries when two new programs were compiled at once. Since version I the export makes them
-   ready (`rhi.md`, "Pipelines made ready"). Open there: `--all-macs` was never tried on another type of GPU, nor an export under Metal's shader validation.
+   ready: 0.4 to 0.5 s then, against 6.3 to 7.1 s on the same tree (`rhi.md`, "Pipelines made ready"). Open there: `--all-macs` was never tried on another type of GPU, nor an export under Metal's shader validation.
 Beside all of this since 2026-12-24, 05:20, on a Windows machine of its own (RTX A4500, Windows 10 22H2): first everything that does not draw, then DirectX 12.
    DX12 stays unvalidated until the village's picture has been drawn there and compared with the Mac's.
 

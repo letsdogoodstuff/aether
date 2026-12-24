@@ -168,8 +168,23 @@ the log that it does not):
 4. Each pipeline is asked for in the archive itself. What it does not have is compiled as ever, one at a time.
    `Device::pipelines` counts both and names what was compiled.
 
-If any of this fails, the log has one line with the reason and everything is compiled as without it. Measured on macOS 26.6.1
-with a program outside the engine:
+If any of this fails, the log has one line with the reason and everything is compiled as without it.
+
+What it is worth, on the exported vault (Mac mini M4, macOS 26.6.1, release, 1280x720 drawn and shown, version H with this, 2026-12-24).
+From the start of the process to the first picture that the display showed; three first starts each by turns, every one with an
+app id that was never used before, because the system keeps compiled programs by it. (The commit that brought the archive says that
+the screen was streamed meanwhile. That was a mistake: nobody was connected.)
+
+| First start | radiance mode, 100 pipelines | fast mode, 56 pipelines |
+|---|---|---|
+| without | 7.12, 6.77, 6.29 s | 1.99, 1.84, 2.55 s |
+| made ready | 0.52, 0.40, 0.37 s | 0.29, 0.32, 0.30 s |
+
+Second starts took 0.34 to 0.37 s and 0.25 to 0.30 s either way. The file for one type of GPU has 2.1 MB in an app of 40.7 MB, and the
+whole export took 6 to 11 s. Ten starts of the test program and its player under names that were never used, five of them with
+API validation, compiled nothing (416 pipelines ready) and none crashed.
+
+Measured on macOS 26.6.1 with a program outside the engine:
 
 - **Metal does not check an archive.** 300 KB of noise ended the process inside `newArchiveWithURL` (segmentation fault), and one
   with overwritten bytes was opened and used without an error. Of 16 that ended too early, 3 ended the process, 5 were used
