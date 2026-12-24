@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <string>
@@ -27,6 +28,9 @@ Result<void> write_file_atomic(const std::filesystem::path& path, std::string_vi
 // ones, and fails with permission_denied if the result is outside `root`. `root` must exist.
 // The answer reflects the file system at the time of the call.
 Result<std::filesystem::path> resolve_within(const std::filesystem::path& root, const std::filesystem::path& path);
+
+// The time of a file on the system's clock. The library's own way to it has a different name in each library.
+std::chrono::system_clock::time_point system_time(std::filesystem::file_time_type time);
 
 // Whether something else stands behind this path: a symbolic link, or a junction on Windows.
 bool is_link(const std::filesystem::path& path);

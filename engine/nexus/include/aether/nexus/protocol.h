@@ -38,10 +38,10 @@ private:
     std::size_t max_frame_;
 };
 
-// $AETHER_SOCKET, else /tmp/aether-<uid>/<hash of the canonical project directory>.sock, so that each
+// $AETHER_SOCKET, else <platform::runtime_directory()>/<hash of the canonical project directory>.sock, so that each
 // project has its own engine.
 std::filesystem::path default_socket_path(const std::filesystem::path& project = ".");
-// Creates the parent directory (mode 0700) and, for the default location, checks its owner and mode.
+// Creates the parent directory, closed to other users, and for the default location checks that it is.
 Result<void> prepare_socket_directory(const std::filesystem::path& socket);
 
 // A blocking connection. Not thread-safe.

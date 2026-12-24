@@ -82,6 +82,8 @@ bool rename_over(HANDLE file, const std::wstring& target) {
 
 }  // namespace
 
+std::chrono::system_clock::time_point system_time(fs::file_time_type time) { return since_1601(time.time_since_epoch().count()); }
+
 Result<std::string> read_file(const fs::path& path, std::size_t max_bytes) { return read_whole<std::string>(path, max_bytes); }
 Result<LargeString> read_large_file(const fs::path& path, std::size_t max_bytes) { return read_whole<LargeString>(path, max_bytes); }
 

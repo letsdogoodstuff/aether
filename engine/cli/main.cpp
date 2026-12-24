@@ -239,11 +239,11 @@ fs::path project_from_here(const Options& options) {
     std::error_code error;
     const fs::path here = fs::absolute(options.project, error);
     if (options.project_given) return here;
-    const char* home = std::getenv("HOME");
+    const fs::path home = platform::home_directory();
     for (fs::path at = here; !at.empty(); at = at.parent_path()) {
         for (const char* sign : {"main.scene", "aether.d.ts", ".aether"})
             if (fs::exists(at / sign, error)) return at;
-        if (at == at.parent_path() || (home && at == fs::path(home))) break;
+        if (at == at.parent_path() || at == home) break;
     }
     return here;
 }

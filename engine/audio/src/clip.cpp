@@ -50,13 +50,14 @@ Result<std::shared_ptr<const Clip>> decode(const std::filesystem::path& path) {
     std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (extension == ".ogg") return load_ogg(path.string());
 
+    const std::string name = path.string();
     ma_decoder decoder;
     ma_decoder_config config = ma_decoder_config_init(ma_format_s16, 0, 0);
-    if (ma_decoder_init_file(path.c_str(), &config, &decoder) != MA_SUCCESS) return broken("the file cannot be decoded");
+    if (ma_decoder_init_file(name.c_str(), &config, &decoder) != MA_SUCCESS) return broken("the file cannot be decoded");
     if (decoder.outputChannels > 2) {
         ma_decoder_uninit(&decoder);
         config.channels = 2;
-        if (ma_decoder_init_file(path.c_str(), &config, &decoder) != MA_SUCCESS) return broken("the file cannot be decoded");
+        if (ma_decoder_init_file(name.c_str(), &config, &decoder) != MA_SUCCESS) return broken("the file cannot be decoded");
     }
     const std::unique_ptr<ma_decoder, ma_result (*)(ma_decoder*)> closed(&decoder, ma_decoder_uninit);
     auto clip = std::make_shared<Clip>();

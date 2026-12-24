@@ -11,6 +11,7 @@
 #include <winsock2.h>
 #include <windows.h>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 
@@ -20,6 +21,12 @@ namespace aether::platform {
 // https://learn.microsoft.com/en-us/windows/win32/winprog64/interprocess-communication
 inline int number_of(HANDLE handle) { return handle == INVALID_HANDLE_VALUE || !handle ? -1 : static_cast<int>(reinterpret_cast<std::intptr_t>(handle)); }
 inline HANDLE handle_of(int handle) { return reinterpret_cast<HANDLE>(static_cast<std::intptr_t>(handle)); }
+
+// The system counts time in units of 100 ns since 1601, as the library does for files.
+inline std::chrono::system_clock::time_point since_1601(std::int64_t ticks) {
+    const std::chrono::duration<std::int64_t, std::ratio<1, 10'000'000>> since_1970(ticks - 116'444'736'000'000'000);
+    return std::chrono::system_clock::time_point(std::chrono::duration_cast<std::chrono::system_clock::duration>(since_1970));
+}
 
 class Handle {
 public:

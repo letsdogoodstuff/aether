@@ -210,7 +210,7 @@ void check(slang::IGlobalSession* global, const fs::path& path, Findings& found)
     std::stringstream source;
     source << std::ifstream(path).rdbuf();
     if (SLANG_FAILED(global->createSession(desc, session.writeRef()))) return fail(kSpirv, "no session");
-    slang::IModule* module = session->loadModuleFromSourceString(path.stem().c_str(), path.c_str(), source.str().c_str(), text.writeRef());
+    slang::IModule* module = session->loadModuleFromSourceString(path.stem().string().c_str(), path.string().c_str(), source.str().c_str(), text.writeRef());
     if (module == nullptr) {
         for (const int t : {kSpirv, kHlsl}) fail(t, text_of(text));
         return;

@@ -53,9 +53,14 @@ std::ptrdiff_t write_some(int file, std::string_view bytes);
 // 0 at the end and after that much time, negative for ever.
 std::ptrdiff_t read_some(int file, std::span<char> into, int timeout_ms = -1);
 
-// Starts a program with these files as its input and output, and closes them here. Fails the test if it cannot. After `seconds` it
-// is ended, so that it does not stay when the test is killed; 0 is never. On Windows it always ends with the test.
-long start(const std::vector<std::string>& words, int input, int output, int seconds = 0);
+struct How {
+    int seconds = 0;                   // after that many it is ended, so that it does not stay when the test is killed; 0 is never.
+                                       // On Windows it always ends with the test
+    std::filesystem::path folder = {};  // where it starts; empty for here
+    bool errors_too = false;           // what it says on stderr goes to `output` as well
+};
+// Starts a program with these files as its input and output, and closes them here. Fails the test if it cannot.
+long start(const std::vector<std::string>& words, int input, int output, const How& how = {});
 int wait_for(long process);     // its exit code, or -1 if something ended it
 void ask_to_end(long process);  // as a user does who stops it
 void kill(long process);        // at once, whatever it is doing

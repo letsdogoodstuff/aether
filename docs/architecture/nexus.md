@@ -4,7 +4,7 @@ Implements [command-api.md](command-api.md) on the scene core. Confirmed by the 
 
 | Target | Contents |
 |---|---|
-| `aether_protocol` | framing, socket path, blocking client; depends on core only |
+| `aether_protocol` | framing, socket path, blocking client; depends on `core` and `platform` |
 | `aether_nexus` | registry, engine (commands, transactions, journal, simulation control), server |
 | `aether_mcp` | the stdio MCP bridge; a client of the engine, not part of it |
 | `aether` | `run --headless`, `call <command> <json>`, `describe`, `mcp` |
@@ -22,7 +22,8 @@ One `CommandSpec` registration (`registry.h`) yields validation, CLI help and MC
 ## Protocol
 
 A frame is a 4-byte big-endian length and that many bytes of UTF-8 JSON, over a Unix socket. The path is
-`$AETHER_SOCKET`, else `/tmp/aether-<uid>/<hash of the canonical project path>.sock`; mode 0600, peer uid checked,
+`$AETHER_SOCKET`, else `<folder>/<hash of the canonical project path>.sock`, where the folder is `/tmp/aether-<uid>`, on Windows
+`%LOCALAPPDATA%\Aether`; mode 0600 (on Windows the rights of the folder), the peer's user checked,
 one engine per socket and per project: `run` locks the project directory
 itself, so any path or socket to it is refused (exit 3, naming the holder) until the holder exits. `session.open` with `project` is refused by an engine serving another one. The bridge
 always sends it; `aether call` does unless given `--socket` without `--project`. A refused `session.open` stops both.
@@ -292,7 +293,7 @@ bridge session. Fuzzing: `AETHER_FUZZ_SEED`, `AETHER_FUZZ_ITERATIONS`. No leak c
   killed.
 - The project lock does not stop an engine started on a directory inside or around the project.
 - Memory: a scratch copy doubles the scene, each open transaction adds up to two forks. Not measured.
-- No job IDs, progress, Luau or profiling; POSIX sockets, macOS only. Acceptance 1 is tested in two parts (`tests/nexus/mcp_test.cpp`,
+- No job IDs, progress, Luau or profiling; Unix sockets only. Acceptance 1 is tested in two parts (`tests/nexus/mcp_test.cpp`,
   `tests/render/bridge_test.cpp`), and acceptance 6 has no Player to inspect: a test only checks that the runtime modules do not depend on nexus.
 
 ## For the lead to confirm

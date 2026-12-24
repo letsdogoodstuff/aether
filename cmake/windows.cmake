@@ -5,12 +5,15 @@ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_VERSION VERS
     "run cmake from C:/aether/env.ps1, or install the component VC.Llvm.Clang of Visual Studio 2026")
 endif()
 
-# x86-64-v3: every processor since Haswell (2013) and Zen has it. Its fused multiply-add is what arm64 has too, so the compiler
-# contracts the same expressions on both.
+# x86-64-v3, which not every PC has: docs/architecture/overview.md, "Windows". Its fused multiply-add is what arm64 has too, so the
+# compiler contracts the same expressions on both.
 add_compile_options(/arch:AVX2)
 # The sources are UTF-8, and the library's own functions are used where Microsoft proposes others.
 add_compile_options(/utf-8)
 add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS _USE_MATH_DEFINES NOMINMAX WIN32_LEAN_AND_MEAN)
+
+# Windows looks for DLLs beside the program that needs them, so all programs are in one folder, and the DLLs are there once.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 # Paths and arguments in UTF-8 (so that std::filesystem::path::string() is what goes into JSON), paths of any length, and as much
 # stack for the main thread as on macOS, which has 8 MB; the usual 1 MB is less than scripts and the JSON reader may use.

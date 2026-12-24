@@ -44,7 +44,20 @@ Status: Stage 0 proposal. Rendering sections depend on the open spikes and are m
 
 Two rules enforced by the build:
 1. `player` does not link `nexus`, so development commands cannot ship by accident.
-2. Only `rhi` backends and the macOS platform layer may include Apple headers.
+2. Only `rhi` backends and the macOS platform layer may include Apple headers, and only `rhi` backends and
+   `engine/platform/src/windows` those of Windows. What differs between the systems is a function in `platform`, not an `#ifdef`
+   where it is used; tests have `tests/support/system.h` for the same purpose.
+
+### Windows
+
+- Built with clang-cl and Microsoft's library and linker (`cmake/windows.cmake`, presets `windows-release` and `windows-debug`).
+- **A game needs a processor with AVX2, FMA and BMI2 (x86-64-v3), and its page in a shop has to say so** among the requirements.
+  Not every x64 processor has them, above all older and cheaper ones, and there a program ends at the first such instruction,
+  before it could explain itself. The reason for it is the fused multiply-add
+  (https://learn.microsoft.com/en-us/cpp/build/reference/arch-x64): arm64 has it too, so the compiler can round the same sources
+  alike on both. Whether runs are the same on both is not shown by this; it has to be measured.
+- Text is UTF-8 everywhere: the manifest (`cmake/aether.manifest`) makes it the code page of our programs, which works from
+  Windows 10 1903 on (https://learn.microsoft.com/en-us/windows/apps/design/globalizing/use-utf8-code-page). A path becomes text with `path.string()`; `path.c_str()` is wide there.
 
 ## Two worlds
 

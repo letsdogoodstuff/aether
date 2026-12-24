@@ -22,6 +22,8 @@ std::int64_t process_id();
 // When the system started this process, before any of its code ran.
 std::chrono::system_clock::time_point process_start();
 
+// The user's own folder, or an empty path if the system does not say.
+std::filesystem::path home_directory();
 // The first program of that name on the PATH, or an empty path.
 std::filesystem::path find_program(std::string_view name);
 // Where this program is, given what it was called.

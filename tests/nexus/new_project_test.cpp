@@ -113,7 +113,7 @@ TEST_CASE("call works from a folder inside the project, and names the project wh
     REQUIRE(aether_new(game) == 0);
     fs::create_directories(game / "tools" / "deep");
     const auto from_inside = [&] {
-        Process p({"/bin/sh", "-c", "cd '" + (game / "tools" / "deep").string() + "' && '" AETHER_EXE "' call status 2>&1"});
+        Process p({AETHER_EXE, "call", "status"}, {.folder = game / "tools" / "deep", .errors_too = true});
         std::string all;
         for (std::string line = p.read_line(); !line.empty(); line = p.read_line()) all += line + "\n";
         return all;

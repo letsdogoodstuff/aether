@@ -72,6 +72,10 @@ Result<String> read_whole(const fs::path& path, std::size_t max_bytes) {
 
 }  // namespace
 
+std::chrono::system_clock::time_point system_time(fs::file_time_type time) {
+    return std::chrono::time_point_cast<std::chrono::system_clock::duration>(std::chrono::file_clock::to_sys(time));
+}
+
 Result<std::string> read_file(const fs::path& path, std::size_t max_bytes) {
     return read_whole<std::string>(path, max_bytes);
 }

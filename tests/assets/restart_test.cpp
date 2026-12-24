@@ -48,7 +48,7 @@ struct Running {
     long process = -1;
     Running(const std::filesystem::path& dir, const std::string& scene) : project(dir.string()) {
         const test::Pipe in = test::make_pipe();
-        process = test::start({AETHER_EXE, "run", "--headless", "--project", project, "--scene", scene}, in.read, said.write, 110);
+        process = test::start({AETHER_EXE, "run", "--headless", "--project", project, "--scene", scene}, in.read, said.write, {.seconds = 110});
         test::close_file(in.write);
     }
     Running(const Running&) = delete;

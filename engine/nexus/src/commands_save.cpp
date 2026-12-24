@@ -490,7 +490,7 @@ Result<Reply> game_saves(Call& call) {
             one.set("error", saved.error().front().message);
         }
         const auto when = fs::last_write_time(path, error);
-        if (!error) one.set("when", std::format("{:%FT%TZ}", std::chrono::floor<std::chrono::seconds>(std::chrono::file_clock::to_sys(when))));
+        if (!error) one.set("when", std::format("{:%FT%TZ}", std::chrono::floor<std::chrono::seconds>(platform::system_time(when))));
         list.push(std::move(one));
     }
     Reply reply;

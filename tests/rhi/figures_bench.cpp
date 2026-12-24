@@ -65,7 +65,7 @@ TEST_CASE("figures") {
     const char* path = std::getenv("AETHER_FIGURE");
     REQUIRE_MESSAGE(path != nullptr, "set AETHER_FIGURE");
     const Figure f = read(path);
-    std::printf("%s: %zu meshes, %u vertices, %u triangles\n", std::filesystem::path(path).stem().c_str(), f.parts.size(), f.vertices, f.triangles);
+    std::printf("%s: %zu meshes, %u vertices, %u triangles\n", std::filesystem::path(path).stem().string().c_str(), f.parts.size(), f.vertices, f.triangles);
     const std::uint64_t bytes = std::uint64_t{f.vertices} * 12;
     std::vector<std::uint32_t> whole = f.indices;  // counted from the figure's first vertex
     for (const auto& p : f.parts)

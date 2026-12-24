@@ -63,11 +63,10 @@ std::int64_t process_id() { return ::GetCurrentProcessId(); }
 std::chrono::system_clock::time_point process_start() {
     FILETIME start{}, unused{};
     if (!::GetProcessTimes(::GetCurrentProcess(), &start, &unused, &unused, &unused)) return std::chrono::system_clock::now();
-    // In 100 ns since 1601, as the clock of the library's own file times.
-    const std::int64_t ticks = static_cast<std::int64_t>((std::uint64_t{start.dwHighDateTime} << 32) | start.dwLowDateTime);
-    const auto since_1970 = std::chrono::duration<std::int64_t, std::ratio<1, 10'000'000>>(ticks - 116'444'736'000'000'000);
-    return std::chrono::system_clock::time_point(std::chrono::duration_cast<std::chrono::system_clock::duration>(since_1970));
+    return since_1601(static_cast<std::int64_t>((std::uint64_t{start.dwHighDateTime} << 32) | start.dwLowDateTime));
 }
+
+fs::path home_directory() { return environment(L"USERPROFILE"); }
 
 fs::path find_program(std::string_view name) {
     fs::path file{std::u8string(name.begin(), name.end())};
@@ -190,21 +189,21 @@ bool Background::ended() {
 
 // Pipes cannot be waited for together with sockets, so a thread hands on what comes in through a socket.
 Input::Input(int input) {
-    int far = -1;
-    if (!join_local(input_, far)) return;
-    set_waiting(far, true);
-    std::thread([source = reinterpret_cast<HANDLE>(::_get_osfhandle(input)), far] {
+    int other_end = -1;
+    if (!join_local(input_, other_end)) return;
+    set_waiting(other_end, true);
+    std::thread([source = reinterpret_cast<HANDLE>(::_get_osfhandle(input)), other_end] {
         std::array<char, 1 << 16> chunk;
         for (DWORD n = 0; ::ReadFile(source, chunk.data(), static_cast<DWORD>(chunk.size()), &n, nullptr) && n > 0;) {
             std::string_view rest(chunk.data(), n);
             while (!rest.empty()) {
-                const std::ptrdiff_t sent = send_some(far, rest);
+                const std::ptrdiff_t sent = send_some(other_end, rest);
                 if (sent <= 0) break;
                 rest.remove_prefix(static_cast<std::size_t>(sent));
             }
             if (!rest.empty()) break;  // nobody reads any more
         }
-        close_socket(far);
+        close_socket(other_end);
     }).detach();  // it may wait for input that never comes, and ends with the process
 }
 Input::~Input() { close_socket(input_); }

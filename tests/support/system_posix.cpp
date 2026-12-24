@@ -81,14 +81,16 @@ std::ptrdiff_t read_some(int file, std::span<char> into, int timeout_ms) {
     return ::read(file, into.data(), into.size());
 }
 
-long start(const std::vector<std::string>& words, int input, int output, int seconds) {
+long start(const std::vector<std::string>& words, int input, int output, const How& how) {
     ::signal(SIGPIPE, SIG_IGN);
     posix_spawn_file_actions_t files;
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_adddup2(&files, input, 0);
     posix_spawn_file_actions_adddup2(&files, output, 1);
+    if (how.errors_too) posix_spawn_file_actions_adddup2(&files, output, 2);
+    if (!how.folder.empty()) posix_spawn_file_actions_addchdir(&files, how.folder.c_str());
     std::vector<std::string> copies;
-    if (seconds) copies = {"/usr/bin/perl", "-e", "alarm shift; exec @ARGV", std::to_string(seconds)};
+    if (how.seconds) copies = {"/usr/bin/perl", "-e", "alarm shift; exec @ARGV", std::to_string(how.seconds)};
     copies.insert(copies.end(), words.begin(), words.end());
     std::vector<char*> argv;
     for (std::string& word : copies) argv.push_back(word.data());

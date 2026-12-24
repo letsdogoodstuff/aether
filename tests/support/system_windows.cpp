@@ -200,15 +200,15 @@ HANDLE group() {
 
 }  // namespace
 
-long start(const std::vector<std::string>& words, int input, int output, int) {
+long start(const std::vector<std::string>& words, int input, int output, const How& how) {
     STARTUPINFOEXW info{};
     info.StartupInfo.cb = sizeof info;
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     info.StartupInfo.hStdInput = reinterpret_cast<HANDLE>(::_get_osfhandle(input));
     info.StartupInfo.hStdOutput = reinterpret_cast<HANDLE>(::_get_osfhandle(output));
-    info.StartupInfo.hStdError = ::GetStdHandle(STD_ERROR_HANDLE);
+    info.StartupInfo.hStdError = how.errors_too ? info.StartupInfo.hStdOutput : ::GetStdHandle(STD_ERROR_HANDLE);
     std::vector<HANDLE> handles{info.StartupInfo.hStdInput, info.StartupInfo.hStdOutput};
-    if (info.StartupInfo.hStdError && info.StartupInfo.hStdError != INVALID_HANDLE_VALUE && ::GetFileType(info.StartupInfo.hStdError) != FILE_TYPE_CHAR) handles.push_back(info.StartupInfo.hStdError);
+    if (!how.errors_too && info.StartupInfo.hStdError && info.StartupInfo.hStdError != INVALID_HANDLE_VALUE && ::GetFileType(info.StartupInfo.hStdError) != FILE_TYPE_CHAR) handles.push_back(info.StartupInfo.hStdError);
     for (const HANDLE each : handles) REQUIRE(::SetHandleInformation(each, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT));
     SIZE_T size = 0;
     ::InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
@@ -219,7 +219,7 @@ long start(const std::vector<std::string>& words, int input, int output, int) {
     std::wstring line;
     for (const std::string& word : words) line += (line.empty() ? L"" : L" ") + quoted(wide(word));
     PROCESS_INFORMATION made{};
-    const BOOL done = ::CreateProcessW(wide(words[0]).c_str(), line.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, nullptr, nullptr, &info.StartupInfo, &made);
+    const BOOL done = ::CreateProcessW(wide(words[0]).c_str(), line.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, nullptr, how.folder.empty() ? nullptr : how.folder.c_str(), &info.StartupInfo, &made);
     CAPTURE(::GetLastError());
     REQUIRE(done);
     ::DeleteProcThreadAttributeList(info.lpAttributeList);

@@ -37,6 +37,11 @@ std::chrono::system_clock::time_point process_start() {
     return std::chrono::system_clock::now();
 }
 
+fs::path home_directory() {
+    const char* home = std::getenv("HOME");
+    return home ? fs::path(home) : fs::path();
+}
+
 fs::path find_program(std::string_view name) {
     const char* path = std::getenv("PATH");
     std::string_view rest = path ? path : "";

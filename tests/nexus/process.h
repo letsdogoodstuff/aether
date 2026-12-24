@@ -14,9 +14,9 @@ struct Process {
     int out = -1;
     std::string buffer;
 
-    explicit Process(std::vector<std::string> words) {
+    explicit Process(const std::vector<std::string>& words, const How& how = {}) {
         const Pipe to = make_pipe(), from = make_pipe();
-        pid = start(words, to.read, from.write);
+        pid = start(words, to.read, from.write, how);
         in = to.write;
         out = from.read;
     }
