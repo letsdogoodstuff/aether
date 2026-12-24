@@ -6,6 +6,10 @@
 // is the input of every step and is compared with what was there before, so that whoever changes it (a command, a script)
 // needs no other call: new entities get bodies, a moved one is put there, a moved kinematic body pushes its way there.
 // The output is the new local Transform of what physics moved. Nothing here is thread-safe.
+//
+// What never moves (a collider with no RigidBody or CharacterController on it or above) is read only when something that
+// bears on it changed, which the World's list of changes says; a step does not cost more for more of it. Still sensors are
+// the exception: each is looked at in every step for who is in it.
 
 #include <functional>
 #include <memory>
@@ -81,6 +85,9 @@ public:
     // Brings the bodies in line with the scene without letting time pass, for asking and telling between steps. It does
     // not change what the next step does: kinematic bodies are left where they are until then.
     void sync(const scene::World& scene);
+    // What the MeshSource answered before may have changed: ask it again for every body, at the next sync or step.
+    // Without this, a still body that has its triangles is not asked about again.
+    void meshes_changed();
     // sync(), then `dt` seconds.
     std::vector<Moved> step(const scene::World& scene, float dt);
 

@@ -1,6 +1,7 @@
 #include "aether/scene/world.h"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <entt/entt.hpp>
 #include <exception>
@@ -112,7 +113,14 @@ struct World::Impl {
     std::unordered_map<EntityId, Handle> ids;
     NameIndex names;
     std::vector<EntityId> roots;
+    const std::uint64_t lineage = next_lineage();
+    static std::uint64_t next_lineage() {
+        static std::atomic<std::uint64_t> last{0};
+        return ++last;
+    }
     std::uint64_t revision = 0;
+    std::vector<Change> changes;   // ascending by revision
+    std::uint64_t changes_from = 0;  // the list holds everything after this revision
     std::size_t limit = kMaxEntities;
     std::shared_ptr<IdAllocator> allocator = std::make_shared<IdAllocator>();
 
@@ -155,10 +163,30 @@ struct World::Impl {
         n.id = id;
         n.parent = parent;
         n.structure = revision;
+        note(id, 0, true);
         return n;
     }
 
+    // Appends to the list of changes, dropping its older half when it has grown long.
+    void note(EntityId id, std::uint32_t components, bool structure) {
+        if (!changes.empty()) {
+            Change& last = changes.back();
+            if (last.revision == revision && last.id == id) {
+                last.components |= components;
+                last.structure |= structure;
+                return;
+            }
+        }
+        if (changes.size() >= std::max<std::size_t>(1 << 16, 4 * ids.size())) {
+            const auto half = changes.begin() + static_cast<std::ptrdiff_t>(changes.size() / 2);
+            changes_from = std::prev(half)->revision;
+            changes.erase(changes.begin(), half);
+        }
+        changes.push_back({revision, id, components, structure});
+    }
+
     void erase_node(EntityId id) {
+        note(id, 0, true);
         const auto it = ids.find(id);
         registry.destroy(it->second);
         ids.erase(it);
@@ -193,6 +221,7 @@ struct World::Impl {
     void touch(Node& n, ComponentType type) {
         n.versions[static_cast<std::size_t>(type)] = revision;
         n.cache.reset();
+        note(n.id, 1u << static_cast<unsigned>(type), false);
     }
 
     std::size_t depth(EntityId id) {
@@ -332,6 +361,7 @@ struct World::Impl {
             if (n.parent != target->parent) {
                 n.parent = target->parent;
                 n.structure = revision;
+                note(n.id, 0, true);
             }
             for (std::size_t i = 0; i < kComponentTypeCount; ++i) {
                 const ComponentType type = type_at(i);
@@ -387,6 +417,7 @@ World World::fork() const noexcept {
     Impl& to = *out.impl_;
     to.allocator = impl_->allocator;
     to.revision = impl_->revision;
+    to.changes_from = impl_->revision;
     to.limit = impl_->limit;
     // Same handles in the new registry, so the index can be copied whole.
     for (auto [e, n] : impl_->registry.view<Node>().each()) {
@@ -572,6 +603,7 @@ Result<void> World::set_parent(EntityId child, EntityId parent) noexcept {
     w.detach(child);
     n->parent = parent;
     n->structure = w.revision;
+    w.note(child, 0, true);
     n->cache.reset();
     w.attach(child);
     return {};
@@ -696,6 +728,15 @@ std::uint64_t World::component_version(EntityId id, ComponentType type) const {
     const Node* n = impl_->node(id);
     return n ? n->versions[static_cast<std::size_t>(type)] : 0;
 }
+
+std::optional<std::span<const Change>> World::changes_since(std::uint64_t revision) const {
+    const Impl& w = *impl_;
+    if (revision < w.changes_from) return std::nullopt;
+    const auto from = std::ranges::upper_bound(w.changes, revision, {}, &Change::revision);
+    return std::span<const Change>(from, w.changes.end());
+}
+
+std::uint64_t World::lineage() const { return impl_->lineage; }
 
 std::uint64_t World::structure_version(EntityId id) const {
     const Node* n = impl_->node(id);

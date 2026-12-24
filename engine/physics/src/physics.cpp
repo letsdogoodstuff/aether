@@ -190,6 +190,7 @@ struct Entry {
     bool present = false;       // during a sync
     bool failed = false;        // not tried again until the recipe changes
     bool touched = false;       // made or moved since contacts were last looked at
+    bool rest = false;          // still, and nothing about it to read until something that bears on it changes
 };
 
 Result<JPH::ShapeRefC> shape_of(const Part& part, bool dynamic) {
@@ -306,6 +307,30 @@ struct World::Impl {
     std::uint32_t told_errors = 0;
     std::size_t built = 0;
     std::uint64_t synced = ~0ull;  // the scene's revision as last taken in
+
+    // What a step goes through, so that what rests costs it nothing. Made anew when everything is read.
+    std::vector<EntityId> read_walkers, read_movers, read_colliders;  // whose recipes are made again each time
+    std::vector<std::pair<EntityId, Entry*>> live;                    // entries a step looks at, ascending
+    std::set<EntityId> carriers;                                      // what rests, and everything above it
+    std::map<EntityId, std::string> rest_problems;
+    std::uint64_t lineage = 0;  // of the World all of the above is from; 0: read everything
+    bool all_touched = false;   // everything was read since contacts were last looked at
+
+    // Whether something changed since the last look that may bear on a body at rest, or on who has a body at all.
+    bool bears_on_the_rest(const scene::World& scene) const {
+        if (scene.lineage() != lineage) return true;
+        const auto changes = scene.changes_since(synced);
+        if (!changes) return true;
+        const auto bit = [](scene::ComponentType type) { return 1u << static_cast<unsigned>(type); };
+        const std::uint32_t makes = bit(scene::ComponentType::collider) | bit(scene::ComponentType::rigid_body) | bit(scene::ComponentType::character_controller);
+        return std::ranges::any_of(*changes, [&](const scene::Change& c) {
+            if (c.structure || (c.components & makes)) return true;
+            if ((c.components & bit(scene::ComponentType::transform)) && carriers.contains(c.id)) return true;
+            if (!(c.components & bit(scene::ComponentType::mesh_renderer))) return false;
+            const auto* collider = scene.get<scene::Collider>(c.id);
+            return collider && collider->shape == scene::ColliderShape::mesh && collider->mesh.empty();
+        });
+    }
 
     JPH::BodyInterface& bodies() { return system.GetBodyInterface(); }
 
@@ -469,11 +494,10 @@ struct World::Impl {
         return it != in.end() && it->first == id ? &it->second : nullptr;
     }
 
-    // Which entities have bodies, and what each is made of.
-    Wanted recipes(const scene::World& scene) {
-        const auto movers = scene.query(std::array{scene::ComponentType::rigid_body});
-        const auto walkers = scene.query(std::array{scene::ComponentType::character_controller});
-        const auto colliders = scene.query(std::array{scene::ComponentType::collider});
+    // Which of these entities have bodies, and what each is made of. `movers` and `walkers` are those with a RigidBody and
+    // with a CharacterController, `colliders` those with a Collider, or all of these that may have changed.
+    Wanted recipes(const scene::World& scene, const std::vector<EntityId>& movers, const std::vector<EntityId>& walkers,
+                   const std::vector<EntityId>& colliders) {
         Wanted out;
         out.reserve(movers.size() + walkers.size() + colliders.size());
         const auto by_entity = [](const auto& a, const auto& b) { return a.first < b.first; };
@@ -543,9 +567,17 @@ struct World::Impl {
     // `dt` 0: a look at the scene between steps. It must not change what the next step does, so kinematic bodies, which
     // have to travel to where they are put, are left for the step.
     void sync(const scene::World& scene, float dt) {
-        problems.clear();
-        Wanted wanted = recipes(scene);
-        for (auto it = entries.begin(); it != entries.end();) {
+        const bool everything = bears_on_the_rest(scene);
+        if (everything) {
+            read_movers = scene.query(std::array{scene::ComponentType::rigid_body});
+            read_walkers = scene.query(std::array{scene::ComponentType::character_controller});
+            read_colliders = scene.query(std::array{scene::ComponentType::collider});
+            problems.clear();
+        } else {
+            problems = rest_problems;
+        }
+        Wanted wanted = recipes(scene, read_movers, read_walkers, read_colliders);
+        for (auto it = entries.begin(); everything && it != entries.end();) {
             if (find(wanted, it->first)) {
                 ++it;
             } else {
@@ -629,9 +661,34 @@ struct World::Impl {
                 e.touched = true;
             }
         }
+        if (everything) {
+            put_to_rest(scene);
+            lineage = scene.lineage();
+            all_touched = true;
+        }
         std::erase_if(failures, [&](const auto& f) { return !entries.contains(f.first); });
         for (const auto& [id, why] : failures) problems[id] = why;
         synced = scene.revision();
+    }
+
+    // After everything was read: what is still and has all its triangles rests until something bears on it.
+    void put_to_rest(const scene::World& scene) {
+        live.clear();
+        carriers.clear();
+        rest_problems.clear();
+        for (auto& [id, e] : entries) {
+            e.rest = e.recipe.kind == Kind::still && std::ranges::all_of(e.recipe.parts, [](const Part& p) {
+                return p.collider.shape != scene::ColliderShape::mesh || p.geometry;
+            });
+            if (!e.rest || e.recipe.sensor) live.emplace_back(id, &e);
+            if (!e.rest) continue;
+            for (EntityId at = id; at.value != 0 && carriers.insert(at).second; at = scene.parent(at)) {}
+            if (const auto it = problems.find(id); it != problems.end()) rest_problems.insert(*it);
+        }
+        std::erase_if(read_colliders, [&](EntityId id) {
+            const auto it = entries.find(id);
+            return it != entries.end() && it->second.rest;
+        });
     }
 
     static JPH::Quat jolt_quat(Quat q) { return JPH::Quat(q.x, q.y, q.z, q.w).Normalized(); }
@@ -742,13 +799,18 @@ struct World::Impl {
     void follow_contacts() {
         std::set<EntityId> looked;
         std::map<Pair, Contact> now;
-        for (auto& [id, e] : entries) {
+        const auto look = [&](EntityId id, Entry& e) {
             const bool busy = e.touched || e.character || e.recipe.sensor || (!e.id.IsInvalid() && e.recipe.kind != Kind::still && bodies().IsActive(e.id));
             e.touched = false;
-            if (!busy) continue;
+            if (!busy) return;
             looked.insert(id);
             find_contacts(id, e, now);
-        }
+        };
+        // Only reading everything touches what rests.
+        if (std::exchange(all_touched, false))
+            for (auto& [id, e] : entries) look(id, e);
+        else
+            for (const auto& [id, e] : live) look(id, *e);
         for (const auto& [pair, contact] : touching)
             if (!looked.contains(pair.first) && !looked.contains(pair.second) && entries.contains(pair.first) && entries.contains(pair.second)) now.try_emplace(pair, contact);
 
@@ -782,8 +844,10 @@ World::~World() {
     for (auto& [id, e] : impl_->entries) impl_->drop(e);
 }
 
+void World::meshes_changed() { impl_->lineage = 0; }
+
 void World::sync(const scene::World& scene) {
-    if (impl_->synced != scene.revision()) impl_->sync(scene, 0);
+    if (impl_->synced != scene.revision() || impl_->lineage != scene.lineage()) impl_->sync(scene, 0);
 }
 
 std::vector<Moved> World::step(const scene::World& scene, float dt) {
@@ -791,11 +855,11 @@ std::vector<Moved> World::step(const scene::World& scene, float dt) {
     s.listener.added.clear();
     s.sync(scene, dt);
     std::vector<std::pair<const Entry*, JPH::Vec3>> from;
-    if (std::ranges::any_of(s.entries, [](const auto& e) { return e.second.recipe.sensor; }))
-        for (const auto& [id, e] : s.entries)
-            if (!e.id.IsInvalid() && Impl::moves(e) && !e.recipe.sensor) from.emplace_back(&e, e.character ? e.character->GetPosition() : s.bodies().GetPosition(e.id));
-    for (auto& [id, e] : s.entries)
-        if (e.character) s.walk(id, e, dt);
+    if (std::ranges::any_of(s.live, [](const auto& e) { return e.second->recipe.sensor; }))
+        for (const auto& [id, e] : s.live)
+            if (!e->id.IsInvalid() && Impl::moves(*e) && !e->recipe.sensor) from.emplace_back(e, e->character ? e->character->GetPosition() : s.bodies().GetPosition(e->id));
+    for (const auto& [id, e] : s.live)
+        if (e->character) s.walk(id, *e, dt);
     const JPH::EPhysicsUpdateError error = s.system.Update(dt, 1, &s.temp, &s.jobs);
     if (const auto bits = static_cast<std::uint32_t>(error) & ~s.told_errors) {
         s.told_errors |= bits;
@@ -806,7 +870,8 @@ std::vector<Moved> World::step(const scene::World& scene, float dt) {
 
     // Where each body that physics moves is now.
     std::map<EntityId, Pose> now;
-    for (auto& [id, e] : s.entries) {
+    for (const auto& [id, entry] : s.live) {
+        const Entry& e = *entry;
         if (e.id.IsInvalid() || !Impl::moves(e)) continue;
         Pose pose = pose_of(*scene.world_transform(id));
         if (e.character) {

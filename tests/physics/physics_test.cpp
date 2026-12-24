@@ -496,3 +496,73 @@ TEST_CASE("a wheel may turn fast; asking for more than the limit is refused") {
 }
 
 }  // namespace
+
+namespace {
+
+TEST_CASE("what never moves is read again only when something bears on it") {
+    int asked = 0;
+    auto quad = std::make_shared<physics::Geometry>(physics::Geometry{{{-20, 0, -20}, {-20, 0, 20}, {20, 0, 20}, {20, 0, -20}}, {0, 1, 2, 0, 2, 3}});
+    physics::World physics([&](std::string_view) -> std::shared_ptr<const physics::Geometry> {
+        ++asked;
+        return quad;
+    });
+    scene::World world;
+    const EntityId house = add(world, {at(0, 0, 0)});
+    const EntityId floor = add(world, {at(0, 0, 0), Collider{.shape = ColliderShape::mesh}, scene::MeshRenderer{.mesh = "a"}}, house);
+    const EntityId crate = add(world, {at(0, 1, 0), Collider{}, RigidBody{}});
+    const EntityId lamp = add(world, {at(3, 3, 0)});
+    run(physics, world, 120);
+    CHECK(asked == 1);
+    CHECK(where(world, crate).y == doctest::Approx(0.5).epsilon(0.05));
+
+    // Changes that do not bear on it.
+    REQUIRE(world.set(lamp, at(4, 3, 0)));
+    REQUIRE(world.set(floor, scene::MeshRenderer{.mesh = "a", .camera_visible = false}));
+    run(physics, world, 1);
+    CHECK(asked == 2);  // a mesh collider without a mesh of its own takes the renderer's: that is read again
+    REQUIRE(world.set(floor, Collider{.shape = ColliderShape::mesh, .mesh = "a"}));
+    run(physics, world, 1);
+    CHECK(asked == 3);
+    REQUIRE(world.set(floor, scene::MeshRenderer{.mesh = "a"}));
+    REQUIRE(world.set(lamp, at(5, 3, 0)));
+    run(physics, world, 30);
+    CHECK(asked == 3);
+
+    // What does: the parent moves, a collider comes and goes, the meshes change.
+    REQUIRE(world.set(house, at(0, -1, 0)));
+    run(physics, world, 90);
+    CHECK(asked == 4);
+    CHECK(where(world, crate).y == doctest::Approx(-0.5).epsilon(0.05));
+    const EntityId shelf = add(world, {at(0, 1, 0), Collider{}});
+    run(physics, world, 1);
+    CHECK(asked == 5);
+    CHECK(physics.bodies() == 3);
+    REQUIRE(world.destroy(shelf));
+    run(physics, world, 1);
+    CHECK(physics.bodies() == 2);
+    quad = std::make_shared<physics::Geometry>(*quad);
+    for (Vec3& p : quad->positions) p.y -= 1;
+    run(physics, world, 1);
+    CHECK(asked == 6);
+    physics.meshes_changed();
+    run(physics, world, 90);
+    CHECK(asked == 7);
+    CHECK(where(world, crate).y == doctest::Approx(-1.5).epsilon(0.05));
+}
+
+TEST_CASE("another world with the same numbers is read anew") {
+    scene::World world;
+    const EntityId ground = floor_of(world);
+    add(world, {at(0, 3, 0), Collider{}, RigidBody{}});
+    physics::World physics;
+    scene::World one = world.fork(), other = world.fork();
+    REQUIRE(one.set(ground, at(0, -0.5f, 0, {40, 1, 40})));
+    REQUIRE(other.set(ground, at(100, -0.5f, 0, {40, 1, 40})));
+    physics.sync(one);
+    CHECK(physics.raycast(one, {10, 1, 0}, {0, -1, 0}, 10));
+    REQUIRE(one.set(ground, at(0, -0.5f, 0, {40, 1, 40})));
+    physics.sync(other);
+    CHECK_FALSE(physics.raycast(other, {10, 1, 0}, {0, -1, 0}, 10));
+}
+
+}  // namespace

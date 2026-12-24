@@ -28,6 +28,15 @@ struct EntityRecord {
     friend bool operator==(const EntityRecord&, const EntityRecord&) = default;
 };
 
+// What happened to an entity at one revision.
+struct Change {
+    std::uint64_t revision = 0;
+    EntityId id{};
+    std::uint32_t components = 0;  // bit per ComponentType that was added, changed or removed
+    bool structure = false;        // created, destroyed or reparented
+};
+static_assert(kComponentTypeCount <= 32, "Change::components has a bit for each ComponentType");
+
 // An immutable picture of a World. Cheap to copy, safe to read from any thread. Unchanged
 // entities share storage with earlier snapshots.
 class Snapshot {
@@ -133,6 +142,13 @@ public:
     std::uint64_t component_version(EntityId id, ComponentType type) const;
     // Revision of the last creation or reparenting (renames are versions of Name); 0 if not alive.
     std::uint64_t structure_version(EntityId id) const;
+    // Everything stamped after `revision`, oldest first, destroyed entities too: for those who keep something per entity
+    // and do not want to look at all of them. Nothing if the list no longer reaches back that far (it is bounded, and
+    // starts anew in a fork); then look at everything. An entity may be listed more than once.
+    std::optional<std::span<const Change>> changes_since(std::uint64_t revision) const;
+    // A number of its own for every World that is made, forks and loaded ones too: revisions and changes are only to be
+    // compared within one of them. It moves with the content.
+    std::uint64_t lineage() const;
     std::uint64_t next_id() const;
     // Makes every ID issued from now on (here and in forks) at least `next`. Never lowers it.
     void reserve_ids(std::uint64_t next);

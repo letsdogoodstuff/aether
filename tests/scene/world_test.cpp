@@ -226,3 +226,28 @@ TEST_CASE("many siblings deleted one by one stay consistent") {
     CHECK(left.size() == 133);
     for (const EntityId id : left) CHECK(world.find_path(*world.path(id)) == id);
 }
+
+TEST_CASE("the list of changes says what was stamped since a revision, within one world") {
+    World world;
+    const EntityId a = *world.create({Transform{}});
+    const std::uint64_t then = world.revision();
+    CHECK(world.changes_since(then)->empty());
+    REQUIRE(world.set(a, Transform{.position = {1, 0, 0}}));
+    const EntityId b = *world.create({}, a);
+    REQUIRE(world.destroy(b));
+    const auto changes = world.changes_since(then);
+    REQUIRE(changes);
+    REQUIRE(changes->size() == 3);
+    CHECK((*changes)[0].id == a);
+    CHECK((*changes)[0].components == 1u << static_cast<unsigned>(ComponentType::transform));
+    CHECK_FALSE((*changes)[0].structure);
+    CHECK((*changes)[2].id == b);
+    CHECK((*changes)[2].structure);
+    World fork = world.fork();
+    CHECK(fork.lineage() != world.lineage());
+    CHECK_FALSE(fork.changes_since(then));
+    CHECK(fork.changes_since(world.revision())->empty());
+    const std::uint64_t own = fork.lineage();
+    const World moved = std::move(fork);
+    CHECK(moved.lineage() == own);
+}

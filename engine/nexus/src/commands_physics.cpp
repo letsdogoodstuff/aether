@@ -72,6 +72,9 @@ public:
 private:
     physics::World& world() {
         if (!world_) world_ = std::make_unique<physics::World>([this](std::string_view reference) { return geometry(reference); }, layers());
+        // After an import a mesh may have other triangles, also one that rests.
+        else if (seen_assets_ != engine_.assets_version) world_->meshes_changed();
+        seen_assets_ = engine_.assets_version;
         return *world_;
     }
 
@@ -136,7 +139,7 @@ private:
     std::unique_ptr<physics::World> world_;
     std::map<std::string, std::shared_ptr<const physics::Geometry>, std::less<>> cache_;
     std::map<std::string, std::shared_ptr<const physics::Geometry>, std::less<>> old_;
-    std::uint64_t version_ = 0;
+    std::uint64_t version_ = 0, seen_assets_ = 0;
     std::map<EntityId, std::string> told_;
 };
 
