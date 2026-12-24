@@ -118,6 +118,7 @@ struct SkyLight {
     std::string environment{};
     float yaw = 0.0f;
     float visual_range = 215000.0f;  // metres at which 2 % of the contrast is left in the air of the computed sky, at the ground
+    float clouds = 0.5f;            // how much of the computed sky they cover, 0 to 1
     friend bool operator==(const SkyLight&, const SkyLight&) = default;
 };
 

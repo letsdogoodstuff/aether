@@ -94,6 +94,7 @@ struct RenderSky {
     Vec3 above_air{};  // before the air takes its part; lights the sky
     Vec3 disk{};       // at the ground, from the whole disk. The light itself has what is above the horizon
     float haze = 0;    // its extinction per km at the ground, at 550 nm
+    float clouds = 0;  // how much of it they cover, 0 to 1
     friend bool operator==(const RenderSky&, const RenderSky&) = default;
 };
 
@@ -122,6 +123,7 @@ struct RenderScene {
     std::uint64_t world = 0;     // another number: another world, which has nothing to do with this one, not even its light
     std::uint64_t revision = 0;  // of the world, as the caller counts it
     std::uint64_t tick = 0;
+    double seconds = 0;          // of the simulation: clouds drift with it
     std::vector<std::shared_ptr<const Mesh>> meshes;
     std::vector<SurfaceMaterial> materials;
     std::vector<RenderInstance> instances;  // ascending by mesh, part, entity
@@ -165,8 +167,8 @@ public:
     explicit Extractor(MeshSource* meshes = nullptr) : meshes_(meshes) {}
     // `tick` must not go back; reset() starts a new history. Motion is reported from the last extraction of an earlier
     // tick, so extracting the same tick again does not lose it. `player` has the poses of the world's Animators. Without
-    // one, everything is drawn as it is in its file.
-    std::shared_ptr<const RenderScene> extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick, animation::Player* player = nullptr);
+    // one, everything is drawn as it is in its file. `seconds`: of the simulation.
+    std::shared_ptr<const RenderScene> extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick, animation::Player* player = nullptr, double seconds = 0);
     void reset() { last_ = nullptr; earlier_ = nullptr; before_.clear(); }
     // From now on it is another world, as after loading a scene: whoever draws it forgets the light of the one before.
     void replace(std::uint64_t world = new_world()) { reset(); world_ = world; }

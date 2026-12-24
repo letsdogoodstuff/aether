@@ -13,7 +13,7 @@ struct Params
     WTexture2DArray<float4> map;
     // Both may be made in parts, one after the other.
     uint first_layer;         // of the reflections
-    uint first_row, end_row;  // of those that `integrate` adds up
+    uint first_row, end_row;  // of those that `integrate` adds up; the first also of the reflections
 }
 ParameterBlock<Params> params;
 
@@ -36,15 +36,27 @@ void overhead()
     params.state[10] = float4(sum / (size.x * size.y), 0);
 }
 
+// What lights the clouds. Here `panorama` is that of the sky without them.
+[shader("compute")][numthreads(1, 1, 1)]
+void clear_light()
+{
+    const uint2 size = uint2(32, 16);
+    float3 sum = 0;
+    for (uint y = 0; y < size.y; ++y)
+        for (uint x = 0; x < size.x; ++x)
+        {
+            float up = (y + 0.5) / size.y, phi = 2 * kPi * (x + 0.5) / size.x, r = sqrt(1 - up * up);  // equal solid angles
+            sum += clear_sky(params.sky, params.panorama, params.clamped, sky_factor(params.sky), float3(r * cos(phi), up, r * sin(phi)));
+        }
+    params.state[kClearSky] = float4(sum / (size.x * size.y), 0);
+    params.state[0] = float4(sky_factor(params.sky), 1);  // until `integrate` has the rest
+}
+
 [shader("compute")][numthreads(1, 1, 1)]
 void integrate()
 {
     float3 factor = 1;
-    if (params.sky.kind == kSkyAtmosphere)
-    {
-        factor = params.sky.light.rgb * params.sky.scale.rgb;
-        factor /= params.sky.stored;
-    }
+    if (params.sky.kind == kSkyAtmosphere) factor = sky_factor(params.sky);
     const uint2 size = uint2(64, 32);
     float3 sum[9];
     for (uint k = 0; k < 9; ++k) sum[k] = 0;
@@ -93,7 +105,7 @@ void integrate()
 [shader("compute")][numthreads(8, 8, 1)]
 void reflections(uint3 id : SV_DispatchThreadID)
 {
-    id.z += params.first_layer;
+    id.yz += uint2(params.first_row, params.first_layer);
     float3 factor = params.state[0].rgb;
     float3 n = map_direction((id.xy + 0.5) / kMapSize);
     float roughness = id.z / float(kMapLayers - 1);

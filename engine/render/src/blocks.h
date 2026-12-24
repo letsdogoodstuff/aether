@@ -219,18 +219,50 @@ struct Aerial {
     }
 };
 
+struct CloudLayer {  // part of the next two
+    gpu::Sky sky{};
+    gpu::float4 over{};
+    Descriptor state{}, panorama{}, transmittance{}, base{}, detail{}, map{}, clamped{}, repeats{};
+};
+struct CloudSky {
+    CloudLayer layer{};
+    Descriptor target{};
+    gpu::uint2 size{};
+    std::uint32_t first_row = 0;
+    std::array<std::uint32_t, 3> end_padding{};
+    using Self = CloudSky;
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(layer), F(target), F(size), F(first_row)}); }
+};
+struct Clouds {
+    gpu::Frame frame{};
+    CloudLayer layer{};
+    gpu::float2 moved{};
+    float rescale = 1;
+    std::uint32_t turn = 0, flags = 0, pad = 0;
+    Descriptor depth{}, traced{}, history{}, ages{}, clamped{}, target{}, ages_target{};
+    using Self = Clouds;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(layer), F(moved), F(rescale), F(turn), F(flags), F(pad), F(depth), F(traced), F(history), F(ages), F(clamped), F(target), F(ages_target)});
+    }
+};
+struct CloudNoise {
+    Descriptor volume{}, map{};
+    std::uint32_t size = 0, end_padding = 0;
+    using Self = CloudNoise;
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(volume), F(map), F(size)}); }
+};
+
 struct Combine {
     gpu::Frame frame{};
     gpu::Sky sky{};
     gpu::Air air{};
-    Descriptor state{}, panorama{}, clamped{}, depth{}, direct{}, indirect{}, emissive{}, motion{}, sum{}, air_light{};
+    Descriptor state{}, panorama{}, clamped{}, depth{}, direct{}, indirect{}, emissive{}, motion{}, sum{}, air_light{}, clouds{};
     std::uint32_t average = 1, half_floats = 0;
     Descriptor layer{}, nearest{};
-    std::uint64_t end_padding = 0;
     using Self = Combine;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(air), F(state), F(panorama), F(clamped), F(depth), F(direct), F(indirect), F(emissive),
-                                                  F(motion), F(sum), F(air_light), F(average), F(half_floats), F(layer), F(nearest)});
+                                                  F(motion), F(sum), F(air_light), F(clouds), F(average), F(half_floats), F(layer), F(nearest)});
     }
 };
 

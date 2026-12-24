@@ -233,17 +233,25 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [ ] A general size of repeat for textures, in metres ("one repeat is 2 m"), so that any texture can cover large ground;
       `asset:tiles` stays as it is
 - [ ] Sky with the sun between 0 and 10 degrees: at most 15 % error against the photon simulation (now 28 to 53 % at 2 degrees)
-- [ ] A new project beside Unreal's (pictures of 2026-12-23): theirs has clouds and a tiled floor, ours looks bare. First a tiled
-      floor in `scene.new` (own design, 1 m tiles, no shimmer far away), then clouds as the first item after the gate
+- [ ] Later: the clouds' shadow of the sun. Unreal's default level has none either (read back from it, `clouds.md`), so it is an extra. Lit pixels,
+      air and hits of rays have to read the same one. First its cost
+- [ ] Open: a still view with clouds stays 0.08 of 255 (mean difference) from the averaged picture after 140 pictures, 0.03 without clouds (480x270, fast).
+      The cause is not known. It is not the weight of the first, blurred guess: with half of it 0.082, against 0.081. Tests of still views run without
+      clouds until then; clouds at rest have a test and limits of their own (`cloud_test.cpp`)
+- [ ] Later: clouds are softer at a lower resolution scale (`clouds.md`, "How the pictures are averaged"), as they are drawn at half the size of the
+      picture drawn. First what a size that follows the output costs
 - [ ] No work now: shadows by day in a new project are 0.6 stops brighter than Unreal's on the screen (village: equal). What is left after
       `SkyLight.visual_range` is, as far as measured, light that Unreal's sky light loses; ours has what the sky sends (`default-look.md`, 6.3)
 - [ ] Later: Unreal darkens the corners of the picture more than we do, and its sky is greener: 0.53:1:1.70 against 0.57:1:1.85, 14 degrees up
 - [ ] Later: shade in the evening is bluer than Unreal's: 0.75:1:1.27 on the village's plaza against 1.02:1:1.04 (0.86:1:1.15 before the clearer air).
       First compare the colour of the sky light alone with the mean colour of the sky at that height of the sun, before looking at the air
+- [ ] Later: the light of the clear sky on level ground is 4 to 6 % more than the sky one sees sends there: 2,394 against 2,293 nits with the sun 60 degrees
+      up, 1,604 against 1,513 at 15 degrees (computed sky, 215 km, white ground, no occlusion). With clouds both agree within 1.3 %. Look first at the harmonics,
+      which cannot follow the edge at the horizon
 - [ ] No work now: bounced sunlight in the evening is too weak on the upright surfaces of the village's colonnade, 0.67 of our path
       tracer's (radiance, 640x360, 128 frames against 1,024 samples, sun low). It is about 1 % of the light there; all light together is right to 2 %
-- [ ] After the Stage 3 gate, in this order: a thin high cloud layer, environment maps, a spike for volumetric clouds that stops above
-      1 ms (`default-look.md`, 6.4); an own upscaler that keeps thin lines, as the path for systems without MetalFX
+- [ ] After the Stage 3 gate, in this order: a thin high cloud layer above the heaps, environment maps
+      (`default-look.md`, 6.4); an own upscaler that keeps thin lines, as the path for systems without MetalFX
 
 ## Later stages
 Physics: overlap queries and shape casts are not there yet; neither is a step on more than one thread (2,744 packed crates

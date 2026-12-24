@@ -273,7 +273,9 @@ since 2026-12-23 the default is 215 km, by our formula what the haze of Unreal's
 - Such air is rare near the ground [E]: the measured clear skies above fit 54 km better. It is chosen for the look; `SkyLight.visual_range` sets another.
 - Distant things hardly fade. A `HeightFog` brings depth back, as Unreal's own new project has one.
 
-## 6.4 Plan for clouds and environment maps (nothing built yet)
+## 6.4 Plan for clouds and environment maps
+
+The thick layer (3) is built and on by default since 2026-12-23: [clouds.md](clouds.md), "In the engine". The rest is not.
 
 Costs of others, how clouds enter the light, and what is built first: [clouds.md](clouds.md). It changes the order below: a spike of the
 thick layer (3) comes first, and the thin one (1) is what remains if it is too dear.

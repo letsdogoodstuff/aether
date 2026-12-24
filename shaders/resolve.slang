@@ -19,6 +19,7 @@ struct Combine
     RWTexture2D<float2> motion;
     RWTexture2D<float4> sum;  // the average of the frames so far
     Texture2DArray<float4> air_light;  // see air.slang
+    Texture2D<float4> clouds;  // at half the size: their light with the air before them, times exposure; w: what passes. Only if sky.cover > 0
     uint average;             // else only this frame
     uint half_floats;         // are in sum, which holds one frame then. 2: rounded up or down by chance
     Texture2D<float4> layer;    // only for combine_with_glass, see glass_pass.slang
@@ -47,9 +48,14 @@ void put_together(uint2 pixel, constexpr bool glass)
     else
     {
         float3 d = normalize(frame.view_direction(frame.sample_point(pixel)));
-        color = sky_radiance(combine_params.sky, combine_params.panorama, combine_params.clamped, combine_params.state[0].rgb, d);
+        color = clear_sky(combine_params.sky, combine_params.panorama, combine_params.clamped, combine_params.state[0].rgb, d);
         if (dot(d, combine_params.sky.sun.xyz) > combine_params.sky.sun.w && d.y > combine_params.sky.disk.w) color += combine_params.sky.disk.rgb;
         color = min(color * frame.exposure, 65000);
+        if (combine_params.sky.cover > 0)
+        {
+            float4 cloud = combine_params.clouds.SampleLevel(combine_params.clamped, frame.sample_point(pixel) / float2((frame.size + 1) / 2 * 2), 0);
+            color = color * cloud.a + cloud.rgb;
+        }
         color = sky_through_fog(combine_params.air, combine_params.air_light, combine_params.clamped, color, frame.sample_point(pixel) / frame.size, d.y);
         // The sky moves with the camera's rotation only.
         float4 now = mul(float4(d, 0), frame.clip_from_world_still), before = mul(float4(d, 0), frame.previous_clip_from_world);

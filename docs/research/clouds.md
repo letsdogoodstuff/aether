@@ -1,7 +1,7 @@
 # Clouds: costs, how they enter the light, and a first version
 
-Nothing here is in the engine. A spike of the thick layer ran on 2026-12-23, see its section below. Decided after it: clouds are the first item after
-the Stage 3 gate, on by default only if 60 pictures per second hold with them; fast mode may get them first. Labels: [S] sourced, with the page of the source; [E] estimate; [M] measured on the M4; [C] read in our code. Only public talks,
+The thick layer is in the engine since 2026-12-23, on in every scene with the computed sky; see "In the engine" below. The spike came first, and its
+numbers are kept as they were. Labels: [S] sourced, with the page of the source; [E] estimate; [M] measured on the M4; [C] read in our code. Only public talks,
 papers and documentation were used. Target: 1920 x 1080 on the M4 with 10 GPU cores, at most 1 ms.
 
 ## What others paid
@@ -139,14 +139,66 @@ changes.
 **Of the limits above** only the ghosts are checked. Cover 0, light on the ground, steps while drifting and the GI's flicker need the clouds
 in the engine.
 
+## In the engine (2026-12-23)
+
+`SkyLight.clouds`, 0 to 1, 0.5 by default, 0 is off. `shaders/cloud_layer.slang` is the layer and the light in it, `clouds.slang` the sharp picture behind
+the scene, `cloud_sky.slang` the whole sky in 512 x 256, which sky light, reflections, harmonics and the rays' sky read, so all of them see the same
+clouds. `engine/render/src/clouds.h`, `prepare_sky` in `renderer.cpp`. The wind carries them 11 m/s; time is that of the simulation, so a pause and a
+capture hold them still. While they drift, the tables of the sky follow in 64 parts without steps. The GI is not told of a change by drifting clouds.
+
+What differs from the spike, all of it by eye beside Unreal's new project:
+
+- **Edges fray.** Density rises with the square, the fine noise has twice the cells and more contrast, and it also moves the coarse one. The last
+  cured edges that looked drawn out from below, like a zoom blur. Four times as many steps did not change them [M]: the cause was the shape, whose
+  edges stood upright, and not the marching.
+- **No repeats in line.** The coarse noise repeats every 10.7 km instead of 4 and is turned against the axes; along an axis the repeats of the spike
+  stood in a column.
+- **Less cover far away**, where one looks through the layer at a slant and gaps would close.
+
+**How the pictures are averaged.** One ray per 4 x 4 pixels, half the size of the picture drawn, combined with what is known from before:
+
+- The place of the sun is compared with that of the picture before. Up to 0.034 degrees, 2 in a second, count as the same light, up to one degree as
+  a light that changes (short averages); more is another time of day, and everything starts anew. Before, clouds kept the light of the old one for a while: the
+  sky was 20 of 255 too dark after a jump from 4 to 60 degrees, now 1.5 in the first picture [M, 480 x 270, fast].
+- Clouds that only drift stay under a quarter of a texel per picture. Then what is known is taken as it is, and averaged twice as long.
+  Before, it was held within what the nine rays around it saw; when all of them missed a wisp, it went out and came back. Now a block of
+  8 x 8 pixels usually changes by 0.05 of 255 from one picture to the next, one in a thousand by 0.75, and none by more than 1.19 [M, 480 x 270, fast].
+- At rest the picture arrives within 0.08 of 255 of the averaged one after 140 pictures, 0.03 without clouds (mean difference, 480 x 270, fast) [M]. Another weight for
+  the first, blurred guess did not change that: the cause is open.
+- **Softer at a lower resolution scale**, as their size follows the picture drawn: 0.38, 0.78 and 1.12 of 255 (rms) from the native average at scale 1, 2/3 and 1/2;
+  0.17, 0.21 and 0.22 without clouds [M, 480 x 270 output, fast].
+
+How much of the sky is cloud, from the pictures of both new projects, 1920 x 1080 [M, rough: the bluest 3 % of a band count as clear, the whitest as cloud]:
+
+| Above the horizon | 4 to 7 degrees | 7 to 11 | 11 to 16 | 16 to 22 |
+|---|---|---|---|---|
+| Unreal 5.8.4 | 0.50 | 0.49 | 0.33 | 0.32 |
+| Aether | 0.47 | 0.54 | 0.35 | 0.36 |
+
+**What they cost** [M]: 1920 x 1080 internal and output, M4, medians of six pairs with and without clouds in turn, while clouds drift. The memory traffic of
+the CPU was 0.9 GB/s, so nothing else slowed the GPU. "Alone" waits for the GPU after each picture; otherwise pictures overlap there, as in a window.
+
+| ms more than without clouds | GPU, alone (range) | GPU, view runs through | Time per picture |
+|---|---|---|---|
+| Radiance, village, camera stands | 0.39 (0.34 to 0.57) | 0.40 | 0.39 |
+| Radiance, village, slow pan, 10 degrees per second | 0.41 (0.35 to 0.48) | 0.43 | 0.42 |
+| Radiance, village, 3/5 of the picture sky | 0.54 (0.48 to 0.58) | 0.57 | 0.62 |
+| Fast, village, camera stands | 0.51 (0.48 to 0.55) | | 0.61 |
+| Fast, new project, only sky | 0.79 (0.75 to 0.80) | | 0.80 |
+
+A run before, with 2.2 GB/s, said 0.57 to 0.81 per picture, and 1.55 on the GPU for the village at rest. Pictures alone do not show that value, so it was
+waiting where pictures overlap, not work.
+
+Missing: the clouds' shadow on the ground and on the hits of rays, which both have to read the same; the air below clouds; other kinds of clouds.
+
 ## Beside Unreal
 
 - Our session of 2026-12-23 has two pictures with the template's own sky: many small, soft heaps over about half of it [estimated by eye]. None shows
   clouds with a low sun; the evening there has a clear sky.
 - Clouds do not work with ray tracing features there and are considered only as rendered into the Sky Light [UE-VC].
-- **Does the sun of the template level cast cloud shadows?** The documentation does not say. It describes the setting, "Whether the light should cast
-  any shadows from the clouds onto the atmosphere and other scene elements" [UE-DL], and gives no default for it, nor does the page of the
-  component [UE-VC] or the Python reference [UE-PY]. Ours is decided when there are pictures with and without.
+- **The sun of the template level casts no cloud shadows:** its light has `cast_cloud_shadows` off, and its sky light has `cloud_ambient_occlusion`
+  off, read back from the level in the editor (5.8.4, session of 2026-12-23) [M]. So a new project of ours without them does not lack what theirs has.
+  The documentation describes the setting [UE-DL] and gives no default for it.
 
 **What it is for:** beside Unreal's new project ours looks empty, because an even sky has no detail. A sheet gives detail and soft
 light, but not the white heaps that Unreal shows. Only the thick layer does.

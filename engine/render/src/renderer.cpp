@@ -14,6 +14,7 @@
 #include "aether/radiance/realtime.h"
 #include "blocks.h"
 #include "aether/asset_gpu/asset_gpu.h"
+#include "clouds.h"
 #include "glass_order.h"
 #include "lens.h"
 #include "metalfx.h"
@@ -42,10 +43,7 @@ constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openne
 constexpr std::uint32_t kFirstOpennessTurns = 16;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
 constexpr std::uint32_t kPanoramaGroups = 64, kSkyLayers = 8;  // rows of thread groups, and layers, of sky_tables.slang and sky.slang
-// While the sun moves, each picture makes a part of the sky's tables. The steps, which cost about the same, are the panorama, its
-// scale and harmonics, and the reflections by roughness.
-constexpr std::uint32_t kPartsOfStep = 2, kSkyParts = 3 * kPartsOfStep;
-constexpr float kSkyFollows = 0.0018f;  // the most that the sun may move from one picture to the next for that: 0.1 degrees
+constexpr float kSkyFollows = 0.0018f;  // the most that the sun may move from one picture to the next for its tables to follow in parts: 0.1 degrees
 // After a change the light in the picture needs some frames to spread (GI, or the estimate of how open places are), and a
 // plain average would keep that for good. So for `spreads` frames the newest counts more: as much as while something
 // moves, then 6 / (n + 6) for the n-th frame that shows the same. Measured in live_test.cpp: after a lamp went off, a picture
@@ -144,7 +142,7 @@ struct Renderer::Impl {
     std::filesystem::path shaders;
 
     using Pipeline = Owned<PipelineHandle>;
-    Pipeline brdf_table, transmittance, scattering, panorama, overhead, integrate, reflections, aerial;
+    Pipeline brdf_table, transmittance, scattering, panorama, overhead, clear_light, integrate, reflections, aerial;
     std::array<Pipeline, kSolidKinds> geometry;  // by kind_of an instance
     std::vector<std::uint8_t> kinds;   // of the scene's instances
     std::array<bool, kSolidKinds + 1> kinds_present{};
@@ -177,6 +175,7 @@ struct Renderer::Impl {
     Pipeline bounced, bounced_and_reflected, rt_sky;
     Target rt_sky_target;
     std::optional<std::uint64_t> rt_sky_ready;  // the sky_version that rays see
+    std::uint64_t rt_sky_steps = 0;             // and the sky_steps
     Pipeline wander_solid, wander_alpha, settle, spread;  // see openness.slang
     ShaderProgram openness_program;
     Buffers openness_cells;
@@ -191,26 +190,44 @@ struct Renderer::Impl {
     std::uint32_t openness_calm = 0;   // frames since something moved
     Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, pick, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
     std::optional<Lens> lens;
+    std::optional<Clouds> clouds;  // made with the first sky that has some
     Owned<SamplerHandle> clamped, compare;
     Descriptor clamped_descriptor{}, compare_descriptor{};
 
     // ---- lives as long as the renderer
-    Target brdf_target, transmittance_target, scattering_target, panorama_target, map_target, air_target;
+    Target brdf_target, transmittance_target, scattering_target, panorama_target, whole_target, map_target, air_target;
     Buffers sky_state;
     std::optional<float> tables_ready;  // for this much haze
     std::optional<gpu::Sky> sky_ready;  // the sky of the last picture. Its tables are those above, unless sky_way is not at its end
     std::uint64_t sky_version = 0;      // counts changes of those tables, or of the sun that they are read with
+    std::uint64_t sky_steps = 0;        // and small ones too: clouds that drift in a sky that stays the same
+    Clouds::Place sky_place{};          // of the eye among the clouds that the tables show
     Pipeline blend_panorama, blend_map, blend_state;
-    // The way of the tables behind a moving sun. A set is made in kSkyParts pictures, while those that every pass reads go from
-    // the set before last to the last one in as many steps. So they are 2 * kSkyParts pictures late, and never jump. When the sun
-    // has come to rest they arrive at exactly what would have been made at once.
-    struct SkySet { Target panorama, map; Buffers state; gpu::Sky sky; };
+    // The way of the tables behind a moving sun, or behind drifting clouds. A set is made over some pictures, while those that every
+    // pass reads go from the set before last to the last one. So they are two such times late, and never jump. When the sun has
+    // come to rest they arrive at exactly what would have been made at once.
+    struct SkySet { Target panorama, whole, map; Buffers state; gpu::Sky sky; Clouds::Place place{}; };  // whole: with its clouds, if it has any
     struct SkyWay {
         SkySet from, to, next;
         std::uint32_t part = 0;
         bool makes = false, goes = false;  // `next` is being made; the tables go from `from` to `to`
         bool ended() const { return !makes && !goes; }
+        bool is_all(const gpu::Sky& sky) const { return ended() || (same(from.sky, sky) && (!goes || same(to.sky, sky)) && (!makes || same(next.sky, sky))); }
     } sky_way;
+    struct SkyTables { Target *panorama, *whole, *map; BufferHandle state; };
+    SkyTables shown_sky() { return {&panorama_target, &whole_target, &map_target, sky_state}; }
+    static SkyTables tables_of(SkySet& s) { return {&s.panorama, &s.whole, &s.map, s.state}; }
+    // How the work of a set is divided into parts, which cost about the same: the panorama, the clouds in it, its scale and harmonics,
+    // and the reflections by roughness.
+    struct SkyParts {
+        std::uint32_t panorama, clouds, harmonics, reflections;
+        std::uint32_t all() const { return panorama + clouds + harmonics + reflections; }
+    };
+    static constexpr SkyParts kClearParts{2, 0, 2, 2}, kCloudyParts{8, 16, 8, 32};
+    static constexpr std::uint32_t kHurry = 8;      // parts per picture of a cloudy sky whose sun moves. If only clouds drift: one
+    static constexpr std::uint32_t kMixesEvery = 4;  // parts, if only clouds drift
+    static constexpr double kDrift = 0.02;          // km that clouds may be off in what lights the scene
+    static bool same(const gpu::Sky& a, const gpu::Sky& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; }
 
     // ---- geometry: all meshes in shared buffers
     struct Placed {
@@ -310,6 +327,7 @@ struct Renderer::Impl {
         AETHER_TRY(light, load("sky_light"));
         AETHER_CHECK(blocks::check<blocks::SkyLight>(light));
         AETHER_CHECK(compute_pipeline(overhead, light, "overhead"));
+        AETHER_CHECK(compute_pipeline(clear_light, light, "clear_light"));
         AETHER_CHECK(compute_pipeline(integrate, light, "integrate"));
         AETHER_CHECK(compute_pipeline(reflections, light, "reflections"));
 
@@ -412,7 +430,7 @@ struct Renderer::Impl {
         AETHER_CHECK(table(panorama_target, "sky panorama", Format::rgba16_float, 256, 512));
         AETHER_CHECK(table(map_target, "sky reflections", Format::rgba16_float, 128, 64, 8));
         AETHER_CHECK(table(air_target, "light in the air", Format::rgba16_float, kAirSide, kAirSide, kAirSlices + 1));
-        AETHER_TRY(state, device.create_buffer({.size = 256, .label = "sky state"}));
+        AETHER_TRY(state, device.create_buffer({.size = 512, .label = "sky state"}));
         sky_state = std::move(state);
         return {};
     }
@@ -488,6 +506,7 @@ struct Renderer::Impl {
         out.scale = four(s.sky.color);
         out.stored = atmosphere::stored_scale(to_sun.y);
         out.haze = s.sky.haze;
+        out.cover = s.sky.clouds;
         return out;
     }
 
@@ -507,46 +526,100 @@ struct Renderer::Impl {
         sky_ready.reset();
         sky_way.makes = sky_way.goes = false;
     }
-    static bool same(const gpu::Sky& a, const gpu::Sky& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; }
     // Whether `b` may follow `a` in small steps. All else, such as another time of day, is shown at once.
     static bool follows(const gpu::Sky& a, const gpu::Sky& b) {
-        if (a.kind != 2 || b.kind != 2 || a.haze != b.haze) return false;  // other air is other tables
+        if (a.kind != 2 || b.kind != 2 || a.haze != b.haze || a.cover != b.cover) return false;  // other air is other tables
         for (std::size_t i = 0; i < 3; ++i) {
             const auto near = [](float x, float y) { return std::fabs(x - y) <= 0.02f * std::max(x, y); };
             if (!near(a.light[i], b.light[i]) || !near(a.scale[i], b.scale[i])) return false;
         }
         return length(Vec3{a.sun[0] - b.sun[0], a.sun[1] - b.sun[1], a.sun[2] - b.sun[2]}) <= kSkyFollows;
     }
-    // `follow`: this is the next picture of a live view.
-    Result<void> prepare_sky(CommandList& list, const gpu::Sky& sky, bool follow) {
-        const bool known = sky_ready && same(*sky_ready, sky);
-        if (known && sky_way.ended()) return {};
+    // `follow`: this is the next picture of a live view. eye: where it is among the clouds. To whole metres, so that views from almost
+    // the same place share their tables, and a capture does not depend on which of them was first.
+    Result<void> prepare_sky(CommandList& list, const gpu::Sky& sky, Clouds::Place eye, bool follow) {
+        const Clouds::Place place{std::floor(eye[0] * 1000) / 1000, std::floor(eye[1] * 1000) / 1000};
+        const bool known = sky_ready && same(*sky_ready, sky), drifted = sky.cover > 0 && far(place, sky_place, follow ? kDrift : 0);
+        if (known && sky_way.ended() && !drifted) return {};
         const auto pass = list.pass("sky");
-        ++sky_version;
+        const bool drifts = known && follow && sky_way.is_all(sky);  // and nothing else
+        if (!drifts) ++sky_version;
         if (follow && sky_ready && follows(*sky_ready, sky)) {
-            AETHER_CHECK(follow_sky(list, sky));
+            AETHER_CHECK(follow_sky(list, sky, place, drifts));
             sky_ready = sky;
             return {};
         }
         const bool new_sun = !sky_ready || !sky_way.ended() || sky_ready->sun != sky.sun;
         sky_way.makes = sky_way.goes = false;
-        if (panorama_target.use == Use::none || (sky.kind == 2 && new_sun)) draw_panorama(list, panorama_target, {sky.sun[0], sky.sun[1], sky.sun[2], sky.stored}, sky.haze);
-        AETHER_TRY(state, describe(sky_state));
-        blocks::SkyLight b{.sky = sky, .panorama = panorama_target.read, .clamped = clamped_descriptor, .state = state, .map = map_target.write};
-        list.barrier(Use::compute_read, Use::compute_write);
-        dispatch(list, integrate, b, 1, 1);
-        list.barrier(Use::compute_write, Use::compute_read);
-        map_target.to(list, Use::compute_write);
-        dispatch(list, reflections, b, 16, 8, 8);
-        map_target.to(list, Use::compute_read);
+        const bool draws = panorama_target.use == Use::none || (sky.kind == 2 && new_sun);
+        if (sky.cover > 0) AETHER_CHECK(need_whole(whole_target));
+        const SkyParts& parts = sky.cover > 0 ? kCloudyParts : kClearParts;
+        AETHER_CHECK(make_tables(list, shown_sky(), sky, place, parts, draws ? 0 : parts.panorama, parts.all()));
         sky_ready = sky;
+        sky_place = place;
+        ++sky_steps;
         return {};
     }
-    // Makes part of a set of tables, and takes those that are shown a step further.
-    Result<void> follow_sky(CommandList& list, const gpu::Sky& sky) {
+    static bool far(Clouds::Place a, Clouds::Place b, double than) { return std::hypot(a[0] - b[0], a[1] - b[1]) > than; }
+    Result<void> need_whole(Target& t) {
+        if (t.texture) return {};
+        AETHER_TRY(made, make_target("sky with clouds", Format::rgba16_float, Clouds::kSkyWidth, Clouds::kSkyHeight, TextureUsage::sampled | TextureUsage::storage, 1, MemoryCategory::texture));
+        t = std::move(made);
+        return {};
+    }
+    // Makes these parts of a sky's tables, one step after the other.
+    Result<void> make_tables(CommandList& list, const SkyTables& onto, const gpu::Sky& sky, Clouds::Place place, const SkyParts& parts, std::uint32_t first, std::uint32_t end) {
+        AETHER_TRY(state, describe(onto.state));
+        blocks::SkyLight b{.sky = sky, .panorama = onto.panorama->read, .clamped = clamped_descriptor, .state = state, .map = onto.map->write};
+        std::uint32_t begins = 0;
+        // Gives `make` what falls to these parts of a step that has `whole` pieces.
+        const auto step = [&](std::uint32_t count, std::uint32_t whole, const auto& make) {
+            const std::uint32_t from = std::max(first, begins), to = std::min(end, begins + count);
+            if (from < to) make(whole * (from - begins) / count, whole * (to - begins) / count);
+            begins += count;
+        };
+        const auto onto_state = [&](const Pipeline& pipeline) {
+            list.barrier(Use::compute_read, Use::compute_write);
+            dispatch(list, pipeline, b, 1, 1);
+            list.barrier(Use::compute_write, Use::compute_read);
+        };
+        step(parts.panorama, kPanoramaGroups, [&](std::uint32_t from, std::uint32_t to) {
+            draw_panorama(list, *onto.panorama, {sky.sun[0], sky.sun[1], sky.sun[2], sky.stored}, sky.haze, from, to);
+        });
+        step(parts.clouds, Clouds::kSkyHeight / 8, [&](std::uint32_t from, std::uint32_t to) {
+            if (from == 0) onto_state(clear_light);
+            onto.whole->to(list, Use::compute_write);
+            clouds->draw_sky(list, {.sky = sky, .state = state, .panorama = onto.panorama->read, .transmittance = transmittance_target.read}, place, onto.whole->write, from, to);
+            onto.whole->to(list, Use::compute_read);
+        });
+        if (parts.clouds > 0) b.panorama = onto.whole->read;
+        step(parts.harmonics, b.end_row, [&](std::uint32_t from, std::uint32_t to) {
+            b.first_row = from;
+            b.end_row = to;
+            onto_state(integrate);
+        });
+        constexpr std::uint32_t kGroups = 8;  // of rows, in a layer
+        step(parts.reflections, kSkyLayers * kGroups, [&](std::uint32_t from, std::uint32_t to) {
+            onto.map->to(list, Use::compute_write);
+            while (from < to) {
+                const std::uint32_t layers = from % kGroups == 0 ? (to - from) / kGroups : 0, rows = layers > 0 ? kGroups : std::min(to - from, kGroups - from % kGroups);
+                b.first_layer = from / kGroups;
+                b.first_row = from % kGroups * 8;
+                dispatch(list, reflections, b, 16, rows, std::max(layers, 1u));
+                from += std::max(layers, 1u) * rows;
+            }
+            onto.map->to(list, Use::compute_read);
+        });
+        return {};
+    }
+    // Makes part of a set of tables, and takes those that are shown a step further. drifts: only the clouds, so there is no hurry.
+    Result<void> follow_sky(CommandList& list, const gpu::Sky& sky, Clouds::Place place, bool drifts) {
         SkyWay& way = sky_way;
+        const bool cloudy = sky.cover > 0;
+        const SkyParts& parts = cloudy ? kCloudyParts : kClearParts;
         const TextureUsage usage = TextureUsage::sampled | TextureUsage::storage;
         for (SkySet* s : {&way.from, &way.to, &way.next}) {
+            if (cloudy) AETHER_CHECK(need_whole(s->whole));
             if (s->state) continue;
             AETHER_TRY(a, make_target("sky panorama on its way", Format::rgba16_float, 256, 512, usage, 1, MemoryCategory::texture));
             AETHER_TRY(b, make_target("sky reflections on their way", Format::rgba16_float, 128, 64, usage, kSkyLayers, MemoryCategory::texture));
@@ -556,65 +629,55 @@ struct Renderer::Impl {
             s->state = std::move(c);
         }
         // From one set to another, by `share`.
-        const auto mix = [&](const Target& panorama_a, const Target& map_a, BufferHandle state_a, const Target& panorama_b, const Target& map_b, BufferHandle state_b, Target& panorama_out,
-                             Target& map_out, BufferHandle state_out, float share) -> Result<void> {
-            AETHER_TRY(from, describe(state_a));
-            AETHER_TRY(to, describe(state_b));
-            AETHER_TRY(out, describe(state_out));
-            const blocks::SkyBlend b{.from_panorama = panorama_a.read, .from_map = map_a.read, .from_state = from, .to_panorama = panorama_b.read, .to_map = map_b.read, .to_state = to,
-                                     .panorama = panorama_out.write, .map = map_out.write, .state = out, .share = share};
+        const auto mix = [&](const SkyTables& a, const SkyTables& b, const SkyTables& onto, float share) -> Result<void> {
+            AETHER_TRY(from, describe(a.state));
+            AETHER_TRY(to, describe(b.state));
+            AETHER_TRY(out, describe(onto.state));
+            blocks::SkyBlend block{.from_panorama = a.panorama->read, .from_map = a.map->read, .from_state = from, .to_panorama = b.panorama->read, .to_map = b.map->read, .to_state = to,
+                                   .panorama = onto.panorama->write, .map = onto.map->write, .state = out, .share = share};
             list.barrier(Use::compute_read, Use::compute_write);
-            panorama_out.to(list, Use::compute_write);
-            map_out.to(list, Use::compute_write);
-            dispatch(list, blend_panorama, b, 32, 64);
-            dispatch(list, blend_map, b, 16, 8, kSkyLayers);
-            dispatch(list, blend_state, b, 1, 1);
+            onto.panorama->to(list, Use::compute_write);
+            onto.map->to(list, Use::compute_write);
+            dispatch(list, blend_panorama, block, 32, 64);
+            dispatch(list, blend_map, block, 16, 8, kSkyLayers);
+            dispatch(list, blend_state, block, 1, 1);
+            if (cloudy) {
+                block.from_panorama = a.whole->read, block.to_panorama = b.whole->read, block.panorama = onto.whole->write;
+                onto.whole->to(list, Use::compute_write);
+                dispatch(list, blend_panorama, block, Clouds::kSkyWidth / 8, Clouds::kSkyHeight / 8);
+                onto.whole->to(list, Use::compute_read);
+            }
             list.barrier(Use::compute_write, Use::compute_read);
-            panorama_out.to(list, Use::compute_read);
-            map_out.to(list, Use::compute_read);
+            onto.panorama->to(list, Use::compute_read);
+            onto.map->to(list, Use::compute_read);
             return {};
         };
         if (way.ended()) {
-            AETHER_CHECK(mix(panorama_target, map_target, sky_state, panorama_target, map_target, sky_state, way.from.panorama, way.from.map, way.from.state, 1));
+            AETHER_CHECK(mix(shown_sky(), shown_sky(), tables_of(way.from), 1));
             way.from.sky = *sky_ready;
+            way.from.place = sky_place;
             way.next.sky = sky;
+            way.next.place = place;
             way.makes = true;
             way.part = 0;
         }
-        if (way.goes) {
-            AETHER_CHECK(mix(way.from.panorama, way.from.map, way.from.state, way.to.panorama, way.to.map, way.to.state, panorama_target, map_target, sky_state,
-                             static_cast<float>(way.part + 1) / static_cast<float>(kSkyParts)));
+        const std::uint32_t end = std::min(way.part + (cloudy && !drifts ? kHurry : 1), parts.all());
+        if (way.goes && (!drifts || end % kMixesEvery == 0)) {
+            AETHER_CHECK(mix(tables_of(way.from), tables_of(way.to), shown_sky(), static_cast<float>(end) / static_cast<float>(parts.all())));
+            ++sky_steps;
         }
-        if (way.makes) {
-            SkySet& s = way.next;
-            AETHER_TRY(state, describe(s.state));
-            blocks::SkyLight b{.sky = s.sky, .panorama = s.panorama.read, .clamped = clamped_descriptor, .state = state, .map = s.map.write};
-            const std::uint32_t step = way.part / kPartsOfStep, part = way.part % kPartsOfStep;
-            const auto from = [&](std::uint32_t whole) { return whole * part / kPartsOfStep; };
-            const auto to = [&](std::uint32_t whole) { return whole * (part + 1) / kPartsOfStep; };
-            if (step == 0) {
-                draw_panorama(list, s.panorama, {s.sky.sun[0], s.sky.sun[1], s.sky.sun[2], s.sky.stored}, s.sky.haze, from(kPanoramaGroups), to(kPanoramaGroups));
-            } else if (step == 1) {
-                const std::uint32_t rows = b.end_row;
-                b.first_row = from(rows);
-                b.end_row = to(rows);
-                list.barrier(Use::compute_read, Use::compute_write);
-                dispatch(list, integrate, b, 1, 1);
-                list.barrier(Use::compute_write, Use::compute_read);
-            } else {
-                b.first_layer = from(kSkyLayers);
-                s.map.to(list, Use::compute_write);
-                dispatch(list, reflections, b, 16, 8, to(kSkyLayers) - b.first_layer);
-                s.map.to(list, Use::compute_read);
-            }
-        }
-        if (++way.part < kSkyParts) return {};
+        if (way.makes) AETHER_CHECK(make_tables(list, tables_of(way.next), way.next.sky, way.next.place, parts, way.part, end));
+        way.part = end;
+        if (end < parts.all()) return {};
         way.part = 0;
         if (way.goes) std::swap(way.from, way.to);  // what is shown
+        sky_place = way.from.place;
         way.goes = way.makes;
         if (way.goes) std::swap(way.to, way.next);
-        way.makes = !same(way.goes ? way.to.sky : way.from.sky, sky);
+        const SkySet& last = way.goes ? way.to : way.from;
+        way.makes = !same(last.sky, sky) || (cloudy && far(last.place, place, kDrift));
         way.next.sky = sky;
+        way.next.place = place;
         return {};
     }
 
@@ -823,6 +886,7 @@ struct Renderer::Impl {
         bool still = true;  // every pixel shows what it showed in the frame before
         gpu::Sky sky;
         gpu::Air air;  // without the height of the eye
+        Clouds::Place place{};  // of the eye among the clouds
         bool cut = false;     // radiance: what was on the screen has nothing to do with this frame
         bool forget = false;  // radiance: nor has the light in the world
     };
@@ -915,9 +979,12 @@ struct Renderer::Impl {
         rt_sky_ready.reset();
         if (rays) rays->set_sky(radiance::RtSky::Kind::none, {});
     }
+    // What everything but the background sees the sky in: see sky_radiance in sky.slang.
+    Descriptor seen_sky(const gpu::Sky& sky) const { return sky.cover > 0 ? whole_target.read : panorama_target.read; }
     // Draws the sky that rays see. They read it on the GPU, so nobody waits for it: a sun that moves changes it every frame.
     Result<void> record_rt_sky(CommandList& list, const gpu::Sky& sky) {
-        if (rt_sky_ready == sky_version) return {};
+        const bool drifts = rt_sky_ready == sky_version;  // the GI and reflections are not told of clouds that drift: they need not start anew
+        if (drifts && (rt_sky_steps == sky_steps || sky.kind != 2)) return {};
         if (sky.kind != 2) {
             rays->set_sky(sky.kind == 1 ? radiance::RtSky::Kind::uniform : radiance::RtSky::Kind::none, {sky.scale[0], sky.scale[1], sky.scale[2]});
             rt_sky_ready = sky_version;
@@ -930,11 +997,12 @@ struct Renderer::Impl {
         const auto pass = list.pass("sky for rays");
         AETHER_TRY(state, describe(sky_state));
         rt_sky_target.to(list, Use::compute_write);
-        dispatch(list, rt_sky, blocks::RtSky{.sky = sky, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor, .target = rt_sky_target.write,
+        dispatch(list, rt_sky, blocks::RtSky{.sky = sky, .state = state, .panorama = seen_sky(sky), .clamped = clamped_descriptor, .target = rt_sky_target.write,
                                              .size = {kRtSkyWidth, kRtSkyHeight}}, kRtSkyWidth / 8, kRtSkyHeight / 8);
         rt_sky_target.to(list, Use::compute_read);
-        rays->set_sky(rt_sky_target.texture, kRtSkyWidth, kRtSkyHeight);
+        if (!drifts) rays->set_sky(rt_sky_target.texture, kRtSkyWidth, kRtSkyHeight);
         rt_sky_ready = sky_version;
+        rt_sky_steps = sky_steps;
         return {};
     }
 
@@ -1244,7 +1312,7 @@ struct Renderer::Impl {
             if (reflected.on()) AETHER_CHECK(reflected.record(list, *traced, inputs, settings));
             const auto pass = list.pass("bounced light");
             t.indirect.to(list, Use::compute_write);
-            dispatch(list, reflected.on() ? bounced_and_reflected : bounced, blocks::Bounced{.frame = frame, .sky = sky, .state = state, .panorama = panorama_target.read, .map = map_target.read,
+            dispatch(list, reflected.on() ? bounced_and_reflected : bounced, blocks::Bounced{.frame = frame, .sky = sky, .state = state, .panorama = seen_sky(sky), .map = map_target.read,
                                                     .depth = t.depth.read, .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read,
                                                     .gathered = gi_result, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.indirect.write,
                                                     .reflected = reflected.on() ? reflected.result() : gi_result}, gx, gy);
@@ -1259,7 +1327,7 @@ struct Renderer::Impl {
             for (Target* unused : {&t.openness, &t.occlusion[occlusion_latest]})  // bound, though not read
                 if (unused->use == Use::none) unused->to(list, Use::compute_read);
             t.indirect.to(list, Use::compute_write);
-            dispatch(list, ambient, blocks::Ambient{.frame = frame, .sky = sky, .state = state, .panorama = panorama_target.read, .map = map_target.read,
+            dispatch(list, ambient, blocks::Ambient{.frame = frame, .sky = sky, .state = state, .panorama = seen_sky(sky), .map = map_target.read,
                                                     .depth = t.depth.read, .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read,
                                                     .occlusion = t.occlusion[occlusion_latest].read, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.indirect.write,
                                                     .openness = t.openness.read, .turn = openness_turn,
@@ -1275,6 +1343,10 @@ struct Renderer::Impl {
                                                   .clamped = clamped_descriptor, .target = air_target.write}, kAirSide / 8, kAirSide / 8);
         }
         if (air_target.use != Use::compute_read) air_target.to(list, Use::compute_read);
+        if (sky.cover > 0) {
+            AETHER_CHECK(clouds->record(list, {.sky = sky, .state = state, .panorama = panorama_target.read, .transmittance = transmittance_target.read}, way.place, frame, t.depth.read,
+                                        way.cut ? Clouds::After::nothing : way.still ? Clouds::After::same : Clouds::After::moved));
+        }
         const bool glass = !visible.panes.empty();
         glass_known = glass_known && glass;
         if (glass) AETHER_CHECK(record_glass(list, way, frame, visible, air, average));
@@ -1284,7 +1356,8 @@ struct Renderer::Impl {
             t.sum.to(list, Use::compute_write);
             dispatch(list, glass ? combine_with_glass : combine, blocks::Combine{.frame = frame, .sky = sky, .air = air, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor,
                                                     .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read,
-                                                    .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read, .average = average ? 1u : 0u, .half_floats = targets.gathers ? 0u : scaled() ? 1u : 2u,
+                                                    .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read,
+                                                    .clouds = sky.cover > 0 ? clouds->picture() : panorama_target.read, .average = average ? 1u : 0u, .half_floats = targets.gathers ? 0u : scaled() ? 1u : 2u,
                                                     .layer = glass ? t.layer.read : t.emissive.read, .nearest = glass ? t.nearest.read : t.normal.read}, gx, gy);
             t.motion.to(list, Use::compute_read);
         }
@@ -1339,7 +1412,7 @@ struct Renderer::Impl {
         AETHER_TRY(geometry_block, geometry_inputs(way, frame, visible));
         {
             const auto pass = list.pass("transparent");
-            const std::array read{&panorama_target, &map_target, &brdf_target, &air_target, &around};
+            const std::array read{way.sky.cover > 0 ? &whole_target : &panorama_target, &map_target, &brdf_target, &air_target, &around};
             for (Target* r : read) r->to(list, Use::fragment_read);
             if (way.shadows != Shadows::rays)
                 for (Target* maps : {&sun_maps, &local_maps}) maps->to(list, Use::fragment_read);
@@ -1347,7 +1420,7 @@ struct Renderer::Impl {
             t.depth.to(list, Use::depth_read);
             t.layer.to(list, Use::color_target);
             t.nearest.to(list, Use::color_target);
-            const blocks::GlassInputs inputs{.geometry = geometry_block, .sky = way.sky, .air = air, .state = state, .lights = lights, .panorama = panorama_target.read, .map = map_target.read,
+            const blocks::GlassInputs inputs{.geometry = geometry_block, .sky = way.sky, .air = air, .state = state, .lights = lights, .panorama = seen_sky(way.sky), .map = map_target.read,
                                              .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .air_light = air_target.read, .around = around.read,
                                              .flags = way.radiant ? 1u : open ? 2u : 0u};
             blocks::GlassRays by_rays{.inputs = inputs};
@@ -1606,7 +1679,16 @@ struct Renderer::Impl {
             tell_rays_of_textures();
             // Without a computed sky, those that are there will do.
             AETHER_CHECK(prepare_tables(list, sky.kind == 2 ? sky.haze : tables_ready.value_or(0)));
-            AETHER_CHECK(prepare_sky(list, sky, is_live && !way.cut && !way.forget));
+            if (sky.cover > 0) {
+                if (!clouds) {
+                    AETHER_TRY(made, Clouds::create(device, shaders));
+                    clouds.emplace(std::move(made));
+                }
+                clouds->prepare(list);
+            } else if (clouds) {
+                clouds->forget(true);
+            }
+            AETHER_CHECK(prepare_sky(list, sky, way.place, is_live && !way.cut && !way.forget));
             AETHER_CHECK(prepare_geometry(list, *next));
             AETHER_CHECK(prepare_scene(list, next, is_live));
             AETHER_CHECK(prepare_materials());
@@ -1644,6 +1726,7 @@ struct Renderer::Impl {
         reflected.reset();
         gi.reset();
         rays.reset();
+        clouds.reset();
         assets.reset();
         bound.clear();
         rt_sky_target = {};
@@ -1753,7 +1836,8 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     LiveResult out;
     AETHER_TRY(wanted, shadows_for(request.settings));
     out.shadows = wanted;
-    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : wanted, .sky = make_sky(*request.scene), .air = make_air(*request.scene, request.settings)};
+    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : wanted, .sky = make_sky(*request.scene), .air = make_air(*request.scene, request.settings),
+            .place = Clouds::place_of(column(request.camera.transform, 3), request.scene->seconds)};
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;
     out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
@@ -1938,7 +2022,8 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     AETHER_TRY(wanted, shadows_for(request.settings));
     out.shadows = wanted;
     // Without meshes nothing casts a shadow, and an acceleration structure cannot be empty.
-    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : out.shadows, .sky = make_sky(*request.scene), .air = make_air(*request.scene, request.settings)};
+    Way way{.settings = request.settings, .shadows = request.scene->instances.empty() ? Shadows::off : out.shadows, .sky = make_sky(*request.scene), .air = make_air(*request.scene, request.settings),
+            .place = Clouds::place_of(column(request.camera.transform, 3), request.scene->seconds)};
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;
     way.exact_occlusion = request.exact_occlusion;
@@ -1946,6 +2031,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     openness_unknown = true;  // so that a capture does not depend on those before
     lit_world.reset();        // whatever comes of it, the caches no longer hold what they held
     occlusion_known = glass_known = false;
+    if (clouds) clouds->forget();
     const Extent shown{request.width, request.height}, drawn = drawn_size(request.settings, shown);
     AETHER_CHECK(prepare_targets(drawn, shown, drawn == shown));
     std::array<Target, 2> larger;  // what is gathered at the size shown, if that is not the size drawn
@@ -2164,6 +2250,7 @@ void Renderer::trim() {
     impl_->rays.reset();
     impl_->rt_sky_target = {};
     impl_->rt_sky_ready.reset();
+    if (impl_->clouds) impl_->clouds->forget(true);
     if (!impl_->sky_way.ended()) impl_->drop_sky();
     impl_->sky_way = {};
     impl_->local_ready = false;

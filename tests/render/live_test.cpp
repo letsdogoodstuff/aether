@@ -60,6 +60,7 @@ void keep(const std::vector<std::uint8_t>& p, const std::string& name) {
 TEST_CASE("a still view converges to the averaged picture, and says when it has") {
     Stage s;
     benchmark_outdoors(s);
+    s.add({{"SkyLight", R"({"clouds":0})"}});  // for clouds see cloud_test.cpp
     const auto scene = s.extract();
     const auto camera = look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45);
     const Film f = film(140, [&](int, auto& q) { q.scene = scene; q.camera = camera; });
@@ -382,27 +383,31 @@ struct SunnyYard {
 }  // namespace
 
 TEST_CASE("a sun that moved leaves the light of a sun that never did") {
-    // Every frame has another sky, which the rays read on the GPU, with two pictures under way.
-    SunnyYard yard;
-    const auto under = [&](double height) { return yard.under(height); };
-    constexpr int kMoving = 240, kResting = 260;
-    constexpr double kFrom = 10, kTo = 60;
-    const auto last = under(kTo);
-    const auto shown = [&](int moving) {
-        return film(moving + kResting, [&](int i, auto& q) {
-            q.scene = i < moving ? under(kFrom + (kTo - kFrom) * i / moving) : last;
-            q.camera = yard.camera;
-            q.settings.mode = render::Mode::radiance;
-        });
-    };
-    const Film moved = shown(kMoving), still = shown(0), again = shown(0);
-    const auto &a = moved.pictures.back(), &b = still.pictures.back(), &c = again.pictures.back();
-    const double off = difference(a, b), noise = difference(b, c), whole = difference(moved.pictures[kMoving - 1], moved.pictures[0]);
-    MESSAGE("of 255: ", off, " from a sun that stood there all the time, two runs of which differ by ", noise, "; the way of the sun changed the picture by ", whole);
-    keep(moved.pictures[kMoving - 1], "live_sun_moving");
-    keep(a, "live_sun_moved");
-    CHECK(whole > 5);
-    CHECK(off < noise + 0.15);
+    // Every frame has another sky, which the rays read on the GPU, with two pictures under way. A still view of clouds stays 0.08 from
+    // their average, each time another way: cloud_test.cpp.
+    for (const auto& [sky, limit] : {std::pair(R"({"clouds":0})", 0.15), std::pair("{}", 0.25)}) {
+        SunnyYard yard;
+        yard.s.patch(yard.air, "SkyLight", sky);
+        const auto under = [&](double height) { return yard.under(height); };
+        constexpr int kMoving = 240, kResting = 260;
+        constexpr double kFrom = 10, kTo = 60;
+        const auto last = under(kTo);
+        const auto shown = [&](int moving) {
+            return film(moving + kResting, [&](int i, auto& q) {
+                q.scene = i < moving ? under(kFrom + (kTo - kFrom) * i / moving) : last;
+                q.camera = yard.camera;
+                q.settings.mode = render::Mode::radiance;
+            });
+        };
+        const Film moved = shown(kMoving), still = shown(0), again = shown(0);
+        const auto &a = moved.pictures.back(), &b = still.pictures.back(), &c = again.pictures.back();
+        const double off = difference(a, b), noise = difference(b, c), whole = difference(moved.pictures[kMoving - 1], moved.pictures[0]);
+        MESSAGE("of 255: ", off, " from a sun that stood there all the time, two runs of which differ by ", noise, "; the way of the sun changed the picture by ", whole);
+        keep(moved.pictures[kMoving - 1], "live_sun_moving");
+        keep(a, "live_sun_moved");
+        CHECK(whole > 5);
+        CHECK(off < noise + limit);
+    }
 }
 
 namespace {
@@ -475,7 +480,8 @@ TEST_CASE("the sky follows a moving sun without jumps, and arrives at exactly th
     });
     const auto blocks = largest_steps(f, 20, kMoving + 60), noise = largest_steps(resting, 20, kMoving + 60);
     MESSAGE("largest step of a block, of 255: ", blocks[0], " in the sky, ", blocks[1], " below; with a sun at rest ", noise[0], " and ", noise[1]);
-    CHECK(blocks[0] < noise[0] + 0.5);
+    // The light in the clouds changes too, and what is known of them holds the older one: 3.0 at most, at a day of six minutes.
+    CHECK(blocks[0] < noise[0] + 1.5);
     CHECK(blocks[1] < noise[1] + 1.5);  // shadows move there
     const auto moving = area_steps(f, 20, kMoving), arriving = area_steps(f, kMoving, kMoving + 60);
     for (std::size_t k = 0; k < 2; ++k) {
@@ -493,39 +499,43 @@ TEST_CASE("the sky follows a moving sun without jumps, and arrives at exactly th
 }
 
 TEST_CASE("another time of day is shown at once") {
-    SunnyYard yard;
-    const auto morning = yard.under(4), noon = yard.under(60);
-    const auto shown = [&](int before) {
-        return film(before + 12, [&](int i, auto& q) {
-            q.scene = i < before ? morning : noon;
-            q.camera = yard.camera;
-            q.settings.mode = render::Mode::fast;
-            q.ev100 = 14.0f;
-        });
-    };
-    const Film jumped = shown(30), fresh = shown(0);
-    // The mean of the upper third. At the edges of the box the filter over time keeps a little of the light of before.
-    const auto sky = [](const std::vector<std::uint8_t>& p) {
-        const auto blocks = blocks_of(p);
-        return std::accumulate(blocks.begin(), blocks.begin() + static_cast<std::ptrdiff_t>(blocks.size() / 3), 0.0) / static_cast<double>(blocks.size() / 3);
-    };
-    const double before = sky(jumped.pictures[29]);
-    for (const std::size_t n : {0u, 1u}) {
-        const double off = sky(jumped.pictures[30 + n]) - sky(fresh.pictures[n]), whole = sky(fresh.pictures[n]) - before;
-        MESSAGE("of 255, ", n, " pictures after the jump: the sky is off by ", off, "; the time of day changes it by ", whole);
-        CHECK(std::fabs(whole) > 10);
-        CHECK(std::fabs(off) < 0.5);
+    // The first picture of clouds has dots, and between those the filter over time lets more of what was before pass.
+    for (const auto& [sky_light, limit] : {std::pair(R"({"clouds":0})", 0.5), std::pair("{}", 3.0)}) {
+        SunnyYard yard;
+        yard.s.patch(yard.air, "SkyLight", sky_light);
+        const auto morning = yard.under(4), noon = yard.under(60);
+        const auto shown = [&](int before) {
+            return film(before + 12, [&](int i, auto& q) {
+                q.scene = i < before ? morning : noon;
+                q.camera = yard.camera;
+                q.settings.mode = render::Mode::fast;
+                q.ev100 = 14.0f;
+            });
+        };
+        const Film jumped = shown(30), fresh = shown(0);
+        // The mean of the upper third. At the edges of the box the filter over time keeps a little of the light of before.
+        const auto sky = [](const std::vector<std::uint8_t>& p) {
+            const auto blocks = blocks_of(p);
+            return std::accumulate(blocks.begin(), blocks.begin() + static_cast<std::ptrdiff_t>(blocks.size() / 3), 0.0) / static_cast<double>(blocks.size() / 3);
+        };
+        const double before = sky(jumped.pictures[29]);
+        for (const std::size_t n : {0u, 1u}) {
+            const double off = sky(jumped.pictures[30 + n]) - sky(fresh.pictures[n]), whole = sky(fresh.pictures[n]) - before;
+            MESSAGE("of 255, ", n, " pictures after the jump: the sky is off by ", off, "; the time of day changes it by ", whole);
+            CHECK(std::fabs(whole) > 10);
+            CHECK(std::fabs(off) < limit);
+        }
     }
 }
 
 TEST_CASE("other air is shown at once, also while the sun moves") {
-    // The tables of the air are then made anew, and the sky under way was made with those before.
+    // The tables of the air are then made anew, and the sky under way was made with those before. No clouds: they hide the difference.
     SunnyYard yard;
     constexpr int kChange = 30;
     const auto shown = [&](int before) {
         return film(before + 2, [&](int i, auto& q) {
             const int at = kChange - before + i;
-            yard.s.patch(yard.air, "SkyLight", at < kChange ? R"({"visual_range":54000})" : R"({"visual_range":20000})");
+            yard.s.patch(yard.air, "SkyLight", at < kChange ? R"({"visual_range":54000,"clouds":0})" : R"({"visual_range":20000,"clouds":0})");
             q.scene = yard.under(8 + at * kDegree);
             q.camera = yard.camera;
             q.settings.mode = render::Mode::fast;

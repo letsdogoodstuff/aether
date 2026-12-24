@@ -135,12 +135,13 @@ std::shared_ptr<const RenderScene> between(const std::shared_ptr<const RenderSce
     return out;
 }
 
-std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick, animation::Player* player) {
+std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick, animation::Player* player, double seconds) {
     auto scene = std::make_shared<RenderScene>();
     RenderScene& out = *scene;
     out.world = world_;
     out.revision = revision;
     out.tick = tick;
+    out.seconds = seconds;
     if (last_ && tick < last_->tick) reset();
     if (last_ && tick > last_->tick) {
         before_.clear();
@@ -453,7 +454,9 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         // overhead. Without a computed atmosphere the light is taken as it is.
         RenderLight& sun = out.lights.front();
         const float sine = -sun.direction.y;
-        out.sky.haze = atmosphere::haze_of((sky ? *sky : scene::SkyLight{}).visual_range);
+        const scene::SkyLight air = sky ? *sky : scene::SkyLight{};
+        out.sky.haze = atmosphere::haze_of(air.visual_range);
+        out.sky.clouds = std::clamp(air.clouds, 0.0f, 1.0f);
         const atmosphere::Sunlight light = atmosphere::sunlight(sine, sun.radius, out.sky.haze);
         const Vec3 lux = sun.color * sun.intensity;
         out.sky.above_air = lux * (1 / atmosphere::overhead(out.sky.haze));

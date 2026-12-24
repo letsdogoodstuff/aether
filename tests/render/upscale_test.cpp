@@ -123,7 +123,7 @@ TEST_CASE("a still view converges to the native picture at any scale, and says w
     for (const bool radiant : {false, true}) {
         Stage s;
         if (radiant) room_at_night(s);
-        else benchmark_outdoors(s);
+        else benchmark_outdoors(s), s.add({{"SkyLight", R"({"clouds":0})"}});  // which are drawn coarser: cloud_test.cpp
         const auto scene = s.extract();
         render::Settings settings{.mode = radiant ? render::Mode::radiance : render::Mode::fast, .ambient_occlusion = false};  // see below
         const auto camera = radiant ? look({0.4f, 1.6f, 5.6f}, {0, 1.1f, -0.5f}, 48) : look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45);
@@ -154,6 +154,7 @@ TEST_CASE("a still view converges to the native picture at any scale, and says w
 TEST_CASE("a capture has the output's size and the native picture's detail at any scale, and other buffers the size drawn") {
     Stage s;
     benchmark_outdoors(s);
+    s.add({{"SkyLight", R"({"clouds":0})"}});  // which are drawn coarser: cloud_test.cpp
     const auto scene = s.extract();
     const auto camera = look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45);
     const auto at = [&](float scale, std::uint32_t frames) {

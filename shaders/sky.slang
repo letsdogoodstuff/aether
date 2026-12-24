@@ -6,6 +6,7 @@ import atmosphere;
 public static const uint kSkyNone = 0, kSkyUniform = 1, kSkyAtmosphere = 2;
 public static const uint kMapLayers = 8;               // roughness 0, 1/7 ... 1
 public static const float2 kMapSize = float2(128, 64);  // longitude, latitude
+public static const uint kClearSky = 24;  // where `state` holds the mean light of the sky above the horizon without its clouds
 
 public struct Sky
 {
@@ -16,14 +17,24 @@ public struct Sky
     public uint kind;
     public float stored;  // factor on the radiance in the panorama, which is for 1 lux above the air
     public float haze;    // see atmosphere.slang
-    public uint pad;
+    public float cover;   // how much of an atmosphere's sky clouds cover, 0 to 1. More than 0: see sky_radiance
 }
 
-public float3 sky_radiance(Sky sky, Texture2D<float4> panorama, SamplerState clamped, float3 factor, float3 direction)
+// The factor on what the panorama of an atmosphere holds.
+public float3 sky_factor(Sky sky) { return sky.light.rgb * sky.scale.rgb / sky.stored; }
+
+public float3 clear_sky(Sky sky, Texture2D<float4> panorama, SamplerState clamped, float3 factor, float3 direction)
 {
     if (sky.kind == kSkyNone) return 0;
     if (sky.kind == kSkyUniform) return sky.scale.rgb;
     return panorama.SampleLevel(clamped, texel_uv(panorama_uv(direction, sky.sun.xyz), kPanoramaSize), 0).rgb * factor;
+}
+
+// With its clouds. If there are any, `panorama` is the picture of the whole sky that cloud_sky.slang makes, laid out as the map.
+public float3 sky_radiance(Sky sky, Texture2D<float4> panorama, SamplerState clamped, float3 factor, float3 direction)
+{
+    if (sky.cover > 0) return panorama.SampleLevel(clamped, map_uv(direction), 0).rgb * factor;
+    return clear_sky(sky, panorama, clamped, factor, direction);
 }
 
 public float2 map_uv(float3 d) { return float2(atan2(d.x, -d.z) / (2 * kPi) + 0.5, acos(clamp(d.y, -1, 1)) / kPi); }

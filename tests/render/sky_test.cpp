@@ -11,7 +11,7 @@ using namespace test;
 
 namespace {
 double luminance(Vec3 c) { return static_cast<double>(0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z); }
-constexpr const char* kHazy = R"({"visual_range":54000})";  // the air that the numbers from photons and from measured skies are for
+constexpr const char* kHazy = R"({"visual_range":54000,"clouds":0})";  // what the numbers from photons and from measured skies are for
 std::string sun_at(double elevation) { return std::format(R"({{"rotation":{{"deg":[{},0,0]}}}})", -elevation); }
 }  // namespace
 
@@ -141,6 +141,7 @@ TEST_CASE("a mirror shows the sky it reflects") {
     Stage s;
     const std::string turn = sun_at(35);
     s.add({{"DirectionalLight", "{}"}, {"Transform", turn}});
+    s.add({{"SkyLight", R"({"clouds":0})"}});  // for clouds see cloud_test.cpp
     s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[0.5,1,0.5]})"}, {"Material", R"({"base_color":[1,1,1],"metallic":1,"roughness":0})"}});
     const auto scene = s.extract();
     for (const float height : {0.3f, 1.0f, 3.0f}) {
@@ -261,7 +262,7 @@ TEST_CASE("the visual range clears the air of the sky, of the sunlight and in fr
         return scene;
     };
     // tests/render/sky_reference.py 100: sunlight by the spectral calculation, and the sky with the sun at 40 degrees.
-    constexpr const char* kClear = R"({"visual_range":100000})";
+    constexpr const char* kClear = R"({"visual_range":100000,"clouds":0})";
     for (const auto& [e, expected] : {std::pair(90.0, Vec3{1.0470f, 0.9982f, 0.8794f}), std::pair(45.0, Vec3{0.9983f, 0.9326f, 0.7799f}), std::pair(20.0, Vec3{0.8423f, 0.7294f, 0.5058f}),
                                       std::pair(10.0, Vec3{0.6264f, 0.4695f, 0.2307f}), std::pair(5.0, Vec3{0.3821f, 0.2194f, 0.0545f}), std::pair(2.0, Vec3{0.1494f, 0.0510f, 0})}) {
         Stage s;

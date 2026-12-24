@@ -24,7 +24,7 @@ struct Air {
     const char* fog = nullptr;       // HeightFog
     float aerial = 1;
     double base = 0;  // of the fog
-    const char* sky = R"({"visual_range":54000})";  // SkyLight: air in which there is something to see
+    const char* sky = R"({"visual_range":54000,"clouds":0})";  // SkyLight: air in which there is something to see
 };
 void add_air(Stage& s, const Air& air) {
     if (air.sun) s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", std::format(R"({{"rotation":{{"deg":[{},30,0]}}}})", -*air.sun)}});

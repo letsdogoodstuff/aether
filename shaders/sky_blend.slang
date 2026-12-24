@@ -1,6 +1,7 @@
 // While the sun moves, the tables of the sky are made in parts over several pictures. This takes those that every pass reads
 // a step further, from one finished set to the next. All sets hold the same light for the same sun: see sky_light.slang.
 import common;
+import sky;
 
 struct Params
 {
@@ -28,6 +29,7 @@ float4 mixed(float3 from, float4 to)
     return float4(floor(v / step + 0.5) * step, to.a);
 }
 
+// For the picture of the whole sky with its clouds too, which is stored on the same scale.
 [shader("compute")][numthreads(8, 8, 1)]
 void blend_panorama(uint3 id : SV_DispatchThreadID)
 {
@@ -48,4 +50,5 @@ void blend_state()
 {
     params.state[0] = params.to_state[0];
     for (uint i = 1; i < 10; ++i) params.state[i] = params.share >= 1 ? params.to_state[i] : lerp(params.from_state[i], params.to_state[i], params.share);
+    params.state[kClearSky] = params.share >= 1 ? params.to_state[kClearSky] : lerp(params.from_state[kClearSky], params.to_state[kClearSky], params.share);
 }
