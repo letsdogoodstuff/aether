@@ -139,6 +139,47 @@ Rules, each from a failure seen here with Slang 2026.24.2:
    `shaders/light_through.slang` does. That can go when a newer Slang emits the declaration.
 4. `SV_InstanceID` starts at 0. Read `SV_StartInstanceLocation` for `first_instance`.
 
+## Warnings of Apple's and Microsoft's compilers
+
+Slang hands its output to Apple's compiler for a metallib and to Microsoft's for DXIL. What those warn about, often variables that Slang
+made itself, is an **error in a build**: `aether_shaderc` fails. It is a **warning at run time**, in `shader::Compiler`, which the tests, the labs
+and reloading use: the program is made, and the log has one line with the shader's name, the number of warnings and the first of them, once
+for the same ones. Tested with Apple's compiler; with Microsoft's it is **unvalidated**. An export compiles the shaders that are
+built as Metal source with Apple's warnings off, as before.
+
+## Pipelines made ready
+
+So that the very first start of a program compiles none, pipelines can be compiled when it is built (Metal only; D3D12 says in
+the log that it does not):
+
+1. A device with `DeviceDesc::record_into` remembers what it makes, and `Device::write_pipeline_script` describes it for Apple's
+   `metal-tt`. The script names files, so while it records, the backend writes each metallib to one and loads it from there.
+2. `shader::compile_pipelines` runs `metal-tt`, which compiles for any type of GPU, and `rhi::pack_pipelines` packs the result for
+   one type (lzfse) behind a head with the sizes and two SHA-256 sums. The tool comes with Xcode's Metal toolchain:
+   `xcodebuild -downloadComponent MetalToolchain`. Without it there are no ready pipelines, and the tests of them are skipped.
+3. A device with `DeviceDesc::ready` looks for its own type (`Device::gpu_type`), compares the first sum, unpacks into the cache
+   folder, beside the name and then renamed, and compares the second one, on every start. Then it opens the archive.
+4. Each pipeline is asked for in the archive itself. What it does not have is compiled as ever, one at a time.
+   `Device::pipelines` counts both and names what was compiled.
+
+If any of this fails, the log has one line with the reason and everything is compiled as without it. Measured on macOS 26.6.1
+with a program outside the engine:
+
+- **Metal does not check an archive.** 300 KB of noise ended the process inside `newArchiveWithURL` (segmentation fault), and one
+  with overwritten bytes was opened and used without an error. Of 16 that ended too early, 3 ended the process, 5 were used
+  and 8 refused. Hence the sums. Empty, missing and for another GPU, it is refused with an error.
+- `metal-tt` compiles for the newest system it knows, which macOS 26 refuses: it needs `-target air64-apple-macos26.0`. Its
+  input has to be named `*.mtl4-json`. For several types it writes one file that `metal-lipo` takes apart; for one type a plain
+  file, which `metal-lipo` refuses.
+- With API validation on, the script has a field `shader_validation_configuration`, empty, that `metal-tt` refuses.
+  `write_pipeline_script` leaves it out; if it ever says something, that is logged and nothing is written.
+- `lookupArchives` in `MTL4CompilerTaskOptions` works too, but says nothing about what is missing.
+- **Do not let Metal write the archive itself.** A compiler that records with `CaptureBinaries` ends the process in
+  `MTLHashKey::getHashTools`, below `MTLCompilerFunctionRequest::serializedRequest`: outside the engine in 4 of 4 runs, and in it also
+  after an ordinary compiler had made each drawing pipeline first (3 of 3). So only `CaptureDescriptors` is used, with `metal-tt`.
+- Archives for other types of GPU than `applegpu_g16g` were made and never run: **unvalidated**. A Mac whose type is not among
+  the files compiles as before.
+
 ## Measured costs
 
 Measured with `build/release/tests/rhi/rhi_bench`, without validation, on 2026-12-22 at 17:56. Four runs in a row; load average

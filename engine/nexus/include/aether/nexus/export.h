@@ -23,13 +23,17 @@ struct ExportOptions {
     std::string scene;             // the one it starts with; empty: main.scene, or the only one
     std::string mode;              // fast (else) or radiance
     std::uint32_t width = 1280, height = 720;  // of the window
+    // Pipelines are compiled for every Mac from M1 to M5, as for a release, and not only for this one's type of GPU. Takes longer.
+    bool all_macs = false;
+    bool ready_pipelines = true;   // false: not at all, and no GPU is used
     std::filesystem::path player;  // the aether_player program; empty: the one built with this program, beside it
     std::filesystem::path shaders;  // empty: those of this build
     std::filesystem::path licences;  // the text that goes into the application; empty: LICENSES.txt beside `player`
 };
 
-// What it wrote: {"app", "scene", "files": copied, "cooked": models and textures, "scripts": compiled,
-// "libraries": made by others and put beside the game, {"file", "of", "licence"} each, "bytes"}.
+// What it wrote: {"app", "scene", "files": copied, "cooked": models and textures, "scripts": compiled, "shaders" and "pipelines": what
+// became of them, "ready_pipelines": whether it has some, "libraries": made by others and put beside the game,
+// {"file", "of", "licence"} each, "bytes"}.
 Result<Json> export_game(const ExportOptions& options);
 
 }  // namespace aether::nexus

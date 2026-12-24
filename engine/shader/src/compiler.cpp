@@ -10,6 +10,7 @@
 #include <format>
 #include <map>
 #include <mutex>
+#include <set>
 
 #include "aether/core/json.h"
 #include "aether/platform/files.h"
@@ -88,6 +89,22 @@ std::uint32_t to_number(std::string_view text) {
     return value;
 }
 
+// What Apple's or Microsoft's compiler found, as Slang passes it on: "metal 32023.921: FILE(17): warning CODE: MESSAGE".
+std::optional<Diagnostic> passed_on(std::string_view line) {
+    for (const auto& [says, severity] : {std::pair{std::string_view("): warning "), Severity::warning}, {"): error ", Severity::error}, {"): fatal error ", Severity::error}}) {
+        const std::size_t tool = line.find(": "), end = line.find(says);
+        if (end == std::string_view::npos || tool > end) continue;
+        const std::size_t open = line.rfind('(', end), code = end + says.size(), text = line.find(": ", code);
+        if (open == std::string_view::npos || open < tool + 2 || text == std::string_view::npos) continue;
+        std::string_view message = line.substr(text + 2);
+        while (message.starts_with(' ')) message.remove_prefix(1);
+        const std::string_view number = line.substr(code, text - code);
+        return Diagnostic{.severity = severity, .file = std::string(line.substr(tool + 2, open - tool - 2)), .line = to_number(line.substr(open + 1, end - open - 1)),
+                          .message = std::format("{}: {}{}{}", line.substr(0, tool), number, number.empty() ? "" : " ", message)};
+    }
+    return std::nullopt;
+}
+
 // Slang's machine-readable form: code, severity, file, line, column, end line, end column and message, tab-separated.
 // "span" lines follow the line they belong to, and usually have the more precise message.
 void parse_diagnostics(std::string_view text, std::vector<Diagnostic>& out) {
@@ -104,7 +121,8 @@ void parse_diagnostics(std::string_view text, std::vector<Diagnostic>& out) {
         }
         if (count < 7) {
             // The downstream compiler's output, or a continued message.
-            if (!line.empty() && !line.starts_with("abort compilation") && !out.empty()) out.back().message += "\n" + std::string(line);
+            if (auto found = passed_on(line)) out.push_back(std::move(*found));
+            else if (!line.empty() && !line.starts_with("abort compilation") && !out.empty()) out.back().message += "\n" + std::string(line);
             else if (!line.empty() && out.empty()) out.push_back({.message = std::string(line)});
             continue;
         }
@@ -355,6 +373,8 @@ std::string_view to_string(Severity severity) {
     return severity == Severity::error ? "error" : severity == Severity::warning ? "warning" : "note";
 }
 
+bool is_passed_on_warning(const Diagnostic& d) { return d.severity == Severity::warning && d.code.empty(); }
+
 Json to_json(const Diagnostic& d) {
     return Json(Json::Object{{"severity", to_string(d.severity)}, {"code", d.code}, {"file", d.file}, {"line", d.line}, {"column", d.column}, {"message", d.message}});
 }
@@ -380,6 +400,8 @@ struct Compiler::State {
     std::mutex mutex;
     ComPtr<slang::IGlobalSession> global;
     std::mutex cache_mutex;
+    std::mutex told_mutex;
+    std::set<std::string> told{};  // the warnings that tell_warnings has logged
     std::optional<std::uint64_t> cache_bytes;  // about; unknown until something is stored
 
     // Slang's own work. Fills everything but the timing.
@@ -574,6 +596,25 @@ struct Compiler::State {
         cache_bytes = total;
     }
 
+    // In one line for a shader, and the same ones only once: there may be many, and compiles with warnings are not cached.
+    void tell_warnings(const CompileRequest& request, const std::vector<Diagnostic>& diagnostics) {
+        Json all = Json::make_array();
+        const Diagnostic* first = nullptr;
+        std::size_t count = 0;
+        for (const Diagnostic& d : diagnostics) {
+            if (!is_passed_on_warning(d)) continue;
+            if (count++ == 0) first = &d;
+            all.push(to_json(d));
+        }
+        if (first == nullptr) return;
+        {
+            const std::lock_guard lock(told_mutex);
+            if (!told.insert(request.source.string() + write_json(all)).second) return;
+        }
+        desc.logger->log(LogLevel::warn, "shader", std::format("{}: {} {}, the first in line {}: {}", request.source.filename().string(), count, count == 1 ? "warning" : "warnings",
+                         first->line, first->message.substr(0, first->message.find('\n'))), Json(Json::Object{{"warnings", std::move(all)}}));
+    }
+
     void store(const std::string& key, const CompileOutput& out) {
         Json list = Json::make_array();
         for (const Dependency& d : out.dependencies) list.push(d.path.string());
@@ -628,8 +669,9 @@ CompileOutput Compiler::compile(const CompileRequest& given) {
     out.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
     if (state_->desc.logger != nullptr) {
         for (const Diagnostic& d : out.diagnostics)
-            if (d.severity != Severity::note)
+            if (d.severity != Severity::note && !is_passed_on_warning(d))
                 state_->desc.logger->log(d.severity == Severity::error ? LogLevel::error : LogLevel::warn, "shader", d.message, to_json(d));
+        state_->tell_warnings(request, out.diagnostics);
     }
     return out;
 }

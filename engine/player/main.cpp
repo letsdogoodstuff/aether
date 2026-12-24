@@ -1,6 +1,6 @@
 // The program inside an exported game: <title>.app/Contents/MacOS/<title>, on Windows <title>\<title>.exe. It opens the game
 // beside it in a window.
-// It has no command server; the only options are for hearing nothing and for testing.
+// It has no command server; the only options are for hearing nothing, for testing, and for the export.
 //   --mute        play into a device that makes no sound
 //   --data DIR    write saved games, caches and the log there instead of the folder that platform::application_data gives
 //   --ticks N     run N ticks, print what sim.hash answers once a picture has been shown, and quit
@@ -8,6 +8,9 @@
 //   --load SLOT   with --ticks: first load that saved game
 //   --save SLOT   with --ticks: at the end, save the game there
 //   --film FILE   with --ticks: before quitting, record a second of what the window shows (.mp4)
+//   --record-pipelines FILE --shaders DIR
+//                 play nothing: make every pipeline, describe them in FILE for Apple's metal-tt, and print the type of this GPU. The
+//                 export asks for it
 // On Windows it has no console: what it prints is only there for who redirects it, as `aether export --check` does.
 
 #include <algorithm>
@@ -26,6 +29,8 @@
 #include "aether/assets/texture.h"
 #include "aether/platform/files.h"
 #include "aether/platform/process.h"
+#include "aether/render/renderer.h"
+#include "aether/rhi/device.h"
 #include "aether/ui/ui.h"
 #include "aether/window/viewer.h"
 #include "aether/window/window.h"
@@ -85,6 +90,12 @@ struct Game {
         return {};
     }
 
+    // Whether the display has said that it showed the world. One that never says so gets five seconds from the first picture drawn.
+    bool picture_shown() const {
+        if (viewer.status().first_picture) return true;
+        return first_picture >= 0 && std::chrono::duration<double>(std::chrono::system_clock::now() - start).count() > first_picture + 5;
+    }
+
     // On the engine's thread.
     Result<void> play() {
         if (auto loaded = command("scene.load", Json(Json::Object{{"path", scene}})); !loaded) return std::unexpected(loaded.error());
@@ -115,7 +126,7 @@ struct Game {
                     if (!made) engine.log().log(LogLevel::error, "game", made.error().front().message);
                     filmed = true;
                 });
-            } else if (ticks && (film.empty() || filmed) && (viewer.status().pictures > 0 || now > ran_out)) {
+            } else if (ticks && (film.empty() || filmed) && (picture_shown() || now > ran_out)) {
                 if (!save.empty())
                     if (auto saved = command("game.save", Json(Json::Object{{"slot", save}})); !saved) return std::unexpected(saved.error());
                 const auto hash = command("sim.hash", Json::make_object());
@@ -180,8 +191,23 @@ fs::path files_of_game() {
     return fs::is_regular_file(here / "data/game.json", error) ? here / "data" : here.parent_path() / "Resources";
 }
 
+// In a process of its own, so that whatever happens in Apple's compiler ends no export. No window opens.
+int record_pipelines(const fs::path& file, const fs::path& shaders) {
+    const auto type = [&]() -> Result<std::string> {
+        auto device = rhi::Device::create({.gpu_timers = false, .label = "export", .record_into = file.parent_path() / "libraries"});
+        if (!device) return std::unexpected(device.error());
+        auto renderer = render::Renderer::create(*device, {.shaders = shaders, .metalfx = false});
+        if (!renderer) return std::unexpected(renderer.error());
+        if (auto made = (*renderer)->make_all_pipelines(); !made) return std::unexpected(made.error());
+        if (auto written = device->write_pipeline_script(file); !written) return std::unexpected(written.error());
+        return device->gpu_type();
+    }();
+    std::printf("%s\n", type ? type->c_str() : type.error().front().message.c_str());
+    return type ? 0 : 1;
+}
+
 int usage() {
-    std::fprintf(stderr, "options: --mute, --no-focus, --display N, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE\n");
+    std::fprintf(stderr, "options: --mute, --no-focus, --display N, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE, --record-pipelines FILE --shaders DIR\n");
     return 2;
 }
 
@@ -191,7 +217,7 @@ int main(int argc, char** argv) {
     const auto start = std::chrono::system_clock::now();
     bool mute = false, focus = true;
     std::optional<std::uint32_t> display;
-    fs::path data, film, inputs;
+    fs::path data, film, inputs, pipelines, shaders;
     std::string load, save;
     std::uint64_t ticks = 0;
     for (int i = 1; i < argc; ++i) {
@@ -209,6 +235,8 @@ int main(int argc, char** argv) {
         else if (arg == "--inputs" && i + 1 < argc) inputs = fs::absolute(argv[++i]);
         else if (arg == "--load" && i + 1 < argc) load = argv[++i];
         else if (arg == "--save" && i + 1 < argc) save = argv[++i];
+        else if (arg == "--record-pipelines" && i + 1 < argc) pipelines = fs::absolute(argv[++i]);
+        else if (arg == "--shaders" && i + 1 < argc) shaders = argv[++i];
         else if (arg == "--ticks" && i + 1 < argc) {
             const std::string_view value = argv[++i];
             if (std::from_chars(value.data(), value.data() + value.size(), ticks).ec != std::errc{}) return usage();
@@ -216,6 +244,7 @@ int main(int argc, char** argv) {
             return usage();
         }
     }
+    if (!pipelines.empty() || !shaders.empty()) return pipelines.empty() || shaders.empty() ? usage() : record_pipelines(pipelines, shaders);
     // Never silent: somebody who started this from the Finder sees a box. A test run has nobody to close one.
     std::string title = "Game";
     fs::path log_file;
@@ -231,11 +260,16 @@ int main(int argc, char** argv) {
         return give_up("its files are missing or damaged");
     }
     title = text(*settings, "title");
+    fs::path caches;
     if (data.empty()) {
         auto own = platform::application_data(text(*settings, "id"));
         if (!own) return give_up("it has no folder of its own: " + own.error().front().message);
         data = std::move(*own);
+#ifdef __APPLE__
+        caches = platform::home_directory() / "Library/Caches" / text(*settings, "id");  // which the system may empty
+#endif
     }
+    if (caches.empty()) caches = data / "cache";
     std::error_code error;
     fs::create_directories(data, error);
     if (error) {
@@ -260,7 +294,7 @@ int main(int argc, char** argv) {
     };
     Game* running = nullptr;
     window::ViewerDesc desc{.window = {.pixels = {size("width", 1280), size("height", 720)}, .display = display, .focus = focus && ticks == 0},
-                            .shaders = resources / "shaders", .title = title, .measurements = false, .start_time = start};
+                            .shaders = resources / "shaders", .ready = {.folder = resources / "pipelines", .cache = caches}, .title = title, .measurements = false, .start_time = start};
     desc.window.title = title;
     desc.loading = loading_of(resources / "game", title);
     desc.choose_mode = [&running](render::Mode mode) { running->asked_mode = static_cast<int>(mode); };
@@ -283,9 +317,11 @@ int main(int argc, char** argv) {
     thread->join();
     const window::Status shown = (*viewer)->status();
     const render::Extent drawn = render::drawn_size(shown.settings, {shown.pixels.width, shown.pixels.height});
-    engine.log().log(LogLevel::info, "game", std::format("{} mode, {}x{} drawn, {}x{} shown, {} pictures, the first {:.2f} s after the start{}{}",
+    engine.log().log(LogLevel::info, "game", std::format("{} mode, {}x{} drawn, {}x{} shown, {} pictures, the first {:.2f} s after the start{}{}{}",
                                                          render::to_string(shown.settings.mode), drawn.width, drawn.height, shown.pixels.width, shown.pixels.height,
-                                                         shown.pictures, game.first_picture, shown.problem.empty() ? "" : "; cannot draw: ", shown.problem));
+                                                         shown.pictures, game.first_picture,
+                                                         shown.first_picture ? "" : shown.visible ? "; the display did not say that it showed one" : "; the window is hidden",
+                                                         shown.problem.empty() ? "" : "; cannot draw: ", shown.problem));
     engine.bind_thread();
     engine.shutdown();
     const std::string failure = !game.failure.empty() ? game.failure : ended ? std::string() : ended.error().front().message;

@@ -169,6 +169,8 @@ bool ask(ID3D12Device* device, D3D12_FEATURE feature, T& answer) {
 
 Result<void> DeviceState::init(const DeviceDesc& d) {
     desc = d;
+    if (!desc.record_into.empty()) return failure("create device", Error{.code = ErrorCode::capability_missing, .message = "pipelines are recorded with Metal only"});
+    if (!desc.ready.folder.empty() && desc.logger != nullptr) desc.logger->log(LogLevel::info, "rhi", "no pipelines are ready, so each is compiled when it is first needed: only Metal's can be");
     if (debug_level() > 0) start_debugging();
     ComPtr<IDXGIFactory6> factory;
     if (const HRESULT r = CreateDXGIFactory2(debug_level() > 0 ? DXGI_CREATE_FACTORY_DEBUG : 0, IID_PPV_ARGS(&factory)); FAILED(r) && FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))))
@@ -375,6 +377,14 @@ void DeviceState::execute(CommandState& commands, std::span<const Submission> wa
 }  // namespace detail
 
 using namespace detail;
+
+Result<void> Device::write_pipeline_script(const std::filesystem::path&) {
+    return state_->failure("write pipeline script", Error{.code = ErrorCode::capability_missing, .message = "pipelines are recorded with Metal only"});
+}
+
+Result<void> pack_pipelines(const std::filesystem::path&, std::string_view, const std::filesystem::path&) {
+    return fail(ErrorCode::capability_missing, "pipelines are made ready with Metal only");
+}
 
 Result<void*> Device::native_texture(TextureHandle handle) {
     const auto texture = state_->textures.get(handle);

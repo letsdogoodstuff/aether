@@ -21,6 +21,7 @@ public:
     // Between begin_rendering over a target of the format given and end_rendering.
     void draw(rhi::CommandList& list);
     bool any() const { return current_ && !current_->quads.empty(); }
+    Result<void> need();  // makes the pipeline, unless it is there
 
 private:
     rhi::Device* device_;

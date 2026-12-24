@@ -1,10 +1,13 @@
-// The export on macOS: an application bundle, and shaders compiled with Apple's compiler where Xcode is there.
+// The export on macOS: an application bundle, and shaders and pipelines compiled with Apple's compilers where Xcode is there.
+#include <algorithm>
+#include <format>
 #include <system_error>
 #include <vector>
 
 #include "aether/platform/files.h"
 #include "aether/platform/process.h"
 #include "aether/shader/package.h"
+#include "aether/shader/pipelines.h"
 #include "export_platform.h"
 
 namespace aether::nexus {
@@ -26,7 +29,52 @@ bool run(const std::vector<std::string>& words, const fs::path& output) {
     return started && started->wait() == 0;
 }
 
+// M1 to M5, as metal-tt names them: the plain one, Pro and Max, and Ultra.
+constexpr const char* kMacs[]{"applegpu_g13g", "applegpu_g13s", "applegpu_g13d", "applegpu_g14g", "applegpu_g14s", "applegpu_g14d", "applegpu_g15g",
+                              "applegpu_g15s", "applegpu_g15d", "applegpu_g16g", "applegpu_g16s", "applegpu_g17g", "applegpu_g17s", "applegpu_g17d"};
+
+// Has the player describe all pipelines in `script`. Returns the type of this computer's GPU.
+Result<std::string> record_pipelines(const fs::path& player, const fs::path& shaders, const fs::path& script, const fs::path& output) {
+    const bool made = run({player.string(), "--record-pipelines", script.string(), "--shaders", shaders.string()}, output);
+    const auto text = platform::read_file(output, 1 << 20);
+    std::string said = text ? *text : std::string();
+    while (said.ends_with('\n')) said.pop_back();
+    if (!made) {
+        if (said.size() > 500) said.erase(0, said.size() - 500);
+        std::ranges::replace(said, '\n', ' ');
+        return fail(ErrorCode::internal, "the player could not list them: " + (said.empty() ? "it ended without a word" : said));
+    }
+    if (const std::size_t line = said.rfind('\n'); line != std::string::npos) said.erase(0, line + 1);  // after anything the system said
+    return said;
+}
+
+// Returns the types of GPU that it compiled for.
+Result<std::vector<std::string>> compile_pipelines(const fs::path& player, const fs::path& shaders, const fs::path& folder, const fs::path& work, bool all_macs) {
+    if (auto can = shader::can_compile_pipelines(); !can) return std::unexpected(can.error());
+    const fs::path script = work / "all.mtl4-json";
+    const auto own = record_pipelines(player, shaders, script, work / "said");
+    if (!own) return std::unexpected(own.error());
+    std::vector<std::string> types{*own};
+    if (all_macs) types.assign(std::begin(kMacs), std::end(kMacs));
+    if (auto made = shader::compile_pipelines(script, types, folder, work); !made) return std::unexpected(made.error());
+    return types;
+}
+
 }  // namespace
+
+ReadyPipelines ready_pipelines(const fs::path& player, const fs::path& shaders, const fs::path& folder, const fs::path& work, bool all_macs) {
+    std::error_code error;
+    fs::remove_all(work, error);
+    fs::create_directories(work, error);
+    const auto types = compile_pipelines(player, shaders, folder, work, all_macs);
+    fs::remove_all(work, error);
+    if (!types) {
+        fs::remove_all(folder, error);
+        return {.said = "not compiled, so the first start on each Mac takes some seconds longer: " + types.error().front().message};
+    }
+    if (all_macs) return {.made = true, .said = "compiled for every Mac from M1 to M5, whose first start is faster for it"};
+    return {.made = true, .said = std::format("compiled for Macs with this one's type of GPU ({}), whose first start is faster for it; --all-macs, or all_macs of project.export, does it for M1 to M5", types->front())};
+}
 
 Result<Bundle> bundle(const fs::path& out, const std::string& title, const std::string&) {
     const fs::path app = out / (title + ".app");

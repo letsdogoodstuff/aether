@@ -1,6 +1,6 @@
 # GPU tests, split by source file so each holds the shared lock briefly. Every group runs with the API validation;
 # the label "shader-validation" selects a second pass that adds GPU-side checks.
-set(groups conformance resources sync raytracing images bc chain misuse lost window)
+set(groups conformance resources sync raytracing images bc chain misuse ready lost window)
 set(system layer_win32.cpp)
 if(APPLE)
   set(system layer.mm metalfx.mm)
@@ -14,7 +14,7 @@ target_compile_definitions(rhi_tests PRIVATE
   AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 # aether_bc7enc (pinned by engine/assets) has the CPU decoders.
-target_link_libraries(rhi_tests PRIVATE aether_shader aether_rhi_testing aether_rhi aether_platform aether_bc7enc aether_doctest aether_warnings)
+target_link_libraries(rhi_tests PRIVATE aether_shader aether_shader_pipelines aether_rhi_testing aether_rhi aether_platform aether_bc7enc aether_doctest aether_test_system aether_warnings)
 if(APPLE)
   target_link_libraries(rhi_tests PRIVATE "-framework AppKit" "-framework Metal" "-framework MetalFX" "-framework QuartzCore")
 endif()

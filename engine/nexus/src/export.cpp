@@ -319,6 +319,8 @@ Result<Json> export_game(const ExportOptions& options) {
     if (error) return fail(ErrorCode::not_found, "cannot read the compiled shaders: " + error.message(), "shaders");
     const auto compiled_shaders = precompile_shaders(resources / "shaders", project / ".aether/export/shaders");
     if (!compiled_shaders) return std::unexpected(compiled_shaders.error());
+    const ReadyPipelines pipelines = !options.ready_pipelines ? ReadyPipelines{.said = "not compiled, as asked: the first start on each computer takes some seconds longer"}
+                                                              : ready_pipelines(player, resources / "shaders", resources / "pipelines", project / ".aether/export/pipelines", options.all_macs);
 
     const fs::path licences = options.licences.empty() ? player.parent_path() / "LICENSES.txt" : options.licences;
     if (auto copied = bring(licences, resources / "LICENSES.txt"); !copied) return std::unexpected(copied.error());
@@ -346,6 +348,8 @@ Result<Json> export_game(const ExportOptions& options) {
     for (const std::string& script : gathered.scripts) compiled.push(script);
     return Json(Json::Object{{"app", app.string()}, {"program", layout->program.string()}, {"scene", start}, {"files", std::move(listed)}, {"cooked", std::move(made)}, {"scripts", std::move(compiled)},
                              {"shaders", *compiled_shaders ? "compiled" : "partly as source: without Xcode, the game takes about ten seconds when it first shows radiance mode"},
+                             {"ready_pipelines", pipelines.made},
+                             {"pipelines", pipelines.said},
                              {"libraries", std::move(libraries)}, {"bytes", bytes}});
 }
 
@@ -365,6 +369,7 @@ Result<Reply> project_export(Call& call) {
     ExportOptions what{.project = project, .out = *inside, .title = text("name"), .id = text("id"), .scene = text("scene"), .mode = text("mode")};
     if (const Json* value = call.args.find("width"); value && value->as_uint()) what.width = static_cast<std::uint32_t>(*value->as_uint());
     if (const Json* value = call.args.find("height"); value && value->as_uint()) what.height = static_cast<std::uint32_t>(*value->as_uint());
+    if (const Json* value = call.args.find("all_macs"); value) what.all_macs = value->as_bool().value_or(false);
     auto done = export_game(what);
     if (!done) return std::unexpected(done.error());
     Reply reply;
@@ -390,9 +395,10 @@ void register_export_commands(Registry& registry) {
                                   {"scene", string("The one it starts with")},
                                   {"mode", one_of({"fast", "radiance"}, "")},
                                   {"width", integer("Of the window; default 1280", 16, 16384)},
-                                  {"height", integer("Default 720", 16, 16384)}}),
+                                  {"height", integer("Default 720", 16, 16384)},
+                                  {"all_macs", boolean("Compile pipelines for every Mac from M1 to M5, as for a release, and not only for this one's type of GPU; takes longer")}}),
                   .result = object({{"app", string("")}, {"program", string("The player inside it")}, {"scene", string("")}, {"files", array(string(""), "Copied")},
-                                    {"cooked", array(string(""), "Models and textures")}, {"shaders", string("compiled, or partly as source and what that costs")}, {"scripts", array(string(""), "Compiled")},
+                                    {"cooked", array(string(""), "Models and textures")}, {"shaders", string("compiled, or partly as source and what that costs")}, {"ready_pipelines", boolean("Whether it has them, so that the first start compiles none")}, {"pipelines", string("Which Macs that is for, or why there are none")}, {"scripts", array(string(""), "Compiled")},
                                     {"libraries", array(object({{"file", string("Within the application")}, {"of", string("")}, {"licence", string("")}}), "Made by others and put beside the game: read their terms before you ship it")},
                                     {"bytes", integer("")}}),
                   .permission = "project.write", .handler = &project_export});

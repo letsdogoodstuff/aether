@@ -1,6 +1,7 @@
 add_executable(shader_tests ../support/main.cpp compiler_test.cpp)
 target_include_directories(shader_tests PRIVATE ../support)
-target_compile_definitions(shader_tests PRIVATE AETHER_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(shader_tests PRIVATE AETHER_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}" AETHER_SHADERC="$<TARGET_FILE:aether_shaderc>")
+add_dependencies(shader_tests aether_shaderc)
 target_link_libraries(shader_tests PRIVATE aether_shader aether_doctest aether_warnings)
 add_test(NAME shader.compiler COMMAND shader_tests)
 

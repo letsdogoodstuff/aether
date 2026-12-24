@@ -19,12 +19,15 @@ std::string_view to_string(Severity severity);
 
 struct Diagnostic {
     Severity severity = Severity::error;
-    std::string code{};  // Slang's, e.g. "E30015"; empty for problems found by Aether or Metal
+    std::string code{};  // Slang's, e.g. "E30015"; empty for problems found by Aether, or by Apple's or Microsoft's compiler
     std::string file{};
     std::uint32_t line = 0;  // 1-based, 0 if unknown
     std::uint32_t column = 0;
     std::string message;
 };
+// A warning of the compiler that makes a metallib or DXIL of what Slang wrote, often about variables of Slang's own. Compiler
+// makes the program all the same and logs those of a shader once, in one line. In a build they are errors: aether_shaderc fails.
+bool is_passed_on_warning(const Diagnostic& diagnostic);
 Json to_json(const Diagnostic& diagnostic);
 // Errors only; `path` is "file:line:column".
 Errors to_errors(const std::vector<Diagnostic>& diagnostics);

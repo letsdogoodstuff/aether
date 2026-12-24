@@ -107,9 +107,22 @@ Result<std::vector<std::shared_ptr<Buffer>>> check(DeviceState& device, const Bl
     return inputs;
 }
 
+void DeviceShared::count(const PipelineState& pipeline, const ShaderProgram& program, std::initializer_list<std::string_view> entries) {
+    const std::lock_guard lock(report_mutex);
+    ++(pipeline.ready ? pipeline_report.ready : pipeline_report.compiled);
+    if (!pipeline.ready) pipeline_report.missing.insert(pipeline.label);
+    for (const std::string_view entry : entries)
+        if (!entry.empty()) pipeline_report.shaders.insert(std::format("{}.{}", program.name, entry));
+}
+
 }  // namespace detail
 
 using namespace detail;
+
+PipelineReport Device::pipelines() const {
+    const std::lock_guard lock(state_->report_mutex);
+    return state_->pipeline_report;
+}
 
 Result<Owned<PipelineHandle>> Device::create_graphics_pipeline(const ShaderProgram& program, const GraphicsPipelineDesc& desc) {
     if (auto ok = check(*state_, program, desc); !ok) return state_->failure("create graphics pipeline", std::move(ok.error()));
@@ -118,6 +131,7 @@ Result<Owned<PipelineHandle>> Device::create_graphics_pipeline(const ShaderProgr
     (*pipeline)->label = desc.label;
     (*pipeline)->graphics = desc;
     (*pipeline)->bindings = program.bindings;
+    state_->count(**pipeline, program, {desc.vertex, desc.amplification, desc.mesh, desc.fragment});
     return Owned<PipelineHandle>(state_, state_->pipelines.insert(std::move(*pipeline)));
 }
 
@@ -128,6 +142,7 @@ Result<Owned<PipelineHandle>> Device::create_compute_pipeline(const ShaderProgra
     (*pipeline)->label = desc.label;
     (*pipeline)->bindings = program.bindings;
     (*pipeline)->is_compute = true;
+    state_->count(**pipeline, program, {desc.entry});
     return Owned<PipelineHandle>(state_, state_->pipelines.insert(std::move(*pipeline)));
 }
 

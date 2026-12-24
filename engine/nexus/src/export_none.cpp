@@ -10,5 +10,6 @@ Result<Bundle> bundle(const std::filesystem::path&, const std::string&, const st
 std::filesystem::path built_player() { return {}; }
 Result<std::vector<Foreign>> finish_bundle(const Bundle&, const std::string&, const std::string&, const std::filesystem::path&) { return none(); }
 Result<bool> precompile_shaders(const std::filesystem::path&, const std::filesystem::path&) { return false; }
+ReadyPipelines ready_pipelines(const std::filesystem::path&, const std::filesystem::path&, const std::filesystem::path&, const std::filesystem::path&, bool) { return {.said = "not compiled"}; }
 
 }  // namespace aether::nexus

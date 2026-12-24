@@ -142,8 +142,14 @@ public:
     std::vector<PresentTiming> take_timings(Swapchain& swapchain);
     void close(Swapchain& swapchain);  // the layer is free then
 
+    void open_ready();
+    Result<void> start_recording(MTL4CompilerDescriptor* with);
+    Result<NSURL*> recorded_library(const ShaderProgram& program) const;
+
     id<MTLDevice> metal;
     id<MTL4Compiler> compiler;
+    id<MTL4Archive> ready;                          // null without DeviceDesc::ready, or if it is of no use here
+    id<MTL4PipelineDataSetSerializer> recorded;     // null without DeviceDesc::record_into
     double ms_per_tick = 0;
 
     id<MTLResidencySet> residency;

@@ -1,13 +1,16 @@
 // `aether export`: what goes into the application, what does not, and, on the GPU, that it plays as the engine does.
 #include <array>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
 #include "aether/nexus/engine.h"
 #include "aether/nexus/export.h"
+#include "aether/shader/pipelines.h"
 #include "display.h"
 #include "harness.h"
 #include "process.h"
+#include "support.h"
 
 using namespace test;
 namespace fs = std::filesystem;
@@ -44,8 +47,8 @@ struct Project {
     fs::path root = dir.path / "game", out = dir.path / "out";
     std::string id{};
     Project() { REQUIRE(run({AETHER_EXE, "new", root.string()}).second); }
-    Result<Json> exported(const std::string& title = {}) {
-        return nexus::export_game({.project = root, .out = out, .title = title, .id = id, .player = AETHER_PLAYER});
+    Result<Json> exported(const std::string& title = {}, bool ready_pipelines = false) {
+        return nexus::export_game({.project = root, .out = out, .title = title, .id = id, .ready_pipelines = ready_pipelines, .player = AETHER_PLAYER});
     }
 };
 
@@ -284,6 +287,47 @@ TEST_CASE("an export refuses what would not work") {
     CHECK_FALSE(fs::exists(p.root / "export.json"));
 }
 
+TEST_CASE("an export succeeds without ready pipelines, and says why") {
+    Project p;
+    const auto check = [&](const Json& made, const char* says) {
+        CHECK_FALSE(made.find("ready_pipelines")->as_bool().value_or(true));
+        const std::string pipelines = *made.find("pipelines")->as_string();
+        CHECK_MESSAGE(pipelines.starts_with("not compiled"), pipelines);
+        CHECK_MESSAGE(pipelines.contains("some seconds longer"), pipelines);
+        CHECK_MESSAGE(pipelines.contains(says), pipelines);
+        CHECK_FALSE(pipelines.contains('\n'));
+        const fs::path app = *made.find("app")->as_string();
+        CHECK(fs::exists(app / kResources / "game.json"));
+        CHECK_FALSE(fs::exists(app / kResources / "pipelines"));
+    };
+#ifdef _WIN32
+    const auto made = p.exported({}, true);
+    REQUIRE_MESSAGE(made, why(made));
+    check(*made, "for Windows this version cannot");
+#else
+    // A computer without Xcode.
+    const auto bare = run({"/usr/bin/env", "DEVELOPER_DIR=/nonexistent", AETHER_EXE, "export", "--project", p.root.string(), "--out", p.out.string()});
+    REQUIRE_MESSAGE(bare.second, bare.first);
+    const auto answer = parse_json(bare.first);
+    REQUIRE_MESSAGE(answer, bare.first);
+    check(*answer, "metal-tt is not on this computer, which Xcode 26 or newer gets with `xcodebuild -downloadComponent MetalToolchain`");
+
+    if (const auto can = shader::can_compile_pipelines(); !can) return skip(can.error().front().message);
+    // The process that lists them dies, or gives up.
+    const fs::path player = p.dir.path / "player";
+    const auto with = [&](const char* does) {
+        write(player, std::string("#!/bin/sh\n") + does + "\n");
+        fs::permissions(player, fs::perms::owner_all);
+        const auto made = nexus::export_game({.project = p.root, .out = p.out, .player = player, .licences = fs::path(AETHER_PLAYER).parent_path() / "LICENSES.txt"});
+        REQUIRE_MESSAGE(made, why(made));
+        return *made;
+    };
+    check(with("kill -KILL $$"), "the player could not list them: it ended without a word");
+    check(with("echo no Metal device; exit 1"), "the player could not list them: no Metal device");
+    check(with("echo applegpu_g16g"), "metal-tt failed: ");  // and wrote nothing
+#endif
+}
+
 #ifdef AETHER_GPU_TEST
 TEST_CASE("the application plays as the engine does, from its own files, and keeps saved games") {
     Project p;
@@ -302,7 +346,7 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
         recording = write_json(ask(engine, "sim.recording", "{}"));
     }
     write(p.dir.path / "recording.json", recording);
-    const auto exported = p.exported();
+    const auto exported = p.exported({}, true);
     REQUIRE_MESSAGE(exported, why(exported));
     const fs::path app = app_of(exported);
     fs::rename(p.root, p.dir.path / "moved");
@@ -323,7 +367,25 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
     CHECK_FALSE(whole.first.contains("problem:"));
     // The window showed the loading picture before the world's.
     const std::string log = contents(p.dir.path / "data/game.log");
-    CHECK_MESSAGE(log.find("loading picture ") < log.find("first picture "), log);
+    const std::size_t loading = log.find("] loading picture "), first = log.find("] first picture ");
+    REQUIRE_MESSAGE(loading != std::string::npos, log);
+    REQUIRE_MESSAGE(first != std::string::npos, log);
+    CHECK_MESSAGE(loading < first, log);
+#ifndef _WIN32  // which has none to make ready
+    // And compiled no pipeline: an export as it is by default has them ready for this Mac, from Apple's tool and nothing else.
+    if (const auto can = shader::can_compile_pipelines(); can) {
+        const std::string said = *exported->find("pipelines")->as_string();
+        CHECK_MESSAGE(exported->find("ready_pipelines")->as_bool().value_or(false), said);
+        CHECK_MESSAGE(said.starts_with("compiled for Macs with this one's type of GPU (applegpu_"), said);
+        const std::size_t end = log.find(" pipelines were ready, 0 were missing");
+        REQUIRE_MESSAGE(end != std::string::npos, log);
+        const std::string ready = log.substr(log.find_last_not_of("0123456789", end - 1) + 1, end - log.find_last_not_of("0123456789", end - 1) - 1);
+        CHECK_MESSAGE(std::strtol(ready.c_str(), nullptr, 10) > 0, log);
+        CHECK_FALSE(log.contains("no pipelines are ready"));
+    } else {
+        skip(can.error().front().message);
+    }
+#endif
     // Half, saved, and the rest in another process.
     const auto half = play({"--ticks", "60", "--save", "half", "--inputs", recorded});
     REQUIRE_MESSAGE(half.second, half.first);

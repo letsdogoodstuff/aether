@@ -98,6 +98,7 @@ struct PipelineState {
     GraphicsPipelineDesc graphics;
     std::vector<ShaderBinding> bindings;
     bool is_compute = false;
+    bool ready = false;  // it came from DeviceDesc::ready
     std::shared_ptr<Buffer> table_arguments;  // of the intersection function
 };
 struct AccelState {
@@ -197,7 +198,10 @@ public:
     void clear_objects();  // all of them, in the right order; once the GPU is through
     Result<void> accept(CommandState& commands);  // needs submit_mutex: checks a list against what was submitted before, and applies it
 
+    void count(const PipelineState& pipeline, const ShaderProgram& program, std::initializer_list<std::string_view> entries);  // for Device::pipelines()
+
     std::string name;
+    std::string gpu_type;
     DeviceDesc desc;
     bool full_barriers = false;  // AETHER_FULL_BARRIERS=1: everything waits for everything before it, to find where a barrier is missing
     Limits limits;
@@ -206,6 +210,9 @@ public:
 
     std::mutex memory_mutex;
     MemoryReport report;
+
+    std::mutex report_mutex;
+    PipelineReport pipeline_report;
 
     std::mutex submit_mutex;
     std::shared_ptr<Feedback> feedback = std::make_shared<Feedback>();

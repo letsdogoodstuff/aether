@@ -9,6 +9,7 @@
 
 #include "aether/core/log.h"
 #include "aether/render/live_scene.h"
+#include "aether/rhi/device.h"
 #include "aether/ui/overlay.h"
 #include "aether/window/control.h"
 
@@ -37,6 +38,7 @@ struct ViewerDesc {
     // better than one and two in turn, but is a lower rate. Not for measuring how fast the engine is. Needs vsync.
     bool even_pace = true;
     std::filesystem::path shaders;  // directory with the compiled packages
+    rhi::ReadyPipelines ready{};    // compiled when the game was exported
     std::string title = "Aether";   // measurements are added to it
     bool measurements = true;       // false: the title stays as it is, as in a game
     // Asked for with M or the upper button of a gamepad. Runs on the window's thread and must not wait. Whoever owns the

@@ -55,4 +55,8 @@ Result<std::vector<Foreign>> finish_bundle(const Bundle& made, const std::string
 // The build compiles all of them.
 Result<bool> precompile_shaders(const fs::path&, const fs::path&) { return true; }
 
+ReadyPipelines ready_pipelines(const fs::path&, const fs::path&, const fs::path&, const fs::path&, bool) {
+    return {.said = "not compiled: for Windows this version cannot, so the first start on each computer takes some seconds longer"};
+}
+
 }  // namespace aether::nexus

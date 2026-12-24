@@ -21,14 +21,17 @@ Result<void> DeviceState::init(const DeviceDesc& d) {
         metal = MTLCreateSystemDefaultDevice();
         if (metal == nil) return failure("create device", Error{.code = ErrorCode::capability_missing, .message = "no Metal device"});
         name = metal.name.UTF8String;
+        gpu_type = metal.architecture.name.UTF8String;
         if (![metal supportsFamily:MTLGPUFamilyMetal4])
             return failure("create device", Error{.code = ErrorCode::capability_missing,
                                                   .message = std::format("{} does not support Metal 4", name)});
         NSError* error = nil;
         MTL4CompilerDescriptor* compiler_desc = [MTL4CompilerDescriptor new];
         compiler_desc.label = ns(desc.label);
+        if (auto ok = start_recording(compiler_desc); !ok) return failure("create device", std::move(ok.error()));
         compiler = [metal newCompilerWithDescriptor:compiler_desc error:&error];
         if (compiler == nil) return failure("create device", metal_errors(error, "Metal compiler"));
+        open_ready();
         MTLResidencySetDescriptor* set_desc = [MTLResidencySetDescriptor new];
         set_desc.label = ns(desc.label);
         residency = [metal newResidencySetWithDescriptor:set_desc error:&error];

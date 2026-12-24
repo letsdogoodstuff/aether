@@ -35,5 +35,15 @@ Result<std::vector<Foreign>> finish_bundle(const Bundle& made, const std::string
 // Compiles the shaders in `shaders` that are built as source, keeping what it makes in `work`. False where this computer
 // has no compiler for them; they then go along as they are.
 Result<bool> precompile_shaders(const std::filesystem::path& shaders, const std::filesystem::path& work);
+// Compiles the renderer's pipelines from those shaders into `folder`, for the type of GPU that this computer has or for that of
+// every Mac from M1 to M5, so that the game need not do it on its first start. The program `player` makes them, so that a crash
+// in the system's compiler does not end this one. A game without them is only slower to start the first time, so nothing here is
+// an error.
+struct ReadyPipelines {
+    bool made = false;
+    std::string said;  // what came of it, for people
+};
+ReadyPipelines ready_pipelines(const std::filesystem::path& player, const std::filesystem::path& shaders, const std::filesystem::path& folder,
+                            const std::filesystem::path& work, bool all_macs);
 
 }  // namespace aether::nexus

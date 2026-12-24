@@ -41,8 +41,9 @@ constexpr const char* kUsage =
     "                                   [--dry-run] [--txn ID] [--timeout-ms N] [--project DIR]\n"
     "  aether describe [command | component] [--json]\n"
     "  aether export --out DIR [--project DIR] [--name TITLE] [--id ID] [--scene FILE] [--mode fast|radiance] [--size WIDTHxHEIGHT]\n"
-    "                [--check RECORDING [--display N]]\n"
-    "                                       the project as an application, <TITLE>.app, that runs without the engine\n"
+    "                [--all-macs] [--check RECORDING [--display N]]\n"
+    "                                       the project as an application, <TITLE>.app, that runs without the engine; with --all-macs\n"
+    "                                       its first start is faster on every Mac from M1 to M5, else only on those like this one\n"
     "  aether mcp [--project DIR] [--socket PATH] [--session NAME] [--scope S]... [--no-autostart] [--empty]\n"
     "  A project without scenes starts with a floor, a sun and a camera, or with --empty without them.\n";
 
@@ -62,6 +63,7 @@ struct Options {
     bool project_given = false;
     std::string mode;
     std::string out, name, id, check;  // of export
+    bool all_macs = false;
     bool play = false, mute = false;
     bool headless = false, dry_run = false, json = false, autostart = true, discard_recovery = false, empty = false;
     long txn_timeout = 0, timeout_ms = 0;
@@ -107,6 +109,7 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
         else if (arg == "--name") { if (!value(out.name)) return false; }
         else if (arg == "--id") { if (!value(out.id)) return false; }
         else if (arg == "--check") { if (!value(out.check)) return false; }
+        else if (arg == "--all-macs") out.all_macs = true;
         else if (arg == "--display") { if (!number(out.display, 0)) return false; }
         else if (arg == "--max-fps") { if (!number(out.max_fps)) return false; }
         else if (arg == "--socket") { if (!value(text)) return false; out.socket = text; }
@@ -398,7 +401,7 @@ int check_game(const std::string& program, const fs::path& recording, long displ
 // The player is built beside this program.
 int export_game(const Options& options) {
     nexus::ExportOptions what{.project = options.project, .out = options.out, .title = options.name, .id = options.id,
-                              .scene = options.scene};
+                              .scene = options.scene, .all_macs = options.all_macs};
     what.mode = options.mode;
     if (!options.size.empty()) {
         int read = 0;

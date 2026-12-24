@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <deque>
 #include <format>
+#include <ranges>
 #include <thread>
 
 #include "aether/input/input.h"
@@ -353,7 +354,7 @@ struct Viewer::Impl {
         world_hidden = false;
         swapchain = {};
         device.reset();
-        auto gpu_device = rhi::Device::create({.logger = &log, .label = "window"});
+        auto gpu_device = rhi::Device::create({.logger = &log, .label = "window", .ready = desc.ready});
         if (!gpu_device) return fail(std::move(gpu_device.error()));
         device.emplace(std::move(*gpu_device));
         const Size size = window->pixels();
@@ -400,6 +401,14 @@ struct Viewer::Impl {
         last_title = 0;
         say(LogLevel::info, "the window draws again, with a new device");
         return {};
+    }
+
+    void tell_pipelines() {
+        const rhi::PipelineReport made = device->pipelines();
+        std::string which;
+        for (const std::string& label : made.missing | std::views::take(5)) which += (which.empty() ? ": " : ", ") + label;
+        if (made.missing.size() > 5) which += ", ...";
+        say(LogLevel::info, std::format("{} pipelines were ready, {} were missing and had to be compiled{}", made.ready, made.compiled, which));
     }
 
     // ---- the loading picture
@@ -812,7 +821,8 @@ struct Viewer::Impl {
         upscaler = drawn->upscaler;
         upscaler_problem = drawn->upscaler_problem;
         if (!drawn->missing.empty()) say(LogLevel::warn, "the first picture is drawn without textures that are still being read after 5 seconds: " + drawn->missing);
-        ++presents;
+        // When it is drawn, and not when it is shown: a display may never say that, and what comes later is for something new.
+        if (presents++ == 0 && !desc.ready.folder.empty()) tell_pipelines();
         keep(std::move(drawn->pictures));  // before this one is awaited: they are earlier ones
         Drawn mark{.present = presents - presents_before, .done = drawn->done, .begun = begun, .waited = begun - asked, .cpu = Window::now() - begun, .refreshes = even.refreshes(), .latency = chain.frame_latency, .input = std::exchange(input, std::nullopt)};
         if (edit > 0) mark.edit = edit;
@@ -887,6 +897,11 @@ struct Viewer::Impl {
                 first_picture_ = std::chrono::duration<double>(std::chrono::system_clock::now() - desc.start_time).count() - (Window::now() - *d->shown);
                 say(LogLevel::info, std::format("first picture {:.0f} ms after the start", first_picture_ * 1000));
             }
+            if (!display_reports && first_picture_ == 0 && t.finished && window->visible()) {
+                // A display made by a program, to stream it for example, never says when it showed a picture.
+                if (untold_++ == 0) first_done_ = std::chrono::duration<double>(std::chrono::system_clock::now() - desc.start_time).count() - (Window::now() - (d->begun + *t.finished - t.acquired));
+                if (untold_ == 30) say(LogLevel::info, std::format("first picture {:.0f} ms after the start, as the GPU had done it: the display does not say when it shows one", first_done_ * 1000));
+            }
             if (!d->shown && display_reports) {
                 ++not_shown_;
                 // What it would have been the first to show is left to the next one.
@@ -912,6 +927,8 @@ struct Viewer::Impl {
             while (!list->empty() && list->front().first < newest - 1) list->pop_front();
     }
     double first_picture_ = 0;
+    double first_done_ = 0;     // of a display that does not say when it shows a picture
+    std::uint32_t untold_ = 0;  // so many pictures were done without a word of it
     std::uint64_t not_shown_ = 0;
 
     // ---- recording

@@ -333,6 +333,7 @@ commit or release file, checked by SHA-256). Licenses as audited above.
 | stb_image, stb_image_write | 2.34 | `21866938dc82` | public domain or MIT | PNG and JPEG decode; write in tests only |
 | bc7enc_rdo (bc7enc, rgbcx, bc7decomp) | none | `b9438627eef7` | MIT or public domain | BC7 and BC5 encoding and decoding inside `assets` |
 | zlib | 1.2.12 | part of macOS, not bundled | Zlib | PNG and EXR compression of captures in `render`; the render tests read them with it |
+| Compression (libcompression), CommonCrypto | with the system | part of macOS, not bundled | Apple's, as the system | packs and checks the pipelines that an export makes ready, in `rhi` (Metal only) |
 | SDL3 | 3.4.22 | `4efb4a0d95e8` | Zlib; its `src/video/yuv2rgb` is BSD-3-Clause and linked in | windows, input and displays in `window`. HIDAPI (GPL-3, BSD or its original licence) is switched off and not built, so no choice among them is needed |
 | Jolt Physics | 5.7.0 | `cf16769bb0ed` | MIT | rigid bodies, collision and the character in `physics`; CPU only, its GPU compute backends are not switched on |
 | ozz-animation | 0.17.0 | `744eb9d99f60` | MIT | samples and blends clips of joints in `animation`, on the CPU; only its runtime and the builders of clips and skeletons are built, not its importers, tools, samples or bundled libraries. On x64 with its exact maths (`OZZ_BUILD_SIMD_REF`) instead of the processor's estimates, so that poses are the same as on ARM, bit for bit |

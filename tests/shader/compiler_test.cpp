@@ -1,5 +1,7 @@
 // The compiler: diagnostics, dependencies, cache and reflection. No GPU.
 #include <chrono>
+#include <cstdlib>
+#include <format>
 #include <fstream>
 #include <thread>
 
@@ -192,6 +194,37 @@ TEST_CASE("a metallib belongs to the compiler that made it") {
     const std::string& version = shader::Compiler::metal_version();
     MESSAGE(version);
     CHECK(version.contains("metal version"));
+}
+
+TEST_CASE("a warning of Apple's compiler is told once and stops only a build") {
+    if (shader::Compiler::metal_version().empty()) return test::skip("this computer has no compiler for metallibs");
+    const Folder folder("warned");
+    // Slang gives the old value a name and never reads it.
+    const fs::path source = folder.write("count.slang", "RWStructuredBuffer<uint> o;\n[shader(\"compute\")][numthreads(1, 1, 1)]\nvoid f() { InterlockedAdd(o[0], 1); }\n");
+    Logger log;
+    shader::Compiler compiler({.logger = &log});
+    for (int i = 0; i < 2; ++i) {
+        const auto out = compiler.compile({.source = source, .format = rhi::ShaderFormat::metallib});
+        REQUIRE(out.program.has_value());
+        REQUIRE_FALSE(out.diagnostics.empty());
+        const auto& d = out.diagnostics.front();
+        CHECK(shader::is_passed_on_warning(d));
+        CHECK(d.file == source.string());
+        CHECK(d.line == 3);
+        CHECK_MESSAGE(d.message.contains("unused variable"), d.message);
+    }
+    const auto said = log.query();
+    REQUIRE(said.size() == 1);
+    CHECK(said[0].level == LogLevel::warn);
+    CHECK_MESSAGE(said[0].message.starts_with("count.slang: 1 warning, the first in line 3: metal "), said[0].message);
+
+    const auto build = [&](const char* form) {
+        const std::string words = std::format("\"{}\" \"{}\" -o \"{}\" {} 2> \"{}\"", AETHER_SHADERC, source.string(), (folder.path / "count.shader").string(), form, (folder.path / "said").string());
+        return std::system(words.c_str());
+    };
+    CHECK(build("") != 0);
+    CHECK_FALSE(fs::exists(folder.path / "count.shader"));
+    CHECK(build("--msl") == 0);
 }
 
 TEST_CASE("defines reach the shader") {

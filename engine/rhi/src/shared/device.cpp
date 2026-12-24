@@ -445,6 +445,7 @@ Result<Device> Device::create(const DeviceDesc& desc) {
 }
 
 const std::string& Device::name() const { return state_->name; }
+const std::string& Device::gpu_type() const { return state_->gpu_type; }
 bool Device::has(Capability capability) const { return capability < Capability::count && state_->has(capability); }
 std::optional<std::string> Device::why_not(Capability capability) const { return capability < Capability::count ? state_->why_not(capability) : "there is no such capability"; }
 const Limits& Device::limits() const { return state_->limits; }

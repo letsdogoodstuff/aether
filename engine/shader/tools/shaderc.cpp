@@ -1,5 +1,6 @@
 // Compiles one Slang file into a shader package at build time, so the shipped Player needs neither Slang nor source.
 //   aether_shaderc in.slang -o out.shader [-e entry]... [-I dir]... [-D name=value]... [--msl] [--depfile out.d]
+#include <algorithm>
 #include <cstdio>
 #include <print>
 #include <string_view>
@@ -43,6 +44,10 @@ int main(int argc, char** argv) {
     const shader::CompileOutput result = compiler.compile(request);
     for (const auto& d : result.diagnostics) std::println(stderr, "{}:{}:{}: {}: {} {}", d.file, d.line, d.column, to_string(d.severity), d.message, d.code);
     if (!result.program) return 1;
+    if (std::ranges::any_of(result.diagnostics, shader::is_passed_on_warning)) {
+        std::println(stderr, "{}: these warnings are errors in a build", request.source.string());
+        return 1;
+    }
     auto written = platform::write_file_atomic(output, shader::write_package(*result.program));
     if (written && !depfile.empty()) {
         // Make syntax cannot name files that must stay absent, so a new file that shadows an import needs a clean build.

@@ -14,5 +14,10 @@ if(WIN32)
 endif()
 target_link_libraries(aether_shader PUBLIC aether_shader_package PRIVATE aether_platform aether_warnings slang::slang)
 
+# Compiling pipelines when a game is exported, without Slang.
+add_library(aether_shader_pipelines STATIC src/pipelines.cpp)
+target_include_directories(aether_shader_pipelines PUBLIC include)
+target_link_libraries(aether_shader_pipelines PUBLIC aether_core PRIVATE aether_rhi aether_platform aether_warnings)
+
 add_executable(aether_shaderc tools/shaderc.cpp)
 target_link_libraries(aether_shaderc PRIVATE aether_shader aether_platform aether_warnings)

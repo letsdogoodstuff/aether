@@ -39,7 +39,7 @@ endif()
 
 if(TARGET aether_viewer)
   target_sources(aether_nexus PRIVATE src/export.cpp $<IF:$<PLATFORM_ID:Windows>,src/export_windows.cpp,src/export_macos.cpp>)
-  target_link_libraries(aether_nexus PRIVATE aether_shader_package)
+  target_link_libraries(aether_nexus PRIVATE aether_shader_package aether_shader_pipelines)
 else()
   target_sources(aether_nexus PRIVATE src/export.cpp src/export_none.cpp)
 endif()

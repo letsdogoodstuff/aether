@@ -44,6 +44,7 @@ public:
 
     // So that a capture does not depend on what was drawn before.
     void forget() { known_ = false; }
+    Result<void> need();  // makes the pipelines and textures, unless they are there
 
 private:
     struct Layers {
@@ -51,7 +52,6 @@ private:
         rhi::Descriptor read{}, write{};
         rhi::Use use = rhi::Use::none;
     };
-    Result<void> need();
     Result<Layers> make(std::string label, rhi::Format format, std::array<std::uint32_t, 3> size);
     static void to(rhi::CommandList& list, Layers& layers, rhi::Use next);
 

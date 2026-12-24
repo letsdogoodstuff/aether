@@ -23,17 +23,21 @@ Result<OverlayPass::Image> OverlayPass::upload(CommandList& list, std::shared_pt
     return Image{std::move(pixels), std::move(*texture), *read};
 }
 
+Result<void> OverlayPass::need() {
+    if (pipeline_) return {};
+    auto program = shader::load_package(shaders_ / "overlay.shader");
+    if (!program) return fail(std::move(program.error()));
+    if (auto same = blocks::check<blocks::Overlay>(*program); !same) return same;
+    auto made = device_->create_graphics_pipeline(*program, {.vertex = "place", .fragment = "shade", .colors = {{target_, BlendMode::premultiplied}}, .cull = CullMode::none, .label = "ui"});
+    if (!made) return fail(std::move(made.error()));
+    pipeline_ = std::move(*made);
+    return {};
+}
+
 Result<void> OverlayPass::prepare(CommandList& list, std::shared_ptr<const ui::Overlay> overlay) {
     current_ = std::move(overlay);
     if (!any()) return {};
-    if (!pipeline_) {
-        auto program = shader::load_package(shaders_ / "overlay.shader");
-        if (!program) return fail(std::move(program.error()));
-        if (auto same = blocks::check<blocks::Overlay>(*program); !same) return same;
-        auto made = device_->create_graphics_pipeline(*program, {.vertex = "place", .fragment = "shade", .colors = {{target_, BlendMode::premultiplied}}, .cull = CullMode::none, .label = "ui"});
-        if (!made) return fail(std::move(made.error()));
-        pipeline_ = std::move(*made);
-    }
+    if (auto made = need(); !made) return made;
     // The atlas changes when a glyph is seen for the first time. A text of rectangles has none, but the binding needs one.
     const std::shared_ptr<const ui::Atlas>& atlas = current_->atlas;
     if (!atlas_ || (atlas && atlas != uploaded_)) {

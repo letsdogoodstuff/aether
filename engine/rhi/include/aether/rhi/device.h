@@ -2,8 +2,10 @@
 
 #include <chrono>
 #include <cstddef>
+#include <filesystem>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -104,11 +106,30 @@ struct ComputePipelineDesc {
     std::string label{};
 };
 
+// Pipelines that were compiled when a program was built, so that not even its very first start has to. Metal takes no part
+// of them if they are for another type of GPU, or do not fit its system; then, and if a file is damaged or `cache` cannot
+// be written, each pipeline is compiled when it is made, as without them, and the log says why.
+struct ReadyPipelines {
+    std::filesystem::path folder{};  // of the files from pack_pipelines(), one for each type of GPU; empty: none
+    std::filesystem::path cache{};   // the one for this GPU is unpacked here on the first start, about twice its size
+};
+
 struct DeviceDesc {
     std::vector<Capability> disable{};  // treated as missing; for tests and for comparing code paths
     bool gpu_timers = true;
     Logger* logger = nullptr;  // optional; must outlive the device
     std::string label = "aether";
+    ReadyPipelines ready{};
+    // Metal only: with a folder here, the device remembers its pipelines for write_pipeline_script(). Their shaders have to be
+    // metallibs and are written into it, as the script names files: keep it until that is compiled.
+    std::filesystem::path record_into{};
+};
+// How the pipelines of a device came to be, so far.
+struct PipelineReport {
+    std::uint32_t ready = 0;           // taken from DeviceDesc::ready
+    std::uint32_t compiled = 0;        // the others
+    std::set<std::string> missing{};   // the labels of those
+    std::set<std::string> shaders{};   // what all of them run, as "program.entry"
 };
 struct SwapchainDesc {
     void* native_layer = nullptr;  // a CAMetalLayer*, or an HWND on Windows, which can have only one swapchain at a time
@@ -244,6 +265,7 @@ public:
     std::vector<Capability> capabilities() const;
     const Limits& limits() const;
     MemoryReport memory();
+    const std::string& gpu_type() const;  // as Apple's compilers name it, such as "applegpu_g16g"; empty with D3D12
 
     Result<Owned<BufferHandle>> create_buffer(const BufferDesc& desc);
     Result<std::span<std::byte>> map(BufferHandle buffer);  // upload and readback memory; valid while it lives
@@ -254,9 +276,13 @@ public:
     Result<Owned<SamplerHandle>> create_sampler(const SamplerDesc& desc);
     Result<Owned<UpscalerHandle>> create_upscaler(const UpscalerDesc& desc);
 
-    // Pipeline creation is slow; call it from a job.
+    // Pipeline creation is slow unless DeviceDesc::ready has it; call it from a job.
     Result<Owned<PipelineHandle>> create_graphics_pipeline(const ShaderProgram& program, const GraphicsPipelineDesc& desc);
     Result<Owned<PipelineHandle>> create_compute_pipeline(const ShaderProgram& program, const ComputePipelineDesc& desc);
+    PipelineReport pipelines() const;
+    // Descriptions of all that a device with DeviceDesc::record_into made, from which Apple's metal-tt compiles for any GPU. It
+    // wants the file to be named *.mtl4-json.
+    Result<void> write_pipeline_script(const std::filesystem::path& file);
 
     Result<Owned<AccelHandle>> create_blas(const BlasDesc& desc);
     Result<Owned<AccelHandle>> create_tlas(const TlasDesc& desc);
@@ -322,5 +348,8 @@ private:
     explicit Device(std::shared_ptr<detail::DeviceState> state);
     std::shared_ptr<detail::DeviceState> state_;
 };
+
+// Puts what metal-tt compiled for one type of GPU into `folder` for DeviceDesc::ready, packed and with checksums.
+Result<void> pack_pipelines(const std::filesystem::path& compiled, std::string_view gpu_type, const std::filesystem::path& folder);
 
 }  // namespace aether::rhi

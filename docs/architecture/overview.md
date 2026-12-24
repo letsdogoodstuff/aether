@@ -443,8 +443,15 @@ scene, clean and incremental build time. Limits are set from the first real meas
   `"ui"`: a screen of its own, a tree as a script's `ui()` returns it. No script runs for it. The renderer draws unseen on another
   thread until all of the world is in its picture (`ViewerDesc::loading`); a first change to radiance mode is made ready
   the same way while the game goes on in fast mode.
-- Saved games, the log and caches go to `~/Library/Application Support/<id>`, on Windows to `%LOCALAPPDATA%\<id>`
-  (`platform::application_data`). Nothing is written into the app.
+- `pipelines/`: the renderer's pipelines, compiled by Apple's `metal-tt`, so that the first start does not have to. For the type of
+  GPU of the Mac that exports; with `--all-macs` (`all_macs`), as for a release, for all from M1 to M5. Without that tool, or if
+  anything goes wrong on the way, the export goes out without them and the game compiles on its first start; the answer's
+  `ready_pipelines` is false then, and `pipelines` says why and how to get the tool. No pipeline depends on a scene, so the list is
+  `Renderer::make_all_pipelines` and nothing is drawn for it: whatever makes a pipeline later than the renderer's creation has to be
+  in it. The test `render.ready` fails if a shader of the engine is in no pipeline of the list, or if a scene with
+  everything or a plain one needs a pipeline that is not. `rhi.md` has the rest.
+- Saved games, the log and the asset cache go to `~/Library/Application Support/<id>`, on Windows to `%LOCALAPPDATA%\<id>`
+  (`platform::application_data`), the unpacked pipelines to `~/Library/Caches/<id>`. Nothing is written into the app.
 
 On Windows the program needs files of Microsoft's beside it: the C++ runtime (`msvcp140.dll` and four more, from
 `VC\Redist` of Visual Studio) and `D3D12\D3D12Core.dll` of the DirectX 12 Agility SDK. The answer names them under

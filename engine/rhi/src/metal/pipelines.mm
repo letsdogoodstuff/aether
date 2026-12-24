@@ -48,10 +48,23 @@ Compiled<T> await(const Start& start) {
     return result;
 }
 
+// Asked directly, an archive says with null that it does not have the pipeline. In MTL4CompilerTaskOptions it would be silent
+// about it. Whether the driver still compiles something then is not documented, so it waits for its turn too.
+template <class T, class Ask>
+T from_ready(const Ask& ask) {
+    const auto turn = compile_turn();
+    return ask();
+}
+
 Result<id<MTLLibrary>> make_library(DeviceState& device, const ShaderProgram& program) {
     NSError* error = nil;
     id<MTLLibrary> library = nil;
-    if (program.format == ShaderFormat::metallib) {
+    if (device.recorded != nil) {
+        if (program.format != ShaderFormat::metallib) return bad(program.name, "only a metallib can be recorded, as metal-tt reads it from a file");
+        const auto file = device.recorded_library(program);
+        if (!file) return std::unexpected(file.error());
+        library = [device.metal newLibraryWithURL:*file error:&error];
+    } else if (program.format == ShaderFormat::metallib) {
         const dispatch_data_t data = dispatch_data_create(program.code.data(), program.code.size(), nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
         library = [device.metal newLibraryWithData:data error:&error];
     } else {
@@ -157,11 +170,15 @@ Result<std::shared_ptr<Pipeline>> DeviceState::make_pipeline(const ShaderProgram
             descriptor = d;
         }
         descriptor.label = ns(desc.label);
-        const auto compiled = await<id<MTLRenderPipelineState>>([&](auto handler) {
-            [compiler newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:nil completionHandler:handler];
-        });
-        pipeline->render = compiled.object;
-        if (pipeline->render == nil) return fail(metal_errors(compiled.error, std::format("pipeline '{}'", desc.label)));
+        pipeline->render = from_ready<id<MTLRenderPipelineState>>([&] { return [ready newRenderPipelineStateWithDescriptor:descriptor error:nil]; });
+        pipeline->ready = pipeline->render != nil;
+        if (!pipeline->ready) {
+            const auto compiled = await<id<MTLRenderPipelineState>>([&](auto handler) {
+                [compiler newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:nil completionHandler:handler];
+            });
+            pipeline->render = compiled.object;
+            if (pipeline->render == nil) return fail(metal_errors(compiled.error, std::format("pipeline '{}'", desc.label)));
+        }
         if (desc.depth != Format::undefined) {
             MTLDepthStencilDescriptor* d = [MTLDepthStencilDescriptor new];
             d.depthCompareFunction = to_metal(desc.depth_compare);
@@ -190,11 +207,15 @@ Result<std::shared_ptr<Pipeline>> DeviceState::make_pipeline(const ShaderProgram
             d.staticLinkingDescriptor = [MTL4StaticLinkingDescriptor new];
             d.staticLinkingDescriptor.functionDescriptors = @[ function(*library, intersection.function) ];
         }
-        const auto compiled = await<id<MTLComputePipelineState>>([&](auto handler) {
-            [compiler newComputePipelineStateWithDescriptor:d compilerTaskOptions:nil completionHandler:handler];
-        });
-        pipeline->compute = compiled.object;
-        if (pipeline->compute == nil) return fail(metal_errors(compiled.error, std::format("pipeline '{}'", desc.label)));
+        pipeline->compute = from_ready<id<MTLComputePipelineState>>([&] { return [ready newComputePipelineStateWithDescriptor:d error:nil]; });
+        pipeline->ready = pipeline->compute != nil;
+        if (!pipeline->ready) {
+            const auto compiled = await<id<MTLComputePipelineState>>([&](auto handler) {
+                [compiler newComputePipelineStateWithDescriptor:d compilerTaskOptions:nil completionHandler:handler];
+            });
+            pipeline->compute = compiled.object;
+            if (pipeline->compute == nil) return fail(metal_errors(compiled.error, std::format("pipeline '{}'", desc.label)));
+        }
         if (intersection.function.empty()) return pipeline;
 
         MTLIntersectionFunctionTableDescriptor* t = [MTLIntersectionFunctionTableDescriptor new];

@@ -210,6 +210,10 @@ public:
     // Frees image-sized memory and the last scene's buffers. Meshes stay.
     void trim();
 
+    // Makes the pipelines of everything that can be in a picture, in every mode: water, particles, clouds, menus. Else each is
+    // made for the first picture that needs it. For Device::write_pipeline_script().
+    Result<void> make_all_pipelines();
+
     // For measuring (benchmarks/unreal): what rays saw in the last picture, with the sky's texels on the CPU as the
     // reference path tracer needs them. Null if no ray was traced. Blocks. Valid until the next call on the renderer. The
     // next picture hands rays the sky as a texture again, which they take for a changed sky.

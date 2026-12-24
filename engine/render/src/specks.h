@@ -59,12 +59,12 @@ public:
     Result<void> fly(rhi::CommandList& list, const gpu::Frame& frame, const View& view);
     // The same onto a picture that earlier ones are added to. The second target, in 8 bits, is where those do not count.
     Result<void> fly_live(rhi::CommandList& list, const gpu::Frame& frame, const View& view);
+    Result<void> need(bool matt);  // makes the pipelines, unless they are there
 
 private:
     struct Draw {
         std::uint32_t first_instance = 0, count = 0;
     };
-    Result<void> need(bool matt);
     Result<void> draw(rhi::CommandList& list, rhi::PipelineHandle pipeline, const gpu::Frame& frame, const View& view);
 
     rhi::Device* device_;

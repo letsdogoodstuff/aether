@@ -1021,6 +1021,29 @@ struct Renderer::Impl {
         }
         return reflected.prepare(device, rays->rt(), *gi, width, height, settings, from_package);
     }
+    Result<void> need_clouds() {
+        if (clouds) return {};
+        AETHER_TRY(made, Clouds::create(device, shaders));
+        clouds.emplace(std::move(made));
+        return {};
+    }
+    // Every pipeline that some picture can need. One that is made only when it is needed has to be here too: the test "no picture
+    // needs a pipeline that is not in the list" looks for those that are not.
+    Result<void> need_all() {
+        const bool traces = device.has(Capability::ray_query);
+        if (traces) {
+            AETHER_CHECK(need_rays());
+            AETHER_CHECK(need_radiance(64, 64, {.mode = Mode::radiance}));
+        }
+        AETHER_CHECK(need_clouds());
+        for (const Shadows how : {Shadows::maps, Shadows::rays})
+            for (const bool radiant : {false, true})
+                if (traces || (how == Shadows::maps && !radiant)) AETHER_CHECK(need_glass({.shadows = how, .radiant = radiant, .sees_sky = traces && !radiant}));
+        AETHER_CHECK(local_air->need());
+        AETHER_CHECK(specks->need(true));
+        AETHER_CHECK(overlay->need());
+        return OverlayPass(device, shaders, Format::bgra8_unorm).need();  // LoadingScreen's
+    }
     // What draws surfaces that let light through in this way.
     Result<void> need_glass(const Way& way) {
         const bool traced = way.shadows == Shadows::rays;
@@ -2030,10 +2053,7 @@ struct Renderer::Impl {
             // Without a computed sky, those that are there will do.
             AETHER_CHECK(prepare_tables(list, sky.kind == 2 ? sky.haze : tables_ready.value_or(0)));
             if (composed(sky)) {
-                if (!clouds) {
-                    AETHER_TRY(made, Clouds::create(device, shaders));
-                    clouds.emplace(std::move(made));
-                }
+                AETHER_CHECK(need_clouds());
                 clouds->prepare(list);
             }
             if (clouds && sky.cover <= 0) clouds->forget(true);
@@ -2636,6 +2656,7 @@ Result<std::unique_ptr<Renderer>> Renderer::create(rhi::Device& device, const Re
 Result<RenderResult> Renderer::render(const RenderRequest& request) { return impl_->render(request); }
 Result<LiveResult> Renderer::live(const LiveRequest& request, std::optional<SwapchainHandle> onto) { return impl_->draw_live(request, onto); }
 Result<LiveResult> Renderer::finish_live() { return impl_->finish_live(); }
+Result<void> Renderer::make_all_pipelines() { return impl_->need_all(); }
 Result<const radiance::RtScene*> Renderer::ray_scene_for_reference() { return impl_->ray_scene_for_reference(); }
 
 void Renderer::trim() {
