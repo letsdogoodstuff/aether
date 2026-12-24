@@ -39,8 +39,8 @@ struct GiSettings {
     std::uint32_t cache_cells = 1u << 18;     // capacity, a power of two up to 2^20; 388 bytes each
     std::uint32_t lit_cells = 16384;          // per frame; each traces 2 short rays, shadow rays to directional lights, one local light and one emissive triangle, and `bounce_rays`
     std::uint32_t bounce_rays = 4;
-    std::uint32_t keep_frames = 120;          // cells unused for longer are dropped
-    std::uint32_t active_frames = 32;         // cells that have not mattered for longer are not lit. Light takes up to 10 frames per bounce to pass this on
+    std::uint32_t keep_frames = 120;          // cells unused for longer are dropped. In a full bucket the one unused longest goes earlier
+    std::uint32_t active_frames = 32;         // cells that have not mattered for longer are not lit. Not above kSpared in gi_cache.slang. Light takes up to 10 frames per bounce to pass this on
     float cell_size = 0.125f;                 // metres, near the eye
     float level_distance = 4;                 // cells double in size at this distance, and at every doubling of it
     float max_history = 24;                   // frames averaged per pixel

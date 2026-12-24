@@ -27,7 +27,7 @@ void scan(uint cell : SV_DispatchThreadID)
     if (cache.tags[cell] == 0) return;
     cache.lots[cell] = 0;
     uint touched = cache.touched[cell], unused = cache.frame - (touched >> 1);
-    if (unused > params.keep_frames)
+    if (unused > params.keep_frames || touched == 0)  // 0: see Cache::make_room
     {
         cache.give_up(cell);
         InterlockedAdd(cache.counters[kCountEvicted], 1);

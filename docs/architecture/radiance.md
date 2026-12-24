@@ -242,6 +242,29 @@ which are not fixed:
   eye level 1.90 and 1.4 %. Numbers of the two counts must not be compared; the lab (`--react` at
   frame 300 or later) counts the blocks both ways, over the same 200 frames.
 
+## Room in the cache, and surfaces that went away (2026-12-23)
+
+The table of cells has 16,384 buckets of 16. With eight figures in motion 9,100 of them were full, and 57,000 requests a picture were refused:
+their rays found no light, and the floor's reflections had blotches. Two rules help:
+
+- **A full bucket gives up the cell that was unused longest**, if for more than 32 frames (`kSpared`, not below `active_frames`), one per bucket
+  and frame. `make_room` only marks it. `scan` gives it up in the next frame, so nobody reads a cell that changes hands. A split cell stays.
+- **A cell whose surface went away starts anew.** When a cell gets a new sample point that does not see the old one, there is a wall between
+  them, and the cell splits. Unless the old point has no surface any more (`gone`): then a body moved, and the old light counts for nothing.
+
+Film scene, `radiance`, 1920x1080 internal and output, release, M4, picture 60, two starts per side (measured):
+
+| | before | now |
+|---|---|---|
+| rays without light, below the figure that fell | 33.0 % | 2.9 % |
+| rays without light, whole floor | 14.2 % | 5.6 % |
+| error of the reflection below that figure, against the settled picture | 37.0 % | 7.4 % |
+| the same, whole floor | 12.2 % | 8.3 % |
+| distance of the light on the moving figures to the settled light (three starts) | 9.0 % | 8.4 % |
+
+GPU time: at most 0.04 ms more per frame in the village by day and night and in a hall with one torch, which is within the scatter;
+0.05 ms more in the film scene. What remains on the floor are mostly cells whose sample point is hidden from the place that asks (3.4 %).
+
 ## Requirements on other modules
 
 - **Materials** must provide a constant-cost hit material: base color, emissive, roughness, metallic and opacity, from

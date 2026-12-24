@@ -113,6 +113,17 @@ bool visible(CellPoint c, RtLight light, RtLightSample s)
     return light.casts_shadows == 0 || !rt_any(gi.scene, { c.origin, 0, s.direction, s.distance * 0.999 });
 }
 
+// Whether the surface on which a point was lit has moved away. Then what hides the point is no wall between two sides of the cell: it may
+// lie inside a body that moved over it, and nothing that is lit from there says anything about the cell any more.
+// Every surface counts as solid here: one that lets part of the light through is met only by chance, and has not moved because a ray missed it.
+bool gone(CellPoint c)
+{
+    float lift = c.size * 0.1;
+    float3 down = -c.normal;
+    RtHit hit = rt_closest_opaque(gi.scene, { c.position + c.normal * lift, 0, down, 2 * lift });
+    return !hit.valid() || dot(rt_surface(gi.scene, hit, down).geometric_normal, c.normal) < 0.7;
+}
+
 void publish(uint cell, uint flags)
 {
     float3 sum = gi.cache.history[cell * kHistory].rgb + gi.cache.history[cell * kHistory + 1].rgb + gi.cache.history[cell * kHistory + 3].rgb;
@@ -142,15 +153,26 @@ void direct(uint i : SV_DispatchThreadID)
         float apart = length(b - a);
         if (apart > c.size * 0.05 && rt_any(gi.scene, { a, 0, (b - a) / apart, apart }))
         {
-            if (Cache.level_of(key) > kSmallestLevel)
+            if (gone(old))
+            {
+                // It starts anew at the new point.
+                for (uint k = 0; k < kHistory; ++k) gi.cache.history[cell * kHistory + k] = 0;
+                gi.cache.next_turn(cell);
+                gi.cache.updated[cell] = 0;
+                flags = 0;
+            }
+            else if (Cache.level_of(key) > kSmallestLevel)
             {
                 gi.cache.split(cell);
                 gi.cache.updated[cell] = gi.frame;
                 return;
             }
-            point = before;  // no smaller cells: it stays on its side
-            c = old;
-            flags |= kCrowded;
+            else
+            {
+                point = before;  // no smaller cells: it stays on its side
+                c = old;
+                flags |= kCrowded;
+            }
         }
     }
     // Does anything stand on this cell?

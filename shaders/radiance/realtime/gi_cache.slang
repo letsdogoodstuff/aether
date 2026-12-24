@@ -35,6 +35,8 @@ public static const uint kPassed = 8, kPassedMask = 15 * kPassed;  // counts ray
 public static const uint kClearAfter = 8;                          // of them
 public static const uint kAge = 128, kAgeMask = 15 * kAge;          // counts updates. The flags travel as a half float, which holds 11 bits
 public static const uint kSettledAfter = 12;                       // of them
+// Frames without use after which a cell may have to make room, see `make_room`. Not below GiSettings::active_frames: a cell that is still lit would go.
+public static const uint kSpared = 32;
 public static const uint kLinks = 16;
 public static const uint kHistory = 4;
 
@@ -91,7 +93,22 @@ public struct Cache
         for (uint i = first; i < first + kSlots; ++i) if (tags[i] == tag) return i;
         return kNoCell;
     }
-    // kNoCell if the bucket is full, which is counted.
+    // The cell of a full bucket that was unused longest will have to go, unless somebody asks for it before the next `scan`: that alone
+    // gives cells up, so no light and no links are read while they change hands. One per bucket and frame. A split cell stays: the
+    // small cells in it keep themselves alive, but not it.
+    void make_room(uint first)
+    {
+        if (frame <= kSpared) return;
+        uint oldest = kNoCell, since = (frame - kSpared) * 2, held;
+        for (uint i = first; i < first + kSlots; ++i)
+        {
+            uint t = touched[i];
+            if (t == 0 || tags[i] == 0) return;  // there is room, or there will be
+            if (t < since && (flags(i) & kSplit) == 0) { since = t; oldest = i; }
+        }
+        if (oldest != kNoCell) InterlockedCompareExchange(touched[oldest], since, 0, held);
+    }
+    // kNoCell if the bucket is full, which is counted. The next frames have room for it.
     public uint find_or_insert(uint2 key)
     {
         uint found = find(key);
@@ -108,6 +125,7 @@ public struct Cache
             if (held == 0) break;  // going on could leave a second copy in the next place
         }
         InterlockedAdd(counters[kCountFull], 1);
+        make_room(first);
         return kNoCell;
     }
 
@@ -188,6 +206,12 @@ public struct Cache
         light[cell] = 0;
         uint at = (bucket_mask + 1) * kSlots + cell;
         lots[at] = lots[at] + 1 & 0xFFF;
+    }
+    // For a cell that starts anew where it is: links to it count as gone.
+    public void next_turn(uint cell)
+    {
+        uint at = (bucket_mask + 1) * kSlots + cell;
+        lots[at] = lots[at] & ~0xFFFu | (lots[at] + 1 & 0xFFF);
     }
     // kNoCell if it is gone. Keeps the cell alive otherwise.
     public uint follow(uint link, uint stamp)
