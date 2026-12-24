@@ -19,6 +19,7 @@
 #include "lens.h"
 #include "local_air.h"
 #include "metalfx.h"
+#include "metering.h"
 #include "overlay.h"
 #include "posed.h"
 #include "ray_scene.h"
@@ -38,7 +39,7 @@ constexpr std::uint32_t kOcclusionBlock = 3;  // pixels in each direction; occlu
 constexpr std::array<std::string_view, static_cast<std::size_t>(Buffer::count)> kBufferNames{
     "final", "hdr", "depth", "normal", "albedo", "roughness", "metallic", "emissive", "motion", "direct", "indirect", "shadow", "occlusion"};
 
-constexpr std::uint32_t kGridWidth = 64, kGridHeight = 36;  // of display.slang
+constexpr std::uint32_t kGridWidth = 160, kGridHeight = 90;  // of display.slang
 constexpr std::uint32_t kAirSide = 32, kAirSlices = 16;     // of air.slang
 constexpr std::uint32_t kGlassAcross = 32, kGlassDown = 18, kGlassSlices = 16, kGlassKinds = 4;  // of glass_light.slang
 constexpr double kWavesRepeat = 1024;  // seconds, as in water.slang
@@ -63,10 +64,6 @@ constexpr float kMetalFxCounts = 8;
 constexpr std::uint32_t kFades = 4;  // pictures over which it goes back to MetalFX, which is softer
 constexpr std::uint32_t kSteady = 8;  // pictures of one size before a scaler is made for it
 constexpr std::uint32_t kWarms = 16;  // pictures that MetalFX gathers unseen if it joins a view that is already shown
-// What metering chooses from the light it finds; docs/architecture/overview.md has the reason for each number. A grey card in
-// that light is shown kBrighter stops above middle grey. Below kEvening, a dim room of about 145 lux, exposure follows only in
-// part, so that night looks darker than day: a lamplit street by a stop, moonlight by three, and starlight is black.
-constexpr float kDarkest = -5.464f, kBrightest = 18.536f, kBrighter = -0.056f, kEvening = 5.316f, kFollowsNight = 0.7f, kLampStops = 2.464f;
 constexpr std::uint32_t kAttributeFloats = 9;
 
 // Returns the error of a failed Result, or names its value.
@@ -124,9 +121,6 @@ std::string_view to_string(ToneCurve c) { return c == ToneCurve::linear ? "linea
 static float night_of(const RenderScene& scene, const RenderCamera& camera) {
     return camera.night_darkness >= 0 ? std::min(camera.night_darkness, 1.0f) : scene.sky.kind == RenderSky::Kind::atmosphere ? 1.0f : 0.0f;
 }
-static float follows_at(float night) { return std::lerp(1.0f, kFollowsNight, night); }
-// How many stops above middle grey a grey card is meant to be at what automatic exposure chose.
-static float meant(float ev100, float night) { return kBrighter - std::max(kEvening - ev100, 0.0f) * (1 / follows_at(night) - 1); }
 
 Extent drawn_size(const Settings& settings, Extent output) {
     const float scale = std::clamp(settings.resolution_scale, 0.5f, 1.0f);
@@ -1823,7 +1817,7 @@ struct Renderer::Impl {
         dispatch(list, measure, blocks::Display{.size = {size.width, size.height}, .to_nits = 1 / exposure, .source = picture.read,
                                               .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.grid.write, .spread = picture.read, .surroundings = picture.read, .clamped = clamped_descriptor,
                                               .drawn = {targets.width, targets.height}},
-                 kGridWidth / 8, kGridHeight / 4);
+                 kGridWidth / 8, kGridHeight / 6);
     }
 
     // Text and menus, over targets.display at its size: after upscaling and tone mapping.
@@ -1885,30 +1879,10 @@ struct Renderer::Impl {
         return out;
     }
 
-    // The EV100 at which a grey card in the typical light of the image becomes a little brighter than middle grey, or in the dark darker.
-    // Light sources do not count, unless there is nothing else to see: then they become as bright as a lamp should look.
+    // The EV100 that shows the picture's typical light as middle grey, or at night darker.
     Result<std::optional<float>> read_ev100(const Readback& grid, float night) {
         AETHER_TRY(bytes, read(grid));
-        const std::vector<float> cells = as_floats(bytes);
-        std::vector<float> lit, sources;
-        for (std::size_t i = 0; i + 1 < cells.size(); i += 2) {
-            if (cells[i] > 1e-6f && std::isfinite(cells[i])) lit.push_back(cells[i]);
-            if (cells[i + 1] > 1e-6f && std::isfinite(cells[i + 1])) sources.push_back(cells[i + 1]);
-        }
-        if (lit.empty() && sources.empty()) return std::optional<float>();
-        // The mean in stops, without the lowest tenth and the highest twentieth.
-        const auto exposes = [](std::vector<float>& nits) {
-            std::ranges::sort(nits);
-            const std::size_t first = nits.size() / 10, last = std::max(nits.size() * 19 / 20, first + 1);
-            double sum = 0;
-            for (std::size_t i = first; i < last; ++i) sum += std::log2(static_cast<double>(nits[i]));
-            return static_cast<float>(sum / static_cast<double>(last - first) - std::log2(0.18 * 1.2));
-        };
-        const float enough = std::min(static_cast<float>(lit.size()) / (0.05f * kGridWidth * kGridHeight), 1.0f);  // to go by
-        float ev100 = lit.empty() ? 0 : exposes(lit) - kBrighter;
-        if (enough < 1 && !sources.empty()) ev100 = std::lerp(exposes(sources) - kLampStops, ev100, enough);
-        ev100 = std::clamp(ev100, kDarkest, kBrightest);
-        return std::optional<float>(ev100 < kEvening ? kEvening + (ev100 - kEvening) * follows_at(night) : ev100);
+        return metering::ev100_of(as_floats(bytes), night);
     }
 
     // Uploads and computes what frames of this scene need and is not there yet. While `live`, motion is from the last live
@@ -2210,7 +2184,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     }
     if (alone && specks->any()) AETHER_CHECK(record_specks_over(list, frame, *picture, shown));
     record_measure(list, *picture, shown, exposure);
-    record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : meant(*live.ev100, *live.night)));
+    record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : metering::meant(*live.ev100, *live.night)));
     AETHER_CHECK(record_overlay(list, request.overlay));
     if (back) {
         const auto pass = list.pass("window");
@@ -2433,7 +2407,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
             record_upscale(list, frame, larger[1 - index % 2], picture, index > 0, true, 1, 0);
         }
         record_measure(list, picture, shown, frame.exposure);
-        record_display(list, request.settings, picture, frame.exposure, compensation + (request.ev100 && !request.metered ? 0 : meant(ev100 + compensation, night)));
+        record_display(list, request.settings, picture, frame.exposure, compensation + (request.ev100 && !request.metered ? 0 : metering::meant(ev100 + compensation, night)));
         AETHER_CHECK(record_overlay(list, request.overlay));
         if (index + 1 == request.frames) {
             AETHER_TRY(g, record_readback(list, targets.grid, kGridWidth, kGridHeight));

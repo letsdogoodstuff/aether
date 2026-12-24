@@ -225,20 +225,19 @@ record states `internal_size` and `output_size`.
 Everything before the last pass is in cd/m2. A new scene must look right without settings, so these defaults belong together.
 `tests/render/default_look_test.cpp` holds pictures of five scenes in both modes (the night only in fast mode so far) against stored ones and fails when any changes:
 
-- **Exposure** is automatic; `Camera.manual_exposure` keeps `exposure_ev100` instead. It meters the picture in 64 x 36 cells
-  (`measure` in `shaders/display.slang`) and takes their mean in stops (`read_ev100` in `renderer.cpp`). Its numbers:
-  - `kOfTheLight` 0.25: each pixel counts as if this share, in stops, of its surface's albedo were taken out. With 0, as in
-    Unreal, a white and a black room look alike; with 0.5, as before, stage3 needs another shift than the village (0.04, and
-    0.34 to 0.44 stops) to look as Unreal shows it. With 0.25 one shift does for both, and white rooms stay brighter than black ones.
-  - `kBrighter` -0.06 stops: fitted, not derived. It is what makes the exposure of four pictures from Unreal's own defaults ours
-    (the village by day and in the evening, two views of stage3), to within 0.11 stops for the same light. It was 0.48 until the tone curve
-    got its gain of 1.45, which is 0.54 stops: that moved from here to there, so automatic pictures stayed as they were.
-  - The darkest 10 % and the brightest 5 % of the cells do not count, so that a doorway or a glint does not decide.
-  - `kEvening` 5.32: at and above the light of a dim room, about 145 lux, exposure follows fully. The value keeps the village at
-    night as dark as it was before the two numbers above changed.
-  - `kFollowsNight` 0.7: below that it follows 70 % of the way, so that night looks darker than day. A choice, not a fit:
-    Unreal's rule follows fully, which shows moonlight as bright as day.
-  - `kLampStops` 2.46: light sources only count where nothing else is lit, and then are shown 2.46 stops above middle grey, as lamps.
+- **Exposure** is automatic; `Camera.manual_exposure` keeps `exposure_ev100` instead. It reads the picture as Unreal 5.8 does by default,
+  which was measured on glowing panels and checked on Unreal's own pictures (docs/research/default-look.md): the darkest and the brightest
+  tenth do not count, and the mean of the rest in stops becomes middle grey. `measure` in `shaders/display.slang` takes 160 x 90 samples of 16
+  pixels, `engine/render/src/metering.h` does the rest. Every place in the picture and every kind of surface counts alike.
+  - Brightness is the mean of the three channels, not luminance, so blue skies count more than the eye gives them.
+  - `kDarkEnd` -9 (0.002 nits, EV100 -6): what is darker is black and does not count at all. So a torch-lit hall is exposed for what the
+    torches light, however much of the picture is black.
+  - Nothing is fitted to pictures except where between EV100 -7 and -5 that end lies.
+  - The picture alone decides: a wall of one colour is middle grey, be it white in little light or black in much. Unreal does the same.
+  - `kEvening` 5.32, `kFollowsNight` 0.7: under a sky, below the light of a dim room (about 150 lux), exposure follows only 70 % of the way, so
+    that night looks darker than day. A choice, not a fit: Unreal's rule follows fully, which shows moonlight as bright as day.
+  - `kLampStops` 2.46: where light sources are all there is to see they are shown 2.46 stops above middle grey, as lamps. Also a choice; one
+    twentieth of the picture that is lit by something is enough for Unreal's rule.
   - `kDarkest` -5.46 and `kBrightest` 18.54 bound it before the 70 %: from a quarter of moonlight, below which it gets black, to twice the sun on snow.
   - It adapts at 4 stops per second towards more light and 2 towards less, because eyes also take longer to get used to the dark.
   - **Night only under a sky.** `Camera.night_darkness` says how much of `kFollowsNight` holds, 0 to 1. By default, -1, it is all of it in
@@ -247,10 +246,6 @@ Everything before the last pass is in cd/m2. A new scene must look right without
     is washed out by the same rule, so that is not copied. A sky of one colour (`SkyLight.nits`) is no night. It goes by the scene and not by
     the view, so nothing gets brighter when somebody looks down at the street; a dungeon below a night landscape needs a 0 at its camera.
     When a sky comes or goes, exposure adapts at the speed above.
-
-  Known limit: a plain surface is shown within half a stop of how the meter before 2026-12-23 or Unreal's would show it, except
-  black ground in daylight (albedo 0.04 to 0.06). That lies between the two, about 0.7 stops from the nearer one, because they
-  are 1.76 stops apart there.
 - **Tone curve** `filmic`: set to what Unreal 5.8 shows by default, measured on 256 glowing cards (docs/research/default-look.md): the
   Academy's ACES 1.3 SDR transform, 1.54 stops brighter, with the Academy's cure for violet blues at 0.6 and a step that moves bright,
   strong colours towards wider primaries, by saturation and brightness. It is within 0.71 of 255 of the cards on average and 14.4 at

@@ -27,38 +27,27 @@ struct Params
 }
 ParameterBlock<Params> params;
 
-// The brightness of what light falls on, and that of light sources, each the mean of its pixels in a cell. The first counts
-// mostly as a camera's meter does, which measures the picture, and to a quarter as a hand-held one, which measures the light
-// itself: so white rooms still come out brighter than dark ones. A clear sky is about as bright as a surface of albedo 0.2
-// below it. The CPU sorts the cells, so no atomics are needed.
-static const float kOfTheLight = 0.25;  // 0: a camera's meter, 1: a hand-held one
-public static const uint2 kGrid = uint2(64, 36);
-[shader("compute")][numthreads(8, 4, 1)]
+// What automatic exposure goes by: for each cell of a grid sixteen pixels in its middle, as log2 of their brightness in nits, and
+// whether they are a light source rather than something lit. Brightness is the mean of the three channels, as Unreal takes it: glowing
+// panels of one luminance were exposed by 0.33 of their red, 0.34 of their green and 0.34 of their blue (docs/research/default-look.md).
+// engine/render/src/metering.h does the rest; it sorts, so no atomics are needed.
+public static const uint2 kGrid = uint2(160, 90);
+[shader("compute")][numthreads(8, 6, 1)]
 void measure(uint3 id : SV_DispatchThreadID)
 {
     if (any(id.xy >= kGrid)) return;
-    const uint side = 8;
-    float lit = 0, sources = 0;
-    uint lit_pixels = 0, source_pixels = 0;
-    for (uint i = 0; i < side * side; ++i)
+    // The places are a pixel apart, or closer where a cell has fewer than four: what lies beside it must not count, or black next to
+    // light would pass for something dim, and a low resolution_scale for a darker picture.
+    float2 cell = float2(params.size) / float2(kGrid), apart = min(cell / 4, 1);
+    float3 c = 0, glow = 0;  // both from the same places, or the edge of a lamp would pass for something lit
+    for (uint i = 0; i < 16; ++i)
     {
-        float2 p = (float2(id.xy) + (float2(i % side, i / side) + 0.5) / side) / float2(kGrid) * float2(params.size);
-        int2 at = int2(p * float2(params.drawn) / float2(params.size));
-        float emitted = luminance(params.emissive.Load(int3(at, 0)).rgb), reflected = max(luminance(params.source.Load(int3(int2(p), 0)).rgb) - emitted, 0);
-        if (emitted > reflected) { sources += emitted; ++source_pixels; continue; }
-        // The rim of a light source is part of it, as the picture is smooth there and what was emitted last is not.
-        float near = 0;
-        for (uint k = 0; k < 4; ++k)
-        {
-            int2 beside = clamp(at + int2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0), 0, int2(params.drawn) - 1);
-            near = max(near, luminance(params.emissive.Load(int3(beside, 0)).rgb));
-        }
-        if (near > reflected) continue;
-        float reflects = params.depth.Load(int3(at, 0)) > 0 ? clamp(luminance(params.albedo.Load(int3(at, 0)).rgb), 0.04, 0.9) : 0.2;
-        lit += reflected * pow(0.18 / reflects, kOfTheLight);
-        ++lit_pixels;
+        float2 p = (float2(id.xy) + 0.5) * cell + (float2(i & 3, i >> 2) - 1.5) * apart;
+        c += max(params.source.Load(int3(int2(p), 0)).rgb, 0) / 16;
+        glow += max(params.emissive.Load(int3(int2(p * float2(params.drawn) / float2(params.size)), 0)).rgb, 0) / 16;
     }
-    params.target.Store(id.xy, float4(lit / max(lit_pixels, 1), sources / max(source_pixels, 1), 0, 0) * params.to_nits);
+    float bright = dot(c, 1.0 / 3), emitted = dot(glow, 1.0 / 3);
+    params.target.Store(id.xy, float4(log2(max(bright * params.to_nits, 1e-30)), emitted * 2 > bright ? 1 : 0, 0, 0));
 }
 
 // The look of film as ACES defines it for SDR screens, set to what Unreal 5.8 showed of 256 cards: deep shadows, a long shoulder, and

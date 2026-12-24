@@ -417,3 +417,32 @@ cure is the Academy's `LMT.Academy.BlueLightArtifactFix`, at the setting's defau
 a working matrix of one's own; both ways were tried, and the cards decided. The step towards wider primaries is ordinary saturation,
 (max - min) / max, times a response curve of brightness, y^3 / (y^3 + 0.0145). It was picked among eight plain forms by its fit to the
 cards; its constants were fitted together with the curve.
+
+## Automatic exposure, measured on panels (2026-12-24)
+
+[M: Unreal 5.8.4 on this Mac, project defaults, 480 x 270, linear, after 420 pictures of adaptation; 21 glowing panels, one per camera.] The
+light that Unreal took each for is 0.36 (middle grey and one stop of compensation) over the factor it had chosen.
+
+| panel | taken for, nits | says |
+|---|---|---|
+| 100 nits all over | 101 | the target is 0.18 x 2 |
+| half 12.5, half 800 | 99 | mean in stops |
+| 8 % at 25600, or 8 % at 0.4, the rest 100 | 101, 100 | a tenth is left out at both ends |
+| a quarter at 1600, in the middle or in the corners | 168, 167 | no place counts more |
+| 40 % black, or at EV100 -10, or -7; the rest 100 or 1 | the rest | what is dark does not count |
+| 40 % at EV100 -5, the rest 1 nit | 0.13 | but from there on it does |
+| 100 nits luminance in red, green, blue | 154, 47, 464 | brightness is a third of each channel: 0.33, 0.34, 0.34 |
+
+The documented settings [S: Auto Exposure; read back: 10 and 90 %, -10 to 20, compensation 1] with these answers give all grey panels to 0.03 stops.
+On Unreal's own metered pictures, which had no part in it, stops by which Unreal's exposure lies above the rule's:
+
+| dark end | vault above | vault eye | starter, new project | starter, lit like ours | Mossbell | its light white | Cascades | its light white |
+|---|---|---|---|---|---|---|---|---|
+| EV100 -7 | 0.16 | 0.00 | -0.01 | 0.01 | 0.06 | 0.04 | 0.02 | 0.02 |
+| **-6** | 0.04 | 0.00 | -0.01 | 0.01 | 0.06 | 0.04 | 0.02 | 0.02 |
+| -5 | -0.21 | 0.00 | -0.01 | 0.01 | 0.06 | 0.04 | 0.02 | 0.02 |
+| -7, with luminance | 0.41 | 0.21 | 0.07 | 0.03 | 0.04 | 0.08 | 0.01 | 0.04 |
+
+Two vault views and two starters of another day (hardware Lumen, flames that glow) gave the same numbers to 0.01. Only the dark end comes from
+a picture, the vault from above; without it the panels alone leave that one view 0.16 to -0.21 open and all others where they are.
+Before, a quarter of each surface's albedo was taken out and 0.48 stops were fitted to four pictures; both are gone.

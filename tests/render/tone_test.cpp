@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "gpu.h"
+#include "metering.h"
 
 using namespace test;
 
@@ -244,6 +245,50 @@ TEST_CASE("a grey card, bright colours and extreme light look as they should") {
     CHECK(std::ranges::min(shown({0, 0, std::numeric_limits<float>::infinity()})) >= 250);
 }
 
+TEST_CASE("automatic exposure reads a picture as Unreal does") {
+    // Glowing panels and the light that Unreal 5.8.4 took each for, in nits, by default on 2026-12-24: 0.36, which is middle grey and one
+    // stop of compensation, over the factor it had chosen. docs/research/default-look.md says how it was measured.
+    struct Patch { float left, right, top, bottom; std::array<float, 3> light; };
+    struct Panel { const char* name; std::array<float, 3> rest; std::vector<Patch> patches; double taken; };
+    const auto grey = [](float v) { return std::array{v, v, v}; };
+    const auto dark = [&](float ev100) { return std::vector<Patch>{{0, 0.4f, 0, 1, grey(0.125f * std::exp2(ev100))}}; };
+    std::vector<Patch> steps;
+    for (int k = 0; k < 16; ++k) steps.push_back({static_cast<float>(k) / 16, static_cast<float>(k + 1) / 16, 0, 1, grey(100 * std::exp2(static_cast<float>(k - 8)))});
+    const Panel panels[] = {
+        {"even", grey(100), {}, 101.3},
+        {"halves", grey(12.5f), {{0.5f, 1, 0, 1, grey(800)}}, 99.43},
+        {"8 % bright", grey(100), {{0, 0.08f, 0, 1, grey(25600)}}, 101.3},
+        {"8 % dark", grey(100), {{0, 0.08f, 0, 1, grey(100.0f / 256)}}, 100.4},
+        {"bright middle", grey(100), {{0.25f, 0.75f, 0.25f, 0.75f, grey(1600)}}, 167.5},
+        {"bright corners", grey(100), {{0, 0.25f, 0, 0.25f, grey(1600)}, {0.75f, 1, 0, 0.25f, grey(1600)}, {0, 0.25f, 0.75f, 1, grey(1600)}, {0.75f, 1, 0.75f, 1, grey(1600)}}, 167.0},
+        {"steps", grey(100), steps, 70.16},
+        {"40 % black", grey(100), {{0, 0.4f, 0, 1, grey(0)}}, 101.3},
+        {"40 % at EV100 -10", grey(100), dark(-10), 101.3}, {"-7", grey(100), dark(-7), 101.3}, {"-4", grey(100), dark(-4), 2.933},
+        {"-2", grey(100), dark(-2), 4.955}, {"0", grey(100), dark(0), 8.393}, {"3", grey(100), dark(3), 17.72},
+        {"a room, -10", grey(1), dark(-10), 0.997}, {"a room, -7", grey(1), dark(-7), 0.997}, {"a room, -5", grey(1), dark(-5), 0.1262}, {"a room, -3", grey(1), dark(-3), 0.2133},
+        {"red", {470.37f, 0, 0}, {}, 154.0}, {"green", {0, 139.82f, 0}, {}, 46.99}, {"blue", {0, 0, 1385.04f}, {}, 464.2},
+    };
+    for (const Panel& panel : panels) {
+        std::vector<float> cells;
+        for (int y = 0; y < 90; ++y)
+            for (int x = 0; x < 160; ++x) {
+                const float u = (static_cast<float>(x) + 0.5f) / 160, v = (static_cast<float>(y) + 0.5f) / 90;
+                auto light = panel.rest;
+                for (const Patch& p : panel.patches)
+                    if (u > p.left && u < p.right && v > p.top && v < p.bottom) light = p.light;
+                cells.push_back(std::log2(std::max((light[0] + light[1] + light[2]) / 3, 1e-30f)));
+                cells.push_back(0);
+            }
+        const auto ev100 = render::metering::ev100_of(cells, 0);
+        CAPTURE(panel.name);
+        REQUIRE(ev100.has_value());
+        CHECK(std::fabs(static_cast<double>(*ev100) + std::log2(0.18 * 1.2) - std::log2(panel.taken)) <= 0.05);
+    }
+    // Of too little light to count, it is as dark as it gets, with no jump on the way there; black is no light to go by.
+    CHECK(std::fabs(render::metering::ev100_of(std::vector<float>{-30, 0, -12, 1}, 0).value_or(0) - render::metering::kDarkest) < 1e-3f);
+    CHECK_FALSE(render::metering::ev100_of(std::vector<float>{std::log2(1e-30f), 0, std::log2(1e-30f), 0}, 0).has_value());
+}
+
 TEST_CASE("without any settings a grey card looks the same by day and in a room, and darker at night") {
     // Level ground of albedo 0.18 under the sun at 45 degrees and its sky, with a camera as it comes.
     const auto card = [](float lux, float local = render::Settings{}.local_exposure) {
@@ -301,7 +346,7 @@ TEST_CASE("night looks darker than day only under a sky, or as far as the camera
     CHECK(std::fabs(seen(false, half).ev100 - cellar.ev100 - taken / 2) < 0.02f);
 }
 
-TEST_CASE("white rooms are bright, dark ones dark, and a lamp in the dark looks like a lamp") {
+TEST_CASE("an even picture is middle grey whatever its colour, and a lamp in the dark looks like a lamp") {
     // Ground of one colour in even light, and lamps in a black room: in fast mode they light nothing.
     const auto seen = [](const std::function<void(Stage&)>& build, std::array<std::size_t, 2> at) {
         Stage s;
@@ -319,11 +364,10 @@ TEST_CASE("white rooms are bright, dark ones dark, and a lamp in the dark looks 
         }, {160, 90})[1];
     };
     const int white = ground(0.8), grey = ground(0.18), black = ground(0.04);
-    CHECK(std::abs(grey - 165) <= 6);
-    CHECK(white > grey + 12);
-    CHECK(white < 215);  // room for shape
-    CHECK(black < grey - 15);
-    CHECK(black > 50);
+    // The picture alone decides, as in Unreal: nothing in it says whether the ground is white in little light or black in much.
+    CHECK(std::abs(grey - 169) <= 4);
+    CHECK(std::abs(white - grey) <= 4);
+    CHECK(std::abs(black - grey) <= 4);
     const auto lamp = [&](const char* color) {
         return seen([&](Stage& s) {
             s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"scale":[2,2,2]})"}, {"Material", std::format(R"({{"base_color":[0.1,0.1,0.1],"emissive_color":{},"emissive_nits":3000}})", color)}});
@@ -335,7 +379,7 @@ TEST_CASE("white rooms are bright, dark ones dark, and a lamp in the dark looks 
     CHECK(blue[0] < blue[2] - 40);  // and still blue
 }
 
-TEST_CASE("automatic exposure of an even picture stays near or between two rules, and has no step where night begins") {
+TEST_CASE("automatic exposure of an even picture shows it as middle grey, and has no step where night begins") {
     // Ground straight below the camera under a uniform sky, which is no night by itself.
     const auto ev = [](double albedo, double nits) {
         render::RenderCamera camera = look({0, 2, 0.01f}, {0, 0, 0});
@@ -346,18 +390,10 @@ TEST_CASE("automatic exposure of an even picture stays near or between two rules
         return static_cast<double>(draw(s.extract(), camera, {Buffer::final}, [](auto& q) { q.width = 128; q.height = 72; q.ev100 = {}; }).ev100);
     };
     const double grey = ev(0.18, 1000);
-    double darker = -10;
-    for (const double albedo : {0.04, 0.06, 0.1, 0.18, 0.4, 0.8, 0.9}) {
-        // Stops above 141 of 255 at which the ground is shown; a grey card is 0.48 above it. Half-way between light and picture was our rule before; the picture
-        // alone, 0.68 stops brighter, is what Unreal's default pictures follow (docs/research/default-look.md).
-        const double stops = std::log2(albedo / 0.18), shown = stops - (ev(albedo, 1000) - grey) + 0.48;
-        MESSAGE("albedo ", albedo, " is shown ", shown, " stops above 141 of 255; half-way ", stops / 2, ", the picture alone 0.68");
-        // Black ground in daylight may lie between the two, 0.7 from the nearer one: they are 1.76 stops apart at albedo 0.04, so
-        // nothing between them is within half a stop of both. A known limit, see docs/architecture/overview.md.
-        if (albedo < 0.1) { CHECK(shown > stops / 2); CHECK(shown < 0.68); }
-        else CHECK(std::min(std::fabs(shown - stops / 2), std::fabs(shown - 0.68)) <= 0.5);
-        CHECK(shown > darker);  // what is brighter looks brighter
-        darker = shown;
+    for (const double albedo : {0.04, 0.1, 0.4, 0.8, 0.9}) {
+        const double stops = std::log2(albedo / 0.18), off = ev(albedo, 1000) - grey - stops;
+        MESSAGE("albedo ", albedo, " moves the exposure by ", stops + off, " stops, its light by ", stops);
+        CHECK(std::fabs(off) <= (albedo < 0.1 ? 0.35 : 0.15));  // the gloss adds light, to ground of 0.04 a quarter of what it sends otherwise
     }
     double last = ev(0.18, 80);
     for (double nits = 80 / std::exp2(0.125); nits > 10; nits /= std::exp2(0.125)) {
