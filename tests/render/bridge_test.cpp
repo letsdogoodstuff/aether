@@ -1,7 +1,9 @@
 // Pictures through the real `aether mcp` process and the engine it starts: what an AI client gets.
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <fstream>
+#include <iterator>
 
 #include "../nexus/process.h"
 

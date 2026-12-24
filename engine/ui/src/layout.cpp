@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <system_error>
 
 #include <yoga/Yoga.h>
 

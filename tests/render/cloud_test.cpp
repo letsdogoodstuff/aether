@@ -6,6 +6,7 @@
 #include <format>
 #include <functional>
 #include <numbers>
+#include <tuple>
 
 #include "gpu.h"
 

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <format>
+#include <iterator>
 
 #include "aether/scene/diff.h"
 #include "aether/scene/serialize.h"

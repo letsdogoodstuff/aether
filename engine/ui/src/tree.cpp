@@ -2,6 +2,7 @@
 #include <charconv>
 #include <cmath>
 #include <format>
+#include <system_error>
 
 #include "aether/ui/ui.h"
 

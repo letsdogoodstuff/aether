@@ -1,6 +1,7 @@
 // Reflections in radiance mode: that they show the scene, with the right light, and follow the settings.
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <format>
 

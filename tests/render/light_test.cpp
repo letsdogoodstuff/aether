@@ -2,6 +2,7 @@
 #include <cmath>
 #include <format>
 #include <numbers>
+#include <tuple>
 
 #include "gpu.h"
 

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <format>
+#include <functional>
 #include <map>
 #include <numbers>
 

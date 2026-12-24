@@ -6,6 +6,8 @@
 #include <cstring>
 #include <deque>
 #include <format>
+#include <iterator>
+#include <limits>
 #include <map>
 #include <ranges>
 #include <set>

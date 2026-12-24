@@ -2,6 +2,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <format>
 
 #include "../rhi/metalfx.h"

@@ -1,7 +1,9 @@
 // ui() of scripts, seen through ui.tree: it follows the state, an equal tree is not read again, it only reads the game.
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <optional>
 
 #include <doctest/doctest.h>

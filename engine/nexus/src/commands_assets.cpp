@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <format>
+#include <limits>
 
 #include "aether/assets/database.h"
 #include "aether/assets/pixels.h"

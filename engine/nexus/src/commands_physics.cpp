@@ -1,6 +1,7 @@
 // Physics in the simulation, and the commands that ask it.
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 #include <map>

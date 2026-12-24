@@ -1,5 +1,6 @@
 // The recovery file: what survives an engine that is killed, and what clients are told.
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <iterator>
