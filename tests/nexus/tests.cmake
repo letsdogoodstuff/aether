@@ -88,6 +88,7 @@ endforeach()
 
 # One binary, two CTest entries: nearly every case starts the TypeScript compiler, which takes over a second on a slow
 # processor. Divided by place in the file, so that a case is always in one of them, a new one too.
+# In its last lines doctest counts the cases of both for each.
 add_executable(nexus_script_tests nexus/script_test.cpp support/main.cpp)
 target_include_directories(nexus_script_tests PRIVATE support)
 target_link_libraries(nexus_script_tests PRIVATE aether_nexus aether_protocol aether_scene aether_platform aether_script_tools

@@ -190,7 +190,8 @@ the ears keep the camera's direction and stand on its view axis as deep as the `
 as they differ from the loaded scene, the tick, each script's `this.state` and each file's random numbers, the bodies (with
 Jolt's own record), clip times and the last tick's input. `game.load {slot}` puts it in place of the run; on any failure what
 ran goes on. A script may call `game.save`; it happens when the tick is over. **The same inputs after a load make the same
-run**, tick for tick (`sim.hash` gives a fingerprint per part; tested).
+run**, tick for tick (`sim.hash` gives a fingerprint per part; tested). That is so on one system with one build, not yet
+between macOS and Windows: there, physics and scripts part in their last digits.
 
 - `this.state` may hold what JSON holds, plus `Set`, `Map`, `Date`, typed arrays, `NaN`, infinities and entities; anything
   else makes `game.save` fail, naming the entity and field. Module-level `let` and `var` and waiting promises are **not**

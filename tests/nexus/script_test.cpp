@@ -33,6 +33,13 @@ constexpr double kSlow = 1;
 constexpr double kSlow = 1;
 #endif
 
+// Without optimization all takes longer, the compiler too. Three times the bound still shows that nobody waited for it.
+#ifdef NDEBUG
+constexpr double kUnoptimized = 1;
+#else
+constexpr double kUnoptimized = kSlow > 1 ? 1 : 3;
+#endif
+
 std::string contents(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
     std::ostringstream out;
@@ -996,7 +1003,7 @@ TEST_CASE("closing does not wait for the compiler") {
         toolchain->compile_ahead(p.dir.path, "scripts/a.ts", types);
         std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
         const double took = closing(toolchain);
-        CHECK_MESSAGE(took < 100 * kSlow, "ahead " << wait_ms << ": " << took);
+        CHECK_MESSAGE(took < 100 * kSlow * kUnoptimized, "ahead " << wait_ms << ": " << took);
     }
     // While it checks: ended, and its answer is not given.
     for (const int wait_ms : {0, 20, 60}) {
@@ -1008,7 +1015,7 @@ TEST_CASE("closing does not wait for the compiler") {
         toolchain->compile(p.dir.path, "scripts/big.ts", types, [&](script::Compiled) { ++answered; });
         std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
         const double took = closing(toolchain);
-        CHECK_MESSAGE(took < 100 * kSlow, "checking " << wait_ms << ": " << took);
+        CHECK_MESSAGE(took < 100 * kSlow * kUnoptimized, "checking " << wait_ms << ": " << took);
         CHECK(answered == 0);
     }
     // While it starts: its library is read in one piece that nothing interrupts, but no check follows.
@@ -1018,7 +1025,7 @@ TEST_CASE("closing does not wait for the compiler") {
         toolchain->compile(p.dir.path, "scripts/big.ts", types, [&](script::Compiled) { ++answered; });
         std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
         const double took = closing(toolchain);
-        CHECK_MESSAGE(took < 1000 * kSlow, "starting " << wait_ms << ": " << took);
+        CHECK_MESSAGE(took < 1000 * kSlow * kUnoptimized, "starting " << wait_ms << ": " << took);
         CHECK(answered == 0);
     }
 }
