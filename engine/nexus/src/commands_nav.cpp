@@ -129,7 +129,11 @@ public:
         }
         physics::World& physics = physics_world(engine_);
         std::vector<EntityId> agents;
-        for (const navigation::Status& s : walkers_->states()) agents.push_back(s.id);
+        std::map<EntityId, float> turns;
+        for (const navigation::Status& s : walkers_->states()) {
+            agents.push_back(s.id);
+            if (s.goal.turn > 0) turns.emplace(s.id, s.goal.turn);
+        }
         const scene::ComponentType type = scene::ComponentType::character_controller;
         std::vector<EntityId> characters = world.query({&type, 1});
         std::ranges::sort(characters);
@@ -143,12 +147,34 @@ public:
             bodies.push_back(body);
         }
         std::vector<navigation::Event> events;
-        for (const navigation::Steer& steer : walkers_->update(bodies, context.tick(), events)) (void)physics.move(steer.id, steer.velocity, false);
+        for (const navigation::Steer& steer : walkers_->update(bodies, context.tick(), events)) {
+            (void)physics.move(steer.id, steer.velocity, false);
+            if (const auto it = turns.find(steer.id); it != turns.end()) face(context, steer.id, steer.velocity, it->second * static_cast<float>(context.dt()));
+        }
         for (const navigation::Event& e : events) {
             script::NavEvent out{.arrived = e.arrived, .at = e.at, .reason = std::string(navigation::to_string(e.reason)), .blocked_by = e.blocked_by};
             events_[e.id].push_back(std::move(out));
         }
         std::erase_if(follows_, [&](const auto& f) { return !std::ranges::binary_search(characters, f.first); });
+    }
+
+    // Turns it about the vertical, by `most` at the most, to where it is steered; what stands or shuffles keeps its way.
+    static void face(SimContext& context, EntityId id, Vec3 velocity, float most) {
+        const scene::World& world = context.world();
+        const auto* now = world.get<scene::Transform>(id);
+        if (!now || std::hypot(velocity.x, velocity.z) < 0.2f) return;
+        constexpr float kTurn = 6.2831853f;
+        // Yaw of the +z of a rotation.
+        const auto yaw_of = [](Quat q) { return std::atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y)); };
+        float above = 0;
+        if (const EntityId parent = world.parent(id))
+            if (const auto m = world.world_transform(parent)) above = std::atan2(m->m[8], m->m[10]);
+        const float have = yaw_of(now->rotation), want = std::atan2(velocity.x, velocity.z) - above;
+        const float off = std::remainder(want - have, kTurn);
+        if (std::abs(off) < 1e-3f) return;
+        scene::Transform turned = *now;
+        turned.rotation = quat_from_euler(0, have + std::clamp(off, -most, most), 0);
+        (void)context.set(id, turned);
     }
 
     // A later sim.move that walks has the last word.
@@ -425,7 +451,7 @@ Json walker_json(const navigation::Walker& w) {
     for (const Vec3 c : w.corners) corners.push_back(triple_of(c));
     for (const std::uint64_t p : w.polys) polys.push_back(p);
     return Json(Json::Object{
-        {"id", w.id.value}, {"point", triple_of(w.goal.point)}, {"follows", w.goal.follows}, {"speed", w.goal.speed}, {"arrive", w.goal.arrive},
+        {"id", w.id.value}, {"point", triple_of(w.goal.point)}, {"follows", w.goal.follows}, {"speed", w.goal.speed}, {"arrive", w.goal.arrive}, {"turn", w.goal.turn},
         {"state", static_cast<std::uint64_t>(w.state)}, {"reason", static_cast<std::uint64_t>(w.reason)},
         {"partial_reason", static_cast<std::uint64_t>(w.partial_reason)}, {"nearest", w.nearest ? triple_of(*w.nearest) : Json()},
         {"blocked_by", ids_of(w.blocked_by)}, {"plan", w.plan}, {"has_path", w.has_path}, {"partial", w.partial}, {"halt", w.halt},
@@ -440,6 +466,7 @@ navigation::Walker walker_from(Saved& read, const Json& v) {
     w.id = read.id(read.at(v, "id"));
     w.goal = {.point = read.vector(read.at(v, "point")), .follows = read.flag(read.at(v, "follows")), .speed = read.number(read.at(v, "speed")),
               .arrive = read.number(read.at(v, "arrive"))};
+    if (v.find("turn")) w.goal.turn = read.number(read.at(v, "turn"));  // saves from before walkers were turned have none
     const auto reason = [&](std::string_view key) { return static_cast<navigation::Reason>(read.whole(read.at(v, key), 6)); };
     w.state = static_cast<navigation::State>(read.whole(read.at(v, "state"), 2));
     w.reason = reason("reason");
@@ -664,6 +691,8 @@ Result<Reply> go(Call& call) {
     }
     if (const Json* v = args.find("speed")) goal.speed = static_cast<float>(*v->as_number());
     if (const Json* v = args.find("arrive")) goal.arrive = static_cast<float>(*v->as_number());
+    const Json* turn = args.find("turn");
+    goal.turn = static_cast<float>(turn ? *turn->as_number() : 540.0) * 0.017453292f;
 
     if (goal.follows) goal.arrive = std::max(goal.arrive, kFollowClosest);
     NavSystem& nav = *engine.nav;
@@ -809,7 +838,8 @@ void register_nav_commands(Registry& registry) {
                   .args = object({{"entity", string("ID or /path"), true}, {"to", three("A point on the ground; or follow")},
                                   {"follow", string("ID or /path to keep after. A new path at most every 10 ticks, once it has moved 0.5 m")},
                                   {"speed", number("m/s; default the CharacterController's", 0.01, 100)},
-                                  {"arrive", number("m along the ground; default 0.25, following 1.2", 0.01, 100)}}),
+                                  {"arrive", number("m along the ground; default 0.25, following 1.2", 0.01, 100)},
+                                  {"turn", number("Degrees/s at which its +z is turned to where it walks; default 540. 0: a script turns it", 0, 36000)}}),
                   .result = object({{"state", string("on_way")}, {"length", number("Of the path now, m")}, {"reaches", boolean("false: the goal is out of reach; it goes as near as it can")}}),
                   .permission = "sim.control", .handler = &go});
     registry.add({.name = "nav.stop",

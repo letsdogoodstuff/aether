@@ -52,6 +52,13 @@ public:
     // Moves every Animator on by `dt` seconds. A new one starts where its component says. Changes of the component take effect
     // here: another clip, or the same one when `restart` is another number, goes over from what is shown; another time jumps.
     void advance(const scene::World& world, double dt);
+    // The events of Animator.events that the last advance() passed, in the order of passing, one Animator after another. Only
+    // the clip that the component names fires, not those being left.
+    struct Fired {
+        EntityId entity{};
+        std::string name;
+    };
+    std::span<const Fired> fired() const { return fired_; }
     // Forgets how far they are: from then on, and before the first advance(), the components alone say what is shown.
     void forget();
 
@@ -86,6 +93,8 @@ private:
     };
     struct Cache;
     void clamp(Playing& p, EntityId animator);
+    // What playback passed in going from `before` to p.seconds; `fresh`: it starts at `before`, which counts too.
+    void fire(const scene::Animator& a, const Playing& p, EntityId animator, double before, bool fresh);
 
     Library& library_;
     std::unordered_map<EntityId, State> states_;
@@ -93,6 +102,7 @@ private:
     std::vector<Figure> figures_;  // ascending by entity
     std::vector<SocketPlace> sockets_;
     std::vector<Problem> problems_;
+    std::vector<Fired> fired_;
 };
 
 // The local Transform that puts a Socket in its place: relative to its parent as the world has it now.

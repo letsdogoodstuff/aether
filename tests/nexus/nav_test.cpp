@@ -346,3 +346,28 @@ TEST_CASE("the floor of a new scene is solid everywhere and walked on around the
     REQUIRE_OK(sent);
     CHECK(write_json(sent).contains("outside_walked_area"));
 }
+
+TEST_CASE("nav: a walker is turned to where it goes, at the speed asked for, unless that is 0") {
+    Project p;
+    vault(p, false);
+    knight(p, "turns", 3, 2);
+    knight(p, "slow", 3, -2);
+    knight(p, "still", 4, 0);
+    p.step(1);
+    // All walk towards +x from facing +z: a quarter turn to the left.
+    const auto yaw = [&](const std::string& who) {
+        const Json found = p.run("scene.query", R"({"ids":["/)" + who + R"("],"fields":["Transform.rotation"],"world":"running"})");
+        const Json q = at(found, "result.entities.0.components.Transform.rotation");
+        const auto v = [&](std::size_t i) { return (*q.as_array())[i].as_number().value_or(0); };
+        return std::atan2(2 * (v(0) * v(2) + v(3) * v(1)), 1 - 2 * (v(0) * v(0) + v(1) * v(1))) * 57.29578;
+    };
+    p.run("nav.go", R"({"entity":"/turns","to":[5,0.05,2]})");
+    p.run("nav.go", R"({"entity":"/slow","to":[5,0.05,-2],"turn":90})");
+    p.run("nav.go", R"({"entity":"/still","to":[5.5,0.05,0],"turn":0})");
+    p.step(5);
+    CHECK(yaw("turns") == doctest::Approx(45).epsilon(0.1));  // 540 degrees/s
+    CHECK(yaw("slow") == doctest::Approx(7.5).epsilon(0.2));
+    CHECK(yaw("still") == doctest::Approx(0));
+    p.step(15);
+    CHECK(yaw("turns") == doctest::Approx(90).epsilon(0.05));
+}

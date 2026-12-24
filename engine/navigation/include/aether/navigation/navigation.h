@@ -109,6 +109,7 @@ struct Goal {
     bool follows = false;
     float speed = 0;  // m/s at most; 0: the body's
     float arrive = 0.25f;  // m from the point, along the ground
+    float turn = 0;  // rad/s at which the walker's +z is turned to where it goes; 0: left as it is. For who moves it
 };
 // A character as it is now.
 struct Body {

@@ -95,8 +95,8 @@ const input::Map& InputSystem::map() {
 }
 
 void InputSystem::reset() {
-    previous_.clear();
-    current_.clear();
+    // A run restarted by a key must not see that key pressed again while it is still down.
+    if (!engine_.restarting) previous_.clear(), current_.clear();
     record_.clear();
     // What was asked for before the run began is for the run that begins.
     if (!early_) queued_.clear();

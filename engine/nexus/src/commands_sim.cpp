@@ -26,7 +26,25 @@ void fork_running(Engine::Impl& engine) {
     engine.sim.state = Simulation::State::paused;
 }
 
+void restart_run(Engine::Impl& engine) {
+    const auto state = engine.sim.state;
+    const auto next = engine.sim.next_tick;
+    engine.restarting = true;
+    fork_running(engine);
+    engine.restarting = false;
+    engine.sim.state = state;
+    engine.sim.next_tick = next;
+}
+
 namespace {
+
+Result<Reply> restart(Call& call) {
+    Engine::Impl& engine = call.engine;
+    if (engine.sim.state == Simulation::State::stopped) return fail(ErrorCode::invalid_value, "simulation is stopped");
+    if (engine.ticking) engine.sim.restart = true;
+    else restart_run(engine);
+    return state_reply(engine);
+}
 
 Result<Reply> play(Call& call) {
     Engine::Impl& engine = call.engine;
@@ -47,12 +65,57 @@ Result<Reply> pause(Call& call) {
     return state_reply(engine);
 }
 
+// What sim.step is asked to report from every tick.
+struct Watch {
+    std::string entity;
+    const scene::ComponentSchema* component = nullptr;
+    const scene::FieldSchema* field = nullptr;  // null: the whole component
+};
+constexpr std::size_t kMostValues = 10'000, kMostTimed = 3'600, kMostBytes = 4u << 20;
+
+Result<std::vector<Watch>> watches(const Json* given, std::uint64_t ticks) {
+    std::vector<Watch> out;
+    if (!given) return out;
+    for (const Json& one : *given->as_array()) {
+        const std::string at = index_path("watch", out.size());
+        Watch w{.entity = *one.find("entity")->as_string(), .component = scene::find_component(*one.find("component")->as_string())};
+        if (const Json* name = one.find("field")) {
+            const auto it = std::ranges::find(w.component->fields, std::string_view(*name->as_string()), &scene::FieldSchema::name);
+            if (it == w.component->fields.end()) return fail(ErrorCode::invalid_value, std::format("{} has no field {}", w.component->name, *name->as_string()), at + ".field");
+            w.field = &*it;
+        }
+        out.push_back(std::move(w));
+    }
+    if (ticks * out.size() > kMostValues)
+        return fail(ErrorCode::limit_exceeded, std::format("{} ticks of {} values are more than {}; step less or watch less", ticks, out.size(), kMostValues), "watch");
+    return out;
+}
+
+Json watched(const World& world, const Watch& w) {
+    const auto id = world.resolve(w.entity);
+    if (!id || !world.alive(*id)) return Json();
+    const auto value = world.component(*id, w.component->type);
+    if (!value) return Json();
+    Json all = scene::component_to_json(*value);
+    if (!w.field) return all;
+    const Json* one = all.find(w.field->name);
+    return one ? *one : Json();
+}
+
 Result<Reply> step(Call& call) {
     Engine::Impl& engine = call.engine;
     std::uint64_t ticks = 1;
     if (const Json* v = call.args.find("ticks")) ticks = static_cast<std::uint64_t>(*v->as_number());
+    const Json* times = call.args.find("times");
+    const bool timed = times && *times->as_bool();
+    if (timed && ticks > kMostTimed) return fail(ErrorCode::limit_exceeded, std::format("times are given for at most {} ticks", kMostTimed), "times");
+    auto wanted = watches(call.args.find("watch"), ticks);
+    if (!wanted) return fail(std::move(wanted.error()));
     if (engine.sim.state == Simulation::State::stopped) fork_running(engine);
     engine.sim.state = Simulation::State::paused;
+    Json samples = Json::make_array(), spent = Json::make_array();
+    std::vector<double> took;
+    std::size_t bytes = 0;
     std::uint64_t done = 0;
     Reply reply;
     for (; done < ticks; ++done) {
@@ -62,10 +125,34 @@ Result<Reply> step(Call& call) {
             errors.front().message = std::format("stopped after {} of {} ticks", done, ticks);
             return fail(std::move(errors));
         }
-        engine.run_tick();
+        took.clear();
+        engine.run_tick(timed ? &took : nullptr);
+        if (!wanted->empty()) {
+            Json values = Json::make_array();
+            for (const Watch& w : *wanted) {
+                Json value = watched(*engine.sim.world, w);
+                bytes += write_json(value).size();
+                values.push(std::move(value));
+            }
+            if (bytes > kMostBytes) return fail(ErrorCode::limit_exceeded, std::format("the values are more than {} MB; stopped after {} ticks", kMostBytes >> 20, done + 1), "watch");
+            samples.push(Json(Json::Object{{"tick", engine.sim.tick}, {"values", std::move(values)}}));
+        }
+        if (timed) {
+            double all = 0;
+            Json systems = Json::make_object();
+            for (std::size_t i = 0; i < took.size(); ++i) {
+                all += took[i];
+                const std::string name(engine.systems[i]->name());
+                const Json* before = systems.find(name);
+                systems.set(name, took[i] + (before ? before->as_number().value_or(0) : 0));
+            }
+            spent.push(Json(Json::Object{{"tick", engine.sim.tick}, {"ms", all}, {"systems", std::move(systems)}}));
+        }
     }
     reply = state_reply(engine);
     reply.result.set("stepped", done);
+    if (!wanted->empty()) reply.result.set("samples", std::move(samples));
+    if (timed) reply.result.set("times", std::move(spent));
     return reply;
 }
 
@@ -126,8 +213,22 @@ void register_sim_commands(Registry& registry) {
             "forwarded to it, except to values the simulation drives.",
             object({}), &play);
     control("sim.pause", "Stop the clock; the running world is kept.", object({}), &pause);
-    control("sim.step", "Advance exactly N fixed ticks, then stay paused. Starts a paused run if stopped.",
-            object({{"ticks", integer("Default 1", 1, 36'000)}}), &step);
+    registry.add({.name = "sim.step",
+                  .doc = "Advance exactly N fixed ticks, then stay paused. Starts a paused run if stopped. Can report values and times of every tick.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"ticks", integer("Default 1", 1, 36'000)},
+                                  {"watch", array(object({{"entity", string("ID or /path"), true}, {"component", component_name(""), true},
+                                                          {"field", string("Default: the whole component")}}),
+                                                  "Values to read after every tick; ticks times these is at most 10000", 1, 64)},
+                                  {"times", boolean("Report what each tick took; at most 3600 ticks")}}),
+                  .result = object({{"state", string("paused")}, {"tick", integer("")}, {"stepped", integer("")},
+                                    {"samples", array(object({{"tick", integer("")}, {"values", array(any(""), "In the order of watch; null: no such entity or component then")}}), "With watch")},
+                                    {"times", array(object({{"tick", integer("")}, {"ms", number("All systems together")}, {"systems", map("ms by system")}}), "With times")}}),
+                  .permission = "sim.control", .handler = &step});
+    control("game.restart",
+            "The run goes back to its first tick, playing or paused as it was: the running world as authored now, the same random numbers. "
+            "From a script it happens when the tick is over. The record of inputs (sim.recording) begins anew.",
+            object({}), &restart);
     control("sim.reset", "Discard the running world. The authored world is untouched.", object({}), &reset);
     registry.add({.name = "sim.keep",
                   .doc = "Copy chosen components from the running world into the authored world, as an undoable commit.",

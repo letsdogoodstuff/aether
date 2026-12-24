@@ -283,6 +283,8 @@ interface Components {
     blend_time: number;
     /** Another number than before plays the clip again from time, within blend_time. The number itself means nothing. animator.play counts it [0 to 1e+06] */
     restart: number;
+    /** [{clip, time, name}]: the script of this entity hears on_message(name) each time the clip it names passes that second */
+    events: { clip: string; time: number; name: string }[];
   };
   /** Goes with a joint of the nearest Animator above, which sets this entity's Transform. Put what a figure holds or wears below it */
   Socket: {
@@ -594,6 +596,8 @@ interface ComponentsInput {
     blend_time?: number;
     /** Another number than before plays the clip again from time, within blend_time. The number itself means nothing. animator.play counts it [0 to 1e+06] */
     restart?: number;
+    /** [{clip, time, name}]: the script of this entity hears on_message(name) each time the clip it names passes that second */
+    events?: { clip: string; time: number; name: string }[];
   };
   /** Goes with a joint of the nearest Animator above, which sets this entity's Transform. Put what a figure holds or wears below it */
   Socket?: {
@@ -681,9 +685,11 @@ interface Commands {
   /** Which clips an Animator is in, in the running world, and how far. The last is what its component names; those before it are being left. animator.play plays something; assets.inspect of a model lists its clips. */
   "sim.animation": { args: { entity: string; }; result: { playing: ({ clip: string; seconds: number; length: number; ended: boolean; loop: boolean; speed: number; weight: number; })[]; } };
   /** Whether the way from one place to another is free in the running world, and if not, what blocks it: a sphere is swept, so that a slit narrower than it lets nothing through. An end given as an entity is its position, and its bodies (and what hangs under it) are not met. Sensors are passed through. */
-  "sim.sees": { args: { from: any; to: any; radius?: number; ignore?: any; layers?: string; }; result: { sees: boolean; entity?: string; entity_path?: string; point?: Vec3; normal?: Vec3; distance?: number; } };
+  "sim.sees": { args: { from: any; to: any; radius?: number; eye_height?: number; ignore?: any; layers?: string; }; result: { sees: boolean; entity?: string; entity_path?: string; point?: Vec3; normal?: Vec3; distance?: number; } };
+  /** The run goes back to its first tick, playing or paused as it was: the running world as authored now, the same random numbers. From a script it happens when the tick is over. The record of inputs (sim.recording) begins anew. */
+  "game.restart": { args: { }; result: { state: string; tick: number; } };
   /** Walk a CharacterController to a point, or after an entity, around walls, closed doors and other characters. It goes on until it is there, nav.stop, or a sim.move of the entity with a horizontal velocity (standing still does not end it). Needs a run. */
-  "nav.go": { args: { entity: string; to?: Vec3; follow?: string; speed?: number; arrive?: number; }; result: { state: string; length: number; reaches: boolean; } };
+  "nav.go": { args: { entity: string; to?: Vec3; follow?: string; speed?: number; arrive?: number; turn?: number; }; result: { state: string; length: number; reaches: boolean; } };
   /** Stop one that nav.go sent, or all. */
   "nav.stop": { args: { entity?: string; }; result: { stopped: number; } };
   /** Those that nav.go sent in this run: under way, arrived, or why not and what is in the way. */

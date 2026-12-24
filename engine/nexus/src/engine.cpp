@@ -377,20 +377,23 @@ private:
 
 }  // namespace
 
-void Engine::Impl::run_tick() {
+void Engine::Impl::run_tick(std::vector<double>* took) {
     ++sim.tick;
     Context context(sim, 1.0 / options.tick_hz);
     ticking = true;
     for (const auto& system : systems) {
+        const auto began = took ? Clock::now() : Clock::time_point{};
         try {
             system->tick(context);
         } catch (const std::exception& e) {
             logger.log(LogLevel::error, "sim", std::format("system {} failed: {}", system->name(), e.what()));
             sim.state = Simulation::State::paused;
         }
+        if (took) took->push_back(std::chrono::duration<double, std::milli>(Clock::now() - began).count());
     }
     ticking = false;
     save_if_asked(*this);
+    if (sim.restart) restart_run(*this);
 }
 
 void Engine::Impl::between_ticks(const std::function<void(SimContext&)>& work) {
@@ -944,6 +947,7 @@ void Engine::advance(Clock::time_point now) {
         for (int i = 0; i < 5 && w.sim.next_tick <= now; ++i) {
             w.run_tick();
             w.sim.next_tick += step;
+            if (w.sim.tick == 0) break;  // restarted: it begins like any run, with its scripts
         }
         if (w.sim.next_tick <= now) w.sim.next_tick = now + step;
     }

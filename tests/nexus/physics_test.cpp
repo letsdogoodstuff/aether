@@ -139,6 +139,15 @@ TEST_CASE("sim.sees does not look through a slit between two door leaves, and le
     CHECK(str(call("sim.sees", R"({"from":[0,1,3],"to":[0,1,1]})"), "result.entity_path") == "/watcher");
     CHECK(at(call("sim.sees", R"({"from":[0,1,2],"to":[0,1,1]})"), "result.sees").as_bool() == true);  // through the sensor
     CHECK_FALSE(ok(call("sim.sees", R"({"from":"/nobody","to":"/knight"})")));
+    // Over a wall of 1.5 m: the middle of a character of 1.8 m does not see, its eyes do.
+    REQUIRE_OK(call("entity.create", R"({"path":"/wall","set":{"Transform":{"position":[0,0.75,-1.5]},"Collider":{"size":[4,1.5,0.1]}}})"));
+    REQUIRE_OK(call("entity.destroy", R"({"entity":"/left"})"));
+    REQUIRE_OK(call("entity.destroy", R"({"entity":"/right"})"));
+    REQUIRE_OK(call("sim.step"));
+    CHECK(str(call("sim.sees", R"({"from":"/watcher","to":"/knight"})"), "result.entity_path") == "/wall");
+    const Json over = call("sim.sees", R"({"from":"/watcher","to":"/knight","eye_height":1.65})");
+    CHECK_MESSAGE(at(over, "result.sees").as_bool() == true, write_json(over));
+    CHECK(at(call("sim.sees", R"({"from":[0,1,3],"to":"/knight","ignore":"/watcher","eye_height":1.65})"), "result.sees").as_bool() == false);
 }
 
 TEST_CASE("an ID in an answer is one the next command takes, for every command there is") {

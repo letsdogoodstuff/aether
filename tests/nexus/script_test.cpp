@@ -632,6 +632,90 @@ TEST_CASE("sending to an entity that has gone returns false, and too much data i
     CHECK_MESSAGE(write_json(p.status()).find("more than the 4096") != std::string::npos, write_json(p.status()));
 }
 
+TEST_CASE("messages while their receivers or sender go, at the 4 KB limit, and after the file has changed") {
+    Project p;
+    // /a destroys /b while the round that holds a message for /b is being delivered; /c destroys itself right after sending.
+    scripted(p, "a", R"ts(
+  on_message(name) {
+    console.log("a heard", name)
+    if (name === "go") aether.call("entity.destroy", { entity: "/b" })
+  },)ts");
+    scripted(p, "b", R"ts(
+  on_message(name) { console.log("b heard", name) },)ts");
+    scripted(p, "c", R"ts(
+  state: { sent: false },
+  update() {
+    if (this.state.sent) return
+    this.state.sent = true
+    find("/a").send("go")
+    find("/b").send("late")
+    scene.send("all")
+    this.entity.send("self")
+    find("/a").send("last words")
+    aether.call("entity.destroy", { entity: this.entity.id })
+  },
+  on_message(name) { console.log("c heard", name) },)ts");
+    scripted(p, "d", R"ts(
+  on_message(name, data, from) { console.log("d heard", name, from.exists, from.id.startsWith("e_")) },)ts");
+    p.step(2);
+    const std::string log = logged(p);
+    CHECK_MESSAGE(log.find("a heard last words") != std::string::npos, log);
+    CHECK(log.find("b heard") == std::string::npos);
+    CHECK(log.find("c heard") == std::string::npos);
+    CHECK_MESSAGE(log.find("d heard all false true") != std::string::npos, log);
+
+    Project q;
+    scripted(q, "big", R"ts(
+  state: { n: 0 },
+  update() {
+    this.state.n++
+    if (this.state.n === 1) this.entity.send("fits", "x".repeat(4094))
+    if (this.state.n === 2) this.entity.send("deep", Array.from({ length: 200 }, (_, i) => ({ i, t: "abc" })).slice(0, 190))
+  },
+  on_message(name, data) { console.log("got", name, JSON.stringify(data).length) },)ts");
+    q.step(1);
+    CHECK_MESSAGE(logged(q).find("got fits 4096") != std::string::npos, logged(q));
+    q.step(1);
+    CHECK_MESSAGE(logged(q).find("got deep 3") != std::string::npos, logged(q) << write_json(q.status()));
+    q.script("big.ts", "export default script({\n  state: { n: 0 },\n  update() { if (++this.state.n === 3) this.entity.send(\"over\", \"x\".repeat(4095)); if (this.state.n === 4) this.entity.send(\"new\") },\n  on_message(name) { console.log(\"reloaded\", name) },\n})\n");
+    q.step(1);
+    CHECK_MESSAGE(write_json(q.status()).find("data is 4097 bytes") != std::string::npos, write_json(q.status()));
+    q.script("big.ts", "export default script({\n  state: { n: 3 },\n  update() { if (++this.state.n === 4) this.entity.send(\"new\") },\n  on_message(name) { console.log(\"reloaded\", name) },\n})\n");
+    q.step(1);
+    CHECK_MESSAGE(logged(q).find("reloaded new") != std::string::npos, logged(q) << write_json(q.status()));
+}
+
+TEST_CASE("game.restart goes back to the first tick, from a script when the tick is over, and the run repeats") {
+    Project p;
+    p.script("die.ts", "export default script({\n  state: { n: 0 },\n  update() {\n    this.state.n++\n"
+                       "    this.entity.transform.position = [this.state.n + Math.random(), 0, 0]\n"
+                       "    aether.call(\"sim.move\", { entity: \"/walker\", velocity: [Math.random() - 0.5, 0, -2] })\n"
+                       "    if (this.state.n === 30) { console.log(\"again\", aether.call(\"game.restart\").tick); this.entity.transform.position = [-1, 0, 0] }\n  },\n})\n");
+    p.create(R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[40,1,40]},"Collider":{}}})");
+    p.create(R"({"path":"/crate","set":{"Transform":{"position":[0,2,-2]},"Collider":{},"RigidBody":{}}})");
+    p.create(R"({"path":"/walker","set":{"Transform":{"position":[0,0.95,0]},"CharacterController":{}}})");
+    p.create(R"({"path":"/die","set":{"Transform":{},"Script":{"file":"scripts/die.ts"}}})");
+    CHECK_FALSE(ok(p.call("game.restart")));
+    const auto run = [&](int ticks) {
+        std::vector<std::string> out;
+        for (int i = 0; i < ticks; ++i) {
+            p.step(1);
+            out.push_back(write_json(at(p.call("sim.hash"), "result")));
+        }
+        return out;
+    };
+    const std::vector<std::string> first = run(29);
+    p.step(1);  // asks, goes on to the end of the tick, and is back
+    CHECK(logged(p).find("again 30") != std::string::npos);
+    CHECK(num(p.call("sim.pause"), "result.tick") == 0);
+    CHECK(p.x("/die") == 0);
+    const std::vector<std::string> second = run(29);
+    for (std::size_t i = 0; i < first.size(); ++i) REQUIRE_MESSAGE(second[i] == first[i], i << "\n" << first[i] << "\n" << second[i]);
+    REQUIRE_OK(p.call("game.restart"));  // from outside: at once
+    CHECK(p.x("/die") == 0);
+    CHECK(run(29) == first);
+}
+
 }  // namespace
 
 TEST_CASE("a script plays sounds at its entity, and the same presses give the same sounds") {

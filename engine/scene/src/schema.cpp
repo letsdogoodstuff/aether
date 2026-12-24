@@ -145,6 +145,25 @@ void check_script(const ComponentValue& value, std::string_view path, Errors& er
     }
 }
 
+void check_animator(const ComponentValue& value, std::string_view path, Errors& errors) {
+    const Json& events = std::get<Animator>(value).events;
+    if (events.is_null()) return;
+    const auto event = [](const Json& v) {
+        const Json::Object* o = v.as_object();
+        if (!o || o->size() != 3) return false;
+        const Json *clip = v.find("clip"), *time = v.find("time"), *name = v.find("name");
+        if (!clip || !time || !name || !clip->as_string() || !name->as_string() || !time->as_number()) return false;
+        return !clip->as_string()->empty() && clip->as_string()->size() <= kMaxStringBytes && !name->as_string()->empty() && name->as_string()->size() <= 64 &&
+               *time->as_number() >= 0 && *time->as_number() <= 1e5;
+    };
+    const Json::Array* list = events.as_array();
+    if (!list || list->size() > 64 || !std::ranges::all_of(*list, event)) {
+        add_error(errors, {.code = ErrorCode::invalid_value,
+                           .message = "events is a list of at most 64 {\"clip\": name or reference, \"time\": seconds into it, \"name\": 1 to 64 bytes}",
+                           .path = join_path(path, "events")});
+    }
+}
+
 void check_camera(const ComponentValue& value, std::string_view path, Errors& errors) {
     const auto& camera = std::get<Camera>(value);
     if (camera.far_plane <= camera.near_plane) {
@@ -381,7 +400,9 @@ std::vector<ComponentSchema> build_schemas() {
          field<&Animator::loop>("loop", boolean, "", {}, "false: it plays once and stays at the end"),
          field<&Animator::time>("time", number, "s", {0.0f, 1e5f}, "Where in the clip it starts, and what is shown without a simulation. Setting it anew jumps there"),
          field<&Animator::blend_time>("blend_time", number, "s", {0.0f, 60.0f}, "How long going over from the clip before takes"),
-         field<&Animator::restart>("restart", number, "", {0.0f, 1e6f}, "Another number than before plays the clip again from time, within blend_time. The number itself means nothing. animator.play counts it")});
+         field<&Animator::restart>("restart", number, "", {0.0f, 1e6f}, "Another number than before plays the clip again from time, within blend_time. The number itself means nothing. animator.play counts it"),
+         field<&Animator::events>("events", FieldType::list, "", {}, "[{clip, time, name}]: the script of this entity hears on_message(name) each time the clip it names passes that second")},
+        check_animator);
 
     add(ComponentType::socket, "Socket", "Goes with a joint of the nearest Animator above, which sets this entity's Transform. Put what a figure holds or wears below it",
         {field<&Socket::joint>("joint", string, "", {}, "Name of the joint, such as handslot.r")});
@@ -423,6 +444,7 @@ std::string_view type_name(FieldType type) {
         case FieldType::color: return "color";
         case FieldType::rotation: return "rotation";
         case FieldType::json: return "object";
+        case FieldType::list: return "array";
     }
     return "unknown";
 }
@@ -578,6 +600,9 @@ std::optional<FieldValue> field_from_json(const FieldSchema& f, const Json& json
         case FieldType::json:
             if (json.as_object()) return FieldValue(json);
             return std::nullopt;
+        case FieldType::list:
+            if (json.as_array()) return FieldValue(json);
+            return std::nullopt;
         case FieldType::string:
         case FieldType::asset:
         case FieldType::enumeration:
@@ -615,6 +640,7 @@ std::string_view expected_form(const FieldSchema& f) {
         case FieldType::color: return "[r,g,b] or {\"srgb\":\"#rrggbb\"}";
         case FieldType::rotation: return "[x,y,z,w], {\"deg\":[x,y,z]} or {\"rad\":[x,y,z]}";
         case FieldType::json: return "an object";
+        case FieldType::list: return "a list";
     }
     return "another type";
 }

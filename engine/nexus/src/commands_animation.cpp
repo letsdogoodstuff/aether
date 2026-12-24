@@ -119,6 +119,8 @@ public:
             if (auto set = context.set(s.entity, there); !set) tell(world, s.entity, set.error().front().message);
         }
         for (const animation::Player::Problem& p : player.problems()) tell(world, p.entity, p.message);
+        // Heard in the tick in which the clip passes them, with the sockets in place.
+        script_events(engine_, context, player.fired());
     }
 
 private:

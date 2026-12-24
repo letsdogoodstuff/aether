@@ -96,3 +96,106 @@ TEST_CASE("an Animator plays in the simulation, sockets follow, and a run repeat
     }
     CHECK(runs[0] == runs[1]);
 }
+
+namespace {
+
+// A project with the figure, one of it at /one with events, and a script that says what it hears.
+void with_events(const std::filesystem::path& project) {
+    std::ofstream(project / "figure.glb", std::ios::binary) << test::figure_glb();
+    std::filesystem::create_directories(project / "scripts");
+    std::ofstream(project / "scripts/hears.ts") << "export default script({\n  on_message(name, data, from) { console.log(\"heard\", name, from.path, data === null) },\n})\n";
+    Engine engine({.project = project});
+    const Caller call{engine};
+    REQUIRE_OK(call("assets.import", R"({"path":"figure.glb"})"));
+    settle(call);
+    REQUIRE_OK(call("assets.instantiate", R"({"asset":"figure.glb","name":"one"})"));
+    REQUIRE_OK(call("entity.patch", R"({"entity":"/one","patch":{"Animator":{"clip":"figure.glb#animation/Lean","events":[
+        {"clip":"Lean","time":1,"name":"end"},{"clip":"Lean","time":0.5,"name":"mid"},{"clip":"Lean","time":0,"name":"start"},
+        {"clip":"figure.glb#animation/Rise","time":0.25,"name":"rise"}]},"Script":{"file":"scripts/hears.ts"}}})"));
+    REQUIRE_OK(call("scene.save", R"({"path":"level.scene"})"));
+}
+// What was heard since the last call of this, in order.
+std::string heard(const Caller& call, std::uint64_t& after) {
+    const Json log = call("log.query", std::format(R"({{"category":"script","limit":500,"after":{}}})", after));
+    std::string out;
+    const Json records = at(log, "result.records");
+    if (const Json::Array* list = records.as_array())
+        for (const Json& one : *list) {
+            after = static_cast<std::uint64_t>(num(one, "sequence"));
+            const std::string message = str(one, "message");
+            if (message.starts_with("heard ")) out += message.substr(6, message.find(' ', 6) - 6) + " ";
+            else out += "[" + message + "] ";
+        }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("events of a clip are heard once each time playback passes them, forwards, backwards, over many rounds in a tick") {
+    TempDir dir;
+    with_events(dir.path);
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("scene.load", R"({"path":"level.scene"})"));
+    settle(call);
+    std::uint64_t after = 0;
+    const auto step = [&](int ticks) {
+        REQUIRE_OK(call("sim.step", std::format(R"({{"ticks":{}}})", ticks)));
+        return heard(call, after);
+    };
+    const auto set = [&](std::string_view what) { REQUIRE_OK(call("entity.patch", std::format(R"({{"entity":"/one","patch":{{"Animator":{}}}}})", what))); };
+    CHECK(step(1) == "start ");
+    CHECK(step(139) == "mid end start mid end start ");  // 2.33 s, the start of a round after the end of the one before
+    REQUIRE_OK(call("sim.animation", R"({"entity":"/one"})"));
+
+    // 0.67 s of the clip in each tick, three ticks: two rounds from the start, and nothing twice.
+    REQUIRE_OK(call("animator.play", R"({"entity":"/one","clip":"Lean","speed":40,"time":0})"));
+    CHECK(step(3) == "start mid end start mid end start ");
+
+    REQUIRE_OK(call("animator.play", R"({"entity":"/one","clip":"Lean","speed":1,"loop":false})"));
+    CHECK(step(100) == "start mid end ");
+    CHECK(step(30) == "");
+    set(R"({"speed":-1})");
+    CHECK(step(100) == "mid start ");  // back from the end, which it was at
+    REQUIRE_OK(call("animator.play", R"({"entity":"/one","clip":"Lean","speed":-1,"time":1})"));
+    CHECK(step(100) == "end mid start ");
+
+    // Only the clip that is named: what is being left is silent.
+    REQUIRE_OK(call("animator.play", R"({"entity":"/one","clip":"Lean","speed":1,"loop":true,"time":0.4,"blend":2})"));
+    CHECK(step(1) == "");
+    REQUIRE_OK(call("animator.play", R"({"entity":"/one","clip":"Rise","time":0})"));
+    CHECK(step(30) == "rise ");
+    CHECK_FALSE(ok(call("entity.patch", R"({"entity":"/one","patch":{"Animator":{"events":[{"clip":"Lean","name":"x"}]}}})")));
+}
+
+TEST_CASE("events of a clip after a load: what was passed stays passed, what was not is heard once") {
+    TempDir dir;
+    with_events(dir.path);
+    for (const int saved_at : {29, 30, 31, 60}) {
+        CAPTURE(saved_at);
+        std::string whole, parts;
+        {
+            Engine engine({.project = dir.path});
+            const Caller call{engine};
+            REQUIRE_OK(call("scene.load", R"({"path":"level.scene"})"));
+            settle(call);
+            std::uint64_t after = 0;
+            REQUIRE_OK(call("sim.step", std::format(R"({{"ticks":{}}})", saved_at)));
+            parts = heard(call, after);
+            REQUIRE_OK(call("game.save", R"({"slot":"one"})"));
+            REQUIRE_OK(call("sim.step", std::format(R"({{"ticks":{}}})", 100 - saved_at)));
+            whole = parts + heard(call, after);
+        }
+        Engine engine({.project = dir.path});
+        const Caller call{engine};
+        REQUIRE_OK(call("scene.load", R"({"path":"level.scene"})"));
+        settle(call);
+        REQUIRE_OK(call("game.load", R"({"slot":"one"})"));
+        std::uint64_t after = 0;
+        static_cast<void>(heard(call, after));
+        REQUIRE_OK(call("sim.step", std::format(R"({{"ticks":{}}})", 100 - saved_at)));
+        parts += heard(call, after);
+        CHECK(parts == whole);
+        CHECK(whole == "start mid end start mid ");
+    }
+}

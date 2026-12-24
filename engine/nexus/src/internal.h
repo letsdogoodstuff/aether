@@ -14,6 +14,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include "aether/animation/player.h"
 #include "aether/assets/types.h"
 #include "aether/input/input.h"
 #include "aether/core/json.h"
@@ -178,6 +179,7 @@ struct Simulation {
     std::uint64_t tick = 0;
     Clock::time_point next_tick{};
     std::set<std::pair<EntityId, ComponentType>> driven;
+    bool restart = false;  // asked for during the tick, done when it is over
 };
 
 struct Call {
@@ -248,6 +250,7 @@ struct Engine::Impl {
     std::shared_ptr<input::Devices> devices;  // what the window reports to
     bool ticking = false;                    // systems are running
     std::string save_asked;                  // the slot a script asked to save to, done when the tick is over
+    bool restarting = false;                 // while the systems are reset for game.restart: what a new run keeps of the old
     void between_ticks(const std::function<void(SimContext&)>& work);  // with a context, as a system has in a tick
 
     class AudioSystem* audio = nullptr;      // likewise, commands_audio.cpp
@@ -293,7 +296,7 @@ struct Engine::Impl {
     // `after` is a world in which the deltas have happened.
     Result<void> check_scopes(const Connection& session, const World& after, const std::vector<Delta>& deltas) const;
     void forward(const std::vector<Delta>& deltas, Reply& reply);
-    void run_tick();
+    void run_tick(std::vector<double>* took = nullptr);  // ms of each system, in their order
     bool live_outdated() const;  // these two in commands_render.cpp, only with AETHER_RENDER
     void publish_live();
     void replace_world(World world);
@@ -393,6 +396,9 @@ void forget_run(Engine::Impl& engine);    // likewise: stopped
 // Saved games (commands_save.cpp). Each system writes and reads its own part.
 void register_save_commands(Registry& registry);
 void save_if_asked(Engine::Impl& engine);
+void restart_run(Engine::Impl& engine);  // back to the first tick, playing or paused as before; commands_sim.cpp
+// on_message(name) of each entity that an animation event fired on; commands_script.cpp.
+void script_events(Engine::Impl& engine, SimContext& context, std::span<const animation::Player::Fired> fired);
 Result<Json> save_scripts(Engine::Impl& engine);                        // commands_script.cpp
 Result<void> load_scripts(Engine::Impl& engine, const Json& saved);     // likewise
 Json save_physics(Engine::Impl& engine, std::string& exact);            // commands_physics.cpp

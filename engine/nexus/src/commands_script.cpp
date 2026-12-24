@@ -26,7 +26,7 @@ using script::Compiled, script::Diagnostic;
 // simulation. Nothing that reaches files, the project, pictures or the window.
 constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.create", "entity.set", "entity.patch", "entity.remove", "entity.destroy",
                                       "entity.reparent", "entity.duplicate", "sim.raycast", "sim.contacts", "sim.impulse", "sim.move",
-                                      "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees",
+                                      "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees", "game.restart",
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play", "game.save", "audio.play", "audio.stop"};
 
@@ -66,6 +66,7 @@ std::string field_type(const scene::FieldSchema& f, bool input) {
         case FieldType::color: return input ? "Color" : "Vec3";
         case FieldType::rotation: return input ? "Rotation" : "Quat";
         case FieldType::json: return "Record<string, number | boolean | string | Vec3>";
+        case FieldType::list: return "{ clip: string; time: number; name: string }[]";  // Animator.events, the only one
     }
     return "unknown";
 }
@@ -337,7 +338,9 @@ public:
         fonts_ = {};
         unread_.clear();
         runtime_.reset();
-        files_.clear();
+        // A restarted run keeps what was compiled, so that it begins at once and with the same code.
+        if (!engine_.restarting) files_.clear();
+        ways_.clear();
         inside_.clear();
         waiting_.clear();
         next_ = {};
@@ -451,6 +454,9 @@ public:
         if (!runtime_) runtime_ = std::make_unique<script::Runtime>(static_cast<script::Host&>(*this));
         context_ = &context;
         runtime_->begin_tick(static_cast<double>(context.tick()) * context.dt());
+        if (context.tick() == 1)
+            for (auto& [path, file] : files_)
+                if (!file.good.empty() && !runtime_->loaded(path)) static_cast<void>(runtime_->load(path, file.good));
         follow_files();
         std::set<EntityId> present;
         for (const EntityId id : ids) {
@@ -500,6 +506,15 @@ public:
         }
         runtime_->deliver();
         draw();
+        report();
+        context_ = nullptr;
+    }
+
+    void events(SimContext& context, std::span<const animation::Player::Fired> fired) {
+        if (!runtime_ || fired.empty()) return;
+        context_ = &context;
+        for (const animation::Player::Fired& f : fired) runtime_->post(f.entity, f.entity, f.name);
+        runtime_->deliver();
         report();
         context_ = nullptr;
     }
@@ -596,6 +611,7 @@ private:
         std::future<Compiled> pending;
         fs::file_time_type submitted{};
         std::vector<Diagnostic> errors;
+        std::vector<script::Module> good;  // of the version that loaded
     };
 
     Stamp stamp(const std::string& path) const {
@@ -636,6 +652,8 @@ private:
             for (Compiled::File& f : compiled.files) modules.push_back({std::move(f.path), std::move(f.code)});
             if (const auto problem = runtime_->load(path, modules))
                 file.errors.push_back({.file = problem->file, .line = problem->line, .column = problem->column, .message = problem->message});
+            else
+                file.good = std::move(modules);
         }
         for (std::size_t i = 0; i < file.errors.size() && i < 10; ++i)
             engine_.logger.log(LogLevel::error, "script", place(file.errors[i]) + (runtime_->loaded(path) ? " (the version that ran goes on)" : ""));
@@ -888,6 +906,8 @@ Result<Reply> script_check(Call& call) {
 }
 
 }  // namespace
+
+void script_events(Engine::Impl& engine, SimContext& context, std::span<const animation::Player::Fired> fired) { engine.scripts->events(context, fired); }
 
 Result<Json> save_scripts(Engine::Impl& engine) { return engine.scripts->save(); }
 

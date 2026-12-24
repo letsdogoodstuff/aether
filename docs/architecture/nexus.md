@@ -95,6 +95,15 @@ Symbolic links in `.aether` are not followed: recovery is off and says why.
 authored world and are forwarded to the fork, except components the simulation has written. `sim.keep` commits chosen
 simulated values back. A `SimSystem` hears `reset()` when the running world is new or gone.
 
+`game.restart` (tools and scripts) goes back to the first tick, playing or paused as before: the running world is forked
+from the authored one as it is now, chance has the same seeds, and scripts run the code that was compiled, so the same
+inputs give the same run. From a script it happens when the tick is over. Inputs queued by `sim.input` are dropped and the
+record begins anew; a key still held is not "pressed" again.
+
+`sim.step` can report from every tick: `watch` lists `{entity, component, field?}` and `samples` gives the values in that
+order (null where there is none then; ticks times watched at most 10,000 and 4 MB), and `times` gives what each tick took,
+in all and by system (at most 3600 ticks). Times are of the clock and differ from run to run.
+
 Physics (`physics`, Jolt) is such a system. An entity with `Collider` is solid; `RigidBody` lets it move (kinematic: it
 follows its `Transform` and pushes), and the colliders below it are parts of its shape; `CharacterController` is an
 upright capsule that walks. Sensors, and what hangs under a character, are bodies of their own that go along. Every tick
@@ -105,7 +114,7 @@ when a parent moves. Layers: `layer` and `mask` on `Collider` and `CharacterCont
 and what began or ended in the last tick), `sim.motion` and `sim.sees` ask; `sim.impulse`, `sim.velocity`, `sim.place` (also a
 character) and `sim.move` (walking velocity until told otherwise, one jump) tell. All need a run; asking changes nothing
 that the next tick does. `sim.sees` tells whether the way from a place or entity to another is free: it sweeps a sphere
-(5 cm by default), which a slit narrower than it stops, where a ray slips through. Contacts are asked of the shapes, within 2 cm, so sleeping bodies still touch. Between ticks a
+(5 cm by default), which a slit narrower than it stops, where a ray slips through; `eye_height` moves ends that are characters from their middle to that height above the feet. Contacts are asked of the shapes, within 2 cm, so sleeping bodies still touch. Between ticks a
 window draws what moved part of the way (`render::between`), one tick behind; jumps over 10 m are not drawn on the way.
 
 Animation (`animation`, ozz) is such a system. Systems run in this order: scripts, animation, physics, so that a script's
@@ -116,7 +125,11 @@ way; the number itself means nothing, so saving and loading does not start anyth
 `blend`, `loop`, `speed`, `time`) sets the clip and counts. A model without a skin plays too: its moving nodes carry a
 `Socket`. A `Socket` sets the `Transform` of its entity to where a joint is, so that swords and hats, lights and colliders
 go with it. How far clips are is state of the run: `sim.animation` tells it, `sim.reset` starts over, and the same ticks
-give the same poses. In the authored world `Animator.time` says what is shown. Meshes with a skin write nothing back into
+give the same poses. In the authored world `Animator.time` says what is shown. `Animator.events` lists
+`{clip, time, name}` (64 at most; `clip` by name or reference, `time` in seconds of the clip): the script of that entity hears
+`on_message(name, null, entity)` once each time playback passes it, in the same tick, also over several rounds in one tick (18
+at most), backwards, and when a clip begins at that second. Only the clip that `Animator.clip` names fires, not one being
+blended out. Playback time is all the state there is, so a saved game needs nothing for it. Meshes with a skin write nothing back into
 the world: `Extractor` asks the `Player` for their joints.
 
 A game script is TypeScript, named by the `Script` component (`file`, `params`); `docs/scripting/door.ts` is the example and
@@ -179,7 +192,11 @@ run**, tick for tick (`sim.hash` gives a fingerprint per part; tested).
 `engine/navigation` (Recast and Detour; `commands_nav.cpp` connects it). Any CharacterController walks: `nav.go`
 `nav.stop` `nav.state` in a run, `nav.path` in a run or on the authored scene; scripts get `on_arrive` and `on_no_path`
 the tick after. There is no component and no setting. The system runs after scripts and before animation and physics,
-and moves characters as `sim.move` does. A later `sim.move` of the entity with a horizontal velocity takes it back from
+and moves characters as `sim.move` does.
+It also turns them: the walker's +z (where glTF figures face) to where it is steered, about the vertical, at `turn` degrees
+a second of `nav.go` (default 540; 0 leaves the rotation alone, for a script that turns it). This is a part of the walk, not
+a setting of the component, because nothing tells whether a script means to turn a walker; a walker that slides sideways
+or backwards is the worse default. It overrules a script's rotation while the walker moves at 0.2 m/s or more. A later `sim.move` of the entity with a horizontal velocity takes it back from
 navigation; one without (an idle script, or only a jump) does not.
 
 - **Ground** is what physics has as solid, not what is drawn: static colliders, kinematic ones that have not moved for

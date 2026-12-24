@@ -207,6 +207,8 @@ struct Animator {
     // means nothing, so a scene that is saved and loaded does not start anew because of it, and two runs with the same writes
     // show the same poses. animator.play counts it.
     float restart = 0.0f;
+    // [{"clip": "Attack", "time": 0.45, "name": "hit"}]: on_message(name) of this entity's script, once each time playback passes `time`.
+    Json events = Json::make_array();
     friend bool operator==(const Animator&, const Animator&) = default;
 };
 

@@ -64,6 +64,7 @@ void Player::forget() {
     figures_.clear();
     sockets_.clear();
     problems_.clear();
+    fired_.clear();
 }
 
 // Keeps the time of a clip that does not repeat within it, so that it turns round at once when the speed does.
@@ -79,7 +80,45 @@ void Player::clamp(Playing& p, EntityId animator) {
     }
 }
 
+void Player::fire(const scene::Animator& a, const Playing& p, EntityId animator, double before, bool fresh) {
+    const Json::Array* events = a.events.as_array();
+    if (!events || events->empty() || p.clip.empty()) return;
+    double length = 0;
+    if (const auto it = caches_.find(animator); it != caches_.end())
+        for (const auto& cache : it->second)
+            if (const auto& found = library_.clip(p.clip, cache->pose.rig); found.clip) {
+                length = static_cast<double>(found.clip->seconds());
+                break;
+            }
+    if (!(length > 0)) return;  // perhaps not imported yet
+    const bool back = p.seconds < before || (p.seconds == before && p.speed < 0);
+    const double low = std::min(before, p.seconds), high = std::max(before, p.seconds);
+    std::vector<std::pair<double, const std::string*>> hits;  // where on the way, and its name
+    for (const Json& event : *events) {
+        const Json *clip = event.find("clip"), *time = event.find("time"), *name = event.find("name");
+        if (!clip || !time || !name || !clip->as_string() || !time->as_number() || !name->as_string()) continue;
+        if (p.clip != *clip->as_string() && !p.clip.ends_with("#animation/" + *clip->as_string())) continue;
+        double t = *time->as_number();
+        if (t > length + 1e-4) continue;
+        t = std::min(t, length);
+        // One round to each side more, for what rounding puts over the edge; the start of a clip has nothing before it.
+        double first = 0, last = 0;
+        if (p.loop) {
+            first = std::floor(low / length) - (fresh && !back ? 0 : 1);
+            last = std::min(std::floor(high / length) + (fresh && back ? 0 : 1), first + 18);  // a clip that goes round faster fires no more
+        }
+        for (double k = first; k <= last; ++k) {
+            const double x = k * length + t;
+            const bool at_start = fresh && x == before;
+            if (at_start || (back ? x < before && x >= p.seconds : x > before && x <= p.seconds)) hits.emplace_back(x, name->as_string());
+        }
+    }
+    std::ranges::stable_sort(hits, [back](const auto& x, const auto& y) { return back ? x.first > y.first : x.first < y.first; });
+    for (const auto& [at, name] : hits) fired_.push_back({animator, *name});
+}
+
 void Player::advance(const scene::World& world, double dt) {
+    fired_.clear();
     const std::array of{scene::ComponentType::animator};
     const std::vector<EntityId> animators = world.query(of);
     if (states_.size() > animators.size()) {
@@ -92,6 +131,7 @@ void Player::advance(const scene::World& world, double dt) {
         const scene::Animator& now = *world.get<scene::Animator>(id);
         const auto [it, fresh] = states_.try_emplace(id);
         State& s = it->second;
+        bool starts = fresh;  // what is named begins here: new, another clip, or another time
         if (fresh) {
             s.layers = {playing_of(now)};
         } else if (!(s.seen == now)) {
@@ -101,8 +141,12 @@ void Player::advance(const scene::World& world, double dt) {
                 next.blend_time = now.blend_time;
                 s.layers.push_back(std::move(next));
                 if (s.layers.size() > kMaxLayers) s.layers.erase(s.layers.begin());
+                starts = true;
             } else {
-                if (now.time != s.seen.time) top.seconds = static_cast<double>(now.time);
+                if (now.time != s.seen.time) {
+                    top.seconds = static_cast<double>(now.time);
+                    starts = true;
+                }
                 if (top.loop && !now.loop) {
                     // It ends with this round, not with the one long past.
                     const auto cached = caches_.find(id);
@@ -120,7 +164,9 @@ void Player::advance(const scene::World& world, double dt) {
         }
         s.seen = now;
         for (Playing& p : s.layers) {
+            const double before = p.seconds;
             p.seconds += static_cast<double>(p.speed) * dt;
+            if (&p == &s.layers.back()) fire(now, p, id, before, starts);
             p.since += dt;
             clamp(p, id);
         }

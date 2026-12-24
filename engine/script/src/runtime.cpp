@@ -490,7 +490,9 @@ Result<FieldValue> field_value(JSContext* c, const scene::FieldSchema& field, JS
             if (!read || !(length > 1e-6f)) return wrong("a quaternion [x, y, z, w]");
             return FieldValue(Quat{a[0] / length, a[1] / length, a[2] / length, a[3] / length});
         }
-        case FieldType::json: {
+        case FieldType::json:
+        case FieldType::list: {
+            if (field.type == FieldType::list && !JS_IsArray(v)) return wrong("a list");
             auto json = to_json_value(c, v);
             if (!json) return fail(std::move(json.error()));
             return FieldValue(std::move(*json));

@@ -239,6 +239,8 @@ Result<Reply> sees(Call& call) {
             const auto at = world.world_transform(*id);
             if (!at) return fail(ErrorCode::invalid_value, "the entity is nowhere: it has no Transform", std::string(key));
             ends[i] = {at->m[12], at->m[13], at->m[14]};
+            if (const Json* eyes = call.args.find("eye_height"))
+                if (const auto* c = world.get<scene::CharacterController>(*id)) ends[i].y += static_cast<float>(*eyes->as_number()) - c->height / 2;
             ignore.push_back(*id);
         } else {
             const Json::Array* a = value.as_array();
@@ -439,7 +441,8 @@ void register_physics_commands(Registry& registry) {
                          "(and what hangs under it) are not met. Sensors are passed through.",
                   .kind = CommandKind::query,
                   .args = object({{"from", any("[x, y, z] in world space, or an entity"), true}, {"to", any("[x, y, z] or an entity"), true},
-                                  {"radius", number("m; default 0.05, 0: a ray", 0, 10)}, {"ignore", any("An entity or a list of them, not to be met either")},
+                                  {"radius", number("m; default 0.05, 0: a ray", 0, 10)},
+                                  {"eye_height", number("m above the feet: where an end that is a character looks from or is seen. Default: its middle", 0, 100)}, {"ignore", any("An entity or a list of them, not to be met either")},
                                   {"layers", string("Layers that can block, separated by spaces; default all")}}),
                   .result = object({{"sees", boolean("Nothing is in the way")}, {"entity", string("ID of what blocks")}, {"entity_path", string("")},
                                     {"point", three("Where the sphere touches it")}, {"normal", three("")}, {"distance", number("m from from to where the sphere stops")}}),
