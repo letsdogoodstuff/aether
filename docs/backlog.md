@@ -297,16 +297,21 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 2. The test of the goal "made for AI", moved forward by the user's word: an AI that has never seen this repository builds a small dungeon game with
    nothing but the engine and the guide of a new project. What it gets stuck on decides what comes next.
 3. Version G: what the trial showed; the formula audit (below); menus that can be clicked, focus, pause and pictures in them, load and quit; flowing
-   water; a game exported as an app; the groundwork for Windows. Version H, before the speed stage: levels that a script loads, a loading picture and
-   a faster first start.
-4. Speed and polish, all in one stage: the vault from 34 to 60 FPS in radiance mode at 1920x1080, water, torches. Put aside for it: `lamp_memory` (vault
+   water; a game exported as an app; the groundwork for Windows. Version H: levels that a script loads, music that goes on between them, a loading picture,
+   the time of every pass of a running game, rays that see the white of falling water, and the first step of the speed stage.
+4. Speed and polish, all in one stage: the vault from 34 to 60 FPS in radiance mode at 1920x1080, water, torches. State on 2026-12-24, 11:00, GPU time of the
+   vault's fight, live, 1920x1080 native: 24.5 ms on version G, goal 16.2. In version H: work done twice (-0.7). In work, each still to pass its pictures and tests:
+   shadow rays of lamps by whole tiles (-3.6 before its last mends; the same rays left out pixel by pixel gain nothing, as a SIMD group waits for its slowest),
+   soft reflections of non-metals from the GI (-1.2 from roughness 0.6 up), `gi.project` with a list of its own per probe (-0.27). Then half as many cache cells and
+   probes while nothing changes, and water (9.1 of 27.2 ms in Twin Cascades). Tried and dropped: 16-bit arithmetic in `temporal` (no gain). Later: direct light and
+   `gi.cache.bounce` overlapping (0.14 to 0.30). Every time is taken with one script, which sets and checks the camera. Put aside for this stage: `lamp_memory` (vault
    -1.4 ms, Mossbell +1.6 ms), a cheaper mirror of water (8.6 ms), images that share memory (106 MB in radiance mode), opposite rays against the grain below
    torches, the candles' own light with the path tracer's rule, the CPU time of many glowing figures, the haze's cost in the passes.
    An exported game's first start in radiance mode shows its first picture after 4.5 s (accepted for G; 0.5 s from the second start on): 4.2 s of it are 82
    compute pipelines made one after another, the longest `refl_trace.trace` 564 ms, `refl_trace.go_on` 352, `gi_cache_light` bounce and direct 277 and 270,
    `gi_probes_trace` 245 and 242, `gi_probes_aim` and `direct_alpha` 235, `gi_integrate` 231 and 230, `wander_alpha` 213; the 17 render pipelines take 0.18 s
    and loading the libraries nothing (vault, M4, 1280x720, 2026-12-24, measured on the tree of part 19 of G with a timing print). Making them on
-   several threads does not work: Apple's compiler crashed in 4 of 4 tries when two new programs were compiled at once. Version H: a Metal archive made by the export.
+   several threads does not work: Apple's compiler crashed in 4 of 4 tries when two new programs were compiled at once. In work: an archive of ready pipelines made by the export, for version I.
 Beside all of this since 2026-12-24, 05:20, on a Windows machine of its own (RTX A4500, Windows 10 22H2): first everything that does not draw, then DirectX 12.
    DX12 stays unvalidated until the village's picture has been drawn there and compared with the Mac's.
 
@@ -411,6 +416,16 @@ manner of Ghibli and the graphics of Genshin Impact. Built after Ekadia; until t
 4. Less urgent than for a wide world: loading and unloading the world around the player within the memory-traffic limit of `validation.md`; levels of
    detail (made at import, but the renderer always draws the first); culling on the GPU, also of what is hidden; positions far from the origin (all are
    32-bit floats today); a distant form of light and shadow; climbing, gliding and swimming.
+
+**Left by version H**
+- [ ] First in the light: places that are wrong for long. In 9 of 12 fresh starts of the vault one 8x8 block or more is off by over 10 of 255 in the mean of 32
+      pictures, after 64 that are not counted (radiance, 1920x1080). Not grain: a probe, a cell or a history in a wrong state. Before anything updates less often
+- [ ] The sky with the sun 8 degrees below the horizon has about a quarter less red to green than Unreal's, and photons have more still
+- [ ] Recovery after a crash keeps the authored scene, never the running game. A game has only what it saved itself
+- [ ] Loading picture: the moment in which it gives way to the world was not looked at on a screen; the memory of two renderers during a first change to radiance is
+      not measured; a recording gets no pictures while it is up
+- [ ] Kept music was never heard by ear, only its samples were tested
+- `window.window` runs alone: two window tests at the same time disturb each other (pace, full screen, recordings)
 
 **Navigation: crowds jam in narrow doors** (open, 2026-12-23). With six or more from each side through one 0.96 m doorway
 some do not get past (six: 1 of 12 ended `no_path`; ten: 12 of 20), and in the vault run with 20, 8 ended `stuck`. Idea for a cure:
