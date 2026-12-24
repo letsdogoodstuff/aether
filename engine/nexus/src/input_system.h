@@ -23,6 +23,8 @@ public:
     void reset() override;
 
     const input::Map& map();
+    // Drops the map if input.json is not as it was read; true then, and the first time.
+    bool changed_on_disk();
     Result<void> queue(const std::vector<Run>& runs);
     State action(std::string_view name) const;  // of this tick
     const std::vector<Run>& record() const { return record_; }
@@ -32,6 +34,8 @@ public:
     void restore(input::Frame previous, input::Frame current) { previous_ = std::move(previous), current_ = std::move(current); }
 
 private:
+    std::filesystem::file_time_type written() const;
+    std::optional<std::filesystem::file_time_type> read_;  // the time of the input.json that was read
     Engine::Impl& engine_;
     std::optional<input::Map> map_;
     input::Frame previous_, current_;

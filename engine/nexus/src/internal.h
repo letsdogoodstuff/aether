@@ -403,6 +403,8 @@ void save_if_asked(Engine::Impl& engine);
 void restart_run(Engine::Impl& engine);  // back to the first tick, playing or paused as before; commands_sim.cpp
 // on_message(name) of each entity that an animation event fired on; commands_script.cpp.
 void compile_scripts_ahead(Engine::Impl& engine);                       // of the authored scene; returns at once
+// The project's aether.d.ts, made again if it is there and says something else; commands_script.cpp.
+void refresh_types(Engine::Impl& engine);
 void script_events(Engine::Impl& engine, SimContext& context, std::span<const animation::Player::Fired> fired);
 Result<Json> save_scripts(Engine::Impl& engine);                        // commands_script.cpp
 Result<void> load_scripts(Engine::Impl& engine, const Json& saved);     // likewise

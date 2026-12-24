@@ -79,8 +79,22 @@ Result<Reply> recording(Call& call) {
 
 }  // namespace
 
+std::filesystem::file_time_type InputSystem::written() const {
+    std::error_code error;
+    const auto time = std::filesystem::last_write_time(engine_.options.project / "input.json", error);
+    return error ? std::filesystem::file_time_type{} : time;
+}
+
+bool InputSystem::changed_on_disk() {
+    if (read_ && *read_ == written()) return false;
+    map_.reset();
+    static_cast<void>(map());
+    return true;
+}
+
 const input::Map& InputSystem::map() {
     if (map_) return *map_;
+    read_ = written();
     map_ = input::Map::defaults();
     std::ifstream file(engine_.options.project / "input.json", std::ios::binary);
     if (file) {

@@ -855,6 +855,18 @@ TEST_CASE("a script may have methods of its own, and a hook that is misspelt is 
     CHECK(at(p.check("scripts/untyped.ts"), "result.ok").as_bool() == false);
 }
 
+TEST_CASE("input.json is read again by a running engine, and aether.d.ts is made again with it") {
+    Project p;
+    write(p.dir.path / "aether.d.ts", "old");
+    p.script("a.ts", "export default script({ update() { if (this.input.pressed(\"restart\")) this.entity.transform.position = [1, 0, 0] } })\n");
+    CHECK(at(p.check("scripts/a.ts"), "result.ok").as_bool() == false);
+    CHECK(contents(p.dir.path / "aether.d.ts").find("type ActionName") != std::string::npos);
+    write(p.dir.path / "input.json", R"({"actions":{"restart":{"keys":["R"]}}})");
+    const Json after = p.check("scripts/a.ts");
+    CHECK_MESSAGE(at(after, "result.ok").as_bool() == true, write_json(after));
+    CHECK(contents(p.dir.path / "aether.d.ts").find("\"restart\"") != std::string::npos);
+}
+
 }  // namespace
 
 TEST_CASE("a script plays sounds at its entity, and the same presses give the same sounds") {

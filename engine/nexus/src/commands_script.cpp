@@ -945,6 +945,16 @@ Result<Reply> script_check(Call& call) {
 
 void compile_scripts_ahead(Engine::Impl& engine) { if (engine.scripts) engine.scripts->compile_ahead(engine.authored); }
 
+void refresh_types(Engine::Impl& engine) {
+    const auto path = engine.options.project / "aether.d.ts";
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error)) return;
+    const std::string now = types(engine);
+    if (const auto old = platform::read_file(path, std::size_t{4} << 20); old && *old == now) return;
+    if (auto written = platform::write_file_atomic(path, now); !written)
+        engine.logger.log(LogLevel::warn, "script", "aether.d.ts is out of date and cannot be written: " + written.error().front().message + "; script.types gives its text");
+}
+
 void script_events(Engine::Impl& engine, SimContext& context, std::span<const animation::Player::Fired> fired) { engine.scripts->events(context, fired); }
 
 Result<Json> save_scripts(Engine::Impl& engine) { return engine.scripts->save(); }

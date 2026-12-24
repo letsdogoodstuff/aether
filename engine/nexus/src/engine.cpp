@@ -5,6 +5,7 @@
 #include <random>
 #include <unistd.h>
 
+#include "input_system.h"
 #include "internal.h"
 #include "aether/platform/files.h"
 
@@ -726,6 +727,7 @@ Json Engine::Impl::handle(std::uint64_t connection_id, const Json& request, cons
 
 Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& request,
                                  const std::atomic<bool>* cancelled) {
+    if (input && input->changed_on_disk()) refresh_types(*this);
     Json id;
     const auto failure = [&](const Errors& errors) {
         Json body = to_json(errors);
