@@ -137,11 +137,14 @@ hold nothing else, besides sky: soft tiles. There `refl_soft` looks up the scree
 average over frames for the four (`soft`, a texel for 2x2 pixels, instead of `history` and `trend`). All other tiles go the usual way
 (`refl_rough`, or rays). When a tile changes its kind, each side takes over the other's average.
 
-GPU time of all reflection passes, release, M4, radiance, 1920x1080 internal and output, at rest, medians by turns:
+GPU time of all reflection passes, release, M4, radiance, 1920x1080 internal and output, at rest, medians of three pairs by turns, measured on
+3638e9d. The CPU moved 1.2 GB/s in the median, 21 GB/s for a moment; the pairs of a scene differ by 0.02 ms at most:
 
 | scene | before | in quads |
 |---|---|---|
-| village at night (three pairs, on 75cc009; the CPU's memory traffic was over 8 GB/s at times) | 2.63 ms | 2.21 ms |
+| village by day | 2.67 ms | 2.25 ms |
+| village at night | 2.67 ms | 2.25 ms |
+| stage3, a room with sun and a lamp | 3.74 ms | 3.21 ms |
 
 Against the path tracer (village at night at rest, 2048 samples, linear light, 8x8 pixels, mean of six starts, measured on 62127a5):
 
