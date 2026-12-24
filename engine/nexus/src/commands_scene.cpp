@@ -792,6 +792,8 @@ Result<void> furnish(World& world, bool tiles) {
         for (const auto& [component, fields] : {std::pair{p.component, p.fields}, std::pair{std::string_view("Transform"), p.transform}})
             if (auto ok = world.patch(*id, component, *parse_json(fields)); !ok) return ok;
         if (p.name != "floor") continue;
+        // Solid, with its top where it is drawn. Sizes are multiplied by the scale: all 1000 m, 10 cm thick.
+        if (auto ok = world.patch(*id, "Collider", *parse_json(R"({"size":[1,0.1,1],"offset":[0,-0.05,0]})")); !ok) return ok;
         if (auto ok = world.patch(*id, "Material", *parse_json(R"({"base_color":[0.18,0.18,0.18],"roughness":0.8})")); !ok) return ok;
         if (!tiles) continue;
         if (auto ok = world.patch(*id, "Material", *parse_json(R"({"base_color_texture":"asset:tiles"})")); !ok) return ok;
@@ -1009,7 +1011,7 @@ void register_scene_commands(Registry& registry) {
     registry.add({.name = "scene.new", .doc = "Start a new scene. Clears history and snapshots.",
                   .kind = CommandKind::mutation,
                   .args = object({{"content", one_of({"empty", "default", "plain"},
-                                                     "default: a floor with tiles of 1 m (/floor), a sun, which also makes "
+                                                     "default: a solid floor with tiles of 1 m (/floor), a sun, which also makes "
                                                      "the sky (/sun), and a camera (/camera). plain: the same with a floor "
                                                      "of one grey, albedo 0.18, for measurements. Default empty")},
                                   {"discard", discard}}),

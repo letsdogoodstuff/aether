@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <limits>
 #include <map>
 
@@ -20,6 +21,9 @@ namespace {
 constexpr std::uint32_t kKinematicRest = 15, kLooseRest = 60;  // ticks without moving before a body is built into the mesh
 constexpr float kFollowArrive = 1.2f, kFollowClosest = 0.6f, kArrive = 0.25f;  // m; under 0.6 a follower would wait at where its target was
 constexpr std::size_t kMeshes = 4;  // sizes of characters at once
+// A mesh has 4096 tiles. Of something larger than this many tiles to each side of the world's middle, such as the floor
+// of a new scene, only that part is walked on: 96 m for characters of the default size.
+constexpr float kWalkedTiles = 20;
 
 struct Key {
     navigation::Size size;
@@ -65,6 +69,34 @@ struct Entry {
     navigation::Piece piece;
     std::string layer, mask;
 };
+
+// How far from the middle that is, in metres. A tile is as wide as navigation makes it: 48 cells of a third of the
+// radius, at least 3 cm.
+float walked_to(const Key& key) { return kWalkedTiles * 48 * std::max(key.size.radius / 3, 0.03f); }
+
+// Said when there is no way to a point that far out: that the floor stops counting there is not to be seen.
+std::optional<Json> outside_walked_area(const Key& key, Vec3 target) {
+    const float most = walked_to(key);
+    if (std::abs(target.x) <= most && std::abs(target.z) <= most) return std::nullopt;
+    return Json(Json::Object{{"code", "outside_walked_area"},
+                             {"message", std::format("the target is more than {:.0f} m from the world's middle along x or z, where something as large as the "
+                                                     "floor of a new scene is not walked on. Put floors narrower than {:.0f} m under places that far out",
+                                                     most, 2 * most)}});
+}
+
+// The tiles a mesh builds are those that a piece's box reaches: the box of a very large one is cut to the middle.
+void cut_to_middle(const Key& key, navigation::Piece& p) {
+    const float most = walked_to(key);
+    if (p.max.x - p.min.x > 2 * most) p.min.x = std::max(p.min.x, -most), p.max.x = std::min(p.max.x, most);
+    if (p.max.z - p.min.z > 2 * most) p.min.z = std::max(p.min.z, -most), p.max.z = std::min(p.max.z, most);
+}
+
+std::shared_ptr<const navigation::Pieces> limited(const Key& key, const std::shared_ptr<const navigation::Pieces>& pieces) {
+    if (!pieces) return pieces;
+    auto made = std::make_shared<navigation::Pieces>(*pieces);
+    for (navigation::Piece& p : *made) cut_to_middle(key, p);
+    return made;
+}
 
 }  // namespace
 
@@ -207,7 +239,7 @@ public:
     static std::shared_ptr<navigation::Pieces> filtered(const Key& key, const std::vector<Entry>& solid) {
         auto made = std::make_shared<navigation::Pieces>();
         for (const Entry& e : solid)
-            if (physics::layers_meet(key.layer, key.mask, e.layer, e.mask)) made->push_back(e.piece);
+            if (physics::layers_meet(key.layer, key.mask, e.layer, e.mask)) cut_to_middle(key, made->emplace_back(e.piece));
         return made;
     }
     // The same object as before while nothing has changed.
@@ -552,6 +584,9 @@ Result<void> NavSystem::load(const scene::World& world, const Json& saved, bool 
         if (const Json& launched = read.at(one, "launched"); !launched.is_null()) k.launched = pieces_from(read, launched, now);
         read.good = read.good && (k.launched ? k.due >= navigation::kDelay : k.building.empty());
         if (!read.good) return unfit();
+        k.applied = limited(key, k.applied);
+        k.seen = limited(key, k.seen);
+        k.launched = limited(key, k.launched);
         auto mesh = std::make_unique<navigation::Mesh>(key.size, jobs_);
         mesh->restore(k);
         pieces_[key] = k.seen;
@@ -640,6 +675,8 @@ Result<Reply> go(Call& call) {
     if (target) nav.follows_[*id] = target;
     Reply reply;
     reply.result.set("state", "on_way").set("length", path.length).set("reaches", path.found);
+    if (!path.found)
+        if (auto outside = outside_walked_area(key_of(*character), goal.point)) reply.warnings.push_back(std::move(*outside));
     return reply;
 }
 
@@ -730,6 +767,11 @@ Result<Reply> path(Call& call) {
     navigation::Mesh& mesh = engine.nav->asked(key_of(size), world, running);
     const navigation::Path found = mesh.path(ends[0], ends[1]);
     Reply reply;
+    if (!found.found) {
+        auto outside = outside_walked_area(key_of(size), ends[1]);
+        if (!outside) outside = outside_walked_area(key_of(size), ends[0]);
+        if (outside) reply.warnings.push_back(std::move(*outside));
+    }
     Json::Array points;
     for (const Vec3 p : found.points) {
         if (points.size() == engine.options.max_page) break;

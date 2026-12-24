@@ -326,3 +326,23 @@ TEST_CASE("nav: what it refuses") {
     CHECK_MESSAGE(p.state("/knight") == "arrived", write_json(p.run("nav.state")));
     CHECK(p.at_of("/knight")[0] > 5.5);
 }
+
+TEST_CASE("the floor of a new scene is solid everywhere and walked on around the middle") {
+    const Project p;
+    const Caller& call = p.call;
+    REQUIRE_OK(call("scene.new", R"({"content":"default"})"));
+    REQUIRE_OK(call("sim.step"));
+    CHECK(str(call("sim.raycast", R"({"origin":[400,5,-400],"direction":[0,-1,0]})"), "result.entity_path") == "/floor");
+    const Json near = call("nav.path", R"({"from":[0,0,0],"to":[60,0,60]})");
+    CHECK(at(near, "result.found") == Json(true));
+    CHECK(num(near, "result.tiles") <= 4096);
+    const Json far = call("nav.path", R"({"from":[0,0,0],"to":[300,0,0]})");
+    CHECK(at(far, "result.found") == Json(false));
+    CHECK(str(far, "warnings.0.code") == "outside_walked_area");
+    REQUIRE_OK(call("entity.create", R"({"path":"/walker","set":{"Transform":{"position":[0,0.9,0]},"CharacterController":{}}})"));
+    REQUIRE_OK(call("sim.reset"));
+    REQUIRE_OK(call("sim.step"));
+    const Json sent = call("nav.go", R"({"entity":"/walker","to":[300,0,0]})");
+    REQUIRE_OK(sent);
+    CHECK(write_json(sent).contains("outside_walked_area"));
+}

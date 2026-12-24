@@ -31,9 +31,8 @@ constexpr std::string_view kInput = R"({
 }
 )";
 
-// The floor gets a top to stand on, 200 m across: all 1000 m would be more than navigation has tiles for. The figure looks away from the camera, towards -z; its nose shows which way it faces.
+// The figure looks away from the camera, towards -z; its nose shows which way it faces.
 constexpr std::string_view kScene = R"({"ops":[
- {"op":"patch","entity":"/floor","patch":{"Collider":{"size":[0.2,0.1,0.2],"offset":[0,-0.05,0]}}},
  {"op":"create","path":"/player","set":{"Transform":{"position":[0,0.9,0],"rotation":{"deg":[0,180,0]}},"CharacterController":{},"Script":{"file":"scripts/walk.ts"}}},
  {"op":"create","path":"/player/body","set":{"Transform":{"scale":[1.2,1.8,1.2]},"MeshRenderer":{"mesh":"asset:capsule"},"Material":{"base_color":{"srgb":"#3f7fbf"},"roughness":0.5}}},
  {"op":"create","path":"/player/nose","set":{"Transform":{"position":[0,0.55,0.3],"scale":[0.12,0.12,0.2]},"MeshRenderer":{"mesh":"asset:box"},"Material":{"base_color":{"srgb":"#f2c14e"},"roughness":0.5}}},

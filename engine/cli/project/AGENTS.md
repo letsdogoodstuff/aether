@@ -40,7 +40,7 @@ Colours are linear `[r,g,b]` or `{"srgb":"#ffb070"}`. Built-in meshes `asset:box
 `capsule` are 1 m (the capsule 0.5 across), so `Transform.scale` is the size in metres. A child's Transform is relative to its parent.
 
 ## Solid things and walking
-Only what has a `Collider` is solid (`/floor` for 100 m around the middle); its box fits the built-in meshes and follows the scale. `RigidBody` makes it fall.
+Only what has a `Collider` is solid (`/floor` is; navigation uses it to 96 m from the middle); its box fits the built-in meshes and follows the scale. `RigidBody` makes it fall.
 A figure has a `CharacterController` (its position is the middle: 0.9 for a 1.8 m figure on the ground) and is moved by
 `sim.move` (velocity, jump) or `nav.go`.
 Navigation needs no build step: the way is found on the colliders when asked.
