@@ -1,4 +1,5 @@
-// Turns ray hits into the probes' radiance maps, reading the light of the cells that were hit.
+// Turns ray hits into the probes' radiance maps, reading the light of the cells that were hit. `resolve_switched`, for the frames
+// after a switch, also asks what those cells held before it, see gi_probes_change.
 import gi_math;
 import gi_cache;
 import gi;
@@ -11,8 +12,7 @@ groupshared float gs_weight[kRays];
 groupshared float gs_gap[kRays];
 groupshared float2 gs_clear[kRays];  // share of the ray in what the probe sees, the same by the distance
 
-[shader("compute")][numthreads(8, 8, 1)]
-void resolve(uint group : SV_GroupID, uint t : SV_GroupIndex)
+void resolve_map<let switched : bool>(uint group, uint t)
 {
     uint at = group * kRays + t;
     Hit3 hit = gi.hits[at];
@@ -35,7 +35,7 @@ void resolve(uint group : SV_GroupID, uint t : SV_GroupIndex)
     float2 clear = ray != ~0u && hit.distance >= 0 ? max(up, 0) * (fine ? 0.25 : 1) * float2(1, 1 / max(hit.distance, 1e-3)) : 0;
     gs_clear[t] = clear;
     float gap = 0;
-    if (gi.switched_lately() && known && hit.cell != kNoCell)
+    if (switched && known && hit.cell != kNoCell)
     {
         // A cell that was lit since the switch knows what it held before. The same ray, twice: no noise of its own.
         uint cell = hit.cell & ~kUnlit;
@@ -44,12 +44,16 @@ void resolve(uint group : SV_GroupID, uint t : SV_GroupIndex)
         if (held.x >= gi.switched && gi.cache.read(cell, light))
             gap = luminance(unpack_unorm10(hit.albedo) * (unpack_rgb9e5(held.y) - light)) * max(up, 0) * (fine ? 0.25 : 1) * (4.0 / kRays);
     }
-    gs_gap[t] = gap;
+    if (switched) gs_gap[t] = gap;
     GroupMemoryBarrierWithGroupSync();
     if (t == 0)
     {
-        for (uint i = 1; i < kRays; ++i) { clear += gs_clear[i]; gap += gs_gap[i]; }
-        if (gi.switched_lately()) gi.gaps[group] += gap;  // to that of what glows, see gi_probes_trace
+        for (uint i = 1; i < kRays; ++i) clear += gs_clear[i];
+        if (switched)
+        {
+            for (uint i = 1; i < kRays; ++i) gap += gs_gap[i];
+            gi.gaps[group] += gap;  // to that of what glows, see gi_probes_trace
+        }
         gi.probes[group].clear = clear.y > 0 ? min(clear.x / clear.y, kFar) : kFar;
     }
 
@@ -64,3 +68,7 @@ void resolve(uint group : SV_GroupID, uint t : SV_GroupIndex)
         }
     gi.radiance[at] = pack_half4(count > 0 ? float4(sum / count, nearest) : float4(0, 0, 0, kNoRay));
 }
+[shader("compute")][numthreads(8, 8, 1)]
+void resolve(uint group : SV_GroupID, uint t : SV_GroupIndex) { resolve_map<false>(group, t); }
+[shader("compute")][numthreads(8, 8, 1)]
+void resolve_switched(uint group : SV_GroupID, uint t : SV_GroupIndex) { resolve_map<true>(group, t); }

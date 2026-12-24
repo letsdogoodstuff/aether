@@ -277,8 +277,6 @@ void bounce(uint i : SV_DispatchThreadID)
     float4 slow = gi.cache.history[cell * kHistory + 1], both = gi.cache.history[cell * kHistory + 2];
     float2 fast = both.zw;
     uint first = cell * kLinks, updated = gi.cache.updated[cell], stamp = gi.cache.touched[cell] & ~1u;
-    float3 seen[kLinks];  // radiance of every link as of now
-    bool known[kLinks];
     float3 change = 0, gain = 0;
     float squares = 0;
     float links = 0;
@@ -286,14 +284,11 @@ void bounce(uint i : SV_DispatchThreadID)
     float lost_rays = 0;
     for (uint k = 0; k < kLinks; ++k)
     {
-        known[k] = false;
-        seen[k] = 0;
         if (updated == 0) gi.cache.links[first + k] = uint4(0, 0, 0, ~0u);  // no link
         uint4 link = gi.cache.links[first + k];
         if (link.w == ~0u) continue;
         links += 1;
-        known[k] = true;
-        seen[k] = unpack_rgb9e5(link.w);
+        float3 seen = unpack_rgb9e5(link.w);
         uint now;
         if ((link.y & kDark) == kDark)
         {
@@ -303,9 +298,8 @@ void bounce(uint i : SV_DispatchThreadID)
             {
                 // The light may be that of the other side of a wall. A new ray will look.
                 gi.cache.links[first + k].w = ~0u;
-                known[k] = false;
                 links -= 1;
-                lost += seen[k];
+                lost += seen;
                 lost_rays += 1;
                 continue;
             }
@@ -327,10 +321,9 @@ void bounce(uint i : SV_DispatchThreadID)
             now = pack_rgb9e5(unpack_glow(gi.scene, link.z) + unpack_unorm10(link.y) * irradiance);
         }
         if (now == link.w) continue;
-        float3 difference = unpack_rgb9e5(now) - seen[k];
+        float3 difference = unpack_rgb9e5(now) - seen;
         if ((link.y & kNew) != 0) gain += difference;
         else { change += difference; squares += square(luminance(difference)); }
-        seen[k] += difference;
         gi.cache.links[first + k].w = now;
     }
     if (lost_rays > 0)
@@ -365,12 +358,11 @@ void bounce(uint i : SV_DispatchThreadID)
     {
         float3 direction = sample_cosine(c.normal, sobol(ray + k, seed));
         uint glow, slot = (ray + k) % kLinks;
-        Hit3 hit = trace_light(gi, c.origin, direction, 0.5, stamp, max(dot(c.normal, direction), 1e-4) / kPi * float(gi.bounce_rays), true, glow);
+        Hit3 hit = trace_light(gi, c.origin, direction, 0.5, stamp, max(dot(c.normal, direction), 1e-4) / kPi * float(gi.bounce_rays), true, false, glow);
         // A cell without light yet counts as dark here. Its link adds the light when it comes. Where there is no cell at all, the
         // light is unknown for good and the ray says nothing.
         bool sky = hit.distance >= kFar;
-        known[slot] = hit.cell != kNoCell || sky;
-        if (!known[slot])
+        if (hit.cell == kNoCell && !sky)
         {
             gi.cache.links[first + slot].w = ~0u;
             continue;
@@ -378,8 +370,7 @@ void bounce(uint i : SV_DispatchThreadID)
         float3 radiance;
         shade(gi, hit, radiance);
         uint rounded = pack_rgb9e5(radiance);
-        seen[slot] = unpack_rgb9e5(rounded);
-        sum += seen[slot];
+        sum += unpack_rgb9e5(rounded);
         count += 1;
         uint other = sky ? kNoCell : hit.cell & ~kUnlit;
         uint flags = sky || glow == kFixedGlow ? kFixed : (hit.cell & kUnlit) != 0 ? kDark : gi.cache.settled(other) ? 0 : kNew;
@@ -393,7 +384,13 @@ void bounce(uint i : SV_DispatchThreadID)
         // Start over from all rays remembered, with the light they see now.
         sum = 0;
         count = 0;
-        for (uint k = 0; k < kLinks; ++k) if (known[k]) { sum += seen[k]; count += 1; }
+        for (uint k = 0; k < kLinks; ++k)
+        {
+            uint seen = gi.cache.links[first + k].w;
+            if (seen == ~0u) continue;
+            sum += unpack_rgb9e5(seen);
+            count += 1;
+        }
         slow = float4(sum / count, max(count / float(gi.bounce_rays), 1));
         fast = float2(luminance(slow.rgb), 0);
     }

@@ -17,6 +17,31 @@ Probe make(uint2 pixel)
     return p;
 }
 
+// Whether rays aimed at emitters are worth their cost here, see gi_probes_aim. By day a lamp gives next to nothing beside the sky, and
+// what the probe's own rays find of it by chance is enough. The cell of this surface knows, since it samples emitters apart from all
+// else. Where there is none, or one that has not seen enough to tell, and just after a switch, they are.
+// This adds or loses no light: it is decided before the rays are drawn, and without aimed rays those of the map count in full.
+static const float kWorthAiming = 0.0025;  // share of emitters in the light that arrives here, without that of analytic lights
+uint worth_aiming(Probe p)
+{
+    if ((gi.flags & 64) == 0) return 0;
+    if (gi.switched_lately()) return 1;
+    uint cell = gi.cache.locate(p.position.xyz, unpack_normal(p.normal), false);
+    if (cell == kNoCell || (gi.cache.flags(cell) & kValid) == 0) return 1;
+    float4 emitters = gi.cache.history[cell * kHistory + 3];
+    return emitters.w < 8 || luminance(emitters.rgb) > kWorthAiming * luminance(emitters.rgb + gi.cache.history[cell * kHistory + 1].rgb) ? 1 : 0;
+}
+
+void put(uint number, Probe p)
+{
+    p.aims = p.valid() ? worth_aiming(p) : 0;
+    gi.probes[number] = p;
+    if (p.aims == 0) return;
+    uint i;
+    InterlockedAdd(gi.probe_counters[kProbeAims], 1, i);
+    gi.aiming[i] = number;
+}
+
 [shader("compute")][numthreads(1, 1, 1)]
 void begin()
 {
@@ -26,6 +51,7 @@ void begin()
     gi.probe_counters[kProbeWanted4] = 0;
     gi.probe_counters[kProbeAdaptive] = 0;
     gi.probe_counters[kProbeMissing] = 0;
+    gi.probe_counters[kProbeAims] = 0;
     gi.cache.counters[kCountFull] = 0;
 }
 
@@ -34,7 +60,7 @@ void place(uint2 tile : SV_DispatchThreadID)
 {
     if (any(tile >= gi.grid)) return;
     uint at = tile.y * gi.grid.x + tile.x;
-    gi.probes[at] = make(min(tile * kSpacing + gi.offset, gi.view.size - 1));
+    put(at, make(min(tile * kSpacing + gi.offset, gi.view.size - 1)));
     gi.tiles[at * (kTileSlots + 1)] = 0;
 }
 
@@ -81,7 +107,7 @@ void refine(uint2 id, uint step)
     InterlockedAdd(gi.probe_counters[kProbeAdaptive], 1, number);
     if (number >= gi.max_adaptive) return;
     number += gi.grid_count();
-    gi.probes[number] = p;
+    put(number, p);
     uint slot;
     InterlockedAdd(gi.tiles[list], 1, slot);
     if (slot < kTileSlots) gi.tiles[list + 1 + slot] = number;
@@ -99,4 +125,7 @@ void finish()
     gi.probe_counters[kProbeArgs] = gi.grid_count() + count;
     gi.probe_counters[kProbeArgs + 1] = 1;
     gi.probe_counters[kProbeArgs + 2] = 1;
+    gi.probe_counters[kProbeAimArgs] = (gi.probe_counters[kProbeAims] + 63) / 64;
+    gi.probe_counters[kProbeAimArgs + 1] = 1;
+    gi.probe_counters[kProbeAimArgs + 2] = 1;
 }

@@ -6,8 +6,6 @@ import gi;
 
 ParameterBlock<Gi> gi;
 
-struct Near { float3 light; float weight, away; }  // a probe that stands for the pixel
-
 float3 irradiance_of(uint number, float basis_scaled[9])
 {
     uint4 a = gi.harmonics[number * 4], b = gi.harmonics[number * 4 + 1], c = gi.harmonics[number * 4 + 2], d = gi.harmonics[number * 4 + 3];
@@ -18,12 +16,28 @@ float3 irradiance_of(uint number, float basis_scaled[9])
     return max(e, 0);
 }
 
-[shader("compute")][numthreads(8, 8, 1)]
-void integrate(uint2 pixel : SV_DispatchThreadID)
+// How far a probe stands for the pixel, before that is weighed by `nearness`: its share in the interpolation, times how well it fits.
+float weight_of(Probe p, float share, float3 position, float3 normal, float along)
+{
+    return share * similarity(p.position.xyz, unpack_normal(p.normal), position, normal, along);
+}
+float slot_share(Probe p, uint2 pixel, float2 shift)
+{
+    float2 away = abs(float2(p.pixel & 0xFFFF, p.pixel >> 16) - float2(pixel) - shift * 0.5) / kSpacing;
+    return saturate(1 - away.x) * saturate(1 - away.y) + 0.001;
+}
+float nearness(float away, float reach) { return 0.01 + exp2(-square(away / reach)); }
+
+void integrate_pixel<let switched : bool>(uint2 pixel)
 {
     if (any(pixel >= gi.view.size)) return;
     float depth = gi.depth[pixel];
-    if (depth <= 0) { gi.gathered_out[pixel] = 0; gi.change_out[pixel] = 0; return; }
+    if (depth <= 0)
+    {
+        gi.gathered_out[pixel] = 0;
+        if (switched) gi.change_out[pixel] = 0;
+        return;
+    }
     float along = gi.view.distance(depth);
     float3 position = gi.view.position(pixel, along), normal = unpack_normal(gi.normal[pixel].x);
     float basis_scaled[9];
@@ -35,73 +49,91 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
     float2 shift = 0;
     if ((gi.flags & 4) != 0) shift = (float2(gradient_noise(pixel, gi.frame), gradient_noise(pixel.yx + 71, gi.frame)) - 0.5) * kSpacing;
     float2 at = (float2(pixel) + shift - float2(gi.offset)) / kSpacing, corner = floor(at), f = at - corner;
-    Near nears[4 + kTileSlots];
-    uint found = 0;
-    float3 sum = 0, any_sum = 0;
-    float weight = 0, any_weight = 0, change = 0, closeness = 0;
-    bool recent = (gi.flags & 32) != 0;
-    for (uint i = 0; i < 4; ++i)
-    {
-        int2 step = int2(i & 1, i >> 1), tile = clamp(int2(corner) + step, 0, int2(gi.grid) - 1);
-        uint number = tile.y * gi.grid.x + tile.x;
-        Probe p = gi.probes[number];
-        if (!p.valid()) continue;
-        float2 w2 = lerp(1 - f, f, float2(step));
-        float w = w2.x * w2.y + 0.001, same = similarity(p.position.xyz, unpack_normal(p.normal), position, normal, along);
-        float3 e = irradiance_of(number, basis_scaled);
-        Near one = { e, w * same, length(p.position.xyz - position) };
-        nears[found++] = one;
-        weight += w * same;
-        closeness += w * same / p.clear;
-        if (recent) change += gi.agreed[number] * (w * same);
-        float near = w / (1e-3 + one.away / along);  // for pixels no probe stands for
-        any_sum += e * near;
-        any_weight += near;
-    }
+    float4 shares = float4((1 - f.x) * (1 - f.y), f.x * (1 - f.y), (1 - f.x) * f.y, f.x * f.y) + 0.001;
     uint2 tile = pixel / kSpacing;
     uint list = (tile.y * gi.grid.x + tile.x) * (kTileSlots + 1), count = min(gi.tiles[list], kTileSlots);
+
+    // First how far each probe stands for the pixel. Their light is read afterwards, and only of those that do: that is the larger part.
+    float4 weights = 0, aways = 0;  // of the 4 of the grid. Those of the tile are looked at twice instead of being kept in an array
+    uint4 numbers = 0;
+    float weight = 0, change = 0, closeness = 0;
+    for (uint i = 0; i < 4; ++i)
+    {
+        int2 t = clamp(int2(corner) + int2(i & 1, i >> 1), 0, int2(gi.grid) - 1);
+        uint number = t.y * gi.grid.x + t.x;
+        Probe p = gi.probes[number];
+        numbers[i] = number;
+        if (!p.valid()) continue;
+        float w = weight_of(p, shares[i], position, normal, along);
+        weights[i] = w;
+        aways[i] = length(p.position.xyz - position);
+        weight += w;
+        closeness += w / p.clear;
+        if (switched) change += gi.agreed[number] * w;
+    }
     for (uint i = 0; i < count; ++i)
     {
         uint number = gi.tiles[list + 1 + i];
         Probe p = gi.probes[number];
-        float2 away = abs(float2(p.pixel & 0xFFFF, p.pixel >> 16) - float2(pixel) - shift * 0.5) / kSpacing;
-        float w = saturate(1 - away.x) * saturate(1 - away.y) + 0.001, same = similarity(p.position.xyz, unpack_normal(p.normal), position, normal, along);
-        float3 e = irradiance_of(number, basis_scaled);
-        Near one = { e, w * same, length(p.position.xyz - position) };
-        nears[found++] = one;
-        weight += w * same;
-        closeness += w * same / p.clear;
-        if (recent) change += gi.agreed[number] * (w * same);
-        float near = w / (1e-3 + one.away / along);
-        any_sum += e * near;
-        any_weight += near;
+        float w = weight_of(p, slot_share(p, pixel, shift), position, normal, along);
+        weight += w;
+        closeness += w / p.clear;
+        if (switched) change += gi.agreed[number] * w;
     }
-    // Beside the sky or the image's edge there may be no probe at all. Then the wider neighbourhood is better than nothing.
-    if (any_weight == 0)
-        for (int y = -1; y <= 1; ++y)
-            for (int x = -1; x <= 1; ++x)
+    float3 e = 0;
+    float total = 0, known = 0;  // the confidence tells the temporal filter how much this frame knows about the pixel
+    if (weight > 1e-3)
+    {
+        // Where things are near, the nearest probes count most. How near, all probes around the pixel say together: if each spoke for
+        // itself, those beside a wall would count less than those far from it, and their light would be lost.
+        float reach = kNearShare * weight / max(closeness, 1e-9), least = 1e-5 * weight;
+        for (uint i = 0; i < 4; ++i)
+        {
+            if (weights[i] <= least) continue;
+            float w = weights[i] * nearness(aways[i], reach);
+            e += irradiance_of(numbers[i], basis_scaled) * w;
+            total += w;
+        }
+        for (uint i = 0; i < count; ++i)
+        {
+            uint number = gi.tiles[list + 1 + i];
+            Probe p = gi.probes[number];
+            float w = weight_of(p, slot_share(p, pixel, shift), position, normal, along);
+            if (w <= least) continue;
+            w *= nearness(length(p.position.xyz - position), reach);
+            e += irradiance_of(number, basis_scaled) * w;
+            total += w;
+        }
+        known = saturate(weight * 4);
+    }
+    else
+    {
+        // No probe stands for this pixel. The light of those around it is better than none.
+        for (uint i = 0; i < 4 + count; ++i)
+        {
+            uint number = i < 4 ? numbers[i] : gi.tiles[list + 1 + i - 4];
+            Probe p = gi.probes[number];
+            if (!p.valid()) continue;
+            float w = (i < 4 ? shares[i] : slot_share(p, pixel, shift)) / (1e-3 + length(p.position.xyz - position) / along);
+            e += irradiance_of(number, basis_scaled) * w;
+            total += w;
+        }
+        // Beside the sky or the image's edge there may be no probe at all. Then the wider neighbourhood is better than nothing.
+        if (total == 0)
+            for (int i = 0; i < 9; ++i)
             {
-                int2 t = int2(tile) + int2(x, y);
+                int2 t = int2(tile) + int2(i % 3, i / 3) - 1;
                 if (any(t < 0) || any(t >= int2(gi.grid))) continue;
                 uint number = t.y * gi.grid.x + t.x;
                 Probe p = gi.probes[number];
                 if (!p.valid()) continue;
-                float near = 1 / (1e-3 + length(p.position.xyz - position) / along);
-                any_sum += irradiance_of(number, basis_scaled) * near;
-                any_weight += near;
+                float w = 1 / (1e-3 + length(p.position.xyz - position) / along);
+                e += irradiance_of(number, basis_scaled) * w;
+                total += w;
             }
-    // Where things are near, the nearest probes count most. How near, all probes around the pixel say together: if each spoke for
-    // itself, those beside a wall would count less than those far from it, and their light would be lost.
-    float reach = kNearShare * weight / max(closeness, 1e-9), total = 0;
-    for (uint i = 0; i < found; ++i)
-    {
-        float w = nears[i].weight * (0.01 + exp2(-square(nears[i].away / reach)));
-        sum += nears[i].light * w;
-        total += w;
+        known = total > 0 ? 0.01 : 0;
     }
-    // The confidence tells the temporal filter how much this frame knows about the pixel.
-    float3 e = weight > 1e-3 ? sum / total : any_sum / max(any_weight, 1e-6);
-    float known = weight > 1e-3 ? saturate(weight * 4) : any_weight > 0 ? 0.01 : 0;
+    e /= max(total, 1e-9);
     if (known < 1)
     {
         // Thin parts, such as a lintel far away, have no probe. The cell of their surface knows the light on them, without what
@@ -115,8 +147,10 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
             known = 1;
         }
     }
+    gi.gathered_out[pixel] = float4(e, known);
+    if (!switched) return;
     change = weight > 1e-3 ? change / weight : 0;
-    if (recent && gi.reset == 0)
+    if ((gi.flags & 128) != 0)
     {
         // A change once noticed counts for some more frames. Towards its end the difference is too small to notice, but if the
         // history grew long again right then, the rest of the old light would stay for half a second.
@@ -124,5 +158,9 @@ void integrate(uint2 pixel : SV_DispatchThreadID)
         if (all(before >= 0) && all(before < int2(gi.view.size))) change = max(change, gi.old_change[before] - 1.0 / 12);
     }
     gi.change_out[pixel] = change;
-    gi.gathered_out[pixel] = float4(e, known);
 }
+[shader("compute")][numthreads(8, 8, 1)]
+void integrate(uint2 pixel : SV_DispatchThreadID) { integrate_pixel<false>(pixel); }
+// For the frames after a switch: also how far the light has changed here.
+[shader("compute")][numthreads(8, 8, 1)]
+void integrate_switched(uint2 pixel : SV_DispatchThreadID) { integrate_pixel<true>(pixel); }

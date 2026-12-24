@@ -163,8 +163,8 @@ record states `internal_size` and `output_size`.
 
   So MetalFX costs 0.4 ms more here and stays the upscaler of what moves, for its sharper picture. Assumption, not measured: its
   rate is that much lower because its frames are closer to the 10 ms of a refresh, so that more of them miss it.
-  Not measured again since. The rays aimed at small lamps (1482248) came later and cost the village 0.22 ms by day and 0.21 ms
-  at night, measured at 1280x720.
+  Not measured again since as a whole. All GI passes together, 1920x1080, lab, 2026-12-23: village by day 6.55 ms, stage3 7.99 ms;
+  before the aimed rays, tracing and gathering were cut to what a frame needs, 7.42 and 8.88 ms.
 - In captures, `final` and `hdr` have the output's size and all other buffers the drawn one.
 - New passes take their size from `targets.width` and `height` or `frame.size`, never from the request.
 

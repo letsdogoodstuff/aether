@@ -61,7 +61,7 @@ public struct Probe
     public uint normal;
     public uint pixel;       // x | y << 16
     public float clear;      // how far away the things are that it sees: harmonic mean by the cosine
-    public uint pad;
+    public uint aims;        // 1: it also sends rays straight to emitters, see `worth_aiming` in gi_probes_place
     public bool valid() { return position.w > 0; }
 }
 // What a probe's ray found, before the light of the cell it hit is known.
@@ -100,6 +100,7 @@ public struct Gi
     public RWStructuredBuffer<uint2> previous_radiance; // of the last frame, filtered
     public RWStructuredBuffer<uint4> harmonics;         // 4 per probe: 27 half floats, 3 for the correction, see `project`, then irradiance / pi for the probe's own normal in rgb9e5
     public RWStructuredBuffer<uint4> aimed;             // per probe kAimed: color in rgb9e5 (0: no ray), its scale (radiance times solid angle), distance, below 0 if something is in the way, direction
+    public RWStructuredBuffer<uint> aiming;             // numbers of the probes that aim, in any order
     public RWStructuredBuffer<float> texel_basis;       // 9 per texel: the harmonics' mean over its solid angle
     public RWStructuredBuffer<uint2> held;              // per cell: the last frame in which it lost its weight after a switch, 0: none, and its light just before in rgb9e5
     public RWStructuredBuffer<uint> glows;              // rgb9e5, per material: its emission before the last switch; from kMaxGlows on the sky before it, by texels of a
@@ -110,7 +111,7 @@ public struct Gi
     public Texture2D<float4> gathered;            // irradiance / pi before the temporal filter, confidence
     public RWTexture2D<float4> gathered_out;
     public Texture2D<float> change;               // how far the light has changed here lately, 0 to 1; 0 without flag 32
-    public RWTexture2D<float> change_out;
+    public RWTexture2D<float> change_out;         // written only with flag 32
     public Texture2D<float> old_change;           // of the previous frame
     public Texture2D<float4> history;             // irradiance / pi, sum of the confidence of the frames in it
     public RWTexture2D<float4> history_out;
@@ -132,7 +133,7 @@ public struct Gi
     public uint max_adaptive;
     public uint bounce_rays;       // per lit cell
     public uint shown;             // view number
-    public uint flags;             // 1: guide by light, 2: filter, 4: jitter integration, 8: occlusion, 16: temporal, 32: a light changed lately that had been at rest, 64: probes aim at emitters
+    public uint flags;             // 1: guide by light, 2: filter, 4: jitter integration, 8: occlusion, 16: temporal, 32: a light changed lately that had been at rest, 64: probes may aim at emitters, 128: `old_change` holds something
     public float scale;            // of the view
     public float max_history;      // frames
     public uint relit;             // changes up to this frame are not known one by one: older averages mean nothing. 0: all known
@@ -143,6 +144,7 @@ public struct Gi
     public uint swept_count;       // boxes in `swept`
     public uint unswept;           // of what moved up to this frame, some boxes are forgotten
     public uint glow_count;        // materials in `glows`
+    public uint2 unused;
     public Relit relits[32];
     public Swept swept[16];
 
@@ -155,7 +157,9 @@ public static const uint kProbeWanted = 1;     // wanted in this frame at 8 and
 public static const uint kProbeWanted4 = 2;    // at 4 pixels
 public static const uint kProbeWantedBefore = 3;  // the same of the previous frame
 public static const uint kProbeWantedBefore4 = 4;
+public static const uint kProbeAimArgs = 5;    // 3 values: groups of 64 probes that aim
 public static const uint kProbeArgs = 8;       // 3 values: one group per probe
+public static const uint kProbeAims = 11;      // probes that aim
 public static const uint kProbeMissing = 12;   // cells that could not be lit when a ray needed them
 
 // How well a probe stands for a surface point: 1 on the same plane and facing the same way, falling to 0. The probe's rays are
@@ -258,18 +262,18 @@ public float aimed_share(float density, float facing, float size)
 public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, bool from_probe)
 {
     uint glow;
-    return trace_light(gi, origin, direction, spread, gi.cache.stamp_now(from_probe), 0, false, glow);
+    return trace_light(gi, origin, direction, spread, gi.cache.stamp_now(from_probe), 0, false, false, glow);
 }
-// For a ray of a probe's map.
-public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, out uint glow)
+// For a ray of a probe's map. `aims`: whether the probe does.
+public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, bool aims, bool ask, out uint glow)
 {
-    return trace_light(gi, origin, direction, spread, gi.cache.stamp_now(true), (gi.flags & 64) != 0 ? kMapDensity / kAimTries : 0, false, glow);
+    return trace_light(gi, origin, direction, spread, gi.cache.stamp_now(true), aims ? kMapDensity / kAimTries : 0, false, ask, glow);
 }
 // `stamp`: how long the cells it touches stay alive, see gi_cache.slang.
 // `density`: with which rays like this one are sent this way, all of the cell's together, if emitters are sampled directly as
 // well; 0 if they are not. `linked`: the caller keeps `glow` and reads it again later. Otherwise `glow` is what the surface emits before
-// any weighting, just after a switch; also of a material that has gone dark, whose texture then counts as white.
-public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, uint stamp, float density, bool linked, out uint glow)
+// any weighting, if the caller asks; also of a material that has gone dark, whose texture then counts as white.
+public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, uint stamp, float density, bool linked, bool ask, out uint glow)
 {
     glow = 0;
     Hit3 o = { kNoCell, 0, 0, kFar };
@@ -283,7 +287,7 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, ui
     RtHitMaterial m = rt_material(gi.scene, s, spread * hit.t, abs(dot(s.geometric_normal, direction)));
     o.distance = hit.t;
     if (m.only_seen) m.emissive = 0;
-    else if (!linked && gi.switched_lately() && s.material < gi.glow_count)
+    else if (!linked && ask && s.material < gi.glow_count)
     {
         float3 full = gi.scene.materials[s.material].emissive.rgb;
         glow = any(full > 0) ? pack_glow(s.material, m.emissive, full, 0.5) : s.material + 1 | 0xFFFF0000;

@@ -7,7 +7,7 @@
 // front of, so a strong lamp behind a wall takes one ray at most from those that light the place. What a ray brings is divided by
 // the chances of both together (balance heuristic, Veach 1997): the mean is right even where the probe's rays were wrong, and a
 // lamp that was wrongly taken for hidden counts at most twice as much as it would without the second draw.
-// Work: kAimTries samples and kAimed rays per probe.
+// Work: kAimTries samples and kAimed rays per probe that aims, see `worth_aiming` in gi_probes_place.
 import gi_math;
 import gi;
 import rt_scene;
@@ -25,12 +25,12 @@ RtEmissiveSample candidate(float3 origin, uint seed, uint k)
 float share(RtEmissiveSample e) { return aimed_share(e.sample.density, abs(dot(e.normal, e.sample.direction)), e.extent / e.sample.distance); }
 
 [shader("compute")][numthreads(64, 1, 1)]
-void aim(uint number : SV_DispatchThreadID)
+void aim(uint i : SV_DispatchThreadID)
 {
-    if (number >= gi.probe_counters[kProbeArgs]) return;
-    for (uint j = 0; j < kAimed; ++j) gi.aimed[number * kAimed + j] = 0;
+    if (i >= gi.probe_counters[kProbeAims]) return;
+    uint number = gi.aiming[i];
     Probe probe = gi.probes[number];
-    if (!probe.valid()) return;
+    for (uint j = 0; j < kAimed; ++j) gi.aimed[number * kAimed + j] = 0;
     float3 n = unpack_normal(probe.normal), origin = leave_surface(probe.position.xyz, n, probe.position.w);
     uint seed = number < gi.grid_count() ? number : probe.pixel;
 

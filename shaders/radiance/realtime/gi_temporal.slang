@@ -43,11 +43,11 @@ void accumulate(uint2 pixel : SV_DispatchThreadID)
         for (uint i = 0; i < 4; ++i)
         {
             int2 step = int2(i & 1, i >> 1), q = int2(corner) + step;
-            if (any(q < 0) || any(q >= int2(gi.view.size))) continue;
+            float2 w2 = lerp(1 - f, f, float2(step));
+            if (any(q < 0) || any(q >= int2(gi.view.size)) || w2.x * w2.y < 1e-4) continue;
             uint2 old = gi.old_surface[q];
             float before = asfloat(old.x);
             if (before <= 0) continue;
-            float2 w2 = lerp(1 - f, f, float2(step));
             // On a slanted surface neighbouring pixels differ in distance, by more the flatter we look at it.
             float slant = max(0.1, abs(dot(normal, normalize(position - gi.view.eye.xyz))));
             float w = w2.x * w2.y * (abs(before - expected) < 0.02 * expected / slant ? 1 : 0) * (dot(unpack_normal(old.y), normal) > 0.8 ? 1 : 0);

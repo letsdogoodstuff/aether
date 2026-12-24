@@ -157,6 +157,8 @@ which are not fixed:
 - **Small lamps in the image.** A lamp's globe of 40 cm fills a hundredth of a map texel at 5 m, so a probe's 64 rays find it once in
   dozens of frames. Two more rays per probe go straight to emitters: of 16 points drawn by power, two are kept by the light they
   would give. Rays that find an emitter by chance count for the rest, so nothing counts twice, and near large panels only those count.
+  Only probes to which it matters send them: where glowing meshes give the cell below the probe at least 0.25 % of its light, where that
+  cell does not know yet, and everywhere just after a switch. The share is each cell's own, so a dim room beside a bright one keeps them.
   Neighbouring probes share these rays. The light comes from the neighbours' rays, but whether it arrives, a probe asks its own
   where they went to nearly the same place; so shadows behind thin posts stay. A ray that a lamp's own near side stops says nothing.
   Known limits, measured: with a lamp behind a wall that is 30 or 300 times as strong as those in the room, blocks vary by 4.2 and
@@ -177,6 +179,8 @@ which are not fixed:
   a material what it emitted, and the sky is kept in the 64 directions of a probe's map, so every ray of a probe tells how much
   light the same place gave before. Where neighbours on the same surface agree that this makes a difference of more than 4 %, the
   image's average gets shorter, down to 4 frames from 15 % on.
+  Tracing, resolving and gathering have programs of their own for these 24 frames (`trace_switched`, `resolve_switched`,
+  `integrate_switched`), so that all other frames do not pay for it. All are compiled when the mode starts, not at the first switch.
   Comparing the probes' light with what the image remembers needs no memory, but the two come from different rays: at night their
   noise passes for a change, and every switch of any lamp made the whole picture restless (measured, see the backlog). Each pixel
   deciding for itself would be faster to write, but the change would then run over the walls in patches.
@@ -197,6 +201,17 @@ which are not fixed:
   the image is behind then. In between the image keeps its long average and stays calm. This is counted for each light by itself, the
   sun, the sky and glowing materials included, and `RtFrame` says by how much a light changed: a lamp that is switched while another
   one flickers, or one that flickered and goes out for good, opens the 24 frames as well.
+  Flames that waver in steps or in gusts pause for longer than 8 frames and would count as switched each time. So a light that has
+  stirred again after more than two rests is known for its pauses: from then on only a change of more than half its strength, or of more
+  than twice its usual one and a fifth, is a switch, until it has been quiet for 10 s. The price: a lamp that is dimmed by less than half
+  for the third time within 10 s is followed by the long average alone.
+- **How calm is measured** (since 2026-12-23). Of every block of 16x16 pixels of a picture of 1280x720 that receives light, that is more
+  than 1/1000 of the brightest block's: standard deviation over 200 frames without a change, divided by the mean; then the mean over
+  these blocks. Bounced light only. The goal is 2 %, from the table and at eye level. Before, every block with any light at all counted,
+  over 40 frames. That gives other numbers for the same picture: nearly black blocks vary by any amount and lift the figure, and in 40
+  frames slow wavering does not show, which lowers it. The Sunken Vault from above has 2.25 % by the new count and 6.3 % by the old, at
+  eye level 1.90 and 1.4 %. Numbers of the two counts must not be compared; the lab (`--react` at
+  frame 300 or later) counts the blocks both ways, over the same 200 frames.
 
 ## Requirements on other modules
 

@@ -138,14 +138,21 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
         | nine point lights behind a wall: varies by (without them 0.19 %) | 0.29 % | 0.22 % | 0.24 % |
         | a weak light behind a board that goes: 90 % after | 40 frames | 33 frames (an earlier version of it) | |
         | The Sunken Vault, bounced light / path tracer's, above / eye level | 0.999 / 1.000 | 0.996 / 1.000 | |
-        | the vault at rest varies by, above / eye level | 6.3 / 1.4 % | 6.1 / 1.4 % | |
+        | the vault at rest varies by, above / eye level, old count (`radiance.md`, "How calm is measured") | 6.3 / 1.4 % | 6.1 / 1.4 % | |
 
         Reasons: nothing to see of it in the vault, and about 3 % too much light with a very strong glowing mesh behind a wall. The choice
         by itself cannot add light on average, so there is a mistake somewhere; its cause is unknown. Cost and other rooms were not
         measured. The code is in the repository as `refs/tried/hidden-lamps`, not on main
+  - [ ] calm from the table: bounced light at rest varies by 2.25 % per block from above in The Sunken Vault and by 1.90 % at eye level
+        (new count, `radiance.md`; release, M4, 1280x720, GI as of e48ec81). Goal: 2 % for both. Half of a probe's light comes from 4 to 6 % of the
+        directions it sees (computed for the vault), small bright spots on the walls beside torches, which 64 rays find by chance
+  - [ ] too bright close to lamps on walls: in The Sunken Vault bounced light is 8 to 11 % too strong within 25 cm of a torch and 13 to 18 %
+        from 25 to 50 cm (both +-5), and right beyond that; in all 1.013 of the path tracer's from above and 1.025 at eye level (engine
+        089098e, 1280x720, against a path tracer with the vault's textures, gloss and normal maps). Not the glowing flames, the blurred
+        texture levels or the normal maps. A guess: cells there are about as large as the distance in which the light falls off
   - [ ] foliage splits cells down to 6 cm at any distance and fills the table; refused cells are not reported
-  - [ ] rays aimed at lamps cost the village 0.22 ms by day too (1280x720), where its lamps give next to nothing beside the sun. The power of
-        all emitters is known on the CPU: leave the pass out where it is far below what sun and sky bring in, with a clear gap between on and off
+  - [x] rays aimed at lamps cost the village 0.23 ms by day too (1920x1080), where its lamps give next to nothing beside the sun: now 0.13 ms,
+        since only probes send them to which it matters (1497 of 8990; `radiance.md`)
   - [ ] a scene that was just loaded is too bright for a while: in stage3 (camera main, 1280x720, five starts, lamp not switched) by up to 4 % of
         what the lamp changes, which is 1 % of the light, at frames 60 to 180 after the start; gone by about frame 400. Cause unknown
   - [ ] a lamp that goes out: could 15 frames be reached at all with 16,384 of 72,000 cells per frame? By albedo yes: the rooms of stage3 have a mean

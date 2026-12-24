@@ -64,11 +64,12 @@ static const float kSolid = 4 * kPi / kRays;
 // Adds the light of the rays aimed at emitters (gi_probes_aim). Two rays alone are noisy, so a probe also takes those of the 8
 // probes around it, by the rules of `filter`, asked from both sides: what one probe gives another it does not count itself.
 // Light comes from the neighbours' rays, but whether it arrives here the probe's own rays know better, where they went to nearly
-// the same place. So shadows of small lamps stay sharp; those of large ones are soft anyway. Work: at most 18 rays per probe.
+// the same place. So shadows of small lamps stay sharp; those of large ones are soft anyway. Probes that do not aim have the light of
+// emitters in their maps, so they take no part. Work: at most 18 rays per probe.
 void add_aimed(uint number, float3 n, inout Sh3 sh, inout float3 exact)
 {
     Probe probe = gi.probes[number];
-    if (!probe.valid()) return;
+    if (probe.aims == 0) return;
     float3 from = leave_surface(probe.position.xyz, n, probe.position.w);
     bool grid = number < gi.grid_count();
     int2 tile = grid ? int2(number % gi.grid.x, number / gi.grid.x) : int2(uint2(probe.pixel & 0xFFFF, probe.pixel >> 16) / kSpacing);
@@ -82,7 +83,7 @@ void add_aimed(uint number, float3 n, inout Sh3 sh, inout float3 exact)
             int2 t = tile + int2(i % 3, i / 3) - 1;
             if ((grid && i == 4) || any(t < 0) || any(t >= int2(gi.grid))) continue;
             Probe q = gi.probes[t.y * gi.grid.x + t.x];
-            if (!q.valid()) continue;
+            if (q.aims == 0) continue;
             float3 to = q.position.xyz - probe.position.xyz, m = unpack_normal(q.normal);
             float off = max(abs(dot(to, n)) / (0.05 * probe.position.w), abs(dot(to, m)) / (0.05 * q.position.w));
             float w = exp2(-off * off) * saturate(dot(n, m) * 2);

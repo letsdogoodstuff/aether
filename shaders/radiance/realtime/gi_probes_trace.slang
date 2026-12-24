@@ -1,5 +1,6 @@
 // Traces the probes' rays and notes what they hit. The light there is looked up later, once the cells they touched are lit.
-// Just after a switch, also how much more the sky and surfaces that glow gave before it, see gi_probes_change.
+// `trace_switched`, for the frames after a switch, also notes how much more the sky and surfaces that glow gave before it, see
+// gi_probes_change. It is a program of its own because that costs every ray, by more than what it computes: all 64 must wait for each other.
 // Work: 64 rays per probe.
 import gi_math;
 import gi_cache;
@@ -9,8 +10,7 @@ ParameterBlock<Gi> gi;
 
 groupshared float gs_gap[kRays];
 
-[shader("compute")][numthreads(8, 8, 1)]
-void trace(uint group : SV_GroupID, uint t : SV_GroupIndex)
+void trace_map<let switched : bool>(uint group, uint t)
 {
     uint at = group * kRays + t, ray = gi.rays[at];
     Hit3 hit = { kNoCell, 0, 0, kNoRay };
@@ -36,8 +36,8 @@ void trace(uint group : SV_GroupID, uint t : SV_GroupIndex)
         direction -= n * (2 * min(dot(direction, n), 0));
         float3 origin = leave_surface(probe.position.xyz, n, probe.position.w);
         uint glow;
-        hit = trace_light(gi, origin, direction, fine ? 0.22 : 0.44, glow);
-        if (gi.switched_lately())
+        hit = trace_light(gi, origin, direction, fine ? 0.22 : 0.44, probe.aims != 0, switched, glow);
+        if (switched)
         {
             float3 more = 0;
             if (hit.distance >= kFar)
@@ -55,9 +55,14 @@ void trace(uint group : SV_GroupID, uint t : SV_GroupIndex)
         }
     }
     gi.hits[at] = hit;
+    if (!switched) return;
     gs_gap[t] = gap;
     GroupMemoryBarrierWithGroupSync();
-    if (t != 0 || !gi.switched_lately()) return;
+    if (t != 0) return;
     for (uint i = 1; i < kRays; ++i) gap += gs_gap[i];
     gi.gaps[group] = gap;
 }
+[shader("compute")][numthreads(8, 8, 1)]
+void trace(uint group : SV_GroupID, uint t : SV_GroupIndex) { trace_map<false>(group, t); }
+[shader("compute")][numthreads(8, 8, 1)]
+void trace_switched(uint group : SV_GroupID, uint t : SV_GroupIndex) { trace_map<true>(group, t); }

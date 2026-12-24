@@ -6,6 +6,7 @@
 #include <format>
 #include <map>
 #include <string>
+#include <utility>
 
 #include "gpu_types.h"
 #include "moves.h"
@@ -41,15 +42,16 @@ struct Kernel {
     bool traces = false;
 };
 enum KernelId : std::size_t {
-    place_begin, place, refine_8, refine_4, place_finish, guide, trace, resolve, filter, aim, project, tabulate, change_remember, change_agree, manage_begin, manage_scan, manage_divide,
-    manage_choose, manage_finish, light_direct, light_bounce, integrate, temporal, occlusion, view, kernel_count,
+    place_begin, place, refine_8, refine_4, place_finish, guide, trace, trace_switched, resolve, resolve_switched, filter, aim, project, tabulate, change_remember, change_agree, manage_begin, manage_scan, manage_divide,
+    manage_choose, manage_finish, light_direct, light_bounce, integrate, integrate_switched, temporal, occlusion, view, kernel_count,
 };
 constexpr std::array<Kernel, kernel_count> kKernels{{
     {"gi_probes_place", "begin"}, {"gi_probes_place", "place"}, {"gi_probes_place", "refine_8"}, {"gi_probes_place", "refine_4"},
-    {"gi_probes_place", "finish"}, {"gi_probes_guide", "guide"}, {"gi_probes_trace", "trace", true}, {"gi_probes_resolve", "resolve"},
+    {"gi_probes_place", "finish"}, {"gi_probes_guide", "guide"}, {"gi_probes_trace", "trace", true}, {"gi_probes_trace", "trace_switched", true},
+    {"gi_probes_resolve", "resolve"}, {"gi_probes_resolve", "resolve_switched"},
     {"gi_probes_filter", "filter"}, {"gi_probes_aim", "aim", true}, {"gi_probes_filter", "project"}, {"gi_probes_filter", "tabulate"}, {"gi_probes_change", "remember"}, {"gi_probes_change", "agree"}, {"gi_cache_manage", "begin"}, {"gi_cache_manage", "scan"},
     {"gi_cache_manage", "divide"}, {"gi_cache_manage", "choose"}, {"gi_cache_manage", "finish"}, {"gi_cache_light", "direct", true},
-    {"gi_cache_light", "bounce", true}, {"gi_integrate", "integrate", true}, {"gi_temporal", "accumulate"}, {"gi_occlusion", "occlude"}, {"gi_view", "show"},
+    {"gi_cache_light", "bounce", true}, {"gi_integrate", "integrate", true}, {"gi_integrate", "integrate_switched", true}, {"gi_temporal", "accumulate"}, {"gi_occlusion", "occlude"}, {"gi_view", "show"},
 }};
 
 }  // namespace
@@ -98,6 +100,8 @@ struct RealtimeGi::State {
     Unrest unrest;
     Moves moves;
     std::uint32_t switched = 0;  // the last frame with a switch
+    bool noted = false;          // the last frame wrote how far the light has changed
+    bool remembers = false;      // `glows` holds the sky and all emission as they are
     void note(const RtFrame& changed, bool unknown);
     void sweep(const RtFrame& changed, bool unknown);
     static void sync(rhi::CommandList& c) { c.barrier(Use::compute_write, kShared); }
@@ -228,7 +232,7 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
         {"counters", gpu::kCacheCounters * 4}, {"waiting", cells * 8}, {"chosen", std::uint64_t{desc.settings.lit_cells} * 4},
         {"probes_a", probes * 32}, {"probes_b", probes * 32}, {"tiles", tiles * (gpu::kTileSlots + 1) * 4}, {"probe_counters", gpu::kProbeCounters * 4},
         {"rays", probes * gpu::kRays * 4}, {"hits", probes * gpu::kRays * 16}, {"radiance", probes * gpu::kRays * 8},
-        {"filtered_a", probes * gpu::kRays * 8}, {"filtered_b", probes * gpu::kRays * 8}, {"harmonics", probes * 64}, {"aimed", probes * gpu::kAimed * 16}, {"texel_basis", gpu::kRays * 36},
+        {"filtered_a", probes * gpu::kRays * 8}, {"filtered_b", probes * gpu::kRays * 8}, {"harmonics", probes * 64}, {"aimed", probes * gpu::kAimed * 16}, {"aiming", probes * 4}, {"texel_basis", gpu::kRays * 36},
         {"held", cells * 8}, {"glows", (kMaxGlows + 2 * gpu::kRays) * 4}, {"gaps", probes * 4}, {"agreed", probes * 4}};
     for (const auto& [name, size] : buffers) {
         auto b = device.create_buffer({.size = size, .category = rhi::MemoryCategory::radiance, .label = std::string("gi ") + name});
@@ -289,7 +293,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     g.waiting = s.buffer("waiting"), g.chosen = s.buffer("chosen");
     g.probes = s.buffer(now("probes")), g.previous_probes = s.buffer(before("probes"));
     g.tiles = s.buffer("tiles"), g.probe_counters = s.buffer("probe_counters"), g.rays = s.buffer("rays"), g.hits = s.buffer("hits");
-    g.radiance = s.buffer("radiance"), g.filtered = s.buffer(now("filtered")), g.previous_radiance = s.buffer(before("filtered")), g.harmonics = s.buffer("harmonics"), g.aimed = s.buffer("aimed"), g.texel_basis = s.buffer("texel_basis");
+    g.radiance = s.buffer("radiance"), g.filtered = s.buffer(now("filtered")), g.previous_radiance = s.buffer(before("filtered")), g.harmonics = s.buffer("harmonics"), g.aimed = s.buffer("aimed"), g.aiming = s.buffer("aiming"), g.texel_basis = s.buffer("texel_basis");
     g.held = s.buffer("held"), g.glows = s.buffer("glows"), g.gaps = s.buffer("gaps"), g.agreed = s.buffer("agreed"), g.change = s.read(now("change")), g.change_out = s.write(now("change")), g.old_change = s.read(before("change"));
     g.gathered = s.read("gathered"), g.gathered_out = s.write("gathered");
     g.history = s.read(before("history")), g.history_out = s.write(now("history"));
@@ -303,11 +307,14 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     s.sweep(changed, reset || gap);
     g.switched = s.switched;
     const bool recent = s.switched != 0 && s.frame - s.switched < kRelitFrames;
-    g.glow_count = std::min(std::max(g.glow_count, changed.stats.materials), kMaxGlows);  // slots of materials that went are used again
+    const std::uint32_t materials = std::min(std::max(g.glow_count, changed.stats.materials), kMaxGlows);  // slots of materials that went are used again
+    if (recent || materials != g.glow_count || !changed.changes.empty() || changed.distant_light_changed) s.remembers = false;
+    g.glow_count = materials;
     g.previous_offset = probe_offset(s.frame - 1), g.offset = probe_offset(s.frame);
     const bool aims = set.aim_at_emitters && g.scene.emissive_count > 0;
+    const bool noted = std::exchange(s.noted, recent) && g.reset == 0;
     g.max_adaptive = set.max_adaptive_probes, g.bounce_rays = set.bounce_rays, g.max_history = set.max_history;
-    g.flags = (set.guide_by_light ? 1u : 0u) | (set.filter ? 2u : 0u) | (set.jitter ? 4u : 0u) | (set.occlusion ? 8u : 0u) | (set.temporal ? 16u : 0u) | (recent ? 32u : 0u) | (aims ? 64u : 0u);
+    g.flags = (set.guide_by_light ? 1u : 0u) | (set.filter ? 2u : 0u) | (set.jitter ? 4u : 0u) | (set.occlusion ? 8u : 0u) | (set.temporal ? 16u : 0u) | (recent ? 32u : 0u) | (aims ? 64u : 0u) | (noted ? 128u : 0u);
 
     const auto texture = [&](const std::string& name) { return s.textures.at(name).get(); };
     const auto probe_args = s.buffers.at("probe_counters").get(), cache_args = s.buffers.at("counters").get();
@@ -326,8 +333,10 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
             for (const char* name : {"history_a", "history_b", "trend_a", "trend_b", "surface_a", "surface_b", "gathered", "change_a", "change_b", "occlusion", "result"}) c.barrier(texture(name), Use::none, Use::compute_read);
         s.cleared = true;
     }
-    {  // the sky as it is; and while no light has changed lately, that and what glows as it will have been before the next switch
-        const auto pass = c.pass("gi.change");
+    // The sky as it is; and while no light has changed lately, that and what glows as it will have been before the next switch.
+    if (g.reset != 0 || !s.remembers) {
+        s.remembers = !recent;
+        const auto pass = c.pass("gi.remember");
         s.bind(c, change_remember);
         c.dispatch(recent && g.reset == 0 ? 1 : 1 + (g.glow_count + 63) / 64);
         State::sync(c);
@@ -356,7 +365,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
         State::sync(c);
     };
     per_probe("gi.guide", guide);
-    per_probe("gi.trace", trace);
+    per_probe("gi.trace", recent ? trace_switched : trace);
     {
         const auto pass = c.pass("gi.cache.manage");
         const gpu::Manage m{g.cache, g.waiting, g.chosen, set.lit_cells, set.keep_frames, set.active_frames, 0};
@@ -382,12 +391,12 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
         c.dispatch_indirect(cache_args, gpu::kLightArgs);
         State::sync(c);
     }
-    per_probe("gi.resolve", resolve);
+    per_probe("gi.resolve", recent ? resolve_switched : resolve);
     per_probe("gi.filter", filter);
     if (aims) {
         const auto pass = c.pass("gi.aim");
         s.bind(c, aim);
-        c.dispatch((g.grid[0] * g.grid[1] + set.max_adaptive_probes + 63) / 64);
+        c.dispatch_indirect(probe_args, gpu::kProbeAimArgs);
         State::sync(c);
     }
     {
@@ -409,7 +418,8 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
         c.dispatch(groups_x, groups_y);
         for (const std::string& t : outputs) c.barrier(texture(t), Use::compute_write, Use::compute_read);
     };
-    full("gi.integrate", integrate, {"gathered", now("change")});
+    if (recent) full("gi.integrate", integrate_switched, {"gathered", now("change")});
+    else full("gi.integrate", integrate, {"gathered"});
     State::sync(c);  // it requests cells, which lookups and the next frame read
     full("gi.temporal", temporal, {now("history"), now("trend"), now("surface")});
     g.history = s.read(now("history"));
