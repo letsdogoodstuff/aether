@@ -83,6 +83,10 @@ public:
     // builds with a window (AETHER_WINDOW).
     void set_window(window::Control* window);
 
+    // Plays the simulation's sounds through the default audio device. For a process that somebody sits at: tests and
+    // headless runs do without, and audio.capture needs none. With `silent`, miniaudio's null backend: nothing is heard.
+    Result<void> open_audio_device(bool silent = false);
+
     void add_system(std::unique_ptr<SimSystem> system);
     void bind_thread();
     Logger& log();

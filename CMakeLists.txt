@@ -41,6 +41,7 @@ add_subdirectory(engine/script)
 add_subdirectory(engine/input)
 add_subdirectory(engine/assets)
 add_subdirectory(engine/animation)
+add_subdirectory(engine/audio)
 if(APPLE)  # rhi has only a Metal backend
   enable_language(OBJCXX)
   set(CMAKE_OBJCXX_COMPILER_LAUNCHER ${CMAKE_CXX_COMPILER_LAUNCHER})

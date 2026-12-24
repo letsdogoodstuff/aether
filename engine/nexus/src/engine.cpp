@@ -857,6 +857,7 @@ Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>(std::move(o
     add_scripts(*impl_);
     add_animation(*impl_);
     add_physics(*impl_);
+    add_audio(*impl_);
 }
 Engine::~Engine() = default;
 
@@ -921,6 +922,7 @@ void Engine::advance(Clock::time_point now) {
         }
         if (w.sim.next_tick <= now) w.sim.next_tick = now + step;
     }
+    audio_follow(w);
     std::erase_if(w.transactions, [&](const auto& entry) {
         if (now - entry.second->last_used < w.options.txn_timeout) return false;
         w.expired.push_back(entry.first);
@@ -939,6 +941,7 @@ std::optional<Clock::time_point> Engine::next_wakeup() const {
         if (!out || t < *out) out = t;
     };
     if (impl_->sim.state == Simulation::State::playing) consider(impl_->sim.next_tick);
+    if (audio_outdated(*impl_)) consider(Clock::now());
     if (const auto busy = impl_->assets_wakeup()) consider(*busy);
     if (!impl_->waiting.empty()) consider(Clock::now() + std::chrono::milliseconds(20));
     for (const auto& [id, txn] : impl_->transactions) consider(txn->last_used + impl_->options.txn_timeout);

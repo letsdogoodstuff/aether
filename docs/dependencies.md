@@ -333,4 +333,6 @@ commit or release file, checked by SHA-256). Licenses as audited above.
 | quickjs-ng | 0.18.0 | `d7215b0ad3fc` | MIT | runs game scripts in `script`; its file and process library (quickjs-libc) is not built. Patched (`engine/script/quickjs-limits.patch`): the interrupt handler is asked every 100 steps instead of 10,000, and also inside `join()` and element reads, and big integers are held to 16 Kbit, so that a script cannot outrun its limits |
 | TypeScript | 5.9.3 | npm tarball | Apache-2.0 | checks scripts, run by QuickJS; development only, never in the Player |
 | ts-blank-space | 0.10.1 | npm tarball | Apache-2.0 | takes the types off scripts without moving lines; development only, never in the Player |
+| miniaudio | 0.11.26 | `877ea4a7c260` | public domain or MIT-0 | decodes wav, mp3 and flac and drives the audio device in `audio`; its engine, node graph and resource manager are not built |
+| stb_vorbis (in miniaudio's `extras/`) | 1.22 | with miniaudio | public domain or MIT | decodes ogg Vorbis in `audio` |
 | ACES (aces-dev) | 1.3 | `1256fee50ee3` | Academy licence, permissive; its text is in `tests/render/references/ACES_LICENSE.md` | development only: `tests/render/tone_reference.py` is a port of the published SDR transform, and `tone_test.cpp` holds values from it. The engine's tone curve is our own fit and contains none of it |

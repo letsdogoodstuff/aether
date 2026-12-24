@@ -254,6 +254,30 @@ interface Components {
     /** Name of the joint, such as handslot.r */
     joint: string;
   };
+  /** Plays a sound while the simulation runs, from where the entity is */
+  AudioSource: {
+    /** Project path of a wav, mp3, flac or ogg file, such as sounds/torch.wav */
+    clip: string;
+    /** 1: as in the file [0 to 4] */
+    volume: number;
+    /** Also the speed [0.25 to 4] */
+    pitch: number;
+    /** Over and over, without a gap */
+    loop: boolean;
+    /** Starts when the run first sees it */
+    autoplay: boolean;
+    /** Heard from its place; false: the same everywhere, as music */
+    spatial: boolean;
+    /** Full volume up to here, then it falls by the inverse law (m) [0.01 to 1e+05] */
+    min_distance: number;
+    /** Silent from here on; it fades over the last fifth (m) [0.01 to 1e+05] */
+    max_distance: number;
+    /** Another number than before plays the clip again from its start. The number itself means nothing [0 to 1e+06] */
+    restart: number;
+  };
+  /** The sounds are heard from here; without one, from the camera. Of several, the one with the lowest ID */
+  AudioListener: {
+  };
   /** Game logic: a TypeScript file of the project, run while the simulation runs */
   Script: {
     /** Path within the project, e.g. scripts/door.ts */
@@ -505,6 +529,30 @@ interface ComponentsInput {
   Socket?: {
     /** Name of the joint, such as handslot.r */
     joint?: string;
+  };
+  /** Plays a sound while the simulation runs, from where the entity is */
+  AudioSource?: {
+    /** Project path of a wav, mp3, flac or ogg file, such as sounds/torch.wav */
+    clip?: string;
+    /** 1: as in the file [0 to 4] */
+    volume?: number;
+    /** Also the speed [0.25 to 4] */
+    pitch?: number;
+    /** Over and over, without a gap */
+    loop?: boolean;
+    /** Starts when the run first sees it */
+    autoplay?: boolean;
+    /** Heard from its place; false: the same everywhere, as music */
+    spatial?: boolean;
+    /** Full volume up to here, then it falls by the inverse law (m) [0.01 to 1e+05] */
+    min_distance?: number;
+    /** Silent from here on; it fades over the last fifth (m) [0.01 to 1e+05] */
+    max_distance?: number;
+    /** Another number than before plays the clip again from its start. The number itself means nothing [0 to 1e+06] */
+    restart?: number;
+  };
+  /** The sounds are heard from here; without one, from the camera. Of several, the one with the lowest ID */
+  AudioListener?: {
   };
   /** Game logic: a TypeScript file of the project, run while the simulation runs */
   Script?: {

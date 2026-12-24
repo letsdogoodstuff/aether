@@ -210,7 +210,10 @@ int run(const Options& options) {
     engine.log().log(LogLevel::info, "server", "listening on " + (*server)->socket().string());
     int code = 0;
 #ifdef AETHER_WINDOW
-    if (!options.headless) code = show(options, size, engine, **server);
+    if (!options.headless) {
+        if (auto opened = engine.open_audio_device(); !opened) engine.log().log(LogLevel::warn, "audio", opened.error().front().message);
+        code = show(options, size, engine, **server);
+    }
     else
 #endif
         (*server)->run();

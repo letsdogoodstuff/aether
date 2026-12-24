@@ -352,6 +352,19 @@ std::vector<ComponentSchema> build_schemas() {
     add(ComponentType::socket, "Socket", "Goes with a joint of the nearest Animator above, which sets this entity's Transform. Put what a figure holds or wears below it",
         {field<&Socket::joint>("joint", string, "", {}, "Name of the joint, such as handslot.r")});
 
+    add(ComponentType::audio_source, "AudioSource", "Plays a sound while the simulation runs, from where the entity is",
+        {field<&AudioSource::clip>("clip", string, "", {}, "Project path of a wav, mp3, flac or ogg file, such as sounds/torch.wav"),
+         field<&AudioSource::volume>("volume", number, "", {0.0f, 4.0f}, "1: as in the file"),
+         field<&AudioSource::pitch>("pitch", number, "", {0.25f, 4.0f}, "Also the speed"),
+         field<&AudioSource::loop>("loop", boolean, "", {}, "Over and over, without a gap"),
+         field<&AudioSource::autoplay>("autoplay", boolean, "", {}, "Starts when the run first sees it"),
+         field<&AudioSource::spatial>("spatial", boolean, "", {}, "Heard from its place; false: the same everywhere, as music"),
+         field<&AudioSource::min_distance>("min_distance", number, "m", {0.01f, 1e5f}, "Full volume up to here, then it falls by the inverse law"),
+         field<&AudioSource::max_distance>("max_distance", number, "m", {0.01f, 1e5f}, "Silent from here on; it fades over the last fifth"),
+         field<&AudioSource::restart>("restart", number, "", {0.0f, 1e6f}, "Another number than before plays the clip again from its start. The number itself means nothing")});
+
+    add(ComponentType::audio_listener, "AudioListener", "The sounds are heard from here; without one, from the camera. Of several, the one with the lowest ID", {});
+
     add(ComponentType::script, "Script", "Game logic: a TypeScript file of the project, run while the simulation runs",
         {field<&Script::file>("file", string, "", {}, "Path within the project, e.g. scripts/door.ts"),
          field<&Script::params>("params", FieldType::json, "", {}, "Values for the parameters the script declares; those left out keep their defaults")},

@@ -238,6 +238,8 @@ struct Engine::Impl {
     std::shared_ptr<input::Devices> devices;  // what the window reports to
     bool ticking = false;                    // systems are running
 
+    class AudioSystem* audio = nullptr;      // likewise, commands_audio.cpp
+
     std::unique_ptr<RecoveryStore> recovery;
     std::string recovery_problem;  // why there is no store, or what was wrong at start
     bool interrupted = false;      // the last engine in this project did not leave cleanly
@@ -353,6 +355,12 @@ void add_scripts(Engine::Impl& engine);  // before physics, which then moves wha
 // What is within 2 cm of an entity's collider, or in its sensor, as of the last step; ascending.
 std::vector<EntityId> touching(Engine::Impl& engine, EntityId entity);
 std::vector<EntityId> passed(Engine::Impl& engine, EntityId entity);
+// Sound, commands_audio.cpp. Its system is the last: it hears where the others have put things.
+void register_audio_commands(Registry& registry);
+void add_audio(Engine::Impl& engine);
+void audio_follow(Engine::Impl& engine);  // tells a device of play and pause
+bool audio_outdated(const Engine::Impl& engine);
+void fork_running(Engine::Impl& engine);  // commands_sim.cpp: a new run, paused
 void register_asset_commands(Registry& registry);
 void register_render_commands(Registry& registry);
 

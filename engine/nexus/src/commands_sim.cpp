@@ -18,11 +18,15 @@ void forget_run(Engine::Impl& engine) {
     for (const auto& system : engine.systems) system->reset();
 }
 
+}  // namespace
+
 void fork_running(Engine::Impl& engine) {
     forget_run(engine);
     engine.sim.world = engine.authored.fork();
     engine.sim.state = Simulation::State::paused;
 }
+
+namespace {
 
 Result<Reply> play(Call& call) {
     Engine::Impl& engine = call.engine;

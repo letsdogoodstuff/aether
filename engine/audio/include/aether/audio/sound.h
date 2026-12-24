@@ -1,0 +1,122 @@
+#pragma once
+
+// The sounds of a scene::World: entities with an AudioSource, and one-off sounds. Sounds keep their place in ticks,
+// whether anyone hears them or not; a Feed gives a mixer what its listener hears. Nothing here is thread-safe.
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "aether/audio/mixer.h"
+#include "aether/scene/world.h"
+
+namespace aether::audio {
+
+using ClipSource = std::function<Result<std::shared_ptr<const Clip>>(std::string_view path)>;
+
+struct Ears {
+    float left = 0, right = 0;
+};
+// min/clamp(d, min, max), fading linearly to 0 over the last fifth before max; 0 beyond it.
+float attenuation(float distance, float min_distance, float max_distance);
+// Constant power from `side` (-1 left, 1 right); the far ear keeps at least a quarter of the near one.
+Ears pan(float side);
+
+struct Listener {
+    EntityId entity{};  // 0: none, or a window's view
+    Vec3 position{};
+    Vec3 right{1, 0, 0};
+};
+// The AudioListener with the lowest ID, or else the camera that pictures are taken with; with neither, the origin.
+Listener listener_of(const scene::World& scene);
+
+struct Sound {
+    std::string path;  // of the clip
+    float volume = 1, pitch = 1, min_distance = 1, max_distance = 50;
+    bool loop = false, spatial = true;
+};
+
+struct Voice {
+    std::uint64_t id = 0;
+    EntityId entity{};  // that it follows; 0: at `position`
+    bool source = false;  // of the entity's AudioSource
+    Vec3 position{};
+    Sound sound;
+    std::shared_ptr<const Clip> clip;
+    std::uint64_t at = 0, step = 0;  // see step_of
+    bool fresh = true;  // not yet through a tick
+    bool gone_on = false;  // past its beginning
+};
+
+struct Heard {
+    Ears ears;  // with the volume
+    std::optional<float> distance;
+};
+
+struct Problem {
+    EntityId entity{};
+    std::string clip, message;
+};
+
+class Sounds {
+public:
+    explicit Sounds(ClipSource clips) : clips_(std::move(clips)) {}
+    // Lets the voices go on by the tick before, of `frames` output frames, and then follows the scene: new sources,
+    // another restart or clip, what is gone. What starts here begins with this tick's frames.
+    void tick(const scene::World& scene, std::uint32_t frames);
+    // A one-off sound that begins with the next tick. `entity` is followed; without one and with `position` it stays there.
+    Result<std::uint64_t> play(const Sound& sound, EntityId entity, std::optional<Vec3> position);
+    // One voice, those of an entity, or all. Returns how many.
+    std::size_t stop(std::optional<std::uint64_t> voice, EntityId entity);
+
+    const std::vector<Voice>& voices() const { return voices_; }  // by id
+    bool ran_out(std::uint64_t voice) const { return ran_out_.contains(voice); }  // in the last tick
+    std::vector<Problem> problems() const;
+    static Heard hear(const Voice& voice, const scene::World& scene, const Listener& listener);
+
+private:
+    struct Source {
+        float restart = 0;
+        std::string clip;
+        std::uint64_t voice = 0;  // 0: none yet
+        std::string problem;
+    };
+    Voice* find(std::uint64_t id);
+    std::uint64_t add(Voice voice);
+
+    ClipSource clips_;
+    std::vector<Voice> voices_;
+    std::map<EntityId, Source> sources_;
+    std::set<std::uint64_t> ran_out_;
+    std::uint64_t next_ = 1;
+    std::uint32_t frames_ = 0;  // of the last tick
+};
+
+// What one mixer has been told. At most kVoices sound at once: the loudest; a one-off that loses its place is gone,
+// a loop comes back at the right point when there is room.
+class Feed {
+public:
+    // Brings the mixer in line, after a tick. `glide`: output frames over which gains move to their new values.
+    void follow(const Sounds& sounds, const scene::World& scene, const Listener& listener, Sink& sink, std::uint32_t glide);
+    // Stops everything, with the ramp, and starts over at the next follow().
+    void clear(Sink& sink);
+    std::uint64_t serial_of(std::uint64_t voice) const;  // 0: not sounding
+
+private:
+    struct Sent {
+        std::uint64_t serial = 0;
+        float left = 0, right = 0;
+        std::uint64_t step = 0;
+        bool loop = false, spatial = false;
+    };
+    std::map<std::uint64_t, Sent> sent_;  // by voice
+    std::set<std::uint64_t> dropped_;
+    std::uint64_t next_serial_ = 1;
+};
+
+}  // namespace aether::audio

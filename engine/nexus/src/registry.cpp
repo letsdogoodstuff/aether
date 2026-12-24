@@ -28,6 +28,7 @@ const Registry& builtin_registry() {
         register_physics_commands(out);
         register_script_commands(out);
         register_input_commands(out);
+        register_audio_commands(out);
         register_asset_commands(out);
 #ifdef AETHER_RENDER
         register_render_commands(out);
