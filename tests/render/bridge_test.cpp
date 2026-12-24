@@ -6,6 +6,7 @@
 #include <iterator>
 
 #include "../nexus/process.h"
+#include "support.h"
 
 using namespace test;
 using namespace std::chrono_literals;
@@ -27,6 +28,11 @@ struct Session {
             {"op":"create","path":"/ground","set":{"MeshRenderer":{"mesh":"asset:plane"},"Transform":{"scale":[30,1,30]}}},
             {"op":"create","path":"/ball","set":{"MeshRenderer":{"mesh":"asset:sphere"},"Transform":{"position":[0,0.5,0]},"Material":{"base_color":[0.8,0.1,0.1]}}},
             {"op":"create","path":"/cam","set":{"Camera":{"manual_exposure":true,"exposure_ev100":14},"Transform":{"position":[0,1,5]}}}]})");
+    }
+    // Whether videos can be written here. Numbered images always can.
+    bool videos() {
+        const Json r = Rpc(dir.path / "s")("capture.video", R"({"camera":"/cam","width":64,"height":64,"seconds":0.1,"fps":10,"frames":1})");
+        return str(r, "error.code") != "capability_missing";
     }
     ~Session() {
         if (auto client = Client::connect(dir.path / "s")) {
@@ -152,7 +158,10 @@ TEST_CASE("resolution_scale draws fewer pixels than are shown, and every answer 
     CHECK(num((*c.find("images")->as_array())[0], "width") == 320);
     CHECK(num((*c.find("images")->as_array())[1], "width") == 160);
     CHECK(c.find("gpu")->find("passes_ms")->find("upscale") != nullptr);
+    const bool videos = s.videos();
+    if (!videos) skip("videos in two sizes");
     for (const std::string realtime : {"true", "false"}) {
+        if (!videos) break;
         const Json v = s.tool("aether_command", R"({"command":"capture.video","args":{"camera":"/cam","width":320,"height":180,"seconds":0.2,"fps":10,"realtime":)" + realtime + "}}");
         CHECK(sizes(content(v)) == "[160,90][320,180]");
     }
@@ -187,12 +196,14 @@ TEST_CASE("the engine answers others during a long capture, and the capture can 
 TEST_CASE("capture.video follows a path, in real time and as numbered images") {
     Session s;
     constexpr std::string_view path = R"("path":[{"time":0,"position":[-2,1,5],"look_at":[0,0.5,0]},{"time":0.4,"position":[2,1.5,5],"look_at":[0,0.5,0]}])";
-    const Json live = s.tool("aether_command", std::format(R"({{"command":"capture.video","args":{{"camera":"/cam","width":320,"height":180,{}}}}})", path));
-    const Json& v = content(live);
-    CHECK(v.find("realtime")->as_bool() == true);
-    CHECK(num(v, "pictures") == 24);  // 0.4 s at 60 per second
-    CHECK(std::filesystem::file_size(*v.find("path")->as_string()) > 1000);
-    MESSAGE("measured: ", write_json(*v.find("measured")));
+    if (s.videos()) {
+        const Json live = s.tool("aether_command", std::format(R"({{"command":"capture.video","args":{{"camera":"/cam","width":320,"height":180,{}}}}})", path));
+        const Json& v = content(live);
+        CHECK(v.find("realtime")->as_bool() == true);
+        CHECK(num(v, "pictures") == 24);  // 0.4 s at 60 per second
+        CHECK(std::filesystem::file_size(*v.find("path")->as_string()) > 1000);
+        MESSAGE("measured: ", write_json(*v.find("measured")));
+    } else skip("a video in real time");
 
     const Json still = s.tool("aether_command", std::format(R"({{"command":"capture.video","args":{{"camera":"/cam","width":320,"height":180,"fps":10,"realtime":false,"format":"png","frames":4,"settings":{{"mode":"radiance"}},{}}}}})", path));
     const Json& p = content(still);
@@ -207,10 +218,12 @@ TEST_CASE("capture.video follows a path, in real time and as numbered images") {
 TEST_CASE("malformed captures and videos are refused and harm nothing") {
     Session s;
     struct Case { std::string command, args; };
+    const bool videos = s.videos();
+    if (!videos) skip("malformed videos");
     std::vector<Case> cases;
     for (const std::string& name : std::vector<std::string>{"\"../../evil\"", "\"/tmp/evil\"", "\"a/b\"", "\"..\"", "\"a\\u0000b\"", "5"}) {
         cases.push_back({"capture", "\"name\":" + name});
-        cases.push_back({"capture.video", "\"name\":" + name});
+        if (videos) cases.push_back({"capture.video", "\"name\":" + name});
     }
     cases.push_back({"capture", "\"name\":\"" + std::string(5000, 'x') + "\""});
     for (const char* args : {R"("width":0)", R"("width":100000,"height":100000)", R"("frames":0)", R"("frames":1000000000)",
@@ -224,7 +237,7 @@ TEST_CASE("malformed captures and videos are refused and harm nothing") {
                              R"("path":[{"time":1,"position":[0,0,0],"look_at":[0,0,-1]},{"time":0,"position":[1,0,0],"look_at":[0,0,-1]}])",
                              R"("path":[{"time":0,"position":[0,0,0]},{"time":1,"position":[1,0,0],"look_at":[0,0,-1]}])",
                              R"("path":[{"time":0,"position":[0,0,0],"look_at":[0,0,0]},{"time":1,"position":[1,0,0],"look_at":[0,0,-1]}])"})
-        cases.push_back({"capture.video", args});
+        if (videos) cases.push_back({"capture.video", args});
     Rpc rpc(s.dir.path / "s");
     for (const Case& c : cases) {
         CAPTURE(c.command);

@@ -149,7 +149,7 @@ TEST_CASE("a model whose textures never become final ends in the warning after t
     CHECK(incomplete(taken) == std::vector<std::string>{"late.glb"});
     CHECK(number(call("assets.search"), "previews") == 1);
 
-    const Json film = call("capture.video", R"({"width":64,"height":64,"seconds":0.1,"fps":10,"realtime":false,"frames":1,"view":{},"wait_limit_s":0.2})");
+    const Json film = call("capture.video", R"({"format":"png","width":64,"height":64,"seconds":0.1,"fps":10,"realtime":false,"frames":1,"view":{},"wait_limit_s":0.2})");
     CHECK(incomplete(film) == std::vector<std::string>{"late.glb"});
 }
 

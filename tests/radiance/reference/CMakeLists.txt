@@ -22,13 +22,13 @@ foreach(group rt_scene lights furnace transport)
   if(group STREQUAL transport)
     set(skip "--test-case-exclude=${timed_case}")
   endif()
-  add_test(NAME reference.${group} COMMAND reference_tests --source-file=*/${group}_test.cpp ${skip})
+  add_test(NAME reference.${group} COMMAND reference_tests --source-file=*${group}_test.cpp ${skip})
   set_tests_properties(reference.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")
 endforeach()
 # The one case that measures time has an entry of its own: tools/cleancheck.sh runs it with the GPU to itself, and the
 # rest, which compares images, beside other tests.
-add_test(NAME reference.submission COMMAND reference_tests --source-file=*/transport_test.cpp "--test-case=${timed_case}")
+add_test(NAME reference.submission COMMAND reference_tests --source-file=*transport_test.cpp "--test-case=${timed_case}")
 set_tests_properties(reference.submission PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")
-add_test(NAME reference.rt_scene.shader_validation COMMAND reference_tests --source-file=*/rt_scene_test.cpp)
+add_test(NAME reference.rt_scene.shader_validation COMMAND reference_tests --source-file=*rt_scene_test.cpp)
 set_tests_properties(reference.rt_scene.shader_validation PROPERTIES LABELS "gpu;shader-validation" RESOURCE_LOCK gpu
   ENVIRONMENT "${gpu_validation}" FAIL_REGULAR_EXPRESSION "${gpu_errors}")

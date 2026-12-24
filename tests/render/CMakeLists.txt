@@ -73,7 +73,7 @@ target_compile_definitions(render_bridge_tests PRIVATE AETHER_EXE="$<TARGET_FILE
 target_link_libraries(render_bridge_tests PRIVATE aether_nexus aether_protocol aether_mcp aether_doctest aether_test_system aether_warnings)
 add_dependencies(render_bridge_tests aether)
 add_test(NAME render.bridge COMMAND render_bridge_tests)
-set_tests_properties(render.bridge PROPERTIES LABELS gpu RESOURCE_LOCK gpu)
+set_tests_properties(render.bridge PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")  # the engine that it starts has it too
 
 # Fails when the look without settings changes. AETHER_UPDATE_REFERENCES=1 stores new pictures: look at them first.
 add_executable(render_default_look_tests ../support/main.cpp default_look_test.cpp gpu.cpp)
@@ -83,4 +83,4 @@ target_compile_definitions(render_default_look_tests PRIVATE AETHER_EXE="$<TARGE
 target_link_libraries(render_default_look_tests PRIVATE aether_nexus aether_protocol aether_capture aether_render aether_platform aether_doctest aether_test_system aether_warnings ZLIB::ZLIB)
 add_dependencies(render_default_look_tests aether)
 add_test(NAME render.default_look COMMAND render_default_look_tests)
-set_tests_properties(render.default_look PROPERTIES LABELS gpu RESOURCE_LOCK gpu)
+set_tests_properties(render.default_look PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")

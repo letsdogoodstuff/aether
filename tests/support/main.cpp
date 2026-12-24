@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <string_view>
 
 namespace {
@@ -26,6 +27,14 @@ struct Empty : doctest::IReporter {
     void test_case_skipped(const doctest::TestCaseData&) override {}
 };
 REGISTER_LISTENER("empty", 1, Empty);
+
+// CTest calls an entry Skipped without a look at what it wrote. With these checks of Metal and Direct3D that is where their errors are, so
+// such an entry has to pass or fail; what it left out stands in its output.
+bool output_counts() {
+    for (const char* name : {"MTL_SHADER_VALIDATION", "AETHER_D3D12_DEBUG"})
+        if (const char* value = std::getenv(name); value != nullptr && std::string_view(value) != "0") return true;
+    return false;
+}
 }  // namespace
 
 namespace test {
@@ -39,5 +48,5 @@ int main(int argc, char** argv) {
     doctest::Context context(argc, argv);
     if (const int code = context.run(); code != 0 || context.shouldExit()) return code;
     if (empty) std::printf("FAILED: no test case fits the filters\n");
-    return empty ? 1 : skipped ? kSkipped : 0;
+    return empty ? 1 : skipped && !output_counts() ? kSkipped : 0;
 }

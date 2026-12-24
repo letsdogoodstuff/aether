@@ -59,6 +59,20 @@ std::array<Texel, 16> decode_bc6h(const Block& block, bool is_signed) {
     return out;
 }
 
+// The alpha of bc3 and each channel of bc4 and bc5, as sections 19.5.8, 19.5.9 and 19.5.11 of the D3D11.3 functional specification have
+// it. The CPU decoder rounds these down to 8 bits, which is as much as a GPU may be off with bc3, and far more than with the others.
+std::array<float, 16> decode_single(const std::uint8_t* block) {
+    const float a = static_cast<float>(block[0]) / 255, b = static_cast<float>(block[1]) / 255;
+    std::array<float, 8> values{a, b, 0, 0, 0, 0, 0, 1};
+    const int between = block[0] > block[1] ? 6 : 4;
+    for (int i = 1; i <= between; ++i) values[static_cast<std::size_t>(i) + 1] = (static_cast<float>(between + 1 - i) * a + static_cast<float>(i) * b) / static_cast<float>(between + 1);
+    std::uint64_t indices = 0;
+    for (std::size_t i = 0; i < 6; ++i) indices |= std::uint64_t{block[2 + i]} << (8 * i);
+    std::array<float, 16> out;
+    for (std::size_t i = 0; i < 16; ++i) out[i] = values[indices >> (3 * i) & 7];
+    return out;
+}
+
 // sRGB formats: the values before the conversion to linear.
 std::array<Texel, 16> decode(F format, const Block& block) {
     if (is_bc6h(format)) return decode_bc6h(block, format == F::bc6h_float);
@@ -77,17 +91,23 @@ std::array<Texel, 16> decode(F format, const Block& block) {
     }
     std::array<Texel, 16> out;
     for (std::size_t i = 0; i < 64; ++i) out[i / 4][i % 4] = static_cast<float>(rgba[i]) / 255;
+    const auto single = [&](std::size_t at, std::size_t channel) {
+        const std::array<float, 16> values = decode_single(block.data() + at);
+        for (std::size_t i = 0; i < 16; ++i) out[i][channel] = values[i];
+    };
+    if (format == F::bc3_unorm || format == F::bc3_srgb) single(0, 3);
+    if (format == F::bc4_unorm || format == F::bc5_unorm) single(0, 0);
+    if (format == F::bc5_unorm) single(8, 1);
     return out;
 }
 
 // What a GPU may differ by: bc6h and bc7 are exact, the others may interpolate with other weights. The bound is that of
-// the D3D11.3 functional specification, 19.5.2: 0.03 * |endpoint 0 - endpoint 1| + 1/255, except that the 1/255 is for bc4
-// and bc5 not the GPU's but that of the CPU decoder, which rounds down to 8 bits. The conversion from sRGB to linear may
-// be off by half a step of the 8-bit sRGB value (3.2.3.7).
+// the D3D11.3 functional specification, 19.5.2: 0.03 * |endpoint 0 - endpoint 1|, and 1/255 for bc1 and bc3 or 1/65535 for bc4 and bc5.
+// The conversion from sRGB to linear may be off by half a step of the 8-bit sRGB value (3.2.3.7).
 Texel tolerance(F format, const Block& block) {
     constexpr float exact = 1e-6f, step = 1 / 255.0f;
-    const auto of = [](float a, float b) { return step + 0.03f * std::abs(a - b); };
-    const auto bytes = [&](std::size_t at) { return of(static_cast<float>(block[at]) / 255, static_cast<float>(block[at + 1]) / 255); };
+    const auto of = [](float a, float b, float least = step) { return least + 0.03f * std::abs(a - b); };
+    const auto bytes = [&](std::size_t at, float least) { return of(static_cast<float>(block[at]) / 255, static_cast<float>(block[at + 1]) / 255, least); };
     const float conversion = is_srgb(format) ? step / 2 : 0;
     const auto colors = [&](std::size_t at, float alpha) {
         const unsigned a = block[at] + 256u * block[at + 1], b = block[at + 2] + 256u * block[at + 3];
@@ -97,9 +117,9 @@ Texel tolerance(F format, const Block& block) {
     };
     switch (format) {
         case F::bc1_unorm: case F::bc1_srgb: return colors(0, exact);
-        case F::bc3_unorm: case F::bc3_srgb: return colors(8, bytes(0));
-        case F::bc4_unorm: return {bytes(0), exact, exact, exact};
-        case F::bc5_unorm: return {bytes(0), bytes(8), exact, exact};
+        case F::bc3_unorm: case F::bc3_srgb: return colors(8, bytes(0, step));
+        case F::bc4_unorm: return {bytes(0, 1 / 65535.0f), exact, exact, exact};
+        case F::bc5_unorm: return {bytes(0, 1 / 65535.0f), bytes(8, 1 / 65535.0f), exact, exact};
         case F::bc7_unorm: case F::bc7_srgb: return {exact + conversion, exact + conversion, exact + conversion, exact};
         default: return {};
     }
@@ -157,7 +177,8 @@ void check(const rhi::TextureDesc& desc) {
     const auto sampler = ok(device().create_sampler({.min_mag = rhi::Filter::nearest, .mip = rhi::Filter::nearest, .address = rhi::AddressMode::clamp}));
     const rhi::Descriptor view = ok(device().texture_descriptor(b));
     int texels = 0, wrong = 0;
-    float largest = 0;
+    float largest = 0, over = 0;  // over: beyond what is allowed
+    std::size_t over_in = 0;
     for (std::uint32_t mip = 0; mip < desc.mips; ++mip) {
         const std::uint32_t width = mip_size(desc.width, mip), height = mip_size(desc.height, mip), depth = slices(mip), across = (width + 3) / 4, down = (height + 3) / 4;
         const Buffer out = readback(std::uint64_t{width} * height * depth * sizeof(Texel));
@@ -180,6 +201,7 @@ void check(const rhi::TextureDesc& desc) {
                         const float difference = std::abs(texel[i] - want[i]);
                         largest = std::max(largest, difference);
                         good = good && difference <= allowed[i];
+                        if (difference - allowed[i] > over) over = difference - allowed[i], over_in = i;
                     }
                     ++texels;
                     wrong += !good;
@@ -187,7 +209,7 @@ void check(const rhi::TextureDesc& desc) {
         }
     }
     MESSAGE(desc.label, ": ", texels, " texels, largest difference ", largest * 255, " / 255");
-    CHECK(wrong == 0);
+    CHECK_MESSAGE(wrong == 0, "by up to ", over * 255, " / 255 too much, in channel ", over_in);
 }
 
 }  // namespace

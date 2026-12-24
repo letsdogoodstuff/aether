@@ -120,7 +120,7 @@ TEST_CASE("pipelines are checked before Metal ends the process") {
     auto blocks = quads();
     blocks.colors = {{rhi::Format::bc1_unorm}};
     CHECK(says(refused(blocks), "not a color format"));
-    CHECK(says(errors(device().create_upscaler({.color = rhi::Format::r32_uint, .input_width = 64, .input_height = 64, .output_width = 128, .output_height = 128})), "cannot scale"));
+    if (device().has(rhi::Capability::temporal_upscaler)) CHECK(says(errors(device().create_upscaler({.color = rhi::Format::r32_uint, .input_width = 64, .input_height = 64, .output_width = 128, .output_height = 128})), "cannot scale"));
     if (device().has(rhi::Capability::intersection_functions)) {
         const Buffer args = upload(std::vector<std::uint32_t>(16, 1u));
         CHECK(says(errors(device().create_compute_pipeline(compile("trace.slang"), {.entry = "closest_alpha", .intersection = {.function = "aether_alpha_intersection", .arguments = args, .arguments_offset = 2}})),
@@ -258,6 +258,7 @@ TEST_CASE("a device ends its work and its logging even while a list is open") {
 
 // The driver itself does not stand two at once (see compile_turn), and only programs it has never seen show it.
 TEST_CASE("two threads compile new programs at the same moment") {
+    if (kD3D12) return skip("Metal's programs: they are text, which this changes");
     const rhi::ShaderProgram program = compile("busy.slang");
     const std::size_t number = program.code.find("1.7");
     REQUIRE(number != std::string::npos);
