@@ -184,6 +184,30 @@ with a program outside the engine:
 - Archives for other types of GPU than `applegpu_g16g` were made and never run: **unvalidated**. A Mac whose type is not among
   the files compiles as before.
 
+### D3D12 keeps no pipelines of its own (decided on 2026-12-24)
+
+A patch that keeps them in an `ID3D12PipelineLibrary`, in a file for the next start, was written and not taken: it would save too
+little. Looked at with the exported vault, 1920x1080 drawn and shown, native, on Windows 10 with an RTX A4500. Nothing was measured
+with the library itself.
+
+| Start | First picture after | Pipelines before it |
+|---|---|---|
+| Exported game, radiance mode, its first start | 9,179 ms (measured) | about 8 s (estimate: what is left after the parts below) |
+| `aether run`, radiance mode, not the first start | 1,938 ms (measured) | 99, one after another: 945 ms (measured) |
+
+The rest of the 1,938 ms: about 550 ms from the start of the process to the first pipeline, 217 ms for the BLASes, about 225
+ms for textures, buffers and the picture. No shader is compiled in either, that is done in the build and the export. What
+takes so long in a first start is most likely the driver, which translates DXIL for its GPU (concluded, not measured pipeline
+by pipeline). In fast mode at 1280x720 the exported game took 3,276 ms the first time and 1,124 and 963 ms later (measured).
+
+- **A first start gains nothing**: nothing has been kept yet, and shipping a library does not help, as D3D12 refuses one that comes
+  from other hardware or an old driver [23].
+- **A later start gains 0.95 s at most**, all that its pipelines took. That it is so little is most likely the work of a cache in
+  NVIDIA's driver. It is about a tenth of the 9.2 s; the limit set for taking the patch was a fifth.
+
+It would be worth another look on a driver without such a cache; no other one was tried. What can help a first start is making
+pipelines on several threads behind the loading picture. That is not measured yet.
+
 ## Measured costs
 
 Measured with `build/release/tests/rhi/rhi_bench`, without validation, on 2026-12-22 at 17:56. Four runs in a row; load average
@@ -378,5 +402,6 @@ PCs and other makers' GPUs were never tried.
 [20]: https://devblogs.microsoft.com/directx/agility-sdk-1-608-0/
 [21]: https://learn.microsoft.com/en-us/windows/win32/direct3darticles/high-dynamic-range
 [22]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_raytracing_geometry_flags
+[23]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device1-createpipelinelibrary
 [M1]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink
 [M2]: https://developer.apple.com/documentation/quartzcore/cametaldisplaylink/preferredframelatency
