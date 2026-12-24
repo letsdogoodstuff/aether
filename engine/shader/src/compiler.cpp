@@ -23,8 +23,15 @@ using Slang::ComPtr;
 namespace {
 
 // Bump when the reflection or the options below change, so that old cache entries are not used.
-constexpr std::string_view kCacheVersion = "3";
+constexpr std::string_view kCacheVersion = "4";
 constexpr const char* kMetalVersion = "-std=metal4.0";
+// SV_StartInstanceLocation is what needs 6.8 (docs/architecture/rhi.md).
+constexpr const char* kDxilProfile = "sm_6_8";
+#if defined(AETHER_DXC_VERSION)
+constexpr std::string_view kDxcVersion = AETHER_DXC_VERSION;
+#else
+constexpr std::string_view kDxcVersion;  // empty: DXIL cannot be made here
+#endif
 
 std::string_view view(const ComPtr<slang::IBlob>& blob) {
     if (!blob) return {};
@@ -190,14 +197,93 @@ std::optional<rhi::ShaderStage> to_stage(SlangStage stage) {
     }
 }
 
-// Fills the bindings and entry points. Reports what the RHI could not bind.
-void reflect(slang::ProgramLayout* layout, const std::string& file, rhi::ShaderProgram& program, std::vector<Diagnostic>& diagnostics) {
+// Where the parts of a value lie, in C++ and for HLSL, which counts its registers apart for views to read (t), to write (u) and samplers (s).
+struct Place {
+    std::size_t host = 0, bytes = 0, t = 0, u = 0, s = 0;
+    // `index` of what is `host_step` bytes apart in C++.
+    Place element(std::size_t index, std::size_t host_step, slang::TypeLayoutReflection* native) const {
+        const auto step = [&](SlangParameterCategory category) { return index * native->getElementStride(category); };
+        return {host + index * host_step, bytes + step(SLANG_PARAMETER_CATEGORY_UNIFORM), t + step(SLANG_PARAMETER_CATEGORY_SHADER_RESOURCE), u + step(SLANG_PARAMETER_CATEGORY_UNORDERED_ACCESS),
+                s + step(SLANG_PARAMETER_CATEGORY_SAMPLER_STATE)};
+    }
+    Place member(std::size_t host_offset, slang::VariableLayoutReflection* native) const {
+        return {host + host_offset, bytes + native->getOffset(SLANG_PARAMETER_CATEGORY_UNIFORM), t + native->getOffset(SLANG_PARAMETER_CATEGORY_SHADER_RESOURCE), u + native->getOffset(SLANG_PARAMETER_CATEGORY_UNORDERED_ACCESS),
+                s + native->getOffset(SLANG_PARAMETER_CATEGORY_SAMPLER_STATE)};
+    }
+};
+
+// Lists the numbers and resources of a value. Both layouts are of the same type, so their fields have the same order. Returns what
+// D3D12 cannot do, or nothing.
+std::string_view place(slang::TypeLayoutReflection* host, slang::TypeLayoutReflection* native, const Place& at, std::vector<rhi::NativePart>& out) {
+    using Kind = slang::TypeReflection::Kind;
+    const auto number = [](std::size_t n) { return static_cast<std::uint32_t>(n); };
+    const auto numbers = [&](std::size_t from, std::size_t to, std::size_t size) {
+        // What lies side by side in both is one part.
+        if (!out.empty() && out.back().kind == rhi::NativeKind::numbers && out.back().offset + out.back().size == from && out.back().place + out.back().size == to) out.back().size += number(size);
+        else out.push_back({.kind = rhi::NativeKind::numbers, .offset = number(from), .place = number(to), .size = number(size)});
+    };
+    const auto is_bool = [&] { return native->getType()->getScalarType() == slang::TypeReflection::Bool; };
+    switch (native->getKind()) {
+        case Kind::Struct:
+            for (unsigned i = 0; i < native->getFieldCount(); ++i) {
+                slang::VariableLayoutReflection *there = native->getFieldByIndex(i), *here = host->getFieldByIndex(i);
+                if (const auto problem = place(here->getTypeLayout(), there->getTypeLayout(), at.member(here->getOffset(), there), out); !problem.empty()) return problem;
+            }
+            return {};
+        case Kind::Array:
+            for (std::size_t i = 0; i < native->getElementCount(); ++i)
+                if (const auto problem = place(host->getElementTypeLayout(), native->getElementTypeLayout(), at.element(i, host->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM), native), out); !problem.empty()) return problem;
+            return {};
+        case Kind::Matrix: {
+            if (is_bool() || scalar_size(native->getType()) == 8) return "a matrix of bool or of 64-bit numbers";
+            const std::size_t rows = native->getRowCount(), row = native->getColumnCount() * scalar_size(native->getType());
+            for (std::size_t r = 0; r < rows; ++r) numbers(at.host + r * (host->getSize() / rows), at.bytes + r * 16, row);  // a row of a constant buffer begins a register
+            return {};
+        }
+        case Kind::Vector:
+        case Kind::Scalar:
+        case Kind::Enum:
+            if (is_bool()) return "a bool, which has one byte in C++ and four in HLSL: use a uint";
+            numbers(at.host, at.bytes, native->getKind() == Kind::Vector ? native->getElementCount() * scalar_size(native->getType()) : native->getSize());
+            return {};
+        case Kind::SamplerState: out.push_back({.kind = rhi::NativeKind::sampler, .offset = number(at.host), .place = number(at.s)}); return {};
+        case Kind::Resource: {
+            const bool writable = native->getResourceAccess() != SLANG_RESOURCE_ACCESS_READ && native->getResourceAccess() != SLANG_RESOURCE_ACCESS_NONE;
+            const std::string_view what = field_type(native->getType());
+            rhi::NativePart part{.kind = what == "buffer" ? rhi::NativeKind::buffer : what == "texture" ? rhi::NativeKind::texture : rhi::NativeKind::acceleration_structure, .writable = writable, .offset = number(at.host), .place = number(writable ? at.u : at.t)};
+            if (slang::TypeLayoutReflection* element = part.kind == rhi::NativeKind::buffer ? native->getElementTypeLayout() : nullptr) part.size = number(element->getStride());
+            out.push_back(part);
+            return {};
+        }
+        case Kind::Pointer: return "a pointer, which HLSL does not have: use a StructuredBuffer or a DescriptorHandle";
+        case Kind::ParameterBlock: case Kind::ConstantBuffer: return "a block in a block";
+        default: return "a type that this backend does not know";
+    }
+}
+
+// Fills the bindings and entry points. Reports what the RHI could not bind. `native` is the layout of what HLSL sees, if it is for D3D12;
+// `layout` is then of the same program for Metal, whose blocks are laid out as in C++.
+void reflect(slang::ProgramLayout* layout, slang::ProgramLayout* native, const std::string& file, rhi::ShaderProgram& program, std::vector<Diagnostic>& diagnostics) {
     using Kind = slang::TypeReflection::Kind;
     const auto reject = [&](std::string message) { diagnostics.push_back({.file = file, .message = std::move(message)}); };
     for (unsigned i = 0; i < layout->getParameterCount(); ++i) {
-        slang::VariableLayoutReflection* p = layout->getParameterByIndex(i);
+        slang::VariableLayoutReflection *p = layout->getParameterByIndex(i), *there = native != nullptr ? native->getParameterByIndex(i) : nullptr;
         slang::TypeLayoutReflection* type = p->getTypeLayout();
         rhi::ShaderBinding b{.name = p->getName() != nullptr ? p->getName() : "", .native_index = p->getBindingIndex()};
+        if (native != nullptr) {
+            // A ParameterBlock has a space of its own, or shares the first with what is outside of blocks if it is the only one.
+            const SlangResourceAccess access = there->getTypeLayout()->getResourceAccess();
+            b.writable = field_type(type->getType()) == "buffer" && access != SLANG_RESOURCE_ACCESS_READ && access != SLANG_RESOURCE_ACCESS_NONE;
+            const auto category = type->getKind() == Kind::ParameterBlock ? SLANG_PARAMETER_CATEGORY_SUB_ELEMENT_REGISTER_SPACE : type->getKind() == Kind::ConstantBuffer ? SLANG_PARAMETER_CATEGORY_CONSTANT_BUFFER
+                                  : b.writable ? SLANG_PARAMETER_CATEGORY_UNORDERED_ACCESS : SLANG_PARAMETER_CATEGORY_SHADER_RESOURCE;
+            if (type->getKind() == Kind::ParameterBlock) {
+                b.native_space = static_cast<std::uint32_t>(there->getOffset(category));
+                b.native_index = static_cast<std::uint32_t>(there->getTypeLayout()->getContainerVarLayout()->getOffset(SLANG_PARAMETER_CATEGORY_CONSTANT_BUFFER));
+            } else {
+                b.native_space = static_cast<std::uint32_t>(there->getBindingSpace(category));
+                b.native_index = static_cast<std::uint32_t>(there->getOffset(category));
+            }
+        }
         const std::string_view kind = field_type(type->getType());
         if (type->getKind() == Kind::ParameterBlock || type->getKind() == Kind::ConstantBuffer) {
             // The default layout counts argument-buffer indices; the emitted structs follow this one, in bytes.
@@ -219,7 +305,14 @@ void reflect(slang::ProgramLayout* layout, const std::string& file, rhi::ShaderP
                 if (t->getKind() == Kind::Vector && t->getElementCount() == 3) size = size / 4 * 3;
                 rhi::ShaderField& last = b.fields.emplace_back(rhi::ShaderField{field->getName(), std::string(field_type(t->getType())), static_cast<std::uint32_t>(field->getOffset()), static_cast<std::uint32_t>(size)});
                 collect(t, 0, last.layout);
+                if (native == nullptr) continue;
+                slang::VariableLayoutReflection* element = there->getTypeLayout()->getElementVarLayout();
+                const Place start = Place{}.member(0, element);
+                slang::VariableLayoutReflection* same = element->getTypeLayout()->getFieldByIndex(f);
+                if (const auto problem = place(t, same->getTypeLayout(), start.member(field->getOffset(), same), last.native); !problem.empty())
+                    reject(std::format("'{}.{}' is or holds {}", b.name, field->getName(), problem));
             }
+            if (native != nullptr) b.native_size = static_cast<std::uint32_t>(there->getTypeLayout()->getElementTypeLayout()->getSize());
         } else if (kind == "buffer" && type->getKind() != Kind::Array) {
             b.kind = rhi::BindingKind::buffer;
             if (slang::TypeLayoutReflection* element = type->getElementTypeLayout()) b.size = static_cast<std::uint32_t>(element->getSize());
@@ -301,6 +394,8 @@ struct Compiler::State {
             // The first compile pays for Slang's core module, so a start with a warm cache does not.
             if (!global && SLANG_FAILED(slang::createGlobalSession(global.writeRef()))) {
                 out.diagnostics.push_back({.message = "Slang did not start"});
+            } else if (request.format == rhi::ShaderFormat::dxil && kDxcVersion.empty()) {
+                out.diagnostics.push_back({.file = path, .message = "shaders for D3D12 can only be compiled on Windows"});
             } else {
                 rhi::ShaderProgram program{.name = request.source.stem().string(), .format = request.format, .code = {}};
                 translate(request, path, *source, files, program, out.diagnostics);
@@ -328,8 +423,12 @@ struct Compiler::State {
         downstream.stringValue1 = kMetalVersion;
         options.push_back({slang::CompilerOptionName::DownstreamArgs, downstream});
 
-        slang::TargetDesc target;
-        target.format = request.format == rhi::ShaderFormat::metallib ? SLANG_METAL_LIB : SLANG_METAL;
+        // For D3D12 the same program for Metal as well: its blocks have the layout of C++, and nothing is generated for it.
+        const bool dxil = request.format == rhi::ShaderFormat::dxil;
+        std::array<slang::TargetDesc, 2> targets;
+        targets[0].format = dxil ? SLANG_DXIL : request.format == rhi::ShaderFormat::metallib ? SLANG_METAL_LIB : SLANG_METAL;
+        if (dxil) targets[0].profile = global->findProfile(kDxilProfile);
+        targets[1].format = SLANG_METAL;
         std::vector<std::string> directories;
         for (const fs::path& dir : request.include_dirs) directories.push_back(dir.string());
         directories.push_back(desc.module_dir.string());
@@ -337,10 +436,11 @@ struct Compiler::State {
         for (const std::string& dir : directories) search_paths.push_back(dir.c_str());
         std::vector<slang::PreprocessorMacroDesc> macros;
         for (const auto& [name, value] : request.defines) macros.push_back({name.c_str(), value.c_str()});
+        if (dxil) macros.push_back({"AETHER_NO_POINTERS", "1"});
 
         slang::SessionDesc session_desc;
-        session_desc.targets = &target;
-        session_desc.targetCount = 1;
+        session_desc.targets = targets.data();
+        session_desc.targetCount = dxil ? 2 : 1;
         session_desc.searchPaths = search_paths.data();
         session_desc.searchPathCount = static_cast<SlangInt>(search_paths.size());
         session_desc.preprocessorMacros = macros.data();
@@ -360,14 +460,14 @@ struct Compiler::State {
         if (module == nullptr) return failed(text, "load the module");
         parse_diagnostics(view(text), diagnostics);
 
-        std::vector<ComPtr<slang::IEntryPoint>> entries;
-        if (request.entry_points.empty()) {
-            for (SlangInt32 i = 0; i < module->getDefinedEntryPointCount(); ++i) module->getDefinedEntryPoint(i, entries.emplace_back().writeRef());
-        } else {
-            for (const std::string& name : request.entry_points) {
-                if (SLANG_SUCCEEDED(module->findEntryPointByName(name.c_str(), entries.emplace_back().writeRef()))) continue;
-                diagnostics.push_back({.file = path, .message = std::format("no entry point '{}'; it needs a [shader(...)] attribute", name)});
-            }
+        // Not by findEntryPointByName: that misses one with the name of a function of Slang's own, such as divide or step (2026.24.2).
+        std::vector<ComPtr<slang::IEntryPoint>> defined(static_cast<std::size_t>(module->getDefinedEntryPointCount())), entries;
+        for (std::size_t i = 0; i < defined.size(); ++i) module->getDefinedEntryPoint(static_cast<SlangInt32>(i), defined[i].writeRef());
+        if (request.entry_points.empty()) entries = defined;
+        for (const std::string& name : request.entry_points) {
+            const auto found = std::ranges::find_if(defined, [&](const auto& e) { return name == e->getFunctionReflection()->getName(); });
+            if (found != defined.end()) entries.push_back(*found);
+            else diagnostics.push_back({.file = path, .message = std::format("no entry point '{}'; it needs a [shader(...)] attribute", name)});
         }
         if (entries.empty()) diagnostics.push_back({.file = path, .message = "no function has a [shader(...)] attribute"});
         if (has_errors(diagnostics)) return;
@@ -379,12 +479,25 @@ struct Compiler::State {
             return failed(text, "combine the entry points");
         if (SLANG_FAILED(composite->link(linked.writeRef(), text.writeRef()))) return failed(text, "link");
         ComPtr<slang::IBlob> code;
+        if (dxil) {
+            reflect(linked->getLayout(1), linked->getLayout(0), path, program, diagnostics);
+            if (has_errors(diagnostics)) return;
+            for (std::size_t i = 0; i < program.entry_points.size(); ++i) {
+                if (SLANG_FAILED(linked->getEntryPointCode(static_cast<SlangInt>(i), 0, code.writeRef(), text.writeRef()))) return failed(text, "generate code");
+                parse_diagnostics(view(text), diagnostics);
+                rhi::ShaderEntryPoint& e = program.entry_points[i];
+                e.code_offset = static_cast<std::uint32_t>(program.code.size());
+                e.code_size = static_cast<std::uint32_t>(code->getBufferSize());
+                program.code.append(static_cast<const char*>(code->getBufferPointer()), code->getBufferSize());
+            }
+            return;
+        }
         if (SLANG_FAILED(linked->getTargetCode(0, code.writeRef(), text.writeRef()))) return failed(text, "generate code");
         parse_diagnostics(view(text), diagnostics);
         program.code.assign(static_cast<const char*>(code->getBufferPointer()), code->getBufferSize());
         if (request.format == rhi::ShaderFormat::msl)
             while (program.code.ends_with('\0')) program.code.pop_back();
-        reflect(linked->getLayout(), path, program, diagnostics);
+        reflect(linked->getLayout(), nullptr, path, program, diagnostics);
     }
 
     // ---- cache: <key>.files lists what the last compile read. The hashes of those files, now, name the result.
@@ -398,6 +511,7 @@ struct Compiler::State {
         for (const auto& d : request.include_dirs) dirs.push(d.string());
         key.push(entries).push(defines).push(dirs);
         if (request.format == rhi::ShaderFormat::metallib) key.push(metal_version());
+        if (request.format == rhi::ShaderFormat::dxil) key.push(kDxilProfile).push(kDxcVersion);
         return sha256_hex(write_json(key));
     }
     fs::path result_path(const std::string& key, const std::vector<Dependency>& files) const {

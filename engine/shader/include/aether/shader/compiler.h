@@ -29,12 +29,21 @@ Json to_json(const Diagnostic& diagnostic);
 // Errors only; `path` is "file:line:column".
 Errors to_errors(const std::vector<Diagnostic>& diagnostics);
 
+// What this machine's graphics backend takes, compiled quickly.
+#if defined(_WIN32)
+inline constexpr rhi::ShaderFormat kLocalFormat = rhi::ShaderFormat::dxil;
+#else
+inline constexpr rhi::ShaderFormat kLocalFormat = rhi::ShaderFormat::msl;
+#endif
+
 struct CompileRequest {
     std::filesystem::path source;
     std::vector<std::string> entry_points{};  // empty: every [shader(...)] function in the file
     std::vector<std::pair<std::string, std::string>> defines{};
     std::vector<std::filesystem::path> include_dirs{};  // the source's directory comes first by itself
-    rhi::ShaderFormat format = rhi::ShaderFormat::msl;  // metallib runs Xcode's compiler, so for builds only
+    // metallib runs Xcode's compiler, so it is for builds only. dxil needs Microsoft's, which there is only on Windows; shaders then
+    // see AETHER_NO_POINTERS.
+    rhi::ShaderFormat format = kLocalFormat;
 };
 
 // A file the result depends on. An empty hash means the compiler looked there and found nothing.

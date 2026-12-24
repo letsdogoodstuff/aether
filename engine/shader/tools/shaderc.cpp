@@ -10,7 +10,8 @@
 
 int main(int argc, char** argv) {
     using namespace aether;
-    shader::CompileRequest request{.source = {}, .format = rhi::ShaderFormat::metallib};
+    // On a Mac what the Player ships, elsewhere what there is.
+    shader::CompileRequest request{.source = {}, .format = shader::kLocalFormat == rhi::ShaderFormat::msl ? rhi::ShaderFormat::metallib : shader::kLocalFormat};
     std::string output, depfile;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
