@@ -1,5 +1,3 @@
-#include <algorithm>
-#include <bit>
 #include <format>
 
 #include "internal.h"
@@ -99,39 +97,6 @@ Result<std::shared_ptr<Buffer>> DeviceState::make_buffer(const BufferDesc& d) {
     return buffer;
 }
 
-Result<BumpAllocator::Slice> BumpAllocator::allocate(DeviceState& device, std::uint64_t size, std::uint64_t alignment) {
-    for (Block& block : blocks_) {
-        const std::uint64_t offset = (block.used + alignment - 1) / alignment * alignment;
-        if (offset + size > block.buffer->desc.size) continue;
-        block.used = offset + size;
-        return Slice{block.buffer, offset};
-    }
-    auto buffer = device.make_buffer({.size = std::max(size, block_size_), .memory = memory_, .category = MemoryCategory::staging,
-                                      .label = memory_ == MemoryType::gpu ? "scratch" : "upload"});
-    if (!buffer) return std::unexpected(std::move(buffer.error()));
-    blocks_.push_back({*buffer, size});
-    return Slice{std::move(*buffer), 0};
-}
-
-std::uint64_t BumpAllocator::recycle(std::uint64_t budget, std::uint64_t serial) {
-    budget = std::min(budget, keep_size_);
-    // Those of the usual size first: allocate() takes the first that has room, so what is small stays out of the large ones.
-    std::ranges::stable_partition(blocks_, [this](const Block& block) { return block.buffer->desc.size <= block_size_; });
-    std::uint64_t kept = 0;
-    std::vector<Block> keep;
-    for (Block& block : blocks_) {
-        const std::uint64_t size = block.buffer->desc.size;
-        // A large block that only took what a usual one holds was not needed: it must not stay for the sake of small uploads.
-        if (block.used > 0 && (size <= block_size_ || block.used > block_size_)) block.last_used = serial;
-        const bool first_of_usual_size = keep.empty() && size <= block_size_;
-        if (kept + size > budget || (!first_of_usual_size && serial - block.last_used > kBlockAge)) continue;
-        kept += size;
-        keep.push_back({std::move(block.buffer), 0, block.last_used});
-    }
-    blocks_ = std::move(keep);
-    return kept;
-}
-
 std::shared_ptr<Texture> wrap(id<MTLTexture> metal, const TextureDesc& desc) {
     auto texture = std::make_shared<Texture>();
     metal.label = ns(desc.label);
@@ -141,86 +106,9 @@ std::shared_ptr<Texture> wrap(id<MTLTexture> metal, const TextureDesc& desc) {
     return texture;
 }
 
-namespace {
-
-template <class H, class T>
-void drop(DeviceState& device, HandleTable<H, T>& table, H handle) {
-    if (auto object = table.remove(handle)) {
-        std::uint64_t bytes = 0;
-        if constexpr (requires { object->allocation; }) bytes = object->allocation ? object->allocation->bytes : 0;
-        device.retire(std::move(object), bytes);
-    }
-    device.collect();
-}
-
-Result<void> check(const TextureDesc& d, const DeviceState& device) {
-    const auto bad = [&](std::string_view path, std::string message) {
-        return fail(Error{.code = ErrorCode::invalid_value, .message = std::format("texture '{}': {}", d.label, message), .path = std::string(path)});
-    };
-    if (to_metal(d.format) == MTLPixelFormatInvalid) return bad("format", "no format");
-    const std::uint32_t max = d.kind == TextureKind::d3 ? 2048 : device.limits.max_texture_size_2d;
-    if (d.width == 0 || d.height == 0 || d.depth_or_layers == 0 || d.width > max || d.height > max || d.depth_or_layers > 2048)
-        return bad("width", std::format("size {}x{}x{} is outside 1 to {}", d.width, d.height, d.depth_or_layers, max));
-    if (d.kind == TextureKind::d2 && d.depth_or_layers != 1) return bad("depth_or_layers", "a 2D texture has one layer");
-    if (d.kind == TextureKind::cube && (d.depth_or_layers != 6 || d.width != d.height)) return bad("depth_or_layers", "a cube has six square layers");
-    const std::uint32_t largest = std::max({d.width, d.height, d.kind == TextureKind::d3 ? d.depth_or_layers : 1u});
-    if (d.mips == 0 || d.mips > static_cast<std::uint32_t>(std::bit_width(largest))) return bad("mips", std::format("{} mips do not fit", d.mips));
-    if (static_cast<unsigned>(d.usage) == 0) return bad("usage", "no usage");
-    if (is_depth(d.format) && d.kind == TextureKind::d3) return bad("kind", "a volume cannot hold depth");
-    if (is_block(d.format)) {
-        if (auto ok = device.need(Capability::bc_textures, std::format("texture '{}' in {}", d.label, to_string(d.format))); !ok) return ok;
-        if (d.usage != TextureUsage::sampled) return bad("usage", std::format("{} can only be sampled", to_string(d.format)));
-        if (d.width % 4 != 0 || d.height % 4 != 0) return bad("width", std::format("size {}x{} is not a multiple of the 4x4 blocks of {}", d.width, d.height, to_string(d.format)));
-    }
-    if (has(d.usage, TextureUsage::storage_atomic) && d.format != Format::r32_uint) return bad("usage", "atomics need r32_uint");
-    if (has(d.usage, TextureUsage::storage) && (is_depth(d.format) || d.format == Format::rgba8_srgb || d.format == Format::bgra8_srgb))
-        return bad("usage", std::format("{} cannot be a storage texture", to_string(d.format)));
-    return {};
-}
-
-template <class T>
-Result<void> change_residency(DeviceState& device, std::shared_ptr<T> object, bool resident) {
-    Allocation* const allocation = object->allocation.get();
-    if (allocation == nullptr)
-        return device.failure("set resident", Error{.code = ErrorCode::invalid_value, .message = "a placed texture follows its heap"});
-    if (resident) {
-        allocation->restore();
-    } else if (const std::uint64_t ticket = allocation->request_eviction(); ticket != 0) {
-        device.retire(std::move(object), 0, [allocation, ticket] { allocation->evict(ticket); });
-        device.collect();
-    }
-    return {};
-}
-
-}  // namespace
-
-void destroy(DeviceState& d, BufferHandle h) { drop(d, d.buffers, h); }
-void destroy(DeviceState& d, TextureHandle h) { drop(d, d.textures, h); }
-void destroy(DeviceState& d, HeapHandle h) { drop(d, d.heaps, h); }
-void destroy(DeviceState& d, AccelHandle h) { drop(d, d.accels, h); }
-void destroy(DeviceState& d, SamplerHandle h) { drop(d, d.samplers, h); }
-void destroy(DeviceState& d, PipelineHandle h) { drop(d, d.pipelines, h); }
-void destroy(DeviceState& d, UpscalerHandle h) { drop(d, d.upscalers, h); }
-
 }  // namespace detail
 
 using namespace detail;
-
-Result<Owned<BufferHandle>> Device::create_buffer(const BufferDesc& desc) {
-    @autoreleasepool {
-        auto buffer = state_->make_buffer(desc);
-        if (!buffer) return state_->failure("create buffer", std::move(buffer.error()));
-        return Owned<BufferHandle>(state_, state_->buffers.insert(std::move(*buffer)));
-    }
-}
-
-Result<std::span<std::byte>> Device::map(BufferHandle handle) {
-    const auto buffer = state_->buffers.get(handle);
-    if (!buffer) return state_->failure("map", stale(handle, "buffer"));
-    if (buffer->desc.memory == MemoryType::gpu)
-        return state_->failure("map", Error{.code = ErrorCode::invalid_value, .message = std::format("buffer '{}' is in GPU memory", buffer->desc.label)});
-    return std::span(static_cast<std::byte*>(buffer->metal.contents), buffer->desc.size);
-}
 
 Result<Owned<HeapHandle>> Device::create_heap(const HeapDesc& desc) {
     @autoreleasepool {
@@ -247,7 +135,7 @@ Result<Owned<HeapHandle>> Device::create_heap(const HeapDesc& desc) {
 
 Result<Footprint> Device::footprint(const TextureDesc& desc) {
     @autoreleasepool {
-        if (auto ok = check(desc, *state_); !ok) return state_->failure("footprint", std::move(ok.error()));
+        if (auto ok = check(*state_, desc); !ok) return state_->failure("footprint", std::move(ok.error()));
         const MTLSizeAndAlign size = [state_->metal heapTextureSizeAndAlignWithDescriptor:to_metal(desc)];
         return Footprint{size.size, size.align};
     }
@@ -255,7 +143,7 @@ Result<Footprint> Device::footprint(const TextureDesc& desc) {
 
 Result<Owned<TextureHandle>> Device::create_texture(const TextureDesc& desc) {
     @autoreleasepool {
-        if (auto ok = check(desc, *state_); !ok) return state_->failure("create texture", std::move(ok.error()));
+        if (auto ok = check(*state_, desc); !ok) return state_->failure("create texture", std::move(ok.error()));
         const id<MTLTexture> metal = [state_->metal newTextureWithDescriptor:to_metal(desc)];
         if (metal == nil)
             return state_->failure("create texture", Error{.code = ErrorCode::limit_exceeded, .message = std::format("out of memory for texture '{}'", desc.label)});
@@ -362,18 +250,6 @@ Result<Descriptor> Device::sampler_descriptor(SamplerHandle handle) {
     return Descriptor{sampler->metal.gpuResourceID._impl};
 }
 
-Result<void> Device::set_resident(BufferHandle handle, bool resident) {
-    auto buffer = state_->buffers.get(handle);
-    if (!buffer) return state_->failure("set resident", stale(handle, "buffer"));
-    return change_residency(*state_, std::move(buffer), resident);
-}
-
-Result<void> Device::set_resident(TextureHandle handle, bool resident) {
-    auto texture = state_->textures.get(handle);
-    if (!texture) return state_->failure("set resident", stale(handle, "texture"));
-    return change_residency(*state_, std::move(texture), resident);
-}
-
 Result<Owned<UpscalerHandle>> Device::create_upscaler(const UpscalerDesc& desc) {
     @autoreleasepool {
         if (auto ok = state_->alive("create upscaler"); !ok) return std::unexpected(std::move(ok.error()));  // MetalFX may use the GPU for it
@@ -402,7 +278,7 @@ Result<Owned<UpscalerHandle>> Device::create_upscaler(const UpscalerDesc& desc) 
         const auto turn = compile_turn();
         const auto note = [&] {
             const std::lock_guard lock(state_->feedback->mutex);
-            state_->feedback->scaler_made = CACurrentMediaTime();
+            state_->feedback->scaler_made = now();
         };
         note();
         upscaler->metal = sized ? [d newTemporalScalerWithDevice:state_->metal compiler:state_->compiler] : nil;
