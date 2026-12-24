@@ -303,6 +303,20 @@ TEST_CASE("music that is kept goes on into the next level, and the other sounds 
     REQUIRE_OK(call("game.load_level", R"({"path":"main"})"));
     CHECK(voices().size() == 1);
 
+    // A level that wants other music stops what the level before kept, without knowing its voice.
+    const Json stopped = call("audio.stop", R"({"kept":true})");
+    REQUIRE_OK(stopped);
+    CHECK(num(stopped, "result.stopped") == 1);
+    REQUIRE_OK(call("audio.play", R"({"clip":"sounds/step.wav","loop":true,"keep":true})"));
+    REQUIRE_OK(call("sim.step", R"({"ticks":5})"));
+    REQUIRE_OK(call("game.save", R"({"slot":"other"})"));
+    REQUIRE_OK(call("sim.reset"));
+    REQUIRE_OK(call("sim.step", R"({"ticks":1})"));
+    REQUIRE_OK(call("game.load", R"({"slot":"other"})"));
+    REQUIRE(voices().size() == 1);
+    CHECK(voices()[0].second == "sounds/step.wav");
+    CHECK_FALSE(ok(call("audio.stop", R"({"kept":true,"voice":1})")));
+
     // A run that starts again is silent, and a sound with a place cannot be kept.
     REQUIRE_OK(call("game.restart"));
     CHECK(voices().empty());

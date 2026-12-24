@@ -37,6 +37,7 @@ aether call scene.save
   `game.restart` begins the game anew, in the first scene; "try this level again" is `game.load_level` with the same
   path and value. Sounds stop at a change of level; music goes on if each level starts it with
   `aether.call("audio.play", { clip, loop: true, keep: true })`.
+  Other music: `audio.stop` with `kept: true`, then `audio.play` with `keep: true`.
 - A "Quit" button calls `aether.call("game.quit")`: the exported game ends. Under `aether run` only the run stops.
 - `capture` writes `.aether/captures/<name>.final.png`: open it and look. It shows the run while there is one
   (`"world":"authored"`: the scene). `"settings":{"mode":"radiance"}` adds bounced light and reflections.

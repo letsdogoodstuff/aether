@@ -760,8 +760,8 @@ interface Commands {
   "game.carried": { args: { }; result: { carried: any; level: string; } };
   /** Play a clip once (or looped) in the running world, from the next tick: at a position, following an entity, or without a place, then the same in both ears. Of the sounds played so (not those of an AudioSource) at most audio.json's max_sounds (64) are kept: the quietest goes first. */
   "audio.play": { args: { clip: string; variants?: string[]; position?: Vec3; entity?: string; keep?: boolean; volume?: number; pitch?: number; loop?: boolean; while_paused?: boolean; min_distance?: number; max_distance?: number; }; result: { voice: number; seconds: number; clip: string; } };
-  /** Stop one voice, those of an entity, or with neither all. An AudioSource stays silent until its restart or clip changes. */
-  "audio.stop": { args: { voice?: number; entity?: string; }; result: { stopped: number; } };
+  /** Stop one voice, those of an entity, the kept ones, or with none of the three all. An AudioSource stays silent until its restart or clip changes. */
+  "audio.stop": { args: { voice?: number; entity?: string; kept?: boolean; }; result: { stopped: number; } };
   /** How loud everything is in this run: what a volume slider sets. A run that starts again has audio.json's master_volume. */
   "audio.volume": { args: { volume: number; }; result: { master_volume: number; } };
 }

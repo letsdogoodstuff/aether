@@ -164,6 +164,13 @@ public:
         return nullptr;
     }
 
+    std::size_t stop_kept() {
+        std::size_t stopped = 0;
+        for (const std::uint64_t voice : kept_) stopped += sounds().stop(voice, EntityId{});
+        kept_.clear();
+        return stopped;
+    }
+
     // The run goes into another scene: the kept sounds go on from where they are, at the volume they had.
     bool carry_over() {
         if (!sounds_) return false;
@@ -544,6 +551,11 @@ Result<Reply> stop_sound(Call& call) {
         entity = *id;
     }
     Reply reply;
+    if (const Json* k = call.args.find("kept"); k && *k->as_bool()) {
+        if (voice || entity) return fail(ErrorCode::invalid_value, "kept stands alone: neither voice nor entity", "kept");
+        reply.result.set("stopped", engine.audio->stop_kept());
+        return reply;
+    }
     reply.result.set("stopped", engine.audio->sounds().stop(voice, entity));
     return reply;
 }
@@ -761,9 +773,9 @@ void register_audio_commands(Registry& registry) {
                   .result = object({{"voice", integer("For audio.stop")}, {"seconds", number("Length at this pitch")}, {"clip", string("The one that plays")}}),
                   .permission = "sim.control", .handler = &play_sound});
     registry.add({.name = "audio.stop", .game = true,
-                  .doc = "Stop one voice, those of an entity, or with neither all. An AudioSource stays silent until its restart or clip changes.",
+                  .doc = "Stop one voice, those of an entity, the kept ones, or with none of the three all. An AudioSource stays silent until its restart or clip changes.",
                   .kind = CommandKind::mutation,
-                  .args = object({{"voice", integer("From audio.play or audio.state", 1)}, {"entity", string("ID or /path")}}),
+                  .args = object({{"voice", integer("From audio.play or audio.state", 1)}, {"entity", string("ID or /path")}, {"kept", boolean("Every sound that audio.play was told to keep: the music of the level before")}}),
                   .result = object({{"stopped", integer("Voices")}}),
                   .permission = "sim.control", .handler = &stop_sound});
     registry.add({.name = "audio.volume", .game = true,
