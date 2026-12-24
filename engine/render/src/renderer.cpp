@@ -1413,7 +1413,7 @@ struct Renderer::Impl {
                                                     .depth = t.depth.read, .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read,
                                                     .occlusion = t.occlusion[occlusion_latest].read, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.indirect.write,
                                                     .openness = t.openness.read, .turn = openness_turn,
-                                                    .flags = (way.sees_sky ? 1u : 0u) | (occluded ? 2u : 0u) | (way.exact_occlusion ? 4u : 0u)}, gx, gy);
+                                                    .flags = (way.sees_sky ? 1u : 0u) | (occluded ? 2u : 0u) | (way.exact_occlusion ? 4u : 0u), .clear = panorama_target.read}, gx, gy);
             t.indirect.to(list, Use::compute_read);
         }
         gpu::Air air = way.air;

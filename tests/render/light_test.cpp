@@ -185,6 +185,29 @@ TEST_CASE("white furnace: a white surface under light from everywhere returns al
         }
 }
 
+TEST_CASE("gold on level ground is gold from below in fast mode too") {
+    // Without rays nothing looks for the ground: it must not mirror the blue haze that the sky has below the horizon.
+    const auto from_below = [](render::Mode mode) {
+        Stage s;
+        s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-45,20,0]}})"}});
+        s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[100,1,100]})"}, {"Material", R"({"base_color":[0.4,0.4,0.4],"roughness":1})"}});
+        s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Transform", R"({"position":[0,0.5,0]})"}, {"Material", R"({"base_color":[0.7,0.37,0.055],"metallic":1,"roughness":0.25})"}});
+        const auto r = draw(s.extract(), look({0, 0.6f, 3}, {0, 0.5f, 0}, 30), {Buffer::hdr}, [&](auto& q) { q.width = 240; q.height = 240; q.frames = 64; q.ev100 = 14.0f; q.settings.mode = mode; });
+        Vec3 sum{};
+        for (std::uint32_t y = 145; y < 165; ++y)  // the lower half: what it mirrors is a metre or two before it
+            for (std::uint32_t x = 100; x < 140; ++x) {
+                const Vec3 c = pixel(r.images[0], x, y);
+                sum = {sum.x + c.x / 800, sum.y + c.y / 800, sum.z + c.z / 800};
+            }
+        MESSAGE("from below in ", std::string(to_string(mode)), " mode: ", sum.x, " ", sum.y, " ", sum.z, ", red over blue ", sum.x / sum.z);
+        return sum;
+    };
+    const Vec3 fast = from_below(render::Mode::fast), traced = from_below(render::Mode::radiance);
+    CHECK(fast.x / fast.z > 0.75f * traced.x / traced.z);
+    CHECK(fast.y / traced.y > 0.5f);
+    CHECK(fast.y / traced.y < 2);
+}
+
 TEST_CASE("under a uniform sky a white ball disappears") {
     for (const double metallic : {0.0, 1.0})
         for (const double roughness : {0.0, 0.3, 0.7, 1.0}) {

@@ -25,8 +25,19 @@ struct Params
     Texture2D<float4> openness;  // of openness.slang
     uint turn;                   // that it used
     uint flags;                  // 1: openness is there, 2: occlusion is, 4: and keeps its negative values, to be averaged
+    Texture2D<float4> clear;     // the sky without clouds and the haze near the ground, which below the horizon shows sunlit ground
 }
 ParameterBlock<Params> params;
+
+// What a surface reflects, where nothing looks for the ground it stands on. The visible sky has haze below the horizon, which is right
+// between far things but turns gold on a floor green; so rays that go down find level ground. The step is as wide as the surface is rough.
+float3 reflected(float3 r, float roughness)
+{
+    float3 seen = reflected_sky(params.sky, params.panorama, params.map, params.clamped, params.state, r, roughness);
+    float down = smoothstep(-0.4 * roughness, 0.1 + 0.4 * roughness, -r.y);
+    if (params.sky.kind != kSkyAtmosphere || params.sky.low.x <= 0 || down <= 0) return seen;
+    return lerp(seen, clear_sky(params.sky, params.clear, params.clamped, params.state[0].rgb, float3(0, -1, 0)), down);
+}
 
 [shader("compute")][numthreads(8, 8, 1)]
 void ambient(uint3 id : SV_DispatchThreadID)
@@ -57,6 +68,6 @@ void ambient(uint3 id : SV_DispatchThreadID)
         open *= far;
         open_reflection *= far;
     }
-    float3 light = s.diffuse * sky_irradiance(params.state, n) * open + s.reflectance * reflected_sky(params.sky, params.panorama, params.map, params.clamped, params.state, reflect(-v, n), s.roughness) * open_reflection;
+    float3 light = s.diffuse * sky_irradiance(params.state, n) * open + s.reflectance * reflected(reflect(-v, n), s.roughness) * open_reflection;
     params.target.Store(pixel, float4(min(light * params.frame.exposure, 65000), open));
 }

@@ -231,11 +231,11 @@ struct Ambient {
     gpu::Sky sky{};
     Descriptor state{}, panorama{}, map{}, depth{}, normal{}, albedo{}, surface{}, occlusion{}, brdf_table{}, clamped{}, target{}, openness{};
     std::uint32_t turn = 0, flags = 0;  // flags: 1 openness is there, 2 occlusion is, 4 and keeps its negative values
-    std::uint64_t end_padding = 0;
+    Descriptor clear{};
     using Self = Ambient;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(state), F(panorama), F(map), F(depth), F(normal), F(albedo), F(surface),
-                                                  F(occlusion), F(brdf_table), F(clamped), F(target), F(openness), F(turn), F(flags)});
+                                                  F(occlusion), F(brdf_table), F(clamped), F(target), F(openness), F(turn), F(flags), F(clear)});
     }
 };
 
