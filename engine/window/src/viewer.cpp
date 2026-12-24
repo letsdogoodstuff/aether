@@ -535,6 +535,7 @@ struct Viewer::Impl {
                 r->drawn.push_back(mark);
                 r->result.last_ev100 = drawn->ev100;
                 r->result.last_revision = now.scene->revision;
+                if (!drawn->upscaler_problem.empty()) r->result.upscaler_problem = drawn->upscaler_problem;
                 if (begun - *r->start >= r->desc.seconds) r->ending = true;
             }
             r->gpu_ms.insert(r->gpu_ms.end(), drawn->gpu_ms.begin(), drawn->gpu_ms.end());

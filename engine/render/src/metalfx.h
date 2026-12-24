@@ -1,6 +1,7 @@
 #pragma once
 
 #include <future>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,11 @@ public:
     MetalFx(const MetalFx&) = delete;
     MetalFx& operator=(const MetalFx&) = delete;
 
-    void allow(bool yes) { usable_ = yes && device_.has(rhi::Capability::temporal_upscaler); }
+    void allow(bool yes) {
+        const auto missing = yes ? device_.why_not(rhi::Capability::temporal_upscaler) : std::nullopt;
+        usable_ = yes && !missing;
+        problem_ = missing.value_or("");
+    }
 
     // if_made: only one that there is. soon: also has it made on another thread; one at a time, and when that is done, the one
     // for the sizes asked for by then. now: waits for it, so that the same pictures come out every time.
@@ -28,7 +33,7 @@ public:
 
     // Not to be used any more, after a failure that would come again.
     void give_up(std::string why);
-    // Why there is none, though the system has MetalFX. Empty otherwise. The device has logged it.
+    // Why there is none, though it is allowed. Empty otherwise.
     const std::string& problem() const { return problem_; }
 
 private:

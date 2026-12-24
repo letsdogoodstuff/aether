@@ -236,6 +236,7 @@ public:
 
     const std::string& name() const;
     bool has(Capability capability) const;
+    std::optional<std::string> why_not(Capability capability) const;  // for people to read; none if the device has it
     std::vector<Capability> capabilities() const;
     const Limits& limits() const;
     MemoryReport memory();

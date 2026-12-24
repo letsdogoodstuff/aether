@@ -2,7 +2,9 @@
 #include <chrono>
 
 #include "harness.h"
+#include "support.h"
 #include "testing.h"
+#include "validation_layer.h"
 
 using namespace test;
 
@@ -50,4 +52,29 @@ TEST_CASE("a capture whose GPU fails is answered with the error, and the next on
     REQUIRE(ok(capture()));
     CHECK(num(call("status"), "result.gpu_failures.captures.devices_lost") == 2);
     CHECK(at(call("status"), "result.scene") == before);
+}
+
+TEST_CASE("a video that does without MetalFX after the GPU failed says why") {
+    struct Allowed {
+        ~Allowed() { rhi::testing::allow_scalers(); }
+    } allowed;
+    TempDir dir;
+    Engine engine{EngineOptions{.project = dir.path}};
+    Caller call{engine};
+    REQUIRE(ok(call("scene.new", R"({"content":"default","discard":true})")));
+    REQUIRE(ok(call("capture", R"({"width":64,"height":64,"frames":2})")));
+    complete_validation_layer();  // now that there is a device
+    const auto video = [&] { return call("capture.video", R"({"width":480,"height":270,"seconds":0.3,"orbit":{"degrees":5},"exposure":14,"settings":{"resolution_scale":0.5}})"); };
+    const Json with = video();
+    REQUIRE_MESSAGE(ok(with), write_json(with));
+    if (write_json(with).contains("does not offer it")) return skip("MetalFX");
+    CHECK_MESSAGE(str(with, "result.upscaler") == "metalfx", write_json(with));
+    CHECK_FALSE(write_json(with).contains("metalfx_unavailable"));
+
+    REQUIRE(rhi::testing::lose(kDevice, "made up by a test") >= 1);  // the one that stood still in the case above is never freed
+    CHECK(str(video(), "error.code") == "device_lost");
+    const Json without = video();
+    REQUIRE_MESSAGE(ok(without), write_json(without));
+    CHECK(str(without, "result.upscaler") == "own");
+    CHECK_MESSAGE(write_json(at(without, "warnings")).contains("the GPU failed within 10 s of making a MetalFX scaler"), write_json(without));
 }

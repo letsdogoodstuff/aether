@@ -49,7 +49,7 @@ would be another source list behind the same headers.
   timestamps. Compute work that is all of a list takes longer than the same work with more behind it, by both measures: 2.5 to
   2.9 ms instead of 2.4 to 2.5 ms; why is not known, and fills do not show it.
 - **Capabilities** are listed by `Device::capabilities()`; using a missing one is a `capability_missing` error.
-  `DeviceDesc::disable` hides them for tests.
+  `Device::why_not()` says why one is missing. `DeviceDesc::disable` hides them for tests.
 
 ## Synchronization
 
@@ -195,7 +195,8 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
   known**. A classic command buffer that waits for an event nobody signals ends with the same error after 5.0 s (measured without
   the engine, 3 of 3), so such a wait could look like this; that it is one is not shown. The renderer keeps its last two
   scalers, each 70 to 81 MB at 1080p, so that going back to a size makes none. After a GPU that failed within ten seconds of
-  making one, this process makes no more: new devices lack `Capability::temporal_upscaler`, and our own upscaler draws.
+  making one, this process makes no more: new devices lack `Capability::temporal_upscaler`, our own upscaler draws, and
+  whatever would have used MetalFX says so.
 - MetalFX reads memory out of bounds with 48 uses in flight (none at 40), so more than 8 is an error.
 - MetalFX throws under API validation while Metal's tracing flag for the whole system (`MTLTraceEnabled`) is on: it sends
   `globalTraceObjectID` to its encoder, which the validation layer's encoder does not have, and leaves that encoder open

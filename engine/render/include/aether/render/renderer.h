@@ -170,7 +170,7 @@ struct LiveResult {
     std::uint32_t still = 0;     // pictures since anything moved; what is gathered over them converges
     bool settled = false;        // drawing the same again would show no difference
     Upscaler upscaler{};         // as used
-    std::string upscaler_problem;  // why there is no MetalFX, though the system has it
+    std::string upscaler_problem;  // why our own upscaler stands in for MetalFX; empty if nothing is wrong
     float ev100 = 0;
     Shadows shadows{};
     bool sky_visibility = false;

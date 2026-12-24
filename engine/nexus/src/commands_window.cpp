@@ -281,6 +281,7 @@ Result<Reply> window_record(Call& call) {
             }
             out.set("scene_revision", Json(Json::Object{{"first", rec.first_revision}, {"last", rec.last_revision}})).set("view", view_json);
             out.set("ev100", Json(Json::Object{{"first", rec.first_ev100}, {"last", rec.last_ev100}})).set("gpu", rec.gpu);
+            upscaler_warning(rec.upscaler_problem, warnings);
             const auto lost = rec.not_shown + rec.not_encoded;
             if (lost > 0) warnings.push_back(warning("pictures_lost", std::format("{} pictures are not in the video: {} the system did not show, {} the encoder was too slow for", lost, rec.not_shown, rec.not_encoded)));
             if (std::ranges::any_of(rec.all, [](const auto& p) { return p.refreshes > 1; }))
@@ -309,7 +310,7 @@ void Engine::set_window(window::Control* window) { impl_->window = window; }
 
 void register_window_commands(Registry& registry) {
     using namespace shape;
-    const auto status = object({{"mode", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, own, or metalfx: Apple's while something moves, and our own accumulation at rest")}, {"output_size", array(integer(""), "Pixels of the window")}, {"display", map("Name, refresh rate, scale, HDR headroom")},
+    const auto status = object({{"mode", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, own, or metalfx: Apple's while something moves, and our own accumulation at rest")}, {"upscaler_problem", string("Why our own upscaler stands in for MetalFX, if it does; what moves is less sharp then")}, {"output_size", array(integer(""), "Pixels of the window")}, {"display", map("Name, refresh rate, scale, HDR headroom")},
                                 {"visible", boolean("false: hidden, minimised or covered; nothing is drawn then")}, {"focused", boolean("Has the keyboard")}, {"fullscreen", boolean("")}, {"max_fps", integer("As asked for; 0: as fast as the display")},
                                 {"pacing", map("even_pace (as asked for), limited_by (none, max_fps or even_pace: what holds the rate back), refreshes_per_picture, frame_latency (2: pictures are begun and shown a frame later, see why_a_frame_later), to_gpu_done_ms (from the start of a picture until the GPU was done, 95th percentile), needed_ms (for a picture on the CPU or the GPU, whichever took longer), possible_fps (what that would allow; a GPU that is held back clocks down, so without it there may be more)")}, {"idle", boolean("Nothing changes, so nothing is drawn")},
                                 {"pictures", integer("Drawn since the start")}, {"not_shown", integer("Of those, dropped by the system")}, {"fps", number("During the last second in which it drew")}, {"frame_ms", map("")}, {"gpu_ms", number("")},

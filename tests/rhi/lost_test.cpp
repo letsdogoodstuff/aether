@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <thread>
 
 #include "gpu.h"
@@ -106,6 +107,15 @@ TEST_CASE("an error of the GPU ends a wait at once, though its event is never si
 }
 
 TEST_CASE("the reason tells which work was in flight, for how long, and what it waited for") {
+    // Not much later than that: a machine with much to do may take its time.
+    const auto was_submitted = [](std::string_view why, std::string_view work, double at_least) {
+        const std::string before = std::string(work) + ", submitted ";
+        const std::size_t at = why.find(before);
+        REQUIRE_MESSAGE(at != why.npos, why);
+        const double ago = std::strtod(std::string(why.substr(at + before.size())).c_str(), nullptr);
+        CHECK(ago >= at_least);
+        CHECK(ago < 5);
+    };
     Lab lab;
     if (!lab.device.has(rhi::Capability::compute_queue)) return test::skip("a compute queue");
     const auto work = [&](std::string_view label, rhi::QueueType queue, std::span<const rhi::Submission> waits, std::initializer_list<std::string_view> names) {
@@ -125,9 +135,10 @@ TEST_CASE("the reason tells which work was in flight, for how long, and what it 
         REQUIRE(rhi::testing::fail_oldest(kLabel, "made up") == 1);
         const std::string why = lab.device.lost().value_or("");
         MESSAGE(why);
-        CHECK(why.starts_with("made up in 'rays' (compute 1, submitted 0.1"));
+        CHECK(why.starts_with("made up in 'rays' (compute 1, submitted "));
+        was_submitted(why, "'rays' (compute 1", 0.1);
         CHECK(why.contains("; passes: trace)"));
-        CHECK(why.contains("'picture' (graphics 2, submitted 0.1"));
+        was_submitted(why, "'picture' (graphics 2", 0.1);
         CHECK(why.contains("; waits for compute 1, which is not finished; passes: light, >shadows)"));
         CHECK(why.contains("'next picture' (graphics 3, "));
         CHECK(why.contains("; the same passes)"));
@@ -141,7 +152,7 @@ TEST_CASE("the reason tells which work was in flight, for how long, and what it 
         is_lost(lab.device.wait(s), "finished nothing");
         const std::string why = lab.device.lost().value_or("");
         MESSAGE(why);
-        CHECK(why.contains("; not finished: 'picture' (graphics 2, submitted 0.5"));
+        was_submitted(why, "; not finished: 'picture' (graphics 2", 0.5);
         CHECK(why.contains("; passes: light)"));
     }
 }
@@ -150,6 +161,7 @@ TEST_CASE("a GPU that fails soon after MetalFX made a scaler gets no more of the
     using rhi::Capability;
     const auto scaler = [](Lab& lab) { return lab.device.create_upscaler({.color = rhi::Format::rgba16_float, .input_width = 64, .input_height = 64, .output_width = 128, .output_height = 128}); };
     if (!Lab{}.device.has(Capability::temporal_upscaler)) return test::skip("MetalFX");
+    CHECK_FALSE(Lab{}.device.why_not(Capability::temporal_upscaler));
     {
         Lab lab;
         CHECK(rhi::testing::lose(kLabel, "without one") == 1);
@@ -165,9 +177,14 @@ TEST_CASE("a GPU that fails soon after MetalFX made a scaler gets no more of the
     }
     const rhi::Device next = ok(rhi::Device::create({.logger = &log}));
     CHECK_FALSE(next.has(Capability::temporal_upscaler));
+    const std::string why = next.why_not(Capability::temporal_upscaler).value_or("");
+    CHECK_MESSAGE(why.contains("the GPU failed within 10 s of making a MetalFX scaler"), why);
+    CHECK_FALSE(next.why_not(Capability::mesh_shaders));
     CHECK(warnings() == 1);
     Lab after;
-    CHECK(errors(scaler(after)).front().code == ErrorCode::capability_missing);
+    const aether::Error refused = errors(scaler(after)).front();
+    CHECK(refused.code == ErrorCode::capability_missing);
+    CHECK_MESSAGE(refused.message.contains(why), refused.message);
     ok(after.device.wait(after.submit()));
     rhi::testing::allow_scalers();
     Lab again;

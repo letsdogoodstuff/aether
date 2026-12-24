@@ -77,7 +77,9 @@ Result<void> DeviceState::init(const DeviceDesc& d) {
     if (residency == nil) return failure("create device", metal_errors(error, "residency set"));
 
     const auto offer = [&](Capability c, bool present) {
-        available[static_cast<std::size_t>(c)] = present && std::ranges::find(desc.disable, c) == desc.disable.end();
+        const bool hidden = std::ranges::find(desc.disable, c) != desc.disable.end();
+        available[static_cast<std::size_t>(c)] = present && !hidden;
+        if (present && hidden) why_missing[static_cast<std::size_t>(c)] = "DeviceDesc::disable hides it";
     };
     offer(Capability::ray_query, metal.supportsRaytracing);
     offer(Capability::intersection_functions, metal.supportsRaytracing && metal.supportsFunctionPointers);
@@ -86,8 +88,10 @@ Result<void> DeviceState::init(const DeviceDesc& d) {
     offer(Capability::bc_textures, metal.supportsBCTextureCompression);
     const bool scalers = [MTLFXTemporalScalerDescriptor supportsMetal4FX:metal];
     offer(Capability::temporal_upscaler, scalers && !no_more_scalers);
-    if (scalers && no_more_scalers && desc.logger != nullptr)
-        desc.logger->log(LogLevel::warn, "rhi", std::format("MetalFX is not used any more until this process ends, as the GPU failed within {} s of making a scaler", kScalerSuspect));
+    if (scalers && no_more_scalers) {
+        why_missing[static_cast<std::size_t>(Capability::temporal_upscaler)] = why_no_more_scalers();
+        if (desc.logger != nullptr) desc.logger->log(LogLevel::warn, "rhi", "MetalFX is not used any more: " + why_no_more_scalers());
+    }
 
     limits.max_buffer_size = metal.maxBufferLength;
     limits.max_texture_size_2d = 16384;
@@ -126,6 +130,10 @@ std::vector<std::weak_ptr<DeviceState>> all;
 }  // namespace
 
 std::atomic<bool> no_more_scalers = false;
+
+std::string why_no_more_scalers() {
+    return std::format("the GPU failed within {} s of making a MetalFX scaler, so this process makes no more of them", kScalerSuspect);
+}
 
 void Feedback::lose(std::string reason) {
     if (!lost) {
@@ -258,10 +266,17 @@ DeviceState::~DeviceState() {
     }
 }
 
+std::optional<std::string> DeviceState::why_not(Capability c) const {
+    if (has(c)) return std::nullopt;
+    const std::string& why = why_missing[static_cast<std::size_t>(c)];
+    return why.empty() ? std::format("{} does not offer it", name) : why;
+}
+
 Result<void> DeviceState::need(Capability c, std::string_view operation) const {
-    if (has(c)) return {};
+    const auto why = why_not(c);
+    if (!why) return {};
     return fail(Error{.code = ErrorCode::capability_missing,
-                      .message = std::format("{} needs {}, which {} does not offer", operation, to_string(c), name),
+                      .message = std::format("{} needs {}, which this device does not have: {}", operation, to_string(c), *why),
                       .path = std::string(to_string(c)),
                       .hint = "check Device::has() first"});
 }
@@ -475,6 +490,7 @@ Result<Device> Device::create(const DeviceDesc& desc) {
 
 const std::string& Device::name() const { return state_->name; }
 bool Device::has(Capability capability) const { return capability < Capability::count && state_->has(capability); }
+std::optional<std::string> Device::why_not(Capability capability) const { return capability < Capability::count ? state_->why_not(capability) : "there is no such capability"; }
 const Limits& Device::limits() const { return state_->limits; }
 
 std::vector<Capability> Device::capabilities() const {

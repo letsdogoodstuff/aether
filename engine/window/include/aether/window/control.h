@@ -32,7 +32,7 @@ struct Status {
     render::RenderCamera camera{};
     render::Settings settings{};
     render::Upscaler upscaler{};  // of the last picture
-    std::string upscaler_problem;  // why there is no MetalFX, though the system has it
+    std::string upscaler_problem;  // why our own upscaler stands in for MetalFX; empty if nothing is wrong
     std::uint64_t pictures = 0;  // drawn since the start
     std::uint64_t not_shown = 0;  // of those, dropped by the system
     std::optional<double> first_picture;  // seconds after start_time
@@ -103,6 +103,7 @@ struct Recording {
     std::string gpu;
     render::Settings settings{};  // at the start
     render::Upscaler upscaler{};
+    std::string upscaler_problem{};  // as in Status, the last one meanwhile
     render::Shadows shadows{};
     std::vector<Switch> switches{};  // of the settings, meanwhile
     std::vector<Picture> all{};      // drawn, in order

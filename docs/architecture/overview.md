@@ -186,7 +186,8 @@ record states `internal_size` and `output_size`.
   moves. `upscale_test.cpp` holds the largest step from one picture to the next to at most 1.1 times native's.
 - MetalFX has a scaler for each size, and making one takes 0.1 to 0.35 s. While a window changes its size ours draws, and the
   scaler is made on another thread (`metalfx.h`). After a cut the first picture waits for it, so whoever needs the same pictures
-  every time begins with a cut. If MetalFX fails, ours goes on, and `window.status` and `render.settings` say why.
+  every time begins with a cut. If MetalFX fails or is not there, ours goes on: `window.status` says why (`upscaler_problem`),
+  and `render.settings`, `window.record` and `capture.video` in real time warn (`metalfx_unavailable`).
 - Why both: camera and objects in motion, Radiance, 1280x720 to 1920x1080, error against supersampled pictures (RMS of 255):
 
   | | native | MetalFX | ours |

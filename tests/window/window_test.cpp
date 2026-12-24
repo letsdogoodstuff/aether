@@ -12,6 +12,7 @@
 #include "nexus/harness.h"
 #include "support.h"
 #include "testing.h"
+#include "validation_layer.h"
 #include "window/film.h"
 #include "audio/wav.h"
 
@@ -904,4 +905,37 @@ TEST_CASE("when the GPU fails, the window goes on with a new device, and ends if
     CHECK_MESSAGE(e.message.contains("failed again within 10 seconds"), e.message);
     CHECK(e.message.contains("made up again"));
     CHECK(at(show.done("status"), "scene.entities") == scene);
+}
+
+TEST_CASE("a window that does without MetalFX after the GPU failed says why, and so do its recordings") {
+    struct Allowed {
+        ~Allowed() { rhi::testing::allow_scalers(); }
+    } allowed;
+    Show show;
+    complete_validation_layer();
+    show.a_scene();
+    show.run([&] {
+        show.done("render.settings", R"({"resolution_scale":0.5})");
+        const auto record = [&] { return show.call("window.record", R"({"video":false,"orbit":{"degrees":5},"seconds":0.3})"); };
+        const auto unavailable = [](const Json& answer) { return write_json(at(answer, "warnings")).contains("metalfx_unavailable"); };
+        const Json with = record();
+        INFO(write_json(with));
+        REQUIRE(ok(with));
+        if (write_json(with).contains("does not offer it")) return skip("MetalFX");
+        CHECK(str(with, "result.upscaler") == "metalfx");
+        CHECK_FALSE(unavailable(with));
+        CHECK(at(show.done("window.status"), "upscaler_problem").is_null());
+
+        CHECK(rhi::testing::lose("window", "made up by a test") == 1);
+        Json without = record();
+        if (str(without, "error.code") == "device_lost") without = record();  // the window had not noticed yet
+        INFO(write_json(without));
+        REQUIRE(ok(without));
+        CHECK(str(without, "result.upscaler") == "own");
+        CHECK(unavailable(without));
+        constexpr std::string_view kWhy = "the GPU failed within 10 s of making a MetalFX scaler";
+        CHECK(write_json(at(without, "warnings")).contains(kWhy));
+        CHECK(str(show.done("window.status"), "upscaler_problem").contains(kWhy));
+        CHECK(unavailable(show.call("render.settings", R"({"resolution_scale":0.5})")));
+    });
 }

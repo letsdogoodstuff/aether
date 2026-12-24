@@ -232,6 +232,7 @@ struct Note {
 // (docs/architecture/rhi.md): devices then have no Capability::temporal_upscaler, and no more scalers are made.
 extern std::atomic<bool> no_more_scalers;
 constexpr double kScalerSuspect = 10;
+std::string why_no_more_scalers();
 
 // Outcome of submissions, filled from Metal's callback thread, which may run after the event was signalled.
 struct Feedback {
@@ -273,6 +274,7 @@ public:
     Result<void> init(const DeviceDesc& desc);
 
     bool has(Capability c) const { return available[static_cast<std::size_t>(c)]; }
+    std::optional<std::string> why_not(Capability c) const;
     Result<void> need(Capability c, std::string_view operation) const;
     template <class T>
     std::unexpected<Errors> failure(std::string_view operation, T error);  // logs
@@ -300,6 +302,7 @@ public:
     DeviceDesc desc;
     Limits limits;
     std::array<bool, static_cast<std::size_t>(Capability::count)> available{};
+    std::array<std::string, static_cast<std::size_t>(Capability::count)> why_missing{};  // empty: the GPU does not offer it
     id<MTLDevice> metal;
     id<MTL4Compiler> compiler;
     double ms_per_tick = 0;
