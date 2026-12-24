@@ -387,7 +387,7 @@ std::vector<ComponentSchema> build_schemas() {
         {field<&Socket::joint>("joint", string, "", {}, "Name of the joint, such as handslot.r")});
 
     add(ComponentType::audio_source, "AudioSource", "Plays a sound while the simulation runs, from where the entity is",
-        {field<&AudioSource::clip>("clip", string, "", {}, "Project path of a wav, mp3, flac or ogg file, such as sounds/torch.wav"),
+        {field<&AudioSource::clip>("clip", string, "", {}, "Project path of a wav, mp3, flac or ogg file, or built in: asset:step, hit, door, coin, click, whoosh, explosion, fire"),
          field<&AudioSource::volume>("volume", number, "", {0.0f, 4.0f}, "1: as in the file"),
          field<&AudioSource::pitch>("pitch", number, "", {0.25f, 4.0f}, "Also the speed"),
          field<&AudioSource::loop>("loop", boolean, "", {}, "Over and over, without a gap"),

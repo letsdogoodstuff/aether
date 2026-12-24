@@ -218,7 +218,7 @@ struct Socket {
 
 // Plays a clip while the simulation runs, from where the entity is. The engine never writes it.
 struct AudioSource {
-    std::string clip{};  // project path of a wav, mp3, flac or ogg
+    std::string clip{};  // project path of a wav, mp3, flac or ogg, or a built-in "asset:step"
     float volume = 1.0f;
     float pitch = 1.0f;  // and speed
     bool loop = false;

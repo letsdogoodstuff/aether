@@ -235,3 +235,23 @@ TEST_CASE("with a device, sounds follow play, pause, step and stop") {
 }
 
 }  // namespace
+
+TEST_CASE("the built-in clips play by name, short and not too loud") {
+    TempDir dir;
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("entity.create", R"({"path":"/hearth","set":{"Transform":{"position":[0,0,-2]},"AudioSource":{"clip":"asset:fire","loop":true}}})"));
+    REQUIRE_OK(call("sim.step"));
+    for (const char* name : {"step", "hit", "door", "coin", "click", "whoosh", "explosion", "fire"}) {
+        CAPTURE(name);
+        const Json played = call("audio.play", std::string(R"({"clip":"asset:)") + name + R"("})");
+        REQUIRE_OK(played);
+        CHECK(num(played, "result.seconds") > 0.02);
+        CHECK(num(played, "result.seconds") <= 4);
+    }
+    const Json out = call("audio.capture", R"({"seconds":1,"name":"all"})");
+    REQUIRE_OK(out);
+    CHECK(num(out, "result.rms.left.0") > 0);
+    const Json unknown = call("audio.play", R"({"clip":"asset:bang"})");
+    CHECK(str(unknown, "error.hint").find("asset:explosion") != std::string::npos);
+}

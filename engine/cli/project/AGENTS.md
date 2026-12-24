@@ -8,6 +8,7 @@ pictures of it. There is no editor to click in.
 - `scripts/*.ts`: game logic. `aether.d.ts` declares everything a script has.
 - `input.json`: what keyboard, mouse and gamepad do. `.mcp.json`: starts the tools. `.aether/`: engine's own, captures in it.
 - Models (`.glb`, `.gltf`), images and sounds (`.wav`, `.ogg`, `.mp3`, `.flac`): anywhere in the folder.
+  Built-in sounds need no file: `asset:step`, `hit`, `door`, `coin`, `click`, `whoosh`, `explosion`, `fire` (loop it).
 
 ## Giving commands
 With MCP: the `aether_*` tools; `aether_command` runs any command by name with its arguments.
@@ -86,8 +87,8 @@ export default script({
     // A key: the actions of input.json. pressed is true for one tick.
     if (this.input.pressed("interact")) {
       this.state.open = !this.state.open;
-      // A sound at this entity (a file of the project).
-      this.entity.play("sounds/door.wav", { volume: 0.8 });
+      // A sound at this entity: built in, or a file such as "sounds/x.wav".
+      this.entity.play("asset:door", { volume: 0.8 });
       // A message: entity.send to one, scene.send to all.
       scene.send("door", { open: this.state.open });
     }

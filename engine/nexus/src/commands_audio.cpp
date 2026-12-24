@@ -60,7 +60,7 @@ std::vector<std::string> sound_files(const fs::path& project) {
 
 std::string no_such_clip(const fs::path& project, std::string_view wanted) {
     const std::vector<std::string> names = sound_files(project);
-    if (names.empty()) return "the project has no wav, mp3, flac or ogg file";
+    if (names.empty()) return "the project has no wav, mp3, flac or ogg file; built in are asset:step, asset:hit, asset:door and others";
     const std::string file = lower(fs::path(wanted).filename().string());
     std::vector<std::pair<std::size_t, std::string_view>> near;
     for (const std::string& name : names) near.emplace_back(letters_apart(file, lower(fs::path(name).filename().string())), name);
@@ -220,6 +220,15 @@ public:
 
     // Decoded once, and again if the file has changed since.
     Result<std::shared_ptr<const audio::Clip>> clip(std::string_view reference) {
+        if (reference.starts_with("asset:")) {
+            auto& made = builtins_[std::string(reference)];
+            if (!made) made = audio::builtin_clip(reference.substr(6));
+            if (made) return made;
+            builtins_.erase(std::string(reference));
+            std::string names;
+            for (const std::string_view name : audio::builtin_clip_names()) names += std::format("{}asset:{}", names.empty() ? "" : ", ", name);
+            return fail({.code = ErrorCode::not_found, .message = "there is no such built-in clip", .hint = "Built in: " + names});
+        }
         const auto path = platform::resolve_within(engine_.options.project, fs::path(reference));
         if (!path) return fail(path.error());
         std::error_code error;
@@ -236,6 +245,8 @@ public:
     }
 
 private:
+    std::map<std::string, std::shared_ptr<const audio::Clip>> builtins_;
+
     struct Cached {
         fs::file_time_type written{};
         std::uintmax_t bytes = 0;
@@ -669,7 +680,7 @@ void register_audio_commands(Registry& registry) {
                   .doc = "Play a clip once (or looped) in the running world, from the next tick: at a position, following an entity, or without a place, then the same in both ears. "
                          "Of the sounds played so (not those of an AudioSource) at most audio.json's max_sounds (64) are kept: the quietest goes first.",
                   .kind = CommandKind::mutation,
-                  .args = object({{"clip", string("Project path of a wav, mp3, flac or ogg file"), true}, {"variants", array(string(""), "Other clips of which one may be played instead, any as likely as `clip`", 0, 16)},
+                  .args = object({{"clip", string("Project path of a wav, mp3, flac or ogg file, or a built-in clip: asset:step, asset:hit, asset:door, asset:coin, asset:click, asset:whoosh, asset:explosion, asset:fire (for a loop)"), true}, {"variants", array(string(""), "Other clips of which one may be played instead, any as likely as `clip`", 0, 16)},
                                   {"position", three("World space, m")}, {"entity", string("ID or /path to follow")},
                                   {"volume", number("Default 1", 0, 4)}, {"pitch", number("Also the speed; default 1", 0.25, 4)}, {"loop", boolean("")},
                                   {"min_distance", number("m; default 1", 0.01, 1e5)}, {"max_distance", number("m; default 50", 0.01, 1e5)}}),

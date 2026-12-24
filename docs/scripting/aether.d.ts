@@ -291,7 +291,7 @@ interface Components {
   };
   /** Plays a sound while the simulation runs, from where the entity is */
   AudioSource: {
-    /** Project path of a wav, mp3, flac or ogg file, such as sounds/torch.wav */
+    /** Project path of a wav, mp3, flac or ogg file, or built in: asset:step, hit, door, coin, click, whoosh, explosion, fire */
     clip: string;
     /** 1: as in the file [0 to 4] */
     volume: number;
@@ -602,7 +602,7 @@ interface ComponentsInput {
   };
   /** Plays a sound while the simulation runs, from where the entity is */
   AudioSource?: {
-    /** Project path of a wav, mp3, flac or ogg file, such as sounds/torch.wav */
+    /** Project path of a wav, mp3, flac or ogg file, or built in: asset:step, hit, door, coin, click, whoosh, explosion, fire */
     clip?: string;
     /** 1: as in the file [0 to 4] */
     volume?: number;

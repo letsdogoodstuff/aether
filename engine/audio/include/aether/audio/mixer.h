@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <string_view>
 #include <span>
 #include <vector>
 
@@ -31,6 +32,9 @@ struct Clip {
 };
 // wav, mp3, flac and ogg. More than two channels are mixed down (ogg: the first two are taken).
 Result<std::shared_ptr<const Clip>> load_clip(const std::filesystem::path& path);
+// Clips made by the engine itself, "asset:step" and so on where a clip is named. Null for a name that is none.
+std::shared_ptr<const Clip> builtin_clip(std::string_view name);
+std::vector<std::string_view> builtin_clip_names();
 
 // Places in a clip are frames with 32 bits of fraction, so that whoever keeps time without mixing lands on the same one.
 std::uint64_t step_of(const Clip& clip, float pitch);  // per output frame
