@@ -688,6 +688,27 @@ TEST_CASE("messages while their receivers or sender go, at the 4 KB limit, and a
     CHECK_MESSAGE(logged(q).find("reloaded new") != std::string::npos, logged(q) << write_json(q.status()));
 }
 
+TEST_CASE("game.quit stops the run when the tick is over, a game.save of that tick is written, and the engine goes on") {
+    Project p;
+    p.script("leave.ts", "export default script({\n  state: { n: 0 },\n  update() {\n    if (++this.state.n === 3) {\n"
+                         "      aether.call(\"game.save\", { slot: \"last\" })\n      console.log(\"leaving\", aether.call(\"game.quit\").state)\n"
+                         "      this.entity.transform.position = [1, 0, 0]\n    }\n  },\n})\n");
+    p.create(R"({"path":"/leave","set":{"Transform":{},"Script":{"file":"scripts/leave.ts"}}})");
+    const Json stepped = p.call("sim.step", R"({"ticks":10})");
+    REQUIRE_OK(stepped);
+    CHECK(num(stepped, "result.stepped") == 3);
+    CHECK(str(stepped, "result.state") == "stopped");
+    CHECK(logged(p).find("leaving paused") != std::string::npos);
+    CHECK(std::filesystem::exists(p.dir.path / "saves/last.save"));
+    // Asked from outside: the answer says what happened, and the engine takes the next command.
+    REQUIRE_OK(p.call("sim.play"));
+    const Json asked = p.call("game.quit");
+    REQUIRE_OK(asked);
+    CHECK(str(asked, "result.state") == "stopped");
+    CHECK(str(asked, "result.note").find("engine goes on") != std::string::npos);
+    REQUIRE_OK(p.call("scene.query"));
+}
+
 TEST_CASE("game.restart goes back to the first tick, from a script when the tick is over, and the run repeats") {
     Project p;
     p.script("die.ts", "export default script({\n  state: { n: 0 },\n  update() {\n    this.state.n++\n"

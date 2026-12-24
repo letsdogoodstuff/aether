@@ -36,7 +36,33 @@ void restart_run(Engine::Impl& engine) {
     engine.sim.next_tick = next;
 }
 
+// A shipped game holds still and tells its player to end it. Elsewhere there is no program to end: the run ends.
+void quit_run(Engine::Impl& engine) {
+#ifdef AETHER_SHIPPED
+    engine.quit_asked = true;
+    if (engine.sim.state != Simulation::State::stopped) engine.sim.state = Simulation::State::paused;
+#else
+    forget_run(engine);
+    engine.logger.log(LogLevel::info, "sim", "game.quit: the run is stopped and the engine goes on; an exported game would end here");
+#endif
+}
+
 namespace {
+
+Result<Reply> quit(Call& call) {
+    Engine::Impl& engine = call.engine;
+    const bool later = engine.ticking;
+    if (later) engine.sim.quit = true;
+    else quit_run(engine);
+    Reply reply = state_reply(engine);
+#ifdef AETHER_SHIPPED
+    reply.result.set("note", later ? "the game ends when this tick is over" : "the game ends");
+#else
+    reply.result.set("note", later ? "the run stops when this tick is over; the engine goes on (an exported game would end here)"
+                                   : "the run is stopped and the engine goes on (an exported game would end here)");
+#endif
+    return reply;
+}
 
 Result<Reply> restart(Call& call) {
     Engine::Impl& engine = call.engine;
@@ -127,6 +153,10 @@ Result<Reply> step(Call& call) {
         }
         took.clear();
         engine.run_tick(timed ? &took : nullptr);
+        if (engine.quit_asked || engine.sim.state == Simulation::State::stopped) {  // game.quit: no further ticks
+            ++done;
+            break;
+        }
         if (!wanted->empty()) {
             Json values = Json::make_array();
             for (const Watch& w : *wanted) {
@@ -230,6 +260,13 @@ void register_sim_commands(Registry& registry) {
             "From a script it happens when the tick is over. The record of inputs (sim.recording) begins anew.",
             object({}), &restart, true);
     control("sim.reset", "Discard the running world. The authored world is untouched.", object({}), &reset);
+    registry.add({.name = "game.quit", .game = true,
+                  .doc = "End the game, as the Quit button of a menu does. In an exported game the window closes and the program ends, after "
+                         "what the tick has begun (a game.save of the same tick is written). Under `aether run` the run stops and the engine goes on.",
+                  .kind = CommandKind::mutation,
+                  .args = object({}),
+                  .result = object({{"state", string("stopped, playing or paused")}, {"tick", integer("")}, {"note", string("What happens")}}),
+                  .permission = "sim.control", .handler = &quit});
     registry.add({.name = "sim.keep",
                   .doc = "Copy chosen components from the running world into the authored world, as an undoable commit.",
                   .kind = CommandKind::mutation,

@@ -730,6 +730,8 @@ interface Commands {
   "sim.sees": { args: { from: any; to: any; radius?: number; eye_height?: number; ignore?: any; layers?: string; }; result: { sees: boolean; entity?: string; entity_path?: string; point?: Vec3; normal?: Vec3; distance?: number; } };
   /** The run goes back to its first tick, playing or paused as it was: the running world as authored now, the same random numbers. From a script it happens when the tick is over. The record of inputs (sim.recording) begins anew. */
   "game.restart": { args: { }; result: { state: string; tick: number; } };
+  /** End the game, as the Quit button of a menu does. In an exported game the window closes and the program ends, after what the tick has begun (a game.save of the same tick is written). Under `aether run` the run stops and the engine goes on. */
+  "game.quit": { args: { }; result: { state: string; tick: number; note: string; } };
   /** Walk a CharacterController to a point, or after an entity, around walls, closed doors and other characters. It goes on until it is there, nav.stop, or a sim.move of the entity with a horizontal velocity (standing still does not end it). Needs a run. */
   "nav.go": { args: { entity: string; to?: Vec3; follow?: string; speed?: number; arrive?: number; turn?: number; }; result: { state: string; length: number; reaches: boolean; } };
   /** Stop one that nav.go sent, or all. */

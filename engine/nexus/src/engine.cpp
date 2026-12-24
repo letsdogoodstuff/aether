@@ -394,7 +394,8 @@ void Engine::Impl::run_tick(std::vector<double>* took) {
     }
     ticking = false;
     save_if_asked(*this);
-    if (sim.restart) restart_run(*this);
+    if (std::exchange(sim.quit, false)) quit_run(*this);
+    else if (sim.restart) restart_run(*this);
 }
 
 void Engine::Impl::between_ticks(const std::function<void(SimContext&)>& work) {
@@ -934,6 +935,8 @@ void Engine::disconnect(std::uint64_t connection) {
 
 bool scripts_ready(Engine::Impl& engine);
 
+bool Engine::quit_asked() const { return impl_->quit_asked; }
+
 void Engine::advance(Clock::time_point now) {
     Impl& w = *impl_;
     w.recovery_tick(now);
@@ -952,6 +955,7 @@ void Engine::advance(Clock::time_point now) {
             w.run_tick();
             w.sim.next_tick += step;
             if (w.sim.tick == 0) break;  // restarted: it begins like any run, with its scripts
+            if (w.sim.state != Simulation::State::playing) break;  // the tick ended the run
         }
         if (w.sim.next_tick <= now) w.sim.next_tick = now + step;
     }

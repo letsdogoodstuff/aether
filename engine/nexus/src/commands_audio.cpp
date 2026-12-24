@@ -724,7 +724,7 @@ void register_audio_commands(Registry& registry) {
                   .doc = "Run the simulation this far (from stopped: a new run), write what the scene's listener hears to <project>/.aether/captures/<name>.wav "
                          "(16-bit stereo, 48 kHz) and measure it. Needs no device, is faster than real time, and the same ticks give the same file. Leaves the simulation paused.",
                   .kind = CommandKind::mutation,
-                  .args = object({{"seconds", number("Of the simulation", 0.01, kMaxCaptureSeconds), true}, {"name", string("Letters, digits, - and _; default the time")}}),
+                  .args = object({{"seconds", number("Of the simulation", 0.01, kMaxCaptureSeconds), true}, {"name", string("Letters, digits, - and _; default the time", 100)}}),
                   .result = object({{"path", string("The wav file")}, {"ticks", integer("")}, {"seconds", number("")}, {"state", string("paused")}, {"note", string("")},
                                     {"peak", number("Largest sample, 1 is full scale")}, {"peak_before_limiter", number("Above 0.98 the limiter turned it down")},
                                     {"limited_samples", integer("Stereo samples turned down")}, {"clipped_samples", integer("At full scale in the file")},

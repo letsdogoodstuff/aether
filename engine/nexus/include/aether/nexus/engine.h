@@ -101,6 +101,8 @@ public:
     // Whether files that the scene names are still being read. A game waits for them before its first tick, or how long
     // reading takes would decide what the tick finds.
     bool assets_loading() const;
+    // Whether game.quit has been called in a shipped game: its player then closes the window and ends.
+    bool quit_asked() const;
 
     void add_system(std::unique_ptr<SimSystem> system);
     void bind_thread();

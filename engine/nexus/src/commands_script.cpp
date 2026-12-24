@@ -26,7 +26,7 @@ using script::Compiled, script::Diagnostic;
 // simulation. Nothing that reaches files, the project, pictures or the window.
 constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.create", "entity.set", "entity.patch", "entity.remove", "entity.destroy",
                                       "entity.reparent", "entity.duplicate", "sim.raycast", "sim.contacts", "sim.impulse", "sim.move",
-                                      "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees", "game.restart",
+                                      "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees", "game.restart", "game.quit",
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play", "game.save", "audio.play", "audio.stop"};
 

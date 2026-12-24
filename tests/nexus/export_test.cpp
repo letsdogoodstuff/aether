@@ -137,6 +137,24 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
     REQUIRE_MESSAGE(rest.second, rest.first);
     CHECK_MESSAGE(rest.first.contains(expected), rest.first);
 
+    // A script's game.quit ends the program with 0, after the save of the same tick.
+    {
+        Project q;
+        write(q.root / "scripts/walk.ts", "export default script({ state: { n: 0 }, update() { if (++this.state.n === 5) { "
+                                          "aether.call(\"game.save\", { slot: \"last\" }); aether.call(\"game.quit\") } } })\n");
+        const auto made = q.exported();
+        REQUIRE_MESSAGE(made, why(made));
+        const std::string game = "cd / && '" + *made->find("app")->as_string() + "/Contents/MacOS/game' --mute --data '";
+        const auto counted = run(game + (q.dir.path / "counted").string() + "' --ticks 120");
+        REQUIRE_MESSAGE(counted.second, counted.first);
+        CHECK_MESSAGE(counted.first.contains("\"tick\":5"), counted.first);
+        CHECK(fs::exists(q.dir.path / "counted/saves/last.save"));
+        // As a player starts it, with nothing that would end it but the game itself.
+        const auto played = run(game + (q.dir.path / "played").string() + "'");
+        CHECK_MESSAGE(played.second, played.first);
+        CHECK(fs::exists(q.dir.path / "played/saves/last.save"));
+    }
+
     // Playing has changed nothing in the application: its signature still holds.
     const auto sealed = run("/usr/bin/codesign --verify --strict '" + app + "'");
     CHECK_MESSAGE(sealed.second, sealed.first);

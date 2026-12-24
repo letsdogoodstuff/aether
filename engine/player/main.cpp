@@ -95,13 +95,14 @@ struct Game {
                 if (auto set = command("render.settings", Json(Json::Object{{"mode", render::to_string(static_cast<render::Mode>(next))}})); !set)
                     engine.log().log(LogLevel::warn, "game", set.error().front().message);
             engine.advance(now);
+            if (!ticks && engine.quit_asked()) return {};  // game.quit: run() closes the window
             if (first_picture < 0 && viewer.status().pictures > 0) first_picture = std::chrono::duration<double>(std::chrono::system_clock::now() - start).count();
             if (!started) {
                 if (!engine.assets_loading()) {
                     started = true;
                     if (auto begun = begin(); !begun) return std::unexpected(begun.error());
                 }
-            } else if (ticks && done < ticks) {
+            } else if (ticks && done < ticks && !engine.quit_asked()) {
                 if (auto stepped = command("sim.step", Json(Json::Object{{"ticks", 1}})); !stepped) return std::unexpected(stepped.error());
                 ++done;
             } else if (ticks && !film.empty() && !filming) {
@@ -187,7 +188,7 @@ int main(int argc, char** argv) {
         return give_up("it cannot make its folder " + data.string() + " (" + error.message() + ")");
     }
     log_file = data / "game.log";
-    std::FILE* const log = std::fopen(log_file.c_str(), "w");
+    std::FILE* const log = std::fopen(log_file.string().c_str(), "w");
 
     nexus::Engine engine({.project = resources / "game", .data = fs::canonical(data), .cooked = resources / "cooked"});
     engine.log().set_sink([log, ticks](const LogRecord& r) {

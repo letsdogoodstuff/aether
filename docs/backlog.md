@@ -288,6 +288,11 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 4. Speed and polish, all in one stage: the vault from 34 to 60 FPS in radiance mode at 1920x1080, water, torches. Put aside for it: `lamp_memory` (vault
    -1.4 ms, Mossbell +1.6 ms), a cheaper mirror of water (8.6 ms), images that share memory (106 MB in radiance mode), opposite rays against the grain below
    torches, the candles' own light with the path tracer's rule, the CPU time of many glowing figures, the haze's cost in the passes.
+   An exported game's first start in radiance mode shows its first picture after 4.5 s (accepted for G; 0.5 s from the second start on): 4.2 s of it are 82
+   compute pipelines made one after another, the longest `refl_trace.trace` 564 ms, `refl_trace.go_on` 352, `gi_cache_light` bounce and direct 277 and 270,
+   `gi_probes_trace` 245 and 242, `gi_probes_aim` and `direct_alpha` 235, `gi_integrate` 231 and 230, `wander_alpha` 213; the 17 render pipelines take 0.18 s
+   and loading the libraries nothing (vault, M4, 1280x720, 2026-12-24, measured on the tree of part 19 of G with a timing print). To try: making them on
+   several threads, or Metal binary archives made by the export.
 Beside all of this since 2026-12-24, 05:20, on a Windows machine of its own (RTX A4500, Windows 10 22H2): first everything that does not draw, then DirectX 12.
    DX12 stays unvalidated until the village's picture has been drawn there and compared with the Mac's.
 

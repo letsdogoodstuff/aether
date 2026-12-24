@@ -184,6 +184,7 @@ struct Simulation {
     Clock::time_point next_tick{};
     std::set<std::pair<EntityId, ComponentType>> driven;
     bool restart = false;  // asked for during the tick, done when it is over
+    bool quit = false;     // the same for game.quit
 };
 
 struct Call {
@@ -255,6 +256,7 @@ struct Engine::Impl {
     std::shared_ptr<input::Devices> devices;  // what the window reports to
     bool ticking = false;                    // systems are running
     std::string save_asked;                  // the slot a script asked to save to, done when the tick is over
+    bool quit_asked = false;                 // a shipped game has asked to end
     bool restarting = false;                 // while the systems are reset for game.restart: what a new run keeps of the old
     void between_ticks(const std::function<void(SimContext&)>& work);  // with a context, as a system has in a tick
 
@@ -404,6 +406,7 @@ void forget_run(Engine::Impl& engine);    // likewise: stopped
 // Saved games (commands_save.cpp). Each system writes and reads its own part.
 void register_save_commands(Registry& registry);
 void save_if_asked(Engine::Impl& engine);
+void quit_run(Engine::Impl& engine);     // what game.quit does; commands_sim.cpp
 void restart_run(Engine::Impl& engine);  // back to the first tick, playing or paused as before; commands_sim.cpp
 // on_message(name) of each entity that an animation event fired on; commands_script.cpp.
 void compile_scripts_ahead(Engine::Impl& engine);                       // of the authored scene; returns at once
