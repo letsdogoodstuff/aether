@@ -27,8 +27,7 @@ export default script({
     // Ends an exported game; in the editor it ends the run.
     if (event.name === "Quit") aether.call("game.quit")
   },
-  // The return type is said here because this method reads this.state: the types of set() would be lost without it.
-  ui(): UIElement | null {
+  ui() {
     if (!this.state.open) return null
     const button = (label: string) => ui.button(label, { style: { width: 360, padding: 12, justifyContent: "center" } })
     // modal: the focus and the pointer stay in here.

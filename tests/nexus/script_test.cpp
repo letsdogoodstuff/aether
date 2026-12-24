@@ -899,6 +899,12 @@ TEST_CASE("a script may have methods of its own, and a hook that is misspelt is 
     p.create(R"({"path":"/own","set":{"Script":{"file":"scripts/own.ts"}}})");
     p.step(3);
     CHECK_MESSAGE(p.x("/own") == 6, write_json(p.status()));
+    // What a method or ui() returns may come from this: inferring the methods' types then goes in a circle.
+    p.script("shown.ts", "export default script({\n  state: { open: false },\n  set(open: boolean) { this.state.open = open },\n"
+                         "  label() { return this.state.open ? \"open\" : \"shut\" },\n  update(dt) { if (dt > 0) this.set(true) },\n"
+                         "  ui() { return this.state.open ? ui.box({}, ui.text(this.label())) : null },\n})\n");
+    const Json shown = p.check("scripts/shown.ts");
+    CHECK_MESSAGE(at(shown, "result.ok").as_bool() == true, write_json(shown));
     p.script("wrong.ts", "export default script({\n  udpate() {},\n  on_arive() {},\n  on_click() {},\n  updated() {},\n  update() {},\n})\n");
     const std::string wrong = write_json(p.check("scripts/wrong.ts"));
     CHECK_MESSAGE(wrong.find("did you mean on_arrive?") != std::string::npos, wrong);
@@ -908,6 +914,22 @@ TEST_CASE("a script may have methods of its own, and a hook that is misspelt is 
     CHECK(write_json(p.check("scripts/swapped.ts")).find("did you mean update?") != std::string::npos);
     p.script("untyped.ts", "export default script({\n  add(by) {},\n})\n");
     CHECK(at(p.check("scripts/untyped.ts"), "result.ok").as_bool() == false);
+}
+
+TEST_CASE("ui() may return false, as `open && ui.box()` does, and shows nothing then") {
+    Project p;
+    p.script("open.ts", "export default script({\n  state: { n: 0 },\n  update() { this.state.n++ },\n"
+                        "  ui() { return this.state.n > 1 && ui.box({}, this.state.n > 99 && ui.text(\"late\"), ui.text(\"shown\")) },\n})\n");
+    const Json checked = p.check("scripts/open.ts");
+    REQUIRE_MESSAGE(at(checked, "result.ok").as_bool() == true, write_json(checked));
+    p.create(R"({"path":"/open","set":{"Script":{"file":"scripts/open.ts"}}})");
+    p.step(1);
+    CHECK(at(p.call("ui.tree"), "result.screens").as_array()->empty());
+    CHECK_MESSAGE(write_json(p.status()).find("last_error") == std::string::npos, write_json(p.status()));
+    p.step(1);
+    const std::string tree = write_json(p.call("ui.tree"));
+    CHECK_MESSAGE(tree.find("shown") != std::string::npos, tree);
+    CHECK(tree.find("late") == std::string::npos);
 }
 
 TEST_CASE("input.json is read again by a running engine, and aether.d.ts is made again with it") {

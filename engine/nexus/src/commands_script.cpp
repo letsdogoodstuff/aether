@@ -237,7 +237,7 @@ interface ScriptDefinition<P, S> {
   /** Every tick, 60 times a second; dt is in seconds. */
   update?(dt: number): void;
   /** Text and menus, after the updates of every tick. It only reads: the game is closed to it, and it is not to change this.state. */
-  ui?(): UIElement | null | undefined;
+  ui?(): UIElement | null | undefined | false;
   /** Goes on while the game is paused (game.pause): a menu, and whatever else must. */
   always?: boolean;
   /** What the player did with a button, slider or toggle of this script's ui(), by keyboard, gamepad or mouse, or "back" (Escape, b).
@@ -255,7 +255,7 @@ interface ScriptDefinition<P, S> {
   on_no_path?(why: { reason: "blocked" | "gap" | "no_ground_at_from" | "no_ground_at_to" | "stuck" | "target_gone"; nearest: Vec3; blocked_by: Entity[] }): void;
 }
 /** A script file is `export default script({...})`. */
-declare function script<P extends object = {}, S extends object = {}, M extends object = {}>(definition: ScriptDefinition<P, S> & M & ThisType<ScriptSelf<P, S> & M>): ScriptDefinition<P, S>;
+declare function script<P extends object = {}, S extends object = {}, M extends object = { [name: string]: any }>(definition: ScriptDefinition<P, S> & M & ThisType<ScriptSelf<P, S> & M>): ScriptDefinition<P, S>;
 
 /** Lengths in units of 1/1080 of the picture's height, or "N%". */
 type UILength = number | `${number}%`;
@@ -834,7 +834,7 @@ private:
             if (!context_->world().alive(id)) continue;
             const std::optional<Json> tree = runtime_->draw(id);
             if (!tree) continue;  // the tick is full
-            if (tree->is_null()) {
+            if (tree->is_null() || tree->as_bool() == false) {  // false: `open && ui.box()`
                 gone += screens_.erase(id);
                 continue;
             }
