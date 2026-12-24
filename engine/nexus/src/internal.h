@@ -428,6 +428,7 @@ void forget_run(Engine::Impl& engine);    // likewise: stopped
 
 // Saved games (commands_save.cpp). Each system writes and reads its own part.
 void register_save_commands(Registry& registry);
+void register_document_commands(Registry& registry);  // commands_document.cpp
 void save_if_asked(Engine::Impl& engine);
 void load_asked(Engine::Impl& engine, const std::string& slot);  // a script's game.load; commands_save.cpp
 void change_level(Engine::Impl& engine);  // to sim.next_level; commands_sim.cpp

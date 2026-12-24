@@ -906,3 +906,58 @@ TEST_CASE("messages sent in the tick in which a save is asked for are delivered 
 }
 
 }  // namespace
+
+TEST_CASE("documents of a game are listed, read and written whole, the version before is kept, and names are safe everywhere") {
+    test::TempDir dir;
+    write(dir.path / "scripts/library.ts", R"ts(
+export default script({
+  state: { n: 0, seen: "" },
+  start() {
+    aether.call("document.write", { name: "library/monsters.json", content: JSON.stringify({ n: 1 }) })
+    aether.call("document.write", { name: "library/monsters.json", content: JSON.stringify({ n: 2 }) })
+  },
+  update() {
+    const now = JSON.parse(aether.call("document.read", { name: "library/monsters.json" }).content)
+    const before = JSON.parse(aether.call("document.read", { name: "library/monsters.json", previous: true }).content)
+    this.entity.transform.position = [now.n, before.n, aether.call("document.list", { folder: "library" }).documents.length]
+  },
+})
+)ts");
+    Game game(dir.path);
+    const Json checked = game.ask("script.check", R"({"file":"scripts/library.ts"})");
+    CHECK_MESSAGE(at(checked, "result.ok").as_bool() == true, write_json(checked));
+    game.ask("entity.create", R"({"path":"/library","set":{"Transform":{},"Script":{"file":"scripts/library.ts"}}})");
+    game.step(2);
+    const Json found = game.ask("scene.query", R"({"ids":["/library"],"fields":["Transform.position"],"world":"running"})");
+    CHECK(write_json(at(found, "result.entities.0.components.Transform.position")) == "[2.0,1.0,1.0]");
+    CHECK(contents(dir.path / "saves/documents/library/monsters.json") == R"({"n":2})");
+
+    // Writing the same again keeps the version before it.
+    const Json again = game.ask("document.write", R"({"name":"library/monsters.json","content":"{\"n\":2}"})");
+    CHECK(at(again, "result.previous").as_bool() == true);
+    const Json older = game.ask("document.read", R"({"name":"library/monsters.json","previous":true})");
+    CHECK(write_json(at(older, "result.content")) == R"("{\"n\":1}")");
+    // A first write has none, and an empty text is a document like any other.
+    CHECK(at(game.ask("document.write", R"({"name":"empty","content":""})"), "result.previous").as_bool() == false);
+    CHECK(write_json(at(game.ask("document.list"), "result.documents")).find(R"("name":"empty")") != std::string::npos);
+    CHECK_FALSE(game.call("document.read", R"({"name":"empty","previous":true})").find("error") == nullptr);
+
+    const auto refused = [&](const std::string& name) {
+        const Json reply = game.call("document.write", "{\"name\":\"" + name + "\",\"content\":\"x\"}");
+        return reply.find("error") != nullptr;
+    };
+    for (const char* name : {"", "../out", "/etc/hosts", "a/../../b", "c:/x", "a\\\\b", "Upper", "con", "nul.json", "com1.txt", "lpt9",
+                             "dot.", ".hidden", "a//b", "a/", "with space", "a/b/c/d/e", "x:stream"})
+        CHECK_MESSAGE(refused(name), name);
+    CHECK(refused(std::string(65, 'a')));
+    CHECK_FALSE(refused(std::string(64, 'a')));
+    CHECK_FALSE(refused("console/com10.json"));
+    // A name cannot be a document and a folder at once.
+    CHECK(refused("empty/inside"));
+    CHECK(refused("library"));
+
+    // Too large, with the limit said; what was there stays.
+    const Json large = game.call("document.write", "{\"name\":\"empty\",\"content\":\"" + std::string((4u << 20) + 1, 'a') + "\"}");
+    CHECK_MESSAGE(write_json(large).find("4194304") != std::string::npos, write_json(large).substr(0, 500));
+    CHECK(contents(dir.path / "saves/documents/empty").empty());
+}

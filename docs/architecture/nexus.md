@@ -188,6 +188,13 @@ camera through it, as `sim.raycast` takes it. Without a window `sim.input`'s `po
 and saved games keep it. It does not press the buttons of screens without a window: `ui.press` does that.
 `docs/scripting/orbit.ts` orbits, zooms towards the pointer and picks.
 
+**Documents.** A game's own files (campaigns, a library) are not saved games: `document.list`, `document.read` and
+`document.write` keep text of up to 4 MB under a name in `saves/documents/` (an exported game: its user data folder), at
+most 1000 and 256 MB. A name is up to four parts of a-z, 0-9, `_`, `-` and `.`, so that it is the same file on macOS and
+Windows; scripts never see a path. A write replaces the file whole or not at all, and the version it replaces is kept in
+`saves/documents-before/` (`previous: true`). What a script reads is not in `sim.recording`. Import and export through a
+file dialog are not there yet: they would copy between a chosen file and a document.
+
 Audio ([audio.md](audio.md)) is the last system: it hears where the others have put things. Without an `AudioListener`
 the ears keep the camera's direction and stand on its view axis as deep as the `CharacterController` nearest to that axis
 (none in front, or one within 1.5 m: at the camera), going over to another one in half a second.

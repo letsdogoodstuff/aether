@@ -26,14 +26,14 @@ namespace fs = std::filesystem;
 using script::Compiled, script::Diagnostic;
 
 // What a script may do through aether.call: ask about the scene, change the running one, and ask and tell the
-// simulation. Nothing that reaches files, the project, pictures or the window.
+// simulation. Nothing that reaches files (but the game's own documents, by name), the project, pictures or the window.
 constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.create", "entity.set", "entity.patch", "entity.remove", "entity.destroy",
                                       "entity.reparent", "entity.duplicate", "sim.raycast", "sim.contacts", "sim.impulse", "sim.move",
                                       "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees", "game.restart", "game.quit",
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
                                       "audio.play", "audio.stop", "audio.volume",
-                                      "game.cursor"};
+                                      "game.cursor", "document.list", "document.read", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;

@@ -766,6 +766,12 @@ interface Commands {
   "audio.volume": { args: { volume: number; }; result: { master_volume: number; } };
   /** Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: a held mouse only turns (input.look). */
   "game.cursor": { args: { free: boolean; }; result: { free: boolean; } };
+  /** The documents of the game: its own files, kept beside its saved games. */
+  "document.list": { args: { folder?: string; }; result: { documents: (Record<string, any>)[]; } };
+  /** The text of a document, or with previous the version before its last change. What a script reads is not in sim.recording: a run that depends on it repeats only with the same documents. */
+  "document.read": { args: { name: string; previous?: boolean; }; result: { content: string; bytes: number; when: string; } };
+  /** Write a document: all of it or nothing, and the version it replaces is kept (document.read with previous). Text of at most 4 MB; for data, JSON.stringify it. */
+  "document.write": { args: { name: string; content: string; }; result: { name: string; bytes: number; previous: boolean; } };
 }
 
 // The actions of input.json.
