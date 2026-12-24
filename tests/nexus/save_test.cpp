@@ -1,11 +1,18 @@
 // Saved games: the same inputs after a load make the same run, and what is damaged or does not fit is refused or said.
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <functional>
+#include <iostream>
 #include <memory>
+#include <random>
 #include <sstream>
 
 #include <doctest/doctest.h>
 
+#include "aether/core/json.h"
 #include "harness.h"
 
 using namespace aether;
@@ -81,7 +88,7 @@ export default script({
 })
 )ts";
 
-void build(const fs::path& project) {
+void build(const fs::path& project, bool scripted = true) {
     write(project / "scripts/walker.ts", kWalker);
     write(project / "scripts/zone.ts", kZone);
     Game g(project);
@@ -92,6 +99,10 @@ void build(const fs::path& project) {
     for (int i = 0; i < 6; ++i)
         g.ask("entity.create", R"({"path":"/crate)" + std::to_string(i) + R"(","set":{"Transform":{"position":[)" + std::to_string(0.15 * i - 0.4) + "," +
                                    std::to_string(1 + 0.7 * i) + R"(,0.2]},"Collider":{"size":[0.5,0.5,0.5]},"RigidBody":{}}})");
+    if (!scripted) {
+        g.ask("entity.remove", R"({"entity":"/zone","components":["Script"]})");
+        g.ask("entity.remove", R"({"entity":"/walker","components":["Script"]})");
+    }
     g.ask("scene.save", R"({"path":"level.scene"})");
 }
 
@@ -212,6 +223,252 @@ TEST_CASE("a script saves when its tick is over; what cannot be written down is 
     const Json refused = g.call("game.save", R"({"slot":"no"})");
     CHECK_FALSE(ok(refused));
     CHECK_MESSAGE(write_json(refused).find("this.state.later") != std::string::npos, write_json(refused));
+}
+
+// ---- crafted saves: players hand them to each other, so the hash is made right again after every change
+
+std::string sealed(std::string_view body) {
+    std::uint64_t digest = 14695981039346656037ull;
+    for (const char c : body) digest = (digest ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+    return std::format("aether.save 1 {:016x} {}\n", digest, body.size()) + std::string(body);
+}
+constexpr std::string_view kDigits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+std::string bytes_of(std::string_view text) {
+    std::string out;
+    std::uint32_t v = 0;
+    int bits = 0;
+    for (const char c : text) {
+        if (c == '=') break;
+        v = v << 6 | static_cast<std::uint32_t>(kDigits.find(c));
+        if ((bits += 6) >= 8) out += static_cast<char>((v >> (bits -= 8)) & 255);
+    }
+    return out;
+}
+std::string base64_of(std::string_view bytes) {
+    std::string out;
+    for (std::size_t i = 0; i < bytes.size(); i += 3) {
+        const std::size_t n = std::min<std::size_t>(3, bytes.size() - i);
+        std::uint32_t v = 0;
+        for (std::size_t k = 0; k < 3; ++k) v = v << 8 | (k < n ? static_cast<unsigned char>(bytes[i + k]) : 0u);
+        for (std::size_t k = 0; k < 4; ++k) out += k <= n ? kDigits[(v >> (18 - 6 * k)) & 63] : '=';
+    }
+    return out;
+}
+
+// The value at a path of keys and indices, replaced by what `change` makes of it.
+using Change = std::function<Json(const Json&)>;
+Json changed_at(const Json& value, std::span<const std::string> path, const Change& change) {
+    if (path.empty()) return change(value);
+    if (const Json::Object* o = value.as_object()) {
+        Json::Object out = *o;
+        for (auto& [key, one] : out)
+            if (key == path.front()) one = changed_at(one, path.subspan(1), change);
+        return Json(std::move(out));
+    }
+    Json::Array out = value.as_array() ? *value.as_array() : Json::Array{};
+    const std::size_t i = std::stoul(path.front());
+    if (i < out.size()) out[i] = changed_at(out[i], path.subspan(1), change);
+    return Json(std::move(out));
+}
+Json with(const Json& body, std::initializer_list<std::string> path, const Json& value) {
+    return changed_at(body, std::vector<std::string>(path), [&](const Json&) { return value; });
+}
+
+struct Crafter {
+    std::mt19937_64 random;
+    std::uint64_t below(std::uint64_t n) { return n ? random() % n : 0; }
+
+    Json odd() {
+        static const std::uint64_t kWhole[] = {0, 1, 2, 3, 4, 5, 7, 255, 256, 65535, 65536, 0x7fffffffull, 0xffffffffull, 0x100000000ull,
+                                               0x7fffffffffffffffull, 0xffffffffffffffffull};
+        static const double kNumber[] = {-1, -0.0, 0.5, 1e9, -1e9, 3.4e38, 1e39, 1e308, 1e-45};
+        static const char* kText[] = {"", "e_0", "e_1", "e_ffffffffffffffff", "e_10000000000000000", "x", "[]", "[0,[[\"A\",[]]]]", "scripts/walker.ts",
+                                      "scripts/none.ts", "../x", "__proto__", "constructor"};
+        switch (below(9)) {
+            case 0: return Json(kWhole[below(std::size(kWhole))]);
+            case 1: return Json(kNumber[below(std::size(kNumber))]);
+            case 2: return Json();
+            case 3: return Json(below(2) == 0);
+            case 4: return Json(kText[below(std::size(kText))]);
+            case 5: return Json::make_array();
+            case 6: return Json::make_object();
+            case 7: return Json(std::string(1 + below(5000), 'a'));
+            default: {
+                Json deep = Json::make_array();
+                for (std::uint64_t i = below(40); i > 0; --i) deep = Json(Json::Array{std::move(deep)});
+                return deep;
+            }
+        }
+    }
+    // One change somewhere below: walked down at random, so that the few big lists do not take all the tries.
+    Json somewhere(const Json& value) {
+        const Json::Object* object = value.as_object();
+        const Json::Array* array = value.as_array();
+        const std::size_t n = object ? object->size() : array ? array->size() : 0;
+        if (n && below(8) != 0) {
+            const std::size_t i = below(n);
+            if (object) {
+                Json::Object out = *object;
+                if (below(30) == 0) out.erase(out.begin() + static_cast<std::ptrdiff_t>(i));
+                else out[i].second = somewhere(out[i].second);
+                return Json(std::move(out));
+            }
+            Json::Array out = *array;
+            const auto at = out.begin() + static_cast<std::ptrdiff_t>(i);
+            switch (below(20)) {
+                case 0: out.erase(at); break;
+                case 1: out.insert(at, Json(out[i])); break;
+                case 2: out[i] = out[below(n)]; break;
+                case 3: out.resize(below(n)); break;
+                default: out[i] = somewhere(out[i]);
+            }
+            return Json(std::move(out));
+        }
+        if (const std::string* text = value.as_string(); text && !text->empty() && below(3) != 0) {
+            std::string out = *text;
+            if (below(4) == 0) out.resize(below(out.size()));
+            else out[below(out.size())] = "0123456789abcdefe_[]{}\",.-ASMDTOnube"[below(36)];
+            return Json(std::move(out));
+        }
+        if (const auto number = value.as_number(); number && below(2) == 0) return Json(value.as_uint() ? Json(*value.as_uint() ^ (1ull << below(34))) : Json(*number * -3 + 1));
+        return odd();
+    }
+    void damage(std::string& bytes) {
+        static const std::uint32_t kWord[] = {0, 1, 2, 3, 4, 5, 255, 256, 65535, 65536, 0x7fffffffu, 0x80000000u, 0xffffffffu, 0x7f800000u, 0x7fc00000u,
+                                              0x7f7fffffu, 0x00800001u, 0x008fffffu};
+        for (std::uint64_t n = 1 + below(6); n > 0 && !bytes.empty(); --n) {
+            const std::size_t at = below(bytes.size());
+            switch (below(6)) {
+                case 0: bytes[at] = static_cast<char>(random()); break;
+                case 1: bytes[at] = static_cast<char>(bytes[at] ^ (1 << below(8))); break;
+                case 2:
+                case 3: {
+                    const std::uint32_t word = kWord[below(std::size(kWord))];
+                    std::memcpy(bytes.data() + at, &word, std::min<std::size_t>(4, bytes.size() - at));
+                    break;
+                }
+                case 4: bytes.resize(at); break;
+                default: bytes.insert(at, bytes.substr(below(bytes.size()), 1 + below(64)));
+            }
+        }
+    }
+    std::string crafted(const Json& body) {
+        const std::uint64_t kind = below(10);
+        if (kind < 4) {  // Jolt's record
+            std::string exact = bytes_of(*body.find("physics")->find("exact")->as_string());
+            damage(exact);
+            return sealed(write_json(with(body, {"physics", "exact"}, base64_of(exact))));
+        }
+        if (kind == 4) {
+            std::string text = write_json(body);
+            damage(text);
+            return sealed(text);
+        }
+        Json out = below(6) == 0 ? with(body, {"physics", "build"}, "another") : body;  // the other way bodies are taken in
+        for (std::uint64_t n = 1 + below(below(4) == 0 ? 4 : 1); n > 0; --n) out = somewhere(out);
+        return sealed(write_json(out));
+    }
+};
+
+// A good save with a bit of everything, and the engine that made it.
+Json good_save(Game& g, const fs::path& project) {
+    open(g);
+    play(g);
+    g.step(60);
+    g.ask("game.save", R"({"slot":"good"})");
+    const std::string text = contents(project / "saves/good.save");
+    auto parsed = parse_json(std::string_view(text).substr(text.find('\n') + 1));
+    REQUIRE(parsed);
+    // Nothing here has a skeleton, so the animation is written by hand.
+    const std::string walker = "e_" + std::string("0000000000000003");
+    auto poses = parse_json(R"([{"seen":{"id":")" + walker + R"(","components":{"Animator":{}}},"layers":[["idle",0.5,1,true,0.2,0]]}])");
+    REQUIRE(poses);
+    return with(*parsed, {"animation"}, *poses);
+}
+
+// However it is crafted, a save is loaded or refused, and what is loaded can be run. A longer turn, under the sanitizers:
+// AETHER_FUZZ_SECONDS=120 AETHER_FUZZ_SEED=7 AETHER_FUZZ_BARE=1 nexus_save_tests -tc="a crafted*"
+TEST_CASE("a crafted save is loaded or refused, whatever is in it") {
+    TempDir dir;
+    build(dir.path, !std::getenv("AETHER_FUZZ_BARE"));  // bare: no scripts to compile, many times the tries
+    Game g(dir.path);
+    const Json body = good_save(g, dir.path);
+    write(dir.path / "saves/bad.save", sealed(write_json(body)));
+    g.ask("game.load", R"({"slot":"bad"})");  // or nothing behind the animation would be tried
+    const char* sweep = std::getenv("AETHER_FUZZ_SWEEP");  // instead: this word over every byte of Jolt's record in turn
+    const std::string record = bytes_of(*body.find("physics")->find("exact")->as_string());
+    const char* seconds = std::getenv("AETHER_FUZZ_SECONDS");
+    const char* seeded = std::getenv("AETHER_FUZZ_SEED");
+    const char* from = std::getenv("AETHER_FUZZ_FROM");
+    const std::uint64_t seed = seeded ? std::strtoull(seeded, nullptr, 10) : 1;
+    const std::uint64_t first = from ? std::strtoull(from, nullptr, 10) : 0;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds ? std::atoi(seconds) : 600);
+    const std::uint64_t most = seconds || sweep ? ~0ull : 300;  // counted, so that a busy computer does the same work
+    std::uint64_t tried = 0, took = 0;
+    for (std::uint64_t i = first; i < first + most && std::chrono::steady_clock::now() < until; ++i, ++tried) {
+        // Each one from its own number, so that one can be made again alone.
+        Crafter crafter{std::mt19937_64(seed * 1'000'003 + i)};
+        if (sweep) {
+            if (i >= record.size()) break;
+            std::string exact = record;
+            const auto word = static_cast<std::uint32_t>(std::strtoul(sweep, nullptr, 16));
+            std::memcpy(exact.data() + i, &word, std::min<std::size_t>(4, exact.size() - i));
+            write(dir.path / "saves/bad.save", sealed(write_json(with(body, {"physics", "exact"}, base64_of(exact)))));
+        } else {
+            write(dir.path / "saves/bad.save", crafter.crafted(body));
+        }
+        if (seconds) std::cerr << "crafted " << seed << ':' << i << ' ' << (dir.path / "saves/bad.save").string() << std::endl;
+        if (ok(g.call("game.load", R"({"slot":"bad"})"))) {
+            ++took;
+            g.call("sim.step", R"({"ticks":3})");
+            g.call("sim.hash");
+            g.call("game.save", R"({"slot":"again"})");
+        }
+        if (i % 16 == 15) g.ask("game.load", R"({"slot":"good"})");
+    }
+    MESSAGE("seed ", seed, ": ", tried, " crafted, ", took, " loaded; Jolt's record has ", record.size(), " bytes");
+    g.ask("game.load", R"({"slot":"good"})");
+    g.step(5);
+}
+
+// What Jolt would take on trust from its record, and the numbers and ids around it: each is refused.
+TEST_CASE("a save with a count, an id, a flag or a number that cannot be is refused") {
+    TempDir dir;
+    build(dir.path, false);
+    Game g(dir.path);
+    const Json body = good_save(g, dir.path);
+    const std::string record = bytes_of(*body.find("physics")->find("exact")->as_string());
+    const auto refused = [&](const Json& crafted, const char* what) {
+        write(dir.path / "saves/bad.save", sealed(write_json(crafted)));
+        CHECK_MESSAGE(!ok(g.call("game.load", R"({"slot":"bad"})")), what);
+    };
+    const auto patched = [&](std::size_t at, std::uint32_t word, std::size_t length) {
+        std::string out = record;
+        std::memcpy(out.data() + at, &word, length);
+        return with(body, {"physics", "exact"}, base64_of(out));
+    };
+    // The record starts: what is in it (1 byte), the last step, gravity, how many bodies; then each: id, awake, place.
+    refused(patched(0, 0, 1), "another part of Jolt's state");
+    refused(patched(17, 0xffffffffu, 4), "more bodies than there are");
+    refused(patched(21, 0x01000fffu, 4), "a body that is not there");
+    refused(patched(25, 2, 1), "a flag that is neither");
+    refused(patched(26, 0x7fc00000u, 4), "a place that is no number");
+    refused(patched(26, 0x7f800000u, 4), "a place without end");
+    refused(with(body, {"physics", "exact"}, base64_of(record.substr(0, record.size() - 1))), "a record cut short");
+    refused(with(body, {"physics", "exact"}, base64_of(record + '\0')), "a record with more behind it");
+    refused(with(body, {"tick"}, std::uint64_t{0xffffffffffffffffull}), "a tick past all runs");
+    refused(with(body, {"next_id"}, std::uint64_t{0xffffffffffffffffull}), "an id past all runs");
+    refused(with(body, {"input", "current"}, Json(Json::Array{Json(Json::Array{"move", 1e39, 0, true})})), "an input without end");
+    refused(with(body, {"physics", "bodies", "freed"}, Json(Json::Array{Json(Json::Array{std::uint64_t{0}, std::uint64_t{1}})})),
+            "a freed id that a body has");
+    g.ask("game.load", R"({"slot":"good"})");
+    // Every count and id of the record begins somewhere: all ones over each place in turn finds them all.
+    for (std::size_t at = 0; at < record.size(); ++at) {
+        write(dir.path / "saves/bad.save", sealed(write_json(patched(at, 0xffffffffu, std::min<std::size_t>(4, record.size() - at)))));
+        if (ok(g.call("game.load", R"({"slot":"bad"})"))) g.call("sim.step", R"({"ticks":1})");
+    }
+    g.ask("game.load", R"({"slot":"good"})");
+    g.step(5);
 }
 
 }  // namespace

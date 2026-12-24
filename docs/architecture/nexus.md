@@ -152,8 +152,10 @@ run**, tick for tick (`sim.hash` gives a fingerprint per part; tested).
   else makes `game.save` fail, naming the entity and field. Module-level `let` and `var` and waiting promises are **not**
   saved; `script.check` warns of module-level variables that a function assigns.
 - The first line of the file holds its format, the length and a hash (FNV-1a) of the rest, which is JSON. A file that does
-  not fit them is refused unread. This finds damage, not intent: Jolt's record is read only when both fit, and only by the
-  build that wrote it, but a file made to mislead with a right hash reaches Jolt's reader, which was not written for that.
+  not fit them is refused unread. The hash finds damage, not intent, and saves are passed between players: Jolt's reader
+  trusts what it reads, so its record is walked first and handed to it only if it is about exactly the bodies just made
+  (ids, order, counts), every number is finite and bounded and it ends where it should (`engine/physics/src/record.cpp`,
+  which follows the pinned Jolt field for field). Fuzzed under the sanitizers (`nexus_save_tests`).
 - Scene file changed since the save: applied by entity id, with warnings; an entity that is now another kind of thing (other
   name and no component but Name and Transform in common) is left as the file has it. Bodies then keep places and
   velocities, and contacts are found anew.

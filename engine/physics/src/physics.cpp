@@ -1,4 +1,5 @@
 #include "aether/physics/physics.h"
+#include "record.h"
 
 #include <Jolt/Jolt.h>
 
@@ -339,6 +340,21 @@ struct World::Impl {
     JPH::BodyInterface& bodies() { return system.GetBodyInterface(); }
 
     // Body ids are handed out here and not by Jolt, so that a loaded game has the same ones and goes on handing out the same.
+    // Jolt's record must be about these very bodies, or it is not handed to it.
+    bool fits(std::string_view exact) const {
+        JPH::BodyIDVector ids;
+        system.GetBodies(ids);
+        std::vector<RecordedBody> known;
+        known.reserve(ids.size());
+        for (const JPH::BodyID id : ids) {
+            const JPH::BodyLockRead lock(system.GetBodyLockInterface(), id);
+            known.push_back({id.GetIndexAndSequenceNumber(), lock.Succeeded() && lock.GetBody().GetMotionPropertiesUnchecked() != nullptr});
+        }
+        std::ranges::sort(known, {}, [](const RecordedBody& b) { return JPH::BodyID(b.id).GetIndex(); });
+        const auto characters = std::ranges::count_if(entries, [](const auto& e) { return e.second.character != nullptr; });
+        return well_formed(exact, known, static_cast<std::size_t>(characters), kGravity);
+    }
+
     std::uint32_t next_index = 0;
     std::vector<std::pair<std::uint32_t, std::uint8_t>> freed;  // index, and the sequence number of its next body
     std::map<EntityId, std::uint32_t> wanted_ids;               // while loading
@@ -441,8 +457,13 @@ struct World::Impl {
         if (!e.shape) {
             e.shaped = r.parts;
             if (const auto it = wanted_shapes.find(entity); it != wanted_shapes.end() && it->second.size() == e.shaped.size())
-                for (std::size_t i = 0; i < e.shaped.size(); ++i)
-                    e.shaped[i].position = it->second[i].position, e.shaped[i].rotation = it->second[i].rotation, e.shaped[i].scale = it->second[i].scale;
+                for (std::size_t i = 0; i < e.shaped.size(); ++i) {
+                    // Only what differs by less than matters is taken: a saved game makes no shape the scene does not.
+                    const Part& w = it->second[i];
+                    Part& p = e.shaped[i];
+                    if (same_point(w.position, p.position) && same_turn(w.rotation, p.rotation) && same_scale(w.scale, p.scale))
+                        p.position = w.position, p.rotation = w.rotation, p.scale = w.scale;
+                }
             auto shape = shape_of(e.shaped, dynamic);
             if (!shape) return fail(std::move(shape.error()));
             e.shape = *shape;
@@ -924,7 +945,7 @@ struct Reader {
         if (!a || a->size() != N) good = false;
         for (std::size_t i = 0; good && i < N; ++i) {
             const auto n = (*a)[i].as_number();
-            if (!n || !(std::abs(*n) <= 3.4e38)) good = false;
+            if (!n || !(std::abs(*n) <= 1e9)) good = false;  // nothing of a body is beyond this, and Jolt squares them
             else out[i] = static_cast<float>(*n);
         }
         return out;
@@ -1023,6 +1044,7 @@ Result<void> World::load(const scene::World& scene, const Json& bodies, std::str
     if (bit_for_bit && with_body != taken.size()) return unfit("the scene has other bodies");
 
     if (!exact.empty()) {
+        if (!s.fits(exact)) return unfit("Jolt's record is not as written");
         JPH::StateRecorderImpl record;
         record.WriteBytes(exact.data(), exact.size());
         record.Rewind();
@@ -1060,11 +1082,19 @@ Result<void> World::load(const scene::World& scene, const Json& bodies, std::str
         }
     }
     if (bit_for_bit) s.next_index = static_cast<std::uint32_t>(read.whole(read.at(bodies, "next"), kMostBodies)), s.freed.clear();
+    // A freed index is one below the next, named once, with no body at it.
+    std::set<std::uint32_t> at_work;
+    for (const auto& [id, e] : s.entries)
+        if (!e.id.IsInvalid()) at_work.insert(e.id.GetIndex());
+    if (bit_for_bit && !at_work.empty() && *at_work.rbegin() >= s.next_index) return unfit("a body id is not one");
     static const Json::Array kNoneFreed;
     for (const Json& one : bit_for_bit ? read.list(read.at(bodies, "freed")) : kNoneFreed) {
         const Json::Array& pair = read.list(one);
         if (pair.size() != 2) return unfit("a freed id is not one");
-        s.freed.emplace_back(static_cast<std::uint32_t>(read.whole(pair[0], kMostBodies - 1)), static_cast<std::uint8_t>(read.whole(pair[1], 255)));
+        const auto index = static_cast<std::uint32_t>(read.whole(pair[0], kMostBodies - 1));
+        const auto sequence = static_cast<std::uint8_t>(read.whole(pair[1], 255));
+        if (!read.good || index >= s.next_index || sequence == 0 || !at_work.insert(index).second) return unfit("a freed id is not one");
+        s.freed.emplace_back(index, sequence);
     }
     s.touching.clear();
     for (const Json& one : read.list(read.at(bodies, "touching"))) {

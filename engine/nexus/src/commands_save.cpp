@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <format>
 #include <map>
 #include <set>
@@ -88,6 +89,12 @@ std::string game_version(const Engine::Impl& engine) {
 
 // ---- input and animation, which have no file of their own for this
 
+// A number of a save as the engine can hold and go on computing with.
+bool sound(const Json& value) {
+    const auto n = value.as_number();
+    return n && std::abs(*n) <= 1e9;
+}
+
 Json frame_of(const input::Frame& frame) {
     Json out = Json::make_array();
     for (const auto& [name, v] : frame) out.push(Json(Json::Array{name, v.x, v.y, v.held}));
@@ -98,7 +105,7 @@ std::optional<input::Frame> frame_from(const Json* json) {
     input::Frame out;
     for (const Json& one : *json->as_array()) {
         const Json::Array* a = one.as_array();
-        if (!a || a->size() != 4 || !(*a)[0].as_string() || !(*a)[1].as_number() || !(*a)[2].as_number() || !(*a)[3].as_bool()) return std::nullopt;
+        if (!a || a->size() != 4 || !(*a)[0].as_string() || !sound((*a)[1]) || !sound((*a)[2]) || !(*a)[3].as_bool()) return std::nullopt;
         out[*(*a)[0].as_string()] = {static_cast<float>(*(*a)[1].as_number()), static_cast<float>(*(*a)[2].as_number()), *(*a)[3].as_bool()};
     }
     return out;
@@ -144,8 +151,8 @@ Result<void> load_animation(Engine::Impl& engine, const Json& saved, const Json&
         animation::Player::Kept k{.entity = *entity, .seen = *seen->get<scene::Animator>(*entity), .layers = {}};
         for (const Json& layer : *layers->as_array()) {
             const Json::Array* a = layer.as_array();
-            if (!a || a->size() != 6 || !(*a)[0].as_string() || !(*a)[1].as_number() || !(*a)[2].as_number() || !(*a)[3].as_bool() ||
-                !(*a)[4].as_number() || !(*a)[5].as_number())
+            if (!a || a->size() != 6 || !(*a)[0].as_string() || !sound((*a)[1]) || !sound((*a)[2]) || !(*a)[3].as_bool() || !sound((*a)[4]) ||
+                !sound((*a)[5]))
                 return unfit();
             k.layers.push_back({.clip = *(*a)[0].as_string(), .seconds = *(*a)[1].as_number(), .speed = static_cast<float>(*(*a)[2].as_number()),
                                 .loop = *(*a)[3].as_bool(), .blend_time = static_cast<float>(*(*a)[4].as_number()), .since = *(*a)[5].as_number()});
@@ -267,6 +274,9 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     if (!scene_hash || !scene_hash->as_string() || !tick || !tick->as_uint() || !next || !next->as_uint() || !changed || !changed->as_array() ||
         !destroyed || !destroyed->as_array() || !driven || !driven->as_array() || !scripts || !physics || !animation || !input)
         return unfit("a part is missing");
+    // Ticks and ids are counted up from here: room is left above them.
+    constexpr std::uint64_t kMostCount = std::uint64_t{1} << 53;
+    if (*tick->as_uint() > kMostCount || *next->as_uint() > kMostCount) return unfit("a count is beyond all runs");
     auto file = scene_file(engine.authored);
     if (!file) return fail(std::move(file.error()));
     const bool same_scene = hex(digest(file->text)) == *scene_hash->as_string();
