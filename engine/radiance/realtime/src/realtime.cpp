@@ -350,6 +350,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
         const auto pass = c.pass("gi.place");
         s.bind(c, place_begin);
         c.dispatch(1);
+        State::sync(c);  // `place` counts the probes that aim: a reset that comes late would give their places in the list away twice
         s.bind(c, place);
         c.dispatch((g.grid[0] + 7) / 8, (g.grid[1] + 7) / 8);
         State::sync(c);

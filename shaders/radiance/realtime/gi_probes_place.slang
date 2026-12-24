@@ -35,11 +35,15 @@ uint worth_aiming(Probe p)
 void put(uint number, Probe p)
 {
     p.aims = p.valid() ? worth_aiming(p) : 0;
+    if (p.aims != 0)
+    {
+        uint i;
+        InterlockedAdd(gi.probe_counters[kProbeAims], 1, i);
+        // The list has room for every probe. The test is there so that a count that is wrong cannot write past its end.
+        if (i < gi.grid_count() + gi.max_adaptive) gi.aiming[i] = number;
+        else p.aims = 0;
+    }
     gi.probes[number] = p;
-    if (p.aims == 0) return;
-    uint i;
-    InterlockedAdd(gi.probe_counters[kProbeAims], 1, i);
-    gi.aiming[i] = number;
 }
 
 [shader("compute")][numthreads(1, 1, 1)]
@@ -125,6 +129,7 @@ void finish()
     gi.probe_counters[kProbeArgs] = gi.grid_count() + count;
     gi.probe_counters[kProbeArgs + 1] = 1;
     gi.probe_counters[kProbeArgs + 2] = 1;
+    gi.probe_counters[kProbeAims] = min(gi.probe_counters[kProbeAims], gi.grid_count() + gi.max_adaptive);
     gi.probe_counters[kProbeAimArgs] = (gi.probe_counters[kProbeAims] + 63) / 64;
     gi.probe_counters[kProbeAimArgs + 1] = 1;
     gi.probe_counters[kProbeAimArgs + 2] = 1;
