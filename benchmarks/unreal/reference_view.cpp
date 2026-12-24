@@ -5,7 +5,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <format>
 #include <fstream>
+#include <map>
 #include <thread>
 
 #include "aether/core/json.h"
@@ -29,7 +32,8 @@ Left out of both: the air in front of surfaces, a scene's fog and mist.
 Left out of ours, which the path tracer has none of: bloom, vignette, local exposure, exposure compensation, the tone curve.
 Only in ours: particles.
 So compare <out> with <out>.ours.exr. A capture of the game has air in front of what is far away, and is no match for <out>.
-Exit 3: the samples are not all there yet; run it again.
+Exit 3: the samples are not all there yet; run it again. It goes on with the samples in <out>.state, or starts over if the job, a file of
+the project, or this program is another one since.
 )";
 
 [[noreturn]] void stop(const std::string& why) {
@@ -103,13 +107,45 @@ render::LiveScene::View scene_of(nexus::Engine& engine, const Json& setup) {
     stop("the assets did not finish loading");
 }
 
+std::uint64_t mixed(std::string_view bytes, std::uint64_t h = 0xcbf29ce484222325) {  // FNV-1a
+    for (const char c : bytes) h = (h ^ static_cast<unsigned char>(c)) * 0x100000001b3;
+    return h;
+}
+
+// Names what the saved samples show: the job, the project's files and the code that traces. Large files count by size and time.
+// Folders with a dot in front are the engine's own, and its log changes with every run.
+std::string scene_key(const Json& job, const std::filesystem::path& project, const std::filesystem::path& program) {
+    namespace fs = std::filesystem;
+    Json::Object what;
+    for (const auto& [key, value] : *job.as_object())
+        if (key != "samples" && key != "seconds" && key != "out") what.emplace_back(key, value);
+    const std::string ours = fs::weakly_canonical(text(job, "out")).string();  // the results may lie in the project
+    std::map<std::string, std::string> files;
+    const auto add = [&](const std::string& name, const fs::path& file) {
+        std::error_code error;
+        const auto size = fs::file_size(file, error);
+        files[name] = size <= 4'000'000 ? std::format("{:x}", mixed(take(platform::read_file(file))))
+                                        : std::format("{} {}", size, fs::last_write_time(file, error).time_since_epoch().count());
+    };
+    for (auto it = fs::recursive_directory_iterator(project); it != fs::recursive_directory_iterator(); ++it) {
+        if (it->path().filename().string().starts_with('.')) it.disable_recursion_pending();
+        else if (it->is_regular_file() && it->path().extension() != ".log" && !fs::weakly_canonical(it->path()).string().starts_with(ours))
+            add(it->path().lexically_relative(project).generic_string(), it->path());
+    }
+    add("/program", program);
+    add("/path_trace", text(job, "path_trace", AETHER_PATH_TRACE));
+    std::uint64_t h = mixed(write_json(Json(std::move(what))));
+    for (const auto& [name, content] : files) h = mixed(content, mixed(name, h));
+    return std::format("{:016x}", h);
+}
+
 void write(const std::string& path, std::uint32_t width, std::uint32_t height, const std::vector<radiance::ExrChannel>& channels) {
     take(platform::write_file_atomic(path, take(radiance::write_exr(width, height, channels))));
 }
 
 }  // namespace
 
-// Exit 3: the samples are not all there yet; run it again, it goes on from <out>.state.
+// Exit 3: the samples are not all there yet; run it again, it goes on from <out>.state if nothing changed since.
 int main(int argc, char** argv) {
     if (argc != 2 || std::string_view(argv[1]).starts_with("-")) return std::fputs(kHelp, stderr), 2;
     const Json job = take(parse_json(take(platform::read_file(argv[1]))));
@@ -142,10 +178,12 @@ int main(int argc, char** argv) {
     const auto table = take(shader::load_package(std::string(AETHER_SHADER_DIR) + "/brdf_table.shader"));
     auto tracer = take(radiance::ReferenceTracer::create(device, *rays, {.path_trace = trace, .brdf_table = table}));
     take(tracer.start({.width = width, .height = height}, {.transform = camera.transform, .fov_y = camera.fov_y}));
-    const std::string state = out + ".state";
-    if (std::ifstream(state).good()) take(tracer.load(take(platform::read_file(state)), "reference_view"));
+    const std::string state = out + ".state", key = scene_key(job, text(job, "project"), argv[0]);
+    if (std::ifstream(state).good())
+        if (const auto went_on = tracer.load(take(platform::read_file(state)), key); !went_on)
+            std::printf("reference_view: starts over, as %s was made from something else (%s)\n", state.c_str(), went_on.error().front().message.c_str());
     const auto progress = take(tracer.advance(samples, number(job, "seconds", 150)));
-    take(platform::write_file_atomic(state, take(tracer.save("reference_view"))));
+    take(platform::write_file_atomic(state, take(tracer.save(key))));
     const auto reference = take(tracer.image());
     write(out, reference.width, reference.height, radiance::exr_channels(reference));
     std::printf("reference_view: %u of %u samples\n", progress.samples, samples);
