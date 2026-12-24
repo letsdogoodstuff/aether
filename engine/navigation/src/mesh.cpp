@@ -197,14 +197,32 @@ std::string_view to_string(Reason reason) {
     return names[static_cast<std::size_t>(reason)];
 }
 
-Mesh::Impl::Impl(Size s, JobSystem& j) : size(s), cell(std::max(s.radius / 3, 0.03f)), jobs(j), mesh(dtAllocNavMesh()), query(dtAllocNavMeshQuery()) {
+Mesh::Impl::Impl(Size s, JobSystem& j) : size(s), cell(std::max(s.radius / 3, 0.03f)), jobs(j), query(dtAllocNavMeshQuery()) {
+    assemble();
+    filter.setIncludeFlags(1);
+}
+
+void Mesh::Impl::assemble() {
+    mesh.reset(dtAllocNavMesh());
     dtNavMeshParams params{};
     params.tileWidth = params.tileHeight = static_cast<float>(kTileCells) * cell;
     params.maxTiles = kMaxTiles;
     params.maxPolys = 1024;
     mesh->init(&params);
+    for (const auto& [tile, bytes] : data) {
+        // Detour writes its links into what it is given.
+        auto* const copy = static_cast<unsigned char*>(dtAlloc(bytes.size(), DT_ALLOC_PERM));
+        if (!copy) {
+            overflow = true;
+            continue;
+        }
+        std::memcpy(copy, bytes.data(), bytes.size());
+        if (dtStatusFailed(mesh->addTile(copy, static_cast<int>(bytes.size()), DT_TILE_FREE_DATA, 0, nullptr))) {
+            dtFree(copy);
+            overflow = true;
+        }
+    }
     query->init(mesh.get(), 8192);
-    filter.setIncludeFlags(1);
 }
 
 Mesh::Impl::~Impl() {
@@ -216,7 +234,11 @@ Mesh::Impl::~Impl() {
 void Mesh::Impl::mark(const Pieces& old, const Pieces& now) {
     const Recipe r = recipe_of(size, cell);
     const auto add = [&](const Piece& p) {
-        if (counts(p, size)) tiles_of(p, r, [&](Tile t) { dirty.insert(t); });
+        // No mesh holds more than kMaxTiles; far beyond that there is no end to what could be asked for.
+        if (counts(p, size))
+            tiles_of(p, r, [&](Tile t) {
+                if (dirty.size() < 4u * kMaxTiles) dirty.insert(t);
+            });
     };
     auto a = old.begin();
     auto b = now.begin();
@@ -234,6 +256,8 @@ void Mesh::Impl::launch(std::uint64_t tick) {
     const Recipe r = recipe_of(size, cell);
     results = std::make_shared<std::vector<Built>>();
     for (const Tile& t : dirty) results->push_back({.tile = t});
+    building.assign(dirty.begin(), dirty.end());
+    launched = seen;
     dirty.clear();
     built += results->size();
     due = tick + kDelay;
@@ -246,15 +270,39 @@ void Mesh::Impl::apply() {
     running.clear();
     if (!results) return;
     for (Built& b : *results) {
-        if (const dtTileRef old = mesh->getTileRefAt(b.tile.first, b.tile.second, 0)) mesh->removeTile(old, nullptr, nullptr);
-        if (b.data && dtStatusFailed(mesh->addTile(b.data, b.size, DT_TILE_FREE_DATA, 0, nullptr))) {
-            dtFree(b.data);
-            overflow = true;
-        }
+        if (b.data) data[b.tile].assign(b.data, b.data + b.size);
+        else data.erase(b.tile);
+        dtFree(b.data);
         b.data = nullptr;
     }
+    assemble();
+    applied = launched;
+    building.clear();
     results = nullptr;
     ++version;
+}
+
+Mesh::Kept Mesh::kept() const {
+    const Impl& m = *impl_;
+    Kept out{.applied = m.applied ? m.applied : m.seen, .launched = {}, .seen = m.seen, .building = m.building,
+             .waiting = {m.dirty.begin(), m.dirty.end()}, .due = m.due, .version = m.version};
+    if (!m.building.empty()) out.launched = m.launched;
+    else out.due = 0;
+    return out;
+}
+
+void Mesh::restore(const Kept& kept) {
+    Impl& m = *impl_;
+    set(kept.applied);
+    m.applied = kept.applied;
+    if (kept.launched && !kept.building.empty()) {
+        m.seen = kept.launched;
+        m.dirty = {kept.building.begin(), kept.building.end()};
+        m.launch(kept.due - kDelay);
+    }
+    m.dirty = {kept.waiting.begin(), kept.waiting.end()};
+    m.seen = kept.seen;
+    m.version = kept.version;
 }
 
 Mesh::Mesh(Size size, JobSystem& jobs) : impl_(std::make_unique<Impl>(size, jobs)) {}

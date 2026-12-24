@@ -146,6 +146,30 @@ std::size_t Sounds::stop(std::optional<std::uint64_t> voice, EntityId entity) {
     });
 }
 
+KeptSounds Sounds::kept() const { return {voices_, sources_, ran_out_, next_, frames_}; }
+
+std::vector<std::string> Sounds::restore(KeptSounds kept) {
+    std::vector<std::string> missing;
+    std::erase_if(kept.voices, [&](Voice& v) {
+        auto clip = clips_(v.sound.path);
+        if (!clip) {
+            missing.push_back(v.sound.path);
+            return true;
+        }
+        v.clip = std::move(*clip);
+        v.step = step_of(*v.clip, v.sound.pitch);
+        // The file may be another, shorter one than what played.
+        v.at = std::min(v.at, v.clip->frames() << 32);
+        return false;
+    });
+    voices_ = std::move(kept.voices);
+    sources_ = std::move(kept.sources);
+    ran_out_ = std::move(kept.ran_out);
+    next_ = kept.next;
+    frames_ = kept.frames;
+    return missing;
+}
+
 std::vector<Problem> Sounds::problems() const {
     std::vector<Problem> out;
     for (const auto& [id, source] : sources_)

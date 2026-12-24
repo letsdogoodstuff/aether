@@ -5,6 +5,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 
 #include "aether/audio/sound.h"
@@ -84,7 +85,8 @@ std::uint32_t frames_of(std::uint64_t tick, double dt) {
 class AudioSystem final : public SimSystem {
 public:
     explicit AudioSystem(Engine::Impl& engine) : engine_(engine) {}
-    bool sounding() const { return sounds_ && !sounds_->voices().empty(); }
+    Json save() const;
+    Result<void> load(const Json& saved, std::vector<std::string>& warnings);
     std::string_view name() const override { return "audio"; }
 
     void reset() override {
@@ -208,6 +210,93 @@ private:
     std::uint64_t paused_at_ = 0;
     std::uint64_t captures_ = 0;
 };
+
+// ---- saved games
+
+Json AudioSystem::save() const {
+    if (!sounds_) return Json();
+    const audio::KeptSounds kept = sounds_->kept();
+    Json::Array voices, sources, ran_out;
+    for (const audio::Voice& v : kept.voices) {
+        const audio::Sound& s = v.sound;
+        voices.push_back(Json(Json::Object{{"id", v.id}, {"entity", v.entity.value}, {"source", v.source},
+                                           {"position", Json(Json::Array{v.position.x, v.position.y, v.position.z})}, {"clip", s.path},
+                                           {"volume", s.volume}, {"pitch", s.pitch}, {"min", s.min_distance}, {"max", s.max_distance},
+                                           {"loop", s.loop}, {"spatial", s.spatial}, {"at", v.at}, {"fresh", v.fresh}, {"gone_on", v.gone_on}}));
+    }
+    for (const auto& [id, s] : kept.sources) sources.push_back(Json(Json::Array{id.value, s.restart, s.clip, s.voice, s.problem}));
+    for (const std::uint64_t id : kept.ran_out) ran_out.push_back(id);
+    return Json(Json::Object{{"voices", Json(std::move(voices))}, {"sources", Json(std::move(sources))}, {"ran_out", Json(std::move(ran_out))},
+                             {"next", kept.next}, {"frames", std::uint64_t{kept.frames}}});
+}
+
+Result<void> AudioSystem::load(const Json& saved, std::vector<std::string>& warnings) {
+    if (saved.is_null()) return {};
+    bool good = true;
+    static const Json kNothing;
+    const auto at = [&](const Json& object, std::string_view key) -> const Json& {
+        const Json* found = object.find(key);
+        good = good && found;
+        return found ? *found : kNothing;
+    };
+    const auto whole = [&](const Json& v, std::uint64_t most = std::uint64_t{1} << 62) {
+        const auto n = v.as_uint();
+        good = good && n && *n <= most;
+        return good ? *n : 0;
+    };
+    const auto number = [&](const Json& v) {
+        const auto n = v.as_number();
+        good = good && n && std::abs(*n) <= 1e9;
+        return good ? static_cast<float>(*n) : 0;
+    };
+    const auto text = [&](const Json& v) {
+        good = good && v.as_string() && v.as_string()->size() <= 4096;
+        return good ? *v.as_string() : std::string();
+    };
+    const auto flag = [&](const Json& v) {
+        good = good && v.as_bool().has_value();
+        return v.as_bool().value_or(false);
+    };
+    const auto list = [&](const Json& v) -> const Json::Array& {
+        static const Json::Array kNone;
+        good = good && v.as_array() && v.as_array()->size() <= kMaxVoices;
+        return good ? *v.as_array() : kNone;
+    };
+    audio::KeptSounds kept;
+    std::uint64_t last = 0;
+    for (const Json& one : list(at(saved, "voices"))) {
+        audio::Voice v;
+        v.id = whole(at(one, "id"));
+        v.entity = EntityId{whole(at(one, "entity"), std::numeric_limits<std::uint64_t>::max())};
+        v.source = flag(at(one, "source"));
+        const Json::Array& p = list(at(one, "position"));
+        good = good && p.size() == 3;
+        if (good) v.position = {number(p[0]), number(p[1]), number(p[2])};
+        v.sound = {.path = text(at(one, "clip")), .volume = number(at(one, "volume")), .pitch = number(at(one, "pitch")),
+                   .min_distance = number(at(one, "min")), .max_distance = number(at(one, "max")), .loop = flag(at(one, "loop")),
+                   .spatial = flag(at(one, "spatial"))};
+        v.at = whole(at(one, "at"), std::numeric_limits<std::uint64_t>::max() / 2);
+        v.fresh = flag(at(one, "fresh"));
+        v.gone_on = flag(at(one, "gone_on"));
+        good = good && v.id > last && v.sound.pitch > 0 && v.sound.pitch <= 100;  // ascending, as they are looked up
+        last = v.id;
+        if (!good) break;
+        kept.voices.push_back(std::move(v));
+    }
+    for (const Json& one : list(at(saved, "sources"))) {
+        const Json::Array& a = list(one);
+        good = good && a.size() == 5;
+        if (!good) break;
+        kept.sources[EntityId{whole(a[0], std::numeric_limits<std::uint64_t>::max())}] = {number(a[1]), text(a[2]), whole(a[3]), text(a[4])};
+    }
+    for (const Json& one : list(at(saved, "ran_out"))) kept.ran_out.insert(whole(one));
+    kept.next = whole(at(saved, "next"));
+    kept.frames = static_cast<std::uint32_t>(whole(at(saved, "frames"), audio::kRate));
+    good = good && kept.next > last;
+    if (!good) return fail(ErrorCode::invalid_value, "the saved sounds are not as written", "audio");
+    for (const std::string& path : sounds().restore(std::move(kept))) warnings.push_back("the sound " + path + " cannot be had: not playing");
+    return {};
+}
 
 namespace {
 
@@ -466,7 +555,8 @@ Result<Reply> capture_audio(Call& call) {
 
 }  // namespace
 
-bool sounding(Engine::Impl& engine) { return engine.audio->sounding(); }
+Json save_audio(Engine::Impl& engine) { return engine.audio->save(); }
+Result<void> load_audio(Engine::Impl& engine, const Json& saved, std::vector<std::string>& warnings) { return engine.audio->load(saved, warnings); }
 
 void add_audio(Engine::Impl& engine) {
     auto system = std::make_unique<AudioSystem>(engine);

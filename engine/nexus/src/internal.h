@@ -384,8 +384,12 @@ Result<Json> save_scripts(Engine::Impl& engine);                        // comma
 Result<void> load_scripts(Engine::Impl& engine, const Json& saved);     // likewise
 Json save_physics(Engine::Impl& engine, std::string& exact);            // commands_physics.cpp
 Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact);
-bool navigation_busy(Engine::Impl& engine);                             // commands_nav.cpp
-bool sounding(Engine::Impl& engine);                                    // commands_audio.cpp
+// Navigation and sound: null where there is nothing to hold. `exact`: the run is the one that saved, on the same build;
+// else those under way are only sent off again to where they were going.
+Json save_navigation(Engine::Impl& engine);                             // commands_nav.cpp
+Result<void> load_navigation(Engine::Impl& engine, const Json& saved, bool exact);
+Json save_audio(Engine::Impl& engine);                                  // commands_audio.cpp
+Result<void> load_audio(Engine::Impl& engine, const Json& saved, std::vector<std::string>& warnings);
 void register_asset_commands(Registry& registry);
 void register_render_commands(Registry& registry);
 

@@ -2,6 +2,7 @@
 
 #include <map>
 #include <set>
+#include <vector>
 
 #include <DetourNavMesh.h>
 #include <DetourNavMeshQuery.h>
@@ -39,8 +40,12 @@ struct Mesh::Impl {
     std::unique_ptr<dtNavMeshQuery, NavDeleter> query;
     dtQueryFilter filter;
 
-    std::shared_ptr<const Pieces> seen;
+    std::shared_ptr<const Pieces> seen, launched, applied;  // the newest, those being built, those the tiles show
     std::set<Tile> dirty;
+    std::vector<Tile> building;
+    // Each tile as it was built. The mesh is put together from all of them in order whenever one changes, so that it is the
+    // same, links and references too, whether it grew or was built at once: what a loaded game has must be what was saved.
+    std::map<Tile, std::vector<unsigned char>> data;
     // Tiles being built, and when they take effect.
     std::vector<JobSystem::Handle> running;
     std::shared_ptr<std::vector<Built>> results;
@@ -52,6 +57,7 @@ struct Mesh::Impl {
     void mark(const Pieces& old, const Pieces& now);
     void launch(std::uint64_t tick);
     void apply();
+    void assemble();
     // The path's polygons from `from` towards `to`. `at`, `end`: the two on the mesh; `end` is the nearest that is reached.
     struct Found {
         Reason reason = Reason::none;

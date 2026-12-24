@@ -232,7 +232,7 @@ Result<Json> picture(Engine::Impl& engine) {
     auto running = scene_file(*engine.sim.world);
     if (!running) return fail(std::move(running.error()));
 
-    Json changed = Json::make_array(), destroyed = Json::make_array(), driven = Json::make_array(), not_saved = Json::make_array();
+    Json changed = Json::make_array(), destroyed = Json::make_array(), driven = Json::make_array();
     for (const auto& [id, record] : running->records) {
         const auto before = authored->records.find(id);
         if (before != authored->records.end() && before->second == record) continue;
@@ -246,8 +246,6 @@ Result<Json> picture(Engine::Impl& engine) {
     if (!scripts) return fail(std::move(scripts.error()));
     std::string exact;
     Json bodies = save_physics(engine, exact);
-    if (navigation_busy(engine)) not_saved.push("navigation");
-    if (sounding(engine)) not_saved.push("audio");
     return Json(Json::Object{
         {"game_version", game_version(engine)},
         {"scene_hash", hex(digest(authored->text))},
@@ -260,7 +258,9 @@ Result<Json> picture(Engine::Impl& engine) {
         {"physics", Json(Json::Object{{"build", std::string(kExactBuild)}, {"bodies", std::move(bodies)}, {"exact", base64_of(exact)}})},
         {"animation", animation_of(engine)},
         {"input", Json(Json::Object{{"previous", frame_of(engine.input->previous())}, {"current", frame_of(engine.input->current())}})},
-        {"not_saved", std::move(not_saved)},
+        {"navigation", save_navigation(engine)},
+        {"audio", save_audio(engine)},
+        {"not_saved", Json::make_array()},  // what was at work and could not be: nothing, as things are
     });
 }
 
@@ -369,13 +369,18 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
 
     const Json *build = physics->find("build"), *bodies = physics->find("bodies"), *exact = physics->find("exact");
     if (!build || !build->as_string() || !bodies || !exact || !exact->as_string()) return unfit("physics");
+    const bool same_build = *build->as_string() == kExactBuild && same_scene;
     if (!bodies->is_null()) {
-        const bool same_build = *build->as_string() == kExactBuild && same_scene;
         std::optional<std::string> raw = same_build ? bytes_of(*exact->as_string()) : std::string();
         if (!raw) return unfit("physics");
         if (!same_build) warnings.push_back("not_exact: bodies keep their places and velocities, contacts are found anew");
         if (auto loaded = load_physics(engine, *bodies, *raw); !loaded) return fail(std::move(loaded.error()));
     }
+    // Absent from a save made before these were held. Navigation after the bodies: it looks at what they are made of.
+    if (const Json* nav = saved.find("navigation"))
+        if (auto loaded = load_navigation(engine, *nav, same_build); !loaded) return fail(std::move(loaded.error()));
+    if (const Json* audio = saved.find("audio"))
+        if (auto loaded = load_audio(engine, *audio, warnings); !loaded) return fail(std::move(loaded.error()));
     if (auto loaded = load_scripts(engine, *scripts); !loaded) return fail(std::move(loaded.error()));
     if (const Json* list = saved.find("not_saved"); list && list->as_array())
         for (const Json& one : *list->as_array())
@@ -501,7 +506,7 @@ Result<Reply> sim_hash(Call& call) {
     const auto of = [&](const char* key) { return hex(digest(write_json(*saved->find(key)))); };
     Json parts = Json::make_object();
     parts.set("scene", hex(digest(*running))).set("scripts", of("scripts")).set("physics", of("physics"));
-    parts.set("animation", of("animation")).set("input", of("input"));
+    parts.set("animation", of("animation")).set("input", of("input")).set("nav", of("navigation")).set("audio", of("audio"));
     Reply reply;
     reply.result.set("tick", call.engine.sim.tick).set("all", hex(digest(write_json(parts)))).set("parts", std::move(parts));
     return reply;
@@ -536,9 +541,9 @@ void register_save_commands(Registry& registry) {
                   .result = object({{"saves", array(map(""), "slot, tick, game_version, when; or slot and error")}}), .handler = &game_saves});
     registry.add({.name = "sim.hash",
                   .doc = "Fingerprints of the running world between two ticks, one per part: two runs that show the same are in the same state. "
-                         "Navigation and sound are not in it yet.",
+                         "Sound is what plays and where each place in its clip is, not what a device puts out.",
                   .kind = CommandKind::query,
-                  .result = object({{"tick", integer("")}, {"all", string("")}, {"parts", map("scene, scripts, physics, animation, input")}}),
+                  .result = object({{"tick", integer("")}, {"all", string("")}, {"parts", map("scene, scripts, physics, animation, input, nav, audio")}}),
                   .handler = &sim_hash});
 }
 

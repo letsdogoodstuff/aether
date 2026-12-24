@@ -42,7 +42,6 @@ struct Agent {
     const Mesh* mesh = nullptr;
     std::uint64_t version = 0;
     std::unique_ptr<dtPathCorridor> corridor = std::make_unique<dtPathCorridor>();
-    std::unique_ptr<dtLocalBoundary> boundary = std::make_unique<dtLocalBoundary>();
     bool plan = true, has_path = false, partial = false, halt = false;
     Reason partial_reason = Reason::none;
     Vec3 planned{};  // the point the path was made for
@@ -51,7 +50,7 @@ struct Agent {
 
     Vec3 wanted{};  // by the path
     float remaining = 0, best = 1e9f;
-    std::uint64_t progress = 0, started = 0, slow = 0;
+    std::uint64_t progress = 0, slow = 0;
     bool retried = false, begun = false;
     std::uint64_t advanced = 0;  // the last tick that brought it nearer
     EntityId yields{};  // to whom
@@ -68,6 +67,9 @@ std::string_view to_string(State state) {
 struct Walkers::Impl {
     std::map<EntityId, Agent> agents;
     std::unique_ptr<dtObstacleAvoidanceQuery, void (*)(dtObstacleAvoidanceQuery*)> avoidance{dtAllocObstacleAvoidanceQuery(), dtFreeObstacleAvoidanceQuery};
+
+    // The walls around one, found anew each time: a kept copy would be one more thing that a saved game could not hold.
+    std::unique_ptr<dtLocalBoundary> boundary = std::make_unique<dtLocalBoundary>();
 
     Impl() { avoidance->init(16, 8); }
 
@@ -87,7 +89,6 @@ struct Walkers::Impl {
         if (!a.corridor->getPath()) a.corridor->init(kMaxPath);
         a.corridor->reset(found.polys[0], found.at);
         a.corridor->setCorridor(found.end, found.polys, found.count);
-        a.boundary->reset();
         a.has_path = true;
         a.partial = found.reason != Reason::none;
     }
@@ -233,9 +234,10 @@ struct Walkers::Impl {
         if (!near) return a.wanted;
         Mesh::Impl& mesh = *me.mesh->impl_;
         const float range = me.radius * 8;
-        a.boundary->update(a.corridor->getFirstPoly(), &me.feet.x, range, mesh.query.get(), &mesh.filter);
-        for (int i = 0; i < a.boundary->getSegmentCount(); ++i) {
-            const float* s = a.boundary->getSegment(i);
+        boundary->reset();
+        boundary->update(a.corridor->getFirstPoly(), &me.feet.x, range, mesh.query.get(), &mesh.filter);
+        for (int i = 0; i < boundary->getSegmentCount(); ++i) {
+            const float* s = boundary->getSegment(i);
             if (dtTriArea2D(&me.feet.x, s, s + 3) >= 0) avoidance->addSegment(s, s + 3);
         }
         dtObstacleAvoidanceParams params{};
@@ -402,6 +404,71 @@ std::vector<Steer> Walkers::update(std::span<const Body> bodies, std::uint64_t t
         }
     }
     return out;
+}
+
+std::vector<Walker> Walkers::kept() const {
+    std::vector<Walker> out;
+    for (const auto& [id, a] : impl_->agents) {
+        Walker w{.id = id, .yields = a.yields, .goal = a.goal, .state = a.state, .reason = a.reason, .partial_reason = a.partial_reason,
+                 .nearest = a.nearest, .blocked_by = a.blocked_by, .plan = a.plan, .has_path = a.has_path && a.state == State::on_way,
+                 .partial = a.partial, .halt = a.halt, .retried = a.retried, .begun = a.begun, .planned = a.planned, .wanted = a.wanted,
+                 .at = {}, .target = {}, .corners = {}, .polys = {}, .remaining = a.remaining, .best = a.best, .version = a.version,
+                 .progress = a.progress, .slow = a.slow, .advanced = a.advanced, .yield_ticks = a.yield_ticks};
+        if (w.has_path) {
+            w.at = vec(a.corridor->getPos());
+            w.target = vec(a.corridor->getTarget());
+            w.polys.assign(a.corridor->getPath(), a.corridor->getPath() + a.corridor->getPathCount());
+            w.corners.assign(a.corner, a.corner + a.corners);
+        }
+        out.push_back(std::move(w));
+    }
+    return out;
+}
+
+void Walkers::restore(const std::vector<Walker>& kept, const std::function<Mesh*(EntityId)>& mesh_of) {
+    impl_->agents.clear();
+    for (const Walker& w : kept) {
+        Agent& a = impl_->agents[w.id];
+        a = Agent{};  // of one named twice, the last counts
+        a.goal = w.goal;
+        a.state = w.state;
+        a.reason = w.reason;
+        a.partial_reason = w.partial_reason;
+        a.nearest = w.nearest;
+        a.blocked_by = w.blocked_by;
+        a.plan = w.plan;
+        a.partial = w.partial;
+        a.halt = w.halt;
+        a.retried = w.retried;
+        a.begun = w.begun;
+        a.planned = w.planned;
+        a.wanted = w.wanted;
+        a.remaining = w.remaining;
+        a.best = w.best;
+        a.version = w.version;
+        a.progress = w.progress;
+        a.slow = w.slow;
+        a.advanced = w.advanced;
+        a.yields = w.yields;
+        a.yield_ticks = w.yield_ticks;
+        Mesh* const mesh = mesh_of(w.id);
+        a.mesh = mesh;
+        if (!w.has_path) continue;
+        const bool fits = mesh && !w.polys.empty() && w.polys.size() <= kMaxPath && w.corners.size() <= kCorners &&
+                          std::ranges::all_of(w.polys, [&](std::uint64_t p) { return mesh->impl_->query->isValidPolyRef(static_cast<dtPolyRef>(p), &mesh->impl_->filter); });
+        if (!fits) {
+            a.plan = true;
+            continue;
+        }
+        std::vector<dtPolyRef> polys;
+        for (const std::uint64_t p : w.polys) polys.push_back(static_cast<dtPolyRef>(p));
+        a.corridor->init(kMaxPath);
+        a.corridor->reset(polys.front(), &w.at.x);
+        a.corridor->setCorridor(&w.target.x, polys.data(), static_cast<int>(polys.size()));
+        a.has_path = true;
+        a.corners = static_cast<int>(w.corners.size());
+        std::ranges::copy(w.corners, a.corner);
+    }
 }
 
 std::vector<Status> Walkers::states() const {

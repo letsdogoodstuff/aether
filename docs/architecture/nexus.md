@@ -159,7 +159,12 @@ run**, tick for tick (`sim.hash` gives a fingerprint per part; tested).
 - Scene file changed since the save: applied by entity id, with warnings; an entity that is now another kind of thing (other
   name and no component but Name and Transform in common) is left as the file has it. Bodies then keep places and
   velocities, and contacts are found anew.
-- Not saved yet, and said in the answer when at work: navigation and sound.
+- Navigation is held whole: who is on the way where, their paths, the avoidance state, what the run has seen move, and the
+  meshes as the pieces they were built from (a build under way included). The same ticks follow a load, tested. In another
+  scene or build those under way are only sent off again to the same goals.
+- Sound is held as bookkeeping: what plays, on whom or where, its pitch and volume, and its place in the clip to the
+  sample. A device starts it again from there with the 5 ms ramp, so what is heard in the first ticks after a load is not
+  sample for sample what was heard the first time; game state does not depend on it.
 
 ## Navigation
 

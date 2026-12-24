@@ -7,6 +7,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <random>
 #include <sstream>
@@ -90,6 +91,8 @@ export default script({
 })
 )ts";
 
+std::string tone();
+
 void build(const fs::path& project, bool scripted = true) {
     write(project / "scripts/walker.ts", kWalker);
     write(project / "scripts/zone.ts", kZone);
@@ -101,6 +104,8 @@ void build(const fs::path& project, bool scripted = true) {
     for (int i = 0; i < 6; ++i)
         g.ask("entity.create", R"({"path":"/crate)" + std::to_string(i) + R"(","set":{"Transform":{"position":[)" + std::to_string(0.15 * i - 0.4) + "," +
                                    std::to_string(1 + 0.7 * i) + R"(,0.2]},"Collider":{"size":[0.5,0.5,0.5]},"RigidBody":{}}})");
+    create(R"({"path":"/runner","set":{"Transform":{"position":[-6,0.95,-6]},"CharacterController":{}}})");
+    write(project / "tone.wav", tone());
     if (!scripted) {
         g.ask("entity.remove", R"({"entity":"/zone","components":["Script"]})");
         g.ask("entity.remove", R"({"entity":"/walker","components":["Script"]})");
@@ -148,6 +153,123 @@ TEST_CASE("a game saved and loaded in a new engine goes on as the one that was n
     // And once more, over a run that is under way.
     g.ask("game.load", R"({"slot":"one"})");
     CHECK(write_json(at(g.ask("sim.hash"), "result")) == at_save);
+}
+
+// A second of a tone, as small as a sound file gets.
+std::string tone() {
+    constexpr std::uint32_t kRate = 8000;
+    std::string out = "RIFF";
+    const auto number = [&](std::uint32_t v, int bytes) {
+        for (int i = 0; i < bytes; ++i) out += static_cast<char>(v >> (8 * i));
+    };
+    number(36 + 2 * kRate, 4);
+    out += "WAVEfmt ";
+    number(16, 4), number(1, 2), number(1, 2), number(kRate, 4), number(2 * kRate, 4), number(2, 2), number(16, 2);
+    out += "data";
+    number(2 * kRate, 4);
+    for (std::uint32_t i = 0; i < kRate; ++i) number((i / 20 % 2) ? 3000u : 0u, 2);
+    return out;
+}
+
+// Two that want past each other in a passage, one that follows, a crate that falls into their way and becomes part of the
+// ground they walk round (which takes the mesh a few ticks to build), a sound that loops and one that ends.
+void build_hunt(const fs::path& project) {
+    write(project / "tone.wav", tone());
+    Game g(project);
+    const auto create = [&](const char* args) { g.ask("entity.create", args); };
+    create(R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[30,1,20]},"Collider":{}}})");
+    create(R"({"path":"/left","set":{"Transform":{"position":[0,1,-1.6]},"Collider":{"size":[8,2,0.4]}}})");
+    create(R"({"path":"/right","set":{"Transform":{"position":[0,1,1.6]},"Collider":{"size":[8,2,0.4]}}})");
+    create(R"({"path":"/east","set":{"Transform":{"position":[-6,0.95,0]},"CharacterController":{"speed":2}}})");
+    create(R"({"path":"/west","set":{"Transform":{"position":[6,0.95,0.1]},"CharacterController":{"speed":2}}})");
+    create(R"({"path":"/dog","set":{"Transform":{"position":[-8,0.95,3]},"CharacterController":{"speed":3}}})");
+    create(R"({"path":"/crate","set":{"Transform":{"position":[0.5,3,0.7]},"Collider":{"size":[0.8,0.8,0.8]},"RigidBody":{}}})");
+    g.ask("scene.save", R"({"path":"level.scene"})");
+}
+void hunt(Game& g) {
+    g.ask("sim.step", R"({"ticks":1})");
+    g.ask("nav.go", R"({"entity":"/east","to":[6,0,0]})");
+    g.ask("nav.go", R"({"entity":"/west","to":[-6,0,0]})");
+    g.ask("nav.go", R"({"entity":"/dog","follow":"/west"})");
+    g.ask("audio.play", R"({"clip":"tone.wav","loop":true,"entity":"/dog"})");
+    g.ask("audio.play", R"({"clip":"tone.wav","position":[1,1,1],"pitch":0.7})");
+}
+
+TEST_CASE("a game saved while characters are under way and sounds play goes on the same, whenever it was saved") {
+    TempDir dir;
+    build_hunt(dir.path);
+    constexpr int kTicks = 330, kAfter = 45;
+    // Every tick around the crate's coming to rest, when the ground is built anew, and some before and after.
+    std::vector<int> saves{2, 3, 30, 120, 180, 250};
+    for (int t = 60; t < 110; ++t) saves.push_back(t);
+    std::ranges::sort(saves);
+    std::vector<std::string> went(kTicks + 1);
+    std::string under_way;
+    {
+        Game g(dir.path);
+        open(g);
+        hunt(g);
+        for (int t = 2; t <= kTicks; ++t) {
+            g.step(1);
+            went[static_cast<std::size_t>(t)] = write_json(at(g.ask("sim.hash"), "result"));
+            if (std::ranges::binary_search(saves, t)) g.ask("game.save", R"({"slot":"t)" + std::to_string(t) + "\"}");
+            if (t == 90) under_way = write_json(at(g.ask("nav.state"), "result"));
+        }
+    }
+    CHECK_MESSAGE(under_way.find("on_way") != std::string::npos, under_way);
+    // The saves did meet what is hard to hold: ground still being built, and one stepping aside for another.
+    int building = 0, aside = 0;
+    for (const int t : saves) {
+        const std::string text = contents(dir.path / ("saves/t" + std::to_string(t) + ".save"));
+        building += text.find("\"launched\":[") != std::string::npos ? 1 : 0;
+        for (std::size_t at = text.find("\"yields\":"); at != std::string::npos; at = text.find("\"yields\":", at + 1)) aside += text[at + 9] != '0' ? 1 : 0;
+    }
+    CHECK_MESSAGE(building > 0, "no save while the ground was being built");
+    CHECK_MESSAGE(aside > 0, "no save while one gave way");
+    Game g(dir.path);
+    open(g);
+    for (const int from : saves) {
+        const Json loaded = g.ask("game.load", R"({"slot":"t)" + std::to_string(from) + "\"}");
+        CHECK_MESSAGE(write_json(at(loaded, "result.warnings")) == "[]", write_json(loaded));
+        for (int t = from; t < std::min(from + kAfter, kTicks + 1); ++t) {
+            if (t > from) g.step(1);
+            const std::string now = write_json(at(g.ask("sim.hash"), "result"));
+            REQUIRE_MESSAGE(now == went[static_cast<std::size_t>(t)], "saved at " << from << ", tick " << t << "\n" << went[static_cast<std::size_t>(t)] << "\n" << now);
+        }
+    }
+}
+
+TEST_CASE("loading over walkers under way, and twice in a row, gives the saved run each time") {
+    TempDir dir;
+    build_hunt(dir.path);
+    Game g(dir.path);
+    open(g);
+    hunt(g);
+    std::map<int, std::string> went;
+    for (int t = 2; t <= 120; ++t) {
+        g.step(1);
+        if (t == 30 || t == 90) g.ask("game.save", R"({"slot":"t)" + std::to_string(t) + "\"}");
+        if (t >= 30) went[t] = write_json(at(g.ask("sim.hash"), "result"));
+    }
+    const auto load = [&](int t) {
+        g.ask("game.load", R"({"slot":"t)" + std::to_string(t) + "\"}");
+        CHECK(write_json(at(g.ask("sim.hash"), "result")) == went[t]);
+    };
+    const auto go_on = [&](int from) {
+        for (int t = from + 1; t <= from + 20; ++t) {
+            g.step(1);
+            REQUIRE_MESSAGE(write_json(at(g.ask("sim.hash"), "result")) == went[t], "from " << from << ", tick " << t);
+        }
+    };
+    CHECK(write_json(at(g.ask("nav.state"), "result")).find("on_way") != std::string::npos);
+    load(30);  // into a running game with walkers under way
+    load(30);  // and again at once
+    go_on(30);
+    load(90);
+    load(90);
+    go_on(90);
+    load(30);
+    go_on(30);
 }
 
 TEST_CASE("a damaged save is refused and what runs goes on; a slot is only a name") {
@@ -376,7 +498,10 @@ struct Crafter {
 Json good_save(Game& g, const fs::path& project) {
     open(g);
     play(g);
-    g.step(60);
+    g.step(1);
+    g.ask("nav.go", R"({"entity":"/runner","to":[6,0,-6]})");
+    g.ask("audio.play", R"({"clip":"tone.wav","loop":true,"entity":"/runner"})");
+    g.step(59);
     g.ask("game.save", R"({"slot":"good"})");
     const std::string text = contents(project / "saves/good.save");
     auto parsed = parse_json(std::string_view(text).substr(text.find('\n') + 1));
@@ -416,6 +541,10 @@ TEST_CASE("a crafted save is loaded or refused, whatever is in it") {
             const auto word = static_cast<std::uint32_t>(std::strtoul(sweep, nullptr, 16));
             std::memcpy(exact.data() + i, &word, std::min<std::size_t>(4, exact.size() - i));
             write(dir.path / "saves/bad.save", sealed(write_json(with(body, {"physics", "exact"}, base64_of(exact)))));
+        } else if (const char* part = std::getenv("AETHER_FUZZ_PART")) {  // only this part of the save is changed
+            Json one = *body.find(part);
+            for (std::uint64_t n = 1 + crafter.below(3); n > 0; --n) one = crafter.somewhere(one);
+            write(dir.path / "saves/bad.save", sealed(write_json(with(body, {part}, one))));
         } else {
             write(dir.path / "saves/bad.save", crafter.crafted(body));
         }
@@ -463,6 +592,8 @@ TEST_CASE("a save with a count, an id, a flag or a number that cannot be is refu
     refused(with(body, {"input", "current"}, Json(Json::Array{Json(Json::Array{"move", 1e39, 0, true})})), "an input without end");
     refused(with(body, {"physics", "bodies", "freed"}, Json(Json::Array{Json(Json::Array{std::uint64_t{0}, std::uint64_t{1}})})),
             "a freed id that a body has");
+    const Json walker = body.find("navigation")->find("walkers")->as_array()->front();  // it crashed Detour, found by fuzzing
+    refused(with(body, {"navigation", "walkers"}, Json(Json::Array{walker, walker})), "one walker twice");
     g.ask("game.load", R"({"slot":"good"})");
     // Every count and id of the record begins somewhere: all ones over each place in turn finds them all.
     for (std::size_t at = 0; at < record.size(); ++at) {

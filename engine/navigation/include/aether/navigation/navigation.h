@@ -5,6 +5,7 @@
 // scenes or physics, and nothing is thread-safe.
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -78,6 +79,16 @@ public:
     std::uint64_t tiles_built() const;  // over its life
     bool overflowed() const;            // the ground is larger than 4096 tiles; the rest is left out
 
+    // What of a mesh a saved game holds: the pieces its tiles show, and what is on the way. The tiles themselves are built
+    // again from these, the same to the last polygon reference.
+    struct Kept {
+        std::shared_ptr<const Pieces> applied, launched, seen;  // launched: null if nothing is being built
+        std::vector<std::pair<int, int>> building, waiting;     // tiles
+        std::uint64_t due = 0, version = 0;
+    };
+    Kept kept() const;
+    void restore(const Kept& kept);  // onto a new mesh; `applied` and `seen` are there
+
     struct Impl;
 
 private:
@@ -122,6 +133,23 @@ struct Status {
     std::vector<EntityId> blocked_by;
 };
 
+// All that one under way is, for a saved game. Of one that is not on its way any more, no path is kept: it gets a new
+// one when it sets off again.
+struct Walker {
+    EntityId id{}, yields{};
+    Goal goal;
+    State state = State::on_way;
+    Reason reason = Reason::none, partial_reason = Reason::none;
+    std::optional<Vec3> nearest;
+    std::vector<EntityId> blocked_by;
+    bool plan = true, has_path = false, partial = false, halt = false, retried = false, begun = false;
+    Vec3 planned{}, wanted{}, at{}, target{};
+    std::vector<Vec3> corners;       // at most 16
+    std::vector<std::uint64_t> polys;  // at most 512: of the mesh it walks on
+    float remaining = 0, best = 1e9f;
+    std::uint64_t version = 0, progress = 0, slow = 0, advanced = 0, yield_ticks = 0;
+};
+
 class Walkers {
 public:
     Walkers();
@@ -139,6 +167,11 @@ public:
     std::vector<Steer> update(std::span<const Body> bodies, std::uint64_t tick, std::vector<Event>& events);
     std::vector<Status> states() const;  // ascending by id
     bool empty() const;
+
+    std::vector<Walker> kept() const;  // ascending by id
+    // In place of all. `mesh_of`: the one an entity walks on, null if there is none. A path that is not of its mesh is
+    // dropped and looked for anew.
+    void restore(const std::vector<Walker>& kept, const std::function<Mesh*(EntityId)>& mesh_of);
 
     struct Impl;
 

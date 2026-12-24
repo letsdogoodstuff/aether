@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 
 #include "aether/navigation/navigation.h"
@@ -124,7 +125,9 @@ public:
         follows_.erase(id);
     }
 
-    bool busy() const { return !walkers_->empty(); }
+    std::map<EntityId, navigation::Piece> at_rest(const scene::World& world);
+    Json save(const scene::World& world);
+    Result<void> load(const scene::World& world, const Json& saved, bool exact);
     std::vector<script::NavEvent> take(EntityId id) {
         const auto it = events_.find(id);
         if (it == events_.end()) return {};
@@ -224,6 +227,322 @@ public:
     std::map<EntityId, Track> tracks_;
     std::map<Key, std::shared_ptr<const navigation::Pieces>> pieces_;
 };
+
+// ---- saved games
+
+namespace {
+
+constexpr std::size_t kMostSaved = 65536;  // pieces, tracks, walkers, tiles
+constexpr double kBound = 1e6;             // of any coordinate, speed or distance
+
+Json triple_of(Vec3 v) { return Json(Json::Array{v.x, v.y, v.z}); }
+
+// Reads a saved part; after the first thing that is wrong nothing is good, and what is read is nothing.
+struct Saved {
+    bool good = true;
+    const Json& at(const Json& object, std::string_view key) {
+        static const Json kNothing;
+        const Json* found = object.find(key);
+        good = good && found;
+        return found ? *found : kNothing;
+    }
+    const Json::Array& list(const Json& v, std::size_t most = kMostSaved) {
+        static const Json::Array kNone;
+        good = good && v.as_array() && v.as_array()->size() <= most;
+        return good ? *v.as_array() : kNone;
+    }
+    // A list of exactly so many, or as many nulls.
+    const Json::Array& row(const Json& v, std::size_t n) {
+        const Json::Array& a = list(v);
+        good = good && a.size() == n;
+        static const Json::Array kNulls(32);
+        return good ? a : kNulls;
+    }
+    std::uint64_t whole(const Json& v, std::uint64_t most = std::numeric_limits<std::uint64_t>::max()) {
+        const auto n = v.as_uint();
+        good = good && n && *n <= most;
+        return good ? *n : 0;
+    }
+    float number(const Json& v, double bound = kBound) {
+        const auto n = v.as_number();
+        good = good && n && std::abs(*n) <= bound;
+        return good ? static_cast<float>(*n) : 0;
+    }
+    bool flag(const Json& v) {
+        good = good && v.as_bool().has_value();
+        return v.as_bool().value_or(false);
+    }
+    std::string text(const Json& v) {
+        good = good && v.as_string() && v.as_string()->size() <= 256;
+        return good ? *v.as_string() : std::string();
+    }
+    Vec3 vector(const Json& v) {
+        const Json::Array& a = row(v, 3);
+        return {number(a[0]), number(a[1]), number(a[2])};
+    }
+    EntityId id(const Json& v) { return EntityId{whole(v)}; }
+};
+
+Json ids_of(const std::vector<EntityId>& ids) {
+    Json::Array out;
+    for (const EntityId id : ids) out.push_back(id.value);
+    return Json(std::move(out));
+}
+std::vector<EntityId> ids_from(Saved& read, const Json& v) {
+    std::vector<EntityId> out;
+    for (const Json& one : read.list(v)) out.push_back(read.id(one));
+    return out;
+}
+
+// A piece that is as the collider is now is named; one that has changed or gone since the mesh took it is written out.
+Json pieces_json(const std::shared_ptr<const navigation::Pieces>& pieces, const std::map<EntityId, navigation::Piece>& now) {
+    if (!pieces) return Json();
+    Json::Array out;
+    for (const navigation::Piece& p : *pieces) {
+        if (const auto it = now.find(p.id); it != now.end() && it->second.signature == p.signature) {
+            out.push_back(p.id.value);
+            continue;
+        }
+        Json::Array points, indices;
+        for (const Vec3 v : p.triangles->positions) points.push_back(triple_of(v));
+        for (const std::uint32_t i : p.triangles->indices) indices.push_back(std::uint64_t{i});
+        out.push_back(Json(Json::Object{{"id", p.id.value}, {"signature", p.signature}, {"min", triple_of(p.min)}, {"max", triple_of(p.max)},
+                                        {"convex", p.convex}, {"movable", p.movable}, {"loose", p.loose},
+                                        {"points", Json(std::move(points))}, {"indices", Json(std::move(indices))}}));
+    }
+    return Json(std::move(out));
+}
+
+std::shared_ptr<const navigation::Pieces> pieces_from(Saved& read, const Json& v, const std::map<EntityId, navigation::Piece>& now) {
+    auto out = std::make_shared<navigation::Pieces>();
+    std::uint64_t last = 0;
+    std::size_t written_out = 0;  // few change in the ticks a build takes
+    for (const Json& one : read.list(v)) {
+        navigation::Piece p;
+        if (one.as_uint()) {
+            const auto it = now.find(read.id(one));
+            read.good = read.good && it != now.end();
+            if (read.good) p = it->second;
+        } else {
+            read.good = read.good && ++written_out <= 1024;
+            p.id = read.id(read.at(one, "id"));
+            p.signature = read.whole(read.at(one, "signature"));
+            p.min = read.vector(read.at(one, "min"));
+            p.max = read.vector(read.at(one, "max"));
+            p.convex = read.flag(read.at(one, "convex"));
+            p.movable = read.flag(read.at(one, "movable"));
+            p.loose = read.flag(read.at(one, "loose"));
+            auto triangles = std::make_shared<navigation::Triangles>();
+            for (const Json& point : read.list(read.at(one, "points"), 1 << 20)) triangles->positions.push_back(read.vector(point));
+            for (const Json& i : read.list(read.at(one, "indices"), 3 << 20))
+                triangles->indices.push_back(static_cast<std::uint32_t>(read.whole(i, triangles->positions.empty() ? 0 : triangles->positions.size() - 1)));
+            read.good = read.good && !triangles->positions.empty() && !triangles->indices.empty() && triangles->indices.size() % 3 == 0;
+            // It says how far it reaches, and the tiles it asks for are counted from that: no further than it does.
+            const auto within = [&](Vec3 v) {
+                return v.x >= p.min.x && v.x <= p.max.x && v.y >= p.min.y && v.y <= p.max.y && v.z >= p.min.z && v.z <= p.max.z;
+            };
+            read.good = read.good && std::ranges::all_of(triangles->positions, within) && p.max.x - p.min.x <= 4096 && p.max.z - p.min.z <= 4096;
+            p.triangles = std::move(triangles);
+        }
+        // Ascending by id, as the mesh compares them.
+        read.good = read.good && p.id.value > last;
+        if (!read.good) break;
+        last = p.id.value;
+        out->push_back(std::move(p));
+    }
+    return out;
+}
+
+Json tiles_json(const std::vector<std::pair<int, int>>& tiles) {
+    Json::Array out;
+    for (const auto& [x, z] : tiles) out.push_back(Json(Json::Array{std::int64_t{x}, std::int64_t{z}}));
+    return Json(std::move(out));
+}
+std::vector<std::pair<int, int>> tiles_from(Saved& read, const Json& v) {
+    std::vector<std::pair<int, int>> out;
+    for (const Json& one : read.list(v, 16384)) {
+        const Json::Array& a = read.row(one, 2);
+        out.emplace_back(static_cast<int>(read.number(a[0])), static_cast<int>(read.number(a[1])));
+    }
+    return out;
+}
+
+Json walker_json(const navigation::Walker& w) {
+    Json::Array corners, polys;
+    for (const Vec3 c : w.corners) corners.push_back(triple_of(c));
+    for (const std::uint64_t p : w.polys) polys.push_back(p);
+    return Json(Json::Object{
+        {"id", w.id.value}, {"point", triple_of(w.goal.point)}, {"follows", w.goal.follows}, {"speed", w.goal.speed}, {"arrive", w.goal.arrive},
+        {"state", static_cast<std::uint64_t>(w.state)}, {"reason", static_cast<std::uint64_t>(w.reason)},
+        {"partial_reason", static_cast<std::uint64_t>(w.partial_reason)}, {"nearest", w.nearest ? triple_of(*w.nearest) : Json()},
+        {"blocked_by", ids_of(w.blocked_by)}, {"plan", w.plan}, {"has_path", w.has_path}, {"partial", w.partial}, {"halt", w.halt},
+        {"retried", w.retried}, {"begun", w.begun}, {"planned", triple_of(w.planned)}, {"wanted", triple_of(w.wanted)}, {"at", triple_of(w.at)},
+        {"target", triple_of(w.target)}, {"corners", Json(std::move(corners))}, {"polys", Json(std::move(polys))}, {"remaining", w.remaining},
+        {"best", w.best}, {"version", w.version}, {"progress", w.progress}, {"slow", w.slow}, {"advanced", w.advanced},
+        {"yields", w.yields.value}, {"yield_ticks", w.yield_ticks}});
+}
+navigation::Walker walker_from(Saved& read, const Json& v) {
+    constexpr double kFar = 2e9;  // "no path yet" is 1e9 to go
+    navigation::Walker w;
+    w.id = read.id(read.at(v, "id"));
+    w.goal = {.point = read.vector(read.at(v, "point")), .follows = read.flag(read.at(v, "follows")), .speed = read.number(read.at(v, "speed")),
+              .arrive = read.number(read.at(v, "arrive"))};
+    const auto reason = [&](std::string_view key) { return static_cast<navigation::Reason>(read.whole(read.at(v, key), 6)); };
+    w.state = static_cast<navigation::State>(read.whole(read.at(v, "state"), 2));
+    w.reason = reason("reason");
+    w.partial_reason = reason("partial_reason");
+    if (const Json& n = read.at(v, "nearest"); !n.is_null()) w.nearest = read.vector(n);
+    w.blocked_by = ids_from(read, read.at(v, "blocked_by"));
+    w.plan = read.flag(read.at(v, "plan"));
+    w.has_path = read.flag(read.at(v, "has_path"));
+    w.partial = read.flag(read.at(v, "partial"));
+    w.halt = read.flag(read.at(v, "halt"));
+    w.retried = read.flag(read.at(v, "retried"));
+    w.begun = read.flag(read.at(v, "begun"));
+    w.planned = read.vector(read.at(v, "planned"));
+    w.wanted = read.vector(read.at(v, "wanted"));
+    w.at = read.vector(read.at(v, "at"));
+    w.target = read.vector(read.at(v, "target"));
+    for (const Json& c : read.list(read.at(v, "corners"), 16)) w.corners.push_back(read.vector(c));
+    for (const Json& p : read.list(read.at(v, "polys"), 512)) w.polys.push_back(read.whole(p));
+    w.remaining = read.number(read.at(v, "remaining"), kFar);
+    w.best = read.number(read.at(v, "best"), kFar);
+    w.version = read.whole(read.at(v, "version"));
+    w.progress = read.whole(read.at(v, "progress"));
+    w.slow = read.whole(read.at(v, "slow"));
+    w.advanced = read.whole(read.at(v, "advanced"));
+    w.yields = read.id(read.at(v, "yields"));
+    w.yield_ticks = read.whole(read.at(v, "yield_ticks"));
+    return w;
+}
+
+}  // namespace
+
+// The pieces of the colliders at rest, as the next tick of the run would take them.
+std::map<EntityId, navigation::Piece> NavSystem::at_rest(const scene::World& world) {
+    std::map<EntityId, Track> tracks = tracks_;  // seen without the run counting them as looked at
+    std::map<EntityId, navigation::Piece> out;
+    for (Entry& e : gather(world, tracks, false))
+        if (tracks_.contains(e.piece.id)) out.emplace(e.piece.id, std::move(e.piece));
+    return out;
+}
+
+Json NavSystem::save(const scene::World& world) {
+    if (walkers_->empty() && run_.empty() && tracks_.empty() && follows_.empty() && events_.empty()) return Json();
+    const std::map<EntityId, navigation::Piece> now = at_rest(world);
+    Json::Array tracks, meshes, walkers, follows, events;
+    for (const auto& [id, track] : tracks_) {
+        Json::Array anchor;
+        for (const float f : track.anchor.m) anchor.push_back(f);
+        tracks.push_back(Json(Json::Array{id.value, std::uint64_t{track.still}, Json(std::move(anchor))}));
+    }
+    for (const auto& [key, mesh] : run_) {
+        const navigation::Mesh::Kept k = mesh->kept();
+        meshes.push_back(Json(Json::Object{
+            {"radius", key.size.radius}, {"height", key.size.height}, {"step", key.size.step}, {"slope", key.size.slope},
+            {"layer", key.layer}, {"mask", key.mask}, {"version", k.version}, {"due", k.due}, {"building", tiles_json(k.building)},
+            {"waiting", tiles_json(k.waiting)}, {"applied", pieces_json(k.applied, now)}, {"launched", pieces_json(k.launched, now)},
+            {"seen", pieces_json(k.seen, now)}}));
+    }
+    for (const navigation::Walker& w : walkers_->kept()) walkers.push_back(walker_json(w));
+    for (const auto& [agent, target] : follows_) follows.push_back(Json(Json::Array{agent.value, target.value}));
+    for (const auto& [id, list] : events_)
+        for (const script::NavEvent& e : list)
+            events.push_back(Json(Json::Array{id.value, e.arrived, triple_of(e.at), e.reason, ids_of(e.blocked_by)}));
+    return Json(Json::Object{{"tracks", Json(std::move(tracks))}, {"meshes", Json(std::move(meshes))}, {"walkers", Json(std::move(walkers))},
+                             {"follows", Json(std::move(follows))}, {"events", Json(std::move(events))}});
+}
+
+Result<void> NavSystem::load(const scene::World& world, const Json& saved, bool exact) {
+    reset();
+    if (saved.is_null()) return {};
+    const auto unfit = [this] {
+        reset();
+        return fail(ErrorCode::invalid_value, "the saved navigation is not as written", "navigation");
+    };
+    Saved read;
+    std::vector<navigation::Walker> walkers;
+    for (const Json& one : read.list(read.at(saved, "walkers"))) {
+        walkers.push_back(walker_from(read, one));
+        // Ascending, so that there is one of each.
+        read.good = read.good && (walkers.size() < 2 || walkers[walkers.size() - 2].id < walkers.back().id);
+    }
+    for (const Json& one : read.list(read.at(saved, "follows"))) {
+        const Json::Array& a = read.row(one, 2);
+        follows_[read.id(a[0])] = read.id(a[1]);
+    }
+    for (const Json& one : read.list(read.at(saved, "events"))) {
+        const Json::Array& a = read.row(one, 5);
+        script::NavEvent e{.arrived = read.flag(a[1]), .at = read.vector(a[2]), .reason = read.text(a[3]), .blocked_by = ids_from(read, a[4])};
+        events_[read.id(a[0])].push_back(std::move(e));
+    }
+    if (!read.good) return unfit();
+    if (!exact) {
+        // Another scene or build: the mesh and the paths would not be theirs. Those under way set off again.
+        follows_.clear();
+        events_.clear();
+        for (const navigation::Walker& w : walkers) {
+            if (w.state != navigation::State::on_way || !world.alive(w.id)) continue;
+            walkers_->go(w.id, w.goal);
+        }
+        for (const Json& one : read.list(read.at(saved, "follows"))) {
+            const Json::Array& a = read.row(one, 2);
+            follows_[read.id(a[0])] = read.id(a[1]);
+        }
+        return {};
+    }
+    for (const Json& one : read.list(read.at(saved, "tracks"))) {
+        const Json::Array& a = read.row(one, 3);
+        Track track;
+        const Json::Array& anchor = read.row(a[2], 16);
+        for (std::size_t i = 0; i < 16; ++i) track.anchor.m[i] = read.number(anchor[i]);
+        track.still = static_cast<std::uint32_t>(read.whole(a[1], kLooseRest));
+        tracks_.emplace(read.id(a[0]), std::move(track));
+    }
+    if (!read.good) return unfit();
+    // A mesh is built where the colliders are: an anchor is near its collider, or it is not taken.
+    for (const physics::Solid& s : physics::solids(world, [this](std::string_view reference) { return collision_geometry(engine_, reference); }))
+        if (const auto it = tracks_.find(s.entity); it != tracks_.end())
+            for (std::size_t i = 0; i < 16; ++i)
+                if (!(std::abs(it->second.anchor.m[i] - s.transform.m[i]) <= 100)) {
+                    it->second.anchor = s.transform;
+                    break;
+                }
+    // The tracks' own pieces, so that the next tick finds them made. Only of those that were: one that is new since the run
+    // last looked is its to find.
+    std::map<EntityId, Track> seen = tracks_;
+    (void)gather(world, seen, false);
+    for (auto& [id, track] : tracks_)
+        if (const auto it = seen.find(id); it != seen.end()) track = it->second;
+    const std::map<EntityId, navigation::Piece> now = at_rest(world);
+    for (const Json& one : read.list(read.at(saved, "meshes"), kMeshes)) {
+        Key key{{read.number(read.at(one, "radius"), 100), read.number(read.at(one, "height"), 100), read.number(read.at(one, "step"), 100),
+                 read.number(read.at(one, "slope"), 2)},
+                read.text(read.at(one, "layer")), read.text(read.at(one, "mask"))};
+        read.good = read.good && key.size == navigation::rounded(key.size) && !run_.contains(key);
+        navigation::Mesh::Kept k;
+        k.version = read.whole(read.at(one, "version"));
+        k.due = read.whole(read.at(one, "due"));
+        k.building = tiles_from(read, read.at(one, "building"));
+        k.waiting = tiles_from(read, read.at(one, "waiting"));
+        k.applied = pieces_from(read, read.at(one, "applied"), now);
+        k.seen = pieces_from(read, read.at(one, "seen"), now);
+        if (const Json& launched = read.at(one, "launched"); !launched.is_null()) k.launched = pieces_from(read, launched, now);
+        read.good = read.good && (k.launched ? k.due >= navigation::kDelay : k.building.empty());
+        if (!read.good) return unfit();
+        auto mesh = std::make_unique<navigation::Mesh>(key.size, jobs_);
+        mesh->restore(k);
+        pieces_[key] = k.seen;
+        run_.emplace(std::move(key), std::move(mesh));
+    }
+    if (!read.good) return unfit();
+    walkers_->restore(walkers, [&](EntityId id) -> navigation::Mesh* {
+        const auto* c = world.alive(id) ? world.get<scene::CharacterController>(id) : nullptr;
+        const auto it = c ? run_.find(key_of(*c)) : run_.end();
+        return it == run_.end() ? nullptr : it->second.get();
+    });
+    return {};
+}
 
 namespace {
 
@@ -411,7 +730,8 @@ void add_nav(Engine::Impl& engine) {
     engine.systems.push_back(std::move(system));
 }
 void nav_release(Engine::Impl& engine, EntityId id) { engine.nav->release(id); }
-bool navigation_busy(Engine::Impl& engine) { return engine.nav->busy(); }
+Json save_navigation(Engine::Impl& engine) { return engine.nav->save(*engine.sim.world); }
+Result<void> load_navigation(Engine::Impl& engine, const Json& saved, bool exact) { return engine.nav->load(*engine.sim.world, saved, exact); }
 std::vector<script::NavEvent> take_nav_events(Engine::Impl& engine, EntityId id) { return engine.nav->take(id); }
 
 void register_nav_commands(Registry& registry) {

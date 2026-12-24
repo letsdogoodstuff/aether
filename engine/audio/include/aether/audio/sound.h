@@ -63,6 +63,23 @@ struct Problem {
     std::string clip, message;
 };
 
+// An entity's AudioSource as the sounds have it.
+struct Source {
+    float restart = 0;
+    std::string clip;
+    std::uint64_t voice = 0;  // 0: none yet
+    std::string problem;
+};
+
+// All that the sounds of a run are, for a saved game. Places in clips are whole: a sound goes on from the very sample.
+struct KeptSounds {
+    std::vector<Voice> voices;  // by id; without `clip` and `step`, which the clip and the pitch give
+    std::map<EntityId, Source> sources;
+    std::set<std::uint64_t> ran_out;
+    std::uint64_t next = 1;
+    std::uint32_t frames = 0;
+};
+
 class Sounds {
 public:
     explicit Sounds(ClipSource clips) : clips_(std::move(clips)) {}
@@ -77,15 +94,12 @@ public:
     const std::vector<Voice>& voices() const { return voices_; }  // by id
     bool ran_out(std::uint64_t voice) const { return ran_out_.contains(voice); }  // in the last tick
     std::vector<Problem> problems() const;
+    KeptSounds kept() const;
+    // In place of all. A voice whose clip cannot be had is left out, and named in the answer.
+    std::vector<std::string> restore(KeptSounds kept);
     static Heard hear(const Voice& voice, const scene::World& scene, const Listener& listener);
 
 private:
-    struct Source {
-        float restart = 0;
-        std::string clip;
-        std::uint64_t voice = 0;  // 0: none yet
-        std::string problem;
-    };
     Voice* find(std::uint64_t id);
     std::uint64_t add(Voice voice);
 
