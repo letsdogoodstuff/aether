@@ -50,5 +50,5 @@ void blend_state()
 {
     params.state[0] = params.to_state[0];
     for (uint i = 1; i < 10; ++i) params.state[i] = params.share >= 1 ? params.to_state[i] : lerp(params.from_state[i], params.to_state[i], params.share);
-    for (uint k = kClearSky; k <= kSkyOnGround; ++k) params.state[k] = params.share >= 1 ? params.to_state[k] : lerp(params.from_state[k], params.to_state[k], params.share);
+    params.state[kSkyOnGround] = params.share >= 1 ? params.to_state[kSkyOnGround] : lerp(params.from_state[kSkyOnGround], params.to_state[kSkyOnGround], params.share);
 }

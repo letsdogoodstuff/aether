@@ -73,6 +73,8 @@ followed through uniform spheres that absorb nothing (Henyey-Greenstein 0.85, op
 way through the cloud, p(0.846) exp(-t) + 3.67 p(0.275) T / (T + 18.8) max(1 - 1.417 t / (T + 18), 0), where p(g) is that pattern. It is within 20 %
 (rms) for diameters from 2 to 80, except straight towards the sun, where thin clouds are up to 3.5 times brighter than it says. Sky light needs no dimming in a
 cloud that absorbs nothing: in even light it sends out just that light.
+Those spheres are even, clouds are not, and an uneven one sends back less. So t and T in the second part count 0.7 times since version ten: for
+stratocumulus over the sea an uneven layer sends back as much as an even one of 0.7 times its depth [CAH94]. For heaps that is taken over, not proven [E].
 
 **What decides [limits set before building]:** `cover` 0 is the picture without clouds to the byte; sunlight plus sky light on the ground is within
 3 % of a very fine march; no steps from picture to picture while they drift, by the measure of `live_test.cpp`; no ghosts at roofs and trees
@@ -153,12 +155,28 @@ What differs from the spike, all of it by eye beside Unreal's new project:
   whose edges stood upright, and not the marching.
 - **Large and soft**, chosen from seven shapes beside Unreal's pictures: few large heaps of 30 per km where they are densest. Smaller, denser ones
   (45 per km, fine noise 0.65) looked torn.
-- **Bright from below.** The ground under the clouds sends back 0.28 in their light and 0.18 in that of the sky. A choice: Unreal's layer has 0.40,
-  read back from its editor, but ground under clouds lies partly in their shadow, which is not calculated here. With 0.28 their shaded sides
-  are within 0.05 to 0.14 stops of Unreal's by day [M, 1920 x 1080, radiance].
+- **Bright from below.** The ground under the clouds sends back 0.28 in their light and 0.40 in that of the sky. A choice: Unreal's layer has 0.40,
+  read back from its editor, but ground under clouds lies partly in their shadow, which is not calculated here.
+- **Lit as level ground is.** What the sky sends into a cloud is weighted as for level ground: a layer is as flat, and gets as little of the arc over a sunken
+  sun. The plain mean of the sky, as it was at first, painted every cloud orange long after sunset.
 - **No repeats in line.** The coarse noise repeats every 15.2 km instead of 4 and is turned against the axes; along an axis the repeats of the spike
   stood in a column.
 - **Less cover far away**, where one looks through the layer at a slant and gaps would close.
+
+**Their light beside Unreal's** [M, 2026-12-24, radiance, internal = output, linear pictures without lens effects, in stops against Unreal 5.8.4]. The first column is
+with the plain mean of the sky, held to twice what level ground gets after sunset, and with the whole depth; the second is as it is now:
+
+| | before | now |
+|---|---|---|
+| Mossbell by day, 1920 x 1080, cover 0.4: two shadows on the ground | +0.13, +0.17 | +0.06, +0.10 |
+| the same at the cover of 0.5 that the scene has | +0.72, +0.74 | +0.59, +0.61 |
+| clouds overhead, sun at -8 and -6 degrees, 512 x 512 | +2.11, +2.01 | +1.39, +1.39 |
+| level floor under them, mean of 8 places, 160 x 90 | +0.74, +0.59 | +0.64, +0.51 |
+| new project, shadow beside the box over sunlit floor, 1920 x 1080 | -0.40 | -0.46 |
+
+So the new project's shadow is darker than Unreal's, and a little more so now. At night the clear sky itself is 0.5 to 0.8 stops brighter than Unreal's at -8 degrees,
+and clouds low over the glow are as bright as before. Not known: how much of a scene's difference is only that the clouds stand elsewhere. The light on a
+level floor differs by 0.2 stops (standard deviation, 16 places) at cover 0.4.
 
 **How the pictures are averaged.** One ray per 4 x 4 pixels, half the size of the picture drawn, combined with what is known from before:
 
@@ -219,6 +237,7 @@ light, but not the white heaps that Unreal shows. Only the thick layer does.
 - [NUBIS22] Schneider, Nubis Evolved, SIGGRAPH 2022: https://advances.realtimerendering.com/s2022/SIGGRAPH2022-Advances-NubisEvolved-NoVideos.pdf
 - [NUBIS23] Schneider, Nubis Cubed, SIGGRAPH 2023: https://advances.realtimerendering.com/s2023/Nubis%20Cubed%20(Advances%202023).pdf
 - [M4] Peak 4.26 TFLOPS on paper and 2.9 measured (search extract, paper not opened): https://arxiv.org/pdf/2502.05317v2. Consoles (search extracts, no maker's page found): https://www.gamespot.com/gallery/console-gpu-power-compared-ranking-systems-by-flop/2900-1334/4/, https://psu.com/news/ps4-teraflops-vs-ps5-teraflops
+- [CAH94] Cahalan, Bounded cascade clouds: albedo and effective thickness, Nonlinear Processes in Geophysics 1, 1994 (abstract and summary read, not the whole paper): https://npg.copernicus.org/articles/1/156/1994/
 - [UE-VC] https://dev.epicgames.com/documentation/en-us/unreal-engine/volumetric-cloud-component-in-unreal-engine
 - [UE-DL] https://dev.epicgames.com/documentation/en-us/unreal-engine/directional-lights-in-unreal-engine
 - [UE-PY] https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/DirectionalLightComponent?application_version=5.6

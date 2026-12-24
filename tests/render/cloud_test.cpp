@@ -95,8 +95,8 @@ TEST_CASE("long after sunset the arc over the sunken sun does not light every cl
         red[with] = static_cast<double>(c.x / c.y);
     }
     MESSAGE("sun at -8: a closed layer over the clear sky ", light[1] / light[0], ", red to green ", red[0], " and ", red[1]);
-    CHECK(light[1] < 1.35 * light[0]);  // 1.11; with the plain mean 1.64
-    CHECK(red[1] < 2.0);  // 1.70; with the plain mean 2.39
+    CHECK(light[1] < 0.95 * light[0]);  // 0.77; with the plain mean of the sky 1.64, with at most twice what level ground gets 1.11
+    CHECK(red[1] < 2.0);  // 1.66; with the plain mean 2.39
 }
 
 TEST_CASE("the light of drifting clouds follows them without steps") {

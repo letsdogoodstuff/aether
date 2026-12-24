@@ -36,25 +36,20 @@ void overhead()
     params.state[10] = float4(sum / (size.x * size.y), 0);
 }
 
-// What lights the clouds, and the haze near the ground. Here `panorama` is that of the sky without them.
+// What lights the clouds, and the haze near the ground. Here `panorama` is that of the sky without them. Weighted as on level ground: a layer of clouds is as
+// flat, and gets as little of the arc over a sunken sun. With the plain mean of the sky that arc painted every cloud orange, long after sunset.
 [shader("compute")][numthreads(1, 1, 1)]
 void clear_light()
 {
     const uint2 size = uint2(32, 16);
-    float3 sum = 0, ground = 0;
+    float3 ground = 0;
     for (uint y = 0; y < size.y; ++y)
         for (uint x = 0; x < size.x; ++x)
         {
             float up = (y + 0.5) / size.y, phi = 2 * kPi * (x + 0.5) / size.x, r = sqrt(1 - up * up);  // equal solid angles
             float3 light = clear_sky(params.sky, params.panorama, params.clamped, sky_factor(params.sky), float3(r * cos(phi), up, r * sin(phi)));
-            sum += light;
             ground += light * (2 * up);
         }
-    float3 clouds = sum / (size.x * size.y);
-    // Long after sunset the arc over the sunken sun outshines all the rest, and the mean painted every cloud in the sky orange. A cloud sees little of
-    // what is that low, so it gets at most twice the light that falls on level ground. From -4 degrees up the mean stays below that by itself.
-    if (params.sky.sun.y < -0.07) clouds = min(clouds, 2 * ground / (size.x * size.y));
-    params.state[kClearSky] = float4(clouds, 0);
     params.state[kSkyOnGround] = float4(ground / (size.x * size.y), 0);
     params.state[0] = float4(sky_factor(params.sky), 1);  // until `integrate` has the rest
 }

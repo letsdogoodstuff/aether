@@ -20,6 +20,7 @@ static const float kOpens = 0.04;        // less cover far away, where one looks
 // What the ground below sends back. Less than that of the sky (kGroundAlbedo), which Unreal's cloud layer has too: the ground under clouds lies partly in their
 // shadow, which is not calculated. With this the shaded sides are as bright as Unreal's.
 static const float3 kUnder = float3(0.28, 0.28, 0.28);
+static const float kEven = 0.7;          // Cahalan 1994, for stratocumulus over the sea
 static const float kFarthest = 120;
 static const uint kSunSteps = 4;
 static const float kSunReach = 1.2;      // towards the sun; what lies behind hardly matters
@@ -89,7 +90,7 @@ public struct CloudLayer
         // What the sun, the sky above and the ground below bring. The ground sees both of the others.
         float3 lux = sky.light.rgb * sky.scale.rgb;
         float3 sun = lux * sun_transmittance(transmittance, clamped, kGround + (kLayerBottom + kLayerTop) / 2, sky.sun.y);
-        float3 above = state[kClearSky].rgb;
+        float3 above = state[kSkyOnGround].rgb;
         float3 below = kUnder * (above + lux * sun_transmittance(transmittance, clamped, r, sky.sun.y) * max(sky.sun.y, 0) / kPi);
 
         float3 light = 0;
@@ -129,8 +130,9 @@ float lobe(float g, float c) { return (1 - g * g) / (4 * kPi * pow(max(1 + g * g
 // Sunlight scattered once, and many times, per steradian. before, behind: optical depth towards the sun and away from it. The light
 // scattered many times grows with the whole depth and falls evenly through it, as diffusion does. Both are fitted to photons in
 // uniform spheres that absorb nothing: within 20 % (rms) for optical diameters from 2 to 80, except straight towards the sun.
+// A real cloud is uneven, and light finds the thin places: it sends back as much as an even one of kEven times its depth.
 float scattered(float c, float before, float behind)
 {
-    float all = before + behind;
-    return lobe(0.846, c) * exp(-before) + lobe(0.275, c) * 3.67 * all / (all + 18.8) * max(1 - 1.417 * before / (all + 18), 0);
+    float deep = kEven * before, all = deep + kEven * behind;
+    return lobe(0.846, c) * exp(-before) + lobe(0.275, c) * 3.67 * all / (all + 18.8) * max(1 - 1.417 * deep / (all + 18), 0);
 }

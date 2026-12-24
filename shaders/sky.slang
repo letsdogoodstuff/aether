@@ -6,8 +6,8 @@ import atmosphere;
 public static const uint kSkyNone = 0, kSkyUniform = 1, kSkyAtmosphere = 2;
 public static const uint kMapLayers = 8;               // roughness 0, 1/7 ... 1
 public static const float2 kMapSize = float2(128, 64);  // longitude, latitude
-// Where `state` holds the light of the sky without its clouds: the mean above the horizon, for clouds; what level ground gets, over pi, for the haze near the ground.
-public static const uint kClearSky = 24, kSkyOnGround = 25;
+// Where `state` holds the light of the sky without its clouds that level ground gets, over pi: for the clouds, and for the haze near the ground.
+public static const uint kSkyOnGround = 24;
 
 public struct Sky
 {
