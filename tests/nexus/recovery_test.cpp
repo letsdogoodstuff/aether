@@ -396,6 +396,55 @@ TEST_CASE("aether run opens the default scene in a new project, unless told to s
     CHECK(entities(Rpc(empty.socket)("status")) == 0);
 }
 
+// A killed engine leaves the next one far higher entity IDs to give out, and one that made entities somewhat higher ones: nobody's state.
+TEST_CASE("starts of the engine on one scene are in the same state, part for part, however the one before ended") {
+    TempDir dir;
+    fs::create_directories(dir.path / "scripts");
+    spit(dir.path / "scripts/hop.ts", R"ts(export default script({
+  state: { rolls: [] as number[] },
+  update() {
+    this.state.rolls.push(Math.random())
+    if (this.state.rolls.length % 20 === 0) aether.call("sim.impulse", { entity: this.entity.id, impulse: [Math.random(), 3, 0] })
+  },
+})
+)ts");
+    {
+        Running engine(dir);
+        Rpc rpc(engine.socket);
+        REQUIRE_OK(rpc("entity.create", R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[20,1,20]},"MeshRenderer":{"mesh":"builtin:cube"},"Collider":{}}})"));
+        for (int i = 0; i < 5; ++i)
+            REQUIRE_OK(rpc("entity.create", R"({"path":"/crate)" + std::to_string(i) + R"(","set":{"Transform":{"position":[)" + std::to_string(0.2 * i) + "," + std::to_string(1 + 1.1 * i) +
+                                                R"(,0]},"MeshRenderer":{"mesh":"builtin:cube"},"Collider":{},"RigidBody":{}}})"));
+        REQUIRE_OK(rpc("entity.set", R"({"entity":"/crate0","set":{"Script":{"file":"scripts/hop.ts"}}})"));
+        REQUIRE_OK(rpc("scene.save", R"({"path":"level.scene"})"));
+        engine.stop(test::ask_to_end);
+    }
+    std::vector<Json> first;
+    for (const auto how : {test::ask_to_end, test::kill, test::kill, test::ask_to_end}) {
+        Running engine(dir, "s", {"--scene", "level.scene"});
+        Rpc rpc(engine.socket);
+        std::vector<Json> now;
+        for (const int ticks : {1, 9, 50}) {
+            REQUIRE_OK(rpc("sim.step", "{\"ticks\":" + std::to_string(ticks) + "}"));
+            now.push_back(at(rpc("sim.hash"), "result.parts"));
+        }
+        if (first.empty()) {
+            first = now;
+            REQUIRE(first[0].as_object());
+            CHECK(first[0].as_object()->size() >= 7);
+            CHECK(write_json(first[1]) != write_json(first[2]));
+            REQUIRE_OK(rpc("game.save", R"({"slot":"one"})"));
+        } else {
+            for (std::size_t i = 0; i < first.size(); ++i)
+                for (const auto& [part, hash] : *first[i].as_object()) CHECK_MESSAGE(write_json(at(now[i], part)) == write_json(hash), part << ", look " << i);
+            const Json loaded = rpc("game.load", R"({"slot":"one"})");
+            CHECK_MESSAGE(write_json(at(loaded, "result.warnings")) == "[]", write_json(loaded));
+            CHECK(write_json(at(rpc("sim.hash"), "result.parts")) == write_json(first.back()));
+        }
+        engine.stop(how);
+    }
+}
+
 TEST_CASE("an MCP client is told in words that the engine restarted") {
     TempDir dir;
     const std::string socket = (dir.path / "s").string();

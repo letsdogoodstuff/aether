@@ -212,6 +212,9 @@ struct File {
     Json scene;        // the same, read
     std::map<std::uint64_t, Json> records;
 };
+// Of the entities, which start on the text's second line. The first holds next_id, which is nobody's state: it tells which IDs were given
+// out before, by an earlier run too, and is far higher after an engine that was killed.
+std::string fingerprint(std::string_view scene) { return hex(digest(scene.substr(std::min(scene.find('\n'), scene.size())))); }
 Result<File> scene_file(const World& world) {
     auto text = scene::save_scene(world);
     if (!text) return fail(std::move(text.error()));
@@ -248,7 +251,7 @@ Result<Json> picture(Engine::Impl& engine) {
     Json bodies = save_physics(engine, exact);
     Json out(Json::Object{
         {"game_version", game_version(engine)},
-        {"scene_hash", hex(digest(authored->text))},
+        {"scene_hash", fingerprint(authored->text)},
         {"tick", engine.sim.tick},
         {"still", engine.sim.still},  // ticks of them in which the game was paused
         {"next_id", std::max(engine.sim.world->next_id(), engine.authored.next_id())},
@@ -307,7 +310,7 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     const World& base = level ? level->second : engine.authored;
     auto file = scene_file(base);
     if (!file) return fail(std::move(file.error()));
-    const bool same_scene = hex(digest(file->text)) == *scene_hash->as_string();
+    const bool same_scene = fingerprint(file->text) == *scene_hash->as_string();
     if (!same_scene) warnings.push_back("the scene has changed since the save: applied by entity id");
 
     std::map<std::uint64_t, Json> records = file->records;
@@ -587,7 +590,7 @@ Result<Reply> sim_hash(Call& call) {
     if (!running) return fail(std::move(running.error()));
     const auto of = [&](const char* key) { return hex(digest(write_json(*saved->find(key)))); };
     Json parts = Json::make_object();
-    parts.set("scene", hex(digest(*running))).set("scripts", of("scripts")).set("physics", of("physics"));
+    parts.set("scene", fingerprint(*running)).set("scripts", of("scripts")).set("physics", of("physics"));
     parts.set("animation", of("animation")).set("input", of("input")).set("nav", of("navigation")).set("audio", of("audio"));
     if (call.engine.sim.level) parts.set("level", hex(digest(call.engine.sim.level_path + "\n" + write_json(call.engine.sim.carried))));
     Reply reply;

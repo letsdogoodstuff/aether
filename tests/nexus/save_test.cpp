@@ -153,6 +153,37 @@ TEST_CASE("a game saved and loaded in a new engine goes on as the one that was n
     CHECK(write_json(at(g.ask("sim.hash"), "result")) == at_save);
 }
 
+TEST_CASE("a game that made entities before it was saved goes on exactly in a later start") {
+    TempDir dir;
+    write(dir.path / "scripts/maker.ts", R"ts(export default script({
+  state: { n: 0, made: [] as string[] },
+  update() {
+    if (++this.state.n % 7 !== 0) return
+    const path = "/made" + this.state.n
+    aether.call("entity.create", { path, set: { Transform: { position: [this.state.n % 3, 4, 0] }, Collider: {}, RigidBody: {} } })
+    this.state.made.push(find(path)!.id)
+  },
+})
+)ts");
+    std::vector<std::string> went;
+    {
+        Game g(dir.path);
+        g.ask("entity.create", R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[20,1,20]},"Collider":{}}})");
+        g.ask("entity.create", R"({"path":"/maker","set":{"Script":{"file":"scripts/maker.ts"}}})");
+        g.ask("scene.save", R"({"path":"level.scene"})");
+        g.step(60);
+        g.ask("game.save", R"({"slot":"one"})");
+        went = g.run(40);
+    }
+    CHECK(went.front() != went.back());
+    Game g(dir.path);
+    open(g);
+    const Json loaded = g.ask("game.load", R"({"slot":"one"})");
+    CHECK_MESSAGE(write_json(at(loaded, "result.warnings")) == "[]", write_json(loaded));
+    const std::vector<std::string> again = g.run(40);
+    for (std::size_t i = 0; i < went.size(); ++i) REQUIRE_MESSAGE(again[i] == went[i], went[i] << "\n" << again[i]);
+}
+
 // A second of a tone, as small as a sound file gets.
 std::string tone() {
     constexpr std::uint32_t kRate = 8000;
