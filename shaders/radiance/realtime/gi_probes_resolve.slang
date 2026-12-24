@@ -7,7 +7,8 @@ import gi;
 ParameterBlock<Gi> gi;
 
 groupshared float4 gs_radiance[kRays];  // w: hit distance or kNoRay
-groupshared uint gs_ray[kRays];
+// Of a texel: its first ray, | 64 if each quarter has one, which gi_probes_guide puts one after the other. ~0: no ray
+groupshared uint gs_first[kRays];
 groupshared float gs_weight[kRays];
 groupshared float gs_gap[kRays];
 groupshared float2 gs_clear[kRays];  // share of the ray in what the probe sees, the same by the distance
@@ -15,6 +16,7 @@ groupshared float2 gs_clear[kRays];  // share of the ray in what the probe sees,
 void resolve_map<let switched : bool>(uint group, uint t)
 {
     uint at = group * kRays + t;
+    gs_first[t] = ~0u;
     Hit3 hit = gi.hits[at];
     float3 radiance = 0;
     bool known = hit.distance >= 0 && shade(gi, hit, radiance);
@@ -26,7 +28,6 @@ void resolve_map<let switched : bool>(uint group, uint t)
     }
     gs_radiance[t] = float4(radiance, known ? hit.distance : kNoRay);
     uint ray = gi.rays[at];
-    gs_ray[t] = ray == ~0u ? ~0u : ray & 63;
     // The quarters of a texel count by the cosine, like the directions inside each.
     bool fine = (ray & 64) != 0;
     float2 middle = float2((ray & 63) % kMap, (ray & 63) / kMap) + (fine ? 0.25 + float2(ray >> 7 & 1, ray >> 8 & 1) * 0.5 : 0.5);
@@ -46,6 +47,8 @@ void resolve_map<let switched : bool>(uint group, uint t)
     }
     if (switched) gs_gap[t] = gap;
     GroupMemoryBarrierWithGroupSync();
+    if (ray != ~0u && ray >> 7 == 0) gs_first[ray & 63] = t | ray & 64;
+    GroupMemoryBarrierWithGroupSync();
     if (t == 0)
     {
         for (uint i = 1; i < kRays; ++i) clear += gs_clear[i];
@@ -59,8 +62,9 @@ void resolve_map<let switched : bool>(uint group, uint t)
 
     float3 sum = 0;
     float count = 0, sky = 0, nearest = kFar;
-    for (uint i = 0; i < kRays; ++i)
-        if (gs_ray[i] == t && gs_radiance[i].w != kNoRay)
+    uint first = gs_first[t], rays = first == ~0u ? 0 : (first & 64) != 0 ? 4 : 1;
+    for (uint i = first & 63; i < (first & 63) + rays; ++i)
+        if (gs_radiance[i].w != kNoRay)
         {
             count += gs_weight[i];
             sky += gs_radiance[i].w >= kFar ? gs_weight[i] : 0;
