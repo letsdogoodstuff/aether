@@ -272,9 +272,9 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       again once both have them
 - [ ] Shadows below the vault's torches: Unreal's holders throw sharp patches of light, ours are soft. Both lamps are 4 cm wide; our whole picture agrees with
       our path tracer. Not yet: the same view with Unreal's own path tracer, which would settle it
-- [ ] For the polish stage: water below a roof is 13.5 % too bright in radiance mode, far from the camera (mean of 48 measurements, of which one scatters
-      by 1.1 points; the test takes the mean of four and allows 15 %). Finer cells of the GI cache cured it but showed as squares. Reading the cells
-      over 1 cell instead of 1.4 made it 13.5 of 17.1 %
+- [ ] For the polish stage: water below a roof is 12.6 % too bright in radiance mode, far from the camera (mean of 48 measurements, of which one scatters
+      by 1.3 points; the test takes the mean of four and allows 15 %). Finer cells of the GI cache cured it but showed as squares. Reading the cells
+      over 1 cell instead of 1.4 made it 12.6 of 16.2 %
 - [ ] For the polish stage: a narrow band of fine grain at the far edge of a shadow on water, in live pictures of radiance mode (Mossbell's bridge, seen enlarged)
 - [ ] For the polish stage: what grows brighter while it moves is too dark in live pictures, as the average over time (`shaders/temporal.slang`, up to eight
       pictures) also holds it as it was. The streaks of falling water have 0.928 of their light, 0.999 if nothing is averaged. What only moves keeps its light
@@ -321,9 +321,8 @@ pass. Not tried: a real window, keyboard, gamepad, fast mode. What it got stuck 
 **Formula audit** (2026-12-24, all shaders and the lighting code, by a reader who opened no Unreal source): about 36 formulas with a named source, 50 of our own.
 - [x] Weights for "same surface" in GI and reflections have a form of our own and widths with a reason (`radiance.md`)
 - [ ] The upscaler's width and the highlight of lamps with a size get a derivation or a form of our own
-- [x] `reflection_share` in `gi.slang` claimed 0.02 and was up to 0.12 off: fitted anew, at most 0.041 off from cosine 0.1 on (`reflection_share.py`)
-- [ ] `reflection_share` for rough surfaces: from roughness 0.5 on it is up to 0.043 off at single angles, 0.010 before the new fit; the mean over the angles hardly
-      differs. To try: 0.038 - 0.016 r + 0.85 (1 - c)^4 / (1 + 3.2 r^2)^2, calculated 0.027 there and 0.038 at worst from cosine 0.1 on, 0.085 below
+- [x] `reflection_share` in `gi.slang` claimed 0.02 and was up to 0.12 off: fitted anew, at most 0.038 off from cosine 0.1 on, 0.011 on rough surfaces, and right in the
+      mean for matte ones (`reflection_share.py`). A first fit gave those a third too much, which showed as light below a black roof
 - [ ] Sources named where they are missing; licences of small pieces of code in `dependencies.md`
 
 Until 4, each feature gets one short timing at its hand-over, no tuning. Picture tests run two at a time (`tools/heavy.sh`), timings alone.

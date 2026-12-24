@@ -444,7 +444,7 @@ TEST_CASE("in radiance mode water below a roof is as dark as solid ground there,
     CHECK(relative(open, 50 * kept(0.02)) < 0.03);
     CHECK(relative(ground_open, 50 * kept(0.04)) < 0.03);
     CHECK(ground_below < 0.7 * open);
-    // Water takes this light from the cells of the GI cache as they are, and is 13.5 % too bright here (mean of 48 measurements): a known fault,
+    // Water takes this light from the cells of the GI cache as they are, and is 12.6 % too bright here (mean of 48 measurements): a known fault,
     // to be mended in the polish stage, see docs/backlog.md. Finer cells kept it within 10 %, but their borders showed as squares on calm water.
     CHECK(relative(water_below, right) < 0.15);
 }

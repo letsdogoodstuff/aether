@@ -191,11 +191,11 @@ public static const float kNearShare = 0.25;
 public float3 leave_surface(float3 position, float3 normal, float along) { return position + normal * (0.0005 + 0.0007 * along); }
 
 // Share of light that the surface model of shaders/brdf.slang reflects at f0 = 0.04 before any reaches the diffuse base. Fitted to its directional albedo by
-// tests/radiance/realtime/reflection_share.py: off by at most 0.041 from cosine 0.1 on and
-// 0.075 below, and by 0.008 in the mean over the cosine at any roughness.
+// tests/radiance/realtime/reflection_share.py: off by at most 0.038 from cosine 0.1 on and 0.075 below, on rough surfaces by 0.011. In the mean over all directions
+// by at most 0.008, and right for matte surfaces, where a small error counts: all that a black wall gives back is this share.
 public float reflection_share(float cosine, float roughness)
 {
-    return 0.038 - 0.017 * roughness + 0.87 * square(square(1 - saturate(cosine))) / (1 + 8.5 * square(roughness));
+    return 0.038 - 0.0205 * square(roughness) + 0.855 * square(square(1 - saturate(cosine)) / (1 + 3.7 * square(roughness)));
 }
 // Diffuse reflectance that keeps the energy of the specular part, whose shape is lost: GI rays see metals as matte surfaces of
 // their color. Below 1, so that light between white walls dies out.
