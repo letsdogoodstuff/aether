@@ -321,6 +321,40 @@ TEST_CASE("when a board slides in front of a window or away, the light in the ro
         }
 }
 
+TEST_CASE("a weak light behind a board is found when the board goes, although a strong one stays hidden") {
+    const auto room = [](bool shut) {
+        SceneData d;
+        d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.6f));
+        d.add(box({0.95f, 0, -2.5f}, {1.05f, 3, -0.6f}), matte(0.6f)), d.add(box({0.95f, 0, 0.6f}, {1.05f, 3, 2.5f}), matte(0.6f));  // a wall with a doorway
+        d.add(box({3.1f, 0.5f, -1}, {5, 2.5f, 1}, true), matte(0.5f));                                                            // a closed box behind the room
+        d.light({.type = RtLightType::point, .position = {-2, 2.4f, 1.5f}, .intensity = 4, .range = 12, .radius = 0.04f});
+        d.light({.type = RtLightType::point, .position = {2.2f, 1.6f, 0}, .intensity = 40, .range = 12, .radius = 0.04f});   // behind the doorway
+        d.light({.type = RtLightType::point, .position = {4, 1.5f, 0}, .intensity = 8000, .range = 12, .radius = 0.04f});    // in the box
+        d.add(box({0.9f, 0.001f, -0.7f}, {0.94f, 2.999f, 0.7f}), matte(0.6f), move({0, shut ? 0 : -4.0f, 0}));                 // the board
+        return d;
+    };
+    const Vec3 eye{-2.7f, 1.7f, -2.2f}, target{-1, 0.8f, 1.2f};
+    const auto mean = [](Stage& s, int frames) {
+        double sum = 0;
+        for (int i = 0; i < frames; ++i) s.frames(1), sum += s.light().mean / frames;
+        return sum;
+    };
+    Stage end(room(false), eye, target);
+    end.frames(300);
+    const double after = mean(end, 40);
+    Stage s(room(true), eye, target);
+    s.frames(300);
+    const double before = mean(s, 40);
+    s.data.objects.back().transform = move({0, -4, 0});
+    int until = 0;
+    std::vector<double> left;
+    for (int i = 0; i < 160; ++i) left.push_back(100 * (mean(s, 1) - after) / (before - after));
+    for (int i = 159; i >= 0 && std::abs(left[static_cast<std::size_t>(i)]) <= 10; --i) until = i;
+    MESSAGE("light from ", before, " to ", after, " nits; 90 % after ", until + 1, " frames; left after 10, 20, 40, 80 frames: ", left[9], " ", left[19], " ", left[39], " ", left[79], " %");
+    CHECK(after > 2 * before);
+    CHECK(until < 60);
+}
+
 // How much blocks of 16 x 16 pixels vary over 64 frames, after 150 to settle, relative to their light. `before(frame)` changes the scene.
 template <class F>
 double restless(Stage& s, F before) {

@@ -122,7 +122,7 @@ struct Options {
 void usage() {
     std::cerr << "gi_lab <scene.json> [--camera name] [--size WxH] [--frames n] [--at animation_frame] [--animate]\n"
                  "       [--reference spp [--bounces n]] [--views all|name,...] [--set key=value] [--sequence n [--sequence-from frame]] [--react frame [--blocks file]] [--sun degrees_per_frame] [--sun-from degrees] [--sky n] [--flicker share] [--glow share] [--swing frame] [--torch] [--hold frame] [--jitter n] [--stats n] [--drift n [--drift-from frame]] [--bench] [--dump] [--no-png] [--out prefix]\n"
-                 "--dump writes <prefix>.exr: light (ours), direct (analytic lights), emissive, and with --reference: truth (as light, by the path tracer)\n"
+                 "--dump writes <prefix>.exr: light (ours), direct (analytic lights), emissive, and with --reference, by the path tracer: truth (as light), straight and bounced (from every source, before and after the first bounce)\n"
                  "keys: guide filter jitter occlusion temporal bounce_rays lit_cells adaptive max_history cell_size cells active level_distance\n";
     std::exit(2);
 }
@@ -652,7 +652,7 @@ int run(const Options& o) {
                 truth_full.pixels[i][n] += emissive.pixels[i][n];
                 truth.pixels[i][n] -= direct.pixels[i][n];
             }
-        keep("truth", truth), save();
+        keep("truth", truth), keep("straight", reference[0]), keep("bounced", reference[1]), save();
         write_png(o.out + "-full-reference.png", truth_full, lab.camera.exposure);
         write_png(o.out + "-light-reference.png", truth, lab.camera.exposure);
         // Where we differ: red is too bright, blue too dark, full color at 25%. Averaged over 4x4 pixels against the reference's noise.

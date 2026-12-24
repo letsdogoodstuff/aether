@@ -126,7 +126,23 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
         have to agree, was tried and left out: strip in the mirror 14.6 to 17.9 % scatter before, 8.4 to 15.2 % after (4 runs each), but
         neither room B (2.9 % in blocks of 32) nor the village at night gets calmer
   - [ ] a strong lamp that a cell cannot see still gets most of its samples: with a hidden lamp 30 or 300 times as strong
-        the light varies by 4.6 and 6.4 % (goal 3). The mean is right within 3 %
+        the light varies by 4.4 and 6.5 % (goal 3). The mean is right within 3 %. Tried on 2026-12-23 and left out: cells remember for 64
+        lamps whether 12 shadow rays in a row were blocked (2 bits each), and send 3 of 4 rays to the others; points on glowing meshes are
+        tried by power and evenly by triangle; probes ask the cell they stand on. Release, M4, tests at 320x192, the vault at 1280x720
+
+        | | main 089098e | tried | goal |
+        |---|---|---|---|
+        | glowing meshes, hidden one of 30 times the light: varies by | 4.4 % | 3.4 % | 3 % |
+        | hidden one of 300 times the light: varies by | 6.5 % | 4.9 % | 3 % |
+        | the same, light / path tracer's, mean of eight starts | 1.001 to 1.007 | 1.035 | within 3 % of the case without |
+        | nine point lights behind a wall: varies by (without them 0.19 %) | 0.29 % | 0.22 % | 0.24 % |
+        | a weak light behind a board that goes: 90 % after | 40 frames | 33 frames (an earlier version of it) | |
+        | The Sunken Vault, bounced light / path tracer's, above / eye level | 0.999 / 1.000 | 0.996 / 1.000 | |
+        | the vault at rest varies by, above / eye level | 6.3 / 1.4 % | 6.1 / 1.4 % | |
+
+        Reasons: nothing to see of it in the vault, and about 3 % too much light with a very strong glowing mesh behind a wall. The choice
+        by itself cannot add light on average, so there is a mistake somewhere; its cause is unknown. Cost and other rooms were not
+        measured. The code is in the repository as `refs/tried/hidden-lamps`, not on main
   - [ ] foliage splits cells down to 6 cm at any distance and fills the table; refused cells are not reported
   - [ ] rays aimed at lamps cost the village 0.22 ms by day too (1280x720), where its lamps give next to nothing beside the sun. The power of
         all emitters is known on the CPU: leave the pass out where it is far below what sun and sky bring in, with a clear gap between on and off

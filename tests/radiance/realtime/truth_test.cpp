@@ -89,6 +89,19 @@ double variation(const std::vector<double>& mean, const std::vector<double>& squ
     CHECK(count > static_cast<double>(mean.size()) / 2);
     return sum / std::max(count, 1.0);
 }
+// The same for blocks of 16 x 16 pixels over the next 64 frames.
+double restlessness(Stage& s) {
+    constexpr int kFrames = 64;
+    std::vector<double> sum(std::size_t{20} * 12), squares(sum.size());
+    for (int f = 0; f < kFrames; ++f) {
+        s.frames(1);
+        const lab::Image image = ok(s.runner.read("result"));
+        std::vector<double> block(sum.size());
+        for (std::size_t i = 0; i < image.pixels.size(); ++i) block[i / image.width / 16 * 20 + i % image.width / 16] += static_cast<double>(lab::luminance(image.pixels[i])) / 256;
+        for (std::size_t b = 0; b < block.size(); ++b) sum[b] += block[b] / kFrames, squares[b] += block[b] * block[b] / kFrames;
+    }
+    return variation(sum, squares);
+}
 
 }  // namespace
 
@@ -124,17 +137,7 @@ TEST_CASE("the light of small lamps is the path tracer's and lies still, however
         }
         const Regions r = compare(s, std::format("{} lamps and a hidden one of {} times their light", k.lamps, k.hidden));
         if (all.empty()) usual = s.light().mean;
-        // How much blocks of 16 x 16 pixels vary over 64 frames.
-        constexpr int kFrames = 64;
-        std::vector<double> sum(std::size_t{20} * 12), squares(sum.size());
-        for (int f = 0; f < kFrames; ++f) {
-            s.frames(1);
-            const lab::Image image = ok(s.runner.read("result"));
-            std::vector<double> block(sum.size());
-            for (std::size_t i = 0; i < image.pixels.size(); ++i) block[i / image.width / 16 * 20 + i % image.width / 16] += static_cast<double>(lab::luminance(image.pixels[i])) / 256;
-            for (std::size_t b = 0; b < block.size(); ++b) sum[b] += block[b] / kFrames, squares[b] += block[b] * block[b] / kFrames;
-        }
-        const double flicker = variation(sum, squares);
+        const double flicker = restlessness(s);
         MESSAGE("blocks vary by ", flicker * 100, " % on average");
         // With a strong hidden lamp one frame of one start says little about the mean: with 300 times the light, single starts gave 0.96 to
         // 1.04 of the path tracer's, scatter about 2 %, mean 1.00 (49 starts on 2026-12-23). So the mean of eight starts counts there.
@@ -164,6 +167,40 @@ TEST_CASE("the light of small lamps is the path tracer's and lies still, however
         all.push_back(whole);
     }
     for (const double v : all) CHECK(close(v, all[0], 0.03));
+}
+
+TEST_CASE("lights behind walls do not change the light of a room, and make it only a little more restless") {
+    // Three lights in the room, and in a closed box behind its wall nine that would give much more if the wall were not there.
+    std::array<double, 2> whole{}, flicker{};
+    for (const std::size_t hidden : {0u, 1u}) {
+        SceneData d = room_with_window();
+        const auto light = [&](Vec3 at, float candela) { d.light({.type = RtLightType::point, .position = at, .intensity = candela, .range = 12, .radius = 0.04f}); };
+        light({-1.5f, 2.2f, 1.6f}, 30), light({1.8f, 1.4f, -1.9f}, 15), light({0.2f, 2.5f, 0.4f}, 9);
+        d.add(box({-6.4f, 0.2f, -2.4f}, {-3.25f, 2.9f, 2.4f}, true), matte(0.5f));
+        for (int i = 0; i < 9 && hidden == 1; ++i) light({-3.9f - 0.9f * static_cast<float>(i / 3), 0.8f + 0.7f * static_cast<float>(i % 3), -1.5f + 1.5f * static_cast<float>(i % 3)}, 120);
+        double truth = 0;
+        for (std::uint32_t start = 0; start < 4; ++start) {
+            SceneData copy = d;
+            Stage s(std::move(copy), {-2.6f, 1.5f, 2.1f}, {0.6f, 0.7f, -1}, {.first_frame = 1000 * start});
+            if (start == 0) {
+                const Regions r = compare(s, std::format("three lights, {} behind the wall", hidden * 9));
+                whole[hidden] = r.whole / 4, truth = r.truth;
+            } else {
+                s.frames(250);
+                double total = 0;
+                for (const double v : sent_on(s, ok(s.runner.read("result")))) total += v;
+                whole[hidden] += total / truth / 4;
+            }
+            flicker[hidden] += restlessness(s) / 4;
+        }
+        MESSAGE(std::string(hidden == 0 ? "no" : "nine"), " lights behind the wall: mean of four starts ", whole[hidden], " of the path tracer's, blocks vary by ", 100 * flicker[hidden], " %");
+    }
+    CHECK(close(whole[0], 1, 0.05));
+    CHECK(close(whole[1], whole[0], 0.02));
+    // A known weakness, not a goal: most shadow rays go to the hidden lights. Blocks varied by 0.29 and 0.31 % instead of
+    // 0.19 %, 56 and 66 % more in two runs (2026-12-23). With cells that remember which lamps they do not see it was 17 to 20 %, see the backlog.
+    WARN(flicker[1] < 1.3 * flicker[0]);
+    CHECK(flicker[1] < 2 * flicker[0]);
 }
 
 TEST_CASE("the shadows of posts beside a small lamp stay dark") {
