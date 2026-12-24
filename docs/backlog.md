@@ -170,6 +170,8 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
         frames); cause unknown. Those in the mirror (50) come from the tail of the lobe; roughness 0 gets one exact direction
   - [x] they lost or added up to 9 % of the light of lamps, by roughness and number: now right within 2.5 %, but for the next item
   - [ ] 8 small lamps in a narrow lobe (roughness 0.12 to 0.15) are 5 to 6 % too bright, cause not proven (`radiance.md`)
+  - [ ] rough metal (roughness 0.7) loses the light of a glowing panel that goes out only after 29 to 31 frames, smoother metal after 9 to 11:
+        pixels to which the panel gave little take the change for noise (`radiance.md`)
   - [ ] a guess from the other rays makes the glossy floor of `glossy_room` better at rest (5.0 instead of 6.5 % in blocks), but breaks
         lamps in metal balls into dots in motion (`radiance.md`). To try: it counts only as far as the pixel's history is long, and a
         fresh pixel takes the weighted mean

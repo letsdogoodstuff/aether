@@ -234,6 +234,19 @@ which are not fixed:
   for the third time within 10 s is followed by the long average alone.
   It holds for lamps and for glowing meshes. Of a mesh `RtFrame` tells by how much the light changed that it sends out, emission times
   opacity, and it does not matter that the engine gives an edited material another number. A change of colour or roughness alone is none.
+- **Reflections listen to switched panels too** (2026-12-24). For 16 frames after a lamp's change their averages notice smaller differences. A
+  glowing mesh now does the same if what it sends out changes by more than 2 % after 8 frames of rest, or by more than half at any time. One that
+  flickers is left to the averages: listening to every change of 0.1 % made reflections up to 1.3 times as noisy. Frames until 90 % of the light is right
+  on a metal floor, one of two panels switched, off / on (320x192, means of three starts, measured):
+
+  | roughness | glow, before | now | comes and goes, before | now |
+  |---|---|---|---|---|
+  | 0 | 19 / 27 | 9 / 11 | 16 / 22 | 9 / 8 |
+  | 0.3 | 20 / 25 | 10 / 12 | 19 / 17 | 11 / 9 |
+  | 0.7 | 44 / 34 | 29 / 15 | 42 / 26 | 30 / 9 |
+
+  Open: at roughness 0.7 a panel that goes out takes 29 to 31 frames. The light arrives within 6; pixels to which the panel gave little take the change
+  for noise and average it over 32 frames. Shorter averages for all of them after a switch did not cure it (18 to 42 frames) and slowed roughness 0.3.
 - **How calm is measured** (since 2026-12-23). Of every block of 16x16 pixels of a picture of 1280x720 that receives light, that is more
   than 1/1000 of the brightest block's: standard deviation over 200 frames without a change, divided by the mean; then the mean over
   these blocks. Bounced light only. The goal is 2 %, from the table and at eye level. Before, every block with any light at all counted,

@@ -127,6 +127,61 @@ TEST_CASE("light that changes a little in every frame does not make reflections 
     }
 }
 
+// One of two panels under the ceiling changes. A smooth floor shows the wall behind, not the panels, so it can only be as fast as the light there.
+// Without word of the change the averages of the reflections take it for noise at first, since a part of the light stays: 16 to 27 frames.
+// At roughness 0.7 pixels that a panel gives little light still do, when it goes out (radiance.md): 29 to 31 frames, 42 to 44 without word.
+TEST_CASE("a metal floor follows a glowing panel that comes, goes or changes its glow") {
+    for (const bool comes : {false, true})
+        for (const float roughness : {0.0f, 0.3f, 0.7f})
+            for (const bool off : {true, false}) {
+                SceneData d;
+                d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.6f));
+                d.add(quad({0, 0.05f, -0.95f}, {2.5f, 0, 0}, {0, 0, -1.25f}), metal(roughness));
+                for (const float x : {-1.6f, 1.6f}) d.add(box({x - 0.3f, 2.9f, -0.3f}, {x + 0.3f, 2.95f, 0.3f}), matte(0, 2000));
+                const SceneData::Object panel = d.objects.back();
+                const auto turn = [comes, panel](SceneData& scene, bool on) {
+                    if (!comes) scene.materials[3].emissive = on ? Vec3{2000, 2000, 2000} : Vec3{};
+                    else {
+                        std::erase_if(scene.objects, [&](const SceneData::Object& o) { return o.id == panel.id; });
+                        if (on) scene.objects.push_back(panel);
+                    }
+                };
+                turn(d, off);
+                constexpr int kStarts = 3;  // one start alone scatters by a few frames
+                double before = 0, after = 0;
+                std::vector<double> light(120);
+                for (int start = 0; start < kStarts; ++start) {
+                    Stage s(SceneData(d), {0, 1.6f, 2.2f}, {0, 0.05f, -0.9f});
+                    s.frames(120 + 17 * start);
+                    for (int i = 0; i < 10; ++i) s.frames(1), before += s.light().mean / 10 / kStarts;
+                    turn(s.data, !off);
+                    for (double& l : light) s.frames(1), l += s.light().mean / kStarts;
+                    for (int i = 0; i < 20; ++i) s.frames(1), after += s.light().mean / 20 / kStarts;
+                }
+                int until = 0;
+                while (until < 120 && std::fabs(light[static_cast<std::size_t>(until)] - before) < 0.9 * std::fabs(after - before)) ++until;
+                MESSAGE(std::string(comes ? "a panel that comes and goes" : "a panel's glow"), " goes ", std::string(off ? "off" : "on"), ", roughness ", roughness,
+                        ": light from ", before, " to ", after, " nits; 90% after ", until + 1, " frames");
+                CHECK(std::fabs(before / after - 1) > 0.25);
+                CHECK(until + 1 <= (roughness > 0.5f ? 35 : 15));
+            }
+}
+
+TEST_CASE("a panel whose glow changes a little in every frame does not make reflections noisy") {
+    for (const float roughness : {0.3f, 0.7f}) {
+        SceneData d;
+        d.add(box({-2, 0, -2}, {2, 2.6f, 2}, true), matte(0.5f));
+        d.add(quad({0, 0.05f, -0.2f}, {1.5f, 0, 0}, {0, 0, -0.9f}), metal(roughness));
+        d.add(box({0.3f, 2.5f, -0.3f}, {0.9f, 2.55f, 0.3f}), matte(0, 2000));
+        Stage s(std::move(d), kFrom, kTo);
+        s.frames(100);
+        const double still = grain(s, 32, [] {});
+        const double changing = grain(s, 32, [&] { s.data.materials[2].emissive.x *= 1.001f, s.data.materials[2].emissive.y *= 1.001f, s.data.materials[2].emissive.z *= 1.001f; });
+        MESSAGE("roughness ", roughness, ": grain ", still, " under a steady panel, ", changing, " under one that gets 0.1% brighter per frame");
+        CHECK(changing < 1.3 * still);
+    }
+}
+
 TEST_CASE("light that no cell knows yet does not enter the averages as black") {
     // Two closed rooms. After the cut the reflections run for 4 frames without the GI, so their rays find no light.
     for (const float roughness : {0.2f, 0.4f}) {

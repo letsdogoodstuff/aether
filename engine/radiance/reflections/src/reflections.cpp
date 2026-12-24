@@ -50,6 +50,7 @@ struct Reflections::State {
     std::uint64_t scene_frame = 0;  // of the latest RtFrame
     bool started = false;
     int unsettled = 0;  // frames for which changes of the scene may still show
+    int glow_rest = 0;  // frames since a glowing surface changed what it sends out
     gpu_refl::Refl block{};
 
     rhi::Descriptor read(const std::string& name) const { return *device->texture_descriptor(textures.at(name)); }
@@ -184,7 +185,14 @@ Result<void> Reflections::record(rhi::CommandList& c, const RtFrame& changed, co
     g.frame = s.frame;
     g.reset = changed.all_changed || in.cut || gap || !s.started ? 1 : 0;
     // The cells follow a change of the light over some frames. Where it changes all the time, no single change is waited for as long.
-    const bool relit = changed.distant_light_changed || std::ranges::any_of(changed.changes, [](const RtChange& e) { return e.kind == RtChangeKind::light; });
+    // Glowing surfaces are lights as well when they are switched: from rest, or by more than half. One that only flickers is left to the
+    // averages, which would get noisy if they stayed short for it.
+    bool glows = false, relit = changed.distant_light_changed;
+    for (const RtChange& e : changed.changes) {
+        if (e.kind == RtChangeKind::light) relit = true;
+        else if (e.strength > 0) glows = true, relit |= e.strength > (s.glow_rest > 8 ? 0.02f : 0.5f);
+    }
+    s.glow_rest = glows ? 0 : std::min(s.glow_rest + 1, 9);
     g.relit = relit && g.relit == 0 ? 16 : relit ? std::max(g.relit - 1, gpu_refl::kStillRelit) : g.relit > 0 ? g.relit - 1 : 0;
     if (g.reset != 0 || changed.distant_light_changed || !changed.changes.empty()) s.unsettled = 40;
     else if (s.unsettled > 0) --s.unsettled;
