@@ -124,10 +124,32 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
     }
 }
 
+const RayScene::Stiff& RayScene::stiff(const Mesh& mesh, std::size_t part) {
+    const auto [at, fresh] = stiff_.try_emplace({mesh.id(), part});
+    Stiff& out = at->second;
+    out.used = true;
+    if (!fresh) return out;
+    const MeshData& d = mesh.data();
+    const std::span indices = std::span(d.indices).subspan(d.parts[part].first_index, d.parts[part].index_count);
+    // Joints without weight do not count, and a vertex may name the same joint twice.
+    std::optional<std::uint32_t> only;
+    for (const std::uint32_t i : indices)
+        for (std::size_t k = 0; k < 4; ++k)
+            if (d.skin[i].weights[k] != 0 && only.value_or(d.skin[i].joints[k]) != d.skin[i].joints[k]) return out;
+            else if (d.skin[i].weights[k] != 0) only = d.skin[i].joints[k];
+    out.joint = only.value_or(0);
+    for (const std::uint32_t i : indices) out.corners.push_back(d.positions[i]);
+    return out;
+}
+
 // A figure is one instance with one BLAS, since many small ones cost more to refit and to trace. Only parts that differ in what
 // rays may see of them are apart. What is hidden stays in, as triangles without size.
 void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::uint64_t hidden, std::uint64_t absent) {
     for (auto& [id, g] : groups_) g.used = false;
+    for (auto& [id, one] : stiff_) one.used = false;
+    std::set<std::uint64_t> glowing;
+    for (const RtMaterial& m : materials_)
+        if (m.emissive_lights && (m.emissive.x > 0 || m.emissive.y > 0 || m.emissive.z > 0)) glowing.insert(m.id);
     std::unordered_map<EntityId, std::vector<std::uint64_t>> shown;  // materials of the parts of each mesh
     for (const RenderInstance& i : s.instances) {
         if (i.figure == kNoFigure) continue;
@@ -160,6 +182,8 @@ void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::ui
                                           .indices = at.indices + parts[p].first_index, .index_count = parts[p].index_count});
                     materials.push_back(of != shown.end() ? of->second[p] : part.visible ? absent : hidden);
                     visible.push_back(part.visible);
+                    if (part.visible && glowing.contains(materials.back()))
+                        if (const Stiff& one = stiff(mesh, p); !one.corners.empty()) geometries.back().rest = one.corners, geometries.back().bone = f.joints[part.first_joint + one.joint];
                 }
                 for (const Mesh::JointBounds& j : mesh.joint_bounds()) {
                     Bounds b = transform_bounds(f.joints[part.first_joint + j.joint], j.bounds);
@@ -179,9 +203,9 @@ void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::ui
             if (other) {
                 ++g.version;
                 g.layout = posed.layout();
-                g.geometries = std::move(geometries);
                 g.colors = coloured ? std::move(colors) : decltype(colors){};
             }
+            g.geometries = std::move(geometries);
             g.materials = std::move(materials);
             g.visible = std::move(visible);
             g.shape.look(boxes_, other);
@@ -200,6 +224,7 @@ void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::ui
         }
     }
     std::erase_if(groups_, [](const auto& g) { return !g.second.used; });
+    std::erase_if(stiff_, [](const auto& one) { return !one.second.used; });
     // The one whose tree fits worst gets another. One per picture, or a crowd that jumps would cost several milliseconds at once.
     Group* worst = nullptr;
     for (auto& [id, g] : groups_)

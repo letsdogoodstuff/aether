@@ -64,6 +64,14 @@ private:
         bool used = false;
     };
     std::map<std::uint64_t, Group> groups_;  // by RtMesh::id
+    // Where the triangles of a part are that hangs on one joint as a whole: three corners each. None if it bends.
+    struct Stiff {
+        std::uint32_t joint = 0;
+        std::vector<Vec3> corners;
+        bool used = false;
+    };
+    const Stiff& stiff(const Mesh& mesh, std::size_t part);
+    std::map<std::pair<std::uint64_t, std::size_t>, Stiff> stiff_;  // by Mesh::id and part, of those that glow
     std::vector<Bounds> boxes_;
     std::vector<radiance::RtMesh> meshes_;
     std::vector<radiance::RtMaterial> materials_;

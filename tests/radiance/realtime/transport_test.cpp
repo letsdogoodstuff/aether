@@ -264,6 +264,63 @@ TEST_CASE("where one lamp of two is switched, the light follows within 15 frames
     }
 }
 
+TEST_CASE("a small glowing thing that is carried takes its light with it") {
+    // 1.2 m a second at 60 pictures. Where the light is, is told by its centre in the image, and that by where it is when the thing
+    // rests at one of two places.
+    constexpr float kStep = 0.02f, kFrom = -1.5f, kNear = 0.5f, kTo = 1;
+    const auto room = [](float x) {
+        SceneData d;
+        d.add(box({-3, 0, -2.5f}, {3, 3, 2.5f}, true), matte(0.5f));
+        d.add(sphere(0.05f, 6), matte(0, 20'000), move({x, 1.2f, -0.5f}));
+        return d;
+    };
+    struct Seen { double centre = 0, light = 0; };
+    const auto look_at = [](Stage& s) {
+        const lab::Image image = ok(s.runner.read("result"));
+        Seen o;
+        for (std::size_t i = 0; i < image.pixels.size(); ++i) {
+            const double v = static_cast<double>(lab::luminance(image.pixels[i]));
+            o.light += v, o.centre += v * static_cast<double>(i % image.width);
+        }
+        return o;
+    };
+    const auto mean_of = [](const std::vector<Seen>& all) {
+        Seen o;
+        for (const Seen& s : all) o.light += s.light / static_cast<double>(all.size()), o.centre += s.centre / static_cast<double>(all.size());
+        return Seen{o.centre / o.light, o.light};
+    };
+    const Vec3 from{0, 1.6f, 2.2f}, to{0, 1.2f, -2.5f};
+    std::array<Seen, 2> rests;
+    for (std::size_t i = 0; i < 2; ++i) {
+        Stage s(room(i == 0 ? kNear : kTo), from, to);
+        s.frames(150);
+        std::vector<Seen> all;
+        for (int f = 0; f < 40; ++f) s.frames(1), all.push_back(look_at(s));
+        rests[i] = mean_of(all);
+    }
+    std::vector<Seen> all;
+    for (std::uint32_t start = 0; start < 5; ++start) {
+        Stage s(room(kFrom), from, to, {.first_frame = 1000 * start});
+        s.frames(100);
+        for (int f = 1; f <= static_cast<int>((kTo - kFrom) / kStep + 0.5f); ++f) s.data.objects.back().transform = move({kFrom + kStep * static_cast<float>(f), 1.2f, -0.5f}), s.frames(1);
+        all.push_back(look_at(s));
+    }
+    // Light that is behind shows as much as a thing that rests where the light is.
+    const auto share = [&](const Seen& s) { return (rests[1].centre - s.centre) / (rests[1].centre - rests[0].centre); };
+    const auto there = [&](const Seen& s) { return std::lerp(rests[1].light, rests[0].light, share(s)); };
+    for (const Seen& sums : all) {
+        const Seen s = mean_of({sums});
+        MESSAGE("one start: ", 100 * share(s) * static_cast<double>(kTo - kNear), " cm behind, ", 100 * (s.light / there(s) - 1), " % brighter than at rest there");
+    }
+    const Seen carried = mean_of(all);
+    const double behind = share(carried) * static_cast<double>(kTo - kNear);
+    MESSAGE("the light is ", 100 * behind, " cm behind what carries it, ", behind / static_cast<double>(kStep), " frames, and ", 100 * (carried.light / there(carried) - 1), " % brighter than at rest there; at rest ", rests[0].light, " and ", rests[1].light);
+    // Measured 2026-12-24 in two runs: 35 and 36 cm. Without RtChange::glow_moved it was 46 and 47 cm, which must fail here.
+    CHECK(behind < 0.4);
+    // A known fault, not a goal: light in motion is 8 % too bright, and was 9 %. This only keeps it from growing.
+    CHECK(close(carried.light, there(carried), 0.1));
+}
+
 TEST_CASE("where nothing but the sky is seen, a change of it is followed within 15 frames") {
     for (const float after : {200.0f, 20'000.0f}) {
         SceneData d;

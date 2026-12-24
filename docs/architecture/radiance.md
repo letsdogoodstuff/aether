@@ -217,6 +217,21 @@ An independent review and its CPU models found these limits, and a test the last
   Known limits, measured: with a lamp behind a wall that is 30 or 300 times as strong as those in the room, blocks vary by 4.2 and
   5.9 % instead of 3 %, since most aimed rays go to that lamp; the mean stays right. The cure is a cell that learns which lamps it
   cannot see. Next to large glowing walls the mean is up to 4 % too dark at 0.5 m and up to 2 % too bright at 1.25 m.
+  The light of a small glowing thing that is carried at 1.2 m/s is 36 cm behind it, 18 pictures (measured 2026-12-24, a ball of 10 cm in a
+  room of 6 x 5 m, mean of five starts; 47 cm and 23 pictures before `RtChange::glow_moved`). While it moves, its light is 8 % brighter
+  than at rest, 9 % before; the cause is not known. A carried torch is a lamp as well: its direct light does not trail, only what
+  bounces does. So this shows with glowing objects that have no lamp.
+  Open, measured 2026-12-24 in the vault with the figures standing in the middle of a fight (1080p native, four starts, path tracer with
+  4096 samples): the light of the skeletons' eyes, taken as the picture with it less the picture without it, is 41 % above the path
+  tracer's in green, 39 % before they were in the list of emissive triangles. Part of that is the measure's own fault: without that
+  light our rough surfaces do not mirror the eyes either, and the path tracer's do. Beside the eyes, where most of it lies, this explains
+  at most 47, 61 and 80 % of it in R, G and B; the rest is not explained. On floor and walls it is 19 ± 1 %, 14 ± 3 % before; whether
+  that difference is real is not proven. All light together is 4 to 13 % below the path tracer there, before and after. Almost all of
+  that are flames with `emissive_lights` off, which the path tracer mirrors on rough surfaces and we do not. A torch's flame is as bright
+  as its lamp (measured beside one: 0.92 to 0.96 of the lamp's highlight), so there the path tracer counts the same light twice. The
+  candles' flames are about 25 times brighter than their lamp (estimate from the scene's sizes), so there it is mostly light of its own.
+  The scatter within a second fell to 0.32 on the floor and 0.43 in the worst 5 % of the picture; on the right wall it is 0.40, and the
+  limit set for it was 0.33.
 - **Who keeps a cell alive.** Only rays that matter to the image do: those of probes, of pixels without a probe, and of passes that
   read through `gi_lookup`. Rays of cells pass on the time stamp of the cell they come from. If each cell kept others alive by
   itself, cells that light each other would stay forever and fill the table.
@@ -322,7 +337,12 @@ GPU time: at most 0.04 ms more per frame in the village by day and night and in 
   has the structure built again where rays would meet 1.5 times the box area; at most one figure per picture, the worst first.
   Hidden parts (`MeshRenderer.visible`) stay in it as triangles without size, so that showing and hiding is a refit too;
   only what was hidden at the last build costs another one when it is first shown.
-  A glowing surface on a figure lights by rays that meet it only: it is not in the list of lights that are aimed at.
+  **Parts that glow** and hang on one joint, such as eyes or a gem, are in the list of emissive triangles that rays are aimed at, like
+  any other glowing mesh. `RtPosedGeometry` gives their triangles at rest and the matrix of their joint, which may turn, move and
+  stretch them. A pose that only moves them rewrites their places in the list. The table that picks triangles by power is built again
+  only when an area changes by more than 0.1 %, or when parts come or go. `RtChange::glow_moved` says how far a glow went whose
+  strength stayed the same: cells then hold on to less of their old light, and it does not count as a switch.
+  Known limit: glowing parts that bend, such as cloth, or that hang on several joints, light by rays that meet them by chance only.
 - **Scene** reports moved, added, removed and relit regions each frame, to drive cache invalidation.
 
 ## Quality settings

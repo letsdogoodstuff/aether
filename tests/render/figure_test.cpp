@@ -310,6 +310,55 @@ TEST_CASE("bending and hiding are refits; what was hidden at the build costs one
     CHECK(show({{0.1f, true}, {0.5f, true}}).rebuilt == 0);
 }
 
+TEST_CASE("rays are sent to the glowing parts of a figure that hang on one joint, and those parts are where the joint takes them") {
+    if (!device().has(rhi::Capability::ray_query)) return;
+    auto rays = ok(render::RayScene::create(device()));
+    auto posed = ok(render::Posed::create(device(), AETHER_SHADER_DIR));
+    const PostOnGpu gpu;
+    // The post in three parts of 320 triangles: the foot goes with joint 0, the head with joint 1, and what is between them bends.
+    render::MeshData data = post();
+    data.parts = {{0, 960}, {960, 960}, {1920, 960}};
+    const auto mesh = ok(render::Mesh::create("post in three parts", std::move(data)));
+    enum : std::uint8_t { kFoot = 1, kMiddle = 2, kHead = 4 };
+    const auto show = [&](float angle, unsigned glows, bool visible = true, bool lights = true) {
+        const Scene s = stage();
+        s->meshes.push_back(mesh);
+        const auto number = static_cast<std::uint32_t>(s->meshes.size() - 1);
+        render::RenderFigure f{.entity = {kFigure}, .pose = fresh_pose(), .transform = stands(), .previous_transform = stands()};
+        f.parts.push_back({.entity = {kBody}, .mesh = number, .first_joint = 0, .visible = visible});
+        f.joints = f.previous_joints = bent(angle);
+        for (std::uint32_t part = 0; part < 3 && visible; ++part) {
+            const Vec3 nits = (glows >> part & 1) != 0 ? Vec3{500, 500, 100} : Vec3{};
+            s->materials.push_back({.base_color = {0.2f, 0.4f, 0.8f}, .emissive = nits, .roughness = 0.5f, .emissive_lights = lights});
+            s->instances.push_back({.entity = {kBody}, .mesh = number, .part = part, .material = static_cast<std::uint32_t>(s->materials.size() - 1), .figure = 0,
+                                    .transform = stands(), .previous_transform = stands(), .bounds = {{-3, 0, -3}, {3, 3, 3}}});
+        }
+        s->figures.push_back(std::move(f));
+        auto list = ok(device().begin_commands());
+        ok(posed.prepare(list, *s, nullptr, gpu.source));
+        const auto frame = ok(rays.update(list, s, posed, 16, false));
+        std::pair<std::uint32_t, float> out{frame.stats.emissive_triangles, 0};
+        for (const radiance::RtChange& c : frame.changes) out.second = std::max(out.second, c.glow_moved);
+        ok(device().wait(ok(device().submit(std::move(list)))));
+        return out;
+    };
+    CHECK(show(0, kHead).first == 320);
+    // The head turns around y = 1. The first corner of its highest ring but one is 11/12 m above that, 0.2 + 0.1 / 24 m from the axis.
+    const double lever = std::hypot(11.0 / 12, 0.2 + 0.1 / 24) * 2 * std::sin(0.05);
+    const auto turned = show(0.1f, kHead);
+    CHECK(turned.first == 320);
+    CHECK(static_cast<double>(turned.second) > 0.9 * lever);
+    CHECK(static_cast<double>(turned.second) < 1.1 * lever);  // the figure is a tenth taller than its mesh
+    CHECK(show(0.1f, kHead).second == 0);
+    CHECK(show(0.1f, kFoot).first == 320);
+    CHECK(show(0.4f, kFoot).second == 0);  // that joint rests
+    CHECK(show(0.4f, kFoot | kMiddle | kHead).first == 640);
+    CHECK(show(0.4f, kMiddle).first == 0);
+    CHECK(show(0.4f, kHead, false).first == 0);
+    CHECK(show(0.4f, kHead, true, false).first == 0);
+    CHECK(show(0.4f, kHead).first == 320);
+}
+
 namespace {
 // What the motion buffer should hold, worked out here: the figure's triangles as they are now, drawn at the centre of every
 // pixel, and where the same point of the surface was before.

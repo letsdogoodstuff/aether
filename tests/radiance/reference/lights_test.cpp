@@ -1,4 +1,6 @@
 // Direct light on a Lambert plane against closed forms, by each way of sampling.
+#include <algorithm>
+#include <bit>
 #include <cmath>
 
 #include "scenes.h"
@@ -145,6 +147,107 @@ TEST_CASE("a glowing surface that lets light through lights as much as it shows"
     both.data.add(quad({0.7f, 0.8f, -0.4f}, {0.2f, 0, 0}, {0, 0, -0.2f}), glow);
     const std::vector<D3> other{{0.5, 0.8, -0.6}, {0.9, 0.8, -0.6}, {0.9, 0.8, -0.2}, {0.5, 0.8, -0.2}};
     both.check("opacity 0.1 beside an opaque one", [&](D3 p) { return 70 * polygon(p, corners) + 700 * polygon(p, other); }, kAll, 2048);
+}
+
+TEST_CASE("the glowing parts of a figure light as they show, wherever their bone takes them and however large it makes them") {
+    // On one bone: a dark body, two plates that rays are sent to, one that only rays by chance find, as if it bent, and one that is
+    // hidden, so all of its corners are one point.
+    const std::array plates{quad({0, 3, 0}, {0.2f, 0, 0}, {0, 0, -0.2f}), quad({-0.5f, 1, 0.1f}, {0.25f, 0, 0}, {0, 0, -0.2f}), quad({0.45f, 1.1f, -0.2f}, {0.15f, 0, 0}, {0, 0, -0.3f}),
+                            quad({0.05f, 1.05f, 0.5f}, {0.1f, 0, 0}, {0, 0, -0.1f}), quad({0, 1, 0}, {0, 0, 0}, {0, 0, 0})};
+    std::vector<std::vector<Vec3>> rest;
+    for (const Mesh& m : plates) {
+        auto& corners = rest.emplace_back();
+        for (const std::uint32_t i : m.indices) corners.push_back(m.positions[i]);
+    }
+    constexpr std::uint32_t kVertices = 4, kIndices = 6, kWords = kVertices * 6 + kIndices;  // positions, normal and uv, indices
+    SceneData floor;
+    floor.add(quad({0, 0, 0}, {20, 0, 0}, {0, 0, -20}), {.base_color = {kAlbedo, kAlbedo, kAlbedo}, .specular = 0});
+    const auto body = floor.material({.specular = 0}), glow = floor.material({.base_color = {0, 0, 0}, .emissive = {700, 700, 700}, .specular = 0});
+    const std::array materials{body, glow, glow, glow, glow};
+    const auto buffer = ok(device().create_buffer({.size = plates.size() * kWords * 4, .label = "posed"}));
+    const Mat4 stands = compose({0.05f, 0.02f, -0.05f}, quat_from_euler(0, 0.2f, 0), {1, 1, 1});
+    RtScene scene = ok(RtScene::create(device()));
+    std::uint64_t pose = 0;
+    bool there = true;
+    const auto show = [&](const Mat4& bone) {
+        std::vector<std::uint32_t> words;
+        std::vector<RtPosedGeometry> geometries;
+        for (std::size_t g = 0; g < plates.size(); ++g) {
+            const auto first = static_cast<std::uint32_t>(words.size());
+            for (const Vec3& at : plates[g].positions)
+                for (const Vec3 v = transform_point(bone, at); const float x : {v.x, v.y, v.z}) words.push_back(std::bit_cast<std::uint32_t>(x));
+            words.resize(first + kVertices * 6);
+            words.insert(words.end(), plates[g].indices.begin(), plates[g].indices.end());
+            geometries.push_back({.positions = first, .previous = first, .attributes = first + kVertices * 3, .vertex_count = kVertices, .indices = first + kVertices * 6, .index_count = kIndices});
+            if (g == 1 || g == 2) geometries.back().rest = rest[g], geometries.back().bone = bone;
+        }
+        RtSceneInput in = floor.input();
+        std::vector<RtMesh> meshes(in.meshes.begin(), in.meshes.end());
+        std::vector<RtInstance> instances(in.instances.begin(), in.instances.end());
+        if (there) {
+            meshes.push_back({.id = 500, .version = 1, .pose = ++pose, .deforming = true, .posed = {.buffer = buffer, .geometries = geometries, .min = {-9, -9, -9}, .max = {9, 9, 9}}});
+            instances.push_back({.id = 500, .mesh = 500, .materials = materials, .transform = stands});
+        }
+        in.meshes = meshes, in.instances = instances;
+        RtFrame f;
+        run([&](rhi::CommandList& c) {
+            using rhi::Use;
+            c.barrier(Use::accel_input | Use::compute_read, Use::copy_write);
+            c.update_buffer(buffer, 0, std::as_bytes(std::span(words)));
+            c.barrier(Use::copy_write, Use::accel_input | Use::compute_read);
+            f = ok(scene.update(c, in));
+        });
+        return f;
+    };
+    const Mat4 moved = compose({0.2f, 0.15f, -0.1f}, quat_from_euler(0.3f, 0.2f, -0.25f), {1, 1, 1});
+    RtFrame first = show({});
+    CHECK(first.stats.emissive_triangles == 4);
+    ReferenceTracer tracer = make_tracer(scene);
+    Mat4 was;
+    for (const auto& [what, bone] : {std::pair<std::string, Mat4>{"at rest", {}}, {"moved and turned", moved}, {"twice as large", compose({0, -0.4f, 0}, {}, {2, 2, 2})},
+                                     {"stretched", compose({0.1f, 0, 0}, quat_from_euler(0, 0.5f, 0), {1.5f, 1, 0.6f})}, {"back", {}}}) {
+        if (what != "at rest") {
+            const RtFrame f = show(bone);
+            REQUIRE(f.changes.size() == 1);
+            CHECK(f.changes[0].strength == 0);
+            CHECK(f.stats.emissive_triangles == 4);
+            // The first corners of the triangles tell how far.
+            double far = 0;
+            for (const std::size_t g : {1u, 2u})
+                for (const std::size_t i : {0u, 3u}) {
+                    const Vec3 a = transform_point(was, rest[g][i]), b = transform_point(bone, rest[g][i]);
+                    far = std::max(far, std::hypot(static_cast<double>(a.x - b.x), static_cast<double>(a.y - b.y), static_cast<double>(a.z - b.z)));
+                }
+            CHECK(static_cast<double>(f.changes[0].glow_moved) == doctest::Approx(far).epsilon(1e-3));
+        }
+        was = bone;
+        std::array<std::vector<D3>, 3> shapes;
+        for (std::size_t g = 1; g <= 3; ++g)
+            for (const Vec3& at : plates[g].positions) {
+                const Vec3 v = transform_point(stands * bone, at);
+                shapes[g - 1].push_back({static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z)});
+            }
+        constexpr int n = 128;
+        std::array<double, 3> each{};
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x)
+                for (std::size_t g = 0; g < 3; ++g) each[g] += 700 * polygon({(x + 0.5) / n * 2 - 1, 0, (y + 0.5) / n * 2 - 1}, shapes[g]) / (n * n);
+        for (const Sampling way : kAll) {
+            const Render r{.settings = {.width = 64, .height = 64, .first_bounce = 1, .last_bounce = 1, .sampling = way},
+                           .camera = {.transform = look({0, 0.5f, 0}, {0, 0, 0}, {0, 0, -1}), .orthographic = true, .ortho_height = 2}, .samples = 2048};
+            check_mean(what + ", " + std::string(name_of(way)), mean(render(tracer, r)), (each[0] + each[1] + (way == Sampling::lights_only ? 0 : each[2])) * static_cast<double>(kAlbedo) / kPi);
+        }
+    }
+    there = false;
+    RtFrame gone = show({});
+    REQUIRE(gone.changes.size() == 1);
+    CHECK(gone.changes[0].strength == 1);
+    CHECK(gone.stats.emissive_triangles == 0);
+    there = true;
+    const RtFrame again = show({});
+    REQUIRE(again.changes.size() == 1);
+    CHECK(again.changes[0].strength == 1);
+    CHECK(again.stats.emissive_triangles == 4);
 }
 
 TEST_CASE("sun and sky") {

@@ -30,7 +30,15 @@ struct RtPosedGeometry {
     std::uint32_t attributes = 0;    // per vertex: normal as pack_normal() in common.slang has it, and uv, 2 floats
     std::uint32_t vertex_count = 0;
     std::uint32_t indices = 0, index_count = 0;  // counted from this geometry's first vertex
-    friend bool operator==(const RtPosedGeometry&, const RtPosedGeometry&) = default;
+    // For what glows and hangs on one bone as a whole: the corners of its triangles without a pose, three each in the order of the
+    // indices, and the bone's matrix, from there to the space of the mesh. The vertices above must be the same thing. Rays are then
+    // sent to it as to any mesh that glows; its size may change. Left empty, its light is found only by rays that meet it by chance.
+    std::span<const Vec3> rest{};
+    Mat4 bone{};
+    // Of the places alone: another pose does not make another mesh.
+    friend bool operator==(const RtPosedGeometry& a, const RtPosedGeometry& b) {
+        return a.positions == b.positions && a.previous == b.previous && a.attributes == b.attributes && a.vertex_count == b.vertex_count && a.indices == b.indices && a.index_count == b.index_count;
+    }
 };
 struct RtPosed {
     // Stays the caller's, who writes it before update() is recorded and ends with a barrier to accel_input and compute_read, and
@@ -44,7 +52,7 @@ struct RtPosed {
 struct RtMesh {
     std::uint64_t id = 0;
     std::uint64_t version = 0;  // raise it when anything but the pose changes: a new BLAS is built
-    std::uint64_t pose = 0;     // raise it when only positions and normals change (`deforming` meshes): the BLAS is refitted
+    std::uint64_t pose = 0;     // raise it when only positions, normals and RtPosedGeometry::bone change (`deforming` meshes): the BLAS is refitted
     bool deforming = false;
     std::span<const Vec3> positions{};
     std::span<const Vec3> normals{};                 // one per position
@@ -56,8 +64,7 @@ struct RtMesh {
     std::span<const std::uint32_t> indices{};
     std::span<const RtGeometry> geometries{};        // empty: one that covers all indices
     // In place of the spans above but `colors`, if it has a buffer; `deforming` is implied. Raise `version` when the buffer or a place in
-    // it is another. Its light is found by rays that hit it and is not sampled by a table. Nothing here waits for the budget, as
-    // the vertices have changed already.
+    // it is another. Nothing here waits for the budget, as the vertices have changed already.
     RtPosed posed{};
 };
 
@@ -176,6 +183,8 @@ struct RtChange {
     // The share of the rays that an instance stops, before and after, in the geometry where that changed most. A texture's alpha
     // is not looked at.
     float opacity_before = 1, opacity_after = 1;
+    // How far its glowing triangles moved that rays are sent to, in metres: the one that moved most. That is no change of strength.
+    float glow_moved = 0;
 };
 
 struct RtStats {

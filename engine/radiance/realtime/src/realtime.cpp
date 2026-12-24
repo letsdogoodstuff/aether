@@ -132,7 +132,8 @@ void RealtimeGi::State::note(const RtFrame& changed, bool unknown) {
     const auto add = [&](std::uint64_t id, bool glows, const gpu::float4& place, float strength, float moved) {
         if (strength <= 0 && moved <= 0) return;
         strength = std::min(strength, 1.0f);
-        if (unrest.stir(glows ? Unrest::Kind::glow : id == kSun ? Unrest::Kind::sun : Unrest::Kind::light, id, strength, frame)) switched = frame;
+        // What glows and is only carried has not been switched.
+        if ((!glows || strength > 0) && unrest.stir(glows ? Unrest::Kind::glow : id == kSun ? Unrest::Kind::sun : Unrest::Kind::light, id, strength, frame)) switched = frame;
         for (Relit& r : relits)
             if (r.id == id && r.glows == glows && frame - r.gpu.first < kRelitRun) {
                 r.gpu = {within(r.gpu.place, place), std::max(r.gpu.strength, strength), std::max(r.gpu.moved, moved), r.gpu.first, frame};
@@ -158,8 +159,9 @@ void RealtimeGi::State::note(const RtFrame& changed, bool unknown) {
         };
         for (std::size_t i = 0; i < changed.changes.size(); ++i) {
             const RtChange& e = changed.changes[i];
-            if (e.kind != RtChangeKind::light) {  // of what glows: one entry for all of them
+            if (e.kind != RtChangeKind::light) {  // of what glows: one entry for all that change their light, and one for each that is carried
                 add(0, true, {0, 0, 0, kEverywhere}, e.strength, 0);
+                if (e.glow_moved > 0) add(e.id, true, {(e.min.x + e.max.x) / 2, (e.min.y + e.max.y) / 2, (e.min.z + e.max.z) / 2, kEverywhere}, 0, e.glow_moved);
                 continue;
             }
             gpu::float4 at = place(e);

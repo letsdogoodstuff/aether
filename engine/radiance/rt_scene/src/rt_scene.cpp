@@ -182,6 +182,18 @@ Edit edit_of(const std::vector<Shown>& was, const std::vector<Shown>& is) {
     return o;
 }
 
+// A triangle that emits, where it is now. Its edges come from those of the mesh and not from its corners in the world, which lose
+// digits far from the origin.
+struct Placed { Vec3 origin, edge1, edge2; float area = 0; };
+Placed place(const Mat4& world, std::span<const Vec3> corners, std::size_t triangle) {
+    const auto turned = [&m = world.m](Vec3 v) { return Vec3{m[0] * v.x + m[4] * v.y + m[8] * v.z, m[1] * v.x + m[5] * v.y + m[9] * v.z, m[2] * v.x + m[6] * v.y + m[10] * v.z}; };
+    const Vec3 p = corners[triangle * 3], e1 = turned(corners[triangle * 3 + 1] - p), e2 = turned(corners[triangle * 3 + 2] - p);
+    return {transform_point(world, p), e1, e2, 0.5f * length(cross(e1, e2))};
+}
+// So much of its size a triangle may differ from what the table that picks it was made for. The area of a thin one is rounded by up to
+// 1.1e-7 of the product of its edges (measured over 999 poses), however small it is itself, so that much and some more is no change.
+constexpr float kSameArea = 0.001f, kSameEdges = 1e-6f;
+
 struct InstanceEntry {
     std::uint32_t slot = 0, generation = 0;
     std::uint64_t mesh = 0;
@@ -194,7 +206,7 @@ struct InstanceEntry {
     Mat4 transform{}, previous{};
     Box bounds;
     bool emits = false;
-    std::uint32_t first_geometry = 0;
+    std::uint32_t first_geometry = 0, first_emissive = 0, emissive_count = 0;
     std::uint64_t seen = 0;
 };
 
@@ -217,8 +229,10 @@ Result<void> check_mesh(const RtMesh& m, const std::string& path) {
         if (!m.colors.empty() && m.colors.size() != vertices) return bad(std::format("{} colors for {} vertices", m.colors.size(), vertices));
         if (!m.positions.empty() || !m.indices.empty()) return bad("a mesh has vertices or a buffer with posed ones, not both");
         if (m.posed.geometries.empty()) return bad("a posed mesh needs geometries");
-        for (const RtPosedGeometry& g : m.posed.geometries)
+        for (const RtPosedGeometry& g : m.posed.geometries) {
             if (g.index_count == 0 || g.index_count % 3 != 0 || g.vertex_count == 0) return bad("a posed geometry needs vertices and whole triangles");
+            if (!g.rest.empty() && g.rest.size() != g.index_count) return bad(std::format("{} corners at rest for {} indices", g.rest.size(), g.index_count));
+        }
         if (!finite(m.posed.min) || !finite(m.posed.max)) return bad("the bounds are not finite");
         return {};
     }
@@ -612,6 +626,7 @@ Result<void> RtScene::State::build(rhi::CommandList& c, MeshEntry& entry, std::v
     if (r.posed) {
         r.bounds = {m.posed.min, m.posed.max};
         r.geometries.assign(m.posed.geometries.begin(), m.posed.geometries.end());
+        for (RtPosedGeometry& g : r.geometries) g.rest = {};  // the caller's, and read during this update only
     } else {
         fill_vertices(m, words);
         words.insert(words.end(), m.indices.begin(), m.indices.end());
@@ -751,6 +766,14 @@ Result<void> RtScene::State::sync_meshes(rhi::CommandList& c, const RtSceneInput
 Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneInput& in) {
     bool structure = resynchronise, emissive_dirty = resynchronise;
     std::vector<std::uint32_t> dirty;  // indices into in.instances
+    std::vector<std::pair<std::uint32_t, std::size_t>> carried;  // of those whose glow only moved, and where `changes` tells it
+    // The corners of a geometry's triangles as they are in its mesh, or for a figure as they are without a pose. None: no ray is sent there.
+    const auto corners_of = [](const MeshEntry& mesh, std::size_t g) -> std::span<const Vec3> {
+        if (mesh.resident->posed) return mesh.input->posed.geometries[g].rest;
+        return g < mesh.resident->corners.size() ? std::span<const Vec3>(mesh.resident->corners[g]) : std::span<const Vec3>{};
+    };
+    const auto to_world = [](const MeshEntry& mesh, const RtInstance& n, std::size_t g) { return mesh.resident->posed ? n.transform * mesh.input->posed.geometries[g].bone : n.transform; };
+    const auto material_of = [&](const RtInstance& n, std::size_t g) -> const MaterialEntry& { return materials.at(n.materials.size() == 1 ? n.materials[0] : n.materials[g]); };
     std::vector<InstanceEntry*> entries(in.instances.size());
 
     for (std::size_t i = 0; i < in.instances.size(); ++i) {
@@ -791,6 +814,8 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
             emits |= value.emits() && !r.posed;
             solid |= value.value.emissive_lights;
         }
+        if (r.posed)
+            for (std::size_t g = 0; g < r.geometries.size(); ++g) emits |= !corners_of(mesh, g).empty() && material_of(n, g).emits();
         const bool new_mesh = e.serial != r.serial, moved = !(e.transform == n.transform), deformed = e.pose != r.pose;
         const Box box = !e.visible || new_mesh || moved || deformed ? transformed(n.transform, r.bounds) : e.bounds;
         const bool was_moving = !(e.previous == e.transform);
@@ -807,7 +832,8 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         else if (material_changed) change(RtChangeKind::material, e.slot, n.id, box, edit);
 
         if (!e.visible || new_mesh || !same_materials) structure = true;
-        if ((e.emits || emits) && (!e.visible || new_mesh || moved || deformed || material_changed)) emissive_dirty = true;
+        if (e.visible && !new_mesh && !material_changed && e.emits && emits && (moved || deformed) && (r.posed || !deformed)) carried.emplace_back(static_cast<std::uint32_t>(i), changes.size() - 1);
+        else if ((e.emits || emits) && (!e.visible || new_mesh || moved || deformed || material_changed)) emissive_dirty = true;
         if (moved || was_moving) dirty.push_back(static_cast<std::uint32_t>(i));
         e.previous = e.visible && !in.reset_history ? e.transform : n.transform;
         e.transform = n.transform;
@@ -839,10 +865,32 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         });
     if (in.reset_history) structure = true;  // every previous transform
 
+    // What glows and only moved is put where it is now. The table that picks among the triangles goes by their size and light, so it
+    // stays as it is, unless one has grown or shrunk.
+    for (const auto& [i, told] : carried) {
+        const InstanceEntry& e = *entries[i];
+        const MeshEntry& mesh = meshes.at(in.instances[i].mesh);
+        std::size_t at = e.first_emissive;
+        const std::size_t end = at + e.emissive_count;
+        for (std::size_t g = 0; g < mesh.resident->geometries.size(); ++g) {
+            const std::span<const Vec3> corners = corners_of(mesh, g);
+            if (corners.empty() || !material_of(in.instances[i], g).emits()) continue;
+            if (at + corners.size() / 3 > end) break;  // not what the list was made of
+            const Mat4 world = to_world(mesh, in.instances[i], g);
+            for (std::size_t t = 0; t < corners.size() / 3; ++t, ++at) {
+                gpu::Emissive& x = emissive[at];
+                const Placed p = place(world, corners, t);
+                changes[told].glow_moved = std::max(changes[told].glow_moved, length(p.origin - Vec3{x.origin[0], x.origin[1], x.origin[2]}));
+                emissive_dirty |= !(std::abs(p.area - x.origin[3]) <= kSameArea * x.origin[3] + kSameEdges * length(p.edge1) * length(p.edge2));
+                x.origin = four(p.origin, x.origin[3]), x.edge1 = four(p.edge1, x.edge1[3]), x.edge2 = four(p.edge2);
+            }
+        }
+        emissive_dirty |= at != end;
+    }
+
     if (emissive_dirty || structure) {
         // Which geometries emit, per mesh; then the triangles in world space.
         std::unordered_map<std::uint64_t, std::vector<bool>> wanted;
-        const auto material_of = [&](const RtInstance& n, std::size_t g) -> const MaterialEntry& { return materials.at(n.materials.size() == 1 ? n.materials[0] : n.materials[g]); };
         for (std::size_t i = 0; i < entries.size(); ++i) {
             if (!entries[i]->visible || !entries[i]->emits) continue;
             auto& w = wanted[in.instances[i].mesh];
@@ -862,29 +910,31 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
             InstanceEntry& e = *entries[i];
             if (!e.visible) continue;
             const RtInstance& n = in.instances[i];
-            const Resident& r = *meshes.at(n.mesh).resident;
+            const MeshEntry& mesh = meshes.at(n.mesh);
+            const Resident& r = *mesh.resident;
             e.first_geometry = static_cast<std::uint32_t>(geometries.size());
+            e.first_emissive = static_cast<std::uint32_t>(emissive.size());
             table[e.slot] = {.world = rows(e.transform), .previous = rows(e.previous), .first_geometry = e.first_geometry, .flags = kInUse, .generation = e.generation};
             for (std::size_t g = 0; g < r.geometries.size(); ++g) {
                 const MaterialEntry& m = material_of(n, g);
                 gpu::Geometry record{.data = r.address, .indices = r.geometries[g].indices, .positions = r.geometries[g].positions, .attributes = r.geometries[g].attributes,
                                      .material = m.slot, .first_emissive = kNone, .previous = r.geometries[g].previous};
-                if (m.emits() && g < r.corners.size() && !r.corners[g].empty()) {
+                if (const std::span<const Vec3> corners = corners_of(mesh, g); m.emits() && !corners.empty()) {
                     record.first_emissive = static_cast<std::uint32_t>(emissive.size());
                     const float mean = luminance(sent_out(m.value));
                     const Vec3 radiance = m.value.emissive * (m.value.emissive_texture != 0 ? m.value.emissive_texture_mean : 1);
+                    const Mat4 world = to_world(mesh, n, g);
                     for (std::uint32_t t = 0; t < r.geometries[g].index_count / 3; ++t) {
-                        const Vec3 p0 = transform_point(e.transform, r.corners[g][t * 3]), e1 = transform_point(e.transform, r.corners[g][t * 3 + 1]) - p0,
-                                   e2 = transform_point(e.transform, r.corners[g][t * 3 + 2]) - p0;
-                        const float area = 0.5f * length(cross(e1, e2));
-                        emissive.push_back({.origin = four(p0, area), .edge1 = four(e1), .edge2 = four(e2), .radiance = four(radiance),
+                        const Placed p = place(world, corners, t);
+                        emissive.push_back({.origin = four(p.origin, p.area), .edge1 = four(p.edge1), .edge2 = four(p.edge2), .radiance = four(radiance),
                                             .instance = e.slot, .geometry = static_cast<std::uint32_t>(g), .primitive = t});
-                        weights.push_back(static_cast<double>(area) * static_cast<double>(mean));
+                        weights.push_back(static_cast<double>(p.area) * static_cast<double>(mean));
                     }
                 }
                 geometries.push_back(record);
                 of_geometry.push_back(&r);
             }
+            e.emissive_count = static_cast<std::uint32_t>(emissive.size()) - e.first_emissive;
         }
         std::vector<std::uint32_t> colors;
         colored = std::ranges::any_of(of_geometry, [](const Resident* r) { return !r->colors.empty(); });
@@ -915,6 +965,10 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
             const InstanceEntry& e = *entries[i];
             const gpu::Instance g{.world = rows(e.transform), .previous = rows(e.previous), .first_geometry = e.first_geometry, .flags = kInUse, .generation = e.generation};
             c.update_buffer(instance_table.buffer, std::uint64_t{e.slot} * sizeof(g), std::as_bytes(std::span(&g, 1)));
+        }
+        for (const auto& [i, told] : carried) {
+            const InstanceEntry& e = *entries[i];
+            c.update_buffer(emissive_table.buffer, std::uint64_t{e.first_emissive} * sizeof(gpu::Emissive), std::as_bytes(std::span(emissive).subspan(e.first_emissive, e.emissive_count)));
         }
     }
     stats.emissive_triangles = static_cast<std::uint32_t>(emissive.size());
