@@ -132,9 +132,11 @@ Fixed::Fixed(const fs::path& file) : file_(file), held_(::CreateFileW(file.c_str
 }
 Fixed::~Fixed() { ::CloseHandle(held_); }
 
+void set_environment(const char* name, const char* value) { ::_putenv_s(name, value ? value : ""); }
+
 void set_time_zone(const char* name) {
     // The C runtime knows no names of cities. Half an hour is what matters in the one that the test gives.
-    ::_putenv_s("TZ", name ? "IST-5:30" : "");
+    set_environment("TZ", name ? "IST-5:30" : nullptr);
     ::_tzset();
 }
 

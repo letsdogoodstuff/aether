@@ -16,6 +16,7 @@
 #include <thread>
 #include <utility>
 
+#include "../folders.h"
 #include "aether/platform/sockets.h"
 
 namespace aether::platform {
@@ -67,6 +68,8 @@ std::chrono::system_clock::time_point process_start() {
 }
 
 fs::path home_directory() { return environment(L"USERPROFILE"); }
+
+fs::path programs_folder() { return environment(L"LOCALAPPDATA"); }
 
 fs::path find_program(std::string_view name) {
     fs::path file{std::u8string(name.begin(), name.end())};

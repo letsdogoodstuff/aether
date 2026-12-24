@@ -5,6 +5,8 @@
 #include <system_error>
 
 #include "aether/platform/files.h"
+#include "aether/platform/process.h"
+#include "folders.h"
 #include "names.h"
 
 namespace aether::platform {
@@ -65,6 +67,20 @@ Result<fs::path> resolve_within(const fs::path& root, const fs::path& path) {
     fs::path inside = base;  // spelled as the root is, also where capitals do not count
     for (auto part = rest; part != current.end(); ++part) inside /= *part;
     return inside;
+}
+
+Result<fs::path> application_data(std::string_view id) {
+    const auto fits = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-'; };
+    if (id.empty() || id.size() > 128 || id.starts_with('.') || !std::ranges::all_of(id, fits) || means_another_name(id))
+        return fail(ErrorCode::invalid_value, "the id of a game has 1 to 128 letters, digits, dots and hyphens, and no dot in front", std::string(id));
+    const fs::path all = programs_folder();
+    if (all.empty()) return fail(ErrorCode::not_found, "the system does not say where programs keep their files");
+    fs::path own = all / id;
+    std::error_code made, seen;
+    fs::create_directories(own, made);
+    if (!fs::is_directory(own, seen))
+        return fail(ErrorCode::permission_denied, "cannot make the folder" + (made ? ": " + made.message() : std::string()), own.string());
+    return own;
 }
 
 }  // namespace aether::platform

@@ -1,6 +1,6 @@
 #pragma once
 
-// What file names mean on this system. Only resolve_within asks.
+// What file names mean on this system. Only paths.cpp asks.
 
 #include <filesystem>
 #include <string_view>

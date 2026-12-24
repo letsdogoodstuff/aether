@@ -441,7 +441,8 @@ scene, clean and incremental build time. Limits are set from the first real meas
   `"ui"`: a screen of its own, a tree as a script's `ui()` returns it. No script runs for it. The renderer draws unseen on another
   thread until all of the world is in its picture (`ViewerDesc::loading`); a first change to radiance mode is made ready
   the same way while the game goes on in fast mode.
-- Saved games, the log and caches go to `~/Library/Application Support/<id>`. Nothing is written into the app.
+- Saved games, the log and caches go to `~/Library/Application Support/<id>`, on Windows to `%LOCALAPPDATA%\<id>`
+  (`platform::application_data`). Nothing is written into the app.
 
 A file is found when a string in a scene or in a compiled script names it, or begins its name up to a folder
 (`"sounds/step_" + n`). What a name computed otherwise needs goes into `export.json`, `"include"`; `--check

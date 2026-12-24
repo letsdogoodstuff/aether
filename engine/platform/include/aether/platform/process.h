@@ -24,6 +24,11 @@ std::chrono::system_clock::time_point process_start();
 
 // The user's own folder, or an empty path if the system does not say.
 std::filesystem::path home_directory();
+// The folder in which a game keeps its saves, caches and log for this user, made if it is not there:
+// ~/Library/Application Support/<id> on macOS, %LOCALAPPDATA%\<id> on Windows. `id` names the game: 1 to 128 of a-z, A-Z, 0-9, dot and
+// hyphen, no dot in front, and on Windows not the name of a device. Anything else is invalid_value, so that no id leads elsewhere.
+// not_found if the system does not say where such folders belong, permission_denied if this one cannot be made.
+Result<std::filesystem::path> application_data(std::string_view id);
 // The first program of that name on the PATH, or an empty path.
 std::filesystem::path find_program(std::string_view name);
 // Where this program is, given what it was called.

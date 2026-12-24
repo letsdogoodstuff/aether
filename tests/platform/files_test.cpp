@@ -1,6 +1,9 @@
+#include <cstdlib>
 #include <filesystem>
+#include <optional>
 
 #include "aether/platform/files.h"
+#include "aether/platform/process.h"
 #include "support.h"
 #include "system.h"
 
@@ -107,4 +110,61 @@ TEST_CASE("a replace that fails at the last step removes its temporary file") {
     }
     CHECK(ok(read_file(file)) == "old");
     CHECK(std::distance(fs::directory_iterator(dir.path), fs::directory_iterator()) == 1);
+}
+
+namespace {
+// The user's folders are somewhere else as long as one exists.
+struct Elsewhere {
+    TempDir dir;
+#ifdef _WIN32
+    const char* name = "LOCALAPPDATA";
+    fs::path programs = dir.path;
+#else
+    const char* name = "HOME";
+    fs::path programs = dir.path / "Library/Application Support";  // where saved games are since the first export: it must stay so
+#endif
+    std::optional<std::string> before;
+    Elsewhere() {
+        if (const char* value = std::getenv(name)) before = value;
+        test::set_environment(name, dir.path.string().c_str());
+    }
+    ~Elsewhere() { test::set_environment(name, before ? before->c_str() : nullptr); }
+    Elsewhere(const Elsewhere&) = delete;
+    Elsewhere& operator=(const Elsewhere&) = delete;
+};
+}  // namespace
+
+TEST_CASE("a game's own folder is where it always was, and is made if it is not there") {
+    const Elsewhere user;
+    const fs::path folder = user.programs / "local.my-Game2";
+    CHECK(ok(application_data("local.my-Game2")) == folder);
+    CHECK(fs::is_directory(folder));
+    ok(write_file_atomic(folder / "one.save", "saved"));
+    CHECK(ok(application_data("local.my-Game2")) == folder);
+    CHECK(ok(read_file(folder / "one.save")) == "saved");
+}
+
+TEST_CASE("a game's id cannot lead to another folder") {
+    const Elsewhere user;
+    ok(application_data("good"));
+    const std::string nul("a\0b", 3), longest(128, 'a');
+    CHECK(ok(application_data(longest)) == user.programs / longest);
+    for (const std::string& id : {std::string(), std::string("."), std::string(".."), std::string(".hidden"), std::string("../x"), std::string("a/../../x"), std::string("a/b"),
+                                  std::string("a\\b"), std::string("/a"), std::string("C:a"), std::string("a b"), std::string("\xc3\xa9"), nul, longest + "a"}) {
+        const auto refused = errors(application_data(id));
+        CHECK_MESSAGE(refused.front().code == ErrorCode::invalid_value, id);
+    }
+#ifdef _WIN32
+    for (const char* id : {"nul", "CON", "com1.game", "game."}) CHECK_MESSAGE(errors(application_data(id)).front().code == ErrorCode::invalid_value, id);
+#endif
+    CHECK(std::distance(fs::directory_iterator(user.programs), fs::directory_iterator()) == 2);  // none of them made anything
+}
+
+TEST_CASE("a game's folder that cannot be made is an error") {
+    const Elsewhere user;
+    fs::create_directories(user.programs);
+    ok(write_file_atomic(user.programs / "taken", "a file"));
+    CHECK(errors(application_data("taken")).front().code == ErrorCode::permission_denied);
+    test::set_environment(user.name, nullptr);
+    CHECK(errors(application_data("good")).front().code == ErrorCode::not_found);
 }

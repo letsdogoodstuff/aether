@@ -1,7 +1,8 @@
-// The program inside an exported game: <title>.app/Contents/MacOS/<title>. It opens the game beside it in a window.
+// The program inside an exported game: <title>.app/Contents/MacOS/<title>, on Windows <title>\<title>.exe. It opens the game
+// beside it in a window.
 // It has no command server; the only options are for hearing nothing and for testing.
 //   --mute        play into a device that makes no sound
-//   --data DIR    write saved games, caches and the log there instead of the user's Application Support folder
+//   --data DIR    write saved games, caches and the log there instead of the folder that platform::application_data gives
 //   --ticks N     run N ticks, print what sim.hash answers once a picture has been shown, and quit
 //   --inputs FILE with --ticks: first take the inputs that sim.recording answered, as sim.input takes them
 //   --load SLOT   with --ticks: first load that saved game
@@ -171,6 +172,13 @@ window::Loading loading_of(const fs::path& project, const std::string& title) {
     return out;
 }
 
+// What the export put beside the program: in data, or in the Resources of an application of macOS.
+fs::path files_of_game() {
+    const fs::path here = platform::executable_path().parent_path();
+    std::error_code error;
+    return fs::is_regular_file(here / "data/game.json", error) ? here / "data" : here.parent_path() / "Resources";
+}
+
 int usage() {
     std::fprintf(stderr, "options: --mute, --no-focus, --display N, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE\n");
     return 2;
@@ -215,7 +223,7 @@ int main(int argc, char** argv) {
         if (!ticks) window::show_error(title, title + " cannot go on: " + why + (log_file.empty() ? "" : "\n\nThe log is at " + log_file.string()));
         return 1;
     };
-    const fs::path resources = platform::executable_path().parent_path().parent_path() / "Resources";
+    const fs::path resources = files_of_game();
     const auto settings = read_json(resources / "game.json");
     const auto scripts = read_json(resources / "scripts.json");
     if (!settings || !scripts) {
@@ -223,9 +231,9 @@ int main(int argc, char** argv) {
     }
     title = text(*settings, "title");
     if (data.empty()) {
-        const fs::path home = platform::home_directory();
-        if (home.empty()) return give_up("there is no home folder");
-        data = home / "Library/Application Support" / text(*settings, "id");
+        auto own = platform::application_data(text(*settings, "id"));
+        if (!own) return give_up("it has no folder of its own: " + own.error().front().message);
+        data = std::move(*own);
     }
     std::error_code error;
     fs::create_directories(data, error);

@@ -39,6 +39,7 @@ private:
     [[maybe_unused]] void* held_ = nullptr;
 };
 
+void set_environment(const char* name, const char* value);  // of this process; null takes it away
 void set_time_zone(const char* name);  // of this process; null for the user's own
 double megabytes_used();               // what the system charges this process for
 double most_megabytes_used();          // since it started

@@ -17,6 +17,8 @@
 #include <format>
 #include <utility>
 
+#include "../folders.h"
+
 extern char** environ;
 
 namespace aether::platform {
@@ -41,6 +43,11 @@ std::chrono::system_clock::time_point process_start() {
 fs::path home_directory() {
     const char* home = std::getenv("HOME");
     return home ? fs::path(home) : fs::path();
+}
+
+fs::path programs_folder() {
+    const fs::path home = home_directory();
+    return home.empty() ? home : home / "Library/Application Support";
 }
 
 fs::path find_program(std::string_view name) {

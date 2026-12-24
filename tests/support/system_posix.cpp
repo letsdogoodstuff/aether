@@ -49,9 +49,13 @@ bool is_private(const fs::path& file) {
 Fixed::Fixed(const fs::path& file) : file_(file) { REQUIRE(::chflags(file_.c_str(), UF_IMMUTABLE) == 0); }
 Fixed::~Fixed() { ::chflags(file_.c_str(), 0); }
 
+void set_environment(const char* name, const char* value) {
+    if (value) ::setenv(name, value, 1);
+    else ::unsetenv(name);
+}
+
 void set_time_zone(const char* name) {
-    if (name) ::setenv("TZ", name, 1);
-    else ::unsetenv("TZ");
+    set_environment("TZ", name);
     ::tzset();
 }
 
