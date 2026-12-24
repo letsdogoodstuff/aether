@@ -44,7 +44,7 @@ void aerial(uint3 id : SV_DispatchThreadID)
             before = next;
             float3 p = start + d * t;
             float r = max(length(p), kGround), mu = dot(p, to_sun) / r;
-            Medium m = medium(r - kGround);
+            Medium m = medium(r - kGround, air.sun.w);
             float3 light = 0, extinction = 0, forward = 0;
             if (computed && air.fog_color.w > 0)
             {

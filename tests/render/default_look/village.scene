@@ -1,4 +1,4 @@
-{"format":"aether.scene","version":2,"next_id":"e_0000000000000223","entities":[
+{"format":"aether.scene","version":3,"next_id":"e_0000000000000223","entities":[
 {"id":"e_0000000000000146","components":{"Name":{"value":"sun"},"Transform":{"position":[0.0,0.0,0.0],"rotation":[-0.29261872,-0.41448805,-0.14271969,0.84982646],"scale":[1.0,1.0,1.0]},"DirectionalLight":{"color":[1.0,1.0,1.0],"lux":100000.0,"angular_diameter":0.0093,"cast_shadows":true}}},
 {"id":"e_0000000000000147","components":{"Name":{"value":"sky"},"Transform":{"position":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0,1.0],"scale":[1.0,1.0,1.0]},"SkyLight":{"color":[1.0,1.0,1.0],"intensity":1.0,"nits":0.0,"environment":"","yaw":0.0}}},
 {"id":"e_0000000000000148","components":{"Name":{"value":"camera"},"Transform":{"position":[-10.5,4.2,15.0],"rotation":[-0.066708446,-0.2916595,-0.020394817,0.9539753],"scale":[1.0,1.0,1.0]},"Camera":{"projection":"perspective","fov_y":0.80285144,"ortho_height":10.0,"near_plane":0.1,"far_plane":1000.0,"manual_exposure":false,"exposure_ev100":15.0,"active":true}}},

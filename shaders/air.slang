@@ -14,7 +14,7 @@ public struct Air
 {
     public float4 fog;        // extinction per km at its base, height over which it falls to 1/e, height of the eye above its base, distance at which it starts
     public float4 fog_color;  // what it scatters. w: factor on the density of the sky's air, 0: none is seen
-    public float4 sun;        // light of the sun at the ground, in lux on a facing surface
+    public float4 sun;        // light of the sun at the ground, in lux on a facing surface. w: haze in the sky's air, see atmosphere.slang
 
     public bool any() { return fog.x > 0 || fog_color.w > 0; }
 }
@@ -49,7 +49,7 @@ public float3 air_depth(Air air, float slope, float distance)
 {
     float length = max(distance - kAirStart, 0);
     float height = kEyeHeight + slope * kAirStart;
-    return air.fog_color.w * (kRayleigh * column(height, slope, length, 8) + kMieExtinction * column(height, slope, length, 1.2));
+    return air.fog_color.w * (kRayleigh * column(height, slope, length, 8) + air.sun.w * kHaze * column(height, slope, length, 1.2));
 }
 public float fog_depth(Air air, float slope, float distance)
 {

@@ -15,7 +15,8 @@ public struct Sky
     public float4 scale;  // nits of a uniform sky; factor on an atmosphere
     public uint kind;
     public float stored;  // factor on the radiance in the panorama, which is for 1 lux above the air
-    public uint2 pad;
+    public float haze;    // see atmosphere.slang
+    public uint pad;
 }
 
 public float3 sky_radiance(Sky sky, Texture2D<float4> panorama, SamplerState clamped, float3 factor, float3 direction)

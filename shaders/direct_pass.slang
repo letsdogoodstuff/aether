@@ -22,9 +22,11 @@ public Surface load_surface(DirectInputs p, uint2 pixel, float depth)
     float2 at = p.frame.sample_point(pixel);
     float along = p.frame.distance(depth);
     float3 position = p.frame.position(at, along);
-    float2 rm = p.surface.Load(int3(pixel, 0)).xy;
-    return make_surface(position, unpack_normal(p.normal.Load(int3(pixel, 0)).x), normalize(-p.frame.view_direction(at)),
+    float4 rm = p.surface.Load(int3(pixel, 0));
+    Surface s = make_surface(position, unpack_normal(p.normal.Load(int3(pixel, 0)).x), normalize(-p.frame.view_direction(at)),
                         p.albedo.Load(int3(pixel, 0)).rgb, rm.y, rm.x, p.brdf_table, p.clamped);
+    s.turns = unpack_turns(rm.w);
+    return s;
 }
 
 public void light_pixel<V : IVisibility>(DirectInputs p, V visibility, uint2 pixel)

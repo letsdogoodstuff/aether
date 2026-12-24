@@ -93,6 +93,7 @@ struct RenderSky {
     // Atmosphere only: its sun, RenderScene::sun(), in lux on a facing surface.
     Vec3 above_air{};  // before the air takes its part; lights the sky
     Vec3 disk{};       // at the ground, from the whole disk. The light itself has what is above the horizon
+    float haze = 0;    // its extinction per km at the ground, at 550 nm
     friend bool operator==(const RenderSky&, const RenderSky&) = default;
 };
 

@@ -6,7 +6,8 @@ in nits for a sun that is white above the air and gives 100 klx on the ground wh
 It uses the memory that the GPU uses too, and slows down whatever is being measured there. So run it by hand under
 tools/heavy.sh, in one process, and in pieces that do not keep others waiting: each argument is a direction, given as the
 elevation of the sun, the elevation of the view and its azimuth from the sun. Without arguments it makes the whole table.
-With "ground" for the view it gives the light of the sky on level ground, as a share of the sun's.
+With "ground" for the view it gives the light of the sky on level ground, as a share of the sun's. The first argument may be
+"range=100", the visual range in km, instead of 54.
 
     tools/heavy.sh uv run --with numpy tests/render/sky_photons.py 10,2,90 10,5,90 60,ground
 """
@@ -20,7 +21,8 @@ import numpy as np
 GROUND, TOP, EYE = 6360.0, 6460.0, 0.1  # km
 ALBEDO = (0.20, 0.18, 0.14)
 RAYLEIGH, OZONE = (7.182e-3, 13.736e-3, 32.225e-3), (2.488e-3, 1.794e-3, 0)
-HAZE = tuple(0.07 / 1.2 * x for x in (0.821, 1.010, 1.330))
+RANGE = float(sys.argv.pop(1)[6:]) if sys.argv[1:] and sys.argv[1].startswith("range=") else 54.0
+HAZE = tuple((3.912 / RANGE - RAYLEIGH[1]) / 1.010 * x for x in (0.820, 1.044, 1.330))
 HAZE_ALBEDO, G = 0.92, 0.76
 SUNS = (10, 20, 45, 70)
 VIEWS = ((2, 90), (5, 90), (10, 90), (20, 90), (45, 90), (90, 90), (2, 180), (5, 180), (10, 180), (45, 180), (10, 30))  # elevation, azimuth from the sun

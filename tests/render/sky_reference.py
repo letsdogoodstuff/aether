@@ -1,4 +1,5 @@
-"""Where the numbers in shaders/atmosphere.slang and tests/render/sky_test.cpp come from. Run by hand, about 40 s.
+"""Where the numbers in shaders/atmosphere.slang and tests/render/sky_test.cpp come from. Run by hand, about 40 s. An argument is the visual range
+in km, instead of 54.
 
 A sky with single and approximate multiple scattering (Hillaire 2020), computed at 18 wavelengths and integrated to linear
 Rec. 709, and the same with the three coefficients per effect that the shader uses. The air is that of the shader; the code
@@ -107,13 +108,15 @@ def spectral(el,aod,step=2,alb=None):
 def three(el,aod,br,bo,ang=(1,1,1),alb=.3):
     res=run([(a*1e-3,b*1e-3,aod/1.2*m) for a,b,m in zip(br,bo,ang)],el,aod,alb=alb)
     return tuple(r[0] for r in res),tuple(r[1] for r in res),[tuple(r[2][k] for r in res) for k in range(6)]
+RANGE=float(sys.argv[1]) if __name__=='__main__' and sys.argv[1:] else 54.; AOD=1.2*(3.912/RANGE-13.736e-3)/1.010  # optical depth of the haze, see haze_of in atmosphere.cpp
 if __name__=='__main__':
+    print('optical depth of the haze',round(AOD,4))
     eff=lambda f:[a/b for a,b in zip(rgb([f[i]*SUN[i] for i in range(48)]),s0)]
-    mie=eff([(l/550)**-1.3 for l in lam]); print('haze per channel, relative to 550 nm',[round(m,3) for m in mie])
+    mie=eff([(l/550)**-1.3 for l in lam]); print('haze per channel, relative to 550 nm, by the spectrum',[round(m,3) for m in mie]); mie=[.820,1.044,1.330]  # the shader's
     br=[1e3*x for x in eff(beta_r)]; bo=[max(0,1e3*x) for x in eff(beta_o)]
     for el in (90,60,40,20):
         e=math.radians(el);ies=(.8+15.5*math.sqrt(math.sin(e)))/(127.5*math.exp(-.21/math.sin(e))*math.sin(e))
-        print(f'IES {ies:.3f}'); show('three channels',*three(el,.07,br,bo,mie),el); show('spectral',*spectral(el,.07),el)
+        print(f'IES {ies:.3f}'); show('three channels',*three(el,AOD,br,bo,mie),el); show('spectral',*spectral(el,AOD),el)
     # Sunlight at the ground, seen from 100 m, for a sun that is white above the air, relative to its luminance from overhead.
     def path(h,R=6360,r=6360.1):
         mu=math.sin(math.radians(h));top=-r*mu+math.sqrt(r*r*(mu*mu-1)+6460**2);n=20000;a=[0,0,0]
@@ -121,8 +124,8 @@ if __name__=='__main__':
             x=(i+.5)/n;t=top*x*x;dt=top*2*x/n;z=max(0,math.sqrt(r*r+t*t+2*r*mu*t)-R)
             for k,d in enumerate((math.exp(-z/8),math.exp(-z/1.2),max(0,1-abs(z-25)/15))): a[k]+=d*dt
         return a
-    def beam3(p): return [math.exp(-(a*1e-3*p[0]+.07/1.2*m*p[1]+o*1e-3*p[2])) for a,m,o in zip(br,mie,bo)]
-    def beam(p): return eff([math.exp(-(beta_r[i]*p[0]+.07/1.2*(lam[i]/550)**-1.3*p[1]+beta_o[i]*p[2])) for i in range(48)])
+    def beam3(p): return [math.exp(-(a*1e-3*p[0]+AOD/1.2*m*p[1]+o*1e-3*p[2])) for a,m,o in zip(br,mie,bo)]
+    def beam(p): return eff([math.exp(-(beta_r[i]*p[0]+AOD/1.2*(lam[i]/550)**-1.3*p[1]+beta_o[i]*p[2])) for i in range(48)])
     top3,top=beam3(path(90)),beam(path(90))
     # Janiczek and DeYoung, Computer Programs for Sun and Moon Illuminance, USNO Circular 171 (1987), routine ATMOS: light
     # on level ground under an average clear sky, from measurements by Jones and Condit and by Brown. Direct, and all.
@@ -134,12 +137,12 @@ if __name__=='__main__':
         print(f'sun at {h}: three channels',[round(x,4) for x in a],round(lum(a),4),'spectral',[round(x,4) for x in b],round(lum(b),4),'USNO',round(usno(h)[0],4))
     print('USNO, lux on level ground',[(h,float('%.3g'%usno(h)[1])) for h in (60,40,20,10,5,2,0,-3,-6,-9,-12)])
     # With the shader's ground.
-    sun,E,v=three(40,.07,br,bo,mie,(.20,.18,.14))
+    sun,E,v=three(40,AOD,br,bo,mie,(.20,.18,.14))
     print('sun at 40 degrees, 100 klx overhead, nits at',((90,0),(45,0),(45,90),(45,180),(10,90),(2,90)),[[round(1e5*c/lum(top3)) for c in x] for x in v])
     # How far the three channels are off with the same ground: sunlight, the whole sky and six directions of it.
     off=[[],[],[]]
     for el in (5,10,20,40,60,90):
-        a,b=spectral(el,.07,alb=soil),three(el,.07,br,bo,mie,(.20,.18,.14))
+        a,b=spectral(el,AOD,alb=soil),three(el,AOD,br,bo,mie,(.20,.18,.14))
         for x,y in [(a[0],b[0]),(a[1],b[1]),*zip(a[2],b[2])]:
             for k in range(3): off[k].append(math.log(y[k]/(x[k]/s0[k])))
     print('three channels off by, rms %',[round(100*math.sqrt(sum(x*x for x in o)/len(o)),1) for o in off],'mean %',[round(100*sum(o)/len(o),1) for o in off])

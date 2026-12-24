@@ -49,11 +49,14 @@ and `engine/scene`.
 - The schema is the only place ranges and field names are declared. Defaults are the struct initializers.
 - Rotations are stored normalised. Degrees, sRGB and Euler forms are input only.
 
-## Scene file, version 1
+## Scene file, version 3
 
-`{"format":"aether.scene","version":1,"next_id":"e_...","entities":[{"id","parent"?,"components":{...}}]}`.
+`{"format":"aether.scene","version":3,"next_id":"e_...","entities":[{"id","parent"?,"components":{...}}]}`.
 Entities ascend by ID, one per line, all fields written, floats in shortest float form. Missing fields take defaults;
-unknown keys, components, fields or versions are errors. There is no migration yet: add it with version 2.
+unknown keys, components, fields or versions are errors. Older versions are read and look as they did (`load_scene`): version 1
+had another meaning of `SkyLight.nits` and cameras that always kept `exposure_ev100`; before version 3 the air of every
+computed sky had a visual range of 54 km, so `SkyLight.visual_range` becomes that where the file has none, and a scene with a
+sun but without a SkyLight gets one on the sun's entity. Saving writes the current version.
 
 ## Measured
 

@@ -22,6 +22,8 @@ std::optional<EntityId> read_id(const Json& json) {
     return text ? parse_entity_id(*text) : std::nullopt;
 }
 
+constexpr float kFormerRange = 54000;  // the air of every computed sky before version 3
+
 // Problems are added to `errors`; a record with an unusable ID keeps ID 0.
 EntityRecord read_record(const Json& json, const std::string& at, std::uint64_t version, Errors& errors) {
     EntityRecord out;
@@ -60,6 +62,7 @@ EntityRecord read_record(const Json& json, const std::string& at, std::uint64_t 
                     if (auto* camera = std::get_if<Camera>(&*component); camera && version == 1 && fields.find("exposure_ev100") && !fields.find("manual_exposure"))
                         camera->manual_exposure = camera->exposure_ev100 != 12;
                     if (auto* sky = std::get_if<SkyLight>(&*component); sky && version == 1 && !fields.find("nits")) sky->nits = 5000;  // the default then
+                    if (auto* sky = std::get_if<SkyLight>(&*component); sky && version < 3 && !fields.find("visual_range")) sky->visual_range = kFormerRange;
                     out.components.push_back(std::move(*component));
                 } else {
                     for (Error& error : component.error()) add_error(errors, std::move(error));
@@ -71,6 +74,17 @@ EntityRecord read_record(const Json& json, const std::string& at, std::uint64_t 
     }
     if (!has_id) add_error(errors, invalid(join_path(at, "id"), "entity has no id"));
     return out;
+}
+
+// A sun makes a sky without a SkyLight too, and its air is then the default. Scenes from before version 3 keep theirs, on the sun's entity.
+void keep_air(std::vector<EntityRecord>& records) {
+    EntityRecord* sun = nullptr;
+    for (EntityRecord& r : records)
+        for (const ComponentValue& c : r.components) {
+            if (std::holds_alternative<SkyLight>(c)) return;
+            if (std::holds_alternative<DirectionalLight>(c) && !sun) sun = &r;
+        }
+    if (sun) sun->components.push_back(SkyLight{.visual_range = kFormerRange});
 }
 
 // In version 1, SkyLight.nits also was the brightness of a computed sky with the sun overhead, and 0 turned the sky off.
@@ -170,6 +184,7 @@ Result<World> load_scene(std::string_view text, const JsonLimits& limits) {
         }
     }
     if (written == 1) upgrade_sky(records);
+    if (written < 3) keep_air(records);
     // Structural checks run even after field errors, so that one pass reports everything.
     auto world = World::from_records(records, next_id ? next_id->value : kMaxEntityId);
     if (!world) {

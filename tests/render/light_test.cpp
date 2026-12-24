@@ -88,6 +88,34 @@ TEST_CASE("colour multiplies intensity and is not normalised") {
     CHECK(relative(static_cast<double>(c.z / c.x), 0.25) < 0.005);
 }
 
+TEST_CASE("the sun's highlight on a small polished ball keeps its light, and single frames find it") {
+    Stage s;
+    s.add({{"DirectionalLight", R"({"lux":100000,"cast_shadows":false})"}, {"Transform", R"({"rotation":{"deg":[-50,20,0]}})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:sphere"})"}, {"Material", R"({"base_color":[1,1,1],"metallic":1,"roughness":0.05})"}});
+    const auto scene = s.extract();
+    // Of metal the direct light is the highlight alone. At this exposure even that of the large ball lies below the end of half floats.
+    const auto light = [&](std::uint32_t size, float aside, std::uint32_t frames) {
+        const auto r = draw(scene, look({0, 0, 12}, {aside, aside * 0.7f, 0}, 6), {Buffer::direct}, [&](auto& q) { q.width = q.height = size, q.frames = frames, q.ev100 = 16.0f; });
+        double sum = 0;
+        for (const float v : r.images[0].values) sum += static_cast<double>(v);
+        return sum / (static_cast<double>(size) * size);
+    };
+    const double right = light(1024, 0, 64);
+    for (const std::uint32_t size : {48u, 200u}) {
+        CAPTURE(size);
+        double least = 1e30, most = 0;
+        for (int i = 0; i < 32; ++i) {  // the ball moves by parts of a pixel
+            const double one = light(size, static_cast<float>(i) * 0.0047f, 1);
+            least = std::min(least, one), most = std::max(most, one);
+        }
+        const double all = light(size, 0, 256);
+        MESSAGE("a ball of ", size * 4 / 5, " pixels: ", all / right, " of the light of a large one; single frames ", least / right, " to ", most / right);
+        CHECK(relative(all, right) < 0.02);
+        CHECK(least > 0.5 * right);
+        CHECK(most < 2 * right);
+    }
+}
+
 TEST_CASE("the cone of a spot light holds its lumens") {
     for (const auto& [inner, outer] : {std::pair(0.35, 0.52), std::pair(0.0, 0.9), std::pair(0.6, 0.6)}) {
         CAPTURE(outer);

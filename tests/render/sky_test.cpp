@@ -11,6 +11,7 @@ using namespace test;
 
 namespace {
 double luminance(Vec3 c) { return static_cast<double>(0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z); }
+constexpr const char* kHazy = R"({"visual_range":54000})";  // the air that the numbers from photons and from measured skies are for
 std::string sun_at(double elevation) { return std::format(R"({{"rotation":{{"deg":[{},0,0]}}}})", -elevation); }
 }  // namespace
 
@@ -18,10 +19,11 @@ TEST_CASE("sky light relative to sunlight is that of a clear sky") {
     // On level ground. By photons followed through the same air: tests/render/sky_photons.py 90,ground 60,ground 40,ground 20,ground
     // IES clear sky (Gillette, Treado): horizontal diffuse 0.8 + 15.5 sqrt(sin e) klx, direct normal 127.5 exp(-0.21 / sin e) klx.
     // It is an average of measured skies, and our air is 8 to 14 % below it.
-    for (const auto& [elevation, photons] : {std::pair(90, 0.134), std::pair(60, 0.153), std::pair(40, 0.201), std::pair(20, 0.379)}) {
+    for (const auto& [elevation, photons] : {std::pair(90, 0.137), std::pair(60, 0.154), std::pair(40, 0.204), std::pair(20, 0.386)}) {
         Stage s;
         const std::string turn = sun_at(elevation);
         s.add({{"DirectionalLight", R"({"cast_shadows":false,"lux":100000})"}, {"Transform", turn}});
+        s.add({{"SkyLight", kHazy}});
         s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"}, {"Material", R"({"base_color":[1,1,1],"roughness":1})"}});
         const auto scene = s.extract();
         const auto r = draw(scene, look({0, 5, 0}, {0, 0, 0.01f}), {Buffer::direct, Buffer::indirect, Buffer::albedo}, [](auto& q) { q.settings.ambient_occlusion = false; });
@@ -52,39 +54,39 @@ namespace {
 // azimuth from it. tests/render/sky_photons.py prints this: photons followed through the same air with every order of scattering.
 struct Photons { int sun, elevation, azimuth; Vec3 nits; };
 constexpr Photons kPhotons[] = {
-    {10, 2, 90, {3041, 3401, 3166}}, {10, 5, 90, {2729, 3623, 3807}},
-    {10, 10, 90, {1937, 2887, 4032}}, {10, 20, 90, {1171, 1940, 3205}},
-    {10, 45, 90, {598, 1043, 1962}}, {10, 90, 90, {421, 735, 1463}},
-    {10, 2, 180, {4205, 4720, 4057}}, {10, 5, 180, {4047, 5199, 5249}},
-    {10, 10, 180, {2896, 4384, 5657}}, {10, 45, 180, {692, 1224, 2349}},
-    {10, 10, 30, {7641, 8808, 8213}}, {20, 2, 90, {4158, 4985, 5446}},
-    {20, 5, 90, {3554, 4870, 6019}}, {20, 10, 90, {2500, 3919, 6049}},
-    {20, 20, 90, {1461, 2506, 4746}}, {20, 45, 90, {778, 1394, 2865}},
-    {20, 90, 90, {584, 1034, 2197}}, {20, 2, 180, {5484, 6561, 7013}},
-    {20, 5, 180, {4919, 6840, 8204}}, {20, 10, 180, {3484, 5481, 8270}},
-    {20, 45, 180, {787, 1439, 2992}}, {20, 10, 30, {9123, 11514, 13232}},
-    {45, 2, 90, {5759, 6863, 7783}}, {45, 5, 90, {4690, 6479, 8636}},
-    {45, 10, 90, {3175, 4954, 7860}}, {45, 20, 90, {1908, 3251, 6195}},
-    {45, 45, 90, {1171, 2022, 4149}}, {45, 90, 90, {1162, 1891, 3700}},
-    {45, 2, 180, {6296, 7386, 8937}}, {45, 5, 180, {5281, 7267, 9805}},
-    {45, 10, 180, {3574, 5599, 9079}}, {45, 45, 180, {891, 1611, 3505}},
-    {45, 10, 30, {6212, 8772, 12351}}, {70, 2, 90, {6379, 7650, 8898}},
-    {70, 5, 90, {5204, 7087, 9447}}, {70, 10, 90, {3591, 5501, 8820}},
-    {70, 20, 90, {2178, 3663, 6851}}, {70, 45, 90, {1598, 2648, 5106}},
-    {70, 90, 90, {4291, 5552, 8303}}, {70, 2, 180, {6419, 7587, 8663}},
-    {70, 5, 180, {5135, 7095, 9429}}, {70, 10, 180, {3432, 5343, 8578}},
-    {70, 45, 180, {1164, 2029, 4227}}, {70, 10, 30, {4273, 6470, 9890}},
+    {10, 2, 90, {2991, 3291, 3154}}, {10, 5, 90, {2674, 3569, 3779}},
+    {10, 10, 90, {1961, 2965, 4002}}, {10, 20, 90, {1175, 1913, 3192}},
+    {10, 45, 90, {597, 1043, 2008}}, {10, 90, 90, {423, 741, 1469}},
+    {10, 2, 180, {4242, 4687, 4127}}, {10, 5, 180, {4073, 5107, 5242}},
+    {10, 10, 180, {2911, 4311, 5600}}, {10, 45, 180, {701, 1238, 2351}},
+    {10, 10, 30, {7743, 8758, 8313}}, {20, 2, 90, {4202, 4924, 5407}},
+    {20, 5, 90, {3566, 4907, 6192}}, {20, 10, 90, {2484, 3928, 6055}},
+    {20, 20, 90, {1482, 2560, 4639}}, {20, 45, 90, {785, 1393, 2888}},
+    {20, 90, 90, {590, 1032, 2197}}, {20, 2, 180, {5490, 6625, 7084}},
+    {20, 5, 180, {4932, 6760, 8049}}, {20, 10, 180, {3478, 5391, 8182}},
+    {20, 45, 180, {792, 1446, 3046}}, {20, 10, 30, {9126, 11541, 13429}},
+    {45, 2, 90, {5711, 6838, 7863}}, {45, 5, 90, {4736, 6376, 8676}},
+    {45, 10, 90, {3206, 4953, 8045}}, {45, 20, 90, {1938, 3266, 6226}},
+    {45, 45, 90, {1175, 2030, 4192}}, {45, 90, 90, {1164, 1904, 3692}},
+    {45, 2, 180, {6331, 7674, 8625}}, {45, 5, 180, {5284, 7247, 9710}},
+    {45, 10, 180, {3552, 5598, 9088}}, {45, 45, 180, {887, 1606, 3533}},
+    {45, 10, 30, {6263, 8805, 12448}}, {70, 2, 90, {6558, 7581, 8676}},
+    {70, 5, 90, {5230, 7110, 9210}}, {70, 10, 90, {3576, 5546, 8694}},
+    {70, 20, 90, {2215, 3736, 6966}}, {70, 45, 90, {1600, 2640, 5167}},
+    {70, 90, 90, {4281, 5808, 8335}}, {70, 2, 180, {6333, 7560, 8811}},
+    {70, 5, 180, {5116, 7106, 9483}}, {70, 10, 180, {3439, 5374, 8723}},
+    {70, 45, 180, {1170, 2062, 4221}}, {70, 10, 30, {4265, 6458, 10013}},
 };
-// The same for suns near the horizon and below it.
+// The same for suns near the horizon and below it. Those at -4 are from before the haze's green rose from 1.010 to 1.044.
 constexpr Photons kLowSun[] = {
     {-4, 5, 0, {129, 116, 81.5f}}, {-4, 20, 0, {40.6f, 53.1f, 88}},
     {-4, 90, 0, {5.47f, 7.91f, 19.2f}}, {-4, 20, 180, {10.2f, 12.7f, 25.2f}},
-    {0, 5, 0, {4671, 2059, 721}}, {0, 20, 0, {865, 774, 854}},
-    {0, 5, 90, {508, 483, 401}}, {0, 20, 180, {428, 517, 650}},
-    {2, 5, 0, {21400, 11137, 2544}}, {2, 20, 0, {2968, 2414, 1821}},
-    {2, 90, 0, {194, 290, 502}}, {2, 20, 180, {822, 1119, 1431}},
-    {5, 10, 0, {27134, 21684, 10084}}, {5, 20, 0, {7410, 6856, 5008}},
-    {5, 5, 90, {1818, 2233, 2002}}, {5, 20, 180, {1269, 1950, 2767}},
+    {0, 5, 0, {4615, 2030, 718}}, {0, 20, 0, {854, 772, 853}},
+    {0, 5, 90, {516, 483, 400}}, {0, 20, 180, {426, 513, 656}},
+    {2, 5, 0, {21283, 11405, 2397}}, {2, 20, 0, {3014, 2436, 1836}},
+    {2, 90, 0, {191, 293, 502}}, {2, 20, 180, {815, 1106, 1409}},
+    {5, 10, 0, {27318, 22139, 10164}}, {5, 20, 0, {7423, 7168, 4937}},
+    {5, 5, 90, {1874, 2220, 1990}}, {5, 20, 180, {1279, 1965, 2765}},
 };
 // How far the engine's sky is off in red, green and blue: 0.1 is a tenth too bright.
 std::array<double, 3> off(const std::shared_ptr<const render::RenderScene>& scene, const Photons& p) {
@@ -103,6 +105,7 @@ TEST_CASE("the sky is that of photons followed through the same air") {
         Stage s;
         const std::string turn = sun_at(sun);
         s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", turn}});
+        s.add({{"SkyLight", kHazy}});
         const auto scene = s.extract();
         double sum = 0, worst = 0;
         int n = 0;
@@ -126,6 +129,7 @@ TEST_CASE("the sky around a low sun is that of photons too") {
         Stage s;
         const std::string turn = sun_at(p.sun);
         s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", turn}});
+        s.add({{"SkyLight", kHazy}});
         const auto miss = off(s.extract(), p);
         MESSAGE("sun at ", p.sun, ", ", p.elevation, " up, ", p.azimuth, " beside it: off by ", 100 * miss[0], " ", 100 * miss[1], " ", 100 * miss[2], " %");
         // Up to 53 % if the peak of haze's pattern does not lose what is scattered forwards: mie_peak in atmosphere.slang.
@@ -189,11 +193,12 @@ TEST_CASE("light falls as published while the sun goes down, without jumps") {
         Stage s;
         const std::string turn = sun_at(e);
         s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", turn}});
+        s.add({{"SkyLight", kHazy}});
         s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"}, {"Material", R"({"base_color":[0.2,0.2,0.2],"roughness":1})"}});
         const auto scene = s.extract();
         const render::RenderLight& sun = *scene->sun();
         const double sun_lux = luminance(sun.color) * static_cast<double>(sun.intensity);
-        const OnGround light = on_ground(e);
+        const OnGround light = on_ground(e, kHazy);
         // Away from the sun: its glow would come into view as it sinks.
         const double ev = static_cast<double>(draw(scene, look({0, 2, 0}, {0, 1.5f, -5}), {Buffer::final}, [](auto& q) { q.ev100 = {}; }).ev100);
         if (e > 5 ? std::fmod(e, 10) == 0 : std::fmod(e, 2) == 0)
@@ -231,6 +236,7 @@ TEST_CASE("the sun's colour is that of the spectral calculation") {
         Stage s;
         const std::string turn = sun_at(e);
         s.add({{"DirectionalLight", R"({"lux":100000,"color":[1,1,1]})"}, {"Transform", turn}});
+        s.add({{"SkyLight", kHazy}});
         const auto scene = s.extract();
         const Vec3 c = scene->sun()->color, above = scene->sky.above_air;
         MESSAGE(e, " degrees: ", c.x, " ", c.y, " ", c.z, ", luminance ", luminance(c), ", above the air ", above.x, " ", above.y, " ", above.z);
@@ -241,6 +247,49 @@ TEST_CASE("the sun's colour is that of the spectral calculation") {
         CHECK(std::fabs(c.x - expected.x) < 0.01f);
         CHECK(std::fabs(c.y - expected.y) < 0.01f);
         CHECK(std::fabs(c.z - expected.z) < 0.01f);
+    }
+}
+
+TEST_CASE("the visual range clears the air of the sky, of the sunlight and in front of things, and back again") {
+    const auto under = [](double elevation, const char* sky, Stage& s) {
+        const std::string turn = sun_at(elevation);
+        s.add({{"DirectionalLight", R"({"lux":100000,"cast_shadows":false})"}, {"Transform", turn}});
+        if (sky != nullptr) s.add({{"SkyLight", sky}});
+        s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"}, {"Material", R"({"base_color":[0.2,0.18,0.14],"roughness":1})"}});
+        const auto scene = s.extract();
+        CHECK(scene->issues.empty());
+        return scene;
+    };
+    // tests/render/sky_reference.py 100: sunlight by the spectral calculation, and the sky with the sun at 40 degrees.
+    constexpr const char* kClear = R"({"visual_range":100000})";
+    for (const auto& [e, expected] : {std::pair(90.0, Vec3{1.0470f, 0.9982f, 0.8794f}), std::pair(45.0, Vec3{0.9983f, 0.9326f, 0.7799f}), std::pair(20.0, Vec3{0.8423f, 0.7294f, 0.5058f}),
+                                      std::pair(10.0, Vec3{0.6264f, 0.4695f, 0.2307f}), std::pair(5.0, Vec3{0.3821f, 0.2194f, 0.0545f}), std::pair(2.0, Vec3{0.1494f, 0.0510f, 0})}) {
+        Stage s;
+        const Vec3 c = under(e, kClear, s)->sun()->color;
+        MESSAGE("100 km: ", e, " degrees: ", c.x, " ", c.y, " ", c.z);
+        CHECK(std::fabs(c.x - expected.x) < 0.01f);
+        CHECK(std::fabs(c.y - expected.y) < 0.01f);
+        CHECK(std::fabs(c.z - expected.z) < 0.01f);
+    }
+    for (const char* range : {R"({"visual_range":5000})", R"({"visual_range":300000})"}) {
+        Stage s;
+        CHECK(relative(luminance(under(90, range, s)->sun()->color), 1) < 0.001);  // lux keeps its meaning
+    }
+    const auto seen = [&](const char* sky) {
+        Stage s;
+        const auto scene = under(40, sky, s);
+        std::vector<render::Image> out;
+        for (const auto& camera : {look({0, 5, 0}, {0, 50, 0.01f}), look({0, 5, 0}, {10, 5 + 10 * std::tan(0.0349f), 0}), look({0, 5, 0}, {400, 0, 0}, 60)}) out.push_back(draw(scene, camera, {Buffer::hdr}).images[0]);
+        return out;
+    };
+    const auto usual = seen(nullptr), clear = seen(kClear), again = seen(R"({"visual_range":215000})");
+    for (std::size_t i = 0; i < usual.size(); ++i) CHECK(usual[i].values == again[i].values);
+    for (const auto& [at, reference] : {std::pair(0, Vec3{809, 1408, 2977}), std::pair(1, Vec3{5754, 7303, 8136})}) {
+        const Vec3 c = pixel(clear[static_cast<std::size_t>(at)], 128, 128);
+        MESSAGE("100 km: ", at == 0 ? "zenith " : "2 degrees up ", c.x, " ", c.y, " ", c.z);
+        CHECK(relative(static_cast<double>(c.x), static_cast<double>(reference.x)) < 0.05);
+        CHECK(relative(static_cast<double>(c.y), static_cast<double>(reference.y)) < 0.05);
+        CHECK(relative(static_cast<double>(c.z), static_cast<double>(reference.z)) < 0.05);
     }
 }
 

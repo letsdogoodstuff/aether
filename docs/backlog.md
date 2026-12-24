@@ -231,8 +231,11 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [ ] Sky with the sun between 0 and 10 degrees: at most 15 % error against the photon simulation (now 28 to 53 % at 2 degrees)
 - [ ] A new project beside Unreal's (pictures of 2026-12-23): theirs has clouds and a tiled floor, ours looks bare. First a tiled
       floor in `scene.new` (own design, 1 m tiles, no shimmer far away), then clouds as the first item after the gate
-- [ ] Shadows by day are 0.7 to 1.0 stops brighter than Unreal's on the screen, 1.1 in linear light. Two thirds of it is our hazier air,
-      which `SkyLight.visual_range` will set; the rest is light that Unreal's sky light loses and stays (`default-look.md`, 6.3)
+- [ ] No work now: shadows by day in a new project are 0.6 stops brighter than Unreal's on the screen (village: equal). What is left after
+      `SkyLight.visual_range` is, as far as measured, light that Unreal's sky light loses; ours has what the sky sends (`default-look.md`, 6.3)
+- [ ] Later: Unreal darkens the corners of the picture more than we do, and its sky is greener: 0.53:1:1.70 against 0.57:1:1.85, 14 degrees up
+- [ ] Later: shade in the evening is bluer than Unreal's: 0.75:1:1.27 on the village's plaza against 1.02:1:1.04 (0.86:1:1.15 before the clearer air).
+      First compare the colour of the sky light alone with the mean colour of the sky at that height of the sun, before looking at the air
 - [ ] No work now: bounced sunlight in the evening is too weak on the upright surfaces of the village's colonnade, 0.67 of our path
       tracer's (radiance, 640x360, 128 frames against 1,024 samples, sun low). It is about 1 % of the light there; all light together is right to 2 %
 - [ ] After the Stage 3 gate, in this order: a thin high cloud layer, environment maps, a spike for volumetric clouds that stops above

@@ -363,12 +363,12 @@ namespace {
 // Ground, a red block and a metal ball under an open sky, which fills the upper third of the view.
 struct SunnyYard {
     Stage s;
-    EntityId sun;
+    EntityId sun, air;
     std::uint64_t tick = 0;
     const render::RenderCamera camera = look({0.5f, 1.7f, 6}, {0, 1.6f, 0}, 50);
 
     SunnyYard() {
-        s.add({{"SkyLight", "{}"}});
+        air = s.add({{"SkyLight", "{}"}});
         sun = s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", "{}"}});
         s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,-0.1,0],"scale":[30,0.2,30]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
         s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[-1.4,1.5,-1],"scale":[1,3,4]})"}, {"Material", R"({"base_color":[0.8,0.3,0.2],"roughness":1})"}});
@@ -514,6 +514,34 @@ TEST_CASE("another time of day is shown at once") {
         const double off = sky(jumped.pictures[30 + n]) - sky(fresh.pictures[n]), whole = sky(fresh.pictures[n]) - before;
         MESSAGE("of 255, ", n, " pictures after the jump: the sky is off by ", off, "; the time of day changes it by ", whole);
         CHECK(std::fabs(whole) > 10);
+        CHECK(std::fabs(off) < 0.5);
+    }
+}
+
+TEST_CASE("other air is shown at once, also while the sun moves") {
+    // The tables of the air are then made anew, and the sky under way was made with those before.
+    SunnyYard yard;
+    constexpr int kChange = 30;
+    const auto shown = [&](int before) {
+        return film(before + 2, [&](int i, auto& q) {
+            const int at = kChange - before + i;
+            yard.s.patch(yard.air, "SkyLight", at < kChange ? R"({"visual_range":54000})" : R"({"visual_range":20000})");
+            q.scene = yard.under(8 + at * kDegree);
+            q.camera = yard.camera;
+            q.settings.mode = render::Mode::fast;
+            q.ev100 = 13.0f;
+        });
+    };
+    const Film changed = shown(kChange), fresh = shown(0);
+    const auto sky = [](const std::vector<std::uint8_t>& p) {  // the mean of the upper third
+        const auto blocks = blocks_of(p);
+        return std::accumulate(blocks.begin(), blocks.begin() + static_cast<std::ptrdiff_t>(blocks.size() / 3), 0.0) / static_cast<double>(blocks.size() / 3);
+    };
+    const double before = sky(changed.pictures[kChange - 1]);
+    for (const std::size_t n : {0u, 1u}) {
+        const double off = sky(changed.pictures[kChange + n]) - sky(fresh.pictures[n]), whole = sky(fresh.pictures[n]) - before;
+        MESSAGE("of 255, ", n, " pictures after the change: the sky is off by ", off, "; the other air changes it by ", whole);
+        CHECK(std::fabs(whole) > 3);
         CHECK(std::fabs(off) < 0.5);
     }
 }

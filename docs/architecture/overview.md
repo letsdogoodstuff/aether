@@ -203,6 +203,11 @@ Everything before the last pass is in cd/m2. A new scene must look right without
 - **Bloom** (`bloom`, 0.05; 0 is off) spreads that share of all light around where it comes from, over seven octaves of
   distance at 1080p. There is no threshold and no clamp on bright pixels: the filters pass on the light they get, so the picture
   is as bright as without, and what is small and bright moves smoothly. `shaders/bloom.slang`, `engine/render/src/lens.h`.
+  For that, a highlight must not be thinner than a pixel, or a few samples of it would each light up the picture around. So the
+  highlight of direct light gets a core as wide as the normal turns within the pixel, at most that of roughness 0.38. It keeps its
+  light, and outside the core nothing changes, so the sun on a small ball stays a point (after the geometric specular antialiasing
+  of Tokuyoshi and Kaplanyan 2019; `turns` in `shaders/gbuffer.slang`, `ggx_in_pixel` in `shaders/brdf.slang`). The stored
+  roughness, which reflections and GI read, does not change.
 - **Local exposure** (`local_exposure`, 0.2; 0 is off) takes back that share of the stops between an area and middle grey, so
   that a dim room and its sunny window both show detail; contrast within an area stays. A guided filter on cells of 12 pixels at
   1080p finds the areas and follows their borders. `shaders/local_exposure.slang`.
@@ -218,15 +223,18 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   instead of 2.1 (M4). All at once is made for a sun that moves faster, another time of day, a cut, and every capture.
   `prepare_sky` in `engine/render/src/renderer.cpp`, `shaders/sky_blend.slang`.
 - **Air** (`aerial_perspective`, 1; 0 is off) is that of the computed sky, now also in front of surfaces: distant ones take on
-  the sky's colour, 6 % at 1 km. The component `HeightFog` adds haze or fog that thins with height, lit by the sun and the sky.
+  the sky's colour. `SkyLight.visual_range` is how clear that air is, for the sky, the sunlight and what lies behind the air
+  alike; the tables of the sky are computed again when it changes. Its default, 215 km, is very clear air, the haze that Unreal's
+  default has: shadows are deep, and at 3 km 97 % of the contrast is left. 54 km is a slightly hazy day: brighter shadows, a
+  whiter sky, and 85 % at 3 km. The component `HeightFog` adds haze or fog that thins with height, lit by the sun and the sky.
   What passes is computed exactly for each pixel, and the light that the air sends comes from a grid of 32 x 32 directions and
   16 distances (after Hillaire, EGSR 2020): `shaders/air.slang`, `shaders/aerial.slang`. The first 100 m stay clear, so that dark
   rooms do not glow; `HeightFog.start` sets that for fog.
 
-  ![The default scene with towers at 60, 120, 250, 500, 1000, 2000 and 3000 m, without and with fog](images/height-fog.jpg)
+  ![The default scene with towers at 60, 120, 250, 500, 1000, 2000 and 3000 m, at a visual range of 54 km, without and with fog](images/height-fog.jpg)
 
   Not there yet: shadows and lamps in the air, and air for rays. A reflection, or light that bounces, comes without the haze
-  between the two surfaces. By the same model, at the horizon of the default scene, as display values of 255:
+  between the two surfaces. By the same model, at the horizon of the default scene with a visual range of 54 km, as display values of 255:
 
   | Reflected | distance | no fog | visual range 20 km | 8 km |
   |---|---|---|---|---|

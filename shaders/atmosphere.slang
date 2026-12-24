@@ -18,10 +18,14 @@ public static const float kGround = 6360, kTop = 6460;
 public static const float kEyeHeight = 0.1;
 public static const float3 kGroundAlbedo = float3(0.20, 0.18, 0.14);  // dry grass and soil
 public static const float3 kRayleigh = float3(7.182e-3, 13.736e-3, 32.225e-3);
-// Haze with an optical depth of 0.07 at 550 nm, falling with wavelength to the power 1.3. With it, the sky gives level ground
-// 0.136, 0.155 and 0.204 of the sun's light with the sun at 90, 60 and 40 degrees (tests/render/sky_photons.py). The IES clear
-// sky, an average of measured ones, has 0.158, 0.176 and 0.224. Clean air alone would give a third less.
-public static const float3 kMieExtinction = 0.07 / 1.2 * float3(0.821, 1.010, 1.330);
+// Haze falls with wavelength to the power 1.3: extinction per that at 550 nm. By the spectrum it would be 0.821, 1.010 and 1.330;
+// more green makes up for what three channels miss of a low sun's colour, which then stays within 0.008 of the spectral
+// calculation from 90 to 2 degrees and from 54 to 100 km (tests/render/sky_reference.py). How much there is, per km at the ground and at
+// 550 nm, is `haze` in what follows, from SkyLight.visual_range. At 54 km that is an optical depth of 0.07, and the sky gives
+// level ground 0.137, 0.154 and 0.204 of the sun's light with the sun at 90, 60 and 40 degrees (tests/render/sky_photons.py).
+// The IES clear sky, an average of measured ones, has 0.158, 0.176 and 0.224. The default, 215 km, is an optical depth of 0.0053,
+// close to clean air, which gives about half as much light from the sky.
+public static const float3 kHaze = float3(0.820, 1.044, 1.330);
 static const float kMieAlbedo = 0.92, kMieG = 0.76;
 static const float3 kOzone = float3(2.488e-3, 1.794e-3, 0);
 
@@ -34,16 +38,16 @@ public struct Medium
     public float3 extinction;     // without what haze scatters forwards. Things seen through the air lose all of it: air.slang
     public float3 forward;        // the rest of it
 }
-public Medium medium(float height)
+public Medium medium(float height, float haze)
 {
     height = max(height, 0);
-    float r = exp(-height / 8), m = exp(-height / 1.2), o = max(0, 1 - abs(height - 25) / 15);
+    float r = exp(-height / 8), m = haze * exp(-height / 1.2), o = max(0, 1 - abs(height - 25) / 15);
     Medium x;
     x.rayleigh = kRayleigh * r;
-    x.mie = kMieAlbedo * kMieExtinction * m;
+    x.mie = kMieAlbedo * kHaze * m;
     x.again = x.rayleigh + x.mie * (1 - kForward);
     x.forward = x.mie * kForward;
-    x.extinction = x.rayleigh + kMieExtinction * m - x.forward + kOzone * o;
+    x.extinction = x.rayleigh + kHaze * m - x.forward + kOzone * o;
     return x;
 }
 public float rayleigh_phase(float c) { return 3 / (16 * kPi) * (1 + c * c); }
@@ -103,7 +107,7 @@ public void sun_transmittance_parts(Texture2D<float4> table, SamplerState clampe
     if (to_ground(r, mu) >= 0) return;
     float4 t = table.SampleLevel(clamped, texel_uv(transmittance_uv(r, mu), kTransmittanceSize), 0);
     scaled = t.rgb;
-    whole = t.rgb * pow(max(t.a, 1e-6), kMieExtinction / kMieExtinction.y);
+    whole = t.rgb * pow(max(t.a, 1e-6), kHaze / kHaze.y);
 }
 public float3 sun_transmittance(Texture2D<float4> table, SamplerState clamped, float r, float mu)
 {

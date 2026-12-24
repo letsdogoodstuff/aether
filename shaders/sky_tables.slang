@@ -5,6 +5,7 @@ import atmosphere;
 struct Params
 {
     float4 sun;  // direction towards it. w: factor on the panorama
+    float4 haze;  // x: see atmosphere.slang
     Texture2D<float4> transmittance;
     Texture2D<float4> scattering;
     SamplerState clamped;
@@ -25,7 +26,7 @@ void transmittance(uint3 id : SV_DispatchThreadID)
     for (uint i = 0; i < steps; ++i)
     {
         float t = (i + 0.5) * dt;
-        Medium m = medium(sqrt(r * r + t * t + 2 * r * mu * t) - kGround);
+        Medium m = medium(sqrt(r * r + t * t + 2 * r * mu * t) - kGround, params.haze.x);
         depth += m.extinction * dt;
         forward += m.forward.y * dt;
     }
@@ -52,7 +53,7 @@ March march(float r, float3 direction, float3 sun, uint steps, bool isotropic)
         before = next;
         float3 p = float3(0, r, 0) + direction * t;
         float height = length(p);
-        Medium m = medium(height - kGround);
+        Medium m = medium(height - kGround, params.haze.x);
         float mu = dot(p, sun) / height;
         float3 light, light_whole;
         sun_transmittance_parts(params.transmittance, params.clamped, height, mu, light, light_whole);

@@ -20,13 +20,13 @@ struct BrdfTable {
 };
 
 struct SkyTables {
-    gpu::float4 sun{};
+    gpu::float4 sun{}, haze{};
     Descriptor transmittance{}, scattering{}, clamped{}, target{};
     std::uint32_t first_row = 0;
     std::array<std::uint32_t, 3> end_padding{};
     using Self = SkyTables;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(sun), F(transmittance), F(scattering), F(clamped), F(target), F(first_row)});
+        return rhi::check_block(b, sizeof(Self), {F(sun), F(haze), F(transmittance), F(scattering), F(clamped), F(target), F(first_row)});
     }
 };
 

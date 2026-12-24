@@ -184,7 +184,7 @@ struct Renderer::Impl {
     // ---- lives as long as the renderer
     Target brdf_target, transmittance_target, scattering_target, panorama_target, map_target, air_target;
     Buffers sky_state;
-    bool tables_ready = false;
+    std::optional<float> tables_ready;  // for this much haze
     std::optional<gpu::Sky> sky_ready;  // the sky of the last picture. Its tables are those above, unless sky_way is not at its end
     std::uint64_t sky_version = 0;      // counts changes of those tables, or of the sun that they are read with
     Pipeline blend_panorama, blend_map, blend_state;
@@ -411,13 +411,15 @@ struct Renderer::Impl {
         list.dispatch(width, height, depth);
     }
 
-    Result<void> prepare_tables(CommandList& list) {
-        if (tables_ready) return {};
+    Result<void> prepare_tables(CommandList& list, float haze) {
+        if (tables_ready == haze) return {};
         const auto pass = list.pass("tables");
-        brdf_target.to(list, Use::compute_write);
-        dispatch(list, brdf_table, blocks::BrdfTable{.target = brdf_target.write}, 8, 8);
-        brdf_target.to(list, Use::compute_read);
-        blocks::SkyTables b{.clamped = clamped_descriptor};
+        if (!tables_ready) {
+            brdf_target.to(list, Use::compute_write);
+            dispatch(list, brdf_table, blocks::BrdfTable{.target = brdf_target.write}, 8, 8);
+            brdf_target.to(list, Use::compute_read);
+        }
+        blocks::SkyTables b{.haze = {haze, 0, 0, 0}, .clamped = clamped_descriptor};
         transmittance_target.to(list, Use::compute_write);
         b.target = transmittance_target.write;
         // The tables that a step does not read are bound all the same.
@@ -430,20 +432,20 @@ struct Renderer::Impl {
         dispatch(list, scattering, b, 8, 4);
         scattering_target.to(list, Use::compute_read);
         // The sky under a sun overhead, to which authored skies refer.
-        draw_panorama(list, panorama_target, {0, 1, 0, 1});
+        draw_panorama(list, panorama_target, {0, 1, 0, 1}, haze);
         AETHER_TRY(state, describe(sky_state));
         list.barrier(Use::compute_read, Use::compute_write);
         dispatch(list, overhead, blocks::SkyLight{.panorama = panorama_target.read, .clamped = clamped_descriptor, .state = state, .map = map_target.write}, 1, 1);
         list.barrier(Use::compute_write, Use::compute_read);
-        tables_ready = true;
+        tables_ready = haze;
         drop_sky();  // it was made with other tables, and the panorama shows another sun
         return {};
     }
 
     // `sun`: direction towards it; w: factor on what is stored.
-    void draw_panorama(CommandList& list, Target& onto, const gpu::float4& sun, std::uint32_t from = 0, std::uint32_t to = kPanoramaGroups) {
+    void draw_panorama(CommandList& list, Target& onto, const gpu::float4& sun, float haze, std::uint32_t from = 0, std::uint32_t to = kPanoramaGroups) {
         onto.to(list, Use::compute_write);
-        dispatch(list, panorama, blocks::SkyTables{.sun = sun, .transmittance = transmittance_target.read, .scattering = scattering_target.read,
+        dispatch(list, panorama, blocks::SkyTables{.sun = sun, .haze = {haze, 0, 0, 0}, .transmittance = transmittance_target.read, .scattering = scattering_target.read,
                                                    .clamped = clamped_descriptor, .target = onto.write, .first_row = from * 8}, 32, to - from);
         onto.to(list, Use::compute_read);
     }
@@ -470,16 +472,18 @@ struct Renderer::Impl {
         out.light = four(s.sky.above_air);
         out.scale = four(s.sky.color);
         out.stored = atmosphere::stored_scale(to_sun.y);
+        out.haze = s.sky.haze;
         return out;
     }
 
     gpu::Air make_air(const RenderScene& s, const Settings& settings) const {
         gpu::Air out;
         out.fog_color[3] = s.sky.kind == RenderSky::Kind::atmosphere ? std::max(settings.aerial_perspective, 0.0f) : 0;
+        out.sun[3] = s.sky.haze;
         if (!s.fog) return out;
         out.fog = {s.fog->extinction, s.fog->falloff, -s.fog->base, s.fog->start};
         out.fog_color = four(s.fog->color, out.fog_color[3]);
-        if (const RenderLight* sun = s.sun()) out.sun = four(sun->color * sun->intensity);
+        if (const RenderLight* sun = s.sun()) out.sun = four(sun->color * sun->intensity, s.sky.haze);
         return out;
     }
 
@@ -491,7 +495,7 @@ struct Renderer::Impl {
     static bool same(const gpu::Sky& a, const gpu::Sky& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; }
     // Whether `b` may follow `a` in small steps. All else, such as another time of day, is shown at once.
     static bool follows(const gpu::Sky& a, const gpu::Sky& b) {
-        if (a.kind != 2 || b.kind != 2) return false;
+        if (a.kind != 2 || b.kind != 2 || a.haze != b.haze) return false;  // other air is other tables
         for (std::size_t i = 0; i < 3; ++i) {
             const auto near = [](float x, float y) { return std::fabs(x - y) <= 0.02f * std::max(x, y); };
             if (!near(a.light[i], b.light[i]) || !near(a.scale[i], b.scale[i])) return false;
@@ -511,7 +515,7 @@ struct Renderer::Impl {
         }
         const bool new_sun = !sky_ready || !sky_way.ended() || sky_ready->sun != sky.sun;
         sky_way.makes = sky_way.goes = false;
-        if (panorama_target.use == Use::none || (sky.kind == 2 && new_sun)) draw_panorama(list, panorama_target, {sky.sun[0], sky.sun[1], sky.sun[2], sky.stored});
+        if (panorama_target.use == Use::none || (sky.kind == 2 && new_sun)) draw_panorama(list, panorama_target, {sky.sun[0], sky.sun[1], sky.sun[2], sky.stored}, sky.haze);
         AETHER_TRY(state, describe(sky_state));
         blocks::SkyLight b{.sky = sky, .panorama = panorama_target.read, .clamped = clamped_descriptor, .state = state, .map = map_target.write};
         list.barrier(Use::compute_read, Use::compute_write);
@@ -574,7 +578,7 @@ struct Renderer::Impl {
             const auto from = [&](std::uint32_t whole) { return whole * part / kPartsOfStep; };
             const auto to = [&](std::uint32_t whole) { return whole * (part + 1) / kPartsOfStep; };
             if (step == 0) {
-                draw_panorama(list, s.panorama, {s.sky.sun[0], s.sky.sun[1], s.sky.sun[2], s.sky.stored}, from(kPanoramaGroups), to(kPanoramaGroups));
+                draw_panorama(list, s.panorama, {s.sky.sun[0], s.sky.sun[1], s.sky.sun[2], s.sky.stored}, s.sky.haze, from(kPanoramaGroups), to(kPanoramaGroups));
             } else if (step == 1) {
                 const std::uint32_t rows = b.end_row;
                 b.first_row = from(rows);
@@ -1388,7 +1392,7 @@ struct Renderer::Impl {
         const bool radiant = way.radiant, traces = how == Shadows::rays || radiant || way.sees_sky;
         const gpu::Sky& sky = way.sky;
         if (radiant) openness_unknown = true;  // changes are not followed meanwhile
-        const bool had_tables = tables_ready;
+        const auto had_tables = tables_ready;
         const auto prepared = [&]() -> Result<Submission> {
             if (traces) AETHER_CHECK(need_rays());
             if (radiant) {
@@ -1400,7 +1404,8 @@ struct Renderer::Impl {
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "prepare"));
             if (is_live) AETHER_CHECK(prepare_textures(list, *next));
             tell_rays_of_textures();
-            AETHER_CHECK(prepare_tables(list));
+            // Without a computed sky, those that are there will do.
+            AETHER_CHECK(prepare_tables(list, sky.kind == 2 ? sky.haze : tables_ready.value_or(0)));
             AETHER_CHECK(prepare_sky(list, sky, is_live && !way.cut && !way.forget));
             AETHER_CHECK(prepare_geometry(list, *next));
             AETHER_CHECK(prepare_scene(list, next, is_live));

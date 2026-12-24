@@ -119,7 +119,7 @@ RectHit hit_rect(Light light, float3 p, float3 direction)
 // Reflection of a rectangle by one sample of the light and one of the surface, combined by the balance heuristic.
 float3 rect_specular(Light light, Surface s, float area, float2 on_light, float2 on_surface)
 {
-    float alpha2 = s.alpha * s.alpha;
+    float alpha2 = min(s.alpha * s.alpha + s.turns, 1);
     float3 sum = 0;
     float3 to = light.position.xyz + light.right.xyz * (on_light.x * 2 - 1) + light.up.xyz * (on_light.y * 2 - 1) - s.position;
     float d2 = dot(to, to);
@@ -130,12 +130,12 @@ float3 rect_specular(Light light, Surface s, float area, float2 on_light, float2
     {
         float light_pdf = d2 / (area * cosine);
         float surface_pdf = visible_normal_pdf(s.n_dot_v, ggx_d(s.normal, normalize(s.view + l), alpha2), alpha2);
-        sum += specular(s, l) * (n_dot_l / (light_pdf + surface_pdf));
+        sum += specular(s, l, 0, s.turns) * (n_dot_l / (light_pdf + surface_pdf));
     }
     float3 t, b;
     basis(s.normal, t, b);
     float3 v = normalize(float3(dot(s.view, t), dot(s.view, b), max(dot(s.view, s.normal), 1e-3)));
-    float3 h = sample_visible_normal(v, s.alpha, on_surface), r = reflect(-v, h);
+    float3 h = sample_visible_normal(v, sqrt(alpha2), on_surface), r = reflect(-v, h);
     if (r.z > 0)
     {
         l = t * r.x + b * r.y + s.normal * r.z;
@@ -144,7 +144,7 @@ float3 rect_specular(Light light, Surface s, float area, float2 on_light, float2
         {
             float light_pdf = hit.distance * hit.distance / (area * hit.cosine);
             float surface_pdf = visible_normal_pdf(s.n_dot_v, ggx_d(s.normal, normalize(s.view + l), alpha2), alpha2);
-            sum += specular(s, l) * (r.z / (light_pdf + surface_pdf));
+            sum += specular(s, l, 0, s.turns) * (r.z / (light_pdf + surface_pdf));
         }
     }
     return sum;
@@ -167,7 +167,7 @@ public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s
         float n_dot_l = dot(s.normal, l);
         if (n_dot_l <= 0) return 0;
         float radius = light.direction.w;
-        result = light.color.rgb * n_dot_l * (s.diffuse / kPi + specular(s, l, radius * radius / 4));
+        result = light.color.rgb * n_dot_l * (s.diffuse / kPi + specular(s, l, radius * radius / 4, s.turns));
         path.direction = normalize(l + above_horizon(l, on_disk(l, tan(min(radius, 1.5)), u), s.normal));
         path.distance = 1e6;
     }
@@ -204,7 +204,7 @@ public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s
             }
             // Inside the source the falloff stops.
             float reach2 = max(d2, max(radius * radius, 1e-6));
-            result = light.color.rgb * (cone * window * n_dot_l / reach2) * (s.diffuse / kPi + specular(s, l, radius * radius / reach2 / 4));
+            result = light.color.rgb * (cone * window * n_dot_l / reach2) * (s.diffuse / kPi + specular(s, l, radius * radius / reach2 / 4, s.turns));
             float3 at = to + above_horizon(to, on_disk(l, radius, u), s.normal);
             path.distance = length(at);
             path.direction = at / max(path.distance, 1e-6);

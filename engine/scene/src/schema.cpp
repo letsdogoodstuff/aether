@@ -257,7 +257,11 @@ std::vector<ComponentSchema> build_schemas() {
                                 "0: the computed sky that the strongest DirectionalLight makes, which is there without a "
                                 "SkyLight too. More: a uniform sky of this luminance in its place"),
          field<&SkyLight::environment>("environment", asset, "", {}, "Environment map asset reference"),
-         field<&SkyLight::yaw>("yaw", number, "rad", {-2 * kPi, 2 * kPi}, "Rotation about +Y")});
+         field<&SkyLight::yaw>("yaw", number, "rad", {-2 * kPi, 2 * kPi}, "Rotation about +Y"),
+         field<&SkyLight::visual_range>("visual_range", number, "m", {5000.0f, 300000.0f},
+                                        "How clear the air of the computed sky is: the distance at which 2 % of the contrast is left near the ground. "
+                                        "20000 in haze, 54000 on a slightly hazy day, 215000, the default, in very clear air, 285000 and more without any haze. Less makes the sky "
+                                        "whiter, shadows brighter and a low sun weaker; for fog near the ground add a HeightFog")});
 
     add(ComponentType::height_fog, "HeightFog", "Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it",
         {color_field<HeightFog>(),

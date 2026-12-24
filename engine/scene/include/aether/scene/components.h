@@ -116,6 +116,7 @@ struct SkyLight {
     float nits = 0.0f;  // 0: the sky that the strongest DirectionalLight makes
     std::string environment{};
     float yaw = 0.0f;
+    float visual_range = 215000.0f;  // metres at which 2 % of the contrast is left in the air of the computed sky, at the ground
     friend bool operator==(const SkyLight&, const SkyLight&) = default;
 };
 

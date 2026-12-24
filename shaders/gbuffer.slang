@@ -1,5 +1,6 @@
 // Visible geometry. Normals face the eye, so open meshes are lit from both sides.
 import common;
+import brdf;
 import tiles;
 import vertices;
 
@@ -63,7 +64,7 @@ struct Targets
 {
     uint2 normal : SV_Target0;     // packed normal, instance + 1
     float4 albedo : SV_Target1;
-    float4 surface : SV_Target2;   // roughness, metallic, occlusion from a texture
+    float4 surface : SV_Target2;   // roughness, metallic, occlusion from a texture, how far the normal turns (pack_turns)
     float4 emissive : SV_Target3;  // times exposure
     float2 motion : SV_Target4;    // to the previous position, in pixels, y down
 }
@@ -96,6 +97,12 @@ Targets shade(Varyings i, Material m)
     Targets o;
     float3 smooth = normalize(i.normal);
     float3 n = m.has(kMaterialNormal) ? normalize(mapped_normal(i, m, m.uv(kMaterialNormal, i.uv))) : smooth;
+    // A highlight thinner than the pixel would be hit by few samples, each so bright that bloom flickers. So its core is made as
+    // wide as the normals in the pixel spread, which keeps its light (Kaplanyan et al., "Filtering distributions of normals for shading
+    // antialiasing", HPG 2016; the width after Tokuyoshi and Kaplanyan, "Improved geometric specular antialiasing", I3D 2019: a Gaussian
+    // pixel of variance 1 / 2 pi). They widen the whole lobe instead: see ggx_in_pixel in brdf.slang.
+    float3 nx = ddx(n), ny = ddy(n);
+    float turns = (dot(nx, nx) + dot(ny, ny)) * params.footprint * params.footprint / kPi;
     float3 away = params.frame.orthographic() ? params.frame.forward.xyz : i.world - params.frame.eye.xyz;
     // The geometric normal decides, or smooth normals would flip near the silhouette.
     float3 dx = ddx(i.world), dy = ddy(i.world), facing = cross(dy, dx);
@@ -111,7 +118,7 @@ Targets shade(Varyings i, Material m)
     if (m.has(kMaterialEmissive)) { Texture2D<float4> t = nonuniform(m.emissive_texture); SamplerState s = nonuniform(m.emissive_sampler); emissive *= texel(t, s, m.uv(kMaterialEmissive, i.uv)).rgb; }
     if (m.has(kMaterialOcclusion)) { Texture2D<float4> t = nonuniform(m.occlusion_texture); SamplerState s = nonuniform(m.occlusion_sampler); open = 1 + m.occlusion_strength * (texel(t, s, m.uv(kMaterialOcclusion, i.uv)).r - 1); }
     o.albedo = float4(base, 1);
-    o.surface = float4(rough_metal, open, 0);
+    o.surface = float4(rough_metal, open, pack_turns(turns));
     o.emissive = float4(min(emissive * params.frame.exposure, 65000), 0);
     float2 now = i.clip.xy / i.clip.w;
     float2 before = i.previous.w > 1e-6 ? i.previous.xy / i.previous.w : now;  // it may have been behind the eye

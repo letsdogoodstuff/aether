@@ -453,9 +453,10 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         // overhead. Without a computed atmosphere the light is taken as it is.
         RenderLight& sun = out.lights.front();
         const float sine = -sun.direction.y;
-        const atmosphere::Sunlight light = atmosphere::sunlight(sine, sun.radius);
+        out.sky.haze = atmosphere::haze_of((sky ? *sky : scene::SkyLight{}).visual_range);
+        const atmosphere::Sunlight light = atmosphere::sunlight(sine, sun.radius, out.sky.haze);
         const Vec3 lux = sun.color * sun.intensity;
-        out.sky.above_air = lux * (1 / atmosphere::overhead());
+        out.sky.above_air = lux * (1 / atmosphere::overhead(out.sky.haze));
         out.sky.disk = {lux.x * light.whole.x, lux.y * light.whole.y, lux.z * light.whole.z};
         sun.color = {sun.color.x * light.visible.x, sun.color.y * light.visible.y, sun.color.z * light.visible.z};
         if (luminance(sun.color) <= 0) sun.cast_shadows = false;

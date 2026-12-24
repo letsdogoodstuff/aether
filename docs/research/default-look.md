@@ -200,7 +200,7 @@ The zenith at 60 degrees was read again afterwards: 3166. The comparisons that f
   from the sun, the real one had 3,700 to 3,800 nits; a grey card (0.18) in the same sunlight has about 5,000.
 - **Hosek and Wilkie's model** has 10,100 and 12,100 nits 2 degrees up [computed with the authors' code, turbidity 2.5; HW], but BRU finds
   that it "overestimates the measured values, by a large factor".
-- **Sky to sun on level ground** [M]: 0.155 with the sun at 60 degrees. Photons through the same air give 0.153; the IES clear sky, an
+- **Sky to sun on level ground** [M]: 0.155 with the sun at 60 degrees. Photons through the same air give 0.154; the IES clear sky, an
   average of measured ones, has 0.176. This page said 0.172 before: that was calculated (sky_reference.py), not read from the renderer.
 - **Every order of scattering** [M]: tests/render/sky_photons.py follows photons through the same air. Before the correction we were
   12 % off (root mean square) and lacked 13 to 35 % of the blue within 2 degrees of the horizon; now 6 %. sky_test.cpp fails without the correction.
@@ -247,8 +247,31 @@ output in both]. Stops against Unreal, from the pictures as the screen shows the
   furthest, 0.48 brighter than before. Three slow pans have no step larger than the former rule had, or Unreal's.
 - **Exposure is set by the sunlit ground and the sky.** Shadow is a difference of its own, which exposure cannot remove: on open ground it
   has 0.098 of the direct sun's light in Unreal and 0.211 in ours (linear, village), 1.11 stops. Unreal's air holds 13 times less haze
-  than ours, which explains 0.73 of them [computed: its air should give 0.130, ours 0.215]. For the other 0.39, its sky light brings about
+  than ours had, which explains 0.73 of them [computed: its air should give 0.130, ours gave 0.215]. For the other 0.39, its sky light brings about
   a quarter less than its own sky should; the cause is not known, and that is not copied.
+
+**How clear the air is** [M, same scenes, sizes and modes as above, exposure as it is now]. Computed skies had a visual range of 54 km;
+since 2026-12-23 the default is 215 km, by our formula what the haze of Unreal's default air gives. Stops are against Unreal, on the screen:
+
+| | 54 km | 100 km | 215 km | Unreal |
+|---|---|---|---|---|
+| ground in shadow, new project | +0.99 | +0.76 | +0.59 | |
+| ground in shadow, village by day | +0.67 | +0.29 | -0.01 | |
+| shadow over sunlit, village, linear | 0.178 | 0.140 | 0.114 | 0.090 |
+| shadow R:G:B, village, linear | 0.83:1:1.28 | 0.79:1:1.41 | 0.75:1:1.53 | 0.71:1:1.44 |
+| sky 14 degrees up R:G:B, village, linear | 0.60:1:1.75 | 0.59:1:1.81 | 0.57:1:1.85 | 0.53:1:1.70 |
+| contrast left at 1 and 3 km | 94, 85 % | 97, 93 % | 99, 97 % | |
+
+- Ground in the sun moves by 0.01 stops at most, and the sky's brightness stays within 0.25 of Unreal's.
+- It costs blue: the sky moves away from Unreal's, which is greener. The spectral calculation has ours right (see above).
+- **A limit missed in the evening, and accepted by the lead** [M, village, sun 3 degrees up, radiance mode, 1920 x 1080 internal and output, the
+  screen's pictures in 40 x 22 blocks]: no block should be worse against Unreal than with 54 km by more than 0.3 stops; 16 of 880 are, by 0.42 at
+  most, at the right edge. Against that 80 get better by more than 0.3, the mean distance falls from 0.22 to 0.20 stops, and sunlit ground
+  comes to 0.271 where Unreal has 0.311 (0.195 before). At night no block is worse by more than 0.22.
+- The shade of the evening is bluer than Unreal's, and was so before: R:G:B on the plaza 0.75:1:1.27, 0.86:1:1.15 with 54 km, Unreal 1.02:1:1.04 [M].
+  The cause is not known.
+- Such air is rare near the ground [E]: the measured clear skies above fit 54 km better. It is chosen for the look; `SkyLight.visual_range` sets another.
+- Distant things hardly fade. A `HeightFog` brings depth back, as Unreal's own new project has one.
 
 ## 6.4 Plan for clouds and environment maps (nothing built yet)
 
