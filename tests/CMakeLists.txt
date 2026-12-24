@@ -84,3 +84,12 @@ foreach(folder IN LISTS folders ITEMS ${CMAKE_CURRENT_SOURCE_DIR})
   get_property(tests DIRECTORY ${folder} PROPERTY TESTS)
   set_property(TEST ${tests} DIRECTORY ${folder} PROPERTY SKIP_RETURN_CODE 77)
 endforeach()
+
+if(WIN32)  # what a program says on a processor that is too old, which this one is told to be
+  add_executable(old_processor_probe platform/old_processor.cpp ${PROJECT_SOURCE_DIR}/cmake/processor.cpp)
+  target_compile_definitions(old_processor_probe PRIVATE AETHER_PRETEND_OLD_PROCESSOR)
+  target_compile_options(old_processor_probe PRIVATE ${AETHER_ANY_PROCESSOR})
+  target_link_options(old_processor_probe PRIVATE /ENTRY:aether_start)
+  add_test(NAME old_processor COMMAND old_processor_probe)
+  set_tests_properties(old_processor PROPERTIES PASS_REGULAR_EXPRESSION "its processor does not offer AVX2" FAIL_REGULAR_EXPRESSION "it ran" TIMEOUT 10)
+endif()

@@ -54,8 +54,9 @@ Two rules enforced by the build:
 
 - Built with clang-cl and Microsoft's library and linker (`cmake/windows.cmake`, presets `windows-release` and `windows-debug`).
 - **A game needs a processor with AVX2, FMA and BMI2 (x86-64-v3), and its page in a shop has to say so** among the requirements.
-  Not every x64 processor has them, above all older and cheaper ones, and there a program ends at the first such instruction,
-  before it could explain itself. The reason for it is the fused multiply-add
+  Not every x64 processor has them, above all older and cheaper ones. There a program ends with exit code 78 and says what is
+  missing (`cmake/processor.cpp`, which runs before all else): on stderr, and in a message box if there is no console or one
+  that opened for this program alone. The reason for the demand is the fused multiply-add
   (https://learn.microsoft.com/en-us/cpp/build/reference/arch-x64): arm64 has it too, so the compiler can round the same sources
   alike on both. Whether runs are the same on both is not shown by this; it has to be measured.
 - Text is UTF-8 everywhere: the manifest (`cmake/aether.manifest`) makes it the code page of our programs, which works from
