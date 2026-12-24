@@ -281,6 +281,13 @@ Windows drivers. What we take, in this order: the open library it uses for the j
 `thirdparty/README.md`); its closed bug reports as a list of cases for our tests; its design; its code only where a piece stands alone, with
 the notice in `dependencies.md`. Not the lighting, and not its object system, on which most of its code rests.
 
+**Aether's light inside other engines** (the user wants this knowledge kept, 2026-12-23, and to try the same in Godot one day, not now).
+Shown in a test: Aether draws inside a real Unity player (7000.0.0a23, Metal, M4) on Unity's own MTLDevice, with Unity's text on top.
+MTLSharedEvents order the two queues: 0 of 864 frames wrong, 431 of 431 without them; 0.013 to 0.017 ms of CPU a frame. Two ways: Aether draws the
+whole picture (shown, in a small test room), or the host draws with its own shaders and Aether adds bounced light and reflections (in
+work). Open: the speed of either in a real scene, and Windows, which waits for our DX12 backend. Godot 4 draws with Metal on the Mac
+too, so the same handover is worth trying there first.
+
 **2D games** (wanted by the user for later, 2026-12-23). There today: an orthographic camera, fast mode only, since radiance mode
 refuses one; textured planes with alpha cut-out. Missing: sprites and sprite sheets with animation, drawing order by layer,
 surfaces without lighting (`unlit` is imported from glTF but not drawn so), tile maps, pixel-exact scaling, physics in a
