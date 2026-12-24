@@ -185,6 +185,8 @@ set beforehand, a broken shader edit keeps the old image and reports the error, 
 - [ ] Window: with even pace off and work of more than a refresh, pictures wait in a queue: in the village 59 ms from start to display
       at 64 pictures a second (50 ms with the even pace). Estimate, not tried: one picture fewer in the queue leaves about 43 ms, at
       64 a second if the CPU's 1.7 ms still overlap the GPU's 15.2 ms, else about 59 a second.
+- [ ] Window: a picture stays for two refreshes now and then, with a recording or without one. Flying through the test scene at 100 Hz,
+      in 24 stretches of two seconds without a recording and 24 with one: 2 and 3 such pictures, never one of 30 ms (2026-12-24)
 - [ ] Window, full screen: variable refresh rate would show the village's 64 pictures a second evenly. macOS reports none for the
       27GL850 now (shortest and longest refresh both 10.005 ms, 2026-12-23; nothing was changed). Apple asks for a Mac and display
       that support it, the option on in the display's settings and the app in full screen; it is there where

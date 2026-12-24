@@ -22,15 +22,20 @@ namespace {
 constexpr std::size_t kMaxQueued = 8;  // pictures waiting for the encoder: 64 MB at 1080p
 constexpr int kWarmUp = 8;             // pictures drawn before a recording's clock starts
 
-// Encodes on a thread of its own, so that the window does not wait for it.
+// Encodes on a thread of its own, which also sets the file up and finishes it: the system takes a quarter of a second for the
+// first, and was seen to take more than one. The window's thread asks how far it is and never waits, but for the destructor.
 class Encoder {
 public:
-    static Result<std::unique_ptr<Encoder>> create(const video::VideoWriter::Desc& desc) {
-        auto writer = video::VideoWriter::create(desc);
-        if (!writer) return fail(std::move(writer.error()));
-        return std::unique_ptr<Encoder>(new Encoder(std::move(*writer)));
+    explicit Encoder(video::VideoWriter::Desc desc) : desc_(std::move(desc)), thread_([this] { run(); }) {}
+    ~Encoder() {
+        drop();
+        thread_.join();
     }
-    ~Encoder() { join(); }
+    Encoder(const Encoder&) = delete;
+    Encoder& operator=(const Encoder&) = delete;
+
+    bool ready() const { return ready_; }  // takes pictures
+    bool over() const { return over_; }    // nothing more happens: the file is there, or it failed, or was dropped
 
     // False if it is too far behind. What it takes of `sound` it empties; the rest waits for the next picture.
     bool add(render::LivePicture picture, double seconds, std::vector<std::int16_t>& sound) {
@@ -40,43 +45,61 @@ public:
         wake_.notify_one();
         return true;
     }
-    Result<void> finish(double seconds, std::span<const std::int16_t> sound) {
-        join();
-        if (error_ && !sound.empty()) error_ = writer_->add_sound(sound);
-        if (!error_) return fail(std::move(error_.error()));
-        return writer_->finish(seconds);
+    // The last picture ends at `seconds`. The file is there when it is over.
+    void finish(double seconds, std::vector<std::int16_t> sound) {
+        const std::lock_guard lock(mutex_);
+        end_ = End{seconds, std::move(sound)};
+        wake_.notify_one();
     }
-    std::vector<double> take_ms() { return std::move(ms_); }  // after finish()
+    // Leaves no file, unless it was over.
+    void drop() {
+        const std::lock_guard lock(mutex_);
+        dropped_ = true;
+        wake_.notify_one();
+    }
+    // When it is over.
+    Result<void> result() { return std::move(result_); }
+    std::vector<double> take_ms() { return std::move(ms_); }
 
 private:
-    explicit Encoder(std::unique_ptr<video::VideoWriter> writer) : writer_(std::move(writer)), thread_([this] { run(); }) {}
-    void join() {
-        {
-            const std::lock_guard lock(mutex_);
-            ending_ = true;
-        }
-        wake_.notify_one();
-        if (thread_.joinable()) thread_.join();
-    }
     void run() {
+        result_ = write();
+        over_ = true;
+    }
+    Result<void> write() {
+        auto made = video::VideoWriter::create(desc_);
+        if (!made) return fail(std::move(made.error()));
+        const std::unique_ptr<video::VideoWriter> writer = std::move(*made);
+        ready_ = true;
+        Result<void> good;
         std::unique_lock lock(mutex_);
         for (;;) {
-            wake_.wait(lock, [&] { return ending_ || !queue_.empty(); });
-            if (queue_.empty()) return;
+            wake_.wait(lock, [&] { return dropped_ || end_ || !queue_.empty(); });
+            if (dropped_) {
+                queue_.clear();
+                return {};
+            }
+            if (queue_.empty()) break;
             // Kept in the queue until it is written, so that the limit counts it.
             const auto& [picture, seconds, sound] = queue_.front();
             lock.unlock();
             const double begin = Window::now();
-            if (error_) error_ = writer_->add(picture.rgba, picture.pitch, seconds);
-            if (error_ && !sound.empty()) error_ = writer_->add_sound(sound);
+            if (good) good = writer->add(picture.rgba, picture.pitch, seconds);
+            if (good && !sound.empty()) good = writer->add_sound(sound);
             ms_.push_back((Window::now() - begin) * 1000);
             lock.lock();
             queue_.pop_front();
         }
+        const End end = std::move(*end_);
+        lock.unlock();
+        if (good && !end.sound.empty()) good = writer->add_sound(end.sound);
+        if (!good) return good;
+        return writer->finish(end.seconds);
     }
 
-    std::unique_ptr<video::VideoWriter> writer_;
-    Result<void> error_;
+    const video::VideoWriter::Desc desc_;
+    std::atomic<bool> ready_ = false, over_ = false;
+    Result<void> result_;     // these two are the thread's until it is over
     std::vector<double> ms_;
     std::mutex mutex_;
     std::condition_variable wake_;
@@ -86,7 +109,12 @@ private:
         std::vector<std::int16_t> sound;
     };
     std::deque<Queued> queue_;
-    bool ending_ = false;
+    struct End {
+        double seconds = 0;
+        std::vector<std::int16_t> sound;
+    };
+    std::optional<End> end_;
+    bool dropped_ = false;
     std::thread thread_;
 };
 
@@ -95,6 +123,7 @@ struct Task {
     std::function<void(Result<Status>)> changed;
     std::optional<RecordDesc> record;
     std::function<void(Result<Recording>)> recorded;
+    double asked = Window::now();
     void refuse(Error error) {
         if (changed) changed(fail(error));
         if (recorded) recorded(fail(error));
@@ -104,6 +133,7 @@ struct Task {
 // A picture that was drawn and presented, until its fate is known.
 struct Drawn {
     std::uint64_t present = 0;
+    rhi::Submission done{};
     double begun = 0;                 // Window::now() when its image was acquired
     double waited = 0, cpu = 0;       // seconds: for the image, and from then until it was submitted
     std::uint32_t refreshes = 1;      // that it is to stay
@@ -117,23 +147,26 @@ struct Drawn {
 constexpr double kStalled = 5;  // seconds without a picture that end a recording
 constexpr double kDeviceLasts = 10;  // seconds that a device has to last to be replaced when it is lost, if it replaced one itself
 
+constexpr double kReports = 0.3;  // seconds after a recording's last picture that the display has to report on it
+
 struct Running {  // a recording
     RecordDesc desc;
     std::function<void(Result<Recording>)> done;
-    std::unique_ptr<Encoder> encoder;  // null: only measuring
+    double asked = 0;
+    // The window draws in all of them, its own view in all but `taking`.
+    enum class Phase { starting, taking, reporting, writing } phase = Phase::starting;  // for the encoder; pictures; what became of the last ones; the file
+    std::unique_ptr<Encoder> encoder;  // null: only measuring, or an earlier one is not over yet
     Recording result;
     int warm_up = kWarmUp;             // still to be drawn
-    int skip = kWarmUp;                // of the pictures that come back, those from warming up
     std::optional<double> start;       // of the first picture after warming up, when begun
     std::deque<Drawn> drawn;           // not yet encoded, in order
+    std::deque<std::uint64_t> awaited;  // numbers of those that the renderer still has to give back
     std::deque<render::LivePicture> pictures;
-    std::vector<double> gpu_ms;        // of the pictures as they finish, from warming up on
     std::vector<double> times;         // of those in the file or left out by the encoder
     std::vector<std::int16_t> sound;   // taken for the file and not yet handed to the encoder
     std::chrono::steady_clock::time_point sound_origin{};
     double sound_lag = 0;              // a tick, if a simulation runs
-    bool ending = false;               // nothing more is drawn for it
-    double last = Window::now();       // when its last picture was drawn
+    double last = 0;                   // when its last picture was drawn
 };
 
 }  // namespace
@@ -184,6 +217,7 @@ struct Viewer::Impl {
     std::deque<double> latencies, edit_latencies;
     bool display_reports = false;
     std::unique_ptr<Running> recording;
+    std::vector<std::unique_ptr<Encoder>> leaving;  // of recordings that ended early; they hold pictures of the device
 
     mutable std::mutex mutex;
     std::deque<Task> tasks;  // guarded by mutex, as `closed` and `public_status`
@@ -194,6 +228,7 @@ struct Viewer::Impl {
     ~Impl() {
         live->on_change({});
         close();
+        leaving.clear();
         renderer.reset();
         swapchain = {};
     }
@@ -222,6 +257,7 @@ struct Viewer::Impl {
 
     // And everything on it.
     Result<void> make_device() {
+        leaving.clear();
         renderer.reset();
         swapchain = {};
         device.reset();
@@ -414,7 +450,7 @@ struct Viewer::Impl {
     void resize() {
         const Size size = window->pixels();
         if (size == Size{chain.width, chain.height}) return;
-        if (recording) end_recording(fail(ErrorCode::conflict, "the window changed its size while it was recorded"));
+        if (recording && recording->phase <= Running::Phase::taking) end_recording(fail(ErrorCode::conflict, "the window changed its size while it was recorded"));
         rhi::SwapchainDesc next = chain;
         next.width = size.width;
         next.height = size.height;
@@ -444,10 +480,16 @@ struct Viewer::Impl {
         else chain = next;
     }
     void configure(const rhi::SwapchainDesc& next) {
-        if (auto rest = renderer->finish_live(); !rest) problem = rest.error().front().message;
+        if (auto ok = finish_pictures(); !ok) problem = ok.error().front().message;
         if (auto ok = device->configure_swapchain(swapchain, next); !ok) problem = ok.error().front().message;
         else chain = next;
         stale = true;
+    }
+    Result<void> finish_pictures() {
+        auto rest = renderer->finish_live();
+        if (!rest) return fail(std::move(rest.error()));
+        keep(std::move(rest->pictures));
+        return {};
     }
 
     bool wanted() {
@@ -486,7 +528,7 @@ struct Viewer::Impl {
         if (flying) camera.transform = fly.transform();
         else fly.place(camera.transform);  // where the user will take over
 
-        Running* const r = recording && !recording->ending ? recording.get() : nullptr;
+        Running* const r = recording && recording->phase == Running::Phase::taking ? recording.get() : nullptr;
         render::RenderCamera view = camera;
         if (r && r->desc.camera) view = r->desc.camera(r->start ? begun - *r->start : 0, *now.scene);
         auto drawn = renderer->live({.scene = now.scene, .camera = view, .width = chain.width, .height = chain.height, .ev100 = ev100, .seconds = step,
@@ -507,7 +549,8 @@ struct Viewer::Impl {
         upscaler = drawn->upscaler;
         upscaler_problem = drawn->upscaler_problem;
         ++presents;
-        Drawn mark{.present = presents - presents_before, .begun = begun, .waited = begun - asked, .cpu = Window::now() - begun, .refreshes = even.refreshes(), .latency = chain.frame_latency, .input = std::exchange(input, std::nullopt)};
+        keep(std::move(drawn->pictures));  // before this one is awaited: they are earlier ones
+        Drawn mark{.present = presents - presents_before, .done = drawn->done, .begun = begun, .waited = begun - asked, .cpu = Window::now() - begun, .refreshes = even.refreshes(), .latency = chain.frame_latency, .input = std::exchange(input, std::nullopt)};
         if (edit > 0) mark.edit = edit;
         recent.push_back(mark);
         for (const double ms : drawn->gpu_ms) {
@@ -533,13 +576,12 @@ struct Viewer::Impl {
                     r->result.switches.push_back({begun - *r->start, now.settings, drawn->shadows});
                 }
                 r->drawn.push_back(mark);
+                if (r->encoder) r->awaited.push_back(drawn->number);
                 r->result.last_ev100 = drawn->ev100;
                 r->result.last_revision = now.scene->revision;
                 if (!drawn->upscaler_problem.empty()) r->result.upscaler_problem = drawn->upscaler_problem;
-                if (begun - *r->start >= r->desc.seconds) r->ending = true;
+                if (begun - *r->start >= r->desc.seconds) stop_taking(*r);
             }
-            r->gpu_ms.insert(r->gpu_ms.end(), drawn->gpu_ms.begin(), drawn->gpu_ms.end());
-            keep(*r, std::move(drawn->pictures));
         }
         return true;
     }
@@ -547,9 +589,9 @@ struct Viewer::Impl {
     void give_up(const Errors& errors) {
         problem = errors.front().message;
         say(LogLevel::error, "cannot draw: " + problem);
-        (void)renderer->finish_live();
+        (void)finish_pictures();
         cut = true;
-        if (recording && !device->lost()) end_recording(fail(errors));  // else replace_lost_device does
+        if (recording && recording->phase <= Running::Phase::taking && !device->lost()) end_recording(fail(errors));  // else replace_lost_device does
     }
 
     // ---- what became of the pictures
@@ -591,7 +633,7 @@ struct Viewer::Impl {
             if (d->shown && d->input) {
                 latencies.push_back((*d->shown - *d->input) * 1000);
                 if (latencies.size() > 256) latencies.pop_front();
-                if (recording) recording->result.input_ms.push_back(latencies.back());
+                if (recording && recording->start && recording->phase <= Running::Phase::reporting) recording->result.input_ms.push_back(latencies.back());
             }
         }
         const double newest = recent.empty() ? 0 : recent.back().begun;
@@ -611,49 +653,78 @@ struct Viewer::Impl {
         if (!window->visible()) return refuse(ErrorCode::conflict, "the window is hidden, minimised or covered, so the system shows none of its pictures", "Uncover it, or use capture.video");
         if (!task.record->path.empty() && (chain.width % 2 != 0 || chain.height % 2 != 0))
             return refuse(ErrorCode::invalid_value, std::format("a video's width and height must be even, and the window is {}x{}", chain.width, chain.height), "Use window.set");
-        std::unique_ptr<Encoder> encoder;
-        if (!task.record->path.empty()) {
-            auto made = Encoder::create({.path = task.record->path, .width = chain.width, .height = chain.height, .fps = task.record->fps, .realtime = true,
-                                         .sound = static_cast<bool>(task.record->sound)});
-            if (!made) return task.recorded(fail(std::move(made.error())));
-            encoder = std::move(*made);
-        }
         recording = std::make_unique<Running>();
         recording->desc = std::move(*task.record);
         recording->done = std::move(task.recorded);
-        recording->encoder = std::move(encoder);
-        // None from before arrive after this.
-        (void)renderer->finish_live();
-        cut = true;
+        recording->asked = task.asked;
+        if (recording->desc.path.empty()) start_taking(*recording);
     }
-    void keep(Running& r, std::vector<render::LivePicture> pictures) {
+    // The window has drawn all the while, so nothing is waited for and only a camera of its own makes a cut.
+    void start_taking(Running& r) {
+        r.phase = Running::Phase::taking;
+        r.last = Window::now();
+        if (r.desc.camera) cut = true;
+    }
+    void stop_taking(Running& r) {
+        r.phase = Running::Phase::reporting;
+        if (r.desc.camera) cut = true;
+        r.result.pixels = {chain.width, chain.height};
+        r.result.display = window->display();
+        r.result.fullscreen = window->fullscreen();
+        r.result.max_fps = max_fps;
+        r.result.even_pace = desc.even_pace;
+        r.result.gpu = device->name();
+    }
+    // Pictures that come back. Those from warming up and of recordings that ended early are not awaited.
+    void keep(std::vector<render::LivePicture> pictures) {
         for (render::LivePicture& p : pictures) {
-            if (r.skip > 0) --r.skip;
-            else r.pictures.push_back(std::move(p));
+            if (!recording || recording->awaited.empty() || recording->awaited.front() != p.number) continue;
+            recording->awaited.pop_front();
+            recording->pictures.push_back(std::move(p));
         }
     }
+    // On the GPU, until its last pass ended; 0: not known.
+    double gpu_ms_of(rhi::Submission done) {
+        double end = 0;
+        if (const auto timings = device->timings(done))
+            for (const rhi::PassTiming& t : *timings)
+                if (t.measured) end = std::max(end, t.start_ms + t.duration_ms);
+        return end;
+    }
     void advance_recording() {
+        using Phase = Running::Phase;
         Running& r = *recording;
         if (r.desc.cancelled && r.desc.cancelled->load()) return end_recording(fail(ErrorCode::cancelled, "the recording was cancelled"));
-        if (!r.ending && !window->visible()) return end_recording(fail(ErrorCode::conflict, "the window was hidden or covered while it was recorded"));
+        if (r.phase <= Phase::taking && !window->visible()) return end_recording(fail(ErrorCode::conflict, "the window was hidden or covered while it was recorded"));
+        if (r.phase == Phase::starting) {
+            // One that was given up may still have to remove a file of the same name.
+            if (!r.encoder && leaving.empty())
+                r.encoder = std::make_unique<Encoder>(video::VideoWriter::Desc{.path = r.desc.path, .width = chain.width, .height = chain.height, .fps = r.desc.fps, .realtime = true, .sound = static_cast<bool>(r.desc.sound)});
+            if (r.encoder && r.encoder->over()) return end_recording(fail(std::move(r.encoder->result().error())));
+            if (r.encoder && r.encoder->ready()) start_taking(r);
+            return;
+        }
         // A window can count as visible and still get no images to draw to.
-        if (!r.ending && Window::now() - r.last > kStalled) return end_recording(fail(ErrorCode::timeout, std::format("the display asked for no picture for {} seconds", kStalled)));
-        if (r.ending) {
-            auto rest = renderer->finish_live();
-            if (!rest) return end_recording(fail(std::move(rest.error())));
-            r.gpu_ms.insert(r.gpu_ms.end(), rest->gpu_ms.begin(), rest->gpu_ms.end());
-            keep(r, std::move(rest->pictures));
-            // The display reports the last ones some refreshes later.
-            for (const double end = Window::now() + 0.3; Window::now() < end && std::ranges::any_of(r.drawn, [](const Drawn& d) { return !d.known; });) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                read_timings();
-            }
+        if (r.phase == Phase::taking && Window::now() - r.last > kStalled) return end_recording(fail(ErrorCode::timeout, std::format("the display asked for no picture for {} seconds", kStalled)));
+        if (r.phase == Phase::writing) {
+            if (!r.encoder->over()) return;
+            if (auto ok = r.encoder->result(); !ok) return end_recording(fail(std::move(ok.error())));
+            r.result.encode_ms = r.encoder->take_ms();
+            return end_recording(std::move(r.result));
+        }
+        // The display reports the last ones some refreshes later, and the window draws on until then.
+        if (r.phase == Phase::reporting && Window::now() - r.last > kReports) {
+            if (!r.awaited.empty())
+                if (auto ok = finish_pictures(); !ok) return end_recording(fail(std::move(ok.error())));
+            if (!r.awaited.empty()) return end_recording(fail(ErrorCode::internal, "the renderer did not give back all pictures"));
             for (Drawn& d : r.drawn) d.known = true;
         }
         while (!r.drawn.empty() && r.drawn.front().known && (!r.encoder || !r.pictures.empty())) {
             const Drawn d = r.drawn.front();
             r.drawn.pop_front();
-            r.result.all.push_back({.begun = d.begun - *r.start, .shown = d.shown, .waited_ms = d.waited * 1000, .cpu_ms = d.cpu * 1000, .refreshes = d.refreshes, .latency = d.latency, .to_done_ms = d.to_done_ms});
+            const double gpu_ms = gpu_ms_of(d.done);
+            if (gpu_ms > 0) r.result.gpu_ms.push_back(gpu_ms);
+            r.result.all.push_back({.begun = d.begun - *r.start, .shown = d.shown, .waited_ms = d.waited * 1000, .cpu_ms = d.cpu * 1000, .gpu_ms = gpu_ms, .refreshes = d.refreshes, .latency = d.latency, .to_done_ms = d.to_done_ms});
             if (d.shown) *r.result.all.back().shown -= *r.start;
             render::LivePicture picture;
             if (r.encoder) {
@@ -666,6 +737,10 @@ struct Viewer::Impl {
             }
             const double time = d.shown.value_or(d.begun);
             r.times.push_back(time);
+            if (r.times.size() == 1) {
+                r.result.began = std::chrono::system_clock::now() - std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::duration<double>(Window::now() - time));
+                r.result.waited = time - r.asked;
+            }
             const double since = time - r.times.front();
             if (r.encoder && r.desc.sound) {
                 // A picture shows the simulation as it was published, one tick on its way behind (see between()), and is
@@ -678,36 +753,43 @@ struct Viewer::Impl {
             if (!r.encoder || r.encoder->add(std::move(picture), since, r.sound)) ++r.result.pictures;
             else ++r.result.not_encoded;
         }
-        if (!r.ending) return;
-        // One GPU time came back for each picture, in order.
-        r.gpu_ms.erase(r.gpu_ms.begin(), r.gpu_ms.begin() + std::min<std::ptrdiff_t>(kWarmUp, std::ssize(r.gpu_ms)));
-        for (std::size_t i = 0; i < std::min(r.gpu_ms.size(), r.result.all.size()); ++i) r.result.all[i].gpu_ms = r.gpu_ms[i];
-        r.result.gpu_ms = std::move(r.gpu_ms);
+        if (r.phase != Phase::reporting || !r.drawn.empty()) return;
         if (r.times.empty()) return end_recording(fail(ErrorCode::timeout, "the display showed no picture in this time"));
         r.result.pace = pace_of(r.times);
         for (std::size_t i = 1; i < r.times.size(); ++i) r.result.frame_ms.push_back((r.times[i] - r.times[i - 1]) * 1000);
         r.result.display_times = display_reports;
-        r.result.pixels = {chain.width, chain.height};
-        r.result.display = window->display();
-        r.result.fullscreen = window->fullscreen();
-        r.result.max_fps = max_fps;
-        r.result.even_pace = desc.even_pace;
-        r.result.gpu = device->name();
-        if (r.encoder) {
-            const double last = r.times.back() - r.times.front() + r.result.pace.median_ms / 1000;
-            if (r.desc.sound) r.desc.sound(r.sound_origin, last, true, r.sound);
-            r.result.sound = static_cast<bool>(r.desc.sound);
-            if (auto ok = r.encoder->finish(last, r.sound); !ok) return end_recording(fail(std::move(ok.error())));
-            r.result.encode_ms = r.encoder->take_ms();
-        }
-        end_recording(std::move(r.result));
+        if (!r.encoder) return end_recording(std::move(r.result));
+        const double last = r.times.back() - r.times.front() + r.result.pace.median_ms / 1000;
+        if (r.desc.sound) r.desc.sound(r.sound_origin, last, true, r.sound);
+        r.result.sound = static_cast<bool>(r.desc.sound);
+        r.encoder->finish(last, std::move(r.sound));
+        r.phase = Phase::writing;
     }
     void end_recording(Result<Recording> result) {
         const auto ended = std::move(recording);
+        tell_recording();
         // Without another change the picture would stay one from the recording's camera.
         stale = true;
-        if (ended->desc.camera) cut = true;
+        if (ended->desc.camera && ended->phase == Running::Phase::taking) cut = true;
+        if (ended->encoder && !ended->encoder->over()) {
+            ended->encoder->drop();
+            leaving.push_back(std::move(ended->encoder));
+        }
         ended->done(std::move(result));
+    }
+    RecordingState recording_state() const {
+        if (!recording) return RecordingState::none;
+        if (recording->phase >= Running::Phase::reporting) return RecordingState::finishing;
+        return recording->times.empty() ? RecordingState::starting : RecordingState::recording;
+    }
+    // At once: a state can be shorter than the half second after which the rest of the status is told again.
+    void tell_recording() {
+        const RecordingState state = recording_state();
+        const std::lock_guard lock(mutex);
+        if (public_status.recording == state) return;
+        public_status.recording = state;
+        public_status.recording_began.reset();
+        if (recording && !recording->times.empty()) public_status.recording_began = recording->result.began;
     }
 
     // ---- tasks and status
@@ -774,6 +856,8 @@ struct Viewer::Impl {
         if (!edit_latencies.empty()) s.edit_ms = percentile({edit_latencies.begin(), edit_latencies.end()}, 0.5);
         s.problem = problem;
         s.losses = losses;
+        s.recording = recording_state();
+        if (recording && !recording->times.empty()) s.recording_began = recording->result.began;
 
         const render::Extent drawn = render::drawn_size(shown.settings, {chain.width, chain.height});
         const std::string sizes = std::format("{} mode, {}x{} drawn, {}x{} shown", render::to_string(shown.settings.mode), drawn.width, drawn.height, chain.width, chain.height);
@@ -820,16 +904,19 @@ struct Viewer::Impl {
             }
             work();
             resize();
-            const bool visible = window->visible();
-            if ((visible || recording) && wanted()) {
+            std::erase_if(leaving, [](const auto& e) { return e->over(); });
+            const bool draws = window->visible() && wanted();
+            if (draws || recording) {
                 if (std::exchange(idle, false)) {  // the pause is not a slow picture
                     recent.clear();
                     gpu.clear();
                     needed.clear();
                 }
-                draw();
+                if (draws) draw();
+                else take(window->wait(0.01));  // the recording is told that nothing is drawn, or its file is still written
                 read_timings();
                 if (recording && !device->lost()) advance_recording();
+                tell_recording();
                 if (const double now = Window::now(); now - last_title > 0.5) {
                     last_title = now;
                     publish();

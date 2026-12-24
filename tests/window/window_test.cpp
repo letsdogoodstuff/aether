@@ -111,14 +111,11 @@ struct Show {
         });
         return text;
     }
-    // Until a recording that was asked for is under way. It takes a while to begin, the first time perhaps a second, as it needs an
-    // encoder. The window answers in order, so its first answer comes when that is there; a few more pictures are drawn before the
-    // clock starts.
+    // Until a recording that was asked for has its first picture. That takes a while, as it needs an encoder.
     void until_recording() {
-        const double begun = num(done("window.status"), "pictures");
-        double drawn = begun;
-        for (const double end = Window::now() + 10; Window::now() < end && drawn < begun + 12; rest(0.01)) drawn = num(done("window.status"), "pictures");
-        REQUIRE(drawn >= begun + 12);
+        Json s;
+        for (const double end = Window::now() + 10; Window::now() < end && str(s, "recording.state") != "recording"; rest(0.01)) s = done("window.status");
+        REQUIRE_MESSAGE(str(s, "recording.state") == "recording", write_json(s));
     }
     // Records, and also gives the title from shortly before the end.
     std::pair<Json, std::string> watched(double seconds) {
@@ -443,6 +440,107 @@ TEST_CASE("a recording has the window's own pictures at the times they were show
         // From red to blue within one picture, and never back.
         const auto change = std::ranges::find_if_not(frames, red);
         CHECK(std::none_of(change, frames.end(), red));
+    });
+}
+
+TEST_CASE("a recording begins and ends beside a moving picture, and holds it up no more than happens without one") {
+    Show show;
+    show.run([&] {
+        show.a_scene();
+        show.until_idle();
+        struct Seen {
+            long late = 0;       // refreshes of the display that brought no new picture
+            double longest = 0;  // milliseconds that one picture stayed
+        };
+        // Of two seconds, or as many more as it takes until `over`. The window tells about its last second twice in each.
+        const auto look = [&](const std::function<bool()>& over) {
+            Seen seen;
+            double from = Window::now() + 0.5;
+            for (int seconds = 0; seconds < 2 || !over(); ++seconds) {
+                REQUIRE(seconds < 15);
+                rest(from - Window::now());
+                const std::uint64_t drawn = show.viewer->status().pictures;
+                while (show.viewer->status().pictures == drawn) rest(0.004);
+                const Status s = show.viewer->status();
+                from = Window::now() + 0.98;
+                CHECK(s.refreshes == 1);
+                seen.late += std::lround(s.pace.seconds * s.display.hz) - static_cast<long>(s.pace.intervals);
+                seen.longest = std::max(seen.longest, s.pace.max_ms);
+            }
+            return seen;
+        };
+        Seen without, with;
+        const auto add = [](Seen& all, const Seen& one) {
+            all.late += one.late;
+            all.longest = std::max(all.longest, one.longest);
+        };
+        int turn = 0;
+        for (const std::string_view args : {R"({"seconds":0.7,"name":"beside"})", R"({"seconds":0.7,"name":"beside","orbit":{"degrees":5}})", R"({"seconds":0.7,"video":false})"}) {
+            const SDL_Scancode key = turn++ % 2 == 0 ? SDL_SCANCODE_S : SDL_SCANCODE_W;
+            push_key(key, true);
+            rest(1.3);
+            const Seen alone = look([] { return true; });
+
+            std::promise<Json> promise;
+            std::future<Json> answer = promise.get_future();
+            std::atomic<double> answered = 0;
+            const double asked = Window::now();
+            show.engine.submit(1, J(std::format(R"({{"id":2,"cmd":"window.record","args":{}}})", args)), nullptr, [&](Json j) {
+                answered = Window::now();
+                promise.set_value(std::move(j));
+            });
+            std::vector<std::string> states;
+            std::jthread note([&](const std::stop_token& stop) {
+                while (!stop.stop_requested()) {
+                    const std::string state(to_string(show.viewer->status().recording));
+                    if (states.empty() || states.back() != state) states.push_back(state);
+                    rest(0.01);
+                }
+            });
+            const Seen beside = look([&] { return answered > 0 && Window::now() > answered + 0.5; });
+            note.request_stop();
+            note.join();
+            push_key(key, false);
+            const Json response = answer.get();
+            REQUIRE_MESSAGE(at(response, "ok") == Json(true), write_json(response));
+            std::string all_states;
+            for (const std::string& s : states) all_states += s + " ";
+            MESSAGE(args, ": ", beside.late, " late, longest ", beside.longest, " ms; without it ", alone.late, " late, longest ", alone.longest, " ms; first picture after ", num(response, "result.first_picture.after_ms"), " ms, answer after ",
+                    (answered - asked) * 1000, " ms; ", all_states);
+            add(without, alone);
+            add(with, beside);
+            CHECK(num(response, "result.first_picture.after_ms") > 0);
+            CHECK(num(response, "result.first_picture.after_ms") < (answered - asked) * 1000 - 650);
+            CHECK(str(response, "result.first_picture.at").ends_with("Z"));
+            CHECK(std::ranges::find(states, "starting") < std::ranges::find(states, "recording"));
+            CHECK(states.back() == "none");
+            show.until_idle();
+        }
+        const double refresh = 1000 / show.viewer->status().display.hz;
+        CHECK(with.longest < 2.5 * refresh);
+        CHECK(with.late <= without.late + 2);  // the window alone has had two in such a stretch
+    });
+}
+
+TEST_CASE("a recording that is given up before it began leaves no file, and the next of the same name is whole") {
+    Show show;
+    show.run([&] {
+        show.a_scene();
+        show.until_idle();
+        const std::filesystem::path file = show.dir.path / "twice.mp4";
+        std::promise<Result<Recording>> given_up, whole;
+        const auto cancelled = std::make_shared<std::atomic<bool>>(false);
+        show.viewer->record({.path = file, .seconds = 1, .cancelled = cancelled}, [&](Result<Recording> r) { given_up.set_value(std::move(r)); });
+        rest(0.05);  // its encoder is being set up
+        *cancelled = true;
+        CHECK(errors(given_up.get_future().get()).front().code == ErrorCode::cancelled);
+        CHECK_FALSE(std::filesystem::exists(file));
+        show.viewer->record({.path = file, .seconds = 0.5}, [&](Result<Recording> r) { whole.set_value(std::move(r)); });
+        const Recording r = ok(whole.get_future().get());
+        CHECK(r.pictures > 10);
+        CHECK(decode(file).size() == r.pictures);
+        CHECK_FALSE(std::filesystem::exists(show.dir.path / "twice.mp4.partial.mp4"));
+        CHECK(r.gpu_ms.size() == r.all.size());
     });
 }
 

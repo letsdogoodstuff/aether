@@ -26,6 +26,8 @@ std::string_view timed_by(bool display) { return display ? "when the display sho
 
 constexpr std::string_view kWhyLater = "the CPU and then the GPU are done with a picture about when it is to be shown, so pictures are begun a frame earlier and shown a frame later, for an even pace (window.set even_pace false switches that off)";
 
+std::string utc(std::chrono::system_clock::time_point t) { return std::format("{:%FT%TZ}", std::chrono::floor<std::chrono::milliseconds>(t)); }
+
 Json describe(const window::Status& s) {
     const Mat4& t = s.camera.transform;
     Json out = Json::make_object();
@@ -44,6 +46,11 @@ Json describe(const window::Status& s) {
     if (s.first_picture) out.set("first_picture_ms", *s.first_picture * 1000);
     if (s.input_ms) out.set("input_ms", *s.input_ms);
     if (s.edit_ms) out.set("edit_ms", *s.edit_ms);
+    if (s.recording != window::RecordingState::none) {
+        Json recording(Json::Object{{"state", window::to_string(s.recording)}});
+        if (s.recording_began) recording.set("first_picture_at", utc(*s.recording_began));
+        out.set("recording", std::move(recording));
+    }
     if (!s.problem.empty()) out.set("problem", s.problem);
     if (s.losses.count > 0) out.set("devices_lost", s.losses.count).set("last_loss", s.losses.last);
     if (!s.upscaler_problem.empty()) out.set("upscaler_problem", s.upscaler_problem);
@@ -261,6 +268,7 @@ Result<Reply> window_record(Call& call) {
             out.set("mode", render::to_string(rec.settings.mode)).set("indirect_light", indirect_light(rec.settings));
             set_sizes(out, rec.settings, rec.pixels.width, rec.pixels.height);
             out.set("upscaler", render::to_string(rec.upscaler)).set("display", describe(rec.display)).set("fullscreen", rec.fullscreen).set("pacing", pacing(rec));
+            out.set("first_picture", Json(Json::Object{{"at", utc(rec.began)}, {"after_ms", rec.waited * 1000}}));
             out.set("pictures", rec.pictures).set("measured", measured(rec));
             Json settings = to_json(rec.settings);
             settings.set("shadows", render::to_string(rec.shadows));
@@ -289,7 +297,7 @@ Result<Reply> window_record(Call& call) {
             if (rec.pace.fps < 0.95 * hz) warnings.push_back(warning("below_display_rate", std::format("{:.1f} pictures per second on a display of {:.0f} Hz; the video shows the real pace", rec.pace.fps, hz)));
             {
                 const std::lock_guard lock(watch->mutex);
-                incomplete_warning({watch->paths.begin(), watch->paths.end()}, warnings, std::min(watch->until, rec.pace.seconds));
+                if (watch->until > rec.waited) incomplete_warning({watch->paths.begin(), watch->paths.end()}, warnings, std::min(watch->until - rec.waited, rec.pace.seconds));
             }
             Json record_ = out;
             record_.set("warnings", Json(warnings));
@@ -315,7 +323,7 @@ void register_window_commands(Registry& registry) {
                                 {"pacing", map("even_pace (as asked for), limited_by (none, max_fps or even_pace: what holds the rate back), refreshes_per_picture, frame_latency (2: pictures are begun and shown a frame later, see why_a_frame_later), to_gpu_done_ms (from the start of a picture until the GPU was done, 95th percentile), needed_ms (for a picture on the CPU or the GPU, whichever took longer), possible_fps (what that would allow; a GPU that is held back clocks down, so without it there may be more)")}, {"idle", boolean("Nothing changes, so nothing is drawn")},
                                 {"pictures", integer("Drawn since the start")}, {"not_shown", integer("Of those, dropped by the system")}, {"fps", number("During the last second in which it drew")}, {"frame_ms", map("")}, {"gpu_ms", number("")},
                                 {"timed_by", string("What fps and frame_ms are measured from")}, {"camera", map("What the window looks from; not an entity once it was flown")}, {"first_picture_ms", number("From the start of the process to the first picture on the display")},
-                                {"input_ms", number("Median from an input event to the display showing its effect")}, {"edit_ms", number("The same from a change of the scene")}, {"problem", string("Why nothing is drawn")}, {"devices_lost", integer("How often the GPU failed, if it did; the window then goes on with a new device")}, {"last_loss", string("Why")}, {"previews", integer("Models whose textures are still reduced")}, {"issues", array(map("code, entity, reference, message"), "Asset references that show nothing, or not yet")}});
+                                {"input_ms", number("Median from an input event to the display showing its effect")}, {"edit_ms", number("The same from a change of the scene")}, {"recording", map("Of a window.record under way: state (starting: until its first picture was shown, recording, finishing), and first_picture_at")}, {"problem", string("Why nothing is drawn")}, {"devices_lost", integer("How often the GPU failed, if it did; the window then goes on with a new device")}, {"last_loss", string("Why")}, {"previews", integer("Models whose textures are still reduced")}, {"issues", array(map("code, entity, reference, message"), "Asset references that show nothing, or not yet")}});
     registry.add({.name = "window.status", .doc = "What the engine's window shows, and how fast.", .result = status, .handler = &window_status});
     registry.add({.name = "window.set", .doc = "Change the window: its size, display, or where its camera is. The scene and its cameras stay as they are.",
                   .args = object({{"width", integer("Pixels", 16, 8192)}, {"height", integer("Pixels", 16, 8192)}, {"fullscreen", boolean("")}, {"display", integer("0 is the main one", 0, 63)},
@@ -325,12 +333,13 @@ void register_window_commands(Registry& registry) {
                   .result = status, .handler = &window_set});
     CommandSpec record{.name = "window.record",
                        .doc = "Record what the window shows, as it shows it, to an MP4 file under .aether/captures, with the measured frame rate beside it. For a video that is truly real time; "
-                              "capture.video needs no window. The window keeps following its camera unless view, camera, path or orbit is given.",
+                              "capture.video needs no window. The window keeps following its camera unless view, camera, path or orbit is given. "
+                              "It begins when the encoder is ready, a quarter of a second later or more, while the window goes on: window.status says `recording.state` starting until then, and the answer when that was.",
                        .args = object({{"camera", string("ID or /path of an entity with a Camera")}, {"view", view_shape()}, {"video", boolean("false: only measure, and write the result file. Default true")},
                                        {"sound", boolean("The engine's mix in the file, whether or not there is a device to hear it. Default true")},
                                        {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)}}),
                        .result = object({{"path", string("The video")}, {"record", string("File with this result")}, {"how", string("")}, {"realtime", boolean("")}, {"sound", string("What the sound track holds; absent without one")}, {"mode", string("")}, {"indirect_light", string("")},
-                                         {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, own, or metalfx: Apple's while something moves, and our own accumulation at rest")}, {"output_size", array(integer(""), "")}, {"display", map("")}, {"fullscreen", boolean("")}, {"pacing", map("even_pace and max_fps as asked for, pictures_held_back, pictures_a_frame_later, and refreshes_per_picture and frame_latency from when on")}, {"pictures", integer("In the video, or measured")},
+                                         {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, own, or metalfx: Apple's while something moves, and our own accumulation at rest")}, {"output_size", array(integer(""), "")}, {"display", map("")}, {"fullscreen", boolean("")}, {"pacing", map("even_pace and max_fps as asked for, pictures_held_back, pictures_a_frame_later, and refreshes_per_picture and frame_latency from when on")}, {"first_picture", map("The video's beginning: at (UTC, when the display showed it) and after_ms (since the command)")}, {"pictures", integer("In the video, or measured")},
                                          {"measured", map("fps, low_1_percent_fps (the rate during the slowest hundredth of the frames), frame_ms (between two pictures on the display, in whole refreshes), needed_ms (for one picture, on the CPU or the GPU, whichever took longer), possible_fps (what the median of that would allow), cpu_ms, gpu_ms, encode_ms, input_ms, pictures_by_refreshes (how many stayed for one, two, ... refreshes of the display), pictures lost, and what they are timed by")},
                                          {"settings", map("As used, at the start")}, {"settings_changes", array(map("seconds, settings"), "If they were changed meanwhile")}, {"samples_per_picture", any("")}, {"scene_revision", map("")}, {"view", map("At the start")}, {"ev100", map("")}, {"gpu", string("")}}),
                        .handler = &window_record};

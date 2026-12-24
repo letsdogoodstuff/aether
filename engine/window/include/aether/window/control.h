@@ -23,6 +23,12 @@ namespace aether::window {
 enum class Limit { none, max_fps, even_pace };  // none: the display, or how long the pictures take
 constexpr std::string_view to_string(Limit l) { return l == Limit::none ? "none" : l == Limit::max_fps ? "max_fps" : "even_pace"; }
 
+// Of a recording that was asked for. Its file is set up and finished beside the pictures, which go on meanwhile.
+enum class RecordingState { none, starting, recording, finishing };  // starting: until its first picture was shown
+constexpr std::string_view to_string(RecordingState s) {
+    return s == RecordingState::none ? "none" : s == RecordingState::starting ? "starting" : s == RecordingState::recording ? "recording" : "finishing";
+}
+
 struct Status {
     Size pixels{};      // of the window, and of the pictures shown; render::drawn_size says how many are drawn
     Display display{};
@@ -50,6 +56,8 @@ struct Status {
     std::optional<double> edit_ms;   // the same from a change of the scene
     std::string problem;  // why nothing is drawn, if it should be
     render::DeviceLosses losses{};
+    RecordingState recording = RecordingState::none;
+    std::optional<std::chrono::system_clock::time_point> recording_began{};  // see Recording::began
 };
 
 struct Change {
@@ -88,6 +96,8 @@ struct Recording {
         render::Settings settings{};
         render::Shadows shadows{};
     };
+    std::chrono::system_clock::time_point began{};  // when its first picture was shown, or begun if the display does not say
+    double waited = 0;               // seconds from the call until then
     std::uint64_t pictures = 0;      // in the file, or measured if there is none
     bool sound = false;              // the file has a sound track
     std::uint64_t not_shown = 0;     // drawn, but dropped by the system; not in the file

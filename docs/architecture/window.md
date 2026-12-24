@@ -30,13 +30,15 @@ and else from when they were begun; `window.status` says which.
 
 ## Commands
 
-- `window.status`: size, display, camera, rate and what holds it back, latency, whether it is idle.
+- `window.status`: size, display, camera, rate and what holds it back, latency, whether it is idle, how far a recording is.
 - `window.set`: size, full screen, display, camera, `max_fps`, `even_pace`.
 - `window.record`: the window's own pictures as an MP4 file (hardware encoder), in real time, with a JSON file beside it that has
   the measured rate, 1% low, percentiles, mode, sizes and settings. Each picture has the time at which the display showed it.
   Dropped pictures are left out and counted. The file has the engine's own sound of the ticks that ran meanwhile (audio.md);
   `"sound": false` leaves it out. `"video": false` only measures. It fails if the display asks for no picture for five
-  seconds.
+  seconds. The file is set up, written and finished on a thread of its own, and pictures go on meanwhile: the recording
+  begins when its encoder is ready, `window.status` says `starting` until its first picture was shown, and the answer has
+  `first_picture` with when that was. Only a recording with a camera of its own begins and ends with a cut.
 
 ## Pace
 
