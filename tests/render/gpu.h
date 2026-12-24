@@ -29,7 +29,8 @@ struct Stage {
     render::Extractor extractor;
     EntityId add(std::initializer_list<std::pair<std::string_view, std::string_view>> components, EntityId parent = {});
     void patch(EntityId id, std::string_view component, std::string_view json);
-    std::shared_ptr<const render::RenderScene> extract(std::uint64_t tick = 0);
+    std::shared_ptr<const render::RenderScene> extract(std::uint64_t tick = 0);  // the clock stands at 0
+    std::shared_ptr<const render::RenderScene> running(std::uint64_t tick);      // and here 60 ticks are a second
 };
 
 // Scenes used by several tests.
@@ -48,6 +49,8 @@ inline double relative(double found, double expected) { return std::fabs(found -
 Vec3 pixel(const render::Image& image, std::uint32_t x, std::uint32_t y);
 // Mean over a square of the given half size.
 Vec3 mean(const render::Image& image, std::uint32_t x, std::uint32_t y, std::uint32_t half);
+// Median time on the GPU of a picture at 1920 x 1080 as a window shows it, each alone, while the simulation runs from this tick on.
+double live_ms(Stage& s, const render::RenderCamera& camera, const render::Settings& settings, std::uint64_t tick, int pictures = 60);
 void save(const render::Image& image, std::string_view name, float ev100 = 12);
 
 // Any 8-bit RGB or RGBA PNG without interlacing, as RGBA. Independent of the encoder.

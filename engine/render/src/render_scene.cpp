@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <array>
+#include <format>
 #include <map>
 #include <numbers>
 #include <tuple>
@@ -118,7 +119,8 @@ std::shared_ptr<const RenderScene> between(const std::shared_ptr<const RenderSce
         return !(a == b) && dx * dx + dy * dy + dz * dz <= 100.0f;
     };
     const auto bent = [](const RenderFigure& f) { return f.joints != f.previous_joints; };
-    if (!scene || part >= 1 || (std::ranges::none_of(scene->instances, moved) && std::ranges::none_of(scene->cameras, moved) && std::ranges::none_of(scene->figures, bent))) return scene;
+    const bool flies = scene && !scene->specks.empty() && scene->seconds != scene->previous_seconds;
+    if (!scene || part >= 1 || (!flies && std::ranges::none_of(scene->instances, moved) && std::ranges::none_of(scene->cameras, moved) && std::ranges::none_of(scene->figures, bent))) return scene;
     auto out = std::make_shared<RenderScene>(*scene);
     part = std::max(part, 0.0f);
     for (RenderInstance& i : out->instances)
@@ -132,6 +134,9 @@ std::shared_ptr<const RenderScene> between(const std::shared_ptr<const RenderSce
     }
     for (RenderCamera& c : out->cameras)
         if (moved(c)) c.transform = part_way(c.previous_transform, c.transform, part);
+    out->seconds = scene->previous_seconds + (scene->seconds - scene->previous_seconds) * static_cast<double>(part);
+    for (RenderSpecks& s : out->specks)
+        if (moved(s)) s.transform = part_way(s.previous_transform, s.transform, part);
     return out;
 }
 
@@ -149,6 +154,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         for (const RenderInstance& i : last_->instances) before_.emplace(i.entity, i.transform);
         for (const RenderCamera& c : last_->cameras) before_.emplace(c.entity, c.transform);
     }
+    out.previous_seconds = earlier_ ? earlier_->seconds : seconds;
     const auto issue = [&](EntityId entity, std::string message) {
         ++out.issue_count;
         if (out.issues.size() < kMaxIssues) out.issues.push_back({entity, std::move(message)});
@@ -403,6 +409,10 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             if (out.fog) issue(id, "there is already a HeightFog; this one is ignored");
             else out.fog = RenderFog{.color = f->color, .extinction = 3912 / f->visual_range, .falloff = f->falloff / 1000, .base = transform_point(transform, {}).y / 1000, .start = f->start / 1000};
         }
+        if (const auto* p = world.get<scene::Particles>(id); p != nullptr && p->rate > 0) {
+            const Mat4 frame = rigid(transform);
+            out.specks.push_back({.entity = id, .transform = frame, .previous_transform = frame, .look = *p});
+        }
         if (const auto* s = world.get<scene::SkyLight>(id)) {
             if (sky) issue(id, "there is already a SkyLight; this one is ignored");
             else {
@@ -440,6 +450,20 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
     std::ranges::sort(out.instances, {}, [](const RenderInstance& i) { return std::tuple(i.mesh, i.part, i.entity); });
     for (auto& [handle, content] : texture_models) out.textures.push_back({handle, std::move(content)});
     std::ranges::sort(out.cameras, {}, &RenderCamera::entity);
+    std::ranges::sort(out.specks, {}, &RenderSpecks::entity);
+    float room = kMaxSpecks;
+    for (RenderSpecks& s : out.specks) {
+        const float wanted = s.look.rate * s.look.lifetime, given = std::min(wanted, room);
+        room -= given;
+        if (given < wanted) {
+            issue(s.entity, std::format("only {:.0f} of its {:.0f} Particles are shown, because a scene has at most {} at once", given, wanted, kMaxSpecks));
+            s.look.rate = given / s.look.lifetime;
+        }
+        if (!earlier_) continue;
+        const auto was = std::ranges::lower_bound(earlier_->specks, s.entity, {}, &RenderSpecks::entity);
+        if (was != earlier_->specks.end() && was->entity == s.entity) s.previous_transform = was->transform;
+    }
+    std::erase_if(out.specks, [](const RenderSpecks& s) { return s.look.rate <= 0; });
     std::ranges::sort(directional, {}, [](const RenderLight& l) { return std::pair(-l.intensity * luminance(l.color), l.entity); });
     std::ranges::sort(local, {}, &RenderLight::entity);
     out.lights = std::move(directional);

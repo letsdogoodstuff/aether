@@ -134,6 +134,23 @@ struct HeightFog {
     friend bool operator==(const HeightFog&, const HeightFog&) = default;
 };
 
+// Many small things that come out of the entity: embers over a torch, drops, dust, leaves. The entity's scale does not change them.
+// None is stored: where one is follows from its number, the entity's ID and the time of the simulation.
+struct Particles {
+    float rate = 20.0f;      // born per second
+    float lifetime = 1.5f;   // seconds; each has 0.7 to 1.3 times that
+    Vec3 area{0.1f, 0, 0.1f};  // of the box in which they start
+    Vec3 velocity{0, 1, 0};  // m/s, in the entity's space
+    float spread = 0.34906585f;  // rad, the most that one starts off that way
+    float gravity = 0.0f;    // of the scene's; below 0 they rise
+    float turbulence = 0.3f;  // m/s
+    float size = 0.01f;      // metres across at birth; it shrinks to 0
+    Vec3 color{1, 0.35f, 0.05f};
+    float emissive_nits = 2000.0f;  // 0: matt, and lit as everything is
+    float stretch = 0.02f;   // each is drawn as long as the way it goes in this many seconds
+    friend bool operator==(const Particles&, const Particles&) = default;
+};
+
 // Physics. An entity with a Collider is solid; without a RigidBody it never moves by itself. Lengths are before the
 // entity's scale, so the defaults fit the built-in meshes.
 enum class ColliderShape : std::uint8_t { box, sphere, capsule, mesh };
@@ -226,12 +243,12 @@ struct Script {
 };
 
 using ComponentValue = std::variant<Name, Transform, Camera, MeshRenderer, Material, DirectionalLight,
-                                    PointLight, SpotLight, RectLight, SkyLight, HeightFog,
+                                    PointLight, SpotLight, RectLight, SkyLight, HeightFog, Particles,
                                     Collider, RigidBody, CharacterController, Animator, Socket, AudioSource, AudioListener, Script>;
 
 enum class ComponentType : std::uint8_t {
     name, transform, camera, mesh_renderer, material, directional_light, point_light, spot_light,
-    rect_light, sky_light, height_fog, collider, rigid_body, character_controller, animator, socket,
+    rect_light, sky_light, height_fog, particles, collider, rigid_body, character_controller, animator, socket,
     audio_source, audio_listener, script,
 };
 

@@ -22,6 +22,8 @@ struct Params
     Texture2D<float4> other;    // made by another upscaler
     SamplerState clamped;
     WTexture2D<float4> target;
+    Texture2D<float> reactive;  // 1: earlier pictures do not count here
+    uint has_reactive;
 }
 ParameterBlock<Params> params;
 
@@ -107,6 +109,7 @@ float4 gathered(uint2 id)
     float longest = lerp(kLongest, kLongestMirror, mirror);
     float count = min(params.history.Load(int3(clamp(int2(from), 0, int2(params.shown) - 1), 0)).a, longest);
     if (outside > 1) count = min(count, max(longest / outside, 4));
+    if (params.has_reactive != 0) count *= 1 - params.reactive.Load(int3(pixel, 0));
     return float4(unpack(lerp(history, color, weight / (count + weight))), count + weight);
 }
 

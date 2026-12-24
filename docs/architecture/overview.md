@@ -290,6 +290,36 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   | grey card in the sun | 1 km | 1 too dark | 3 | 5 |
 
   The air is seen as from 100 m above the ground, as the sky is, wherever the camera is: from an aeroplane there is too much of it.
+- **Specks**: the component `Particles` lets embers, drops, dust or leaves come out of an entity. None is stored: where number n
+  is follows from n, the entity's ID and the time of the simulation (`RenderScene::seconds`), in `shaders/specks.slang`. So the same
+  tick gives the same picture bit for bit, whether the run reached it or a capture jumped to it. In the editor, where the time is 0,
+  they stand still as if they had always run. Each is a disk drawn out along the way of `stretch` seconds, over the finished light.
+  One that is thinner than 1.4 pixels is drawn that wide and as much fainter, so its light stays the same and does not flicker.
+  With `emissive_nits` above 0 they add light; with 0 they are matt balls, which the sun and the lamps light with a traced shadow
+  each, and in radiance mode the light around. Height fog and the air lie before them.
+
+  Their edges are smooth as they are drawn, so they need no filter over time, and one would smear them. How they stay out of it:
+
+  | Picture | Specks are drawn |
+  |---|---|
+  | live, full size, or scaled by our own upscaler | in the render pass that puts the frame together (`drawn` in `resolve.slang`), so that nothing is stored and loaded again. A second target of 8 bits says where only this picture counts: at a speck and three pixels around it |
+  | live, scaled by MetalFX | over what MetalFX makes, at the full size, before bloom, exposure and the tone curve |
+  | captures | onto the layer of glass, which is then laid over each frame |
+
+  Light that is left in moving pictures of 640 x 360, against a still one of the same moment, in linear light (`specks_test.cpp`):
+  0.99 at full size, 1.00 over MetalFX at the scales 0.67 and 0.5, 0.96 with our own upscaler. MetalFX itself left 0.46, also when
+  it was told where they are, which is why they are drawn after it. While the eye turns past a pillar the light stays within 2 %
+  from picture to picture, also of specks a fifth of a pixel wide, and an ember has the same colour at full size and scaled within 0.3 %.
+
+  Limits: glass and water in front of a speck do not dim it. They go rigidly with their entity, so a torch that is carried does not
+  leave its embers behind; another `rate` deals all of them anew. They light nothing, cast no shadow, fly through walls, and rays do
+  not know them, so mirrors do not show them. A scene has at most 16,384 at once, counted as `rate` times `lifetime`; what is over
+  is not drawn, and captures and videos say so. With `shadows=maps` lamps reach matt ones through walls, which a capture says too.
+  In radiance mode matt ones 40 m from the eye got nothing of the light that a white wall beside them sends: a new cell of the
+  grid for glass takes what it does not know yet for dark, and that far away the cells are 19 m deep.
+  2,000 embers add 0.07 to 0.10 ms to a live picture in both modes, at 1920 x 1080 drawn in full or at 0.67 (M4, each picture alone:
+  `measure: 2000 embers`), and 2,000 matt ones 0.09 to 0.13 ms in fast and 0.24 to 0.28 ms in radiance mode, because that also gathers the light
+  in the air. Without specks there is no pass, and in fast mode the picture is the same byte for byte.
 
 ## Live reload
 

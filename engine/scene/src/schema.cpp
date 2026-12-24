@@ -323,6 +323,20 @@ std::vector<ComponentSchema> build_schemas() {
          field<&HeightFog::falloff>("falloff", number, "m", {1.0f, 1e6f}, "Height above the entity over which the density falls to 37 %"),
          field<&HeightFog::start>("start", number, "m", {0.0f, 1e6f}, "What is nearer to the camera stays clear, so that rooms do; 0 for thick fog")});
 
+    add(ComponentType::particles, "Particles", "Many small things that come out of the entity while the simulation runs: embers over a torch, drops, dust, leaves. They go with the entity, "
+        "its scale does not change them, and without a simulation they stand still as if they had always run. They light nothing, cast no shadow, and mirrors do not show them. "
+        "A scene has at most 16384 at once, counted as rate times lifetime",
+        {field<&Particles::rate>("rate", number, "1/s", {0.0f, 20000.0f}, "How many are born per second. Another rate deals all of them anew"),
+         field<&Particles::lifetime>("lifetime", number, "s", {0.01f, 600.0f}, "Each lives 0.7 to 1.3 times this"),
+         field<&Particles::area>("area", vec3, "m", {0.0f, 1e4f}, "Size of the box around the entity in which they start"),
+         field<&Particles::velocity>("velocity", vec3, "m/s", {-1000.0f, 1000.0f}, "With which they start, in the entity's space"),
+         field<&Particles::spread>("spread", number, "rad", {0.0f, kPi}, "The most that one starts off that way: {\"deg\":20}; {\"deg\":180} is all around"),
+         field<&Particles::gravity>("gravity", number, "", {-10.0f, 10.0f}, "1 falls as everything does, below 0 rises"),
+         field<&Particles::turbulence>("turbulence", number, "m/s", {0.0f, 100.0f}, "How fast they flutter to and fro"),
+         field<&Particles::size>("size", number, "m", {0.0001f, 100.0f}, "Across, at birth. Each shrinks to 0 over its life"),
+         field<&Particles::color>("color", color, "", {0.0f, 1.0f}, "Linear RGB of its light, or of its surface with emissive_nits 0"),
+         field<&Particles::emissive_nits>("emissive_nits", number, "cd/m2", {0.0f, 1e9f}, "How bright they glow. 0: they are matt, and lamps, sun and the light around them light them"),
+         field<&Particles::stretch>("stretch", number, "s", {0.0f, 1.0f}, "Each is drawn as long as the way it goes in this time, and as much fainter, as on a photograph exposed that long")});
 
     add(ComponentType::collider, "Collider", "Makes the entity solid, or with sensor a region that reports what is in it. Sizes are multiplied by the entity's scale, so the defaults fit the built-in meshes",
         {collider_shape_field(),

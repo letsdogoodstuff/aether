@@ -181,6 +181,31 @@ interface Components {
     /** What is nearer to the camera stays clear, so that rooms do; 0 for thick fog (m) [0 to 1e+06] */
     start: number;
   };
+  /** Many small things that come out of the entity while the simulation runs: embers over a torch, drops, dust, leaves. They go with the entity, its scale does not change them, and without a simulation they stand still as if they had always run. They light nothing, cast no shadow, and mirrors do not show them. A scene has at most 16384 at once, counted as rate times lifetime */
+  Particles: {
+    /** How many are born per second. Another rate deals all of them anew (1/s) [0 to 20000] */
+    rate: number;
+    /** Each lives 0.7 to 1.3 times this (s) [0.01 to 600] */
+    lifetime: number;
+    /** Size of the box around the entity in which they start (m) [0 to 10000] */
+    area: Vec3;
+    /** With which they start, in the entity's space (m/s) [-1000 to 1000] */
+    velocity: Vec3;
+    /** The most that one starts off that way: {"deg":20}; {"deg":180} is all around (rad) [0 to 3.1415927] */
+    spread: number;
+    /** 1 falls as everything does, below 0 rises [-10 to 10] */
+    gravity: number;
+    /** How fast they flutter to and fro (m/s) [0 to 100] */
+    turbulence: number;
+    /** Across, at birth. Each shrinks to 0 over its life (m) [1e-04 to 100] */
+    size: number;
+    /** Linear RGB of its light, or of its surface with emissive_nits 0 [0 to 1] */
+    color: Vec3;
+    /** How bright they glow. 0: they are matt, and lamps, sun and the light around them light them (cd/m2) [0 to 1e+09] */
+    emissive_nits: number;
+    /** Each is drawn as long as the way it goes in this time, and as much fainter, as on a photograph exposed that long (s) [0 to 1] */
+    stretch: number;
+  };
   /** Makes the entity solid, or with sensor a region that reports what is in it. Sizes are multiplied by the entity's scale, so the defaults fit the built-in meshes */
   Collider: {
     /** mesh: the triangles of an asset; a dynamic body takes their convex hull */
@@ -464,6 +489,31 @@ interface ComponentsInput {
     falloff?: number;
     /** What is nearer to the camera stays clear, so that rooms do; 0 for thick fog (m) [0 to 1e+06] */
     start?: number;
+  };
+  /** Many small things that come out of the entity while the simulation runs: embers over a torch, drops, dust, leaves. They go with the entity, its scale does not change them, and without a simulation they stand still as if they had always run. They light nothing, cast no shadow, and mirrors do not show them. A scene has at most 16384 at once, counted as rate times lifetime */
+  Particles?: {
+    /** How many are born per second. Another rate deals all of them anew (1/s) [0 to 20000] */
+    rate?: number;
+    /** Each lives 0.7 to 1.3 times this (s) [0.01 to 600] */
+    lifetime?: number;
+    /** Size of the box around the entity in which they start (m) [0 to 10000] */
+    area?: Vec3;
+    /** With which they start, in the entity's space (m/s) [-1000 to 1000] */
+    velocity?: Vec3;
+    /** The most that one starts off that way: {"deg":20}; {"deg":180} is all around (rad) [0 to 3.1415927] */
+    spread?: Angle;
+    /** 1 falls as everything does, below 0 rises [-10 to 10] */
+    gravity?: number;
+    /** How fast they flutter to and fro (m/s) [0 to 100] */
+    turbulence?: number;
+    /** Across, at birth. Each shrinks to 0 over its life (m) [1e-04 to 100] */
+    size?: number;
+    /** Linear RGB of its light, or of its surface with emissive_nits 0 [0 to 1] */
+    color?: Color;
+    /** How bright they glow. 0: they are matt, and lamps, sun and the light around them light them (cd/m2) [0 to 1e+09] */
+    emissive_nits?: number;
+    /** Each is drawn as long as the way it goes in this time, and as much fainter, as on a photograph exposed that long (s) [0 to 1] */
+    stretch?: number;
   };
   /** Makes the entity solid, or with sensor a region that reports what is in it. Sizes are multiplied by the entity's scale, so the defaults fit the built-in meshes */
   Collider?: {

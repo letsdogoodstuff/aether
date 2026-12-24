@@ -105,6 +105,14 @@ struct RenderFog {  // lengths in kilometres
     friend bool operator==(const RenderFog&, const RenderFog&) = default;
 };
 
+// An entity with Particles.
+struct RenderSpecks {
+    EntityId entity{};
+    Mat4 transform{}, previous_transform{};  // as of RenderInstance, but rigid
+    scene::Particles look;  // as authored, except that `rate` is less where a scene would have more than kMaxSpecks
+};
+inline constexpr std::uint32_t kMaxSpecks = 16384;  // that live at once, on average
+
 // For caches of lighting: where something changed since the previous extraction.
 struct ChangedRegion {
     enum class Kind : std::uint8_t { added, removed, moved, surface, light };
@@ -123,7 +131,8 @@ struct RenderScene {
     std::uint64_t world = 0;     // another number: another world, which has nothing to do with this one, not even its light
     std::uint64_t revision = 0;  // of the world, as the caller counts it
     std::uint64_t tick = 0;
-    double seconds = 0;          // of the simulation: clouds drift with it
+    double seconds = 0;           // of the simulation: clouds and specks move with it
+    double previous_seconds = 0;  // at the previous tick that was extracted
     std::vector<std::shared_ptr<const Mesh>> meshes;
     std::vector<SurfaceMaterial> materials;
     std::vector<RenderInstance> instances;  // ascending by mesh, part, entity
@@ -131,6 +140,7 @@ struct RenderScene {
     std::vector<TextureModel> textures;     // ascending by handle
     std::vector<RenderLight> lights;        // directional ones first, the brightest leading
     std::vector<RenderCamera> cameras;      // ascending by entity
+    std::vector<RenderSpecks> specks;       // ascending by entity. Rays do not know them
     RenderSky sky;
     std::optional<RenderFog> fog;  // rays do not know it: neither reflections nor bounced light have it
 
@@ -157,7 +167,7 @@ struct RenderScene {
 std::uint64_t new_world();
 
 // The scene with what moved since the previous extraction only `part` of the way there (0 the old places, 1 the scene
-// itself), for pictures drawn more often than the simulation ticks. The same object if nothing moved or part is 1.
+// itself), for pictures drawn more often than the simulation ticks. `seconds` goes along. The same object if nothing moved or part is 1.
 // Vertices of figures go straight from one place to the other.
 std::shared_ptr<const RenderScene> between(const std::shared_ptr<const RenderScene>& scene, float part);
 

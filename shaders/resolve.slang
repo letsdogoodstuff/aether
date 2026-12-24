@@ -22,15 +22,14 @@ struct Combine
     Texture2D<float4> clouds;  // at half the size: their light with the air before them, times exposure; w: what passes. Only if sky.cover > 0
     uint average;             // else only this frame
     uint half_floats;         // are in sum, which holds one frame then. 2: rounded up or down by chance
-    Texture2D<float4> layer;    // only for combine_with_glass, see glass_pass.slang
+    Texture2D<float4> layer;    // not for `combine`, see glass_pass.slang and specks_draw.slang
     Texture2D<uint4> nearest;
 }
 ParameterBlock<Combine> combine_params;
 
-void put_together(uint2 pixel, constexpr bool glass)
+float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered)
 {
     Frame frame = combine_params.frame;
-    if (any(pixel >= frame.size)) return;
     int3 at = int3(pixel, 0);
     float3 color;
     float depth = combine_params.depth.Load(at);
@@ -61,12 +60,13 @@ void put_together(uint2 pixel, constexpr bool glass)
         float4 now = mul(float4(d, 0), frame.clip_from_world_still), before = mul(float4(d, 0), frame.previous_clip_from_world);
         combine_params.motion[pixel] = before.w > 1e-6 && now.w > 1e-6 ? (before.xy / before.w - now.xy / now.w) * float2(0.5, -0.5) * float2(frame.size) : float2(0);
     }
-    if (glass)
+    if (layered)
     {
         float4 layer = combine_params.layer.Load(at);
-        color = max(color * (1 - layer.a) + layer.rgb, 0);  // water takes some colors more than others
+        // Water takes some colors more than others, and many bright specks may add up to more than the layer holds.
+        color = max(color * (1 - layer.a) + min(layer.rgb, 65000), 0);
         // The image moves with what one sees more of.
-        if (layer.a > 0.5)
+        if (glass && layer.a > 0.5)
         {
             uint motion = combine_params.nearest.Load(at).w;
             combine_params.motion[pixel] = float2(f16tof32(motion & 0xFFFF), f16tof32(motion >> 16));
@@ -79,12 +79,37 @@ void put_together(uint2 pixel, constexpr bool glass)
         float3 step = asfloat(max(asuint(color) & 0x7F800000, 0x38800000)) / 1024;  // between neighbouring half floats
         color = floor(color / step + sample_2d(pixel, 61, frame.index).x) * step;
     }
+    return color;
+}
+
+void store(uint2 pixel, constexpr bool glass, constexpr bool layered)
+{
+    Frame frame = combine_params.frame;
+    if (any(pixel >= frame.size)) return;
+    float3 color = put_together(pixel, glass, layered);
     if (combine_params.average != 0 && frame.index > 0) color = lerp(combine_params.sum[pixel].rgb, color, 1.0 / (frame.index + 1));
     combine_params.sum[pixel] = float4(color, 1);
 }
 
 [shader("compute")][numthreads(8, 8, 1)]
-void combine(uint3 id : SV_DispatchThreadID) { put_together(id.xy, false); }
+void combine(uint3 id : SV_DispatchThreadID) { store(id.xy, false, false); }
 // Where surfaces that let light through are in view.
 [shader("compute")][numthreads(8, 8, 1)]
-void combine_with_glass(uint3 id : SV_DispatchThreadID) { put_together(id.xy, true); }
+void combine_with_glass(uint3 id : SV_DispatchThreadID) { store(id.xy, true, true); }
+// Where only specks are.
+[shader("compute")][numthreads(8, 8, 1)]
+void combine_with_specks(uint3 id : SV_DispatchThreadID) { store(id.xy, false, true); }
+
+// The same for a single frame, but drawn, so that the specks of specks_draw.slang can follow in the same pass and nothing is stored and
+// loaded in between. The second target says where earlier pictures do not count: nowhere yet.
+struct Drawn
+{
+    float4 color : SV_Target0;
+    float4 reactive : SV_Target1;
+}
+[shader("vertex")]
+float4 cover(uint number : SV_VertexID) : SV_Position { return float4(number == 1 ? 3 : -1, number == 2 ? 3 : -1, 0, 1); }
+[shader("fragment")]
+Drawn drawn(float4 position : SV_Position) { return { float4(put_together(uint2(position.xy), false, false), 1), 0 }; }
+[shader("fragment")]
+Drawn drawn_with_glass(float4 position : SV_Position) { return { float4(put_together(uint2(position.xy), true, true), 1), 0 }; }

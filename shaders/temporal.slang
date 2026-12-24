@@ -16,6 +16,8 @@ struct Params
     Texture2D<float4> history;
     SamplerState clamped;
     WTexture2D<float4> target;
+    Texture2D<float> reactive;  // 1: earlier frames do not count here, see specks_draw.slang
+    uint has_reactive;
 }
 ParameterBlock<Params> params;
 
@@ -98,5 +100,6 @@ void temporal(uint3 id : SV_DispatchThreadID)
     float longest = lerp(kLongest, kLongestMirror, mirror);
     float count = min(params.history.Load(int3(clamp(int2(from), 0, last), 0)).a, longest - 1);
     if (outside > 1) count = min(count, max(longest / outside, 4));  // it shows something else now
+    if (params.has_reactive != 0) count *= 1 - params.reactive.Load(int3(pixel, 0));
     params.target.Store(pixel, float4(unpack(lerp(history, pack(color), 1 / (count + 1))), count + 1));
 }

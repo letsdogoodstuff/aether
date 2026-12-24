@@ -22,6 +22,7 @@
 #include "ray_scene.h"
 #include "reflected.h"
 #include "shadow_views.h"
+#include "specks.h"
 #include "vec.h"
 #include "view.h"
 
@@ -151,7 +152,9 @@ struct Renderer::Impl {
     std::vector<std::uint32_t> panes;  // which of the scene's instances they are
     std::array<Pipeline, 4> glass_rays, glass_maps;  // back faces, front faces, and those of mirrored meshes
     std::optional<ShaderProgram> glass_program;      // glass_gather
-    Pipeline gather_light, gather_openness, light_nearest, mirror, combine_with_glass;
+    Pipeline gather_light, gather_openness, light_nearest, mirror, combine_with_glass, combine_with_specks, combine_onto, combine_onto_with_glass;
+    bool reacts = false;  // targets.reactive is of this picture
+    gpu::Air air_in_view;  // of the latest frame recorded, for what is drawn after it
     std::array<Target, 2> glass_grid;  // of the latest frame and the one before
     std::size_t glass_latest = 0;
     std::uint32_t glass_turn = 0;
@@ -192,6 +195,7 @@ struct Renderer::Impl {
     Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, pick, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
     std::optional<Lens> lens;
     std::optional<Clouds> clouds;  // made with the first sky that has some
+    std::optional<Specks> specks;
     Owned<SamplerHandle> clamped, compare;
     Descriptor clamped_descriptor{}, compare_descriptor{};
 
@@ -258,6 +262,7 @@ struct Renderer::Impl {
         bool gathers = false;                 // sum holds the average of many frames in 32 bits, else one frame in 16
         Target depth, normal, albedo, surface, emissive, motion, direct, indirect, openness, sum, display, grid;
         Target layer, nearest, matt;         // of what lets light through, if any was in view
+        Target reactive;                     // 1 where earlier pictures do not count
         Target distances, raw_found, found;  // for occlusion, one texel for a block of pixels
         std::array<Target, 2> occlusion;    // of the latest frame and the one before
         std::map<Buffer, Target> inspected;
@@ -394,6 +399,11 @@ struct Renderer::Impl {
         AETHER_CHECK(blocks::check<blocks::Combine>(resolve, "combine_params"));
         AETHER_CHECK(compute_pipeline(combine, resolve, "combine"));
         AETHER_CHECK(compute_pipeline(combine_with_glass, resolve, "combine_with_glass"));
+        AETHER_CHECK(compute_pipeline(combine_with_specks, resolve, "combine_with_specks"));
+        for (const auto& [pipeline, fragment] : {std::pair{&combine_onto, "drawn"}, std::pair{&combine_onto_with_glass, "drawn_with_glass"}}) {
+            AETHER_TRY(made, device.create_graphics_pipeline(resolve, {.vertex = "cover", .fragment = fragment, .colors = {{Format::rgba16_float}, {Format::r8_unorm}}, .cull = CullMode::none, .label = "combine"}));
+            *pipeline = std::move(made);
+        }
 
         AETHER_TRY(display, load("display"));
         AETHER_CHECK(blocks::check<blocks::Display>(display));
@@ -402,6 +412,7 @@ struct Renderer::Impl {
 
         AETHER_TRY(optics, Lens::create(device, shaders));
         lens.emplace(std::move(optics));
+        specks.emplace(device, shaders);
 
         AETHER_TRY(inspector, load("inspect"));
         AETHER_CHECK(blocks::check<blocks::Inspect>(inspector));
@@ -886,6 +897,7 @@ struct Renderer::Impl {
         bool exact_occlusion = false;
         bool live = false;
         bool still = true;  // every pixel shows what it showed in the frame before
+        bool specks_later = false;  // they are drawn over what the upscaler makes
         gpu::Sky sky;
         gpu::Air air;  // without the height of the eye
         Clouds::Place place{};  // of the eye among the clouds
@@ -948,6 +960,10 @@ struct Renderer::Impl {
                 draws[i] = std::move(pipeline);
             }
         }
+        return need_around(way);
+    }
+    // What gathers the light in the air in view, see glass_light.slang.
+    Result<void> need_around(const Way& way) {
         if (!way.radiant && !way.sees_sky) return {};
         if (!glass_program) {
             AETHER_TRY(program, load("glass_gather"));
@@ -1117,7 +1133,7 @@ struct Renderer::Impl {
         };
         // 16 bits are enough for one frame, and MetalFX takes no more; what a frame adds to a long average is less than their
         // rounding error.
-        AETHER_CHECK(make(targets.sum, gathers ? "frame average" : "frame", gathers ? Format::rgba32_float : Format::rgba16_float, computed));
+        AETHER_CHECK(make(targets.sum, gathers ? "frame average" : "frame", gathers ? Format::rgba32_float : Format::rgba16_float, gathers ? computed : computed | TextureUsage::attachment));
         targets.gathers = gathers;
         if (kept) return {};
         AETHER_CHECK(make(targets.depth, "depth", Format::d32_float, drawn));
@@ -1233,6 +1249,7 @@ struct Renderer::Impl {
             out.triangles += std::uint64_t{p.index_count / 3} * times;
             if (kinds[seen[at]] == kSolidKinds) ++out.instances;  // else it was counted
         }
+        AETHER_CHECK(specks->prepare(*scene, frustum, eye));
         AETHER_TRY(buffer, make_buffer("visible instances", bytes_of(numbers)));
         out.numbers = std::move(buffer);
         return out;
@@ -1350,39 +1367,134 @@ struct Renderer::Impl {
             AETHER_CHECK(clouds->record(list, {.sky = sky, .state = state, .panorama = panorama_target.read, .transmittance = transmittance_target.read}, way.place, frame, t.depth.read,
                                         way.cut ? Clouds::After::nothing : way.still ? Clouds::After::same : Clouds::After::moved));
         }
-        const bool glass = !visible.panes.empty();
-        glass_known = glass_known && glass;
-        if (glass) AETHER_CHECK(record_glass(list, way, frame, visible, air, average));
+        const bool glass = !visible.panes.empty(), flying = specks->any(), lights_air = glass || specks->any_matt();
+        glass_known = glass_known && lights_air;
+        if (lights_air) AETHER_CHECK(record_around(list, way, frame, air, average));
+        if (glass) AETHER_CHECK(record_glass(list, way, frame, visible, air));
+        // Specks go onto the picture itself, or if that gathers many frames, which cannot be blended into, onto a layer before it.
+        const bool onto = flying && !t.gathers && !way.specks_later, layered = flying && t.gathers;
+        if (flying) AETHER_CHECK(light_specks(list, way, frame));
+        if (layered) AETHER_CHECK(record_specks(list, frame, air, glass));
+        air_in_view = air;
+        reacts = false;
         {
             const auto pass = list.pass("combine");
-            t.motion.to(list, Use::compute_write);
-            t.sum.to(list, Use::compute_write);
-            dispatch(list, glass ? combine_with_glass : combine, blocks::Combine{.frame = frame, .sky = sky, .air = air, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor,
+            blocks::Combine block{.frame = frame, .sky = sky, .air = air, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor,
                                                     .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read,
                                                     .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read,
                                                     .clouds = sky.cover > 0 ? clouds->picture() : panorama_target.read, .average = average ? 1u : 0u, .half_floats = targets.gathers ? 0u : scaled() ? 1u : 2u,
-                                                    .layer = glass ? t.layer.read : t.emissive.read, .nearest = glass ? t.nearest.read : t.normal.read}, gx, gy);
+                                                    .layer = glass || layered ? t.layer.read : t.emissive.read, .nearest = glass ? t.nearest.read : t.normal.read};
+            if (onto) {
+                AETHER_CHECK(combine_under_specks(list, block, glass));
+            } else {
+                t.motion.to(list, Use::compute_write);
+                t.sum.to(list, Use::compute_write);
+                dispatch(list, glass ? combine_with_glass : layered ? combine_with_specks : combine, block, gx, gy);
+            }
             t.motion.to(list, Use::compute_read);
         }
         return {};
     }
 
-    // Surfaces that let light through, over each other into targets.layer. Needs the frame's depth, and the light of the air.
-    Result<void> record_glass(CommandList& list, const Way& way, const gpu::Frame& frame, const Visible& visible, const gpu::Air& air, bool average) {
+    static gpu::Frame still_frame(gpu::Frame frame) {  // without its jitter
+        frame.clip_from_world = frame.clip_from_world_still;
+        frame.jitter = {};
+        return frame;
+    }
+    // Draws the picture and the specks over it in one pass, so that none of it is stored and loaded again.
+    Result<void> combine_under_specks(CommandList& list, const blocks::Combine& block, bool glass) {
         Targets& t = targets;
-        if (!t.layer.texture) {
-            constexpr TextureUsage usage = TextureUsage::sampled | TextureUsage::attachment;
-            AETHER_TRY(layer, make_target("glass", Format::rgba16_float, t.width, t.height, usage | TextureUsage::storage));
-            AETHER_TRY(nearest, make_target("nearest glass", Format::rgba32_uint, t.width, t.height, usage));
-            AETHER_TRY(matt, make_target("light share of glass", Format::rg32_uint, t.width, t.height, usage));
-            t.layer = std::move(layer);
-            t.nearest = std::move(nearest);
-            t.matt = std::move(matt);
+        if (!t.reactive.texture) {
+            AETHER_TRY(made, make_target("where only this picture counts", Format::r8_unorm, t.width, t.height, TextureUsage::sampled | TextureUsage::attachment));
+            t.reactive = std::move(made);
         }
+        std::vector<Target*> read{&t.depth, &t.direct, &t.indirect, &t.emissive, &panorama_target};
+        if (glass) read.insert(read.end(), {&t.layer, &t.nearest});
+        for (Target* r : read) r->to(list, Use::fragment_read);
+        air_target.to(list, Use::fragment_read | Use::vertex_read);
+        list.barrier(Use::compute_write, Use::fragment_read);  // the sky's state and the clouds
+        t.motion.to(list, Use::fragment_write);
+        t.sum.to(list, Use::color_target);
+        t.reactive.to(list, Use::color_target);
+        list.begin_rendering({.colors = {{.texture = t.sum.texture, .load = LoadOp::discard}, {.texture = t.reactive.texture, .load = LoadOp::discard}}});
+        list.bind_pipeline(glass ? combine_onto_with_glass : combine_onto);
+        list.bind_block(0, block);
+        list.draw({.vertex_count = 3});
+        // At full size their own picture is all that is seen of them, so they do not take part in its jitter.
+        const gpu::Frame flies = scaled() ? block.frame : still_frame(block.frame);
+        AETHER_CHECK(specks->fly_live(list, flies, {.air = block.air, .depth = t.depth.read, .air_light = air_target.read, .clamped = clamped_descriptor,
+                                                    .depth_shift = {flies.jitter[0] - block.frame.jitter[0], flies.jitter[1] - block.frame.jitter[1]}}));
+        list.end_rendering();
+        for (Target* r : read) r->to(list, Use::compute_read);
+        for (Target* r : {&air_target, &t.sum, &t.reactive}) r->to(list, Use::compute_read);
+        reacts = true;
+        return {};
+    }
+    Result<void> need_layer(bool glass) {
+        constexpr TextureUsage usage = TextureUsage::sampled | TextureUsage::attachment;
+        if (!targets.layer.texture) {
+            AETHER_TRY(layer, make_target("glass and specks", Format::rgba16_float, targets.width, targets.height, usage | TextureUsage::storage));
+            targets.layer = std::move(layer);
+        }
+        if (glass && !targets.nearest.texture) {
+            AETHER_TRY(nearest, make_target("nearest glass", Format::rgba32_uint, targets.width, targets.height, usage));
+            targets.nearest = std::move(nearest);
+            AETHER_TRY(matt, make_target("light share of glass", Format::rg32_uint, targets.width, targets.height, usage));
+            targets.matt = std::move(matt);
+        }
+        return {};
+    }
+    // What glass_grid holds, or something to bind in its place.
+    Target& around_of(const Way& way) { return way.radiant || way.sees_sky ? glass_grid[glass_latest] : air_target; }
+
+    Result<void> light_specks(CommandList& list, const Way& way, const gpu::Frame& frame) {
+        if (!specks->any_matt()) return {};
+        AETHER_TRY(state, describe(sky_state));
+        AETHER_TRY(lights, describe(light_buffer));
+        const bool traced = way.shadows == Shadows::rays;
+        AETHER_CHECK(specks->light(list, frame, {.sky = way.sky, .lights = lights, .state = state, .around = around_of(way).read, .clamped = clamped_descriptor,
+                                                 .flags = (way.radiant ? 1u : way.sees_sky ? 2u : 0u) | (traced ? 4u : 0u), .rays = traced ? &rays->rt() : nullptr}));
+        return {};
+    }
+
+    // Specks, over the glass in targets.layer if there is any.
+    Result<void> record_specks(CommandList& list, const gpu::Frame& frame, const gpu::Air& air, bool glass) {
+        Targets& t = targets;
+        AETHER_CHECK(need_layer(false));
+        const auto pass = list.pass("specks");
+        t.depth.to(list, Use::fragment_read);
+        air_target.to(list, Use::vertex_read);
+        t.layer.to(list, Use::color_target);
+        list.begin_rendering({.colors = {{.texture = t.layer.texture, .load = glass ? LoadOp::load : LoadOp::clear}}});
+        AETHER_CHECK(specks->fly(list, frame, {.air = air, .depth = t.depth.read, .air_light = air_target.read, .clamped = clamped_descriptor}));
+        list.end_rendering();
+        for (Target* r : {&t.depth, &air_target, &t.layer}) r->to(list, Use::compute_read);
+        return {};
+    }
+
+    // Specks over a picture that MetalFX has made from the frame drawn last, at its full size. They need nothing of it, since their edges are
+    // smooth, and it would take away half the light of what is so small and bright.
+    Result<void> record_specks_over(CommandList& list, const gpu::Frame& drawn, Target& picture, Extent size) {
+        const auto pass = list.pass("specks");
+        gpu::Frame frame = still_frame(drawn);
+        frame.size = {size.width, size.height};
+        const std::array<float, 2> ratio{static_cast<float>(targets.width) / static_cast<float>(size.width), static_cast<float>(targets.height) / static_cast<float>(size.height)};
+        targets.depth.to(list, Use::fragment_read);
+        air_target.to(list, Use::vertex_read);
+        picture.to(list, Use::color_target);
+        list.begin_rendering({.colors = {{.texture = picture.texture, .load = LoadOp::load}}});
+        AETHER_CHECK(specks->fly(list, frame, {.air = air_in_view, .depth = targets.depth.read, .air_light = air_target.read, .clamped = clamped_descriptor, .depth_scale = ratio, .depth_shift = {-drawn.jitter[0], -drawn.jitter[1]}}));
+        list.end_rendering();
+        for (Target* r : {&targets.depth, &air_target, &picture}) r->to(list, Use::compute_read);
+        return {};
+    }
+
+    // The light in the air in view, for what has no surface that keeps it: into glass_grid. Needs the frame's depth.
+    Result<void> record_around(CommandList& list, const Way& way, const gpu::Frame& frame, const gpu::Air& air, bool average) {
+        Targets& t = targets;
         const bool open = !way.radiant && way.sees_sky;
-        blocks::GlassGather b{.frame = frame, .air = air, .depth = t.depth.read, .clamped = clamped_descriptor, .air_light = air_target.read, .nearest = t.nearest.read, .matt = t.matt.read, .layer = t.layer.write};
+        blocks::GlassGather b{.frame = frame, .air = air, .depth = t.depth.read, .clamped = clamped_descriptor, .air_light = air_target.read, .nearest = t.normal.read, .matt = t.normal.read, .layer = t.direct.write};
         if (way.radiant) b.gi = gi->lookup();
-        const auto shared = [&] { list.barrier(Use::compute_write, Use::compute_read | Use::compute_write | Use::indirect_args); };  // the GI's cells
         if (way.radiant || open) {
             const auto pass = list.pass("light for glass");
             glass_known = glass_known && !way.cut && !way.forget && glass_of_live == way.live && glass_lit == way.radiant;
@@ -1404,14 +1516,23 @@ struct Renderer::Impl {
                 b.known = !glass_known ? 0 : same_view || i > 0 ? 3 : 1;
                 dispatch(list, pipeline, b, kGlassAcross / 4, (kGlassDown + 3) / 4, kGlassSlices / 4);
                 next.to(list, Use::compute_read);
-                if (way.radiant) shared();
+                if (way.radiant) share_cells(list);
                 glass_latest = 1 - glass_latest;
                 glass_known = true;
             }
             glass_of_live = way.live;
             glass_lit = way.radiant;
         }
-        Target& around = way.radiant || open ? glass_grid[glass_latest] : air_target;
+        return {};
+    }
+    static void share_cells(CommandList& list) { list.barrier(Use::compute_write, Use::compute_read | Use::compute_write | Use::indirect_args); }  // of the GI
+
+    // Surfaces that let light through, over each other into targets.layer. Needs the frame's depth, and the light in the air.
+    Result<void> record_glass(CommandList& list, const Way& way, const gpu::Frame& frame, const Visible& visible, const gpu::Air& air) {
+        Targets& t = targets;
+        AETHER_CHECK(need_layer(true));
+        const bool open = !way.radiant && way.sees_sky;
+        Target& around = around_of(way);
         AETHER_TRY(state, describe(sky_state));
         AETHER_TRY(lights, describe(light_buffer));
         AETHER_TRY(geometry_block, geometry_inputs(way, frame, visible));
@@ -1464,24 +1585,23 @@ struct Renderer::Impl {
             t.nearest.to(list, Use::compute_read);
             t.matt.to(list, Use::compute_read);
         }
-        if (way.radiant) {
-            const auto pass = list.pass("light on glass");
-            t.layer.to(list, Use::compute_write);
-            AETHER_TRY(scene_view, rays->rt().view(light_nearest));
-            b.scene = scene_view;
-            b.around = around.read;
-            dispatch(list, light_nearest, b, (t.width + 7) / 8, (t.height + 7) / 8);
-            shared();
+        if (!way.radiant) {
+            t.layer.to(list, Use::compute_read);
+            return {};
         }
-        if (way.radiant && reflected.on()) {
-            const auto pass = list.pass("glass reflections");
+        blocks::GlassGather b{.gi = gi->lookup(), .frame = frame, .air = air, .depth = t.depth.read, .clamped = clamped_descriptor, .before = around.read, .around = around.read,
+                              .air_light = air_target.read, .nearest = t.nearest.read, .matt = t.matt.read, .layer = t.layer.write};
+        const auto add = [&](std::string_view name, const Pipeline& pipeline) -> Result<void> {
+            const auto pass = list.pass(name);
             t.layer.to(list, Use::compute_write);
-            AETHER_TRY(scene_view, rays->rt().view(mirror));
+            AETHER_TRY(scene_view, rays->rt().view(pipeline));
             b.scene = scene_view;
-            b.around = around.read;
-            dispatch(list, mirror, b, (t.width + 7) / 8, (t.height + 7) / 8);
-            shared();
-        }
+            dispatch(list, pipeline, b, (t.width + 7) / 8, (t.height + 7) / 8);
+            share_cells(list);
+            return {};
+        };
+        AETHER_CHECK(add("light on glass", light_nearest));
+        if (reflected.on()) AETHER_CHECK(add("glass reflections", mirror));
         t.layer.to(list, Use::compute_read);
         return {};
     }
@@ -1586,7 +1706,8 @@ struct Renderer::Impl {
         next.to(list, Use::compute_write);
         dispatch(list, upscale, blocks::Upscale{.drawn = {targets.width, targets.height}, .shown = {s.width, s.height}, .jitter = frame.jitter, .has_history = has_history ? 1u : 0u, .still = still ? 1u : 0u,
                                                 .rescale = rescale, .least = least, .counts = counts, .toward = other != nullptr ? toward : 0, .current = targets.sum.read, .depth = targets.depth.read, .motion = targets.motion.read, .surface = targets.surface.read,
-                                                .history = history.read, .other = other != nullptr ? other->read : history.read, .clamped = clamped_descriptor, .target = next.write}, (s.width + 7) / 8, (s.height + 7) / 8);
+                                                .history = history.read, .other = other != nullptr ? other->read : history.read, .clamped = clamped_descriptor, .target = next.write,
+                                                .reactive = reacts ? targets.reactive.read : targets.surface.read, .has_reactive = reacts ? 1u : 0u}, (s.width + 7) / 8, (s.height + 7) / 8);
         next.to(list, Use::compute_read);
     }
 
@@ -1710,6 +1831,7 @@ struct Renderer::Impl {
             AETHER_CHECK(prepare_scene(list, next, is_live));
             AETHER_CHECK(prepare_materials());
             if (!panes.empty()) AETHER_CHECK(need_glass(way));
+            if (Specks::any_matt(*next)) AETHER_CHECK(need_around(way));
             if (how != Shadows::rays) AETHER_CHECK(prepare_shadows(list, how == Shadows::maps, camera, static_cast<float>(width) / static_cast<float>(height)));
             // In radiance mode every frame updates the rays' scene, see record_frame. A capture still needs all of it at once.
             if (traces && !(radiant && is_live) && !rays->holds(next)) {
@@ -1929,6 +2051,9 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         back = *request.target;
     }
     AETHER_TRY(list, device.begin_commands(QueueType::graphics, "live"));
+    // Else ours is shown: at rest, and while the two change places.
+    const bool alone = live.scaler && live.warms == 0 && !(still && live.still + 1 >= kRestsAfter) && live.fades <= 1;
+    way.specks_later = alone;
     AETHER_CHECK(record_frame(list, way, frame, visible, false));
     const std::uint32_t gx = (request.width + 7) / 8, gy = (request.height + 7) / 8;
     Target &history = live.history[live.latest], &next = live.history[1 - live.latest];
@@ -1951,7 +2076,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         } else {
             picture = &live.moving;
         }
-        live.alone = picture == &live.moving;
+        live.alone = alone;
     } else if (scaled()) {
         const auto pass = list.pass("upscale");
         record_upscale(list, frame, history, next, !anew, still, exposure / live.stored_exposure, least);
@@ -1963,9 +2088,10 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         next.to(list, Use::compute_write);
         dispatch(list, temporal, blocks::Temporal{.frame = frame, .has_history = anew ? 0u : 1u, .still = still ? 1u : 0u, .rescale = exposure / live.stored_exposure, .least = least,
                                                   .current = targets.sum.read, .depth = targets.depth.read, .motion = targets.motion.read, .surface = targets.surface.read, .history = history.read,
-                                                  .clamped = clamped_descriptor, .target = next.write}, gx, gy);
+                                                  .clamped = clamped_descriptor, .target = next.write, .reactive = reacts ? targets.reactive.read : targets.surface.read, .has_reactive = reacts ? 1u : 0u}, gx, gy);
         next.to(list, Use::compute_read);
     }
+    if (alone && specks->any()) AETHER_CHECK(record_specks_over(list, frame, *picture, shown));
     record_measure(list, *picture, shown, exposure);
     record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : meant(*live.ev100)));
     if (back) {
@@ -2118,6 +2244,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         out.local_shadow_size = shadows.views.empty() ? 0 : shadows.size;
         if (shadows.without != 0) out.warnings.push_back(std::format("{} lights cast no shadows, because there are too many for the shadow maps", shadows.without));
     }
+    if (out.shadows != Shadows::rays && specks->any_matt()) out.warnings.push_back("lights reach matt Particles through walls, because their shadows need shadows=rays");
 
     // Timers of overlapping frames include waiting for each other, so times come from frames that run alone: every 8th.
     AETHER_CHECK(device.wait(preparation));

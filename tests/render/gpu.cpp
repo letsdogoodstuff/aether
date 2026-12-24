@@ -1,5 +1,6 @@
 #include "gpu.h"
 
+#include <algorithm>
 #include <zlib.h>
 
 #include <cmath>
@@ -60,6 +61,7 @@ EntityId Stage::add(std::initializer_list<std::pair<std::string_view, std::strin
 }
 void Stage::patch(EntityId id, std::string_view component, std::string_view json) { ok(world.patch(id, component, ok(parse_json(json)))); }
 std::shared_ptr<const render::RenderScene> Stage::extract(std::uint64_t tick) { return extractor.extract(world, world.revision(), tick); }
+std::shared_ptr<const render::RenderScene> Stage::running(std::uint64_t tick) { return extractor.extract(world, world.revision(), tick, nullptr, static_cast<double>(tick) / 60); }
 
 render::RenderCamera look(Vec3 from, Vec3 at, float fov_y_degrees) {
     const Vec3 back = unit(minus(from, at)), right = unit(cross(std::fabs(back.y) > 0.999f ? Vec3{0, 0, -1} : Vec3{0, 1, 0}, back)), up = cross(back, right);
@@ -101,6 +103,21 @@ std::filesystem::path output(const std::string& name) {
 }
 }  // namespace
 
+double live_ms(Stage& s, const render::RenderCamera& camera, const render::Settings& settings, std::uint64_t tick, int pictures) {
+    constexpr int kFirst = 24;  // until what is gathered over time costs what it always will
+    std::vector<double> times;
+    for (int i = 0; i < pictures + kFirst; ++i) {
+        const auto r = ok(renderer().live({.scene = s.running(tick + static_cast<std::uint64_t>(i)), .camera = camera, .width = 1920, .height = 1080, .ev100 = 5.0f, .settings = settings, .cut = i == 0}));
+        ok(device().wait_idle());  // each alone: overlapping ones wait for each other. finish_live would end the film, and every picture were a first one
+        times.insert(times.end(), r.gpu_ms.begin(), r.gpu_ms.end());
+    }
+    const auto last = ok(renderer().finish_live()).gpu_ms;
+    times.insert(times.end(), last.begin(), last.end());
+    REQUIRE(times.size() == static_cast<std::size_t>(pictures + kFirst));
+    times.erase(times.begin(), times.begin() + kFirst);
+    std::ranges::nth_element(times, times.begin() + pictures / 2);
+    return times[static_cast<std::size_t>(pictures / 2)];
+}
 void save(const render::Image& image, std::string_view name, float ev100) {
     const auto rgba = render::to_display(image, ev100, render::ToneCurve::filmic);
     ok(platform::write_file_atomic(output(std::string(name)), render::encode_png(image.width, image.height, rgba)));
