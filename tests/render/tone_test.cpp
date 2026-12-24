@@ -209,6 +209,31 @@ TEST_CASE("without any settings a grey card looks the same by day and in a room,
     CHECK(std::fabs(card(0.25f, 0) - moon) <= 2);  // local exposure knows that night is meant to be dark
 }
 
+TEST_CASE("night looks darker than day only under a sky, or as far as the camera says") {
+    // Ground under a lamp that gives it 10 lux. The sun is too weak to see, but it makes a sky, unless that is turned off.
+    const auto seen = [](bool sky, std::string_view camera) {
+        Stage s;
+        s.add({{"DirectionalLight", R"({"lux":0.0001})"}, {"Transform", R"({"rotation":{"deg":[-45,30,0]}})"}, {"SkyLight", sky ? "{}" : R"({"intensity":0})"}});
+        s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[100,1,100]})"}, {"Material", R"({"base_color":[0.18,0.18,0.18],"roughness":1})"}});
+        s.add({{"PointLight", R"({"lumens":4524})"}, {"Transform", R"({"position":[0,6,0]})"}});
+        s.add({{"Camera", camera}, {"Transform", R"({"position":[0,3,0],"rotation":{"deg":[-90,0,0]}})"}});
+        const auto scene = s.extract();
+        CHECK(scene->issues.empty());
+        return draw(scene, *scene->default_camera(), {Buffer::final}, [](auto& q) { q.width = 160; q.height = 90; q.frames = 4; q.ev100 = {}; });
+    };
+    const std::string_view automatic = "{}", none = R"({"night_darkness":0})", half = R"({"night_darkness":0.5})", all = R"({"night_darkness":1})";
+    const auto cellar = seen(false, automatic), street = seen(true, automatic);
+    const float taken = street.ev100 - cellar.ev100;
+    MESSAGE("10 lux: EV100 ", cellar.ev100, " without a sky, ", street.ev100, " under one");
+    CHECK(taken > 0.9f);
+    CHECK(taken < 1.4f);
+    CHECK(cellar.images[0].bytes == seen(false, none).images[0].bytes);
+    CHECK(street.images[0].bytes == seen(true, all).images[0].bytes);
+    CHECK(std::fabs(seen(true, none).ev100 - cellar.ev100) < 0.02f);
+    CHECK(std::fabs(seen(false, all).ev100 - street.ev100) < 0.02f);
+    CHECK(std::fabs(seen(false, half).ev100 - cellar.ev100 - taken / 2) < 0.02f);
+}
+
 TEST_CASE("white rooms are bright, dark ones dark, and a lamp in the dark looks like a lamp") {
     // Ground of one colour in even light, and lamps in a black room: in fast mode they light nothing.
     const auto seen = [](const std::function<void(Stage&)>& build, std::array<std::size_t, 2> at) {
@@ -244,12 +269,14 @@ TEST_CASE("white rooms are bright, dark ones dark, and a lamp in the dark looks 
 }
 
 TEST_CASE("automatic exposure of an even picture stays near or between two rules, and has no step where night begins") {
-    // Ground straight below the camera under a uniform sky.
+    // Ground straight below the camera under a uniform sky, which is no night by itself.
     const auto ev = [](double albedo, double nits) {
+        render::RenderCamera camera = look({0, 2, 0.01f}, {0, 0, 0});
+        camera.night_darkness = 1;
         Stage s;
         s.add({{"SkyLight", std::format(R"({{"nits":{}}})", nits)}});
         s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[100,1,100]})"}, {"Material", std::format(R"({{"base_color":[{0},{0},{0}],"roughness":1}})", albedo)}});
-        return static_cast<double>(draw(s.extract(), look({0, 2, 0.01f}, {0, 0, 0}), {Buffer::final}, [](auto& q) { q.width = 128; q.height = 72; q.ev100 = {}; }).ev100);
+        return static_cast<double>(draw(s.extract(), camera, {Buffer::final}, [](auto& q) { q.width = 128; q.height = 72; q.ev100 = {}; }).ev100);
     };
     const double grey = ev(0.18, 1000);
     double darker = -10;

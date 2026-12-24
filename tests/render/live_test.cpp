@@ -200,6 +200,38 @@ TEST_CASE("automatic exposure follows the light with a delay and without oversho
     CHECK(std::fabs(f.ev100[420] - f.ev100[19]) < 0.1f);  // in half the time
 }
 
+TEST_CASE("when a sky comes or goes, night gets dark or bright without a jump") {
+    // Ground under a lamp, where exposure follows less far as soon as there is a sky. The sun that makes it is too weak to see.
+    Stage s;
+    const EntityId sky = s.add({{"DirectionalLight", R"({"lux":0.0001})"}, {"Transform", R"({"rotation":{"deg":[-45,30,0]}})"}, {"SkyLight", "{}"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[100,1,100]})"}, {"Material", R"({"base_color":[0.18,0.18,0.18],"roughness":1})"}});
+    s.add({{"PointLight", R"({"lumens":4524})"}, {"Transform", R"({"position":[0,6,0]})"}});
+    const auto with = s.extract();
+    s.patch(sky, "SkyLight", R"({"intensity":0})");
+    const auto without = s.extract();
+    const Film f = film(500, [&](int i, auto& q) {
+        q.scene = i < 20 || i >= 260 ? with : without;
+        q.camera = look({0, 3, 0.01f}, {0, 0, 0});
+        q.ev100 = {};
+    });
+    std::vector<double> bright;
+    for (const auto& p : f.pictures) bright.push_back(std::accumulate(p.begin(), p.end(), 0.0) / static_cast<double>(p.size()));
+    float exposed = 0;
+    double shown = 0;
+    for (std::size_t i = 1; i < f.pictures.size(); ++i) {
+        exposed = std::max(exposed, std::fabs(f.ev100[i] - f.ev100[i - 1]));
+        shown = std::max(shown, std::fabs(bright[i] - bright[i - 1]));
+    }
+    MESSAGE("EV100 ", f.ev100[19], " under a sky, ", f.ev100[259], " without, ", f.ev100.back(), " under it again; shown ", bright[19], ", ", bright[259], ", ", bright.back(),
+            " of 255; the largest step ", exposed, " stops, ", shown, " of 255");
+    CHECK(f.ev100[19] - f.ev100[259] > 0.9f);
+    CHECK(std::fabs(f.ev100.back() - f.ev100[19]) < 0.02f);
+    CHECK(bright[259] > bright[19] + 15);
+    CHECK(std::fabs(bright.back() - bright[19]) < 0.5);
+    CHECK(exposed < 4.0f / 60 + 0.001f);  // the speed at which eyes get used to more light
+    CHECK(shown < 2.5);
+}
+
 TEST_CASE("exposure adapts alike at any frame rate, and to more light sooner than to less") {
     const auto after = [](float from, float to, float seconds, int steps) {
         for (int i = 0; i < steps; ++i) from = render::adapted_ev100(from, to, seconds / static_cast<float>(steps));

@@ -117,8 +117,14 @@ std::string_view to_string(Shadows s) {
 std::string_view to_string(Upscaler u) { return u == Upscaler::metalfx ? "metalfx" : u == Upscaler::own ? "own" : "none"; }
 std::string_view to_string(ToneCurve c) { return c == ToneCurve::linear ? "linear" : "filmic"; }
 
+// How dark night is shown, 0 (like day) to 1: what the camera says, or else 1 where the scene has the sky of a sun. A cellar
+// without a sky knows no night: exposure follows its lamps as it follows daylight.
+static float night_of(const RenderScene& scene, const RenderCamera& camera) {
+    return camera.night_darkness >= 0 ? std::min(camera.night_darkness, 1.0f) : scene.sky.kind == RenderSky::Kind::atmosphere ? 1.0f : 0.0f;
+}
+static float follows_at(float night) { return std::lerp(1.0f, kFollowsNight, night); }
 // How many stops above middle grey a grey card is meant to be at what automatic exposure chose.
-static float meant(float ev100) { return kBrighter - std::max(kEvening - ev100, 0.0f) * (1 / kFollowsNight - 1); }
+static float meant(float ev100, float night) { return kBrighter - std::max(kEvening - ev100, 0.0f) * (1 / follows_at(night) - 1); }
 
 Extent drawn_size(const Settings& settings, Extent output) {
     const float scale = std::clamp(settings.resolution_scale, 0.5f, 1.0f);
@@ -1771,7 +1777,7 @@ struct Renderer::Impl {
 
     // The EV100 at which a grey card in the typical light of the image becomes a little brighter than middle grey, or in the dark darker.
     // Light sources do not count, unless there is nothing else to see: then they become as bright as a lamp should look.
-    Result<std::optional<float>> read_ev100(const Readback& grid) {
+    Result<std::optional<float>> read_ev100(const Readback& grid, float night) {
         AETHER_TRY(bytes, read(grid));
         const std::vector<float> cells = as_floats(bytes);
         std::vector<float> lit, sources;
@@ -1792,7 +1798,7 @@ struct Renderer::Impl {
         float ev100 = lit.empty() ? 0 : exposes(lit) - kBrighter;
         if (enough < 1 && !sources.empty()) ev100 = std::lerp(exposes(sources) - kLampStops, ev100, enough);
         ev100 = std::clamp(ev100, kDarkest, kBrightest);
-        return std::optional<float>(ev100 < kEvening ? kEvening + (ev100 - kEvening) * kFollowsNight : ev100);
+        return std::optional<float>(ev100 < kEvening ? kEvening + (ev100 - kEvening) * follows_at(night) : ev100);
     }
 
     // Uploads and computes what frames of this scene need and is not there yet. While `live`, motion is from the last live
@@ -1877,7 +1883,7 @@ struct Renderer::Impl {
 
     // The EV100 that metering suggests. Measures one frame, and again if the first guess was so far off that stored values
     // were clipped or coarse.
-    Result<float> meter(const Way& way, const RenderCamera& camera, const Visible& visible) {
+    Result<float> meter(const Way& way, const RenderCamera& camera, const Visible& visible, float night) {
         float ev100 = 12;
         for (int attempt = 0; attempt < 3; ++attempt) {
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "exposure"));
@@ -1887,7 +1893,7 @@ struct Renderer::Impl {
             AETHER_TRY(grid, record_readback(list, targets.grid, kGridWidth, kGridHeight));
             AETHER_TRY(submission, device.submit(std::move(list)));
             AETHER_CHECK(device.wait(submission));
-            AETHER_TRY(measured, read_ev100(grid));
+            AETHER_TRY(measured, read_ev100(grid, night));
             if (!measured) break;
             const float before = std::exchange(ev100, *measured);
             if (std::fabs(ev100 - before) < 6) break;
@@ -1916,7 +1922,7 @@ struct Renderer::Impl {
 
     // ---- live pictures
 
-    struct Pending { Submission done; std::uint64_t number = 0; Readback grid; std::shared_ptr<Readback> picture; };
+    struct Pending { Submission done; std::uint64_t number = 0; Readback grid; std::shared_ptr<Readback> picture; float night = 0; };
     struct Live {
         std::uint64_t number = 0;  // of the next picture
         std::uint32_t still = 0;
@@ -1931,6 +1937,7 @@ struct Renderer::Impl {
         RenderCamera camera;
         Settings settings;
         std::optional<float> ev100, measured;  // without compensation
+        std::optional<float> night;            // see night_of; it changes within a second
         float stored_exposure = 1;
         std::unordered_map<EntityId, Mat4> shown;  // where everything was in it
         std::deque<Pending> running;
@@ -1946,7 +1953,7 @@ Result<void> Renderer::Impl::collect(LiveResult& out) {
     Pending p = std::move(live.running.front());
     live.running.pop_front();
     AETHER_CHECK(device.wait(p.done));
-    AETHER_TRY(measured, read_ev100(p.grid));
+    AETHER_TRY(measured, read_ev100(p.grid, p.night));
     if (measured) live.measured = measured;
     if (const auto timings = device.timings(p.done)) {
         double end = 0;
@@ -2029,10 +2036,11 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     const Rest& rest = way.radiant ? kRestOfGi : way.sees_sky ? kRestOfOpenness : kRestOfTheOthers;
     AETHER_TRY(visible, visible_in(now, request.width, request.height));
 
-    const float compensation = request.settings.exposure_compensation;
+    const float compensation = request.settings.exposure_compensation, night = night_of(*request.scene, now), seconds = std::max(request.seconds, 0.0f);
+    live.night = std::clamp(night, live.night.value_or(night) - seconds, live.night.value_or(night) + seconds);
     if (request.ev100) live.ev100 = *request.ev100;
     else if (!live.ev100) {
-        AETHER_TRY(metered, meter(way, now, visible));
+        AETHER_TRY(metered, meter(way, now, visible, night));
         live.ev100 = metered;
     } else if (live.measured) {
         live.ev100 = adapted_ev100(*live.ev100, *live.measured, request.seconds);
@@ -2093,7 +2101,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     }
     if (alone && specks->any()) AETHER_CHECK(record_specks_over(list, frame, *picture, shown));
     record_measure(list, *picture, shown, exposure);
-    record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : meant(*live.ev100)));
+    record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : meant(*live.ev100, *live.night)));
     if (back) {
         const auto pass = list.pass("window");
         targets.display.to(list, Use::fragment_read);
@@ -2105,7 +2113,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         list.end_rendering();
         list.barrier(*back, Use::color_target, onto ? Use::present : Use::fragment_read);
     }
-    Pending pending{.done = {}, .number = live.number, .grid = {}, .picture = {}};
+    Pending pending{.done = {}, .number = live.number, .grid = {}, .picture = {}, .night = night};
     AETHER_TRY(grid, record_readback(list, targets.grid, kGridWidth, kGridHeight));
     pending.grid = std::move(grid);
     if (request.read_back) {
@@ -2152,7 +2160,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     out.still = live.still;
     out.upscaler = !scaled() ? Upscaler::none : live.scaler && live.warms == 0 ? Upscaler::metalfx : Upscaler::own;
     if (scaled()) out.upscaler_problem = metalfx.problem();
-    out.settled = static_cast<float>(live.still) * share() >= static_cast<float>(rest.frames) && !loading() && (request.ev100 || !live.measured || std::fabs(*live.measured - *live.ev100) < 0.01f);  // not measured: all is black, and the exposure stays
+    out.settled = static_cast<float>(live.still) * share() >= static_cast<float>(rest.frames) && !loading() && (request.ev100 || !live.measured || (std::fabs(*live.measured - *live.ev100) < 0.01f && live.night == night));  // not measured: all is black, and the exposure stays
     return out;
 }
 
@@ -2225,9 +2233,10 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         AETHER_TRY(submission, device.submit(std::move(list)));
         AETHER_CHECK(device.wait(submission));
     }
+    const float night = night_of(*request.scene, request.camera);
     float ev100 = request.ev100.value_or(0) - compensation;
     if (!request.ev100) {
-        AETHER_TRY(metered, meter(way, request.camera, visible));
+        AETHER_TRY(metered, meter(way, request.camera, visible, night));
         ev100 = metered - compensation;
     }
     out.ev100 = ev100;
@@ -2309,7 +2318,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
             record_upscale(list, frame, larger[1 - index % 2], picture, index > 0, true, 1, 0);
         }
         record_measure(list, picture, shown, frame.exposure);
-        record_display(list, request.settings, picture, frame.exposure, compensation + (request.ev100 && !request.metered ? 0 : meant(ev100 + compensation)));
+        record_display(list, request.settings, picture, frame.exposure, compensation + (request.ev100 && !request.metered ? 0 : meant(ev100 + compensation, night)));
         if (index + 1 == request.frames) {
             AETHER_TRY(g, record_readback(list, targets.grid, kGridWidth, kGridHeight));
             grid = std::move(g);
@@ -2336,7 +2345,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     for (const std::string& name : order) out.passes.push_back({name, median(times[name]), true});
     out.gpu_ms = median(totals);
     out.frames_measured = static_cast<std::uint32_t>(totals.size());
-    AETHER_TRY(measured, read_ev100(*grid));
+    AETHER_TRY(measured, read_ev100(*grid, night));
     if (measured) out.measured_ev100 = *measured - compensation;
 
     const float to_nits = 1 / exposure_scale(ev100);

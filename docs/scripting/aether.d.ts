@@ -42,6 +42,8 @@ interface Components {
     manual_exposure: boolean;
     /** Used with manual_exposure: about 15 in sunlight, 5 in a lit room, 1 in a lit street at night (EV100) [-20 to 30] */
     exposure_ev100: number;
+    /** How much darker than day automatic exposure shows night. 0: as bright as day, 1: a street under lamps by a stop, moonlight by three. -1: 1 in scenes with the sky of a sun, 0 in those without, such as a dungeon [-1 to 1] */
+    night_darkness: number;
     /** Preferred camera for rendering */
     active: boolean;
   };
@@ -351,6 +353,8 @@ interface ComponentsInput {
     manual_exposure?: boolean;
     /** Used with manual_exposure: about 15 in sunlight, 5 in a lit room, 1 in a lit street at night (EV100) [-20 to 30] */
     exposure_ev100?: number;
+    /** How much darker than day automatic exposure shows night. 0: as bright as day, 1: a street under lamps by a stop, moonlight by three. -1: 1 in scenes with the sky of a sun, 0 in those without, such as a dungeon [-1 to 1] */
+    night_darkness?: number;
     /** Preferred camera for rendering */
     active?: boolean;
   };

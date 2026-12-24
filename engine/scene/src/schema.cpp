@@ -214,6 +214,10 @@ std::vector<ComponentSchema> build_schemas() {
          field<&Camera::exposure_ev100>("exposure_ev100", number, "EV100", {-20.0f, 30.0f},
                                          "Used with manual_exposure: about 15 in sunlight, 5 in a lit room, 1 in a lit "
                                          "street at night"),
+         field<&Camera::night_darkness>("night_darkness", number, "", {-1.0f, 1.0f},
+                                         "How much darker than day automatic exposure shows night. 0: as bright as day, 1: a "
+                                         "street under lamps by a stop, moonlight by three. -1: 1 in scenes with the sky of a "
+                                         "sun, 0 in those without, such as a dungeon"),
          field<&Camera::active>("active", boolean, "", {}, "Preferred camera for rendering")},
         check_camera);
 

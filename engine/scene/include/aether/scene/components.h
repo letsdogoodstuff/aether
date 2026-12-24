@@ -36,6 +36,7 @@ struct Camera {
     float far_plane = 1000.0f;
     bool manual_exposure = false;
     float exposure_ev100 = 15.0f;  // only with manual_exposure
+    float night_darkness = -1.0f;  // only without: how much darker than day night is shown, 0 to 1. -1: 1 with a computed sky, 0 without
     bool active = false;
     friend bool operator==(const Camera&, const Camera&) = default;
 };

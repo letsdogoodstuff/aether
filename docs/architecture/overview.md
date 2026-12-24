@@ -235,6 +235,12 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   - `kLampStops` 3: light sources only count where nothing else is lit, and then are shown 3 stops above middle grey, as lamps.
   - `kDarkest` -6 and `kBrightest` 18 bound it before the 70 %: from a quarter of moonlight, below which it gets black, to twice the sun on snow.
   - It adapts at 4 stops per second towards more light and 2 towards less, because eyes also take longer to get used to the dark.
+  - **Night only under a sky.** `Camera.night_darkness` says how much of `kFollowsNight` holds, 0 to 1. By default, -1, it is all of it in
+    scenes with the sky of a sun and none in those without: a dungeon, a cellar, a product on black. There exposure follows lamps
+    fully, as in Unreal, whose pictures of a room lit by torches were 0.9 to 1.4 stops brighter than ours before. Unreal's village at night
+    is washed out by the same rule, so that is not copied. A sky of one colour (`SkyLight.nits`) is no night. It goes by the scene and not by
+    the view, so nothing gets brighter when somebody looks down at the street; a dungeon below a night landscape needs a 0 at its camera.
+    When a sky comes or goes, exposure adapts at the speed above.
 
   Known limit: a plain surface is shown within half a stop of how the meter before 2026-12-23 or Unreal's would show it, except
   black ground in daylight (albedo 0.04 to 0.06). That lies between the two, about 0.7 stops from the nearer one, because they

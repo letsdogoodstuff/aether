@@ -348,7 +348,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             const Mat4 frame = rigid(transform);
             out.cameras.push_back({.entity = id, .transform = frame, .previous_transform = earlier(id, frame),
                                    .orthographic = c->projection == scene::Projection::orthographic, .fov_y = c->fov_y, .ortho_height = c->ortho_height,
-                                   .near_plane = c->near_plane, .far_plane = c->far_plane, .ev100 = c->manual_exposure ? std::optional(c->exposure_ev100) : std::nullopt, .active = c->active});
+                                   .near_plane = c->near_plane, .far_plane = c->far_plane, .ev100 = c->manual_exposure ? std::optional(c->exposure_ev100) : std::nullopt, .night_darkness = c->night_darkness, .active = c->active});
             if (!c->manual_exposure && c->exposure_ev100 != scene::Camera{}.exposure_ev100) issue(id, "exposure_ev100 has no effect while manual_exposure is false");
         }
         // Lights have the entity's position and rotation; its scale does not change them.

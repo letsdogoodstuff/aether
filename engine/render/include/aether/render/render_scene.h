@@ -82,6 +82,7 @@ struct RenderCamera {
     float near_plane = 0.1f;
     float far_plane = 1000;
     std::optional<float> ev100{};  // empty: automatic exposure
+    float night_darkness = -1;     // for that: how much darker than day night is shown, 0 to 1. Below 0: 1 with a computed sky, 0 without
     bool active = false;
 };
 
