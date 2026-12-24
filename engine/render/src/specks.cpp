@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <numbers>
+#include <utility>
 
 #include "aether/shader/package.h"
 #include "blocks.h"
@@ -23,14 +24,6 @@ constexpr std::uint32_t kGroup = 64;
 constexpr float kAround = 3;  // pixels: see specks_draw.slang
 static_assert(kMaxSpecks * kLongest + 3 < (1u << kNumberBits));
 
-struct Emitter {  // specks.slang
-    std::array<gpu::float4, 3> place{};
-    gpu::float4 area{}, velocity{}, falls{}, color{};
-    std::uint32_t newest = 0, seed = 0, first = 0, matt = 0;
-    float since = 0, interval = 0, lifetime = 0, size = 0;
-};
-static_assert(sizeof(Emitter) == 144);
-
 std::uint32_t seed_of(EntityId entity) {
     std::uint64_t v = entity.value + 0x9E3779B97F4A7C15u;
     v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9u;
@@ -38,18 +31,46 @@ std::uint32_t seed_of(EntityId entity) {
     return static_cast<std::uint32_t>(v ^ (v >> 31));
 }
 
-// All that a speck of it can reach while it lives.
-Bounds reach_of(const RenderSpecks& s) {
-    const scene::Particles& p = s.look;
-    const float longest = p.lifetime * kLongest;
-    // The two waves of the turbulence go at most 2 * (1 / 2 + 1 / 6) of it along each axis over sqrt(3), so 4 / 3 of it in all.
-    const float out = 0.5f * length(p.area) + length(p.velocity) * longest + 4.0f / 3 * p.turbulence + p.size;
-    const float falls = -0.5f * kGravity * p.gravity * longest * longest;
-    const Vec3 at = column(s.transform, 3);
-    return {.min = {at.x - out, at.y - out + std::min(falls, 0.0f), at.z - out}, .max = {at.x + out, at.y + out + std::max(falls, 0.0f), at.z + out}};
+// Between where something can be that starts at 0 with a speed from `low` to `high` and gains `gain` every second, while it lives.
+std::pair<float, float> between_on_way(float low, float high, float gain, float longest) {
+    const auto at = [&](float speed, float t) { return speed * t + 0.5f * gain * t * t; };
+    const auto turns = [&](float speed) { return gain != 0 ? std::clamp(-speed / gain, 0.0f, longest) : 0.0f; };
+    return {std::min({0.0f, at(low, longest), at(low, turns(low))}), std::max({0.0f, at(high, longest), at(high, turns(high))})};
 }
 
 }  // namespace
+
+Emitter emitter_of(const RenderSpecks& s, double seconds) {
+    const scene::Particles& p = s.look;
+    const double births = seconds * static_cast<double>(p.rate), newest = std::floor(births);
+    const bool matt = p.emissive_nits <= 0;
+    return {.place = {row(s.transform, 0), row(s.transform, 1), row(s.transform, 2)},
+            .area = four(p.area, p.turbulence), .velocity = four(p.velocity, std::cos(p.spread)), .falls = {0, -kGravity * p.gravity, 0, p.stretch}, .color = four(matt ? p.color : p.color * p.emissive_nits),
+            .newest = static_cast<std::uint32_t>(static_cast<std::int64_t>(newest)), .seed = seed_of(s.entity), .matt = matt ? 1u : 0u,
+            .since = static_cast<float>(births - newest), .interval = 1 / p.rate, .lifetime = p.lifetime, .size = p.size};
+}
+
+Bounds reach_of(const RenderSpecks& s) {
+    const scene::Particles& p = s.look;
+    const float longest = p.lifetime * kLongest;
+    const Vec3 half = p.area * 0.5f, away = column(s.transform, 0) * p.velocity.x + column(s.transform, 1) * p.velocity.y + column(s.transform, 2) * p.velocity.z;
+    Bounds out = transform_bounds(s.transform, {.min = half * -1.0f, .max = half});
+    // Along each axis a wave of the turbulence goes 2 * sin(turns * age / 2) / turns at most, over sqrt(3): farthest with the fewest
+    // turns, which are 2 for the slow one and 6 for the quick one, until it has turned around.
+    const auto wave = [&](float turns) { return 2 * std::sin(std::min(turns * longest, std::numbers::pi_v<float>) / 2) / turns; };
+    const float speed = length(away), more = p.turbulence / std::numbers::sqrt3_v<float> * (wave(2) + wave(6)) + 0.5f * p.size;
+    const auto widen = [&](float Vec3::*axis, float gain) {
+        // They start in a cone around `away`: the angles to this axis lie between these two.
+        const float angle = speed > 0 ? std::acos(std::clamp(away.*axis / speed, -1.0f, 1.0f)) : 0;
+        const auto [low, high] = between_on_way(speed * std::cos(std::min(angle + p.spread, std::numbers::pi_v<float>)), speed * std::cos(std::max(angle - p.spread, 0.0f)), gain, longest);
+        out.min.*axis += low - more;
+        out.max.*axis += high + more;
+    };
+    widen(&Vec3::x, 0);
+    widen(&Vec3::y, -kGravity * p.gravity);
+    widen(&Vec3::z, 0);
+    return out;
+}
 
 bool Specks::any_matt(const RenderScene& scene) {
     return std::ranges::any_of(scene.specks, [](const RenderSpecks& s) { return s.look.emissive_nits <= 0; });
@@ -92,13 +113,9 @@ Result<void> Specks::prepare(const RenderScene& scene, const Frustum& frustum, V
     std::vector<Emitter> all;
     for (const RenderSpecks* s : seen) {
         const scene::Particles& p = s->look;
-        const double births = scene.seconds * static_cast<double>(p.rate), newest = std::floor(births);
-        const bool matt = p.emissive_nits <= 0;
-        const Vec3 color = matt ? p.color : p.color * p.emissive_nits;
-        Emitter e{.place = {row(s->transform, 0), row(s->transform, 1), row(s->transform, 2)},
-                  .area = four(p.area, p.turbulence), .velocity = four(p.velocity, std::cos(p.spread)), .falls = {0, -kGravity * p.gravity, 0, p.stretch}, .color = four(color),
-                  .newest = static_cast<std::uint32_t>(static_cast<std::int64_t>(newest)), .seed = seed_of(s->entity), .first = matt_, .matt = matt ? 1u : 0u,
-                  .since = static_cast<float>(births - newest), .interval = 1 / p.rate, .lifetime = p.lifetime, .size = p.size};
+        Emitter e = emitter_of(*s, scene.seconds);
+        e.first = matt_;
+        const bool matt = e.matt != 0;
         // A number may be born up to one interval after its turn began, so the oldest that can live is this one.
         const std::uint32_t count = static_cast<std::uint32_t>(std::ceil(p.lifetime * kLongest * p.rate)) + 2, number = static_cast<std::uint32_t>(all.size());
         draws_.push_back({.first_instance = number << kNumberBits, .count = count});

@@ -33,8 +33,17 @@ add_custom_command(OUTPUT ${openness_crowd}
   DEPFILE ${openness_crowd}.d
   COMMENT "Compiling shader openness_crowd"
   VERBATIM)
-add_custom_target(render_test_shaders DEPENDS ${plain_display} ${path_trace} ${openness_crowd})
-set_property(TARGET render_test_shaders PROPERTY AETHER_PACKAGES ${plain_display} ${path_trace} ${openness_crowd})
+# Where specks fly, for specks_test.cpp.
+set(specks_flight ${CMAKE_CURRENT_BINARY_DIR}/specks_flight.shader)
+add_custom_command(OUTPUT ${specks_flight}
+  COMMAND aether_shaderc ${CMAKE_CURRENT_SOURCE_DIR}/specks_flight.slang -o ${specks_flight} --depfile ${specks_flight}.d
+    -I ${PROJECT_SOURCE_DIR}/shaders/radiance/rt_scene -I ${PROJECT_SOURCE_DIR}/shaders --msl
+  DEPENDS aether_shaderc specks_flight.slang
+  DEPFILE ${specks_flight}.d
+  COMMENT "Compiling shader specks_flight"
+  VERBATIM)
+add_custom_target(render_test_shaders DEPENDS ${plain_display} ${path_trace} ${openness_crowd} ${specks_flight})
+set_property(TARGET render_test_shaders PROPERTY AETHER_PACKAGES ${plain_display} ${path_trace} ${openness_crowd} ${specks_flight})
 add_dependencies(render_tests render_test_shaders)
 foreach(group sky cloud light geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost figure glass specks)
   add_test(NAME render.${group} COMMAND render_tests --source-file=*${group}_test.cpp)

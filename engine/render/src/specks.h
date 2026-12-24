@@ -16,6 +16,17 @@ namespace aether::render {
 
 struct Frustum;
 
+struct Emitter {  // specks.slang
+    std::array<gpu::float4, 3> place{};
+    gpu::float4 area{}, velocity{}, falls{}, color{};
+    std::uint32_t newest = 0, seed = 0, first = 0, matt = 0;
+    float since = 0, interval = 0, lifetime = 0, size = 0;
+};
+static_assert(sizeof(Emitter) == 144);
+Emitter emitter_of(const RenderSpecks& s, double seconds);  // all but `first`
+// Holds all of its specks as long as they live, and little more: what gathers the light around them fits itself to it.
+Bounds reach_of(const RenderSpecks& s);
+
 class Specks {
 public:
     Specks(rhi::Device& device, std::filesystem::path shaders) : device_(&device), shaders_(std::move(shaders)) {}

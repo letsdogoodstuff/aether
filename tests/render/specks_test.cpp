@@ -9,7 +9,10 @@
 #include <optional>
 #include <utility>
 
+#include "aether/shader/package.h"
+#include "blocks.h"
 #include "gpu.h"
+#include "specks.h"
 
 using namespace test;
 
@@ -87,6 +90,92 @@ TEST_CASE("nothing is drawn for no specks") {
         CHECK_FALSE(has_pass(*r, "specks"));
         CHECK(same(*r, without));
     }
+}
+
+TEST_CASE("the box claimed for specks holds them all their lives, and is hardly larger than what they fly through") {
+    constexpr std::uint32_t kThreads = 1 << 14;  // for 64 specks each, see specks_flight.slang
+    static const auto program = ok(shader::load_package(std::filesystem::path(AETHER_TEST_SHADER_DIR) / "specks_flight.shader"));
+    ok(render::blocks::check<render::blocks::SpecksLight>(program));
+    const auto pipeline = ok(device().create_compute_pipeline(program, {.entry = "flight", .label = "flight"}));
+    struct Kind { std::string_view name, particles, transform = R"({"position":[3,-2,5]})"; };
+    constexpr std::string_view kTurned = R"({"position":[3,-2,5],"rotation":{"deg":[40,25,70]}})";
+    constexpr std::string_view kFountain = R"({"lifetime":0.75,"area":[0.04,0,0.04],"velocity":[0,3.4,0],"spread":0.13,"gravity":1,"turbulence":0.05,"size":0.022})";
+    for (const auto& [name, particles, transform] : {
+             Kind{"as they come", "{}"}, Kind{"embers", kEmbers}, Kind{"a fountain", kFountain}, Kind{"a fountain, turned", kFountain, kTurned},
+             Kind{"a burst", R"({"lifetime":1,"area":[0,0,0],"velocity":[0,4,0],"spread":{"deg":180},"gravity":0.5,"turbulence":0,"size":0.05})"},
+             Kind{"snow, turned", R"({"lifetime":5,"area":[20,8,20],"velocity":[1,-1.5,0],"spread":0.2,"gravity":0,"turbulence":1,"size":0.02})", kTurned},
+             Kind{"dust", R"({"lifetime":4,"area":[0,0,0],"velocity":[0,0,0],"spread":0,"gravity":0,"turbulence":0.5,"size":0.01})"},
+             Kind{"sparks, turned", R"({"lifetime":0.3,"area":[0,0,0],"velocity":[3,3,0],"spread":0.5,"gravity":1,"turbulence":2,"size":0.01})", kTurned}}) {
+        CAPTURE(std::string(name));
+        Stage s;
+        s.add({{"Particles", particles}, {"Transform", transform}});
+        const auto scene = s.extract();
+        REQUIRE(scene->specks.size() == 1);
+        const render::Emitter emitter = render::emitter_of(scene->specks[0], 0);
+        const render::Bounds claimed = render::reach_of(scene->specks[0]);
+        std::vector<std::array<float, 4>> ends(std::size_t{kThreads} * 2);  // the least and the most of each thread
+        const std::uint64_t size = ends.size() * sizeof(ends[0]);
+        const auto in = ok(device().create_buffer({.size = 256, .memory = rhi::MemoryType::upload, .label = "emitter"}));
+        const auto out = ok(device().create_buffer({.size = size, .label = "ends"}));
+        const auto copy = ok(device().create_buffer({.size = size, .memory = rhi::MemoryType::readback, .label = "copy of ends"}));
+        std::memcpy(ok(device().map(in)).data(), &emitter, sizeof(emitter));
+        auto list = ok(device().begin_commands(rhi::QueueType::graphics, "flight"));
+        list.bind_pipeline(pipeline);
+        list.bind_block(0, render::blocks::SpecksLight{.emitters = ok(device().buffer_descriptor(in)), .lit = ok(device().buffer_descriptor(out)), .count = kThreads});
+        list.dispatch(kThreads / 64, 1);
+        list.barrier(rhi::Use::compute_write, rhi::Use::copy_read);
+        list.copy_buffer(out, 0, copy, 0, size);
+        ok(device().wait(ok(device().submit(std::move(list)))));
+        std::memcpy(ends.data(), ok(device().map(copy)).data(), size);
+        std::array<float, 3> low = {ends[0][0], ends[0][1], ends[0][2]}, high = {ends[1][0], ends[1][1], ends[1][2]};
+        for (std::size_t i = 0; i < ends.size(); i += 2)
+            for (std::size_t a = 0; a < 3; ++a) {
+                low[a] = std::min(low[a], ends[i][a]);
+                high[a] = std::max(high[a], ends[i + 1][a]);
+            }
+        const std::array from{claimed.min.x, claimed.min.y, claimed.min.z}, to{claimed.max.x, claimed.max.y, claimed.max.z};
+        std::array<float, 3> wider{};
+        for (std::size_t a = 0; a < 3; ++a) {
+            CAPTURE(a);
+            CHECK(from[a] <= low[a] + 1e-4f);
+            CHECK(to[a] >= high[a] - 1e-4f);
+            wider[a] = (to[a] - from[a]) / (high[a] - low[a]);
+            CHECK(wider[a] < 1.3f);
+        }
+        MESSAGE(std::string(name), ": they fly through ", high[0] - low[0], " x ", high[1] - low[1], " x ", high[2] - low[2], " m, and the box is ", wider[0], ", ", wider[1], ", ", wider[2], " times as wide");
+    }
+}
+
+TEST_CASE("specks are drawn wherever they fly, and cost nothing where they do not") {
+    // Seen from 5 m away, 2.7 m across: the emitter at 0 is out of the picture.
+    const auto seen = [](std::string_view particles, std::string_view transform, Vec3 at) {
+        Stage s;
+        s.add({{"Particles", std::format(R"({{"rate":2000,"area":[0,0,0],"turbulence":0,"size":0.05,"color":[1,1,1],"emissive_nits":100,{}}})", particles)}, {"Transform", transform}});
+        const auto r = shoot(s.extract(), look({at.x, at.y, at.z + 5}, at, 30));
+        const bool drawn = has_pass(r, "specks");
+        CHECK(drawn == (light(r.images[0]) > 0));  // no more is taken for in view than has to be
+        return drawn;
+    };
+    const char *still = R"({})", *over = R"({"rotation":{"deg":[0,0,90]}})";
+    // A jet flies up, or turned over to the left.
+    const char* jet = R"("lifetime":1,"velocity":[0,10,0],"spread":0.1,"gravity":0)";
+    CHECK(seen(jet, still, {0, 6, 0}));
+    CHECK_FALSE(seen(jet, still, {6, 0, 0}));
+    CHECK_FALSE(seen(jet, still, {0, -6, 0}));
+    CHECK(seen(jet, over, {-6, 0, 0}));
+    CHECK_FALSE(seen(jet, over, {0, 6, 0}));
+    // All around, and falling.
+    const char* burst = R"("lifetime":1,"velocity":[0,10,0],"spread":{"deg":180},"gravity":0)";
+    for (const Vec3 at : {Vec3{6, 0, 0}, Vec3{-6, 0, 0}, Vec3{0, 6, 0}, Vec3{0, -6, 0}}) CHECK(seen(burst, over, at));
+    const char* drops = R"("lifetime":2,"velocity":[0,0,0],"gravity":1)";
+    CHECK(seen(drops, still, {0, -10, 0}));
+    CHECK_FALSE(seen(drops, still, {0, 4, 0}));
+    // 10 m/s up is 5.1 m high at most, and 3.5 m below the start at the end of the longest life.
+    const char* thrown = R"("lifetime":1.8,"velocity":[0,10,0],"spread":0,"gravity":1)";
+    CHECK(seen(thrown, still, {0, 4, 0}));
+    CHECK_FALSE(seen(thrown, still, {0, 8, 0}));
+    CHECK(seen(thrown, still, {0, -3, 0}));
+    CHECK_FALSE(seen(thrown, still, {0, -8, 0}));
 }
 
 TEST_CASE("specks send as much light as their number, size and brightness say") {

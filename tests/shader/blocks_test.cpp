@@ -43,7 +43,7 @@ constexpr Known kKnown[] = {
     {"gi_*", "gpu::Gi", &radiance::gpu::check_layout},
     {"refl_*", "gpu_refl::Refl", &radiance::gpu_refl::check_layout},
     {"path_trace", "reference::Block", &radiance::reference::check_layout},
-    BLOCK("openness_crowd", Openness), BLOCK("plain_display", Display),  // of tests/render
+    BLOCK("openness_crowd", Openness), BLOCK("plain_display", Display), BLOCK("specks_flight", SpecksLight),  // of tests/render
 };
 #undef BLOCK
 
