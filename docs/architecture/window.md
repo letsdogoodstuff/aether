@@ -31,6 +31,9 @@ and else from when they were begun; `window.status` says which.
 ## Commands
 
 - `window.status`: size, display, camera, rate and what holds it back, latency, whether it is idle, how far a recording is.
+  `{"passes": 60}` measures the next 60 pictures and answers then with the median GPU time of every pass (`passes.passes_ms`, same
+  names as `gpu.passes_ms` of `capture`), of the game as it runs. A window at rest draws for it. What a pass takes is exact while
+  each picture is alone on the GPU: `window.set {"max_fps": 20}` first. Without the argument nothing is gathered.
 - `window.set`: size, full screen, display, camera, `max_fps`, `even_pace`.
 - `window.record`: the window's own pictures as an MP4 file (hardware encoder), in real time, with a JSON file beside it that has
   the measured rate, 1% low, percentiles, mode, sizes and settings. Each picture has the time at which the display showed it.

@@ -70,6 +70,26 @@ Reply when_changed(Control* control, window::Change change) {
     return reply;
 }
 
+using Later = std::function<void(std::function<void(Result<Reply>)>)>;
+// The status, once so many pictures more were drawn, with what their passes took.
+Later with_passes(Control* control, std::uint32_t pictures, const std::atomic<bool>* flag, Later status) {
+    return [control, pictures, flag, status = std::move(status)](std::function<void(Result<Reply>)> done) {
+        // Whoever waits for the answer holds the flag, so it lives as long as `done`.
+        const auto kept = std::make_shared<std::function<void(Result<Reply>)>>(std::move(done));
+        control->measure(pictures, flag ? std::shared_ptr<const std::atomic<bool>>(kept, flag) : nullptr, [kept, status](Result<window::PassTimes> times) {
+            if (!times) return (*kept)(fail(std::move(times.error())));
+            Json passes = Json::make_object();
+            for (const render::PassTime& p : times->passes) passes.set(p.name, p.ms);
+            Json gpu(Json::Object{{"pictures", times->gpu_ms.size()}, {"gpu_ms", Json(Json::Object{{"median", window::percentile(times->gpu_ms, 0.5)}, {"p95", window::percentile(times->gpu_ms, 0.95)}, {"max", window::percentile(times->gpu_ms, 1)}})},
+                                  {"passes_ms", std::move(passes)}});
+            status([kept, gpu = std::move(gpu)](Result<Reply> now) {
+                if (now) now->result.set("passes", gpu);
+                (*kept)(std::move(now));
+            });
+        });
+    };
+}
+
 Result<Reply> window_status(Call& call) {
     auto control = the_window(call.engine);
     if (!control) return fail(std::move(control.error()));
@@ -82,6 +102,7 @@ Result<Reply> window_status(Call& call) {
             done(std::move(status));
         });
     };
+    if (const auto pictures = number_in(call.args, "passes")) reply.later = with_passes(*control, static_cast<std::uint32_t>(*pictures), call.cancel_flag, std::move(reply.later));
     return reply;
 }
 
@@ -324,7 +345,11 @@ void register_window_commands(Registry& registry) {
                                 {"pictures", integer("Drawn since the start")}, {"not_shown", integer("Of those, dropped by the system")}, {"fps", number("During the last second in which it drew")}, {"frame_ms", map("")}, {"gpu_ms", number("")},
                                 {"timed_by", string("What fps and frame_ms are measured from")}, {"camera", map("What the window looks from; not an entity once it was flown")}, {"first_picture_ms", number("From the start of the process to the first picture on the display")},
                                 {"input_ms", number("Median from an input event to the display showing its effect")}, {"edit_ms", number("The same from a change of the scene")}, {"recording", map("Of a window.record under way: state (starting: until its first picture was shown, recording, finishing), and first_picture_at")}, {"problem", string("Why nothing is drawn")}, {"devices_lost", integer("How often the GPU failed, if it did; the window then goes on with a new device")}, {"last_loss", string("Why")}, {"previews", integer("Models whose textures are still reduced")}, {"issues", array(map("code, entity, reference, message"), "Asset references that show nothing, or not yet")}});
-    registry.add({.name = "window.status", .doc = "What the engine's window shows, and how fast.", .result = status, .handler = &window_status});
+    Shape timed = status;
+    timed.fields.push_back({"passes", map("If asked for: pictures (that were measured), gpu_ms (of a whole picture: median, p95, max), and passes_ms: the median of every pass, in the order they run")});
+    registry.add({.name = "window.status", .doc = "What the engine's window shows, and how fast. With `passes`, also where the GPU's time goes, while the game runs as it does.",
+                  .args = object({{"passes", integer("Measure every pass of the GPU in so many pictures from now on, and answer when they were drawn. Costs nothing unless it is asked for", 1, 600)}}),
+                  .result = timed, .handler = &window_status});
     registry.add({.name = "window.set", .doc = "Change the window: its size, display, or where its camera is. The scene and its cameras stay as they are.",
                   .args = object({{"width", integer("Pixels", 16, 8192)}, {"height", integer("Pixels", 16, 8192)}, {"fullscreen", boolean("")}, {"display", integer("0 is the main one", 0, 63)},
                                   {"max_fps", integer("Pictures per second at most, which the display rounds to a rate that it can keep evenly; 0: as fast as the display", 0, 1000)},

@@ -399,6 +399,37 @@ TEST_CASE("the window shows edits at once, and rests when nothing changes") {
     });
 }
 
+TEST_CASE("the window tells what every pass of the GPU takes, if it is asked, also at rest") {
+    Show show;
+    show.run([&] {
+        show.a_scene();
+        const Json before = show.until_idle();
+        CHECK(at(before, "passes").is_null());
+        const Json asked = show.done("window.status", R"({"passes":20})");
+        CHECK(number(asked, "passes.pictures") == 20);
+        CHECK(number(asked, "pictures") >= number(before, "pictures") + 20);
+        double sum = 0;
+        for (const auto& [name, ms] : *at(asked, "passes.passes_ms").as_object()) sum += *ms.as_number();
+        const double whole = number(asked, "passes.gpu_ms.median");
+        MESSAGE(write_json(at(asked, "passes")));
+        CHECK(number(asked, "passes.passes_ms.geometry") > 0);
+        CHECK(number(asked, "passes.passes_ms.combine") > 0);
+        CHECK(sum == doctest::Approx(whole).epsilon(0.2));  // medians of parts are not the parts of a median
+        CHECK(whole <= number(asked, "passes.gpu_ms.p95"));
+        CHECK(number(asked, "passes.gpu_ms.p95") <= number(asked, "passes.gpu_ms.max"));
+        const Json after = show.until_idle();
+        rest(0.3);
+        CHECK(number(show.done("window.status"), "pictures") == number(after, "pictures"));
+
+        // Two at once, each with pictures of its own number.
+        std::promise<Json> more;
+        show.engine.submit(1, J(R"({"id":2,"cmd":"window.status","args":{"passes":30}})"), nullptr, [&](Json j) { more.set_value(std::move(j)); });
+        CHECK(number(show.done("window.status", R"({"passes":5})"), "passes.pictures") == 5);
+        CHECK(number(more.get_future().get(), "result.passes.pictures") == 30);
+        CHECK(at(show.call("window.status", R"({"passes":0})"), "error.code") == Json("invalid_value"));
+    });
+}
+
 TEST_CASE("a recording has the window's own pictures at the times they were shown" * doctest::skip(!kFilms)) {
     Show show;
     show.run([&] {
@@ -885,6 +916,7 @@ TEST_CASE("resizing, minimising and full screen") {
         rest(0.3);
         CHECK(number(show.done("window.status"), "pictures") == number(hidden, "pictures"));
         CHECK(at(show.call("window.record", R"({"seconds":0.5})"), "ok") == Json(false));
+        CHECK(at(show.call("window.status", R"({"passes":5})"), "error.code") == Json("conflict"));
         show.on_main([](Window& w) { w.restore(); });
         rest(1);
         CHECK(number(show.until_idle(), "pictures") > number(hidden, "pictures"));

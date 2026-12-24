@@ -121,6 +121,12 @@ struct Recording {
     std::uint64_t first_revision = 0, last_revision = 0;
 };
 
+// What the GPU did for some pictures, each as the window showed it.
+struct PassTimes {
+    std::vector<double> gpu_ms{};            // of each picture, until its last pass ended
+    std::vector<render::PassTime> passes{};  // in the order they ran; a picture without the pass counts as 0 ms
+};
+
 class Control {
 public:
     virtual ~Control() = default;
@@ -128,6 +134,9 @@ public:
     // `done` is called once, on the window's thread, or on the caller's if the window is gone.
     virtual void change(Change change, std::function<void(Result<Status>)> done) = 0;
     virtual void record(RecordDesc desc, std::function<void(Result<Recording>)> done) = 0;
+    // The time of every pass over the next `pictures`. The window draws until it has them, also if nothing changes. Costs nothing
+    // while nobody asks.
+    virtual void measure(std::uint32_t pictures, std::shared_ptr<const std::atomic<bool>> cancelled, std::function<void(Result<PassTimes>)> done) = 0;
 };
 
 }  // namespace aether::window

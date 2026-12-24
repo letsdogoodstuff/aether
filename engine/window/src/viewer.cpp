@@ -118,15 +118,27 @@ private:
     std::thread thread_;
 };
 
+struct Measuring {  // the passes of pictures
+    std::uint32_t pictures = 0;  // still to be drawn
+    std::shared_ptr<const std::atomic<bool>> cancelled;
+    std::function<void(Result<PassTimes>)> done;
+    std::deque<rhi::Submission> drawn{};  // not yet read
+    std::vector<double> gpu_ms{};
+    std::vector<std::pair<std::string, std::vector<double>>> passes{};
+    double last = Window::now();  // when its last picture was drawn
+};
+
 struct Task {
     std::optional<Change> change;
     std::function<void(Result<Status>)> changed;
     std::optional<RecordDesc> record;
     std::function<void(Result<Recording>)> recorded;
+    std::optional<Measuring> measure{};
     double asked = Window::now();
     void refuse(Error error) {
         if (changed) changed(fail(error));
         if (recorded) recorded(fail(error));
+        if (measure) measure->done(fail(error));
     }
 };
 
@@ -219,6 +231,7 @@ struct Viewer::Impl {
     std::deque<double> latencies, edit_latencies;
     bool display_reports = false;
     std::unique_ptr<Running> recording;
+    std::vector<Measuring> measuring;
     std::vector<std::unique_ptr<Encoder>> leaving;  // of recordings that ended early; they hold pictures of the device
 
     mutable std::mutex mutex;
@@ -287,6 +300,7 @@ struct Viewer::Impl {
         const bool again = losses.count > 0 && Window::now() - device_since < kDeviceLasts;
         losses = {.count = losses.count + 1, .last = *why, .replaced = false};
         if (recording) end_recording(fail(Error{.code = ErrorCode::device_lost, .message = "the GPU failed during the recording: " + *why, .hint = "Ask again: the window goes on with a new device", .retryable = true}));
+        end_measuring({.code = ErrorCode::device_lost, .message = "the GPU failed while its passes were measured: " + *why, .hint = "Ask again: the window goes on with a new device", .retryable = true});
         if (again) return fail(ErrorCode::device_lost, std::format("the GPU failed again within {} seconds, so the window closes. The reason it gave: {}", kDeviceLasts, *why));
         say(LogLevel::error, "the GPU failed, so the window starts it anew. The scene is not affected. The reason it gave: " + *why);
         problem = "the GPU failed and is started anew";
@@ -521,7 +535,7 @@ struct Viewer::Impl {
         if (!now.scene) return false;
         const bool changed = now.scene != shown.scene || now.ui != shown.ui || !(now.settings == shown.settings) || blending;
         if (!problem.empty()) return changed || stale;  // the same again would fail again
-        return changed || stale || !settled || recording || fly.moving();
+        return changed || stale || !settled || recording || !measuring.empty() || fly.moving();
     }
 
     // Draws and presents one picture. False if the system had no image for it.
@@ -582,6 +596,12 @@ struct Viewer::Impl {
             gpu.emplace_back(begun, ms);
             needed.emplace_back(begun, std::max(ms, mark.cpu * 1000));
             if (desc.even_pace && desc.vsync) even.add(begun, needed.back().second, hz > 0 ? 1000 / hz : 0);
+        }
+        for (Measuring& m : measuring) {
+            if (m.pictures == 0) continue;
+            --m.pictures;
+            m.last = Window::now();
+            m.drawn.push_back(drawn->done);
         }
         set_rate();
         if (r) {
@@ -817,6 +837,56 @@ struct Viewer::Impl {
         if (recording && !recording->times.empty()) public_status.recording_began = recording->result.began;
     }
 
+    // ---- measuring the passes
+
+    void begin_measuring(Measuring asked) {
+        if (!live->get().scene) return asked.done(fail(ErrorCode::not_found, "there is no scene"));
+        if (!window->visible()) return asked.done(fail({.code = ErrorCode::conflict, .message = "the window is hidden, minimised or covered, so nothing is drawn", .path = "passes", .hint = "Uncover it, or see gpu.passes_ms of `capture`"}));
+        measuring.push_back(std::move(asked));
+    }
+    void end_measuring(const Error& why) {
+        for (Measuring& m : std::exchange(measuring, {})) m.done(fail(why));
+    }
+    void advance_measuring() {
+        std::vector<std::pair<Measuring, Result<PassTimes>>> over;
+        std::erase_if(measuring, [&](Measuring& m) {
+            const auto end = [&](Result<PassTimes> with) {
+                over.emplace_back(std::move(m), std::move(with));
+                return true;
+            };
+            if (m.cancelled && m.cancelled->load()) return end(fail(ErrorCode::cancelled, "the measurement was cancelled"));
+            if (m.pictures > 0 && !window->visible()) return end(fail(ErrorCode::conflict, "the window was hidden or covered while its passes were measured"));
+            if (m.pictures > 0 && !problem.empty()) return end(fail(ErrorCode::conflict, "the window cannot draw: " + problem));
+            if (m.pictures > 0 && Window::now() - m.last > kStalled) return end(fail(ErrorCode::timeout, std::format("the display asked for no picture for {} seconds", kStalled)));
+            for (; !m.drawn.empty() && device->finished(m.drawn.front()); m.drawn.pop_front()) read_passes(m, m.drawn.front());
+            if (m.pictures > 0 || !m.drawn.empty()) return false;
+            if (m.gpu_ms.empty()) return end(fail(ErrorCode::capability_missing, "this GPU does not say how long its passes took"));
+            PassTimes times{.gpu_ms = m.gpu_ms};
+            for (auto& [name, ms] : m.passes) {
+                ms.resize(m.gpu_ms.size());
+                times.passes.push_back({.name = name, .ms = percentile(std::move(ms), 0.5)});
+            }
+            return end(std::move(times));
+        });
+        for (auto& [m, with] : over) m.done(std::move(with));
+    }
+    void read_passes(Measuring& m, rhi::Submission done) {
+        const auto timings = device->timings(done);
+        if (!timings) return;
+        double end = 0;
+        std::size_t after = 0;  // where a pass goes that earlier pictures did not have: behind the one before it
+        for (const rhi::PassTiming& t : *timings) {
+            if (!t.measured || t.depth != 0) continue;
+            end = std::max(end, t.start_ms + t.duration_ms);
+            auto it = std::ranges::find(m.passes, t.name, [](const auto& p) -> const std::string& { return p.first; });
+            if (it == m.passes.end()) it = m.passes.insert(m.passes.begin() + static_cast<std::ptrdiff_t>(after), {t.name, {}});
+            it->second.resize(m.gpu_ms.size() + 1);
+            it->second.back() += t.duration_ms;  // some run more than once in a picture
+            after = static_cast<std::size_t>(it - m.passes.begin()) + 1;
+        }
+        if (end > 0) m.gpu_ms.push_back(end);
+    }
+
     // ---- tasks and status
 
     void work() {
@@ -829,6 +899,7 @@ struct Viewer::Impl {
                 tasks.pop_front();
             }
             if (task.record) begin_recording(std::move(task));
+            else if (task.measure) begin_measuring(std::move(*task.measure));
             else apply(std::move(task));
         }
     }
@@ -908,6 +979,7 @@ struct Viewer::Impl {
         const Error gone{.code = ErrorCode::cancelled, .message = "the window was closed"};
         for (Task& t : left) t.refuse(gone);
         if (recording) end_recording(fail(gone));
+        end_measuring(gone);
     }
     void post(Task task) {
         {
@@ -932,7 +1004,7 @@ struct Viewer::Impl {
             resize();
             std::erase_if(leaving, [](const auto& e) { return e->over(); });
             const bool draws = window->visible() && wanted();
-            if (draws || recording) {
+            if (draws || recording || !measuring.empty()) {
                 if (std::exchange(idle, false)) {  // the pause is not a slow picture
                     recent.clear();
                     gpu.clear();
@@ -942,6 +1014,7 @@ struct Viewer::Impl {
                 else take(window->wait(0.01));  // the recording is told that nothing is drawn, or its file is still written
                 read_timings();
                 if (recording && !device->lost()) advance_recording();
+                if (!measuring.empty() && !device->lost()) advance_measuring();
                 tell_recording();
                 if (const double now = Window::now(); now - last_title > 0.5) {
                     last_title = now;
@@ -984,6 +1057,9 @@ void Viewer::stop() {
 Status Viewer::status() const { return impl_->status(); }
 void Viewer::change(Change change, std::function<void(Result<Status>)> done) { impl_->post({.change = std::move(change), .changed = std::move(done), .record = {}, .recorded = {}}); }
 void Viewer::record(RecordDesc desc, std::function<void(Result<Recording>)> done) { impl_->post({.change = {}, .changed = {}, .record = std::move(desc), .recorded = std::move(done)}); }
+void Viewer::measure(std::uint32_t pictures, std::shared_ptr<const std::atomic<bool>> cancelled, std::function<void(Result<PassTimes>)> done) {
+    impl_->post({.change = {}, .changed = {}, .record = {}, .recorded = {}, .measure = Measuring{.pictures = pictures, .cancelled = std::move(cancelled), .done = std::move(done)}});
+}
 Window& Viewer::window() { return *impl_->window; }
 
 }  // namespace aether::window

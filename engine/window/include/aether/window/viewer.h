@@ -49,6 +49,7 @@ public:
     Status status() const override;
     void change(Change change, std::function<void(Result<Status>)> done) override;
     void record(RecordDesc desc, std::function<void(Result<Recording>)> done) override;
+    void measure(std::uint32_t pictures, std::shared_ptr<const std::atomic<bool>> cancelled, std::function<void(Result<PassTimes>)> done) override;
 
     Window& window();  // for tests
 

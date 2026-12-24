@@ -137,4 +137,5 @@ character nearest to it, and quieter the further off. No speaker is needed to ch
 aether call audio.capture '{"seconds":1,"name":"heard"}'
 aether call sim.reset
 ```
-`window.record` films a window with its sound.
+`window.record` films a window with its sound. Too slow? `window.status` with `{"passes":60}` tells what each pass of the GPU takes while
+the game runs; `window.set` with `{"max_fps":20}` before it, so that each picture is alone there. Without a window, `capture` has `gpu.passes_ms`.
