@@ -499,6 +499,10 @@ void Engine::Impl::assets_tick(Clock::time_point now) {
 }
 
 std::optional<assets::Bounds> mesh_bounds(const Engine::Impl& engine, std::string_view reference) {
+    if (reference.starts_with(kMadePrefix)) {
+        const auto it = engine.sim.meshes.find(reference);
+        return it != engine.sim.meshes.end() ? std::optional(it->second.bounds) : std::nullopt;
+    }
 #if defined(AETHER_RENDER)
     if (const auto builtin = render::builtin_mesh(reference)) {
         const render::Bounds& b = builtin->bounds();

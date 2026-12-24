@@ -110,6 +110,30 @@ TEST_CASE("the door of docs/scripting/door.ts opens for a character and closes b
     CHECK(p.x("/house/door", "authored") == doctest::Approx(0));
 }
 
+TEST_CASE("a script makes and edits the ground it asks about") {
+    Project p;
+    p.script("ground.ts", R"(
+export default script({
+  state: { y: 0, found: 0 },
+  update() {
+    this.state.y += 0.5
+    const y = this.state.y
+    aether.call("mesh.set", { name: "ground", positions: [-5, y, -5, -5, y, 5, 5, y, 5, 5, y, -5], indices: [0, 1, 2, 0, 2, 3] })
+    const hit = aether.call("sim.raycast", { origin: [1, 9, 2], direction: [0, -1, 0] })
+    this.entity.transform.position = [9 - (hit.distance ?? 100), 0, 0]
+  },
+})
+)");
+    p.create(R"({"path":"/ground","set":{"Transform":{},"MeshRenderer":{"mesh":"runtime:ground"},"Collider":{"shape":"mesh"}}})");
+    p.create(R"({"path":"/marker","set":{"Transform":{},"Script":{"file":"scripts/ground.ts"}}})");
+    const Json checked = p.check("scripts/ground.ts");
+    CHECK_MESSAGE(at(checked, "result.ok").as_bool() == true, write_json(checked));
+    p.step(1);
+    CHECK_MESSAGE(p.x("/marker") == doctest::Approx(0.5), write_json(p.status()));
+    p.step(3);
+    CHECK_MESSAGE(p.x("/marker") == doctest::Approx(2), write_json(p.status()));
+}
+
 TEST_CASE("script.check finds type errors and wrong params without running anything") {
     Project p;
     p.script("bad.ts", "export default script({\n  state: { n: 0 },\n  update(dt) {\n    this.state.n = \"one\"\n    console.log(dt)\n  },\n})\n");

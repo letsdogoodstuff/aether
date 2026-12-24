@@ -33,7 +33,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
                                       "audio.play", "audio.stop", "audio.volume",
-                                      "game.cursor", "document.list", "document.read", "document.write"};
+                                      "game.cursor", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;

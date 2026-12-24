@@ -766,6 +766,12 @@ interface Commands {
   "audio.volume": { args: { volume: number; }; result: { master_volume: number; } };
   /** Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: a held mouse only turns (input.look). */
   "game.cursor": { args: { free: boolean; }; result: { free: boolean; } };
+  /** Make or replace a mesh while the game runs, for MeshRenderer.mesh and mesh colliders: "runtime:<name>". Pictures, light and collisions take the new triangles at once, and the old ones are let go. Make what changes often, such as terrain, in pieces: only the piece that is set is built again. The mesh belongs to the run: sim.reset, game.restart, game.load and a change of level drop it (mesh.list). */
+  "mesh.set": { args: { name: string; positions: number[]; indices: number[]; normals?: number[]; uvs?: number[]; colors?: number[]; groups?: ({ count: number; material?: string; })[]; }; result: { mesh: string; vertices: number; triangles: number; } };
+  /** Drop a mesh that mesh.set made. What still names it is not drawn and collides with nothing. */
+  "mesh.remove": { args: { name: string; }; result: { removed: boolean; } };
+  /** The meshes that mesh.set made in this run. */
+  "mesh.list": { args: { }; result: { meshes: (Record<string, any>)[]; } };
   /** The documents of the game: its own files, kept beside its saved games. */
   "document.list": { args: { folder?: string; }; result: { documents: (Record<string, any>)[]; } };
   /** The text of a document, or with previous the version before its last change. What a script reads is not in sim.recording: a run that depends on it repeats only with the same documents. */

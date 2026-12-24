@@ -22,6 +22,7 @@
 #include "aether/nexus/project.h"
 #include "aether/nexus/registry.h"
 #include "aether/scene/schema.h"
+#include "made_meshes.h"
 #include "recovery.h"
 
 namespace aether::assets { class AssetDatabase; }
@@ -187,6 +188,7 @@ struct Simulation {
     double clock(double tick_hz) const { return static_cast<double>(tick - still) / tick_hz; }
     Clock::time_point next_tick{};
     std::set<std::pair<EntityId, ComponentType>> driven;
+    MadeMeshes meshes;  // mesh.set
     bool restart = false;  // asked for during the tick, done when it is over
     bool quit = false;     // the same for game.quit
     std::string load;      // the slot of a game.load, the same; of this and a restart the one asked for last
@@ -359,6 +361,7 @@ struct Engine::Impl {
     Json assets_status() const;
     const assets::AssetDatabase* asset_database() const;            // null until a command needs it
     std::uint64_t assets_version = 0;                               // rises when the content of any asset changes
+    std::uint64_t meshes_version = 0;                               // and this one with Simulation::meshes
     std::shared_ptr<struct AnimationState> animation;               // commands_animation.cpp, as the next two
     animation::Library& clips() const;
     // Of the running world, or of the authored one. After look() it has what the world shows.
@@ -429,6 +432,8 @@ void forget_run(Engine::Impl& engine);    // likewise: stopped
 // Saved games (commands_save.cpp). Each system writes and reads its own part.
 void register_save_commands(Registry& registry);
 void register_document_commands(Registry& registry);  // commands_document.cpp
+void register_mesh_commands(Registry& registry);      // commands_mesh.cpp
+void meshes_changed(Engine::Impl& engine);            // commands_physics.cpp: the bodies are asked about their triangles again
 void save_if_asked(Engine::Impl& engine);
 void load_asked(Engine::Impl& engine, const std::string& slot);  // a script's game.load; commands_save.cpp
 void change_level(Engine::Impl& engine);  // to sim.next_level; commands_sim.cpp

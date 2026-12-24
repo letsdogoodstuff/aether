@@ -12,24 +12,50 @@
 namespace aether::nexus {
 
 // Everything rendering needs to remember between commands. Made by the first of them, on the engine's thread.
+// The run's made meshes first, then the assets.
+class MeshesAndAssets final : public render::MeshSource {
+public:
+    explicit MeshesAndAssets(Engine::Impl& engine) : engine_(engine), assets_([&engine] { return engine.asset_database(); }) {}
+    std::shared_ptr<const render::Mesh> find_mesh(std::string_view reference) override {
+        if (!reference.starts_with(kMadePrefix)) return assets_.find_mesh(reference);
+        const auto it = engine_.sim.meshes.find(reference);
+        return it != engine_.sim.meshes.end() ? it->second.mesh : nullptr;
+    }
+    std::vector<render::SurfaceMaterial> materials_of(std::string_view mesh) override {
+        if (!mesh.starts_with(kMadePrefix)) return assets_.materials_of(mesh);
+        std::vector<render::SurfaceMaterial> out;
+        if (const auto it = engine_.sim.meshes.find(mesh); it != engine_.sim.meshes.end())
+            for (const std::string& name : it->second.materials) out.push_back(name.empty() ? render::SurfaceMaterial{} : assets_.find_material(name).value_or(render::SurfaceMaterial{}));
+        return out;
+    }
+    std::optional<render::SurfaceMaterial> find_material(std::string_view reference) override { return assets_.find_material(reference); }
+    render::SurfaceTexture find_texture(std::string_view reference) override { return assets_.find_texture(reference); }
+    std::shared_ptr<const assets::Model> find_model(std::uint64_t model) override { return assets_.find_model(model); }
+    bool expects(std::string_view reference) override { return !reference.starts_with(kMadePrefix) && assets_.expects(reference); }
+
+private:
+    Engine::Impl& engine_;
+    render::AssetSource assets_;
+};
+
 struct RenderState {
-    explicit RenderState(Engine::Impl& engine) : source([&engine] { return engine.asset_database(); }), painter(&engine.logger), service({.shaders = AETHER_SHADER_DIR, .logger = &engine.logger}) {}
+    explicit RenderState(Engine::Impl& engine) : source(engine), painter(&engine.logger), service({.shaders = AETHER_SHADER_DIR, .logger = &engine.logger}) {}
 
     render::Settings settings;
-    render::AssetSource source;
+    MeshesAndAssets source;
     render::Extractor authored{&source}, running{&source};
     std::optional<std::uint64_t> worlds;  // Engine::Impl::worlds when the extractors were last told; they show one world
     // What the authored world looks like now. The same object while nothing changes.
     const std::shared_ptr<const render::RenderScene>& authored_scene(const Engine::Impl& engine);
     std::shared_ptr<const render::RenderScene> last_authored;
-    std::uint64_t last_assets = 0;
+    std::uint64_t last_assets = 0, last_meshes = 0;
     std::uint64_t captures = 0;
 
     std::shared_ptr<render::LiveScene> live = std::make_shared<render::LiveScene>();
     ui::Painter painter;  // of captures
     render::Extractor for_live{&source};  // of whichever world is shown
     struct Shown {
-        std::uint64_t revision = 0, assets = 0, tick = 0;
+        std::uint64_t revision = 0, assets = 0, tick = 0, meshes = 0;
         bool running = false;
         render::Settings settings;
         friend bool operator==(const Shown&, const Shown&) = default;

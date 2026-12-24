@@ -1,0 +1,47 @@
+// Meshes made while the game runs, in pictures. The wall stands outside the view: what is seen of it on the floor, rays brought.
+
+#include <array>
+#include <format>
+
+#include "harness.h"
+
+using namespace test;
+
+TEST_CASE("a mesh made while the game runs gives its bounced light, and a replaced one that of its new triangles") {
+    TempDir dir;
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("entity.create", R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[30,1,30]},"MeshRenderer":{"mesh":"asset:box"}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/wall","set":{"Transform":{},"MeshRenderer":{"mesh":"runtime:wall"}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/sun","set":{"Transform":{"rotation":{"deg":[-45,-90,0]}},"DirectionalLight":{"lux":80000}}})"));
+    REQUIRE_OK(call("sim.step"));
+
+    // Mean red and green of the light that came indirectly to what is seen.
+    int number = 0;
+    const auto bounced = [&] {
+        const Json taken = call("capture", std::format(R"({{"world":"running","width":160,"height":90,"frames":8,"ui":false,"buffers":["indirect"],"exr":false,"exposure":13,"name":"wall{}",)"
+                                                       R"("settings":{{"mode":"radiance"}},"view":{{"position":[0,3,0.01],"look_at":[0,0,0]}}}})", number++));
+        REQUIRE_OK(taken);
+        return std::array{num(taken, "result.images.0.statistics.mean.0"), num(taken, "result.images.0.statistics.mean.1")};
+    };
+    // 4 m high, facing the floor that is seen, at x = 3.5.
+    const auto wall = [&](const char* color) {
+        std::string colors;
+        for (int i = 0; i < 4; ++i) colors += std::string(i ? "," : "") + color;
+        REQUIRE_OK(call("mesh.set", R"({"name":"wall","positions":[3.5,0,-5,3.5,0,5,3.5,4,5,3.5,4,-5],"indices":[0,1,2,0,2,3],"colors":[)" + colors + "]}"));
+    };
+
+    const auto none = bounced();
+    wall("1,0,0,1");
+    const auto red = bounced();
+    CHECK(red[0] > none[0] * 1.2);
+    CHECK(red[0] - none[0] > 4 * (red[1] - none[1]));
+    wall("0,1,0,1");
+    const auto green = bounced();
+    CHECK(green[1] > none[1] * 1.2);
+    CHECK(green[1] - none[1] > 4 * (green[0] - none[0]));
+    REQUIRE_OK(call("mesh.remove", R"({"name":"wall"})"));
+    const auto gone = bounced();
+    CHECK(gone[0] == doctest::Approx(none[0]).epsilon(0.05));
+    CHECK(gone[1] == doctest::Approx(none[1]).epsilon(0.05));
+}

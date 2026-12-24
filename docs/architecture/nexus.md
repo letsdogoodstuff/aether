@@ -195,6 +195,14 @@ Windows; scripts never see a path. A write replaces the file whole or not at all
 `saves/documents-before/` (`previous: true`). What a script reads is not in `sim.recording`. Import and export through a
 file dialog are not there yet: they would copy between a chosen file and a document.
 
+**Meshes made while the game runs.** `mesh.set` takes positions, indices and optionally normals, UVs, vertex colours and
+material groups, and `runtime:<name>` then stands wherever a mesh does (`MeshRenderer.mesh`, a mesh collider). Setting a
+name again replaces the mesh: the rasteriser, the ray scene (and so shadows, bounced light and reflections) and the
+bodies take the new one at once, what rested on it wakes, and only that mesh is built again. So terrain that is edited
+live is made in pieces, a mesh each. The meshes belong to the run: `sim.reset`, `game.restart`, `game.load` and a change of
+level drop them, and they are not in saved games; a script makes them from its own data (`mesh.list` says which are
+there). Limits: 262,144 vertices and 1,572,864 indices a mesh, 1024 meshes and 4,000,000 vertices a run.
+
 Audio ([audio.md](audio.md)) is the last system: it hears where the others have put things. Without an `AudioListener`
 the ears keep the camera's direction and stand on its view axis as deep as the `CharacterController` nearest to that axis
 (none in front, or one within 1.5 m: at the camera), going over to another one in half a second.

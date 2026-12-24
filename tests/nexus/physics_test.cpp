@@ -203,4 +203,79 @@ TEST_CASE("an ID in an answer is one the next command takes, for every command t
     REQUIRE_OK(call("sim.impulse", R"({"entity":")" + crate + R"(","impulse":[0,1,0]})"));
 }
 
+// A square of 10 m at height y, seen from above.
+std::string square(const char* name, double y, double x = 0) {
+    const auto corner = [&](double cx, double cz) { return std::to_string(x + cx) + "," + std::to_string(y) + "," + std::to_string(cz); };
+    return std::string(R"({"name":")") + name + R"(","positions":[)" + corner(-5, -5) + "," + corner(-5, 5) + "," + corner(5, 5) + "," + corner(5, -5) + R"(],"indices":[0,1,2,0,2,3]})";
+}
+
+TEST_CASE("a mesh made while the game runs is collided with, replaced in pieces and dropped with the run") {
+    TempDir dir;
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    for (const char* piece : {"west", "east"})
+        REQUIRE_OK(call("entity.create", std::string(R"({"path":"/)") + piece + R"(","set":{"Transform":{},"MeshRenderer":{"mesh":"runtime:ground/)" + piece + R"("},"Collider":{"shape":"mesh"}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/crate","set":{"Transform":{"position":[0,1,0]},"Collider":{},"RigidBody":{}}})"));
+    const auto height = [&](double x, double z = 3) {
+        const Json ray = call("sim.raycast", std::string(R"({"origin":[)") + std::to_string(x) + ",9," + std::to_string(z) + R"(],"direction":[0,-1,0]})");
+        REQUIRE_OK(ray);
+        return at(ray, "result.hit").as_bool() == false ? -1000.0 : 9 - num(ray, "result.distance");
+    };
+
+    CHECK_FALSE(ok(call("mesh.set", square("ground/west", 0))));  // nothing runs
+    REQUIRE_OK(call("sim.step"));
+    const Json made = call("mesh.set", square("ground/west", 0));
+    REQUIRE_OK(made);
+    CHECK(str(made, "result.mesh") == "runtime:ground/west");
+    CHECK(num(made, "result.triangles") == 2);
+    REQUIRE_OK(call("mesh.set", square("ground/east", 0, 20)));
+    CHECK(height(0) == doctest::Approx(0));
+    CHECK(height(20) == doctest::Approx(0));
+    REQUIRE_OK(call("sim.step", R"({"ticks":90})"));
+    CHECK(num(call("sim.motion", R"({"entity":"/crate"})"), "result.velocity.1") == doctest::Approx(0));
+    CHECK(height(0, 0) == doctest::Approx(1).epsilon(0.02));  // the crate on it
+
+    // The ground is lowered under the crate, which rests: it notices. The other piece is as it was.
+    REQUIRE_OK(call("mesh.set", square("ground/west", -3)));
+    CHECK(height(20) == doctest::Approx(0));
+    REQUIRE_OK(call("sim.step", R"({"ticks":120})"));
+    CHECK(height(0) == doctest::Approx(-3));
+    CHECK(height(0, 0) == doctest::Approx(-2).epsilon(0.02));
+    const Json found = call("scene.query", R"({"ids":["/west"],"fields":["bounds"],"world":"running"})");
+    REQUIRE_OK(found);
+    CHECK_MESSAGE(write_json(found).find("[-5.0,-3.0,-5.0]") != std::string::npos, write_json(found));
+    CHECK(num(call("mesh.list"), "result.meshes.1.vertices") == 4);
+    CHECK(str(call("mesh.list"), "result.meshes.1.mesh") == "runtime:ground/west");
+
+    CHECK(at(call("mesh.remove", R"({"name":"ground/east"})"), "result.removed").as_bool() == true);
+    CHECK(at(call("mesh.remove", R"({"name":"ground/east"})"), "result.removed").as_bool() == false);
+    CHECK(height(20) == -1000);
+
+    REQUIRE_OK(call("sim.reset"));
+    REQUIRE_OK(call("sim.step"));
+    CHECK(at(call("mesh.list"), "result.meshes").as_array()->empty());
+    CHECK(height(3) == -1000);
+}
+
+TEST_CASE("a mesh that cannot be made says why") {
+    TempDir dir;
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("sim.step"));
+    const auto told = [&](const std::string& args, const char* words) {
+        const Json reply = call("mesh.set", args);
+        CHECK_FALSE(ok(reply));
+        CHECK_MESSAGE(write_json(reply).find(words) != std::string::npos, write_json(reply));
+    };
+    const std::string tri = R"("positions":[0,0,0,1,0,0,0,1,0],"indices":[0,1,2])";
+    told(R"({"name":"a b",)" + tri + "}", "a mesh's name");
+    told(R"({"name":"a","positions":[0,0,0,1,0,0,0,1,0],"indices":[0,1,3]})", "the vertices are 0 to 2");
+    told(R"({"name":"a","positions":[0,0,0,1,0],"indices":[0,1,2]})", "not 3 to a vertex");
+    told(R"({"name":"a","positions":[0,0,0,1,0,0,0,1,0],"indices":[0,1]})", "three to a triangle");
+    told(R"({"name":"a",)" + tri + R"(,"uvs":[0,0]})", "3 vertices need 6");
+    told(R"({"name":"a",)" + tri + R"(,"groups":[{"count":6}]})", "3 are left");
+    told(R"({"name":"a","positions":[1e300,0,0,1,0,0,0,1,0],"indices":[0,1,2]})", "too large");
+    REQUIRE_OK(call("mesh.set", R"({"name":"a",)" + tri + R"(,"uvs":[0,0,1,0,0,1],"normals":[0,0,1,0,0,1,0,0,1],"colors":[1,0,0,1,0,1,0,1,0,0,1,1],"groups":[{"count":3}]})"));
+}
+
 }  // namespace

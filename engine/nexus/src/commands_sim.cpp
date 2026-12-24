@@ -16,6 +16,7 @@ Reply state_reply(const Engine::Impl& engine) {
 }  // namespace
 
 void forget_run(Engine::Impl& engine) {
+    if (!engine.sim.meshes.empty()) ++engine.meshes_version;
     engine.sim = Simulation{};
     for (const auto& system : engine.systems) system->reset();
 }

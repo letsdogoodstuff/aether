@@ -102,6 +102,10 @@ private:
 
     // The full-detail triangles of a built-in mesh or a mesh asset.
     std::shared_ptr<const physics::Geometry> geometry(std::string_view reference) {
+        if (reference.starts_with(kMadePrefix)) {
+            const auto it = engine_.sim.meshes.find(reference);
+            return it != engine_.sim.meshes.end() ? it->second.geometry : nullptr;
+        }
         const assets::AssetDatabase* db = engine_.asset_database();
         const std::uint64_t version = engine_.assets_version;
         // After an import, meshes are read again, but one that came out the same stays the same object, and so do its shapes.
@@ -150,6 +154,9 @@ private:
 
 std::shared_ptr<const physics::Geometry> collision_geometry(Engine::Impl& engine, std::string_view reference) { return engine.physics->shape(reference); }
 physics::World& physics_world(Engine::Impl& engine) { return engine.physics->asked(); }
+void meshes_changed(Engine::Impl& engine) {
+    if (physics::World* world = engine.physics->made()) world->meshes_changed();
+}
 
 Json save_physics(Engine::Impl& engine, std::string& exact) {
     physics::World* world = engine.physics->made();

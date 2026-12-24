@@ -465,6 +465,7 @@ void Engine::Impl::replace_world(World world) {
     scratch = authored.fork();
     revision_offset = previous + 1 - authored.revision();
     sim = Simulation{};
+    ++meshes_version;
     for (const auto& system : systems) system->reset();
     transactions.clear();
     journal.clear();

@@ -30,8 +30,9 @@ std::optional<double> number_in(const Json& object, std::string_view key) {
 }
 
 const std::shared_ptr<const render::RenderScene>& RenderState::authored_scene(const Engine::Impl& engine) {
-    if (!last_authored || last_authored->revision != engine.revision() || last_assets != engine.assets_version) last_authored = authored.extract(engine.authored, engine.revision(), 0, &engine.poses(false));
+    if (!last_authored || last_authored->revision != engine.revision() || last_assets != engine.assets_version || last_meshes != engine.meshes_version) last_authored = authored.extract(engine.authored, engine.revision(), 0, &engine.poses(false));
     last_assets = engine.assets_version;
+    last_meshes = engine.meshes_version;
     return last_authored;
 }
 
@@ -278,7 +279,7 @@ bool Engine::Impl::live_outdated() const {
     if (rendering->live->get().waiting != sim.loading_until.has_value()) return true;
     // ui() may make another screen without any of the rest having changed: a loaded game, a script file saved anew.
     if (scripts && ui_picture(const_cast<Impl&>(*this)) != rendering->live->get().ui) return true;
-    return rendering->shown != RenderState::Shown{revision(), assets_version, sim.world ? sim.tick : 0, sim.world.has_value(), rendering->settings};
+    return rendering->shown != RenderState::Shown{revision(), assets_version, sim.world ? sim.tick : 0, meshes_version, sim.world.has_value(), rendering->settings};
 }
 
 void Engine::Impl::publish_live() {
@@ -290,7 +291,7 @@ void Engine::Impl::publish_live() {
         if (!std::exchange(view.waiting, true)) r.live->set(std::move(view));
         return;
     }
-    const RenderState::Shown now{revision(), assets_version, sim.world ? sim.tick : 0, sim.world.has_value(), r.settings};
+    const RenderState::Shown now{revision(), assets_version, sim.world ? sim.tick : 0, meshes_version, sim.world.has_value(), r.settings};
     auto scene = r.live->get().scene;
     // Settings alone leave the scene as it is.
     if (!scene || !r.shown || r.shown->revision != now.revision || r.shown->assets != now.assets || r.shown->tick != now.tick || r.shown->running != now.running) {
