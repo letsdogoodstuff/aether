@@ -1,7 +1,7 @@
 #pragma once
 
 // What an export does differently on each system: the shape of an application, and compiling its shaders. export_macos.cpp
-// has it for macOS; a system without its own file cannot export yet (export_none.cpp).
+// has it for macOS; a system without its own file, and a build without a window, cannot export (export_none.cpp).
 
 #include <filesystem>
 #include <string>

@@ -19,7 +19,6 @@
 #include "aether/nexus/export.h"
 #include "aether/platform/files.h"
 #include "aether/platform/process.h"
-#include "aether/shader/package.h"
 #include "export_platform.h"
 #include "internal.h"
 
@@ -170,6 +169,8 @@ Result<Json> export_game(const ExportOptions& options) {
         return fail(ErrorCode::invalid_value, "a title has 1 to 64 characters, no / \\ : and no leading dot", "name");
     if (options.out.empty()) return fail(ErrorCode::invalid_value, "say where to write the application", "out");
     if (mode != "fast" && mode != "radiance") return fail(ErrorCode::invalid_value, "the mode is fast or radiance", "mode");
+    const auto layout = bundle(fs::absolute(options.out), title);
+    if (!layout) return std::unexpected(layout.error());
     std::string id = setting(options.id, "id");
     if (id.empty()) {
         id = "local.";
@@ -242,8 +243,6 @@ Result<Json> export_game(const ExportOptions& options) {
         }
     }
 
-    const auto layout = bundle(fs::absolute(options.out), title);
-    if (!layout) return std::unexpected(layout.error());
     const fs::path &app = layout->app, &resources = layout->resources, game = resources / "game";
     if (fs::exists(app, error)) {
         // Only what an export made is replaced.

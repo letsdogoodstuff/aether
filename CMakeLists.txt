@@ -76,7 +76,7 @@ endif()
 add_subdirectory(engine/nexus)
 add_subdirectory(engine/mcp)
 add_subdirectory(engine/cli)
-if(APPLE)
+if(APPLE AND TARGET aether_viewer)
   add_subdirectory(engine/player)
 endif()
 

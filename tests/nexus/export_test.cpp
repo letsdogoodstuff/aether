@@ -1,6 +1,5 @@
 // `aether export`: what goes into the application, what does not, and, on the GPU, that it plays as the engine does.
-#include <sys/wait.h>
-
+#include <array>
 #include <fstream>
 #include <sstream>
 
@@ -27,19 +26,22 @@ void write(const fs::path& path, const std::string& text) {
 }
 
 // Its output, standard error included, and whether it left with 0.
-std::pair<std::string, bool> run(const std::string& command) {
-    std::FILE* pipe = ::popen((command + " 2>&1").c_str(), "r");
-    REQUIRE(pipe);
-    std::string out;
-    for (char buffer[4096]; std::fgets(buffer, sizeof buffer, pipe);) out += buffer;
-    const int status = ::pclose(pipe);
-    return {out, WIFEXITED(status) && WEXITSTATUS(status) == 0};
+std::pair<std::string, bool> run(const std::vector<std::string>& words) {
+    const Pipe in = make_pipe(), out = make_pipe();
+    // Not from the project's folder, which a game has to do without.
+    const long process = start(words, in.read, out.write, {.folder = fs::current_path().root_path(), .errors_too = true});
+    close_file(in.write);
+    std::string said;
+    std::array<char, 4096> chunk{};
+    for (std::ptrdiff_t n = 0; (n = read_some(out.read, chunk)) > 0;) said.append(chunk.data(), static_cast<std::size_t>(n));
+    close_file(out.read);
+    return {said, wait_for(process) == 0};
 }
 
 struct Project {
     TempDir dir;
     fs::path root = dir.path / "game", out = dir.path / "out";
-    Project() { REQUIRE(run(AETHER_EXE " new '" + root.string() + "'").second); }
+    Project() { REQUIRE(run({AETHER_EXE, "new", root.string()}).second); }
     Result<Json> exported(const std::string& title = {}) {
         return nexus::export_game({.project = root, .out = out, .title = title, .player = AETHER_PLAYER});
     }
@@ -122,18 +124,23 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
     REQUIRE_MESSAGE(exported, why(exported));
     const std::string app = *exported->find("app")->as_string();
     fs::rename(p.root, p.dir.path / "moved");
-    const auto play = [&](const std::string& more) {
-        return run("cd / && '" + app + "/Contents/MacOS/game' --mute --data '" + (p.dir.path / "data").string() + "' " + more);
+    // The game of an application, silent and with its files in `data`.
+    const auto play_in = [](const std::string& application, const fs::path& data, const std::vector<std::string>& more) {
+        std::vector<std::string> words{application + "/Contents/MacOS/game", "--mute", "--data", data.string()};
+        words.insert(words.end(), more.begin(), more.end());
+        return run(words);
     };
-    const auto whole = play("--ticks 120 --inputs '" + (p.dir.path / "recording.json").string() + "'");
+    const auto play = [&](const std::vector<std::string>& more) { return play_in(app, p.dir.path / "data", more); };
+    const std::string recorded = (p.dir.path / "recording.json").string();
+    const auto whole = play({"--ticks", "120", "--inputs", recorded});
     REQUIRE_MESSAGE(whole.second, whole.first);
     CHECK_MESSAGE(whole.first.contains(expected), whole.first);
     CHECK_FALSE(whole.first.contains("problem:"));
     // Half, saved, and the rest in another process.
-    const auto half = play("--ticks 60 --save half --inputs '" + (p.dir.path / "recording.json").string() + "'");
+    const auto half = play({"--ticks", "60", "--save", "half", "--inputs", recorded});
     REQUIRE_MESSAGE(half.second, half.first);
     CHECK(fs::exists(p.dir.path / "data/saves/half.save"));
-    const auto rest = play("--ticks 60 --load half");
+    const auto rest = play({"--ticks", "60", "--load", "half"});
     REQUIRE_MESSAGE(rest.second, rest.first);
     CHECK_MESSAGE(rest.first.contains(expected), rest.first);
 
@@ -146,14 +153,13 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
         write(q.dir.path / "menu.json", R"({"tick":8,"runs":[{"at":3,"ticks":1,"actions":{"jump":true}},{"at":8,"ticks":1,"actions":{"attack":true}}]})");
         const auto made = q.exported();
         REQUIRE_MESSAGE(made, why(made));
-        const std::string game = "cd / && '" + *made->find("app")->as_string() + "/Contents/MacOS/game' --mute --no-focus --display 1 --data '";
-        const std::string inputs = "' --inputs '" + (q.dir.path / "menu.json").string() + "' --ticks ";
+        const std::string game = *made->find("app")->as_string(), inputs = (q.dir.path / "menu.json").string();
         const auto hash = [](const std::string& printed) {
             const std::size_t at = printed.find("\"all\":");
             return at == std::string::npos ? std::string() : printed.substr(at, 24);
         };
-        const auto saved = run(game + (q.dir.path / "a").string() + inputs + "3");
-        const auto loaded = run(game + (q.dir.path / "b").string() + inputs + "8");
+        const auto saved = play_in(game, q.dir.path / "a", {"--no-focus", "--display", "1", "--inputs", inputs, "--ticks", "3"});
+        const auto loaded = play_in(game, q.dir.path / "b", {"--no-focus", "--display", "1", "--inputs", inputs, "--ticks", "8"});
         REQUIRE_MESSAGE(saved.second, saved.first);
         REQUIRE_MESSAGE(loaded.second, loaded.first);
         CHECK_MESSAGE(loaded.first.contains("\"tick\":3"), loaded.first);
@@ -169,23 +175,23 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
                                           "aether.call(\"game.save\", { slot: \"last\" }); aether.call(\"game.quit\") } } })\n");
         const auto made = q.exported();
         REQUIRE_MESSAGE(made, why(made));
-        const std::string game = "cd / && '" + *made->find("app")->as_string() + "/Contents/MacOS/game' --mute --data '";
-        const auto counted = run(game + (q.dir.path / "counted").string() + "' --ticks 120");
+        const std::string game = *made->find("app")->as_string();
+        const auto counted = play_in(game, q.dir.path / "counted", {"--ticks", "120"});
         REQUIRE_MESSAGE(counted.second, counted.first);
         CHECK_MESSAGE(counted.first.contains("\"tick\":5"), counted.first);
         CHECK(fs::exists(q.dir.path / "counted/saves/last.save"));
         // As a player starts it, with nothing that would end it but the game itself.
-        const auto played = run(game + (q.dir.path / "played").string() + "' --no-focus --display 1");
+        const auto played = play_in(game, q.dir.path / "played", {"--no-focus", "--display", "1"});
         CHECK_MESSAGE(played.second, played.first);
         CHECK(fs::exists(q.dir.path / "played/saves/last.save"));
     }
 
     // Playing has changed nothing in the application: its signature still holds.
-    const auto sealed = run("/usr/bin/codesign --verify --strict '" + app + "'");
+    const auto sealed = run({"/usr/bin/codesign", "--verify", "--strict", app});
     CHECK_MESSAGE(sealed.second, sealed.first);
 
     fs::rename(p.dir.path / "moved", p.root);
-    const auto exporting = AETHER_EXE " export --project '" + p.root.string() + "' --out '" + p.out.string() + "' --check '" + (p.dir.path / "recording.json").string() + "'";
+    const std::vector<std::string> exporting{AETHER_EXE, "export", "--project", p.root.string(), "--out", p.out.string(), "--check", recorded};
     const auto checked = run(exporting);
     CHECK_MESSAGE(checked.second, checked.first);
     // A name that the export cannot see is found by playing.
@@ -195,7 +201,7 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
     CHECK_MESSAGE(missed.first.contains("nds/x.wav"), missed.first);
     // A damaged game says so.
     fs::remove(fs::path(app) / "Contents/Resources/game.json");
-    const auto damaged = play("--ticks 1");
+    const auto damaged = play({"--ticks", "1"});
     CHECK_FALSE(damaged.second);
     CHECK_MESSAGE(damaged.first.contains("missing or damaged"), damaged.first);
 }

@@ -16,12 +16,13 @@ TEST_CASE("a game registers the commands marked for games and no others") {
     }
     std::ranges::sort(names);
     // Adding to this list gives every exported game, and so its scripts' authors, that command.
-    const std::vector<std::string> expected{
+    std::vector<std::string> expected{
         "animator.play", "audio.play", "audio.stop", "audio.volume", "entity.create", "entity.destroy", "entity.duplicate", "entity.patch",
         "entity.remove", "entity.reparent", "entity.set", "game.load", "game.pause", "game.quit", "game.restart", "game.save", "game.saves",
         "nav.go", "nav.path", "nav.state", "nav.stop", "render.settings", "scene.apply", "scene.load", "scene.query",
         "sim.animation", "sim.contacts", "sim.hash", "sim.impulse", "sim.input", "sim.motion", "sim.move", "sim.place",
         "sim.play", "sim.raycast", "sim.sees", "sim.step", "sim.velocity", "ui.press"};
+    if (!AETHER_DRAWS) std::erase(expected, "render.settings");
     CHECK(names == expected);
 }
 
@@ -36,6 +37,6 @@ TEST_CASE("every command that a script's types offer is in a game") {
     const std::regex name("\n  \"([a-z_.]+)\": ");
     std::size_t found = 0;
     for (std::sregex_iterator it(commands.begin(), commands.end(), name), end; it != end; ++it, ++found)
-        CHECK_MESSAGE(nexus::builtin_registry().find((*it)[1].str()), (*it)[1].str());
+        if (AETHER_DRAWS || (*it)[1] != "render.settings") CHECK_MESSAGE(nexus::builtin_registry().find((*it)[1].str()), (*it)[1].str());
     CHECK(found > 20);
 }

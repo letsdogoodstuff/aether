@@ -106,11 +106,11 @@ target_link_libraries(navigation_tests PRIVATE aether_navigation)
 nexus_test(nexus_ui_tests nexus/ui_test.cpp)
 target_compile_definitions(nexus_ui_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs")
 
-# A shipped game: the engine as the player links it, and the player itself.
+# A shipped game: the engine as the player links it, and, where there is one, the player itself.
+aether_test(nexus_game_tests nexus/game_test.cpp)
+target_link_libraries(nexus_game_tests PRIVATE aether_nexus_game aether_protocol)
+target_compile_definitions(nexus_game_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs" AETHER_DRAWS=$<TARGET_EXISTS:aether_capture>)
 if(TARGET aether_player)
-  aether_test(nexus_game_tests nexus/game_test.cpp)
-  target_link_libraries(nexus_game_tests PRIVATE aether_nexus_game aether_protocol)
-  target_compile_definitions(nexus_game_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs")
   # The same file twice: what the export writes (no GPU), and how the application plays (opens its window).
   foreach(kind nexus_export_tests nexus_export_run_tests)
     nexus_test(${kind} nexus/export_test.cpp)
