@@ -280,7 +280,7 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, ui
     RtHit hit = rt_closest(gi.scene, { origin, 0, direction, 1e5 });
     if (!hit.valid())
     {
-        o.emitted = pack_rgb9e5(rt_sky(gi.scene, direction));
+        o.emitted = pack_rgb9e5(rt_sky_diffuse(gi.scene, direction));
         return o;
     }
     RtSurface s = rt_surface(gi.scene, hit, direction);

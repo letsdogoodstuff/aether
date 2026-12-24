@@ -230,14 +230,15 @@ our three channels were fitted to the spectrum (Rayleigh 7.182, 13.736, 32.225 a
 - **What it costs:** the fit was closer to the spectral calculation, 1.4, 1.3 and 2.0 % off in red, green and blue (root mean square). The published air is
   11.2, 2.4 and 1.7 % off: a tenth less red in the sky, and 4 % (sun at 60 degrees), 23 % (at 10) and 44 % (at 5) more in sunlight [computed, 54 km]. It is
   chosen for the look.
-- **The ground below** is a second difference: Unreal's sky has one that sends back 0.40, ours 0.18 (dry grass and soil). With 0.40 our sky 18 to 44 degrees up
-  would be 0.20 to 0.37 stops brighter by day, which is what it lacks beside Unreal's, and the same at dusk; but the light in shadows would grow by 0.30 stops
-  [computed, 215 km]. Not changed, because of the next point.
+- **The ground below** was a second difference: Unreal's sky has one that sends back 0.40, ours had 0.18 (dry grass and soil). Since 2026-12-24 ours has 0.402: the sky is
+  0.25 to 0.29 stops brighter. For the light in shadows see the next point.
 - **Shadows against sunlit floor** [M, light in nits, 1920 x 1080, radiance and hardware Lumen, the same places in both pictures]: in both new projects, with clouds, Unreal has 0.159
   and ours 0.140, 0.18 stops darker; our path tracer says 0.133. The same scene without clouds: Unreal 0.085, ours 0.108, 0.34 stops brighter; our path tracer 0.109.
   There our sky is 0.18 to 0.25 stops darker than Unreal's from 1 to 21 degrees up, so what is seen of it does not explain a brighter shadow.
   Pictures straight up have since shown it [M, sun 35 degrees up]: there ours is 0.29 stops darker still, so Unreal's sky is the brighter one everywhere, and it lights
   the ground with 0.43 stops less than it shows ([validation.md](../architecture/validation.md)).
+  So `SkyLight.diffuse` is 0.75: that share of the visible sky lights matte surfaces, which gives open ground the 5898 lux that it has in Unreal's template, while
+  mirrors, water and gloss show the sky as the eye sees it. It is a choice of looks; 1 is what the visible sky gives, and the path tracer has the same factor in the same places.
 - **Measured clear skies** (Granada, sun and view at many heights) have 3800 K to infinity and lie close to, but not on, the CIE
   daylight locus [abstract of GRA]. Its fit, y = -0.24770 + 2.72203 x - 2.77935 x^2, is known only from a search extract of the
   paper. Our sky before the published air, with the sun in its true colour, was within 0.0072 of that curve in y, the spectral calculation within 0.0071

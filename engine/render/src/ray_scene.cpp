@@ -15,16 +15,16 @@ Result<RayScene> RayScene::create(rhi::Device& device) {
     return out;
 }
 
-void RayScene::set_sky(RtSky::Kind kind, Vec3 nits, std::uint32_t width, std::uint32_t height, std::vector<std::array<float, 4>> texels) {
+void RayScene::set_sky(RtSky::Kind kind, Vec3 nits, std::uint32_t width, std::uint32_t height, std::vector<std::array<float, 4>> texels, float diffuse) {
     if (sky_.handle) scene_ = nullptr;  // its tables name a texture that may go now
     texels_ = std::move(texels);
-    sky_ = {.kind = kind, .radiance = nits, .version = sky_.version + 1, .width = width, .height = height, .texels = texels_};
+    sky_ = {.kind = kind, .radiance = nits, .diffuse = diffuse, .version = sky_.version + 1, .width = width, .height = height, .texels = texels_};
 }
 
-void RayScene::set_sky(rhi::TextureHandle panorama, std::uint32_t width, std::uint32_t height) {
+void RayScene::set_sky(rhi::TextureHandle panorama, std::uint32_t width, std::uint32_t height, float diffuse) {
     if (sky_.handle && sky_.handle != panorama) scene_ = nullptr;
     texels_.clear();
-    sky_ = {.kind = RtSky::Kind::panorama, .version = sky_.version + 1, .width = width, .height = height, .handle = panorama};
+    sky_ = {.kind = RtSky::Kind::panorama, .diffuse = diffuse, .version = sky_.version + 1, .width = width, .height = height, .handle = panorama};
 }
 
 void RayScene::set_textures(Textures textures) {

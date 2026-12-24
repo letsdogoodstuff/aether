@@ -26,7 +26,7 @@ void remember(uint i : SV_DispatchThreadID)
         return;
     }
     float3 sky = 0;
-    for (uint k = 0; k < 16; ++k) sky += rt_sky(gi.scene, oct_decode((float2(i % kMap, i / kMap) + (float2(k % 4, k / 4) + 0.5) / 4) / kMap)) / 16;
+    for (uint k = 0; k < 16; ++k) sky += rt_sky_diffuse(gi.scene, oct_decode((float2(i % kMap, i / kMap) + (float2(k % 4, k / 4) + 0.5) / 4) / kMap)) / 16;
     uint now = pack_rgb9e5(sky);
     if (!gi.switched_lately() || gi.reset != 0) gi.glows[kMaxGlows + i] = now;
     gi.glows[kMaxGlows + kRays + i] = now;

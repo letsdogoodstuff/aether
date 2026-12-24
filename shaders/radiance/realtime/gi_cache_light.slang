@@ -331,7 +331,7 @@ void bounce(uint i : SV_DispatchThreadID)
         if ((link.y & kFixed) != 0)
         {
             if (link.z == kFixedGlow || updated >= gi.sky_changed) continue;
-            now = pack_rgb9e5(rt_sky(gi.scene, unpack_normal(link.x)));
+            now = pack_rgb9e5(rt_sky_diffuse(gi.scene, unpack_normal(link.x)));
         }
         else
         {

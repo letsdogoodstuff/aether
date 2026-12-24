@@ -120,7 +120,7 @@ void keep(uint3 id, float4 value, uint kind)
 bool light_at(RtHit hit, float3 direction, float width, float4 u, bool sharp, float aimed, out float3 light)
 {
     light = 0;
-    if (!hit.valid()) { light = rt_sky(params.scene, direction); return true; }
+    if (!hit.valid()) { light = sharp ? rt_sky(params.scene, direction) : rt_sky_diffuse(params.scene, direction); return true; }
     RtSurface s = rt_surface(params.scene, hit, direction);
     RtHitMaterial m = rt_material(params.scene, s, width, abs(dot(s.geometric_normal, direction)));
     float3 direct, bounce;

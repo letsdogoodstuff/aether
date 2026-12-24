@@ -972,7 +972,7 @@ Result<void> RtScene::State::sync_lights(rhi::CommandList& c, const RtSceneInput
 
 Result<void> RtScene::State::sync_sky(rhi::CommandList& c, const RtSky& next) {
     const bool image = next.kind != sky.kind || next.version != sky.version || next.width != sky.width || next.height != sky.height || next.handle != sky.handle || resynchronise;
-    const bool changed = image || !(next.radiance == sky.radiance);
+    const bool changed = image || !(next.radiance == sky.radiance) || next.diffuse != sky.diffuse;
     if (changed) distant_changed = true;
     constexpr std::uint32_t kAcross = 32, kDown = 16;
     std::vector<Vec3> parts = sky_parts;
@@ -1030,10 +1030,10 @@ Result<void> RtScene::State::sync_sky(rhi::CommandList& c, const RtSky& next) {
         const auto light = [&](const RtSky& s, const std::vector<Vec3>& p) {
             std::vector<Vec3> out(std::size_t{kAcross} * kDown);
             for (std::size_t i = 0; i < out.size(); ++i) {
-                if (s.kind == RtSky::Kind::panorama && i < p.size()) out[i] = {p[i].x * s.radiance.x, p[i].y * s.radiance.y, p[i].z * s.radiance.z};
+                if (s.kind == RtSky::Kind::panorama && i < p.size()) out[i] = Vec3{p[i].x * s.radiance.x, p[i].y * s.radiance.y, p[i].z * s.radiance.z} * s.diffuse;
                 else if (s.kind == RtSky::Kind::uniform) {
                     const auto y = static_cast<double>(i / kAcross);
-                    out[i] = s.radiance * static_cast<float>((std::cos(std::numbers::pi * y / kDown) - std::cos(std::numbers::pi * (y + 1) / kDown)) * 2 * std::numbers::pi / kAcross);
+                    out[i] = s.radiance * s.diffuse * static_cast<float>((std::cos(std::numbers::pi * y / kDown) - std::cos(std::numbers::pi * (y + 1) / kDown)) * 2 * std::numbers::pi / kAcross);
                 }
             }
             return out;
@@ -1041,7 +1041,8 @@ Result<void> RtScene::State::sync_sky(rhi::CommandList& c, const RtSky& next) {
         const auto itself = [](const Vec3& v) { return v; };
         const auto unknown = [](const RtSky& s, const std::vector<Vec3>& p) { return s.kind == RtSky::Kind::panorama && p.empty(); };
         if (unknown(sky, sky_parts) || unknown(next, parts)) {
-            sky_strength = image ? 1 : relative_change(std::span<const Vec3>(&sky.radiance, 1), std::span<const Vec3>(&next.radiance, 1), itself);
+            const Vec3 was = sky.radiance * sky.diffuse, is = next.radiance * next.diffuse;
+            sky_strength = image ? 1 : relative_change(std::span<const Vec3>(&was, 1), std::span<const Vec3>(&is, 1), itself);
         } else {
             const std::vector<Vec3> was = light(sky, sky_parts), is = light(next, parts);
             sky_strength = relative_change(std::span(was), std::span(is), itself);
@@ -1183,6 +1184,7 @@ Result<RtSceneView> RtScene::view(rhi::PipelineHandle pipeline) const {
     v.colors = take(s.device->buffer_descriptor(s.color_table.buffer));
     if (!errors.empty()) return fail(std::move(errors));
     v.sky_radiance = four(s.sky.radiance, s.sky_mean);
+    v.sky_diffuse = s.sky.diffuse;
     v.sky_kind = static_cast<std::uint32_t>(s.sky.kind);
     v.sky_width = s.sky.width;
     v.sky_height = s.sky.height;

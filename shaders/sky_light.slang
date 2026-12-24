@@ -102,7 +102,7 @@ void integrate()
         return;
     }
     params.state[0] = float4(factor, max(luminance(above) / weight_above, 1e-20));
-    for (uint k = 0; k < 9; ++k) params.state[1 + k] = float4(sum[k] * (4 * kPi / weight_all), 0);
+    for (uint k = 0; k < 9; ++k) params.state[1 + k] = float4(sum[k] * (4 * kPi / weight_all * params.sky.low.z), 0);
 }
 
 [shader("compute")][numthreads(8, 8, 1)]

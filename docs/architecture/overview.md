@@ -271,6 +271,10 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   blue; `lux` is what reaches the ground from overhead, and 1.219 times that is above the air. `SkyLight {}` changes nothing:
   `intensity` scales that sky, and `nits` puts a uniform one in its place. `scene.new {"content":"default"}` makes a floor, a
   sun with its sky, and a camera.
+- **The visible sky and its light** (`SkyLight.diffuse`, 0.75) differ on purpose: matte surfaces, what scatters inside water, and GI get this share of
+  a computed sky, as in Unreal's template, so shadows by day are as deep as there. 1 is what the visible sky really gives. Mirrors, water and gloss show all of it;
+  without traced reflections rough gloss takes the dimmed light too. The path tracer follows in the same places (`RtSky::diffuse`). The ground under
+  the computed sky sends back 0.402 of the light, as Unreal's.
 - **A sun that moves** by up to 0.1 degrees from one live picture to the next (6 degrees per second at 60 FPS) takes its light and
   shadows along at once. The tables of the sky follow in parts: background, sky light and reflections of the sky are 12 pictures
   behind (0.2 s at 60 FPS), move without steps, and end at exactly what is made at once. That costs 0.45 ms per picture on the GPU

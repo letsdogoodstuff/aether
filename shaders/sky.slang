@@ -20,6 +20,7 @@ public struct Sky
     public float haze;    // see atmosphere.slang
     public float cover;   // how much of an atmosphere's sky clouds cover, 0 to 1
     public float4 low;    // the haze that an atmosphere has near the ground, see air.slang. x: extinction per km at height 0, y: height over which it falls to 1/e
+                          // z: how much of the light of the visible sky falls on what scatters it, see SkyLight.diffuse; mirrors and gloss show all of it
 
     // Whether something lies before the clear sky: then all but the background read a picture of the whole, see sky_radiance.
     public bool composed() { return cover > 0 || low.x > 0; }
@@ -50,7 +51,7 @@ public float3 map_direction(float2 uv)
 }
 
 // Irradiance over pi around a normal, from second-order harmonics (Ramamoorthi and Hanrahan 2001).
-// `sh` starts at element 1; element 0 holds the factor for the panorama.
+// `sh` starts at element 1; element 0 holds the factor for the panorama. Sky::low.z is in it.
 public float3 sky_irradiance(StructuredBuffer<float4> sh, float3 n)
 {
     float3 e = sh[1].rgb + sh[2].rgb * n.y + sh[3].rgb * n.z + sh[4].rgb * n.x

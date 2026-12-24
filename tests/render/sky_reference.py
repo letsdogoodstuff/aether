@@ -29,7 +29,7 @@ s0=rgb(SUN)
 if __name__=='__main__': print('effective thin coefficients in sRGB, relative to the sun: rayleigh',[round(1e3*a/b,3) for a,b in zip(rgb([b*s for b,s in zip(beta_r,SUN)]),s0)],'ozone',[round(1e3*a/b,3) for a,b in zip(rgb([b*s for b,s in zip(beta_o,SUN)]),s0)])
 
 G,T=6360.,6460.
-def run(channels, el, aod, ang=1.3, ssa=.92, gm=.76, alb=.3, views=((90,0),(45,0),(45,90),(45,180),(10,90),(2,90))):
+def run(channels, el, aod, ang=1.3, ssa=.92, gm=.76, alb=.402, views=((90,0),(45,0),(45,90),(45,180),(10,90),(2,90))):
     """channels: list of (rayleigh, ozone, aerosol extinction) per km at the ground. Returns per channel: sun, sky E, radiances for 1 unit of sun above the air."""
     out=[]
     for number,(br,bo,bm) in enumerate(channels):
@@ -96,17 +96,16 @@ def show(name,sun,E,views,el):
     s=math.sin(math.radians(el)); r=[a/(b*s) for a,b in zip(E,sun)]
     # luminance ratio uses channel values themselves
     print(f"{name:26s} el {el}: sky/sun horizontal lum {lum(E)/(lum(sun)*s):.3f}  rgb {[round(x,3) for x in r]}  zenith at 100 klux (sun white) {[round(1e5*v/b) for v,b in zip(views[0],sun)]}  10deg {[round(1e5*v/b) for v,b in zip(views[4],sun)]} 2deg {[round(1e5*v/b) for v,b in zip(views[5],sun)]}")
-def soil(l): return .14+.04*min(max((l-450)/100,0),1)+.02*min(max((l-550)/60,0),1)  # the shader's ground, .20 .18 .14, as a spectrum
-def spectral(el,aod,step=2,alb=None):
+def spectral(el,aod,step=2):
     idx=list(range(2,38,step)); ch=[(beta_r[i],beta_o[i],aod/1.2*(lam[i]/550)**-1.3) for i in idx]
-    res=run(ch,el,aod,alb=alb and tuple(alb(lam[i]) for i in idx) or .3)
+    res=run(ch,el,aod)
     def conv(vals):
         spec=[0]*48
         for i in range(48):  # linear interpolation over the computed wavelengths
             j=min(max((i-idx[0])/step,0),len(idx)-1.0001);a=int(j);spec[i]=SUN[i]*(vals[a]*(1-j+a)+vals[a+1]*(j-a))
         return rgb(spec)
     return conv([r[0] for r in res]),conv([r[1] for r in res]),[conv([r[2][k] for r in res]) for k in range(6)]
-def three(el,aod,br,bo,ang=(1,1,1),alb=.3):
+def three(el,aod,br,bo,ang=(1,1,1),alb=.402):
     res=run([(a*1e-3,b*1e-3,aod/1.2*m) for a,b,m in zip(br,bo,ang)],el,aod,alb=alb)
     return tuple(r[0] for r in res),tuple(r[1] for r in res),[tuple(r[2][k] for r in res) for k in range(6)]
 RANGE=float(sys.argv[1]) if __name__=='__main__' and sys.argv[1:] else 54.; AOD=1.2*(3.912/RANGE-13.558e-3)  # optical depth of the haze, see haze_of in atmosphere.cpp
@@ -137,13 +136,13 @@ if __name__=='__main__':
         a=[x/lum(top3) for x in beam3(path(h))];b=[x/lum(top) for x in beam(path(h))]
         print(f'sun at {h}: three channels',[round(x,4) for x in a],round(lum(a),4),'spectral',[round(x,4) for x in b],round(lum(b),4),'USNO',round(usno(h)[0],4))
     print('USNO, lux on level ground',[(h,float('%.3g'%usno(h)[1])) for h in (60,40,20,10,5,2,0,-3,-6,-9,-12)])
-    # With the shader's ground.
-    sun,E,v=three(40,AOD,br,bo,mie,(.20,.18,.14))
+    # The ground is the shader's, 0.402 of all light.
+    sun,E,v=three(40,AOD,br,bo,mie)
     print('sun at 40 degrees, 100 klx overhead, nits at',((90,0),(45,0),(45,90),(45,180),(10,90),(2,90)),[[round(1e5*c/lum(top3)) for c in x] for x in v])
     # How far the three channels are off with the same ground: sunlight, the whole sky and six directions of it.
     off=[[],[],[]]
     for el in (5,10,20,40,60,90):
-        a,b=spectral(el,AOD,alb=soil),three(el,AOD,br,bo,mie,(.20,.18,.14))
+        a,b=spectral(el,AOD),three(el,AOD,br,bo,mie)
         for x,y in [(a[0],b[0]),(a[1],b[1]),*zip(a[2],b[2])]:
             for k in range(3): off[k].append(math.log(y[k]/(x[k]/s0[k])))
     print('three channels off by, rms %',[round(100*math.sqrt(sum(x*x for x in o)/len(o)),1) for o in off],'mean %',[round(100*sum(o)/len(o),1) for o in off])

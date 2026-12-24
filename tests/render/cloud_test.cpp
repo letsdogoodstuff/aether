@@ -38,7 +38,7 @@ double sky_on_ground(const std::shared_ptr<const render::RenderScene>& scene) {
 TEST_CASE("clouds are there unless the scene says otherwise, and light it as they look") {
     for (const double sun : {60.0, 15.0}) {
         CAPTURE(sun);
-        Field cloudy(sun, "{}"), clear(sun, R"({"clouds":0})");
+        Field cloudy(sun, R"({"diffuse":1})"), clear(sun, R"({"clouds":0,"diffuse":1})");
         CHECK(cloudy.at(0)->sky.clouds == scene::SkyLight{}.clouds);
         CHECK(clear.at(0)->sky.clouds == 0);
         const double lit[2] = {sky_on_ground(clear.at(0)), sky_on_ground(cloudy.at(0))};

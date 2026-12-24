@@ -75,7 +75,7 @@ struct Sky {
     std::uint32_t kind = 0;
     float stored = 1;
     float haze = 0, cover = 0;
-    float4 low{};
+    float4 low{0, 0, 1, 0};
 };
 static_assert(sizeof(Sky) == 96 && starts_defined<Sky>());
 

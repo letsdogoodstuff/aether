@@ -195,7 +195,7 @@ TEST_CASE("a golden ball over a fountain in a village shows what the path tracer
 
         auto rays = ok(render::RayScene::create(device()));
         const auto posed = ok(render::Posed::create(device(), AETHER_SHADER_DIR));
-        rays.set_sky(radiance::RtSky::Kind::panorama, {1, 1, 1}, sky.width, sky.height, sky.texels);
+        rays.set_sky(radiance::RtSky::Kind::panorama, {1, 1, 1}, sky.width, sky.height, sky.texels, scene->sky.diffuse);
         auto list = ok(device().begin_commands());
         ok(rays.update(list, scene, posed, 16, false));
         ok(device().wait(ok(device().submit(std::move(list)))));

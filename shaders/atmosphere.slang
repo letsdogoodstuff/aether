@@ -17,11 +17,12 @@ public static const float kGround = 6360, kTop = 6460;
 // The sky is that seen from 100 m up. On a perfectly flat ground the horizon would be only 5 km away and quite sharp;
 // real land, with hills and trees, is seen as far as here, and fades into the haze.
 public static const float kEyeHeight = 0.1;
-public static const float3 kGroundAlbedo = float3(0.20, 0.18, 0.14);  // dry grass and soil
+// Pale ground, as in Unreal's default sky, whose editor shows 170 of 255 in sRGB. Over dry grass and soil (0.20, 0.18, 0.14) the sky is 0.25 to 0.29 stops darker.
+public static const float3 kGroundAlbedo = float3(0.402, 0.402, 0.402);
 public static const float3 kRayleigh = float3(5.802e-3, 13.558e-3, 33.1e-3);
 // Haze falls with wavelength to the power 1.3: extinction at the same three wavelengths, per that at 550 nm. How much there is, per km
 // at the ground, is `haze` in what follows, from SkyLight.visual_range. At 54 km that is an optical depth of 0.07, and the sky gives
-// level ground 0.132, 0.148 and 0.196 of the sun's light with the sun at 90, 60 and 40 degrees (tests/render/sky_photons.py).
+// level ground 0.155, 0.171 and 0.219 of the sun's light with the sun at 90, 60 and 40 degrees (tests/render/sky_test.cpp).
 // The IES clear sky, an average of measured ones, has 0.158, 0.176 and 0.224. The default, 215 km, is an optical depth of 0.0053,
 // close to clean air, which gives about half as much light from the sky.
 public static const float3 kHaze = float3(0.759, 1, 1.337);

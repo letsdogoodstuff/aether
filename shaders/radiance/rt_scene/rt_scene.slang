@@ -99,7 +99,8 @@ public struct RtScene
     public uint instance_slots, light_count, emissive_count, change_count;
     public float emissive_power;
     public uint flags;  // 1: everything changed, 2: a distant light changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable, 16: has vertex colours
-    public uint2 pad;
+    public float sky_diffuse;  // see rt_sky_diffuse
+    public uint pad;
 }
 
 // ---- Tracing. `t` is negative without a hit. Alpha-tested and partly transparent surfaces are resolved inside.
@@ -427,3 +428,5 @@ public float3 rt_sky(RtScene scene, float3 direction)
     uv.y = clamp(uv.y, 0.5 / scene.sky_height, 1 - 0.5 / scene.sky_height);  // the sampler repeats, but the poles do not meet
     return scene.sky.SampleLevel(scene.sky_sampler, uv, 0).rgb * scene.sky_radiance.rgb;
 }
+// The part of it that counts where a surface scatters it. What reflects like a mirror, sharp or soft, shows rt_sky.
+public float3 rt_sky_diffuse(RtScene scene, float3 direction) { return rt_sky(scene, direction) * scene.sky_diffuse; }

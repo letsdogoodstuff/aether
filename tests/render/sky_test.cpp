@@ -11,7 +11,7 @@ using namespace test;
 
 namespace {
 double luminance(Vec3 c) { return static_cast<double>(0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z); }
-constexpr const char* kHazy = R"({"visual_range":54000,"clouds":0})";  // what the numbers from photons and from measured skies are for
+constexpr const char* kHazy = R"({"visual_range":54000,"clouds":0,"diffuse":1})";  // what the numbers from photons and from measured skies are for
 constexpr const char* kNoHaze = R"({"density":0})";  // and that is all of their haze: none near the ground, which a scene has only without a HeightFog
 std::string sun_at(double elevation) { return std::format(R"({{"rotation":{{"deg":[{},0,0]}}}})", -elevation); }
 }  // namespace
@@ -19,8 +19,8 @@ std::string sun_at(double elevation) { return std::format(R"({{"rotation":{{"deg
 TEST_CASE("sky light relative to sunlight is that of a clear sky") {
     // On level ground. By photons followed through the same air: tests/render/sky_photons.py 90,ground 60,ground 40,ground 20,ground
     // IES clear sky (Gillette, Treado): horizontal diffuse 0.8 + 15.5 sqrt(sin e) klx, direct normal 127.5 exp(-0.21 / sin e) klx.
-    // It is an average of measured skies, and ours is 13 to 14 % below it, the photons 12 to 16.
-    for (const auto& [elevation, photons] : {std::pair(90, 0.132), std::pair(60, 0.148), std::pair(40, 0.196), std::pair(20, 0.367)}) {
+    // It is an average of measured skies, and the photons are 2 to 6 % below it.
+    for (const auto& [elevation, photons] : {std::pair(90, 0.155), std::pair(60, 0.171), std::pair(40, 0.219), std::pair(20, 0.391)}) {
         Stage s;
         const std::string turn = sun_at(elevation);
         s.add({{"DirectionalLight", R"({"cast_shadows":false,"lux":100000})"}, {"Transform", turn}});
@@ -42,7 +42,7 @@ TEST_CASE("sky light relative to sunlight is that of a clear sky") {
         CHECK(relative(found, expected) < 0.15);
         if (elevation == 40) {
             // Zenith and 2 degrees above the horizon, across from the sun, as tests/render/sky_reference.py prints them.
-            for (const auto& [seen, reference] : {std::pair(z, Vec3{929, 1664, 3383}), std::pair(h, Vec3{5516, 6832, 7474})}) {
+            for (const auto& [seen, reference] : {std::pair(z, Vec3{1069, 1924, 3895}), std::pair(h, Vec3{7106, 8812, 9794})}) {
                 CHECK(relative(static_cast<double>(seen.x), static_cast<double>(reference.x)) < 0.05);
                 CHECK(relative(static_cast<double>(seen.y), static_cast<double>(reference.y)) < 0.05);
                 CHECK(relative(static_cast<double>(seen.z), static_cast<double>(reference.z)) < 0.05);
@@ -54,41 +54,43 @@ TEST_CASE("sky light relative to sunlight is that of a clear sky") {
 namespace {
 // Nits for a sun that is white above the air and brings 100 klx to the ground from overhead: its elevation, then elevation and
 // azimuth from it. tests/render/sky_photons.py prints this: photons followed through the same air with every order of scattering.
+// They were followed over a ground of 0.20, 0.18, 0.14. Now it is 0.402: until they have run again, these are their numbers times what the
+// ground changes in sky_reference.py, from nothing to 44 %, 13 % on average. The same goes for the light on level ground above.
 struct Photons { int sun, elevation, azimuth; Vec3 nits; };
 constexpr Photons kPhotons[] = {
-    {10, 2, 90, {3250, 3262, 3060}}, {10, 5, 90, {2757, 3517, 3683}},
-    {10, 10, 90, {1946, 2898, 3921}}, {10, 20, 90, {1141, 1861, 3157}},
-    {10, 45, 90, {572, 1012, 1999}}, {10, 90, 90, {406, 720, 1466}},
-    {10, 2, 180, {4646, 4566, 3982}}, {10, 5, 180, {4240, 5041, 5060}},
-    {10, 10, 180, {2897, 4222, 5463}}, {10, 45, 180, {668, 1201, 2339}},
-    {10, 10, 30, {8431, 8521, 8080}}, {20, 2, 90, {4178, 4880, 5303}},
-    {20, 5, 90, {3401, 4827, 6110}}, {20, 10, 90, {2286, 3838, 6011}},
-    {20, 20, 90, {1338, 2491, 4636}}, {20, 45, 90, {700, 1352, 2904}},
-    {20, 90, 90, {528, 1003, 2212}}, {20, 2, 180, {5458, 6596, 6924}},
-    {20, 5, 180, {4686, 6670, 7874}}, {20, 10, 180, {3195, 5281, 8096}},
-    {20, 45, 180, {699, 1408, 3060}}, {20, 10, 30, {9086, 11210, 13239}},
-    {45, 2, 90, {5450, 6758, 7792}}, {45, 5, 90, {4324, 6269, 8613}},
-    {45, 10, 90, {2846, 4847, 8055}}, {45, 20, 90, {1679, 3184, 6262}},
-    {45, 45, 90, {1017, 1975, 4236}}, {45, 90, 90, {1033, 1849, 3727}},
-    {45, 2, 180, {6035, 7620, 8551}}, {45, 5, 180, {4805, 7148, 9629}},
-    {45, 10, 180, {3126, 5483, 9077}}, {45, 45, 180, {752, 1563, 3575}},
-    {45, 10, 30, {5763, 8578, 12398}}, {70, 2, 90, {6223, 7495, 8603}},
-    {70, 5, 90, {4754, 6994, 9157}}, {70, 10, 90, {3141, 5425, 8693}},
-    {70, 20, 90, {1910, 3642, 7015}}, {70, 45, 90, {1397, 2567, 5221}},
-    {70, 90, 90, {4016, 5610, 8375}}, {70, 2, 180, {6003, 7488, 8790}},
-    {70, 5, 180, {4638, 6992, 9427}}, {70, 10, 180, {3010, 5259, 8730}},
-    {70, 45, 180, {998, 2007, 4271}}, {70, 10, 30, {3802, 6311, 10008}},
+    {10, 2, 90, {3542, 3526, 3269}}, {10, 5, 90, {2976, 3751, 3867}},
+    {10, 10, 90, {2092, 3073, 4077}}, {10, 20, 90, {1224, 1967, 3266}},
+    {10, 45, 90, {612, 1067, 2062}}, {10, 90, 90, {434, 759, 1511}},
+    {10, 2, 180, {4913, 4810, 4185}}, {10, 5, 180, {4448, 5251, 5236}},
+    {10, 10, 180, {3034, 4382, 5610}}, {10, 45, 180, {709, 1256, 2402}},
+    {10, 10, 30, {8583, 8697, 8241}}, {20, 2, 90, {4896, 5681, 6153}},
+    {20, 5, 90, {3931, 5512, 6892}}, {20, 10, 90, {2626, 4343, 6662}},
+    {20, 20, 90, {1530, 2802, 5086}}, {20, 45, 90, {794, 1510, 3162}},
+    {20, 90, 90, {593, 1113, 2398}}, {20, 2, 180, {6123, 7367, 7764}},
+    {20, 5, 180, {5188, 7319, 8607}}, {20, 10, 180, {3530, 5764, 8733}},
+    {20, 45, 180, {794, 1568, 3320}}, {20, 10, 30, {9430, 11719, 13915}},
+    {45, 2, 90, {7134, 8872, 10434}}, {45, 5, 90, {5557, 8022, 11081}},
+    {45, 10, 90, {3620, 6115, 10083}}, {45, 20, 90, {2106, 3962, 7683}},
+    {45, 45, 90, {1224, 2375, 5048}}, {45, 90, 90, {1180, 2134, 4311}},
+    {45, 2, 180, {7658, 9673, 11077}}, {45, 5, 180, {5991, 8852, 12015}},
+    {45, 10, 180, {3894, 6751, 11105}}, {45, 45, 180, {958, 1963, 4389}},
+    {45, 10, 30, {6538, 9859, 14442}}, {70, 2, 90, {8554, 10399, 12343}},
+    {70, 5, 90, {6407, 9441, 12576}}, {70, 10, 90, {4178, 7200, 11567}},
+    {70, 20, 90, {2484, 4731, 9081}}, {70, 45, 90, {1676, 3119, 6393}},
+    {70, 90, 90, {4220, 6012, 9225}}, {70, 2, 180, {8265, 10376, 12574}},
+    {70, 5, 180, {6270, 9437, 12927}}, {70, 10, 180, {4049, 7029, 11666}},
+    {70, 45, 180, {1274, 2564, 5428}}, {70, 10, 30, {4832, 8067, 12923}},
 };
 // The same for suns near the horizon and below it.
 constexpr Photons kLowSun[] = {
     {-4, 5, 0, {255, 107, 76.8f}}, {-4, 20, 0, {77.3f, 50.1f, 84}},
     {-4, 90, 0, {10.8f, 7.64f, 18.3f}}, {-4, 20, 180, {23.9f, 12.2f, 25.1f}},
-    {0, 5, 0, {8265, 2033, 669}}, {0, 20, 0, {1343, 753, 816}},
-    {0, 5, 90, {793, 476, 377}}, {0, 20, 180, {626, 498, 624}},
-    {2, 5, 0, {33273, 11375, 2176}}, {2, 20, 0, {4372, 2382, 1756}},
-    {2, 90, 0, {232, 284, 491}}, {2, 20, 180, {1032, 1078, 1355}},
-    {5, 10, 0, {35538, 21628, 9533}}, {5, 20, 0, {9373, 6972, 4728}},
-    {5, 5, 90, {2179, 2186, 1900}}, {5, 20, 180, {1396, 1913, 2691}},
+    {0, 5, 0, {8270, 2034, 669}}, {0, 20, 0, {1345, 754, 816}},
+    {0, 5, 90, {801, 478, 377}}, {0, 20, 180, {629, 499, 624}},
+    {2, 5, 0, {33294, 11384, 2177}}, {2, 20, 0, {4378, 2385, 1757}},
+    {2, 90, 0, {234, 285, 491}}, {2, 20, 180, {1038, 1081, 1355}},
+    {5, 10, 0, {35595, 21678, 9560}}, {5, 20, 0, {9404, 7003, 4748}},
+    {5, 5, 90, {2263, 2253, 1935}}, {5, 20, 180, {1426, 1943, 2711}},
 };
 // How far the engine's sky is off in red, green and blue: 0.1 is a tenth too bright.
 std::array<double, 3> off(const std::shared_ptr<const render::RenderScene>& scene, const Photons& p) {
@@ -295,7 +297,7 @@ TEST_CASE("the visual range clears the air of the sky, of the sunlight and in fr
     };
     const auto usual = seen(nullptr), clear = seen(kClear), again = seen(R"({"visual_range":215000})");
     for (std::size_t i = 0; i < usual.size(); ++i) CHECK(usual[i].values == again[i].values);
-    for (const auto& [at, reference] : {std::pair(0, Vec3{702, 1380, 3016}), std::pair(1, Vec3{5374, 7194, 8039})}) {
+    for (const auto& [at, reference] : {std::pair(0, Vec3{817, 1613, 3504}), std::pair(1, Vec3{6798, 9140, 10415})}) {
         const Vec3 c = pixel(clear[static_cast<std::size_t>(at)], 128, 128);
         MESSAGE("100 km: ", at == 0 ? "zenith " : "2 degrees up ", c.x, " ", c.y, " ", c.z);
         CHECK(relative(static_cast<double>(c.x), static_cast<double>(reference.x)) < 0.05);

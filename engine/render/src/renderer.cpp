@@ -536,7 +536,7 @@ struct Renderer::Impl {
         out.stored = atmosphere::stored_scale(to_sun.y);
         out.haze = s.sky.haze;
         out.cover = s.sky.clouds;
-        if (!s.fog) out.low = {atmosphere::kLowHaze * std::max(settings.aerial_perspective, 0.0f), atmosphere::kLowHazeHeight, 0, 0};
+        out.low = {s.fog ? 0 : atmosphere::kLowHaze * std::max(settings.aerial_perspective, 0.0f), atmosphere::kLowHazeHeight, s.sky.diffuse, 0};
         return out;
     }
 
@@ -1060,7 +1060,7 @@ struct Renderer::Impl {
         dispatch(list, rt_sky, blocks::RtSky{.sky = sky, .state = state, .panorama = seen_sky(sky), .clamped = clamped_descriptor, .target = rt_sky_target.write,
                                              .size = {kRtSkyWidth, kRtSkyHeight}}, kRtSkyWidth / 8, kRtSkyHeight / 8);
         rt_sky_target.to(list, Use::compute_read);
-        if (!drifts) rays->set_sky(rt_sky_target.texture, kRtSkyWidth, kRtSkyHeight);
+        if (!drifts) rays->set_sky(rt_sky_target.texture, kRtSkyWidth, kRtSkyHeight, sky.low[2]);
         rt_sky_ready = sky_version;
         rt_sky_steps = sky_steps;
         return {};
@@ -1077,7 +1077,7 @@ struct Renderer::Impl {
             AETHER_TRY(bytes, read(readback));
             std::vector<std::array<float, 4>> texels(std::size_t{kRtSkyWidth} * kRtSkyHeight);
             std::memcpy(texels.data(), bytes.data(), bytes.size());
-            rays->set_sky(radiance::RtSky::Kind::panorama, {1, 1, 1}, kRtSkyWidth, kRtSkyHeight, std::move(texels));
+            rays->set_sky(radiance::RtSky::Kind::panorama, {1, 1, 1}, kRtSkyWidth, kRtSkyHeight, std::move(texels), scene->sky.diffuse);
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "rays for the reference"));
             do AETHER_CHECK(rays->update(list, scene, *posed, kMaxLights, false));
             while (rays->waiting());

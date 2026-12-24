@@ -499,6 +499,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         const scene::SkyLight air = sky ? *sky : scene::SkyLight{};
         out.sky.haze = atmosphere::haze_of(air.visual_range);
         out.sky.clouds = std::clamp(air.clouds, 0.0f, 1.0f);
+        out.sky.diffuse = std::max(air.diffuse, 0.0f);
         const atmosphere::Sunlight light = atmosphere::sunlight(sine, sun.radius, out.sky.haze);
         const Vec3 lux = sun.color * sun.intensity;
         out.sky.above_air = lux * (1 / atmosphere::overhead(out.sky.haze));

@@ -19,7 +19,7 @@ for library in ("OPENBLAS", "VECLIB", "OMP"): os.environ.setdefault(library + ("
 import numpy as np
 
 GROUND, TOP, EYE = 6360.0, 6460.0, 0.1  # km
-ALBEDO = (0.20, 0.18, 0.14)
+ALBEDO = (0.402, 0.402, 0.402)
 RAYLEIGH, OZONE = (5.802e-3, 13.558e-3, 33.1e-3), (0.650e-3, 1.881e-3, 0.085e-3)
 RANGE = float(sys.argv.pop(1)[6:]) if sys.argv[1:] and sys.argv[1].startswith("range=") else 54.0
 HAZE = tuple((3.912 / RANGE - RAYLEIGH[1]) * x for x in (0.759, 1, 1.337))

@@ -17,7 +17,7 @@ static const float kMapRepeat = 48;      // as in clouds.cpp
 static const float2 kBaseTurns = float2(3, 1), kDetailTurns = float2(48, 36);
 static const float kFrays = 0.45;        // what the fine noise takes away at most
 static const float kOpens = 0.04;        // less cover far away, where one looks through the layer at a slant and gaps would close
-// What the ground below sends back. More than that of the sky (kGroundAlbedo): Unreal's cloud layer has 0.40, but the ground under clouds lies partly in their
+// What the ground below sends back. Less than that of the sky (kGroundAlbedo), which Unreal's cloud layer has too: the ground under clouds lies partly in their
 // shadow, which is not calculated. With this the shaded sides are as bright as Unreal's.
 static const float3 kUnder = float3(0.28, 0.28, 0.28);
 static const float kFarthest = 120;

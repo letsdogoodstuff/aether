@@ -132,6 +132,7 @@ struct RtSky {
     enum class Kind : std::uint32_t { none, uniform, panorama };
     Kind kind = Kind::none;
     Vec3 radiance{1, 1, 1};  // nits of a uniform sky, or the factor for the panorama
+    float diffuse = 1;       // factor on what falls on surfaces that scatter it; mirrors and gloss show the sky without it
     // Longitude and latitude, row 0 at the zenith: u = 0.5 + atan2(x, -z) / 2 pi, v = acos(y) / pi. Linear RGB, A unused.
     std::uint64_t version = 0;  // raise it when the texels change, also those of a handle
     std::uint32_t width = 0, height = 0;             // also with a handle
@@ -215,7 +216,8 @@ struct RtSceneView {
     std::uint32_t instance_slots = 0, light_count = 0, emissive_count = 0, change_count = 0;
     float emissive_power = 0;             // sum of area times mean luminance over the emissive list
     std::uint32_t flags = 0;              // 1: all_changed, 2: distant_light_changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable, 16: has vertex colours
-    std::array<std::uint32_t, 2> pad{};
+    float sky_diffuse = 1;
+    std::uint32_t pad = 0;
 };
 
 struct RtSceneDesc {
