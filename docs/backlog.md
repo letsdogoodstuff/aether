@@ -220,7 +220,7 @@ A new project must look as good as Unreal does out of the box, with no tuning by
 - [ ] Defaults for sun, sky and atmosphere, sky light, shadows, exposure, tone mapping, bloom, antialiasing, materials and
       `radiance` quality that work together indoors, outdoors, by day and at night. `aether` starts new scenes with them.
 - [ ] Compared with Unreal's default level and default settings, using the same geometry, materials and camera, side by side
-      in stills and motion. Unreal sessions need the user's agreement first.
+      in stills and motion. The lead starts Unreal sessions without asking (the user's word, 2026-12-23).
 - [ ] A finished showcase scene built through MCP, delivered as images and a video under 20 seconds, with measured FPS.
 
 Target values, sources and the gap table: `docs/research/default-look.md`. Order: automatic exposure as the camera default,
@@ -253,13 +253,34 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [ ] After the Stage 3 gate, in this order: a thin high cloud layer above the heaps, environment maps
       (`default-look.md`, 6.4); an own upscaler that keeps thin lines, as the path for systems without MetalFX
 
+## Known faults and open measurements (2026-12-23)
+- [ ] Reflections of what has just moved are blotchy: below a fallen figure a quarter of the rays find no cell of the GI cache and are
+      dropped. An extra ray for each cures it at 1.9 ms, too much; limit 0.5 ms. In work: room in full buckets of the cache
+- [ ] Vault: one board on the lid of a barrel gets 20 % too much bounced light against the path tracer (`validation.md`)
+- [ ] A flame with `emissive_lights` off is not mirrored by rough walls; the path tracer shows it. Decided: stays so, since the lamp's own
+      highlight stands for the flame. The rule by roughness has to be in `overview.md`
+- [ ] Unreal shows the same light brighter. Two causes, measured 2026-12-23: its curve, by a factor of about 1.45 (five grey cards, fixed
+      exposure, bloom off, 1.41 to 1.59), and our evening rule, which darkens the vault's automatic exposure by 1.48 and 1.17 stops. By day
+      neither shows, since our day value was fitted to Unreal's pictures. Decided: the curve's gain is taken over; the evening rule
+      holds only in scenes with a sky: rooms without one look like Unreal's, and a village at night stays as it is (Unreal's own washes
+      out near its lamps, 17 % of the pixels above 0.8 of white against our 2.5 %)
+- [ ] Our comparison project for Unreal was written by hand and lacks the lines for local exposure that a new project seems to have (0.8;
+      ours is 0.2, the same thing). Next session: a project made by the editor itself. Until then shadows on the display are not comparable
+- [ ] glTF vertex colours are read but not drawn, and nothing said so. In work; from now on an import warns of whatever is not drawn
+- [ ] Mossbell Brook by day: six lamps that nobody can see in the sun cost 1.7 of 19 ms
+- [ ] Memory at 1920x1080: images of radiance mode take 270 MB, of which 165 are alive at once; fast mode 135 and 104
+- [ ] Navigation together with scripts was not run under ThreadSanitizer: checking a script takes longer than its 20 s limit there
+- [ ] Saved games: navigation and sound (in work); the record from another engine build is only tested by a changed scene; hostile
+      files with scripts are little tested
+- [ ] Fast mode, the played vault: shadows of its torches cost 7.5 of 11.7 ms at the start view, 6.9 of 10.9 further on (1920x1080)
+
 ## Later stages
 Physics: overlap queries and shape casts are not there yet; neither is a step on more than one thread (2,744 packed crates
 take about 39 ms a tick, measured by the review of the physics patch, 2026-12-23).
 - Physics: a sensor under a character touches its own character and follows a tick late.
 - Physics: a body refused because there are 65,536 already is not tried again when there is room.
 - Physics: a mesh that arrives while the run is paused is hit by a ray only after the next tick.
-- Physics: velocities are not saved with a scene, so a run loaded from one goes on differently.
+- Physics: velocities are not saved with a scene; a saved game (`game.save`) has them.
 
 4 full Radiance: reflections in motion, denoising, invalidation,
 optimization, upscaling; many lamps: the cost of their shadows grows with their number (64 at night: about 90 ms, disturbed
@@ -278,6 +299,11 @@ flicker, and embers; fog in a bounded volume; a colour variation per copy of a m
 out of an engine). Its vault, in a project outside the engine: walk a knight around, a door that opens, skeletons that move, torches that
 flicker, in radiance mode with a switch to fast. Needs: physics, scripts, skinned animation, input. What it lacks is built before 2D and
 large worlds. Accepted when it runs from one command, holds the frame rate measured then, and every step was made through the command API.
+First version, 2026-12-23: one command, walk, strike, door, two skeletons; in a window at 1920x1080 33.2 FPS in radiance mode (GPU
+24.7 ms) and 52.5 in fast mode (13.1 ms). Next: skeletons that hunt the knight, health, sound (scripts on what is in the engine now).
+To 60 FPS: direct light of its seven lamps is 7.2 ms, 5.7 of them shadow rays, and the filter against grain costs 3.9 more; goal 5 ms
+in all. Tried and dropped: rays in a pass of their own (9.32 to 8.40 ms with the filter's preparation, needed 7.6), and leaving out tiles that
+are wholly lit (23 % of the rays while walking, under 1 ms). In work: one shadow ray per pixel for a lamp picked by its light.
 
 **Test of the goal "made for AI"** (after scripts and animation): an AI that has never seen this repository gets the engine's MCP server
 and one order, to build a small dungeon game. What it gets stuck on is the next list of work.
@@ -292,8 +318,9 @@ the notice in `dependencies.md`. Not the lighting, and not its object system, on
 **Aether's light inside other engines** (the user wants this knowledge kept, 2026-12-23, and to try the same in Godot one day, not now).
 Shown in a test: Aether draws inside a real Unity player (7000.0.0a23, Metal, M4) on Unity's own MTLDevice, with Unity's text on top.
 MTLSharedEvents order the two queues: 0 of 864 frames wrong, 431 of 431 without them; 0.013 to 0.017 ms of CPU a frame. Two ways: Aether draws the
-whole picture (shown, in a small test room), or the host draws with its own shaders and Aether adds bounced light and reflections (in
-work). Open: the speed of either in a real scene, and Windows, which waits for our DX12 backend. Godot 4 draws with Metal on the Mac
+whole picture (works: 18.36 ms in a small room at 1920x1080, `integrations/unity`), or the host draws with its own shaders and Aether adds
+bounced light and reflections (not built, 14 to 16 ms is an estimate). Open: the speed in a real scene, and Windows, which waits for
+our DX12 backend. Findings: `docs/research/aether-in-unity.md`. Godot 4 draws with Metal on the Mac
 too, so the same handover is worth trying there first.
 
 **2D games** (wanted by the user for later, 2026-12-23). There today: an orthographic camera, fast mode only, since radiance mode
