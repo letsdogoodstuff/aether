@@ -2,23 +2,20 @@
 // sends one message (or acts as another session, or kills the engine) and states what must come
 // back. Expected objects are matched as subsets; arrays must have the same length.
 
-#include <poll.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
+#include <array>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 
 #include "aether/mcp/bridge.h"
 #include "aether/nexus/registry.h"
+#include "aether/platform/sockets.h"
 #include "harness.h"
 #include "process.h"
 
 using namespace test;
 using namespace std::chrono_literals;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -53,17 +50,17 @@ std::vector<std::string> bridge_words(const TempDir& dir) {
             "--session", "builder"};
 }
 
-pid_t engine_pid(const TempDir& dir) {
+long engine_pid(const TempDir& dir) {
     auto client = Client::connect(dir.path / "s");
     if (!client) return 0;
     Rpc rpc(dir.path / "s");
-    return static_cast<pid_t>(num(rpc("status"), "result.pid"));
+    return static_cast<long>(num(rpc("status"), "result.pid"));
 }
 
 void kill_engine(const TempDir& dir) {
-    const pid_t pid = engine_pid(dir);
+    const long pid = engine_pid(dir);
     if (pid <= 1) return;
-    ::kill(pid, SIGKILL);
+    test::kill(pid);
     for (int i = 0; i < 500 && Client::connect(dir.path / "s"); ++i) std::this_thread::sleep_for(10ms);
 }
 
@@ -77,9 +74,6 @@ struct EngineGuard {
 
 const std::string kMeta =
     R"("_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}})";
-
-// Builds without a renderer have no aether_capture.
-bool can_capture() { return aether::nexus::builtin_registry().find("capture") != nullptr; }
 
 }  // namespace
 
@@ -95,7 +89,7 @@ TEST_CASE("a scripted MCP client builds a room, queries it, conflicts, undoes, a
     while (std::getline(transcript, line)) {
         ++number;
         const std::string capture_tool = R"({"name":"aether_capture"},)";
-        if (const auto at = line.find(capture_tool); at != std::string::npos && !can_capture()) line.erase(at, capture_tool.size());
+        if (const auto at = line.find(capture_tool); at != std::string::npos && !draws()) line.erase(at, capture_tool.size());
         const Json step = J(line);
         CAPTURE(number);
         if (step.find("note")) {
@@ -103,7 +97,7 @@ TEST_CASE("a scripted MCP client builds a room, queries it, conflicts, undoes, a
             continue;
         }
         if (step.find("restart_engine")) {
-            const pid_t before = engine_pid(dir);
+            const long before = engine_pid(dir);
             kill_engine(dir);
             REQUIRE(before > 1);
             ++restarts;
@@ -160,7 +154,7 @@ TEST_CASE("protocol errors, the legacy handshake, tool errors and cancellation")
     bridge.write_line(R"({"jsonrpc":"2.0","method":"notifications/initialized"})");
     CHECK(at(bridge.exchange(R"({"jsonrpc":"2.0","id":7,"method":"ping"})"), "result").as_object());
     const Json list = bridge.exchange(R"({"jsonrpc":"2.0","id":8,"method":"tools/list"})");
-    CHECK(at(list, "result.tools").as_array()->size() == (can_capture() ? 8 : 7));
+    CHECK(at(list, "result.tools").as_array()->size() == (draws() ? 8 : 7));
     CHECK(at(list, "result.resultType").is_null());
 
     const auto call = [&](int id, const std::string& name, const std::string& arguments) {
@@ -175,14 +169,14 @@ TEST_CASE("protocol errors, the legacy handshake, tool errors and cancellation")
               "result.structuredContent.result.name") == "entity.create");
 
     // The engine dies holding a change it has not answered: the client is told, the change is not
-    // silently repeated, and the next call works. SIGSTOP makes the moment exact.
-    const pid_t engine = engine_pid(dir);
+    // silently repeated, and the next call works. Halting it makes the moment exact.
+    const long engine = engine_pid(dir);
     REQUIRE(engine > 1);
-    REQUIRE(::kill(engine, SIGSTOP) == 0);
+    halt(engine);
     bridge.write_line(
         R"({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"aether_apply","arguments":{"ops":[{"op":"create"}]}}})");
     std::this_thread::sleep_for(500ms);
-    REQUIRE(::kill(engine, SIGKILL) == 0);
+    test::kill(engine);
     const Json lost = J(bridge.read_line());
     CHECK(num(lost, "id") == 20);
     CHECK(at(lost, "result.isError").as_bool().value_or(false));
@@ -205,19 +199,15 @@ TEST_CASE("an engine that dies during the handshake is replaced, not reported") 
     // A process being killed can still take a connection, which then drops.
     TempDir dir;
     EngineGuard guard{dir};
-    const std::string path = (dir.path / "s").string();
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    REQUIRE(path.size() < sizeof address.sun_path);
-    path.copy(address.sun_path, path.size());
-    const int listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    REQUIRE(::bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0);
-    REQUIRE(::listen(listener, 4) == 0);
+    const int listener = platform::listen_local(dir.path / "s");
+    REQUIRE(listener >= 0);
     std::thread dying([&] {
-        const int taken = ::accept(listener, nullptr, nullptr);
-        ::close(listener);
-        ::unlink(path.c_str());
-        ::close(taken);
+        std::array waiting{platform::Waiting{.socket = listener, .read = true}};
+        (void)platform::wait_sockets(waiting, -1);
+        const int taken = platform::accept_local(listener);
+        platform::close_socket(listener);
+        fs::remove(dir.path / "s");
+        platform::close_socket(taken);
     });
     Process bridge(bridge_words(dir));
     const Json status = bridge.exchange(
@@ -232,8 +222,7 @@ TEST_CASE("the CLI prints generated help and says when there is no engine") {
         Process process(std::move(words));
         std::string text;
         for (std::string part = process.read_line(); !part.empty(); part = process.read_line()) text += part + "\n";
-        const int status = process.wait();
-        return std::pair{WEXITSTATUS(status), text};
+        return std::pair{process.wait(), text};
     };
     const auto [code, help] = run({AETHER_EXE, "describe", "entity.reparent"});
     CHECK(code == 0);

@@ -18,7 +18,7 @@ target_include_directories(assets_fuzz_tests PRIVATE ${PROJECT_SOURCE_DIR}/engin
 add_executable(assets_samples_tests assets/samples_test.cpp support/main.cpp)
 target_include_directories(assets_samples_tests PRIVATE support)
 target_link_libraries(assets_samples_tests PRIVATE aether_assets aether_scene aether_platform aether_stb
-  aether_doctest aether_warnings)
+  aether_doctest aether_test_system aether_warnings)
 target_compile_definitions(assets_samples_tests PRIVATE AETHER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 foreach(part small medium flight tangents)
   add_test(NAME assets_samples_${part} COMMAND assets_samples_tests "--test-case=samples ${part}*")

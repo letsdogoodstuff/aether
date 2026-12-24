@@ -1,7 +1,5 @@
 // The recovery file: what survives an engine that is killed, and what clients are told.
 
-#include <sys/stat.h>
-
 #include <chrono>
 #include <fstream>
 #include <iterator>
@@ -196,21 +194,21 @@ TEST_CASE("a corrupt or truncated recovery file is kept, reported and not loaded
 TEST_CASE("a project that cannot be written leaves the engine working, with a warning") {
     TempDir dir;
     SUBCASE("from the start") {
-        REQUIRE(::chmod(dir.path.c_str(), 0500) == 0);
+        let_write(dir.path, false);
         Local engine(dir);
         const Json created = engine.call("entity.create");
         REQUIRE_OK(created);
         CHECK(warned(created, "recovery_problem"));
         CHECK(at(engine.call("status"), "result.recovery.enabled").as_bool() == false);
         engine.engine.shutdown();
-        ::chmod(dir.path.c_str(), 0700);
+        let_write(dir.path, true);
     }
     SUBCASE("while running") {
         Local engine(dir);
         REQUIRE_OK(engine.call("entity.create"));
         engine.settle();
         const std::string before = slurp(recovery_file(dir));
-        REQUIRE(::chmod((dir.path / ".aether").c_str(), 0500) == 0);
+        let_write(dir.path / ".aether", false);
         REQUIRE_OK(engine.call("entity.create"));
         engine.engine.advance(engine.now += 10s);
         engine.engine.advance(engine.now += 10s);
@@ -223,7 +221,7 @@ TEST_CASE("a project that cannot be written leaves the engine working, with a wa
         CHECK(str(status, "result.recovery.problem").find("cannot write") != std::string::npos);
         CHECK(slurp(recovery_file(dir)) == before);  // the older file is intact
         REQUIRE_OK(engine.call("entity.create"));
-        ::chmod((dir.path / ".aether").c_str(), 0700);
+        let_write(dir.path / ".aether", true);
         engine.settle();  // and it is retried
         CHECK(num(engine.call("status"), "result.recovery.last_written.entities") == 3);
     }
@@ -262,8 +260,8 @@ struct Running {
         out.insert(out.end(), options.begin(), options.end());
         return out;
     }
-    void stop(int signal) {
-        ::kill(process.pid, signal);
+    void stop(void (*how)(long)) {
+        how(process.pid);
         process.wait();
     }
 };
@@ -277,8 +275,8 @@ TEST_CASE("engines in different projects keep separate recovery files") {
         Rpc first(one.socket), second(two.socket);
         REQUIRE_OK(first("entity.create", R"({"path":"/in_a"})"));
         REQUIRE_OK(second("scene.apply", R"({"ops":[{"op":"create","path":"/in_b"},{"op":"create","path":"/more"}]})"));
-        one.stop(SIGTERM);
-        two.stop(SIGTERM);
+        one.stop(test::ask_to_end);
+        two.stop(test::ask_to_end);
     }
     Running one(a), two(b);
     Rpc first(one.socket), second(two.socket);
@@ -349,7 +347,7 @@ void kill_during_edits(unsigned seed) {
             }
             kill_time = Clock::now();
         }
-        engine->stop(SIGKILL);
+        engine->stop(test::kill);
 
         engine.emplace(dir);
         Rpc check(engine->socket);
@@ -376,13 +374,13 @@ void kill_during_edits(unsigned seed) {
 
         // Killed again before any change: the file it restored from must still be there.
         if (round == 0) {
-            engine->stop(SIGKILL);
+            engine->stop(test::kill);
             engine.emplace(dir);
             CHECK(static_cast<std::size_t>(entities(Rpc(engine->socket)("status"))) == total);
         }
     }
     CHECK(must_total > 0);  // the time bound was actually exercised
-    engine->stop(SIGKILL);
+    engine->stop(test::kill);
 }
 
 TEST_CASE("kill -9 during continuous edits, seed 1") { kill_during_edits(1); }
@@ -409,11 +407,11 @@ TEST_CASE("an MCP client is told in words that the engine restarted") {
                                R"(,"method":"tools/call","params":{"name":")" + name + R"(","arguments":)" + arguments +
                                "," + meta + "}}");
     };
-    const auto pid = [&] { return static_cast<pid_t>(num(Rpc(socket)("status"), "result.pid")); };
-    const auto stop = [&](int signal) {
-        const pid_t engine = pid();
+    const auto pid = [&] { return static_cast<long>(num(Rpc(socket)("status"), "result.pid")); };
+    const auto stop = [&](void (*how)(long)) {
+        const long engine = pid();
         REQUIRE(engine > 1);
-        ::kill(engine, signal);
+        how(engine);
         for (int i = 0; i < 1000 && Client::connect(socket); ++i) std::this_thread::sleep_for(10ms);
     };
 
@@ -423,7 +421,7 @@ TEST_CASE("an MCP client is told in words that the engine restarted") {
     tool("aether_apply", R"({"ops":[{"op":"create","path":"/a"}]})");
     std::this_thread::sleep_for(kSanitized ? 4s : 2s);
 
-    stop(SIGKILL);
+    stop(test::kill);
     r = tool("aether_status", "{}");
     CHECK(str(r, "result.content.0.text").find("WARNING: The engine restarted. The unsaved scene was recovered: 1 ") == 0);
     CHECK(str(r, "result.structuredContent.warnings.0.code") == "engine_restarted");
@@ -432,8 +430,8 @@ TEST_CASE("an MCP client is told in words that the engine restarted") {
 
     // A clean restart with nothing unsaved leaves no trace in the project, but the bridge knows.
     tool("aether_command", R"({"command":"scene.save","args":{"path":"a.scene"}})");
-    stop(SIGTERM);
+    stop(test::ask_to_end);
     r = tool("aether_query", "{}");
     CHECK(str(r, "result.content.0.text").find("No scene was recovered") != std::string::npos);
-    stop(SIGKILL);
+    stop(test::kill);
 }

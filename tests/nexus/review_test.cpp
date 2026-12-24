@@ -1,10 +1,6 @@
 // One test per defect an independent review found in the command server: stale reads, scopes that
 // failed open, the wrong project's engine, reused IDs, unsafe saves, and their like.
 
-#include <signal.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-
 #include <chrono>
 #include <fstream>
 #include <iterator>
@@ -367,9 +363,11 @@ TEST_CASE("t5: a retry under the same request key is answered, not repeated") {
 TEST_CASE("run --play --mode starts a running game in that mode; a mode that is none is refused") {
     TempDir dir;
     const std::filesystem::path socket = dir.path / "s";
-    Process engine({AETHER_EXE, "run", "--headless", "--empty", "--play", "--mode", "radiance", "--mute", "--project", dir.path.string(), "--socket", socket.string()});
+    std::vector<std::string> words{AETHER_EXE, "run", "--headless", "--empty", "--play", "--mute", "--project", dir.path.string(), "--socket", socket.string()};
+    if (draws()) words.insert(words.end(), {"--mode", "radiance"});
+    Process engine(words);
     const auto ask = [&](const char* command) {
-        for (int i = 0; i < 500 && !std::filesystem::exists(socket); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        for (int i = 0; i < 500 && !Client::connect(socket); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         Process call({AETHER_EXE, "call", command, "--socket", socket.string()});
         std::string all;
         for (std::string line = call.read_line(); !line.empty(); line = call.read_line()) all += line + "\n";
@@ -379,10 +377,9 @@ TEST_CASE("run --play --mode starts a running game in that mode; a mode that is 
     CHECK(at(first, "result.paused") == Json(false));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     CHECK(num(ask("audio.state"), "result.tick") > num(first, "result.tick"));
-    CHECK(str(ask("render.settings"), "result.mode") == "radiance");
+    if (draws()) CHECK(str(ask("render.settings"), "result.mode") == "radiance");
     Process wrong({AETHER_EXE, "run", "--headless", "--mode", "pretty", "--project", dir.path.string()});
-    const int ended = wrong.wait();
-    CHECK(WEXITSTATUS(ended) == 2);
+    CHECK(wrong.wait() == 2);
 }
 
 TEST_CASE("t5: a stalled engine neither hangs the bridge nor invites a second copy") {
@@ -391,20 +388,18 @@ TEST_CASE("t5: a stalled engine neither hangs the bridge nor invites a second co
     Process engine({AETHER_EXE, "run", "--headless", "--empty", "--project", dir.path.string(), "--socket", socket.string()});
     for (int i = 0; i < 1000 && !Client::connect(socket); ++i) std::this_thread::sleep_for(10ms);
 
-    int to[2], from[2];
-    REQUIRE(::pipe(to) == 0);
-    REQUIRE(::pipe(from) == 0);
+    const Pipe to = make_pipe(), from = make_pipe();
     std::thread bridge([&] {
-        mcp::run_bridge({.socket = socket, .project = dir.path, .session = "s", .call_timeout = 500ms}, to[0], from[1]);
-        ::close(from[1]);
+        mcp::run_bridge({.socket = socket, .project = dir.path, .session = "s", .call_timeout = 500ms}, to.read, from.write);
+        close_file(from.write);
     });
     std::string buffer;
     const auto say = [&](const std::string& line) {
         const std::string text = line + "\n";
-        for (std::size_t sent = 0; sent < text.size();) {
-            const ssize_t n = ::write(to[1], text.data() + sent, text.size() - sent);
+        for (std::string_view rest = text; !rest.empty();) {
+            const std::ptrdiff_t n = write_some(to.write, rest);
             REQUIRE(n > 0);
-            sent += static_cast<std::size_t>(n);
+            rest.remove_prefix(static_cast<std::size_t>(n));
         }
     };
     const auto hear = [&] {
@@ -415,7 +410,7 @@ TEST_CASE("t5: a stalled engine neither hangs the bridge nor invites a second co
                 return out;
             }
             char chunk[4096];
-            const ssize_t n = ::read(from[0], chunk, sizeof(chunk));
+            const std::ptrdiff_t n = read_some(from.read, chunk);
             REQUIRE(n > 0);
             buffer.append(chunk, static_cast<std::size_t>(n));
         }
@@ -429,7 +424,7 @@ TEST_CASE("t5: a stalled engine neither hangs the bridge nor invites a second co
     call(1, "aether_status", "{}");
     CHECK(at(hear(), "result.isError").as_bool() == false);
 
-    REQUIRE(::kill(engine.pid, SIGSTOP) == 0);
+    halt(engine.pid);
     call(2, "aether_apply", R"({"ops":[{"op":"create"}]})");
     const Json late = hear();
     CHECK(at(late, "result.structuredContent.error.retryable").as_bool() == false);
@@ -437,7 +432,7 @@ TEST_CASE("t5: a stalled engine neither hangs the bridge nor invites a second co
     CHECK(message.find("may have been applied") != std::string::npos);
     const auto quoted = message.find("request_key \"") + 13;
     const std::string key = message.substr(quoted, message.find('"', quoted) - quoted);
-    ::kill(engine.pid, SIGCONT);
+    go_on(engine.pid);
     call(3, "aether_apply", R"({"ops":[{"op":"create"}],"request_key":")" + key + R"("})");
     // Whichever of the two the engine runs first, there is one entity.
     CHECK(at(hear(), "result.isError").as_bool() == false);
@@ -445,18 +440,18 @@ TEST_CASE("t5: a stalled engine neither hangs the bridge nor invites a second co
     CHECK(num(hear(), "result.structuredContent.result.scene.entities") == 1);
 
     // A request too big for the socket's buffer, to an engine that is not reading.
-    REQUIRE(::kill(engine.pid, SIGSTOP) == 0);
+    halt(engine.pid);
     std::string ops;
     for (int i = 0; i < 40'000; ++i) ops += R"({"op":"create","set":{"Material":{}}},)";
     call(5, "aether_apply", R"({"ops":[)" + ops + R"({"op":"create"}]})");
     const Json refused = hear();
     CHECK(str(refused, "result.structuredContent.error.code") == "timeout");
     CHECK(str(refused, "result.structuredContent.error.message").find("nothing was applied") != std::string::npos);
-    ::kill(engine.pid, SIGCONT);
-    ::close(to[1]);
+    go_on(engine.pid);
+    close_file(to.write);
     bridge.join();
-    ::close(to[0]);
-    ::close(from[0]);
+    close_file(to.read);
+    close_file(from.read);
 }
 
 TEST_CASE("t9: every new spell of failed writes is announced") {
@@ -479,12 +474,12 @@ TEST_CASE("t9: every new spell of failed writes is announced") {
     const fs::path store = dir.path / ".aether";
     int announced = 0;
     for (int episode = 0; episode < 2; ++episode) {
-        REQUIRE(::chmod(store.c_str(), 0500) == 0);
+        let_write(store, false);
         created(a, "/e" + std::to_string(episode));
         settle(true);
         announced += warned(a("status"), "recovery_problem");
         CHECK_FALSE(warned(a("status"), "recovery_problem"));
-        REQUIRE(::chmod(store.c_str(), 0700) == 0);
+        let_write(store, true);
         settle(false);
     }
     CHECK(announced == 2);
@@ -538,9 +533,7 @@ TEST_CASE("one engine holds a project, whatever leads to it, and a killed one do
     REQUIRE(listening("one"));
     for (const fs::path& project : {dir.path, alias}) {
         Process second(run(project, "two"));
-        const int status = second.wait();
-        CHECK(WIFEXITED(status));
-        CHECK(WEXITSTATUS(status) == 3);
+        CHECK(second.wait() == 3);
         CHECK_FALSE(Client::connect(links.path / "two"));
     }
     const auto holder = project_holder(alias);
@@ -566,7 +559,7 @@ TEST_CASE("one engine holds a project, whatever leads to it, and a killed one do
         CHECK(str(saved, "error.code") == "conflict");
         CHECK_FALSE(fs::exists(dir.path / "main.scene"));
     }
-    ::kill(first.pid, SIGKILL);
+    test::kill(first.pid);
     first.wait();
     CHECK_FALSE(project_holder(dir.path));
     Process next(run(alias, "two"));

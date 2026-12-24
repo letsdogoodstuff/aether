@@ -1,0 +1,113 @@
+#include "system.h"
+
+#include <doctest/doctest.h>
+
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
+
+#include <fstream>
+
+extern char** environ;
+
+namespace test {
+
+namespace fs = std::filesystem;
+
+TempDir::TempDir() {
+    std::string pattern = "/tmp/aether-test-XXXXXX";
+    REQUIRE(::mkdtemp(pattern.data()));
+    path = fs::canonical(pattern);
+}
+TempDir::~TempDir() {
+    std::error_code ignored;
+    fs::remove_all(path, ignored);
+}
+
+void TempDir::write(const std::string& relative, std::string_view data) const {
+    fs::create_directories((path / relative).parent_path());
+    std::ofstream(path / relative, std::ios::binary).write(data.data(), static_cast<std::streamsize>(data.size()));
+}
+
+void let_write(const fs::path& folder, bool allowed) { REQUIRE(::chmod(folder.c_str(), allowed ? 0700 : 0500) == 0); }
+
+bool is_private(const fs::path& file) {
+    struct stat info {};
+    return ::stat(file.c_str(), &info) == 0 && (info.st_mode & 0777) == 0600;
+}
+
+Fixed::Fixed(const fs::path& file) : file_(file) { REQUIRE(::chflags(file_.c_str(), UF_IMMUTABLE) == 0); }
+Fixed::~Fixed() { ::chflags(file_.c_str(), 0); }
+
+void set_time_zone(const char* name) {
+    if (name) ::setenv("TZ", name, 1);
+    else ::unsetenv("TZ");
+    ::tzset();
+}
+
+#ifdef __APPLE__
+static task_vm_info_data_t charged() {
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count);
+    return info;
+}
+double megabytes_used() { return static_cast<double>(charged().phys_footprint) / 1e6; }
+double most_megabytes_used() { return static_cast<double>(charged().ledger_phys_footprint_peak) / 1e6; }
+#endif
+
+Pipe make_pipe() {
+    int ends[2];
+    REQUIRE(::pipe(ends) == 0);
+    for (const int end : ends) ::fcntl(end, F_SETFD, FD_CLOEXEC);
+    return {.read = ends[0], .write = ends[1]};
+}
+void close_file(int file) {
+    if (file >= 0) ::close(file);
+}
+std::ptrdiff_t write_some(int file, std::string_view bytes) { return ::write(file, bytes.data(), bytes.size()); }
+std::ptrdiff_t read_some(int file, std::span<char> into, int timeout_ms) {
+    pollfd entry{file, POLLIN, 0};
+    if (::poll(&entry, 1, timeout_ms) <= 0) return 0;
+    return ::read(file, into.data(), into.size());
+}
+
+long start(const std::vector<std::string>& words, int input, int output, int seconds) {
+    ::signal(SIGPIPE, SIG_IGN);
+    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_init(&files);
+    posix_spawn_file_actions_adddup2(&files, input, 0);
+    posix_spawn_file_actions_adddup2(&files, output, 1);
+    std::vector<std::string> copies;
+    if (seconds) copies = {"/usr/bin/perl", "-e", "alarm shift; exec @ARGV", std::to_string(seconds)};
+    copies.insert(copies.end(), words.begin(), words.end());
+    std::vector<char*> argv;
+    for (std::string& word : copies) argv.push_back(word.data());
+    argv.push_back(nullptr);
+    pid_t pid = -1;
+    REQUIRE(posix_spawn(&pid, copies[0].c_str(), &files, nullptr, argv.data(), environ) == 0);
+    posix_spawn_file_actions_destroy(&files);
+    ::close(input);
+    ::close(output);
+    return pid;
+}
+int wait_for(long process) {
+    int status = 0;
+    if (::waitpid(static_cast<pid_t>(process), &status, 0) < 0) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+void ask_to_end(long process) { REQUIRE(::kill(static_cast<pid_t>(process), SIGTERM) == 0); }
+void kill(long process) { ::kill(static_cast<pid_t>(process), SIGKILL); }
+void halt(long process) { REQUIRE(::kill(static_cast<pid_t>(process), SIGSTOP) == 0); }
+void go_on(long process) { REQUIRE(::kill(static_cast<pid_t>(process), SIGCONT) == 0); }
+
+}  // namespace test

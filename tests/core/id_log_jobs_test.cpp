@@ -1,8 +1,7 @@
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <exception>
 #include <new>
@@ -13,6 +12,7 @@
 #include "aether/core/jobs.h"
 #include "aether/core/log.h"
 #include "support.h"
+#include "system.h"
 
 using namespace aether;
 
@@ -195,23 +195,24 @@ TEST_CASE("wait survives the job dropping its handle, and refuses foreign jobs")
     CHECK_FALSE(other.wait(jobs.submit([] {})));
 }
 
+// The next case starts this program again for these, which end it.
+TEST_CASE("fatal: allocation failure in a job waited for" * doctest::skip()) {
+    std::signal(SIGABRT, [](int) { std::_Exit(42); });
+    JobSystem jobs(1);
+    (void)jobs.wait(jobs.submit([] { throw std::bad_alloc(); }));
+}
+TEST_CASE("fatal: allocation failure in a job in parallel" * doctest::skip()) {
+    std::signal(SIGABRT, [](int) { std::_Exit(42); });
+    JobSystem jobs(1);
+    (void)jobs.parallel_for(4, 1, [](std::size_t, std::size_t) { throw std::bad_alloc(); });
+}
+
 TEST_CASE("allocation failure inside a job terminates the process") {
-    for (const bool parallel : {false, true}) {
-        const pid_t child = ::fork();
-        REQUIRE(child >= 0);
-        if (child == 0) {
-            std::set_terminate([] { std::_Exit(42); });
-            JobSystem jobs(1);
-            if (parallel) {
-                (void)jobs.parallel_for(4, 1, [](std::size_t, std::size_t) { throw std::bad_alloc(); });
-            } else {
-                (void)jobs.wait(jobs.submit([] { throw std::bad_alloc(); }));
-            }
-            std::_Exit(0);
-        }
-        int status = 0;
-        REQUIRE(::waitpid(child, &status, 0) == child);
-        CHECK(WIFEXITED(status));
-        CHECK(WEXITSTATUS(status) == 42);
+    for (const char* how : {"waited for", "in parallel"}) {
+        const test::Pipe in = test::make_pipe(), out = test::make_pipe();
+        const long child = test::start({AETHER_SELF, "--no-skip", std::string("--test-case=fatal: * job ") + how}, in.read, out.write);
+        test::close_file(in.write);
+        CHECK(test::wait_for(child) == 42);
+        test::close_file(out.read);
     }
 }

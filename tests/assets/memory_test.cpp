@@ -1,8 +1,6 @@
 // What the process is charged for after imports. macOS keeps large blocks that are freed to malloc
 // and counts them against the process, so this looks at the footprint itself.
 
-#include <mach/mach.h>
-
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -27,10 +25,7 @@ struct Footprint {
     double now = 0, peak = 0;  // MB
 };
 Footprint footprint() {
-    task_vm_info_data_t info{};
-    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count);
-    return {static_cast<double>(info.phys_footprint) / 1e6, static_cast<double>(info.ledger_phys_footprint_peak) / 1e6};
+    return {test::megabytes_used(), test::most_megabytes_used()};
 }
 
 // Four 1024x1024 textures and a fine grid: every buffer of the import is a large one.

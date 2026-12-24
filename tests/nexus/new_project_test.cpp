@@ -28,8 +28,7 @@ std::string contents(const fs::path& path) {
 int aether_new(const fs::path& dir) {
     Process p({AETHER_EXE, "new", dir.string()});
     while (!p.read_line().empty()) {}
-    const int status = p.wait();
-    return WEXITSTATUS(status);
+    return p.wait();
 }
 
 // An engine on the project, as an AI would start it, and its command line.
@@ -42,7 +41,7 @@ struct Running {
               words.insert(words.end(), more.begin(), more.end());
               return words;
           }()) {
-        for (int i = 0; i < 500 && !fs::exists(socket); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        for (int i = 0; i < 500 && !Client::connect(socket); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     Json call(const std::string& command, const std::string& args = "{}") const {
         Process p({AETHER_EXE, "call", command, args, "--socket", socket.string(), "--timeout-ms", "120000"});
@@ -150,7 +149,9 @@ TEST_CASE("new makes a project in a new or empty folder and in no other") {
 TEST_CASE("the new project plays: 120 ticks without a script error, and a key moves the figure") {
     TempDir dir;
     REQUIRE(aether_new(dir.path / "game") == 0);
-    const Running run(dir.path / "game", dir.path / "s", {"--play", "--mode", "radiance", "--mute"});  // as the guide has a person play
+    std::vector<std::string> options{"--play", "--mute"};
+    if (draws()) options.insert(options.end(), {"--mode", "radiance"});
+    const Running run(dir.path / "game", dir.path / "s", options);  // as the guide has a person play
     for (int i = 0; i < 600 && num(run.call("status"), "result.simulation.tick") < 120; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     const Json status = run.call("status");
     REQUIRE_MESSAGE(num(status, "result.simulation.tick") >= 120, write_json(status));
@@ -236,6 +237,7 @@ TEST_CASE("every example in AGENTS.md works, in its order") {
     const Running run(game, dir.path / "s", {"--mute"});
     bool told = false, arrived = false;
     for (const auto& [command, args] : guide.calls) {
+        if (!draws() && !nexus::builtin_registry().find(command) && (command == "capture" || command.starts_with("render."))) continue;
         const Json out = run.call(command, args);
         CHECK_MESSAGE(at(out, "ok") == Json(true), command, " ", args, " -> ", write_json(out));
         if (const Json* warned = out.find("warnings"); warned && !warned->as_array()->empty()) MESSAGE(command, " ", args, " warns ", write_json(*warned));

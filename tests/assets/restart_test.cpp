@@ -1,8 +1,6 @@
 // A saved scene shows its models in a new process without anyone importing them.
 
 #include <array>
-#include <cstdio>
-#include <cstdlib>
 #include <thread>
 
 #include "aether/nexus/engine.h"
@@ -31,30 +29,37 @@ Json send(nexus::Engine& engine, std::string_view cmd, const std::string& args =
     return engine.handle(1, envelope);
 }
 
-std::string output(const std::string& command) {
-    std::string out;
-    if (FILE* pipe = ::popen((command + " 2>/dev/null").c_str(), "r")) {
-        std::array<char, 4096> chunk{};
-        while (const std::size_t n = std::fread(chunk.data(), 1, chunk.size(), pipe)) out.append(chunk.data(), n);
-        ::pclose(pipe);
-    }
-    return out;
+std::string output(const std::vector<std::string>& words) {
+    const test::Pipe in = test::make_pipe(), out = test::make_pipe();
+    const long process = test::start(words, in.read, out.write);
+    test::close_file(in.write);
+    std::string text;
+    std::array<char, 4096> chunk{};
+    while (const std::ptrdiff_t n = test::read_some(out.read, chunk)) text.append(chunk.data(), static_cast<std::size_t>(n));
+    test::close_file(out.read);
+    test::wait_for(process);
+    return text;
 }
 
 // `aether run --headless --scene`, as a process of its own.
 struct Running {
     std::string project;
+    test::Pipe said = test::make_pipe();
+    long process = -1;
     Running(const std::filesystem::path& dir, const std::string& scene) : project(dir.string()) {
-        // The alarm ends the engine even if this process is killed and the destructor never runs.
-        const std::string start = "perl -e 'alarm 110; exec @ARGV' " + std::string(AETHER_EXE) + " run --headless --project '" + project + "' --scene " + scene + " >'" + project +
-                                  "/engine.log' 2>&1 & echo $! >'" + project + "/engine.pid'";
-        REQUIRE(std::system(start.c_str()) == 0);
+        const test::Pipe in = test::make_pipe();
+        process = test::start({AETHER_EXE, "run", "--headless", "--project", project, "--scene", scene}, in.read, said.write, 110);
+        test::close_file(in.write);
     }
     Running(const Running&) = delete;
     Running& operator=(const Running&) = delete;
-    ~Running() { (void)std::system(("kill $(cat '" + project + "/engine.pid')").c_str()); }
+    ~Running() {
+        test::ask_to_end(process);
+        test::wait_for(process);
+        test::close_file(said.read);
+    }
     Json call(const std::string& cmd, const std::string& args = "{}") const {
-        const std::string text = output(std::string(AETHER_EXE) + " call " + cmd + " '" + args + "' --project '" + project + "'");
+        const std::string text = output({AETHER_EXE, "call", cmd, args, "--project", project});
         auto parsed = parse_json(text);
         return parsed ? *parsed : Json::make_object();
     }

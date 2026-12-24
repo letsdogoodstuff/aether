@@ -4,7 +4,7 @@ add_executable(render_tests ../support/main.cpp gpu.cpp ../rhi/metalfx.mm scenes
 target_include_directories(render_tests PRIVATE ../support ${PROJECT_SOURCE_DIR}/engine/render/src)  # lens_test.cpp tests lens.h alone, and reflection_test.cpp needs ray_scene.h
 target_compile_definitions(render_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references")
-target_link_libraries(render_tests PRIVATE aether_capture aether_render aether_ui aether_reference aether_rt_scene aether_realtime_gi aether_shader_package aether_assets aether_stb aether_platform aether_doctest aether_warnings ZLIB::ZLIB
+target_link_libraries(render_tests PRIVATE aether_capture aether_render aether_ui aether_reference aether_rt_scene aether_realtime_gi aether_shader_package aether_assets aether_stb aether_platform aether_doctest aether_test_system aether_warnings ZLIB::ZLIB
   "-framework Foundation" "-framework Metal" "-framework MetalFX")
 target_compile_options(render_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 # What lens_test.cpp compares with; not among the engine's shaders.
@@ -55,13 +55,13 @@ add_executable(figure_cost_bench ../support/main.cpp figure_bench.cpp gpu.cpp)
 target_include_directories(figure_cost_bench PRIVATE ../support ${PROJECT_SOURCE_DIR}/engine/render/src)
 target_compile_definitions(figure_cost_bench PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references")
-target_link_libraries(figure_cost_bench PRIVATE aether_animation aether_assets aether_stb aether_capture aether_render aether_platform aether_doctest aether_warnings ZLIB::ZLIB)
+target_link_libraries(figure_cost_bench PRIVATE aether_animation aether_assets aether_stb aether_capture aether_render aether_platform aether_doctest aether_test_system aether_warnings ZLIB::ZLIB)
 
 # Through the real bridge and engine processes.
 add_executable(render_bridge_tests ../support/main.cpp bridge_test.cpp)
 target_include_directories(render_bridge_tests PRIVATE ../support)
 target_compile_definitions(render_bridge_tests PRIVATE AETHER_EXE="$<TARGET_FILE:aether>")
-target_link_libraries(render_bridge_tests PRIVATE aether_nexus aether_protocol aether_mcp aether_doctest aether_warnings)
+target_link_libraries(render_bridge_tests PRIVATE aether_nexus aether_protocol aether_mcp aether_doctest aether_test_system aether_warnings)
 add_dependencies(render_bridge_tests aether)
 add_test(NAME render.bridge COMMAND render_bridge_tests)
 set_tests_properties(render.bridge PROPERTIES LABELS gpu RESOURCE_LOCK gpu)
@@ -71,7 +71,7 @@ add_executable(render_default_look_tests ../support/main.cpp default_look_test.c
 target_include_directories(render_default_look_tests PRIVATE ../support)
 target_compile_definitions(render_default_look_tests PRIVATE AETHER_EXE="$<TARGET_FILE:aether>" AETHER_SHADER_DIR="${AETHER_SHADER_DIR}"
   AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output" AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references")
-target_link_libraries(render_default_look_tests PRIVATE aether_nexus aether_protocol aether_capture aether_render aether_platform aether_doctest aether_warnings ZLIB::ZLIB)
+target_link_libraries(render_default_look_tests PRIVATE aether_nexus aether_protocol aether_capture aether_render aether_platform aether_doctest aether_test_system aether_warnings ZLIB::ZLIB)
 add_dependencies(render_default_look_tests aether)
 add_test(NAME render.default_look COMMAND render_default_look_tests)
 set_tests_properties(render.default_look PROPERTIES LABELS gpu RESOURCE_LOCK gpu)

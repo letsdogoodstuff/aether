@@ -30,7 +30,7 @@ target_compile_definitions(nexus_review_tests PRIVATE AETHER_EXE="$<TARGET_FILE:
 add_executable(nexus_recovery_tests nexus/recovery_test.cpp support/main.cpp)
 target_include_directories(nexus_recovery_tests PRIVATE support)
 target_link_libraries(nexus_recovery_tests PRIVATE aether_nexus aether_protocol aether_scene aether_platform
-  aether_doctest aether_warnings)
+  aether_doctest aether_test_system aether_warnings)
 add_test(NAME nexus_recovery_tests COMMAND nexus_recovery_tests "--test-case-exclude=kill*")
 foreach(seed 1 2 3 4)
   add_test(NAME nexus_recovery_kill_${seed} COMMAND nexus_recovery_tests "--test-case=kill*seed ${seed}")
@@ -43,13 +43,21 @@ target_compile_definitions(nexus_recovery_tests PRIVATE AETHER_EXE="$<TARGET_FIL
 add_executable(runtime_probe nexus/runtime_probe.cpp)
 target_link_libraries(runtime_probe PRIVATE aether_warnings
   "$<LINK_LIBRARY:WHOLE_ARCHIVE,aether_core,aether_platform,aether_scene>")
+set(symbols_of_probe $<TARGET_FILE:runtime_probe>)
+set(symbols_of_server $<TARGET_FILE:aether>)
+if(WIN32)
+  set(symbols_of_probe ${CMAKE_CURRENT_BINARY_DIR}/runtime_probe.map)
+  set(symbols_of_server ${CMAKE_CURRENT_BINARY_DIR}/nexus_engine_tests.map)
+  target_link_options(runtime_probe PRIVATE "/MAP:${symbols_of_probe}")
+  target_link_options(nexus_engine_tests PRIVATE "/MAP:${symbols_of_server}")
+endif()
 add_test(NAME player_has_no_command_server
-  COMMAND ${CMAKE_COMMAND} -DPROBE=$<TARGET_FILE:runtime_probe> -DSERVER=$<TARGET_FILE:aether>
+  COMMAND ${CMAKE_COMMAND} -DPROBE=${symbols_of_probe} -DSERVER=${symbols_of_server}
           -P ${CMAKE_CURRENT_SOURCE_DIR}/nexus/check_symbols.cmake)
 
 # Built everywhere so it cannot rot; run by hand on a release build.
 add_executable(nexus_bench bench/nexus_bench.cpp)
-target_link_libraries(nexus_bench PRIVATE aether_nexus aether_protocol aether_warnings)
+target_link_libraries(nexus_bench PRIVATE aether_nexus aether_protocol aether_platform aether_warnings)
 
 if(TARGET aether_render)
   nexus_test(nexus_ticks_tests nexus/ticks_test.cpp)
@@ -67,7 +75,7 @@ nexus_test(nexus_physics_tests nexus/physics_test.cpp)
 add_executable(nexus_save_tests nexus/save_test.cpp support/main.cpp)
 target_include_directories(nexus_save_tests PRIVATE support)
 target_link_libraries(nexus_save_tests PRIVATE aether_nexus aether_protocol aether_scene aether_platform aether_script
-  aether_doctest aether_warnings)
+  aether_doctest aether_test_system aether_warnings)
 add_test(NAME nexus_save_tests COMMAND nexus_save_tests "--test-case-exclude=any four bytes*")
 foreach(group RANGE 1 4)
   set(parts "")

@@ -1,11 +1,11 @@
 #include <filesystem>
-#include <unistd.h>
 
 #include "aether/platform/files.h"
 #include "aether/scene/diff.h"
 #include "aether/scene/schema.h"
 #include "aether/scene/serialize.h"
 #include "support.h"
+#include "system.h"
 
 using namespace aether;
 using namespace aether::scene;
@@ -51,10 +51,10 @@ TEST_CASE("every component survives save and load, byte for byte") {
 TEST_CASE("save to disk and load back") {
     World world;
     ok(world.create({Name{"a"}}));
-    const auto file = std::filesystem::temp_directory_path() / ("aether-scene-" + std::to_string(::getpid()));
+    const test::TempDir dir;
+    const auto file = dir.path / "scene";
     ok(platform::write_file_atomic(file, text_of(world)));
     CHECK(ok(load_scene(ok(platform::read_file(file)))).find_path("/a"));
-    std::filesystem::remove(file);
 }
 
 TEST_CASE("absent fields take defaults") {

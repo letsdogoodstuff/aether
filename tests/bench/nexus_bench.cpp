@@ -1,9 +1,6 @@
 // Times a 100,000-operation batch and small-command round trips over the socket.
 // Usage: nexus_bench (use a release build for figures worth quoting).
 
-#include <stdlib.h>  // mkdtemp
-#include <unistd.h>
-
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -15,6 +12,7 @@
 #include "aether/core/json.h"
 #include "aether/nexus/protocol.h"
 #include "aether/nexus/server.h"
+#include "aether/platform/process.h"
 
 using namespace aether;
 using Clock = std::chrono::steady_clock;
@@ -117,9 +115,8 @@ void recovery_cost(const std::filesystem::path& project) {
 }  // namespace
 
 int main() {
-    std::string pattern = "/tmp/aether-bench-XXXXXX";
-    if (!::mkdtemp(pattern.data())) return 1;
-    const std::filesystem::path dir = pattern;
+    const std::filesystem::path dir = std::filesystem::canonical(std::filesystem::temp_directory_path()) / ("aether-bench-" + std::to_string(platform::process_id()));
+    if (!std::filesystem::create_directory(dir)) return 1;
     {
         nexus::Engine engine({.project = dir});
         auto server = nexus::Server::start(engine, {.socket = dir / "s"});

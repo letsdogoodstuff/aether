@@ -2,67 +2,44 @@
 
 // A child process with pipes on its stdin and stdout.
 
-#include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
-#include <spawn.h>
-#include <sys/wait.h>
-
 #include <vector>
 
 #include "harness.h"
 
-extern char** environ;
-
 namespace test {
 
 struct Process {
-    pid_t pid = -1;
+    long pid = -1;
     int in = -1;
     int out = -1;
     std::string buffer;
 
     explicit Process(std::vector<std::string> words) {
-        ::signal(SIGPIPE, SIG_IGN);
-        int to[2], from[2];
-        REQUIRE(::pipe(to) == 0);
-        REQUIRE(::pipe(from) == 0);
-        posix_spawn_file_actions_t files;
-        posix_spawn_file_actions_init(&files);
-        posix_spawn_file_actions_adddup2(&files, to[0], 0);
-        posix_spawn_file_actions_adddup2(&files, from[1], 1);
-        for (const int fd : {to[0], to[1], from[0], from[1]}) posix_spawn_file_actions_addclose(&files, fd);
-        std::vector<char*> argv;
-        for (std::string& w : words) argv.push_back(w.data());
-        argv.push_back(nullptr);
-        REQUIRE(posix_spawn(&pid, words[0].c_str(), &files, nullptr, argv.data(), environ) == 0);
-        posix_spawn_file_actions_destroy(&files);
-        ::close(to[0]);
-        ::close(from[1]);
-        in = to[1];
-        out = from[0];
+        const Pipe to = make_pipe(), from = make_pipe();
+        pid = start(words, to.read, from.write);
+        in = to.write;
+        out = from.read;
     }
     Process(const Process&) = delete;
     Process& operator=(const Process&) = delete;
     ~Process() {
         close_input();
-        if (out >= 0) ::close(out);
+        close_file(out);
         if (pid > 0) {
-            ::kill(pid, SIGKILL);
-            ::waitpid(pid, nullptr, 0);
+            test::kill(pid);
+            wait();
         }
     }
     void close_input() {
-        if (in >= 0) ::close(in);
+        close_file(in);
         in = -1;
     }
     void write_line(const std::string& text) {
         const std::string line = text + "\n";
-        std::size_t sent = 0;
-        while (sent < line.size()) {
-            const ssize_t n = ::write(in, line.data() + sent, line.size() - sent);
+        for (std::string_view rest = line; !rest.empty();) {
+            const std::ptrdiff_t n = write_some(in, rest);
             REQUIRE(n > 0);
-            sent += static_cast<std::size_t>(n);
+            rest.remove_prefix(static_cast<std::size_t>(n));
         }
     }
     // Empty at end of file or after 30 s.
@@ -73,10 +50,8 @@ struct Process {
                 buffer.erase(0, end + 1);
                 return line;
             }
-            pollfd entry{out, POLLIN, 0};
-            if (::poll(&entry, 1, 30'000) <= 0) return {};
             char chunk[4096];
-            const ssize_t n = ::read(out, chunk, sizeof(chunk));
+            const std::ptrdiff_t n = read_some(out, chunk, 30'000);
             if (n <= 0) return {};
             buffer.append(chunk, static_cast<std::size_t>(n));
         }
@@ -87,11 +62,11 @@ struct Process {
         REQUIRE_MESSAGE(!line.empty(), "no reply to " << message);
         return J(line);
     }
+    // Its exit code, or -1 if it was killed.
     int wait() {
-        int status = -1;
-        ::waitpid(pid, &status, 0);
+        const int code = wait_for(pid);
         pid = -1;
-        return status;
+        return code;
     }
 };
 

@@ -533,14 +533,12 @@ TEST_CASE("a script that takes over a zone is not told that what it never saw ha
 }
 
 TEST_CASE("a script's Date is in UTC on every computer") {
-    ::setenv("TZ", "Asia/Kolkata", 1);
-    ::tzset();
+    set_time_zone("Asia/Kolkata");
     Project p;
     scripted(p, "a", "  update() { const d = new Date(0); this.entity.transform.position = [100 + d.getHours() + d.getTimezoneOffset() + new Date(2000, 0, 1).getTime() - Date.UTC(2000, 0, 1), 0, 0] },");
     p.step(1);
     CHECK_MESSAGE(p.x("/a") == 100, write_json(p.status()));
-    ::unsetenv("TZ");
-    ::tzset();
+    set_time_zone(nullptr);
 }
 
 TEST_CASE("messages arrive in the same tick, after the updates, in the order of sending, as copies") {

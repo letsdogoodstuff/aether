@@ -1,0 +1,65 @@
+#pragma once
+
+// What tests ask of the system itself: folders, rights and other processes. system_posix.cpp and system_windows.cpp.
+
+#include <cstddef>
+#include <filesystem>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace test {
+
+// A new folder for this user, deleted with all in it at the end. Its path is short, because that of a socket may have about 100 bytes.
+struct TempDir {
+    std::filesystem::path path;
+    TempDir();
+    ~TempDir();
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+    // Makes a file in it, and the folders on the way.
+    void write(const std::string& relative, std::string_view data) const;
+};
+
+// Whether new files can be made in a folder. It has to be given back before the folder can be deleted.
+void let_write(const std::filesystem::path& folder, bool allowed);
+// Whether only this user can read or write the file.
+bool is_private(const std::filesystem::path& file);
+// As long as one exists, the file can neither be replaced nor deleted.
+class Fixed {
+public:
+    explicit Fixed(const std::filesystem::path& file);
+    ~Fixed();
+    Fixed(const Fixed&) = delete;
+    Fixed& operator=(const Fixed&) = delete;
+
+private:
+    std::filesystem::path file_;
+    [[maybe_unused]] void* held_ = nullptr;
+};
+
+void set_time_zone(const char* name);  // of this process; null for the user's own
+double megabytes_used();               // what the system charges this process for
+double most_megabytes_used();          // since it started
+
+// Pipes and processes. Files are file descriptors.
+struct Pipe {
+    int read = -1, write = -1;
+};
+Pipe make_pipe();
+void close_file(int file);
+std::ptrdiff_t write_some(int file, std::string_view bytes);
+// 0 at the end and after that much time, negative for ever.
+std::ptrdiff_t read_some(int file, std::span<char> into, int timeout_ms = -1);
+
+// Starts a program with these files as its input and output, and closes them here. Fails the test if it cannot. After `seconds` it
+// is ended, so that it does not stay when the test is killed; 0 is never. On Windows it always ends with the test.
+long start(const std::vector<std::string>& words, int input, int output, int seconds = 0);
+int wait_for(long process);     // its exit code, or -1 if something ended it
+void ask_to_end(long process);  // as a user does who stops it
+void kill(long process);        // at once, whatever it is doing
+void halt(long process);        // it does nothing more until go_on
+void go_on(long process);
+
+}  // namespace test

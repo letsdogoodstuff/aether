@@ -1,11 +1,22 @@
+# Processes, rights and folders, which each system has in its own way.
+if(WIN32)
+  add_library(aether_test_system STATIC support/system_windows.cpp)
+  target_link_libraries(aether_test_system PRIVATE advapi32)
+else()
+  add_library(aether_test_system STATIC support/system_posix.cpp)
+endif()
+target_include_directories(aether_test_system PUBLIC support)
+target_link_libraries(aether_test_system PRIVATE aether_doctest aether_warnings)
+
 function(aether_test name)
   add_executable(${name} ${ARGN} support/main.cpp)
   target_include_directories(${name} PRIVATE support)
-  target_link_libraries(${name} PRIVATE aether_scene aether_platform aether_doctest aether_warnings)
+  target_link_libraries(${name} PRIVATE aether_scene aether_platform aether_doctest aether_test_system aether_warnings)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
 aether_test(core_tests core/error_json_test.cpp core/id_log_jobs_test.cpp)
+target_compile_definitions(core_tests PRIVATE AETHER_SELF="$<TARGET_FILE:core_tests>")
 aether_test(platform_tests platform/files_test.cpp)
 aether_test(scene_tests scene/schema_test.cpp scene/world_test.cpp scene/snapshot_test.cpp scene/serialize_test.cpp scene/apply_test.cpp
   scene/model_test.cpp scene/limits_test.cpp)
@@ -19,7 +30,7 @@ aether_test(physics_tests physics/physics_test.cpp)
 target_link_libraries(physics_tests PRIVATE aether_physics)
 add_executable(audio_tests audio/audio_test.cpp support/main.cpp)
 target_include_directories(audio_tests PRIVATE support)
-target_link_libraries(audio_tests PRIVATE aether_scene aether_platform aether_doctest aether_warnings)
+target_link_libraries(audio_tests PRIVATE aether_scene aether_platform aether_doctest aether_test_system aether_warnings)
 add_test(NAME audio_tests COMMAND audio_tests --test-suite-exclude=formats)
 target_link_libraries(audio_tests PRIVATE aether_audio)
 # The compressed formats need a program that makes them; without one their test is reported as not run.

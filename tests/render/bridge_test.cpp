@@ -29,7 +29,7 @@ struct Session {
     ~Session() {
         if (auto client = Client::connect(dir.path / "s")) {
             Rpc rpc(dir.path / "s");
-            if (const auto pid = static_cast<pid_t>(num(rpc("status"), "result.pid")); pid > 1) ::kill(pid, SIGKILL);
+            if (const auto pid = static_cast<long>(num(rpc("status"), "result.pid")); pid > 1) test::kill(pid);
         }
     }
     int post(std::string_view name, std::string_view args) {

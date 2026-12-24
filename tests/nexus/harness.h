@@ -1,7 +1,5 @@
 #pragma once
 
-#include <stdlib.h>  // mkdtemp
-#include <unistd.h>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -13,26 +11,17 @@
 #include "aether/core/json.h"
 #include "aether/nexus/engine.h"
 #include "aether/nexus/protocol.h"
+#include "aether/nexus/registry.h"
 #include "aether/nexus/server.h"
+#include "system.h"
 
 namespace test {
 
 using namespace aether;
 using namespace aether::nexus;
 
-// Short, because socket paths are limited to about 100 bytes.
-struct TempDir {
-    std::filesystem::path path;
-    TempDir() {
-        std::string pattern = "/tmp/aether-test-XXXXXX";
-        REQUIRE(::mkdtemp(pattern.data()));
-        path = std::filesystem::canonical(pattern);
-    }
-    ~TempDir() {
-        std::error_code ignored;
-        std::filesystem::remove_all(path, ignored);
-    }
-};
+// A build without a renderer has no commands that draw.
+inline bool draws() { return builtin_registry().find("capture") != nullptr; }
 
 inline Json J(std::string_view text) {
     auto parsed = parse_json(text, {.max_bytes = kMaxResponseBytes});

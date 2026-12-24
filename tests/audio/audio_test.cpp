@@ -5,11 +5,10 @@
 #include <cstdlib>
 #include <thread>
 
-#include <unistd.h>
-
 #include <doctest/doctest.h>
 
 #include "aether/audio/sound.h"
+#include "system.h"
 #include "wav.h"
 
 namespace {
@@ -21,18 +20,7 @@ namespace fs = std::filesystem;
 
 constexpr std::uint32_t kTick = kRate / 60;
 
-struct Dir {
-    fs::path path;
-    Dir() {
-        std::string pattern = (fs::temp_directory_path() / "aether-audio-XXXXXX").string();
-        REQUIRE(::mkdtemp(pattern.data()));
-        path = pattern;
-    }
-    ~Dir() {
-        std::error_code ignored;
-        fs::remove_all(path, ignored);
-    }
-};
+using Dir = test::TempDir;
 
 std::shared_ptr<const Clip> clip_of(std::vector<std::int16_t> samples, std::uint32_t channels = 1, std::uint32_t rate = kRate) {
     return std::make_shared<const Clip>(Clip{std::move(samples), channels, rate});

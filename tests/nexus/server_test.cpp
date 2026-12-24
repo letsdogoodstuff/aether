@@ -1,6 +1,3 @@
-#include <sys/socket.h>
-#include <sys/stat.h>
-
 #include <algorithm>
 #include <atomic>
 #include <random>
@@ -12,9 +9,7 @@ using namespace std::chrono_literals;
 
 TEST_CASE("the socket is private and only one engine serves it") {
     TestServer server;
-    struct stat info {};
-    REQUIRE(::stat(server.socket().c_str(), &info) == 0);
-    CHECK((info.st_mode & 0777) == 0600);
+    CHECK(is_private(server.socket()));
     Engine other;
     auto second = Server::start(other, {.socket = server.socket()});
     CHECK(!second);
