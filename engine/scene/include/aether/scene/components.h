@@ -135,6 +135,20 @@ struct HeightFog {
     friend bool operator==(const HeightFog&, const HeightFog&) = default;
 };
 
+enum class FogShape : std::uint8_t { box, sphere };
+
+// Haze in a room, mist over water: fills a box or a ball as large as the entity's scale.
+struct FogVolume {
+    FogShape shape = FogShape::box;
+    Vec3 color{1, 1, 1};          // what it scatters of the light that it meets
+    float visual_range = 40.0f;   // metres, until 2 % of the contrast is left
+    float softness = 0.3f;        // the part of the way to its middle over which it begins
+    float noise = 0.0f;           // 0 even, 1 torn into puffs
+    float noise_size = 1.0f;      // metres, of the largest puffs
+    Vec3 wind{0, 0, 0};           // m/s, on which they drift
+    friend bool operator==(const FogVolume&, const FogVolume&) = default;
+};
+
 // Many small things that come out of the entity: embers over a torch, drops, dust, leaves. The entity's scale does not change them.
 // None is stored: where one is follows from its number, the entity's ID and the time of the simulation.
 struct Particles {
@@ -246,12 +260,12 @@ struct Script {
 };
 
 using ComponentValue = std::variant<Name, Transform, Camera, MeshRenderer, Material, DirectionalLight,
-                                    PointLight, SpotLight, RectLight, SkyLight, HeightFog, Particles,
+                                    PointLight, SpotLight, RectLight, SkyLight, HeightFog, FogVolume, Particles,
                                     Collider, RigidBody, CharacterController, Animator, Socket, AudioSource, AudioListener, Script>;
 
 enum class ComponentType : std::uint8_t {
     name, transform, camera, mesh_renderer, material, directional_light, point_light, spot_light,
-    rect_light, sky_light, height_fog, particles, collider, rigid_body, character_controller, animator, socket,
+    rect_light, sky_light, height_fog, fog_volume, particles, collider, rigid_body, character_controller, animator, socket,
     audio_source, audio_listener, script,
 };
 

@@ -106,6 +106,13 @@ struct RenderFog {  // lengths in kilometres
     friend bool operator==(const RenderFog&, const RenderFog&) = default;
 };
 
+// An entity with FogVolume.
+struct RenderMist {
+    EntityId entity{};
+    Mat4 transform{}, previous_transform{};  // as of RenderInstance
+    scene::FogVolume look;
+};
+
 // An entity with Particles.
 struct RenderSpecks {
     EntityId entity{};
@@ -141,6 +148,7 @@ struct RenderScene {
     std::vector<TextureModel> textures;     // ascending by handle
     std::vector<RenderLight> lights;        // directional ones first, the brightest leading
     std::vector<RenderCamera> cameras;      // ascending by entity
+    std::vector<RenderMist> mists;          // ascending by entity. Rays do not know them
     std::vector<RenderSpecks> specks;       // ascending by entity. Rays do not know them
     RenderSky sky;
     std::optional<RenderFog> fog;  // rays do not know it: neither reflections nor bounced light have it

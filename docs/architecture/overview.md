@@ -326,11 +326,30 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   leave its embers behind; another `rate` deals all of them anew. They light nothing, cast no shadow, fly through walls, and rays do
   not know them, so mirrors do not show them. A scene has at most 16,384 at once, counted as `rate` times `lifetime`; what is over
   is not drawn, and captures and videos say so. With `shadows=maps` lamps reach matt ones through walls, which a capture says too.
-  In radiance mode matt ones 40 m from the eye got nothing of the light that a white wall beside them sends: a new cell of the
-  grid for glass takes what it does not know yet for dark, and that far away the cells are 19 m deep.
-  2,000 embers add 0.07 to 0.10 ms to a live picture in both modes, at 1920 x 1080 drawn in full or at 0.67 (M4, each picture alone:
-  `measure: 2000 embers`), and 2,000 matt ones 0.09 to 0.13 ms in fast and 0.24 to 0.28 ms in radiance mode, because that also gathers the light
-  in the air. Without specks there is no pass, and in fast mode the picture is the same byte for byte.
+  Opposite a white wall matt ones 40 m from the eye get 0.8 to 0.9 of the light that it sends in radiance mode (1.09 times as
+  bright as opposite a black one, 1.10 is right). 2,000 embers add 0.08 to 0.14 ms to a live picture in both modes, at 1920 x 1080
+  drawn in full or at 0.67 (M4, each picture alone: `measure: 2000 embers`), and 2,000 matt ones 0.12 to 0.21 ms in fast and 0.33
+  to 0.39 ms in radiance mode, because that also gathers the light in the air. Without specks there is no pass, and in fast mode
+  the picture is the same byte for byte.
+- **Local air**: the component `FogVolume` fills a box or a ball with haze or mist: a dusty hall, the spray of a waterfall. A grid
+  of 160 x 90 columns and 40 slices over the view holds it, with slices at even steps of the distance's logarithm from 0.5 m on.
+  Each cell traces one shadow ray per picture, to a lamp or the sun picked by the light that it would give there. That is averaged
+  over time and moved with the view. The light around comes from the grid that glass uses, which is an average already, and is
+  read anew in every picture. How dense the air is comes fresh in every picture, so puffs that drift leave no trails. Then each
+  column is summed from front to back, and `through_air` in `shaders/air.slang` reads it for everything drawn: solid surfaces, the
+  sky, glass, water and specks. `shaders/local_air.slang`, `shaders/local_air_grid.slang`, `engine/render/src/local_air.cpp`.
+  After Wronski, "Volumetric fog" (SIGGRAPH 2014, https://bartwronski.com/publications/) and Hillaire, "Towards Unified and
+  Physically-Based Volumetric Lighting in Frostbite" (SIGGRAPH 2015, https://advances.realtimerendering.com/s2015/index.html).
+  Without a `FogVolume` in the scene there is no pass and no memory; with one, 14 MB.
+
+  Limits: reflections and bounced light do not have local air. It dims what is seen through it, but not the light on its way to it
+  or to a surface: what is scattered out of a beam mostly goes on forwards. All of it scatters alike (Henyey-Greenstein, g = 0.3).
+  Detail finer than two cells, about 24 pixels at 1080p, is blurred. At most 32 volumes are drawn at once, the nearest, and a
+  capture says how many are left out. With `shadows=maps` lamps light it through walls, which a capture says too. A room of 6 x 3
+  x 9 m full of haze with 7 lamps adds 0.50 to 0.54 ms to a live picture in fast and 0.73 to 0.90 ms in radiance mode, the grid of
+  the light around included; with puffs 0.74 to 0.79 and 0.94 to 1.17 ms (1920 x 1080, M4, each picture alone: `measure: a room
+  full of haze with 7 lamps`). Live pictures trace every other cell by turns, and a cell remembers 24 pictures. Beside a white
+  wall haze is 1.16 times as bright as beside a black one, as calculated; in even light it sends on what it takes away within 1 %.
 
 ## Live reload
 

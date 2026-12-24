@@ -150,6 +150,22 @@ struct GlassGather {
     }
 };
 
+struct LocalAirGrid {
+    radiance::RtSceneView scene{};
+    gpu::Frame frame{};
+    gpu::Sky sky{};
+    Descriptor volumes{}, lights{}, state{}, around{}, clamped{}, depth{}, reaches{}, reach{}, before{}, light{}, lit{}, seen{}, glow{}, glowing{};
+    std::uint32_t count = 0, flags = 0, turn = 0, known = 0;
+    float far = 0, far_before = 0, limit = 1;
+    std::uint32_t pad = 0;
+    gpu::float2 range{};
+    std::uint32_t pad1 = 0, pad2 = 0;
+    using Self = LocalAirGrid;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(scene), F(frame), F(sky), F(volumes), F(lights), F(state), F(around), F(clamped), F(depth), F(reaches), F(reach), F(before), F(light), F(lit), F(seen), F(glow), F(glowing),
+                                                  F(count), F(flags), F(turn), F(known), F(far), F(far_before), F(limit), F(pad), F(range), F(pad1), F(pad2)});
+    }
+};
 struct SpecksDraw {
     gpu::Frame frame{};
     gpu::Air air{};

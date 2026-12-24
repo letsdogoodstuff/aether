@@ -78,9 +78,15 @@ struct Sky {
 };
 static_assert(sizeof(Sky) == 80 && starts_defined<Sky>());
 
+struct LocalAir {  // local_air.slang
+    rhi::Descriptor seen{};
+    float far = 0;
+    std::uint32_t pad = 0;
+};
 struct Air {
     float4 fog{0, 1, 0, 0}, fog_color{}, sun{};
+    LocalAir local{};
 };
-static_assert(sizeof(Air) == 48);
+static_assert(sizeof(Air) == 64);
 
 }  // namespace aether::render::gpu

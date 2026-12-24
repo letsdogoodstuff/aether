@@ -17,6 +17,7 @@
 #include "clouds.h"
 #include "glass_order.h"
 #include "lens.h"
+#include "local_air.h"
 #include "metalfx.h"
 #include "overlay.h"
 #include "posed.h"
@@ -206,6 +207,7 @@ struct Renderer::Impl {
     std::optional<Clouds> clouds;  // made with the first sky that has some
     std::optional<Specks> specks;
     std::optional<OverlayPass> overlay;
+    std::optional<LocalAir> local_air;
     Owned<SamplerHandle> clamped, compare;
     Descriptor clamped_descriptor{}, compare_descriptor{};
 
@@ -427,6 +429,7 @@ struct Renderer::Impl {
         lens.emplace(std::move(optics));
         specks.emplace(device, shaders);
         overlay.emplace(device, shaders);
+        local_air.emplace(device, shaders);
 
         AETHER_TRY(inspector, load("inspect"));
         AETHER_CHECK(blocks::check<blocks::Inspect>(inspector));
@@ -1292,8 +1295,10 @@ struct Renderer::Impl {
             out.triangles += std::uint64_t{p.index_count / 3} * times;
             if (kinds[seen[at]] == kSolidKinds) ++out.instances;  // else it was counted
         }
+        AETHER_CHECK(local_air->prepare(*scene, frustum, column(camera.transform, 3), camera.far_plane));
         AETHER_CHECK(specks->prepare(*scene, frustum, eye));
         for (const Bounds& b : specks->matt()) lit_by_grid(b);
+        for (const Bounds& b : local_air->bounds()) lit_by_grid(b);
         AETHER_TRY(buffer, make_buffer("visible instances", bytes_of(numbers)));
         out.numbers = std::move(buffer);
         return out;
@@ -1424,9 +1429,17 @@ struct Renderer::Impl {
             AETHER_CHECK(clouds->record(list, {.sky = sky, .state = state, .panorama = panorama_target.read, .transmittance = transmittance_target.read}, way.place, frame, t.depth.read,
                                         way.cut ? Clouds::After::nothing : way.still ? Clouds::After::same : Clouds::After::moved));
         }
-        const bool glass = !visible.panes.empty(), flying = specks->any(), lights_air = glass || specks->any_matt();
+        const bool glass = !visible.panes.empty(), flying = specks->any(), misty = local_air->any(), lights_air = glass || misty || specks->any_matt();
         glass_known = glass_known && lights_air;
         if (lights_air) AETHER_CHECK(record_around(list, way, frame, visible, air, average));
+        if (misty) {
+            const bool traces = way.shadows == Shadows::rays;
+            AETHER_CHECK(local_air->record(list, frame, {.sky = sky, .lights = lights, .state = state, .around = around_of(way).read, .clamped = clamped_descriptor, .depth = t.depth.read, .range = glass_range,
+                                                         .flags = (way.radiant ? 1u : way.sees_sky ? 2u : 0u) | (traces ? 4u : 0u), .rays = traces ? &rays->rt() : nullptr, .anew = way.cut || way.forget, .live = way.live,
+                                                         .same_view = !way.live || frame.previous_clip_from_world == frame.clip_from_world_still, .settled = way.live ? way.still : average}));
+            local_air->to(list, Use::compute_read | Use::vertex_read | Use::fragment_read);
+            air.local = local_air->view();
+        }
         if (glass) AETHER_CHECK(record_glass(list, way, frame, visible, air));
         // Specks go onto the picture itself, or if that gathers many frames, which cannot be blended into, onto a layer before it.
         const bool onto = flying && !t.gathers && !way.specks_later, layered = flying && t.gathers;
@@ -1928,7 +1941,7 @@ struct Renderer::Impl {
             AETHER_CHECK(prepare_scene(list, next, is_live));
             AETHER_CHECK(prepare_materials());
             if (!panes.empty()) AETHER_CHECK(need_glass(way));
-            if (Specks::any_matt(*next)) AETHER_CHECK(need_around(way));
+            if (Specks::any_matt(*next) || !next->mists.empty()) AETHER_CHECK(need_around(way));
             if (how != Shadows::rays) AETHER_CHECK(prepare_shadows(list, how == Shadows::maps, camera, static_cast<float>(width) / static_cast<float>(height)));
             // In radiance mode every frame updates the rays' scene, see record_frame. A capture still needs all of it at once.
             if (traces && !(radiant && is_live) && !rays->holds(next)) {
@@ -2277,6 +2290,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     lit_world.reset();        // whatever comes of it, the caches no longer hold what they held
     occlusion_known = glass_known = false;
     if (clouds) clouds->forget();
+    local_air->forget();
     const Extent shown{request.width, request.height}, drawn = drawn_size(request.settings, shown);
     AETHER_CHECK(prepare_targets(drawn, shown, drawn == shown));
     std::array<Target, 2> larger;  // what is gathered at the size shown, if that is not the size drawn
@@ -2347,6 +2361,8 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         out.local_shadow_size = shadows.views.empty() ? 0 : shadows.size;
         if (shadows.without != 0) out.warnings.push_back(std::format("{} lights cast no shadows, because there are too many for the shadow maps", shadows.without));
     }
+    if (local_air->left_out() != 0) out.warnings.push_back(std::format("{} FogVolumes are not shown, because there are too many in view", local_air->left_out()));
+    if (out.shadows != Shadows::rays && local_air->any()) out.warnings.push_back("lights reach the air of a FogVolume through walls, because their shadows there need shadows=rays");
     if (out.shadows != Shadows::rays && specks->any_matt()) out.warnings.push_back("lights reach matt Particles through walls, because their shadows need shadows=rays");
 
     // Timers of overlapping frames include waiting for each other, so times come from frames that run alone: every 8th.

@@ -1,5 +1,5 @@
 # The renderer: scene snapshots, the fast mode, and captures. Loads compiled shaders, so the Player can link it.
-add_library(aether_render STATIC src/mesh.cpp src/render_scene.cpp src/atmosphere.cpp src/view.cpp src/shadow_views.cpp src/framing.cpp src/camera_path.cpp src/asset_source.cpp src/posed.cpp src/ray_scene.cpp src/reflected.cpp src/lens.cpp src/clouds.cpp src/glass_order.cpp src/specks.cpp src/metalfx.cpp src/overlay.cpp src/renderer.cpp)
+add_library(aether_render STATIC src/mesh.cpp src/render_scene.cpp src/atmosphere.cpp src/view.cpp src/shadow_views.cpp src/framing.cpp src/camera_path.cpp src/asset_source.cpp src/posed.cpp src/ray_scene.cpp src/reflected.cpp src/lens.cpp src/clouds.cpp src/glass_order.cpp src/local_air.cpp src/specks.cpp src/metalfx.cpp src/overlay.cpp src/renderer.cpp)
 target_include_directories(aether_render PUBLIC include PRIVATE src)
 target_link_libraries(aether_render PUBLIC aether_scene aether_rhi aether_shader_package aether_ui_overlay PRIVATE aether_animation aether_assets aether_asset_gpu aether_reflections aether_realtime_gi aether_rt_scene aether_platform aether_warnings)
 
@@ -9,7 +9,7 @@ set(radiance_dir ${shader_dir}/radiance)
 # As aether_add_shaders, with the directories that the shaders of radiance mode import from.
 set(packages)
 foreach(source brdf_table skin sky_tables sky_light sky_blend aerial gbuffer direct_rays direct_maps shadow_map occlusion openness ambient resolve display bloom local_exposure inspect temporal upscale present overlay clouds cloud_sky cloud_noise
-        glass_rays glass_maps rt_sky bounced glass_gather specks_draw specks_light)
+        glass_rays glass_maps rt_sky bounced glass_gather local_air_grid specks_draw specks_light)
   list(APPEND packages ${shader_dir}/${source}.slang)
 endforeach()
 file(GLOB traced_programs CONFIGURE_DEPENDS ${radiance_dir}/realtime/gi_*.slang ${radiance_dir}/reflections/refl*.slang)

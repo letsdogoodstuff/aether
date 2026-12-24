@@ -10,7 +10,8 @@ public struct Arriving
     public float3 way;        // to a point of it, chosen by u
 }
 
-public Arriving arriving(Light light, float3 p, float2 u)
+// `width`: half the size of the stretch of air that p stands for. Close to a lamp the light is that of all of it, on average.
+public Arriving arriving(Light light, float3 p, float2 u, float width = 0)
 {
     Arriving o = {};
     if (light.type == kDirectional)
@@ -42,7 +43,7 @@ public Arriving arriving(Light light, float3 p, float2 u)
         float t = saturate((dot(-o.direction, light.direction.xyz) - light.right.w) * light.up.w);
         o.light *= t * t * (3 - 2 * t);
     }
-    o.light /= max(d2, max(radius * radius, 1e-6));  // inside the source the falloff stops, as in lights.slang
+    o.light /= max(d2, max(radius * radius, 1e-6)) + width * width / 3;  // inside the source the falloff stops, as in lights.slang
     float3 t, b;
     basis(o.direction, t, b);
     float r = radius * sqrt(u.x), phi = 2 * kPi * u.y;

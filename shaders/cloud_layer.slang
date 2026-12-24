@@ -112,8 +112,7 @@ public struct CloudLayer
         }
         if (passes >= 1) return float4(0, 0, 0, 1);
         // The air in front dims them, and what it sends is the share of the sky's light that lies nearer.
-        const Air plain = { float4(0, 1, 0, 0), float4(0, 0, 0, 1), float4(0, 0, 0, sky.haze) };
-        float3 near = exp(-air_depth(plain, mu, distance / (1 - passes))), whole = exp(-air_depth(plain, mu, 400));
+        float3 near = exp(-air_depth(1, sky.haze, mu, distance / (1 - passes))), whole = exp(-air_depth(1, sky.haze, mu, 400));
         float3 sky_there = clear_sky(sky, panorama, clamped, state[0].rgb, d);
         return float4(light * near + sky_there * ((1 - passes) * saturate((1 - near) / max(1 - whole, 1e-4))), passes);
     }

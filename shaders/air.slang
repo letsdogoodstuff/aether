@@ -9,14 +9,16 @@
 module air;
 import common;
 import atmosphere;
+import local_air;
 
 public struct Air
 {
     public float4 fog;        // extinction per km at its base, height over which it falls to 1/e, height of the eye above its base, distance at which it starts
     public float4 fog_color;  // what it scatters. w: factor on the density of the sky's air, 0: none is seen
     public float4 sun;        // light of the sun at the ground, in lux on a facing surface. w: haze in the sky's air, see atmosphere.slang
+    public LocalAir local;    // haze and mist that fill a part of the scene. What is read through this file is seen through them too
 
-    public bool any() { return fog.x > 0 || fog_color.w > 0; }
+    public bool any() { return fog.x > 0 || fog_color.w > 0 || local.any(); }
 }
 
 // Directions across the view; the slices lie at far * ((i + 1) / slices)^2. One more holds what fog alone sends.
@@ -45,11 +47,12 @@ public float column(float height, float slope, float length, float falloff)
                       : crossing + column_above(0, slope, length - crossing, falloff);
 }
 // Of a way from the eye. The sky is seen from kEyeHeight wherever the camera is, and so is its air.
-public float3 air_depth(Air air, float slope, float distance)
+public float3 air_depth(Air air, float slope, float distance) { return air_depth(air.fog_color.w, air.sun.w, slope, distance); }
+public float3 air_depth(float share, float haze, float slope, float distance)
 {
     float length = max(distance - kAirStart, 0);
     float height = kEyeHeight + slope * kAirStart;
-    return air.fog_color.w * (kRayleigh * column(height, slope, length, 8) + air.sun.w * kHaze * column(height, slope, length, 1.2));
+    return share * (kRayleigh * column(height, slope, length, 8) + haze * kHaze * column(height, slope, length, 1.2));
 }
 public float fog_depth(Air air, float slope, float distance)
 {
@@ -60,6 +63,11 @@ public float fog_depth(Air air, float slope, float distance)
 // What is seen of `color` at this distance along a unit direction, which lies at `uv` of the view.
 public float3 through_air(Air air, Texture2DArray<float4> light, SamplerState clamped, float3 color, float2 uv, float slope, float distance)
 {
+    if (air.local.any())
+    {
+        float4 before = air.local.before(clamped, uv, distance * 1000);
+        color = color * before.w + before.rgb;
+    }
     float3 depth = air_depth(air, slope, distance) + fog_depth(air, slope, distance);
     // Not left to the sum below: the light of the air can be a million times that of a dark room, and so is its rounding.
     if (all(depth <= 0)) return color;
@@ -72,6 +80,11 @@ public float3 through_air(Air air, Texture2DArray<float4> light, SamplerState cl
 // The sky holds its own air already; only fog lies in front of it.
 public float3 sky_through_fog(Air air, Texture2DArray<float4> light, SamplerState clamped, float3 color, float2 uv, float slope)
 {
+    if (air.local.any())
+    {
+        float4 before = air.local.before(clamped, uv, air.local.far);
+        color = color * before.w + before.rgb;
+    }
     if (air.fog.x <= 0) return color;
     float ground = to_ground(kGround + kEyeHeight, slope);
     float passes = exp(-fog_depth(air, slope, ground >= 0 ? ground : kBeyond));

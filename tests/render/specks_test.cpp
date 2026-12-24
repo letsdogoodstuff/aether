@@ -233,6 +233,10 @@ TEST_CASE("matt specks are lit as matt balls, and not through walls") {
     const double fast = near_wall(black, render::Mode::fast), radiance = near_wall(black, render::Mode::radiance);
     MESSAGE("a lamp opposite a black wall: fast ", fast, ", radiance ", radiance);
     CHECK(relative(radiance, fast) < 0.03);
+    // In radiance mode also by its light from a wall, 1.10 times as bright is right.
+    const double bounced = near_wall(R"({"base_color":[0.9,0.9,0.9],"roughness":1})", render::Mode::radiance);
+    MESSAGE("opposite a white wall: ", bounced);
+    CHECK(bounced > 1.03 * radiance);
 }
 
 TEST_CASE("surfaces hide the specks behind them, and those in glass stay visible") {

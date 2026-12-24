@@ -119,7 +119,8 @@ std::shared_ptr<const RenderScene> between(const std::shared_ptr<const RenderSce
         return !(a == b) && dx * dx + dy * dy + dz * dz <= 100.0f;
     };
     const auto bent = [](const RenderFigure& f) { return f.joints != f.previous_joints; };
-    const bool flies = scene && !scene->specks.empty() && scene->seconds != scene->previous_seconds;
+    const auto drifts = [](const RenderMist& m) { return m.look.noise > 0 && m.look.wind != Vec3{}; };
+    const bool flies = scene && ((scene->seconds != scene->previous_seconds && (!scene->specks.empty() || std::ranges::any_of(scene->mists, drifts))) || std::ranges::any_of(scene->mists, moved));
     if (!scene || part >= 1 || (!flies && std::ranges::none_of(scene->instances, moved) && std::ranges::none_of(scene->cameras, moved) && std::ranges::none_of(scene->figures, bent))) return scene;
     auto out = std::make_shared<RenderScene>(*scene);
     part = std::max(part, 0.0f);
@@ -135,6 +136,8 @@ std::shared_ptr<const RenderScene> between(const std::shared_ptr<const RenderSce
     for (RenderCamera& c : out->cameras)
         if (moved(c)) c.transform = part_way(c.previous_transform, c.transform, part);
     out->seconds = scene->previous_seconds + (scene->seconds - scene->previous_seconds) * static_cast<double>(part);
+    for (RenderMist& m : out->mists)
+        if (moved(m)) m.transform = part_way(m.previous_transform, m.transform, part);
     for (RenderSpecks& s : out->specks)
         if (moved(s)) s.transform = part_way(s.previous_transform, s.transform, part);
     return out;
@@ -410,6 +413,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             if (out.fog) issue(id, "there is already a HeightFog; this one is ignored");
             else out.fog = RenderFog{.color = f->color, .extinction = 3912 / f->visual_range, .falloff = f->falloff / 1000, .base = transform_point(transform, {}).y / 1000, .start = f->start / 1000};
         }
+        if (const auto* f = world.get<scene::FogVolume>(id)) out.mists.push_back({.entity = id, .transform = transform, .previous_transform = transform, .look = *f});
         if (const auto* p = world.get<scene::Particles>(id); p != nullptr && p->rate > 0) {
             const Mat4 frame = rigid(transform);
             out.specks.push_back({.entity = id, .transform = frame, .previous_transform = frame, .look = *p});
@@ -451,6 +455,12 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
     std::ranges::sort(out.instances, {}, [](const RenderInstance& i) { return std::tuple(i.mesh, i.part, i.entity); });
     for (auto& [handle, content] : texture_models) out.textures.push_back({handle, std::move(content)});
     std::ranges::sort(out.cameras, {}, &RenderCamera::entity);
+    std::ranges::sort(out.mists, {}, &RenderMist::entity);
+    for (RenderMist& m : out.mists) {
+        if (!earlier_) break;
+        const auto was = std::ranges::lower_bound(earlier_->mists, m.entity, {}, &RenderMist::entity);
+        if (was != earlier_->mists.end() && was->entity == m.entity) m.previous_transform = was->transform;
+    }
     std::ranges::sort(out.specks, {}, &RenderSpecks::entity);
     float room = kMaxSpecks;
     for (RenderSpecks& s : out.specks) {

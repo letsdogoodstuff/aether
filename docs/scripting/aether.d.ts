@@ -183,6 +183,23 @@ interface Components {
     /** What is nearer to the camera stays clear, so that rooms do; 0 for thick fog (m) [0 to 1e+06] */
     start: number;
   };
+  /** Haze in a room or mist over water: fills a box or a ball as large as the entity's scale. The sun, lamps with their shadows, and in radiance mode the light around light it. Reflections and bounced light do not have it. At most 32 are drawn at once */
+  FogVolume: {
+    /** sphere: the ball that fits into the box */
+    shape: "box" | "sphere";
+    /** Linear RGB [0 to 1] */
+    color: Vec3;
+    /** How far one sees in it, until 2 % of the contrast is left: 40 is light haze in a hall, 10 heavy, 2 the spray of a waterfall (m) [0.05 to 1e+06] */
+    visual_range: number;
+    /** How much of the way from its surface to its middle it takes to reach its density. 0: a sharp edge [0 to 1] */
+    softness: number;
+    /** 0: even, 1: torn into puffs. It is as dense as without on average [0 to 1] */
+    noise: number;
+    /** Size of the largest puffs (m) [0.01 to 10000] */
+    noise_size: number;
+    /** How the puffs drift, in the world, while the simulation runs. The volume stays (m/s) [-1000 to 1000] */
+    wind: Vec3;
+  };
   /** Many small things that come out of the entity while the simulation runs: embers over a torch, drops, dust, leaves. They go with the entity, its scale does not change them, and without a simulation they stand still as if they had always run. They light nothing, cast no shadow, and mirrors do not show them. A scene has at most 16384 at once, counted as rate times lifetime */
   Particles: {
     /** How many are born per second. Another rate deals all of them anew (1/s) [0 to 20000] */
@@ -495,6 +512,23 @@ interface ComponentsInput {
     falloff?: number;
     /** What is nearer to the camera stays clear, so that rooms do; 0 for thick fog (m) [0 to 1e+06] */
     start?: number;
+  };
+  /** Haze in a room or mist over water: fills a box or a ball as large as the entity's scale. The sun, lamps with their shadows, and in radiance mode the light around light it. Reflections and bounced light do not have it. At most 32 are drawn at once */
+  FogVolume?: {
+    /** sphere: the ball that fits into the box */
+    shape?: "box" | "sphere";
+    /** Linear RGB [0 to 1] */
+    color?: Color;
+    /** How far one sees in it, until 2 % of the contrast is left: 40 is light haze in a hall, 10 heavy, 2 the spray of a waterfall (m) [0.05 to 1e+06] */
+    visual_range?: number;
+    /** How much of the way from its surface to its middle it takes to reach its density. 0: a sharp edge [0 to 1] */
+    softness?: number;
+    /** 0: even, 1: torn into puffs. It is as dense as without on average [0 to 1] */
+    noise?: number;
+    /** Size of the largest puffs (m) [0.01 to 10000] */
+    noise_size?: number;
+    /** How the puffs drift, in the world, while the simulation runs. The volume stays (m/s) [-1000 to 1000] */
+    wind?: Vec3;
   };
   /** Many small things that come out of the entity while the simulation runs: embers over a torch, drops, dust, leaves. They go with the entity, its scale does not change them, and without a simulation they stand still as if they had always run. They light nothing, cast no shadow, and mirrors do not show them. A scene has at most 16384 at once, counted as rate times lifetime */
   Particles?: {

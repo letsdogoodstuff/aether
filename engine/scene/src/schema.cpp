@@ -86,7 +86,26 @@ FieldSchema alpha_mode_field() {
     return out;
 }
 
+constexpr std::array<std::string_view, 2> kFogShapes{"box", "sphere"};
 constexpr std::array<std::string_view, 4> kColliderShapes{"box", "sphere", "capsule", "mesh"};
+
+FieldSchema fog_shape_field() {
+    FieldSchema out;
+    out.name = "shape";
+    out.type = FieldType::enumeration;
+    out.enum_values = {kFogShapes.begin(), kFogShapes.end()};
+    out.doc = "sphere: the ball that fits into the box";
+    out.default_value = std::string(kFogShapes[0]);
+    out.get = [](const ComponentValue& value) -> FieldValue {
+        const auto index = static_cast<std::size_t>(std::get<FogVolume>(value).shape);
+        return std::string(index < kFogShapes.size() ? kFogShapes[index] : "invalid");
+    };
+    out.set = [](ComponentValue& value, const FieldValue& in) {
+        const auto found = std::ranges::find(kFogShapes, std::get<std::string>(in));
+        std::get<FogVolume>(value).shape = static_cast<FogShape>(found == kFogShapes.end() ? 0 : found - kFogShapes.begin());
+    };
+    return out;
+}
 
 FieldSchema collider_shape_field() {
     FieldSchema out;
@@ -345,6 +364,16 @@ std::vector<ComponentSchema> build_schemas() {
                                          "Distance at which 2 % of the contrast is left, at the height of the entity: 20000 on a clear day, 5000 in haze, below 1000 in fog"),
          field<&HeightFog::falloff>("falloff", number, "m", {1.0f, 1e6f}, "Height above the entity over which the density falls to 37 %"),
          field<&HeightFog::start>("start", number, "m", {0.0f, 1e6f}, "What is nearer to the camera stays clear, so that rooms do; 0 for thick fog")});
+
+    add(ComponentType::fog_volume, "FogVolume", "Haze in a room or mist over water: fills a box or a ball as large as the entity's scale. The sun, lamps with their shadows, and in radiance mode the light around "
+        "light it. Reflections and bounced light do not have it. At most 32 are drawn at once",
+        {fog_shape_field(),
+         color_field<FogVolume>(),
+         field<&FogVolume::visual_range>("visual_range", number, "m", {0.05f, 1e6f}, "How far one sees in it, until 2 % of the contrast is left: 40 is light haze in a hall, 10 heavy, 2 the spray of a waterfall"),
+         field<&FogVolume::softness>("softness", number, "", {0.0f, 1.0f}, "How much of the way from its surface to its middle it takes to reach its density. 0: a sharp edge"),
+         field<&FogVolume::noise>("noise", number, "", {0.0f, 1.0f}, "0: even, 1: torn into puffs. It is as dense as without on average"),
+         field<&FogVolume::noise_size>("noise_size", number, "m", {0.01f, 1e4f}, "Size of the largest puffs"),
+         field<&FogVolume::wind>("wind", vec3, "m/s", {-1000.0f, 1000.0f}, "How the puffs drift, in the world, while the simulation runs. The volume stays")});
 
     add(ComponentType::particles, "Particles", "Many small things that come out of the entity while the simulation runs: embers over a torch, drops, dust, leaves. They go with the entity, "
         "its scale does not change them, and without a simulation they stand still as if they had always run. They light nothing, cast no shadow, and mirrors do not show them. "
