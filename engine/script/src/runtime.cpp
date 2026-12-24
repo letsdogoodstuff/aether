@@ -73,6 +73,7 @@ constexpr std::string_view kPrelude = R"js(
     get(name) { return this.has(name) ? new views[name](this.__n) : undefined }
     get animator() { return Object.freeze({ play: (clip, options) => { native.call("animator.play", { ...options, entity: this, clip: String(clip) }) } }) }
     animation() { return native.call("sim.animation", { entity: this }).playing }
+    send(name, data) { return native.send(this.__n, name, data ?? null) }
   }
   const entity = n => {
     let e = cache.get(n);
@@ -92,6 +93,7 @@ constexpr std::string_view kPrelude = R"js(
       return e;
     },
     aether: Object.freeze({ call: (command, args) => native.call(String(command), args ?? {}) }),
+    scene: Object.freeze({ send: (name, data) => { native.send(0, name, data ?? null) } }),
     console: Object.freeze({
       log: (...v) => native.log(2, v.map(show).join(" ")),
       warn: (...v) => native.log(3, v.map(show).join(" ")),
@@ -539,6 +541,16 @@ struct Runtime::Impl {
     bool told_late = false, full = false;
     double sim_ms = 0;
     Unit* current = nullptr;                             // whose code is running
+    EntityId acting{};                                   // and for which entity; none while a file loads
+    struct Message {
+        EntityId to{}, from{};  // to 0: every script
+        std::string name;
+        Json data;
+    };
+    std::vector<Message> mail;  // sent and not yet delivered; empty between ticks
+    std::size_t posted = 0;     // in this tick
+    static constexpr std::size_t kMessages = 1000, kMessageName = 64, kMessageData = 4096;
+    static constexpr int kRounds = 8;
     std::vector<std::pair<void*, Value>> refused;        // rejected promises nobody has taken
     int lines = 0;                                       // logged in this tick
 
@@ -709,6 +721,24 @@ struct Runtime::Impl {
                                                result.error().front().path.empty() ? "" : ": ", result.error().front().message.c_str());
         return to_js(c, *result);
     }
+    static JSValue native_send(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        Impl& s = of(c);
+        if (s.acting.value == 0) return JS_ThrowPlainError(c, "send: only an entity's script can send, not the top level of a file");
+        const EntityId to{number_of(c, argv[0])};
+        if (!JS_IsString(argv[1])) return JS_ThrowPlainError(c, "send: a message has a name");
+        std::string name = text_of(c, argv[1]);
+        if (name.empty() || name.size() > kMessageName) return JS_ThrowPlainError(c, "send: a name has 1 to %zu bytes", kMessageName);
+        auto data = to_json_value(c, argv[2]);
+        if (!data) return JS_ThrowPlainError(c, "send %s: data: %s", name.c_str(), data.error().front().message.c_str());
+        const std::size_t size = write_json(*data).size();
+        if (size > kMessageData) return JS_ThrowPlainError(c, "send %s: data is %zu bytes of JSON, more than the %zu a message carries", name.c_str(), size, kMessageData);
+        s.work += 100 + size / 4;
+        if (to.value != 0 && !s.host.alive(to)) return JS_FALSE;
+        if (s.posted >= kMessages) return JS_ThrowPlainError(c, "send %s: more than %zu messages in one tick", name.c_str(), kMessages);
+        ++s.posted;
+        s.mail.push_back({to, s.acting, std::move(name), std::move(*data)});
+        return JS_TRUE;
+    }
     static JSValue native_id(JSContext* c, JSValueConst, int, JSValueConst* argv) {
         return new_string(c, to_string(EntityId{number_of(c, argv[0])}));
     }
@@ -826,6 +856,7 @@ struct Runtime::Impl {
         add("time", &native_time, 0);
         add("seed", &native_seed, 0);
         add("action", &guarded<&native_action>, 1);
+        add("send", &guarded<&native_send>, 3);
         Json components = Json::make_array();
         for (const scene::ComponentSchema& c : scene::component_schemas()) {
             Json fields = Json::make_array();
@@ -854,6 +885,30 @@ struct Runtime::Impl {
         problems.push_back(std::move(problem));
     }
 
+    // One of the handlers of an entity's script, under its limits. False once the script is switched off.
+    bool run(EntityId entity, Instance& i, const char* name, std::uint64_t allowed, std::initializer_list<JSValueConst> args) {
+        current = units.at(i.file).get();
+        acting = entity;
+        arm(allowed);
+        const std::uint64_t before = work;
+        const Value result = invoke(i.self, name, args);
+        const bool good = !result.failed() && finish_jobs();
+        tick_used += work - before;
+        if (good)
+            deadline = Clock::time_point::max();  // nothing is being held to it until the next call
+        else
+            stop(entity, i, exception(i.file, allowed));
+        acting = {};
+        return good;
+    }
+
+    bool start(EntityId entity, Instance& i) {
+        if (i.started) return true;
+        if (!run(entity, i, "start", limits.start_steps, {})) return false;
+        i.started = true;
+        return true;
+    }
+
     // Makes (or makes anew) the object of an entity's script, keeping the state of the one before.
     void make(EntityId entity, Instance& i) {
         const auto found = units.find(i.file);
@@ -874,8 +929,11 @@ struct Runtime::Impl {
         Value declared(context, to_js(context, script.declared));
         Value params(context, given ? to_js(context, i.params) : JS_NewObject(context));
         arm(limits.call_steps);
+        acting = entity;
         Value self = invoke(script.api, "instance", {script.definition, n, declared, params, before});
-        if (self.failed() || !finish_jobs()) return stop(entity, i, exception(i.file, limits.call_steps));
+        const bool made = !self.failed() && finish_jobs();
+        acting = {};
+        if (!made) return stop(entity, i, exception(i.file, limits.call_steps));
         i.self = std::move(self);
         const auto function = [&](const char* name) {
             Value f(context, JS_GetPropertyStr(context, i.self, name));
@@ -989,6 +1047,8 @@ void Runtime::begin_tick(double seconds) {
     s.sim_ms = seconds * 1000;
     s.tick_used = 0;
     s.lines = 0;
+    s.posted = 0;
+    s.mail.clear();
     s.deadline = Clock::time_point::max();
 }
 
@@ -1005,25 +1065,10 @@ bool Runtime::tick(EntityId entity, const std::vector<Contact>& contacts, double
     s.current = s.units.at(i.file).get();
     Unit& unit = *s.current;
     JSContext* const c = unit.context;
-    // False once the script is switched off.
     const auto run = [&](const char* name, std::uint64_t allowed, std::initializer_list<JSValueConst> args) {
-        s.current = &unit;
-        s.arm(allowed);
-        const std::uint64_t before = s.work;
-        const Value result = s.invoke(i.self, name, args);
-        const bool good = !result.failed() && s.finish_jobs();
-        s.tick_used += s.work - before;
-        if (good) {
-            s.deadline = Clock::time_point::max();  // nothing is being held to it until the next call
-            return true;
-        }
-        s.stop(entity, i, s.exception(i.file, allowed));
-        return false;
+        return s.run(entity, i, name, allowed, args);
     };
-    if (!i.started) {
-        if (!run("start", s.limits.start_steps, {})) return true;
-        i.started = true;
-    }
+    if (!s.start(entity, i)) return true;
     for (const Contact& contact : contacts) {
         // A script that came after something did is not told that it left.
         if (contact.entered)
@@ -1060,6 +1105,49 @@ bool Runtime::tick(EntityId entity, const std::vector<Contact>& contacts, double
     Value seconds(c, JS_NewFloat64(c, dt));
     (void)run("update", s.limits.call_steps, {seconds});
     return true;
+}
+
+void Runtime::post(EntityId to, EntityId from, std::string name, Json data) {
+    impl_->mail.push_back({to, from, std::move(name), std::move(data)});
+}
+
+void Runtime::deliver() {
+    Impl& s = *impl_;
+    // On top of what the tick's updates may use: what was sent cannot wait for the next tick.
+    const std::uint64_t limit = s.work + s.limits.tick_steps * Impl::kStep;
+    for (int round = 0; !s.mail.empty(); ++round) {
+        std::vector<Impl::Message> now = std::exchange(s.mail, {});
+        const auto dropped = [&](const Impl::Message& m, std::string_view why) {
+            s.host.log(LogLevel::error, std::format("{}: {} still sends \"{}\"{}; what was not delivered is dropped", why, s.host.describe(m.from), m.name,
+                                                    m.to.value != 0 ? " to " + s.host.describe(m.to) : std::string(" to all")));
+            s.mail.clear();
+        };
+        if (round == Impl::kRounds) return dropped(now.front(), "messages went back and forth for 8 rounds");
+        for (const Impl::Message& m : now) {
+            const auto give = [&](EntityId id, Instance& i) {
+                if (!i.stopped.empty() || !i.self.context || !s.host.alive(id)) return;
+                s.current = s.units.at(i.file).get();
+                Unit& unit = *s.current;
+                JSContext* const c = unit.context;
+                const Value handler(c, JS_GetPropertyStr(c, i.self, "on_message"));
+                if (!JS_IsFunction(c, handler) || !s.start(id, i)) return;
+                Value name(c, new_string(c, m.name));
+                Value data(c, to_js(c, m.data));
+                Value n(c, JS_NewFloat64(c, static_cast<double>(m.from.value)));
+                const Value from = s.invoke(unit.api, "entity", {n});
+                (void)s.run(id, i, "on_message", s.limits.call_steps, {name, data, from});
+            };
+            if (s.work > limit) return dropped(m, "the messages of one tick did too much work");
+            if (m.to.value != 0) {
+                if (const auto it = s.instances.find(m.to); it != s.instances.end()) give(it->first, it->second);
+            } else {
+                for (auto& [id, i] : s.instances) {
+                    if (s.work > limit) return dropped(m, "the messages of one tick did too much work");
+                    give(id, i);
+                }
+            }
+        }
+    }
 }
 
 std::string Runtime::stopped(EntityId entity) const {

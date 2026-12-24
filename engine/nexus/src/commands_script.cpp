@@ -24,7 +24,7 @@ using script::Compiled, script::Diagnostic;
 // simulation. Nothing that reaches files, the project, pictures or the window.
 constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.create", "entity.set", "entity.patch", "entity.remove", "entity.destroy",
                                       "entity.reparent", "entity.duplicate", "sim.raycast", "sim.contacts", "sim.impulse", "sim.move",
-                                      "sim.motion", "sim.velocity", "sim.place", "sim.animation",
+                                      "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees",
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play", "game.save"};
 
@@ -146,8 +146,8 @@ std::string make_types(const input::Map& map) {
         // In a script it changes the running scene, which has no journal.
         if (spec->name == "animator.play") std::erase_if(answer.fields, [](const Field& f) { return f.name == "entry"; });
         std::string result = answer.fields.empty() ? "Record<string, any>" : shape_type(answer, true);
-        // A ray that hits nothing has only `hit`.
-        if (spec->name == "sim.raycast")
+        // A ray that hits nothing has only `hit`, a clear way only `sees`.
+        if (spec->name == "sim.raycast" || spec->name == "sim.sees")
             for (std::size_t at = result.find(": "); (at = result.find(": ", at + 2)) != std::string::npos;)
                 if (result[at - 1] != '?') result.insert(at++, "?");
         out += std::format("  {}: {{ args: {}; result: {} }};\n", literal(spec->name), args, result);
@@ -186,7 +186,17 @@ declare class Entity {
   readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number }): void };
   /** The clips it is in, the last being the one its Animator names. */
   animation(): Commands["sim.animation"]["result"]["playing"];
+  /** A message for on_message of this entity's script, delivered in this tick after all updates. False if it is gone. */
+  send(name: string, data?: Data): boolean;
 }
+
+/** What a message carries: a copy of it, as JSON, up to 4 KB. An entity in it arrives as its ID, which find() takes. */
+type Data = null | boolean | number | string | Entity | readonly Data[] | { readonly [key: string]: Data | undefined };
+
+declare const scene: {
+  /** A message for every script that has on_message, the sender's too. */
+  send(name: string, data?: Data): void;
+};
 
 interface EntityRef { readonly __entity: string }
 interface Range { readonly __range: Vec3 }
@@ -220,6 +230,9 @@ interface ScriptDefinition<P, S> {
   /** Something that can move came within 2 cm of this entity's collider, or into its sensor. */
   on_enter?(other: Entity): void;
   on_leave?(other: Entity): void;
+  /** What entity.send or scene.send sent, after the updates of the tick, in the order of sending. What is sent from here
+      is delivered next, in the same tick, at most 8 times over. data is a copy, typed as whatever the sender meant. */
+  on_message?(name: string, data: any, from: Entity): void;
   /** What nav.go sent on its way has arrived, at this point on the ground. */
   on_arrive?(at: Vec3): void;
   /** It cannot get there: the nearest it got, and what is in the way. */
@@ -407,6 +420,7 @@ public:
             if (runtime_->tick(id, waiting_[id], context.dt(), ways)) waiting_.erase(id), ways_.erase(id);
             else if (next_.value == 0) next_ = id;
         }
+        runtime_->deliver();
         report();
         context_ = nullptr;
     }

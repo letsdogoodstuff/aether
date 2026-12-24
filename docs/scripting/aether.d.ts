@@ -614,6 +614,8 @@ interface Commands {
   "sim.place": { args: { entity: string; position?: Vec3; rotation?: Vec3; }; result: Record<string, any> };
   /** Which clips an Animator is in, in the running world, and how far. The last is what its component names; those before it are being left. animator.play plays something; assets.inspect of a model lists its clips. */
   "sim.animation": { args: { entity: string; }; result: { playing: ({ clip: string; seconds: number; length: number; ended: boolean; loop: boolean; speed: number; weight: number; })[]; } };
+  /** Whether the way from one place to another is free in the running world, and if not, what blocks it: a sphere is swept, so that a slit narrower than it lets nothing through. An end given as an entity is its position, and its bodies (and what hangs under it) are not met. Sensors are passed through. */
+  "sim.sees": { args: { from: any; to: any; radius?: number; ignore?: any; layers?: string; }; result: { sees: boolean; entity?: string; entity_path?: string; point?: Vec3; normal?: Vec3; distance?: number; } };
   /** Walk a CharacterController to a point, or after an entity, around walls, closed doors and other characters. It goes on until it is there, nav.stop, or a sim.move of the entity with a horizontal velocity (standing still does not end it). Needs a run. */
   "nav.go": { args: { entity: string; to?: Vec3; follow?: string; speed?: number; arrive?: number; }; result: { state: string; length: number; reaches: boolean; } };
   /** Stop one that nav.go sent, or all. */
@@ -658,7 +660,17 @@ declare class Entity {
   readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number }): void };
   /** The clips it is in, the last being the one its Animator names. */
   animation(): Commands["sim.animation"]["result"]["playing"];
+  /** A message for on_message of this entity's script, delivered in this tick after all updates. False if it is gone. */
+  send(name: string, data?: Data): boolean;
 }
+
+/** What a message carries: a copy of it, as JSON, up to 4 KB. An entity in it arrives as its ID, which find() takes. */
+type Data = null | boolean | number | string | Entity | readonly Data[] | { readonly [key: string]: Data | undefined };
+
+declare const scene: {
+  /** A message for every script that has on_message, the sender's too. */
+  send(name: string, data?: Data): void;
+};
 
 interface EntityRef { readonly __entity: string }
 interface Range { readonly __range: Vec3 }
@@ -692,6 +704,9 @@ interface ScriptDefinition<P, S> {
   /** Something that can move came within 2 cm of this entity's collider, or into its sensor. */
   on_enter?(other: Entity): void;
   on_leave?(other: Entity): void;
+  /** What entity.send or scene.send sent, after the updates of the tick, in the order of sending. What is sent from here
+      is delivered next, in the same tick, at most 8 times over. data is a copy, typed as whatever the sender meant. */
+  on_message?(name: string, data: any, from: Entity): void;
   /** What nav.go sent on its way has arrived, at this point on the ground. */
   on_arrive?(at: Vec3): void;
   /** It cannot get there: the nearest it got, and what is in the way. */

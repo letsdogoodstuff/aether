@@ -102,9 +102,10 @@ compares the running world with what physics saw, so edits and script writes nee
 `Transform` of what moved; those count as driven. A dynamic body is teleported only when its own `Transform` is changed, not
 when a parent moves. Layers: `layer` and `mask` on `Collider` and `CharacterController`; `<project>/physics.json`
 (`{"layers": [...]}`) fixes the names, else any name is one. `sim.raycast` (with `layers`), `sim.contacts` (touching now,
-and what began or ended in the last tick) and `sim.motion` ask; `sim.impulse`, `sim.velocity`, `sim.place` (also a
+and what began or ended in the last tick), `sim.motion` and `sim.sees` ask; `sim.impulse`, `sim.velocity`, `sim.place` (also a
 character) and `sim.move` (walking velocity until told otherwise, one jump) tell. All need a run; asking changes nothing
-that the next tick does. Contacts are asked of the shapes, within 2 cm, so sleeping bodies still touch. Between ticks a
+that the next tick does. `sim.sees` tells whether the way from a place or entity to another is free: it sweeps a sphere
+(5 cm by default), which a slit narrower than it stops, where a ray slips through. Contacts are asked of the shapes, within 2 cm, so sleeping bodies still touch. Between ticks a
 window draws what moved part of the way (`render::between`), one tick behind; jumps over 10 m are not drawn on the way.
 
 Animation (`animation`, ozz) is such a system. Systems run in this order: scripts, animation, physics, so that a script's
@@ -130,6 +131,13 @@ entity, with file, line and entity, while the run goes on. A run repeats: `Math.
 the time of the simulation. A saved file is compiled again and swapped in, `state` kept where its shape allows (a variable
 outside `state` begins anew); a file with errors never replaces the running one. The binding (`engine/script/runtime.h`,
 `Host`) knows nothing of the scene's types beyond fields, so another language can sit on it.
+
+Scripts tell each other things with `entity.send(name, data?)` and `scene.send(name, data?)` (every script, the sender's
+too), heard by `on_message(name, data, from)`. Delivery is in the same tick, after all updates, in the order of sending;
+what a receiver sends is delivered next, at most 8 rounds, then an error names the sender and the rest is dropped. So
+nothing waits between ticks, and saves and recordings need nothing for it. `data` is a copy through JSON, at most 4 KB (an
+entity arrives as its ID); a name has 64 bytes at most; a tick takes 1000 messages; delivery may do as much work again as
+the tick's updates, and what is over that is dropped with an error. Sending to an entity that has gone returns false.
 
 Input (`input`) is the first system of a tick: one value per action for everything that runs in it. `<project>/input.json`
 names the actions of the first player (defaults: move, look, jump, attack, interact, run); keys are named by their place on

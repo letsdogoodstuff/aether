@@ -1240,6 +1240,64 @@ std::optional<RayHit> World::raycast(const scene::World& scene, Vec3 origin, Vec
                   ours(lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point)), hit.mFraction * max_distance};
 }
 
+std::optional<RayHit> World::sweep(const scene::World& scene, Vec3 from, Vec3 to, float radius, std::span<const EntityId> ignore,
+                                   std::string_view layers) const {
+    Impl& s = *impl_;
+    std::string unknown;
+    const std::uint32_t mask = s.mask_of(layers, unknown, false);
+    class Layers final : public JPH::ObjectLayerFilter {
+    public:
+        Layers(const Combinations& c, std::uint32_t m) : combinations(c), mask(m) {}
+        bool ShouldCollide(JPH::ObjectLayer layer) const override { return (combinations.of(layer).layer & mask) != 0; }
+        const Combinations& combinations;
+        std::uint32_t mask;
+    } in_layers(s.combinations, mask);
+    class Filter final : public JPH::BodyFilter {
+    public:
+        Filter(const scene::World& w, std::span<const EntityId> skip) : world(w), ignore(skip) {}
+        bool ShouldCollideLocked(const JPH::Body& body) const override {
+            if (body.IsSensor()) return false;
+            if (ignore.empty()) return true;
+            for (EntityId at{body.GetUserData()}; at.value != 0; at = world.parent(at))
+                if (std::ranges::find(ignore, at) != ignore.end()) return false;
+            return true;
+        }
+        const scene::World& world;
+        std::span<const EntityId> ignore;
+    } filter(scene, ignore);
+    const JPH::Vec3 way = jolt(to) - jolt(from);
+    const float length = way.Length();
+    if (!(length > 1e-6f)) return {};
+    JPH::BodyID body;
+    JPH::SubShapeID part;
+    float fraction = 0;
+    JPH::Vec3 point, normal;
+    if (radius > 0) {
+        const JPH::SphereShape sphere(radius);
+        sphere.SetEmbedded();  // it lives here, and nothing may delete it
+        const JPH::RShapeCast cast(&sphere, JPH::Vec3::sReplicate(1), JPH::RMat44::sTranslation(jolt(from)), way);
+        JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
+        s.system.GetNarrowPhaseQuery().CastShape(cast, {}, JPH::RVec3::sZero(), hits, {}, in_layers, filter);
+        if (!hits.HadHit()) return {};
+        body = hits.mHit.mBodyID2;
+        fraction = hits.mHit.mFraction;
+        point = hits.mHit.mContactPointOn2;
+        normal = -hits.mHit.mPenetrationAxis.NormalizedOr(way / length);
+    } else {
+        const JPH::RRayCast ray(jolt(from), way);
+        JPH::RayCastResult hit;
+        if (!s.system.GetNarrowPhaseQuery().CastRay(ray, hit, {}, in_layers, filter)) return {};
+        body = hit.mBodyID;
+        part = hit.mSubShapeID2;
+        fraction = hit.mFraction;
+        point = JPH::Vec3(ray.GetPointOnRay(hit.mFraction));
+    }
+    const JPH::BodyLockRead lock(s.system.GetBodyLockInterface(), body);
+    if (!lock.Succeeded()) return {};
+    if (!(radius > 0)) normal = lock.GetBody().GetWorldSpaceSurfaceNormal(part, JPH::RVec3(point));
+    return RayHit{EntityId{lock.GetBody().GetUserData()}, ours(point), ours(normal), fraction * length};
+}
+
 Result<void> World::impulse(EntityId entity, Vec3 impulse, std::optional<Vec3> point) {
     Impl& s = *impl_;
     if (!finite(impulse) || (point && !finite(*point))) return fail(ErrorCode::invalid_value, "an impulse or a point is at most a million");

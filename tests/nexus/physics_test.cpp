@@ -113,6 +113,34 @@ void named(const Json& value, std::string_view key, std::vector<std::string>& ou
         for (const auto& [k, v] : *object) named(v, key == "entities" && k == "id" ? std::string_view("entity") : std::string_view(k), out);
 }
 
+TEST_CASE("sim.sees does not look through a slit between two door leaves, and leaves out the bodies of both ends") {
+    TempDir dir;
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    // Two leaves with 2 cm between them, a watcher on one side and a knight on the other.
+    REQUIRE_OK(call("entity.create", R"({"path":"/left","set":{"Transform":{"position":[-0.51,1,0]},"Collider":{"size":[1,2,0.1]}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/right","set":{"Transform":{"position":[0.51,1,0]},"Collider":{"size":[1,2,0.1]}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[20,1,20]},"Collider":{}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/watcher","set":{"Transform":{"position":[0,0.95,3]},"CharacterController":{}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/knight","set":{"Transform":{"position":[0,0.95,-3]},"CharacterController":{}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/zone","set":{"Transform":{"position":[0,1,2]},"Collider":{"sensor":true,"size":[4,2,1]}}})"));
+    CHECK_FALSE(ok(call("sim.sees", R"({"from":"/watcher","to":"/knight"})")));  // no run
+    REQUIRE_OK(call("sim.step", R"({"ticks":2})"));
+
+    CHECK(str(call("sim.raycast", R"({"origin":[0,1,3],"direction":[0,0,-1],"ignore":"/watcher"})"), "result.entity_path") == "/knight");  // the slit
+    const Json blocked = call("sim.sees", R"({"from":"/watcher","to":"/knight"})");
+    REQUIRE_OK(blocked);
+    CHECK(at(blocked, "result.sees").as_bool() == false);
+    CHECK_MESSAGE((str(blocked, "result.entity_path") == "/left" || str(blocked, "result.entity_path") == "/right"), write_json(blocked));
+    CHECK(num(blocked, "result.distance") == doctest::Approx(2.91).epsilon(0.02));
+    CHECK(at(call("sim.sees", R"({"from":"/watcher","to":"/knight","radius":0})"), "result.sees").as_bool() == true);
+    CHECK(at(call("sim.sees", R"({"from":"/watcher","to":"/knight","ignore":["/left","/right"]})"), "result.sees").as_bool() == true);
+    // Points have no bodies to leave out: from within the watcher, the watcher is in the way.
+    CHECK(str(call("sim.sees", R"({"from":[0,1,3],"to":[0,1,1]})"), "result.entity_path") == "/watcher");
+    CHECK(at(call("sim.sees", R"({"from":[0,1,2],"to":[0,1,1]})"), "result.sees").as_bool() == true);  // through the sensor
+    CHECK_FALSE(ok(call("sim.sees", R"({"from":"/nobody","to":"/knight"})")));
+}
+
 TEST_CASE("an ID in an answer is one the next command takes, for every command there is") {
     TempDir dir;
     Engine engine({.project = dir.path});
@@ -128,6 +156,7 @@ TEST_CASE("an ID in an answer is one the next command takes, for every command t
         {"sim.move", R"({"entity":"/man"})"},                           {"sim.velocity", R"({"entity":"/crate","velocity":[0,0,0]})"},
         {"sim.place", R"({"entity":"/man","position":[3,0.95,0]})"},    {"sim.impulse", R"({"entity":"/crate","impulse":[0,0,0]})"},
         {"scene.query", R"({"world":"running"})"},                      {"entity.create", R"({"path":"/more"})"},
+        {"sim.sees", R"({"from":[0,9,0],"to":[0,-9,0]})"},
     };
     // These replace the scene or end the run.
     const std::set<std::string> left_out = {"scene.new", "scene.load", "snapshot.restore", "sim.reset", "sim.play", "sim.pause", "capture.video"};

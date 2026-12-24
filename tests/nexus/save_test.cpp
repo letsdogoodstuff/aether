@@ -796,4 +796,47 @@ TEST_CASE("a saved this.state that no script wrote is refused, or stops its scri
     MESSAGE("seed ", seed, ": ", count, " states, ", took, " taken, ", ran, " ran on");
 }
 
+TEST_CASE("messages sent in the tick in which a save is asked for are delivered once: before the save, never again") {
+    TempDir dir;
+    // /a sends and asks for the save; /b hears it, asks too, from a later round, and answers; /a hears the answer. Each
+    // counts in its state and shows the count as its place.
+    write(dir.path / "scripts/a.ts", R"ts(export default script({
+  state: { n: 0, acks: 0 },
+  update() {
+    if (++this.state.n === 3) { aether.call("game.save", { slot: "mail" }); find("/b").send("hit") }
+    this.entity.transform.position = [this.state.acks, 0, 0]
+  },
+  on_message() { this.state.acks++; this.entity.transform.position = [this.state.acks, 0, 0] },
+})
+)ts");
+    write(dir.path / "scripts/b.ts", R"ts(export default script({
+  state: { hits: 0 },
+  update() { this.entity.transform.position = [this.state.hits, 0, 0] },
+  on_message(name, data, from) {
+    this.state.hits++
+    this.entity.transform.position = [this.state.hits, 0, 0]
+    aether.call("game.save", { slot: "mail" })
+    from.send("ack")
+  },
+})
+)ts");
+    {
+        Game g(dir.path);
+        g.ask("entity.create", R"({"path":"/a","set":{"Transform":{},"Script":{"file":"scripts/a.ts"}}})");
+        g.ask("entity.create", R"({"path":"/b","set":{"Transform":{},"Script":{"file":"scripts/b.ts"}}})");
+        g.ask("scene.save", R"({"path":"level.scene"})");
+        g.step(6);
+        CHECK(g.x("/a") == 1);
+        CHECK(g.x("/b") == 1);
+    }
+    Game g(dir.path);
+    open(g);
+    g.ask("game.load", R"({"slot":"mail"})");
+    CHECK(g.x("/a") == 1);  // the answer was heard before the save was made
+    CHECK(g.x("/b") == 1);
+    g.step(4);
+    CHECK(g.x("/a") == 1);
+    CHECK(g.x("/b") == 1);
+}
+
 }  // namespace

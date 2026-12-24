@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -107,6 +108,10 @@ public:
     // Sensors are not hit. `ignore` and what hangs under it are not either. `layers`: names; none: all.
     std::optional<RayHit> raycast(const scene::World& scene, Vec3 origin, Vec3 direction, float max_distance, EntityId ignore = {},
                                   std::string_view layers = {}) const;
+    // The first that a sphere of `radius` meets on its way from `from` to `to`; empty: nothing is in the way. Radius 0 is
+    // a ray. Sensors are not met, nor what is or hangs under one of `ignore`. It blocks too if the sphere starts in it.
+    std::optional<RayHit> sweep(const scene::World& scene, Vec3 from, Vec3 to, float radius, std::span<const EntityId> ignore = {},
+                                std::string_view layers = {}) const;
     // kg m/s, on a dynamic body; at `point` in world space, or else at its centre of mass.
     Result<void> impulse(EntityId entity, Vec3 impulse, std::optional<Vec3> point = {});
     // Where a character wants to go, m/s on the ground plane, until told otherwise; `jump` once, if it stands on something.

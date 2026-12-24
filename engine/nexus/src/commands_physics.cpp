@@ -218,6 +218,63 @@ Result<Reply> raycast(Call& call) {
     return reply;
 }
 
+Result<Reply> sees(Call& call) {
+    Engine::Impl& engine = call.engine;
+    AETHER_CHECK(need_run(engine));
+    const scene::World& world = *engine.sim.world;
+    std::vector<EntityId> ignore;
+    const auto entity = [&](const Json& reference, std::string_view key) -> Result<EntityId> {
+        if (!reference.as_string()) return fail(ErrorCode::invalid_value, "expected an ID or /path", std::string(key));
+        const auto id = world.resolve(*reference.as_string());
+        if (!id || !world.alive(*id)) return fail(ErrorCode::not_found, "there is no such entity in the running world", std::string(key));
+        return *id;
+    };
+    Vec3 ends[2];
+    for (int i = 0; i < 2; ++i) {
+        const std::string_view key = i ? "to" : "from";
+        const Json& value = *call.args.find(key);
+        if (value.as_string()) {
+            const auto id = entity(value, key);
+            if (!id) return fail(id.error());
+            const auto at = world.world_transform(*id);
+            if (!at) return fail(ErrorCode::invalid_value, "the entity is nowhere: it has no Transform", std::string(key));
+            ends[i] = {at->m[12], at->m[13], at->m[14]};
+            ignore.push_back(*id);
+        } else {
+            const Json::Array* a = value.as_array();
+            if (!a || a->size() != 3 || !(*a)[0].as_number() || !(*a)[1].as_number() || !(*a)[2].as_number())
+                return fail(ErrorCode::invalid_value, "expected a point [x, y, z] or an entity", std::string(key));
+            ends[i] = vec3_of(value);
+            if (!(std::abs(ends[i].x) <= 1e6f && std::abs(ends[i].y) <= 1e6f && std::abs(ends[i].z) <= 1e6f))
+                return fail(ErrorCode::invalid_value, "a point is at most a million metres out", std::string(key));
+        }
+    }
+    if (const Json* given = call.args.find("ignore")) {
+        const Json::Array* list = given->as_array();
+        if (list && list->size() > 64) return fail(ErrorCode::limit_exceeded, "at most 64 to ignore", "ignore");
+        for (const Json& one : list ? *list : Json::Array{*given}) {
+            const auto id = entity(one, "ignore");
+            if (!id) return fail(id.error());
+            ignore.push_back(*id);
+        }
+    }
+    const Json* radius = call.args.find("radius");
+    const Json* layers = call.args.find("layers");
+    physics::World& physics = engine.physics->asked();
+    const auto hit = physics.sweep(world, ends[0], ends[1], radius ? static_cast<float>(*radius->as_number()) : 0.05f, ignore,
+                                   layers ? std::string_view(*layers->as_string()) : std::string_view{});
+    Reply reply;
+    if (layers)
+        if (const std::string unknown = physics.unknown_layer(*layers->as_string()); !unknown.empty())
+            reply.warnings.push_back(Json(Json::Object{{"code", "unknown_layer"}, {"message", unknown}}));
+    reply.result.set("sees", !hit.has_value());
+    if (hit) {
+        name_entity(reply.result, world, "entity", hit->entity);
+        reply.result.set("point", triple(hit->point)).set("normal", triple(hit->normal)).set("distance", hit->distance);
+    }
+    return reply;
+}
+
 Result<Reply> impulse(Call& call) {
     Engine::Impl& engine = call.engine;
     AETHER_CHECK(need_run(engine));
@@ -376,6 +433,17 @@ void register_physics_commands(Registry& registry) {
                   .result = object({{"hit", boolean("")}, {"entity", string("ID")}, {"entity_path", string("")}, {"point", three("")},
                                     {"normal", three("Of the surface")}, {"distance", number("m")}}),
                   .handler = &raycast});
+    registry.add({.name = "sim.sees",
+                  .doc = "Whether the way from one place to another is free in the running world, and if not, what blocks it: a sphere is swept, "
+                         "so that a slit narrower than it lets nothing through. An end given as an entity is its position, and its bodies "
+                         "(and what hangs under it) are not met. Sensors are passed through.",
+                  .kind = CommandKind::query,
+                  .args = object({{"from", any("[x, y, z] in world space, or an entity"), true}, {"to", any("[x, y, z] or an entity"), true},
+                                  {"radius", number("m; default 0.05, 0: a ray", 0, 10)}, {"ignore", any("An entity or a list of them, not to be met either")},
+                                  {"layers", string("Layers that can block, separated by spaces; default all")}}),
+                  .result = object({{"sees", boolean("Nothing is in the way")}, {"entity", string("ID of what blocks")}, {"entity_path", string("")},
+                                    {"point", three("Where the sphere touches it")}, {"normal", three("")}, {"distance", number("m from from to where the sphere stops")}}),
+                  .handler = &sees});
     registry.add({.name = "sim.contacts",
                   .doc = "What is touching (closer than 2 cm) in the running world: pairs in which one can move. a is the sensor or the mover; the normal points from b to a.",
                   .kind = CommandKind::query,

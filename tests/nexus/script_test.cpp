@@ -536,4 +536,98 @@ TEST_CASE("a script's Date is in UTC on every computer") {
     ::tzset();
 }
 
+TEST_CASE("messages arrive in the same tick, after the updates, in the order of sending, as copies") {
+    Project p;
+    // /a and /z are older than the sender: a broadcast goes to all in the order of their IDs, the sender's own last here.
+    for (const char* name : {"a", "z"})
+        scripted(p, name, R"ts(
+  on_message(name, data, from) {
+    console.log(this.entity.path, "got", name, JSON.stringify(data), "from", from.path)
+    if (data && data.list) data.list.push(99)
+  },)ts");
+    scripted(p, "m", R"ts(
+  state: { sent: false },
+  update() {
+    if (this.state.sent) return
+    this.state.sent = true
+    const data = { list: [1], who: this.entity }
+    console.log("sent", find("/z").send("one", data))
+    data.list.push(2)
+    find("/a").send("two")
+    scene.send("all", data)
+    console.log("updates done")
+  },
+  on_message(name) { console.log("own", name) },)ts");
+    p.step(1);
+    const std::string log = logged(p);
+    const std::string id = str(p.call("scene.query", R"({"ids":["/m"],"world":"running"})"), "result.entities.0.id");
+    std::size_t last = 0;
+    for (const std::string& line : {std::string("sent true"), std::string("updates done"),
+                                    "/z got one {\\\"list\\\":[1],\\\"who\\\":\\\"" + id + "\\\"} from /m", std::string("/a got two null from /m"),
+                                    std::string("/a got all {\\\"list\\\":[1,2]"), std::string("/z got all {\\\"list\\\":[1,2]"), std::string("own all")}) {
+        const std::size_t found = log.find(line, last);
+        REQUIRE_MESSAGE(found != std::string::npos, line << " in " << log);
+        last = found;
+    }
+}
+
+TEST_CASE("what a receiver sends goes into the next round of the same tick, at most 8 rounds") {
+    Project p;
+    scripted(p, "echo", R"ts(
+  state: { begun: false },
+  update() {
+    if (this.state.begun) return
+    this.state.begun = true
+    this.entity.send("count", { n: 1, to: this.params.to })
+  },
+  on_message(name, data) {
+    console.log("round", data.n)
+    if (data.n < data.to) this.entity.send(name, { n: data.n + 1, to: data.to })
+  },
+  params: { to: 8 },)ts");
+    p.step(1);
+    CHECK(times(logged(p), "round ") == 8);
+    CHECK(logged(p).find("is dropped") == std::string::npos);
+
+    Project q;
+    scripted(q, "ping", R"ts(
+  state: { begun: false },
+  update() {
+    if (this.state.begun) return
+    this.state.begun = true
+    this.entity.send("ping")
+  },
+  on_message(name, data, from) {
+    console.log("heard")
+    this.entity.send(name)
+  },)ts");
+    q.step(1);
+    CHECK(times(logged(q), "heard") == 8);
+    CHECK_MESSAGE(logged(q).find("8 rounds: /ping still sends") != std::string::npos, logged(q));
+    q.step(3);
+    CHECK(times(logged(q), "heard") == 8);  // nothing is left for a later tick
+    CHECK(at(q.status(), "result.scripts.0.running").as_bool() == true);
+}
+
+TEST_CASE("sending to an entity that has gone returns false, and too much data is an error of the sender") {
+    Project p;
+    p.create(R"({"path":"/prop","set":{"Transform":{}}})");
+    scripted(p, "s", R"ts(
+  state: { n: 0, prop: null as null | Entity },
+  update() {
+    this.state.n++
+    if (this.state.n === 1) {
+      this.state.prop = find("/prop")
+      console.log("there", this.state.prop.send("x"))
+      aether.call("entity.destroy", { entity: "/prop" })
+    }
+    if (this.state.n === 2) console.log("gone", this.state.prop!.send("x"))
+    if (this.state.n === 3) this.entity.send("big", "x".repeat(5000))
+  },)ts");
+    p.step(3);
+    CHECK(logged(p).find("there true") != std::string::npos);
+    CHECK_MESSAGE(logged(p).find("gone false") != std::string::npos, logged(p));
+    CHECK_MESSAGE(write_json(p.status()).find("more than the 4096") != std::string::npos, write_json(p.status()));
+}
+
 }  // namespace
