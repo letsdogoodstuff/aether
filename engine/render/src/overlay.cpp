@@ -30,7 +30,7 @@ Result<void> OverlayPass::prepare(CommandList& list, std::shared_ptr<const ui::O
         auto program = shader::load_package(shaders_ / "overlay.shader");
         if (!program) return fail(std::move(program.error()));
         if (auto same = blocks::check<blocks::Overlay>(*program); !same) return same;
-        auto made = device_->create_graphics_pipeline(*program, {.vertex = "place", .fragment = "shade", .colors = {{Format::rgba8_unorm, BlendMode::premultiplied}}, .cull = CullMode::none, .label = "ui"});
+        auto made = device_->create_graphics_pipeline(*program, {.vertex = "place", .fragment = "shade", .colors = {{target_, BlendMode::premultiplied}}, .cull = CullMode::none, .label = "ui"});
         if (!made) return fail(std::move(made.error()));
         pipeline_ = std::move(*made);
     }

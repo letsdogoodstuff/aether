@@ -1,16 +1,32 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 
 #include "aether/core/log.h"
 #include "aether/render/live_scene.h"
+#include "aether/ui/overlay.h"
 #include "aether/window/control.h"
 
 namespace aether::input { class Devices; }
+namespace aether::ui { struct Node; }
 
 namespace aether::window {
+
+// What a game shows while the renderer has nothing to show yet: a screen of its own, or else its picture, or else its
+// name; and a sign that moves.
+struct Loading {
+    std::string name;
+    std::shared_ptr<const ui::Pixels> image{};  // fitted into the window
+    // A tree as a script's ui() makes it, with the pictures that it shows by their `src`. Nothing in it can be pressed.
+    std::shared_ptr<const ui::Node> screen{};
+    std::map<std::string, std::shared_ptr<const ui::Pixels>, std::less<>> screen_images{};
+    std::array<float, 3> ground{0.07f, 0.075f, 0.09f};  // as the display shows it
+};
 
 struct ViewerDesc {
     WindowDesc window{};
@@ -29,6 +45,10 @@ struct ViewerDesc {
     // Where the game's input goes while it is played (input->active()): keys and gamepads do; a click in the window
     // captures the mouse, which then turns, and Escape frees it. Meanwhile there is no flying. Empty: never.
     std::shared_ptr<input::Devices> input{};
+    // With it the window shows at once and stays responsive: the renderer is made and draws unseen on another thread
+    // until everything of the world is in its picture, and again for a new world that takes over half a second. A change
+    // to radiance mode goes on in the old mode until the new one is ready.
+    std::optional<Loading> loading{};
     std::chrono::system_clock::time_point start_time = std::chrono::system_clock::now();  // for Status::first_picture
 };
 

@@ -55,10 +55,10 @@ struct Show {
     Engine engine{EngineOptions{.project = dir.path}};
     std::unique_ptr<Viewer> viewer;
 
-    explicit Show(Size size = {320, 200}, std::function<void(render::Mode)> choose_mode = {}) {
+    explicit Show(Size size = {320, 200}, std::function<void(render::Mode)> choose_mode = {}, std::optional<Loading> loading = {}) {
         SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");  // or this would take the keyboard from the user
         REQUIRE(SDL_Init(SDL_INIT_VIDEO));              // to look at the displays first
-        viewer = ok(Viewer::create({.window = {.title = "aether test", .pixels = size, .display = fastest_display(), .focus = false}, .shaders = AETHER_SHADER_DIR, .choose_mode = std::move(choose_mode)}, engine.live_scene(), engine.log()));
+        viewer = ok(Viewer::create({.window = {.title = "aether test", .pixels = size, .display = fastest_display(), .focus = false}, .shaders = AETHER_SHADER_DIR, .choose_mode = std::move(choose_mode), .loading = std::move(loading)}, engine.live_scene(), engine.log()));
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
         engine.set_window(viewer.get());
     }
@@ -308,6 +308,38 @@ TEST_CASE("a gamepad's events are translated") {
     CHECK(all[1].pad_button == PadButton::start);
     CHECK(all[1].down);
     CHECK(all[2].type == Event::Type::pad_removed);
+}
+
+TEST_CASE("with a loading picture the world's picture follows, radiance is made ready unseen, and the window closes while it loads") {
+    const auto until = [](Show& show, const std::function<bool(const Status&)>& there) {
+        Status s;
+        for (const double end = Window::now() + 40; Window::now() < end; rest(0.02)) {
+            show.done("window.status");  // and the engine publishes its world
+            if (s = show.viewer->status(); there(s)) break;
+        }
+        return s;
+    };
+    {
+        Show show({320, 200}, {}, Loading{.name = "Test"});
+        CHECK_FALSE(show.viewer->status().ready);
+        show.run([&] {
+            const Status first = until(show, [](const Status& s) { return s.ready; });
+            CHECK(first.ready);
+            CHECK(first.pictures > 0);
+            // The first change to radiance mode: the old mode stays until the new one is ready, and pictures go on.
+            show.done("render.settings", R"({"mode":"radiance"})");
+            const Status after = until(show, [](const Status& s) { return s.settings.mode == render::Mode::radiance; });
+            CHECK(after.settings.mode == render::Mode::radiance);
+            CHECK(after.ready);
+            CHECK(after.problem.empty());
+        });
+    }
+    // Closed before there is anything to show: it ends, with a renderer half made.
+    Show show({320, 200}, {}, Loading{.name = "Test"});
+    show.run([&] {
+        show.done("render.settings", R"({"mode":"radiance"})");
+        rest(0.05);
+    });
 }
 
 TEST_CASE("waiting costs nothing and ends at once when woken") {

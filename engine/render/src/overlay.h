@@ -13,17 +13,19 @@ namespace aether::render {
 
 class OverlayPass {
 public:
-    OverlayPass(rhi::Device& device, std::filesystem::path shaders) : device_(&device), shaders_(std::move(shaders)) {}
+    OverlayPass(rhi::Device& device, std::filesystem::path shaders, rhi::Format target = rhi::Format::rgba8_unorm)
+        : device_(&device), shaders_(std::move(shaders)), target_(target) {}
 
     // Uploads what drawing needs. Outside a render pass, once for each picture that draw() follows.
     Result<void> prepare(rhi::CommandList& list, std::shared_ptr<const ui::Overlay> overlay);
-    // Between begin_rendering over an rgba8_unorm target and end_rendering.
+    // Between begin_rendering over a target of the format given and end_rendering.
     void draw(rhi::CommandList& list);
     bool any() const { return current_ && !current_->quads.empty(); }
 
 private:
     rhi::Device* device_;
     std::filesystem::path shaders_;
+    rhi::Format target_;
     rhi::Owned<rhi::PipelineHandle> pipeline_;
     rhi::Owned<rhi::TextureHandle> atlas_;
     rhi::Descriptor atlas_read_{};

@@ -21,8 +21,10 @@
 
 #include "aether/core/json.h"
 #include "aether/nexus/engine.h"
+#include "aether/assets/texture.h"
 #include "aether/platform/files.h"
 #include "aether/platform/process.h"
+#include "aether/ui/ui.h"
 #include "aether/window/viewer.h"
 #include "aether/window/window.h"
 
@@ -98,7 +100,7 @@ struct Game {
             if (!ticks && engine.quit_asked()) return {};  // game.quit: run() closes the window
             if (first_picture < 0 && viewer.status().pictures > 0) first_picture = std::chrono::duration<double>(std::chrono::system_clock::now() - start).count();
             if (!started) {
-                if (!engine.assets_loading()) {
+                if (!engine.assets_loading() && viewer.status().ready) {
                     started = true;
                     if (auto begun = begin(); !begun) return std::unexpected(begun.error());
                 }
@@ -133,6 +135,41 @@ struct Game {
         viewer.stop();
     }
 };
+
+// A PNG or JPEG of the project, or null.
+std::shared_ptr<const ui::Pixels> picture_of(const fs::path& project, const std::string& name) {
+    const auto file = platform::resolve_within(project, name);
+    const auto bytes = file ? platform::read_file(*file, std::size_t{64} << 20) : Result<std::string>(std::unexpected(file.error()));
+    if (!bytes) return nullptr;
+    auto decoded = assets::decode_image(*bytes);
+    if (!decoded) return nullptr;
+    return std::make_shared<const ui::Pixels>(ui::Pixels{.width = decoded->width, .height = decoded->height, .rgba = {decoded->bytes.begin(), decoded->bytes.end()}});
+}
+
+void pictures_of(const fs::path& project, const ui::Node& node, window::Loading& into) {
+    if (!node.src.empty())
+        if (auto picture = picture_of(project, node.src)) into.screen_images.emplace(node.src, std::move(picture));
+    for (const ui::Node& child : node.children) pictures_of(project, child, into);
+}
+
+// project.json "loading": {"ui": a tree as a script's ui() returns it, "image": a PNG or JPEG in the project,
+// "background": "#rrggbb"}, each of them optional.
+window::Loading loading_of(const fs::path& project, const std::string& title) {
+    window::Loading out{.name = title};
+    const auto settings = read_json(project / "project.json");
+    const Json* loading = settings ? settings->find("loading") : nullptr;
+    if (!loading) return out;
+    if (const Json* ground = loading->find("background"); ground && ground->as_string())
+        if (const auto color = ui::color_from(*ground->as_string()))
+            for (int i = 0; i < 3; ++i) out.ground[static_cast<std::size_t>(i)] = static_cast<float>((*color >> (8 * i)) & 0xff) / 255.0f;
+    if (const Json* image = loading->find("image"); image && image->as_string()) out.image = picture_of(project, *image->as_string());
+    if (const Json* screen = loading->find("ui"))
+        if (auto parsed = ui::parse(*screen)) {
+            pictures_of(project, *parsed, out);
+            out.screen = std::make_shared<const ui::Node>(std::move(*parsed));
+        }
+    return out;
+}
 
 int usage() {
     std::fprintf(stderr, "options: --mute, --no-focus, --display N, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE\n");
@@ -216,6 +253,7 @@ int main(int argc, char** argv) {
     window::ViewerDesc desc{.window = {.pixels = {size("width", 1280), size("height", 720)}, .display = display, .focus = focus && ticks == 0},
                             .shaders = resources / "shaders", .title = title, .measurements = false, .start_time = start};
     desc.window.title = title;
+    desc.loading = loading_of(resources / "game", title);
     desc.choose_mode = [&running](render::Mode mode) { running->asked_mode = static_cast<int>(mode); };
     desc.input = engine.input_devices();
     auto viewer = window::Viewer::create(desc, engine.live_scene(), engine.log());

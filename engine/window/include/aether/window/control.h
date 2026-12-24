@@ -39,6 +39,9 @@ struct Status {
     render::Settings settings{};
     render::Upscaler upscaler{};  // of the last picture
     std::string upscaler_problem;  // why our own upscaler stands in for MetalFX; empty if nothing is wrong
+    // The world's picture is on the screen, with all in it that the world named when it was new. False while a loading
+    // picture is shown or a new world is awaited.
+    bool ready = false;
     std::uint64_t pictures = 0;  // drawn since the start
     std::uint64_t not_shown = 0;  // of those, dropped by the system
     std::optional<double> first_picture;  // seconds after start_time

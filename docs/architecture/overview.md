@@ -434,6 +434,11 @@ scene, clean and incremental build time. Limits are set from the first real meas
 - `Contents/Resources`: `game.json`, `game/` (scenes, settings files, and the sounds, fonts and other files that they
   and the scripts name), `cooked/` (models and textures, with `index.json`; no sources), `scripts.json` (the compiled
   scripts), `shaders/`, `LICENSES.txt` (built from the dependencies' own texts, `engine/player/CMakeLists.txt`).
+- The window shows at once, with the game's name, or the picture that `project.json` names, and three moving dots:
+  `"loading": {"image": "art/title.png", "background": "#101218"}`, both optional, or in place of the picture
+  `"ui"`: a screen of its own, a tree as a script's `ui()` returns it. No script runs for it. The renderer draws unseen on another
+  thread until all of the world is in its picture (`ViewerDesc::loading`); a first change to radiance mode is made ready
+  the same way while the game goes on in fast mode.
 - Saved games, the log and caches go to `~/Library/Application Support/<id>`. Nothing is written into the app.
 
 A file is found when a string in a scene or in a compiled script names it, or begins its name up to a folder

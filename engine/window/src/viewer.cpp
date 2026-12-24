@@ -1,5 +1,9 @@
 #include "aether/window/viewer.h"
 
+#include "aether/core/json.h"
+#include "aether/platform/process.h"
+#include "aether/render/loading.h"
+
 #include <algorithm>
 #include <array>
 #include <iterator>
@@ -181,6 +185,59 @@ struct Running {  // a recording
     double last = 0;                   // when its last picture was drawn
 };
 
+constexpr double kBeforeCover = 0.5;   // a new world that is there sooner is waited for with the last picture left up
+constexpr int kForLight = 8;          // pictures drawn unseen once all is there, while light spreads and exposure settles
+constexpr double kMostForLight = 1.5;  // seconds of them at most
+
+// A renderer being made ready, unseen, on a thread of its own: it draws into a texture until all of the world is in its
+// picture. The thread has the renderer until `done`.
+struct Preparing {
+    std::unique_ptr<render::Renderer> renderer;
+    rhi::Owned<rhi::TextureHandle> target;
+    render::LiveRequest request;  // the camera and size; the scene is taken as it is at each picture
+    Errors errors;
+    std::string missing;  // LiveResult::missing of the first picture
+    bool switching = false;  // the window goes on drawing with the renderer it has
+    std::atomic<bool> done = false, cancel = false;
+    std::optional<platform::DeepThread> thread;
+
+    void run(rhi::Device& device, render::LiveScene& live, const std::filesystem::path& shaders) {
+        const auto failed = [this](Errors why) { errors = std::move(why); };
+        if (!renderer) {
+            auto made = render::Renderer::create(device, {.shaders = shaders});
+            if (!made) return failed(std::move(made.error()));
+            renderer = std::move(*made);
+        }
+        std::optional<double> whole;
+        int after = 0;
+        double last = Window::now();
+        request.cut = true;
+        while (!cancel) {
+            const render::LiveScene::View now = live.get();
+            // Everything is then in the first picture, shadows included.
+            if (!now.scene || now.scene->awaits) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            const double begun = Window::now();
+            request.scene = now.scene;
+            const render::Mode mode = request.settings.mode;
+            request.settings = now.settings;
+            request.settings.mode = mode;
+            request.seconds = static_cast<float>(std::clamp(begun - last, 0.0, 0.1));
+            last = begun;
+            auto drawn = renderer->live(request);
+            if (!drawn) return failed(std::move(drawn.error()));
+            request.cut = false;
+            if (!drawn->missing.empty()) missing = drawn->missing;
+            if (auto ok = device.wait(drawn->done); !ok) return failed(std::move(ok.error()));
+            if (!drawn->whole) continue;
+            if (!whole) whole = Window::now();
+            if (++after >= kForLight || drawn->settled || Window::now() - *whole > kMostForLight) return;
+        }
+    }
+};
+
 }  // namespace
 
 struct Viewer::Impl {
@@ -193,6 +250,15 @@ struct Viewer::Impl {
     std::optional<rhi::Device> device;
     rhi::Owned<rhi::SwapchainHandle> swapchain;
     std::unique_ptr<render::Renderer> renderer;
+    // With desc.loading only.
+    std::unique_ptr<render::LoadingScreen> splash;
+    ui::Painter splash_painter{&log};
+    std::shared_ptr<const ui::Picture> splash_picture;
+    std::unique_ptr<Preparing> preparing;
+    std::optional<double> awaited_since;  // the world has been a new one that is not all there
+    bool radiance_made = false;           // the renderer has drawn in radiance mode
+    bool radiance_failed = false;         // and it could not be made to: the old mode stays
+    bool covered = false, told_covered = false;
     rhi::SwapchainDesc chain;  // its max_fps is what comes of the two below
     std::uint32_t max_fps = 0;
     EvenPace even;
@@ -244,7 +310,9 @@ struct Viewer::Impl {
         live->on_change({});
         close();
         leaving.clear();
+        stop_preparing();
         renderer.reset();
+        splash.reset();
         swapchain = {};
     }
 
@@ -273,7 +341,9 @@ struct Viewer::Impl {
     // And everything on it.
     Result<void> make_device() {
         leaving.clear();
+        stop_preparing();
         renderer.reset();
+        splash.reset();
         swapchain = {};
         device.reset();
         auto gpu_device = rhi::Device::create({.logger = &log, .label = "window"});
@@ -285,10 +355,16 @@ struct Viewer::Impl {
         auto images = device->create_swapchain(chain);
         if (!images) return fail(std::move(images.error()));
         swapchain = std::move(*images);
+        device_since = Window::now();
+        if (desc.loading) {
+            radiance_made = radiance_failed = false;
+            splash = std::make_unique<render::LoadingScreen>(*device, desc.shaders);
+            if (auto ok = show_loading(); !ok) return ok;
+            return {};
+        }
         auto drawing = render::Renderer::create(*device, {.shaders = desc.shaders});
         if (!drawing) return fail(std::move(drawing.error()));
         renderer = std::move(*drawing);
-        device_since = Window::now();
         return {};
     }
 
@@ -317,6 +393,137 @@ struct Viewer::Impl {
         last_title = 0;
         say(LogLevel::info, "the window draws again, with a new device");
         return {};
+    }
+
+    // ---- the loading picture
+
+    // The game's picture or name, and three dots below of which one after another lights up.
+    Result<void> show_loading() {
+        const Loading& what = *desc.loading;
+        if (!splash_picture && what.screen) {
+            auto picture = std::make_shared<ui::Picture>();
+            picture->screens.push_back(what.screen);
+            picture->images = what.screen_images;
+            splash_picture = std::move(picture);
+        }
+        if (!splash_picture) {
+            Json child = what.image ? Json(Json::Object{{"kind", "image"}, {"src", "loading"}, {"fit", "contain"}, {"style", Json(Json::Object{{"width", "100%"}, {"height", "100%"}})}})
+                                    : Json(Json::Object{{"kind", "text"}, {"text", what.name}, {"style", Json(Json::Object{{"fontSize", 64}, {"color", "#e8e8ea"}, {"textAlign", "center"}})}});
+            auto root = ui::parse(Json(Json::Object{{"kind", "box"}, {"style", Json(Json::Object{{"width", "100%"}, {"height", "100%"}, {"flexDirection", "column"}, {"justifyContent", "center"}, {"alignItems", "center"}})},
+                                                    {"children", Json(Json::Array{std::move(child)})}}));
+            if (!root) return std::unexpected(root.error());
+            auto picture = std::make_shared<ui::Picture>();
+            picture->screens.push_back(std::make_shared<const ui::Node>(std::move(*root)));
+            if (what.image) picture->images.emplace("loading", what.image);
+            splash_picture = std::move(picture);
+        }
+        const auto painted = splash_painter.paint(splash_picture, chain.width, chain.height);
+        auto overlay = painted ? std::make_shared<ui::Overlay>(*painted) : std::make_shared<ui::Overlay>();
+        overlay->width = chain.width;
+        overlay->height = chain.height;
+        const float unit = static_cast<float>(chain.height) / 1080, size = 14 * unit, step = 34 * unit;
+        const double turn = Window::now() * 2.5;
+        for (int i = 0; i < 3; ++i) {
+            const double lit = 0.5 + 0.5 * std::cos((turn - i * 0.33) * 2 * 3.14159265358979);
+            const auto alpha = static_cast<std::uint32_t>(60 + 150 * lit * lit);
+            overlay->quads.push_back({.x = static_cast<float>(chain.width) / 2 + static_cast<float>(i - 1) * step - size / 2,
+                                      .y = static_cast<float>(chain.height) - 90 * unit, .width = size, .height = size,
+                                      .clip_right = static_cast<float>(chain.width), .clip_bottom = static_cast<float>(chain.height),
+                                      .color = (alpha << 24) | 0x00eae8e8u, .radius = size / 2});
+        }
+        const auto shown_now = splash->show(swapchain, what.ground, std::move(overlay));
+        if (!shown_now) return std::unexpected(shown_now.error());
+        if (*shown_now) {
+            --presents_before;  // the swapchain counts these too: see Drawn::present
+            if (!std::exchange(told_covered, true))
+                say(LogLevel::info, std::format("loading picture {:.0f} ms after the start", std::chrono::duration<double>(std::chrono::system_clock::now() - desc.start_time).count() * 1000));
+        }
+        return {};
+    }
+
+    void stop_preparing() {
+        if (!preparing) return;
+        preparing->cancel = true;
+        if (preparing->thread) preparing->thread->join();
+        preparing.reset();
+    }
+
+    // Makes a renderer ready unseen: the one there is, or a new one.
+    Result<void> prepare(std::unique_ptr<render::Renderer> with, render::Mode mode, bool switching) {
+        const render::LiveScene::View now = live->get();
+        auto next = std::make_unique<Preparing>();
+        next->switching = switching;
+        next->renderer = std::move(with);
+        auto target = device->create_texture({.kind = rhi::TextureKind::d2, .format = rhi::Format::bgra8_unorm, .width = chain.width, .height = chain.height,
+                                              .usage = rhi::TextureUsage::attachment | rhi::TextureUsage::sampled, .category = rhi::MemoryCategory::render_target, .label = "unseen"});
+        if (!target) return std::unexpected(target.error());
+        next->target = std::move(*target);
+        if (now.scene && !flying) find_camera(*now.scene);
+        next->request = {.camera = camera, .width = chain.width, .height = chain.height, .ev100 = ev100, .settings = now.settings, .target = next->target};
+        next->request.settings.mode = mode;
+        Preparing& work = *next;
+        next->thread = platform::DeepThread::start(std::size_t{8} << 20, [this, &work] {
+            work.run(*device, *live, desc.shaders);
+            work.done = true;
+            window->wake();
+        });
+        if (!next->thread) return fail(ErrorCode::internal, "there is no thread to load with");
+        preparing = std::move(next);
+        return {};
+    }
+
+    // Takes over what has been prepared.
+    Result<void> adopt() {
+        preparing->thread->join();
+        std::unique_ptr<Preparing> ready = std::move(preparing);
+        if (!ready->errors.empty()) {
+            if (!ready->switching) return std::unexpected(std::move(ready->errors));
+            radiance_failed = true;
+            say(LogLevel::error, "cannot change to radiance mode: " + ready->errors.front().message);
+            return {};
+        }
+        if (renderer)
+            if (auto ok = finish_pictures(); !ok) return ok;
+        renderer = std::move(ready->renderer);
+        if (!ready->missing.empty()) say(LogLevel::warn, "the first picture is drawn without textures that are still being read after 5 seconds: " + ready->missing);
+        radiance_made = radiance_made || ready->request.settings.mode == render::Mode::radiance;
+        cut = false;  // it has drawn this view already
+        stale = true;
+        return {};
+    }
+
+    // While there is nothing of the world to show: the loading picture, or for a moment the last picture. False once the
+    // world's picture can be drawn.
+    Result<bool> cover() {
+        if (preparing && preparing->done)
+            if (auto ok = adopt(); !ok) return std::unexpected(ok.error());
+        const render::LiveScene::View now = live->get();
+        const bool new_world = renderer && now.scene && now.scene->awaits;
+        if (!new_world) awaited_since.reset();
+        else if (!awaited_since) awaited_since = Window::now();
+        const bool loading = preparing && !preparing->switching;
+        if (renderer && !new_world && !loading) return false;
+        if (new_world && Window::now() - *awaited_since < kBeforeCover) {
+            take(window->wait(0.01));
+            return true;
+        }
+        if (!preparing) {
+            if (!now.scene) {
+                if (auto ok = show_loading(); !ok) return std::unexpected(ok.error());
+                take(window->poll());
+                return true;
+            }
+            if (renderer)
+                if (auto ok = finish_pictures(); !ok) return std::unexpected(ok.error());
+            if (auto ok = prepare(std::move(renderer), now.settings.mode, false); !ok) return std::unexpected(ok.error());
+        }
+        if (window->visible()) {
+            if (auto ok = show_loading(); !ok) return std::unexpected(ok.error());
+            take(window->poll());
+        } else {
+            take(window->wait(0.05));
+        }
+        return true;
     }
 
     // ---- input and camera
@@ -524,6 +731,7 @@ struct Viewer::Impl {
         stale = true;
     }
     Result<void> finish_pictures() {
+        if (!renderer) return {};
         auto rest = renderer->finish_live();
         if (!rest) return fail(std::move(rest.error()));
         keep(std::move(rest->pictures));
@@ -540,6 +748,10 @@ struct Viewer::Impl {
 
     // Draws and presents one picture. False if the system had no image for it.
     bool draw(bool in_resize = false) {
+        if (desc.loading && (!renderer || (preparing && !preparing->switching))) {
+            if (auto ok = show_loading(); !ok) problem = ok.error().front().message;
+            return false;
+        }
         // Waits for the display. Input is read after that, and is as fresh as can be.
         const double asked = Window::now();
         const auto image = device->acquire(swapchain);
@@ -557,6 +769,12 @@ struct Viewer::Impl {
         const double passed = now.step > 0 ? std::chrono::duration<double>(std::chrono::steady_clock::now() - now.since).count() / now.step : 1;
         now.scene = render::between(latest, static_cast<float>(passed));
         blending = now.scene != latest;
+        // The first change to radiance mode takes seconds: the game goes on in the old mode while it is made ready.
+        if (desc.loading && !radiance_made && now.settings.mode == render::Mode::radiance) {
+            if (!preparing && !radiance_failed)
+                if (auto ok = prepare(nullptr, render::Mode::radiance, true); !ok) radiance_failed = true, say(LogLevel::error, ok.error().front().message);
+            now.settings.mode = render::Mode::fast;
+        }
         const auto step = static_cast<float>(std::clamp(begun - last_begun, 0.0, 0.1));
         if (!flying) {
             find_camera(*now.scene);
@@ -695,6 +913,7 @@ struct Viewer::Impl {
         const auto refuse = [&](ErrorCode code, std::string text, std::string hint = {}) { task.refuse({.code = code, .message = std::move(text), .hint = std::move(hint)}); };
         if (recording) return refuse(ErrorCode::conflict, "the window is being recorded already");
         if (!live->get().scene) return refuse(ErrorCode::not_found, "there is no scene");
+        if (!renderer) return refuse(ErrorCode::conflict, "the window is still loading");
         if (!window->visible()) return refuse(ErrorCode::conflict, "the window is hidden, minimised or covered, so the system shows none of its pictures", "Uncover it, or use capture.video");
         if (!task.record->path.empty() && (chain.width % 2 != 0 || chain.height % 2 != 0))
             return refuse(ErrorCode::invalid_value, std::format("a video's width and height must be even, and the window is {}x{}", chain.width, chain.height), "Use window.set");
@@ -939,6 +1158,7 @@ struct Viewer::Impl {
                  .idle = idle && !(window->visible() && wanted()), .flying = flying, .camera = camera, .settings = shown.settings, .upscaler = upscaler, .upscaler_problem = upscaler_problem, .pictures = presents, .not_shown = not_shown_, .max_fps = max_fps,
                  .even_pace = desc.even_pace, .refreshes = even.refreshes(), .latency = chain.frame_latency, .to_done_ms = even.took_ms(), .limit = limit()};
         if (first_picture_ > 0) s.first_picture = first_picture_;
+        s.ready = renderer && presents > 0 && !(preparing && !preparing->switching) && !awaited_since;
         std::vector<double> times, ms;
         for (const Drawn& d : recent)
             if (d.shown || !display_reports) times.push_back(d.shown.value_or(d.begun));
@@ -1003,6 +1223,20 @@ struct Viewer::Impl {
             work();
             resize();
             std::erase_if(leaving, [](const auto& e) { return e->over(); });
+            if (desc.loading) {
+                const auto waits = cover();
+                if (!waits) {
+                    if (device->lost()) continue;  // a new device will help
+                    say(LogLevel::error, waits.error().front().message);
+                    close();
+                    return std::unexpected(waits.error());
+                }
+                if (*waits) {
+                    for (Measuring& m : measuring) m.last = Window::now();  // waiting for the world is not the display stalling
+                    if (!std::exchange(covered, true)) publish();
+                    continue;
+                }
+            }
             const bool draws = window->visible() && wanted();
             if (draws || recording || !measuring.empty()) {
                 if (std::exchange(idle, false)) {  // the pause is not a slow picture
@@ -1010,8 +1244,10 @@ struct Viewer::Impl {
                     gpu.clear();
                     needed.clear();
                 }
+                const std::uint64_t before = presents;
                 if (draws) draw();
                 else take(window->wait(0.01));  // the recording is told that nothing is drawn, or its file is still written
+                if (presents > before && (covered || before == 0)) covered = false, publish();  // say at once that it is there
                 read_timings();
                 if (recording && !device->lost()) advance_recording();
                 if (!measuring.empty() && !device->lost()) advance_measuring();
@@ -1031,10 +1267,13 @@ struct Viewer::Impl {
                 publish();
                 continue;
             }
-            const std::vector<Event> events = window->wait();
+            const std::vector<Event> events = preparing ? window->wait(0.05) : window->wait();
             take(events);
             if (std::ranges::any_of(events, [](const Event& e) { return e.type != Event::Type::woken; })) publish();
         }
+        // Closed while it loads: what is being compiled cannot be broken off, so the window goes first.
+        if (preparing) window->hide();
+        stop_preparing();  // before the caller takes apart what it loads from
         close();
         return {};
     }

@@ -60,6 +60,8 @@ TEST_CASE("an export holds compiled scripts, licences and what a computed name m
     write(p.root / "scripts/walk.ts", contents(p.root / "scripts/walk.ts") + "\nexport const step = (n: number) => \"sounds/step_\" + n + \".wav\"\n");
     write(p.root / "export.json", R"({"include": ["voice/"]})");
     write(p.dir.path / "private.wav", "x");
+    write(p.root / "art/title.png", "not yet read");
+    write(p.root / "project.json", R"({"loading": {"ui": {"kind": "box", "children": [{"kind": "image", "src": "art/title.png"}, {"kind": "text", "text": "Vault"}]}, "background": "#101218"}})");
     fs::create_symlink(p.dir.path / "private.wav", p.root / "sounds/step_3.wav");
     const auto first = p.exported();
     REQUIRE_MESSAGE(first, why(first));
@@ -72,6 +74,7 @@ TEST_CASE("an export holds compiled scripts, licences and what a computed name m
     CHECK(fs::exists(resources / "game/sounds/step_2.wav"));
     CHECK(fs::exists(resources / "game/voice/hello.wav"));
     CHECK_FALSE(fs::exists(resources / "game/unused.wav"));
+    CHECK(contents(resources / "game/art/title.png") == "not yet read");
     CHECK_FALSE(fs::exists(resources / "game/sounds/step_3.wav"));
     for (const auto& entry : fs::recursive_directory_iterator(app)) CHECK(entry.path().extension() != ".ts");
     const std::string licences = contents(resources / "LICENSES.txt");
@@ -86,6 +89,15 @@ TEST_CASE("an export holds compiled scripts, licences and what a computed name m
 }
 
 TEST_CASE("an export refuses what would not work") {
+    {
+        Project q;
+        write(q.root / "project.json", R"({"loading": {"image": "art/none.png"}})");
+        const auto refused = q.exported();
+        CHECK_FALSE(refused);
+        CHECK(why(refused).contains("art/none.png"));
+        write(q.root / "project.json", R"({"loading": {"ui": {"kind": "nothing"}}})");
+        CHECK(why(q.exported()).contains("loading.ui"));
+    }
     Project p;
     write(p.out / "game.app/mine.txt", "not an export");
     CHECK(why(p.exported()).contains("not an exported game"));
@@ -136,6 +148,9 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
     REQUIRE_MESSAGE(whole.second, whole.first);
     CHECK_MESSAGE(whole.first.contains(expected), whole.first);
     CHECK_FALSE(whole.first.contains("problem:"));
+    // The window showed the loading picture before the world's.
+    const std::string log = contents(p.dir.path / "data/game.log");
+    CHECK_MESSAGE(log.find("loading picture ") < log.find("first picture "), log);
     // Half, saved, and the rest in another process.
     const auto half = play({"--ticks", "60", "--save", "half", "--inputs", recorded});
     REQUIRE_MESSAGE(half.second, half.first);

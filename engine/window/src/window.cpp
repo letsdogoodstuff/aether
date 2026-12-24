@@ -225,6 +225,10 @@ Result<void> Window::move_to_display(std::uint32_t n) {
     return {};
 }
 
+void Window::hide() {
+    SDL_HideWindow(impl_->window.get());
+    static_cast<void>(poll());  // the system acts on it
+}
 void Window::minimise() { SDL_MinimizeWindow(impl_->window.get()); }
 void Window::restore() { SDL_RestoreWindow(impl_->window.get()); }
 void Window::capture_mouse(bool on) { SDL_SetWindowRelativeMouseMode(impl_->window.get(), on); }

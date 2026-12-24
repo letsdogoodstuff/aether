@@ -94,6 +94,7 @@ public:
     Result<void> resize(Size pixels);  // leaves full screen
     Result<void> set_fullscreen(bool on);
     Result<void> move_to_display(std::uint32_t display);
+    void hide();  // no longer on the screen, for a program that still has something to finish
     void minimise();
     void restore();
     void capture_mouse(bool on);  // hides it and keeps it here; only its movement is reported

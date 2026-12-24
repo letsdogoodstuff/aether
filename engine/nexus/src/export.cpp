@@ -19,6 +19,7 @@
 #include "aether/nexus/export.h"
 #include "aether/platform/files.h"
 #include "aether/platform/process.h"
+#include "aether/ui/ui.h"
 #include "export_platform.h"
 #include "internal.h"
 
@@ -256,6 +257,32 @@ Result<Json> export_game(const ExportOptions& options) {
     for (const std::string& asset : gathered.assets) (assets::is_importable(asset) ? cooked : files).push_back(asset);
     for (const char* const settings : {"project.json", "input.json", "physics.json", "audio.json"})
         if (std::ranges::binary_search(gathered.all, settings) && !gathered.assets.contains(settings)) files.emplace_back(settings);
+    // The player shows this picture itself, before the engine reads anything: it goes along as it is.
+    if (std::ranges::binary_search(gathered.all, "project.json")) {
+        const auto text = platform::read_file(project / "project.json", 1 << 20);
+        if (!text) return std::unexpected(text.error());
+        const auto parsed = parse_json(*text);
+        const Json* loading = parsed ? parsed->find("loading") : nullptr;
+        if (const Json* ground = loading ? loading->find("background") : nullptr; ground && (!ground->as_string() || !ui::color_from(*ground->as_string())))
+            return fail(ErrorCode::invalid_value, "project.json: loading.background is a colour, as \"#101218\"", "project.json");
+        // What it shows: its image, and what the nodes of its screen name.
+        std::vector<std::string> pictures;
+        if (const Json* image = loading ? loading->find("image") : nullptr) pictures.push_back(image->as_string() ? *image->as_string() : std::string());
+        if (const Json* screen = loading ? loading->find("ui") : nullptr) {
+            const auto tree = ui::parse(*screen);
+            if (!tree) return fail(ErrorCode::invalid_value, "project.json: loading.ui: " + tree.error().front().message, "project.json");
+            const auto walk = [&](const auto& self, const ui::Node& node) -> void {
+                if (!node.src.empty()) pictures.push_back(node.src);
+                for (const ui::Node& child : node.children) self(self, child);
+            };
+            walk(walk, *tree);
+        }
+        for (const std::string& name : pictures) {
+            if (!std::ranges::binary_search(gathered.all, name))
+                return fail(ErrorCode::not_found, "project.json: loading names a picture that the project does not have: " + name, "project.json");
+            if (std::ranges::find(files, name) == files.end()) files.push_back(name);
+        }
+    }
     for (const std::string& file : files)
         if (auto copied = bring(project / file, game / file); !copied) return std::unexpected(copied.error());
     if (auto done = cook(project, cooked, resources / "cooked"); !done) return std::unexpected(done.error());
