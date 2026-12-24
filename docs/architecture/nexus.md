@@ -143,7 +143,8 @@ A game script is TypeScript, named by the `Script` component (`file`, `params`);
 `docs/scripting/aether.d.ts`, generated from the schemas of the components and commands (`script.types`), is what it is checked
 against. `script.check` reports type and parameter errors with file, line and column without running anything. The TypeScript
 compiler is a development tool (`engine/script/toolchain.h`, its own thread and engine, 20 s and 512 MB for a check); what runs
-is the same text with the types stripped, lines and columns kept. What it answered is kept, errors too, while the
+is the same text with the types stripped, lines and columns kept. TypeScript's own library belongs to the engine: a project
+cannot replace it through `node_modules`. What it answered is kept, errors too, while the
 declarations and every file it asked for read the same, so `sim.reset` compiles nothing anew; opening a scene starts the
 compiling of its scripts beside everything else, and the first tick waits only for what is left. A compiler not yet running
 waits a quarter of a second for that, so that a short visit does not pay for it, and closing ends a check under way. A script reaches the scene through handles (`find`,

@@ -191,8 +191,9 @@ void close_socket(int socket) {
     if (socket >= 0) ::closesocket(large_socket(socket));
 }
 
+// The system takes all of one call as soon as it has room for any, however much that is. In parts, a peer that does not read is noticed.
 std::ptrdiff_t send_some(int socket, std::string_view bytes) {
-    return ::send(large_socket(socket), bytes.data(), static_cast<int>(std::min(bytes.size(), std::size_t{1} << 30)), 0);
+    return ::send(large_socket(socket), bytes.data(), static_cast<int>(std::min(bytes.size(), std::size_t{1} << 16)), 0);
 }
 
 std::ptrdiff_t receive_some(int socket, std::span<char> into) {

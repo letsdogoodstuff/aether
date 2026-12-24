@@ -13,6 +13,7 @@ const options = {
   allowImportingTsExtensions: true,
   erasableSyntaxOnly: true,
   lib: ["lib.es2022.d.ts"],
+  libReplacement: false,  // or it looks for its own library in the project's node_modules: some 800 files that are not there, for each script
   types: [],
   skipLibCheck: true,
 };

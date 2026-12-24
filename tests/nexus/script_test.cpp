@@ -1,14 +1,19 @@
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <ctime>
 #include <format>
 #include <fstream>
 #include <future>
 #include <sstream>
+#include <stop_token>
+#include <thread>
 #include <tuple>
 
 #include "harness.h"
 #include "../audio/wav.h"
+#include "aether/platform/files.h"
 #include "aether/script/toolchain.h"
 
 using namespace test;
@@ -831,6 +836,116 @@ TEST_CASE("an answer of the compiler is kept for as long as every file it asked 
     CHECK_FALSE(compile().errors.empty());
     p.script("other.ts", "export const by = 3\n");
     CHECK(compile().errors.empty());
+}
+
+TEST_CASE("a saved game that is loaded runs its scripts as they are now, by what they say and not by their time") {
+    Project p;
+    p.script("lib.ts", "export const by = 1\n");
+    const char* const both = "import { by } from \"./lib\"\nexport default script({ update() { this.entity.transform.position = [by, 0, 0] } })\n";
+    for (const char* name : {"a", "b"}) {
+        p.script(std::string(name) + ".ts", both);
+        p.create(std::format(R"({{"path":"/{0}","set":{{"Transform":{{}},"Script":{{"file":"scripts/{0}.ts"}}}}}})", name));
+    }
+    p.step(2);
+    REQUIRE_OK(p.call("game.save", R"({"slot":"one"})"));
+    const auto lib = p.dir.path / "scripts/lib.ts";
+    const auto time = std::filesystem::last_write_time(lib);
+    for (const int by : {1, 2, 2, 3}) {
+        std::ofstream(lib) << "export const by = " << by << "\n";
+        std::filesystem::last_write_time(lib, time);
+        REQUIRE_OK(p.call("game.load", R"({"slot":"one"})"));
+        p.step(1);
+        CHECK(p.x("/a") == by);
+        CHECK(p.x("/b") == by);
+    }
+}
+
+TEST_CASE("a file that is saved again and again while scripts are checked is read as it was at one moment") {
+    Project p;
+    const auto lib = p.dir.path / "scripts/lib.ts";
+    const std::array<std::string, 2> texts{"export const by = 1\n", "export const by = \"one\"\n"};
+    p.script("lib.ts", texts[0]);
+    p.script("a.ts", "import { by } from \"./lib\"\nconst n: number = by\nexport default script({ update() { console.log(n) } })\n");
+    const std::string types = str(p.call("script.types"), "result.text");
+    script::Toolchain toolchain;
+    std::array<int, 2> seen{};
+    // Which text the answer is about. What was found wrong has to be about the text that came with it.
+    const auto compile = [&]() -> std::size_t {
+        std::promise<script::Compiled> answer;
+        toolchain.compile(p.dir.path, "scripts/a.ts", types, [&](script::Compiled c) { answer.set_value(std::move(c)); });
+        const script::Compiled c = answer.get_future().get();
+        const auto found = std::ranges::find(c.files, "scripts/lib.ts", &script::Compiled::File::path);
+        REQUIRE(found != c.files.end());
+        const std::size_t which = found->code.find("by = 1") != std::string::npos ? 0 : 1;
+        CHECK_MESSAGE(c.errors.empty() == (which == 0), found->code);
+        ++seen[which];
+        return which;
+    };
+    for (std::size_t round = 0; round < 12; ++round) {
+        std::atomic<bool> written = true;
+        {
+            const std::jthread writer([&](const std::stop_token& stop) {
+                for (std::size_t i = 0; !stop.stop_requested(); ++i) {
+                    if (!platform::write_file_atomic(lib, texts[i % 2])) written = false;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1 + i % 7));
+                }
+            });
+            // For a time, not a number of times: a kept answer that fits is there before anything has been written.
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(60);
+            while (std::chrono::steady_clock::now() < until) compile();
+        }
+        CHECK(written);
+        // Once it is left alone, the answer is about what is there.
+        for (const std::size_t which : {round % 2, 1 - round % 2}) {
+            REQUIRE(platform::write_file_atomic(lib, texts[which]).has_value());
+            CHECK(compile() == which);
+        }
+    }
+    CHECK(seen[0] > 12);  // more than the quiet ones: both were met while it changed
+    CHECK(seen[1] > 12);
+}
+
+TEST_CASE("an import stays inside the project, also when a link takes the place of a file that was read before") {
+    namespace fs = std::filesystem;
+    Project p;
+    const TempDir outside;
+    const char* const lib = "export const by = 1\n";
+    write(outside.path / "lib.ts", lib);
+    p.script("part/lib.ts", lib);
+    p.script("a.ts", "import { by } from \"./part/lib\"\nexport default script({ update() { console.log(by) } })\n");
+    const std::string types = str(p.call("script.types"), "result.text");
+    script::Toolchain toolchain;
+    const auto good = [&] {
+        std::promise<script::Compiled> answer;
+        toolchain.compile(p.dir.path, "scripts/a.ts", types, [&](script::Compiled c) { answer.set_value(std::move(c)); });
+        return answer.get_future().get().errors.empty();
+    };
+    const fs::path part = p.dir.path / "scripts/part";
+    CHECK(good());
+    CHECK(good());  // from the kept answer
+    // The same text outside, by a link in place of the file, then of its directory.
+    fs::remove(part / "lib.ts");
+    fs::create_symlink(outside.path / "lib.ts", part / "lib.ts");
+    CHECK_FALSE(good());
+    fs::remove(part / "lib.ts");
+    write(part / "lib.ts", lib);
+    CHECK(good());
+    fs::remove_all(part);
+    fs::create_directory_symlink(outside.path, part);
+    CHECK_FALSE(good());
+    // A link that stays inside is a file like another.
+    fs::remove(part);
+    p.script("other/lib.ts", lib);
+    fs::create_directory_symlink("other", part);
+    CHECK(good());
+}
+
+TEST_CASE("what a project has in node_modules does not take the place of TypeScript's own library") {
+    Project p;
+    write(p.dir.path / "node_modules/@typescript/lib-es5/index.d.ts", "interface Array<T> { nothing: T }\n");
+    p.script("a.ts", "export default script({ update() { console.log([1, 2].map(x => x + 1).length) } })\n");
+    const Json found = p.check("scripts/a.ts");
+    CHECK_MESSAGE(at(found, "result.ok").as_bool() == true, write_json(found));
 }
 
 TEST_CASE("after sim.reset a run is the same, a changed file is compiled anew, and an error is logged again") {

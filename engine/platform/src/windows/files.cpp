@@ -72,9 +72,11 @@ Result<String> read_whole(const fs::path& path, std::size_t max_bytes) {
 
 // Renames an open file over another, which readers may go on reading (since Windows 10 1607, on NTFS).
 bool rename_over(HANDLE file, const std::wstring& target) {
+    // FILE_RENAME_IGNORE_READONLY_ATTRIBUTE, which only the headers for drivers name: a read-only file is replaced too.
+    constexpr DWORD kIgnoreReadonly = 0x40;
     std::vector<std::byte> bytes(sizeof(FILE_RENAME_INFO) + target.size() * sizeof(wchar_t));
     auto* const info = ::new (bytes.data()) FILE_RENAME_INFO{};
-    info->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS | FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE;
+    info->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS | kIgnoreReadonly;
     info->FileNameLength = static_cast<DWORD>(target.size() * sizeof(wchar_t));
     std::copy(target.begin(), target.end(), info->FileName);
     return ::SetFileInformationByHandle(file, FileRenameInfoEx, info, static_cast<DWORD>(bytes.size()));

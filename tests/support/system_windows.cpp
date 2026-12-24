@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <psapi.h>
+#include <sddl.h>
 #include <time.h>
 
 #include <algorithm>
@@ -22,10 +23,26 @@ namespace test {
 
 namespace fs = std::filesystem;
 
+// For us alone, as mkdtemp makes it elsewhere, whatever the rights of the folder it is in.
 TempDir::TempDir() {
     std::random_device random;
     path = fs::canonical(fs::temp_directory_path()) / std::format("aether-{:08x}", random());
-    REQUIRE(fs::create_directory(path));
+    HANDLE token = nullptr;
+    alignas(TOKEN_USER) BYTE user[256];
+    DWORD size = 0;
+    REQUIRE(::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token));
+    REQUIRE(::GetTokenInformation(token, TokenUser, user, sizeof user, &size));
+    ::CloseHandle(token);
+    LPWSTR name = nullptr;
+    REQUIRE(::ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user)->User.Sid, &name));
+    // All rights for the system, administrators and the user, also on what is made inside, and none from the folder above.
+    const std::wstring rights = std::format(L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{})", name);
+    ::LocalFree(name);
+    SECURITY_ATTRIBUTES made{.nLength = sizeof made};
+    REQUIRE(::ConvertStringSecurityDescriptorToSecurityDescriptorW(rights.c_str(), SDDL_REVISION_1, &made.lpSecurityDescriptor, nullptr));
+    const BOOL done = ::CreateDirectoryW(path.c_str(), &made);
+    ::LocalFree(made.lpSecurityDescriptor);
+    REQUIRE(done);
 }
 TempDir::~TempDir() {
     std::error_code ignored;
@@ -42,8 +59,22 @@ void TempDir::write(const std::string& relative, std::string_view data) const {
     std::ofstream(path / relative, std::ios::binary).write(data.data(), static_cast<std::streamsize>(data.size()));
 }
 
+// Administrators may be allowed to pass over all rights, as a program for backups does. It is switched off in an ordinary program, but
+// on in every one that is started over SSH.
+static void obey_rights() {
+    HANDLE token = nullptr;
+    REQUIRE(::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token));
+    for (const wchar_t* const name : {L"SeBackupPrivilege", L"SeRestorePrivilege"}) {
+        TOKEN_PRIVILEGES off{.PrivilegeCount = 1};
+        REQUIRE(::LookupPrivilegeValueW(nullptr, name, &off.Privileges[0].Luid));
+        ::AdjustTokenPrivileges(token, FALSE, &off, 0, nullptr, nullptr);
+    }
+    ::CloseHandle(token);
+}
+
 // Rights of folders are lists here; the read-only mark of a folder means nothing. So one entry forbids it to everybody, first of all.
 void let_write(const fs::path& folder, bool allowed) {
+    obey_rights();
     PACL old = nullptr, changed = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     std::wstring name = folder.native();

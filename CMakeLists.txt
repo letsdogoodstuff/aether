@@ -34,7 +34,9 @@ endif()
 add_library(aether_warnings INTERFACE)
 target_compile_options(aether_warnings INTERFACE
   $<IF:$<BOOL:${WIN32}>,/W4,-Wall -Wextra> -Wpedantic -Werror -Wshadow -Wconversion -Wsign-conversion -Wdouble-promotion
-  -Wold-style-cast -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough)
+  -Wold-style-cast -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough
+  # What Apple's clang does not warn of: fields left to their defaults by name, and __COUNTER__, which doctest needs.
+  $<$<BOOL:${WIN32}>:-Wno-missing-designated-field-initializers> $<$<BOOL:${WIN32}>:-Wno-c2y-extensions>)
 if(WIN32)
   aether_windows_program(aether_warnings)
 endif()

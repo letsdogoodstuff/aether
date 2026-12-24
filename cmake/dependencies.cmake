@@ -32,3 +32,6 @@ aether_fetch(doctest doctest/doctest 2d0a9359a60c51affe2a9bebb1be1dca47868151
   e64542c4ea68e9f381ccf6eae924cfdd652567c87c142d76fe92644fb4608149)
 add_library(aether_doctest INTERFACE)
 target_include_directories(aether_doctest SYSTEM INTERFACE ${doctest_SOURCE_DIR})
+if(WIN32)  # what doctest does by itself with the library and the compiler of macOS; else two checks in one line share a name
+  target_compile_definitions(aether_doctest INTERFACE DOCTEST_CONFIG_USE_STD_HEADERS DOCTEST_COUNTER=__COUNTER__)
+endif()

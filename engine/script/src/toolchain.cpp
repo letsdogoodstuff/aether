@@ -181,7 +181,10 @@ private:
         const std::string name = text_of(c, argv[0]);
         if (name.starts_with("/project/")) {
             const std::string within = name.substr(9);
-            const auto& text = self.reads_[within] = project_text(self.project_, within);
+            // One answer to one name for as long as a script is checked, also when the file is saved meanwhile.
+            auto found = self.reads_.find(within);
+            if (found == self.reads_.end()) found = self.reads_.emplace(within, project_text(self.project_, within)).first;
+            const auto& text = found->second;
             return text ? JS_NewStringLen(c, text->data(), text->size()) : JS_UNDEFINED;
         }
         if (!name.starts_with("/lib/lib.") || !name.ends_with(".d.ts") || name.find('/', 5) != std::string::npos) return JS_UNDEFINED;

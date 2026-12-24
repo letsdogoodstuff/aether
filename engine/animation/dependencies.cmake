@@ -14,3 +14,9 @@ add_library(aether_ozz STATIC
 target_include_directories(aether_ozz SYSTEM PUBLIC ${ozz_SOURCE_DIR}/include PRIVATE ${ozz_src})
 # Optimised in every build: its vector maths is written out in scalars for ARM and is some ten times slower without.
 target_compile_options(aether_ozz PRIVATE -w $<$<CONFIG:Debug>:-O2>)
+# On x64 the library would take the processor's estimate of 1/x, good to 12 bits, where it divides on ARM: a stepped key came out as
+# 1.99976 instead of 2, and turns up to 0.0012 beside those of the Mac. With its own exact maths, 740,352 numbers of a probe were the
+# same on both, bit for bit. It costs about half a microsecond for a figure of 64 joints in two clips (4.0 to 4.3 us, not 3.2 to 3.8).
+if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64|ARM64")
+  target_compile_definitions(aether_ozz PUBLIC OZZ_BUILD_SIMD_REF)
+endif()

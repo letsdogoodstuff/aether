@@ -248,11 +248,11 @@ TEST_CASE("t3: each project has its own socket, and a client of another is refus
     CHECK(default_socket_path(one.path) == default_socket_path(one.path.string() + "/"));
     TestServer server;
     Rpc other = server.connect();
-    const Json refused = other("session.open", R"({"project":")" + two.path.string() + R"("})");
+    const Json refused = other("session.open", R"({"project":")" + two.path.generic_string() + R"("})");
     CHECK_FALSE(ok(refused));
     CHECK(str(refused, "error.message").find("another project") != std::string::npos);
     Rpc same = server.connect();
-    CHECK(ok(same("session.open", R"({"project":")" + server.dir.path.string() + R"("})")));
+    CHECK(ok(same("session.open", R"({"project":")" + server.dir.path.generic_string() + R"("})")));
     Process bridge({AETHER_EXE, "mcp", "--no-autostart", "--socket", server.socket().string(), "--project",
                     two.path.string()});
     const Json r = bridge.exchange(
