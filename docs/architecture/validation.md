@@ -62,5 +62,33 @@ So streaming in a game has to stay under 8 GB/s of memory traffic in total, read
 
 ## Unreal sessions
 
-Only with the user's agreement and other apps closed. Everything needed is prepared as one batch, captured to disk,
-and Unreal is quit. Stored references record engine version, settings and scene hash.
+Only the lead starts one, alone on the machine and through `tools/heavy.sh`. Everything needed is prepared as one batch,
+captured to disk, and Unreal is quit. Stored references record engine version, settings and scene hash.
+
+## The Sunken Vault against Lumen and the path tracer
+
+Measured 2026-12-23: Ekadia's vault, seven lamps with traced shadows, 1920x1080 native, still camera, engine commit 62127a5 in
+Radiance mode, Unreal 5.8 with hardware Lumen. The flames give no light of their own in any of the three. Indirect light, mean
+luminance of a patch; reference: our path tracer, 256 samples, standard error of a patch 0.1 to 0.8 %.
+
+| view, patch | reference, nits | Aether / reference | Lumen / reference |
+|---|---|---|---|
+| eye, left wall | 0.1635 | 0.98 | 0.86 |
+| eye, right side wall | 0.3329 | 0.95 | 0.68 |
+| eye, front floor | 0.1561 | 0.97 | 0.93 |
+| eye, back wall right of the gate | 0.1499 | 0.99 | 0.89 |
+| eye, pillar panel | 0.1512 | 0.97 | 0.89 |
+| above, orange floor | 0.0950 | 1.02 | 0.75 |
+| above, orange back wall | 0.1654 | 0.99 | 0.89 |
+| above, blue floor | 0.0404 | 0.98 | 0.91 |
+| above, blue back wall | 0.0613 | 0.96 | 0.90 |
+| above, barrel | 0.0591 | 1.20 | 0.98 |
+
+What this does not say: nothing about motion, where ours is still grainy near the torches. The path tracer is our own, checked
+against furnace tests and Cycles, not against Unreal's. Lumen's indirect light is its picture without bloom minus its picture
+with direct light only. On the barrel one flat board of the lid is too bright in ours (open). Direct light agrees between the
+engines within 9 % per patch, everything together within 6 %. Both lack the mirrored flames that the path tracer shows on
+rough walls, up to 1.73 of 7.11 nits.
+
+Time per picture: Lumen 48.8 ms from above and 45.1 ms at eye level at 100 % resolution (30.8 and 28.8 ms with its default
+upscaling), Aether 21.8 and 19.8 ms.
