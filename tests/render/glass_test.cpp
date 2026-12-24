@@ -653,6 +653,23 @@ TEST_CASE("the grid of light around glass follows a lamp that is switched or mov
     }
 }
 
+TEST_CASE("where there is next to no light the grid does not make any") {
+    // The steps of half floats passed for a change in every picture, and the light grew fourfold in each until it was white. That begins 120 pictures
+    // after the last change of a lamp, when cells remember more rays.
+    for (const double lumens : {1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6}) {
+        Stage s;
+        s.add({{"SkyLight", R"({"nits":0})"}});
+        s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 40, 1, 40)}, {"Material", water(0.02, 0, "[0,0,0]")}});
+        s.add({{"MeshRenderer", kBox}, {"Transform", place(0, 3, -6, 12, 6, 0.2)}, {"Material", pane(0.8, 1, 1)}});
+        s.add({{"PointLight", std::format(R"({{"lumens":{},"range":30}})", lumens)}, {"Transform", place(5, 3, -3)}});
+        const auto scene = s.extract();
+        const Seen seen = watch([&](std::uint32_t) { return scene; }, look({0, 3, 6}, {0, 0, -1}, 10), 0.0f, 200, 20);
+        const double most = std::ranges::max(seen.means);
+        MESSAGE("lit by ", lumens, " lm, the brightest pixel is ", most, " of white");
+        CHECK(most < 0.002);
+    }
+}
+
 TEST_CASE("a cut through water has no waves") {
     const auto seen = [](double wave_height, const render::RenderCamera& camera) {
         Stage s;

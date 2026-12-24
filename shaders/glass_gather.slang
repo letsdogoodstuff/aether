@@ -90,15 +90,17 @@ Cell cell_at(uint3 id, uint kinds)
 // that is far from the one over many, the light has changed: the cell takes over that brightness and remembers few again. The few alone
 // vary by a tenth, and by a third where the light comes from small bright places, so the cells around are asked as well: noise differs
 // from cell to cell, a lamp does not.
+// Less than kDark (nits) is none: there the steps of half floats would pass for a change in every picture.
+static const float kDark = 1e-4;
 void follow(inout Cell c)
 {
     if (c.count <= params.quick) return;
-    float many = c.value[0].x + c.value[1].x + c.value[2].x, own = abs(c.recent - many) / max(max(c.recent, many), 1e-20), all = 0;
+    float many = c.value[0].x + c.value[1].x + c.value[2].x, own = abs(c.recent - many) / max(max(c.recent, many), kDark), all = 0;
     for (uint i = 0; i < 8; ++i)
     {
         float3 step = float3(i & 1, i >> 1 & 1, i >> 2) * 2 - 1;
         float2 near = grid_value(params.before, params.clamped, c.before.xy + step.xy / float2(kGlassGrid.xy), c.before.z + step.z, kCount).yz;
-        all += (near.x - near.y) / max(max(near.x, near.y), 1e-20);
+        all += (near.x - near.y) / max(max(near.x, near.y), kDark);
     }
     float changed = max(smoothstep(0.15, 0.3, abs(all) / 8), smoothstep(0.7, 0.95, own));
     if (changed <= 0) return;
@@ -229,6 +231,8 @@ void gather_light(uint3 id : SV_DispatchThreadID)
     for (uint k = 0; k < 3; ++k)
     {
         float4 value = c.value[k] + (float4(mean[k], 3 * toward[k]) - c.value[k] * found) * weight;
+        // Light from one direction alone is this much, and nothing is more: so no mistake in what is remembered can grow.
+        value.yzw *= min(1, 3 * max(value.x, 0) / max(length(value.yzw), 1e-20));
         many += value.x;
         keep(id, value, k);
     }
