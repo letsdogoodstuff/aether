@@ -269,8 +269,16 @@ void Engine::Impl::publish_live() {
         if (r.shown && r.shown->running != now.running) r.for_live.reset();
         scene = r.for_live.extract(sim.world ? *sim.world : authored, now.revision, now.tick);
     }
+    // Only a new tick starts the way between two ticks anew; an edit within one must not set the picture back.
+    const bool ticked = !r.shown || r.shown->tick != now.tick || r.shown->running != now.running;
+    const auto before = r.live->get();
+    render::LiveScene::View view{std::move(scene), r.settings, before.since, before.step};
+    if (view.scene != before.scene && ticked) {
+        view.since = std::chrono::steady_clock::now();
+        view.step = sim.state == Simulation::State::playing ? 1.0 / options.tick_hz : 0;
+    }
     r.shown = now;
-    r.live->set({std::move(scene), r.settings});
+    r.live->set(std::move(view));
 }
 
 // ---- waiting for assets

@@ -13,8 +13,13 @@ Reply state_reply(const Engine::Impl& engine) {
     return reply;
 }
 
-void fork_running(Engine::Impl& engine) {
+void forget_run(Engine::Impl& engine) {
     engine.sim = Simulation{};
+    for (const auto& system : engine.systems) system->reset();
+}
+
+void fork_running(Engine::Impl& engine) {
+    forget_run(engine);
     engine.sim.world = engine.authored.fork();
     engine.sim.state = Simulation::State::paused;
 }
@@ -61,7 +66,7 @@ Result<Reply> step(Call& call) {
 }
 
 Result<Reply> reset(Call& call) {
-    call.engine.sim = Simulation{};
+    forget_run(call.engine);
     return state_reply(call.engine);
 }
 

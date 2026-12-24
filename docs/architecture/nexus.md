@@ -93,7 +93,9 @@ Symbolic links in `.aether` are not followed: recovery is off and says why.
 
 `sim.play` forks the authored world; `pause`, `step N` and `reset` act on the fork. Edits during play apply to the
 authored world and are forwarded to the fork, except components the simulation has written. `sim.keep` commits chosen
-simulated values back. There are no real systems yet; tests register a `SimSystem`.
+simulated values back. A `SimSystem` hears `reset()` when the running world is new or gone.
+Between ticks a window draws what moved part of the way (`render::between`), one tick behind; jumps over 10 m are not drawn
+on the way.
 
 ## MCP bridge
 

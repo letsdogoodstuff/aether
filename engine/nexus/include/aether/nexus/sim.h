@@ -26,6 +26,8 @@ public:
     virtual ~SimSystem() = default;
     virtual std::string_view name() const = 0;
     virtual void tick(SimContext& context) = 0;
+    // The running world is new or gone: forget what was built for the one before.
+    virtual void reset() {}
 };
 
 }  // namespace aether::nexus

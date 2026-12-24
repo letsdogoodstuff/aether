@@ -1,6 +1,7 @@
 #include "aether/window/viewer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
@@ -146,6 +147,7 @@ struct Viewer::Impl {
     bool cut = true;
 
     render::LiveScene::View shown;  // what the last picture was drawn from
+    bool blending = false;          // it showed things between two ticks
     render::Upscaler upscaler{};       // of the last picture
     std::string upscaler_problem;
     bool settled = false, stale = true;
@@ -312,7 +314,7 @@ struct Viewer::Impl {
     bool wanted() {
         const render::LiveScene::View now = live->get();
         if (!now.scene) return false;
-        const bool changed = now.scene != shown.scene || !(now.settings == shown.settings);
+        const bool changed = now.scene != shown.scene || !(now.settings == shown.settings) || blending;
         if (!problem.empty()) return changed || stale;  // the same again would fail again
         return changed || stale || !settled || recording || fly.moving();
     }
@@ -330,7 +332,12 @@ struct Viewer::Impl {
         if (!in_resize) take(window->poll());
         // In this order, so that the scene has what the time says.
         const double edit = edited.exchange(0);
-        const render::LiveScene::View now = live->get();
+        render::LiveScene::View now = live->get();
+        // Between two ticks of a simulation, what moved is on its way.
+        const std::shared_ptr<const render::RenderScene> latest = now.scene;
+        const double passed = now.step > 0 ? std::chrono::duration<double>(std::chrono::steady_clock::now() - now.since).count() / now.step : 1;
+        now.scene = render::between(latest, static_cast<float>(passed));
+        blending = now.scene != latest;
         const auto step = static_cast<float>(std::clamp(begun - last_begun, 0.0, 0.1));
         if (!flying) {
             find_camera(*now.scene);
@@ -349,6 +356,7 @@ struct Viewer::Impl {
         if (now.settings.mode != shown.settings.mode || now.settings.resolution_scale != shown.settings.resolution_scale) last_title = 0;  // say so at once
         if (!(now.settings == shown.settings)) even.reset();
         shown = now;
+        shown.scene = latest;
         stale = false;
         if (!drawn) {
             give_up(drawn.error());

@@ -129,6 +129,10 @@ struct RenderScene {
 // A number that no world has had yet, for RenderScene::world.
 std::uint64_t new_world();
 
+// The scene with what moved since the previous extraction only `part` of the way there (0 the old places, 1 the scene
+// itself), for pictures drawn more often than the simulation ticks. The same object if nothing moved or part is 1.
+std::shared_ptr<const RenderScene> between(const std::shared_ptr<const RenderScene>& scene, float part);
+
 // Builds snapshots of one world and remembers the last one, for motion and changes. Lives on the world's thread.
 class Extractor {
 public:

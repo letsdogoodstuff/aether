@@ -46,3 +46,8 @@ add_test(NAME player_has_no_command_server
 # Built everywhere so it cannot rot; run by hand on a release build.
 add_executable(nexus_bench bench/nexus_bench.cpp)
 target_link_libraries(nexus_bench PRIVATE aether_nexus aether_protocol aether_warnings)
+
+if(TARGET aether_render)
+  nexus_test(nexus_ticks_tests nexus/ticks_test.cpp)
+  target_link_libraries(nexus_ticks_tests PRIVATE aether_render)
+endif()

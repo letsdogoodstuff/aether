@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <array>
 #include <map>
 #include <numbers>
@@ -50,6 +51,44 @@ const RenderCamera* RenderScene::default_camera() const {
 std::uint64_t new_world() {
     static std::atomic<std::uint64_t> last = 0;
     return ++last;
+}
+
+namespace {
+// Good for the small turns of one tick: each axis goes straight and keeps its length.
+Mat4 part_way(const Mat4& from, const Mat4& to, float part) {
+    Mat4 out = to;
+    for (std::size_t c = 0; c < 4; ++c) {
+        float was = 0, is = 0, got = 0;
+        for (std::size_t r = 0; r < 3; ++r) {
+            const float a = from.m[c * 4 + r], b = to.m[c * 4 + r], v = a + (b - a) * part;
+            out.m[c * 4 + r] = v;
+            was += a * a;
+            is += b * b;
+            got += v * v;
+        }
+        if (c == 3 || got <= 1e-12f) continue;
+        const float scale = (std::sqrt(was) + (std::sqrt(is) - std::sqrt(was)) * part) / std::sqrt(got);
+        for (std::size_t r = 0; r < 3; ++r) out.m[c * 4 + r] *= scale;
+    }
+    return out;
+}
+}  // namespace
+
+std::shared_ptr<const RenderScene> between(const std::shared_ptr<const RenderScene>& scene, float part) {
+    // What jumped further than anything travels in a tick was put there, and is not shown on the way.
+    const auto moved = [](const auto& x) {
+        const Mat4 &a = x.transform, &b = x.previous_transform;
+        const float dx = a.m[12] - b.m[12], dy = a.m[13] - b.m[13], dz = a.m[14] - b.m[14];
+        return !(a == b) && dx * dx + dy * dy + dz * dz <= 100.0f;
+    };
+    if (!scene || part >= 1 || (std::ranges::none_of(scene->instances, moved) && std::ranges::none_of(scene->cameras, moved))) return scene;
+    auto out = std::make_shared<RenderScene>(*scene);
+    part = std::max(part, 0.0f);
+    for (RenderInstance& i : out->instances)
+        if (moved(i)) i.transform = part_way(i.previous_transform, i.transform, part);
+    for (RenderCamera& c : out->cameras)
+        if (moved(c)) c.transform = part_way(c.previous_transform, c.transform, part);
+    return out;
 }
 
 std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world, std::uint64_t revision, std::uint64_t tick) {

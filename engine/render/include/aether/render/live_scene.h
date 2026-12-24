@@ -3,6 +3,7 @@
 // The scene as it changes, handed from the engine's thread to whoever shows it.
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -17,6 +18,10 @@ public:
     struct View {
         std::shared_ptr<const RenderScene> scene;  // the same object while nothing changes
         Settings settings;
+        // While a simulation runs: when the scene's tick was published and how long a tick is, so that pictures in
+        // between show what moved on its way (between() in render_scene.h). 0: show the scene as it is.
+        std::chrono::steady_clock::time_point since{};
+        double step = 0;
     };
     View get() const {
         const std::lock_guard guard(mutex_);
