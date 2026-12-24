@@ -1,0 +1,34 @@
+#pragma once
+
+// A project made into an application that runs without the engine, its tools or a terminal. See export.cpp.
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+
+#include "aether/core/error.h"
+#include "aether/core/json_value.h"
+
+namespace aether::nexus {
+
+struct ExportOptions {
+    std::filesystem::path project = ".";
+    std::filesystem::path out;     // the folder <title>.app is written into
+    // What is not given here is taken from the project's export.json, {"name", "id", "scene", "mode", "include": [...]}.
+    // "include" names files that only a computed name would find: paths, folders ending in "/", or patterns with * and ?.
+    std::string title;             // else the project folder's name
+    // Of the bundle, which names the folder of saved games; else "local.<title>". The one used is written to export.json,
+    // so that a later export under another title finds the same saved games.
+    std::string id;
+    std::string scene;             // the one it starts with; empty: main.scene, or the only one
+    std::string mode;              // fast (else) or radiance
+    std::uint32_t width = 1280, height = 720;  // of the window
+    std::filesystem::path player;  // the aether_player program
+    std::filesystem::path shaders;  // empty: those of this build
+    std::filesystem::path licences;  // the text that goes into the application; empty: LICENSES.txt beside `player`
+};
+
+// What it wrote: {"app", "scene", "files": copied, "cooked": models and textures, "scripts": compiled, "bytes"}.
+Result<Json> export_game(const ExportOptions& options);
+
+}  // namespace aether::nexus

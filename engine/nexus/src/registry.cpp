@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <format>
 
 #include "internal.h"
@@ -9,6 +10,10 @@ void register_window_commands(Registry& registry);  // commands_window.cpp
 #endif
 
 void Registry::add(CommandSpec spec) { specs_.push_back(std::move(spec)); }
+
+void Registry::keep_game_commands() {
+    std::erase_if(specs_, [](const CommandSpec& spec) { return !spec.game; });
+}
 
 const CommandSpec* Registry::find(std::string_view name) const {
     for (const CommandSpec& spec : specs_) {
@@ -33,11 +38,17 @@ const Registry& builtin_registry() {
         register_input_commands(out);
         register_audio_commands(out);
         register_asset_commands(out);
+#ifndef AETHER_SHIPPED
+        register_export_commands(out);
+#endif
 #ifdef AETHER_RENDER
         register_render_commands(out);
 #endif
 #ifdef AETHER_WINDOW
         register_window_commands(out);
+#endif
+#ifdef AETHER_SHIPPED
+        out.keep_game_commands();
 #endif
         return out;
     }();

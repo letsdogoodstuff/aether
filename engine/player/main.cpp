@@ -1,0 +1,239 @@
+// The program inside an exported game: <title>.app/Contents/MacOS/<title>. It opens the game beside it in a window.
+// It has no command server; the only options are for hearing nothing and for testing.
+//   --mute        play into a device that makes no sound
+//   --data DIR    write saved games, caches and the log there instead of the user's Application Support folder
+//   --ticks N     run N ticks, print what sim.hash answers once a picture has been shown, and quit
+//   --inputs FILE with --ticks: first take the inputs that sim.recording answered, as sim.input takes them
+//   --load SLOT   with --ticks: first load that saved game
+//   --save SLOT   with --ticks: at the end, save the game there
+//   --film FILE   with --ticks: before quitting, record a second of what the window shows (.mp4)
+
+#include <algorithm>
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <string>
+#include <thread>
+
+#include "aether/core/json.h"
+#include "aether/nexus/engine.h"
+#include "aether/platform/files.h"
+#include "aether/platform/process.h"
+#include "aether/window/viewer.h"
+#include "aether/window/window.h"
+
+using namespace aether;
+namespace fs = std::filesystem;
+
+namespace {
+
+std::string text(const Json& object, std::string_view key) {
+    const Json* value = object.find(key);
+    return value && value->as_string() ? *value->as_string() : std::string();
+}
+
+Result<Json> read_json(const fs::path& path) {
+    auto content = platform::read_file(path, std::size_t{64} << 20);
+    if (!content) return std::unexpected(std::move(content.error()));
+    return parse_json(*content, {.max_bytes = std::size_t{64} << 20});
+}
+
+struct Game {
+    nexus::Engine& engine;
+    window::Viewer& viewer;
+    std::string scene, mode;
+    std::uint64_t ticks = 0;  // 0: play until the window is closed
+    fs::path film{}, inputs{};
+    std::string load{}, save{};
+    std::atomic<bool> quit{false};
+    std::atomic<int> asked_mode{-1};
+    std::string failure;
+    std::chrono::system_clock::time_point start;
+    double first_picture = -1;  // seconds after `start`
+
+    Result<Json> command(const char* name, Json args) {
+        const Json reply = engine.handle(0, Json(Json::Object{{"id", 0}, {"cmd", name}, {"args", std::move(args)}}));
+        if (const Json* ok = reply.find("ok"); ok && ok->as_bool().value_or(false)) return *reply.find("result");
+        const Json* problem = reply.find("error");
+        return fail(ErrorCode::internal, std::string(name) + ": " + write_json(problem ? *problem : reply));
+    }
+
+    // Once all that the scene names is there.
+    Result<void> begin() {
+        if (!ticks) {
+            if (auto playing = command("sim.play", Json::make_object()); !playing) return std::unexpected(playing.error());
+            return {};
+        }
+        if (!load.empty())
+            if (auto loaded = command("game.load", Json(Json::Object{{"slot", load}})); !loaded) return std::unexpected(loaded.error());
+        if (!inputs.empty()) {
+            const auto recorded = read_json(inputs);
+            if (!recorded) return std::unexpected(recorded.error());
+            const Json* runs = recorded->find("runs");
+            if (!runs || !runs->as_array()) return fail(ErrorCode::invalid_value, "the inputs have no runs");
+            if (runs->as_array()->empty()) return {};
+            if (auto taken = command("sim.input", Json(Json::Object{{"runs", *runs}})); !taken) return std::unexpected(taken.error());
+        }
+        return {};
+    }
+
+    // On the engine's thread.
+    Result<void> play() {
+        if (auto loaded = command("scene.load", Json(Json::Object{{"path", scene}})); !loaded) return std::unexpected(loaded.error());
+        if (auto set = command("render.settings", Json(Json::Object{{"mode", mode}})); !set) return std::unexpected(set.error());
+        bool started = false, filming = false;
+        std::atomic<bool> filmed{false};
+        std::uint64_t done = 0;
+        const auto ran_out = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!quit) {
+            const auto now = std::chrono::steady_clock::now();
+            if (const int next = asked_mode.exchange(-1); next >= 0)
+                if (auto set = command("render.settings", Json(Json::Object{{"mode", render::to_string(static_cast<render::Mode>(next))}})); !set)
+                    engine.log().log(LogLevel::warn, "game", set.error().front().message);
+            engine.advance(now);
+            if (first_picture < 0 && viewer.status().pictures > 0) first_picture = std::chrono::duration<double>(std::chrono::system_clock::now() - start).count();
+            if (!started) {
+                if (!engine.assets_loading()) {
+                    started = true;
+                    if (auto begun = begin(); !begun) return std::unexpected(begun.error());
+                }
+            } else if (ticks && done < ticks) {
+                if (auto stepped = command("sim.step", Json(Json::Object{{"ticks", 1}})); !stepped) return std::unexpected(stepped.error());
+                ++done;
+            } else if (ticks && !film.empty() && !filming) {
+                filming = true;
+                viewer.record({.path = film, .seconds = 1}, [&filmed, this](Result<window::Recording> made) {
+                    if (!made) engine.log().log(LogLevel::error, "game", made.error().front().message);
+                    filmed = true;
+                });
+            } else if (ticks && (film.empty() || filmed) && (viewer.status().pictures > 0 || now > ran_out)) {
+                if (!save.empty())
+                    if (auto saved = command("game.save", Json(Json::Object{{"slot", save}})); !saved) return std::unexpected(saved.error());
+                const auto hash = command("sim.hash", Json::make_object());
+                if (!hash) return std::unexpected(hash.error());
+                std::printf("%s\n", write_json(*hash).c_str());
+                std::fflush(stdout);
+                return {};
+            }
+            auto until = now + std::chrono::milliseconds(ticks ? 1 : 10);
+            if (const auto wake = engine.next_wakeup()) until = std::min(until, *wake);
+            std::this_thread::sleep_until(until);
+        }
+        return {};
+    }
+
+    void run() {
+        engine.bind_thread();
+        if (auto ended = play(); !ended) failure = ended.error().front().message;
+        viewer.stop();
+    }
+};
+
+int usage() {
+    std::fprintf(stderr, "options: --mute, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE\n");
+    return 2;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const auto start = std::chrono::system_clock::now();
+    bool mute = false;
+    fs::path data, film, inputs;
+    std::string load, save;
+    std::uint64_t ticks = 0;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--mute") mute = true;
+        else if (arg == "--data" && i + 1 < argc) data = argv[++i];
+        else if (arg == "--film" && i + 1 < argc) film = fs::absolute(argv[++i]);
+        else if (arg == "--inputs" && i + 1 < argc) inputs = fs::absolute(argv[++i]);
+        else if (arg == "--load" && i + 1 < argc) load = argv[++i];
+        else if (arg == "--save" && i + 1 < argc) save = argv[++i];
+        else if (arg == "--ticks" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            if (std::from_chars(value.data(), value.data() + value.size(), ticks).ec != std::errc{}) return usage();
+        } else if (!arg.starts_with("-psn")) {
+            return usage();
+        }
+    }
+    // Never silent: somebody who started this from the Finder sees a box. A test run has nobody to close one.
+    std::string title = "Game";
+    fs::path log_file;
+    const auto give_up = [&](const std::string& why) {
+        std::fprintf(stderr, "%s: %s\n", title.c_str(), why.c_str());
+        if (!ticks) window::show_error(title, title + " cannot go on: " + why + (log_file.empty() ? "" : "\n\nThe log is at " + log_file.string()));
+        return 1;
+    };
+    const fs::path resources = platform::executable_path().parent_path().parent_path() / "Resources";
+    const auto settings = read_json(resources / "game.json");
+    const auto scripts = read_json(resources / "scripts.json");
+    if (!settings || !scripts) {
+        return give_up("its files are missing or damaged");
+    }
+    title = text(*settings, "title");
+    if (data.empty()) {
+        const fs::path home = platform::home_directory();
+        if (home.empty()) return give_up("there is no home folder");
+        data = home / "Library/Application Support" / text(*settings, "id");
+    }
+    std::error_code error;
+    fs::create_directories(data, error);
+    if (error) {
+        return give_up("it cannot make its folder " + data.string() + " (" + error.message() + ")");
+    }
+    log_file = data / "game.log";
+    std::FILE* const log = std::fopen(log_file.c_str(), "w");
+
+    nexus::Engine engine({.project = resources / "game", .data = fs::canonical(data), .cooked = resources / "cooked"});
+    engine.log().set_sink([log, ticks](const LogRecord& r) {
+        if (r.level >= LogLevel::info && log) std::fprintf(log, "[%s] %s\n", r.category.c_str(), r.message.c_str()), std::fflush(log);
+        if (r.level >= LogLevel::warn && ticks) std::fprintf(stderr, "problem: [%s] %s\n", r.category.c_str(), r.message.c_str());
+    });
+    if (auto shipped = engine.ship_scripts(*scripts); !shipped) {
+        return give_up(shipped.error().front().message);
+    }
+    if (auto opened = engine.open_audio_device(mute); !opened) engine.log().log(LogLevel::warn, "audio", opened.error().front().message);
+
+    const auto size = [&](const char* key, std::uint32_t otherwise) {
+        const Json* value = settings->find(key);
+        return value && value->as_uint() ? static_cast<std::uint32_t>(std::clamp<std::uint64_t>(*value->as_uint(), 16, 16384)) : otherwise;
+    };
+    Game* running = nullptr;
+    window::ViewerDesc desc{.window = {.pixels = {size("width", 1280), size("height", 720)}, .focus = ticks == 0},
+                            .shaders = resources / "shaders", .title = title, .measurements = false, .start_time = start};
+    desc.window.title = title;
+    desc.choose_mode = [&running](render::Mode mode) { running->asked_mode = static_cast<int>(mode); };
+    desc.input = engine.input_devices();
+    auto viewer = window::Viewer::create(desc, engine.live_scene(), engine.log());
+    if (!viewer) {
+        return give_up(viewer.error().front().message);
+    }
+    Game game{.engine = engine, .viewer = **viewer, .scene = text(*settings, "scene"), .mode = text(*settings, "mode"), .ticks = ticks, .film = film, .inputs = inputs, .load = load, .save = save, .start = start};
+    running = &game;
+    // As much stack as the main thread has: the default of a thread is 512 KB, half of which a script may use.
+    auto thread = platform::DeepThread::start(std::size_t{8} << 20, [&game] { game.run(); });
+    if (!thread) return give_up("there is no thread for the game");
+    const auto ended = (*viewer)->run();
+    game.quit = true;
+    thread->join();
+    const window::Status shown = (*viewer)->status();
+    const render::Extent drawn = render::drawn_size(shown.settings, {shown.pixels.width, shown.pixels.height});
+    engine.log().log(LogLevel::info, "game", std::format("{} mode, {}x{} drawn, {}x{} shown, {} pictures, the first {:.2f} s after the start{}{}",
+                                                         render::to_string(shown.settings.mode), drawn.width, drawn.height, shown.pixels.width, shown.pixels.height,
+                                                         shown.pictures, game.first_picture, shown.problem.empty() ? "" : "; cannot draw: ", shown.problem));
+    engine.bind_thread();
+    engine.shutdown();
+    const std::string failure = !game.failure.empty() ? game.failure : ended ? std::string() : ended.error().front().message;
+    if (!failure.empty()) {
+        engine.log().log(LogLevel::error, "game", failure);
+        give_up(failure);
+    }
+    engine.log().set_sink({});
+    if (log) std::fclose(log);
+    return failure.empty() ? 0 : 1;
+}

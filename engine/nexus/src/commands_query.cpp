@@ -280,7 +280,7 @@ void register_query_commands(Registry& registry) {
     const Shape where = object({{"field", string("Component.field, or Component.field.x"), true},
                                 {"op", one_of({"eq", "ne", "lt", "le", "gt", "ge", "contains"}, "Comparison"), true},
                                 {"value", any("Value to compare with"), true}});
-    registry.add({.name = "scene.query",
+    registry.add({.name = "scene.query", .game = true,
                   .doc = "Find entities; all filters must match. Ordered by ID and paged.",
                   .args = object({{"ids", array(string("ID or /path"), "Only these entities", 0, 1000)},
                                   {"with", array(component_name(""), "Must have all these components")},

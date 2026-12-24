@@ -66,14 +66,14 @@ std::optional<std::string> bytes_of(std::string_view text) {
 
 // Where saved games are: in the project while it is developed. An exported game will answer with the system's folder for
 // its user data, here and nowhere else.
-fs::path save_directory(const Engine::Impl& engine) { return engine.options.project / "saves"; }
+fs::path save_directory(const Engine::Impl& engine) { return data_directory(engine.options) / "saves"; }
 
 Result<fs::path> file_of(const Engine::Impl& engine, std::string_view slot) {
     const auto plain = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'; };
     if (slot.empty() || slot.size() > 64 || !std::ranges::all_of(slot, plain))
         return fail(ErrorCode::invalid_value, "a slot is 1 to 64 of letters, digits, _ and -", "slot");
     // Not through a link to somewhere else.
-    auto inside = platform::resolve_within(engine.options.project, fs::path("saves") / (std::string(slot) + ".save"));
+    auto inside = platform::resolve_within(data_directory(engine.options), fs::path("saves") / (std::string(slot) + ".save"));
     if (!inside) return fail(std::move(inside.error()));
     return save_directory(engine) / (std::string(slot) + ".save");
 }
@@ -523,23 +523,23 @@ void save_if_asked(Engine::Impl& engine) {
 void register_save_commands(Registry& registry) {
     using namespace shape;
     const Shape slot = object({{"slot", string("Name of the saved game: letters, digits, _ and -", 64), true}});
-    registry.add({.name = "game.save",
+    registry.add({.name = "game.save", .game = true,
                   .doc = "Save the running game to <project>/saves/<slot>.save. From a script it happens when the tick is over.",
                   .kind = CommandKind::mutation,
                   .args = slot,
                   .result = object({{"path", string("Within the project")}, {"tick", integer("")}, {"bytes", integer("0 while it waits for the tick to end")},
                                     {"not_saved", array(string(""), "Systems that were at work and are not saved yet")}}),
                   .permission = "sim.control", .handler = &game_save});
-    registry.add({.name = "game.load",
+    registry.add({.name = "game.load", .game = true,
                   .doc = "Put a saved game in place of the running world, starting the run if it is stopped; start() does not run again. "
                          "On failure what ran goes on.",
                   .kind = CommandKind::mutation,
                   .args = slot,
                   .result = object({{"tick", integer("")}, {"warnings", array(string(""), "")}}),
                   .permission = "sim.control", .handler = &game_load});
-    registry.add({.name = "game.saves", .doc = "The saved games of the project.", .kind = CommandKind::query,
+    registry.add({.name = "game.saves", .game = true, .doc = "The saved games of the project.", .kind = CommandKind::query,
                   .result = object({{"saves", array(map(""), "slot, tick, game_version, when; or slot and error")}}), .handler = &game_saves});
-    registry.add({.name = "sim.hash",
+    registry.add({.name = "sim.hash", .game = true,
                   .doc = "Fingerprints of the running world between two ticks, one per part: two runs that show the same are in the same state. "
                          "Sound is what plays and where each place in its clip is, not what a device puts out.",
                   .kind = CommandKind::query,

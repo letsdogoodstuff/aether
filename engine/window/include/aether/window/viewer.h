@@ -22,6 +22,7 @@ struct ViewerDesc {
     bool even_pace = true;
     std::filesystem::path shaders;  // directory with the compiled packages
     std::string title = "Aether";   // measurements are added to it
+    bool measurements = true;       // false: the title stays as it is, as in a game
     // Asked for with M or the upper button of a gamepad. Runs on the window's thread and must not wait. Whoever owns the
     // scene's settings is to change them, so that everybody sees the same; empty: neither does anything.
     std::function<void(render::Mode)> choose_mode{};

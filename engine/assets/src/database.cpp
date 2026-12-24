@@ -234,6 +234,7 @@ struct Request {
     Stamp settings_stamp{};  // of "<path>.import", taken before the settings were read from it
     bool release_pixels = false;
     std::shared_ptr<TextureStore> textures{};
+    std::optional<std::string> shipped{};  // of a shipped game: the key of its cooked file; empty: it has none
 };
 
 // Fills in the textures a cooked model left to their own files; false if one of those is gone.
@@ -267,6 +268,28 @@ Done run_import(const Request& r, JobSystem& jobs) {
     Done done;
     done.path = r.path;
     done.sequence = r.sequence;
+    if (r.shipped) {
+        const fs::path cached = cache_file(r.cache, *r.shipped);
+        Result<Cooked> cooked = fail(ErrorCode::not_found, "this game has no cooked form of it", r.path);
+        if (!r.shipped->empty()) {
+            auto bytes = platform::read_large_file(cached);
+            cooked = bytes ? read_cooked(*bytes) : Result<Cooked>(std::unexpected(std::move(bytes.error())));
+            if (cooked && (cooked->key != *r.shipped || !take_textures(cooked->model, *r.textures)))
+                cooked = fail(ErrorCode::invalid_value, "its cooked file is damaged", r.path);
+        }
+        if (!cooked) {
+            done.errors = std::move(cooked.error());
+        } else {
+            done.key = *r.shipped;
+            done.cache_hit = done.final_form = true;
+            done.items = describe(cooked->model);
+            done.warnings = cooked->model.warnings;
+            if (r.release_pixels) release(cooked->model, cached, done.key);
+            done.model = std::make_shared<const Model>(std::move(cooked->model));
+        }
+        done.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        return done;
+    }
     // Stamped before reading, so that a change during the import is noticed by the next poll.
     done.stamps[r.path] = stamp_of(r.root / r.path);
     done.stamps[r.path + std::string(kSettingsSuffix)] = r.settings_stamp;
@@ -615,6 +638,10 @@ struct AssetDatabase::Impl {
                         config.limits, source.requested, config.max_cache_bytes,
                         &backlog,      config.max_uncompressed_bytes, source.final_form && !source.recook ? source.key : std::string(),
                         settings_stamp,   config.release_pixels, textures};
+        if (!config.cooked.empty()) {
+            const auto found = config.cooked.find(source.path);
+            request.shipped = found == config.cooked.end() ? std::string() : found->second;
+        }
         {
             const std::lock_guard lock(mutex);
             ++imports_in_flight;
@@ -751,7 +778,7 @@ Result<std::unique_ptr<AssetDatabase>> AssetDatabase::open(DatabaseConfig config
     std::error_code ec;
     config.root = fs::canonical(config.root, ec);
     if (ec || !fs::is_directory(config.root, ec)) return fail(ErrorCode::not_found, "asset root is not a directory");
-    if (!config.cache_dir.empty()) {
+    if (!config.cache_dir.empty() && config.cooked.empty()) {
         fs::create_directories(config.cache_dir, ec);
         if (ec) return fail(ErrorCode::permission_denied, "cannot create the cache directory: " + ec.message());
     }
@@ -760,7 +787,7 @@ Result<std::unique_ptr<AssetDatabase>> AssetDatabase::open(DatabaseConfig config
     impl->textures = std::make_shared<TextureStore>(impl->config.cache_dir);
     impl->jobs = &jobs;
     impl->log = log;
-    if (!impl->config.cache_dir.empty()) trim(impl->config.cache_dir, impl->config.max_cache_bytes);
+    if (!impl->config.cache_dir.empty() && impl->config.cooked.empty()) trim(impl->config.cache_dir, impl->config.max_cache_bytes);
     return std::unique_ptr<AssetDatabase>(new AssetDatabase(std::move(impl)));
 }
 
@@ -805,6 +832,13 @@ void AssetDatabase::check_pixels() {
         if (source.model && source.model->pixels) source.model->pixels->check();
     }
     impl_->recook_lost();
+}
+
+std::string AssetDatabase::cache_key_of(std::string_view path) const {
+    const auto found = impl_->sources.find(fs::path(path).lexically_normal().generic_string());
+    if (found == impl_->sources.end()) return {};
+    const Impl::Source& source = found->second;
+    return source.model && source.final_form && source.errors.empty() && source.requested == source.applied ? source.key : std::string();
 }
 
 ImportSettings AssetDatabase::settings_of(std::string_view path) const {
@@ -907,6 +941,7 @@ std::size_t AssetDatabase::encoding() const {
 
 std::vector<std::string> AssetDatabase::forget_deleted() {
     std::vector<std::string> dropped;
+    if (!impl_->config.cooked.empty()) return dropped;  // there are no sources to be gone
     for (auto it = impl_->sources.begin(); it != impl_->sources.end();) {
         const Impl::Source& source = it->second;
         std::error_code ec;

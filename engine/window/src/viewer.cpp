@@ -861,7 +861,8 @@ struct Viewer::Impl {
 
         const render::Extent drawn = render::drawn_size(shown.settings, {chain.width, chain.height});
         const std::string sizes = std::format("{} mode, {}x{} drawn, {}x{} shown", render::to_string(shown.settings.mode), drawn.width, drawn.height, chain.width, chain.height);
-        if (!problem.empty()) window->set_title(std::format("{} | cannot draw: {}", desc.title, problem));
+        if (!desc.measurements) window->set_title(desc.title);
+        else if (!problem.empty()) window->set_title(std::format("{} | cannot draw: {}", desc.title, problem));
         else if (idle) window->set_title(std::format("{} | idle | {}", desc.title, sizes));
         else {
             // The rate alone would pass for the engine's speed.

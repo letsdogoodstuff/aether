@@ -164,7 +164,7 @@ void add_input(Engine::Impl& engine) {
 
 void register_input_commands(Registry& registry) {
     using namespace shape;
-    registry.add({.name = "sim.input",
+    registry.add({.name = "sim.input", .game = true,
                   .doc = "Play without a window: set actions (input.json; defaults: move and look [x, y], jump, attack, interact, run) for some ticks of a run. "
                          "Actions not named stay with the devices, or at rest. Then sim.step.",
                   .kind = CommandKind::mutation,

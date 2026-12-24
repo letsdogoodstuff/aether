@@ -11,6 +11,7 @@
 // imported; a background encode later publishes the same content as bc7 and bc5, raising the version
 // again. Only the encoded form is cached.
 
+#include <map>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -111,6 +112,9 @@ struct DatabaseConfig {
     // Publish final models without their texel bytes where the cooked file has them (pixels.h). For
     // hosts that upload to a GPU; off, model() holds everything.
     bool release_pixels = false;
+    // For a shipped game, which carries its assets cooked and not their sources: source path to cache key. With entries
+    // here, `cache_dir` holds the cooked files and is only read, no source is looked at, and a path that is not listed fails.
+    std::map<std::string, std::string> cooked{};
 };
 
 class AssetDatabase {
@@ -120,6 +124,9 @@ public:
     ~AssetDatabase();  // waits for running imports, stops encodes and discards both
     AssetDatabase(const AssetDatabase&) = delete;
     AssetDatabase& operator=(const AssetDatabase&) = delete;
+    // The key under which the cooked file of an imported source lies in the cache; empty while it is not there in its
+    // final form. For the export of a game.
+    std::string cache_key_of(std::string_view path) const;
 
     // Queues an import of `path` (relative to the root). The handle is valid at once. The settings
     // are kept beside the source in "<path>.import", so they hold after a restart too; a change of

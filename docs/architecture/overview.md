@@ -40,10 +40,12 @@ Status: Stage 0 proposal. Rendering sections depend on the open spikes and are m
 | `physics`, `animation`, `audio`, `script` | simulation systems | core, scene, assets |
 | `nexus` | commands, transactions, journal, socket server | everything above |
 | `mcp`, `cli`, `preview` | clients of `nexus` | nexus protocol; preview also uses platform |
-| `player` | shipped runtime | everything except nexus server, mcp, cli, preview |
+| `player` | shipped runtime, inside an exported application | nexus built for shipping, window |
 
 Two rules enforced by the build:
-1. `player` does not link `nexus`, so development commands cannot ship by accident.
+1. `player` links nexus built for shipping: no server, no MCP, no CLI, no compiler. Nothing outside the process can
+   give it a command. Only scripts can, and only the commands marked for games; a command that is not marked is not
+   registered there, and a test lists the marked ones, so that development commands cannot ship by accident.
 2. Only `rhi` backends and the macOS platform layer may include Apple headers, and only `rhi` backends and
    `engine/platform/src/windows` those of Windows. What differs between the systems is a function in `platform`, not an `#ifdef`
    where it is used; tests have `tests/support/system.h` for the same purpose.
@@ -395,3 +397,24 @@ scene, clean and incremental build time. Limits are set from the first real meas
 |---|---|
 | Radiance pass layout and budgets | decided in `radiance.md`; Stage 3 proves or rejects it |
 | Diffuse indirect method for `fast` | cost test of an irradiance field without ray-tracing hardware |
+
+## Export
+
+`aether export --out DIR` (command `project.export`, `engine/nexus/src/export.cpp`; what is macOS's alone in `export_macos.cpp`) writes `<title>.app`:
+
+- `Contents/MacOS/<title>`: the player (`engine/player`), built beside `aether`.
+- `Contents/Resources`: `game.json`, `game/` (scenes, settings files, and the sounds, fonts and other files that they
+  and the scripts name), `cooked/` (models and textures, with `index.json`; no sources), `scripts.json` (the compiled
+  scripts), `shaders/`, `LICENSES.txt` (built from the dependencies' own texts, `engine/player/CMakeLists.txt`).
+- Saved games, the log and caches go to `~/Library/Application Support/<id>`. Nothing is written into the app.
+
+A file is found when a string in a scene or in a compiled script names it, or begins its name up to a folder
+(`"sounds/step_" + n`). What a name computed otherwise needs goes into `export.json`, `"include"`; `--check
+recording.json` (what `sim.recording` answered) plays it in the app and fails on any warning.
+
+The app is signed for this Mac alone (`codesign --sign -`): the signature seals its files, and names no developer.
+
+Not done: signing with a developer account and notarising (a downloaded copy is stopped by Gatekeeper; Developer ID,
+`notarytool` and stapling would change only `export_macos.cpp`), an icon (an `.icns` and a key in `Info.plist`),
+Windows (needs the D3D12 backend proven on hardware and an `export_windows.cpp`: a folder with an `.exe` in place of a
+bundle; the player's saves go under `AppData`).

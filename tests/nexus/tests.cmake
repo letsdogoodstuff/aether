@@ -105,3 +105,21 @@ target_link_libraries(navigation_tests PRIVATE aether_navigation)
 
 nexus_test(nexus_ui_tests nexus/ui_test.cpp)
 target_compile_definitions(nexus_ui_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs")
+
+# A shipped game: the engine as the player links it, and the player itself.
+if(TARGET aether_player)
+  aether_test(nexus_game_tests nexus/game_test.cpp)
+  target_link_libraries(nexus_game_tests PRIVATE aether_nexus_game aether_protocol)
+  target_compile_definitions(nexus_game_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs")
+  # The same file twice: what the export writes (no GPU), and how the application plays (opens its window).
+  foreach(kind nexus_export_tests nexus_export_run_tests)
+    nexus_test(${kind} nexus/export_test.cpp)
+    add_dependencies(${kind} aether aether_player)
+    target_compile_definitions(${kind} PRIVATE AETHER_EXE="$<TARGET_FILE:aether>" AETHER_PLAYER="$<TARGET_FILE:aether_player>")
+  endforeach()
+  target_compile_definitions(nexus_export_run_tests PRIVATE AETHER_GPU_TEST)
+  set_tests_properties(nexus_export_run_tests PROPERTIES LABELS gpu RESOURCE_LOCK gpu)
+  add_test(NAME player_program_takes_no_commands
+    COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:aether_player> -DSERVER=$<TARGET_FILE:aether>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/nexus/check_player.cmake)
+endif()

@@ -99,6 +99,12 @@ fs::path this_program(const char*) {
     }
 }
 
+fs::path executable_path() {
+    std::error_code error;
+    const fs::path name = this_program(nullptr);
+    return name.empty() ? name : fs::canonical(name, error);
+}
+
 void use_plain_stdio() {
     for (const int file : {0, 1, 2}) (void)::_setmode(file, _O_BINARY);
     ::SetConsoleOutputCP(CP_UTF8);
@@ -185,6 +191,15 @@ bool Background::ended() {
         process_ = -1;
     }
     return process_ == -1;
+}
+
+int Background::wait() {
+    if (process_ == -1) return -1;
+    DWORD code = 0;
+    const bool told = ::WaitForSingleObject(handle_of(process_), INFINITE) == WAIT_OBJECT_0 && ::GetExitCodeProcess(handle_of(process_), &code);
+    ::CloseHandle(handle_of(process_));
+    process_ = -1;
+    return told ? static_cast<int>(code) : -1;
 }
 
 // Pipes cannot be waited for together with sockets, so a thread hands on what comes in through a socket.

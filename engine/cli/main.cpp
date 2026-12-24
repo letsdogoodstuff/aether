@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <iostream>
 #include <iterator>
 #include <string>
@@ -12,9 +13,11 @@
 #include "aether/core/json.h"
 #include "aether/mcp/bridge.h"
 #include "aether/nexus/engine.h"
+#include "aether/nexus/export.h"
 #include "aether/nexus/protocol.h"
 #include "aether/nexus/registry.h"
 #include "aether/nexus/server.h"
+#include "aether/platform/files.h"
 #include "aether/platform/process.h"
 #include "aether/scene/schema.h"
 #include "new_project.h"
@@ -37,6 +40,9 @@ constexpr const char* kUsage =
     "  aether call <command> [json | -] [--socket PATH] [--session NAME] [--scope S]...\n"
     "                                   [--dry-run] [--txn ID] [--timeout-ms N] [--project DIR]\n"
     "  aether describe [command | component] [--json]\n"
+    "  aether export --out DIR [--project DIR] [--name TITLE] [--id ID] [--scene FILE] [--mode fast|radiance] [--size WIDTHxHEIGHT]\n"
+    "                [--check RECORDING]\n"
+    "                                       the project as an application, <TITLE>.app, that runs without the engine\n"
     "  aether mcp [--project DIR] [--socket PATH] [--session NAME] [--scope S]... [--no-autostart] [--empty]\n"
     "  A project without scenes starts with a floor, a sun and a camera, or with --empty without them.\n";
 
@@ -55,6 +61,7 @@ struct Options {
     std::vector<std::string> scopes;
     bool project_given = false;
     std::string mode;
+    std::string out, name, id, check;  // of export
     bool play = false, mute = false;
     bool headless = false, dry_run = false, json = false, autostart = true, discard_recovery = false, empty = false;
     long txn_timeout = 0, timeout_ms = 0;
@@ -96,6 +103,10 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
         else if (arg == "--no-even-pace") out.even_pace = false;
         else if (arg == "--scene") { if (!value(out.scene)) return false; }
         else if (arg == "--size") { if (!value(out.size)) return false; }
+        else if (arg == "--out") { if (!value(out.out)) return false; }
+        else if (arg == "--name") { if (!value(out.name)) return false; }
+        else if (arg == "--id") { if (!value(out.id)) return false; }
+        else if (arg == "--check") { if (!value(out.check)) return false; }
         else if (arg == "--display") { if (!number(out.display, 0)) return false; }
         else if (arg == "--max-fps") { if (!number(out.max_fps)) return false; }
         else if (arg == "--socket") { if (!value(text)) return false; out.socket = text; }
@@ -356,6 +367,53 @@ int bridge_mode(const Options& options, const char* argv0) {
     return mcp::run_bridge(std::move(bridge), 0, 1);
 }
 
+// Plays a recording (what sim.recording answered) in the exported application, silently, and tells what went wrong in
+// it: an asset that a computed name asks for and the export could not see shows up here.
+int check_game(const std::string& program, const fs::path& recording) {
+    std::error_code error;
+    const auto text = platform::read_file(recording, std::size_t{64} << 20);
+    const auto parsed = text ? parse_json(*text, {.max_bytes = std::size_t{64} << 20}) : Result<Json>(std::unexpected(text.error()));
+    const Json* const tick = parsed ? parsed->find("tick") : nullptr;
+    if (!tick || !tick->as_uint() || *tick->as_uint() == 0 || !parsed->find("runs")) return usage("--check needs a file with what sim.recording answered");
+    const fs::path data = fs::temp_directory_path(error) / std::format("aether-check-{}", platform::process_id());
+    fs::remove_all(data, error);
+    if (!fs::create_directories(data, error)) return usage("--check cannot make a folder to play in");
+    const fs::path said = data / "said";
+    auto started = platform::Background::start({program, "--mute", "--data", data.string(), "--ticks", std::to_string(*tick->as_uint()),
+                                                "--inputs", fs::absolute(recording, error).string()},
+                                               said);
+    const int code = started ? started->wait() : -1;
+    const auto printed = platform::read_file(said, std::size_t{1} << 20);
+    fs::remove_all(data, error);
+    // The player names every warning in a line that starts so.
+    const bool warned = !printed || printed->starts_with("problem: ") || printed->find("\nproblem: ") != std::string::npos;
+    if (code != 0 || warned) {
+        std::fprintf(stderr, "aether: the check found trouble in %llu ticks:\n%s", static_cast<unsigned long long>(*tick->as_uint()), printed ? printed->c_str() : "");
+        return 1;
+    }
+    std::fprintf(stderr, "aether: %llu ticks of the recording ran in the application without a warning\n", static_cast<unsigned long long>(*tick->as_uint()));
+    return 0;
+}
+
+// The player is built beside this program.
+int export_game(const Options& options) {
+    nexus::ExportOptions what{.project = options.project, .out = options.out, .title = options.name, .id = options.id,
+                              .scene = options.scene, .player = platform::executable_path().parent_path() / "aether_player"};
+    what.mode = options.mode;
+    if (!options.size.empty()) {
+        int read = 0;
+        if (std::sscanf(options.size.c_str(), "%ux%u%n", &what.width, &what.height, &read) != 2 || static_cast<std::size_t>(read) != options.size.size() || what.width < 16 || what.height < 16)
+            return usage("--size needs pixels, as in 1920x1080");
+    }
+    const auto done = nexus::export_game(what);
+    if (!done) {
+        for (const Error& e : done.error()) std::fprintf(stderr, "aether: %s\n", e.message.c_str());
+        return 1;
+    }
+    std::printf("%s\n", write_json(*done, JsonStyle::pretty).c_str());
+    return options.check.empty() ? 0 : check_game(*done->find("program")->as_string(), options.check);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -377,6 +435,10 @@ int main(int argc, char** argv) {
     if (mode == "new") {
         if (options.words.size() != 1) return usage("new takes one folder");
         return aether::cli::new_project(options.words[0], platform::this_program(argv[0]));
+    }
+    if (mode == "export") {
+        if (!options.words.empty()) return usage("export takes only options");
+        return export_game(options);
     }
     if (mode == "run") return run(options);
     if (mode == "call") return call(options);

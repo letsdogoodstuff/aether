@@ -831,7 +831,7 @@ void register_nav_commands(Registry& registry) {
     using namespace shape;
     const auto three = [](std::string doc) { return array(number(""), std::move(doc), 3, 3); };
     const Shape who = object({{"entity", string("ID")}, {"path", string("")}});
-    registry.add({.name = "nav.go",
+    registry.add({.name = "nav.go", .game = true,
                   .doc = "Walk a CharacterController to a point, or after an entity, around walls, closed doors and other characters. "
                          "It goes on until it is there, nav.stop, or a sim.move of the entity with a horizontal velocity (standing still does not end it). Needs a run.",
                   .kind = CommandKind::mutation,
@@ -842,13 +842,13 @@ void register_nav_commands(Registry& registry) {
                                   {"turn", number("Degrees/s at which its +z is turned to where it walks; default 540. 0: a script turns it", 0, 36000)}}),
                   .result = object({{"state", string("on_way")}, {"length", number("Of the path now, m")}, {"reaches", boolean("false: the goal is out of reach; it goes as near as it can")}}),
                   .permission = "sim.control", .handler = &go});
-    registry.add({.name = "nav.stop",
+    registry.add({.name = "nav.stop", .game = true,
                   .doc = "Stop one that nav.go sent, or all.",
                   .kind = CommandKind::mutation,
                   .args = object({{"entity", string("ID or /path")}}),
                   .result = object({{"stopped", integer("")}}),
                   .permission = "sim.control", .handler = &stop});
-    registry.add({.name = "nav.state",
+    registry.add({.name = "nav.state", .game = true,
                   .doc = "Those that nav.go sent in this run: under way, arrived, or why not and what is in the way.",
                   .kind = CommandKind::query,
                   .args = object({{"entity", string("ID or /path")}}),
@@ -858,7 +858,7 @@ void register_nav_commands(Registry& registry) {
                                                               {"nearest", three("How far it got")}, {"blocked_by", array(who, "At most three, the nearest first")}}), "")},
                                     {"total", integer("")}}),
                   .handler = &state});
-    registry.add({.name = "nav.path",
+    registry.add({.name = "nav.path", .game = true,
                   .doc = "The way on foot between two places, in the running world or else the authored one, or why there is none.",
                   .kind = CommandKind::query,
                   .args = object({{"from", any("[x, y, z] on the ground, or an entity; a character's size is then the default"), true},

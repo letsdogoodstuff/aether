@@ -365,6 +365,7 @@ public:
     }
 
     script::Toolchain& toolchain() { return toolchain_; }
+    Compiled compiled_now(const std::string& path) { return submit(path).get(); }
 
     // For script.check: the file and message of everything that went wrong in the last run.
     std::vector<std::pair<std::string, std::string>> went_wrong() const {
@@ -422,10 +423,10 @@ public:
         context_ = &context;
         runtime_->begin_tick(static_cast<double>(context.tick()) * context.dt());
         for (const std::string& path : wanted) {
-            // Only what the running world names, or has a file in the project.
+            // Only what the running world names, or has a file in the project or, in a shipped game, a compiled form.
             std::error_code error;
             const auto resolved = platform::resolve_within(engine_.options.project, path);
-            if (files_.contains(path) || !resolved || !fs::is_regular_file(*resolved, error)) continue;
+            if (files_.contains(path) || (!toolchain_.kept(path) && (!resolved || !fs::is_regular_file(*resolved, error)))) continue;
             File& file = files_[path];
             file.watched = {stamp(path)};
             file.submitted = fs::file_time_type::clock::now();
@@ -989,6 +990,39 @@ void refresh_types(Engine::Impl& engine) {
     if (const auto old = platform::read_file(path, std::size_t{4} << 20); old && *old == now) return;
     if (auto written = platform::write_file_atomic(path, now); !written)
         engine.logger.log(LogLevel::warn, "script", "aether.d.ts is out of date and cannot be written: " + written.error().front().message + "; script.types gives its text");
+}
+
+Result<Json> Engine::compile_scripts(const std::vector<std::string>& entries) {
+    Json scripts = Json::make_object();
+    Errors errors;
+    for (const std::string& entry : entries) {
+        const Compiled compiled = impl_->scripts->compiled_now(entry);
+        for (const Diagnostic& d : compiled.errors) errors.push_back({.code = ErrorCode::invalid_value, .message = place(d), .path = entry});
+        Json files = Json::make_array();
+        for (const Compiled::File& file : compiled.files) files.push(Json(Json::Object{{"path", file.path}, {"code", file.code}}));
+        scripts.set(entry, Json(Json::Object{{"files", std::move(files)}}));
+    }
+    if (!errors.empty()) return fail(std::move(errors));
+    return Json(Json::Object{{"scripts", std::move(scripts)}});
+}
+
+Result<void> Engine::ship_scripts(const Json& shipped) {
+    const auto unfit = [] { return fail(ErrorCode::invalid_value, "the compiled scripts are damaged", "scripts"); };
+    const Json* scripts = shipped.find("scripts");
+    if (!scripts || !scripts->as_object()) return unfit();
+    for (const auto& [entry, value] : *scripts->as_object()) {
+        const Json* files = value.find("files");
+        if (!files || !files->as_array()) return unfit();
+        Compiled compiled;
+        compiled.entry = entry;
+        for (const Json& one : *files->as_array()) {
+            const Json *path = one.find("path"), *code = one.find("code");
+            if (!path || !path->as_string() || !code || !code->as_string()) return unfit();
+            compiled.files.push_back({*path->as_string(), *code->as_string()});
+        }
+        impl_->scripts->toolchain().keep(std::move(compiled));
+    }
+    return {};
 }
 
 void script_events(Engine::Impl& engine, SimContext& context, std::span<const animation::Player::Fired> fired) { engine.scripts->events(context, fired); }

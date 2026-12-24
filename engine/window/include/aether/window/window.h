@@ -115,4 +115,7 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// A box with a button, for a program whose user has no terminal to read. Returns when it is closed.
+void show_error(const std::string& title, const std::string& message);
+
 }  // namespace aether::window

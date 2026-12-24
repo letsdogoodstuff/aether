@@ -97,6 +97,9 @@ private:
     Touched touched_;
 };
 
+// Where saved games and caches are written.
+inline const std::filesystem::path& data_directory(const EngineOptions& options) { return options.data.empty() ? options.project : options.data; }
+
 // Parents before children.
 std::vector<EntityId> subtree(const World& world, EntityId root);
 // The box of a mesh, built in or imported, in its own space; none while it is not there.
@@ -418,6 +421,7 @@ Result<void> load_navigation(Engine::Impl& engine, const Json& saved, bool exact
 Json save_audio(Engine::Impl& engine);                                  // commands_audio.cpp
 Result<void> load_audio(Engine::Impl& engine, const Json& saved, std::vector<std::string>& warnings);
 void register_asset_commands(Registry& registry);
+void register_export_commands(Registry& registry);  // export.cpp, not in a shipped game
 void register_render_commands(Registry& registry);
 
 }  // namespace aether::nexus

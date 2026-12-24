@@ -204,16 +204,16 @@ Result<Reply> keep(Call& call) {
 void register_sim_commands(Registry& registry) {
     using namespace shape;
     const Shape state = object({{"state", string("stopped, playing or paused")}, {"tick", integer("")}});
-    const auto control = [&](std::string name, std::string doc, Shape args, Result<Reply> (*handler)(Call&)) {
-        registry.add({.name = std::move(name), .doc = std::move(doc), .kind = CommandKind::mutation,
+    const auto control = [&](std::string name, std::string doc, Shape args, Result<Reply> (*handler)(Call&), bool game = false) {
+        registry.add({.name = std::move(name), .game = game, .doc = std::move(doc), .kind = CommandKind::mutation,
                       .args = std::move(args), .result = state, .permission = "sim.control", .handler = handler});
     };
     control("sim.play",
             "Run the simulation on a copy of the authored world (the running world). Edits made meanwhile are "
             "forwarded to it, except to values the simulation drives.",
-            object({}), &play);
+            object({}), &play, true);
     control("sim.pause", "Stop the clock; the running world is kept.", object({}), &pause);
-    registry.add({.name = "sim.step",
+    registry.add({.name = "sim.step", .game = true,
                   .doc = "Advance exactly N fixed ticks, then stay paused. Starts a paused run if stopped. Can report values and times of every tick.",
                   .kind = CommandKind::mutation,
                   .args = object({{"ticks", integer("Default 1", 1, 36'000)},
@@ -228,7 +228,7 @@ void register_sim_commands(Registry& registry) {
     control("game.restart",
             "The run goes back to its first tick, playing or paused as it was: the running world as authored now, the same random numbers. "
             "From a script it happens when the tick is over. The record of inputs (sim.recording) begins anew.",
-            object({}), &restart);
+            object({}), &restart, true);
     control("sim.reset", "Discard the running world. The authored world is untouched.", object({}), &reset);
     registry.add({.name = "sim.keep",
                   .doc = "Copy chosen components from the running world into the authored world, as an undoable commit.",

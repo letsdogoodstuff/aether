@@ -977,7 +977,7 @@ void register_scene_commands(Registry& registry) {
                                        {"aliases", map("$alias to ID")},
                                        {"entry", integer("Journal entry, for txn.undo")}});
     const auto mutation = [&](std::string name, std::string doc, Shape args, Result<Reply> (*handler)(Call&)) {
-        registry.add({.name = std::move(name), .doc = std::move(doc), .kind = CommandKind::mutation,
+        registry.add({.name = std::move(name), .game = true, .doc = std::move(doc), .kind = CommandKind::mutation,
                       .args = std::move(args), .result = batch_result, .permission = "scene.write",
                       .undoable = true, .dry_run = true, .in_txn = true, .handler = handler});
     };
@@ -1022,7 +1022,7 @@ void register_scene_commands(Registry& registry) {
                   .kind = CommandKind::mutation, .args = object({{"discard", discard}}),
                   .result = object({{"discarded", boolean("")}, {"scene", string("")}, {"entities", integer("")}}),
                   .permission = "project.write", .handler = &recovery_discard});
-    registry.add({.name = "scene.load", .doc = "Load a scene file from the project. Clears history and snapshots.",
+    registry.add({.name = "scene.load", .game = true, .doc = "Load a scene file from the project. Clears history and snapshots.",
                   .kind = CommandKind::mutation,
                   .args = object({{"path", string("Relative to the project directory"), true}, {"discard", discard}}),
                   .result = object({{"path", string("")}, {"entities", integer("")}}),

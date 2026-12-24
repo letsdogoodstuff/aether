@@ -190,7 +190,7 @@ void add_animation(Engine::Impl& engine) {
 
 void register_animation_commands(Registry& registry) {
     using namespace shape;
-    registry.add({.name = "animator.play",
+    registry.add({.name = "animator.play", .game = true,
                   .doc = "Play a clip from its start on an entity with an Animator, also the one that it is in already. It sets Animator.clip and what else is given, and "
                          "counts Animator.restart. A running simulation goes over to it from what it shows, unless a script sets that Animator there.",
                   .kind = CommandKind::mutation,
@@ -200,7 +200,7 @@ void register_animation_commands(Registry& registry) {
                                   {"speed", number("Default: as before", -100, 100)}, {"time", number("Seconds into the clip where it starts. Default: as before", 0, 1e5)}}),
                   .result = object({{"clip", string("Reference")}, {"entry", integer("Journal entry, for txn.undo")}}),
                   .permission = "scene.write", .undoable = true, .dry_run = true, .in_txn = true, .handler = &animator_play});
-    registry.add({.name = "sim.animation",
+    registry.add({.name = "sim.animation", .game = true,
                   .doc = "Which clips an Animator is in, in the running world, and how far. The last is what its component names; those before it are being left. "
                          "animator.play plays something; assets.inspect of a model lists its clips.",
                   .kind = CommandKind::query,

@@ -12,6 +12,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "aether/core/json_value.h"
 #include "aether/core/log.h"
@@ -26,6 +28,11 @@ namespace aether::nexus {
 
 struct EngineOptions {
     std::filesystem::path project = ".";  // scene files must stay inside it
+    // Where saved games and caches are written; empty: in the project. A shipped game may not write into itself.
+    std::filesystem::path data{};
+    // A shipped game's cooked assets: a folder with the cooked files and index.json, {source path: cache key}. Empty:
+    // assets are imported from their sources in the project.
+    std::filesystem::path cooked{};
     std::size_t max_batch_ops = 100'000;
     std::size_t max_page = 200;
     std::size_t max_entities = 1'000'000;
@@ -86,6 +93,14 @@ public:
     // Plays the simulation's sounds through the default audio device. For a process that somebody sits at: tests and
     // headless runs do without, and audio.capture needs none. With `silent`, miniaudio's null backend: nothing is heard.
     Result<void> open_audio_device(bool silent = false);
+
+    // For a shipped game and its export. compile_scripts gives {"scripts": {entry: {"files": [{path, code}]}}} for the
+    // project's scripts `entries`, or their compile errors; ship_scripts takes that in place of the compiler.
+    Result<Json> compile_scripts(const std::vector<std::string>& entries);
+    Result<void> ship_scripts(const Json& scripts);
+    // Whether files that the scene names are still being read. A game waits for them before its first tick, or how long
+    // reading takes would decide what the tick finds.
+    bool assets_loading() const;
 
     void add_system(std::unique_ptr<SimSystem> system);
     void bind_thread();

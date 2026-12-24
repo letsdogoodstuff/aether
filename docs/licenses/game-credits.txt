@@ -1,8 +1,3 @@
-The text a finished game ships with, in its credits or a licence file. There is no export step yet that puts it there;
-what is here so far is what text and menus bring in. The other libraries of a game (see docs/dependencies.md) belong
-here too before anything ships.
+This game was made with Aether. It contains the following software and data.
 
 Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
-
-HarfBuzz, Yoga and the Noto Sans font: their copyright notices and licences are in docs/licenses/harfbuzz.txt,
-docs/licenses/yoga.txt and engine/ui/fonts/OFL.txt, to be included in full.

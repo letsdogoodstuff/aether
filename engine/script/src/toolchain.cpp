@@ -1,6 +1,8 @@
 #include "aether/script/toolchain.h"
 
+#ifndef AETHER_SHIPPED
 #include <quickjs.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -13,13 +15,16 @@
 #include <optional>
 
 #include "aether/core/json.h"
+#ifndef AETHER_SHIPPED
 #include "aether/platform/files.h"
+#endif
 #include "aether/platform/process.h"
 
 namespace aether::script {
 namespace {
 
 namespace fs = std::filesystem;
+#ifndef AETHER_SHIPPED
 constexpr std::size_t kMaxSource = std::size_t{1} << 20;
 // A sanitizer's frames are many times as large, and the compiler recurses deeply.
 #if defined(__has_feature)
@@ -46,6 +51,8 @@ std::optional<std::string> project_text(const fs::path& project, std::string_vie
     return std::move(*text);
 }
 
+#endif
+
 struct Job {
     fs::path project;
     std::string entry, types;
@@ -54,6 +61,7 @@ struct Job {
 
 Compiled broken(const std::string& entry, std::string why) { return {.entry = entry, .errors = {{.file = entry, .message = std::move(why)}}}; }
 
+#ifndef AETHER_SHIPPED
 std::string text_of(JSContext* c, JSValueConst v) {
     std::size_t length = 0;
     const char* text = JS_ToCStringLen(c, &length, v);
@@ -264,10 +272,13 @@ private:
     bool timed_out_ = false;
 };
 
+#endif
+
 }  // namespace
 
 struct Toolchain::Impl {
     std::mutex mutex;
+    std::map<std::string, Compiled> shipped;  // by entry, see keep()
     std::condition_variable ready;
     std::deque<Job> jobs;
     std::atomic<bool> stopping = false;  // also looked at while the compiler works
@@ -275,6 +286,7 @@ struct Toolchain::Impl {
     platform::DeepThread thread;
     CheckLimits limits;
 
+#ifndef AETHER_SHIPPED
     void work() {
         Impl& s = *this;
         Compiler compiler(s.limits, s.stopping);
@@ -296,6 +308,7 @@ struct Toolchain::Impl {
             if (job.done) job.done(answer);
         }
     }
+#endif
 };
 
 Toolchain::Toolchain(CheckLimits limits) : impl_(std::make_unique<Impl>()) { impl_->limits = limits; }
@@ -309,7 +322,31 @@ Toolchain::~Toolchain() {
     if (impl_->started) impl_->thread.join();
 }
 
+void Toolchain::keep(Compiled answer) {
+    const std::lock_guard guard(impl_->mutex);
+    std::string entry = answer.entry;
+    impl_->shipped.insert_or_assign(std::move(entry), std::move(answer));
+}
+
+bool Toolchain::kept(const std::string& entry) const {
+    const std::lock_guard guard(impl_->mutex);
+    return impl_->shipped.contains(entry);
+}
+
 void Toolchain::compile(fs::path project, std::string entry, std::string types, std::function<void(Compiled)> done) {
+    std::optional<Compiled> kept;
+    {
+        const std::lock_guard guard(impl_->mutex);
+        if (const auto found = impl_->shipped.find(entry); found != impl_->shipped.end()) kept = found->second;
+    }
+    if (kept) {
+        if (done) done(std::move(*kept));
+        return;
+    }
+#ifdef AETHER_SHIPPED
+    static_cast<void>(project), static_cast<void>(types);
+    if (done) done(broken(entry, "this game has no compiled form of this script"));
+#else
     {
         const std::lock_guard guard(impl_->mutex);
         if (!impl_->started) {
@@ -325,6 +362,7 @@ void Toolchain::compile(fs::path project, std::string entry, std::string types, 
         }
     }
     if (done) done(broken(entry, "no thread for the TypeScript compiler"));
+#endif
 }
 
 void Toolchain::compile_ahead(fs::path project, std::string entry, std::string types) {

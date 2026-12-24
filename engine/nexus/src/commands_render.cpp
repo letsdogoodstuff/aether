@@ -620,7 +620,7 @@ Shape view_shape() {
 
 void register_render_commands(Registry& registry) {
     using namespace shape;
-    registry.add({.name = "render.settings", .doc = "Change how captures are rendered, for all sessions, and read the settings. Without arguments it only reads.",
+    registry.add({.name = "render.settings", .game = true, .doc = "Change how captures are rendered, for all sessions, and read the settings. Without arguments it only reads.",
                   .kind = CommandKind::mutation, .args = settings_shape(""),
                   .result = object({{"mode", string("")}, {"resolution_scale", number("")}, {"shadows", string("")}, {"sky_visibility", boolean("")}, {"ambient_occlusion", boolean("")}, {"occlusion_radius", number("")},
                                     {"tone_curve", string("")}, {"exposure_compensation", number("")}, {"bloom", number("")}, {"local_exposure", number("")}, {"vignette", number("")}, {"aerial_perspective", number("")}, {"reflections", boolean("")}, {"fewer_rays", boolean("")}, {"indirect_light", string("What stands in for indirect light")}}),

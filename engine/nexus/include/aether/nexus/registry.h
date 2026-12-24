@@ -26,6 +26,8 @@ struct Reply {
 
 struct CommandSpec {
     std::string name;
+    // A shipped game registers these and no others: what its scripts may call, and what its player needs.
+    bool game = false;
     int version = 1;
     std::string doc;
     CommandKind kind = CommandKind::query;
@@ -42,6 +44,7 @@ struct CommandSpec {
 class Registry {
 public:
     void add(CommandSpec spec);
+    void keep_game_commands();  // drops those not marked `game`
     const CommandSpec* find(std::string_view name) const;
     const std::vector<CommandSpec>& all() const { return specs_; }
 

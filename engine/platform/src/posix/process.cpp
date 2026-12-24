@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <mach-o/dyld.h>
 #include <sys/sysctl.h>
 #endif
 
@@ -63,6 +64,19 @@ fs::path this_program(const char* argv0) {
     return found.empty() ? found : fs::absolute(found, error);
 }
 
+fs::path executable_path() {
+    std::error_code error;
+#ifdef __APPLE__
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (_NSGetExecutablePath(path.data(), &size) != 0) return {};
+    return fs::canonical(path.c_str(), error);
+#else
+    return fs::canonical("/proc/self/exe", error);
+#endif
+}
+
 void use_plain_stdio() {}
 
 void on_stop_request(void (*handler)()) {
@@ -111,6 +125,16 @@ Background::~Background() = default;
 bool Background::ended() {
     if (process_ > 0 && ::waitpid(process_, nullptr, WNOHANG) == process_) process_ = -1;
     return process_ <= 0;
+}
+
+int Background::wait() {
+    if (process_ <= 0) return -1;
+    int status = 0;
+    pid_t got = -1;
+    do got = ::waitpid(process_, &status, 0);
+    while (got < 0 && errno == EINTR);
+    process_ = -1;
+    return got > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
 Input::Input(int input) : input_(input) {}

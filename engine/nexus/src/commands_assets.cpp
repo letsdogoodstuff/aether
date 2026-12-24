@@ -44,10 +44,22 @@ std::string text(const Json& args, std::string_view key) {
 // Made by the first command that needs it, so that a project without assets costs nothing.
 Result<AssetDatabase*> database(Engine::Impl& engine) {
     if (engine.assets) return engine.assets->db.get();
-    const auto cache = platform::resolve_within(engine.options.project, ".aether/asset_cache");
-    if (!cache) return std::unexpected(cache.error());
+    assets::DatabaseConfig config{.root = engine.options.project, .release_pixels = true};
+    if (engine.options.cooked.empty()) {
+        const auto cache = platform::resolve_within(data_directory(engine.options), ".aether/asset_cache");
+        if (!cache) return std::unexpected(cache.error());
+        config.cache_dir = *cache;
+    } else {
+        config.cache_dir = engine.options.cooked;
+        const auto text = platform::read_file(engine.options.cooked / "index.json", std::size_t{64} << 20);
+        if (!text) return std::unexpected(text.error());
+        const auto index = parse_json(*text, {.max_bytes = std::size_t{64} << 20});
+        if (!index || !index->as_object()) return fail(ErrorCode::invalid_value, "the game's asset index is damaged");
+        for (const auto& [path, key] : *index->as_object())
+            if (key.as_string()) config.cooked.emplace(path, *key.as_string());
+    }
     auto state = std::make_shared<AssetState>();
-    auto db = AssetDatabase::open({.root = engine.options.project, .cache_dir = *cache, .release_pixels = true}, state->jobs, &engine.logger);
+    auto db = AssetDatabase::open(std::move(config), state->jobs, &engine.logger);
     if (!db) return std::unexpected(std::move(db.error()));
     state->db = std::move(*db);
     engine.assets = std::move(state);
@@ -542,6 +554,8 @@ bool Engine::Impl::await_import(std::uint64_t connection_id, const Json& request
     });
     return true;
 }
+
+bool Engine::assets_loading() const { return impl_->assets && impl_->assets->db->pending() != 0; }
 
 const AssetDatabase* Engine::Impl::asset_database() const { return assets ? assets->db.get() : nullptr; }
 

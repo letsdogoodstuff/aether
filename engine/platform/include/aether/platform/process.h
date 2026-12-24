@@ -28,6 +28,8 @@ std::filesystem::path home_directory();
 std::filesystem::path find_program(std::string_view name);
 // Where this program is, given what it was called.
 std::filesystem::path this_program(const char* argv0);
+// The file of the program that is running, with links followed; empty if the system does not say.
+std::filesystem::path executable_path();
 
 // Standard input and output carry bytes: no line ends are changed, and text is UTF-8.
 void use_plain_stdio();
@@ -57,6 +59,8 @@ public:
     Background& operator=(const Background&) = delete;
     ~Background();  // it goes on
     bool ended();
+    // Waits for it to end. Its exit code, or -1 if it did not end of itself or has been waited for.
+    int wait();
 
 private:
     explicit Background(int process) : process_(process) {}

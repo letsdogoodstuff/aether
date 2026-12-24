@@ -1,0 +1,41 @@
+// The engine as a shipped game links it: which commands it has.
+#include <fstream>
+#include <regex>
+#include <sstream>
+
+#include "aether/nexus/registry.h"
+#include "support.h"
+
+using namespace aether;
+
+TEST_CASE("a game registers the commands marked for games and no others") {
+    std::vector<std::string> names;
+    for (const nexus::CommandSpec& spec : nexus::builtin_registry().all()) {
+        CHECK(spec.game);
+        names.push_back(spec.name);
+    }
+    std::ranges::sort(names);
+    // Adding to this list gives every exported game, and so its scripts' authors, that command.
+    const std::vector<std::string> expected{
+        "animator.play", "audio.play", "audio.stop", "entity.create", "entity.destroy", "entity.duplicate", "entity.patch",
+        "entity.remove", "entity.reparent", "entity.set", "game.load", "game.restart", "game.save", "game.saves",
+        "nav.go", "nav.path", "nav.state", "nav.stop", "render.settings", "scene.apply", "scene.load", "scene.query",
+        "sim.animation", "sim.contacts", "sim.hash", "sim.impulse", "sim.input", "sim.motion", "sim.move", "sim.place",
+        "sim.play", "sim.raycast", "sim.sees", "sim.step", "sim.velocity"};
+    CHECK(names == expected);
+}
+
+TEST_CASE("every command that a script's types offer is in a game") {
+    std::ifstream in(AETHER_DOCS "/scripting/aether.d.ts");
+    std::stringstream text;
+    text << in.rdbuf();
+    const std::string types = text.str();
+    const std::size_t from = types.find("interface Commands {"), to = types.find("\n}", from);
+    REQUIRE(from != std::string::npos);
+    const std::string commands = types.substr(from, to - from);
+    const std::regex name("\n  \"([a-z_.]+)\": ");
+    std::size_t found = 0;
+    for (std::sregex_iterator it(commands.begin(), commands.end(), name), end; it != end; ++it, ++found)
+        CHECK_MESSAGE(nexus::builtin_registry().find((*it)[1].str()), (*it)[1].str());
+    CHECK(found > 20);
+}

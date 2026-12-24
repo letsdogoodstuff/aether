@@ -426,7 +426,7 @@ std::vector<EntityId> touching(Engine::Impl& engine, EntityId entity) { return e
 void register_physics_commands(Registry& registry) {
     using namespace shape;
     const auto three = [](std::string doc) { return array(number(""), std::move(doc), 3, 3); };
-    registry.add({.name = "sim.raycast",
+    registry.add({.name = "sim.raycast", .game = true,
                   .doc = "The first solid thing along a ray in the running world. Sensors are passed through.",
                   .kind = CommandKind::query,
                   .args = object({{"origin", three("World space, m"), true}, {"direction", three("Any length"), true},
@@ -435,7 +435,7 @@ void register_physics_commands(Registry& registry) {
                   .result = object({{"hit", boolean("")}, {"entity", string("ID")}, {"entity_path", string("")}, {"point", three("")},
                                     {"normal", three("Of the surface")}, {"distance", number("m")}}),
                   .handler = &raycast});
-    registry.add({.name = "sim.sees",
+    registry.add({.name = "sim.sees", .game = true,
                   .doc = "Whether the way from one place to another is free in the running world, and if not, what blocks it: a sphere is swept, "
                          "so that a slit narrower than it lets nothing through. An end given as an entity is its position, and its bodies "
                          "(and what hangs under it) are not met. Sensors are passed through.",
@@ -447,7 +447,7 @@ void register_physics_commands(Registry& registry) {
                   .result = object({{"sees", boolean("Nothing is in the way")}, {"entity", string("ID of what blocks")}, {"entity_path", string("")},
                                     {"point", three("Where the sphere touches it")}, {"normal", three("")}, {"distance", number("m from from to where the sphere stops")}}),
                   .handler = &sees});
-    registry.add({.name = "sim.contacts",
+    registry.add({.name = "sim.contacts", .game = true,
                   .doc = "What is touching (closer than 2 cm) in the running world: pairs in which one can move. a is the sensor or the mover; the normal points from b to a.",
                   .kind = CommandKind::query,
                   .args = object({{"entity", string("ID or /path; only its contacts")}}),
@@ -458,30 +458,30 @@ void register_physics_commands(Registry& registry) {
                                     {"events", array(object({{"a", string("")}, {"a_path", string("")}, {"b", string("")}, {"b_path", string("")},
                                                               {"begin", boolean("false: they parted")}, {"sensor", boolean("")}}), "What began and ended in the last tick")}}),
                   .handler = &contacts});
-    registry.add({.name = "sim.impulse",
+    registry.add({.name = "sim.impulse", .game = true,
                   .doc = "Push a dynamic body in the running world.",
                   .kind = CommandKind::mutation,
                   .args = object({{"entity", string("ID or /path"), true}, {"impulse", three("kg m/s"), true}, {"point", three("World space; default the centre of mass")}}),
                   .permission = "sim.control", .handler = &impulse});
-    registry.add({.name = "sim.move",
+    registry.add({.name = "sim.move", .game = true,
                   .doc = "Tell a CharacterController where to walk, until told otherwise, and to jump once. The vertical part of velocity is ignored; gravity and jump_speed have it.",
                   .kind = CommandKind::mutation,
                   .args = object({{"entity", string("ID or /path"), true}, {"velocity", three("m/s, world space; default standing still")}, {"jump", boolean("Jump now, if on the ground")}}),
                   .result = object({{"on_ground", boolean("Whether it stood on something at the last tick")}}),
                   .permission = "sim.control", .handler = &move});
-    registry.add({.name = "sim.motion",
+    registry.add({.name = "sim.motion", .game = true,
                   .doc = "How fast a body of the running world moves, and whether a character stands.",
                   .kind = CommandKind::query,
                   .args = object({{"entity", string("ID or /path"), true}}),
                   .result = object({{"velocity", three("m/s")}, {"angular", three("rad/s")}, {"on_ground", boolean("Of a character")}}),
                   .handler = &motion});
-    registry.add({.name = "sim.velocity",
+    registry.add({.name = "sim.velocity", .game = true,
                   .doc = "Set the velocity of a dynamic body or a character in the running world.",
                   .kind = CommandKind::mutation,
                   .args = object({{"entity", string("ID or /path"), true}, {"velocity", three("m/s")}, {"angular", three("rad/s; dynamic bodies")}}),
                   .result = object({{"velocity", three("m/s")}, {"angular", three("rad/s")}, {"on_ground", boolean("")}}),
                   .permission = "sim.control", .handler = &velocity});
-    registry.add({.name = "sim.place",
+    registry.add({.name = "sim.place", .game = true,
                   .doc = "Put an entity somewhere in the running world, a character too; what is not given stays. A body comes to rest there.",
                   .kind = CommandKind::mutation,
                   .args = object({{"entity", string("ID or /path"), true}, {"position", three("As in its Transform: relative to the parent")},

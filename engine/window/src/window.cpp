@@ -260,4 +260,8 @@ double Window::now() { return static_cast<double>(SDL_GetTicksNS()) * 1e-9; }
 
 void Window::on_live_resize(std::function<void()> draw) { impl_->live_resize = std::move(draw); }
 
+void show_error(const std::string& title, const std::string& message) {
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), message.c_str(), nullptr);
+}
+
 }  // namespace aether::window

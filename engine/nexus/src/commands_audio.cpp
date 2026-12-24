@@ -236,8 +236,13 @@ public:
         std::error_code error;
         const auto written = fs::last_write_time(*path, error);
         const auto bytes = error ? 0 : fs::file_size(*path, error);
-        if (error || !fs::is_regular_file(*path, error))
+        if (error || !fs::is_regular_file(*path, error)) {
+#ifdef AETHER_SHIPPED
+            // By name in the log: in a game this is a file that the export did not see.
+            engine_.logger.log(LogLevel::warn, "audio", "there is no clip " + std::string(reference.substr(0, 200)));
+#endif
             return fail({.code = ErrorCode::not_found, .message = "there is no such clip", .hint = no_such_clip(engine_.options.project, reference)});
+        }
         Cached& cached = cache_[path->string()];
         if (cached.clip && cached.written == written && cached.bytes == bytes) return cached.clip;
         auto loaded = audio::load_clip(*path);
@@ -687,7 +692,7 @@ Result<void> Engine::open_audio_device(bool silent) { return impl_->audio->open_
 void register_audio_commands(Registry& registry) {
     using namespace shape;
     const auto three = [](std::string doc) { return array(number(""), std::move(doc), 3, 3); };
-    registry.add({.name = "audio.play",
+    registry.add({.name = "audio.play", .game = true,
                   .doc = "Play a clip once (or looped) in the running world, from the next tick: at a position, following an entity, or without a place, then the same in both ears. "
                          "Of the sounds played so (not those of an AudioSource) at most audio.json's max_sounds (64) are kept: the quietest goes first.",
                   .kind = CommandKind::mutation,
@@ -697,7 +702,7 @@ void register_audio_commands(Registry& registry) {
                                   {"min_distance", number("m; default 1", 0.01, 1e5)}, {"max_distance", number("m; default 50", 0.01, 1e5)}}),
                   .result = object({{"voice", integer("For audio.stop")}, {"seconds", number("Length at this pitch")}, {"clip", string("The one that plays")}}),
                   .permission = "sim.control", .handler = &play_sound});
-    registry.add({.name = "audio.stop",
+    registry.add({.name = "audio.stop", .game = true,
                   .doc = "Stop one voice, those of an entity, or with neither all. An AudioSource stays silent until its restart or clip changes.",
                   .kind = CommandKind::mutation,
                   .args = object({{"voice", integer("From audio.play or audio.state", 1)}, {"entity", string("ID or /path")}}),

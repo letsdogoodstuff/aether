@@ -57,6 +57,11 @@ public:
     // closed again never starts it.
     void compile_ahead(std::filesystem::path project, std::string entry, std::string types);
 
+    // An answer made earlier, for a game that carries its scripts compiled: compile() of `entry` gives it at once, on
+    // the caller's thread, without looking at files. A build without the compiler (AETHER_SHIPPED) knows no others.
+    void keep(Compiled answer);
+    bool kept(const std::string& entry) const;
+
     struct Impl;
 
 private:
