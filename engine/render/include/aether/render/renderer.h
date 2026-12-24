@@ -146,6 +146,8 @@ struct LiveRequest {
     Settings settings{};
     bool cut = false;        // unrelated to the picture before
     bool read_back = false;  // return it in LiveResult::pictures, some calls later
+    // Instead of a swapchain: a texture of this size in Format::bgra8_unorm with attachment usage, left in Use::fragment_read.
+    std::optional<rhi::TextureHandle> target{};
 };
 struct LivePicture {
     std::uint64_t number = 0;  // counts from 0 since the last cut
@@ -155,6 +157,7 @@ struct LivePicture {
 };
 struct LiveResult {
     std::uint64_t number = 0;
+    rhi::Submission done{};      // when this is finished, the picture is there
     std::uint32_t still = 0;     // pictures since anything moved; what is gathered over them converges
     bool settled = false;        // drawing the same again would show no difference
     Upscaler upscaler{};         // as used

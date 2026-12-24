@@ -285,6 +285,12 @@ public:
     // from Metal's report on the list and not from the timers, so it can judge them. Kept as long.
     Result<double> gpu_time(Submission submission);
 
+    // For a host that uses the same GPU beside us, such as a game engine whose plug-in we are. Objects of Metal, not retained.
+    Result<void*> native_texture(TextureHandle texture);  // id<MTLTexture>
+    void* native_event(QueueType queue) const;            // id<MTLSharedEvent>; reaches Submission::value when that is finished
+    // What is submitted to the queue from now on starts when the host's id<MTLSharedEvent> has reached the value.
+    void wait_for_native(QueueType queue, void* event, std::uint64_t value);
+
     // Swapchains are to be created, configured and used on the thread that runs the window's events.
     Result<Owned<SwapchainHandle>> create_swapchain(const SwapchainDesc& desc);
     // Changes anything but the layer, for instance when the window was resized. Not while an image waits for present, unless

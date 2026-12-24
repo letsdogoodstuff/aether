@@ -481,6 +481,21 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
     }
 }
 
+Result<void*> Device::native_texture(TextureHandle handle) {
+    const auto texture = state_->textures.get(handle);
+    if (!texture) return state_->failure("native texture", detail::stale(handle, "texture"));
+    return (__bridge void*)texture->metal;
+}
+
+void* Device::native_event(QueueType queue) const { return (__bridge void*)state_->queues[static_cast<std::size_t>(queue)].event; }
+
+void Device::wait_for_native(QueueType queue, void* event, std::uint64_t value) {
+    @autoreleasepool {
+        const std::lock_guard lock(state_->submit_mutex);
+        [state_->queues[static_cast<std::size_t>(queue)].metal waitForEvent:(__bridge id<MTLSharedEvent>)event value:value];
+    }
+}
+
 bool Device::finished(Submission submission) const {
     const std::lock_guard lock(state_->feedback->mutex);
     return state_->feedback->reported[static_cast<std::size_t>(submission.queue)] >= submission.value;

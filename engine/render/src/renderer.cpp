@@ -1824,6 +1824,8 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     if (onto) {
         AETHER_TRY(image, device.acquire(*onto));
         back = image;
+    } else if (request.target) {
+        back = *request.target;
     }
     AETHER_TRY(list, device.begin_commands(QueueType::graphics, "live"));
     AETHER_CHECK(record_frame(list, way, frame, visible, false));
@@ -1874,7 +1876,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         list.bind_block(0, blocks::Present{.picture = targets.display.read, .size = {request.width, request.height}});
         list.draw({.vertex_count = 3});
         list.end_rendering();
-        list.barrier(*back, Use::color_target, Use::present);
+        list.barrier(*back, Use::color_target, onto ? Use::present : Use::fragment_read);
     }
     Pending pending{.done = {}, .number = live.number, .grid = {}, .picture = {}};
     AETHER_TRY(grid, record_readback(list, targets.grid, kGridWidth, kGridHeight));
@@ -1904,7 +1906,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         return again;
     }
     AETHER_TRY(submission, std::move(submitted));
-    pending.done = submission;
+    pending.done = out.done = submission;
     live.running.push_back(std::move(pending));
     if (onto) AETHER_CHECK(device.present(*onto));
 
