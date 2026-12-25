@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define AETHER_GAME_ABI 2
+#define AETHER_GAME_ABI 3
 
 #ifdef __cplusplus
 extern "C" {
@@ -102,6 +102,8 @@ typedef struct {
     /* A model into the running world, under `parent` (0: a root), at `at` if given; 0 and the reason if it cannot be. */
     uint64_t (*instantiate)(void* engine, AetherText asset, uint64_t parent, AetherText name, const AetherTransform* at,
                             void (*answer)(void* user, AetherText), void* user);
+    /* A snapshot of the run at the end of this tick: after a move, a door, a roll; see the guard. */
+    void (*checkpoint)(void* engine);
 } AetherHost;
 
 typedef struct {
@@ -126,6 +128,7 @@ typedef struct {
     int (*view)(void* game, AetherOut* out);                                /* what menus may see; 0: nothing */
     void (*names)(void* game, AetherOut* out);                              /* the functions, for messages */
     void (*net)(void* game, const AetherNetEvent* event);                   /* null: none */
+    void (*restored)(void* game);                                           /* a snapshot has been put back; null: none */
 } AetherModule;
 
 /* The one symbol of a game's library. 0: it refuses (a different AETHER_GAME_ABI, or it failed). */

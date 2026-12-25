@@ -13,7 +13,9 @@
 #include "aether/core/jobs.h"
 #include "aether/core/json.h"
 #include "aether/gamecode.h"
+#include "aether/nexus/guard.h"
 #include "aether/platform/files.h"
+#include "aether/platform/guard.h"
 #include "internal.h"
 #include "input_system.h"
 #include "net_system.h"
@@ -89,7 +91,10 @@ public:
         if (engine_.sim.frozen || !module_.game) return;
         ++game_ticks_;
         deliver(game_ticks_);
-        if (module_.tick) module_.tick(module_.game, static_cast<float>(dt));
+        if (module_.tick) {
+            const platform::guard::InGameCode inside;
+            module_.tick(module_.game, static_cast<float>(dt));
+        }
     }
 
     // A saved game holds nothing that the C++ keeps yet: said once, when it matters.
@@ -101,6 +106,58 @@ public:
                            std::format("this saved game does not hold what the C++ keeps ({}): saved games do not yet, and loading one starts it fresh", names));
     }
 
+    // ---- snapshots
+
+    // What is kept, for a snapshot: fields by name, or what save() writes. A type with neither is left out and said once.
+    Json snapshot() {
+        Json out = Json::make_array();
+        for (auto& [name, k] : kept_) {
+            Json one(Json::Object{{"name", name}, {"type", k.type_name}});
+            if (k.type.fields) {
+                Json fields = Json::make_array();
+                for (std::size_t i = 0; i < k.type.field_count; ++i) {
+                    const AetherField& f = k.type.fields[i];
+                    fields.push(Json(Json::Object{{"name", f.name}, {"type", std::format("{:x}", f.type)},
+                                                  {"data", base64_of({static_cast<const char*>(k.object) + f.offset, f.size})}}));
+                }
+                one.set("fields", std::move(fields));
+            } else if (k.type.save && k.type.load) {
+                AetherBytes bytes;
+                {
+                    const platform::guard::InGameCode inside;
+                    k.type.save(k.object, &bytes);
+                }
+                one.set("bytes", base64_of({reinterpret_cast<const char*>(bytes.data()), bytes.size()}));
+            } else {
+                note(std::format("keep: \"{}\" ({}) is not in snapshots and starts fresh after a crash: give it AETHER_FIELDS, or save() and load()", name,
+                                 k.type_name));
+                continue;
+            }
+            out.push(std::move(one));
+        }
+        return out;
+    }
+
+    // After the run has been put back. Each object is filled when keep() first asks for it: what registers itself does so
+    // here; on_restore is called after that.
+    void restore(const Json& kept) {
+        finish_work(false);
+        drop_kept();
+        module_ = {};
+        registered_ = false;
+        view_at_.reset();
+        restoring_.clear();
+        if (const Json::Array* list = kept.as_array())
+            for (const Json& one : *list)
+                if (const Json* name = one.find("name"); name && name->as_string()) restoring_.emplace(*name->as_string(), one);
+        if (!present() || !allowed()) return;
+        ready();
+        if (module_.restored) {
+            const platform::guard::InGameCode inside;
+            module_.restored(module_.game);
+        }
+    }
+
     // A new run: what was kept belongs to the one before. The code registers anew in the next tick or call.
     void reset() override {
         finish_work(false);
@@ -108,6 +165,7 @@ public:
         waits_ = false;
         texts_.clear();
         drop_kept();
+        restoring_.clear();
         module_ = {};
         registered_ = false;
         view_at_.reset();
@@ -119,7 +177,10 @@ public:
         const AetherNetEvent event{static_cast<std::int32_t>(e.type), e.bytes, e.peer, text_of(e.name), text_of(e.reason), text_of(e.data)};
         cause_ = of;
         waited_ms_ = 0;
-        module_.net(module_.game, &event);
+        {
+            const platform::guard::InGameCode inside;
+            module_.net(module_.game, &event);
+        }
         cause_ = 0;
         return waited_ms_;
     }
@@ -140,6 +201,7 @@ public:
                             .value_text = text_of(value && value->as_string() ? std::string_view(*value->as_string()) : std::string_view()),
                             .value_number = value ? value->as_number().value_or(value->as_bool().value_or(false) ? 1 : 0) : 0,
                             .entity = screen.value, .all = value_of(&data)};
+        const platform::guard::InGameCode inside;
         module_.ui(module_.game, &event);
     }
 
@@ -151,7 +213,11 @@ public:
         if (!module_.call) return fail(ErrorCode::conflict, "the C++ code of the game is not loaded: " + first_error());
         AetherOut out;
         view_at_.reset();
-        const int called = module_.call(module_.game, text_of(function), value_of(&args), &out);
+        int called = 0;
+        {
+            const platform::guard::InGameCode inside;
+            called = module_.call(module_.game, text_of(function), value_of(&args), &out);
+        }
         if (called < 0) {
             const Json why = out.take();
             return fail(ErrorCode::internal, std::format("game function \"{}\" threw: {}. It rests until the code is changed.", function,
@@ -179,6 +245,7 @@ public:
         const std::uint64_t now = engine_.sim.tick;
         if (view_at_ != now) {
             AetherOut out;
+            const platform::guard::InGameCode inside;
             view_ = module_.view && module_.view(module_.game, &out) ? out.take() : Json();
             view_at_ = now;
         }
@@ -290,6 +357,8 @@ private:
         view_at_.reset();
         texts_.clear();
         AetherModule module{};
+        platform::guard::note_image(current_.library.string(), reinterpret_cast<const void*>(current_.load));
+        const platform::guard::InGameCode inside;
         if (!current_.load(&table_, &module)) {
             engine_.logger.log(LogLevel::error, "game", "the game's code did not start: it was built for another engine, or its registration failed");
             return;
@@ -335,6 +404,7 @@ private:
             return w.due <= now;
         });
         for (const Work& w : ready) {
+            const platform::guard::InGameCode inside;  // work that never ends is a hang too
             static_cast<void>(jobs().wait(w.job));
             cause_ = w.cause;
             w.done(w.user, 1);
@@ -345,11 +415,13 @@ private:
         // done() may ask for more: that is finished too, but not without end.
         for (int round = 0; round < 8 && !work_.empty(); ++round) {
             for (const Work& w : std::exchange(work_, {})) {
+                const platform::guard::InGameCode inside;  // work that never ends is a hang too
                 static_cast<void>(jobs().wait(w.job));
                 w.done(w.user, wanted ? 1 : 0);
             }
         }
         for (const Work& w : std::exchange(work_, {})) {
+            const platform::guard::InGameCode inside;  // work that never ends is a hang too
             static_cast<void>(jobs().wait(w.job));
             w.done(w.user, 0);
         }
@@ -438,6 +510,7 @@ private:
             *fresh = 1;
             Kept k{make(*type), *type, type_name, headers, generation_};
             look_for_definition(type_name);
+            if (fill_from_snapshot(name, k)) *fresh = 0;
             return kept_.emplace(std::string(name), std::move(k)).first->second.object;
         }
         Kept& k = found->second;
@@ -485,6 +558,44 @@ private:
         destroy(k);
         k.object = made, k.type = *type, k.type_name = type_name, k.headers = headers;
         return made;
+    }
+
+    // False if there is nothing for this name, or it does not fit this type: then it is as fresh as it was made.
+    bool fill_from_snapshot(std::string_view name, Kept& k) {
+        const auto found = restoring_.find(name);
+        if (found == restoring_.end()) return false;
+        const Json one = std::move(found->second);
+        restoring_.erase(found);
+        const auto text = [](const Json* v) { return v && v->as_string() ? *v->as_string() : std::string(); };
+        const Json *fields = one.find("fields"), *bytes = one.find("bytes");
+        const bool same = text(one.find("type")) == k.type_name;
+        if (same && k.type.fields && fields && fields->as_array()) {
+            std::size_t carried = 0;
+            for (std::size_t i = 0; i < k.type.field_count; ++i) {
+                const AetherField& now = k.type.fields[i];
+                for (const Json& was : *fields->as_array()) {
+                    if (text(was.find("name")) != now.name || text(was.find("type")) != std::format("{:x}", now.type)) continue;
+                    const auto data = bytes_of(text(was.find("data")));
+                    if (!data || data->size() != now.size) continue;
+                    std::memcpy(static_cast<std::byte*>(k.object) + now.offset, data->data(), now.size);
+                    ++carried;
+                }
+            }
+            if (carried != k.type.field_count)
+                note(std::format("restore: \"{}\" ({}): {} of its {} fields are in the snapshot, the others are fresh", name, k.type_name, carried,
+                                 k.type.field_count));
+            return true;
+        }
+        if (same && !k.type.fields && k.type.load && bytes) {
+            if (const auto data = bytes_of(text(bytes))) {
+                const platform::guard::InGameCode inside;
+                if (k.type.load(k.object, reinterpret_cast<const std::uint8_t*>(data->data()), data->size())) return true;
+                k.type.destroy(k.object);
+                k.type.construct(k.object);
+            }
+        }
+        note(std::format("restore: \"{}\" ({}) does not fit what the snapshot has for it: it starts fresh", name, k.type_name));
+        return false;
     }
 
     // ---- what the library may ask
@@ -631,6 +742,7 @@ private:
         table_.call = [](void* e, AetherText command, AetherText json, const AetherArray* arrays, std::size_t count, void (*answer)(void*, AetherText),
                          void* user) -> int {
             if (of(e).busy("call")) return 0;
+            const platform::guard::OutsideGameCode outside;
             GameSystem& self = of(e);
             const auto refuse = [&](const std::string& why) {
                 answer(user, text_of(why));
@@ -680,6 +792,9 @@ private:
             *out = {p->x, p->y, p->aspect, p->wheel, p->height, p->held, p->before, p->over_ui, p->has_ray,
                     {p->origin.x, p->origin.y, p->origin.z}, {p->direction.x, p->direction.y, p->direction.z}};
             return 1;
+        };
+        table_.checkpoint = [](void* e) {
+            if (!of(e).busy("checkpoint")) of(e).engine_.guard.checkpoint = true;
         };
         table_.tick = [](void* e) -> std::uint64_t { return of(e).engine_.sim.tick; };
         table_.time = [](void* e) -> double {
@@ -764,6 +879,7 @@ private:
                                 void* user) -> std::uint64_t {
             GameSystem& self = of(e);
             if (self.busy("instantiate") || !self.world()) return 0;
+            const platform::guard::OutsideGameCode outside;  // an import may take long
             Json args(Json::Object{{"asset", std::string(sv(asset))}});
             if (parent) args.set("parent", to_string(EntityId{parent}));
             if (name.size) args.set("name", std::string(sv(name)));
@@ -799,7 +915,10 @@ private:
             // For a player's message: how long the game waited beyond the processor time this thread used for it.
             const auto began = self.cause_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             const auto used = self.cause_ ? platform::thread_processor_time() : std::chrono::nanoseconds{};
-            static_cast<void>(self.jobs().parallel_for(count, std::max<std::size_t>(grain, 1), [&](std::size_t begin, std::size_t end) { run(user, begin, end); }));
+            static_cast<void>(self.jobs().parallel_for(count, std::max<std::size_t>(grain, 1), [&](std::size_t begin, std::size_t end) {
+                platform::guard::ready_thread();  // a stack that runs out there is reported too
+                run(user, begin, end);
+            }));
             if (self.cause_) {
                 const std::chrono::duration<double, std::milli> waited = (std::chrono::steady_clock::now() - began) - (platform::thread_processor_time() - used);
                 self.waited_ms_ += std::max(0.0, waited.count());
@@ -809,7 +928,10 @@ private:
         table_.later = [](void* e, std::uint32_t ticks, void (*work)(void*), void (*done)(void*, int), void* user) {
             GameSystem& self = of(e);
             if (self.busy("later")) return done(user, 0);
-            self.work_.push_back({self.jobs().submit([work, user] { work(user); }), self.game_ticks_ + std::max<std::uint32_t>(ticks, 1), done, user, self.cause_});
+            self.work_.push_back({self.jobs().submit([work, user] {
+                                      platform::guard::ready_thread();
+                                      work(user);
+                                  }), self.game_ticks_ + std::max<std::uint32_t>(ticks, 1), done, user, self.cause_});
         };
     }
 
@@ -823,6 +945,7 @@ private:
     std::uint64_t generation_ = 0;
     int since_look_ = 0;
     std::map<std::string, Kept, std::less<>> kept_;
+    std::map<std::string, Json, std::less<>> restoring_;  // of a snapshot, until keep() asks
     std::vector<std::string> notes_;
     std::optional<std::uint64_t> view_at_;
     Json view_;
@@ -852,6 +975,8 @@ void game_run(Engine::Impl& engine, double dt) {
 }
 void game_ui(Engine::Impl& engine, EntityId screen, const Json& event) { engine.game->ui(screen, event); }
 void game_saving(Engine::Impl& engine) { engine.game->saving(); }
+Json game_snapshot(Engine::Impl& engine) { return engine.game->snapshot(); }
+void game_restore(Engine::Impl& engine, const Json& kept) { engine.game->restore(kept); }
 
 namespace {
 
@@ -864,6 +989,7 @@ Result<Reply> game_build(Call& call) {
 Result<Reply> game_status(Call& call) {
     Reply reply;
     reply.result = call.engine.game->status();
+    if (auto crash = crash_report(data_directory(call.engine.options))) reply.result.set("crash", std::move(*crash));
     return reply;
 }
 #endif

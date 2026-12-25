@@ -41,6 +41,7 @@ const Registry& builtin_registry() {
         register_input_commands(out);
         register_net_commands(out);
         register_game_commands(out);
+        register_guard_commands(out);
         register_audio_commands(out);
         register_asset_commands(out);
         register_pick_commands(out);

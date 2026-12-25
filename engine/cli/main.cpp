@@ -4,7 +4,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <chrono>
+#include <cstdlib>
 #include <format>
+#include <mutex>
 #include <iostream>
 #include <iterator>
 #include <string>
@@ -21,6 +24,9 @@
 #include "aether/platform/process.h"
 #include "aether/scene/schema.h"
 #include "aether/gamecode.h"
+#include "aether/nexus/guard.h"
+#include "aether/platform/guard.h"
+#include "guard.h"
 #include "new_project.h"
 #ifdef AETHER_WINDOW
 #include "aether/window/viewer.h"
@@ -36,7 +42,7 @@ constexpr const char* kUsage =
     "usage:\n"
     "  aether new DIR                       a project that runs at once, in a new or empty folder\n"
     "  aether run [--headless] [--project DIR] [--scene FILE | --empty] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
-    "             [--size WIDTHxHEIGHT] [--display N] [--max-fps N] [--no-even-pace] [--fullscreen] [--no-focus]\n"
+    "             [--size WIDTHxHEIGHT] [--display N] [--max-fps N] [--no-even-pace] [--fullscreen] [--no-focus] [--guard | --no-guard]\n"
     "             [--play] [--mode fast|radiance] [--mute] [--lan] [--pick FILE]... [--trust-code]\n"
     "                                       --lan: a game whose network.json has \"lan\": true may be reached by, and join, other\n"
     "                                       machines of the same network; without it the network is this machine alone\n"
@@ -69,6 +75,7 @@ struct Options {
     std::string out, name, id, check;  // of export
     bool all_macs = false;
     bool play = false, mute = false, trust_code = false, lan = false;
+    bool guard = false, no_guard = false;
     bool headless = false, dry_run = false, json = false, autostart = true, discard_recovery = false, empty = false;
     long txn_timeout = 0, timeout_ms = 0;
 };
@@ -99,6 +106,8 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
         else if (arg == "--dry-run") out.dry_run = true;
         else if (arg == "--play") out.play = true;
         else if (arg == "--trust-code") out.trust_code = true;
+        else if (arg == "--guard") out.guard = true;
+        else if (arg == "--no-guard") out.no_guard = true;
         else if (arg == "--mute") out.mute = true;
         else if (arg == "--lan") out.lan = true;
         else if (arg == "--mode") { if (!value(out.mode)) return false; }
@@ -133,17 +142,37 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
 }
 
 nexus::Server* g_server = nullptr;
+std::vector<std::string> g_words;  // as the program was started
 void on_stop() {
     if (g_server) g_server->stop();  // only stores a flag and writes to a pipe
 }
 
 #ifdef AETHER_WINDOW
 // The window needs the main thread, so the engine and its server work on another. Returns when either ends.
-int show(const Options& options, window::Size size, nexus::Engine& engine, nexus::Server& server) {
+// Where and how the window is, for the process above to start the next one the same way.
+std::mutex g_viewer_mutex;
+window::Viewer* g_viewer = nullptr;
+void tell_place() {
+    const std::lock_guard lock(g_viewer_mutex);
+    if (!g_viewer) return;
+    const window::Status s = g_viewer->status();
+    platform::guard::tell(std::format("place {} {} {} {} {} {}", s.position.first, s.position.second, s.pixels.width, s.pixels.height, s.fullscreen ? 1 : 0,
+                                      render::to_string(s.settings.mode)));
+}
+
+int show(const Options& options, window::Size size, nexus::Engine& engine, nexus::Server& server, const std::vector<std::string>& told) {
     window::ViewerDesc desc{.window = {.pixels = size, .focus = options.focus}, .fullscreen = options.fullscreen, .max_fps = static_cast<std::uint32_t>(options.max_fps), .even_pace = options.even_pace, .shaders = AETHER_SHADER_DIR, .start_time = platform::process_start()};
     if (options.display >= 0) desc.window.display = static_cast<std::uint32_t>(options.display);
     if (!options.scene.empty()) desc.title = "Aether | " + fs::path(options.scene).filename().string();
     desc.window.title = desc.title;
+    for (const std::string& line : told) {
+        int x = 0, y = 0, full = 0;
+        unsigned width = 0, height = 0;
+        if (std::sscanf(line.c_str(), "place %d %d %u %u %d", &x, &y, &width, &height, &full) != 5) continue;
+        desc.window.position = std::pair(x, y);
+        desc.fullscreen = full != 0;
+        if (!desc.fullscreen) desc.window.pixels = {width, height};
+    }
     // Through the engine's own socket, so that the key does what any client can do.
     Caller caller(server.socket(), engine.log());
     desc.choose_mode = [&caller](render::Mode mode) { caller.send("render.settings", Json(Json::Object{{"mode", render::to_string(mode)}})); };
@@ -154,11 +183,17 @@ int show(const Options& options, window::Size size, nexus::Engine& engine, nexus
         return 1;
     }
     engine.set_window(viewer->get());
+    {
+        const std::lock_guard lock(g_viewer_mutex);
+        g_viewer = viewer->get();
+    }
     engine.set_file_chooser([window = viewer->get()](bool image, nexus::Engine::FileAnswer done) {
         window->choose_file(image ? "Images" : "Models", image ? "png;jpg;jpeg" : "glb;gltf;stl", std::move(done));
     });
     const auto work = [&] {
+        platform::guard::ready_thread();  // as the main thread has it
         server.run();
+        platform::guard::tell("ending");  // a crash or a hang on the way out starts nothing again
         (*viewer)->stop();
     };
     // As much stack as the main thread, which has this work without a window. A std::thread would get 512 KB, half of which a script may use.
@@ -170,8 +205,13 @@ int show(const Options& options, window::Size size, nexus::Engine& engine, nexus
         return 1;
     }
     const auto ended = (*viewer)->run();
+    platform::guard::tell("ending");  // the window is closed: a hang or crash from here on starts nothing again
     server.stop();
     thread->join();
+    {
+        const std::lock_guard lock(g_viewer_mutex);
+        g_viewer = nullptr;
+    }
     engine.bind_thread();
     engine.set_window(nullptr);
     engine.set_file_chooser({});
@@ -211,6 +251,31 @@ int run(const Options& options) {
             "Allow", "Don't allow");
 #endif
     if (options.txn_timeout) engine_options.txn_timeout = std::chrono::seconds(options.txn_timeout);
+    // A game in C++ is guarded: snapshots, and a record when it crashes. With a window a process above this one starts
+    // it again; without one nothing is started by itself, so that whoever drives the run sees what happened.
+    const bool has_cpp = gamecode::has_code(engine_options.project) && !options.no_guard && !std::getenv("AETHER_NO_GUARD");
+    if (has_cpp && !platform::guard::guarded() && (options.guard || !options.headless)) {
+        std::vector<std::string> words = g_words;
+        words.front() = platform::executable_path().string();
+        return cli::watch(words, engine_options.project, !options.headless && options.focus);
+    }
+    const std::vector<std::string> told = platform::guard::told();
+    if (has_cpp) {
+        // An address sanitizer says more than the guard can, and wants the faults for itself.
+        const char* inserted = std::getenv("DYLD_INSERT_LIBRARIES");
+        if (!inserted || !std::string_view(inserted).contains("asan")) {
+            std::error_code ignored;
+            fs::create_directories(nexus::guard_folder(engine_options.project), ignored);
+            static_cast<void>(nexus::crash_report(engine_options.project));  // of a record that nobody has read
+            const char* hang = std::getenv("AETHER_HANG_SECONDS");
+            platform::guard::install(nexus::crash_record(engine_options.project), hang ? std::atof(hang) : 10);
+        }
+        engine_options.snapshots = true;
+        if (const char* every = std::getenv("AETHER_SNAPSHOT_SECONDS")) engine_options.snapshot_every = std::atof(every);
+#ifdef AETHER_WINDOW
+        if (!options.headless && platform::guard::guarded()) engine_options.on_snapshot = tell_place;
+#endif
+    }
     nexus::Engine engine(engine_options);
     engine.log().set_sink([](const LogRecord& r) {
         if (r.level >= LogLevel::info) std::fprintf(stderr, "[%s] %s\n", r.category.c_str(), r.message.c_str());
@@ -231,11 +296,14 @@ int run(const Options& options) {
     engine.enable_recovery(options.discard_recovery);
     if (!options.scene.empty()) {
         const Json loaded = engine.handle(0, Json(Json::Object{{"id", 0}, {"cmd", "scene.load"}, {"args", Json(Json::Object{{"path", options.scene}})}}));
-        if (!loaded.find("ok") || !loaded.find("ok")->as_bool().value_or(false)) {
-            const Json* const problem = loaded.find("error");
+        const Json* const problem = loaded.find("error");
+        const Json* const code = problem ? problem->find("code") : nullptr;
+        const bool unsaved = !options.discard_recovery && code && code->as_string() && *code->as_string() == "conflict";
+        // Started again after a crash, unsaved changes are restored and in the way of --scene: the snapshot that comes
+        // replaces the scene anyway.
+        if ((!loaded.find("ok") || !loaded.find("ok")->as_bool().value_or(false)) && !(unsaved && !told.empty())) {
             std::fprintf(stderr, "aether: cannot load %s: %s\n", options.scene.c_str(), write_json(problem ? *problem : loaded).c_str());
-            const Json* const code = problem ? problem->find("code") : nullptr;
-            if (!options.discard_recovery && code && code->as_string() && *code->as_string() == "conflict")
+            if (unsaved)
                 std::fputs("The last run ended with unsaved changes, and they were restored. Start without --scene to go on with them, "
                            "or add --discard-recovery to drop them.\n", stderr);
             return 1;
@@ -253,6 +321,32 @@ int run(const Options& options) {
     };
     if (!options.mode.empty() && !ask("render.settings", Json(Json::Object{{"mode", options.mode}}))) return 1;
     if (options.play && !ask("sim.play", Json::make_object())) return 1;
+    // What the process above has for this run: the snapshot to go back to, and the table and snapshots to keep.
+    bool restored = false;
+    for (const std::string& line : told) {
+        if (line.starts_with("mode ")) continue;
+        if (line.starts_with("place ")) {
+            const std::string mode = line.substr(line.rfind(' ') + 1);
+            static_cast<void>(ask("render.settings", Json(Json::Object{{"mode", mode}})));
+        }
+        if (!line.starts_with("restore ") || line.size() < 11) continue;
+        restored = true;
+        // What cannot be gone back to is one step less: the process above takes the next.
+        if (!ask("game.recover", Json(Json::Object{{"snapshot", line.substr(10)}, {"cpp", line[8] == '1'}}))) return platform::guard::kCrashExit;
+    }
+    engine.told_by_guard(told);
+#ifdef AETHER_WINDOW
+    // What the last run ended with is offered to somebody who can answer.
+    if (has_cpp && !restored && told.empty() && !options.headless && options.focus && !options.play) {
+        const auto last = nexus::snapshots(engine_options.project);
+        if (!last.empty()) {
+            const auto minutes = std::max<std::int64_t>(0, (std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() -
+                                                           last.front().unix_time) / 60);
+            if (window::confirm("Go on where you left off?", std::format("The last run of this game was {} minutes ago.", minutes), "Go on", "Start new"))
+                static_cast<void>(ask("game.recover", Json(Json::Object{{"snapshot", last.front().path.filename().string()}})));
+        }
+    }
+#endif
     g_server = server->get();
     platform::ignore_hang_ups();
     platform::on_stop_request(on_stop);
@@ -262,7 +356,7 @@ int run(const Options& options) {
 #ifdef AETHER_WINDOW
     if (!options.headless) {
         if (auto opened = engine.open_audio_device(options.mute); !opened) engine.log().log(LogLevel::warn, "audio", opened.error().front().message);
-        code = show(options, size, engine, **server);
+        code = show(options, size, engine, **server, told);
     }
     else
 #endif
@@ -302,6 +396,7 @@ int call(const Options& options) {
                      client.error().front().message.c_str(), project.string().c_str(), project.string().c_str());
         return 2;
     }
+    const auto asked = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     const auto exchange = [&](const Json& request) -> Result<Json> {
         if (auto sent = client->send(write_json(request)); !sent) return fail(std::move(sent.error()));
         auto reply = client->receive();
@@ -343,6 +438,14 @@ int call(const Options& options) {
     if (options.timeout_ms) request.set("timeout_ms", options.timeout_ms);
     auto response = exchange(request);
     if (!response) {
+        // The engine went away in the middle of it: if the game's C++ brought it down, that is the answer.
+        if (const auto crash = nexus::crash_report(project); crash && crash->find("time") && static_cast<std::int64_t>(crash->find("time")->as_uint().value_or(0)) >= asked - 1) {
+            const Json error(Json::Object{{"code", "internal"},
+                                          {"message", nexus::crash_line(*crash) + ". The command may not have been done. A new run goes back with game.recover."},
+                                          {"crash", *crash}});
+            std::printf("%s\n", write_json(Json(Json::Object{{"id", 1}, {"ok", false}, {"error", error}}), JsonStyle::pretty).c_str());
+            return 1;
+        }
         std::fprintf(stderr, "aether: %s\n", response.error().front().message.c_str());
         return 2;
     }
@@ -457,6 +560,7 @@ int main(int argc, char** argv) {
         std::printf("%s", kUsage);
         return 0;
     }
+    g_words.assign(argv, argv + argc);
     Options options;
     std::string problem;
     if (!parse(argc, argv, options, problem)) return usage(problem);

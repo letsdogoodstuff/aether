@@ -296,8 +296,17 @@ const AetherType* type_of() {
         if constexpr (Loads<T>)
             t.load = [](void* at, const std::uint8_t* bytes, std::size_t size) -> int {
                 const std::span<const std::uint8_t> s(bytes, size);
-                if constexpr (std::is_void_v<decltype(static_cast<T*>(at)->load(s))>) return static_cast<T*>(at)->load(s), 1;
-                else return static_cast<T*>(at)->load(s) ? 1 : 0;
+                // Bytes that an older build wrote may be anything to this one.
+#if defined(__cpp_exceptions)
+                try {
+#endif
+                    if constexpr (std::is_void_v<decltype(static_cast<T*>(at)->load(s))>) return static_cast<T*>(at)->load(s), 1;
+                    else return static_cast<T*>(at)->load(s) ? 1 : 0;
+#if defined(__cpp_exceptions)
+                } catch (...) {
+                    return 0;
+                }
+#endif
             };
         return t;
     }();
@@ -418,6 +427,15 @@ public:
         functions_ = added;
     }
 
+    // The engine takes a snapshot every few seconds, so that a crash of this code loses no more than that: what game.save
+    // holds, and what keep() holds (save() and load(), or AETHER_FIELDS). After something that must not be lost, such as
+    // a move or a roll: one now, at the end of the tick.
+    void checkpoint() { detail::host->checkpoint(detail::host->engine); }
+    // Called after a snapshot has been put back: make anew what is not in it, such as meshes built here.
+    template <class F>
+    void on_restore(F f) {
+        restored_ = detail::Call<void()>::of(std::move(f));
+    }
     Entity find(std::string_view path) { return {detail::host->find(detail::host->engine, detail::text(path))}; }
     // Entities with all of these components, ascending; returns how many there are, writes at most out.size().
     template <class... Names>
@@ -600,6 +618,11 @@ public:
                                  {reinterpret_cast<const std::uint8_t*>(e->data.data), e->data.size}, e->bytes != 0};
             game.guard(game.net_resting_, "on_net", [&] { game.net_(event); });
         };
+        m.restored = [](void* g) {
+            Game& game = *static_cast<Game*>(g);
+            bool resting = false;
+            if (game.restored_) game.guard(resting, "on_restore", [&] { game.restored_(); });
+        };
         m.names = [](void* g, AetherOut* out) {
             for (detail::Function* f = static_cast<Game*>(g)->functions_; f; f = f->next) Out(out).string(f->name);
         };
@@ -636,6 +659,7 @@ private:
     detail::Call<void(const UiEvent&)> ui_;
     detail::Call<void(Out)> view_;
     detail::Call<void(const NetEvent&)> net_;
+    detail::Call<void()> restored_;
     detail::Function* functions_ = nullptr;
     bool tick_resting_ = false, ui_resting_ = false, view_resting_ = false, net_resting_ = false;
 };

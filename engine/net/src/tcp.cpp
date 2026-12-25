@@ -278,6 +278,7 @@ bool is_ready(std::span<const platform::Waiting> waits, int socket) {
 class TcpHost final : public Tcp {
 public:
     TcpHost(const Timings& timings, const Hosting& table) : Tcp(timings), table_(table), port_(table.port) {
+        next_ = std::max(next_, table.first_peer);
         const auto key = key_of_room_code(table.code);
         wipe(table_.code);
         table_.max_message = std::min(table_.max_message, kMostMessage);

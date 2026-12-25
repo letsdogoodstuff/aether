@@ -1312,6 +1312,7 @@ struct Viewer::Impl {
             window->set_title(std::format("{} | {:.0f} fps{}, {:.1f} ms, GPU {:.1f} ms | {}{}", desc.title, s.pace.fps, held, s.pace.median_ms, s.gpu_ms, sizes, recording ? " | recording" : ""));
         }
         const std::lock_guard lock(mutex);
+        s.position = window->position();
         public_status = std::move(s);
     }
 

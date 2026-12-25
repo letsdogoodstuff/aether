@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "aether/core/error.h"
@@ -76,6 +77,7 @@ struct WindowDesc {
     std::string title = "Aether";
     Size pixels{1280, 720};              // the system may give less on a small display
     std::optional<std::uint32_t> display{};  // 0 is the main one; empty: the system's choice
+    std::optional<std::pair<int, int>> position{};  // of its top left, as position() gave it; goes before `display`
     bool focus = true;                   // false: in front, but other programs keep the keyboard
 };
 
@@ -93,6 +95,7 @@ public:
     bool visible() const;
     bool fullscreen() const;
     bool focused() const;
+    std::pair<int, int> position() const;  // of the top left, in the desktop's points
 
     void set_title(const std::string& title);
     Result<void> resize(Size pixels);  // leaves full screen

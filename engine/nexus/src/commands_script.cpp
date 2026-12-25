@@ -2334,7 +2334,7 @@ void register_script_commands(Registry& registry) {
                   .handler = &script_status});
 }
 
-std::shared_ptr<const ui::Picture> ui_picture(Engine::Impl& engine) { return engine.scripts ? engine.scripts->picture() : nullptr; }
+std::shared_ptr<const ui::Picture> ui_picture(Engine::Impl& engine) { return guard_picture(engine, engine.scripts ? engine.scripts->picture() : nullptr); }
 bool ui_typing(Engine::Impl& engine) { return engine.scripts && engine.scripts->typing(); }
 
 void register_ui_commands(Registry& registry) {

@@ -62,6 +62,11 @@ struct EngineOptions {
     // it places), and a window without those of a new level's picture.
     std::chrono::milliseconds asset_wait{60'000};
     std::chrono::milliseconds slower_assets{0};  // for tests: every import takes this much longer, as from a slow disk
+    // While a game with C++ plays: a picture of the run beside its data every `snapshot_every` seconds, at
+    // game.checkpoint() and at the end, the last two kept. game.recover goes back to one.
+    bool snapshots = false;
+    double snapshot_every = 5;
+    std::function<void()> on_snapshot{};  // after one is written, on the thread that wrote it
 };
 
 class Engine {
@@ -99,6 +104,9 @@ public:
     // A clean exit: writes unsaved changes out, or removes the recovery file when there are none.
     // Destroying an engine without this looks like a crash to the next one.
     void shutdown();
+    // What the process above has for a run that it starts again (platform/guard): "hold <snapshot>" keeps that one,
+    // "table <players> <max bytes> <code> <name>" opens the table again under the same room code.
+    void told_by_guard(const std::vector<std::string>& lines);
 
     // The scene for a window: the running world, or else the authored one. advance() keeps it current while it is
     // watched. Exists only in builds with the renderer (AETHER_RENDER).

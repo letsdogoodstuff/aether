@@ -67,6 +67,9 @@ struct Hosting {
     std::uint16_t port = 0;
     std::size_t max_message = kUsualMessage;  // bytes of a player's message; at most kMostMessage
     bool open = false;                        // to other machines of the same network, not this machine alone
+    // The number of the first player to join; 0: from the start. A table opened again after a crash goes on counting, so
+    // that nobody is given a number that the game still knows as somebody else's.
+    std::uint32_t first_peer = 0;
 };
 
 struct Joining {

@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <vector>
 #include <deque>
+#include <filesystem>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
@@ -33,7 +35,28 @@ namespace aether::physics { struct Geometry; struct TerrainShape; class World; }
 namespace aether::script { struct NavEvent; struct Numbers; }
 namespace aether::ui { struct Picture; }
 
+namespace aether::ui {
+struct Picture;
+}
+
 namespace aether::nexus {
+
+// Snapshots of the run and the line that says it was brought back; commands_guard.cpp.
+struct Guard {
+    std::chrono::steady_clock::time_point last{};
+    bool checkpoint = false;  // game.checkpoint() since the last one
+    std::uint64_t number = 0;
+    std::set<std::string> held;  // snapshots that are not to be removed
+    std::string last_run;        // the newest when the engine started
+    std::uint64_t since = 0;     // the number of this run's first snapshot, or of the run it goes on from
+    bool said_playing = false;
+    std::future<std::string> writing;  // why it was not written, if it was not
+    bool said_unwritten = false;
+    std::string last_input, table;
+    std::string notice;
+    std::chrono::steady_clock::time_point notice_until{};
+    std::shared_ptr<const ui::Picture> under, composed;
+};
 
 using scene::ComponentType;
 using scene::ComponentValue;
@@ -314,6 +337,7 @@ struct Engine::Impl {
     class NetSystem* net = nullptr;          // likewise, commands_net.cpp
     class GameSystem* game = nullptr;        // likewise, commands_game.cpp
     bool keeping_table = false;              // while the systems are reset for a saved game: the network table stays
+    Guard guard;
 
     std::unique_ptr<RecoveryStore> recovery;
     std::string recovery_problem;  // why there is no store, or what was wrong at start
@@ -466,6 +490,19 @@ void add_input(Engine::Impl& engine);  // the first system
 void add_scripts(Engine::Impl& engine);  // before physics, which then moves what scripts told it
 void game_saving(Engine::Impl& engine);  // says what a saved game will not hold
 void add_game(Engine::Impl& engine);     // the project's C++, before the scripts; commands_game.cpp
+Json game_snapshot(Engine::Impl& engine);                            // what the C++ keeps, for a snapshot
+void game_restore(Engine::Impl& engine, const Json& kept);          // put back as the game asks for it
+Result<Json> picture_of_run(Engine::Impl& engine);                   // what game.save holds
+std::string as_save_text(const Json& saved);
+Result<Json> read_save(const std::filesystem::path& path);
+Result<std::vector<std::string>> put_run(Engine::Impl& engine, const Json& saved);
+void guard_tick(Engine::Impl& engine);
+void guard_quit(Engine::Impl& engine);
+void guard_start(Engine::Impl& engine);
+void guard_hold(Engine::Impl& engine, const std::string& snapshot);
+void guard_notice(Engine::Impl& engine, const std::string& line);
+std::shared_ptr<const ui::Picture> guard_picture(Engine::Impl& engine, std::shared_ptr<const ui::Picture> under);
+void register_guard_commands(Registry& registry);
 void game_ui(Engine::Impl& engine, EntityId screen, const Json& event);
 void register_game_commands(Registry& registry);
 // What game code asks of the script system, which has it; commands_script.cpp.

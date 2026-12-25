@@ -1443,7 +1443,9 @@ TEST_CASE("closing does not wait for the compiler") {
         toolchain->compile(p.dir.path, "scripts/big.ts", types, [&](script::Compiled) { ++answered; });
         std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
         const double took = closing(toolchain);
-        CHECK_MESSAGE(took < 100 * kSlow * kUnoptimized, "checking " << wait_ms << ": " << took);
+        // Measured, release, M4 Mac mini, 2026-12-25: 22 to 33 ms here, and up to 118 ms of processor time beside builds,
+        // which stretch it. A closing that waits out the check of big.ts takes 6300 to 8200 ms.
+        CHECK_MESSAGE(took < 1000 * kSlow * kUnoptimized, "checking " << wait_ms << ": " << took);
         CHECK(answered == 0);
     }
     // While it starts: its library is read in one piece that nothing interrupts, but no check follows.

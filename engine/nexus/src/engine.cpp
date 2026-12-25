@@ -1,13 +1,18 @@
+#include <sstream>
+#include "aether/net/noise.h"
+#include "net_system.h"
 #include <algorithm>
 #include <cmath>
 #include <format>
 #include <future>
 #include <random>
 
+#include "aether/nexus/guard.h"
 #include "input_system.h"
 #include "internal.h"
 #include "net_system.h"
 #include "aether/platform/files.h"
+#include "aether/platform/guard.h"
 #include "aether/platform/process.h"
 
 namespace aether::nexus {
@@ -420,8 +425,12 @@ void Engine::Impl::run_tick(std::vector<double>* took) {
     ticking = false;
     if (const auto asked = std::exchange(freeze_asked, std::nullopt)) sim.frozen = *asked;
     save_if_asked(*this);
+    guard_tick(*this);
     // In this order: the save above; then game.quit, or else the last asked of game.load and game.restart.
-    if (std::exchange(sim.quit, false)) quit_run(*this);
+    if (std::exchange(sim.quit, false)) {
+        guard_quit(*this);
+        quit_run(*this);
+    }
     else if (!sim.load.empty()) load_asked(*this, std::exchange(sim.load, {}));
     else if (sim.next_level) change_level(*this);
     else if (sim.restart) restart_run(*this);
@@ -635,6 +644,8 @@ void Engine::Impl::drop_recovery_if_clean() {
 }
 
 void Engine::Impl::shutdown() {
+    platform::guard::tell("ending");  // from here on nothing is to be started again, whatever happens
+    guard_quit(*this);
     if (!recovery) return;
     recovery->wait();
     if (dirty()) {
@@ -1030,7 +1041,10 @@ std::optional<Clock::time_point> Engine::next_wakeup() const {
     return out;
 }
 
-void Engine::enable_recovery(bool discard) { impl_->enable_recovery(discard); }
+void Engine::enable_recovery(bool discard) {
+    impl_->enable_recovery(discard);
+    guard_start(*impl_);
+}
 Result<void> Engine::claim_project(const std::filesystem::path& socket) {
     auto taken = ProjectClaim::take(impl_->options.project, socket);
     if (!taken) return fail(std::move(taken.error()));
@@ -1038,6 +1052,27 @@ Result<void> Engine::claim_project(const std::filesystem::path& socket) {
     return {};
 }
 void Engine::shutdown() { impl_->shutdown(); }
+void Engine::told_by_guard(const std::vector<std::string>& lines) {
+    for (const std::string& line : lines) {
+        if (line.starts_with("hold ")) guard_hold(*impl_, line.substr(5));
+        if (line == "fresh") {
+            const auto data = data_directory(impl_->options);
+            if (const auto report = crash_report(data)) guard_notice(*impl_, crash_line(*report) + ". There was nothing to go back to: it starts anew.");
+            crash_dealt_with(data);
+        }
+        if (!line.starts_with("table ")) continue;
+        std::istringstream in(line.substr(6));
+        std::uint32_t players = 0;
+        std::size_t most = 0;
+        std::string room, name;
+        std::uint32_t first = 0;
+        in >> players >> most >> first >> room;
+        std::getline(in >> std::ws, name);
+        if (auto opened = impl_->net->host(name, players, most, room, first); !opened)
+            impl_->logger.log(LogLevel::error, "guard", "the table could not be opened again: " + opened.error().front().message);
+        net::wipe(room);
+    }
+}
 std::shared_ptr<input::Devices> Engine::input_devices() { return impl_->devices; }
 
 void Engine::add_system(std::unique_ptr<SimSystem> system) { impl_->systems.push_back(std::move(system)); }

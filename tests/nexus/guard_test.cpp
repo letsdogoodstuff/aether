@@ -1,0 +1,353 @@
+// A game in C++ that brings the engine down: what comes back, and what does not. The engine runs as its own process.
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+
+#include "aether/nexus/guard.h"
+#include "aether/net/session.h"
+#include "aether/nexus/protocol.h"
+#include "aether/platform/process.h"
+#include "harness.h"
+
+using namespace test;
+namespace fs = std::filesystem;
+
+namespace {
+
+void write(const fs::path& path, std::string_view text) {
+    fs::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary) << text;
+}
+
+constexpr std::string_view kState = R"cpp(#pragma once
+#include <aether/game.h>
+#include <csignal>
+#include <cstring>
+struct Board {
+    int moves = 0, fuse = 0, poisoned = 0;
+    void save(aether::Bytes& into) const { into.write(this, sizeof *this); }
+    bool load(std::span<const std::uint8_t> from) {
+        if (from.size() != sizeof *this) return false;
+        std::memcpy(this, from.data(), from.size());
+        return true;
+    }
+};
+struct Counter {
+    int ticks = 0;
+};
+AETHER_FIELDS(Counter, ticks)
+)cpp";
+
+constexpr std::string_view kGame = R"cpp(#include <filesystem>
+#include "state.hpp"
+volatile int* nowhere = nullptr;
+void write_to_a_bad_address() {
+    *nowhere = 1;
+}
+AETHER_GAME(game) {
+    auto& board = game.keep<Board>("board");
+    auto& counter = game.keep<Counter>("counter");
+    static int poisoned_for = 0;  // ticks of this process
+    game.on_tick([&](float) {
+        ++counter.ticks;
+        if (board.poisoned && ++poisoned_for > 150) write_to_a_bad_address();
+        if (board.fuse && !--board.fuse) write_to_a_bad_address();
+        if (std::filesystem::exists(std::filesystem::path(__FILE__).parent_path() / "always")) write_to_a_bad_address();
+    });
+    game.fn("move", [&](aether::Args) {
+        game.checkpoint();
+        return ++board.moves;
+    });
+    game.fn("moves", [&](aether::Args) { return board.moves; });
+    game.fn("arm", [&](aether::Args) {
+        board.fuse = 40;
+        game.checkpoint();
+    });
+    // What is kept is wrong itself: it brings every run down that has it, a few seconds in.
+    game.fn("poison", [&](aether::Args) {
+        board.poisoned = 1;
+        game.checkpoint();
+    });
+    game.fn("boom", [&](aether::Args) { write_to_a_bad_address(); });
+    // A fault that no record is made of, as a handler that could not run leaves it: the process ends by the signal.
+    game.fn("vanish", [&](aether::Args) {
+        std::signal(SIGSEGV, SIG_DFL);
+        write_to_a_bad_address();
+    });
+}
+)cpp";
+
+void pause(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+struct Run {
+    TempDir dir, user, sockets;
+    fs::path socket = sockets.path / "s";
+    std::optional<aether::platform::Background> engine;
+    Run() {
+        write(dir.path / "game" / "state.hpp", kState);
+        write(dir.path / "game" / "game.cpp", kGame);
+        ::setenv("AETHER_USER_FOLDER", user.path.c_str(), 1);
+        ::setenv("AETHER_SNAPSHOT_SECONDS", "1", 1);
+        ::unsetenv("AETHER_TEST_DIE_WRITING_SNAPSHOT");
+    }
+    void start(std::vector<std::string> more) {
+        std::vector<std::string> words{AETHER_EXE, "run", "--headless", "--trust-code", "--project", dir.path.string(), "--socket", socket.string()};
+        words.insert(words.end(), more.begin(), more.end());
+        auto started = aether::platform::Background::start(words, sockets.path / "engine.log");
+        REQUIRE(started.has_value());
+        engine.emplace(std::move(*started));
+    }
+    // Nothing while no engine answers.
+    std::optional<Json> ask(const std::string& command, const std::string& args = "{}") const {
+        auto client = aether::nexus::Client::connect(socket);
+        if (!client) return std::nullopt;
+        if (!client->send(R"({"id":1,"cmd":")" + command + R"(","args":)" + args + "}")) return std::nullopt;
+        auto reply = client->receive();
+        if (!reply) return std::nullopt;
+        return J(*reply);
+    }
+    Json call(const std::string& command, const std::string& args = "{}") const {
+        for (int i = 0; i < 600; ++i) {
+            if (auto reply = ask(command, args)) return *reply;
+            pause(50);
+        }
+        FAIL("no engine answers " << command);
+        return {};
+    }
+    Json function(const std::string& name) const { return call("game.call", R"({"name":")" + name + R"("})"); }
+    std::int64_t moves() const {
+        const Json reply = function("moves");
+        INFO(write_json(reply));
+        REQUIRE(ok(reply));
+        return static_cast<std::int64_t>(*reply.find("result")->find("value")->as_number());
+    }
+    // For the line that the engine says when it has gone back.
+    std::string log() const {
+        std::ifstream in(sockets.path / "engine.log");
+        return {std::istreambuf_iterator<char>(in), {}};
+    }
+    int said(std::string_view words) const {
+        const std::string all = log();
+        int n = 0;
+        for (std::size_t at = all.find(words); at != std::string::npos; at = all.find(words, at + 1)) ++n;
+        return n;
+    }
+    void wait_for(std::string_view words, int times = 1) const {
+        for (int i = 0; i < 1200 && said(words) < times; ++i) pause(50);
+        INFO(log());
+        REQUIRE(said(words) >= times);
+    }
+    void two_moves() const {
+        REQUIRE(ok(function("move")));
+        pause(1500);
+        REQUIRE(ok(function("move")));
+        pause(1500);
+    }
+    void stop() {
+        // Asked to stop as from a terminal: the one above passes it on.
+        std::system(("pkill -TERM -f '" + socket.string() + "'").c_str());
+        CHECK(engine->wait() == 0);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("guard: without a window a crash is a result, and only game.recover goes back") {
+    Run run;
+    run.start({"--empty", "--play"});
+    run.two_moves();
+    CHECK_FALSE(run.ask("game.call", R"({"name":"boom"})").has_value());
+    CHECK(run.engine->wait() == 86);
+    const auto report = aether::nexus::crash_report(run.dir.path);
+    REQUIRE(report.has_value());
+    INFO(write_json(*report));
+    CHECK(*report->find("in")->as_string() == "game");
+    CHECK(*report->find("what")->as_string() == "bad memory access");
+    CHECK(*report->find("where")->find("function")->as_string() == "write_to_a_bad_address()");
+    CHECK(*report->find("where")->find("file")->as_string() == "game/game.cpp");
+    CHECK(*report->find("where")->find("line")->as_uint() == 5);
+    CHECK(report->find("snapshot")->as_string() != nullptr);
+
+    run.start({"--empty"});
+    const Json status = run.call("game.status");
+    CHECK(status.find("result")->find("crash") != nullptr);
+    CHECK(run.moves() == 0);  // nothing was done by itself
+    const Json back = run.call("game.recover");
+    INFO(write_json(back));
+    REQUIRE(ok(back));
+    CHECK(run.moves() == 2);
+    CHECK(run.call("game.status").find("result")->find("crash") == nullptr);
+    run.stop();
+}
+
+TEST_CASE("guard: the newest snapshot, the one before, and then it goes on") {
+    Run run;
+    run.start({"--empty", "--play", "--guard"});
+    run.two_moves();
+    // The checkpoint that arming takes holds the fuse: the first step back crashes again.
+    REQUIRE(ok(run.function("arm")));
+    run.wait_for("It goes on", 2);
+    pause(1500);
+    CHECK(run.said("It goes on") == 2);
+    CHECK(run.moves() == 2);
+    run.stop();
+}
+
+TEST_CASE("guard: what crashes from every step back is not started again") {
+    Run run;
+    run.start({"--empty", "--play", "--guard"});
+    run.two_moves();
+    write(run.dir.path / "game" / "always", "");
+    CHECK(run.engine->wait() == 86);
+    INFO(run.log());
+    // All one trouble: every step back has its turn.
+    CHECK(run.said("It goes on") == 3);
+    CHECK(run.said("without what its C++ kept") == 1);
+    CHECK(run.said("so it is not started again") == 1);
+    CHECK(aether::nexus::snapshots(run.dir.path).size() >= 2);
+}
+
+TEST_CASE("guard: a damaged newest snapshot is passed over, and what does not fit comes back fresh") {
+    Run run;
+    run.start({"--empty", "--play"});
+    run.two_moves();
+    REQUIRE(ok(run.call("sim.pause")));
+    pause(300);
+    auto all = aether::nexus::snapshots(run.dir.path);
+    REQUIRE(all.size() >= 2);
+    std::ofstream(all[0].path, std::ios::binary | std::ios::app) << "x";
+    CHECK(aether::nexus::snapshots(run.dir.path).front().path == all[1].path);
+    static_cast<void>(run.ask("game.call", R"({"name":"boom"})"));
+    CHECK(run.engine->wait() == 86);
+    CHECK(*aether::nexus::crash_report(run.dir.path)->find("snapshot")->as_string() == all[1].path.filename().string());
+
+    // A later build whose Counter has a field more and whose Board reads another form.
+    std::string state(kState);
+    state.replace(state.find("int ticks = 0;"), 14, "int ticks = 0, more = 7;");
+    state.replace(state.find("AETHER_FIELDS(Counter, ticks)"), 29, "AETHER_FIELDS(Counter, ticks, more)");
+    state.replace(state.find("from.size() != sizeof *this"), 27, "from.size() != 3");
+    std::string game(kGame);
+    game.replace(game.find("    game.on_tick("), 0, "    game.on_restore([&] { aether::log(\"restored with more \" + std::to_string(counter.more)); });\n");
+    write(run.dir.path / "game" / "state.hpp", state);
+    write(run.dir.path / "game" / "game.cpp", game);
+    run.start({"--empty"});
+    REQUIRE(ok(run.call("game.recover")));
+    CHECK(run.moves() == 0);
+    INFO(run.log());
+    CHECK(run.said("\"board\" (Board) does not fit") == 1);
+    CHECK(run.said("1 of its 2 fields are in the snapshot") == 1);
+    CHECK(run.said("restored with more 7") == 1);
+    run.stop();
+}
+
+TEST_CASE("guard: a process that dies while it writes a snapshot goes on from the one before") {
+    Run run;
+    ::setenv("AETHER_TEST_DIE_WRITING_SNAPSHOT", "3", 1);
+    run.start({"--empty", "--play", "--guard"});
+    REQUIRE(ok(run.function("move")));
+    run.wait_for("It goes on");
+    CHECK(run.moves() == 1);
+    CHECK(run.said("The engine crashed") >= 1);
+    run.stop();
+    ::unsetenv("AETHER_TEST_DIE_WRITING_SNAPSHOT");
+}
+
+TEST_CASE("guard: a process that a fault ends without a word is started again, one that is killed is not") {
+    Run run;
+    run.start({"--empty", "--play", "--guard"});
+    run.two_moves();
+    static_cast<void>(run.ask("game.call", R"({"name":"vanish"})"));
+    run.wait_for("Restored from");
+    CHECK(run.moves() == 2);
+    // Told to stop with a kill: it stays stopped.
+    std::system(("pkill -KILL -n -f '" + run.socket.string() + "'").c_str());
+    CHECK(run.engine->wait() != 0);
+    CHECK(run.said("Restored from") == 1);
+}
+
+TEST_CASE("guard: what is wrong in what the C++ kept is cured by going back without it") {
+    Run run;
+    run.start({"--empty", "--play", "--guard"});
+    run.two_moves();
+    REQUIRE(ok(run.function("poison")));
+    // The newest snapshot and the one before hold it too.
+    run.wait_for("It goes on", 3);
+    pause(4000);
+    CHECK(run.said("without what its C++ kept") == 1);
+    CHECK(run.said("It goes on") == 3);
+    CHECK(run.moves() == 0);
+    run.stop();
+}
+
+TEST_CASE("guard: the third separate time at one place ends it, however long it played in between") {
+    Run run;
+    ::setenv("AETHER_GUARD_SECONDS", "1", 1);
+    run.start({"--empty", "--play", "--guard"});
+    run.two_moves();
+    for (int i = 1; i <= 2; ++i) {
+        static_cast<void>(run.ask("game.call", R"({"name":"boom"})"));
+        run.wait_for("It goes on", i);
+        pause(2000);
+    }
+    CHECK(run.moves() == 2);
+    static_cast<void>(run.ask("game.call", R"({"name":"boom"})"));
+    CHECK(run.engine->wait() == 86);
+    CHECK(run.said("It goes on") == 2);
+    CHECK(run.said("for the third time") == 1);
+    ::unsetenv("AETHER_GUARD_SECONDS");
+}
+
+namespace {
+
+// What a guest hears of a table within a few seconds, until it is one of the two asked about.
+aether::net::Event heard(aether::net::Session& guest, aether::net::Event::Type one, aether::net::Event::Type other) {
+    for (int i = 0; i < 200; ++i) {
+        for (const aether::net::Event& e : guest.poll(8, std::size_t{1} << 20))
+            if (e.type == one || e.type == other) return e;
+        pause(50);
+    }
+    return {.reason = "nothing was heard"};
+}
+
+}  // namespace
+
+TEST_CASE("guard: a table is opened again as it was: its code, its seats, its limits, and open only with --lan") {
+    using Type = aether::net::Event::Type;
+    for (const bool lan : {false, true}) {
+        CAPTURE(lan);
+        Run run;
+        write(run.dir.path / "network.json", R"({"enabled": true, "lan": true, "port": )" + std::string(lan ? "47931" : "47932") + "}");
+        std::vector<std::string> words{"--empty", "--play", "--guard"};
+        if (lan) words.push_back("--lan");
+        run.start(words);
+        REQUIRE(ok(run.call("net.host", R"({"players":1,"max_message_kb":1})")));
+        pause(1500);
+        const std::string code = *run.call("net.code").find("result")->find("code")->as_string();
+        const std::size_t before = run.call("net.addresses").find("result")->find("addresses")->as_array()->size();
+        if (!lan) CHECK(before == 0);
+        static_cast<void>(run.ask("game.call", R"({"name":"boom"})"));
+        run.wait_for("It goes on");
+        pause(1000);
+        CHECK(run.call("net.addresses").find("result")->find("addresses")->as_array()->size() == before);
+        CHECK(*run.call("net.code").find("result")->find("code")->as_string() == code);
+
+        const auto carrier = aether::net::tcp_carrier();
+        const aether::net::Joining joining{.address = lan ? "127.0.0.1:47931" : "127.0.0.1:47932", .name = "ann", .code = code};
+        const auto ann = carrier->join(joining);
+        const auto let_in = heard(*ann, Type::joined, Type::failed);
+        CHECK_MESSAGE(let_in.type == Type::joined, let_in.reason);
+        // One seat, as before.
+        const auto ben = carrier->join(joining);
+        const auto turned_away = heard(*ben, Type::joined, Type::failed);
+        CHECK_MESSAGE(turned_away.type == Type::failed, turned_away.reason);
+        // And a message of at most 1 KiB, as before: a longer one puts the player out.
+        ann->send(aether::net::kHost, std::string(4096, 'x'), false);
+        const auto out = heard(*ann, Type::lost, Type::failed);
+        CHECK_MESSAGE(out.type == Type::lost, out.reason);
+        run.stop();
+    }
+}
+

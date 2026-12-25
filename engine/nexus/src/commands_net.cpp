@@ -165,7 +165,7 @@ Result<void> NetSystem::new_code() {
     return {};
 }
 
-Result<void> NetSystem::host(std::string name, std::uint32_t players, std::size_t max_message) {
+Result<void> NetSystem::host(std::string name, std::uint32_t players, std::size_t max_message, const std::string& code, std::uint32_t first_peer) {
     if (!engine_.sim.world) return fail(ErrorCode::invalid_value, "simulation is stopped");
     const auto settings = allowed();
     if (!settings) return fail(settings.error());
@@ -176,9 +176,11 @@ Result<void> NetSystem::host(std::string name, std::uint32_t players, std::size_
     // whether a script or a tool asked.
     pending_.push_back(Json(Json::Object{{"type", "open"}, {"name", role_}}));
     if (engine_.input->replaying()) return {};
-    code_ = net::make_room_code();
+    code_ = code.empty() ? net::make_room_code() : code;
+    name_ = name, players_ = players, max_message_ = max_message;
+    next_peer_ = first_peer;
     leaving_.clear();  // one that is still ending holds the port
-    if (carrier_) session_ = carrier_->host({.name = std::move(name), .code = code_, .players = players, .port = settings->port, .max_message = max_message, .open = settings->lan});
+    if (carrier_) session_ = carrier_->host({.name = std::move(name), .code = code_, .players = players, .port = settings->port, .max_message = max_message, .open = settings->lan, .first_peer = first_peer});
     else pending_.push_back(json_of({.type = net::Event::Type::failed, .reason = "this engine has no network"}));
     return {};
 }
@@ -209,6 +211,7 @@ void NetSystem::close() {
     open_ = false;
     net::wipe(code_);
     me_ = 0;
+    next_peer_ = 0;
     peers_.clear();
 }
 
@@ -230,6 +233,27 @@ Json NetSystem::peers() const {
     Json list = Json::make_array();
     for (const auto& [id, name] : peers_) list.push(Json(Json::Object{{"id", id}, {"name", name}}));
     return Json(Json::Object{{"role", role_}, {"me", me_}, {"peers", std::move(list)}});
+}
+
+Json NetSystem::snapshot_state() const {
+    if (role_.empty()) return {};
+    Json ids = Json::make_array();
+    for (const auto& [id, name] : peers_) ids.push(std::uint64_t{id});
+    return Json(Json::Object{{"role", role_}, {"peers", std::move(ids)}});
+}
+
+void NetSystem::broke_off(const Json& state) {
+    if (at_a_table() || engine_.input->replaying()) return;
+    const Json* role = state.find("role");
+    const Json* ids = state.find("peers");
+    if (!role || !role->as_string()) return;
+    const std::string why = "the game was started again";
+    if (*role->as_string() != "host") {
+        pending_.push_back(json_of({.type = net::Event::Type::lost, .reason = why}));
+    } else if (ids && ids->as_array()) {
+        for (const Json& id : *ids->as_array())
+            pending_.push_back(json_of({.type = net::Event::Type::leave, .peer = static_cast<std::uint32_t>(id.as_uint().value_or(0)), .reason = why}));
+    }
 }
 
 void NetSystem::reset() {
@@ -275,6 +299,7 @@ void NetSystem::tick(SimContext& context) {
         const std::string called = name && name->as_string() ? *name->as_string() : std::string();
         if (type == "join") {
             peers_[id] = called;
+            next_peer_ = std::max(next_peer_, id + 1);
         } else if (type == "joined") {
             me_ = id;
             peers_[net::kHost] = called;

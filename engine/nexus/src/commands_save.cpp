@@ -429,15 +429,19 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     return warnings;
 }
 
+std::string save_text_of(const Json& saved) {
+    const std::string body = write_json(saved);
+    return std::format("{} {} {} {}\n", kMagic, kFormat, hex(digest(body)), body.size()) + body;
+}
+
 Result<Json> write_save(Engine::Impl& engine, std::string_view slot) {
     auto path = file_of(engine, slot);
     if (!path) return fail(std::move(path.error()));
     auto saved = picture(engine);
     if (!saved) return fail(std::move(saved.error()));
     game_saving(engine);
-    const std::string body = write_json(*saved);
-    if (body.size() > kLimits.max_bytes) return fail(ErrorCode::limit_exceeded, "the saved game would be over 256 MB");
-    const std::string text = std::format("{} {} {} {}\n", kMagic, kFormat, hex(digest(body)), body.size()) + body;
+    const std::string text = save_text_of(*saved);
+    if (text.size() > kLimits.max_bytes) return fail(ErrorCode::limit_exceeded, "the saved game would be over 256 MB");
     std::error_code error;
     fs::create_directories(save_directory(engine), error);
     if (error) return fail(ErrorCode::permission_denied, "cannot create saves/: " + error.message());
@@ -447,7 +451,7 @@ Result<Json> write_save(Engine::Impl& engine, std::string_view slot) {
 }
 
 // The body of a save file, after its length and hash have been found right: nothing of it is looked at before.
-Result<Json> read_save(const fs::path& path) {
+Result<Json> read_save_file(const fs::path& path) {
     auto text = platform::read_file(path, kLimits.max_bytes + 128);
     if (!text) return fail(std::move(text.error()));
     const auto damaged = [](const char* why) { return fail(ErrorCode::invalid_value, std::string("this saved game is refused: ") + why); };
@@ -492,14 +496,24 @@ Result<Reply> game_save(Call& call) {
 Result<std::vector<std::string>> load(Engine::Impl& engine, const std::string& slot) {
     auto path = file_of(engine, slot);
     if (!path) return fail(std::move(path.error()));
-    auto saved = read_save(*path);
+    auto saved = read_save_file(*path);
     if (!saved) return fail(std::move(saved.error()));
+    return put_run(engine, *saved);
+}
+
+}  // namespace
+
+Result<Json> picture_of_run(Engine::Impl& engine) { return picture(engine); }
+std::string as_save_text(const Json& saved) { return save_text_of(saved); }
+Result<Json> read_save(const fs::path& path) { return read_save_file(path); }
+
+Result<std::vector<std::string>> put_run(Engine::Impl& engine, const Json& saved) {
     // What runs now, to go back to if the save turns out not to fit.
     std::optional<Json> before;
     if (engine.sim.world)
         if (auto now = picture(engine)) before = std::move(*now);
     const bool playing = engine.sim.state == Simulation::State::playing;
-    auto loaded = put(engine, *saved);
+    auto loaded = put(engine, saved);
     if (!loaded) {
         const Errors errors = std::move(loaded.error());
         if (!before || !put(engine, *before)) forget_run(engine);
@@ -510,6 +524,8 @@ Result<std::vector<std::string>> load(Engine::Impl& engine, const std::string& s
     engine.sim.next_tick = Clock::now();
     return std::move(*loaded);
 }
+
+namespace {
 
 Result<Reply> game_load(Call& call) {
     Engine::Impl& engine = call.engine;
@@ -571,7 +587,7 @@ Result<Reply> game_saves(Call& call) {
     std::ranges::sort(files);
     for (const fs::path& path : files) {
         Json one(Json::Object{{"slot", path.stem().string()}});
-        if (const auto saved = read_save(path)) {
+        if (const auto saved = read_save_file(path)) {
             for (const char* key : {"tick", "game_version", "level"})
                 if (const Json* v = saved->find(key)) one.set(key, *v);
         } else {

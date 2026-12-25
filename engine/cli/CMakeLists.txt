@@ -13,7 +13,7 @@ string(APPEND project_files "}\n")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/project_files.h.new" "${project_files}")
 configure_file("${CMAKE_CURRENT_BINARY_DIR}/generated/project_files.h.new" "${CMAKE_CURRENT_BINARY_DIR}/generated/project_files.h" COPYONLY)
 
-add_executable(aether main.cpp new_project.cpp)
+add_executable(aether main.cpp new_project.cpp guard.cpp)
 target_include_directories(aether PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(aether PRIVATE aether_nexus aether_mcp aether_platform aether_gamecode aether_warnings)
 if(TARGET aether_viewer)

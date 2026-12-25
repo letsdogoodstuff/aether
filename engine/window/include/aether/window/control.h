@@ -33,6 +33,7 @@ struct Status {
     Size pixels{};      // of the window, and of the pictures shown; render::drawn_size says how many are drawn
     Display display{};
     bool visible = false, focused = false, fullscreen = false;
+    std::pair<int, int> position{};  // of the window: Window::position
     bool idle = false;  // nothing changes, so nothing is drawn
     bool flying = false;  // the camera was flown away from the scene's
     render::RenderCamera camera{};

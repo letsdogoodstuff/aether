@@ -174,8 +174,10 @@ Result<std::unique_ptr<Window>> Window::create(const WindowDesc& desc) {
     SDL_SetStringProperty(p, SDL_PROP_WINDOW_CREATE_TITLE_STRING, desc.title.c_str());
     SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, points(desc.pixels.width, density));
     SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, points(desc.pixels.height, density));
-    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_X_NUMBER, static_cast<Sint64>(SDL_WINDOWPOS_CENTERED_DISPLAY(display)));
-    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_Y_NUMBER, static_cast<Sint64>(SDL_WINDOWPOS_CENTERED_DISPLAY(display)));
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_X_NUMBER,
+                          desc.position ? desc.position->first : static_cast<Sint64>(SDL_WINDOWPOS_CENTERED_DISPLAY(display)));
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_Y_NUMBER,
+                          desc.position ? desc.position->second : static_cast<Sint64>(SDL_WINDOWPOS_CENTERED_DISPLAY(display)));
     SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, static_cast<Sint64>(kSurfaceFlag | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE));
     impl->window.reset(SDL_CreateWindowWithProperties(p));
     SDL_DestroyProperties(p);
@@ -206,6 +208,11 @@ Display Window::display() const {
 
 bool Window::visible() const { return (SDL_GetWindowFlags(impl_->window.get()) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED)) == 0; }
 bool Window::fullscreen() const { return (SDL_GetWindowFlags(impl_->window.get()) & SDL_WINDOW_FULLSCREEN) != 0; }
+std::pair<int, int> Window::position() const {
+    int x = 0, y = 0;
+    SDL_GetWindowPosition(impl_->window.get(), &x, &y);
+    return {x, y};
+}
 bool Window::focused() const { return (SDL_GetWindowFlags(impl_->window.get()) & SDL_WINDOW_INPUT_FOCUS) != 0; }
 
 void Window::set_title(const std::string& title) { SDL_SetWindowTitle(impl_->window.get(), title.c_str()); }

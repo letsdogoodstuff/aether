@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "aether/core/json.h"
+#include "aether/nexus/guard.h"
 #include "aether/nexus/project.h"
 #include "aether/nexus/protocol.h"
 #include "aether/nexus/registry.h"
@@ -449,6 +450,7 @@ private:
 
     // Sends one command and waits, still serving cancellations and pings from the client.
     std::pair<bool, Json> run_command(Json envelope, bool safe_to_repeat) {
+        const auto asked = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         for (int attempt = 0; attempt < 2; ++attempt) {
             if (const std::string problem = connect(); !problem.empty()) {
                 if (!refused_.empty()) return tool_error("permission_denied", problem, false);
@@ -525,6 +527,12 @@ private:
                 break;  // the connection is gone
             }
             engine_.reset();
+            // If the game's C++ brought the engine down, say so; it is not asked again by itself.
+            if (const auto crash = nexus::crash_report(options_.project);
+                crash && crash->find("time") && static_cast<std::int64_t>(crash->find("time")->as_uint().value_or(0)) >= asked - 1) {
+                return tool_error("internal", nexus::crash_line(*crash) + ". " + (safe_to_repeat ? "" : "The command may not have been done. ") +
+                                                  "The report is .aether/guard/report.json; game.recover in the next run goes back to the snapshot.", false);
+            }
             if (!safe_to_repeat) {
                 return uncertain("internal",
                                  "the engine connection was lost while running this; the change may have been "

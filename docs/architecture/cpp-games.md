@@ -66,23 +66,59 @@ kept objects yet** (the log says so once, at the first save).
 ## Mistakes
 
 An exception that leaves a registered function is caught in the library and reported; that function rests until the code
-changes, the rest goes on. A bad memory access ends the engine. The sanitizers: `sanitize: "undefined"` loads into a
-normal engine; `"address"` only into an engine started with
-`DYLD_INSERT_LIBRARIES=$(clang++ -print-resource-dir)/lib/darwin/libclang_rt.asan_osx_dynamic.dylib`.
+changes, the rest goes on. A bad memory access, an abort, a trap or a hang ends the engine's process: see below. The
+sanitizers: `sanitize: "undefined"` loads into a normal engine; `"address"` only into an engine started with
+`DYLD_INSERT_LIBRARIES=$(clang++ -print-resource-dir)/lib/darwin/libclang_rt.asan_osx_dynamic.dylib` (the guard's crash
+record is then off: the sanitizer says more).
+
+## Crashes: the guard
+
+`aether run` on a project with `game/`, macOS. `--no-guard` (or `AETHER_NO_GUARD=1`) switches all of it off, for a
+debugger.
+
+**Snapshots.** While the game plays: every 5 seconds, at `game.checkpoint()` (at most two a second), and at the end. In
+one: what `game.save` holds, and what `keep` holds: by `AETHER_FIELDS`, or else what `save` writes; a type with neither
+is named in the log and starts fresh. In `<project>/.aether/guard/`, written off the game's thread (to a file beside it,
+then renamed), the last two kept, damaged ones passed over. `game.on_restore(f)` runs after one has been put back, for
+what is made anew (meshes built by code). `keep` in `AETHER_GAME` itself or in `on_restore`, so that the object is there
+when that runs. A later build reads them by the rules above; `load` returns false for bytes it does not know, and that
+object starts fresh with one line.
+
+**With a window** a small process above the engine starts it again: the newest snapshot; if it crashes again before it
+has played 30 seconds, the one before; then without what the C++ kept; then it stops and says where the report is. It
+also stops when trouble begins at one place (function, or address in the library) for the third time in a sitting, however
+long it played in between; the crashes of one trouble count once. Never
+round and round, only snapshots of the same run, and nothing that may still be gone back to is removed. A crash or hang
+while the game ends (window closed, asked to stop) starts nothing. The new window is where the old one was, with its size,
+full screen and render mode. The player sees one line: what crashed and how far back the game is. At the next start, a
+window that may take the focus offers to go on where the last run ended.
+
+**At a table** the host's opens again under the same room code (held in memory only). Its players have lost it and join
+again by hand, under new numbers: after the restore the game hears `leave` for every player of the snapshot. A run that
+was a player's hears `lost`.
+
+**Without a window** (`--headless`, and so everything a tool or test drives) nothing starts again by itself: the process
+ends with code 86, `aether call` and the MCP bridge answer the command in flight with the crash, `game.status` shows it,
+and `game.recover` in a new engine goes back. `--guard` asks for the restarts there too.
+
+**The report** (`.aether/guard/report.json`): what, function and line (from `atos`, so from a developer's machine), the
+stack, the tick, the snapshot, seconds lost, and the actions and pointer of the last ticks. No typed text, chat, names or
+room code. It is sent nowhere.
+
+Limits: a snapshot is put back *without* replaying the inputs since, or the same crash would come back. Memory may have
+been damaged before the crash and a checksum cannot see it: going back further is the only remedy. A hang is 10 seconds
+in the game's code (`AETHER_HANG_SECONDS`): in one callback, or waiting for work of `later`. `call` and `instantiate` are
+not counted, the other short engine functions are. Time in which the computer slept is not. Work of `later` that is under way,
+and scripts' and the network's own state beyond what a saved game holds, are not in a snapshot. **Exported games do not
+carry C++ yet, so there is no guard in an exported `.app`.** Windows: none.
 
 Code is compiled only from the project's own folder, never from a save or a player's file; `game.build` needs the
 permission `code`.
 
-## To come (patch 2), and what will not work as one might hope
+## To come
 
-A small guard process that starts the engine again after a crash, snapshots, a report with the game's function and line,
-swaps in recordings, export. Its limits: (a) a snapshot is restored *without* replaying the inputs since, or the same crash
-comes back; they go into the report. (b) Memory may be damaged before the crash and a checksum cannot see it; going back
-further is the only remedy. (c) A kept object can be snapshotted as bytes only if it is flat; with vectors or strings the
-game must give `save` and `load`. (d) The window belongs to the process that crashed: it closes and opens again.
-(e) A hang is counted only inside game code, or loading and a debugger would count. (f) Function and line need the debug
-files: a developer has them, a player's report holds addresses to be looked up there. (g) A guard in an exported `.app`
-(Dock icon, store launchers) is unvalidated.
+Export of games with C++ (with the files that only code names), and swaps in recordings. For the guard: players of a
+crashed host joining again by themselves.
 
 ## Measured
 
@@ -91,3 +127,5 @@ compile 0.33 s at -O0, 0.84 s at -O1, 1.27 s at -O2; link 0.05 s; load 0.2 s, of
 16.2 s. Hardening: about 7 % on a loop of nothing but indexing.
 10,000 Transforms read and written from game code: 0.45 ms. A menu that reads a view of 1,000 things every tick: 0.50 ms a
 tick (0.015 ms without reading).
+A snapshot on the game's thread, in a copy of a game of 570 entities (25 in one headless run, load average 6.6, its board
+not in them): median 2.8 ms, most 8.1 ms; 174 kB.

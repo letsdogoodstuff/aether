@@ -28,7 +28,17 @@ public:
     void reset() override;
 
     void set_carrier(std::shared_ptr<net::Carrier> carrier) { carrier_ = std::move(carrier); }
-    Result<void> host(std::string name, std::uint32_t players, std::size_t max_message);
+    // `code` empty: a new room code. Another is that of the table which this run hosted before it was started again.
+    Result<void> host(std::string name, std::uint32_t players, std::size_t max_message, const std::string& code = {}, std::uint32_t first_peer = 0);
+    // Of the table this run hosts, for the process above: "<players> <max bytes> <next number> <code> <name>". Else empty.
+    std::string hosting() const {
+        return role_ == "host" && !code_.empty() ? std::to_string(players_) + " " + std::to_string(max_message_) + " " + std::to_string(next_peer_) + " " + code_ + " " + name_ : std::string();
+    }
+    // For a snapshot: {role, peers: [ids]}; null away from a table.
+    Json snapshot_state() const;
+    // After a snapshot was put back into a run that is not at a table: the game still knows of the one it was at. A host's
+    // game hears "leave" for each player of it, a player's game "lost".
+    void broke_off(const Json& state);
     Result<void> join(std::string address, std::string name, const std::string& code);
     // Of the table this run hosts; else empty. Only for who shows it: never in the record, a log or a save.
     const std::string& code() const { return code_; }
@@ -65,8 +75,11 @@ private:
     std::unique_ptr<net::Session> session_;
     std::vector<std::unique_ptr<net::Session>> leaving_;  // still saying their last words, beside the game
     std::string role_;  // "host", "player" or none
-    std::string code_;
+    std::string code_, name_;
+    std::uint32_t players_ = 0;
+    std::size_t max_message_ = 0;
     std::uint32_t me_ = 0;
+    std::uint32_t next_peer_ = 0;  // one above the highest number a player of this table has had
     bool open_ = false;
     std::map<std::uint32_t, std::string> peers_;
     Json::Array pending_, events_;  // what the engine itself has to tell at the next tick; what this tick brought
