@@ -205,6 +205,12 @@ Result<Reply> recording(Call& call) {
         }
         reply.result.set("without", std::move(files));
     }
+    if (engine.sim.cuts) {
+        Json calls = Json::make_array();
+        for (const Simulation::Cut& one : engine.sim.cut) calls.push(Json(Json::Object{{"at", one.at}, {"file", one.file}}));
+        reply.result.set("cut", std::move(calls));
+        reply.warnings.emplace_back(std::format("the clock cut {} call(s) of scripts short (\"cut\"): these inputs may not give the same run again, or on another computer", engine.sim.cuts));
+    }
     return reply;
 }
 
@@ -434,7 +440,9 @@ void register_input_commands(Registry& registry) {
                                     {"more_from", integer("There is more: ask again from here")},
                                     {"without", array(object({{"at", integer("The first tick for which it is so")}, {"file", string("")}, {"error", string("Why the run went on without it")},
                                                               {"came", boolean("It has come after all")}}),
-                                                      "Files that the simulation reads and did not have, if any: with the same inputs the run is the same only where they are missing too")}}),
+                                                      "Files that the simulation reads and did not have, if any: with the same inputs the run is the same only where they are missing too")},
+                                    {"cut", array(object({{"at", integer("The tick")}, {"file", string("")}}),
+                                                  "Calls of scripts that ran past the processor time of one call and were cut short, if any (the first 100): from the first of them on, a replay may differ")}}),
                   .handler = &recording});
 }
 

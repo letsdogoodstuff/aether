@@ -206,6 +206,25 @@ TEST_CASE("a script file asks for more memory in its own words") {
     CHECK(seen);
 }
 
+TEST_CASE("a call that the clock cuts is in sim.recording") {
+    Project p;
+    p.script("slow.ts", R"(export default script({
+  update() {
+    const big = "[" + "1,".repeat(20000) + "1]"
+    for (let i = 0; i < 100000; i++) JSON.parse(big)
+  },
+}))");
+    p.create(R"({"path":"/slow","set":{"Script":{"file":"scripts/slow.ts"}}})");
+    p.step(1);
+    const Json record = p.call("sim.recording");
+    REQUIRE_OK(record);
+    CHECK(num(record, "result.cut.0.at") == 1);
+    CHECK(str(record, "result.cut.0.file") == "scripts/slow.ts");
+    CHECK(write_json(at(record, "warnings")).find("cut 1 call") != std::string::npos);
+    REQUIRE_OK(p.call("sim.reset"));
+    CHECK(write_json(p.call("sim.recording")).find("\"cut\"") == std::string::npos);
+}
+
 TEST_CASE("only the files that ask for more memory count towards what they share") {
     Project p;
     const auto one = [&](const std::string& name, std::string_view head) {

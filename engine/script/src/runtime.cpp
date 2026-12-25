@@ -1063,6 +1063,7 @@ struct Runtime::Impl {
                                            std::min(current->memory * 4, limits.most_memory) >> 20, limits.most_memory >> 20);
         }
         if (was == Over::steps) out.message = std::format("did more than {} steps of work in one call (an endless loop?)", allowed);
+        out.clock = was == Over::clock;
         if (was == Over::clock)
             out.message = std::format("took more than {} ms of processor time in one call; this run may now differ from that of another computer", limits.backstop_ms);
         std::string stack;

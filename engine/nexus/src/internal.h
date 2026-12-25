@@ -216,6 +216,13 @@ struct Simulation {
         std::string problem;   // empty: it has come
     };
     std::vector<Without> without;
+    // Calls of scripts that the clock cut short, the first of them: another run of the same inputs may not cut there.
+    struct Cut {
+        std::uint64_t at = 0;
+        std::string file;
+    };
+    std::vector<Cut> cut;
+    std::uint64_t cuts = 0;  // all of them
     // Files that a new level brought along and that a window's picture still waits for (picture_awaited), and until when at most. No
     // part of the run's state: how long the picture takes changes when a tick comes, never what it does.
     std::set<std::string> undrawn;

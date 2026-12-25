@@ -1725,6 +1725,10 @@ private:
     void report() {
         for (const script::Problem& p : runtime_->take_problems()) {
             const std::string where = p.line > 0 ? std::format("{}:{}:{}", p.file, p.line, p.column) : p.file;
+            if (p.clock) {  // for sim.recording
+                ++engine_.sim.cuts;
+                if (engine_.sim.cut.size() < 100) engine_.sim.cut.push_back({context_ ? context_->tick() : engine_.sim.tick, p.file});
+            }
             if (p.skipped) {
                 skipped(p, where);
                 continue;

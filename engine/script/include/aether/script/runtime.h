@@ -92,6 +92,7 @@ struct Problem {
     std::uint32_t player = 0;   // whose message the call was for; 0: none
     bool rests = false;         // and the call is left alone for a second
     bool slow = false;          // of a skipped call: it ran out of steps or time
+    bool clock = false;         // it ran past backstop_ms: another run of the same inputs may not be cut there
 };
 
 // The JavaScript of a script and of the files it imports, by path within the project.

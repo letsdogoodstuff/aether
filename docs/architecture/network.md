@@ -171,6 +171,9 @@ player that whoever has the code is trusted; a game that shows a room code shoul
   scripts hear them in `on_net` before their `update`. What a script sends leaves after the call.
 - Nothing about a connection is an error in a script: that it is open, that it failed or ended are events, so a replay
   takes the same way through the game.
+- **A call that the clock cuts** (250 ms of processor time) is the one thing here that the inputs do not decide: the same
+  run elsewhere, or a replay, may not cut it. `sim.recording` lists such calls in `cut` with a warning, so whoever
+  compares hashes asks there first, in both runs.
 - A run whose inputs bring network events (`sim.input`, as `sim.recording` returns them) is a replay: `net.host` and
   `net.join` open nothing and what is sent goes nowhere.
 - **While the game is paused** (`game.pause`) `on_net` runs, in every script, `always` or not: a chat goes on, and a player
