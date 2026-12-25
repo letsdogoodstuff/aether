@@ -198,6 +198,10 @@ void Devices::pointer(float x, float y, float width) {
     pointing_.py = y;
     pointing_.width = width;
 }
+void Devices::picture_height(float pixels) {
+    const std::lock_guard lock(mutex_);
+    picture_height_ = pixels;
+}
 void Devices::pointer_button(bool down) {
     const std::lock_guard lock(mutex_);
     (down ? pointing_.pressed : pointing_.released) = true;
@@ -236,7 +240,7 @@ std::optional<Pointer> Devices::pointing() {
     const float turned = std::exchange(wheel_, 0.0f);
     if (!cursor_free_ || !pointing_.pointer || pointing_.width <= 0) return std::nullopt;
     Pointer out{.x = std::clamp(pointing_.px / pointing_.width, 0.0f, 1.0f), .y = std::clamp(pointing_.py / 1080.0f, 0.0f, 1.0f),
-                .aspect = pointing_.width / 1080.0f, .wheel = turned};
+                .aspect = pointing_.width / 1080.0f, .wheel = turned, .height = picture_height_};
     constexpr std::pair<std::uint8_t, const char*> kButtons[]{{Pointer::kLeft, "mouse:left"}, {Pointer::kRight, "mouse:right"}, {Pointer::kMiddle, "mouse:middle"}};
     for (const auto& [bit, name] : kButtons)
         if (down_.contains(name) || tapped_.contains(name)) out.buttons |= bit;

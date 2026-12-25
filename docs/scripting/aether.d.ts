@@ -844,6 +844,8 @@ interface Commands {
   "net.drop": { args: { player: number; reason?: string; }; result: { dropped: boolean; } };
   /** The host's table gets a new room code and the old one ends. Who is at the table stays. */
   "net.new_code": { args: { }; result: Record<string, any> };
+  /** Place a model in the scene as one undoable change: an entity named after the file with one child per node, carrying MeshRenderer, Camera and light components. A file that is not imported yet is imported first, and the command waits for it. The result has its bounds in the world. From a script or the game's C++ it places into the running world, also a player's file ("user:..."). */
+  "assets.instantiate": { args: { asset: string; parent?: string; name?: string; position?: any; rotation?: any; scale?: any; collider?: "none" | "box" | "mesh"; wait_limit_s?: number; }; result: { entity: string; path: string; created_total: number; entry: number; bounds: Record<string, any>; } };
   /** Call a function that the game's C++ registered with game.fn; scripts have it as game.call. */
   "game.call": { args: { name: string; args?: any; }; result: { value: any; } };
   /** Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: a held mouse only turns (input.look). */
@@ -903,6 +905,8 @@ interface Pointer {
   readonly y: number;
   /** Width over height of the picture. */
   readonly aspect: number;
+  /** Pixels of the display from the picture's top to its bottom: a drag of 4 pixels is 4 / height. */
+  readonly height: number;
   /** Notches of the wheel in this tick; positive away from the user. */
   readonly wheel: number;
   /** A screen of ui() has it: it is over something to press, or a menu is open, or a button went down there. A script

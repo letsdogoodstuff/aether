@@ -192,13 +192,13 @@ constexpr std::string_view kPrelude = R"js(
   const pointer = () => {
     const p = native.pointer();
     if (p === undefined) return null;
-    const [x, y, aspect, wheel, held, before, over_ui] = p;
+    const [x, y, aspect, wheel, height, held, before, over_ui] = p;
     return Object.freeze({
-      x, y, aspect, wheel, over_ui,
+      x, y, aspect, wheel, height, over_ui,
       held: (b = "left") => (held & bit(b)) !== 0,
       pressed: (b = "left") => (held & ~before & bit(b)) !== 0,
       released: (b = "left") => (~held & before & bit(b)) !== 0,
-      ray: p.length > 7 ? Object.freeze({ origin: Object.freeze(p.slice(7, 10)), direction: Object.freeze(p.slice(10, 13)) }) : null,
+      ray: p.length > 8 ? Object.freeze({ origin: Object.freeze(p.slice(8, 11)), direction: Object.freeze(p.slice(11, 14)) }) : null,
     });
   };
   const input = Object.freeze({
@@ -892,7 +892,7 @@ struct Runtime::Impl {
         JSValue out = JS_NewArray(c);
         std::uint32_t at = 0;
         const auto put = [&](JSValue v) { JS_SetPropertyUint32(c, out, at++, v); };
-        for (const float v : {p->x, p->y, p->aspect, p->wheel}) put(JS_NewFloat64(c, static_cast<double>(v)));
+        for (const float v : {p->x, p->y, p->aspect, p->wheel, p->height}) put(JS_NewFloat64(c, static_cast<double>(v)));
         put(JS_NewInt32(c, p->held));
         put(JS_NewInt32(c, p->before));
         put(JS_NewBool(c, p->over_ui));

@@ -85,13 +85,16 @@ std::optional<input::Frame> frame_from(const Json* json) {
 
 // A pointer, or null while there is none.
 Json pointer_of(const std::optional<input::Pointer>& p) {
-    return p ? Json(Json::Array{p->x, p->y, p->aspect, p->wheel, std::uint64_t{p->buttons}}) : Json();
+    if (!p) return Json();
+    Json out(Json::Array{p->x, p->y, p->aspect, p->wheel, std::uint64_t{p->buttons}});
+    if (p->height != 1080) out.push(p->height);
+    return out;
 }
 std::optional<input::Pointer> pointer_from(const Json* json) {
     const Json::Array* a = json ? json->as_array() : nullptr;
-    if (!a || a->size() != 5 || !std::ranges::all_of(*a, sound)) return std::nullopt;
+    if (!a || a->size() < 5 || a->size() > 6 || !std::ranges::all_of(*a, sound)) return std::nullopt;
     const auto at = [&](std::size_t i) { return static_cast<float>(*(*a)[i].as_number()); };
-    return input::Pointer{at(0), at(1), at(2), at(3), static_cast<std::uint8_t>((*a)[4].as_uint().value_or(0) & 7)};
+    return input::Pointer{at(0), at(1), at(2), at(3), static_cast<std::uint8_t>((*a)[4].as_uint().value_or(0) & 7), a->size() > 5 ? at(5) : 1080.0f};
 }
 
 Json animation_of(Engine::Impl& engine) {
@@ -426,6 +429,7 @@ Result<Json> write_save(Engine::Impl& engine, std::string_view slot) {
     if (!path) return fail(std::move(path.error()));
     auto saved = picture(engine);
     if (!saved) return fail(std::move(saved.error()));
+    game_saving(engine);
     const std::string body = write_json(*saved);
     if (body.size() > kLimits.max_bytes) return fail(ErrorCode::limit_exceeded, "the saved game would be over 256 MB");
     const std::string text = std::format("{} {} {} {}\n", kMagic, kFormat, hex(digest(body)), body.size()) + body;

@@ -64,8 +64,8 @@ void add_sources(const fs::path& at, std::vector<fs::path>& out) {
 Setup setup_of(const fs::path& project) {
     const fs::path game = project / "game";
     Setup out;
-    add_sources(game, out.sources);
     out.includes.push_back(game);
+    bool listed = false;  // "sources" says what is built, in place of everything below game/
     const fs::path file = game / "build.json";
     std::error_code ec;
     if (fs::exists(file, ec)) {
@@ -82,6 +82,7 @@ Setup setup_of(const fs::path& project) {
                     out.optimize = static_cast<int>(*value.as_number());
                 } else if ((key == "sources" || key == "include" || key == "defines") && list &&
                            std::ranges::all_of(*list, [](const Json& j) { return j.as_string() != nullptr; })) {
+                    listed = listed || key == "sources";
                     for (const Json& j : *list) {
                         if (key == "defines") {
                             out.defines.push_back(*j.as_string());
@@ -98,6 +99,7 @@ Setup setup_of(const fs::path& project) {
             }
         }
     }
+    if (!listed) add_sources(game, out.sources);
     std::ranges::sort(out.sources);
     out.sources.erase(std::unique(out.sources.begin(), out.sources.end()), out.sources.end());
     return out;
@@ -176,6 +178,44 @@ struct Unit {
 };
 
 }  // namespace
+
+namespace {
+Result<fs::path> trust_file(const fs::path& user_folder) {
+    if (!user_folder.empty()) return user_folder / "trusted-projects";
+    if (const char* given = std::getenv("AETHER_USER_FOLDER"); given && *given) return fs::path(given) / "trusted-projects";
+    auto folder = platform::application_data("Aether");
+    if (!folder) return fail(std::move(folder.error()));
+    return *folder / "trusted-projects";
+}
+std::string identity(const fs::path& project) {
+    std::error_code ec;
+    const fs::path real = fs::canonical(project, ec);
+    return (ec ? fs::absolute(project, ec) : real).string();
+}
+}  // namespace
+
+bool trusted(const fs::path& user_folder, const fs::path& project) {
+    const auto file = trust_file(user_folder);
+    if (!file) return false;
+    std::ifstream in(*file);
+    const std::string wanted = identity(project);
+    for (std::string line; std::getline(in, line);)
+        if (line == wanted) return true;
+    return false;
+}
+
+Result<void> trust(const fs::path& user_folder, const fs::path& project) {
+    const auto file = trust_file(user_folder);
+    if (!file) return fail(file.error());
+    if (trusted(user_folder, project)) return {};
+    std::error_code ec;
+    fs::create_directories(file->parent_path(), ec);
+    std::ofstream out(*file, std::ios::app);
+    out << identity(project) << '\n';
+    out.flush();
+    if (!out) return fail(ErrorCode::permission_denied, "cannot write " + file->string());
+    return {};
+}
 
 bool has_code(const fs::path& project) {
     std::error_code ec;

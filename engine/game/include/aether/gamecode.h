@@ -34,6 +34,12 @@ struct Built {
     double seconds = 0, load_seconds = 0;
 };
 
+// The code of a project has full access to the computer, so a project is built only after the person at this computer
+// has allowed it, once. The answers are kept outside every project, in `user_folder` (empty: AETHER_USER_FOLDER, or else
+// the user's own folder for Aether).
+bool trusted(const std::filesystem::path& user_folder, const std::filesystem::path& project);
+Result<void> trust(const std::filesystem::path& user_folder, const std::filesystem::path& project);
+
 // Whether the project has code to build: a game/ folder.
 bool has_code(const std::filesystem::path& project);
 // What a change of which asks for a new build, when the last build gave no list: the folders and their files.

@@ -393,7 +393,38 @@ Result<Reply> asset_duplicates(Call& call) {
     return reply;
 }
 
+// While the game runs: the model has to be there within this call, or a replay would not place it in the same tick. A
+// picked file is there once game.picked says ready; a file of the project that nothing has used yet is imported now.
+void have_for_game(Call& call) {
+    std::string given = text(call.args, "asset");
+    if (given.starts_with("asset:")) given.erase(0, 6);
+    if (given.empty() || given.starts_with("a_") || given.contains('#')) return;
+    const auto opened = database(call.engine);
+    if (!opened) return;
+    AssetDatabase& db = **opened;
+    if (!db.find(given)) {
+        const bool picked = player_image_file(call.engine.options, given).has_value() || given.starts_with(assets::kFilePrefix);
+        const auto path = project_path(call.engine, given);
+        std::error_code ec;
+        if (picked) {
+            if (!db.request_import(given)) return;
+        } else {
+            if (!path || !assets::is_importable(*path) || !std::filesystem::is_regular_file(call.engine.options.project / *path, ec) || !db.request_import(*path)) return;
+            given = *path;
+        }
+    }
+    const auto until = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(kImportWait));
+    for (;;) {
+        const auto handle = db.find(given);
+        const auto info = handle ? db.info(*handle) : std::nullopt;
+        if (!info || info->status != assets::AssetStatus::pending || Clock::now() >= until) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!db.apply_completed().empty()) ++call.engine.assets_version;
+    }
+}
+
 Result<Reply> asset_instantiate(Call& call) {
+    if (call.script) have_for_game(call);
     auto found = requested_asset(call);
     if (!found) {
         // A file that is there was not imported: say why, instead of "no such asset".
@@ -800,10 +831,11 @@ void register_asset_commands(Registry& registry) {
                   .doc = "Groups of meshes, materials or textures with identical content.",
                   .result = object({{"groups", array(rows, "First 100 groups")}, {"total", integer("")}, {"pending", integer("")}}),
                   .handler = &asset_duplicates});
-    registry.add({.name = "assets.instantiate",
+    registry.add({.name = "assets.instantiate", .game = true,
                   .doc = "Place a model in the scene as one undoable change: an entity named after the file with one "
                          "child per node, carrying MeshRenderer, Camera and light components. A file that is not imported yet is "
-                         "imported first, and the command waits for it. The result has its bounds in the world.",
+                         "imported first, and the command waits for it. The result has its bounds in the world. From a script or "
+                         "the game's C++ it places into the running world, also a player's file (\"user:...\").",
                   .kind = CommandKind::mutation,
                   .args = object({{"asset", asset, true}, {"parent", string("Entity ID or /path; default: a root")},
                                   {"name", string("Name of the new entity; default: the file's", 255)},

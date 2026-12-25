@@ -15,7 +15,7 @@ configure_file("${CMAKE_CURRENT_BINARY_DIR}/generated/project_files.h.new" "${CM
 
 add_executable(aether main.cpp new_project.cpp)
 target_include_directories(aether PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
-target_link_libraries(aether PRIVATE aether_nexus aether_mcp aether_platform aether_warnings)
+target_link_libraries(aether PRIVATE aether_nexus aether_mcp aether_platform aether_gamecode aether_warnings)
 if(TARGET aether_viewer)
   target_link_libraries(aether PRIVATE aether_viewer)
   target_compile_definitions(aether PRIVATE AETHER_WINDOW AETHER_SHADER_DIR="${AETHER_SHADER_DIR}")

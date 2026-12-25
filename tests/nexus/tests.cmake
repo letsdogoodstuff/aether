@@ -151,3 +151,10 @@ if(TARGET aether_player AND NOT (WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Debug"))  
 endif()
 nexus_test(nexus_cpp_tests nexus/cpp_test.cpp)
 set_tests_properties(nexus_cpp_tests PROPERTIES TIMEOUT 300)
+
+# What `aether new` remembers as allowed to run C++ goes into the build, not into the user's own folder.
+foreach(made nexus_new_project_tests nexus_export_tests nexus_player_tests nexus_review_tests nexus_recovery_tests)
+  if(TEST ${made})
+    set_property(TEST ${made} APPEND PROPERTY ENVIRONMENT "AETHER_USER_FOLDER=${CMAKE_BINARY_DIR}/test-user")
+  endif()
+endforeach()

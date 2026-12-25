@@ -312,4 +312,12 @@ void show_error(const std::string& title, const std::string& message) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), message.c_str(), nullptr);
 }
 
+bool confirm(const std::string& title, const std::string& message, const std::string& yes, const std::string& no) {
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, no.c_str()}, {0, 1, yes.c_str()}};
+    const SDL_MessageBoxData box{SDL_MESSAGEBOX_WARNING, nullptr, title.c_str(), message.c_str(), 2, buttons, nullptr};
+    int pressed = 0;
+    return SDL_ShowMessageBox(&box, &pressed) && pressed == 1;
+}
+
 }  // namespace aether::window

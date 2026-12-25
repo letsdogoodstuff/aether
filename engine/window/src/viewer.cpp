@@ -683,6 +683,7 @@ struct Viewer::Impl {
     void point(input::Devices& d, float x, float y) const {
         if (chain.height == 0) return;
         const float units = window->display().scale * 1080.0f / static_cast<float>(chain.height);
+        d.picture_height(static_cast<float>(chain.height));
         d.pointer(x * units, y * units, static_cast<float>(chain.width) * 1080.0f / static_cast<float>(chain.height));
     }
     void look_for_menu() {

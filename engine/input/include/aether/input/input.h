@@ -84,6 +84,7 @@ struct Pointer {
     float aspect = 16.0f / 9;    // of the picture, width over height
     float wheel = 0;             // notches in this tick; positive away from the user
     std::uint8_t buttons = 0;    // those that are down: kLeft, kRight, kMiddle
+    float height = 1080;         // of the picture, in pixels of the display
     friend bool operator==(const Pointer&, const Pointer&) = default;
 };
 
@@ -97,6 +98,7 @@ public:
     void stick(bool right, float x, float y);            // -1 to 1; y down
     // The mouse over the picture while it is not captured, in units of 1/1080 of the picture's height: for menus only.
     void pointer(float x, float y, float width);
+    void picture_height(float pixels);  // of the display's: what a game measures a drag in
     void pointer_button(bool down);
     Menu menu();  // and forgets what it has told
     void type(Typed typed) { const std::lock_guard l(mutex_); if (pointing_.typed.size() < 4096) pointing_.typed.push_back(std::move(typed)); }
@@ -120,6 +122,7 @@ private:
 
     mutable std::mutex mutex_;
     std::set<std::string, std::less<>> down_, tapped_, struck_;  // struck_: went down, for menu()
+    float picture_height_ = 1080;
     Menu pointing_;
     int leaning_x_ = 0, leaning_y_ = 0;  // where the left stick was, for one step each time it goes over
     float mouse_x_ = 0, mouse_y_ = 0;

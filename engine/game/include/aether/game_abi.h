@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define AETHER_GAME_ABI 1
+#define AETHER_GAME_ABI 2
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,7 +15,7 @@ typedef struct { const char* data; size_t size; } AetherText;
 typedef struct { float position[3]; float rotation[4]; float scale[3]; } AetherTransform;
 typedef struct { float x, y; int32_t held, was_held; } AetherAction;
 typedef struct {
-    float x, y, aspect, wheel;
+    float x, y, aspect, wheel, height;
     uint8_t held, before, over_ui, has_ray;
     float origin[3], direction[3];
 } AetherPointer;
@@ -88,6 +88,20 @@ typedef struct {
 
     /* Tell the script of an entity (its on_message). */
     void (*emit)(void* engine, uint64_t entity, AetherText name, const AetherValue* value);
+
+    /* A message to a player of the table, or from a player to the host; `to` 0: all. 0: nobody by that number. */
+    int (*send)(void* engine, uint32_t to, const void* data, size_t size, int bytes);
+    /* run(user, begin, end) over [0, count) on the engine's workers and the caller; returns when all of it is done.
+       Meanwhile the engine only answers what reads: alive, get_transforms, get_field, get_text, time, tick, log. */
+    void (*parallel)(void* engine, size_t count, size_t grain, void (*run)(void* user, size_t begin, size_t end), void* user);
+    /* work(user) on a worker; done(user, 1) on the game's thread `ticks` ticks of the game from now, which waits for
+       the work if it must. done(user, 0): it will not be wanted; only free what `user` is. */
+    void (*later)(void* engine, uint32_t ticks, void (*work)(void* user), void (*done)(void* user, int wanted), void* user);
+    /* A file of the project as text, read once: 0 and the reason if it cannot be. */
+    int (*text)(void* engine, AetherText path, void (*answer)(void* user, AetherText), void* user);
+    /* A model into the running world, under `parent` (0: a root), at `at` if given; 0 and the reason if it cannot be. */
+    uint64_t (*instantiate)(void* engine, AetherText asset, uint64_t parent, AetherText name, const AetherTransform* at,
+                            void (*answer)(void* user, AetherText), void* user);
 } AetherHost;
 
 typedef struct {
@@ -97,6 +111,13 @@ typedef struct {
     const AetherValue* all;            /* everything it says, as on_ui of a script gets it */
 } AetherUiEvent;
 
+/* What happened at the network table: hosting, joined, join, leave, message, lost, failed, in this order from 0. */
+typedef struct {
+    int32_t type, bytes; /* bytes: `data` was sent as bytes, not text */
+    uint32_t peer;
+    AetherText name, reason, data;
+} AetherNetEvent;
+
 typedef struct {
     void* game;
     void (*tick)(void* game, float dt);                                     /* null: none */
@@ -104,6 +125,7 @@ typedef struct {
     int (*call)(void* game, AetherText name, const AetherValue* args, AetherOut* out); /* 0: no such function; -1: it threw, out says what */
     int (*view)(void* game, AetherOut* out);                                /* what menus may see; 0: nothing */
     void (*names)(void* game, AetherOut* out);                              /* the functions, for messages */
+    void (*net)(void* game, const AetherNetEvent* event);                   /* null: none */
 } AetherModule;
 
 /* The one symbol of a game's library. 0: it refuses (a different AETHER_GAME_ABI, or it failed). */

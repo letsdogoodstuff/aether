@@ -54,7 +54,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "audio.play", "audio.stop", "audio.volume",
                                       "terrain.add", "terrain.remove", "terrain.query", "terrain.status",
                                       "net.host", "net.join", "net.leave", "net.send", "net.peers", "net.code", "net.drop", "net.new_code",
-                                      "game.call", "game.cursor", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
+                                      "assets.instantiate", "game.call", "game.cursor", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;
@@ -219,6 +219,8 @@ interface Pointer {
   readonly y: number;
   /** Width over height of the picture. */
   readonly aspect: number;
+  /** Pixels of the display from the picture's top to its bottom: a drag of 4 pixels is 4 / height. */
+  readonly height: number;
   /** Notches of the wheel in this tick; positive away from the user. */
   readonly wheel: number;
   /** A screen of ui() has it: it is over something to press, or a menu is open, or a button went down there. A script
@@ -1634,7 +1636,7 @@ private:
         // Held, the cursor is nowhere, without a window too.
         if (!now || !engine_.input->cursor_free()) return std::nullopt;
         const std::optional<input::Pointer>& was = engine_.input->pointer_before();
-        script::Pointer out{.x = now->x, .y = now->y, .aspect = now->aspect, .wheel = now->wheel, .held = now->buttons,
+        script::Pointer out{.x = now->x, .y = now->y, .aspect = now->aspect, .wheel = now->wheel, .height = now->height, .held = now->buttons,
                             .before = was ? was->buttons : std::uint8_t{0}, .over_ui = menu_open_ || under_pointer_ || taken_ != 0};
         // What was pressed on a screen is the screen's until it has been let go.
         if (!(runtime_ && runtime_->acting_always())) {

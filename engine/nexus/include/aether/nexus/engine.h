@@ -51,6 +51,10 @@ struct EngineOptions {
     std::chrono::milliseconds txn_timeout{600'000};
     std::chrono::milliseconds command_timeout{60'000};
     double tick_hz = 60.0;
+    // The project's C++ (game/) has full access to the computer. It is built if the person allowed this project before,
+    // or with trust_code, which is remembered. Only the person who starts the engine sets it: no command does.
+    bool trust_code = false;
+    std::filesystem::path user_folder{};  // where that is remembered; empty: the user's own folder for Aether
 };
 
 class Engine {

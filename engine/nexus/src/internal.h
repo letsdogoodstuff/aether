@@ -433,6 +433,7 @@ std::string base64_of(std::string_view bytes);
 std::optional<std::string> bytes_of(std::string_view text);
 void add_input(Engine::Impl& engine);  // the first system
 void add_scripts(Engine::Impl& engine);  // before physics, which then moves what scripts told it
+void game_saving(Engine::Impl& engine);  // says what a saved game will not hold
 void add_game(Engine::Impl& engine);     // the project's C++, before the scripts; commands_game.cpp
 void game_ui(Engine::Impl& engine, EntityId screen, const Json& event);
 void register_game_commands(Registry& registry);

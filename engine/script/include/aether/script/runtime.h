@@ -29,6 +29,7 @@ struct Action {
 // The mouse pointer while the game has the cursor free. Bits of `held` and `before`: 1 left, 2 right, 4 middle.
 struct Pointer {
     float x = 0, y = 0, aspect = 1, wheel = 0;  // x, y: 0 to 1 from the picture's top left
+    float height = 1080;                         // of the picture, in pixels
     std::uint8_t held = 0, before = 0;          // in this tick and the one before
     bool over_ui = false;                       // a screen of ui() is under it, or a menu is open
     bool has_ray = false;                       // the scene has a camera

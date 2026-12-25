@@ -1,4 +1,5 @@
 #include "new_project.h"
+#include "aether/gamecode.h"
 
 #include <cstdio>
 #include <fstream>
@@ -83,6 +84,10 @@ int new_project(const fs::path& directory, const fs::path& self) {
     if (!write(project / "input.json", kInput) || !write(project / ".gitignore", ".aether/\n") || !write(project / ".mcp.json", mcp) ||
         !write(project / "AGENTS.md", kAgents) || !write(project / "scripts/walk.ts", kWalk) || !write(project / "scripts/follow_camera.ts", kFollowCamera))
         return 1;
+
+    // Made here by the person, so the C++ that will be written into it may run.
+    if (auto done = gamecode::trust({}, project); !done)
+        std::fprintf(stderr, "aether: %s; `aether run` will ask before it builds C++ here\n", done.error().front().message.c_str());
 
     // The scene and the types come from the engine itself, so that they cannot fall behind it.
     nexus::Engine engine({.project = project});

@@ -20,7 +20,9 @@
 #include <exception>
 #include <cstring>
 #include <new>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -204,6 +206,7 @@ struct Pointer {
     bool present = false, over_ui = false, has_ray = false;
     std::uint8_t held = 0, before = 0;  // bits: 1 left, 2 right, 4 middle
     Vec3 origin, direction;
+    float height = 1080;  // of the picture, in pixels of the display: a drag of 4 pixels is 4 / height
     explicit operator bool() const { return present; }
     bool pressed(int button = 1) const { return (held & button) && !(before & button); }
     bool released(int button = 1) const { return !(held & button) && (before & button); }
@@ -325,7 +328,44 @@ struct Function {
     Function* next = nullptr;
 };
 
+// What a worker's code threw, taken back to the game's thread: the first of them.
+struct Thrown {
+    int taken = 0;
+    char why[256] = {};
+    void keep(const char* what) {
+        if (__atomic_exchange_n(&taken, 1, __ATOMIC_SEQ_CST) == 0) std::snprintf(why, sizeof why, "%s", what);
+    }
+};
+
+// Runs f and notes what it throws, so that nothing leaves a worker.
+template <class F>
+void caught(Thrown& thrown, F&& f) {
+#if defined(__cpp_exceptions)
+    try {
+        f();
+    } catch (const std::exception& e) {
+        thrown.keep(e.what());
+    } catch (...) {
+        thrown.keep("something that is no std::exception");
+    }
+#else
+    f();
+#endif
+}
+
 }  // namespace detail
+
+// What happened at the network table. A host: hosting, join, message, leave, failed. A player: joined, message, lost,
+// failed. `data` is what was sent; it and the names are gone after the call that gives them.
+struct NetEvent {
+    enum class Type { hosting, joined, join, leave, message, lost, failed };
+    Type type = Type::failed;
+    std::uint32_t peer = 0;  // 1 is the host; players count on from 2
+    std::string_view name, reason;
+    std::span<const std::uint8_t> data;
+    bool bytes = false;
+    std::string_view text() const { return {reinterpret_cast<const char*>(data.data()), data.size()}; }
+};
 
 // What the code registers, and the way into the engine.
 class Game {
@@ -408,7 +448,7 @@ public:
         Pointer out;
         if (!detail::host->pointer(detail::host->engine, &p)) return out;
         out = {p.x, p.y, p.aspect, p.wheel, true, p.over_ui != 0, p.has_ray != 0, p.held, p.before,
-               {p.origin[0], p.origin[1], p.origin[2]}, {p.direction[0], p.direction[1], p.direction[2]}};
+               {p.origin[0], p.origin[1], p.origin[2]}, {p.direction[0], p.direction[1], p.direction[2]}, p.height};
         return out;
     }
     double time() const { return detail::host->time(detail::host->engine); }
@@ -434,6 +474,90 @@ public:
         if (!done.ok()) warn(done.view());
         return done.ok();
     }
+    // What happened at the network table, before on_tick; also while the game is paused. A replay brings the same.
+    template <class F>
+    void on_net(F f) {
+        net_ = detail::Call<void(const NetEvent&)>::of(std::move(f));
+    }
+    // To a player (or, from a player, to the host); 0: to all. Whole and in order. False: nobody by that number.
+    // Host, join and leave are commands: call("net.host", ...).
+    bool send(std::uint32_t to, std::span<const std::uint8_t> bytes) {
+        return detail::host->send(detail::host->engine, to, bytes.data(), bytes.size(), 1) != 0;
+    }
+    bool send_text(std::uint32_t to, std::string_view text) { return detail::host->send(detail::host->engine, to, text.data(), text.size(), 0) != 0; }
+
+    // f(begin, end) over [0, count) in pieces of `grain`, on the engine's workers and this thread; returns when all of
+    // it is done. The pieces run at the same time: each writes to its own places. Of the engine only what reads answers
+    // meanwhile (get, number, vec3, string, alive). An exception comes out here, on the game's thread.
+    template <class F>
+    void parallel(std::size_t count, std::size_t grain, F&& f) {
+        struct Run {
+            std::remove_reference_t<F>* f;
+            detail::Thrown thrown;
+        } run{&f, {}};
+        detail::host->parallel(
+            detail::host->engine, count, grain,
+            [](void* u, std::size_t begin, std::size_t end) {
+                Run& r = *static_cast<Run*>(u);
+                detail::caught(r.thrown, [&] { (*r.f)(begin, end); });
+            },
+            &run);
+#if defined(__cpp_exceptions)
+        if (run.thrown.taken) throw std::runtime_error(run.thrown.why);
+#endif
+    }
+    // Longer work beside the game: work() runs on a worker and done(result) on the game's thread exactly `ticks` ticks
+    // of the game later, so that a run repeats. Give work() copies of what it needs: the game goes on meanwhile. A change
+    // of code finishes what is under way first (done is called then); a new run drops it. A saved game does not hold it.
+    template <class Work, class Done>
+    void later(std::uint32_t ticks, Work work, Done done) {
+        using R = std::invoke_result_t<Work&>;
+        struct Job {
+            Work work;
+            Done done;
+            std::optional<R> result;
+            detail::Thrown thrown;
+        };
+        auto* job = ::new Job{std::move(work), std::move(done), std::nullopt, {}};
+        detail::host->later(
+            detail::host->engine, ticks,
+            [](void* u) {
+                Job& j = *static_cast<Job*>(u);
+                detail::caught(j.thrown, [&] { j.result.emplace(j.work()); });
+            },
+            [](void* u, int wanted) {
+                Job* j = static_cast<Job*>(u);
+                if (wanted) {
+                    detail::Thrown thrown = j->thrown;
+                    if (!thrown.taken) detail::caught(thrown, [&] { j->done(*j->result); });
+                    if (thrown.taken) {
+                        char message[320];
+                        std::snprintf(message, sizeof message, "work of game.later threw: %s", thrown.why);
+                        error(message);
+                    }
+                }
+                delete j;
+            },
+            job);
+    }
+
+    // A file of the project (a catalog, a level's data) as it is, "data/units.json": read once and kept until the code
+    // changes or a new run. Only from inside the project. ok() says whether it was read; if not, view() says why.
+    Text text(std::string_view path) {
+        Text out;
+        out.ok_ = detail::host->text(detail::host->engine, detail::text(path), &Text::take, &out) != 0;
+        return out;
+    }
+    // A model, with its parts, skeleton and materials, into the running world under `parent`: "user:..." as game.picked
+    // gives it, or a file of the project. Returns its root, saved like any entity; 0 if it cannot be (the log says why).
+    Entity instantiate(std::string_view asset, Entity parent = {}, std::string_view name = {}, const Transform* at = nullptr) {
+        Text why;
+        const Entity made{detail::host->instantiate(detail::host->engine, detail::text(asset), parent.id, detail::text(name),
+                                                    reinterpret_cast<const AetherTransform*>(at), &Text::take, &why)};
+        if (!made.id) warn(why.view());
+        return made;
+    }
+
     // To the on_message of an entity's script.
     void emit(Entity to, std::string_view name, Value value = Value()) {
         detail::host->emit(detail::host->engine, to.id, detail::text(name), value.raw());
@@ -466,6 +590,13 @@ public:
             Game& game = *static_cast<Game*>(g);
             if (!game.view_ || game.view_resting_) return 0;
             return game.guard(game.view_resting_, "view", [&] { game.view_(Out(out)); }) ? 1 : 0;
+        };
+        m.net = [](void* g, const AetherNetEvent* e) {
+            Game& game = *static_cast<Game*>(g);
+            if (!game.net_ || game.net_resting_) return;
+            const NetEvent event{static_cast<NetEvent::Type>(e->type), e->peer, detail::view(e->name), detail::view(e->reason),
+                                 {reinterpret_cast<const std::uint8_t*>(e->data.data), e->data.size}, e->bytes != 0};
+            game.guard(game.net_resting_, "on_net", [&] { game.net_(event); });
         };
         m.names = [](void* g, AetherOut* out) {
             for (detail::Function* f = static_cast<Game*>(g)->functions_; f; f = f->next) Out(out).string(f->name);
@@ -502,8 +633,9 @@ private:
     detail::Call<void(float)> tick_;
     detail::Call<void(const UiEvent&)> ui_;
     detail::Call<void(Out)> view_;
+    detail::Call<void(const NetEvent&)> net_;
     detail::Function* functions_ = nullptr;
-    bool tick_resting_ = false, ui_resting_ = false, view_resting_ = false;
+    bool tick_resting_ = false, ui_resting_ = false, view_resting_ = false, net_resting_ = false;
 };
 
 }  // namespace aether

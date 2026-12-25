@@ -1,5 +1,6 @@
 // A project's C++ (game/): the system that runs it, what it may ask of the engine, and the game.* commands.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <format>
@@ -8,10 +9,13 @@
 #include <map>
 #include <set>
 
+#include "aether/core/jobs.h"
 #include "aether/core/json.h"
 #include "aether/gamecode.h"
+#include "aether/platform/files.h"
 #include "internal.h"
 #include "input_system.h"
+#include "net_system.h"
 
 struct AetherValue;
 struct AetherBytes : std::vector<std::uint8_t> {};
@@ -51,25 +55,51 @@ public:
     explicit GameSystem(Engine::Impl& engine) : engine_(engine) { fill_table(); }
     ~GameSystem() override {
         if (pending_.valid()) pending_.wait();
+        finish_work(false);
         drop_kept();
     }
 
     std::string_view name() const override { return "game"; }
-    bool game_time() const override { return true; }
+    // Runs while the game is paused too, for what arrives over the network and for a change of code; on_tick stands.
+    bool game_time() const override { return false; }
 
     void tick(SimContext& context) override {
         if (!present()) return;
+        if (!allowed()) {
+            if (!std::exchange(said_refused_, true)) engine_.logger.log(LogLevel::warn, "game", refusal());
+            return;
+        }
         ready();
         if (!pending_.valid() && ++since_look_ >= 15) {
             since_look_ = 0;
             if (changed()) start();
         }
         take(false);
+        if (module_.net)
+            for (const net::Event& e : engine_.net->received()) {
+                const AetherNetEvent event{static_cast<std::int32_t>(e.type), e.bytes, e.peer, text_of(e.name), text_of(e.reason), text_of(e.data)};
+                module_.net(module_.game, &event);
+            }
+        if (engine_.sim.frozen) return;
+        ++game_ticks_;
+        deliver(game_ticks_);
         if (module_.tick) module_.tick(module_.game, static_cast<float>(context.dt()));
+    }
+
+    // A saved game holds nothing that the C++ keeps yet: said once, when it matters.
+    void saving() {
+        if (kept_.empty() || std::exchange(said_unsaved_, true)) return;
+        std::string names;
+        for (const auto& [name, k] : kept_) names += std::format("{}\"{}\"", names.empty() ? "" : ", ", name);
+        engine_.logger.log(LogLevel::warn, "game",
+                           std::format("this saved game does not hold what the C++ keeps ({}): saved games do not yet, and loading one starts it fresh", names));
     }
 
     // A new run: what was kept belongs to the one before. The code registers anew in the next tick or call.
     void reset() override {
+        finish_work(false);
+        game_ticks_ = 0;
+        texts_.clear();
         drop_kept();
         module_ = {};
         registered_ = false;
@@ -77,7 +107,7 @@ public:
     }
 
     void ui(EntityId screen, const Json& data) {
-        if (!present()) return;
+        if (!present() || !allowed()) return;
         ready();
         if (!module_.ui) return;
         const auto word = [&](const char* key) {
@@ -94,6 +124,7 @@ public:
 
     Result<Json> call_function(std::string_view function, const Json& args) {
         if (!present()) return fail(ErrorCode::not_found, "the project has no game/ folder with C++");
+        if (!allowed()) return fail(ErrorCode::permission_denied, refusal());
         ready();
         take(false);
         if (!module_.call) return fail(ErrorCode::conflict, "the C++ code of the game is not loaded: " + first_error());
@@ -121,6 +152,7 @@ public:
     // What menus may see, asked of the game at most once a tick.
     Result<Json> view() {
         if (!present()) return fail(ErrorCode::not_found, "the project has no game/ folder with C++");
+        if (!allowed()) return fail(ErrorCode::permission_denied, refusal());
         ready();
         take(false);
         const std::uint64_t now = engine_.sim.tick;
@@ -134,6 +166,8 @@ public:
 
     // game.build: now, and applied at once.
     Json build_now() {
+        allowed_.reset();  // it may have been allowed since
+        if (present() && !allowed()) return status();
         if (pending_.valid()) take(true);
         start();
         take(true);
@@ -146,6 +180,8 @@ public:
         Json errors = Json::make_array(), warnings = Json::make_array(), notes = Json::make_array();
         for (const gamecode::Diagnostic& d : last_.diagnostics)
             (d.error ? errors : warnings).push(Json(Json::Object{{"file", d.file}, {"line", std::int64_t{d.line}}, {"column", std::int64_t{d.column}}, {"text", d.text}}));
+        const bool may = !present() || allowed();
+        if (!may) errors.push(Json(Json::Object{{"file", "game"}, {"line", std::int64_t{0}}, {"column", std::int64_t{0}}, {"text", refusal()}}));
         for (const std::string& n : notes_) notes.push(n);
         Json functions = Json::make_array();
         if (module_.names) {
@@ -154,7 +190,7 @@ public:
             module_.names(module_.game, &out);
             functions = out.take();
         }
-        return Json(Json::Object{{"code", present()}, {"loaded", current_.load != nullptr}, {"swaps", swaps_}, {"building", pending_.valid()},
+        return Json(Json::Object{{"code", present()}, {"allowed", may}, {"loaded", current_.load != nullptr}, {"swaps", swaps_}, {"building", pending_.valid()},
                                  {"compiled", std::int64_t{last_.compiled}}, {"seconds", last_.seconds}, {"load_ms", last_.load_seconds * 1000},
                                  {"errors", std::move(errors)}, {"warnings", std::move(warnings)}, {"notes", std::move(notes)},
                                  {"functions", std::move(functions)}});
@@ -167,6 +203,24 @@ private:
 #else
         return gamecode::has_code(engine_.options.project);
 #endif
+    }
+    bool allowed() {
+        if (!allowed_) {
+            const auto& o = engine_.options;
+            if (o.trust_code) {
+                if (auto done = gamecode::trust(o.user_folder, o.project); !done) engine_.logger.log(LogLevel::warn, "game", done.error().front().message);
+                allowed_ = true;
+            } else {
+                allowed_ = gamecode::trusted(o.user_folder, o.project);
+            }
+        }
+        return *allowed_;
+    }
+    std::string refusal() const {
+        return std::format("this project's C++ (game/) has not been allowed on this computer and is not built. It can do anything here that you can: "
+                           "if you trust where the project is from, the person at the computer starts the engine with --trust-code once "
+                           "(aether run --project '{}' --trust-code)",
+                           engine_.options.project.string());
     }
     std::filesystem::path build_folder() const { return data_directory(engine_.options) / ".aether" / "game"; }
     std::string first_error() const {
@@ -201,6 +255,7 @@ private:
         for (const gamecode::Diagnostic& d : built.diagnostics)
             if (d.error) engine_.logger.log(LogLevel::error, "game", std::format("{}:{}: {}", d.file, d.line, d.text));
         if (!built.ok) return;  // the old code goes on
+        finish_work(true);      // the old code ends what it began, before the new code takes over what is kept
         current_ = built;
         ++swaps_;
         registered_ = false;
@@ -212,6 +267,7 @@ private:
         ++generation_;
         notes_.clear();
         view_at_.reset();
+        texts_.clear();
         AetherModule module{};
         if (!current_.load(&table_, &module)) {
             engine_.logger.log(LogLevel::error, "game", "the game's code did not start: it was built for another engine, or its registration failed");
@@ -234,6 +290,51 @@ private:
                 if ((ec ? std::filesystem::file_time_type{} : now) != time) return true;
             }
         return false;
+    }
+
+    // ---- work beside the game
+
+    struct Work {
+        JobSystem::Handle job;
+        std::uint64_t due = 0;
+        void (*done)(void*, int) = nullptr;
+        void* user = nullptr;
+    };
+    JobSystem& jobs() {
+        if (!jobs_) jobs_.emplace();
+        return *jobs_;
+    }
+    // In the order in which they were asked for; one that is asked for by done() waits for its own tick.
+    void deliver(std::uint64_t now) {
+        std::vector<Work> ready;
+        std::erase_if(work_, [&](const Work& w) {
+            if (w.due <= now) ready.push_back(w);
+            return w.due <= now;
+        });
+        for (const Work& w : ready) {
+            static_cast<void>(jobs().wait(w.job));
+            w.done(w.user, 1);
+        }
+    }
+    void finish_work(bool wanted) {
+        // done() may ask for more: that is finished too, but not without end.
+        for (int round = 0; round < 8 && !work_.empty(); ++round) {
+            for (const Work& w : std::exchange(work_, {})) {
+                static_cast<void>(jobs().wait(w.job));
+                w.done(w.user, wanted ? 1 : 0);
+            }
+        }
+        for (const Work& w : std::exchange(work_, {})) {
+            static_cast<void>(jobs().wait(w.job));
+            w.done(w.user, 0);
+        }
+    }
+    // While pieces of parallel() run, what changes the engine is refused: said once.
+    bool busy(const char* what) {
+        if (!parallel_.load()) return false;
+        if (!said_busy_.exchange(true))
+            engine_.logger.log(LogLevel::error, "game", std::format("{} is not for the pieces of game.parallel, which only read: it did nothing", what));
+        return true;
     }
 
     // ---- kept objects
@@ -390,6 +491,7 @@ private:
             of(e).engine_.logger.log(level >= 2 ? LogLevel::error : level == 1 ? LogLevel::warn : LogLevel::info, "game", std::string(sv(message)));
         };
         table_.find = [](void* e, AetherText reference) -> std::uint64_t {
+            if (of(e).busy("find")) return 0;
             scene::World* w = of(e).world();
             if (!w) return 0;
             const auto id = w->resolve(sv(reference));
@@ -400,6 +502,7 @@ private:
             return w && w->alive(EntityId{id}) ? 1 : 0;
         };
         table_.query = [](void* e, const AetherText* components, std::size_t count, std::uint64_t* out, std::size_t capacity) -> std::size_t {
+            if (of(e).busy("query")) return 0;
             scene::World* w = of(e).world();
             if (!w) return 0;
             std::vector<scene::ComponentType> types;
@@ -429,6 +532,7 @@ private:
             return had;
         };
         table_.set_transforms = [](void* e, const std::uint64_t* ids, std::size_t count, const AetherTransform* in, std::uint8_t* done) -> std::size_t {
+            if (of(e).busy("set")) return 0;
             GameSystem& self = of(e);
             scene::World* w = self.world();
             if (!w) return 0;
@@ -462,6 +566,7 @@ private:
             return 1;
         };
         table_.set_field = [](void* e, std::uint64_t id, AetherText component, AetherText field, const float* v, std::size_t count) -> int {
+            if (of(e).busy("set")) return 0;
             GameSystem& self = of(e);
             const scene::ComponentSchema* schema = nullptr;
             const scene::FieldSchema* f = self.field_of(component, field, schema);
@@ -492,6 +597,7 @@ private:
             return 1;
         };
         table_.set_text = [](void* e, std::uint64_t id, AetherText component, AetherText field, AetherText given) -> int {
+            if (of(e).busy("set")) return 0;
             GameSystem& self = of(e);
             const scene::ComponentSchema* schema = nullptr;
             const scene::FieldSchema* f = self.field_of(component, field, schema);
@@ -504,6 +610,7 @@ private:
         };
         table_.call = [](void* e, AetherText command, AetherText json, const AetherArray* arrays, std::size_t count, void (*answer)(void*, AetherText),
                          void* user) -> int {
+            if (of(e).busy("call")) return 0;
             GameSystem& self = of(e);
             const auto refuse = [&](const std::string& why) {
                 answer(user, text_of(why));
@@ -520,6 +627,8 @@ private:
             for (std::size_t i = 0; i < count; ++i) {
                 const AetherArray& a = arrays[i];
                 numbers.push_back({std::string(sv(a.name)), {}});
+                // The check of the arguments wants the key: the numbers stand in for it, as a script's typed array does.
+                if (!args.find(sv(a.name))) args.set(std::string(sv(a.name)), Json::make_array());
                 if (a.type == AETHER_UINT32) {
                     const auto* v = static_cast<const std::uint32_t*>(a.values);
                     numbers.back().values.assign(v, v + a.count);
@@ -529,21 +638,26 @@ private:
                 }
             }
             auto done = call_as_game(self.engine_, sv(command), args, numbers);
-            if (!done) return refuse(std::string(sv(command)) + ": " + done.error().front().message);
+            if (!done) {
+                const Error& why = done.error().front();
+                return refuse(std::string(sv(command)) + ": " + why.message + (why.path.empty() ? "" : " (" + why.path + ")"));
+            }
             const std::string said = write_json(*done);
             answer(user, text_of(said));
             return 1;
         };
         table_.action = [](void* e, AetherText name, AetherAction* out) -> int {
+            if (of(e).busy("action")) return 0;
             const auto a = game_action(of(e).engine_, sv(name));
             if (!a) return 0;
             *out = {a->x, a->y, a->held, a->was_held};
             return 1;
         };
         table_.pointer = [](void* e, AetherPointer* out) -> int {
+            if (of(e).busy("pointer")) return 0;
             const auto p = game_pointer(of(e).engine_);
             if (!p) return 0;
-            *out = {p->x, p->y, p->aspect, p->wheel, p->held, p->before, p->over_ui, p->has_ray,
+            *out = {p->x, p->y, p->aspect, p->wheel, p->height, p->held, p->before, p->over_ui, p->has_ray,
                     {p->origin.x, p->origin.y, p->origin.z}, {p->direction.x, p->direction.y, p->direction.z}};
             return 1;
         };
@@ -552,7 +666,11 @@ private:
             const Engine::Impl& engine = of(e).engine_;
             return static_cast<double>(engine.sim.tick - engine.sim.still) / engine.options.tick_hz;
         };
-        table_.keep = [](void* e, AetherText name, const AetherType* type, std::int32_t* fresh) { return of(e).keep(sv(name), type, fresh); };
+        table_.keep = [](void* e, AetherText name, const AetherType* type, std::int32_t* fresh) -> void* {
+            *fresh = 0;
+            if (of(e).busy("keep")) return nullptr;
+            return of(e).keep(sv(name), type, fresh);
+        };
         table_.write_bytes = [](AetherBytes* into, const void* data, std::size_t size) {
             const auto* from = static_cast<const std::uint8_t*>(data);
             into->insert(into->end(), from, from + size);
@@ -600,7 +718,71 @@ private:
         };
         table_.out_end = [](AetherOut* out) { out->end(); };
         table_.emit = [](void* e, std::uint64_t to, AetherText name, const AetherValue* value) {
+            if (of(e).busy("emit")) return;
             game_emit(of(e).engine_, EntityId{to}, std::string(sv(name)), value ? *json_of_value(value) : Json());
+        };
+        table_.text = [](void* e, AetherText given, void (*answer)(void*, AetherText), void* user) -> int {
+            GameSystem& self = of(e);
+            if (self.busy("text")) return 0;
+            const std::string path(sv(given));
+            auto found = self.texts_.find(path);
+            if (found == self.texts_.end()) {
+                const auto refuse = [&](const std::string& why) {
+                    answer(user, text_of(why));
+                    return 0;
+                };
+                const auto inside = platform::resolve_within(self.engine_.options.project, std::filesystem::path(std::u8string(path.begin(), path.end())));
+                if (path.empty() || path.contains('\0') || !inside) return refuse("text(\"" + path + "\"): give a file inside the project");
+                auto read = platform::read_file(*inside, std::size_t{64} << 20, platform::Links::follow);
+                if (!read) return refuse("text(\"" + path + "\"): " + read.error().front().message);
+                found = self.texts_.emplace(path, std::move(*read)).first;
+            }
+            answer(user, text_of(found->second));
+            return 1;
+        };
+        table_.instantiate = [](void* e, AetherText asset, std::uint64_t parent, AetherText name, const AetherTransform* at, void (*answer)(void*, AetherText),
+                                void* user) -> std::uint64_t {
+            GameSystem& self = of(e);
+            if (self.busy("instantiate") || !self.world()) return 0;
+            Json args(Json::Object{{"asset", std::string(sv(asset))}});
+            if (parent) args.set("parent", to_string(EntityId{parent}));
+            if (name.size) args.set("name", std::string(sv(name)));
+            if (at) {
+                args.set("position", Json(Json::Array{at->position[0], at->position[1], at->position[2]}));
+                args.set("rotation", Json(Json::Array{at->rotation[0], at->rotation[1], at->rotation[2], at->rotation[3]}));
+                args.set("scale", Json(Json::Array{at->scale[0], at->scale[1], at->scale[2]}));
+            }
+            auto done = call_as_game(self.engine_, "assets.instantiate", args, {});
+            if (!done) {
+                const std::string why = "instantiate " + std::string(sv(asset)) + ": " + done.error().front().message;
+                answer(user, text_of(why));
+                return 0;
+            }
+            const Json* made = done->find("entity");
+            const auto id = made && made->as_string() ? parse_entity_id(*made->as_string()) : std::nullopt;
+            return id ? id->value : 0;
+        };
+        table_.send = [](void* e, std::uint32_t to, const void* data, std::size_t size, int bytes) -> int {
+            GameSystem& self = of(e);
+            if (self.busy("send")) return 0;
+            if (size > net::kMostMessage) {
+                self.engine_.logger.log(LogLevel::error, "game", "send: a message may be 4 MiB");
+                return 0;
+            }
+            return self.engine_.net->send(to, std::string_view(static_cast<const char*>(data), size), bytes != 0) ? 1 : 0;
+        };
+        table_.parallel = [](void* e, std::size_t count, std::size_t grain, void (*run)(void*, std::size_t, std::size_t), void* user) {
+            GameSystem& self = of(e);
+            if (!count) return;
+            // One inside another runs where it is: the workers are at work already.
+            if (self.parallel_.exchange(true)) return run(user, 0, count);
+            static_cast<void>(self.jobs().parallel_for(count, std::max<std::size_t>(grain, 1), [&](std::size_t begin, std::size_t end) { run(user, begin, end); }));
+            self.parallel_ = false;
+        };
+        table_.later = [](void* e, std::uint32_t ticks, void (*work)(void*), void (*done)(void*, int), void* user) {
+            GameSystem& self = of(e);
+            if (self.busy("later")) return done(user, 0);
+            self.work_.push_back({self.jobs().submit([work, user] { work(user); }), self.game_ticks_ + std::max<std::uint32_t>(ticks, 1), done, user});
         };
     }
 
@@ -617,6 +799,13 @@ private:
     std::vector<std::string> notes_;
     std::optional<std::uint64_t> view_at_;
     Json view_;
+    std::optional<bool> allowed_;
+    std::map<std::string, std::string> texts_;  // files of the project that the code has read
+    bool said_refused_ = false, said_unsaved_ = false;
+    std::atomic<bool> parallel_ = false, said_busy_ = false;
+    std::uint64_t game_ticks_ = 0;  // of the game: not those of a pause
+    std::vector<Work> work_;
+    std::optional<JobSystem> jobs_;  // made when the game first asks for work
 };
 
 void add_game(Engine::Impl& engine) {
@@ -626,6 +815,7 @@ void add_game(Engine::Impl& engine) {
 }
 
 void game_ui(Engine::Impl& engine, EntityId screen, const Json& event) { engine.game->ui(screen, event); }
+void game_saving(Engine::Impl& engine) { engine.game->saving(); }
 
 namespace {
 

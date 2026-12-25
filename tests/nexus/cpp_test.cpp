@@ -4,6 +4,7 @@
 #include <fstream>
 #include <string>
 
+#include "aether/net/session.h"
 #include "harness.h"
 
 using namespace test;
@@ -16,8 +17,8 @@ void write(const std::filesystem::path& path, std::string_view text) {
 }
 
 struct Project {
-    TempDir dir;
-    Engine engine{{.project = dir.path}};
+    TempDir dir, user;
+    Engine engine{{.project = dir.path, .trust_code = true, .user_folder = user.path}};
     Caller call{engine};
     void file(std::string_view name, std::string_view text) const {
         write(dir.path / name, text);
@@ -264,4 +265,187 @@ AETHER_GAME(game) {
     CHECK(p.game("ok").as_number() == 1);
     const Json out = p.call("game.status");
     CHECK_MESSAGE(write_json(out).find("Loose is defined in game.cpp") != std::string::npos, write_json(out));
+}
+
+TEST_CASE("a project's C++ runs only after the person has allowed it, and the answer is kept outside the project") {
+    TempDir dir, user;
+    write(dir.path / "game/game.cpp", R"(
+#include <aether/game.h>
+AETHER_GAME(game) { game.fn("ok", [](aether::Args) { return 1; }); }
+)");
+    {
+        Engine engine{{.project = dir.path, .user_folder = user.path}};
+        Caller call{engine};
+        const Json built = call("game.build");
+        REQUIRE_OK(built);
+        CHECK(at(built, "result.allowed").as_bool() == false);
+        CHECK(at(built, "result.loaded").as_bool() == false);
+        CHECK(str(built, "result.errors.0.text").find("--trust-code") != std::string::npos);
+        const Json refused = call("game.call", R"({"name":"ok"})");
+        CHECK_FALSE(ok(refused));
+        CHECK(str(refused, "error.code") == "permission_denied");
+        REQUIRE_OK(call("sim.step", R"({"ticks":2})"));
+        CHECK_FALSE(std::filesystem::exists(dir.path / ".aether/game"));
+    }
+    {
+        Engine engine{{.project = dir.path, .trust_code = true, .user_folder = user.path}};
+        Caller call{engine};
+        CHECK(at(call("game.build"), "result.loaded").as_bool() == true);
+    }
+    Engine engine{{.project = dir.path, .user_folder = user.path}};
+    Caller call{engine};
+    CHECK(at(call("game.build"), "result.allowed").as_bool() == true);
+    CHECK(num(call("game.call", R"({"name":"ok"})"), "result.value") == 1);
+}
+
+TEST_CASE("pieces of work on the workers, and longer work that lands at its tick") {
+    Project p;
+    p.file("game/game.cpp", R"(
+#include <aether/game.h>
+#include <numeric>
+#include <vector>
+struct Out { std::vector<int>* landed = new std::vector<int>; };
+AETHER_GAME(game) {
+    game.fn("sum", [&game](aether::Args) {
+        std::vector<long long> parts(100);
+        game.parallel(100000, 1000, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t i = begin; i < end; ++i) parts[i / 1000] += static_cast<long long>(i);
+            game.find("/nobody");  // not for a piece: refused, and said once
+        });
+        return static_cast<double>(std::accumulate(parts.begin(), parts.end(), 0LL));
+    });
+    game.fn("boom", [&game](aether::Args) {
+        game.parallel(10, 1, [](std::size_t begin, std::size_t) { if (begin == 7) throw std::runtime_error("seventh"); });
+    });
+    static std::uint64_t asked = 0, landed = 0;
+    static int got = 0;
+    game.fn("ask", [&game](aether::Args) {
+        asked = game.tick();
+        game.later(5, [] { return 42; }, [&game](int& r) { got = r, landed = game.tick(); });
+    });
+    game.fn("got", [](aether::Args) { return got; });
+    game.fn("after", [](aether::Args) { return static_cast<double>(landed - asked); });
+}
+)");
+    CHECK(at(p.built(), "errors").as_array()->empty());
+    p.step(1);
+    CHECK(p.game("sum").as_number() == 4999950000.0);
+    const Json boom = p.call("game.call", R"({"name":"boom"})");
+    CHECK_FALSE(ok(boom));
+    CHECK(str(boom, "error.message").find("seventh") != std::string::npos);
+    p.game("ask");
+    p.step(4);
+    CHECK(p.game("got").as_number() == 0);
+    p.step(1);
+    CHECK(p.game("got").as_number() == 42);
+    CHECK(p.game("after").as_number() == 5);
+}
+
+TEST_CASE("what happens at the table reaches the C++, and it answers") {
+    const auto carrier = net::memory_carrier();
+    constexpr const char* kCode = R"(
+#include <aether/game.h>
+#include <string>
+AETHER_GAME(game) {
+    static std::string heard;
+    game.on_net([&game](const aether::NetEvent& e) {
+        using Type = aether::NetEvent::Type;
+        if (e.type == Type::message) {
+            heard += std::string(e.bytes ? "b" : "t") + std::to_string(e.peer) + ":" + std::to_string(e.data.size()) + ";";
+            if (!e.bytes) game.send(e.peer, e.data);
+        }
+    });
+    game.fn("heard", [](aether::Args) { return heard; });
+    game.fn("say", [&game](aether::Args) { return game.send_text(0, "hello"); });
+}
+)";
+    Project host, player;
+    for (Project* p : {&host, &player}) {
+        p->file("network.json", R"({"enabled": true})");
+        p->file("game/game.cpp", kCode);
+        p->engine.set_network(carrier);
+        CHECK(at(p->built(), "errors").as_array()->empty());
+        p->step(1);
+    }
+    REQUIRE_OK(host.call("net.host", R"({"name":"gm"})"));
+    host.step(1);
+    REQUIRE_OK(player.call("net.join", write_json(Json(Json::Object{{"address", "localhost"}, {"name", "ann"}, {"code", str(host.call("net.code"), "result.code")}}))));
+    player.step(1);
+    host.step(1);
+    CHECK(player.game("say").as_bool() == true);
+    host.step(1);
+    player.step(1);
+    CHECK(host.game("heard") == Json("t2:5;"));
+    CHECK(player.game("heard") == Json("b1:5;"));
+}
+
+TEST_CASE("a save says once that it does not hold what the C++ keeps") {
+    Project p;
+    p.file("game/state.h", "#pragma once\nstruct State { int n = 0; };\n");
+    p.file("game/game.cpp", R"(
+#include <aether/game.h>
+#include "state.h"
+AETHER_GAME(game) { game.keep<State>("state"); }
+)");
+    CHECK(at(p.built(), "errors").as_array()->empty());
+    p.step(2);
+    REQUIRE_OK(p.call("game.save", R"({"slot":"a"})"));
+    REQUIRE_OK(p.call("game.save", R"({"slot":"b"})"));
+    const Json records = p.call("log.query", R"({"category":"game","limit":100})");
+    const std::string log = write_json(records);
+    const auto first = log.find("does not hold what the C++ keeps");
+    REQUIRE_MESSAGE(first != std::string::npos, log);
+    CHECK(log.find("does not hold what the C++ keeps", first + 1) == std::string::npos);
+}
+
+TEST_CASE("what the first game on the interface asked for") {
+    Project p;
+    // A list of sources replaces the look through game/: what lies beside them is left alone.
+    p.file("game/build.json", R"({"sources":["src"]})");
+    p.file("game/tests/broken.cpp", "this is not C++");
+    p.file("data/catalog.json", R"({"knights":2})");
+    const std::string model = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"name":"body"}],)"
+                              R"("meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],)"
+                              R"("bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}]})";
+    p.file("models/knight.gltf", model);
+    // file() writes a build.json of its own when a sanitizer is asked for: this test's goes over it.
+    const char* sanitize = std::getenv("AETHER_TEST_SANITIZE");
+    write(p.dir.path / "game" / "build.json", std::string(R"({"sources":["src"])") + (sanitize ? std::string(R"(,"sanitize":")") + sanitize + "\"}" : "}"));
+    write(p.dir.path / "game/src/game.cpp", R"cpp(
+#include <aether/game.h>
+#include <string>
+AETHER_GAME(game) {
+    game.fn("made", [&game](aether::Args) {
+        const float positions[] = {0, 0, 0, 1, 0, 0, 0, 0, 1};
+        const std::uint32_t indices[] = {0, 1, 2};
+        return game.mesh(R"({"name":"tri"})", positions, indices);
+    });
+    game.fn("wrong", [&game](aether::Args) { return std::string(game.call("entity.create", R"({"set":{"Name":{}}})").view()); });
+    game.fn("catalog", [&game](aether::Args) { return std::string(game.text("data/catalog.json").view()); });
+    game.fn("outside", [&game](aether::Args) { return game.text("../../etc/hosts").ok(); });
+    game.fn("place", [&game](aether::Args) {
+        const aether::Transform at{.position = {2, 0, 0}};
+        const aether::Entity one = game.instantiate("models/knight.gltf", game.find("/table"), "mine", &at);
+        return one.id != 0;
+    });
+    game.fn("height", [&game](aether::Args) { return game.pointer().height; });
+}
+)cpp");
+    p.create(R"({"path":"/table"})");
+    const Json built = p.built();
+    CHECK_MESSAGE(at(built, "errors").as_array()->empty(), write_json(built));
+    p.step(1);
+    CHECK(p.game("made").as_bool() == true);
+    CHECK(p.game("catalog") == Json(R"({"knights":2})"));
+    CHECK(p.game("outside").as_bool() == false);
+    CHECK_MESSAGE(p.game("place").as_bool() == true, write_json(p.call("log.query", R"({"category":"game"})")));
+    p.step(1);
+    const Json found = p.call("scene.query", R"({"ids":["/table/mine"],"fields":["Transform.position"],"world":"running"})");
+    REQUIRE_OK(found);
+    CHECK(num(found, "result.entities.0.components.Transform.position.0") == 2);
+    REQUIRE_OK(p.call("game.cursor", R"({"free":true})"));
+    // An input is for the next tick.
+    REQUIRE_OK(p.call("sim.input", R"({"pointer":{"at":[0.5,0.5],"height":1440}})"));
+    p.step(1);
+    CHECK(p.game("height").as_number() == 1440);
 }

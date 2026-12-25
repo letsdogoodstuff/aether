@@ -45,8 +45,10 @@ Result<input::Pointer> pointer_from(const Json& json, const std::string& path) {
             out.wheel = static_cast<float>(*value.as_number());
         } else if (key == "aspect" && value.as_number() && *value.as_number() >= 0.1 && *value.as_number() <= 10) {
             out.aspect = static_cast<float>(*value.as_number());
+        } else if (key == "height" && value.as_number() && *value.as_number() >= 16 && *value.as_number() <= 32768) {
+            out.height = static_cast<float>(*value.as_number());
         } else {
-            return wrong(("." + key).c_str(), "a pointer has at [x, y], buttons, wheel (-100 to 100 notches in a tick) and aspect (0.1 to 10)");
+            return wrong(("." + key).c_str(), "a pointer has at [x, y], buttons, wheel (-100 to 100 notches in a tick), aspect (0.1 to 10) and height (16 to 32768 pixels)");
         }
     }
     const Json* at = json.find("at");
@@ -68,6 +70,7 @@ Json json_of(const input::Pointer& p) {
     out.set("at", Json(Json::Array{p.x, p.y})).set("aspect", p.aspect);
     if (p.buttons) out.set("buttons", std::move(buttons));
     if (p.wheel != 0) out.set("wheel", p.wheel);
+    if (p.height != 1080) out.set("height", p.height);
     return out;
 }
 
@@ -386,7 +389,7 @@ void register_input_commands(Registry& registry) {
                   .args = object({{"actions", any("{\"move\":[0,1],\"jump\":true}; look is degrees per tick")},
                                   {"ui", array(any("{click: name} | {change: name, value} | {submit: name, value} | {back: true} | {pause: bool}"), "Done on the screens of ui() in the first of these ticks, without a pointer; see ui.tree for names", 1, 100)},
                                   {"net", array(any("{type, peer?, name?, data? | bytes?, reason?}"), "What arrived over the network in the first of these ticks, as sim.recording returns it; a run that is given any opens no table", 1, 200)},
-                                  {"pointer", any("{at: [x, y] in the picture, 0 to 1 from the top left, buttons?: [\"left\"], wheel?: notches, aspect?}; scripts read it as input.pointer")},
+                                  {"pointer", any("{at: [x, y] in the picture, 0 to 1 from the top left, buttons?: [\"left\"], wheel?: notches, aspect?, height?: pixels of the picture}; scripts read it as input.pointer")},
                                   {"ticks", integer("For how many ticks; default 1", 1, static_cast<double>(kMostTicks))},
                                   {"at", integer("The first of them, counted from 1; default the next tick")},
                                   {"runs", array(any("{at, ticks, actions}"), "Instead of the three above: as sim.recording returns them", 1, kPage)},

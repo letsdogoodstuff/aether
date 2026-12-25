@@ -131,5 +131,7 @@ private:
 
 // A box with a button, for a program whose user has no terminal to read. Returns when it is closed.
 void show_error(const std::string& title, const std::string& message);
+// A question with two answers; true for `yes`. Return and Escape give `no`, and so does a system that cannot ask.
+bool confirm(const std::string& title, const std::string& message, const std::string& yes, const std::string& no);
 
 }  // namespace aether::window
