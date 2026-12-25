@@ -91,6 +91,7 @@ struct PointLight {
     float range = 20.0f;
     float source_radius = 0.01f;
     bool cast_shadows = true;
+    std::string pattern{};  // a picture that the lamp throws, times color; lumens count without it
     friend bool operator==(const PointLight&, const PointLight&) = default;
 };
 
@@ -102,6 +103,7 @@ struct SpotLight {  // shines along -Z; angles are half-angles from the axis
     float inner_angle = 0.35f;
     float outer_angle = 0.52f;
     bool cast_shadows = true;
+    std::string pattern{};  // as PointLight.pattern
     friend bool operator==(const SpotLight&, const SpotLight&) = default;
 };
 

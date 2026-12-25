@@ -91,7 +91,10 @@ public struct Light
     public uint casts_shadows;
     public uint two_sided;
     public uint shadow;       // first shadow view, or ~0
+    public DescriptorHandle<Texture2D<float4>> pattern;  // point and spot with two_sided: the picture it throws; right and up are then its axes
+    public DescriptorHandle<SamplerState> pattern_sampler;
 }
+
 
 public float3 transform_point(float4 rows[3], float3 p)
 {

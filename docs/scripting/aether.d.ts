@@ -122,6 +122,8 @@ interface Components {
     source_radius: number;
     /** Whether it casts shadows */
     cast_shadows: boolean;
+    /** A picture that the lamp throws, such as a lantern's cut-outs: its RGB times color says what gets through, and lumens count without it. It lies round the lamp as a map of the world: the middle looks along -Z, the top row up (+Y), and it turns with the entity. RectLight and DirectionalLight have no pattern. 1024x512 is plenty */
+    pattern: string;
   };
   /** Cone of light along -Z */
   SpotLight: {
@@ -139,6 +141,8 @@ interface Components {
     outer_angle: number;
     /** Whether it casts shadows */
     cast_shadows: boolean;
+    /** A picture that the lamp throws, such as a window's bars: its RGB times color says what gets through, and lumens count without it. It fills the square round the cone, as seen from the lamp: right is +X, up +Y, and it turns with the entity. RectLight and DirectionalLight have no pattern. 512x512 is plenty for a window */
+    pattern: string;
   };
   /** Rectangular area light */
   RectLight: {
@@ -458,6 +462,8 @@ interface ComponentsInput {
     source_radius?: number;
     /** Whether it casts shadows */
     cast_shadows?: boolean;
+    /** A picture that the lamp throws, such as a lantern's cut-outs: its RGB times color says what gets through, and lumens count without it. It lies round the lamp as a map of the world: the middle looks along -Z, the top row up (+Y), and it turns with the entity. RectLight and DirectionalLight have no pattern. 1024x512 is plenty */
+    pattern?: string;
   };
   /** Cone of light along -Z */
   SpotLight?: {
@@ -475,6 +481,8 @@ interface ComponentsInput {
     outer_angle?: Angle;
     /** Whether it casts shadows */
     cast_shadows?: boolean;
+    /** A picture that the lamp throws, such as a window's bars: its RGB times color says what gets through, and lumens count without it. It fills the square round the cone, as seen from the lamp: right is +X, up +Y, and it turns with the entity. RectLight and DirectionalLight have no pattern. 512x512 is plenty for a window */
+    pattern?: string;
   };
   /** Rectangular area light */
   RectLight?: {

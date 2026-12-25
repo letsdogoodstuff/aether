@@ -69,6 +69,7 @@ struct RenderLight {
     float radius = 0;     // metres; directional: half the angular diameter in radians
     float cos_inner = 1, cos_outer = 0;
     float half_width = 0, half_height = 0;
+    SurfaceTexture pattern{};  // point and spot: the picture it throws; right and up then lay it out
     friend bool operator==(const RenderLight&, const RenderLight&) = default;
 };
 

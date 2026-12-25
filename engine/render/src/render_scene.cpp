@@ -386,6 +386,15 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             l.direction = column(frame, 2) * -1;
             return l;
         };
+        const auto throws = [&](const std::string& reference) -> SurfaceTexture {
+            if (reference.empty()) return {};
+            const auto [known, fresh] = textures.try_emplace(reference);
+            if (fresh && meshes_ != nullptr) known->second = meshes_->find_texture(reference);
+            if (fresh && !known->second) await(reference);
+            if (!known->second) issue(id, "texture '" + reference.substr(0, 100) + "' is not available, so the lamp shines without its pattern");
+            else if (!texture_models.contains(known->second.model)) texture_models.emplace(known->second.model, meshes_->find_model(known->second.model));
+            return known->second;
+        };
         if (const auto* d = world.get<scene::DirectionalLight>(id)) {
             RenderLight l = light(LightType::directional);
             l.color = d->color;
@@ -401,6 +410,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             l.range = p->range;
             l.radius = p->source_radius;
             l.cast_shadows = p->cast_shadows;
+            l.pattern = throws(p->pattern);
             if (l.intensity > 0) local.push_back(l);
         }
         if (const auto* s = world.get<scene::SpotLight>(id)) {
@@ -414,6 +424,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             l.range = s->range;
             l.radius = s->source_radius;
             l.cast_shadows = s->cast_shadows;
+            l.pattern = throws(s->pattern);
             if (l.intensity > 0) local.push_back(l);
         }
         if (const auto* r = world.get<scene::RectLight>(id)) {

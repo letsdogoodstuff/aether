@@ -328,7 +328,12 @@ std::vector<ComponentSchema> build_schemas() {
 
     add(ComponentType::point_light, "PointLight", "Light emitting in all directions",
         {color_field<PointLight>(), lumens_field<PointLight>(), range_field<PointLight>(),
-         radius_field<PointLight>(), shadows_field<PointLight>()});
+         radius_field<PointLight>(), shadows_field<PointLight>(),
+         field<&PointLight::pattern>("pattern", asset, "", {},
+                                     "A picture that the lamp throws, such as a lantern's cut-outs: its RGB times color says what "
+                                     "gets through, and lumens count without it. It lies round the lamp as a map of the world: the "
+                                     "middle looks along -Z, the top row up (+Y), and it turns with the entity. RectLight and "
+                                     "DirectionalLight have no pattern. 1024x512 is plenty")});
 
     add(ComponentType::spot_light, "SpotLight", "Cone of light along -Z",
         {color_field<SpotLight>(),
@@ -338,7 +343,12 @@ std::vector<ComponentSchema> build_schemas() {
          range_field<SpotLight>(), radius_field<SpotLight>(),
          field<&SpotLight::inner_angle>("inner_angle", number, "rad", {0.0f, 1.55f}, "Full-intensity half-angle"),
          field<&SpotLight::outer_angle>("outer_angle", number, "rad", {0.001f, 1.55f}, "Cutoff half-angle"),
-         shadows_field<SpotLight>()},
+         shadows_field<SpotLight>(),
+         field<&SpotLight::pattern>("pattern", asset, "", {},
+                                    "A picture that the lamp throws, such as a window's bars: its RGB times color says what gets "
+                                    "through, and lumens count without it. It fills the square round the cone, as seen from the "
+                                    "lamp: right is +X, up +Y, and it turns with the entity. RectLight and DirectionalLight have "
+                                    "no pattern. 512x512 is plenty for a window")},
         check_spot);
 
     add(ComponentType::rect_light, "RectLight", "Rectangular area light",

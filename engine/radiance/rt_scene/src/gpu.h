@@ -38,9 +38,10 @@ static_assert(sizeof(Material) == 128);
 
 struct Light {
     float4 position{}, direction{}, color{}, right{}, up{};
-    std::uint32_t type = 0, casts_shadows = 0, two_sided = 0, camera_visible = 0;
+    std::uint32_t type = 0, casts_shadows = 0, two_sided = 0, camera_visible = 0;  // two_sided, on a point or spot lamp: it throws `pattern`
+    rhi::Descriptor pattern{}, pattern_sampler{};
 };
-static_assert(sizeof(Light) == 96);
+static_assert(sizeof(Light) == 112);
 
 struct Emissive {
     float4 origin{}, edge1{}, edge2{}, radiance{};

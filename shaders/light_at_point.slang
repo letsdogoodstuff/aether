@@ -44,6 +44,7 @@ public Arriving arriving(Light light, float3 p, float2 u, float width = 0)
         o.light *= t * t * (3 - 2 * t);
     }
     o.light /= max(d2, max(radius * radius, 1e-6)) + width * width / 3;  // inside the source the falloff stops, as in lights.slang
+    if (light.two_sided != 0) o.light *= thrown(light, -to);
     float3 t, b;
     basis(o.direction, t, b);
     float r = radius * sqrt(u.x), phi = 2 * kPi * u.y;

@@ -190,7 +190,7 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
         if (lights_.size() == max_lights) break;
         RtLight out{.id = l.entity.value << 2 | static_cast<std::uint64_t>(l.type), .cast_shadows = l.cast_shadows, .two_sided = l.two_sided, .position = l.position,
                     .direction = l.direction, .right = l.right, .up = l.up, .color = l.color, .intensity = l.intensity, .range = l.range, .radius = l.radius,
-                    .cos_inner = l.cos_inner, .cos_outer = l.cos_outer, .half_width = l.half_width, .half_height = l.half_height};
+                    .cos_inner = l.cos_inner, .cos_outer = l.cos_outer, .half_width = l.half_width, .half_height = l.half_height, .pattern = texture(l.pattern)};
         switch (l.type) {
             case LightType::directional: out.type = RtLightType::directional; break;
             case LightType::point: out.type = RtLightType::point; break;

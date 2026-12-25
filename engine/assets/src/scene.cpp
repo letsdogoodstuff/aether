@@ -160,6 +160,10 @@ std::vector<std::string> references_of(const scene::EntityRecord& record) {
             add(material->normal_texture);
             add(material->metallic_roughness_texture);
             add(material->emissive_texture);
+        } else if (const auto* point = std::get_if<scene::PointLight>(&value)) {
+            add(point->pattern);
+        } else if (const auto* spot = std::get_if<scene::SpotLight>(&value)) {
+            add(spot->pattern);
         } else if (const auto* sky = std::get_if<scene::SkyLight>(&value)) {
             add(sky->environment);
         } else if (const auto* animator = std::get_if<scene::Animator>(&value)) {

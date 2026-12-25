@@ -2,6 +2,7 @@
 module lights;
 import common;
 import brdf;
+import lamp_picture;
 
 // Where a visibility test goes: a point on the source, varied per pixel and frame for soft shadows.
 public struct Path { public float3 direction; public float distance; }
@@ -156,6 +157,16 @@ public bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint fr
     return unshadowed(light, number, s, pixel, frame, false, result, none);
 }
 
+// The picture of a point or spot lamp that has one, towards `from` seen from it.
+public float3 thrown(Light light, float3 from)
+{
+#ifdef NO_LAMP_PATTERNS  // the direct passes of scenes without such a lamp: the mere code made them a twentieth slower
+    return 1;
+#else
+    return lamp_picture(nonuniform(light.pattern), nonuniform(light.pattern_sampler), light.type == kSpot, from, light.right.xyz, light.up.xyz, light.direction.xyz, light.right.w, light.direction.w);
+#endif
+}
+
 // What one light would send to a white matt surface if nothing were in its way: irradiance over pi. Costs much less than `unshadowed`.
 public float3 open_light(Light light, float3 position, float3 normal)
 {
@@ -176,7 +187,9 @@ public float3 open_light(Light light, float3 position, float3 normal)
         float t = saturate((dot(-l, light.direction.xyz) - light.right.w) * light.up.w);
         cone = t * t * (3 - 2 * t);
     }
-    return light.color.rgb * (cone * window * max(dot(normal, l), 0) / (max(d2, max(radius * radius, 1e-6)) * kPi));
+    float3 open = light.color.rgb * (cone * window * max(dot(normal, l), 0) / (max(d2, max(radius * radius, 1e-6)) * kPi));
+    if (light.two_sided != 0) open *= thrown(light, -to);
+    return open;
 }
 
 public struct Reflected { public float3 light; public float sun_visibility; }
@@ -239,6 +252,7 @@ bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, bo
             // Inside the source the falloff stops.
             float reach2 = max(d2, max(radius * radius, 1e-6));
             result = light.color.rgb * (cone * window * n_dot_l / reach2) * (s.diffuse / kPi + specular(s, l, radius * radius / reach2 / 4, s.turns));
+            if (light.two_sided != 0) result *= thrown(light, -to);
             if (!way) return true;
             float3 at = to + above_horizon(to, on_disk(l, radius, u), s.normal);
             path.distance = length(at);

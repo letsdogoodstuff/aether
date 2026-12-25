@@ -135,6 +135,7 @@ struct RtLight {  // the same units and meaning as render::RenderLight
     float radius = 0;             // metres; directional: half the angular diameter in radians
     float cos_inner = 1, cos_outer = 0;
     float half_width = 0, half_height = 0;
+    std::uint64_t pattern = 0;    // point and spot: id of the RtTexture that it throws, laid out by right and up
     friend bool operator==(const RtLight&, const RtLight&) = default;
 };
 

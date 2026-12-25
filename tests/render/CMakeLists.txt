@@ -2,7 +2,7 @@
 if(APPLE)
   find_package(ZLIB REQUIRED)  # the tests read PNG and EXR files with it; elsewhere it is the one of engine/render
 endif()
-add_executable(render_tests ../support/main.cpp gpu.cpp scenes.cpp look_test.cpp sky_test.cpp cloud_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp figure_test.cpp glass_test.cpp flow_test.cpp mist_test.cpp specks_test.cpp overlay_test.cpp ready_test.cpp reference_view_test.cpp water_light_test.cpp)
+add_executable(render_tests ../support/main.cpp gpu.cpp scenes.cpp look_test.cpp sky_test.cpp cloud_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp figure_test.cpp glass_test.cpp flow_test.cpp mist_test.cpp specks_test.cpp overlay_test.cpp ready_test.cpp reference_view_test.cpp water_light_test.cpp lamp_pattern_test.cpp)
 target_include_directories(render_tests PRIVATE ../support ${PROJECT_SOURCE_DIR}/engine/render/src ${PROJECT_SOURCE_DIR}/engine/nexus/src ${PROJECT_SOURCE_DIR}/benchmarks/unreal)  # lens_test.cpp tests lens.h alone, reflection_test.cpp needs ray_scene.h, ready_test.cpp export_platform.h, and reference_view_test.cpp reference_request.h
 target_compile_definitions(render_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references"

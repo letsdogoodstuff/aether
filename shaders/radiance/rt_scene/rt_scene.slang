@@ -57,6 +57,8 @@ public struct RtLight
     public uint casts_shadows;
     public uint two_sided;
     public uint camera_visible;
+    public DescriptorHandle<Texture2D<float4>> pattern;  // as in Light
+    public DescriptorHandle<SamplerState> pattern_sampler;
 }
 // Triangles of instances whose material emits, in world space, with an alias table for picking one: a geometry by the root of its power, a triangle in it by area.
 public struct RtEmissive

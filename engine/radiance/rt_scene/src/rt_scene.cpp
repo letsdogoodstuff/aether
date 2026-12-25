@@ -475,6 +475,7 @@ Result<void> RtScene::State::check(const RtSceneInput& in) const {
         const RtLight& l = in.lights[i];
         if (!finite(l.position) || !finite(l.color) || !(std::fabs(length(l.direction) - 1) < 1e-2f) || !std::isfinite(l.intensity) || l.intensity < 0)
             bad(index_path("lights", i), "values must be finite, light not negative, and the direction of unit length");
+        if (l.pattern != 0 && !texture_ids.contains(l.pattern)) bad(index_path("lights", i), std::format("texture {} is not in the scene", l.pattern), ErrorCode::not_found);
     }
     if (in.sky.kind == RtSky::Kind::panorama) {
         if (in.sky.width == 0 || in.sky.height == 0) bad("sky", "a panorama needs its width and height, even with a handle");
@@ -1014,7 +1015,8 @@ Result<void> RtScene::State::sync_lights(rhi::CommandList& c, const RtSceneInput
         changes.back().strength = strength;
         changes.back().turned = turned;
     };
-    if (next == lights && !resynchronise) return {};
+    const bool repainted = std::ranges::any_of(next, [&](const RtLight& l) { return l.pattern != 0 && textures.at(l.pattern).changed; });
+    if (next == lights && !resynchronise && !repainted) return {};
     std::unordered_map<std::uint64_t, const RtLight*> before;
     for (const RtLight& l : lights) before.emplace(l.id, &l);
     std::vector<gpu::Light> table;
@@ -1040,6 +1042,14 @@ Result<void> RtScene::State::sync_lights(rhi::CommandList& c, const RtSceneInput
                      .casts_shadows = l.cast_shadows ? 1u : 0u, .two_sided = l.two_sided ? 1u : 0u, .camera_visible = l.camera_visible ? 1u : 0u};
         g.right = four(l.right * l.half_width, l.cos_outer);
         g.up = four(l.up * l.half_height, 1 / std::max(l.cos_inner - l.cos_outer, 1e-5f));
+        if (l.pattern != 0 && (l.type == RtLightType::point || l.type == RtLightType::spot)) {
+            const TextureEntry& t = textures.at(l.pattern);
+            g.two_sided = 1;
+            g.right = four(l.right, l.cos_outer);
+            g.up = four(l.up, 1 / std::max(l.cos_inner - l.cos_outer, 1e-5f));
+            g.pattern = t.descriptor;
+            g.pattern_sampler = sampler_descriptors[static_cast<std::size_t>(t.address.u) * 3 + static_cast<std::size_t>(t.address.v)];
+        }
         table.push_back(g);
     }
     for (const auto& [id, l] : before) report(*l, kNone, 1, 0);

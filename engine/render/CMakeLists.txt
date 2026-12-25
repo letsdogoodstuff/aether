@@ -38,6 +38,17 @@ foreach(source IN LISTS packages)
     VERBATIM)
   list(APPEND outputs ${output})
 endforeach()
+# The direct light of scenes in which no lamp throws a picture.
+foreach(name direct_rays direct_maps)
+  set(output ${AETHER_SHADER_DIR}/${name}_plain.shader)
+  add_custom_command(OUTPUT ${output}
+    COMMAND aether_shaderc ${shader_dir}/${name}.slang -o ${output} --depfile ${output}.d -I ${radiance_dir}/rt_scene -I ${shader_dir} -D NO_LAMP_PATTERNS=1
+    DEPENDS aether_shaderc ${shader_dir}/${name}.slang
+    DEPFILE ${output}.d
+    COMMENT "Compiling shader ${name}_plain"
+    VERBATIM)
+  list(APPEND outputs ${output})
+endforeach()
 add_custom_target(aether_render_shaders DEPENDS ${outputs})
 set_property(TARGET aether_render_shaders PROPERTY AETHER_PACKAGES ${outputs})  # for tests/shader/blocks_test.cpp
 add_dependencies(aether_render aether_render_shaders)

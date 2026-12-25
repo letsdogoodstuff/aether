@@ -60,9 +60,10 @@ static_assert(sizeof(Material) == 320);
 
 struct Light {
     float4 position, direction, color, right, up;
-    std::uint32_t type, casts_shadows, two_sided, shadow;
+    std::uint32_t type, casts_shadows, two_sided, shadow;  // two_sided, on a point or spot lamp: it throws `pattern`
+    rhi::Descriptor pattern{}, pattern_sampler{};
 };
-static_assert(sizeof(Light) == 96);
+static_assert(sizeof(Light) == 112);
 
 struct ShadowView {
     float4 x, y, z, w, right, up;

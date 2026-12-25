@@ -2,6 +2,7 @@
 // Every density is per solid angle at the receiving point.
 module rt_lights;
 import rt_scene;
+import lamp_picture;
 
 static const float kPi = 3.14159265358979;
 public static const float kRtFar = 1e6;  // the distance given for the sky and directional lights
@@ -52,8 +53,21 @@ float3 in_cap(float3 axis, float height, float2 u)
     return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + axis * (1 - down));
 }
 
+// The picture of a point or spot lamp that has one, towards `p`.
+float3 thrown(RtLight light, float3 p)
+{
+    return lamp_picture(nonuniform(light.pattern), nonuniform(light.pattern_sampler), light.type == kRtSpot, p - light.position.xyz, light.right.xyz, light.up.xyz, light.direction.xyz, light.right.w, light.direction.w);
+}
+bool patterned(RtLight light) { return (light.type == kRtPoint || light.type == kRtSpot) && light.two_sided != 0; }
+
 // One direction towards the light from `p`. The light does not test for occlusion or for the horizon of the surface.
 public RtLightSample rt_sample_light(RtLight light, float3 p, float2 u)
+{
+    RtLightSample s = sample_shape(light, p, u);
+    if (patterned(light)) s.light *= thrown(light, p);
+    return s;
+}
+RtLightSample sample_shape(RtLight light, float3 p, float2 u)
 {
     RtLightSample s = { float3(0, 0, 1), kRtFar, float3(0), 0 };
     if (light.type == kRtDirectional)
@@ -118,6 +132,12 @@ public RtLightSample rt_sample_light(RtLight light, float3 p, float2 u)
 // radiance, and the density with which rt_sample_light chooses this direction.
 public struct RtLightHit { public float distance; public float3 radiance; public float density; }
 public RtLightHit rt_hit_light(RtLight light, float3 p, float3 direction)
+{
+    RtLightHit h = hit_shape(light, p, direction);
+    if (h.distance > 0 && patterned(light)) h.radiance *= thrown(light, p);
+    return h;
+}
+RtLightHit hit_shape(RtLight light, float3 p, float3 direction)
 {
     RtLightHit h = { -1, float3(0), 0 };
     if (light.type == kRtDirectional)

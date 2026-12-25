@@ -191,7 +191,7 @@ struct Renderer::Impl {
     std::shared_ptr<const RenderScene> described;  // whose materials material_buffer holds, with `bound`; null: none
 
     std::optional<RayScene> rays;  // for ray-traced shadows and global illumination
-    ShaderProgram direct_program;
+    ShaderProgram direct_program, thrown_program;
     std::optional<radiance::RealtimeGi> gi;  // after `rays`, which it refers to. Only in radiance mode
     std::uint32_t gi_width = 0, gi_height = 0;
     Descriptor gi_result{};
@@ -220,7 +220,8 @@ struct Renderer::Impl {
     std::size_t occlusion_latest = 0;
     std::uint32_t occlusion_turn = 0;
     std::uint32_t openness_calm = 0;   // frames since something moved
-    Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, pick, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
+    Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, thrown_solid, thrown_alpha, thrown_maps,  // thrown_: where lamps throw pictures
+        pick, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
     std::optional<Lens> lens;
     std::optional<Clouds> clouds;  // made with the first sky that has some, or haze near the ground: they draw the whole sky
     std::optional<Specks> specks;
@@ -402,14 +403,21 @@ struct Renderer::Impl {
         shadow_map = std::move(cast);
         AETHER_TRY(cut, device.create_graphics_pipeline(casters, {.vertex = "cast_cut_shadow", .fragment = "cut", .depth = Format::d32_float, .cull = CullMode::none, .label = "shadow map with holes"}));
         cut_shadow_map = std::move(cut);
-        AETHER_TRY(maps, load("direct_maps"));
+        AETHER_TRY(maps, load("direct_maps_plain"));
         AETHER_CHECK(blocks::check<blocks::DirectMaps>(maps));
         AETHER_CHECK(compute_pipeline(direct_maps, maps, "direct_maps"));
+        AETHER_TRY(patterned_maps, load("direct_maps"));
+        AETHER_CHECK(blocks::check<blocks::DirectMaps>(patterned_maps));
+        AETHER_CHECK(compute_pipeline(thrown_maps, patterned_maps, "direct_maps"));
         if (device.has(Capability::ray_query)) {
-            AETHER_TRY(traced, load("direct_rays"));
+            AETHER_TRY(traced, load("direct_rays_plain"));
             AETHER_CHECK(blocks::check<blocks::DirectRays>(traced));
             AETHER_CHECK(compute_pipeline(direct_solid, traced, "direct_solid"));
             direct_program = std::move(traced);
+            AETHER_TRY(patterned_rays, load("direct_rays"));
+            AETHER_CHECK(blocks::check<blocks::DirectRays>(patterned_rays));
+            AETHER_CHECK(compute_pipeline(thrown_solid, patterned_rays, "direct_solid"));
+            thrown_program = std::move(patterned_rays);
             AETHER_TRY(open, load("openness"));
             AETHER_CHECK(blocks::check<blocks::Openness>(open));
             AETHER_CHECK(compute_pipeline(wander_solid, open, "wander_solid"));
@@ -812,6 +820,30 @@ struct Renderer::Impl {
         return blocks::MeshVertices{.positions = p, .attributes = a, .posed = posed->descriptor(), .colors = c};
     }
 
+    // Again when the textures change, for the pictures that lamps throw.
+    Result<void> upload_lights(const RenderScene& s, const LocalShadows& planned) {
+        std::vector<gpu::Light> lights;
+        for (const RenderLight& l : s.lights) {
+            if (lights.size() == kMaxLights) break;
+            lights.push_back({.position = four(l.position, l.range), .direction = four(l.direction, l.radius), .color = four(l.color * l.intensity),
+                              .right = four(l.right * l.half_width, l.cos_outer), .up = four(l.up * l.half_height, 1 / (l.cos_inner - l.cos_outer)),
+                              .type = static_cast<std::uint32_t>(l.type), .casts_shadows = l.cast_shadows ? 1u : 0u, .two_sided = l.two_sided ? 1u : 0u, .shadow = planned.first_view[lights.size()]});
+            const auto it = l.pattern ? bound.find({l.pattern.model, l.pattern.index}) : bound.end();
+            if (it != bound.end()) {
+                gpu::Light& g = lights.back();
+                g.two_sided = 1;
+                g.right = four(l.right, l.cos_outer);
+                g.up = four(l.up, 1 / (l.cos_inner - l.cos_outer));
+                g.pattern = it->second.descriptor;
+                g.pattern_sampler = it->second.sampler;
+            }
+        }
+        AETHER_TRY(c, make_buffer("lights", bytes_of(lights)));
+        light_buffer = std::move(c);
+        light_count = static_cast<std::uint32_t>(lights.size());
+        return {};
+    }
+
     // With `live_motion`, motion is from the last live picture and not from the last extraction.
     Result<void> prepare_scene(CommandList& list, const std::shared_ptr<const RenderScene>& next, bool live_motion) {
         const bool same = scene == next;
@@ -840,16 +872,7 @@ struct Renderer::Impl {
         instance_buffer = std::move(a);
         if (same) return {};
         LocalShadows planned = local_shadows(s, static_cast<std::uint32_t>(std::min<std::size_t>(s.lights.size(), kMaxLights)));
-        std::vector<gpu::Light> lights;
-        for (const RenderLight& l : s.lights) {
-            if (lights.size() == kMaxLights) break;
-            lights.push_back({.position = four(l.position, l.range), .direction = four(l.direction, l.radius), .color = four(l.color * l.intensity),
-                              .right = four(l.right * l.half_width, l.cos_outer), .up = four(l.up * l.half_height, 1 / (l.cos_inner - l.cos_outer)),
-                              .type = static_cast<std::uint32_t>(l.type), .casts_shadows = l.cast_shadows ? 1u : 0u, .two_sided = l.two_sided ? 1u : 0u, .shadow = planned.first_view[lights.size()]});
-        }
-        AETHER_TRY(c, make_buffer("lights", bytes_of(lights)));
-        light_buffer = std::move(c);
-        light_count = static_cast<std::uint32_t>(lights.size());
+        AETHER_CHECK(upload_lights(s, planned));
         scene = next;
         kinds.clear();
         kinds_present = {};
@@ -878,12 +901,14 @@ struct Renderer::Impl {
             if (t.content) wanted.push_back({.model = assets::AssetHandle{t.handle}, .content = t.content});
         AETHER_CHECK(assets->update(list, wanted));
         Bound now;
+        const auto bind = [&](const SurfaceTexture& t) {
+            if (!t) return;
+            const asset_gpu::Model& model = assets->model(assets::AssetHandle{t.model});
+            if (!model.placeholder && t.index < model.textures.size()) now.try_emplace({t.model, t.index}, model.textures[t.index]);
+        };
         for (const SurfaceMaterial& m : s.materials)
-            for (const SurfaceTexture& t : m.textures) {
-                if (!t) continue;
-                const asset_gpu::Model& model = assets->model(assets::AssetHandle{t.model});
-                if (!model.placeholder && t.index < model.textures.size()) now.try_emplace({t.model, t.index}, model.textures[t.index]);
-            }
+            for (const SurfaceTexture& t : m.textures) bind(t);
+        for (const RenderLight& l : s.lights) bind(l.pattern);
         if (std::ranges::equal(now, bound, [](const auto& a, const auto& b) { return a.first == b.first && a.second.handle == b.second.handle && a.second.descriptor == b.second.descriptor; })) return {};
         bound = std::move(now);
         rays_know_textures = false;
@@ -957,6 +982,7 @@ struct Renderer::Impl {
         }
         AETHER_TRY(buffer, make_buffer("materials", bytes_of(materials)));
         material_buffer = std::move(buffer);
+        if (std::ranges::any_of(scene->lights, [](const RenderLight& l) { return static_cast<bool>(l.pattern); })) AETHER_CHECK(upload_lights(*scene, shadows));
         described = scene;
         return {};
     }
@@ -999,6 +1025,8 @@ struct Renderer::Impl {
         rt_sky_ready.reset();
         AETHER_TRY(pipeline, device.create_compute_pipeline(direct_program, {.entry = "direct_alpha", .intersection = rays->rt().intersection(), .label = "direct_alpha"}));
         direct_alpha = std::move(pipeline);
+        AETHER_TRY(patterned, device.create_compute_pipeline(thrown_program, {.entry = "direct_alpha", .intersection = rays->rt().intersection(), .label = "direct_alpha"}));
+        thrown_alpha = std::move(patterned);
         AETHER_TRY(second, device.create_compute_pipeline(openness_program, {.entry = "wander_alpha", .intersection = rays->rt().intersection(), .label = "wander_alpha"}));
         wander_alpha = std::move(second);
         for (Pipeline* old : {&gather_light, &share_light, &gather_openness, &light_nearest, &lamps_in_water, &mirror}) *old = {};  // they belong to the scene for rays before
@@ -1450,14 +1478,16 @@ struct Renderer::Impl {
             t.direct.to(list, Use::compute_write);
             const blocks::DirectInputs inputs{.frame = frame, .lights = lights, .depth = t.depth.read, .normal = t.normal.read, .albedo = t.albedo.read,
                                               .surface = t.surface.read, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.direct.write};
+            const bool throwing = std::ranges::any_of(scene->lights, [](const RenderLight& l) { return static_cast<bool>(l.pattern); });
             if (way.shadows == Shadows::rays) {
                 AETHER_TRY(solid, rays->rt().view());
                 const bool alpha = (solid.flags & 4) != 0;
-                AETHER_TRY(view, rays->rt().view(alpha ? direct_alpha.get() : PipelineHandle{}));
-                dispatch(list, alpha ? direct_alpha : direct_solid, blocks::DirectRays{.scene = view, .inputs = inputs}, gx, gy);
+                Pipeline &full = throwing ? thrown_alpha : direct_alpha, &closed = throwing ? thrown_solid : direct_solid;
+                AETHER_TRY(view, rays->rt().view(alpha ? full.get() : PipelineHandle{}));
+                dispatch(list, alpha ? full : closed, blocks::DirectRays{.scene = view, .inputs = inputs}, gx, gy);
             } else {
                 AETHER_TRY(views, describe(view_buffer));
-                dispatch(list, direct_maps, blocks::DirectMaps{.inputs = inputs, .views = views, .sun_maps = sun_maps.read, .local_maps = local_maps.read,
+                dispatch(list, throwing ? thrown_maps : direct_maps, blocks::DirectMaps{.inputs = inputs, .views = views, .sun_maps = sun_maps.read, .local_maps = local_maps.read,
                                                                .compare = compare_descriptor, .sun_views = shadows.sun_views,
                                                                .enabled = way.shadows == Shadows::maps ? 1u : 0u}, gx, gy);
             }

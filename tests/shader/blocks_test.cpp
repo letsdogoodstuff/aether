@@ -33,7 +33,7 @@ Result<void> only(const rhi::ShaderProgram& program) {
 constexpr Known kKnown[] = {
     BLOCK("aerial", Aerial), BLOCK("ambient", Ambient), BLOCK("bloom", Bloom), BLOCK("bounced", Bounced), BLOCK("brdf_table", BrdfTable),
     BLOCK("cloud_noise", CloudNoise), BLOCK("cloud_sky", CloudSky), BLOCK("clouds", Clouds),
-    BLOCK("direct_maps", DirectMaps), BLOCK("direct_rays", DirectRays), BLOCK("display", Display), BLOCK("gbuffer", GBuffer),
+    BLOCK("direct_maps", DirectMaps), BLOCK("direct_rays", DirectRays), BLOCK("direct_maps_plain", DirectMaps), BLOCK("direct_rays_plain", DirectRays), BLOCK("display", Display), BLOCK("gbuffer", GBuffer),
     BLOCK("glass_gather", GlassGather), BLOCK("glass_maps", GlassMaps), BLOCK("glass_rays", GlassRays),
     BLOCK("inspect", Inspect), BLOCK("local_air_grid", LocalAirGrid), BLOCK("local_exposure", LocalExposure), BLOCK("occlusion", Occlusion), BLOCK("openness", Openness),
     BLOCK("present", Present), BLOCK("overlay", Overlay), BLOCK("resolve", Combine), BLOCK("rt_sky", RtSky), BLOCK("shadow_map", ShadowMap), BLOCK("skin", Skin),
