@@ -20,6 +20,9 @@
 
 namespace aether::nexus {
 
+constexpr std::size_t kColliderAim = 200'000;  // triangles
+constexpr float kColliderError = 0.01f;       // metres
+
 class PhysicsSystem final : public SimSystem {
 public:
     explicit PhysicsSystem(Engine::Impl& engine) : engine_(engine) {}
@@ -145,10 +148,10 @@ private:
     static constexpr std::size_t kAtOnce = 10'000;  // triangles: up to here the game's thread makes the shape itself
     static constexpr std::uint64_t kMostDelay = 600;
 
-    // Which triangles: a mesh of a model, or none of any.
+    // Which triangles: one detail level of a mesh of a model, or none of any.
     struct Source {
         std::shared_ptr<const assets::Model> model;
-        std::uint32_t index = 0;
+        std::uint32_t index = 0, level = 0;
         friend bool operator==(const Source&, const Source&) = default;
     };
     struct Made {
@@ -165,7 +168,7 @@ private:
     static std::size_t triangles(const Source& source) {
         if (!source.model) return 0;
         std::size_t out = 0;
-        for (const assets::Submesh& s : source.model->meshes[source.index].submeshes) out += s.lods.front().index_count / 3;
+        for (const assets::Submesh& s : source.model->meshes[source.index].submeshes) out += s.lods[std::min<std::size_t>(source.level, s.lods.size() - 1)].index_count / 3;
         return out;
     }
 
@@ -173,10 +176,21 @@ private:
     static std::shared_ptr<const physics::Geometry> make(const Source& source, const std::shared_ptr<const physics::Geometry>& before, bool hull) {
         const assets::MeshData& mesh = source.model->meshes[source.index];
         auto made = std::make_shared<physics::Geometry>();
-        made->positions.assign(mesh.positions.begin(), mesh.positions.end());
         for (const assets::Submesh& s : mesh.submeshes) {
-            const assets::Lod& lod = s.lods.front();
+            const assets::Lod& lod = s.lods[std::min<std::size_t>(source.level, s.lods.size() - 1)];
             made->indices.insert(made->indices.end(), mesh.indices.begin() + lod.index_offset, mesh.indices.begin() + lod.index_offset + lod.index_count);
+        }
+        if (source.level == 0) {
+            made->positions.assign(mesh.positions.begin(), mesh.positions.end());
+        } else {  // only the vertices the level uses
+            std::vector<std::uint32_t> now(mesh.positions.size(), ~0u);
+            for (std::uint32_t& i : made->indices) {
+                if (now[i] == ~0u) {
+                    now[i] = static_cast<std::uint32_t>(made->positions.size());
+                    made->positions.push_back(mesh.positions[i]);
+                }
+                i = now[i];
+            }
         }
         if (made->indices.empty()) return nullptr;
         const bool large = made->indices.size() / 3 > kAtOnce;
@@ -185,9 +199,14 @@ private:
         return made;
     }
 
-    // Whether a collider of the run that moves is of this mesh: it wants the hull.
-    bool moving(std::string_view reference) const {
-        if (!engine_.sim.world) return false;
+    // How the run's colliders use a mesh: whether one moves, which wants the hull, and the largest scale.
+    struct Use {
+        bool moving = false;
+        float scale = 0;
+    };
+    Use use_of(std::string_view reference) const {
+        Use out;
+        if (!engine_.sim.world) return {false, 1};
         const scene::World& world = *engine_.sim.world;
         for (const EntityId id : world.query(std::array{scene::ComponentType::collider})) {
             const scene::Collider& c = *world.get<scene::Collider>(id);
@@ -196,13 +215,37 @@ private:
             if (mesh.empty())
                 if (const auto* renderer = world.get<scene::MeshRenderer>(id)) mesh = renderer->mesh;
             if (mesh != reference) continue;
+            if (const auto m = world.world_transform(id))
+                for (std::size_t i = 0; i < 12; i += 4) out.scale = std::max(out.scale, std::hypot(m->m[i], m->m[i + 1], m->m[i + 2]));
             for (EntityId at = id; at.value != 0; at = world.parent(at))
                 if (const auto* body = world.get<scene::RigidBody>(at)) {
-                    if (!body->kinematic) return true;
+                    out.moving |= !body->kinematic;
                     break;
                 }
         }
-        return false;
+        if (out.scale == 0) out.scale = 1;
+        return out;
+    }
+    bool moving(std::string_view reference) const { return use_of(reference).moving; }
+
+    // The detail level a collider of this mesh is made of, in this run.
+    std::uint32_t level_for(const Source& source, std::string_view reference) const {
+        Source full = source;
+        full.level = 0;
+        if (!source.model || triangles(full) <= kColliderAim) return 0;
+        const Use use = use_of(reference);
+        return collider_level(source.model->meshes[source.index], use.scale, use.moving ? physics::kMostMovingTriangles : physics::kMostRestingTriangles).level;
+    }
+
+    // A collider that is coarser than its model is said, never made quietly.
+    void tell_level(const Source& source, std::string_view reference) {
+        if (source.level == 0) return;
+        Source full = source;
+        full.level = 0;
+        float error = 0;
+        for (const assets::Submesh& s : source.model->meshes[source.index].submeshes) error = std::max(error, s.lods[std::min<std::size_t>(source.level, s.lods.size() - 1)].error);
+        engine_.logger.log(LogLevel::warn, "physics", std::format("{}: the collider has detail level {} of the model, {} of {} triangles, {:.1f} mm off at scale 1",
+                                                                   reference, source.level, triangles(source), triangles(full), error * 1000));
     }
 
     void take_cooked(std::uint64_t tick) {
@@ -244,7 +287,7 @@ private:
         if (cached != cache_.end() && cached->second.version == version) {
             const bool large = triangles(cached->second.source) > kAtOnce;
             if (!large) return cached->second.geometry;
-            if (!settled_ && waiting == cooking_.end() && (cached->second.geometry->hull || !moving(reference))) {
+            if (!settled_ && waiting == cooking_.end() && (cached->second.geometry->hull || !moving(reference)) && cached->second.source.level == level_for(cached->second.source, reference)) {
                 shown_.insert_or_assign(std::string(reference), cached->second);
                 return cached->second.geometry;
             }
@@ -269,6 +312,7 @@ private:
                 source = {std::move(content), static_cast<std::uint32_t>(*index)};
         }
         if (!source.model) return nullptr;  // perhaps not imported yet
+        source.level = level_for(source, reference);
 
         // After an import, meshes are looked up again; one of the same model stays the same object, and so do its shapes.
         const bool large = triangles(source) > kAtOnce;
@@ -286,6 +330,7 @@ private:
             const std::uint64_t delay = std::min<std::uint64_t>(3 + triangles(source) / 25'000, kMostDelay);
             const bool hull = moving(reference);
             std::shared_ptr<const physics::Geometry> before = shown != shown_.end() ? shown->second.geometry : nullptr;
+            tell_level(source, reference);
             auto job = jobs_.submit([out, source = std::move(source), before = std::move(before), hull] { out->geometry = make(source, before, hull); });
             cooking_.insert_or_assign(std::string(reference), Cooking{std::move(out), std::move(job), next + delay - 1});
             return solid();
@@ -293,7 +338,10 @@ private:
         const bool hull = large && moving(reference);
         Made made{nullptr, source, version};
         if (cached != cache_.end() && cached->second.source == source && (!hull || cached->second.geometry->hull)) made.geometry = cached->second.geometry;
-        else made.geometry = make(source, cached != cache_.end() ? cached->second.geometry : nullptr, hull);
+        else {
+            tell_level(source, reference);
+            made.geometry = make(source, cached != cache_.end() ? cached->second.geometry : nullptr, hull);
+        }
         if (!made.geometry) return nullptr;
         if (large) shown_.insert_or_assign(std::string(reference), made);
         const auto out = made.geometry;
@@ -311,6 +359,28 @@ private:
     std::map<EntityId, std::string> told_;
     JobSystem jobs_;  // last, so that it stops first
 };
+
+ColliderLevel collider_level(const assets::MeshData& mesh, float scale, std::size_t most) {
+    std::size_t levels = 1;
+    for (const assets::Submesh& s : mesh.submeshes) levels = std::max(levels, s.lods.size());
+    const auto at = [&](std::size_t level) {
+        ColliderLevel out{.level = static_cast<std::uint32_t>(level)};
+        for (const assets::Submesh& s : mesh.submeshes) {
+            const assets::Lod& lod = s.lods[std::min(level, s.lods.size() - 1)];
+            out.triangles += lod.index_count / 3;
+            out.error = std::max(out.error, lod.error);
+        }
+        return out;
+    };
+    if (const ColliderLevel full = at(0); full.triangles <= kColliderAim) return full;
+    for (std::size_t k = 1; k < levels; ++k)
+        if (const ColliderLevel l = at(k); l.triangles <= kColliderAim && l.error * scale < kColliderError) return l;
+    for (std::size_t k = 0; k < levels; ++k)
+        if (const ColliderLevel l = at(k); l.triangles <= most) return l;
+    ColliderLevel none = at(levels - 1);
+    none.fits = false;
+    return none;
+}
 
 std::shared_ptr<const physics::Geometry> collision_geometry(Engine::Impl& engine, std::string_view reference) { return engine.physics->shape(reference); }
 physics::World& physics_world(Engine::Impl& engine) { return engine.physics->asked(); }

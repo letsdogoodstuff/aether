@@ -11,6 +11,7 @@
 #include "aether/assets/pixels.h"
 #include "aether/assets/scene.h"
 #include "aether/platform/files.h"
+#include "aether/physics/physics.h"
 #include "internal.h"
 #include "net_system.h"
 #include "query.h"
@@ -308,6 +309,12 @@ Result<Reply> asset_inspect(Call& call) {
                                                       {"height", t.mips.empty() ? 0 : t.mips[0].height},
                                                       {"mips", t.mips.size()},
                                                       {"srgb", t.srgb}}));
+    }
+    if (model && index && info.type == assets::AssetType::mesh && *index < model->meshes.size()) {
+        const ColliderLevel c = collider_level(model->meshes[*index], 1, physics::kMostRestingTriangles);
+        Json collider(Json::Object{{"level", c.level}, {"triangles", c.triangles}, {"error_m", c.error}});
+        if (!c.fits) collider.set("none", "no detail level is small enough to collide with: use a box");
+        reply.result.set("collider", std::move(collider));
     }
     if (model && index && info.type == assets::AssetType::material && *index < model->materials.size()) {
         reply.result.set("material", material_json(*db, info, *model, model->materials[*index]));
@@ -1016,6 +1023,7 @@ void register_asset_commands(Registry& registry) {
                                     {"version", integer("Raised by every change of content")}, {"triangles", integer("")},
                                     {"memory_bytes", integer("")}, {"warnings", array(map(""), "")}, {"error", map("Of a failed import")},
                                     {"texture", map("Of a texture: format, size, mips")},
+                                    {"collider", map("Of a mesh: what a mesh collider of it is made of at scale 1: level, triangles, error_m; none, if there is no level to use")},
                                     {"material", map("Of a material: its values and, under textures, ref, uv_set, transform and wrap of each")},
                                     {"animation", map("Of an animation: seconds, and how many joints it moves")},
                                     {"clips", array(object({{"ref", string("For Animator.clip")}, {"seconds", number("")}}), "Of a model that has any")},

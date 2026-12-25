@@ -48,6 +48,25 @@ void write_plate(const std::filesystem::path& file, int n) {
 
 }  // namespace
 
+TEST_CASE("a mesh of more than 200,000 triangles collides with a coarser level of itself, and says so") {
+    TempDir dir;
+    write_plate(dir.path / "plate.stl", 400);  // 320,000 triangles
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("assets.import", R"({"path":"plate.stl"})"));
+    settle(call);
+    const Json what = call("assets.inspect", R"({"asset":"plate.stl#mesh/model"})");
+    REQUIRE_OK(what);
+    CHECK(num(what, "result.collider.level") >= 1);
+    CHECK(num(what, "result.collider.triangles") <= 200000);
+    CHECK(num(what, "result.collider.error_m") < 0.01);
+    REQUIRE_OK(call("entity.create", R"({"path":"/plate","set":{"Transform":{},"Collider":{"shape":"mesh","mesh":"plate.stl#mesh/model"}}})"));
+    REQUIRE_OK(call("sim.step"));
+    const Json ray = call("sim.raycast", R"({"origin":[3,9,3],"direction":[0,-1,0]})");
+    REQUIRE_OK(ray);
+    CHECK(num(ray, "result.distance") == doctest::Approx(8).epsilon(0.01));
+}
+
 TEST_CASE("a large mesh collider that comes into a run is solid some ticks later, the same after a load") {
     TempDir dir;
     write_plate(dir.path / "plate.stl", 200);  // 80,000 triangles: 6 ticks

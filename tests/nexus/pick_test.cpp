@@ -676,7 +676,7 @@ TEST_CASE("quitting does not wait for an import to finish") {
     CHECK(waited < 1.5);
 }
 
-TEST_CASE("a mesh too large to collide with says so") {
+TEST_CASE("a mesh too large to collide with whole gets a coarser detail level, and says so") {
     TempDir project;
     Gltf g;
     add_grid(g, grid(400, 0.3f));  // 320,000 triangles
@@ -691,7 +691,7 @@ TEST_CASE("a mesh too large to collide with says so") {
     REQUIRE_OK(player.call("entity.create", R"({"path":"/m","set":{"Transform":{},"Collider":{"shape":"mesh","mesh":"large.glb#mesh/grid"},"RigidBody":{}}})"));
     REQUIRE_OK(player.call("sim.step", R"({"ticks":1})"));
     const Json said = player.call("log.query", R"({"level":"warn"})");
-    CHECK_MESSAGE((write_json(said) + issues(player.call)).find("may have 300000 triangles") != std::string::npos, write_json(said).substr(0, 600));
+    CHECK_MESSAGE(write_json(said).find("detail level 1 of the model") != std::string::npos, write_json(said).substr(0, 600));
 }
 
 TEST_CASE("a JPEG with very many scans is refused before it is decoded") {

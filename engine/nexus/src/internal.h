@@ -28,6 +28,7 @@
 
 namespace aether::assets { class AssetDatabase; }
 namespace aether::animation { class Library; class Player; }
+namespace aether::assets { struct MeshData; }
 namespace aether::physics { struct Geometry; struct TerrainShape; class World; }
 namespace aether::script { struct NavEvent; struct Numbers; }
 namespace aether::ui { struct Picture; }
@@ -536,6 +537,15 @@ std::set<std::string, std::less<>> menu_inputs(Engine::Impl& engine, const input
 void withhold_inputs(Engine::Impl& engine, const std::set<std::string, std::less<>>& names);
 Json save_physics(Engine::Impl& engine, std::string& exact);            // commands_physics.cpp
 Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact, const Json& cooking);
+// What a mesh collider of this model is made of: every triangle up to 200,000; above that the finest detail level under it
+// whose error at `scale` is under 1 cm, else the finest that a collider may have. `fits` false: there is none.
+struct ColliderLevel {
+    std::uint32_t level = 0;
+    std::size_t triangles = 0;
+    float error = 0;  // metres, unscaled
+    bool fits = true;
+};
+ColliderLevel collider_level(const assets::MeshData& mesh, float scale, std::size_t most);
 Json save_cooking(Engine::Impl& engine);  // large meshes that are solid or on the way; null if there are none
 // Navigation and sound: null where there is nothing to hold. `exact`: the run is the one that saved, on the same build;
 // else those under way are only sent off again to where they were going.

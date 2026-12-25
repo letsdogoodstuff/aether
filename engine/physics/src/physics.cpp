@@ -39,7 +39,6 @@
 namespace aether::physics {
 namespace {
 
-constexpr std::size_t kMostRestingTriangles = 1'050'000, kMostMovingTriangles = 300'000;
 
 constexpr float kGravity = 9.81f;
 constexpr float kContactDistance = 0.02f;

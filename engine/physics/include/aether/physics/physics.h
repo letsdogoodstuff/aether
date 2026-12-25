@@ -33,6 +33,9 @@ struct Geometry {
     std::shared_ptr<const void> hull{};    // and of one that does
     bool pending = false;                  // not solid yet: a body with such a collider waits, without a word
 };
+// The most triangles a mesh collider may have.
+inline constexpr std::size_t kMostRestingTriangles = 1'050'000, kMostMovingTriangles = 300'000;
+
 // Makes the shape of a mesh collider, so that the game's thread does not have to: of one that does not move, or with
 // `hull` of one that does. On any thread. Does nothing to one with no triangles, or with more than such a collider may have.
 void cook(Geometry& geometry, bool hull = false);
