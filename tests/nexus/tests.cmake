@@ -161,12 +161,13 @@ nexus_test(nexus_cpp_tests nexus/cpp_test.cpp)
 target_link_libraries(nexus_cpp_tests PRIVATE aether_gamecode)
 set_tests_properties(nexus_cpp_tests PROPERTIES TIMEOUT 300)
 
-# A game that crashes: the engine as its own process. POSIX only, as the guard is.
-if(NOT WIN32)
-  nexus_test(nexus_guard_tests nexus/guard_test.cpp)
-  add_dependencies(nexus_guard_tests aether)
-  target_compile_definitions(nexus_guard_tests PRIVATE AETHER_EXE="$<TARGET_FILE:aether>")
-  set_tests_properties(nexus_guard_tests PROPERTIES TIMEOUT 300)
+# A game that crashes: the engine as its own process.
+nexus_test(nexus_guard_tests nexus/guard_test.cpp)
+add_dependencies(nexus_guard_tests aether)
+target_compile_definitions(nexus_guard_tests PRIVATE AETHER_EXE="$<TARGET_FILE:aether>")
+set_tests_properties(nexus_guard_tests PROPERTIES TIMEOUT 300)
+if(WIN32)  # until it has been seen what they need there
+  set_tests_properties(nexus_guard_tests PROPERTIES TIMEOUT 600)
 endif()
 
 # What `aether new` remembers as allowed to run C++ goes into the build, not into the user's own folder.

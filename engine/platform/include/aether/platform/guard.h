@@ -1,6 +1,6 @@
 #pragma once
 // What catches a crash of a program that runs a game's C++: a record written from inside the dying process, and a
-// process above it that starts it again. macOS and Linux; on Windows install() and Child do nothing.
+// process above it that starts it again. macOS and Linux; on Windows written, never run.
 
 #include <cstdint>
 #include <filesystem>
@@ -16,7 +16,8 @@ namespace aether::platform::guard {
 // What a process ends with after it has written its record.
 constexpr int kCrashExit = 86;
 
-// From now on a bad memory access, abort, trap or hang writes `record` and ends the process with kCrashExit. A hang is
+// From now on a bad memory access, abort, trap or hang writes `record` and ends the process with kCrashExit; no box of the system
+// appears. A hang is
 // more than `hang_seconds` without leaving the game's code (see InGameCode). Once in a process, on its main thread.
 void install(const std::filesystem::path& record, double hang_seconds);
 // A thread that runs game code: gives it room to report that its stack ran out.
@@ -61,13 +62,13 @@ struct Crash {
     std::vector<Frame> frames;  // innermost first
     std::vector<std::string> inputs;
 };
-// Reads a record and names what it can, with atos where there is one. Nothing if there is no record.
+// Reads a record and names what it can: with atos on macOS, from the .pdb beside the library on Windows. Nothing if there is no record.
 std::optional<Crash> read_record(const std::filesystem::path& record);
 // Whether there is a process of this number.
 bool running(std::int64_t process);
 
-// The other side: a program started again and again by one that waits for it. They talk in lines over a socket that
-// only they have.
+// The other side: a program started again and again by one that waits for it. They talk in lines over a socket,
+// or on Windows two pipes, that only they have.
 class Child {
 public:
     // `words` run with this process's input and output. `first` is there for the child to read from the start.
@@ -77,7 +78,8 @@ public:
     ~Child();
     // The child's next line; nothing once it has ended.
     std::optional<std::string> line();
-    // After line() has given nothing. The exit code; if a signal ended it, minus its number.
+    // After line() has given nothing. The exit code; if a signal ended it, minus its number. On Windows a fault that nobody
+    // caught is the exit code itself.
     int wait();
     // Whether this process has been asked to stop (INT, TERM, HUP) since the first child: it was passed on.
     static bool stop_asked();
@@ -87,6 +89,8 @@ private:
     int process_ = -1, channel_ = -1;
     std::string read_;
 };
+// Whether what wait() said means that a fault ended the process, and no record could be made: not that it was told to stop, or killed.
+bool faulted(int code);
 // In a child that a Child started.
 bool guarded();
 void tell(std::string_view line);          // to the one above; nothing if there is none

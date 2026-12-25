@@ -10,7 +10,6 @@
 #include "aether/net/noise.h"
 #include "aether/net/session.h"
 #include "aether/nexus/protocol.h"
-#include "aether/platform/process.h"
 #include "harness.h"
 
 using namespace test;
@@ -27,6 +26,9 @@ constexpr std::string_view kState = R"cpp(#pragma once
 #include <aether/game.h>
 #include <csignal>
 #include <cstring>
+#ifdef _WIN32
+#include <intrin.h>
+#endif
 struct Board {
     int moves = 0, fuse = 0, poisoned = 0;
     void save(aether::Bytes& into) const { into.write(this, sizeof *this); }
@@ -73,10 +75,15 @@ AETHER_GAME(game) {
         game.checkpoint();
     });
     game.fn("boom", [&](aether::Args) { write_to_a_bad_address(); });
-    // A fault that no record is made of, as a handler that could not run leaves it: the process ends by the signal.
+    // A fault that no record is made of, as a handler that could not run leaves it: the process ends by the signal,
+    // and on Windows with the fault as its exit code.
     game.fn("vanish", [&](aether::Args) {
+#ifdef _WIN32
+        __fastfail(7);
+#else
         std::signal(SIGSEGV, SIG_DFL);
         write_to_a_bad_address();
+#endif
     });
 }
 )cpp";
@@ -86,20 +93,18 @@ void pause(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 struct Run {
     TempDir dir, user, sockets;
     fs::path socket = sockets.path / "s";
-    std::optional<aether::platform::Background> engine;
+    std::optional<Family> engine;  // nothing of a test that has failed on the way goes on running
     Run() {
         write(dir.path / "game" / "state.hpp", kState);
         write(dir.path / "game" / "game.cpp", kGame);
-        ::setenv("AETHER_USER_FOLDER", user.path.c_str(), 1);
-        ::setenv("AETHER_SNAPSHOT_SECONDS", "1", 1);
-        ::unsetenv("AETHER_TEST_DIE_WRITING_SNAPSHOT");
+        set_environment("AETHER_USER_FOLDER", user.path.string().c_str());
+        set_environment("AETHER_SNAPSHOT_SECONDS", "1");
+        set_environment("AETHER_TEST_DIE_WRITING_SNAPSHOT", nullptr);
     }
     void start(std::vector<std::string> more) {
         std::vector<std::string> words{AETHER_EXE, "run", "--headless", "--trust-code", "--project", dir.path.string(), "--socket", socket.string()};
         words.insert(words.end(), more.begin(), more.end());
-        auto started = aether::platform::Background::start(words, sockets.path / "engine.log");
-        REQUIRE(started.has_value());
-        engine.emplace(std::move(*started));
+        engine.emplace(words, sockets.path / "engine.log", socket.string());
     }
     // Nothing while no engine answers.
     std::optional<Json> ask(const std::string& command, const std::string& args = "{}") const {
@@ -173,11 +178,9 @@ struct Run {
         INFO(write_json(reply));
         REQUIRE(ok(reply));
     }
-    // Of a test that has failed on the way: nothing goes on running.
-    ~Run() { static_cast<void>(std::system(("pkill -KILL -f '" + socket.string() + "'").c_str())); }
     void stop() {
         // Asked to stop as from a terminal: the one above passes it on.
-        std::system(("pkill -TERM -f '" + socket.string() + "'").c_str());
+        engine->ask_to_end();
         CHECK(engine->wait() == 0);
     }
 };
@@ -274,14 +277,14 @@ TEST_CASE("guard: a damaged newest snapshot is passed over, and what does not fi
 
 TEST_CASE("guard: a process that dies while it writes a snapshot goes on from the one before") {
     Run run;
-    ::setenv("AETHER_TEST_DIE_WRITING_SNAPSHOT", "3", 1);
+    set_environment("AETHER_TEST_DIE_WRITING_SNAPSHOT", "3");
     run.start({"--empty", "--play", "--guard"});
     REQUIRE(ok(run.function("move")));
     run.wait_for("It goes on");
     CHECK(run.moves() == 1);
     CHECK(run.said("The engine crashed") >= 1);
     run.stop();
-    ::unsetenv("AETHER_TEST_DIE_WRITING_SNAPSHOT");
+    set_environment("AETHER_TEST_DIE_WRITING_SNAPSHOT", nullptr);
 }
 
 TEST_CASE("guard: a process that a fault ends without a word is started again, one that is killed is not") {
@@ -292,7 +295,7 @@ TEST_CASE("guard: a process that a fault ends without a word is started again, o
     run.wait_for("Restored from");
     CHECK(run.moves() == 2);
     // Told to stop with a kill: it stays stopped.
-    std::system(("pkill -KILL -n -f '" + run.socket.string() + "'").c_str());
+    run.engine->kill_newest();
     CHECK(run.engine->wait() != 0);
     CHECK(run.said("Restored from") == 1);
 }
@@ -313,7 +316,7 @@ TEST_CASE("guard: what is wrong in what the C++ kept is cured by going back with
 
 TEST_CASE("guard: the third separate time at one place ends it, however long it played in between") {
     Run run;
-    ::setenv("AETHER_GUARD_SECONDS", "1", 1);
+    set_environment("AETHER_GUARD_SECONDS", "1");
     run.start({"--empty", "--play", "--guard"});
     run.two_moves();
     for (int i = 1; i <= 2; ++i) {
@@ -326,7 +329,7 @@ TEST_CASE("guard: the third separate time at one place ends it, however long it 
     CHECK(run.engine->wait() == 86);
     CHECK(run.said("It goes on") == 2);
     CHECK(run.said("for the third time") == 1);
-    ::unsetenv("AETHER_GUARD_SECONDS");
+    set_environment("AETHER_GUARD_SECONDS", nullptr);
 }
 
 namespace {

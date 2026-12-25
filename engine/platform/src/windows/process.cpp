@@ -66,6 +66,15 @@ BOOL WINAPI on_console(DWORD event) {
 
 }  // namespace
 
+std::wstring command_line(const std::vector<std::string>& words) {
+    std::wstring line;
+    for (const std::string& word : words) {
+        if (!line.empty()) line += L' ';
+        line += quoted(fs::path(std::u8string(word.begin(), word.end())).native());
+    }
+    return line;
+}
+
 std::int64_t process_id() { return ::GetCurrentProcessId(); }
 
 std::chrono::system_clock::time_point process_start() {
@@ -162,11 +171,7 @@ Result<Background> Background::start(const std::vector<std::string>& words, cons
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     info.StartupInfo.hStdInput = nothing.get();
     info.StartupInfo.hStdOutput = info.StartupInfo.hStdError = output.get();
-    std::wstring line;
-    for (const std::string& word : words) {
-        if (!line.empty()) line += L' ';
-        line += quoted(fs::path(std::u8string(word.begin(), word.end())).native());
-    }
+    const std::wstring line = command_line(words);
     const fs::path program(std::u8string(words.front().begin(), words.front().end()));
     PROCESS_INFORMATION made{};
     // Without a window and with a console of its own, so that closing ours does not end it. Where our own process is in a job that

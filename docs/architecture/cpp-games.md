@@ -140,7 +140,7 @@ Limits: a snapshot is put back *without* replaying the inputs since, or the same
 been damaged before the crash and a checksum cannot see it: going back further is the only remedy. A hang is 10 seconds
 in the game's code (`AETHER_HANG_SECONDS`): in one callback, or waiting for work of `later`. `call` and `instantiate` are
 not counted, the other short engine functions are. Time in which the computer slept is not. Work of `later` that is under way,
-and scripts' and the network's own state beyond what a saved game holds, are not in a snapshot. Windows: none.
+and scripts' and the network's own state beyond what a saved game holds, are not in a snapshot.
 
 **In an exported game** the guard is the same, started from the Finder. Snapshots and the report are in the user's Aether
 folder, `~/Library/Application Support/Aether/games/<id>/.aether/guard/`. A player's computer has no `atos`: the report
@@ -161,6 +161,21 @@ permission `code`.
   says so. Players need none of it, only the runtime that the export brings.
 - Windows locks a library that is loaded, and its `.pdb`. So each build has a new name here as on macOS,
   `.aether/game/game-<process>-<n>.dll`, and the next build removes those of processes that are gone.
+- The guard: a stack that runs out is a "bad memory access" as on macOS, for the 64 KB that each thread running the game
+  keeps back. A C++ exception that nobody catches, a wrong argument to the C runtime, a call of a pure function and a heap found
+  damaged are an "abort". **`__fastfail`, `RaiseFailFastException` and the runtime's own check of the stack pass every handler by**: there is no record,
+  only the exit code, and the one above starts the game again as after any other crash.
+- Another thread writes the record, into a file that is open (and hidden from others) since the start. If the crash
+  has stopped it too, the process ends after 5 seconds without one.
+- A hang: the game's thread is stopped wherever it is. If it holds the lock that finding its callers needs, the record has
+  no stack.
+- Function names and lines come from the `.pdb` beside the library, never from a server. An exported game has none: the
+  report has an address in `game.dll`. A function that takes something is written `name(...)`.
+- The game is in a job with the process above it: if that one is killed, the game ends too. What the game started (a browser)
+  goes on. On macOS the game goes on alone. Where a job of somebody else's allows none inside it, Windows is as macOS.
+- Asked to stop, a game has 10 seconds; then the process above ends it. On macOS SIGTERM ends an exported game at once.
+- A crash while the program's libraries are being unloaded, at the very end, leaves no record and starts nothing again.
+- No window of the system appears, in a release build; a debug build sends what the runtime would show to stderr. Whether Windows still files a report of its own for a `__fastfail` is to be looked at.
 - `sanitize` is refused. A mistake that Microsoft's hardened library finds ends in `abort()`, as on macOS.
 
 ## To come

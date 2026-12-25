@@ -1,7 +1,6 @@
 #include "guard.h"
 
 #include <chrono>
-#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -50,11 +49,7 @@ int watch(const std::vector<std::string>& words, const std::filesystem::path& da
         }
         const int code = child->wait();
         // Ended by a fault that no record could be made of is a crash too. Being told to stop, or killed, is not.
-        bool died = false;
-#ifndef _WIN32
-        for (const int fault : {SIGSEGV, SIGBUS, SIGABRT, SIGTRAP, SIGFPE, SIGILL, SIGALRM}) died = died || code == -fault;
-#endif
-        if (code != platform::guard::kCrashExit && !died) return code < 0 ? 1 : code;
+        if (code != platform::guard::kCrashExit && !platform::guard::faulted(code)) return code < 0 ? 1 : code;
         const auto report = nexus::crash_report(data);
         const std::string said = report ? nexus::crash_line(*report) : std::string("The game crashed");
         std::fprintf(stderr, "aether: %s\n", said.c_str());

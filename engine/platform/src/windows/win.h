@@ -14,6 +14,8 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <string>
+#include <vector>
 
 namespace aether::platform {
 
@@ -52,6 +54,8 @@ private:
 
 // Long paths need this form unless the user has switched them on for the whole system.
 std::filesystem::path long_path(const std::filesystem::path& path);
+// The words as one line, which the new process takes apart into the same words.
+std::wstring command_line(const std::vector<std::string>& words);
 // Whether the process of that ID runs as our user.
 bool runs_as_us(unsigned long process);
 

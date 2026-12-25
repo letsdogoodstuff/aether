@@ -79,4 +79,23 @@ void kill(long process);        // at once, whatever it is doing
 void halt(long process);        // it does nothing more until go_on
 void go_on(long process);
 
+// A program and all that it starts in turn, as the engine with the process above it. Nothing of it outlives this object.
+class Family {
+public:
+    // What it says goes to the end of `log`. On Windows its members are in a job object of their own from before the first of them
+    // runs, and nobody else can be meant. Elsewhere they are found by `mark`, a text that is in the command line of each.
+    Family(const std::vector<std::string>& words, const std::filesystem::path& log, std::string mark);
+    ~Family();
+    Family(const Family&) = delete;
+    Family& operator=(const Family&) = delete;
+    int wait();         // for the first of them; its exit code, or -1 if something ended it
+    void ask_to_end();  // as a user does who stops it
+    void kill_newest();
+
+private:
+    std::string mark_;
+    long first_ = -1;
+    [[maybe_unused]] void* job_ = nullptr;
+};
+
 }  // namespace test

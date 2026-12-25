@@ -12,6 +12,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <format>
 #include <fstream>
@@ -19,6 +20,7 @@
 #include <mutex>
 #include <random>
 #include <sstream>
+#include <utility>
 
 namespace test {
 
@@ -257,9 +259,8 @@ HANDLE group() {
     return job;
 }
 
-}  // namespace
-
-long start(const std::vector<std::string>& words, int input, int output, const How& how) {
+// As start, and in that job as well before it runs, if one is given.
+long launch(const std::vector<std::string>& words, int input, int output, const How& how, HANDLE job) {
     STARTUPINFOEXW info{};
     info.StartupInfo.cb = sizeof info;
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -278,11 +279,16 @@ long start(const std::vector<std::string>& words, int input, int output, const H
     std::wstring line;
     for (const std::string& word : words) line += (line.empty() ? L"" : L" ") + quoted(wide(word));
     PROCESS_INFORMATION made{};
-    const BOOL done = ::CreateProcessW(wide(words[0]).c_str(), line.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, nullptr, how.folder.empty() ? nullptr : how.folder.c_str(), &info.StartupInfo, &made);
+    const BOOL done = ::CreateProcessW(wide(words[0]).c_str(), line.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | (job ? CREATE_NO_WINDOW : 0), nullptr, how.folder.empty() ? nullptr : how.folder.c_str(), &info.StartupInfo, &made);
     CAPTURE(::GetLastError());
     REQUIRE(done);
     ::DeleteProcThreadAttributeList(info.lpAttributeList);
     ::AssignProcessToJobObject(group(), made.hProcess);
+    if (job && !::AssignProcessToJobObject(job, made.hProcess)) {  // then it would not end with the test
+        const DWORD why = ::GetLastError();
+        ::TerminateProcess(made.hProcess, 0xDEAD);
+        FAIL("the program cannot be put into a job of its own: error " << why);
+    }
     ::ResumeThread(made.hThread);
     ::CloseHandle(made.hThread);
     ::_close(input);
@@ -291,6 +297,9 @@ long start(const std::vector<std::string>& words, int input, int output, const H
     started[static_cast<long>(made.dwProcessId)] = made.hProcess;
     return static_cast<long>(made.dwProcessId);
 }
+}  // namespace
+
+long start(const std::vector<std::string>& words, int input, int output, const How& how) { return launch(words, input, output, how, nullptr); }
 int wait_for(long process) {
     HANDLE handle = nullptr;
     {
@@ -320,5 +329,64 @@ void kill(long process) {
 }
 void halt(long process) { suspend_or_resume(process, "NtSuspendProcess"); }
 void go_on(long process) { suspend_or_resume(process, "NtResumeProcess"); }
+
+
+Family::Family(const std::vector<std::string>& words, const fs::path& log, std::string mark) : mark_(std::move(mark)), job_(::CreateJobObjectW(nullptr, nullptr)) {
+    REQUIRE(job_);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;  // and nothing may leave it
+    REQUIRE(::SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &limits, sizeof limits));
+    const int nothing = ::_wopen(L"NUL", _O_RDONLY | _O_BINARY);
+    REQUIRE(nothing >= 0);
+    // The handle itself has to write at the end: _O_APPEND is only for who writes through this runtime.
+    const HANDLE file = ::CreateFileW(log.c_str(), FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    REQUIRE(file != INVALID_HANDLE_VALUE);
+    const int output = ::_open_osfhandle(reinterpret_cast<std::intptr_t>(file), _O_BINARY);
+    REQUIRE(output >= 0);
+    first_ = launch(words, nothing, output, {.errors_too = true}, job_);
+}
+Family::~Family() {
+    ::TerminateJobObject(job_, 0xDEAD);
+    if (first_ != -1) wait();
+    ::CloseHandle(job_);
+}
+int Family::wait() { return wait_for(std::exchange(first_, -1)); }
+void Family::ask_to_end() { test::ask_to_end(first_); }  // which passes it on
+void Family::kill_newest() {
+    // The job says who is in it. A number may have gone to another program since, so what is opened by it has to be in the job too.
+    alignas(JOBOBJECT_BASIC_PROCESS_ID_LIST) std::array<BYTE, sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 64 * sizeof(ULONG_PTR)> room{};
+    REQUIRE(::QueryInformationJobObject(job_, JobObjectBasicProcessIdList, room.data(), static_cast<DWORD>(room.size()), nullptr));
+    const auto& list = *reinterpret_cast<const JOBOBJECT_BASIC_PROCESS_ID_LIST*>(room.data());
+    const auto file_of = [](HANDLE process) {
+        std::wstring path(32'768, L'\0');
+        DWORD size = static_cast<DWORD>(path.size());
+        path.resize(::QueryFullProcessImageNameW(process, 0, path.data(), &size) ? size : 0);
+        return path;
+    };
+    // The same program as the first of them: not a compiler or a console of the system that is there as well.
+    const HANDLE first = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(first_));
+    REQUIRE(first);
+    const std::wstring program = file_of(first);
+    ::CloseHandle(first);
+    HANDLE newest = nullptr;
+    ULONGLONG born = 0;
+    for (DWORD i = 0; i < list.NumberOfProcessIdsInList; ++i) {
+        const HANDLE one = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, static_cast<DWORD>(list.ProcessIdList[i]));
+        BOOL ours = FALSE;
+        FILETIME made{}, ended{}, kernel{}, user{};
+        if (one && ::IsProcessInJob(one, job_, &ours) && ours && ::GetProcessTimes(one, &made, &ended, &kernel, &user) && file_of(one) == program)
+            if (const ULONGLONG at = (ULONGLONG{made.dwHighDateTime} << 32) | made.dwLowDateTime; at > born) {
+                born = at;
+                if (newest) ::CloseHandle(newest);
+                newest = one;
+                continue;
+            }
+        if (one) ::CloseHandle(one);
+    }
+    REQUIRE(newest);
+    MESSAGE("ends process " << ::GetProcessId(newest) << ", " << fs::path(program).string() << ", which this test has started");
+    CHECK(::TerminateProcess(newest, 0xDEAD));
+    ::CloseHandle(newest);
+}
 
 }  // namespace test

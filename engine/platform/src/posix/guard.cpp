@@ -1,4 +1,4 @@
-#include "aether/platform/guard.h"
+#include "../guard_shared.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -9,10 +9,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <algorithm>
-#include <atomic>
 #include <cxxabi.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -42,49 +42,21 @@ namespace aether::platform::guard {
 namespace fs = std::filesystem;
 namespace {
 
-// Everything the handler reads is here, of a fixed size, filled beforehand.
 char g_record[4096];
-struct Image {
-    std::uint64_t base = 0, end = 0;
-    char path[1024] = {};
-};
-constexpr std::size_t kImages = 256;
-Image g_images[kImages];
-std::atomic<std::size_t> g_image_count{0};
-constexpr std::size_t kLines = 64, kLine = 200;
-char g_lines[kLines][kLine];
-std::atomic<std::uint64_t> g_line_count{0};
-std::atomic<std::uint64_t> g_tick{0};
-std::atomic<bool> g_installed{false}, g_hung{false}, g_stop{false};
+std::atomic<bool> g_hung{false}, g_stop{false};
 std::atomic<pthread_t> g_writer{};  // the thread that writes the record
 std::atomic<int> g_running{0};       // above: the child
-std::atomic<std::uint64_t> g_entries{0};  // how often a thread has gone into the game's code
-// When the game's thread went into the game's code, in milliseconds of the steady clock; 0: it is not there.
-std::atomic<std::int64_t> g_entered{0};
-std::atomic<pthread_t> g_thread{};
-thread_local int t_depth = 0;
-
-std::int64_t now_ms() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
+std::atomic<pthread_t> g_thread{};   // the one that runs the game's code
 
 // Only what is safe in a signal handler from here to the end of `handle`.
-struct Writer {
-    int file;
-    void text(const char* s, std::size_t n) {
+struct File {
+    int number;
+    void write(const char* s, std::size_t n) {
         while (n) {
-            const ssize_t did = ::write(file, s, n);
+            const ssize_t did = ::write(number, s, n);
             if (did <= 0) return;
             s += did, n -= static_cast<std::size_t>(did);
         }
-    }
-    void text(const char* s) { text(s, std::strlen(s)); }
-    void number(std::uint64_t value, unsigned base = 10) {
-        char out[24];
-        std::size_t at = sizeof out;
-        do out[--at] = "0123456789abcdef"[value % base], value /= base;
-        while (value);
-        text(out + at, sizeof out - at);
     }
 };
 
@@ -99,37 +71,16 @@ void handle(int signal, siginfo_t* info, void* context) {
     ::signal(SIGALRM, SIG_DFL);
     const int file = ::open(g_record, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (file < 0) _exit(kCrashExit);
-    Writer out{file};
+    File to{file};
+    Lines out(to);
     const bool hung = g_hung.load();
-    out.text("what ");
-    out.text(hung                   ? "hang"
-             : signal == SIGABRT    ? "abort"
-             : signal == SIGTRAP    ? "trap"
-             : signal == SIGFPE     ? "arithmetic fault"
-             : signal == SIGILL     ? "illegal instruction"
-                                    : "bad memory access");
-    out.text("\nat ");
-    out.number(info && (signal == SIGSEGV || signal == SIGBUS) ? reinterpret_cast<std::uint64_t>(info->si_addr) : 0);
-    out.text("\ntick ");
-    out.number(g_tick.load());
-    out.text("\ntime ");
-    out.number(static_cast<std::uint64_t>(::time(nullptr)));
-    out.text("\n");
-    for (std::size_t i = 0, n = std::min(g_image_count.load(), kImages); i < n; ++i) {
-        out.text("image ");
-        out.number(g_images[i].base);
-        out.text(" ");
-        out.number(g_images[i].end);
-        out.text(" ");
-        out.text(g_images[i].path);
-        out.text("\n");
-    }
-    const std::uint64_t lines = g_line_count.load();
-    for (std::uint64_t i = lines > kLines ? lines - kLines : 0; i < lines; ++i) {
-        out.text("input ");
-        out.text(g_lines[i % kLines], ::strnlen(g_lines[i % kLines], kLine));
-        out.text("\n");
-    }
+    out.head(hung                ? "hang"
+             : signal == SIGABRT ? "abort"
+             : signal == SIGTRAP ? "trap"
+             : signal == SIGFPE  ? "arithmetic fault"
+             : signal == SIGILL  ? "illegal instruction"
+                                 : "bad memory access",
+             info && (signal == SIGSEGV || signal == SIGBUS) ? reinterpret_cast<std::uint64_t>(info->si_addr) : 0, static_cast<std::uint64_t>(::time(nullptr)));
 
     std::uint64_t pc = 0, lr = 0, fp = 0;
     const auto* uc = static_cast<const ucontext_t*>(context);
@@ -144,14 +95,9 @@ void handle(int signal, siginfo_t* info, void* context) {
 #else
     pc = static_cast<std::uint64_t>(uc->uc_mcontext.gregs[REG_RIP]), fp = static_cast<std::uint64_t>(uc->uc_mcontext.gregs[REG_RBP]);
 #endif
-    const auto frame = [&](std::uint64_t address) {
-        out.text("frame ");
-        out.number(address);
-        out.text("\n");
-    };
-    frame(pc);
+    out.frame(pc);
     // A leaf function has not pushed its caller: the link register has it.
-    if (lr) frame(lr - 1);
+    if (lr) out.frame(lr - 1);
     std::uint64_t low = 0, high = 0;
 #ifdef __APPLE__
     high = reinterpret_cast<std::uint64_t>(pthread_get_stackaddr_np(pthread_self()));
@@ -166,7 +112,7 @@ void handle(int signal, siginfo_t* info, void* context) {
         back &= 0x0000007fffffffffULL;
 #endif
         if (!back) break;
-        if (back - 1 != lr - 1 || i > 0) frame(back - 1);
+        if (back - 1 != lr - 1 || i > 0) out.frame(back - 1);
         if (at[0] <= fp) break;
         fp = at[0];
     }
@@ -179,14 +125,6 @@ void handle(int signal, siginfo_t* info, void* context) {
 void hung_handler(int signal, siginfo_t* info, void* context) {
     g_hung = true;
     handle(signal, info, context);
-}
-
-void add_image(const std::string& path, std::uint64_t base, std::uint64_t end) {
-    const std::size_t i = g_image_count.load();
-    if (i >= kImages || path.size() >= sizeof g_images[i].path) return;
-    g_images[i].base = base, g_images[i].end = end;
-    std::memcpy(g_images[i].path, path.c_str(), path.size() + 1);
-    g_image_count = i + 1;
 }
 
 struct AltStack {
@@ -205,12 +143,13 @@ struct AltStack {
 };
 
 constexpr int kChannel = 3;
-constexpr const char* kGuardedName = "AETHER_GUARD_CHANNEL";
 
 }  // namespace
 
+void game_thread_is_here() { g_thread = pthread_self(); }
+
 void ready_thread() {
-    if (!g_installed.load()) return;
+    if (!g_kept.installed.load()) return;
     thread_local const AltStack stack;
 }
 
@@ -233,21 +172,9 @@ void note_image(const std::string& path, const void* inside) {
     add_image(path.empty() ? std::string(info.dli_fname ? info.dli_fname : "") : path, base, end);
 }
 
-void note_tick(std::uint64_t tick) { g_tick = tick; }
-
-void note_input(std::string_view line) {
-    const std::uint64_t i = g_line_count.load();
-    char* to = g_lines[i % kLines];
-    const std::size_t n = std::min(line.size(), kLine - 1);
-    std::memcpy(to, line.data(), n);
-    std::replace(to, to + n, '\n', ' ');
-    to[n] = 0;
-    g_line_count = i + 1;
-}
-
 void install(const std::filesystem::path& record, double hang_seconds) {
     const std::string path = record.string();
-    if (g_installed.exchange(true) || path.size() >= sizeof g_record) return;
+    if (g_kept.installed.exchange(true) || path.size() >= sizeof g_record) return;
     std::memcpy(g_record, path.c_str(), path.size() + 1);
     g_thread = pthread_self();
     note_image(executable_path().string(), reinterpret_cast<const void*>(&install));
@@ -262,76 +189,15 @@ void install(const std::filesystem::path& record, double hang_seconds) {
     const auto limit = static_cast<std::int64_t>(hang_seconds * 1000);
     if (limit <= 0) return;
     std::thread([limit] {
-        // The time is added up from short looks, not read off a clock: what stood still (the computer asleep, the process
-        // stopped) counts as one look at most.
-        std::uint64_t seen = 0;
-        std::int64_t spent = 0, before = now_ms();
-        for (;;) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(std::min<std::int64_t>(limit / 4 + 1, 250)));
-            const std::int64_t now = now_ms(), passed = std::min<std::int64_t>(now - before, 300);
-            before = now;
-            if (const std::uint64_t entry = g_entries.load(); entry != seen) seen = entry, spent = 0;
-            if (!g_entered.load()) continue;
-            if ((spent += passed) > limit) {
-                pthread_kill(g_thread.load(), SIGUSR2);
-                return;
-            }
-        }
+        wait_for_hang(limit);
+        pthread_kill(g_thread.load(), SIGUSR2);
     }).detach();
 }
 
-InGameCode::InGameCode() {
-    if (!g_installed.load()) return;
-    ready_thread();  // whichever thread runs the game: a stack that runs out is reported too
-    if (t_depth++ == 0) {
-        g_thread = pthread_self();
-        g_entered = now_ms();
-        g_entries.fetch_add(1);
-    }
-}
-InGameCode::~InGameCode() {
-    if (!g_installed.load() || t_depth == 0) return;
-    if (--t_depth == 0) g_entered = 0;
-}
-OutsideGameCode::OutsideGameCode() : held_(g_entered.load()) {
-    if (held_) held_ = now_ms() - held_ + 1, g_entered = 0;
-}
-OutsideGameCode::~OutsideGameCode() {
-    if (held_) g_entered = now_ms() - (held_ - 1);
-}
-
 std::optional<Crash> read_record(const std::filesystem::path& record) {
-    std::ifstream in(record);
-    if (!in) return std::nullopt;
-    Crash out;
-    std::vector<std::uint64_t> addresses;
-    struct Found {
-        std::uint64_t base, end;
-        std::string path;
-    };
-    std::vector<Found> images;
-    for (std::string line; std::getline(in, line);) {
-        const std::size_t space = line.find(' ');
-        if (space == std::string::npos) continue;
-        const std::string key = line.substr(0, space), rest = line.substr(space + 1);
-        if (key == "what") out.what = rest;
-        else if (key == "at") out.at = std::strtoull(rest.c_str(), nullptr, 10);
-        else if (key == "tick") out.tick = std::strtoull(rest.c_str(), nullptr, 10);
-        else if (key == "time") out.unix_time = std::strtoll(rest.c_str(), nullptr, 10);
-        else if (key == "input") out.inputs.push_back(rest);
-        else if (key == "frame") addresses.push_back(std::strtoull(rest.c_str(), nullptr, 10));
-        else if (key == "image") {
-            char* at = nullptr;
-            const std::uint64_t base = std::strtoull(rest.c_str(), &at, 10);
-            const std::uint64_t end = std::strtoull(at, &at, 10);
-            if (at && *at == ' ') images.push_back({base, end, at + 1});
-        }
-    }
-    if (out.what.empty()) return std::nullopt;
-    for (const std::uint64_t address : addresses) {
-        const auto image = std::ranges::find_if(images, [&](const Found& f) { return address >= f.base && address < f.end; });
-        out.frames.push_back({address, image == images.end() ? address : address - image->base, image == images.end() ? std::string() : image->path, {}, {}, 0});
-    }
+    auto read = parse_record(record);
+    if (!read) return std::nullopt;
+    Crash& out = read->crash;
     // Apple's own, not the program in /usr/bin that asks a person without the tools to install them.
     std::error_code ec;
     fs::path tool;
@@ -339,7 +205,7 @@ std::optional<Crash> read_record(const std::filesystem::path& record) {
         if (tool.empty() && fs::exists(at, ec)) tool = at;
     if (tool.empty()) {
         // A player's computer: the names of functions, as the loader knows them.
-        for (const Found& image : images) {
+        for (const Found& image : read->images) {
             if (std::ranges::none_of(out.frames, [&](const Frame& f) { return f.image == image.path; })) continue;
             void* loaded = ::dlopen(image.path.c_str(), RTLD_LAZY | RTLD_LOCAL);
             void* known = loaded ? ::dlsym(loaded, "aether_game_load") : nullptr;
@@ -347,8 +213,7 @@ std::optional<Crash> read_record(const std::filesystem::path& record) {
             if (!known || !::dladdr(known, &here)) continue;
             for (Frame& f : out.frames) {
                 Dl_info info{};
-                if (f.image == image.path && ::dladdr(reinterpret_cast<const char*>(here.dli_fbase) + (f.address - image.base), &info) && info.dli_sname)
-                {
+                if (f.image == image.path && ::dladdr(reinterpret_cast<const char*>(here.dli_fbase) + (f.address - image.base), &info) && info.dli_sname) {
                     int failed = 0;
                     char* plain = abi::__cxa_demangle(info.dli_sname, nullptr, nullptr, &failed);
                     f.function = !failed && plain ? plain : info.dli_sname;
@@ -359,7 +224,7 @@ std::optional<Crash> read_record(const std::filesystem::path& record) {
         return out;
     }
     // One run per image: "function (in name) (/full/path.cpp:12)", inlined ones first, an empty line after each address.
-    for (const Found& image : images) {
+    for (const Found& image : read->images) {
         std::vector<std::string> words{tool.string(), "-o", image.path, "-l", std::format("0x{:x}", image.base), "-fullPath", "-i"};
         std::vector<std::size_t> which;
         for (std::size_t i = 0; i < out.frames.size(); ++i)
@@ -380,7 +245,6 @@ std::optional<Crash> read_record(const std::filesystem::path& record) {
             const std::size_t in_at = line.find(" (in ");
             if (in_at == std::string::npos) continue;  // an address that could not be named
             Frame frame;
-            frame.image = image.path;
             frame.function = line.substr(0, in_at);
             const std::size_t open = line.rfind(" (");
             const std::size_t colon = line.rfind(':');
@@ -392,12 +256,8 @@ std::optional<Crash> read_record(const std::filesystem::path& record) {
         }
         fs::remove(said, ec);
         // From the back, so that the places of the earlier ones stay.
-        for (std::size_t i = which.size(); i-- > 0;) {
-            if (i >= groups.size() || groups[i].empty()) continue;
-            for (Frame& f : groups[i]) f.address = out.frames[which[i]].address, f.offset = out.frames[which[i]].offset;
-            out.frames.erase(out.frames.begin() + static_cast<std::ptrdiff_t>(which[i]));
-            out.frames.insert(out.frames.begin() + static_cast<std::ptrdiff_t>(which[i]), groups[i].begin(), groups[i].end());
-        }
+        for (std::size_t i = which.size(); i-- > 0;)
+            if (i < groups.size()) name_frame(out, which[i], std::move(groups[i]));
     }
     return out;
 }
@@ -486,6 +346,12 @@ int Child::wait() {
 }
 
 bool Child::stop_asked() { return g_stop; }
+
+bool faulted(int code) {
+    for (const int fault : {SIGSEGV, SIGBUS, SIGABRT, SIGTRAP, SIGFPE, SIGILL, SIGALRM})
+        if (code == -fault) return true;
+    return false;
+}
 
 bool running(std::int64_t process) { return process > 0 && (::kill(static_cast<pid_t>(process), 0) == 0 || errno == EPERM); }
 

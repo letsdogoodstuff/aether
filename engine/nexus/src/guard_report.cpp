@@ -7,6 +7,7 @@
 #include "aether/nexus/guard.h"
 #include "aether/platform/files.h"
 #include "aether/platform/guard.h"
+#include "aether/platform/library.h"
 #include "aether/platform/process.h"
 
 namespace aether::nexus {
@@ -39,7 +40,7 @@ std::optional<Json> read_report(const fs::path& data) {
 // The game's libraries are built into .aether/game of the data folder; an exported game has one, beside its program.
 bool of_game(const platform::guard::Frame& f) {
     const std::string name = fs::path(f.image).filename().string();
-    return name.starts_with("game-") || name.starts_with("game.");
+    return name.starts_with("game-") || name == platform::library_file("game");
 }
 
 // Whether another process is making a report at this moment. What one that died on the way left behind is removed.
@@ -91,11 +92,13 @@ std::optional<Json> crash_report(const fs::path& data) {
         if (const auto crash = platform::guard::read_record(record)) {
             const fs::path project = fs::weakly_canonical(data, ec);
             const platform::guard::Frame* where = nullptr;
-            const auto in_project = [&](const platform::guard::Frame& f) {
-                return !f.file.empty() && f.file.starts_with(project.string() + "/");
+            // The path inside the project, with slashes on every system; empty for a file elsewhere.
+            const auto inside = [&](const platform::guard::Frame& f) {
+                const fs::path out = f.file.empty() ? fs::path() : fs::path(f.file).lexically_relative(project);
+                return out.empty() || *out.begin() == ".." ? std::string() : out.generic_string();
             };
             for (const auto& f : crash->frames)
-                if (of_game(f) && in_project(f)) { where = &f; break; }
+                if (of_game(f) && !inside(f).empty()) { where = &f; break; }
             if (!where)
                 for (const auto& f : crash->frames)
                     if (of_game(f)) { where = &f; break; }
@@ -104,8 +107,8 @@ std::optional<Json> crash_report(const fs::path& data) {
                 for (const auto& f : crash->frames)
                     if (!f.function.empty()) { where = &f; break; }
             const auto said = [&](const platform::guard::Frame& f) {
-                const std::string file = in_project(f) ? f.file.substr(project.string().size() + 1) : fs::path(f.file).filename().string();
-                return std::pair(f.function, file);
+                const std::string file = inside(f);
+                return std::pair(f.function, file.empty() ? fs::path(f.file).filename().string() : file);
             };
             Json stack = Json::make_array(), inputs = Json::make_array();
             for (const auto& f : crash->frames) {
@@ -121,8 +124,11 @@ std::optional<Json> crash_report(const fs::path& data) {
             }
             // By which the same crash is known again: the function, or without a name the place in its library.
             std::string key;
-            if (where && !where->function.empty()) key = where->function;
-            else if (!crash->frames.empty()) key = std::format("{}+{:x}", in_game ? "game" : "engine", (where ? *where : crash->frames.front()).offset);
+            if (where && !where->function.empty()) {
+                key = where->function;
+                // Windows may call every callback just that: then the place tells them apart.
+                if (key.starts_with("operator()")) key += " " + said(*where).second + ":" + std::to_string(where->line);
+            } else if (!crash->frames.empty()) key = std::format("{}+{:x}", in_game ? "game" : "engine", (where ? *where : crash->frames.front()).offset);
             const auto found = snapshots(data);
             Json report(Json::Object{{"key", key}, {"what", crash->what}, {"in", in_game ? "game" : "engine"}, {"where", std::move(place)}, {"stack", std::move(stack)},
                                      {"tick", crash->tick}, {"time", crash->unix_time},
@@ -153,7 +159,7 @@ std::string crash_line(const Json& report) {
         const Json* line = where->find("line");
         const std::string place = file.empty() ? std::string() : std::format("{}:{}", file, line ? line->as_uint().value_or(0) : 0);
         // A lambda's name says nothing to anybody: the place does.
-        if (function.find("$_") != std::string::npos && !place.empty()) out += " at " + place;
+        if ((function.contains("$_") || function.contains("<lambda") || function.starts_with("operator()")) && !place.empty()) out += " at " + place;
         else out += " in " + function.substr(0, function.find('(')) + (place.empty() ? std::string() : " (" + place + ")");
     }
     return out + " (" + text(report.find("what")) + ")";

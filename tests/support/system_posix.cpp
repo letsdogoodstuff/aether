@@ -20,6 +20,7 @@
 #include <cerrno>
 #include <fstream>
 #include <sstream>
+#include <utility>
 
 extern char** environ;
 
@@ -139,5 +140,19 @@ void ask_to_end(long process) { REQUIRE(::kill(static_cast<pid_t>(process), SIGT
 void kill(long process) { ::kill(static_cast<pid_t>(process), SIGKILL); }
 void halt(long process) { REQUIRE(::kill(static_cast<pid_t>(process), SIGSTOP) == 0); }
 void go_on(long process) { REQUIRE(::kill(static_cast<pid_t>(process), SIGCONT) == 0); }
+
+Family::Family(const std::vector<std::string>& words, const fs::path& log, std::string mark) : mark_(std::move(mark)) {
+    const int nothing = ::open("/dev/null", O_RDONLY | O_CLOEXEC), output = ::open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    REQUIRE(nothing >= 0);
+    REQUIRE(output >= 0);
+    first_ = start(words, nothing, output, {.errors_too = true});
+}
+Family::~Family() {
+    static_cast<void>(std::system(("pkill -KILL -f '" + mark_ + "'").c_str()));
+    if (first_ != -1) wait();
+}
+int Family::wait() { return wait_for(std::exchange(first_, -1)); }
+void Family::ask_to_end() { static_cast<void>(std::system(("pkill -TERM -f '" + mark_ + "'").c_str())); }
+void Family::kill_newest() { static_cast<void>(std::system(("pkill -KILL -n -f '" + mark_ + "'").c_str())); }
 
 }  // namespace test
