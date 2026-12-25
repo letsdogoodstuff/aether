@@ -208,6 +208,7 @@ struct Simulation {
     // is; and what the run went without, or got after that.
     bool files_there = false;
     std::optional<Clock::time_point> loading_until;
+    Clock::duration waited{};  // by this tick, since a file last came: no longer than EngineOptions::asset_wait
     struct Without {
         std::uint64_t at = 0;  // the first tick for which that is so
         std::string file;
@@ -230,7 +231,7 @@ struct Call {
     Txn* txn = nullptr;
     bool dry_run = false;
     const std::atomic<bool>* cancel_flag = nullptr;
-    Clock::time_point deadline{};
+    Clock::time_point deadline{};  // for a script by Engine::Impl::worked()
     bool script = false;  // from a script: acts on the running world, and is not journalled
     const std::vector<script::Numbers>* numbers = nullptr;  // the typed arrays of a script's call (mesh.set)
     double waited_assets_s = 0;  // before this call: the command was put off until assets were in
@@ -377,6 +378,10 @@ struct Engine::Impl {
     std::shared_ptr<struct AssetState> assets;                      // commands_assets.cpp, as the next five
     void assets_tick(Clock::time_point now);
     void apply_imports();  // what has been read by now is there from here on
+    // The clock without the time that ticks have waited for files: a script's command has a second of it, however slow the disk is.
+    Clock::time_point worked() const { return Clock::now() - waited_for_files; }
+    Clock::duration waited_for_files{};
+    Clock::time_point file_came{};  // when an import last ended, well or badly
     // True: `request` is assets.instantiate of a file that has to be imported first. `run` is then called once the
     // import is over or its time is up, with `gone` if the connection has closed meanwhile.
     bool await_import(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled, std::function<void(bool gone)> run);

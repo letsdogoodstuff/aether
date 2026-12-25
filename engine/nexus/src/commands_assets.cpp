@@ -414,14 +414,7 @@ void have_for_game(Call& call) {
             given = *path;
         }
     }
-    const auto until = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(kImportWait));
-    for (;;) {
-        const auto handle = db.find(given);
-        const auto info = handle ? db.info(*handle) : std::nullopt;
-        if (!info || info->status != assets::AssetStatus::pending || Clock::now() >= until) return;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        call.engine.apply_imports();
-    }
+    await_file(call.engine, given);
 }
 
 Result<Reply> asset_instantiate(Call& call) {
@@ -533,8 +526,17 @@ Result<Reply> asset_instantiate(Call& call) {
 Result<AssetDatabase*> project_assets(Engine::Impl& engine) { return database(engine); }
 
 void Engine::Impl::apply_imports() {
-    if (!assets || assets->db->apply_completed().empty()) return;
+    if (!assets) return;
+    const auto events = assets->db->apply_completed();
+    if (events.empty()) return;
     ++assets_version;
+    // Only standing still ends a wait: a slow disk that goes on delivering is waited for.
+    if (!std::ranges::all_of(events, &assets::ImportEvent::textures_encoded)) {
+        file_came = Clock::now();
+        sim.waited = {};
+        sim.undrawn_until = file_came + options.asset_wait;
+        if (sim.loading_until) sim.loading_until = file_came + options.asset_wait;
+    }
     // The run goes on with what it was going without: from here on it is another one than it would have been.
     for (std::size_t i = 0, count = sim.without.size(); i < count; ++i) {
         const Simulation::Without one = sim.without[i];
@@ -723,12 +725,12 @@ bool settled(Engine::Impl& engine, const Files& files) {
         if (a.there) continue;
         if (const auto* before = told(sim, file); before && !before->problem.empty()) continue;  // one wait for each file
         coming |= a.coming;
-        if (a.coming) a.problem = std::format("it was not read within {:.3g} s", std::chrono::duration<double>(engine.options.asset_wait).count());
+        if (a.coming) a.problem = std::format("it was not read, nor was any other file for {:.3g} s", std::chrono::duration<double>(engine.options.asset_wait).count());
         missing.push_back({.at = sim.tick + (engine.ticking ? 0 : 1), .file = file, .problem = std::move(a.problem)});
     }
     if (coming) {
         const auto now = Clock::now();
-        if (!sim.loading_until) sim.loading_until = now + engine.options.asset_wait;
+        if (!sim.loading_until) sim.loading_until = now + std::max(Clock::duration{}, engine.options.asset_wait - sim.waited);
         if (now < *sim.loading_until) return false;
     }
     sim.loading_until.reset();
@@ -740,13 +742,20 @@ bool settled(Engine::Impl& engine, const Files& files) {
 }
 
 void await_files(Engine::Impl& engine, const Files& files) {
+    const auto began = Clock::now();
+    bool waited = false;
     while (!files.empty() && !settled(engine, files)) {
+        waited = true;
 #ifdef AETHER_RENDER
         engine.publish_waiting();  // a window goes on by itself and can say that it waits
 #endif
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         engine.apply_imports();
     }
+    if (!waited) return;
+    const auto now = Clock::now();
+    engine.sim.waited += now - std::max(began, engine.file_came);
+    engine.waited_for_files += now - began;
 }
 }  // namespace
 
@@ -792,7 +801,7 @@ bool picture_awaited(Engine::Impl& engine) {
     std::erase_if(files, [&](const std::string& file) { return !on_its_way(engine, file); });
     if (files.empty()) return false;
     if (Clock::now() < engine.sim.undrawn_until) return true;
-    engine.logger.log(LogLevel::warn, "assets", std::format("the new level is shown after {:.3g} s without {} of its files, which are still being read: {}",
+    engine.logger.log(LogLevel::warn, "assets", std::format("no file has come for {:.3g} s: the new level is shown without {} that are still being read: {}",
                                                             std::chrono::duration<double>(engine.options.asset_wait).count(), files.size(), listed(files, 20)));
     files.clear();
     return false;

@@ -263,7 +263,7 @@ Result<Reply> cancel(Call&) {
 void register_query_commands(Registry& registry) {
     using namespace shape;
     registry.add({.name = "status", .doc = "Engine, scene, simulation, sessions, open transactions and limits. simulation.loading is there while a run waits for files: "
-                                           "how many are left, which, what for, whether the clock stands meanwhile, and for how long at most.",
+                                           "how many are left, which, what for, whether the clock stands meanwhile, and for how long at most if no more come.",
                   .handler = &status});
     registry.add({.name = "describe",
                   .doc = "List commands and components, or give one command's or component's full schema.",

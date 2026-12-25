@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "../animation/figure_gltf.h"
+#include "aether/net/session.h"
 #include "harness.h"
 
 using namespace test;
@@ -95,14 +96,17 @@ TEST_CASE("the same ticks after a change of level and after game.load, however l
     for (const auto slower : {0ms, 500ms}) {
         const std::size_t i = slower == 0ms ? 0 : 1;
         {
-            Fresh f(dir.path, slower);
-            f.ask("scene.load", R"({"path":"empty.scene"})");
-            f.step(5);
-            f.ask("game.load_level", R"({"path":"two"})");
-            levels[i] = f.run(20);
-            // Made in the run, with a file that the scene does not name.
-            f.ask("game.save", std::format(R"({{"slot":"in_{}"}})", i));
-            const std::vector<std::string> on = f.run(10);
+            std::vector<std::string> on;
+            {
+                Fresh f(dir.path, slower);
+                f.ask("scene.load", R"({"path":"empty.scene"})");
+                f.step(5);
+                f.ask("game.load_level", R"({"path":"two"})");
+                levels[i] = f.run(20);
+                // Made in the run, with a file that the scene does not name.
+                f.ask("game.save", std::format(R"({{"slot":"in_{}"}})", i));
+                on = f.run(10);
+            }  // its engine has ended before the next one empties the project's .aether folder
             Fresh again(dir.path, slower);
             again.ask("scene.load", R"({"path":"empty.scene"})");
             again.ask("game.load", std::format(R"({{"slot":"in_{}"}})", i));
@@ -224,6 +228,206 @@ TEST_CASE("a model that a script places in the run is there in the same tick") {
     CHECK(runs[0] == runs[1]);
 }
 
+TEST_CASE("a script's command has its second whole after a wait that took longer") {
+    TempDir dir;
+    build(dir.path);
+    write(dir.path / "painted.gltf", R"({"asset":{"version":"2.0"},"materials":[{"name":"red"}],"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"name":"body"}],)"
+                                     R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],)"
+                                     R"("bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}]})");
+    write(dir.path / "scripts/asks.ts", R"(export default script({
+  state: { ticks: 0 },
+  update() {
+    const n = ++this.state.ticks, ask = (command: string, args: any): any => (aether as any).call(command, args)
+    if (n === 2) console.log("placed " + JSON.stringify(ask("assets.instantiate", { asset: "later.glb", name: "placed" }).bounds))
+    if (n === 3) console.log("around " + JSON.stringify(ask("scene.query", { ids: ["/statue"], fields: ["bounds"] }).entities[0].bounds))
+    if (n === 4) console.log("made " + ask("mesh.set", { name: "one", positions: [0, 0, 0, 1, 0, 0, 0, 0, 1], indices: [0, 1, 2], groups: [{ count: 3, material: "painted.gltf#material/red" }] }).triangles)
+  },
+}))");
+    std::vector<std::string> runs[2];
+    std::string said[2];
+    for (const auto slower : {0ms, 1300ms}) {
+        const std::size_t i = slower == 0ms ? 0 : 1;
+        Fresh f(dir.path, slower);
+        f.ask("scene.new");
+        f.ask("entity.create", R"({"path":"/maker","set":{"Script":{"file":"scripts/asks.ts"}}})");
+        runs[i] = f.run(1);
+        f.ask("entity.create", R"({"path":"/statue","set":{"MeshRenderer":{"mesh":"drawn.glb#mesh/body"}}})");
+        for (std::string& one : f.run(5)) runs[i].push_back(std::move(one));
+        const Json log = f.ask("log.query", R"({"category":"script"})");
+        for (const Json& one : *at(log, "result.records").as_array()) said[i] += str(one, "message") + "\n";
+        CHECK(f.without() == "null");
+    }
+    CHECK(said[0] == said[1]);
+    CHECK_MESSAGE(said[1].contains("placed {"), said[1]);
+    CHECK(said[1].contains("around {"));
+    CHECK(said[1].contains("made 1"));
+    CHECK(runs[0] == runs[1]);
+}
+
+TEST_CASE("waiting for files is no way round a script's limits, nor a tick's") {
+    TempDir dir;
+    build(dir.path);
+    const auto took = [&](std::string_view script, std::chrono::milliseconds slower, std::chrono::milliseconds wait, std::string& said, std::string& without) {
+        write(dir.path / "scripts/greedy.ts", script);
+        Fresh f(dir.path, slower, wait);
+        f.ask("scene.new");
+        f.ask("entity.create", R"({"path":"/maker","set":{"Script":{"file":"scripts/greedy.ts"}}})");
+        f.step(1);
+        const auto began = Clock::now();
+        f.step(1);
+        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
+        said = write_json(f.ask("log.query", R"({"category":"script"})"));
+        without = f.without();
+        return ms;
+    };
+    std::string said, without;
+    SUBCASE("work after a wait is counted") {
+        const double ms = took(R"(export default script({ state: { n: 0 }, update() {
+  if (++this.state.n < 2) return
+  aether.call("scene.query", { with: ["Transform"], limit: 1 })
+  aether.call("assets.instantiate", { asset: "later.glb", name: "placed" })
+  for (;;) {}
+} }))", 1300ms, 60s, said, without);
+        CHECK_MESSAGE(said.contains("steps of work in one call"), said);
+        CHECK(ms > 1200);
+        CHECK(ms < 3000);
+    }
+    SUBCASE("one file again and again is waited for once") {
+        const double ms = took(R"(export default script({ state: { n: 0 }, update() {
+  if (++this.state.n < 2) return
+  aether.call("entity.create", { path: "/wall", set: { Transform: {}, MeshRenderer: { mesh: "later.glb#mesh/body" } } })
+  for (;;) aether.call("scene.query", { ids: ["/wall"], fields: ["bounds"] })
+} }))", 1300ms, 60s, said, without);
+        CHECK_MESSAGE(said.contains("switched off"), said);
+        CHECK(ms > 1200);
+        CHECK(ms < 6000);
+        CHECK(without == "null");
+    }
+    SUBCASE("many files") {
+        for (int i = 0; i < 12; ++i) write(dir.path / std::format("many{}.glb", i), figure_glb());
+        constexpr std::string_view kMany = R"(export default script({ state: { n: 0 }, update() {
+  if (++this.state.n !== 2) return
+  let placed = 0
+  for (let i = 0; i < 12; i++) try { aether.call("assets.instantiate", { asset: `many${i}.glb` }); placed++ } catch (e) {}
+  console.log("placed " + placed)
+} }))";
+        // Each comes in time, all of them together take three times as long.
+        const double fine = took(kMany, 200ms, 800ms, said, without);
+        CHECK_MESSAGE(said.contains("placed 12"), said);
+        CHECK(without == "null");
+        CHECK(fine > 2300);
+        // None comes in time: the tick stands still once, not twelve times.
+        const double stuck = took(kMany, 4000ms, 500ms, said, without);
+        CHECK_MESSAGE(said.contains("placed 0"), said);
+        CHECK(stuck > 450);
+        CHECK(stuck < 2500);
+        CHECK_MESSAGE(without.contains(R"({"at":2,"file":"many11.glb","error":"it was not read, nor was any other file for 0.5 s"})"), without);
+    }
+}
+
+TEST_CASE("a level on a slow disk begins with all of its files, however long they take together") {
+    TempDir dir;
+    build(dir.path);
+    {
+        Fresh f(dir.path, 0ms);
+        f.ask("scene.new");
+        for (int i = 0; i < 60; ++i) {
+            write(dir.path / std::format("many{}.glb", i), figure_glb());
+            f.ask("entity.create", std::format(R"({{"path":"/many{0}","set":{{"Transform":{{"position":[{0},0,0]}},"Collider":{{"shape":"mesh","mesh":"many{0}.glb#mesh/body"}}}}}})", i));
+        }
+        f.ask("scene.save", R"({"path":"crowd.scene"})");
+    }
+    std::string runs[2];
+    for (const auto slower : {0ms, 500ms}) {
+        Fresh f(dir.path, slower, 800ms);
+        f.ask("scene.load", R"({"path":"empty.scene"})");
+        f.step(1);
+        const auto began = Clock::now();
+        f.ask("game.load_level", R"({"path":"crowd"})");
+        f.step(1);
+        MESSAGE("60 files, each ", slower.count(), " ms longer: ", std::chrono::duration<double, std::milli>(Clock::now() - began).count(), " ms");
+        CHECK(f.without() == "null");
+        runs[slower == 0ms ? 0 : 1] = f.hash();
+    }
+    CHECK(runs[0] == runs[1]);
+}
+
+TEST_CASE("a script that places what is missing or broken hears so at once, in its own words") {
+    TempDir dir;
+    build(dir.path);
+    write(dir.path / "broken.glb", "glTF, but not really");
+    write(dir.path / "scripts/places.ts", R"(export default script({ start() {
+  for (const asset of ["gone.glb", "broken.glb"]) try { aether.call("assets.instantiate", { asset }) } catch (e) { console.log(asset + ": " + e) }
+} }))");
+    Fresh f(dir.path, 0ms);
+    f.ask("scene.new");
+    f.ask("entity.create", R"({"path":"/maker","set":{"Script":{"file":"scripts/places.ts"}}})");
+    f.ask("script.check");  // the compiler's time is not the tick's
+    const auto began = Clock::now();
+    f.step(1);
+    CHECK(std::chrono::duration<double, std::milli>(Clock::now() - began).count() < 5000);
+    const std::string said = write_json(f.ask("log.query", R"({"category":"script"})"));
+    CHECK_MESSAGE(said.contains("there is no file gone.glb in the project"), said);
+    CHECK_MESSAGE(said.contains("broken.glb: Error: assets.instantiate: asset: the model was never imported: only GLB"), said);
+    CHECK_FALSE(said.contains("ran out of time"));
+}
+
+TEST_CASE("at a table a player's message may wait for a file, and what is worked out for it is the player's share") {
+    TempDir dir, other;
+    build(dir.path);
+    write(dir.path / "network.json", R"({"enabled": true})");
+    write(other.path / "network.json", R"({"enabled": true})");
+    write(dir.path / "scripts/table.ts", R"(export default script({
+  state: { ticks: 0 },
+  update() { this.state.ticks++ },
+  on_net(e: NetEvent) {
+    if (e.type === "error") console.log(`error of ${e.peer} at ${this.state.ticks}`)
+    if (e.data === "after") console.log(`heard after at ${this.state.ticks}`)
+    if (e.data !== "place") return
+    aether.call("assets.instantiate", { asset: "later.glb", name: "placed" })
+    console.log(`placed at ${this.state.ticks}`)
+    for (;;) {}
+  },
+}))");
+    std::string said[2];
+    for (const auto slower : {0ms, 1300ms}) {
+        const auto carrier = net::memory_carrier();
+        Fresh host(dir.path, slower), player(other.path, 0ms);
+        host.engine.set_network(carrier);
+        player.engine.set_network(carrier);
+        host.ask("scene.new");
+        host.ask("entity.create", R"({"path":"/table","set":{"Script":{"file":"scripts/table.ts"}}})");
+        host.step(1);
+        player.step(1);
+        host.ask("net.host", R"({"name":"gm","players":2})");
+        player.ask("net.join", write_json(Json(Json::Object{{"address", "localhost"}, {"name", "ann"}, {"code", str(host.ask("net.code"), "result.code")}})));
+        player.step(1);
+        host.step(1);
+        player.step(1);
+        player.ask("net.send", R"({"data":"place"})");
+        player.ask("net.send", R"({"data":"after"})");
+        // How long the next message waits depends on the processor time that the endless loop took, so on how busy this computer
+        // is. Had the wait for the file counted as the player's, it would be thousands of ticks.
+        for (int i = 0; i < 300 && !write_json(host.ask("log.query", R"({"category":"script"})")).contains("heard after at "); ++i) host.step(1);
+        std::string& all = said[slower == 0ms ? 0 : 1];
+        const Json log = host.ask("log.query", R"({"category":"script"})");
+        for (const Json& one : *at(log, "result.records").as_array()) all += str(one, "message") + "\n";
+        CHECK(host.without() == "null");
+        CHECK(at(host.ask("scene.query", R"({"ids":["/placed"],"world":"running"})"), "result.entities").as_array()->size() == 1);
+    }
+    CAPTURE(said[0]);
+    CAPTURE(said[1]);
+    const auto tick_of = [](const std::string& all, std::string_view what) {
+        const std::size_t from = all.find(what);
+        REQUIRE(from != std::string::npos);
+        return std::stoi(all.substr(from + what.size()));
+    };
+    for (const std::string& all : said) {
+        CHECK(all.contains("steps of work in one call"));
+        CHECK(tick_of(all, "heard after at ") - tick_of(all, "placed at ") >= 3);  // 5000 steps at 1000 a tick
+    }
+}
+
 TEST_CASE("a missing and a broken file hold nothing up; the log and the recording name them") {
     TempDir dir;
     build(dir.path);
@@ -257,7 +461,7 @@ TEST_CASE("a file that takes too long is gone without, and noted again when it c
     f.ask("scene.load", R"({"path":"main.scene"})");
     f.step(4);
     const std::string late = f.without();
-    CHECK_MESSAGE(late.contains(R"({"at":1,"file":"solid.glb","error":"it was not read within 0.1 s"})"), late);
+    CHECK_MESSAGE(late.contains(R"({"at":1,"file":"solid.glb","error":"it was not read, nor was any other file for 0.1 s"})"), late);
     for (int i = 0; i < 2000 && f.engine.assets_loading(); ++i) {
         f.engine.advance(Clock::now());
         std::this_thread::sleep_for(5ms);

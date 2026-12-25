@@ -58,7 +58,7 @@ Result<void> Call::checkpoint() const {
     if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
         return fail(ErrorCode::cancelled, "the request was cancelled; nothing was changed");
     }
-    if (Clock::now() > deadline) {
+    if ((script ? engine.worked() : Clock::now()) > deadline) {
         return fail(Error{.code = ErrorCode::timeout, .message = "the command ran out of time; nothing was changed",
                           .hint = "Raise timeout_ms or split the batch", .retryable = true});
     }
@@ -396,6 +396,7 @@ private:
 }  // namespace
 
 void Engine::Impl::run_tick(std::vector<double>* took) {
+    sim.waited = {};
     await_assets(*this);
     ++sim.tick;
     Context context(*this);
@@ -427,6 +428,7 @@ void Engine::Impl::run_tick(std::vector<double>* took) {
 }
 
 void Engine::Impl::between_ticks(const std::function<void(SimContext&)>& work) {
+    sim.waited = {};
     Context context(*this);
     ticking = true;
     work(context);

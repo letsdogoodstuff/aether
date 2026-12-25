@@ -558,6 +558,16 @@ AETHER_GAME(game) {
     REQUIRE_OK(p.call("sim.input", R"({"pointer":{"at":[0.5,0.5],"height":1440}})"));
     p.step(1);
     CHECK(p.game("height").as_number() == 1440);
+
+    // From a disk that takes longer than the second that a command of the game has.
+    std::filesystem::remove_all(p.dir.path / ".aether/cache");
+    Engine slow{{.project = p.dir.path, .trust_code = true, .user_folder = p.user.path, .slower_assets = std::chrono::milliseconds(1500)}};
+    const Caller call{slow};
+    REQUIRE_OK(call("entity.create", R"({"path":"/table"})"));
+    REQUIRE_OK(call("game.build"));
+    REQUIRE_OK(call("sim.step"));
+    const Json placed = call("game.call", R"({"name":"place"})");
+    CHECK_MESSAGE(at(placed, "result.value").as_bool() == true, write_json(placed), write_json(call("log.query", R"({"category":"game"})")));
 }
 
 TEST_CASE("a thing dragged out of a menu arrives in the C++ game, with where it was let go") {

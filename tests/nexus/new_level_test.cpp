@@ -260,9 +260,28 @@ TEST_CASE("the wait has an end: after its time with a line in the log, for files
         s.until([&] { return s.tick() > from + 5; });
         CHECK(s.engine.assets_loading());
         CHECK_FALSE(s.waiting());
-        const Json said = at(s.ask("log.query", R"({"contains":"the new level is shown after"})"), "records");
+        const Json said = at(s.ask("log.query", R"({"contains":"the new level is shown without"})"), "records");
         REQUIRE(said.as_array()->size() == 1);
-        CHECK(str(said, "0.message") == "the new level is shown after 0.3 s without 2 of its files, which are still being read: drawn.glb, textures/wall.png");
+        CHECK(str(said, "0.message") == "no file has come for 0.3 s: the new level is shown without 2 that are still being read: drawn.glb, textures/wall.png");
+    }
+    SUBCASE("many files that come one after another are waited for, however long they take together") {
+        {
+            Shown s(dir.path, 0ms, false);
+            for (int i = 0; i < 60; ++i) {
+                write(dir.path / std::format("many{}.glb", i), figure_glb());
+                s.ask("entity.create", std::format(R"({{"path":"/many{0}","set":{{"MeshRenderer":{{"mesh":"many{0}.glb#mesh/body"}}}}}})", i));
+            }
+            s.ask("scene.save", R"({"path":"crowd.scene"})");
+        }
+        Shown s(dir.path, 500ms, true, 800ms);
+        s.ask("sim.play");
+        s.ask("game.load_level", R"({"path":"crowd"})");
+        const double from = s.tick();
+        const auto begun = Clock::now();
+        s.until([&] { return s.tick() > from; });
+        MESSAGE("60 files of half a second each, in ", ms_since(begun), " ms");
+        CHECK_FALSE(s.engine.assets_loading());
+        CHECK(at(s.ask("log.query", R"({"contains":"the new level is shown without"})"), "records").as_array()->empty());
     }
     SUBCASE("missing and broken") {
         Shown s(dir.path, 0ms);
@@ -273,7 +292,7 @@ TEST_CASE("the wait has an end: after its time with a line in the log, for files
         s.until([&] { return s.tick() > from; });
         CHECK(ms_since(begun) < 5000);
         CHECK_FALSE(s.waiting());
-        CHECK(at(s.ask("log.query", R"({"contains":"the new level is shown after"})"), "records").as_array()->empty());
+        CHECK(at(s.ask("log.query", R"({"contains":"the new level is shown without"})"), "records").as_array()->empty());
     }
 }
 

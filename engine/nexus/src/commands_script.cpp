@@ -1789,7 +1789,7 @@ private:
         Call call{.engine = engine_, .args = args, .connection = 0, .session = session_};
         call.script = true;
         call.numbers = &numbers;
-        call.deadline = Clock::now() + std::chrono::seconds(1);
+        call.deadline = engine_.worked() + std::chrono::seconds(1);
         auto reply = spec->handler(call);
         if (!reply) return fail(std::move(reply.error()));
         returned = std::move(reply->typed);
