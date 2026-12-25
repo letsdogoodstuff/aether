@@ -123,6 +123,13 @@ what is made anew (meshes built by code). `keep` in `AETHER_GAME` itself or in `
 when that runs. A later build reads them by the rules above; `load` returns false for bytes it does not know, and that
 object starts fresh with one line.
 
+The triangles that colliders take from meshes the code has made (`game.mesh`) lie beside the snapshots, as
+`piece-<hash of the content>.mesh`, 12 bytes a vertex and 12 a triangle. Each is written once, not again until it changes, and
+goes with the last snapshot that names it. So when `on_restore` runs, the bodies are where they were, on that ground or in the
+air above it, and the same triangles made again leave them so. A piece that is gone or damaged is named in the log with its
+mesh; the bodies then keep their places and velocities, contacts are found anew, and whoever is under way by `nav.go` sets off
+again.
+
 **With a window** a small process above the engine starts it again: the newest snapshot; if it crashes again before it
 has played 30 seconds, the one before; then without what the C++ kept; then it stops and says where the report is. It
 also stops when trouble begins at one place (function, or address in the library) for the third time in a sitting, however

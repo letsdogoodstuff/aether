@@ -10,6 +10,7 @@ namespace aether::physics {
 namespace {
 
 constexpr std::uint32_t kNone = 0xffffffffu;
+constexpr std::uint32_t kNoBody = 0x80000000u;  // the bit that no body's id has
 constexpr std::uint32_t kMostCached = 65536;  // body pairs, and manifolds: what the contact cache was made for
 constexpr std::uint32_t kMostContactPoints = 4;
 constexpr std::uint32_t kMostHits = 256;      // of a character
@@ -73,6 +74,8 @@ bool well_formed(std::string_view record, std::span<const RecordedBody> bodies, 
     std::set<std::uint32_t> ids;
     for (const RecordedBody& b : bodies) ids.insert(b.id);
     const auto known = [&](std::uint32_t id) { in.require(ids.contains(id)); };
+    // What a character met may have gone since: Jolt looks for the body by its whole id before it does anything with it.
+    const auto met = [&](std::uint32_t id) { in.require((id & kNoBody) == 0); };
 
     in.require(in.value<std::uint8_t>() == 15);  // everything Jolt can save
     in.require(in.number(1) >= 0);               // the last step's length
@@ -127,14 +130,14 @@ bool well_formed(std::string_view record, std::span<const RecordedBody> bodies, 
 
     for (std::size_t c = 0; c < characters && in.good; ++c) {
         in.require(in.whole() <= 3);  // how it stands
-        if (const std::uint32_t ground = in.whole(); ground != kNone) known(ground);
+        if (const std::uint32_t ground = in.whole(); ground != kNone) met(ground);
         in.whole();  // which part of the ground
         in.numbers(12);  // ground position, normal, velocity; own position
         in.unit(4);
         in.numbers(4);  // velocity, last step
         in.flag();      // too many hits
         for (std::uint32_t i = 0, n = in.count(kMostHits); i < n && in.good; ++i) {
-            known(in.whole());
+            met(in.whole());
             in.require(in.whole() == kNone);  // no character meets another but by its body
             in.whole();
             in.numbers(12);

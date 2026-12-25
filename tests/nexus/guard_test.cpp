@@ -232,6 +232,90 @@ TEST_CASE("guard: the newest snapshot, the one before, and then it goes on") {
     run.stop();
 }
 
+// Ground in eight pieces and a die, all made by the code: colliders whose triangles are in no file.
+constexpr std::string_view kMadeGround = R"cpp(#include <string>
+#include "state.hpp"
+volatile int* nowhere = nullptr;
+struct Table {
+    int made = 0;
+    float level = 0;  // of the piece under the die
+};
+AETHER_FIELDS(Table, made, level)
+AETHER_GAME(game) {
+    auto& table = game.keep<Table>("table");
+    static std::string under, motion;  // what on_restore found
+    const auto make = [&game, &table] {
+        for (int i = 0; i < 8; ++i) {
+            const float x = 10.0f * i, y = i == 1 ? table.level : 0;
+            const float p[] = {x - 5, y, -5, x - 5, y, 5, x + 5, y, 5, x + 5, y, -5};
+            const std::uint32_t at[] = {0, 1, 2, 0, 2, 3};
+            game.mesh("{\"name\":\"ground/" + std::to_string(i) + "\"}", p, at);
+        }
+        const float p[] = {0.5f, 0, 0, -0.5f, 0, 0, 0, 0.5f, 0, 0, -0.5f, 0, 0, 0, 0.5f, 0, 0, -0.5f};
+        const std::uint32_t at[] = {0, 2, 4, 2, 1, 4, 1, 3, 4, 3, 0, 4, 2, 0, 5, 1, 2, 5, 3, 1, 5, 0, 3, 5};
+        game.mesh("{\"name\":\"die\"}", p, at);
+    };
+    game.on_tick([&game, &table, make](float) {
+        if (table.made) return;
+        table.made = 1;
+        make();
+        for (int i = 0; i < 8; ++i) {
+            const std::string n = std::to_string(i);
+            game.call("entity.create", "{\"path\":\"/ground" + n + "\",\"set\":{\"Transform\":{},\"Collider\":{\"shape\":\"mesh\",\"mesh\":\"runtime:ground/" + n + "\"}}}");
+        }
+        game.call("entity.create", "{\"path\":\"/die\",\"set\":{\"Transform\":{\"position\":[10,1,0]},\"RigidBody\":{},\"Collider\":{\"shape\":\"mesh\",\"mesh\":\"runtime:die\"}}}");
+    });
+    game.on_restore([&game, make] {
+        under = std::string(game.call("sim.raycast", "{\"origin\":[12,9,3],\"direction\":[0,-1,0]}").view());
+        motion = std::string(game.call("sim.motion", "{\"entity\":\"/die\"}").view());
+        make();
+    });
+    game.fn("lower", [&table, make](aether::Args) {
+        table.level = -2;
+        make();
+    });
+    game.fn("throw", [&game](aether::Args) {
+        game.call("sim.impulse", "{\"entity\":\"/die\",\"impulse\":[0,140,0]}");
+        game.checkpoint();
+    });
+    game.fn("boom", [](aether::Args) { *nowhere = 1; });
+    game.fn("under", [](aether::Args) { return under; });
+    game.fn("motion", [](aether::Args) { return motion; });
+}
+)cpp";
+
+TEST_CASE("guard: a game whose ground and dice are made by its code comes back with them, a die in the air too") {
+    Run run;
+    write(run.dir.path / "game" / "game.cpp", kMadeGround);
+    run.start({"--empty", "--play", "--guard"});
+    const auto y = [&] { return num(run.call("scene.query", R"({"ids":["/die"],"fields":["Transform.position"],"world":"running"})"), "result.entities.0.components.Transform.position.1"); };
+    for (int i = 0; i < 200 && !(y() < 0.6); ++i) pause(50);
+    REQUIRE(y() > 0.2);
+    pause(1200);  // a snapshot with the first ground
+    REQUIRE(ok(run.function("lower")));
+    pause(1500);
+    const double lies = y();
+    CHECK(lies > -1.8);
+    CHECK(lies < -1.4);
+    REQUIRE(ok(run.function("throw")));
+    pause(700);  // a checkpoint is half a second after the one before at the latest; the die flies for almost three
+    CHECK_FALSE(run.ask("game.call", R"({"name":"boom"})").has_value());
+    run.wait_for("It goes on");
+    INFO(run.log());
+    CHECK(run.said("do not fit") == 0);
+    CHECK(run.said("not_exact") == 0);
+    // Before the game made anything again: the lowered ground, and the die on its way up.
+    const auto found = [&](const char* name) { return J(str(run.function(name), "result.value")); };
+    const Json under = found("under"), motion = found("motion");
+    INFO(write_json(under), write_json(motion));
+    CHECK(num(under, "distance") == doctest::Approx(11));
+    CHECK(num(motion, "velocity.1") > 2);
+    pause(4500);
+    CHECK(y() == doctest::Approx(lies).epsilon(0.1));
+    CHECK(run.said("It goes on") == 1);
+    run.stop();
+}
+
 TEST_CASE("guard: what crashes from every step back is not started again") {
     Run run;
     run.start({"--empty", "--play", "--guard"});

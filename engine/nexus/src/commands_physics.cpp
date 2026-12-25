@@ -106,6 +106,19 @@ public:
     // The full-detail triangles of a built-in mesh or a mesh asset.
     std::shared_ptr<const physics::Geometry> shape(std::string_view reference) { return geometry(reference); }
 
+    MadeShapes made_shapes() {
+        MadeShapes out;
+        if (!engine_.sim.world) return out;
+        const scene::World& world = *engine_.sim.world;
+        for (const EntityId id : world.query(std::array{scene::ComponentType::collider})) {
+            const scene::Collider& c = *world.get<scene::Collider>(id);
+            if (c.shape != scene::ColliderShape::mesh) continue;
+            const std::string_view mesh = mesh_of(world, id, c);
+            if (mesh.starts_with(kMadePrefix) && !out.contains(mesh)) out.emplace(mesh, geometry(mesh));
+        }
+        return out;
+    }
+
     physics::World* made() { return world_.get(); }  // null until something needed it
     physics::World& unused() { return world(); }       // after reset(), for a saved game
 
@@ -199,6 +212,12 @@ private:
         return made;
     }
 
+    static std::string_view mesh_of(const scene::World& world, EntityId id, const scene::Collider& c) {
+        if (!c.mesh.empty()) return c.mesh;
+        const auto* renderer = world.get<scene::MeshRenderer>(id);
+        return renderer ? std::string_view(renderer->mesh) : std::string_view{};
+    }
+
     // How the run's colliders use a mesh: whether one moves, which wants the hull, and the largest scale.
     struct Use {
         bool moving = false;
@@ -211,10 +230,7 @@ private:
         for (const EntityId id : world.query(std::array{scene::ComponentType::collider})) {
             const scene::Collider& c = *world.get<scene::Collider>(id);
             if (c.shape != scene::ColliderShape::mesh) continue;
-            std::string_view mesh = c.mesh;
-            if (mesh.empty())
-                if (const auto* renderer = world.get<scene::MeshRenderer>(id)) mesh = renderer->mesh;
-            if (mesh != reference) continue;
+            if (mesh_of(world, id, c) != reference) continue;
             if (const auto m = world.world_transform(id))
                 for (std::size_t i = 0; i < 12; i += 4) out.scale = std::max(out.scale, std::hypot(m->m[i], m->m[i + 1], m->m[i + 2]));
             for (EntityId at = id; at.value != 0; at = world.parent(at))
@@ -267,8 +283,9 @@ private:
     // The full-detail triangles of a built-in mesh or a mesh asset.
     std::shared_ptr<const physics::Geometry> geometry(std::string_view reference) {
         if (reference.starts_with(kMadePrefix)) {
-            const auto it = engine_.sim.meshes.find(reference);
-            return it != engine_.sim.meshes.end() ? it->second.geometry : nullptr;
+            if (const auto it = engine_.sim.meshes.find(reference); it != engine_.sim.meshes.end()) return it->second.geometry;
+            const auto it = engine_.sim.solids.find(reference);
+            return it != engine_.sim.solids.end() ? it->second : nullptr;
         }
         const std::uint64_t version = engine_.assets_version;
         static const std::shared_ptr<const physics::Geometry> kNotYet = [] {
@@ -388,11 +405,15 @@ void meshes_changed(Engine::Impl& engine) {
     if (physics::World* world = engine.physics->made()) world->meshes_changed();
 }
 
+MadeShapes made_shapes(Engine::Impl& engine) { return engine.physics->made_shapes(); }
+
 Json save_physics(Engine::Impl& engine, std::string& exact, Result<void>* holds) {
-    physics::World* world = engine.physics->made();
-    if (!world) return Json();
-    physics::State state = world->save();
-    if (holds) *holds = world->holds(state);
+    if (!engine.physics->made()) return Json();
+    // What was changed since the last step, by a command or while the game was paused, reaches the bodies first: the save has the scene
+    // as it is now, and what lay on a ground that is another now would not wake.
+    const physics::World& world = engine.physics->asked();
+    physics::State state = world.save();
+    if (holds) *holds = world.holds(state);
     exact = std::move(state.exact);
     return std::move(state.bodies);
 }

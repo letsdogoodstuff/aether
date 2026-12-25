@@ -18,17 +18,13 @@
 namespace aether::nexus {
 namespace {
 
-constexpr std::size_t kMostVertices = 262'144, kMostIndices = 1'572'864, kMostGroups = 64;
-constexpr std::size_t kMostMeshes = 1024;
-constexpr std::uint64_t kMostAll = 4'000'000;  // vertices of all of them together
-constexpr std::size_t kMostName = 96;
+constexpr std::size_t kMostGroups = 64;
 
 Result<std::string> reference_of(const Json& args) {
     std::string_view name = *args.find("name")->as_string();
     if (name.starts_with(kMadePrefix)) name.remove_prefix(kMadePrefix.size());
-    const auto allowed = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/'; };
-    if (name.empty() || name.size() > kMostName || !std::ranges::all_of(name, allowed))
-        return fail(ErrorCode::invalid_value, std::format("a mesh's name is 1 to {} of letters, digits, _ - . and /", kMostName), "name");
+    if (!made_name(name))
+        return fail(ErrorCode::invalid_value, std::format("a mesh's name is 1 to {} of letters, digits, _ - . and /", kMadeName), "name");
     return std::string(kMadePrefix) + std::string(name);
 }
 
@@ -136,10 +132,10 @@ Result<void> known_material(Engine::Impl& engine, std::string_view reference, co
                  .hint = "assets.list says which there are"});
 }
 
-// What changed is looked at again: by the pictures, which watch this number, and by the bodies.
-void changed(Engine::Impl& engine) {
+// What changed is looked at again: by the pictures, which watch this number, and by the bodies if it is about their triangles.
+void changed(Engine::Impl& engine, bool triangles = true) {
     ++engine.meshes_version;
-    meshes_changed(engine);
+    if (triangles) meshes_changed(engine);
 }
 
 Result<Reply> set(Call& call) {
@@ -155,9 +151,9 @@ Result<Reply> set(Call& call) {
     const std::span<const double> given = values(call, "indices", storage);
     if (vertices < 3 || given.empty())
         return fail({.code = ErrorCode::invalid_value, .message = "a mesh needs at least one triangle", .path = "indices", .hint = "mesh.remove takes one away"});
-    if (vertices > kMostVertices || given.size() > kMostIndices)
-        return fail({.code = ErrorCode::limit_exceeded, .message = std::format("a mesh holds at most {} vertices and {} indices", kMostVertices, kMostIndices),
-                     .path = vertices > kMostVertices ? "positions" : "indices", .hint = "make it in pieces, each a mesh of its own"});
+    if (vertices > kMadeVertices || given.size() > kMadeIndices)
+        return fail({.code = ErrorCode::limit_exceeded, .message = std::format("a mesh holds at most {} vertices and {} indices", kMadeVertices, kMadeIndices),
+                     .path = vertices > kMadeVertices ? "positions" : "indices", .hint = "make it in pieces, each a mesh of its own"});
     if (given.size() % 3 != 0) return fail(ErrorCode::invalid_value, std::format("{} indices are not three to a triangle", given.size()), "indices");
     std::vector<std::uint32_t> indices;
     indices.reserve(given.size());
@@ -170,8 +166,8 @@ Result<Reply> set(Call& call) {
     std::uint64_t all = vertices;
     for (const auto& [name, one] : engine.sim.meshes)
         if (name != *reference) all += one.vertices;
-    if (all > kMostAll || (engine.sim.meshes.size() >= kMostMeshes && !engine.sim.meshes.contains(*reference)))
-        return fail({.code = ErrorCode::limit_exceeded, .message = std::format("a run holds at most {} made meshes and {} of their vertices together", kMostMeshes, kMostAll),
+    if (all > kMadeTogether || (engine.sim.meshes.size() >= kMadeMeshes && !engine.sim.meshes.contains(*reference)))
+        return fail({.code = ErrorCode::limit_exceeded, .message = std::format("a run holds at most {} made meshes and {} of their vertices together", kMadeMeshes, kMadeTogether),
                      .path = "name", .hint = "mesh.remove what is not shown any more"});
 
     auto normals = numbers(call, "normals", 3, vertices);
@@ -235,19 +231,30 @@ Result<Reply> set(Call& call) {
     if (!mesh) return fail(std::move(mesh.error()));
     made.mesh = std::move(*mesh);
 #endif
-    made.geometry = std::move(geometry);
+    // The same triangles again, as a game makes them after its saved run was put back: the bodies stay as they are, and what lies on
+    // them does not wake.
+    bool other = true;
+    const auto keep = [&](const std::shared_ptr<const physics::Geometry>& had) {
+        if (!had || had->positions != geometry->positions || had->indices != geometry->indices) return;
+        made.geometry = had;
+        other = false;
+    };
+    if (const auto had = engine.sim.meshes.find(*reference); had != engine.sim.meshes.end()) keep(had->second.geometry);
+    else if (const auto solid = engine.sim.solids.find(*reference); solid != engine.sim.solids.end()) keep(solid->second);
+    if (other) made.geometry = std::move(geometry);
+    engine.sim.solids.erase(*reference);
 
     Reply reply;
     reply.result.set("mesh", *reference).set("vertices", std::uint64_t{made.vertices}).set("triangles", std::uint64_t{made.triangles});
     engine.sim.meshes.insert_or_assign(std::move(*reference), std::move(made));
-    changed(engine);
+    changed(engine, other);
     return reply;
 }
 
 Result<Reply> remove(Call& call) {
     auto reference = reference_of(call.args);
     if (!reference) return fail(std::move(reference.error()));
-    const bool was = call.engine.sim.meshes.erase(*reference) != 0;
+    const bool solid = call.engine.sim.solids.erase(*reference) != 0, was = call.engine.sim.meshes.erase(*reference) != 0 || solid;
     if (was) changed(call.engine);
     Reply reply;
     reply.result.set("removed", was);
@@ -267,7 +274,7 @@ Result<Reply> list(Call& call) {
 
 void register_mesh_commands(Registry& registry) {
     using namespace shape;
-    const Shape name = string("Of the mesh: \"ground/3_4\" is \"runtime:ground/3_4\" where a mesh is named", kMostName + kMadePrefix.size());
+    const Shape name = string("Of the mesh: \"ground/3_4\" is \"runtime:ground/3_4\" where a mesh is named", kMadeName + kMadePrefix.size());
     const Shape numbers_of = array(number(""), "");
     const auto flat = [&](std::string doc) {
         Shape out = numbers_of;
@@ -278,7 +285,8 @@ void register_mesh_commands(Registry& registry) {
                   .doc = "Make or replace a mesh while the game runs, for MeshRenderer.mesh and mesh colliders: \"runtime:<name>\". "
                          "Pictures, light and collisions take the new triangles at once, and the old ones are let go. Make what "
                          "changes often, such as terrain, in pieces: only the piece that is set is built again. The mesh belongs "
-                         "to the run: sim.reset, game.restart, game.load and a change of level drop it (mesh.list).",
+                         "to the run: sim.reset, game.restart, game.load and a change of level drop it (mesh.list). After game.load colliders "
+                         "still have the triangles they had when the game was saved, until the mesh is made again or removed.",
                   .kind = CommandKind::mutation,
                   .args = object({{"name", name, true},
                                   {"positions", flat("x, y, z of each vertex, in metres"), true},

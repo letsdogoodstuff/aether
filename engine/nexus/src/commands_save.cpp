@@ -1,6 +1,7 @@
 // Saved games: a picture of the running world between two ticks, as a file, and back. Each system writes its own part
 // (save_scripts and the like); here are the scene against the file, the file itself and the commands.
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -35,6 +36,13 @@ std::uint64_t digest(std::string_view bytes) {
 std::string hex(std::uint64_t value) { return std::format("{:016x}", value); }
 
 constexpr std::string_view kDigits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+constexpr std::uint8_t kNoDigit = 255;
+constexpr std::array<std::uint8_t, 256> kValueOf = [] {
+    std::array<std::uint8_t, 256> out{};
+    out.fill(kNoDigit);
+    for (std::size_t i = 0; i < kDigits.size(); ++i) out[static_cast<unsigned char>(kDigits[i])] = static_cast<std::uint8_t>(i);
+    return out;
+}();
 
 // Where saved games are: in the project while it is developed. An exported game will answer with the system's folder for
 // its user data, here and nowhere else.
@@ -279,8 +287,16 @@ Result<std::pair<std::string, World>> read_level(const Engine::Impl& engine, std
     return std::pair(std::move(path), std::move(*world));
 }
 
+// What the picture itself does not hold of the made meshes. Of a run that is only put back in its place: all of it. Of a saved one: the
+// triangles that its colliders use, and of those that could not be had, why.
+struct Made {
+    MadeMeshes meshes;
+    MadeShapes solids;
+    std::map<std::string, std::string> broken;
+};
+
 // The running world as the picture has it. On failure the run is left half made: the caller puts another in its place.
-Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
+Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved, Made made) {
     const auto unfit = [](const std::string& why) { return fail(ErrorCode::invalid_value, "the saved game is not as written: " + why); };
     std::vector<std::string> warnings;
     const Json *scene_hash = saved.find("scene_hash"), *tick = saved.find("tick"), *next = saved.find("next_id"), *changed = saved.find("changed"),
@@ -376,6 +392,9 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     engine.keeping_table = true;
     fork_running(engine);
     engine.keeping_table = false;
+    if (!made.meshes.empty()) ++engine.meshes_version;
+    engine.sim.meshes = std::move(made.meshes);
+    engine.sim.solids = std::move(made.solids);
     if (level) {
         engine.sim.level_path = level->first;
         engine.sim.level = std::move(level->second);
@@ -414,16 +433,30 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     const Json *build = physics->find("build"), *bodies = physics->find("bodies"), *exact = physics->find("exact");
     if (!build || !build->as_string() || !bodies || !exact || !exact->as_string()) return unfit("physics");
     const bool same_build = *build->as_string() == kExactBuild && same_scene;
+    // Jolt's record is about every body there was: without the triangles of one it is of no use.
+    bool exactly = same_build && made.broken.empty();
     if (!bodies->is_null()) {
         std::optional<std::string> raw = same_build ? bytes_of(*exact->as_string()) : std::string();
         if (!raw) return unfit("physics");
-        if (!same_build) warnings.push_back("not_exact: bodies keep their places and velocities, contacts are found anew");
         const Json* cooking = saved.find("cooking");
-        if (auto loaded = load_physics(engine, *bodies, *raw, cooking ? *cooking : Json()); !loaded) return fail(std::move(loaded.error()));
+        const auto load = [&] { return load_physics(engine, *bodies, exactly ? std::string_view(*raw) : std::string_view{}, cooking ? *cooking : Json()); };
+        auto loaded = load();
+        if (!loaded && exactly && loaded.error().front().code == ErrorCode::conflict) {
+            // Other bodies than the scene has: a save of an engine that did not write the triangles of made meshes, or did not take in
+            // what was made or destroyed after the last tick.
+            for (const auto& [mesh, geometry] : made_shapes(engine))
+                if (!geometry) made.broken.emplace(mesh, "the save does not have its triangles");
+            exactly = false;
+            loaded = load();
+        }
+        if (!loaded) return fail(std::move(loaded.error()));
+        if (!exactly) warnings.push_back("not_exact: bodies keep their places and velocities, contacts are found anew");
     }
-    // Absent from a save made before these were held. Navigation after the bodies: it looks at what they are made of.
+    for (const auto& [mesh, why] : made.broken) warnings.push_back(std::format("{}: {}. Nothing collides with it until the game makes it again", mesh, why));
+    // Absent from a save made before these were held. Navigation after the bodies: it looks at what they are made of, and its record
+    // too names what is not there if they are others.
     if (const Json* nav = saved.find("navigation"))
-        if (auto loaded = load_navigation(engine, *nav, same_build); !loaded) return fail(std::move(loaded.error()));
+        if (auto loaded = load_navigation(engine, *nav, exactly); !loaded) return fail(std::move(loaded.error()));
     if (const Json* audio = saved.find("audio"))
         if (auto loaded = load_audio(engine, *audio, warnings); !loaded) return fail(std::move(loaded.error()));
     if (auto loaded = load_scripts(engine, *scripts); !loaded) return fail(std::move(loaded.error()));
@@ -447,6 +480,7 @@ Result<Json> write_save(Engine::Impl& engine, std::string_view slot) {
     auto saved = picture(engine, &holds);
     if (!saved) return fail(std::move(saved.error()));
     if (!holds) return fail(std::move(holds.error()));  // said now, and not when somebody wants to go on
+    if (Json shapes = shapes_for_save(made_shapes(engine)); !shapes.as_array()->empty()) saved->set("shapes", std::move(shapes));
     game_saving(engine);
     const std::string text = save_text_of(*saved);
     if (text.size() > kLimits.max_bytes) return fail(ErrorCode::limit_exceeded, "the saved game would be over 256 MB");
@@ -522,16 +556,21 @@ Result<Json> picture_of_run(Engine::Impl& engine, bool goes_on) {
 std::string as_save_text(const Json& saved) { return save_text_of(saved); }
 Result<Json> read_save(const fs::path& path) { return read_save_file(path); }
 
-Result<std::vector<std::string>> put_run(Engine::Impl& engine, const Json& saved) {
+std::string content_hash(std::string_view bytes) { return hex(digest(bytes)); }
+
+Result<std::vector<std::string>> put_run(Engine::Impl& engine, const Json& saved, const fs::path& pieces) {
     // What runs now, to go back to if the save turns out not to fit.
     std::optional<Json> before;
+    Made was{.meshes = engine.sim.meshes, .solids = engine.sim.solids, .broken = {}};
     if (engine.sim.world)
         if (auto now = picture(engine)) before = std::move(*now);
     const bool playing = engine.sim.state == Simulation::State::playing;
-    auto loaded = put(engine, saved);
+    Made made;
+    made.solids = shapes_from(saved, pieces, made.broken);
+    auto loaded = put(engine, saved, std::move(made));
     if (!loaded) {
         const Errors errors = std::move(loaded.error());
-        if (!before || !put(engine, *before)) forget_run(engine);
+        if (!before || !put(engine, *before, std::move(was))) forget_run(engine);
         if (before && playing) engine.sim.state = Simulation::State::playing;
         return fail(errors);
     }
@@ -660,10 +699,10 @@ std::optional<std::string> bytes_of(std::string_view text) {
         std::size_t pad = 0;
         for (std::size_t k = 0; k < 4; ++k) {
             const char c = text[i + k];
-            const std::size_t at = kDigits.find(c);
+            const std::uint8_t at = kValueOf[static_cast<unsigned char>(c)];
             if (c == '=' && i + 4 == text.size() && k >= 2) ++pad;
-            else if (at == std::string_view::npos || pad) return std::nullopt;
-            v = v << 6 | (at == std::string_view::npos ? 0u : static_cast<std::uint32_t>(at));
+            else if (at == kNoDigit || pad) return std::nullopt;
+            v = v << 6 | (at == kNoDigit ? 0u : std::uint32_t{at});
         }
         for (std::size_t k = 0; k + pad < 3; ++k) out += static_cast<char>((v >> (16 - 8 * k)) & 255);
     }

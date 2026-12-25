@@ -1021,8 +1021,15 @@ struct Reader {
 State World::save() const {
     Impl& s = *impl_;
     State out;
+    // A body that went since the last step is still in Jolt's list of contacts. The next step throws those away.
+    class Living final : public JPH::StateRecorderFilter {
+    public:
+        explicit Living(const JPH::PhysicsSystem& s) : bodies(s.GetBodyLockInterface()) {}
+        bool ShouldSaveContact(const JPH::BodyID& a, const JPH::BodyID& b) const override { return bodies.TryGetBody(a) != nullptr && bodies.TryGetBody(b) != nullptr; }
+        const JPH::BodyLockInterface& bodies;
+    } living(s.system);
     JPH::StateRecorderImpl record;
-    s.system.SaveState(record);
+    s.system.SaveState(record, JPH::EStateRecorderState::All, &living);
     Json entries = Json::make_array();
     for (const auto& [id, e] : s.entries) {
         if (e.character) e.character->SaveState(record);
@@ -1039,6 +1046,8 @@ State World::save() const {
                 one.set("velocity", of(e.character ? ours(e.character->GetLinearVelocity()) : ours(s.bodies().GetLinearVelocity(e.id))));
                 one.set("angular", of(ours(s.bodies().GetAngularVelocity(e.id))));
             }
+        } else if (e.touched) {
+            one.set("touched", true);
         }
         entries.push(std::move(one));
     }
@@ -1050,6 +1059,7 @@ State World::save() const {
     for (const std::string& name : s.layers_named) layers.push(name);
     out.bodies = Json(Json::Object{{"entries", std::move(entries)}, {"next", std::uint64_t{s.next_index}}, {"freed", std::move(freed)},
                                    {"touching", std::move(touching)}, {"events", std::move(events)}, {"layers", std::move(layers)}});
+    if (s.all_touched) out.bodies.set("all_touched", true);  // by a look since the last step
     out.exact = record.GetData();
     return out;
 }
@@ -1102,11 +1112,16 @@ Result<void> World::load(const scene::World& scene, const Json& bodies, std::str
     if (!bit_for_bit) s.wanted_ids.clear();
     s.next_index = bit_for_bit ? kMostBodies / 2 : 0;  // out of the way of those wanted, should the scene ask for one that is not
     s.sync(scene, 0);
+    const auto has_body = [&](EntityId id) {
+        const auto it = s.entries.find(id);
+        return it != s.entries.end() && !it->second.id.IsInvalid();
+    };
+    const auto with_body = std::ranges::count_if(s.entries, [](const auto& one) { return !one.second.id.IsInvalid(); });
+    const bool other = static_cast<std::size_t>(with_body) != taken.size() || !std::ranges::all_of(s.wanted_ids, [&](const auto& one) { return has_body(one.first); });
     s.wanted_ids.clear();
     s.wanted_shapes.clear();
-    std::size_t with_body = 0;
-    for (const auto& [id, e] : s.entries) with_body += e.id.IsInvalid() ? 0u : 1u;
-    if (bit_for_bit && with_body != taken.size()) return unfit("the scene has other bodies");
+    // Nothing is damaged by that: without Jolt's record they can be put in.
+    if (bit_for_bit && other) return fail(ErrorCode::conflict, "the saved bodies do not fit: the scene has other bodies", "physics");
 
     if (!exact.empty()) {
         if (!s.fits(exact)) return unfit("Jolt's record is not as written");
@@ -1128,7 +1143,10 @@ Result<void> World::load(const scene::World& scene, const Json& bodies, std::str
             continue;
         }
         Entry& e = it->second;
-        if (!one.find("seen")) continue;  // at rest: all it has is in the scene
+        if (!one.find("seen")) {  // at rest: all it has is in the scene
+            if (const Json* touched = one.find("touched")) e.touched = read.flag(*touched);
+            continue;
+        }
         const Json::Array& seen = read.list(read.at(one, "seen"));
         const Json::Array& local = read.list(read.at(one, "local"));
         if (seen.size() != 3 || local.size() != 3) return unfit("a pose is not one");
@@ -1165,7 +1183,8 @@ Result<void> World::load(const scene::World& scene, const Json& bodies, std::str
     for (const Json& one : read.list(read.at(bodies, "touching"))) {
         const Json::Array& c = read.list(one);
         if (c.size() != 7) return unfit("a contact is not one");
-        if (!s.entries.contains(EntityId{read.whole(c[0])}) || !s.entries.contains(EntityId{read.whole(c[1])})) continue;
+        // Of what went since the last step, the next one tells the end.
+        if (!bit_for_bit && (!s.entries.contains(EntityId{read.whole(c[0])}) || !s.entries.contains(EntityId{read.whole(c[1])}))) continue;
         s.touching.emplace(Pair{EntityId{read.whole(c[0])}, EntityId{read.whole(c[1])}},
                            Contact{EntityId{read.whole(c[2])}, EntityId{read.whole(c[3])}, read.vector(c[4]), read.vector(c[5]), read.flag(c[6])});
     }
@@ -1175,7 +1194,8 @@ Result<void> World::load(const scene::World& scene, const Json& bodies, std::str
         if (c.size() != 4) return unfit("an event is not one");
         s.events.push_back({EntityId{read.whole(c[0])}, EntityId{read.whole(c[1])}, read.flag(c[2]), read.flag(c[3])});
     }
-    s.all_touched = false;
+    const Json* all_touched = bodies.find("all_touched");
+    s.all_touched = all_touched && read.flag(*all_touched);
     s.listener.added.clear();
     if (!read.good) return unfit("the record is not as written");
     return {};

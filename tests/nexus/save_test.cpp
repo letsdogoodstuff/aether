@@ -1,5 +1,6 @@
 // Saved games: the same inputs after a load make the same run, and what is damaged or does not fit is refused or said.
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include <memory>
 #include <random>
 #include <sstream>
+#include <thread>
 
 #include <doctest/doctest.h>
 
@@ -646,6 +648,431 @@ TEST_CASE("a crafted save gives the authors of scripts no more than they may hav
     // For an entity that is gone: left out.
     CHECK(loads(changed("mail", many(1, Json(Json::Array{std::uint64_t{999}, "x", 1})))));
     g.step(5);
+}
+
+// Eight squares of 10 m that the game makes, in a row along x. One crate falls onto the first, one lies on the second.
+constexpr int kPieces = 8;
+std::string square(int i, double y) {
+    const auto corner = [&](double x, double z) { return std::format("{},{},{}", 10 * i + x, y, z); };
+    return std::format(R"({{"name":"ground/{}","positions":[{},{},{},{}],"indices":[0,1,2,0,2,3]}})", i, corner(-5, -5), corner(-5, 5), corner(5, 5), corner(5, -5));
+}
+void build_ground(const fs::path& project, const char* scene = "level.scene") {
+    Game g(project);
+    for (int i = 0; i < kPieces; ++i)
+        g.ask("entity.create", std::format(R"({{"path":"/ground{0}","set":{{"Transform":{{}},"MeshRenderer":{{"mesh":"runtime:ground/{0}"}},"Collider":{{"shape":"mesh"}}}}}})", i));
+    g.ask("entity.create", R"({"path":"/falls","set":{"Transform":{"position":[0.3,6,0],"rotation":[0.2,0.1,0,0.97]},"Collider":{},"RigidBody":{}}})");
+    g.ask("entity.create", R"({"path":"/lies","set":{"Transform":{"position":[10,0.5,0]},"Collider":{},"RigidBody":{}}})");
+    g.ask("scene.save", std::format(R"({{"path":"{}"}})", scene));
+}
+void make_ground(Game& g) {
+    for (int i = 0; i < kPieces; ++i) g.ask("mesh.set", square(i, 0));
+}
+double y_of(Game& g, const char* path) {
+    const Json found = g.ask("scene.query", std::format(R"({{"ids":["{}"],"fields":["Transform.position"],"world":"running"}})", path));
+    return num(found, "result.entities.0.components.Transform.position.1");
+}
+std::size_t meshes_of(Game& g) { return at(g.ask("mesh.list"), "result.meshes").as_array()->size(); }
+Json body_of(const fs::path& file) {
+    const std::string text = contents(file);
+    return J(text.substr(text.find('\n') + 1));
+}
+
+TEST_CASE("a ground that the game made is there again before the bodies are") {
+    TempDir dir;
+    bool in_a_level = false;
+    SUBCASE("in the first scene") {}
+    SUBCASE("in a level") { in_a_level = true; }
+    build_ground(dir.path, in_a_level ? "cascades.scene" : "level.scene");
+    const auto begin = [&](Game& g) {
+        if (in_a_level) {
+            g.step(1);
+            g.ask("game.load_level", R"({"path":"cascades.scene"})");
+        } else {
+            open(g);
+        }
+        g.step(1);
+        make_ground(g);
+    };
+    std::vector<std::string> went;
+    std::string at_save;
+    {
+        Game g(dir.path);
+        begin(g);
+        g.step(30);
+        REQUIRE(y_of(g, "/falls") > 1.5);  // in the air
+        g.ask("game.save", R"({"slot":"one"})");
+        at_save = write_json(at(g.ask("sim.hash"), "result"));
+        went = g.run(150);
+        CHECK(y_of(g, "/falls") < 1);
+        CHECK(y_of(g, "/lies") == doctest::Approx(0.5).epsilon(0.05));
+        // Over the run that saved it.
+        const Json over = g.ask("game.load", R"({"slot":"one"})");
+        CHECK_MESSAGE(write_json(at(over, "result.warnings")) == "[]", write_json(over));
+        CHECK(write_json(at(g.ask("sim.hash"), "result")) == at_save);
+    }
+    // In a later start, whether the game makes the same ground again at once, later, or never.
+    for (const int again_at : {0, 40, 1000}) {
+        Game g(dir.path);
+        if (!in_a_level) open(g);
+        const Json loaded = g.ask("game.load", R"({"slot":"one"})");
+        CHECK_MESSAGE(write_json(at(loaded, "result.warnings")) == "[]", write_json(loaded));
+        CHECK(write_json(at(g.ask("sim.hash"), "result")) == at_save);
+        CHECK(meshes_of(g) == 0);  // nothing is drawn of it
+        for (std::size_t i = 0; i < went.size(); ++i) {
+            if (static_cast<int>(i) == again_at) make_ground(g);
+            g.step(1);
+            const std::string now = write_json(at(g.ask("sim.hash"), "result"));
+            REQUIRE_MESSAGE(now == went[i], "made again at ", again_at, ", tick ", i, ": ", went[i], "\n", now);
+        }
+        // A save of it has the ground too, made again or not.
+        g.ask("game.save", R"({"slot":"two"})");
+        const Json second = g.ask("game.load", R"({"slot":"two"})");
+        CHECK_MESSAGE(write_json(at(second, "result.warnings")) == "[]", write_json(second));
+        // The game's own word counts: another ground, and none.
+        g.ask("mesh.set", square(0, -2));
+        CHECK(at(g.ask("mesh.remove", R"({"name":"ground/1"})"), "result.removed").as_bool() == true);
+        CHECK(at(g.ask("mesh.remove", R"({"name":"ground/1"})"), "result.removed").as_bool() == false);
+        g.step(120);
+        CHECK(y_of(g, "/falls") < -1);
+        CHECK(y_of(g, "/lies") < -5);
+    }
+}
+
+TEST_CASE("a refused load leaves the run as it was, with the meshes that the game made") {
+    TempDir dir;
+    build_ground(dir.path);
+    Game g(dir.path);
+    open(g);
+    g.step(1);
+    make_ground(g);
+    g.step(30);
+    g.ask("game.save", R"({"slot":"one"})");
+    // Read to its end before it is found wrong: by then what ran is gone and has to be made again.
+    write(dir.path / "saves/bad.save", sealed(write_json(with(body_of(dir.path / "saves/one.save"), {"scripts"}, Json("none")))));
+    const std::string before = write_json(at(g.ask("sim.hash"), "result"));
+    CHECK_FALSE(ok(g.call("game.load", R"({"slot":"bad"})")));
+    CHECK(write_json(at(g.ask("sim.hash"), "result")) == before);
+    CHECK(meshes_of(g) == kPieces);
+    const std::vector<std::string> after = g.run(60);
+    g.ask("game.load", R"({"slot":"one"})");
+    CHECK(g.run(60) == after);
+}
+
+TEST_CASE("a game saved after something was changed since the last tick goes on as the one that was not saved") {
+    TempDir dir;
+    build_ground(dir.path);
+    {
+        Game g(dir.path);
+        open(g);
+        // Asleep long before the save: on a box that is a wall's, on one that is moved, and on nothing but itself.
+        g.ask("entity.create", R"({"path":"/shelf","set":{"Transform":{"position":[20,1,0]},"Collider":{"size":[2,2,2]}}})");
+        g.ask("entity.create", R"({"path":"/on_shelf","set":{"Transform":{"position":[20,2.5,0]},"Collider":{},"RigidBody":{}}})");
+        g.ask("entity.create", R"({"path":"/lift","set":{"Transform":{"position":[30,1,0]},"Collider":{"size":[2,2,2]}}})");
+        g.ask("entity.create", R"({"path":"/on_lift","set":{"Transform":{"position":[30,2.5,0]},"Collider":{},"RigidBody":{}}})");
+        g.ask("entity.create", R"({"path":"/shrinks","set":{"Transform":{"position":[40,0.5,0]},"Collider":{},"RigidBody":{}}})");
+        g.ask("entity.create", R"({"path":"/stands","set":{"Transform":{"position":[12,1,2]},"CharacterController":{}}})");
+        g.ask("scene.save", R"({"path":"level.scene"})");
+    }
+    std::vector<std::pair<const char*, std::string>> changes;
+    const char* falls = nullptr;
+    double to = 0;
+    int after = 200;  // everything sleeps, but for the one that stands
+    SUBCASE("nothing") {}
+    SUBCASE("the ground under a sleeping crate and a character") { changes = {{"mesh.set", square(1, -3)}}, falls = "/lies", to = -2.5; }
+    SUBCASE("the ground under what still rolls") { changes = {{"mesh.set", square(0, -3)}}, falls = "/falls", to = -2.5, after = 75; }
+    SUBCASE("a mesh is taken away") { changes = {{"mesh.remove", R"({"name":"ground/1"})"}}, falls = "/lies", to = -1e3; }
+    SUBCASE("a built-in collider") { changes = {{"entity.set", R"({"entity":"/shelf","set":{"Collider":{"size":[2,1,2]}}})"}}, falls = "/on_shelf", to = 2; }
+    SUBCASE("the place of what stands still") { changes = {{"entity.set", R"({"entity":"/lift","set":{"Transform":{"position":[30,0,0]}}})"}}, falls = "/on_lift", to = 1.5; }
+    // Nothing wakes the crate there, and yet the next tick tells that they touch.
+    SUBCASE("what stands still is put beside a sleeping crate") { changes = {{"entity.set", R"({"entity":"/lift","set":{"Transform":{"position":[38.49,1,0]}}})"}}, falls = "/on_lift", to = 0.5; }
+    SUBCASE("the collider of a sleeping crate") { changes = {{"entity.set", R"({"entity":"/shrinks","set":{"Collider":{"size":[1,0.5,1]}}})"}}, falls = "/shrinks", to = 0.25; }
+    SUBCASE("something is made") { changes = {{"entity.create", R"({"path":"/late","set":{"Transform":{"position":[50,3,0]},"Collider":{},"RigidBody":{}}})"}}, falls = "/late", to = 0.5; }
+    SUBCASE("something is destroyed") { changes = {{"entity.destroy", R"({"entity":"/shelf"})"}}, falls = "/on_shelf", to = 0.5; }
+    SUBCASE("one is destroyed and another made") {
+        changes = {{"entity.destroy", R"({"entity":"/lift"})"}, {"entity.create", R"({"path":"/late","set":{"Transform":{"position":[50,3,0]},"Collider":{},"RigidBody":{}}})"}}, falls = "/on_lift", to = 0.5;
+    }
+    const auto begin = [&](Game& g) {
+        open(g);
+        g.step(1);
+        make_ground(g);
+        g.step(after);
+        for (const auto& [command, args] : changes) g.ask(command, args);
+    };
+    // Each tick's hash, and what began and ended to touch in it.
+    const auto run = [](Game& g) {
+        std::vector<std::string> out;
+        for (int i = 0; i < 150; ++i) {
+            g.step(1);
+            out.push_back(write_json(at(g.ask("sim.hash"), "result")) + write_json(at(g.ask("sim.contacts"), "result")));
+        }
+        return out;
+    };
+    Game control(dir.path);
+    begin(control);
+    const std::vector<std::string> went = run(control);
+    if (falls && to > -1e2) CHECK(y_of(control, falls) == doctest::Approx(to).epsilon(0.05));
+    else if (falls) CHECK(y_of(control, falls) < -5);
+    Game g(dir.path);
+    begin(g);
+    g.ask("game.save", R"({"slot":"one"})");
+    const auto same = [&](const std::vector<std::string>& now, const char* which) {
+        for (std::size_t i = 0; i < went.size(); ++i) REQUIRE_MESSAGE(now[i] == went[i], which, ", tick ", i, ":\n", went[i], "\n", now[i]);
+    };
+    same(run(g), "after it was saved");
+    const Json over = g.ask("game.load", R"({"slot":"one"})");
+    CHECK_MESSAGE(write_json(at(over, "result.warnings")) == "[]", write_json(over));
+    same(run(g), "loaded over itself");
+    g.ask("scene.save", R"({"path":"level.scene"})");  // the entity commands change the scene too, and a later start has to have the same
+    Game later(dir.path);
+    open(later);
+    const Json loaded = later.ask("game.load", R"({"slot":"one"})");
+    CHECK_MESSAGE(write_json(at(loaded, "result.warnings")) == "[]", write_json(loaded));
+    same(run(later), "loaded in a later start");
+}
+
+TEST_CASE("whoever is under way on a ground that a save has lost sets off again when the game has made it") {
+    TempDir dir;
+    build_ground(dir.path);
+    {
+        Game g(dir.path);
+        open(g);
+        g.ask("entity.create", R"({"path":"/walker","set":{"Transform":{"position":[-4,1,-4]},"CharacterController":{}}})");
+        g.ask("scene.save", R"({"path":"level.scene"})");
+    }
+    const auto set_off = [&](const Caller& call) {
+        REQUIRE_OK(call("sim.step", R"({"ticks":1})"));
+        for (int i = 0; i < kPieces; ++i) REQUIRE_OK(call("mesh.set", square(i, 0)));
+        REQUIRE_OK(call("sim.step", R"({"ticks":60})"));
+        REQUIRE_OK(call("nav.go", R"({"entity":"/walker","to":[24,0,-4]})"));
+        REQUIRE_OK(call("sim.step", R"({"ticks":40})"));
+    };
+    const auto arrives = [&](Game& g, const Json& loaded, bool whole) {
+        const std::string said = write_json(at(loaded, "result.warnings"));
+        INFO(said);
+        CHECK(said.contains("not_exact") != whole);
+        CHECK(said.contains("runtime:ground/0: ") != whole);
+        const double x = g.x("/walker");
+        CHECK(x > -3.9);
+        CHECK(x < 5);
+        CHECK(meshes_of(g) == 0);
+        make_ground(g);
+        g.step(600);
+        CHECK(g.x("/walker") == doctest::Approx(24).epsilon(0.05));
+        CHECK(y_of(g, "/walker") > 0);
+    };
+    {
+        Game g(dir.path);
+        open(g);
+        set_off(g.call);
+        g.ask("game.save", R"({"slot":"one"})");
+    }
+    const Json body = body_of(dir.path / "saves/one.save");
+    REQUIRE(write_json(*body.find("navigation")).contains("walkers"));
+    Json::Object older = *body.as_object();
+    std::erase_if(older, [](const auto& part) { return part.first == "shapes"; });
+    Json::Array shapes = *body.find("shapes")->as_array();
+    shapes[0] = with(shapes[0], {"vertices"}, Json(3));
+    write(dir.path / "saves/older.save", sealed(write_json(Json(older))));
+    write(dir.path / "saves/damaged.save", sealed(write_json(with(body, {"shapes"}, Json(shapes)))));
+    for (const char* slot : {"one", "older", "damaged"}) {
+        CAPTURE(slot);
+        Game g(dir.path);
+        open(g);
+        arrives(g, g.ask("game.load", std::format(R"({{"slot":"{}"}})", slot)), std::string_view(slot) == "one");
+    }
+    // Out of a snapshot, one of whose pieces is gone.
+    const fs::path folder = dir.path / ".aether/guard";
+    {
+        Engine engine({.project = dir.path, .snapshots = true, .snapshot_every = 0.01});
+        const Caller call{engine};
+        REQUIRE_OK(call("scene.load", R"({"path":"level.scene"})"));
+        set_off(call);
+        REQUIRE_OK(call("sim.play"));
+        const auto written = [&] { return fs::exists(folder) && std::ranges::any_of(fs::directory_iterator(folder), [](const auto& f) { return f.path().extension() == ".save"; }); };
+        for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60); std::chrono::steady_clock::now() < end && !written();)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2)), engine.advance(std::chrono::steady_clock::now());
+        REQUIRE(written());
+        REQUIRE_OK(call("sim.pause"));
+    }
+    Game g(dir.path);
+    open(g);
+    std::size_t gone = 0;
+    for (const auto& file : fs::directory_iterator(folder))
+        if (file.path().filename().string().starts_with("piece-")) gone += fs::remove(file.path()) ? 1 : 0;
+    CHECK(gone == kPieces);
+    const Json back = g.ask("game.recover");
+    g.ask("sim.pause");
+    arrives(g, back, false);
+}
+
+TEST_CASE("a save without the triangles of a made mesh, or with damaged ones, is loaded and says which") {
+    TempDir dir;
+    build_ground(dir.path);
+    Game g(dir.path);
+    open(g);
+    g.step(1);
+    make_ground(g);
+    g.step(30);
+    g.ask("game.save", R"({"slot":"one"})");
+    const Json body = body_of(dir.path / "saves/one.save");
+    const double y = y_of(g, "/falls");
+    const auto load = [&](const Json& saved) {
+        write(dir.path / "saves/bad.save", sealed(write_json(saved)));
+        const Json loaded = g.ask("game.load", R"({"slot":"bad"})");
+        CHECK(y_of(g, "/falls") == doctest::Approx(y));
+        return write_json(at(loaded, "result.warnings"));
+    };
+    CHECK(load(body) == "[]");
+    // As engines before this one wrote it.
+    Json::Object older = *body.as_object();
+    std::erase_if(older, [](const auto& part) { return part.first == "shapes"; });
+    const std::string said = load(Json(older));
+    INFO(said);
+    CHECK(said.contains("not_exact"));
+    for (int i = 0; i < kPieces; ++i) CHECK(said.contains(std::format("runtime:ground/{}: the save does not have its triangles", i)));
+    make_ground(g);
+    g.step(150);
+    CHECK(y_of(g, "/falls") > 0.3);
+    CHECK(y_of(g, "/falls") < 1);
+
+    const Json::Array shapes = *body.find("shapes")->as_array();
+    REQUIRE(shapes.size() == kPieces);
+    const auto one_changed = [&](const char* key, const Json& value) {
+        Json::Array changed = shapes;
+        changed[3] = with(changed[3], {key}, value);
+        return with(body, {"shapes"}, Json(changed));
+    };
+    std::string bytes = bytes_of(*shapes[3].find("data")->as_string());
+    REQUIRE(bytes.size() == 4 * 12 + 2 * 12);
+    const auto patched = [&](std::size_t at, std::uint32_t word) {
+        std::string out = bytes;
+        std::memcpy(out.data() + at, &word, 4);
+        return one_changed("data", base64_of(out));
+    };
+    for (const Json& bad : {one_changed("data", "A"), one_changed("data", Json()), one_changed("data", base64_of(bytes.substr(4))), patched(0, 0x7fc00000u), patched(8, 0x7f800000u),
+                            patched(48, 4), patched(68, 0xffffffffu), one_changed("vertices", 3), one_changed("vertices", 0xffffffffffffffffull), one_changed("triangles", 0),
+                            one_changed("triangles", 0x5555555555555555ull)}) {
+        const std::string words = load(bad);
+        INFO(words);
+        CHECK(words.contains("not_exact"));
+        CHECK(words.contains("runtime:ground/3: "));
+        CHECK_FALSE(words.contains("runtime:ground/2: "));
+        g.step(3);
+    }
+    CHECK(load(one_changed("mesh", "../x")).contains("its name is not one"));
+    CHECK(load(with(body, {"shapes"}, "none")).contains("not as written"));
+    // A saved game holds them itself: it names no file, wherever that is.
+    CHECK(load(with(one_changed("data", Json()), {"shapes"}, Json(Json::Array{Json(Json::Object{{"mesh", "runtime:ground/3"}, {"vertices", 4}, {"triangles", 2}, {"piece", "../../../../x"}})}))).contains("runtime:ground/3: "));
+    for (std::uint64_t i = 0; i < 300; ++i) {
+        Crafter crafter{std::mt19937_64(77'000 + i)};
+        write(dir.path / "saves/bad.save", sealed(write_json(with(body, {"shapes"}, crafter.somewhere(*body.find("shapes"))))));
+        if (ok(g.call("game.load", R"({"slot":"bad"})"))) g.step(2);
+    }
+    CHECK(load(body) == "[]");
+}
+
+TEST_CASE("a snapshot has a ground that the game made, each piece written once until it changes") {
+    TempDir dir;
+    build_ground(dir.path);
+    const fs::path folder = dir.path / ".aether/guard";
+    const auto files = [&](std::string_view first) {
+        std::map<std::string, fs::file_time_type> out;
+        for (const auto& entry : fs::directory_iterator(folder))
+            if (entry.path().filename().string().starts_with(first)) out.emplace(entry.path().filename().string(), entry.last_write_time());
+        return out;
+    };
+    std::uint64_t changed_at = 0;
+    {
+        Engine engine({.project = dir.path, .snapshots = true, .snapshot_every = 0.05});
+        const Caller call{engine};
+        const auto ask = [&](const char* command, const std::string& args = "{}") {
+            const Json out = call(command, args);
+            REQUIRE_OK(out);
+            return out;
+        };
+        const auto tick = [&] { return static_cast<std::uint64_t>(num(ask("sim.hash"), "result.tick")); };
+        // Plays until so many more snapshots lie there.
+        const auto play = [&](int more) {
+            for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60); more > 0 && std::chrono::steady_clock::now() < end; --more) {
+                const auto before = fs::exists(folder) ? files("snap-") : std::map<std::string, fs::file_time_type>{};
+                ask("sim.play");
+                while (std::chrono::steady_clock::now() < end && (!fs::exists(folder) || files("snap-") == before))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2)), engine.advance(std::chrono::steady_clock::now());
+                ask("sim.pause");
+            }
+            REQUIRE(more == 0);
+        };
+        ask("scene.load", R"({"path":"level.scene"})");
+        ask("sim.step");
+        for (int i = 0; i < kPieces; ++i) ask("mesh.set", square(i, 0));
+        play(3);
+        const auto pieces = files("piece-");
+        CHECK(pieces.size() == kPieces);
+        play(3);
+        CHECK(files("piece-") == pieces);  // none was written again
+        CHECK(files("snap-").size() <= 3);
+        changed_at = tick();
+        ask("mesh.set", square(1, -1));
+        play(4);  // until both that are kept have it
+        const auto now = files("piece-");
+        CHECK(now.size() == kPieces);
+        CHECK(std::ranges::count_if(now, [&](const auto& piece) { return pieces.contains(piece.first); }) == kPieces - 1);
+        // While a snapshot cannot be read, nobody knows which it names: none goes.
+        const fs::path unreadable = folder / "snap-00000001-1-t.save", orphan = folder / "piece-0123456789abcdef.mesh";
+        write(unreadable / "x", "");
+        write(orphan, "");
+        play(2);
+        CHECK(fs::exists(orphan));
+        fs::remove_all(unreadable);
+        play(2);
+        CHECK_FALSE(fs::exists(orphan));
+        CHECK(files("piece-").size() == kPieces);
+    }
+    const auto recovered = [&](Engine& engine) {
+        const Json back = Caller{engine}("game.recover", "{}");
+        INFO(write_json(back));
+        REQUIRE(ok(back));
+        return back;
+    };
+    {
+        Game g(dir.path);
+        open(g);
+        const Json back = recovered(g.engine);
+        CHECK_MESSAGE(write_json(at(back, "result.warnings")) == "[]", write_json(back));
+        const auto from = static_cast<int>(num(back, "result.tick"));
+        REQUIRE(from > static_cast<int>(changed_at));
+        g.ask("sim.pause");
+        // One that did the same and was never interrupted.
+        TempDir other;
+        fs::copy_file(dir.path / "level.scene", other.path / "level.scene");
+        Game control(other.path);
+        open(control);
+        control.step(1);
+        make_ground(control);
+        control.step(static_cast<int>(changed_at) - 1);
+        control.ask("mesh.set", square(1, -1));
+        control.step(from - static_cast<int>(changed_at));
+        CHECK(control.run(120) == g.run(120));
+        CHECK(y_of(g, "/lies") == doctest::Approx(-0.5).epsilon(0.05));
+    }
+    // A piece that is damaged, and one that is gone.
+    const auto pieces = files("piece-");
+    const fs::path damaged = folder / pieces.begin()->first, gone = folder / pieces.rbegin()->first;
+    std::string bytes = contents(damaged);
+    bytes[5] = static_cast<char>(bytes[5] ^ 1);
+    write(damaged, bytes);
+    fs::remove(gone);
+    Game g(dir.path);
+    open(g);
+    const std::string said = write_json(at(recovered(g.engine), "result.warnings"));
+    INFO(said);
+    CHECK(said.contains(damaged.filename().string() + " is damaged"));
+    CHECK(said.contains(gone.filename().string() + " cannot be read"));
+    CHECK(said.contains("runtime:ground/"));
+    for (int i = 0; i < kPieces; ++i) g.ask("mesh.set", square(i, i == 1 ? -1 : 0));
+    g.step(60);
+    CHECK(y_of(g, "/lies") == doctest::Approx(-0.5).epsilon(0.05));
+    CHECK(write_json(g.ask("log.query", R"({"category":"guard"})")).contains("is damaged. Nothing collides with it until the game makes it again"));
 }
 
 // However it is crafted, a save is loaded or refused, and what is loaded can be run. A longer turn, under the sanitizers:

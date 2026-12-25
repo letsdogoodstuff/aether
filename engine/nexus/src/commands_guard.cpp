@@ -90,6 +90,7 @@ void take(Engine::Impl& engine, char why) {
         return;
     }
     if (engine.game) saved->set("kept", game_snapshot(engine));
+    MadeShapes shapes = made_shapes(engine);
     if (std::getenv("AETHER_TEST_TIME_SNAPSHOT"))
         engine.logger.log(LogLevel::info, "guard", std::format("snapshot taken on the tick's thread in {:.2f} ms", std::chrono::duration<double, std::milli>(Clock::now() - began).count()));
     const fs::path folder = guard_folder(guard_data(engine));
@@ -101,8 +102,18 @@ void take(Engine::Impl& engine, char why) {
     saved->set("since", guard.since);
     if (engine.net && engine.net->at_a_table()) saved->set("table", engine.net->snapshot_state());
     const fs::path file = folder / std::format("snap-{:08}-{}-{}.save", ++guard.number, unix_now(), why);
-    guard.writing = std::async(std::launch::async, [saved = std::move(*saved), file, folder, held = guard.held, data = guard_data(engine),
-                                                    told = engine.options.on_snapshot]() -> std::string {
+    guard.writing = std::async(std::launch::async, [saved = std::move(*saved), shapes = std::move(shapes), pieces = guard.pieces, file, folder, held = guard.held,
+                                                    data = guard_data(engine), told = engine.options.on_snapshot]() mutable -> std::string {
+        const auto tidy = [&] {
+            std::vector<fs::path> left;
+            for (const auto& [n, path] : snapshot_files(folder)) left.push_back(path);
+            pieces->clean(folder, left);
+        };
+        tidy();  // of a snapshot that could not be written
+        // First, or a crash in between would leave a snapshot that names what is not there.
+        auto named = pieces->write(file, shapes);
+        if (!named) return named.error().front().message;
+        if (!named->as_array()->empty()) saved.set("shapes", std::move(*named));
         const std::string text = as_save_text(saved);
         constexpr std::size_t kMost = std::size_t{256} << 20;  // what reading takes
         if (text.size() > kMost) return std::format("the run is {} MiB, and a snapshot is at most 256", text.size() >> 20);
@@ -116,6 +127,7 @@ void take(Engine::Impl& engine, char why) {
         std::error_code error;
         for (const auto& [n, path] : snapshot_files(folder))
             if (!kept.contains(path.filename()) && !held.contains(path.filename().string())) fs::remove(path, error);
+        tidy();
         if (told) told();
         return std::string();
     });
@@ -132,6 +144,7 @@ void note_inputs(Engine::Impl& engine) {
 }
 
 Result<Reply> recover(Engine::Impl& engine, const Json* name, const Json* cpp) {
+    written(engine);  // or it might take away what is read here
     const fs::path data = guard_data(engine);
     const std::optional<Json> report = crash_report(data);
     const std::vector<Snapshot> all = snapshots(data);
@@ -155,8 +168,9 @@ Result<Reply> recover(Engine::Impl& engine, const Json* name, const Json* cpp) {
     if (!chosen) return fail(ErrorCode::not_found, name ? "there is no whole snapshot \"" + wanted + "\"" : "there is no snapshot to go back to", "snapshot");
     auto saved = read_save(chosen->path);
     if (!saved) return fail(std::move(saved.error()));
-    auto put = put_run(engine, *saved);
+    auto put = put_run(engine, *saved, guard_folder(data));
     if (!put) return fail(std::move(put.error()));
+    for (const std::string& w : *put) engine.logger.log(LogLevel::warn, "guard", w);
     engine.sim.state = Simulation::State::playing;
     engine.sim.next_tick = Clock::now();
     want_assets(engine);

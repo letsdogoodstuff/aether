@@ -249,6 +249,14 @@ live is made in pieces, a mesh each. The meshes belong to the run: `sim.reset`, 
 level drop them, and they are not in saved games; a script makes them from its own data (`mesh.list` says which are
 there). Limits: 262,144 vertices and 1,572,864 indices a mesh, 1024 meshes and 4,000,000 vertices a run.
 
+What a saved game does have are the triangles that its colliders take from such meshes, because the bodies are put back before
+the game is asked for anything. So after `game.load` the ground is solid at once, with the triangles it had, and undrawn
+until the game makes the mesh again. If it makes the same triangles, nothing about the bodies changes; if others, they take
+those; `mesh.remove` takes them away. A save without them (made before 2026-12-25), or with damaged ones, is loaded with a
+warning that names each mesh: the bodies keep their places and velocities, contacts are found anew, and whoever is under way by
+`nav.go` sets off again. A refused `game.load` leaves the run as it was, with all its meshes. A vertex takes 16 bytes of the
+file, and a triangle 16.
+
 What a piece of 64 x 64 cells costs (measured 2026-12-24 on the M4: 4225 vertices, 8192 triangles with normals, UVs and
 colours; Mossbell Brook in radiance mode at 1920 x 1080 native, live pictures without a window, one piece replaced in each
 of 120 ticks; one run, medians):

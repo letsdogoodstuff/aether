@@ -53,6 +53,7 @@ struct Guard {
     bool said_playing = false;
     std::future<std::string> writing;  // why it was not written, if it was not
     bool said_unwritten = false;
+    std::shared_ptr<ShapeFiles> pieces = std::make_shared<ShapeFiles>();  // of whoever writes
     std::string last_input, table;
     std::string notice, notice_detail;  // what the player reads, and below it, in a development run, the place in the code
     bool left_out = false, also_left_out = false;  // also_left_out: the notice says it under its line
@@ -219,6 +220,7 @@ struct Simulation {
     std::set<std::pair<EntityId, ComponentType>> driven;
     std::uint64_t driven_world = 0, driven_revision = 0;  // how far forget_dead has looked
     MadeMeshes meshes;  // mesh.set
+    MadeShapes solids;  // of a saved run that was put back: what its colliders use, until the game makes the mesh again or removes it
     bool restart = false;  // asked for during the tick, done when it is over
     bool quit = false;     // the same for game.quit
     std::string load;      // the slot of a game.load, the same; of this and a restart the one asked for last
@@ -498,6 +500,7 @@ void add_net(Engine::Impl& engine);  // the second system
 // commands_save.cpp
 std::string base64_of(std::string_view bytes);
 std::optional<std::string> bytes_of(std::string_view text);
+std::string content_hash(std::string_view bytes);  // 16 hexadecimal digits
 void add_input(Engine::Impl& engine);  // the first system
 void add_scripts(Engine::Impl& engine);  // before physics, which then moves what scripts told it
 void game_saving(Engine::Impl& engine);  // says what a saved game will not hold
@@ -507,7 +510,8 @@ void game_restore(Engine::Impl& engine, const Json& kept);          // put back 
 Result<Json> picture_of_run(Engine::Impl& engine, bool goes_on);     // what game.save holds, for a snapshot: quickly if the game goes on
 std::string as_save_text(const Json& saved);
 Result<Json> read_save(const std::filesystem::path& path);
-Result<std::vector<std::string>> put_run(Engine::Impl& engine, const Json& saved);
+// `pieces`: the folder of the snapshot, where the triangles of made meshes are.
+Result<std::vector<std::string>> put_run(Engine::Impl& engine, const Json& saved, const std::filesystem::path& pieces = {});
 // Takes the entities that are gone out of what the simulation drives: the set and the saves would grow with every one.
 void forget_dead(Simulation& sim);
 void guard_tick(Engine::Impl& engine);
@@ -577,6 +581,7 @@ void add_terrain(Engine::Impl& engine);
 // The collision shapes of the pieces of an entity's Terrain, as it is solid now; in its own space.
 std::vector<physics::TerrainShape> terrain_shapes(Engine::Impl& engine, const scene::World& world, EntityId id);
 void meshes_changed(Engine::Impl& engine);            // commands_physics.cpp: the bodies are asked about their triangles again
+MadeShapes made_shapes(Engine::Impl& engine);         // likewise: of the made meshes that the run's colliders name; null: nobody has made it
 void save_if_asked(Engine::Impl& engine);
 void load_asked(Engine::Impl& engine, const std::string& slot);  // a script's game.load; commands_save.cpp
 void change_level(Engine::Impl& engine);  // to sim.next_level; commands_sim.cpp
