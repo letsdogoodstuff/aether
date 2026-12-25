@@ -33,12 +33,23 @@ public struct MeshVertices
         if (n.color == 0) return 1;
         if ((n.color & 1) != 0)
         {
-            uint at = (n.color >> 1) + vertex * 2;
+            uint at = n.color >> 31 != 0 ? ((n.color & 0x7FFFFFFF) >> 1) + vertex * 4 : (n.color >> 1) + vertex * 2;
             uint a = colors[at], b = colors[at + 1];
             return float4(a & 0xFFFF, a >> 16, b & 0xFFFF, b >> 16) / 65535.0;
         }
         uint v = colors[(n.color >> 1) + vertex];
         return float4(v & 0xFF, v >> 8 & 0xFF, v >> 16 & 0xFF, v >> 24) / 255.0;
+    }
+    // How much of each of up to eight layers of ground, of a mesh that says: its colours are then 16-bit, with these after
+    // them, a byte each, and Instance::color has its highest bit set. All 0: none said.
+    public void weights(Instance n, uint vertex, out float4 first, out float4 second)
+    {
+        first = 0, second = 0;
+        if (n.color >> 31 == 0) return;
+        uint at = ((n.color & 0x7FFFFFFF) >> 1) + vertex * 4 + 2;
+        uint a = colors[at], b = colors[at + 1];
+        first = float4(a & 0xFF, a >> 8 & 0xFF, a >> 16 & 0xFF, a >> 24) / 255.0;
+        second = float4(b & 0xFF, b >> 8 & 0xFF, b >> 16 & 0xFF, b >> 24) / 255.0;
     }
     public float3 normal(Instance n, uint vertex)
     {

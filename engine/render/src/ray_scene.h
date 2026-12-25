@@ -82,8 +82,19 @@ private:
     struct Sheet {
         std::vector<std::array<float, 4>> colors;
         std::uint64_t mesh = 0, version = 0;
+        std::uint64_t ground = 0;  // of a sheet of ground: what it was made of; 0: of falling water
         bool used = false;
     };
+    // Ground (SurfaceMaterial::layers) as rays see it: a colour for each vertex of one part of a mesh.
+    struct Ground {
+        std::vector<std::array<float, 4>> colors;
+        Vec3 emissive{};
+        float roughness = 0;
+        std::uint64_t key = 0;
+        bool used = false;
+    };
+    const Ground& ground(const Mesh& mesh, std::size_t part, const SurfaceMaterial& m);
+    std::unordered_map<std::uint64_t, Ground> grounds_;
     Falls falls_;
     std::unordered_map<std::uint64_t, Sheet> sheets_;  // by RtInstance::id
     std::vector<Bounds> boxes_;

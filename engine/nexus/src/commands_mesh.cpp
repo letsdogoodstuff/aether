@@ -176,6 +176,13 @@ Result<Reply> set(Call& call) {
     if (!uvs) return fail(std::move(uvs.error()));
     auto colors = numbers(call, "colors", 4, vertices);
     if (!colors) return fail(std::move(colors.error()));
+    auto weights = numbers(call, "layer_weights", 1, 0);
+    if (!weights) return fail(std::move(weights.error()));
+    const std::size_t weighted = weights->size() / vertices;
+    if (call.args.find("layer_weights") && (weights->size() % vertices != 0 || weighted < 1 || weighted > 8))
+        return fail(ErrorCode::invalid_value,
+                    std::format("layer_weights has {} numbers; {} vertices need {} for one layer, {} for two, up to {} for eight", weights->size(), vertices, vertices, vertices * 2, vertices * 8),
+                    "layer_weights");
 
     MadeMesh made;
     made.vertices = static_cast<std::uint32_t>(vertices);
@@ -224,6 +231,16 @@ Result<Reply> set(Call& call) {
         std::array<float, 4> c{};
         for (std::size_t k = 0; k < 4; ++k) c[k] = std::clamp((*colors)[i * 4 + k], 0.0f, 1.0f);
         data.colors.push_back(c);
+    }
+    if (!weights->empty()) {
+        data.weighted_layers = static_cast<std::uint32_t>(weighted);
+        data.layer_weights.resize(vertices);
+        for (std::size_t i = 0; i < vertices; ++i) {
+            float sum = 0;
+            for (std::size_t k = 0; k < weighted; ++k) sum += std::max((*weights)[i * weighted + k], 0.0f);
+            for (std::size_t k = 0; k < weighted && sum > 0; ++k)
+                data.layer_weights[i][k] = static_cast<std::uint8_t>(std::max((*weights)[i * weighted + k], 0.0f) / sum * 255 + 0.5f);
+        }
     }
     data.indices = std::move(indices);
     for (const auto& [first, count] : parts) data.parts.push_back({first, count});
@@ -294,6 +311,7 @@ void register_mesh_commands(Registry& registry) {
                                   {"normals", flat("x, y, z of each vertex; left out: smooth, from the triangles")},
                                   {"uvs", flat("u, v of each vertex, v downwards as in glTF")},
                                   {"colors", flat("r, g, b, a of each vertex, linear, 0 to 1; they multiply the material's colour")},
+                                  {"layer_weights", flat("For a material with layers: of each vertex one number per layer, in their order, at most 8; of any sum, 0 for all of them means the first")},
                                   {"groups", array(object({{"count", integer("The next so many indices", 3), true},
                                                            {"material", string("Material asset; MeshRenderer.material, if set, overrides them all")}}),
                                                    "Parts with a material each, one after another through all indices")}}),

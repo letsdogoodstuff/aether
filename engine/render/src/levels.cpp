@@ -32,6 +32,7 @@ std::shared_ptr<const Mesh> compacted(const std::shared_ptr<const Mesh>& base, s
     const MeshLevel& from = d.levels[level - 1];
     MeshData out;
     out.parts = from.parts;
+    out.weighted_layers = d.weighted_layers;
     out.indices.reserve(from.indices.size());
     std::vector<std::uint32_t> number(d.positions.size(), ~0u);
     for (const std::uint32_t i : from.indices) {
@@ -42,6 +43,7 @@ std::shared_ptr<const Mesh> compacted(const std::shared_ptr<const Mesh>& base, s
             if (!d.uvs.empty()) out.uvs.push_back(d.uvs[i]);
             if (!d.tangents.empty()) out.tangents.push_back(d.tangents[i]);
             if (!d.colors.empty()) out.colors.push_back(d.colors[i]);
+            if (!d.layer_weights.empty()) out.layer_weights.push_back(d.layer_weights[i]);
         }
         out.indices.push_back(number[i]);
     }

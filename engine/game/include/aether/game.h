@@ -545,14 +545,14 @@ public:
     }
     // mesh.set: `entity` is an ID or /path; spans may be empty except positions and indices.
     bool mesh(std::string_view json_of_the_rest, std::span<const float> positions, std::span<const std::uint32_t> indices,
-              std::span<const float> normals = {}, std::span<const float> uvs = {}, std::span<const float> colors = {}) {
-        AetherArray arrays[5];
+              std::span<const float> normals = {}, std::span<const float> uvs = {}, std::span<const float> colors = {}, std::span<const float> layer_weights = {}) {
+        AetherArray arrays[6];
         std::size_t n = 0;
         const auto add = [&](const char* name, std::span<const float> v) {
             if (!v.empty()) arrays[n++] = {detail::text(name), v.data(), v.size(), AETHER_FLOAT32};
         };
         if (!indices.empty()) arrays[n++] = {detail::text("indices"), indices.data(), indices.size(), AETHER_UINT32};
-        add("positions", positions), add("normals", normals), add("uvs", uvs), add("colors", colors);
+        add("positions", positions), add("normals", normals), add("uvs", uvs), add("colors", colors), add("layer_weights", layer_weights);
         const Text done = call("mesh.set", json_of_the_rest, {arrays, n});
         if (!done.ok()) warn(done.view());
         return done.ok();

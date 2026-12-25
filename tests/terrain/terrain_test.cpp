@@ -246,6 +246,41 @@ TEST_CASE("game code asks from many threads, while a copy of the field is change
     CHECK(next.hash() == was);
 }
 
+TEST_CASE("materials with a pattern give weights per vertex and one group, and pieces agree where they touch") {
+    const auto material = [](std::string_view json) {
+        auto made = parse_material(*parse_json(json), "m");
+        REQUIRE(made);
+        return std::move(*made);
+    };
+    const std::vector<Material> kinds{material(R"({"name":"soil","kind":"grass"})"), material(R"({"name":"rock","kind":"rock","color":[0.3,0.3,0.3],"strata":0.9})"),
+                                      material(R"({"name":"sand","color":[0.4,0.3,0.2]})")};
+    CHECK(kinds[0].color == std::array<float, 3>{0.045f, 0.115f, 0.012f});
+    CHECK(kinds[1].pattern->strata == 0.9f);
+    CHECK_FALSE(kinds[2].pattern);
+    auto field = Field::create({.min = {0, -4, 0}, .max = {32, 12, 32}, .cell = 0.5f}, kinds);
+    REQUIRE(field);
+    field->set({stroke(R"({"op":"add","material":"soil","shape":{"kind":"ground","from":[0,0],"to":[32,32],"height":0}})"),
+                stroke(R"({"op":"add","material":"rock","shape":{"kind":"hill","center":[9,-1,9],"radius":7,"height":7}})")},
+               nullptr);
+    const auto counts = field->pieces();
+    std::size_t seen = 0;
+    for (std::uint32_t i = 0; i < counts[0] * counts[1] * counts[2]; ++i) {
+        const Piece piece = field->mesh(i);
+        if (piece.indices.empty()) continue;
+        ++seen;
+        REQUIRE(piece.groups.size() == 1);
+        CHECK(piece.groups[0].count == piece.indices.size());
+        REQUIRE(piece.weights.size() == piece.positions.size());
+        REQUIRE_FALSE(piece.layers.empty());
+        for (const auto& w : piece.weights) {
+            int sum = 0;
+            for (const std::uint8_t one : w) sum += one;
+            CHECK(std::abs(sum - 255) <= 4);
+        }
+    }
+    CHECK(seen > 1);
+}
+
 TEST_CASE("a wrong stroke is refused with the field that is wrong") {
     const std::vector<Material> known = materials();
     const auto path = [&](const char* json) {

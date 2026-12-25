@@ -422,6 +422,22 @@ again when the scene gets other meshes, at least (to within an eighth) as large 
 its levels, up to 192 MB. A scene without levels, and geometry_error_pixels 0, reserve nothing. A device that cannot make buffers
 of that size gets the store as large as what is shown needs, and it grows as it goes, at a few milliseconds each time.
 
+## Ground painted by layers (2026-12-25)
+
+`Material.layers` paints up to eight kinds of ground in one material, by weights that the mesh's vertices carry
+(`mesh.set layer_weights`, or the materials of a Terrain). The picture is painted pixel by pixel in the geometry pass
+(`shaders/gbuffer.slang`, `opaque_layered`) from one small 3D noise texture, made on the CPU when such a material is first
+in view. The pattern lies in the mesh's own coordinates, so it moves with the mesh.
+
+- Cost: two reads of the noise where no border is near; a border adds one, a layer whose `scale` is not 2.5 adds two.
+  Nothing is bound, made or drawn differently while no such material is in view.
+- Rays do not run the pattern. Each vertex carries the mean colour of its two heaviest layers (`ray_scene.cpp`), so
+  bounced light matches the screen on average, not patch by patch. Roughness and glow are one mean per mesh there.
+- Shimmer, measured on the Mac mini M4 (1920x1080, Radiance, flat board seen from above, camera moved 1 cm, mean change
+  of a pixel after shifting the picture back, layers over a plain material): 1.05 at 5 m, 1.19 at 20 m, 1.72 at 60 m.
+  Accepted as it is: moved by exactly one pixel, the ground at 60 m changes 0.98 times as much as the plain one, so it
+  does not flicker by itself; the 1.72 comes with a shift by a fraction of a pixel, and the excess is 0.09 of 255.
+
 ## Requirements on other modules
 
 - **Materials** must provide a constant-cost hit material: base color, emissive, roughness, metallic and opacity, from

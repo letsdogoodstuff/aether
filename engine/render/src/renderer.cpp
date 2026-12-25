@@ -51,7 +51,7 @@ constexpr std::uint32_t kGridWidth = 160, kGridHeight = 90;  // of display.slang
 constexpr std::uint32_t kAirSide = 32, kAirSlices = 16;     // of air.slang
 constexpr std::uint32_t kGlassAcross = 32, kGlassDown = 18, kGlassSlices = 16, kGlassKinds = 4;  // of glass_light.slang
 constexpr double kWavesRepeat = 1024;  // seconds, as in water.slang
-constexpr std::uint8_t kSolidKinds = 12;                     // of pipelines, see kind_of
+constexpr std::uint8_t kSolidKinds = 15;                     // of pipelines, see kind_of
 constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
 constexpr std::uint32_t kFirstOpennessTurns = 16;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
@@ -315,6 +315,9 @@ struct Renderer::Impl {
     // ---- the current scene
     std::shared_ptr<const RenderScene> scene;
     Buffers instance_buffer, material_buffer, light_buffer;
+    Buffers ground_buffer;           // the layers of ground of the materials
+    rhi::Owned<rhi::TextureHandle> ground_noise;  // made with the first picture that shows ground
+    rhi::Owned<rhi::SamplerHandle> ground_sampler;
     std::uint32_t light_count = 0;
     LocalShadows shadows;
     Target sun_maps, local_maps;
@@ -420,10 +423,10 @@ struct Renderer::Impl {
         AETHER_TRY(surfaces, load("gbuffer"));
         AETHER_CHECK(blocks::check<blocks::GBuffer>(surfaces));
         for (std::size_t kind = 0; kind < geometry.size(); ++kind) {
-            const bool holes = kind % 6 >= 3, tinted = kind >= 6;
+            const bool layered = kind >= 12, holes = !layered && kind % 6 >= 3, tinted = !layered && kind >= 6;
             AETHER_TRY(pipeline, device.create_graphics_pipeline(surfaces, {
-                .vertex = tinted ? "transform_tinted" : "transform",
-                .fragment = tinted ? (holes ? "cut_tinted" : "opaque_tinted") : (holes ? "cut" : "opaque"),
+                .vertex = layered ? "transform_layered" : tinted ? "transform_tinted" : "transform",
+                .fragment = layered ? "opaque_layered" : tinted ? (holes ? "cut_tinted" : "opaque_tinted") : (holes ? "cut" : "opaque"),
                 .colors = {{Format::rg32_uint}, {Format::rgba8_srgb}, {Format::rgba8_unorm}, {Format::rgba16_float}, {Format::rg16_float}},
                 .depth = Format::d32_float, .cull = kind % 3 == 0 ? CullMode::none : CullMode::back, .front_counter_clockwise = kind % 3 != 2,
                 .label = holes ? "geometry with holes" : "opaque geometry"}));
@@ -899,7 +902,19 @@ struct Renderer::Impl {
                 p.mesh = mesh;
                 p.first_index = static_cast<std::uint32_t>(indices_used);
                 p.base_vertex = static_cast<std::uint32_t>(vertices_used);
-                if (!d.colors.empty()) {
+                if (!d.layer_weights.empty()) {
+                    const std::size_t before = color_words.size();
+                    p.color = static_cast<std::uint32_t>(before * 2 + 1) | 0x80000000u;
+                    const auto wide = [](float v) { return static_cast<std::uint32_t>(std::clamp(v, 0.0f, 1.0f) * 65535 + 0.5f); };
+                    for (std::size_t i = 0; i < d.positions.size(); ++i) {
+                        const std::array<float, 4> c = d.colors.empty() ? std::array<float, 4>{1, 1, 1, 1} : d.colors[i];
+                        const auto& w = d.layer_weights[i];
+                        color_words.insert(color_words.end(), {wide(c[0]) | wide(c[1]) << 16, wide(c[2]) | wide(c[3]) << 16,
+                                                               std::uint32_t{w[0]} | std::uint32_t{w[1]} << 8 | std::uint32_t{w[2]} << 16 | std::uint32_t{w[3]} << 24,
+                                                               std::uint32_t{w[4]} | std::uint32_t{w[5]} << 8 | std::uint32_t{w[6]} << 16 | std::uint32_t{w[7]} << 24});
+                    }
+                    p.color_words = static_cast<std::uint32_t>(color_words.size() - before);
+                } else if (!d.colors.empty()) {
                     const std::size_t before = color_words.size();
                     p.color = radiance::pack_colors(d.colors, color_words);
                     p.color_words = static_cast<std::uint32_t>(color_words.size() - before);
@@ -1082,6 +1097,7 @@ struct Renderer::Impl {
     Result<void> prepare_materials() {
         if (described == scene) return {};
         std::vector<gpu::Material> materials;
+        std::vector<gpu::Ground> layers;
         for (const SurfaceMaterial& m : scene->materials) {
             gpu::Material out{.base_color = four(m.base_color, m.opacity), .emissive = four(m.emissive, m.alpha_cutoff), .roughness = m.roughness, .metallic = m.metallic,
                               .normal_scale = m.normal_scale, .occlusion_strength = m.occlusion_strength, .uv_u = {}, .uv_v = {}, .flags = (m.reads_alpha ? 32u : 0u) | (m.tiles ? 64u : 0u),
@@ -1096,8 +1112,16 @@ struct Renderer::Impl {
                 out.textures[slot] = it->second.descriptor;
                 out.samplers[slot] = it->second.sampler;
             }
+            out.layer_first = static_cast<std::uint32_t>(layers.size());
+            out.layer_count = static_cast<std::uint32_t>(m.layers.size());
+            out.border = m.border;
+            for (const terrain::GroundLayer& l : m.layers)
+                layers.push_back({.color = {l.color[0], l.color[1], l.color[2], l.roughness}, .second = {l.second[0], l.second[1], l.second[2], l.scale},
+                                  .knobs = {l.grain, l.strata, l.bump, static_cast<float>(l.id)}, .emissive = {l.emissive[0], l.emissive[1], l.emissive[2], l.patches}});
             materials.push_back(out);
         }
+        AETHER_TRY(ground, make_buffer("ground layers", bytes_of(layers)));
+        ground_buffer = std::move(ground);
         AETHER_TRY(buffer, make_buffer("materials", bytes_of(materials)));
         material_buffer = std::move(buffer);
         if (std::ranges::any_of(scene->lights, [](const RenderLight& l) { return static_cast<bool>(l.pattern); })) AETHER_CHECK(upload_lights(*scene, shadows));
@@ -1459,10 +1483,12 @@ struct Renderer::Impl {
     static bool mirrored(const Mat4& t) { return dot(cross(column(t, 0), column(t, 1)), column(t, 2)) < 0; }
     static bool blended(const SurfaceMaterial& m) { return m.see_through() && m.alpha_cutoff < 0; }
     // Which pipeline draws what is opaque of it: 0 both sides, 1 front faces, 2 front faces of a mirrored mesh; plus 3 if it has
-    // holes; plus 6 if its mesh has vertex colours. kSolidKinds: all of it lets light through.
+    // holes; plus 6 if its mesh has vertex colours; 12 to 14 instead: a material with layers of ground, which has no
+    // holes. kSolidKinds: all of it lets light through.
     std::uint8_t kind_of(const RenderInstance& i) const {
         const SurfaceMaterial& m = scene->materials[i.material];
         if (blended(m) && m.opacity < 1) return kSolidKinds;
+        if (!m.layers.empty()) return static_cast<std::uint8_t>(12 + (m.double_sided ? 0 : mirrored(i.transform) ? 2 : 1));
         const bool tinted = !scene->meshes[i.mesh]->data().colors.empty();
         return static_cast<std::uint8_t>((m.double_sided ? 0 : mirrored(i.transform) ? 2 : 1) + (m.see_through() ? 3 : 0) + (tinted ? 6 : 0));
     }
@@ -1545,6 +1571,70 @@ struct Renderer::Impl {
                                 .footprint = rests ? scale : 1, .bias = rests ? 0 : std::log2(scale)};
     }
 
+    // A tile of noise, 8 lattice points wide, with its mips. R: the value of value noise, as 0 to 1. GBA: how it grows per
+    // lattice step, over 4 and about 0.5. The lattice averages one half exactly, so the mips average the middle of each.
+    Result<void> make_ground_noise(CommandList& list) {
+        constexpr std::uint32_t kSide = 64, kCells = 8, kMips = 7;
+        std::array<float, kCells * kCells * kCells> lattice{};
+        std::uint32_t seed = 0x9E3779B9u;
+        float mean = 0;
+        for (float& v : lattice) {
+            seed = seed * 747796405u + 2891336453u;
+            v = static_cast<float>((((seed >> ((seed >> 28u) + 4u)) ^ seed) * 277803737u) >> 8u) / 16777216.0f;
+            mean += v / static_cast<float>(lattice.size());
+        }
+        for (float& v : lattice) v += 0.5f - mean;
+        std::array<float, kSide> u{}, du{};
+        std::array<std::uint32_t, kSide> cell{};
+        for (std::uint32_t i = 0; i < kSide; ++i) {
+            const float at = (static_cast<float>(i) + 0.5f) * kCells / kSide, f = at - std::floor(at);
+            cell[i] = static_cast<std::uint32_t>(at);
+            u[i] = f * f * f * (f * (f * 6 - 15) + 10);
+            du[i] = 30 * f * f * (f * (f - 2) + 1);
+        }
+        std::vector<std::uint8_t> level(std::size_t{kSide} * kSide * kSide * 4);
+        const auto byte = [](float v) { return static_cast<std::uint8_t>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f)); };
+        std::size_t at = 0;
+        for (std::uint32_t z = 0; z < kSide; ++z)
+            for (std::uint32_t y = 0; y < kSide; ++y)
+                for (std::uint32_t x = 0; x < kSide; ++x) {
+                    const std::uint32_t x0 = cell[x], x1 = (x0 + 1) % kCells, y0 = cell[y] * kCells, y1 = (cell[y] + 1) % kCells * kCells;
+                    const std::uint32_t z0 = cell[z] * kCells * kCells, z1 = (cell[z] + 1) % kCells * kCells * kCells;
+                    const float a = lattice[x0 + y0 + z0], b = lattice[x1 + y0 + z0], c = lattice[x0 + y1 + z0], d = lattice[x1 + y1 + z0];
+                    const float e = lattice[x0 + y0 + z1], f = lattice[x1 + y0 + z1], g = lattice[x0 + y1 + z1], h = lattice[x1 + y1 + z1];
+                    const float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + g, k6 = a - b - e + f, k7 = -a + b + c - d + e - f - g + h;
+                    const float p = u[x], q = u[y], r = u[z];
+                    level[at++] = byte(a + k1 * p + k2 * q + k3 * r + k4 * p * q + k5 * q * r + k6 * r * p + k7 * p * q * r);
+                    level[at++] = byte(0.5f + 0.25f * du[x] * (k1 + k4 * q + k6 * r + k7 * q * r));
+                    level[at++] = byte(0.5f + 0.25f * du[y] * (k2 + k5 * r + k4 * p + k7 * r * p));
+                    level[at++] = byte(0.5f + 0.25f * du[z] * (k3 + k6 * p + k5 * q + k7 * p * q));
+                }
+        AETHER_TRY(texture, device.create_texture({.kind = rhi::TextureKind::d3, .format = Format::rgba8_unorm, .width = kSide, .height = kSide, .depth_or_layers = kSide, .mips = kMips,
+                                                   .usage = rhi::TextureUsage::sampled, .category = rhi::MemoryCategory::texture, .label = "ground noise"}));
+        AETHER_TRY(sampler, device.create_sampler({.address = AddressMode::repeat, .max_anisotropy = 2, .label = "ground noise"}));
+        list.barrier(texture, Use::none, Use::copy_write);
+        for (std::uint32_t mip = 0, side = kSide; mip < kMips; ++mip, side /= 2) {
+            const std::size_t slice = std::size_t{side} * side * 4;
+            for (std::uint32_t z = 0; z < side; ++z) list.upload_texture(texture, mip, z, std::as_bytes(std::span(level.data() + z * slice, slice)));
+            if (side == 1) break;
+            const std::uint32_t half = side / 2;
+            std::vector<std::uint8_t> next(std::size_t{half} * half * half * 4);
+            for (std::uint32_t z = 0; z < half; ++z)
+                for (std::uint32_t y = 0; y < half; ++y)
+                    for (std::uint32_t x = 0; x < half; ++x)
+                        for (std::uint32_t k = 0; k < 4; ++k) {
+                            std::uint32_t sum = 4;
+                            for (std::uint32_t n = 0; n < 8; ++n) sum += level[((std::size_t{2 * z + (n >> 2)} * side + 2 * y + (n >> 1 & 1)) * side + 2 * x + (n & 1)) * 4 + k];
+                            next[((std::size_t{z} * half + y) * half + x) * 4 + k] = static_cast<std::uint8_t>(sum / 8);
+                        }
+            level = std::move(next);
+        }
+        list.barrier(texture, Use::copy_write, Use::fragment_read);
+        ground_noise = std::move(texture);
+        ground_sampler = std::move(sampler);
+        return {};
+    }
+
     // Leaves the frame in targets.sum, averaged with those since index 0 or on its own.
     Result<void> record_frame(CommandList& list, const Way& way, const gpu::Frame& frame, const Visible& visible, bool average = true) {
         Targets& t = targets;
@@ -1570,6 +1660,8 @@ struct Renderer::Impl {
             light_calm = switched ? 0 : light_calm + 1;
         }
         const std::uint32_t gx = (t.width + 7) / 8, gy = (t.height + 7) / 8;
+        const bool grounded = !visible.draws[12].empty() || !visible.draws[13].empty() || !visible.draws[14].empty();
+        if (grounded && !ground_noise) AETHER_CHECK(make_ground_noise(list));
         {
             const auto pass = list.pass("geometry");
             for (Target* c : {&t.normal, &t.albedo, &t.surface, &t.emissive, &t.motion}) c->to(list, Use::color_target);
@@ -1578,7 +1670,13 @@ struct Renderer::Impl {
                                              {.texture = t.emissive.texture}, {.texture = t.motion.texture}}, .depth = {.texture = t.depth.texture}});
             if (visible.instances != 0) {
                 AETHER_TRY(inputs, geometry_inputs(way, frame, visible));
-                const blocks::GBuffer block{inputs};
+                blocks::GBuffer block{.geometry = inputs};
+                if (grounded) {
+                    AETHER_TRY(noise, device.texture_descriptor(ground_noise));
+                    AETHER_TRY(sampled, device.sampler_descriptor(ground_sampler));
+                    AETHER_TRY(layers, describe(ground_buffer));
+                    block.noise = noise, block.noise_sampler = sampled, block.layers = layers;
+                }
                 for (std::size_t kind = 0; kind < geometry.size(); ++kind) {
                     if (visible.draws[kind].empty()) continue;
                     list.bind_pipeline(geometry[kind]);
@@ -2894,6 +2992,7 @@ void Renderer::trim() {
     impl_->bound.clear();
     impl_->instance_buffer = {};
     impl_->material_buffer = {};
+    impl_->ground_buffer = {};
     impl_->light_buffer = {};
     impl_->reflected.reset();
     impl_->gi.reset();

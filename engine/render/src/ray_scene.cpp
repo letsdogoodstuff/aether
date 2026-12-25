@@ -48,6 +48,73 @@ void RayScene::set_textures(Textures textures) {
     scene_ = nullptr;  // materials name them
 }
 
+namespace {
+
+// What rays see of ground: of each layer the tone between its two, without the fine pattern, and of the weights the two
+// heaviest, sharpened by a smooth step as broad as the noise makes a border.
+struct GroundMean {
+    Vec3 color{};
+    Vec3 emissive{};
+    float roughness = 0;
+};
+GroundMean mean_of(const std::vector<terrain::GroundLayer>& layers, float border, const std::array<std::uint8_t, 8>& w) {
+    std::size_t first = 0, second = 0;
+    float a = w[0] / 255.0f, c = 0;
+    for (std::size_t k = 1; k < layers.size(); ++k) {
+        const float one = w[k] / 255.0f;
+        if (one > a) c = a, second = first, a = one, first = k;
+        else if (one > c) c = one, second = k;
+    }
+    float share = 0;
+    if (c > 0.02f) {
+        const float width = 0.05f + 0.35f * border, t = std::clamp((c - a) / (2 * width) + 0.5f, 0.0f, 1.0f);
+        share = t * t * (3 - 2 * t);
+    }
+    GroundMean out;
+    for (const auto& [layer, part] : {std::pair{first, 1 - share}, std::pair{second, share}}) {
+        const terrain::GroundLayer& l = layers[layer];
+        // The middle of the two tones, leaning to the second by as much as the patches brighten where that tone is (computed
+        // from the noise: 0.053 with its broad patches, 0.019 with the tufts that only unbanded ground has).
+        const float lean = 0.5f + l.patches * (0.053f + 0.019f * (1 - l.strata));
+        out.color.x += part * std::lerp(l.color[0], l.second[0], lean);
+        out.color.y += part * std::lerp(l.color[1], l.second[1], lean);
+        out.color.z += part * std::lerp(l.color[2], l.second[2], lean);
+        out.emissive = {out.emissive.x + part * l.emissive[0], out.emissive.y + part * l.emissive[1], out.emissive.z + part * l.emissive[2]};
+        out.roughness += part * l.roughness;
+    }
+    return out;
+}
+
+}  // namespace
+
+// The ground of one part of a mesh, as vertex colours and one material for rays. Kept while the scene shows it.
+const RayScene::Ground& RayScene::ground(const Mesh& mesh, std::size_t part, const SurfaceMaterial& m) {
+    std::uint64_t key = SurfaceMaterialHash{}(m);
+    key = key * 1099511628211u + mesh.id();
+    key = key * 1099511628211u + part;
+    const auto [at, fresh] = grounds_.try_emplace(key);
+    Ground& out = at->second;
+    out.used = true;
+    if (!fresh) return out;
+    out.key = key;
+    const MeshData& d = mesh.data();
+    out.colors = d.colors;
+    if (out.colors.empty()) out.colors.assign(d.positions.size(), {1, 1, 1, 1});
+    std::vector<bool> done(d.positions.size());
+    double roughness = 0, lit[3]{}, count = 0;  // of many vertices, more than a float adds up well
+    for (const std::uint32_t v : std::span(d.indices).subspan(d.parts[part].first_index, d.parts[part].index_count)) {
+        if (done[v]) continue;
+        done[v] = true;
+        const GroundMean mean = mean_of(m.layers, m.border, d.layer_weights.empty() ? std::array<std::uint8_t, 8>{} : d.layer_weights[v]);
+        out.colors[v] = {out.colors[v][0] * mean.color.x, out.colors[v][1] * mean.color.y, out.colors[v][2] * mean.color.z, 1};
+        roughness += static_cast<double>(mean.roughness), lit[0] += static_cast<double>(mean.emissive.x), lit[1] += static_cast<double>(mean.emissive.y), lit[2] += static_cast<double>(mean.emissive.z), ++count;
+    }
+    out.roughness = static_cast<float>(roughness / std::max(count, 1.0));
+    // What glows is spread evenly over the mesh for rays: the same light in all, from a wider place.
+    out.emissive = {static_cast<float>(lit[0] / std::max(count, 1.0)), static_cast<float>(lit[1] / std::max(count, 1.0)), static_cast<float>(lit[2] / std::max(count, 1.0))};
+    return out;
+}
+
 // Both sides use metres, counter-clockwise front faces, perceptual roughness, nits, and RenderLight's units. A dielectric
 // reflects 4% head-on, which is `specular` 1 there. Rays see neither normal nor occlusion textures.
 void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max_lights) {
@@ -74,12 +141,27 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
         }
         return slot->second;
     };
-    for (const SurfaceMaterial& m : s.materials) material_of_.push_back(add(m));
+    // Ground that is not traced by its vertices, as that of figures, has the middle of all its layers.
+    const auto flattened = [](SurfaceMaterial m) {
+        Vec3 sum{};
+        float rough = 0;
+        for (const terrain::GroundLayer& l : m.layers) {
+            sum = {sum.x + (l.color[0] + l.second[0]) / 2, sum.y + (l.color[1] + l.second[1]) / 2, sum.z + (l.color[2] + l.second[2]) / 2};
+            rough += l.roughness;
+        }
+        const float n = static_cast<float>(m.layers.size());
+        m.base_color = {sum.x / n, sum.y / n, sum.z / n};
+        m.roughness = rough / n;
+        m.layers.clear();
+        return m;
+    };
+    for (const SurfaceMaterial& m : s.materials) material_of_.push_back(add(m.layers.empty() ? m : flattened(m)));
+    for (auto& [key, one] : grounds_) one.used = false;
 
     // One instance per entity, with a material for each part of its mesh. A part that is not drawn lets every ray through.
     // Level water is an instance of its own, since only rays that ask for water meet it. Water that glows, and that of figures, is not:
     // it stops the share of the rays that its opacity says, however deep it is.
-    struct Whole { const RenderInstance* first; std::uint64_t id; bool see_through; std::vector<std::uint64_t> materials; std::vector<std::array<float, 4>> colors; };
+    struct Whole { const RenderInstance* first; std::uint64_t id; bool see_through; std::vector<std::uint64_t> materials; std::vector<std::array<float, 4>> colors; std::vector<const Ground*> grounds{}; };
     falls_.find(s);
     std::vector<Whole> wholes;
     std::unordered_map<std::uint64_t, std::size_t> numbers;  // by id
@@ -137,12 +219,43 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
             w.see_through = true;
             continue;
         }
+        if (!material.layers.empty()) {
+            // Rays see ground by the colours of its vertices.
+            const Ground& g = ground(*s.meshes[i.mesh], i.part, material);
+            SurfaceMaterial plain = material;
+            plain.layers.clear();
+            plain.base_color = {1, 1, 1};
+            plain.roughness = g.roughness;
+            plain.emissive = g.emissive;
+            Whole& w = whole_of(i, false);
+            w.materials[i.part] = add(plain);
+            w.grounds.push_back(&g);
+            continue;
+        }
         Whole& w = whole_of(i, water);
         w.materials[i.part] = water ? level_water(material, false) : material_of_[i.material];
         w.see_through |= !water && material.see_through();
     }
     for (auto& [id, sheet] : sheets_) sheet.used = false;
+    std::erase_if(grounds_, [](const auto& one) { return !one.second.used; });
     for (Whole& w : wholes) {
+        if (!w.grounds.empty()) {
+            std::uint64_t key = 0;
+            for (const Ground* g : w.grounds) key = key * 1099511628211u + g->key;
+            Sheet& sheet = sheets_[w.id];
+            sheet.used = true;
+            if (sheet.ground == key && sheet.mesh == s.meshes[w.first->mesh]->id()) continue;
+            sheet.ground = key;
+            sheet.mesh = s.meshes[w.first->mesh]->id();
+            sheet.colors = w.grounds.front()->colors;
+            const MeshData& d = s.meshes[w.first->mesh]->data();
+            // Parts share the colours of their mesh: each takes those of its own vertices.
+            for (std::size_t k = 1; k < w.grounds.size(); ++k)
+                for (std::size_t v = 0; v < sheet.colors.size(); ++v)
+                    if (const auto& c = w.grounds[k]->colors[v]; !d.colors.empty() ? c != d.colors[v] : c != std::array<float, 4>{1, 1, 1, 1}) sheet.colors[v] = c;
+            ++sheet.version;
+            continue;
+        }
         if (w.colors.empty()) continue;
         Sheet& sheet = sheets_[w.id];
         sheet.used = true;
@@ -151,6 +264,7 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
         if (sheet.mesh == s.meshes[w.first->mesh]->id() && std::ranges::equal(sheet.colors, w.colors, close)) continue;
         sheet.mesh = s.meshes[w.first->mesh]->id();
         sheet.colors = std::move(w.colors);
+        sheet.ground = 0;
         ++sheet.version;
     }
     std::erase_if(sheets_, [](const auto& one) { return !one.second.used; });

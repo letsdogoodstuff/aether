@@ -174,12 +174,73 @@ Result<Shape> parse_shape(const Json& given, const std::string& path) {
     return s;
 }
 
+// The keys of a layer of ground beyond its colours, over what `layer` already holds.
+void read_pattern(Reader& r, GroundLayer& layer) {
+    layer.roughness = r.number("roughness", layer.roughness, 0, 1);
+    layer.scale = r.number("scale", layer.scale, 0.05f, 100);
+    layer.grain = r.number("grain", layer.grain, 0, 1);
+    layer.strata = r.number("strata", layer.strata, 0, 1);
+    layer.bump = r.number("bump", layer.bump, 0, 1);
+    layer.patches = r.number("patches", layer.patches, 0, 1);
+}
+
+void read_kind(Reader& r, const Json& given, std::optional<GroundLayer>& out) {
+    if (!given.find("kind")) return;
+    out = ground_of(r.text("kind"));
+    if (!out) r.wrong("kind", "one of grass, earth, rock, sand, snow");
+}
+
+bool read_colour(Reader& r, const Json& given, std::string_view key, std::array<float, 3>& out, float most) {
+    const Json* j = given.find(key);
+    if (!j) return false;
+    if (!Reader::numbers(j, out) || std::ranges::any_of(out, [&](float c) { return c < 0 || c > most; })) r.wrong(key, std::format("three numbers from 0 to {} are expected", most));
+    return true;
+}
+
+// The second tone of a kind, carried over to a colour of one's own.
+std::array<float, 3> second_of(const std::array<float, 3>& color, const std::optional<GroundLayer>& kind) {
+    std::array<float, 3> out = color;
+    if (kind)
+        for (std::size_t c = 0; c < 3; ++c) out[c] = std::min(color[c] * kind->second[c] / std::max(kind->color[c], 1e-4f), 1.0f);
+    return out;
+}
+
 }  // namespace
+
+std::optional<GroundLayer> ground_of(std::string_view kind) {
+    //                                   colour                   second                  rough  scale grain strata bump patches
+    if (kind == "grass") return GroundLayer{{0.045f, 0.115f, 0.012f}, {0.085f, 0.17f, 0.022f}, 0.95f, 2.5f, 0.25f, 0.0f, 0.5f, 0.8f};
+    if (kind == "earth") return GroundLayer{{0.15f, 0.082f, 0.042f}, {0.11f, 0.062f, 0.033f}, 0.95f, 2.5f, 0.25f, 0.0f, 0.5f};
+    if (kind == "rock") return GroundLayer{{0.25f, 0.22f, 0.18f}, {0.18f, 0.165f, 0.15f}, 0.85f, 2.5f, 0.25f, 0.6f, 0.8f, 0.8f};
+    if (kind == "sand") return GroundLayer{{0.42f, 0.31f, 0.17f}, {0.36f, 0.26f, 0.14f}, 0.9f, 2.5f, 0.2f, 0.0f, 0.3f};
+    if (kind == "snow") return GroundLayer{{0.82f, 0.84f, 0.88f}, {0.76f, 0.80f, 0.87f}, 0.6f, 2.5f, 0.1f, 0.0f, 0.2f};
+    return std::nullopt;
+}
+
+Result<GroundLayer> parse_ground_layer(const Json& given, const std::string& path) {
+    Reader r{given, path};
+    GroundLayer out;
+    if (r.only({"kind", "base_color", "second_color", "roughness", "scale", "grain", "strata", "bump", "patches", "emissive_color", "emissive_nits"})) {
+        std::optional<GroundLayer> kind;
+        read_kind(r, given, kind);
+        if (kind) out = *kind;
+        if (read_colour(r, given, "base_color", out.color, 1)) out.second = second_of(out.color, kind);
+        else if (!given.find("kind")) r.wrong("kind", "a layer has a kind or a base_color");
+        read_colour(r, given, "second_color", out.second, 1);
+        read_pattern(r, out);
+        std::array<float, 3> light{1, 1, 1};
+        read_colour(r, given, "emissive_color", light, 1);
+        const float nits = r.number("emissive_nits", 0.0f, 0, 1e5f);
+        for (std::size_t c = 0; c < 3; ++c) out.emissive[c] = light[c] * nits;
+    }
+    if (!r.errors.empty()) return fail(std::move(r.errors));
+    return out;
+}
 
 Result<Material> parse_material(const Json& given, const std::string& path) {
     Reader r{given, path};
     Material m;
-    if (r.only({"name", "color", "color2", "roughness", "emissive"})) {
+    if (r.only({"name", "color", "color2", "roughness", "emissive", "kind", "scale", "grain", "strata", "bump", "patches"})) {
         m.name = r.text("name");
         if (m.name.empty()) r.wrong("name", "a material has a name");
         const auto color = [&](std::string_view key, std::array<float, 3>& out, float most) {
@@ -187,12 +248,20 @@ Result<Material> parse_material(const Json& given, const std::string& path) {
             if (j && (!Reader::numbers(j, out) || std::ranges::any_of(out, [&](float c) { return c < 0 || c > most; })))
                 r.wrong(key, std::format("three numbers from 0 to {} are expected", most));
         };
-        if (!given.find("color")) r.wrong("color", "a material has a colour");
+        std::optional<GroundLayer> kind;
+        read_kind(r, given, kind);
+        if (!given.find("color") && !kind) r.wrong("color", "a material has a colour, or a kind that brings one");
+        if (kind) m.color = kind->color, m.color2 = kind->second, m.roughness = kind->roughness;
         color("color", m.color, 1);
-        m.color2 = m.color;
+        if (given.find("color")) m.color2 = second_of(m.color, kind);
         color("color2", m.color2, 1);
-        m.roughness = r.number("roughness", 0.9f, 0, 1);
+        m.roughness = r.number("roughness", m.roughness, 0, 1);
         color("emissive", m.emissive, 1000);
+        if (std::ranges::any_of(std::array{"kind", "scale", "grain", "strata", "bump", "patches"}, [&](const char* key) { return given.find(key) != nullptr; })) {
+            GroundLayer layer = kind.value_or(GroundLayer{});
+            read_pattern(r, layer);
+            m.pattern = layer;
+        }
     }
     if (!r.errors.empty()) return fail(std::move(r.errors));
     return m;

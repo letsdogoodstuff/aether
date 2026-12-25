@@ -67,3 +67,47 @@ TEST_CASE("a mesh that the game made is no missing asset, whatever its name; a w
     REQUIRE_OK(call("mesh.remove", R"({"name":"dice"})"));
     CHECK_MESSAGE(issues().find("runtime:dice: the game has made no mesh") != std::string::npos, issues());
 }
+
+TEST_CASE("ground painted by layers: the screen shows each layer's colours, rays the middle of them, and what is wrong is named") {
+    TempDir dir;
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("entity.create", R"({"path":"/ground","set":{"Transform":{},"MeshRenderer":{"mesh":"runtime:ground"},"Material":{"layers":[{"kind":"grass"},{"kind":"rock","patches":0},{"kind":"sand"}]}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/sun","set":{"Transform":{"rotation":{"deg":[-60,30,0]}},"DirectionalLight":{"lux":80000}}})"));
+    REQUIRE_OK(call("sim.step"));
+
+    // 8 m by 8 m, one quad; the weights of its four corners alike.
+    const auto ground = [&](const std::string& weights) {
+        std::string all;
+        for (int i = 0; i < 4; ++i) all += std::string(i ? "," : "") + weights;
+        return call("mesh.set", R"({"name":"ground","positions":[-4,0,-4,-4,0,4,4,0,4,4,0,-4],"indices":[0,1,2,0,2,3],"layer_weights":[)" + all + "]}");
+    };
+    int number = 0;
+    const auto albedo = [&] {
+        const Json taken = call("capture", std::format(R"({{"world":"running","width":320,"height":180,"frames":8,"ui":false,"buffers":["albedo"],"exr":false,"name":"ground{}",)"
+                                                       R"("view":{{"position":[0,5,0.01],"look_at":[0,0,0],"fov_y":{{"deg":45}}}}}})", number++));
+        REQUIRE_OK(taken);
+        return std::array{num(taken, "result.images.0.statistics.mean.0"), num(taken, "result.images.0.statistics.mean.1"), num(taken, "result.images.0.statistics.mean.2")};
+    };
+    // The middle of the two colours of rock and of sand (terrain/parse.cpp), to which the screen keeps on average.
+    REQUIRE_OK(ground("0,1,0"));
+    const auto rock = albedo();
+    CHECK(rock[0] == doctest::Approx((0.25 + 0.18) / 2).epsilon(0.08));
+    REQUIRE_OK(ground("0,0,2"));  // of any sum
+    const auto sand = albedo();
+    CHECK(sand[0] == doctest::Approx((0.42 + 0.36) / 2).epsilon(0.05));
+    CHECK(sand[2] == doctest::Approx((0.17 + 0.14) / 2).epsilon(0.05));
+    REQUIRE_OK(ground("0,0,0"));  // none said: the first
+    const auto grass = albedo();
+    CHECK(grass[1] > grass[0] * 1.5);
+
+    const Json odd = call("mesh.set", R"({"name":"ground","positions":[0,0,0,0,0,1,1,0,0],"indices":[0,1,2],"layer_weights":[1,0,1,0]})");
+    CHECK_FALSE(odd.find("ok")->as_bool().value_or(true));
+    CHECK(write_json(odd).find("3 for one layer") != std::string::npos);
+    CHECK_FALSE(call("entity.patch", R"({"entity":"/ground","patch":{"Material":{"layers":[{"kind":"moss"}]}}})").find("ok")->as_bool().value_or(true));
+    CHECK_FALSE(call("entity.patch", R"({"entity":"/ground","patch":{"Material":{"layers":[{},{},{},{},{},{},{},{},{}]}}})").find("ok")->as_bool().value_or(true));
+    REQUIRE_OK(call("entity.patch", R"({"entity":"/ground","patch":{"Material":{"base_color":[1,0,0]}}})"));
+    const Json warned = call("capture", R"({"world":"running","width":64,"height":36,"frames":1,"name":"warned","exr":false})");
+    REQUIRE_OK(warned);
+    CHECK(write_json(warned).find("a material with layers takes its colours") != std::string::npos);
+}

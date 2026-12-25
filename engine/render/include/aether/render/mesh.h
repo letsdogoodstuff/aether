@@ -56,6 +56,9 @@ struct MeshData {
     // One per position, or empty: linear, not sRGB, as glTF has COLOR_0. They multiply the base colour, and alpha the
     // opacity where the material reads alpha. Held to 0 to 1.
     std::vector<std::array<float, 4>> colors{};
+    // One per position, or empty: how much of each of the material's layers it is, in parts of any sum (0: the first).
+    std::vector<std::array<std::uint8_t, 8>> layer_weights{};
+    std::uint32_t weighted_layers = 0;  // of them, how many were given
     std::vector<MeshLevel> levels{};  // coarser ones, the finest of them first, errors never falling. The renderer picks
 };
 

@@ -166,6 +166,17 @@ void check_script(const ComponentValue& value, std::string_view path, Errors& er
     }
 }
 
+// Every layer is one that can be painted.
+void check_material(const ComponentValue& value, std::string_view path, Errors& errors) {
+    const Material& m = std::get<Material>(value);
+    const Json::Array* layers = m.layers.as_array();
+    if (!layers) return;
+    if (layers->size() > terrain::kMostLayers) add_error(errors, {.code = ErrorCode::limit_exceeded, .message = "a material has at most 8 layers", .path = join_path(path, "layers")});
+    for (std::size_t i = 0; i < std::min(layers->size(), terrain::kMostLayers); ++i)
+        if (auto made = terrain::parse_ground_layer((*layers)[i], index_path(join_path(path, "layers"), i)); !made)
+            for (const Error& e : made.error()) add_error(errors, e);
+}
+
 // Every material and stroke is one that the terrain can be built from.
 void check_terrain(const ComponentValue& value, std::string_view path, Errors& errors) {
     const Terrain& t = std::get<Terrain>(value);
@@ -332,6 +343,18 @@ std::vector<ComponentSchema> build_schemas() {
                                 "Only acts on water, that is with clear_depth above 0; on any other surface it does nothing. How "
                                 "densely foam covers the water at the shore and around what stands in it, as far as it is less "
                                 "deep than five times wave_height. 0 is none, 0.3 a soft rim, 1 is white"),
+         field<&Material::layers>("layers", FieldType::list, "", {},
+                                  "Ground of up to 8 kinds in one material, painted pixel by pixel with ragged borders, fine grain, rock bands and bumps: "
+                                  "[{kind: grass|earth|rock|sand|snow}] is enough and looks right. Each may also set base_color and second_color (linear "
+                                  "[r,g,b]; broad soft patches run between them), roughness, scale (metres across a patch), grain, strata, bump, patches (0 to 1), "
+                                  "emissive_color, emissive_nits. How much of which a place is comes from the mesh's vertices: mesh.set layer_weights, one "
+                                  "number per layer and vertex; without them it is all of the first layer. The pattern lies in the mesh's own coordinates, "
+                                  "so it moves with the mesh, and pieces of one ground must share them: pieces placed by their transforms show seams. "
+                                  "Vertex colours multiply. base_color, textures, metallic and opacity of the material are not used with layers. "
+                                  "patches lays lighter and darker, warmer and cooler areas a few metres across over a layer, and small tufts where it "
+                                  "has no bands, so that it looks less uniform and keeps its colour on average; grass and rock bring 0.8, the other kinds "
+                                  "and a layer with only a base_color 0"),
+         field<&Material::border>("border", number, "", {0.0f, 1.0f}, "With layers: how ragged their borders are, 0 straight along the weights"),
          field<&Material::flow>("flow", number, "m/s", {-100.0f, 100.0f},
                                 "Only acts on water, that is with clear_depth above 0. How fast it flows. Level water runs towards "
                                 "rising V of the mesh's texture coordinates, which so lead a river round its bends, and takes waves and "
@@ -339,7 +362,8 @@ std::vector<ComponentSchema> build_schemas() {
                                 "streaks. There this is the speed at the upper edge only: below it gravity makes it faster, by itself. "
                                 "foam then says how white it is at its foot; any water that it falls into foams and ripples there. U has "
                                 "to run from 0 to 1 across a sheet that falls. 0 is still, 0.3 a slow river, 1.5 a brook. Where V is the "
-                                "same all over a mesh, level water stays still, and the scene's issues say so")});
+                                "same all over a mesh, level water stays still, and the scene's issues say so")},
+        check_material);
 
     add(ComponentType::directional_light, "DirectionalLight", "Sun-like light along -Z",
         {field<&DirectionalLight::color>("color", FieldType::color, "", {0.0f, 1.0f},
@@ -520,7 +544,7 @@ std::vector<ComponentSchema> build_schemas() {
          field<&Terrain::max>("max", FieldType::vec3, "m", {}, "Highest corner"),
          field<&Terrain::cell>("cell", number, "m", {0.25f, 2.0f}, "Distance between samples; 0.5 shows things of 1 m and more"),
          field<&Terrain::seed>("seed", number, "", {0.0f, 1e6f}, "Another number: other noise on rough strokes and other mottling"),
-         field<&Terrain::materials>("materials", FieldType::list, "", {}, "[{name, color: [r,g,b], color2?, roughness?, emissive?}], at most 16"),
+         field<&Terrain::materials>("materials", FieldType::list, "", {}, "[{name, color: [r,g,b], color2?, roughness?, emissive?, kind?, scale?, grain?, strata?, bump?, patches?}], at most 16. kind (grass, earth, rock, sand or snow) paints it pixel by pixel as Material.layers does, and brings colours of its own; so do scale, grain, strata, bump and patches"),
          field<&Terrain::strokes>("strokes", FieldType::list, "", {}, "[{op: add|subtract|smooth|paint|flatten|erase, shape: {kind: ground|box|sphere|path|hill|prism|trench, ...}, material?, blend?, rough?, seed?, strength?, tag?}], applied in order"),
          field<&Terrain::collide>("collide", boolean, "", {}, "false: it is only seen"),
          field<&Terrain::layer>("layer", string, "", {}, "Collision layer")},

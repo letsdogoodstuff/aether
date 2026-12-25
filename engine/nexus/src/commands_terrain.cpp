@@ -57,11 +57,14 @@ void build(TerrainBuilt& out, const TerrainBuilt* base, const terrain::Settings&
             shape->indices = piece.indices;
             physics::cook(*shape);
             for (const terrain::Piece::Group& g : piece.groups) made[i].materials.push_back(g.material);
+            made[i].layers = piece.layers;
 #ifdef AETHER_RENDER
             render::MeshData data;
             data.positions = std::move(piece.positions);
             data.normals = std::move(piece.normals);
             data.colors = std::move(piece.colors);
+            data.layer_weights = std::move(piece.weights);
+            data.weighted_layers = static_cast<std::uint32_t>(made[i].layers.size());
             data.indices = std::move(piece.indices);
             for (const terrain::Piece::Group& g : piece.groups) data.parts.push_back({g.first, g.count});
             if (auto mesh = render::Mesh::create(std::format("terrain:{}/{}", serial, dirty[i]), std::move(data))) made[i].mesh = std::move(*mesh);

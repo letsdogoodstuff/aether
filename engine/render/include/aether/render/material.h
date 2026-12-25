@@ -4,8 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 #include "aether/core/math.h"
+#include "aether/terrain/ground.h"
 
 namespace aether::render {
 
@@ -44,6 +46,10 @@ struct SurfaceMaterial {
     bool tiles = false;  // kTiles is on it (shaders/tiles.slang). Its mean is 1, and rays see the base colour alone
     float clear_depth = 0, wave_height = 0;  // metres. As in scene::Material; opacity then only says what rays make of it
     float foam = 0, flow = 0;
+    // Ground painted pixel by pixel, by the weights of the mesh's vertices (MeshData::layer_weights). Empty: none. Then
+    // the textures and the base colour above say nothing.
+    std::vector<terrain::GroundLayer> layers{};
+    float border = 0.7f;  // 0 to 1: how ragged the borders between layers are
     bool wants_second_uvs = false;  // a texture was made for them; we have only the first, and draw it with those
 
     static constexpr std::array<UvTransform, slots> same_for_all(const UvTransform& t) { return {t, t, t, t, t}; }

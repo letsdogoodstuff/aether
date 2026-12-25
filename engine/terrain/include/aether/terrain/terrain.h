@@ -20,6 +20,7 @@
 #include "aether/core/jobs.h"
 #include "aether/core/json.h"
 #include "aether/core/math.h"
+#include "aether/terrain/ground.h"
 
 namespace aether::terrain {
 
@@ -61,6 +62,9 @@ struct Material {
     std::array<float, 3> color{0.5f, 0.5f, 0.5f}, color2{0.5f, 0.5f, 0.5f};  // mottled between the two
     float roughness = 0.9f;
     std::array<float, 3> emissive{};
+    // Set by `kind`, `scale`, `grain`, `strata` or `bump`: the terrain is then painted pixel by pixel (ground.h). Its
+    // colours and roughness are the ones above.
+    std::optional<GroundLayer> pattern{};
 };
 
 struct Settings {
@@ -87,6 +91,9 @@ struct Piece {
     };
     std::vector<Vec3> positions, normals;
     std::vector<std::array<float, 4>> colors;
+    // Of a terrain with a pattern: how much of each of `layers` a vertex is, and there is one group and white `colors`.
+    std::vector<std::array<std::uint8_t, kMostLayers>> weights;
+    std::vector<int> layers;  // materials of the terrain, the ones that weigh most in this piece
     std::vector<std::uint32_t> indices;
     std::vector<Group> groups;
 };

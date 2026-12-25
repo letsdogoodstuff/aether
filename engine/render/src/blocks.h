@@ -72,8 +72,10 @@ struct Geometry {
 };
 struct GBuffer {
     Geometry geometry{};
+    rhi::Descriptor noise{}, noise_sampler{}, layers{};
+    std::uint64_t pad = 0;  // the block ends on 16 bytes
     using Self = GBuffer;
-    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(geometry)}); }
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(geometry), F(noise), F(noise_sampler), F(layers)}); }
 };
 
 struct DirectInputs {

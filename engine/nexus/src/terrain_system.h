@@ -22,6 +22,7 @@ struct TerrainPiece {
     std::shared_ptr<const physics::Geometry> shape;  // with its collision shape made
     std::shared_ptr<const render::Mesh> mesh;        // none in a build without a renderer
     std::vector<int> materials;                      // of each part, into the field's
+    std::vector<int> layers;                         // of a patterned terrain: what its vertices' weights are of
 };
 
 // One state of a terrain, finished and not changed any more.

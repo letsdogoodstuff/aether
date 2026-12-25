@@ -41,6 +41,8 @@ Piece Field::mesh(std::uint32_t piece) const {
     constexpr std::uint32_t kNone = 0xFFFFFFFFu;
     std::vector<std::uint32_t> vertex(total, kNone);
     std::vector<std::uint8_t> mains;
+    const bool patterned = std::ranges::any_of(f.materials, [](const Material& m) { return m.pattern.has_value(); });
+    std::vector<std::array<float, kMostMaterials>> every;  // of each vertex, for a terrain with a pattern
     const auto gradient = [&](int x, int y, int z) {
         return Vec3{d[index(x + 1, y, z)] - d[index(x - 1, y, z)], d[index(x, y + 1, z)] - d[index(x, y - 1, z)], d[index(x, y, z + 1)] - d[index(x, y, z - 1)]};
     };
@@ -92,6 +94,10 @@ Piece Field::mesh(std::uint32_t piece) const {
         out.positions.push_back(p);
         out.normals.push_back(normal);
         out.colors.push_back(color);
+        if (patterned) {
+            auto& one = every.emplace_back();
+            std::copy(std::begin(weights), std::end(weights), one.begin());
+        }
         mains.push_back(static_cast<std::uint8_t>(main));
         return slot;
     };
@@ -129,6 +135,31 @@ Piece Field::mesh(std::uint32_t piece) const {
                     else triangle(q[0], q[1], q[3]), triangle(q[1], q[2], q[3]);
                 }
             }
+    if (patterned && !out.positions.empty()) {
+        // The layers that weigh most in this piece; what a vertex has of others goes to none, and the rest is scaled up.
+        std::array<float, kMostMaterials> sum{};
+        for (const auto& one : every) {
+            float all = 0;
+            for (const float w : one) all += w;
+            for (std::size_t i = 0; i < kMostMaterials; ++i) sum[i] += all > 0 ? one[i] / all : 0;
+        }
+        std::vector<int> order;
+        for (std::size_t i = 0; i < f.materials.size(); ++i)
+            if (sum[i] > 0) order.push_back(static_cast<int>(i));
+        std::ranges::stable_sort(order, [&](int a, int b) { return sum[static_cast<std::size_t>(a)] > sum[static_cast<std::size_t>(b)]; });
+        order.resize(std::min(order.size(), kMostLayers));
+        std::ranges::sort(order);
+        for (const auto& one : every) {
+            float all = 0;
+            for (const int i : order) all += one[static_cast<std::size_t>(i)];
+            std::array<std::uint8_t, kMostLayers> w{};
+            for (std::size_t k = 0; k < order.size(); ++k) w[k] = static_cast<std::uint8_t>(all > 0 ? one[static_cast<std::size_t>(order[k])] / all * 255 + 0.5f : 0);
+            out.weights.push_back(w);
+        }
+        out.colors.assign(out.positions.size(), {1, 1, 1, 1});
+        out.layers = std::move(order);
+        for (std::size_t i = 1; i < of_material.size(); ++i) of_material[0].insert(of_material[0].end(), of_material[i].begin(), of_material[i].end()), of_material[i].clear();
+    }
     for (std::size_t i = 0; i < of_material.size(); ++i) {
         if (of_material[i].empty()) continue;
         out.groups.push_back({static_cast<std::uint32_t>(out.indices.size()), static_cast<std::uint32_t>(of_material[i].size()), static_cast<int>(i)});

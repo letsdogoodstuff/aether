@@ -30,6 +30,19 @@ public:
         for (const auto& [number, piece] : state->now->pieces) {
             if (!piece.mesh) continue;
             render::TerrainMesh one{.piece = number, .mesh = piece.mesh, .materials = {}};
+            if (!piece.layers.empty()) {
+                render::SurfaceMaterial ground{.base_color = {1, 1, 1}};
+                for (const int i : piece.layers) {
+                    const terrain::Material& m = materials[static_cast<std::size_t>(i)];
+                    terrain::GroundLayer layer = m.pattern.value_or(terrain::GroundLayer{.grain = 0, .bump = 0});
+                    layer.color = m.color, layer.second = m.color2, layer.roughness = m.roughness, layer.emissive = m.emissive;
+                    layer.id = static_cast<std::uint32_t>(i);
+                    ground.layers.push_back(layer);
+                }
+                one.materials.push_back(std::move(ground));
+                out.push_back(std::move(one));
+                continue;
+            }
             for (const int i : piece.materials) {
                 const terrain::Material& m = materials[static_cast<std::size_t>(i)];
                 // The vertices carry the colour.

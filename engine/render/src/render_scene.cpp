@@ -218,6 +218,18 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             return water;
         }
         if (own.wave_height > 0 || own.foam > 0 || own.flow != 0) issue(id, "wave_height, foam and flow have no effect while clear_depth is 0");
+        if (const Json::Array* a = own.layers.as_array(); a && !a->empty()) {
+            std::vector<terrain::GroundLayer> layers;
+            for (std::size_t k = 0; k < std::min(a->size(), terrain::kMostLayers); ++k)
+                if (auto made = terrain::parse_ground_layer((*a)[k], "layers")) {
+                    made->id = static_cast<std::uint32_t>(k);
+                    layers.push_back(*made);
+                }
+            if (own.base_color != scene::Material{}.base_color || !own.base_color_texture.empty() || !own.normal_texture.empty() || !own.metallic_roughness_texture.empty() ||
+                !own.emissive_texture.empty() || own.alpha_mode != scene::AlphaMode::opaque || own.metallic != 0)
+                issue(id, "a material with layers takes its colours and roughness from them: its base_color, textures, metallic and alpha_mode are not used");
+            return SurfaceMaterial{.base_color = {1, 1, 1}, .emissive_lights = own.emissive_lights, .double_sided = own.double_sided, .layers = std::move(layers), .border = own.border};
+        }
         return out;
     };
     const auto number_of = [&](const SurfaceMaterial& material) {

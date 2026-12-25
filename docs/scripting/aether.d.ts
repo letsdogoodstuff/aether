@@ -96,6 +96,10 @@ interface Components {
     wave_height: number;
     /** Only acts on water, that is with clear_depth above 0; on any other surface it does nothing. How densely foam covers the water at the shore and around what stands in it, as far as it is less deep than five times wave_height. 0 is none, 0.3 a soft rim, 1 is white [0 to 1] */
     foam: number;
+    /** Ground of up to 8 kinds in one material, painted pixel by pixel with ragged borders, fine grain, rock bands and bumps: [{kind: grass|earth|rock|sand|snow}] is enough and looks right. Each may also set base_color and second_color (linear [r,g,b]; broad soft patches run between them), roughness, scale (metres across a patch), grain, strata, bump, patches (0 to 1), emissive_color, emissive_nits. How much of which a place is comes from the mesh's vertices: mesh.set layer_weights, one number per layer and vertex; without them it is all of the first layer. The pattern lies in the mesh's own coordinates, so it moves with the mesh, and pieces of one ground must share them: pieces placed by their transforms show seams. Vertex colours multiply. base_color, textures, metallic and opacity of the material are not used with layers. patches lays lighter and darker, warmer and cooler areas a few metres across over a layer, and small tufts where it has no bands, so that it looks less uniform and keeps its colour on average; grass and rock bring 0.8, the other kinds and a layer with only a base_color 0 */
+    layers: { clip: string; time: number; name: string }[];
+    /** With layers: how ragged their borders are, 0 straight along the weights [0 to 1] */
+    border: number;
     /** Only acts on water, that is with clear_depth above 0. How fast it flows. Level water runs towards rising V of the mesh's texture coordinates, which so lead a river round its bends, and takes waves and foam along. Where the mesh is steeper than 45 degrees water falls, however V runs, as a sheet of white streaks. There this is the speed at the upper edge only: below it gravity makes it faster, by itself. foam then says how white it is at its foot; any water that it falls into foams and ripples there. U has to run from 0 to 1 across a sheet that falls. 0 is still, 0.3 a slow river, 1.5 a brook. Where V is the same all over a mesh, level water stays still, and the scene's issues say so (m/s) [-100 to 100] */
     flow: number;
   };
@@ -363,7 +367,7 @@ interface Components {
     cell: number;
     /** Another number: other noise on rough strokes and other mottling [0 to 1e+06] */
     seed: number;
-    /** [{name, color: [r,g,b], color2?, roughness?, emissive?}], at most 16 */
+    /** [{name, color: [r,g,b], color2?, roughness?, emissive?, kind?, scale?, grain?, strata?, bump?, patches?}], at most 16. kind (grass, earth, rock, sand or snow) paints it pixel by pixel as Material.layers does, and brings colours of its own; so do scale, grain, strata, bump and patches */
     materials: { clip: string; time: number; name: string }[];
     /** [{op: add|subtract|smooth|paint|flatten|erase, shape: {kind: ground|box|sphere|path|hill|prism|trench, ...}, material?, blend?, rough?, seed?, strength?, tag?}], applied in order */
     strokes: { clip: string; time: number; name: string }[];
@@ -459,6 +463,10 @@ interface ComponentsInput {
     wave_height?: number;
     /** Only acts on water, that is with clear_depth above 0; on any other surface it does nothing. How densely foam covers the water at the shore and around what stands in it, as far as it is less deep than five times wave_height. 0 is none, 0.3 a soft rim, 1 is white [0 to 1] */
     foam?: number;
+    /** Ground of up to 8 kinds in one material, painted pixel by pixel with ragged borders, fine grain, rock bands and bumps: [{kind: grass|earth|rock|sand|snow}] is enough and looks right. Each may also set base_color and second_color (linear [r,g,b]; broad soft patches run between them), roughness, scale (metres across a patch), grain, strata, bump, patches (0 to 1), emissive_color, emissive_nits. How much of which a place is comes from the mesh's vertices: mesh.set layer_weights, one number per layer and vertex; without them it is all of the first layer. The pattern lies in the mesh's own coordinates, so it moves with the mesh, and pieces of one ground must share them: pieces placed by their transforms show seams. Vertex colours multiply. base_color, textures, metallic and opacity of the material are not used with layers. patches lays lighter and darker, warmer and cooler areas a few metres across over a layer, and small tufts where it has no bands, so that it looks less uniform and keeps its colour on average; grass and rock bring 0.8, the other kinds and a layer with only a base_color 0 */
+    layers?: { clip: string; time: number; name: string }[];
+    /** With layers: how ragged their borders are, 0 straight along the weights [0 to 1] */
+    border?: number;
     /** Only acts on water, that is with clear_depth above 0. How fast it flows. Level water runs towards rising V of the mesh's texture coordinates, which so lead a river round its bends, and takes waves and foam along. Where the mesh is steeper than 45 degrees water falls, however V runs, as a sheet of white streaks. There this is the speed at the upper edge only: below it gravity makes it faster, by itself. foam then says how white it is at its foot; any water that it falls into foams and ripples there. U has to run from 0 to 1 across a sheet that falls. 0 is still, 0.3 a slow river, 1.5 a brook. Where V is the same all over a mesh, level water stays still, and the scene's issues say so (m/s) [-100 to 100] */
     flow?: number;
   };
@@ -726,7 +734,7 @@ interface ComponentsInput {
     cell?: number;
     /** Another number: other noise on rough strokes and other mottling [0 to 1e+06] */
     seed?: number;
-    /** [{name, color: [r,g,b], color2?, roughness?, emissive?}], at most 16 */
+    /** [{name, color: [r,g,b], color2?, roughness?, emissive?, kind?, scale?, grain?, strata?, bump?, patches?}], at most 16. kind (grass, earth, rock, sand or snow) paints it pixel by pixel as Material.layers does, and brings colours of its own; so do scale, grain, strata, bump and patches */
     materials?: { clip: string; time: number; name: string }[];
     /** [{op: add|subtract|smooth|paint|flatten|erase, shape: {kind: ground|box|sphere|path|hill|prism|trench, ...}, material?, blend?, rough?, seed?, strength?, tag?}], applied in order */
     strokes?: { clip: string; time: number; name: string }[];
@@ -881,7 +889,7 @@ interface Commands {
   /** How an author's scripts are doing: off and why, errors, and for tools and menus ms of processor time a tick and memory_mb. Those two differ from computer to computer: show them, decide nothing by them. */
   "author.status": { args: { author?: string; }; result: { authors: any[]; } };
   /** Make or replace a mesh while the game runs, for MeshRenderer.mesh and mesh colliders: "runtime:<name>". Pictures, light and collisions take the new triangles at once, and the old ones are let go. Make what changes often, such as terrain, in pieces: only the piece that is set is built again. The mesh belongs to the run: sim.reset, game.restart, game.load and a change of level drop it (mesh.list). After game.load colliders still have the triangles they had when the game was saved, until the mesh is made again or removed. */
-  "mesh.set": { args: { name: string; positions: NumberList; indices: NumberList; normals?: NumberList; uvs?: NumberList; colors?: NumberList; groups?: ({ count: number; material?: string; })[]; }; result: { mesh: string; vertices: number; triangles: number; } };
+  "mesh.set": { args: { name: string; positions: NumberList; indices: NumberList; normals?: NumberList; uvs?: NumberList; colors?: NumberList; layer_weights?: NumberList; groups?: ({ count: number; material?: string; })[]; }; result: { mesh: string; vertices: number; triangles: number; } };
   /** Drop a mesh that mesh.set made. What still names it is not drawn and collides with nothing. */
   "mesh.remove": { args: { name: string; }; result: { removed: boolean; } };
   /** The meshes that mesh.set made in this run. */

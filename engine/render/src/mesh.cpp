@@ -174,6 +174,7 @@ Result<std::shared_ptr<const Mesh>> Mesh::create(std::string name, MeshData data
     if (!data.tangents.empty() && data.tangents.size() != count) return bad("there must be one tangent per position, or none");
     if (!data.skin.empty() && data.skin.size() != count) return bad("there must be joints for every position, or none");
     if (!data.colors.empty() && data.colors.size() != count) return bad("there must be one colour per position, or none");
+    if (!data.layer_weights.empty() && data.layer_weights.size() != count) return bad("there must be weights of layers for every position, or none");
     bool alpha = false;
     for (auto& colour : data.colors)
         for (std::size_t c = 0; c < 4; ++c) {
@@ -235,6 +236,9 @@ std::size_t SurfaceMaterialHash::operator()(const SurfaceMaterial& m) const {
         for (const float f : t) add(std::hash<float>{}(f));
     add((m.wants_second_uvs ? 1u : 0u) | (m.emissive_lights ? 2u : 0u) | (m.tiles ? 4u : 0u));
     for (const SurfaceTexture& t : m.textures) add(static_cast<std::size_t>(t.model * 31 + t.index));
+    for (const terrain::GroundLayer& l : m.layers)
+        for (const float f : {l.color[0], l.color[1], l.color[2], l.second[0], l.second[1], l.second[2], l.roughness, l.scale, l.grain, l.strata, l.bump, l.patches, l.emissive[0], l.emissive[1], l.emissive[2], static_cast<float>(l.id), m.border})
+            add(std::hash<float>{}(f));
     return h;
 }
 

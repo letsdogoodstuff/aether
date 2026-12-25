@@ -74,6 +74,8 @@ struct Material {
     float wave_height = 0.0f;  // metres, on such a surface
     float foam = 0.0f;         // 0 to 1, on such a surface only, where it is shallow
     float flow = 0.0f;         // metres per second along such a surface: towards rising V; where it is steep, down, and this at the upper edge only
+    Json layers = Json::make_array();  // ground painted per pixel: up to 8 of {kind, base_color, ...}, see aether/terrain/ground.h
+    float border = 0.7f;               // 0 to 1: how ragged the borders between the layers are
     friend bool operator==(const Material&, const Material&) = default;
 };
 

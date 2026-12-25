@@ -53,10 +53,17 @@ struct Material {
     std::array<float4, 5> uv_u, uv_v;  // these and the next in the order of SurfaceMaterial::Slot
     std::uint32_t flags = 0;
     float clear_depth = 0, wave_height = 0, foam = 0, flow = 0;
-    std::array<std::uint32_t, 3> pad{};
+    std::uint32_t layer_first = 0, layer_count = 0;
+    float border = 0;
     std::array<rhi::Descriptor, 5> textures{}, samplers{};
 };
 static_assert(sizeof(Material) == 320);
+
+// A layer of ground, as gbuffer.slang reads it. w: roughness, scale, the seed of its borders, 0.
+struct Ground {
+    float4 color, second, knobs, emissive;  // emissive.w: patches
+};
+static_assert(sizeof(Ground) == 64);
 
 struct Light {
     float4 position, direction, color, right, up;
