@@ -1,5 +1,6 @@
 // A game in C++ that brings the engine down: what comes back, and what does not. The engine runs as its own process.
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -290,14 +291,23 @@ TEST_CASE("guard: a game whose ground and dice are made by its code comes back w
     write(run.dir.path / "game" / "game.cpp", kMadeGround);
     run.start({"--empty", "--play", "--guard"});
     const auto y = [&] { return num(run.call("scene.query", R"({"ids":["/die"],"fields":["Transform.position"],"world":"running"})"), "result.entities.0.components.Transform.position.1"); };
+    // Until it lies still there: on a slow processor the game's time goes slower than ours.
+    const auto lies_at = [&](double low, double high) {
+        double at = 0;
+        for (int i = 0; i < 1200; ++i, pause(50)) {
+            at = y();
+            if (at > low && at < high && std::abs(num(run.call("sim.motion", R"({"entity":"/die"})"), "result.velocity.1")) < 0.1) break;
+        }
+        CHECK(at > low);
+        CHECK(at < high);
+        return at;
+    };
     for (int i = 0; i < 200 && !(y() < 0.6); ++i) pause(50);
     REQUIRE(y() > 0.2);
     pause(1200);  // a snapshot with the first ground
     REQUIRE(ok(run.function("lower")));
-    pause(1500);
-    const double lies = y();
-    CHECK(lies > -1.8);
-    CHECK(lies < -1.4);
+    const double lies = lies_at(-1.8, -1.4);
+    pause(1200);  // and one with the lower ground
     REQUIRE(ok(run.function("throw")));
     pause(700);  // a checkpoint is half a second after the one before at the latest; the die flies for almost three
     CHECK_FALSE(run.ask("game.call", R"({"name":"boom"})").has_value());
@@ -311,8 +321,7 @@ TEST_CASE("guard: a game whose ground and dice are made by its code comes back w
     INFO(write_json(under), write_json(motion));
     CHECK(num(under, "distance") == doctest::Approx(11));
     CHECK(num(motion, "velocity.1") > 2);
-    pause(4500);
-    CHECK(y() == doctest::Approx(lies).epsilon(0.1));
+    CHECK(lies_at(-1.8, -1.4) == doctest::Approx(lies).epsilon(0.1));
     CHECK(run.said("It goes on") == 1);
     run.stop();
 }
