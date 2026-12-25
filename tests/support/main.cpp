@@ -3,8 +3,11 @@
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
+#include "system.h"
+
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -45,8 +48,18 @@ void skip(std::string_view why) {
 }  // namespace test
 
 int main(int argc, char** argv) {
+    test::use_own_folders();
+    const std::string allowed = test::persons_allowed_list();
     doctest::Context context(argc, argv);
-    if (const int code = context.run(); code != 0 || context.shouldExit()) return code;
+    const int code = context.run();
+    for (const auto& folder : test::left_behind()) std::printf("left in the temporary folder: %s\n", folder.string().c_str());
+    test::remove_own_folders();
+    // No test may touch what is the person's.
+    if (const std::string fault = test::allowed_list_fault(allowed); !fault.empty()) {
+        std::printf("FAILED: the person's list of allowed projects was changed:\n%s", fault.c_str());
+        return 1;
+    }
+    if (code != 0 || context.shouldExit()) return code;
     if (empty) std::printf("FAILED: no test case fits the filters\n");
     return empty ? 1 : skipped && !output_counts() ? kSkipped : 0;
 }

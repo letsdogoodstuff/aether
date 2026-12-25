@@ -16,7 +16,10 @@
 #include <mach/mach.h>
 #endif
 
+#include <algorithm>
+#include <cerrno>
 #include <fstream>
+#include <sstream>
 
 extern char** environ;
 
@@ -24,8 +27,21 @@ namespace test {
 
 namespace fs = std::filesystem;
 
+namespace {
+std::string folder_prefix() { return "aether-test-"; }
+fs::path temporary_root() { return fs::canonical("/tmp"); }
+long long own_process() { return ::getpid(); }
+bool process_alive(long long pid) { return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM; }
+fs::path persons_folder() {
+    const char* home = ::getenv("HOME");
+    return home && *home ? fs::path(home) / "Library/Application Support/Aether" : fs::path();
+}
+}  // namespace
+
+#include "system_common.inc"
+
 TempDir::TempDir() {
-    std::string pattern = "/tmp/aether-test-XXXXXX";
+    std::string pattern = "/tmp/aether-test-" + std::to_string(::getpid()) + "-XXXXXX";
     REQUIRE(::mkdtemp(pattern.data()));
     path = fs::canonical(pattern);
 }

@@ -5,12 +5,14 @@
 #include <chrono>
 #include <cstdlib>
 #include <format>
+#include <mutex>
 #include <fstream>
 #include <map>
 #include <set>
 #include <thread>
 
 #include "aether/core/json.h"
+#include "aether/platform/files.h"
 #include "aether/platform/process.h"
 
 #if !defined(_WIN32)
@@ -192,13 +194,56 @@ std::string identity(const fs::path& project) {
     const fs::path real = fs::canonical(project, ec);
     return (ec ? fs::absolute(project, ec) : real).string();
 }
+
+// What the person allows for a project in a temporary folder is not written down: the folder goes, and whoever later
+// makes one of its name would be allowed to run code.
+std::mutex g_for_now_mutex;
+std::set<std::string> g_for_now;
+
+bool temporary(const std::string& project) {
+    std::error_code ec;
+    std::vector<fs::path> roots{fs::temp_directory_path(ec)};
+#ifndef _WIN32
+    roots.insert(roots.end(), {"/tmp", "/var/tmp", "/var/folders"});
+#endif
+    for (const fs::path& root : roots) {
+        if (root.empty()) continue;
+        const fs::path real = fs::weakly_canonical(root, ec);
+        const fs::path below = fs::path(project).lexically_relative(ec ? root : real);
+        if (!below.empty() && *below.begin() != "..") return true;
+    }
+    return false;
+}
+// The list of the person themselves, not one that whoever starts the engine has named.
+bool persons_own(const fs::path& user_folder) {
+    const char* given = std::getenv("AETHER_USER_FOLDER");
+    return user_folder.empty() && !(given && *given);
+}
+
+// Whether the folder that a line names is gone for good: not merely on a disk that is not there now.
+bool gone(const std::string& line) {
+    const fs::path project(line);
+    std::error_code ec;
+    if (fs::exists(project, ec) || ec) return false;
+#if defined(_WIN32)
+    return fs::exists(project.root_path(), ec);
+#else
+    auto part = project.begin();
+    if (std::distance(part, project.end()) > 2 && *++part == "Volumes") return fs::exists(fs::path("/Volumes") / *++part, ec);
+    return true;
+#endif
+}
 }  // namespace
 
 bool trusted(const fs::path& user_folder, const fs::path& project) {
     const auto file = trust_file(user_folder);
     if (!file) return false;
-    std::ifstream in(*file);
     const std::string wanted = identity(project);
+    if (persons_own(user_folder) && temporary(wanted)) {
+        const std::lock_guard lock(g_for_now_mutex);
+        return g_for_now.contains(wanted);  // a line of an earlier version counts no more
+    }
+    std::ifstream in(*file);
     for (std::string line; std::getline(in, line);)
         if (line == wanted) return true;
     return false;
@@ -208,12 +253,22 @@ Result<void> trust(const fs::path& user_folder, const fs::path& project) {
     const auto file = trust_file(user_folder);
     if (!file) return fail(file.error());
     if (trusted(user_folder, project)) return {};
+    const std::string wanted = identity(project);
+    if (persons_own(user_folder) && temporary(wanted)) {
+        const std::lock_guard lock(g_for_now_mutex);
+        g_for_now.insert(wanted);
+        return {};
+    }
     std::error_code ec;
     fs::create_directories(file->parent_path(), ec);
-    std::ofstream out(*file, std::ios::app);
-    out << identity(project) << '\n';
-    out.flush();
-    if (!out) return fail(ErrorCode::permission_denied, "cannot write " + file->string());
+    // Written anew, without the lines whose folder is gone.
+    std::string text;
+    std::ifstream in(*file);
+    for (std::string line; std::getline(in, line);)
+        if (!line.empty() && !gone(line)) text += line + "\n";
+    in.close();
+    text += wanted + "\n";
+    if (!platform::write_file_atomic(*file, text)) return fail(ErrorCode::permission_denied, "cannot write " + file->string());
     return {};
 }
 

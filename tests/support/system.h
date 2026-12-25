@@ -22,6 +22,16 @@ struct TempDir {
     void write(const std::string& relative, std::string_view data) const;
 };
 
+// For support/main.cpp. Before any test: the list of projects that may run C++ is one of this program's own, never the
+// person's, and what test programs that were killed have left in the temporary folder is cleared.
+void use_own_folders();
+void remove_own_folders();
+// The person's own list, as it is; and what this program has done to it since, or nothing.
+std::string persons_allowed_list();
+std::string allowed_list_fault(const std::string& before);
+// Folders that this process made and that are still there.
+std::vector<std::filesystem::path> left_behind();
+
 // Whether new files can be made in a folder. It has to be given back before the folder can be deleted.
 void let_write(const std::filesystem::path& folder, bool allowed);
 // Whether only this user can read or write the file.

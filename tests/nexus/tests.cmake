@@ -157,6 +157,7 @@ if(TARGET aether_player AND NOT (WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Debug"))  
             -P ${CMAKE_CURRENT_SOURCE_DIR}/nexus/check_player.cmake)
 endif()
 nexus_test(nexus_cpp_tests nexus/cpp_test.cpp)
+target_link_libraries(nexus_cpp_tests PRIVATE aether_gamecode)
 set_tests_properties(nexus_cpp_tests PROPERTIES TIMEOUT 300)
 
 # A game that crashes: the engine as its own process. POSIX only, as the guard is.

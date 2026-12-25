@@ -1,9 +1,12 @@
 // A project's C++ (game/): built, loaded, swapped, what it keeps, what it may do. Needs a compiler, as a developer has.
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 
+#include "aether/gamecode.h"
 #include "aether/net/session.h"
 #include "harness.h"
 
@@ -680,4 +683,36 @@ AETHER_GAME(game) {
     REQUIRE_OK(found);
     CHECK_MESSAGE(std::abs(num(found, "result.entities.0.components.Transform.position.0")) < 0.05, write_json(found));
     CHECK_MESSAGE(std::abs(num(found, "result.entities.0.components.Transform.position.2")) < 0.05, write_json(found));
+}
+
+TEST_CASE("the list of allowed projects: lines of folders that are gone drop out, and one for a temporary folder is not written") {
+    test::TempDir user, one, two, three;
+    REQUIRE(gamecode::trust(user.path, one.path).has_value());
+    REQUIRE(gamecode::trust(user.path, two.path).has_value());
+    const std::string away = "/Volumes/aether-no-such-disk/project";  // of a disk that is not there now
+    std::ofstream(user.path / "trusted-projects", std::ios::app) << away << '\n';
+    std::filesystem::remove_all(two.path);
+    REQUIRE(gamecode::trust(user.path, three.path).has_value());
+    std::stringstream list;
+    list << std::ifstream(user.path / "trusted-projects").rdbuf();
+    std::string kept = one.path.string() + "\n";
+#ifndef _WIN32
+    kept += away + "\n";
+#endif
+    CHECK(list.str() == kept + three.path.string() + "\n");
+
+    // The person's own list: what is allowed for a temporary folder is held, and not written there.
+    const char* given = std::getenv("AETHER_USER_FOLDER");
+    REQUIRE(given);
+    const std::string own = given;
+    test::TempDir project;
+    test::set_environment("AETHER_USER_FOLDER", nullptr);
+    CHECK_FALSE(gamecode::trusted({}, project.path));
+    const bool allowed = gamecode::trust({}, project.path).has_value();
+    const bool holds = gamecode::trusted({}, project.path);
+    test::set_environment("AETHER_USER_FOLDER", own.c_str());
+    CHECK(allowed);
+    CHECK(holds);
+    CHECK(test::persons_allowed_list().find(project.path.string()) == std::string::npos);
+    CHECK_FALSE(gamecode::trusted({}, project.path));  // nor is it in this program's list
 }

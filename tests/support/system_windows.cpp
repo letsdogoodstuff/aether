@@ -18,15 +18,35 @@
 #include <map>
 #include <mutex>
 #include <random>
+#include <sstream>
 
 namespace test {
 
 namespace fs = std::filesystem;
 
+namespace {
+std::string folder_prefix() { return "aether-"; }
+fs::path temporary_root() { return fs::canonical(fs::temp_directory_path()); }
+long long own_process() { return ::GetCurrentProcessId(); }
+bool process_alive(long long pid) {
+    const HANDLE process = ::OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (!process) return ::GetLastError() != ERROR_INVALID_PARAMETER;
+    const bool alive = ::WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    ::CloseHandle(process);
+    return alive;
+}
+fs::path persons_folder() {
+    const wchar_t* local = ::_wgetenv(L"LOCALAPPDATA");
+    return local && *local ? fs::path(local) / "Aether" : fs::path();
+}
+}  // namespace
+
+#include "system_common.inc"
+
 // For us alone, as mkdtemp makes it elsewhere, whatever the rights of the folder it is in.
 TempDir::TempDir() {
     std::random_device random;
-    path = fs::canonical(fs::temp_directory_path()) / std::format("aether-{:08x}", random());
+    path = fs::canonical(fs::temp_directory_path()) / std::format("aether-{}-{:08x}", ::GetCurrentProcessId(), random());
     HANDLE token = nullptr;
     alignas(TOKEN_USER) BYTE user[256];
     DWORD size = 0;

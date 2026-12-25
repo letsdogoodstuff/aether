@@ -86,6 +86,19 @@ if(TARGET aether_render)
   endif()
 endif()
 
+# support/main.cpp keeps a test program out of the person's own files, with aether_test_system.
+get_property(folders DIRECTORY PROPERTY SUBDIRECTORIES)
+foreach(folder IN LISTS folders ITEMS ${CMAKE_CURRENT_SOURCE_DIR})
+  get_property(targets DIRECTORY ${folder} PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(target IN LISTS targets)
+    get_target_property(sources ${target} SOURCES)
+    get_target_property(links ${target} LINK_LIBRARIES)
+    if(sources MATCHES "support/main\\.cpp" AND NOT "aether_test_system" IN_LIST links)
+      target_link_libraries(${target} PRIVATE aether_test_system)
+    endif()
+  endforeach()
+endforeach()
+
 # What support/main.cpp returns for test::skip(), for every test of this folder and those below it.
 get_property(folders DIRECTORY PROPERTY SUBDIRECTORIES)
 foreach(folder IN LISTS folders ITEMS ${CMAKE_CURRENT_SOURCE_DIR})
