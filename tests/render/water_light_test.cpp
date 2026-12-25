@@ -6,6 +6,7 @@
 #include <format>
 #include <functional>
 #include <numbers>
+#include <vector>
 
 #include "aether/radiance/reference.h"
 #include "aether/shader/package.h"
@@ -71,7 +72,18 @@ struct Pool {
     }
 };
 struct Seen { Colour ours, exact; };
-Seen seen(Stage& s, const render::RenderCamera& camera, std::uint32_t samples = 512, std::uint32_t half = 6) {
+struct Pictures {  // of the same view, in nits: ours, and that of the path tracer
+    std::vector<Colour> ours, exact;
+    Seen mean(std::uint32_t left, std::uint32_t right, std::uint32_t top, std::uint32_t bottom) const {  // the last ones count too
+        Seen sum{};
+        const double count = (right - left + 1) * (bottom - top + 1);
+        for (std::uint32_t y = top; y <= bottom; ++y)
+            for (std::uint32_t x = left; x <= right; ++x)
+                for (std::size_t c = 0; c < 3; ++c) sum.ours[c] += ours[std::size_t{y} * kSide + x][c] / count, sum.exact[c] += exact[std::size_t{y} * kSide + x][c] / count;
+        return sum;
+    }
+};
+Pictures pictures(Stage& s, const render::RenderCamera& camera, std::uint32_t samples) {
     const auto scene = s.extract();
     REQUIRE(scene->issues.empty());
     const auto image = draw(scene, camera, {Buffer::hdr}, [](auto& q) {
@@ -88,11 +100,16 @@ Seen seen(Stage& s, const render::RenderCamera& camera, std::uint32_t samples = 
     ok(tracer.start({.width = kSide, .height = kSide}, {.transform = camera.transform, .fov_y = camera.fov_y}));
     ok(tracer.advance(samples));
     const auto found = ok(tracer.image());
-    Colour exact{};
-    for (std::uint32_t y = kSide / 2 - half; y <= kSide / 2 + half; ++y)
-        for (std::uint32_t x = kSide / 2 - half; x <= kSide / 2 + half; ++x)
-            for (std::size_t c = 0; c < 3; ++c) exact[c] += static_cast<double>(found.total(std::size_t{y} * kSide + x)[c]) / ((2 * half + 1) * (2 * half + 1));
-    return {of(mean(image, kSide / 2, kSide / 2, half)), exact};
+    Pictures out;
+    for (std::uint32_t i = 0; i < kSide * kSide; ++i) {
+        const auto exact = found.total(i);
+        out.ours.push_back(of(mean(image, i % kSide, i / kSide, 0)));
+        out.exact.push_back({static_cast<double>(exact[0]), static_cast<double>(exact[1]), static_cast<double>(exact[2])});
+    }
+    return out;
+}
+Seen seen(Stage& s, const render::RenderCamera& camera, std::uint32_t samples = 512, std::uint32_t half = 6) {
+    return pictures(s, camera, samples).mean(kSide / 2 - half, kSide / 2 + half, kSide / 2 - half, kSide / 2 + half);
 }
 double bright(const Colour& c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
 const render::RenderCamera kAtWall = look({0, 1.5f, 3}, {0, 1.5f, 0}, 20);
@@ -115,6 +132,37 @@ TEST_CASE("a pool lights the wall beside it with the colour of its water, not wi
         CHECK(relative(bright(wet.exact) / bright(dry.exact), bright(wet_form) / bright(dry_form)) < 0.12);
         CHECK(relative(bright(wet.ours) / bright(dry.ours), bright(wet_form) / bright(dry_form)) < 0.12);
         CHECK(wet.ours[2] > 2 * wet.ours[0]);  // it was sandy
+    }
+}
+
+TEST_CASE("the foot of a wall that stands in a pool has the light above the water, not that below it") {
+    // The wall goes on down to the bottom. Right below the surface it is lit by dry sand, above it by sand seen through the water. A screen probe
+    // stands for 4 cm of it here, as in a picture of 1080 lines from 3.5 m away, and what probes share with each other and with pixels must stop at the
+    // surface. Light changes fast at a foot, also at a dry one, and probes that far apart make it too bright. So the wet one is measured by the dry one.
+    constexpr float kEye = 0.7f, kAway = 2, kAim = 0.06f, kWide = 7;
+    const auto row = [&](float height) {  // of the picture, for a height on the wall
+        const float turn = std::atan2(height - kEye, kAway) - std::atan2(kAim - kEye, kAway), side = static_cast<float>(kSide) / 2;
+        return static_cast<std::uint32_t>(side * (1 - std::tan(turn) / std::tan(kWide / 2 * std::numbers::pi_v<float> / 180)));
+    };
+    const auto foot = [&](double depth) {
+        Pool pool;
+        pool.deep(depth);
+        if (depth > 0) {
+            pool.s.add({{"MeshRenderer", kBox}, {"Transform", place(0, -depth / 2, -0.05, kPool, depth, 0.1)}, {"Material", matt(0.2, 0.2, 0.2)}});
+            pool.fill();
+        }
+        const Seen s = pictures(pool.s, look({0, kEye, kAway}, {0, kAim, 0}, kWide), 1024).mean(kSide / 2 - 32, kSide / 2 + 32, row(0.1f) + 1, row(0) - 1);
+        const std::string over = depth > 0 ? std::format("{} m of water", depth) : "dry ground";
+        MESSAGE(over, ", 0 to 10 cm above it: ours ", text(s.ours), ", path tracer ", text(s.exact), " nits");
+        return s;
+    };
+    const Seen dry = foot(0);
+    const double usual = bright(dry.ours) / bright(dry.exact);
+    for (const double depth : {0.3, 1.0}) {
+        const Seen wet = foot(depth);
+        CHECK(relative(bright(wet.ours), bright(wet.exact)) < std::max(0.08, usual - 1));
+        // The sand is red and the water takes all of that away, so what comes from below the surface shows in red: it was 5 and 6 times too much.
+        CHECK(wet.ours[0] < 1.12 * usual * wet.exact[0]);
     }
 }
 

@@ -3,6 +3,8 @@
 import gi_math;
 import gi_cache;
 import gi;
+import rt_scene;
+import aether.trace;
 
 ParameterBlock<Gi> gi;
 
@@ -37,16 +39,26 @@ uint worth_aiming(Probe p)
     return emitters.w < kFullCount - 0.5 || luminance(emitters.rgb) > kWorthAiming * luminance(emitters.rgb + gi.cache.history[cell * kHistory + 1].rgb) ? 1 : 0;
 }
 
+// The height at which the eye looks through the surface of water at a probe, but for the lowest bit of its float. 0: there is none.
+uint water_over(Probe p)
+{
+    if ((gi.scene.flags & 32) == 0) return 0;
+    float3 to = gi.view.eye.xyz - p.position.xyz;
+    float far = max(length(to), 1e-6);
+    RtHit hit = rt_closest_opaque(gi.scene, { p.position.xyz, 0, to / far, far }, kRtMaskWater);
+    return hit.valid() ? max(asuint(p.position.y + to.y / far * hit.t) & ~1u, 2) : 0;
+}
+
 void put(uint number, Probe p)
 {
-    p.aims = p.valid() ? worth_aiming(p) : 0;
-    if (p.aims != 0)
+    p.more = p.valid() ? worth_aiming(p) | water_over(p) : 0;
+    if (p.aims())
     {
         uint i;
         InterlockedAdd(gi.probe_counters[kProbeAims], 1, i);
         // The list has room for every probe. The test is there so that a count that is wrong cannot write past its end.
         if (i < gi.grid_count() + gi.max_adaptive) gi.aiming[i] = number;
-        else p.aims = 0;
+        else p.more &= ~1u;
     }
     gi.probes[number] = p;
 }
@@ -83,7 +95,7 @@ float coverage(uint2 pixel, float3 position, float3 normal, float along)
         int2 t = corner + int2(i & 1, i >> 1);
         if (any(t < 0) || any(t >= int2(gi.grid))) continue;
         Probe p = gi.probes[t.y * gi.grid.x + t.x];
-        if (p.valid()) best = max(best, similarity(p.position.xyz, unpack_normal(p.normal), position, normal, along));
+        if (p.valid()) best = max(best, stands_for(p, position, normal, along));
     }
     uint2 tile = pixel / kSpacing;
     uint list = (tile.y * gi.grid.x + tile.x) * (kTileSlots + 1);
@@ -91,7 +103,7 @@ float coverage(uint2 pixel, float3 position, float3 normal, float along)
     for (uint i = 0; i < count; ++i)
     {
         Probe p = gi.probes[gi.tiles[list + 1 + i]];
-        best = max(best, similarity(p.position.xyz, unpack_normal(p.normal), position, normal, along));
+        best = max(best, stands_for(p, position, normal, along));
     }
     return best;
 }

@@ -28,7 +28,7 @@ void filter(uint group : SV_GroupID, uint t : SV_GroupIndex)
             if ((grid && x == 0 && y == 0) || any(other < 0) || any(other >= int2(gi.grid))) continue;
             uint number = other.y * gi.grid.x + other.x;
             Probe q = gi.probes[number];
-            if (!q.valid()) continue;
+            if (!q.valid() || probe.parted(q.position.xyz) || q.parted(probe.position.xyz)) continue;
             uint2 texel = gi.radiance[number * kRays + t];
             float4 v = unpack_half4(texel);
             if (v.w == kNoRay) continue;
@@ -74,7 +74,7 @@ static const float kSolid = 4 * kPi / kRays;
 void add_aimed(uint number, float3 n, inout Sh3 sh, inout float3 exact)
 {
     Probe probe = gi.probes[number];
-    if (probe.aims == 0) return;
+    if (!probe.aims()) return;
     float3 from = leave_surface(probe.position.xyz, n, probe.position.w);
     bool grid = number < gi.grid_count();
     int2 tile = grid ? int2(number % gi.grid.x, number / gi.grid.x) : int2(uint2(probe.pixel & 0xFFFF, probe.pixel >> 16) / kSpacing);
@@ -88,7 +88,7 @@ void add_aimed(uint number, float3 n, inout Sh3 sh, inout float3 exact)
             int2 t = tile + int2(i % 3, i / 3) - 1;
             if ((grid && i == 4) || any(t < 0) || any(t >= int2(gi.grid))) continue;
             Probe q = gi.probes[t.y * gi.grid.x + t.x];
-            if (q.aims == 0) continue;
+            if (!q.aims() || probe.parted(q.position.xyz) || q.parted(probe.position.xyz)) continue;
             float3 to = q.position.xyz - probe.position.xyz, m = unpack_normal(q.normal);
             float off = max(abs(dot(to, n)) / probe.position.w, abs(dot(to, m)) / q.position.w);
             float w = fade(off, kSharedPlane) * saturate(dot(n, m) * 2);

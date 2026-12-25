@@ -19,7 +19,7 @@ float3 irradiance_of(uint number, float basis_scaled[9])
 // How far a probe stands for the pixel, before that is weighed by `nearness`: its share in the interpolation, times how well it fits.
 float weight_of(Probe p, float share, float3 position, float3 normal, float along)
 {
-    return share * similarity(p.position.xyz, unpack_normal(p.normal), position, normal, along);
+    return share * stands_for(p, position, normal, along);
 }
 float slot_share(Probe p, uint2 pixel, float2 shift)
 {
@@ -57,6 +57,8 @@ void integrate_pixel<let switched : bool>(uint2 pixel)
     float4 weights = 0, aways = 0;  // of the 4 of the grid. Those of the tile are looked at twice instead of being kept in an array
     uint4 numbers = 0;
     float weight = 0, change = 0, closeness = 0;
+    float level = 0;       // of the water that parts one of them from the pixel,
+    bool parted = false;   // if any does
     for (uint i = 0; i < 4; ++i)
     {
         int2 t = clamp(int2(corner) + int2(i & 1, i >> 1), 0, int2(gi.grid) - 1);
@@ -65,6 +67,7 @@ void integrate_pixel<let switched : bool>(uint2 pixel)
         numbers[i] = number;
         if (!p.valid()) continue;
         float w = weight_of(p, shares[i], position, normal, along);
+        if (p.parted(position)) { parted = true; level = p.level(); }
         weights[i] = w;
         aways[i] = length(p.position.xyz - position);
         weight += w;
@@ -76,6 +79,7 @@ void integrate_pixel<let switched : bool>(uint2 pixel)
         uint number = gi.tiles[list + 1 + i];
         Probe p = gi.probes[number];
         float w = weight_of(p, slot_share(p, pixel, shift), position, normal, along);
+        if (p.parted(position)) { parted = true; level = p.level(); }
         weight += w;
         closeness += w / p.clear;
         if (switched) change += gi.agreed[number] * w;
@@ -113,7 +117,7 @@ void integrate_pixel<let switched : bool>(uint2 pixel)
         {
             uint number = i < 4 ? numbers[i] : gi.tiles[list + 1 + i - 4];
             Probe p = gi.probes[number];
-            if (!p.valid()) continue;
+            if (!p.valid() || p.parted(position)) continue;
             float w = (i < 4 ? shares[i] : slot_share(p, pixel, shift)) / (1e-3 + length(p.position.xyz - position) / along);
             e += irradiance_of(number, basis_scaled) * w;
             total += w;
@@ -126,7 +130,7 @@ void integrate_pixel<let switched : bool>(uint2 pixel)
                 if (any(t < 0) || any(t >= int2(gi.grid))) continue;
                 uint number = t.y * gi.grid.x + t.x;
                 Probe p = gi.probes[number];
-                if (!p.valid()) continue;
+                if (!p.valid() || p.parted(position)) continue;
                 float w = 1 / (1e-3 + length(p.position.xyz - position) / along);
                 e += irradiance_of(number, basis_scaled) * w;
                 total += w;
@@ -140,6 +144,8 @@ void integrate_pixel<let switched : bool>(uint2 pixel)
         // comes straight from the analytic lights.
         bool lit;
         uint cell = cell_at(gi.cache, gi.scene, position, normal, gi.cache.stamp_now(false), lit, normalize(gi.view.eye.xyz - position));
+        // Its light may be that below the surface. Then the pixel keeps the little it has, and in other frames other probes stand for it.
+        if (lit && parted && known > 0 && (gi.cache.point_of(cell, 0).y > level) != (position.y > level)) lit = false;
         if (lit)
         {
             float3 own = gi.cache.history[cell * kHistory + 1].rgb + gi.cache.history[cell * kHistory + 3].rgb;

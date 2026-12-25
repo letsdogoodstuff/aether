@@ -271,6 +271,8 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       of 0.3; gloss of rough surfaces beside water gets a little of its sky from below the horizon (`refl_blur.slang`, not measured)
 - [ ] A glowing box on the ground (0.5 m, 1.5 m before a wall, nothing else gives light) brings the wall 9 % less light than in the path tracer: 445 against 487
       nits (`water_light_test.cpp`, without water). The cause is not known
+- [ ] The foot of a wall is too bright where light changes within centimetres, since screen probes stand 16 pixels apart: on dry ground the lowest 10 cm
+      by 0.17 stops where a probe stands for 4.3 cm, by 0.56 where it stands for 12 (`validation.md`, "The foot of a rock in a pool")
 - [ ] Light that a moving figure carries (glowing eyes) trails behind it by 35 cm at 1.2 m/s (limit of the test 40)
 - [x] Unreal showed the same light brighter and in other colours. Measured in six sessions of our own (Unreal 5.8.4) and mended with version F: haze below
       the horizon, the sky light's share on matt surfaces, the display transform (published ACES 1.3 steps with its blue correction), and the

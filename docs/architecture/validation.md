@@ -145,6 +145,29 @@ Not there, or not right yet:
   roughness of the material, 0.5 by default, where the eye sees smooth waves.
 - In the path tracer a falling sheet stops its share of the sun, in the game nothing: a wall behind one was 20 % darker there.
 
+**The foot of a rock in a pool** had an orange band, some centimetres high: screen probes on the rock below the surface find the bright bottom right
+beside them, without water between, and pixels above the surface on the same plane took their light. Now water parts them. A wall that goes on down to
+the bottom of the pool above, the strip from 0 to 10 cm over the surface, in nits of red, green and blue (2026-12-24, Radiance mode, 96x96 internal and
+output, 96 pictures; one probe stands for 4.3 cm):
+
+| depth | path tracer | before | now |
+|---|---|---|---|
+| 0.3 m | 31 373 346 | 167 468 412 | 34 384 359 |
+| 1 m | 22 152 178 | 140 254 251 | 25 164 193 |
+
+What is left is not the water's: light changes there within centimetres, and one probe stands for 4 cm. A wall on dry ground has the same error, in stops
+over the path tracer:
+
+| one probe stands for | dry ground | 0.3 m of water | 1 m of water |
+|---|---|---|---|
+| 12 cm | +0.56 | +0.27 | +0.61 |
+| 4.3 cm, as at 1080 lines and 45 degrees from 3.5 m away | +0.17 | +0.06 | +0.11 |
+| 2.1 cm | +0.09 | +0.05 | +0.07 |
+
+In Twin Cascades, two rocks beside the fall and the wall behind them, seen from 5.6 to 7.8 m away (2026-12-24, Radiance mode, 960x540 internal and
+output, 256 pictures, against 4096 samples): brightness within 0.05 stops of the path tracer in all four patches, and green over red 2.54, 2.00, 1.22
+and 1.17 against 2.42, 1.96, 1.21 and 1.13. So their teal is the light of the pool, which Unreal's picture of the same view does not have.
+
 **The tint of shallows is a look, not physics.** `through_water` reads from the colour of deep water how far each colour goes, and so takes more red
 than water does: of red, green and blue the water above leaves 4, 83 and 86 % after 10 cm. This leaves 83, 85 and 86 %, and the same after 1 m but
 for red (16 instead of 0 %) and green (20 instead of 16 %):

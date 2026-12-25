@@ -36,7 +36,7 @@ void trace_map<let switched : bool>(uint group, uint t)
         direction -= n * (2 * min(dot(direction, n), 0));
         float3 origin = leave_surface(probe.position.xyz, n, probe.position.w);
         uint glow;
-        hit = trace_light(gi, origin, direction, fine ? 0.22 : 0.44, probe.aims != 0, switched, glow);
+        hit = trace_light(gi, origin, direction, fine ? 0.22 : 0.44, probe.aims(), switched, glow);
         if (switched)
         {
             float3 more = 0;

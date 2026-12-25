@@ -152,7 +152,7 @@ public uint gi_probe_near(GiLookup gi, uint2 pixel, float3 position, float3 norm
         int2 t = clamp(int2(corner) + step, 0, int2(gi.grid) - 1);
         uint number = t.y * gi.grid.x + t.x;
         Probe p = gi.probes[number];
-        float same = p.valid() ? similarity(p.position.xyz, unpack_normal(p.normal), position, normal, along) : 0;
+        float same = p.valid() ? stands_for(p, position, normal, along) : 0;
         if (u < same) return number;
         u = saturate((u - same) / max(1 - same, 1e-6));
     }
@@ -176,7 +176,7 @@ public uint gi_probe_near(GiLookup gi, uint2 pixel, float3 position, float3 norm
             w = saturate(1 - away.x) * saturate(1 - away.y);
         }
         // Where none stands on this surface, the nearest one is better than nothing.
-        w = (w + 0.001) * (similarity(p.position.xyz, unpack_normal(p.normal), position, normal, along) + 1e-4 / (1e-3 + length(p.position.xyz - position) / along));
+        w = (w + 0.001) * (stands_for(p, position, normal, along) + 1e-4 / (1e-3 + length(p.position.xyz - position) / along));
         total += w;
         float keep = w / total;
         if (u < keep) { chosen = number; u /= keep; }

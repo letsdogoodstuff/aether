@@ -275,6 +275,9 @@ An independent review and its CPU models found these limits, and a test the last
   and normal is an idea of Wright's talk ("Radiance Caching for Real-Time Global Illumination", SIGGRAPH 2021); curves and widths are ours.
   Two curves do it everywhere, in GI and reflections: `fade(d, w)` = (1 - (d/w)^2)^2 for the distance from the plane (Tukey's biweight), which is
   0 from the width on and has no kink, and `facing_alike(cos, least)` = the square of how far the cosine is from `least` to 1.
+  - Water parts them as well. A probe notes at which height the eye looks through the surface of level water at it: one ray to the eye for each probe,
+    and none in scenes without water. Pixels, other probes and reflections on the other side of that height do not take its light, and such a pixel
+    does not read a cell whose sample point lies below. Numbers: "The foot of a rock in a pool" in `validation.md`.
   - `kSamePlane`, 7.5 mm for every metre from the eye: where light is read. `kSharedPlane`, 10 cm per metre: where probes only share what
     their rays met, or choose rays. `kChangePlane`, 5.5 cm: where neighbours agree that light has changed. Reflections use 2 cm where rays are
     gathered and 1 cm in the filter. The last three were not swept; they put the half value where it was before.

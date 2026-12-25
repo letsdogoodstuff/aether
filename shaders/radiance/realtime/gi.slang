@@ -67,8 +67,13 @@ public struct Probe
     public uint normal;
     public uint pixel;       // x | y << 16
     public float clear;      // how far away the things are that it sees: harmonic mean by the cosine
-    public uint aims;        // 1: it also sends rays straight to emitters, see `worth_aiming` in gi_probes_place
+    public uint more;        // the lowest bit: `aims`. The others: at which height the eye looks through the surface of water at it, 0: nowhere
     public bool valid() { return position.w > 0; }
+    public bool aims() { return (more & 1) != 0; }  // it also sends rays straight to emitters, see `worth_aiming` in gi_probes_place
+    // Whether that water parts it from a point nearby. Below the surface a probe's rays find the bright bottom right beside it, which from
+    // above is seen through the water, so neither knows the other's light: the foot of a rock in a pool would glow like dry sand.
+    public bool parted(float3 from) { return more > 1 && (from.y > level()) != (position.y > level()); }
+    public float level() { return asfloat(more & ~1u); }
 }
 // What a probe's ray found, before the light of the cell it hit is known.
 public struct Hit3
@@ -178,6 +183,12 @@ public float similarity(float3 probe_position, float3 probe_normal, float3 posit
 {
     float off = max(abs(dot(probe_position - position, normal)), abs(dot(probe_position - position, probe_normal)));
     return fade(off, kSamePlane * along) * facing_alike(dot(probe_normal, normal), 0);
+}
+
+// The same for a probe as it is: none where water parts the two.
+public float stands_for(Probe p, float3 position, float3 normal, float along)
+{
+    return p.parted(position) ? 0 : similarity(p.position.xyz, unpack_normal(p.normal), position, normal, along);
 }
 
 // How short the way is within which light changes, as a share of `Probe::clear`: near other surfaces it changes fast, and far probes
