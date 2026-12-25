@@ -214,6 +214,10 @@ struct Simulation {
         std::string problem;   // empty: it has come
     };
     std::vector<Without> without;
+    // Files that a new level brought along and that a window's picture still waits for (picture_awaited), and until when at most. No
+    // part of the run's state: how long the picture takes changes when a tick comes, never what it does.
+    std::set<std::string> undrawn;
+    Clock::time_point undrawn_until{};
     // What the run's changes are against: the level, or the authored world.
     const scene::World& base(const scene::World& authored) const { return level ? *level : authored; }
 };
@@ -362,6 +366,7 @@ struct Engine::Impl {
     void request_referenced(const scene::EntityRecord& record);  // of a change
     Result<void> set_in_run(EntityId id, scene::ComponentValue value);  // by a system or the game's code, which drives it from here on
     void publish_waiting();                                             // to a window: the picture stands
+    bool watched() const;                                               // by a window or a recording
     void check_pixels();  // AssetDatabase::check_pixels, if there is a database
     void note_references();  // of the whole scene, after it has been replaced
     std::uint64_t worlds = 0;  // how often the authored world was replaced by another
@@ -494,6 +499,10 @@ void change_level(Engine::Impl& engine);  // to sim.next_level; commands_sim.cpp
 // commands_assets.cpp.
 bool assets_awaited(Engine::Impl& engine);  // whether the run still has to wait
 void await_assets(Engine::Impl& engine);    // blocks, for a tick that is asked for now
+// Whether somebody who watches still has to wait for the picture of a new level. The clock of a playing run stands meanwhile, except
+// at a table (net), where one slow disk would stop everybody.
+bool picture_awaited(Engine::Impl& engine);
+Json loading_status(const Engine::Impl& engine);  // what of these two is waited for; null: nothing
 void want_assets(Engine::Impl& engine);     // the run is in another scene: asks for all that it names; waits, unless advance() does
 void await_file(Engine::Impl& engine, std::string_view reference);  // for a script's question about it
 // In a tick: components or the parent of an entity have changed. `below`: with what is below it.

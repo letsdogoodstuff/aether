@@ -122,11 +122,20 @@ too. It holds wherever a run comes to need them:
   its tick, so that what it asks next already sees the mesh. Waiting takes none of a script's time or steps.
 - when a script asks for what only the file knows: `bounds` in `scene.query`, a material in `mesh.set`, a clip in `animator.play`.
 
-What is only drawn (all other models, textures) holds nothing up: the picture has it when it has come. A file that is missing or
+What is only drawn (all other models, textures) holds no tick up: the picture has it when it has come. A file that is missing or
 broken holds nothing up either, and one that is not there after 60 s (`EngineOptions::asset_wait`) no longer: the run goes on without
 it, the log says so, and `sim.recording` lists it under `without` with the first tick and the reason, and once more with
 `came` if it is read after all, because from there on the run is another one. `EngineOptions::slower_assets` makes every
 import take longer, for tests (`nexus_waiting_tests`).
+
+**A window waits for the whole picture of a new level.** After `game.load_level` and `game.load` a window (or a recording of it) keeps
+its last picture, and after half a second its loading picture, until every model and texture that the new scene names is there. The clock
+of a playing run stands so long, so that nobody is beaten behind a loading picture. The ticks are the same as without a window, they only
+come later: the wait is in no hash, save or record. It goes only for the files that the new scene brought along; what is imported or
+placed in the run never holds the clock. At a table (`net`) the loading picture shows and the clock goes on, because one slow disk would
+stop everybody. Without a window nothing waits for a picture. After 60 s (`asset_wait` again) it goes on, with one line in the log that
+names the files. Commands are answered in every wait of a playing run, and `status` says under `simulation.loading` how many files are
+left, which, whether the simulation or the picture needs them, whether the clock stands, and for how long at most.
 
 `sim.step` takes `actions` (held for its ticks, as in `sim.input`) and returns `log`, the first 50 lines those ticks
 logged, `log_left_out`, and `broke`, the scripts switched off in them. A script that does not run (no file, a type error, a

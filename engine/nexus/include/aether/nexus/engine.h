@@ -55,7 +55,8 @@ struct EngineOptions {
     // or with trust_code, which is remembered. Only the person who starts the engine sets it: no command does.
     bool trust_code = false;
     std::filesystem::path user_folder{};  // where that is remembered; empty: the user's own folder for Aether
-    // The longest that the simulation stands still for the files that a tick reads (figures, clips, meshes of colliders).
+    // The longest that the simulation stands still for the files that a tick reads (figures, clips, meshes of colliders), and a window
+    // for the picture of a new level.
     std::chrono::milliseconds asset_wait{60'000};
     std::chrono::milliseconds slower_assets{0};  // for tests: every import takes this much longer, as from a slow disk
 };

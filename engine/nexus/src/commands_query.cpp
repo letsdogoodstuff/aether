@@ -55,6 +55,7 @@ Result<Reply> status(Call& call) {
     Json sim = Json::make_object();
     sim.set("state", state_name(e.sim.state)).set("tick", e.sim.tick).set("tick_hz", e.options.tick_hz);
     sim.set("systems", e.systems.size());
+    if (Json loading = loading_status(e); !loading.is_null()) sim.set("loading", std::move(loading));
     out.set("simulation", std::move(sim));
 #ifdef AETHER_RENDER
     if (Json gpu = e.gpu_status(); !gpu.is_null()) out.set("gpu_failures", std::move(gpu));
@@ -261,7 +262,8 @@ Result<Reply> cancel(Call&) {
 
 void register_query_commands(Registry& registry) {
     using namespace shape;
-    registry.add({.name = "status", .doc = "Engine, scene, simulation, sessions, open transactions and limits.",
+    registry.add({.name = "status", .doc = "Engine, scene, simulation, sessions, open transactions and limits. simulation.loading is there while a run waits for files: "
+                                           "how many are left, which, what for, whether the clock stands meanwhile, and for how long at most.",
                   .handler = &status});
     registry.add({.name = "describe",
                   .doc = "List commands and components, or give one command's or component's full schema.",

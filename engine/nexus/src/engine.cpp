@@ -6,6 +6,7 @@
 
 #include "input_system.h"
 #include "internal.h"
+#include "net_system.h"
 #include "aether/platform/files.h"
 #include "aether/platform/process.h"
 
@@ -978,7 +979,7 @@ void Engine::advance(Clock::time_point now) {
     for (auto& step : std::exchange(w.waiting, {}))
         if (!step(now)) w.waiting.push_back(std::move(step));
     // The clock begins with the scripts, or how long the compiler takes would decide what they find.
-    const bool loading = assets_awaited(w);
+    const bool undrawn = picture_awaited(w), loading = assets_awaited(w) || (undrawn && !w.net->at_a_table());
     if (w.sim.state == Simulation::State::playing && (loading || !scripts_ready(w))) {
         w.sim.next_tick = now + std::chrono::milliseconds(5);
     } else if (w.sim.state == Simulation::State::playing) {
@@ -1021,7 +1022,7 @@ std::optional<Clock::time_point> Engine::next_wakeup() const {
     // While a write is in progress an overdue capture must not spin the loop.
     if (impl_->capture_due) consider(std::max(*impl_->capture_due, Clock::now() + std::chrono::milliseconds(20)));
 #ifdef AETHER_RENDER
-    if (impl_->sim.loading_until) consider(Clock::now() + std::chrono::milliseconds(5));
+    if (impl_->sim.loading_until || !impl_->sim.undrawn.empty()) consider(Clock::now() + std::chrono::milliseconds(5));
     else if (impl_->live_outdated()) consider(Clock::now());
 #endif
     return out;

@@ -275,15 +275,17 @@ Json Engine::Impl::gpu_status() const {
 }
 
 bool Engine::Impl::live_outdated() const {
-    if (!rendering || !rendering->live->watched()) return false;
-    if (rendering->live->get().waiting != sim.loading_until.has_value()) return true;
+    if (!watched()) return false;
+    if (rendering->live->get().waiting != (sim.loading_until || !sim.undrawn.empty())) return true;
     // ui() may make another screen without any of the rest having changed: a loaded game, a script file saved anew.
     if (scripts && ui_picture(const_cast<Impl&>(*this)) != rendering->live->get().ui) return true;
     return rendering->shown != RenderState::Shown{revision(), assets_version, sim.world ? sim.tick : 0, meshes_version, sim.world.has_value(), rendering->settings};
 }
 
+bool Engine::Impl::watched() const { return rendering && rendering->live->watched(); }
+
 void Engine::Impl::publish_waiting() {
-    if (!rendering || !rendering->live->watched()) return;
+    if (!watched()) return;
     auto view = rendering->live->get();
     if (!std::exchange(view.waiting, true)) rendering->live->set(std::move(view));
 }
@@ -292,7 +294,8 @@ void Engine::Impl::publish_live() {
     devices->set_active(sim.state == Simulation::State::playing);
     if (!live_outdated()) return;
     RenderState& r = render_state(*this);
-    if (sim.loading_until) return publish_waiting();  // the last scene stays; whoever shows it is told that another is on its way
+    // The last scene stays; whoever shows it is told that another is on its way.
+    if (sim.loading_until || !sim.undrawn.empty()) return publish_waiting();
     const RenderState::Shown now{revision(), assets_version, sim.world ? sim.tick : 0, meshes_version, sim.world.has_value(), r.settings};
     auto scene = r.live->get().scene;
     // Settings alone leave the scene as it is.

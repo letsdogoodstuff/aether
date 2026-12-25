@@ -12,6 +12,7 @@
 #include "aether/assets/scene.h"
 #include "aether/platform/files.h"
 #include "internal.h"
+#include "net_system.h"
 #include "query.h"
 #if defined(AETHER_RENDER)
 #include "aether/render/mesh.h"
@@ -761,9 +762,66 @@ void await_assets(Engine::Impl& engine) {
     engine.sim.files_there = true;
 }
 
+namespace {
+// Whether the file has yet to come for the first time.
+bool on_its_way(const Engine::Impl& engine, const std::string& file) {
+    const AssetDatabase* db = engine.asset_database();
+    const auto handle = db ? db->find(file) : std::nullopt;
+    const auto info = handle ? db->info(*handle) : std::nullopt;
+    return info && info->importing && info->status == assets::AssetStatus::pending;
+}
+
+std::string listed(const Files& files, std::size_t most) {
+    std::string out;
+    std::size_t i = 0;
+    for (const std::string& file : files) {
+        if (i++ == most) return out + std::format(" and {} more", files.size() - most);
+        out += (out.empty() ? "" : ", ") + file;
+    }
+    return out;
+}
+}  // namespace
+
+bool picture_awaited(Engine::Impl& engine) {
+    Files& files = engine.sim.undrawn;
+    if (files.empty()) return false;
+#ifdef AETHER_RENDER
+    if (!engine.watched())
+#endif
+        files.clear();
+    std::erase_if(files, [&](const std::string& file) { return !on_its_way(engine, file); });
+    if (files.empty()) return false;
+    if (Clock::now() < engine.sim.undrawn_until) return true;
+    engine.logger.log(LogLevel::warn, "assets", std::format("the new level is shown after {:.3g} s without {} of its files, which are still being read: {}",
+                                                            std::chrono::duration<double>(engine.options.asset_wait).count(), files.size(), listed(files, 20)));
+    files.clear();
+    return false;
+}
+
+Json loading_status(const Engine::Impl& engine) {
+    const Simulation& sim = engine.sim;
+    if (!sim.world || (!sim.loading_until && sim.undrawn.empty())) return {};
+    Files files = sim.undrawn;
+    if (sim.loading_until) files.merge(files_of(*sim.world));
+    std::erase_if(files, [&](const std::string& file) { return !on_its_way(engine, file); });
+    Json names = Json::make_array();
+    for (const std::string& file : files)
+        if (names.as_array()->size() < 20) names.push(file);
+    const auto until = sim.loading_until ? *sim.loading_until : sim.undrawn_until;
+    Json out = Json::make_object();
+    out.set("files_left", files.size()).set("files", std::move(names)).set("needed_by", sim.loading_until ? "simulation" : "picture");
+    out.set("clock_stands", sim.state != Simulation::State::playing || sim.loading_until || !engine.net->at_a_table());
+    out.set("at_most_s", std::max(0.0, std::chrono::duration<double>(until - Clock::now()).count()));
+    return out;
+}
+
 void want_assets(Engine::Impl& engine) {
-    request_files(engine, assets::asset_references(engine.sim.world->snapshot()));
+    const std::vector<std::string> references = assets::asset_references(engine.sim.world->snapshot());
+    request_files(engine, references);
     engine.sim.files_there = false;
+    for (const std::string& reference : references) add_file(engine.sim.undrawn, reference);
+    engine.sim.undrawn_until = Clock::now() + engine.options.asset_wait;
+    static_cast<void>(picture_awaited(engine));
     // A run that is playing is held by advance(), which goes on serving its window.
     if (engine.sim.state != Simulation::State::playing) await_assets(engine);
 }

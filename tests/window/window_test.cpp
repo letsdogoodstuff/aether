@@ -49,10 +49,11 @@ void push_key(SDL_Scancode code, bool down) {
 // An engine on a thread of its own with a window on this one, as `aether run` has them. `script` runs on the engine's.
 struct Show {
     TempDir dir;
-    Engine engine{EngineOptions{.project = dir.path}};
+    Engine engine;
     std::unique_ptr<Viewer> viewer;
 
-    explicit Show(Size size = {320, 200}, std::function<void(render::Mode)> choose_mode = {}, std::optional<Loading> loading = {}) {
+    explicit Show(Size size = {320, 200}, std::function<void(render::Mode)> choose_mode = {}, std::optional<Loading> loading = {}, std::chrono::milliseconds slower = {})
+        : engine({.project = dir.path, .slower_assets = slower}) {
         viewer = ok(Viewer::create({.window = {.title = "aether test", .pixels = size, .display = test_display(), .focus = false}, .shaders = AETHER_SHADER_DIR, .choose_mode = std::move(choose_mode), .loading = std::move(loading)}, engine.live_scene(), engine.log()));
         engine.set_window(viewer.get());
     }
@@ -387,6 +388,59 @@ TEST_CASE("a level that takes longer gets the loading picture, a quick one does 
         REQUIRE(until_ready());
         CHECK_FALSE(live->get().waiting);
     });
+}
+
+TEST_CASE("while the clock stands for a new level's picture the engine answers and the window can be closed") {
+    Show show({320, 200}, {}, Loading{.name = "Test"}, std::chrono::seconds(4));
+    std::filesystem::create_directories(show.dir.path / "textures");
+    std::ofstream(show.dir.path / "textures/wall.png", std::ios::binary) << render::encode_png(16, 16, std::vector<std::uint8_t>(16 * 16 * 4, 200));
+    show.done("entity.create", R"({"path":"/wall","set":{"MeshRenderer":{"mesh":"builtin:cube"},"Material":{"base_color_texture":"textures/wall.png"}}})");
+    show.done("scene.save", R"({"path":"two.scene"})");
+    show.done("scene.new", R"({"discard":true})");
+    std::atomic<double> closed = 0;
+    std::thread work([&] {
+        show.engine.bind_thread();
+        for (const double end = Window::now() + 40; Window::now() < end && !(show.viewer->status().ready && !show.engine.assets_loading()); rest(0.02)) show.done("window.status");
+        // The texture is known from being saved, so the level gets another one.
+        std::filesystem::copy_file(show.dir.path / "textures/wall.png", show.dir.path / "textures/other.png");
+        {
+            std::ifstream in(show.dir.path / "two.scene", std::ios::binary);
+            std::string text{std::istreambuf_iterator<char>(in), {}};
+            text.replace(text.find("wall.png"), 8, "other.png");
+            std::ofstream(show.dir.path / "two.scene", std::ios::binary) << text;
+        }
+        show.done("sim.play");
+        show.done("game.load_level", R"({"path":"two"})");
+        const Json tick = at(show.done("status"), "simulation.tick");
+        double slowest = 0;
+        for (const double begun = Window::now(); Window::now() < begun + 1.5; rest(0.01)) {
+            const double asked = Window::now();
+            const Json status = show.done("status");
+            slowest = std::max(slowest, Window::now() - asked);
+            CHECK(at(status, "simulation.tick") == tick);
+            CHECK(at(status, "simulation.loading.files_left") == Json(1));
+        }
+        MESSAGE("status while the clock stands: at most ", slowest * 1000, " ms");
+        CHECK(slowest < 0.2);
+        CHECK_FALSE(show.viewer->status().ready);  // the loading picture is up
+        SDL_Event close{};
+        close.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+        show.on_main([&](Window&) {
+            int count = 0;
+            SDL_Window** all = SDL_GetWindows(&count);
+            if (count > 0) close.window.windowID = SDL_GetWindowID(all[0]);
+            SDL_free(all);
+        });
+        closed = Window::now();
+        push(close);
+        rest(2);
+        show.viewer->stop();  // if that did nothing
+    });
+    CHECK(show.viewer->run());
+    CHECK(Window::now() - closed < 1);
+    CHECK(show.engine.assets_loading());
+    work.join();
+    show.engine.bind_thread();
 }
 
 TEST_CASE("waiting costs nothing and ends at once when woken") {
