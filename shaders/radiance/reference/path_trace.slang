@@ -76,11 +76,11 @@ struct Bsdf
 }
 struct Response { float3 diffuse; float3 specular; float density; }  // times the cosine
 
-Bsdf make_bsdf(RtSurface at, RtHitMaterial m, float3 view)
+Bsdf make_bsdf(RtSurface at, RtHitMaterial m, float3 view, bool water)
 {
     Bsdf b;
-    b.s = make_surface(at.position, at.normal, view, m.base_color, m.metallic, m.roughness, params.brdf_table, params.clamped);
-    b.scale = lerp(m.specular, 1, m.metallic);
+    b.s = make_surface(at.position, at.normal, view, m.base_color, m.metallic, m.roughness, params.brdf_table, params.clamped, water ? kWaterMirrors : 0.04);
+    b.scale = water ? 1 : lerp(m.specular, 1, m.metallic);
     b.geometric = at.geometric_normal;
     if (params.model == kSeparateModel)
     {
@@ -136,6 +136,7 @@ struct Path
     float3 sky_diffuse, sky_specular;  // factors on the sky's light, by what the last surface did: see rt_sky_diffuse
     uint bounce;               // surfaces so far
     float3 total;
+    float3 first;              // the share of the first surface's light that water before it lets through
 
     // Light reaching the eye along this path, by a source that `bounces` surfaces lie before.
     [mutating] void add(inout Layers sum, uint bounces, float3 by_diffuse, float3 by_specular)
@@ -162,8 +163,10 @@ void add_sample(inout Path path, inout Layers sum, Bsdf b, RtLightSample s, floa
     if (s.density > 0 && params.sampling == kMis) light *= balance(s.density * choice, r.density);
     sum.emission.w += 1;
     if (rt_any(params.scene, shadow, analytic ? kRtMaskSolid : kRtMaskVisible)) return;
+    if (!analytic) light *= rt_through_water(params.scene, shadow, s.density > 0 && shadow.t_max >= kRtFar);
     if (path.bounce == 0)
     {
+        light *= path.first;
         path.add(sum, 1, light * r.diffuse, light * r.specular);
         if (analytic) { sum.analytic_diffuse.rgb += light * r.diffuse; sum.analytic_specular.rgb += light * r.specular; }
     }
@@ -180,24 +183,28 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
     Ray ray = { params.eye.xyz + (parallel ? across : float3(0)), 0, normalize(params.forward.xyz + (parallel ? float3(0) : across)), kRtFar };
     float along = dot(ray.direction, params.forward.xyz);
 
-    Path path = { float3(1), float3(0), float3(1), float3(1), float3(1), 0, float3(0) };
+    Path path = { float3(1), float3(0), float3(1), float3(1), float3(1), 0, float3(0), float3(1) };
     float density = 0;         // with which the ray's direction was sampled
     float3 leaving = 0;        // geometric normal where the ray starts
     float light_weights = 0;   // sum of the importances there
     const bool see_lights = params.sampling != kLightOnly;
     for (;; ++path.bounce)
     {
-        RtHit hit = rt_closest(scene, ray, path.bounce == 0 ? kRtMaskCamera : kRtMaskVisible);
+        // Water as the game has it: it tints what is seen through it, and lamps and the sun light what lies below as if it were dry.
+        RtWetHit met = rt_closest_wet(scene, ray, false, path.bounce == 0 ? kRtMaskCamera : kRtMaskVisible);
+        RtHit hit = met.hit;
         sum.emission.w += 1;
         const bool wanted = path.bounce >= params.first_bounce;  // the loop ends before last_bounce is exceeded
         float3 light = 0, only_seen = 0, sky = 0;
         RtSurface at = {};
         RtHitMaterial material = {};
-        float reach = hit.valid() ? hit.t : 1e30;  // up to here analytic lights are met
+        float reach = met.behind >= 0 ? met.behind : 1e30;  // up to here analytic lights are met
         if (hit.valid())
         {
             at = rt_surface(scene, hit, ray.direction);
             material = rt_material(scene, at);
+            material.base_color *= met.own;
+            material.emissive *= met.share;
             if (material.only_seen && path.bounce > 0 && scene.light_count > 0)
             {
                 RtHit solid = rt_closest(scene, ray, kRtMaskSolid);  // a lamp shines through its glass
@@ -245,8 +252,12 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
             else path.add(sum, path.bounce, (light + sky * path.sky_diffuse) * path.diffuse, (light + sky * path.sky_specular) * path.specular + only_seen * path.seen);
         }
         if (!hit.valid() || path.bounce >= params.last_bounce) break;
+        if (path.bounce == 0) path.first = met.share;
+        path.diffuse *= met.share;
+        path.specular *= met.share;
+        path.seen *= met.share;
 
-        Bsdf b = make_bsdf(at, material, -ray.direction);
+        Bsdf b = make_bsdf(at, material, -ray.direction, met.water);
         float3 start = rt_offset(at);
         leaving = at.geometric_normal;
         light_weights = 0;
@@ -297,7 +308,7 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
         if (density <= 0) break;
         path.sky_diffuse = scene.sky_diffuse;
         path.sky_specular = 1;
-        if (path.bounce == 0) { path.diffuse = r.diffuse / density; path.specular = r.specular / density; }
+        if (path.bounce == 0) { path.diffuse = path.first * r.diffuse / density; path.specular = path.first * r.specular / density; }
         path.seen *= r.specular / density;
         if (path.bounce > 0)
         {

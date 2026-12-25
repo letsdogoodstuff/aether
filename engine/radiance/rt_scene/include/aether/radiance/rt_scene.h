@@ -95,6 +95,9 @@ struct RtMaterial {
     float specular = 1;      // scales the dielectric reflection; 0 is a Lambert surface
     float alpha_cutoff = -1;  // 0 or more: opaque where opacity reaches it, else absent
     bool reads_alpha = false;  // with a cutoff: what decides is not this opacity alone, but vertex colours or a texture
+    // Metres, as scene::Material::clear_depth; 0: no water. Above it this is the top of clear water, met only by rays that ask for it
+    // (kRtMaskWater), and base_color is its colour where it is deep. All other materials of such an instance are water too, or opacity 0.
+    float clear_depth = 0;
     std::uint64_t base_color_texture = 0;  // RGB, A opacity
     std::uint64_t surface_texture = 0;     // G roughness, B metallic (glTF)
     std::uint64_t emissive_texture = 0;    // RGB
@@ -224,7 +227,7 @@ struct RtSceneView {
     std::uint32_t sky_kind = 0, sky_width = 0, sky_height = 0, frame = 0;
     std::uint32_t instance_slots = 0, light_count = 0, emissive_count = 0, change_count = 0;
     float emissive_power = 0;             // sum of area times mean luminance over the emissive list
-    std::uint32_t flags = 0;              // 1: all_changed, 2: distant_light_changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable, 16: has vertex colours
+    std::uint32_t flags = 0;              // 1: all_changed, 2: distant_light_changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable, 16: has vertex colours, 32: has water
     float sky_diffuse = 1;
     std::uint32_t pad = 0;
 };
@@ -238,8 +241,9 @@ struct RtSceneDesc {
 
 // Ray masks. All rays but shadow rays use `visible`. `solid` leaves out the glass of lamps: instances that cast no shadow and
 // whose materials all have emissive_lights off. The path tracer, for which everything else casts shadows, uses it for lights.
-// `camera` is for primary rays: it leaves out what the camera looks through.
-inline constexpr std::uint8_t kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskSolid = 4, kRtMaskCamera = 8;
+// `camera` is for primary rays: it leaves out what the camera looks through. `water` is for clear water, which has no other bit:
+// rt_closest_wet asks for it by itself.
+inline constexpr std::uint8_t kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskSolid = 4, kRtMaskCamera = 8, kRtMaskWater = 16;
 
 // Owns the acceleration structures and tables of one scene. Single-threaded; its Device must outlive it.
 class RtScene {

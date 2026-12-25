@@ -120,7 +120,7 @@ bool gone(CellPoint c)
 {
     float lift = c.size * 0.1;
     float3 down = -c.normal;
-    RtHit hit = rt_closest_opaque(gi.scene, { c.position + c.normal * lift, 0, down, 2 * lift });
+    RtHit hit = rt_closest_opaque(gi.scene, { c.position + c.normal * lift, 0, down, 2 * lift }, kRtMaskVisible | kRtMaskWater);
     return !hit.valid() || dot(rt_surface(gi.scene, hit, down).geometric_normal, c.normal) < 0.7;
 }
 
@@ -261,7 +261,8 @@ void direct(uint i : SV_DispatchThreadID)
         glow *= all / kGlowTries;
         float away = length(to);
         // With the mask of the eye: a globe that casts no shadow still hides its own far side.
-        if (all > 0 && rt_any(gi.scene, { c.origin, 0, to / max(away, 1e-20), away }, kRtMaskVisible)) glow = 0;
+        Ray ray = { c.origin, 0, to / max(away, 1e-20), away };
+        if (all > 0) glow = rt_any(gi.scene, ray, kRtMaskVisible) ? 0 : glow * rt_through_water(gi.scene, ray, false);
     }
 
     float4 slow = gi.cache.history[cell * kHistory], emitters = gi.cache.history[cell * kHistory + 3], both = gi.cache.history[cell * kHistory + 2];
@@ -396,7 +397,7 @@ void bounce(uint i : SV_DispatchThreadID)
         count += 1;
         uint other = sky ? kNoCell : hit.cell & ~kUnlit;
         uint flags = sky || glow == kFixedGlow ? kFixed : (hit.cell & kUnlit) != 0 ? kDark : gi.cache.settled(other) ? 0 : kNew;
-        gi.cache.links[first + slot] = uint4(sky ? pack_normal(direction) : gi.cache.link_to(other), hit.albedo | flags, sky ? 0 : glow, rounded);
+        gi.cache.links[first + slot] = uint4(sky ? hit.albedo : gi.cache.link_to(other), sky ? kFixed : hit.albedo | flags, sky ? 0 : glow, rounded);
     }
     bool changed = count > 0 && accumulate(slow, fast, sum / count, 64), renewed = false;
     if (count > 0 && renewing > 0) renewed = --renewing == 0;

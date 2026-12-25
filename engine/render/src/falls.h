@@ -22,8 +22,10 @@ std::vector<Foot> feet_of(const MeshData& mesh, const MeshPart& part, const Mat4
 
 // What rays see of flowing water with those falls, which know nothing of streaks: writes the mean over them, as shaders/water.slang has it for
 // pixels that are too wide for them, to the vertices of the part.
-// Alpha is the share of the light that it stops, which is the opacity of the material where the water is level.
-void mean_colors(const MeshData& mesh, const MeshPart& part, const Mat4& transform, std::span<const Foot> feet, const SurfaceMaterial& water, std::span<std::array<float, 4>> colors);
+// `sheet`: of what falls. Alpha is the share of the light that it stops, 0 where the water is level. `level`: of the rest, which rays see
+// as all level water; alpha is 1 there and 0 on the sheet.
+void mean_colors(const MeshData& mesh, const MeshPart& part, const Mat4& transform, std::span<const Foot> feet, const SurfaceMaterial& water, std::span<std::array<float, 4>> sheet,
+                 std::span<std::array<float, 4>> level);
 
 // All falls of a scene. Looks through a mesh only once, as long as it stays where it is.
 class Falls {

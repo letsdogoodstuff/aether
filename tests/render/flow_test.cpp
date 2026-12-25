@@ -249,12 +249,16 @@ TEST_CASE("rays see a sheet that falls as white as the eye does on average") {
     const render::MeshData& mesh = c.meshes.mesh->data();
     const auto feet = render::feet_of(mesh, mesh.parts[0], {});
     const render::SurfaceMaterial water{.base_color = {0.01f, 0.01f, 0.01f}, .opacity = 0.3f, .clear_depth = 4, .flow = kLip};
-    std::vector<std::array<float, 4>> colors(mesh.positions.size());
-    render::mean_colors(mesh, mesh.parts[0], {}, feet, water, colors);
-    for (const auto& level : {colors.front(), colors.back()}) {  // before it falls and after: as all water
-        CHECK(level[1] == doctest::Approx(0.01));
-        CHECK(level[3] == doctest::Approx(0.3));
+    std::vector<std::array<float, 4>> colors(mesh.positions.size()), level = colors;
+    render::mean_colors(mesh, mesh.parts[0], {}, feet, water, colors, level);
+    for (const std::size_t i : {std::size_t{0}, colors.size() - 1}) {  // before it falls and after: as all water
+        CHECK(colors[i][3] == 0);
+        CHECK(level[i][1] == doctest::Approx(0.01));
+        CHECK(level[i][3] == doctest::Approx(1));
     }
+    const auto middle = static_cast<std::size_t>(std::ranges::min_element(level, {}, [](const auto& c) { return c[3]; }) - level.begin());
+    CHECK(level[middle][3] == 0);
+    CHECK(colors[middle][3] > 0.3);
     for (auto& color : colors) color[1] *= color[3];  // what it sends back of the light that arrives, not of the light it stops
     const auto told = [&](float drop) {  // between the vertices of the sheet
         for (std::size_t i = 2; i + 2 < colors.size(); i += 2) {
@@ -280,8 +284,8 @@ TEST_CASE("rays see a sheet that falls as white as the eye does on average") {
     // Its sides are torn. What is left of its 4 m is the same with any number of columns.
     const auto left = [&](std::uint32_t columns) {
         const render::MeshData data = river(true, 10, columns);
-        std::vector<std::array<float, 4>> of(data.positions.size());
-        render::mean_colors(data, {0, static_cast<std::uint32_t>(data.indices.size())}, {}, feet, water, of);
+        std::vector<std::array<float, 4>> of(data.positions.size()), level = of;
+        render::mean_colors(data, {0, static_cast<std::uint32_t>(data.indices.size())}, {}, feet, water, of, level);
         const std::size_t row = 20 * (columns + 1);
         double sum = 0;
         for (std::size_t k = 0; k < columns; ++k) sum += static_cast<double>(of[row + k][1] * of[row + k][3] + of[row + k + 1][1] * of[row + k + 1][3]) / 2 * 4 / columns;
@@ -298,8 +302,9 @@ TEST_CASE("in radiance mode a sheet that falls lights the ground before it as a 
     const Meshes flowing(river(true, 0));
     render::MeshData painted = flowing.mesh->data();
     painted.colors.resize(painted.positions.size());
+    std::vector<std::array<float, 4>> level = painted.colors;
     const render::SurfaceMaterial water{.base_color = {0.01f, 0.01f, 0.01f}, .opacity = 0.3f, .clear_depth = 4, .flow = kLip};
-    render::mean_colors(painted, painted.parts[0], {}, render::feet_of(painted, painted.parts[0], {}), water, painted.colors);
+    render::mean_colors(painted, painted.parts[0], {}, render::feet_of(painted, painted.parts[0], {}), water, painted.colors, level);
     for (auto& c : painted.colors) c = {c[0] * c[3], c[1] * c[3], c[2] * c[3], 1};  // what it lets through meets the black rock
     const auto light = [&](render::MeshData data, std::string_view material, bool pool = false) {
         Meshes meshes(std::move(data));

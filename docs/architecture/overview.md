@@ -140,8 +140,7 @@ they stand still in the editor and while it is paused, and the same time gives t
 surface itself stays as it is. What is too fine for a pixel makes the mirror rougher instead. Faces steeper than 45 degrees have
 no waves: they are a cut through the water, as at the edge of a model of a landscape. Limits: in fast mode water mirrors sky and
 ground only, so a bright line can show where a thing stands in it; seen from below it only mirrors, without fog under water; no
-light patterns on the ground; rays of the GI see it without foam, and by chance at an opacity of 0.3. A model whose water is one of
-several materials needs settings by material name in its import.
+light patterns on the ground. A model whose water is one of several materials needs settings by material name in its import.
 Its light in the shade is a little different in every capture: under a bridge in a village, in radiance mode at 1600x1000 with 192
 frames, what it sends back itself was 11 % too little to 14 % too much in red, 2 to 8 % too much in green and 1 % too little to 3 %
 too much in blue, against Cycles; in the sun 2 to 3 % too little. That red is a fiftieth of the blue beside it. In that shade a still
@@ -149,6 +148,16 @@ view also flickers more than ground does (radiance, 1600x1000, standard deviatio
 2.6 and 4.3 % without the mirror, 0.5 and 0.8 % on the ground beside it, and 8.5 and 13.5 % with it, where waves mirror leaves and sky
 by one ray per pixel. That is not good enough: the goal is at most 1.5 times the ground without the mirror, so 0.8 and 1.1 %, and 3
 times the ground with it. The wider limits in `glass_test.cpp` only keep it from getting worse.
+
+**Rays of the GI and of mirrors** see level water with the eye's own formula (`through_water` in `clear_water.slang`): what lies below,
+tinted by the way from the surface to it, or the water's colour, or the open sky that the surface mirrors, one of them by chance. So light
+beside a pool has the colour of the pool and not that of its dry bottom. Level water is an instance of its own in the ray scene, with the mask
+`kRtMaskWater`: a ray is traced without it, and where a scene has water a second time against water alone, up to what the first one found
+(`rt_closest_wet`). The path tracer does the same, but follows what the surface mirrors. Lamps and the sun light what lies below as if it
+were dry, for rays as for the eye, and 0.3 of the rays that come from below the surface stop at it. Limits: rays see no foam and no waves on
+level water, of several level waters in line only the first, in its mirror the sky without the sun and without what stands around, and
+water that glows or hangs on a figure as before, by chance at an opacity of 0.3 however deep it is. The sun throws no light patterns
+(caustics) through water or off it. A falling sheet before a pool dims it by the share of light that it stops.
 
 **Flowing water:** `Material.flow` (metres per second, 0 by default) takes the waves and the foam of level water along, towards rising
 V of the mesh, so a river follows the texture coordinates of its mesh round every bend; `asset:plane` runs towards its +Z, and a
@@ -168,7 +177,7 @@ is. Motion vectors follow foam and streaks, so that averaging over pictures does
 sends no ray for it. Where sun and lamps have ray-traced shadows it sends one ray for each, and in radiance mode water behind it sends one instead of
 two. Spray is not part of it: that is for specks. The rays of the GI and of mirrors meet every falling sheet, also those far away, as white
 and as dense as it is there on average over its streaks (`mean_colors` in `falls.cpp`, by vertex, so a sheet needs a few rows of
-them); other water lets 0.7 of them through. Limits: a mirror shows a falling sheet without its streaks; and between two ticks of
+them). Limits: a mirror shows a falling sheet without its streaks; and between two ticks of
 the simulation the waves of water without `flow` stand still, unless something else in the scene is on its way.
 
 `asset:tiles` as `base_color_texture` is built in, for ground of any size: tiles of 1 m with a stronger line every 10 m, and

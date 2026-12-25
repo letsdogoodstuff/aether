@@ -131,12 +131,14 @@ static const float kUnseen = 1024;  // 1 over what a lamp must add to be asked i
 // `aimed`: how many points on emitters are sampled as well, for each ray over all directions; they share by the balance heuristic
 // (Veach 1997). `sharp`: for a mirror, which no emitters are sampled for, and which also shows what is only seen.
 // `seen`: how much of a nit is seen in the picture, where 1 is white: a lamp that adds next to nothing seldom sends a ray for its shadow.
-bool light_at(RtHit hit, float3 direction, float width, float4 u, bool sharp, float seen, float aimed, out float3 light)
+bool light_at(RtWetHit met, float3 direction, float width, float4 u, bool sharp, float seen, float aimed, out float3 light)
 {
     light = 0;
-    if (!hit.valid()) { light = sharp ? rt_sky(params.scene, direction) : rt_sky_diffuse(params.scene, direction); return true; }
+    RtHit hit = met.hit;
+    if (!hit.valid()) { light = sharp ? rt_sky(params.scene, met.direction) : rt_sky_diffuse(params.scene, met.direction); return true; }
     RtSurface s = rt_surface(params.scene, hit, direction);
     RtHitMaterial m = rt_material(params.scene, s, width, abs(dot(s.geometric_normal, direction)));
+    m.base_color *= met.own;
     float3 direct, bounce;
     bool known = gi_irradiance(params.gi, params.scene, s, u.xy - 0.5, direct, bounce);
     if (m.only_seen && !sharp) m.emissive = 0;  // the glass of a lamp, whose light counts by itself
@@ -177,7 +179,7 @@ bool light_at(RtHit hit, float3 direction, float width, float4 u, bool sharp, fl
             direct += sent / chance;
         }
     }
-    light = m.emissive + m.base_color * (direct + bounce);
+    light = (m.emissive + m.base_color * (direct + bounce)) * met.share;
     return known || any(m.emissive > 0);
 }
 
@@ -198,8 +200,9 @@ void gather_light(uint3 id : SV_DispatchThreadID)
         uint number = params.turn * kAtFirst + i;
         float4 u = sample_4d(id.xy, 400 + id.z, number);
         float3 d = on_sphere(u.xy), light;
-        RtHit hit = rt_closest(params.scene, { c.position, 0, d, 1e5 });
-        if (!light_at(hit, d, c.width + max(hit.t, 0) * 0.5, float4(u.zw, 0, 0), false, 0, float(aimed) / float(rays), light)) continue;
+        RtWetHit met = rt_closest_wet(params.scene, { c.position, 0, d, 1e5 }, true);
+        RtHit hit = met.hit;
+        if (!light_at(met, d, c.width + max(hit.t, 0) * 0.5, float4(u.zw, 0, 0), false, 0, float(aimed) / float(rays), light)) continue;
         // A ray that happens on a small lamp would show for many frames. So one ray moves a cell by no more than 4/3 of its light, and cells
         // that remember so few rays show the mean of 27, see share_light. The limit must not be lower: it is measured by the cell's own
         // light, which it lowers. At 16 times that, half the light was missing of a bright wall that one ray of eight meets.
@@ -234,8 +237,9 @@ void gather_light(uint3 id : SV_DispatchThreadID)
         if (e.sample.density <= 0) continue;
         float3 to = rt_offset(e.position, e.normal, e.extent) - c.position;  // just before the triangle itself
         float away = max(length(to), 1e-6);
-        if (rt_any(params.scene, { c.position, 0, to / away, away })) continue;
-        float3 light = e.sample.light * (found * e.sample.density / (4 * kPi * aimed * e.sample.density + rays));
+        Ray ray = { c.position, 0, to / away, away };
+        if (rt_any(params.scene, ray)) continue;
+        float3 light = e.sample.light * rt_through_water(params.scene, ray, false) * (found * e.sample.density / (4 * kPi * aimed * e.sample.density + rays));
         mean += light;
         toward[0] += light.r * e.sample.direction;
         toward[1] += light.g * e.sample.direction;
@@ -596,9 +600,10 @@ Found send_mirror_ray(uint2 pixel, Mirror m)
     float3 h = sample_visible_normal(normalize(float3(dot(m.v, t), dot(m.v, b), max(dot(m.v, m.n), 1e-3))), m.alpha, sample_2d(pixel, 72, number));
     float3 d = reflect(-m.v, normalize(t * h.x + b * h.y + m.n * h.z));
     if (dot(d, m.n) <= 0) d = m.r;
-    RtHit hit = rt_closest(params.scene, { m.position + m.n * (0.0005 + 0.0007 * m.along), 0, d, 1e5 });
-    Found f = { 0, hit.t > 0 ? hit.t : 1e4, false };
-    f.known = light_at(hit, d, pixel_size() * m.along + max(hit.t, 0) * max(pixel_size(), m.alpha * 0.5), u, true, luminance(m.share) * params.frame.exposure, 0, f.light);
+    RtWetHit met = rt_closest_wet(params.scene, { m.position + m.n * (0.0005 + 0.0007 * m.along), 0, d, 1e5 }, true);
+    RtHit hit = met.hit;
+    Found f = { 0, hit.t > 0 ? hit.t : met.behind > 0 ? met.behind : 1e4, false };
+    f.known = light_at(met, d, pixel_size() * m.along + max(hit.t, 0) * max(pixel_size(), m.alpha * 0.5), u, true, luminance(m.share) * params.frame.exposure, 0, f.light);
     return f;
 }
 // Adds what a ray found to what the pixel remembers.

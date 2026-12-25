@@ -31,8 +31,8 @@ struct Material {
     float4 uv_u{}, uv_v{};
     rhi::Descriptor base_color_texture, surface_texture, emissive_texture, sampler;
     std::uint32_t flags = 0;
-    float emissive_texels = 0;
-    uint2 pad{};
+    float emissive_texels = 0, clear_depth = 0;
+    std::uint32_t pad = 0;
 };
 static_assert(sizeof(Material) == 128);
 

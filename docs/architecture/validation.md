@@ -87,6 +87,63 @@ off in all rows; Unreal's row has no fog. With
 Aether is within 1 % of the path tracer in both. Unreal shows a sky 0.08 stops brighter than ours in version I (0.24 before version F) and lights the
 ground with 0.43 stops less than that sky gives, ours with 0.35 stops less; the cause in Unreal is not known. Without gloss the path tracer has 0.977, and 0.999 with the 2.2 % that the gloss takes from the matte part, so the measure holds.
 
+## What the path tracer leaves out on smoothed surfaces
+
+On surfaces whose normals are smoothed or set by hand the path tracer is too dark, and Aether looks too bright beside it. Such a normal asks for
+light from directions that lie below the real triangle. `evaluate` and `sample_direction` in `path_trace.slang` give nothing for those and put
+nothing in their place, so that light is missing. Aether's rays do start there. This is no fault of the bounced light.
+
+Measured 2026-12-24, Mossbell without clouds, haze and fog, only what lies in the shade, all light, mean luminance in nits. Path tracer 640x360,
+1024 samples; Aether 1920x1080 internal and output, Radiance mode, 64 pictures. "Real shape": the same picture with every surface lit by the
+normal of its triangle, in both programs; there nothing can be lost.
+
+| surfaces in the shade | path tracer, smoothed -> real shape | missing | Aether, smoothed -> real shape | Aether / path tracer |
+|---|---|---|---|---|
+| flowers (normals set by hand) | 306 -> 448 | 32 % | 424 -> 469 | 1.39 -> 1.05 |
+| normal over 60 degrees off, close view | 212 -> 301 | 30 % | 306 -> 325 | 1.44 -> 1.08 |
+| the same, wide view | 275 -> 325 | 15 % | 374 -> 387 | 1.36 -> 1.19 |
+| dark needles of the fir | 54 -> 65 | 17 % | 69 -> 70 | 1.27 -> 1.08 |
+| 30 to 60 degrees off, close view | 226 -> 243 | 7 % | 252 -> 253 | 1.11 -> 1.04 |
+| the same, wide view | 368 -> 385 | 4 % | 426 -> 423 | 1.16 -> 1.10 |
+| up to 3 degrees off, both views | 358 and 529 -> the same | 0 % | 371 -> 370, 550 -> 549 | 1.04 -> 1.03, 1.04 -> 1.04 |
+| all of the shade, close view | 317 -> 323 | 2 % | 334 -> 334 | 1.05 -> 1.03 |
+| all of the shade, wide view | 520 -> 523 | 0.6 % | 551 -> 548 | 1.06 -> 1.05 |
+
+The real shape also turns the surface a little; how much that does shows in Aether's own column. So compare foliage, flowers and round things of
+few triangles with the path tracer by their real shape, or leave them out. Unreal is dark on them too: 0.67 to 0.77 of the path tracer over 60
+degrees, in pictures scaled to the same sunlit wall.
+
+What is left there with the real shape, on everything in the shade: Aether 3.5 to 5 % brighter (matte part 3 to 4 %, gloss 7 to 12 %), 20 % on the
+knight's dark armour in the wide view, 1 to 9 % on dark surfaces whose normals are right. The cause is not known. Each of these was run and changes
+the whole shade by 1.5 percent points or less: all gloss by rays, the sun computed exactly at every hit, the sun's gloss at hits with its true shape,
+cells of twice and half the size, no normal maps and no occlusion textures, the finest texels at every hit, 512 pictures instead of 64. The surfaces'
+colours agree, and in the sun the gloss without the sun's own part agrees within 2 %. One known difference was in all of these runs: in the path
+tracer the river stops 30 % of the sun on its way to the bottom, in the game nothing.
+
+## Light from a pool
+
+What water sends to the wall beside it. Before, rays met level water at an opacity of 0.3 however deep it was, in Aether and in the path tracer, and
+took what it mirrors for evenly scattered light. Measured 2026-12-24: a pool of 8 x 8 m with sand below it (0.6, 0.5, 0.35), water of (0.012, 0.245,
+0.29) with a clear depth of 2.5 m, a sun of 100,000 lux, a black sky, and a wall in its own shade, between 0.5 and 2.5 m above the water. Aether
+in Radiance mode, 320x180 internal and output, 96 pictures; path tracer 2048 samples. Stops above a closed form with one bounce and nothing that
+mirrors (`water_light_test.cpp` has it as well); the pool without water shows what the other bounces add, so that is the goal.
+
+| depth | without water, path tracer and Aether | path tracer, before -> now | Aether, before -> now |
+|---|---|---|---|
+| 0.1 m | +0.10, +0.09 | +0.16 -> +0.14 | +0.71 -> +0.11 |
+| 0.3 m | +0.10, +0.08 | +0.42 -> +0.12 | +0.98 -> +0.08 |
+| 1 m | +0.10, +0.09 | +0.56 -> +0.08 | +1.12 -> +0.04 |
+| 3 m | +0.10, +0.10 | +0.13 -> +0.08 | +0.62 -> +0.03 |
+
+Not there, or not right yet:
+- Light patterns of the sun (caustics), through water or off it. The sun and lamps light the bottom as if it were dry; that is the look of the game.
+- Water that glows and water on figures: as before, by chance at an opacity of 0.3 however deep it is.
+- Rays that start below the surface: 0.3 of them stop at it, whatever the depth.
+- Of several level waters in line rays see only the first. They see no foam and no waves on level water.
+- In the mirror of water that a ray meets there is only the open sky, not what stands around it. The path tracer has that, but with the
+  roughness of the material, 0.5 by default, where the eye sees smooth waves.
+- In the path tracer a falling sheet stops its share of the sun, in the game nothing: a wall behind one was 20 % darker there.
+
 ## The Sunken Vault against Lumen and the path tracer
 
 Measured 2026-12-23: Ekadia's vault, seven lamps with traced shadows, 1920x1080 native, still camera, engine commit 62127a5 in

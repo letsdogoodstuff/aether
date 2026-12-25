@@ -1,18 +1,10 @@
 // Water and its waves: how much light passes a stretch of it, and the slope of the surface in metres of the world.
 module water;
 import common;
+__exported import clear_water;
 
 public static const float kWaterF0 = 0.02;  // of a refractive index of 1.33
 public static const float kFoam = 0.8;      // what foam sends back, of any color
-
-// What passes a way through it. In the color that goes farthest, 2 % is left after clear_depth. What floats in the water sends all
-// colors back alike, and the water itself takes some of them away. So the share that deep water sends back is what floats in it over
-// both together, and a color goes less far by as much as deep water is darker in it. Shallows so are greener than deep blue water.
-public float3 through_water(float3 deep, float clear_depth, float way)
-{
-    float3 share = deep / max(max(deep.r, max(deep.g, deep.b)), 1e-6);
-    return exp(-3.912 / clear_depth * way / max(share, 0.05));
-}
 
 // How far along the way through the water the light comes from that it sends back itself, by chance `u`. It has passed the water twice.
 public float depth_of_light(float clear_depth, float way, float u)

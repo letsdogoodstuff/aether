@@ -74,7 +74,7 @@ public struct Probe
 public struct Hit3
 {
     public uint cell;      // kNoCell: only `emitted` counts. | kUnlit if it had no light when it was hit
-    public uint albedo;    // pack_unorm10
+    public uint albedo;    // pack_unorm10. For a miss pack_normal: where in the sky it ends, which water may have mirrored
     public uint emitted;   // pack_rgb9e5, nits; the sky's radiance for a miss
     public float distance;
 }
@@ -287,14 +287,19 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, ui
 {
     glow = 0;
     Hit3 o = { kNoCell, 0, 0, kFar };
-    RtHit hit = rt_closest(gi.scene, { origin, 0, direction, 1e5 });
+    RtWetHit met = rt_closest_wet(gi.scene, { origin, 0, direction, 1e5 }, true);
+    RtHit hit = met.hit;
     if (!hit.valid())
     {
-        o.emitted = pack_rgb9e5(rt_sky_diffuse(gi.scene, direction));
+        o.emitted = pack_rgb9e5(rt_sky_diffuse(gi.scene, met.direction));
+        o.albedo = pack_normal(met.direction);
         return o;
     }
     RtSurface s = rt_surface(gi.scene, hit, direction);
     RtHitMaterial m = rt_material(gi.scene, s, spread * hit.t, abs(dot(s.geometric_normal, direction)));
+    m.base_color *= met.own;
+    if (met.water) m.specular = 0;  // see shows_sky
+    m.emissive *= met.share;
     o.distance = hit.t;
     if (m.only_seen) m.emissive = 0;
     else if (!linked && ask && s.material < gi.glow_count)
@@ -314,7 +319,7 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, ui
         }
     }
     o.emitted = pack_rgb9e5(m.emissive);
-    o.albedo = pack_unorm10(hit_albedo(m, abs(dot(s.normal, direction))));
+    o.albedo = pack_unorm10(min(met.share * hit_albedo(m, abs(dot(s.normal, direction))), 1));
     bool lit;
     o.cell = cell_at(gi.cache, gi.scene, s.position, s.geometric_normal, stamp, lit, -direction);
     if (o.cell != kNoCell && !lit) o.cell |= kUnlit;

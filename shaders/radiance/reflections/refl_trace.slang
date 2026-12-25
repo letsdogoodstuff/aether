@@ -145,27 +145,32 @@ struct First { float density; bool glows; RtHit hit; float3 moved; bool rough; }
 bool follow(inout Path a, uint k, uint seed, inout First first)
 {
     float3 direction = a.next.direction;
-    RtHit hit = rt_closest(refl.scene, { a.origin, 0, direction, 1e5 });
+    RtWetHit met = rt_closest_wet(refl.scene, { a.origin, 0, direction, 1e5 }, true);
+    RtHit hit = met.hit;
     RtSurface s = {};
     if (hit.valid()) s = rt_surface(refl.scene, hit, direction);
     bool glows = hit.valid() && any(refl.scene.materials[s.material].emissive.rgb > 0) && s.first_emissive != kRtNone;
     float density = a.next.density(hit, s, glows);
     if (density <= 0) { first.density = 0; return false; }
+    const float far = hit.valid() ? hit.t : met.behind >= 0 ? met.behind : kFar;  // the sky that water mirrors counts as near as what lies below
     if (k == 0)
     {
-        first = { density, glows, hit, s.previous_position - s.position, false };
-        a.distance = hit.valid() ? hit.t : kFar;
+        first = { density, glows, hit, s.previous_position - s.position, met.chosen };
+        a.distance = far;
     }
     else
     {
         // Light that is left to the lobe's rays misses those that aimed elsewhere.
         a.through *= a.next.lobe_density / (glows ? density : density * (1 - a.next.to_emissive));
-        if (a.mirrors) a.distance += hit.valid() ? hit.t : kFar;  // the image of a mirror lies behind it
+        if (a.mirrors) a.distance += far;  // the image of a mirror lies behind it
     }
-    if (!hit.valid()) { a.sum += a.through * rt_sky(refl.scene, direction); return false; }
+    if (!hit.valid()) { a.sum += a.through * rt_sky(refl.scene, met.direction); return false; }
     a.width += hit.t * a.opening;
+    a.through *= met.share;
     float cosine = abs(dot(s.normal, direction));
     RtHitMaterial m = rt_material(refl.scene, s, a.width, abs(dot(s.geometric_normal, direction)));
+    m.base_color *= met.own;
+    if (met.water) m.specular = 0;  // some rays find the sky that it mirrors
     uint own = k == 0 ? seed : hash(seed, 20 + k);
     float4 u = float4(points(refl.frame, hash(own, 2)), points(refl.frame, hash(own, 3)));
 
@@ -191,7 +196,7 @@ bool follow(inout Path a, uint k, uint seed, inout First first)
     a.sum += a.through * (m.emissive + diffuse * (direct + bounce) + clear * highlight);
     // Black for light that is not known yet would stay in the averages for many frames. Such a ray does not count instead.
     if (!known && !glows && luminance(a.through * (sampled ? diffuse : diffuse + clear * share)) > 0.02) { a.unknown = true; return false; }
-    if (k == 0) first.rough = chance > 0 && m.roughness > 0.25;
+    if (k == 0 && chance > 0 && m.roughness > 0.25) first.rough = true;
     if (chance <= 0 || u.w >= chance) return false;
 
     a.mirrors = a.mirrors && m.metallic > 0.5 && m.roughness <= kSharp;

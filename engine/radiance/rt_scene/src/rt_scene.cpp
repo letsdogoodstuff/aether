@@ -28,7 +28,7 @@ constexpr std::size_t kMaxChanges = 4096;         // beyond this, everything cou
 constexpr std::uint32_t kMaxSlots = 1u << 24;     // TlasInstance::id
 constexpr std::uint32_t kInUse = 1;
 constexpr std::uint32_t kHasBaseColor = 1, kHasSurface = 2, kHasEmissive = 4, kOpaque = 8, kOnlySeen = 16;
-constexpr std::uint32_t kVertexColors = 16;  // of RtSceneView::flags
+constexpr std::uint32_t kVertexColors = 16, kHasWater = 32;  // of RtSceneView::flags
 
 Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -321,7 +321,7 @@ struct RtScene::State {
     std::vector<gpu::Emissive> emissive;
     double emissive_power = 0;
     std::vector<RtChange> changes;
-    bool all_changed = true, distant_changed = true, needs_alpha = false, resynchronise = true;
+    bool all_changed = true, distant_changed = true, needs_alpha = false, has_water = false, resynchronise = true;
     RtStats stats;
 
     Result<void> create();
@@ -446,7 +446,7 @@ Result<void> RtScene::State::check(const RtSceneInput& in) const {
         const RtMaterial& m = in.materials[i];
         for (const std::uint64_t t : {m.base_color_texture, m.surface_texture, m.emissive_texture})
             if (t != 0 && !texture_ids.contains(t)) bad(index_path("materials", i), std::format("texture {} is not in the scene", t), ErrorCode::not_found);
-        if (!finite(m.base_color) || !finite(m.emissive) || std::min({m.emissive.x, m.emissive.y, m.emissive.z}) < 0 || !std::isfinite(m.roughness + m.metallic + m.opacity + m.specular))
+        if (!finite(m.base_color) || !finite(m.emissive) || std::min({m.emissive.x, m.emissive.y, m.emissive.z}) < 0 || !std::isfinite(m.roughness + m.metallic + m.opacity + m.specular + m.clear_depth))
             bad(index_path("materials", i), "values must be finite, and light not negative");
     }
     for (std::size_t i = 0; i < in.instances.size(); ++i) {
@@ -458,6 +458,14 @@ Result<void> RtScene::State::check(const RtSceneInput& in) const {
         }
         if (n.materials.size() != 1 && n.materials.size() != geometry_count(in.meshes[mesh->second]))
             bad(index_path("instances", i), std::format("{} materials for {} geometries", n.materials.size(), geometry_count(in.meshes[mesh->second])));
+        std::size_t wet = 0, dry = 0;
+        for (const std::uint64_t m : n.materials)
+            if (const auto known = material_ids.find(m); known != material_ids.end()) {
+                const RtMaterial& of = in.materials[known->second];
+                if (of.clear_depth > 0) ++wet;
+                else if (of.opacity > 0) ++dry;
+            }
+        if (wet > 0 && dry > 0) bad(index_path("instances", i), "water needs an instance of its own: only rays that ask for water meet it");
         for (const std::uint64_t m : n.materials)
             if (!material_ids.contains(m)) bad(index_path("instances", i), std::format("material {} is not in the scene", m), ErrorCode::not_found);
         if (!std::ranges::all_of(n.transform.m, [](float v) { return std::isfinite(v); })) bad(index_path("instances", i), "the transform is not finite");
@@ -566,6 +574,7 @@ Result<void> RtScene::State::sync_materials(rhi::CommandList& c, const RtSceneIn
         g.metallic = m.metallic;
         g.specular = m.specular;
         g.alpha_cutoff = m.alpha_cutoff;
+        g.clear_depth = m.clear_depth;
         g.uv_u = {m.uv_transform[0], m.uv_transform[1], m.uv_transform[2], 0};
         g.uv_v = {m.uv_transform[3], m.uv_transform[4], m.uv_transform[5], 0};
         g.flags = (e.opaque ? kOpaque : 0) | (m.emissive_lights ? 0 : kOnlySeen);
@@ -767,6 +776,7 @@ Result<void> RtScene::State::sync_meshes(rhi::CommandList& c, const RtSceneInput
 
 Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneInput& in) {
     bool structure = resynchronise, emissive_dirty = resynchronise;
+    has_water = false;
     std::vector<std::uint32_t> dirty;  // indices into in.instances
     std::vector<std::pair<std::uint32_t, std::size_t>> carried;  // of those whose glow only moved, and where `changes` tells it
     // The corners of a geometry's triangles as they are in its mesh, or for a figure as they are without a pose. None: no ray is sent there.
@@ -809,12 +819,13 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
             continue;
         }
         const Resident& r = *mesh.resident;
-        bool material_changed = !same_materials, emits = false, solid = n.cast_shadows;
+        bool material_changed = !same_materials, emits = false, solid = n.cast_shadows, water = false;
         for (const std::uint64_t m : n.materials) {
             const MaterialEntry& value = materials.at(m);
             material_changed |= value.changed;
             emits |= value.emits() && !r.posed;
             solid |= value.value.emissive_lights;
+            water |= value.value.clear_depth > 0;
         }
         if (r.posed)
             for (std::size_t g = 0; g < r.geometries.size(); ++g) emits |= !corners_of(mesh, g).empty() && material_of(n, g).emits();
@@ -849,7 +860,8 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         if (!same_materials) e.materials.assign(n.materials.begin(), n.materials.end());
         ++stats.instances;
         stats.instanced_triangles += r.triangles;
-        tlas_instances.push_back({.transform = {}, .blas = r.blas, .id = e.slot, .mask = static_cast<std::uint8_t>(kRtMaskVisible | (n.cast_shadows ? kRtMaskShadow : 0) | (solid ? kRtMaskSolid : 0) | (n.camera_visible ? kRtMaskCamera : 0))});
+        tlas_instances.push_back({.transform = {}, .blas = r.blas, .id = e.slot, .mask = water ? kRtMaskWater : static_cast<std::uint8_t>(kRtMaskVisible | (n.cast_shadows ? kRtMaskShadow : 0) | (solid ? kRtMaskSolid : 0) | (n.camera_visible ? kRtMaskCamera : 0))});
+        has_water |= water;
         const auto t = rows(n.transform);
         for (std::size_t k = 0; k < 12; ++k) tlas_instances.back().transform[k] = t[k / 4][k % 4];
     }
@@ -1267,7 +1279,7 @@ Result<RtSceneView> RtScene::view(rhi::PipelineHandle pipeline) const {
     v.emissive_count = s.emissive_power > 0 ? static_cast<std::uint32_t>(s.emissive.size()) : 0;
     v.change_count = static_cast<std::uint32_t>(s.changes.size());
     v.emissive_power = static_cast<float>(s.emissive_power);
-    v.flags = (s.colored ? kVertexColors : 0u) | (s.all_changed ? 1u : 0u) | (s.distant_changed ? 2u : 0u) | (s.needs_alpha ? 4u : 0u) | (s.sky.kind == RtSky::Kind::panorama && s.sky.handle ? kRtNoSkyTable : 0u);
+    v.flags = (s.colored ? kVertexColors : 0u) | (s.all_changed ? 1u : 0u) | (s.distant_changed ? 2u : 0u) | (s.needs_alpha ? 4u : 0u) | (s.has_water ? kHasWater : 0u) | (s.sky.kind == RtSky::Kind::panorama && s.sky.handle ? kRtNoSkyTable : 0u);
     return v;
 }
 

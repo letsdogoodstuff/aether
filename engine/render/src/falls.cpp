@@ -81,7 +81,8 @@ float left_of_sides(float at, float width, float reach) {
 }
 }  // namespace
 
-void mean_colors(const MeshData& mesh, const MeshPart& part, const Mat4& transform, std::span<const Foot> feet, const SurfaceMaterial& water, std::span<std::array<float, 4>> colors) {
+void mean_colors(const MeshData& mesh, const MeshPart& part, const Mat4& transform, std::span<const Foot> feet, const SurfaceMaterial& water, std::span<std::array<float, 4>> sheet,
+                 std::span<std::array<float, 4>> level) {
     // As in shaders/water.slang and sheet_at of shaders/glass_pass.slang.
     constexpr float kFoam = 0.8f, kSheet = 0.1f, kMilky = 0.7f, kGravity = 9.81f;
     const auto mix = [](float a, float b, float t) { return a + (b - a) * t; };
@@ -113,12 +114,13 @@ void mean_colors(const MeshData& mesh, const MeshPart& part, const Mat4& transfo
         float through = 0;  // of the light, by how bright it looks
         for (std::size_t k = 0; k < 3; ++k) {
             const float passes = std::exp(-3.912f / water.clear_depth * kSheet * speed / now / std::max(deep[k] / most, 0.05f)) * (1 - kMilky);
-            sent[k] = mix(deep[k] * water.opacity, there * mix(deep[k] * (1 - passes), kFoam, white), falls);
+            sent[k] = there * mix(deep[k] * (1 - passes), kFoam, white);
             through += std::array{0.2126f, 0.7152f, 0.0722f}[k] * (1 - there * (1 - passes * (1 - white)));
         }
-        const float stops = mix(water.opacity, 1 - through, falls);
-        for (std::size_t k = 0; k < 3; ++k) colors[i][k] = std::clamp(sent[k] / std::max(stops, 1e-3f), 0.0f, 1.0f);
-        colors[i][3] = std::clamp(stops, 0.0f, 1.0f);
+        const float stops = 1 - through;
+        for (std::size_t k = 0; k < 3; ++k) sheet[i][k] = std::clamp(sent[k] / std::max(stops, 1e-3f), 0.0f, 1.0f);
+        sheet[i][3] = std::clamp(stops * falls, 0.0f, 1.0f);
+        level[i] = {deep[0], deep[1], deep[2], 1 - falls};
     }
 }
 

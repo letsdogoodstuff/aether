@@ -265,6 +265,12 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [ ] A flame with `emissive_lights` off is not mirrored by rough walls; the path tracer shows it, and so counts the light of a torch twice: by its lamp
       and by its flame. That is 5.0, 8.9 and 12.9 % of red, green and blue of the vault in a fight; without it we lack 0.3, 0.5 and 1.3 %. Decided: the path tracer
       gets the renderer's rule by roughness. The candles' flames are brighter than their lamp, so there light really is missing: they are to light by themselves
+- [ ] Rock casts no ray-traced shadow if its mesh begins with a river that falls: an entity takes `cast_shadows` from the first part of its mesh, and water
+      has none
+- [ ] Bounced light and water, see "Light from a pool" in `validation.md`: water that glows, water on figures, and rays from below the surface keep an opacity
+      of 0.3; gloss of rough surfaces beside water gets a little of its sky from below the horizon (`refl_blur.slang`, not measured)
+- [ ] A glowing box on the ground (0.5 m, 1.5 m before a wall, nothing else gives light) brings the wall 9 % less light than in the path tracer: 445 against 487
+      nits (`water_light_test.cpp`, without water). The cause is not known
 - [ ] Light that a moving figure carries (glowing eyes) trails behind it by 35 cm at 1.2 m/s (limit of the test 40)
 - [x] Unreal showed the same light brighter and in other colours. Measured in six sessions of our own (Unreal 5.8.4) and mended with version F: haze below
       the horizon, the sky light's share on matt surfaces, the display transform (published ACES 1.3 steps with its blue correction), and the

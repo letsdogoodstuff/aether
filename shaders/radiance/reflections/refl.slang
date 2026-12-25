@@ -107,7 +107,7 @@ public static const uint kUnsettled = 1024;   // in `flags`: something in the sc
 // What a pixel's ray in traced_ray has to say.
 public static const uint kRayNow = 0x1FFF;     // the frame's lower bits, to tell rays of this frame from older ones
 public static const uint kRayAimed = 0x8000;   // it was sent to an emissive triangle, else into the lobe; its density is of both ways together
-public static const uint kRayRough = 0x2000;   // it went on from a rough surface
+public static const uint kRayRough = 0x2000;   // it went on from a rough surface, or took one of the things that water shows
 public static const uint kRayGlows = 0x4000;   // it follows the lobe and met an emissive triangle that aimed rays find often as well
 
 public static const uint kCountRays = 0;       // primary rays wanted

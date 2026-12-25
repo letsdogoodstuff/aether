@@ -7,6 +7,7 @@
 module rt_scene;
 import aether.trace;
 import aether.trace_alpha;
+import clear_water;
 
 static const float kPi = 3.14159265358979;
 public static const uint kRtNone = 0xFFFFFFFF;
@@ -41,7 +42,8 @@ public struct RtMaterial
     public DescriptorHandle<SamplerState> sampler;
     public uint flags;         // 1, 2, 4: has a base color, surface, emissive texture. 8: opaque. 16: emission is seen but lights nothing
     public float emissive_texels;  // as uv_u.w
-    public uint2 pad;
+    public float clear_depth;  // metres, 0: no water, see RtMaterial in rt_scene.h
+    public uint pad;
 }
 public static const uint kRtDirectional = 0, kRtPoint = 1, kRtSpot = 2, kRtRect = 3;
 public struct RtLight
@@ -98,14 +100,14 @@ public struct RtScene
     public uint sky_kind, sky_width, sky_height, frame;
     public uint instance_slots, light_count, emissive_count, change_count;
     public float emissive_power;
-    public uint flags;  // 1: everything changed, 2: a distant light changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable, 16: has vertex colours
+    public uint flags;  // 1: everything changed, 2: a distant light changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable, 16: has vertex colours, 32: has water
     public float sky_diffuse;  // see rt_sky_diffuse
     public uint pad;
 }
 
 // ---- Tracing. `t` is negative without a hit. Alpha-tested and partly transparent surfaces are resolved inside.
 
-public static const uint kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskSolid = 4, kRtMaskCamera = 8;  // solid: all but the glass of lamps; camera: primary rays
+public static const uint kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskSolid = 4, kRtMaskCamera = 8, kRtMaskWater = 16;  // solid: all but the glass of lamps; camera: primary rays; water: only that, see rt_closest_wet
 public typealias RtHit = Hit;
 public RtHit rt_closest(RtScene scene, Ray ray, uint mask = kRtMaskVisible)
 {
@@ -409,6 +411,89 @@ struct SceneAlpha : AlphaTest  // the same without pointers, for trace_tested
         float opacity = alpha_opacity(g, m, primitive, barycentrics, a);
         return m.alpha_cutoff >= 0 ? opacity >= m.alpha_cutoff : alpha_threshold(instance, primitive, barycentrics) < opacity;
     }
+}
+
+// ---- Clear water
+
+// A ray through clear water finds what the eye sees there: what lies below, dimmed by the way through the water, and the color of the water
+// itself. It takes one of the two, by chance, and `share` makes up for it on average. Rays that know nothing of water pass it as if it
+// were not there, as the sun does.
+public struct RtWetHit
+{
+    public RtHit hit;         // what lies behind, or the surface of the water
+    public float3 share;      // factor on the light that comes from there
+    public float3 own;        // factor on the base color there: water that is not deep has less of its own. 1 on all else
+    public float3 direction;  // of the ray, or where it goes after the water mirrors it
+    public float behind;      // distance to what lies behind the water. Negative: nothing
+    public bool water;        // `hit` is its surface, seen from above
+    public bool chosen;       // by chance: another ray may find something else in this direction
+}
+static const float kStopsBelow = 0.3;  // of the light that comes from below the surface. The eye never sees from there how deep it is
+public static const float kWaterMirrors = 0.02;  // head-on, as kWaterF0
+
+// The surface of the water that the ray meets first, if any before `far` (negative: nothing lies behind).
+struct Water
+{
+    RtHit hit;
+    bool below;      // the ray comes from there
+    float3 tint;     // what the water lets through of the light from `far`
+    float mirrors;   // the share of the light that its surface mirrors
+    float3 normal;
+    float pick;      // a random number
+}
+Water water_before(RtScene scene, Ray ray, float far)
+{
+    Water w = { { -1, 0, 0, 0, 0 }, false, 1, 0, 0, 0 };
+    if ((scene.flags & 32) == 0) return w;
+    if (far >= 0) ray.t_max = far;
+    w.hit = rt_closest(scene, ray, kRtMaskWater);
+    if (!w.hit.valid()) return w;
+    RtSurface s = rt_surface(scene, w.hit, ray.direction);
+    RtMaterial m = scene.materials[s.material];
+    w.pick = alpha_threshold(w.hit.instance ^ 0x5BD1E995, w.hit.primitive, w.hit.barycentrics);
+    w.below = !s.front;
+    w.tint = far >= 0 ? through_water(m.base_color.rgb * s.color.rgb, m.clear_depth, far - w.hit.t) : 0;
+    w.normal = s.normal;
+    float flat = 1 - saturate(abs(dot(s.normal, ray.direction)));
+    w.mirrors = lerp(kWaterMirrors, 1, flat * flat * flat * flat * flat);
+    return w;
+}
+// `shows_sky`: the water mirrors the open sky, which some of the rays then find. For those who take light evenly from all sides where a ray
+// ends: the sun's mirror image would so light everything around. All others follow by themselves what the surface mirrors.
+public RtWetHit rt_closest_wet(RtScene scene, Ray ray, bool shows_sky, uint mask = kRtMaskVisible)
+{
+    RtHit hit = rt_closest(scene, ray, mask);
+    RtWetHit o = { hit, 1, 1, ray.direction, hit.t, false, false };
+    Water w = water_before(scene, ray, hit.t);
+    if (!w.hit.valid()) return o;
+    o.chosen = true;
+    if (w.below)
+    {
+        if (w.pick < kStopsBelow) o.hit = w.hit;
+        return o;
+    }
+    float clearest = max(w.tint.r, max(w.tint.g, w.tint.b)), chance = clearest * (1 - w.mirrors);
+    if (w.pick < chance) o.share = w.tint / clearest;
+    else if (shows_sky && w.pick < chance + w.mirrors)
+    {
+        o.hit.t = -1;
+        o.direction = reflect(ray.direction, w.normal);
+    }
+    else
+    {
+        o.hit = w.hit;
+        o.own = 1 - w.tint;
+        o.share = 1 / (shows_sky ? 1 - clearest : 1 - chance);
+        o.water = true;
+    }
+    return o;
+}
+// What the water lets through on the way to a point that is not the water's surface, on average as rt_closest_wet has it. Not for lamps
+// and the sun, which light the ground below water as if it were dry.
+public float3 rt_through_water(RtScene scene, Ray ray, bool endless)
+{
+    Water w = water_before(scene, ray, endless ? -1 : ray.t_max);
+    return !w.hit.valid() ? 1 : w.below ? 1 - kStopsBelow : w.tint * (1 - w.mirrors);
 }
 
 // ---- Sky

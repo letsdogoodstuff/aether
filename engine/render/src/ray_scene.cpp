@@ -7,6 +7,9 @@
 
 namespace aether::render {
 using namespace radiance;
+namespace {
+constexpr std::uint64_t kWater = std::uint64_t{1} << 61;  // in RtInstance::id, beside the number of the entity: its level water
+}
 
 Result<RayScene> RayScene::create(rhi::Device& device) {
     auto rt = RtScene::create(device);
@@ -56,6 +59,8 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
             RtMaterial out{.id = slot->second, .base_color = m.base_color, .opacity = m.opacity, .emissive = m.emissive, .emissive_lights = m.emissive_lights, .roughness = m.roughness, .metallic = m.metallic,
                            .alpha_cutoff = m.alpha_cutoff, .reads_alpha = m.reads_alpha, .base_color_texture = texture(m.textures[SurfaceMaterial::base]), .surface_texture = texture(m.textures[SurfaceMaterial::surface]),
                            .emissive_texture = texture(m.textures[SurfaceMaterial::light]), .emissive_texture_mean = m.emissive_texture_mean, .uv_transform = m.uv_transform_for_rays()};
+            // Level water, see `level_water` below. It reflects 2 % head-on.
+            if (m.water() && m.opacity > 0.5f) out.clear_depth = m.clear_depth, out.specular = 0.5f;
             // There, a surface of full opacity without a cutoff does not look at its texture's alpha.
             if (m.reads_alpha && m.alpha_cutoff < 0 && (out.base_color_texture != 0 || !m.textures[SurfaceMaterial::base])) out.opacity = std::min(m.opacity, 0.9999f);
             materials_.push_back(out);
@@ -65,31 +70,70 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
     for (const SurfaceMaterial& m : s.materials) material_of_.push_back(add(m));
 
     // One instance per entity, with a material for each part of its mesh. A part that is not drawn lets every ray through.
-    struct Whole { const RenderInstance* first; bool see_through; std::vector<std::uint64_t> materials; std::vector<std::array<float, 4>> colors; };
+    // Level water is an instance of its own, since only rays that ask for water meet it. Water that glows, and that of figures, is not:
+    // it stops the share of the rays that its opacity says, however deep it is.
+    struct Whole { const RenderInstance* first; std::uint64_t id; bool see_through; std::vector<std::uint64_t> materials; std::vector<std::array<float, 4>> colors; };
     falls_.find(s);
     std::vector<Whole> wholes;
-    std::unordered_map<EntityId, std::size_t> of_entity;
+    std::unordered_map<std::uint64_t, std::size_t> numbers;  // by id
+    const auto whole_of = [&](const RenderInstance& i, bool water) -> Whole& {
+        const std::uint64_t id = i.entity.value | (water ? kWater : 0);
+        const auto [slot, fresh] = numbers.try_emplace(id, wholes.size());
+        if (fresh) wholes.push_back({&i, id, false, std::vector<std::uint64_t>(s.meshes[i.mesh]->data().parts.size()), {}});
+        return wholes[slot->second];
+    };
+    const auto level_water = [&](SurfaceMaterial m, bool by_vertex) {
+        m.opacity = by_vertex ? 0.9999f : 1.0f;  // at 1 rays would not ask the vertices
+        if (by_vertex) m.base_color = {1, 1, 1};
+        return add(m);
+    };
     for (const RenderInstance& i : s.instances) {
         if (i.figure != kNoFigure) continue;
-        const auto [slot, fresh] = of_entity.try_emplace(i.entity, wholes.size());
-        if (fresh) wholes.push_back({&i, false, std::vector<std::uint64_t>(s.meshes[i.mesh]->data().parts.size()), {}});
-        Whole& w = wholes[slot->second];
-        w.materials[i.part] = material_of_[i.material];
-        w.see_through |= s.materials[i.material].see_through();
-        if (const std::span<const Foot> feet = falls_.feet(s, i); !feet.empty()) {
+        const SurfaceMaterial& material = s.materials[i.material];
+        const std::span<const Foot> feet = falls_.feet(s, i);
+        const bool water = material.water() && material.emissive == Vec3{};
+        if (!feet.empty()) {
             const MeshData& d = s.meshes[i.mesh]->data();
-            if (w.colors.empty()) w.colors = d.colors.empty() ? std::vector<std::array<float, 4>>(d.positions.size(), {1, 1, 1, 1}) : d.colors;
-            mean_colors(d, d.parts[i.part], i.transform, feet, s.materials[i.material], w.colors);
-            SurfaceMaterial by_vertex = s.materials[i.material];
+            std::vector<std::array<float, 4>> sheet = d.colors, level;
+            if (sheet.empty()) sheet.assign(d.positions.size(), {1, 1, 1, 1});
+            // Parts share the colours of their mesh, so those that were there before keep theirs.
+            const auto known = numbers.find(i.entity.value), known_level = numbers.find(i.entity.value | kWater);
+            if (known != numbers.end() && !wholes[known->second].colors.empty()) sheet = wholes[known->second].colors;
+            level = known_level != numbers.end() && !wholes[known_level->second].colors.empty() ? wholes[known_level->second].colors : sheet;
+            mean_colors(d, d.parts[i.part], i.transform, feet, material, sheet, level);
+            if (!water) {  // the level stretches as well, at the opacity of the material: each vertex once, although triangles share them
+                std::vector<bool> done(sheet.size());
+                for (const std::uint32_t v : std::span(d.indices).subspan(d.parts[i.part].first_index, d.parts[i.part].index_count)) {
+                    if (done[v]) continue;
+                    done[v] = true;
+                    const float flat = level[v][3] * material.opacity, stops = sheet[v][3] + flat;
+                    for (std::size_t k = 0; k < 3; ++k) sheet[v][k] = (sheet[v][k] * sheet[v][3] + level[v][k] * flat) / std::max(stops, 1e-3f);
+                    sheet[v][3] = stops;
+                }
+            }
+            SurfaceMaterial by_vertex = material;
             by_vertex.base_color = {1, 1, 1};
-            by_vertex.opacity = 0.9999f;  // at 1 rays would not ask the vertices
-            w.materials[i.part] = add(by_vertex);
+            by_vertex.opacity = 0.9999f;
+            by_vertex.clear_depth = 0;
+            Whole& falling = whole_of(i, false);
+            falling.colors = std::move(sheet);
+            falling.materials[i.part] = add(by_vertex);
+            falling.see_through = true;
+            if (!water) continue;
+            Whole& w = whole_of(i, true);
+            w.colors = std::move(level);
+            w.materials[i.part] = level_water(material, true);
+            w.see_through = true;
+            continue;
         }
+        Whole& w = whole_of(i, water);
+        w.materials[i.part] = water ? level_water(material, false) : material_of_[i.material];
+        w.see_through |= !water && material.see_through();
     }
     for (auto& [id, sheet] : sheets_) sheet.used = false;
     for (Whole& w : wholes) {
         if (w.colors.empty()) continue;
-        Sheet& sheet = sheets_[w.first->entity];
+        Sheet& sheet = sheets_[w.id];
         sheet.used = true;
         // One that moves is as white as before, but for rounding.
         const auto close = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]) + std::fabs(a[3] - b[3]) < 1e-3f; };
@@ -109,11 +153,13 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
     const std::uint64_t absent = s.figures.empty() ? 0 : add({.opacity = 0});
     material_ids_ = std::move(ids);
 
-    // A mesh with any transparent instance is slower to trace for all of them, so those get a copy of their own.
-    const auto mesh_id = [&](std::uint32_t mesh, bool see_through) { return s.meshes[mesh]->id() << 1 | (see_through ? 1u : 0u); };
-    std::vector<std::array<bool, 2>> used(s.meshes.size());
+    // A mesh with any transparent instance is slower to trace for all of them, so those get a copy of their own. So does water that is one
+    // of several parts: the others are not there for its instance, and would be slower where they are.
+    const auto kind_of = [](const Whole& w) { return !w.see_through ? 0u : (w.id & kWater) != 0 ? 2u : 1u; };
+    const auto mesh_id = [&](std::uint32_t mesh, std::uint32_t kind) { return s.meshes[mesh]->id() << 2 | kind; };
+    std::vector<std::array<bool, 3>> used(s.meshes.size());
     for (const Whole& w : wholes)
-        if (!sheets_.contains(w.first->entity)) used[w.first->mesh][w.see_through ? 1 : 0] = true;
+        if (!sheets_.contains(w.id)) used[w.first->mesh][kind_of(w)] = true;
     meshes_.clear();
     parts_.clear();
     parts_.reserve(s.meshes.size());
@@ -121,22 +167,22 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
         const MeshData& d = s.meshes[m]->data();
         std::vector<RtGeometry>& parts = parts_.emplace_back();
         for (const MeshPart& p : d.parts) parts.push_back({p.first_index, p.index_count});
-        for (const bool see_through : {false, true})
-            if (used[m][see_through ? 1 : 0])
-                meshes_.push_back({.id = mesh_id(m, see_through), .version = 1, .positions = d.positions, .normals = d.normals, .uvs = d.uvs, .colors = d.colors, .indices = d.indices, .geometries = parts});
+        for (std::uint32_t kind = 0; kind < used[m].size(); ++kind)
+            if (used[m][kind])
+                meshes_.push_back({.id = mesh_id(m, kind), .version = 1, .positions = d.positions, .normals = d.normals, .uvs = d.uvs, .colors = d.colors, .indices = d.indices, .geometries = parts});
     }
-    const auto sheet_id = [](EntityId entity) { return std::uint64_t{1} << 62 | entity.value; };  // no mesh has that number, and figures have the bit above it
+    const auto sheet_id = [](std::uint64_t whole) { return std::uint64_t{1} << 62 | whole; };  // no mesh has that number, and figures have the bit above it
     for (const Whole& w : wholes)
-        if (const auto at = sheets_.find(w.first->entity); at != sheets_.end()) {
+        if (const auto at = sheets_.find(w.id); at != sheets_.end()) {
             const MeshData& d = s.meshes[w.first->mesh]->data();
-            meshes_.push_back({.id = sheet_id(w.first->entity), .version = at->second.version, .positions = d.positions, .normals = d.normals, .uvs = d.uvs, .colors = at->second.colors, .indices = d.indices, .geometries = parts_[w.first->mesh]});
+            meshes_.push_back({.id = sheet_id(w.id), .version = at->second.version, .positions = d.positions, .normals = d.normals, .uvs = d.uvs, .colors = at->second.colors, .indices = d.indices, .geometries = parts_[w.first->mesh]});
         }
     instances_.clear();
     part_materials_.clear();
     part_materials_.reserve(wholes.size());
     for (Whole& w : wholes) {
         part_materials_.push_back(std::move(w.materials));
-        instances_.push_back({.id = w.first->entity.value, .mesh = sheets_.contains(w.first->entity) ? sheet_id(w.first->entity) : mesh_id(w.first->mesh, w.see_through), .materials = part_materials_.back(), .transform = w.first->transform, .cast_shadows = w.first->cast_shadows, .camera_visible = w.first->camera_visible});
+        instances_.push_back({.id = w.id, .mesh = sheets_.contains(w.id) ? sheet_id(w.id) : mesh_id(w.first->mesh, kind_of(w)), .materials = part_materials_.back(), .transform = w.first->transform, .cast_shadows = w.first->cast_shadows, .camera_visible = w.first->camera_visible});
     }
     convert_figures(s, posed, hidden, absent);
     lights_.clear();

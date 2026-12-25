@@ -42,7 +42,7 @@ void trace_map<let switched : bool>(uint group, uint t)
             float3 more = 0;
             if (hit.distance >= kFar)
             {
-                uint2 place = min(uint2(oct_encode(direction) * kMap), kMap - 1);
+                uint2 place = min(uint2(oct_encode(unpack_normal(hit.albedo)) * kMap), kMap - 1);
                 uint sky = kMaxGlows + place.y * kMap + place.x;
                 more = unpack_rgb9e5(gi.glows[sky]) - unpack_rgb9e5(gi.glows[sky + kRays]);
             }

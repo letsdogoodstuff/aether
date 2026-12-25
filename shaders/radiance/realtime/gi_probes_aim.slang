@@ -67,11 +67,13 @@ void aim(uint i : SV_DispatchThreadID)
         float3 to = rt_offset(e.position, e.normal, e.extent) - origin;  // just before the triangle itself
         float away = length(to);
         // The lamp's own far side counts as hidden even if it casts no shadow, so the ray must see what the eye sees.
-        RtHit met = rt_closest(gi.scene, { origin, 0, to / max(away, 1e-20), away });
+        Ray ray = { origin, 0, to / max(away, 1e-20), away };
+        RtHit met = rt_closest(gi.scene, ray);
         // A closed lamp stops the rays to its own far side. That says nothing about whether the lamp is hidden, so such a ray counts
         // as not sent (its light is none). Any other obstacle is remembered, see add_aimed in gi_probes_filter.
         if (met.valid() && rt_surface(gi.scene, met, to / max(away, 1e-20)).first_emissive != kRtNone) continue;
         float3 light = e.sample.light * (share(e) / (chance * float(kAimTries)));
+        if (!met.valid()) light *= rt_through_water(gi.scene, ray, false);
         float most = max(light.r, max(light.g, light.b));
         if (most > 0) gi.aimed[number * kAimed + j] = uint4(pack_rgb9e5(light / most * 100), asuint(most / 100), asuint(met.valid() ? -away : away), pack_normal(to / max(away, 1e-20)));
     }
