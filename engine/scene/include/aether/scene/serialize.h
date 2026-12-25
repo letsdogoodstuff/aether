@@ -9,7 +9,7 @@
 
 namespace aether::scene {
 
-inline constexpr int kSceneFormatVersion = 3, kOldestSceneFormat = 1;  // older ones are read, and look as they did
+inline constexpr int kSceneFormatVersion = 4, kOldestSceneFormat = 1;  // older ones are read, and look as they did but for kFormerDiffuse
 inline constexpr JsonLimits kSceneLimits{.max_bytes = std::size_t{512} << 20, .max_depth = 16};
 
 Json record_to_json(const EntityRecord& record, Fields which = Fields::all);  // {"id", "parent"?, "components"}

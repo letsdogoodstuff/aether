@@ -38,6 +38,9 @@ std::optional<Json> with_cloud_cover(const Json& fields) {
 }
 
 constexpr float kFormerRange = 54000;  // the air of every computed sky before version 3
+// The default of SkyLight.diffuse before version 4. It was set after pictures of Unreal in which our own exposure had cut the light of the sky, and so was wrong
+// (docs/architecture/validation.md). In those files nobody can tell it from a choice, so it becomes today's default. From version 4 on 0.75 is a choice.
+constexpr float kFormerDiffuse = 0.75f;
 
 // Problems are added to `errors`; a record with an unusable ID keeps ID 0.
 EntityRecord read_record(const Json& json, const std::string& at, std::uint64_t version, Errors& errors) {
@@ -79,6 +82,7 @@ EntityRecord read_record(const Json& json, const std::string& at, std::uint64_t 
                         camera->manual_exposure = camera->exposure_ev100 != 12;
                     if (auto* sky = std::get_if<SkyLight>(&*component); sky && version == 1 && !fields.find("nits")) sky->nits = 5000;  // the default then
                     if (auto* sky = std::get_if<SkyLight>(&*component); sky && version < 3 && !fields.find("visual_range")) sky->visual_range = kFormerRange;
+                    if (auto* sky = std::get_if<SkyLight>(&*component); sky && version < 4 && sky->diffuse == kFormerDiffuse) sky->diffuse = SkyLight{}.diffuse;
                     out.components.push_back(std::move(*component));
                 } else {
                     for (Error& error : component.error()) add_error(errors, std::move(error));

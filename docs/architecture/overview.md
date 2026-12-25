@@ -330,8 +330,8 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   blue; `lux` is what reaches the ground from overhead, and 1.142 times that is above the air. `SkyLight {}` changes nothing:
   `intensity` scales that sky, and `nits` puts a uniform one in its place. `scene.new {"content":"default"}` makes a floor, a
   sun with its sky, and a camera.
-- **The visible sky and its light** (`SkyLight.diffuse`, 0.75) differ on purpose: matte surfaces, what scatters inside water, and GI get this share of
-  a computed sky, as in Unreal's template, so shadows by day are as deep as there. 1 is what the visible sky really gives. Mirrors, water and gloss show all of it;
+- **The light of the visible sky** falls on matte surfaces as it is seen. `SkyLight.diffuse`, 1 by default, scales it for matte surfaces, what scatters inside water, and GI,
+  for a look with deeper shadows. The default was 0.75 until 2026-12-24, by a mistake in measuring ([validation.md](validation.md)). Mirrors, water and gloss show all of the sky;
   without traced reflections rough gloss takes the dimmed light too. The path tracer follows in the same places (`RtSky::diffuse`). The ground under
   the computed sky sends back 0.402 of the light, as Unreal's.
 - **A sun that moves** by up to 0.1 degrees from one live picture to the next (6 degrees per second at 60 FPS) takes its light and

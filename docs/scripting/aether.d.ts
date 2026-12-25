@@ -181,7 +181,7 @@ interface Components {
     visual_range: number;
     /** The share of the computed sky that clouds cover: 0 none, 0.16, the default, scattered heaps, 0.5 half of it, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; for their shadows on the ground see DirectionalLight.cloud_shadow_strength [0 to 1] */
     cloud_cover: number;
-    /** How much of the light of the visible computed sky falls on matte surfaces, so how bright shadows are by day. 1 is what the visible sky really gives; the default, 0.75, is what Unreal's template gives on open ground. Mirrors, water and gloss always show the sky as the eye sees it. A uniform sky (nits) always gives all of its light [0 to 4] */
+    /** How much of the light of the visible computed sky falls on matte surfaces, so how bright shadows are by day. 1, the default, is what the visible sky really gives; less makes shadows deeper than that. Mirrors, water and gloss always show the sky as the eye sees it. A uniform sky (nits) always gives all of its light [0 to 4] */
     diffuse: number;
   };
   /** Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it. It replaces the light blue haze near the ground that a computed sky has by default, from 15 m from the camera on; density 0 removes that haze and adds nothing */
@@ -544,7 +544,7 @@ interface ComponentsInput {
     visual_range?: number;
     /** The share of the computed sky that clouds cover: 0 none, 0.16, the default, scattered heaps, 0.5 half of it, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; for their shadows on the ground see DirectionalLight.cloud_shadow_strength [0 to 1] */
     cloud_cover?: number;
-    /** How much of the light of the visible computed sky falls on matte surfaces, so how bright shadows are by day. 1 is what the visible sky really gives; the default, 0.75, is what Unreal's template gives on open ground. Mirrors, water and gloss always show the sky as the eye sees it. A uniform sky (nits) always gives all of its light [0 to 4] */
+    /** How much of the light of the visible computed sky falls on matte surfaces, so how bright shadows are by day. 1, the default, is what the visible sky really gives; less makes shadows deeper than that. Mirrors, water and gloss always show the sky as the eye sees it. A uniform sky (nits) always gives all of its light [0 to 4] */
     diffuse?: number;
   };
   /** Fog or haze over the whole scene, densest at the height of its entity and below. The sun and the sky light it; lamps do not yet, and nothing casts shadows into it. It replaces the light blue haze near the ground that a computed sky has by default, from 15 m from the camera on; density 0 removes that haze and adds nothing */

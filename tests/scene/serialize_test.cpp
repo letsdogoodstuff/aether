@@ -115,7 +115,7 @@ TEST_CASE("a scene holds only the fields that differ from the default, and comes
 
     World world;
     ok(world.create({Name{"a"}, PointLight{}, Material{.roughness = 0.25f}}));
-    CHECK(text_of(world) == R"({"format":"aether.scene","version":3,"next_id":"e_0000000000000002","entities":[
+    CHECK(text_of(world) == R"({"format":"aether.scene","version":4,"next_id":"e_0000000000000002","entities":[
 {"id":"e_0000000000000001","components":{"Name":{"value":"a"},"Material":{"roughness":0.25},"PointLight":{}}}
 ]}
 )");
@@ -177,7 +177,7 @@ TEST_CASE("scenes of version 1 look as they did") {
     CHECK(camera(R"({"exposure_ev100":14.4})"));
     CHECK_FALSE(camera(R"({"exposure_ev100":12})"));
     CHECK_FALSE(camera(R"({"exposure_ev100":15,"manual_exposure":false})"));
-    CHECK(ok(save_scene(World{})).contains(R"("version":3)"));
+    CHECK(ok(save_scene(World{})).contains(R"("version":4)"));
 }
 
 TEST_CASE("scenes from before version 3 keep their hazier air") {
@@ -205,9 +205,28 @@ TEST_CASE("scenes from before version 3 keep their hazier air") {
     CHECK_FALSE(load(2, R"({"id":"e_0000000000000001","components":{"PointLight":{}}})").get<SkyLight>(EntityId{1}));
 }
 
+TEST_CASE("the former default of SkyLight.diffuse becomes today's, and from version 4 on it is a choice") {
+    const auto world = [](int version, const std::string& fields) {
+        return ok(load_scene(R"({"format":"aether.scene","version":)" + std::to_string(version) + R"(,"next_id":"e_0000000000000009","entities":[{"id":"e_0000000000000001","components":{"SkyLight":)" + fields + "}}]}"));
+    };
+    const auto diffuse = [&](int version, const std::string& fields) { return world(version, fields).get<SkyLight>(EntityId{1})->diffuse; };
+    CHECK(SkyLight{}.diffuse == 1);
+    for (const int version : {1, 2, 3}) {
+        CAPTURE(version);
+        CHECK(diffuse(version, R"({"nits":0,"diffuse":0.75})") == 1);
+        CHECK(diffuse(version, R"({"nits":0})") == 1);
+        CHECK(diffuse(version, R"({"nits":0,"diffuse":0.5})") == 0.5f);  // somebody's own stays
+        CHECK(diffuse(version, R"({"nits":0,"diffuse":0.7500001})") == 0.7500001f);
+    }
+    CHECK(diffuse(4, R"({"diffuse":0.75})") == 0.75f);
+    CHECK(diffuse(4, "{}") == 1);
+    CHECK(ok(save_scene(world(3, R"({"diffuse":0.75})"))).contains(R"("SkyLight":{})"));
+    CHECK(ok(load_scene(ok(save_scene(world(4, R"({"diffuse":0.75})"))))).get<SkyLight>(EntityId{1})->diffuse == 0.75f);
+}
+
 TEST_CASE("wrong format or version") {
     CHECK(has_path(errors(load_scene(R"({"format":"gltf","version":1})")), "format"));
-    for (const char* version : {"4", "0", "\"1\"", "1.5", "-1", "null"}) {
+    for (const char* version : {"5", "0", "\"1\"", "1.5", "-1", "null"}) {
         CAPTURE(version);
         const auto all =
             errors(load_scene(std::string(R"({"format":"aether.scene","version":)") + version + "}"));

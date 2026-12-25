@@ -49,14 +49,16 @@ and `engine/scene`.
 - The schema is the only place ranges and field names are declared. Defaults are the struct initializers.
 - Rotations are stored normalised. Degrees, sRGB and Euler forms are input only.
 
-## Scene file, version 3
+## Scene file, version 4
 
-`{"format":"aether.scene","version":3,"next_id":"e_...","entities":[{"id","parent"?,"components":{...}}]}`.
+`{"format":"aether.scene","version":4,"next_id":"e_...","entities":[{"id","parent"?,"components":{...}}]}`.
 Entities ascend by ID, one per line, floats in shortest float form. Missing fields take defaults;
-unknown keys, components, fields or versions are errors. Older versions are read and look as they did (`load_scene`): version 1
+unknown keys, components, fields or versions are errors. Older versions are read and look as they did (`load_scene`), but for one wrong default: version 1
 had another meaning of `SkyLight.nits` and cameras that always kept `exposure_ev100`; before version 3 the air of every
 computed sky had a visual range of 54 km, so `SkyLight.visual_range` becomes that where the file has none, and a scene with a
-sun but without a SkyLight gets one on the sun's entity. Saving writes the current version.
+sun but without a SkyLight gets one on the sun's entity. Before version 4 the default of `SkyLight.diffuse` was 0.75, which was a mistake
+(`validation.md`). Every 0.75 in such a file becomes 1, today's default, and their shadows by day get brighter; any other value stays. From version 4 on a 0.75 is somebody's choice.
+Saving writes the current version.
 
 **Only the fields that differ from the component's default are written**, compared to the bit (-0 is not 0); a component of nothing but
 defaults is `{}`, as its presence means something. So a scene follows a default that we change, and shows what somebody chose. This holds for

@@ -79,7 +79,7 @@ and glass, particles, a capture of `indirect`, reflections off), by `bounced.sla
 - If they cannot be made, for lack of memory or a shader, the capture or the window reports an error that names the setting. Nothing
   falls back silently.
 - Haze and height fog are missing between a mirror and what it shows. Normal maps turn the mirror itself, but not surfaces seen in it.
-- **Reflections show all of the sky**, also where it counts less for matte surfaces (`SkyLight.diffuse`, 0.75 by default for the computed sky).
+- **Reflections show all of the sky**, also where it counts less for matte surfaces (`SkyLight.diffuse` below 1).
   Smooth ones trace rays. Rough ones, partly at roughness 0.4 and wholly from 0.5 on, read the GI's probes, which hold the lesser light. So
   `refl_blur` adds what is missing, by the share of the sky in each texel of a probe. That share is in the lowest 3 bits of the texel's hit
   distance whenever the factor is not 1; the distance is off by up to 1 % then. Light with a factor of 0.75 over that with 1, metal of
