@@ -294,6 +294,12 @@ Everything before the last pass is in cd/m2. A new scene must look right without
     without delay: as long as models or textures are loaded that the world named when it was new (`RenderScene::awaits`), and for 64 pictures
     while light spreads under a sky or with global illumination. What a running world loads later is light that changes. After a black
     picture the first light gives the exposure.
+  - **A game that goes from day into a dungeon changes light and `exposure_ev100` in the same tick.** A fixed exposure that opens by 6 stops
+    (`kCoarse`) or more from one picture to the next is a cut, and the light in the world starts over. Else it would show what is left of a day
+    that was switched off, of which a thousandth is still white at night. If the exposure opens a tick before sun and sky go off, that cut comes
+    too early: walls and floor stay white for a second and are still too bright after six [M, an open board from EV100 13.8 to -0.7, Radiance
+    mode, 480 x 270 internal and output, at 60 pictures per second]. The other way round costs only one dark picture. An exposure that glides,
+    opens by less or closes keeps the light, and so does automatic exposure. So a day that ends under a gliding exposure lingers as before.
   - The first picture of a world waits for all of its textures that can be read, and until all of its geometry is in the scene for rays; later
     they come in over several pictures. Surfaces are mostly white without their textures, and lamps would shine through the walls that are
     missing: exposure would start with that. The wait for textures ends after 5 seconds; `LiveResult::missing` then names them, and the window

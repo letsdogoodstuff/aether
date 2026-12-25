@@ -1132,6 +1132,7 @@ struct Renderer::Impl {
         Clouds::Place place{};  // of the eye among the clouds
         bool cut = false;     // radiance: what was on the screen has nothing to do with this frame
         bool forget = false;  // radiance: nor has the light in the world
+        bool relight = false;  // radiance: the world is the same, but its light starts over
     };
 
     // ---- what rays see
@@ -1552,7 +1553,7 @@ struct Renderer::Impl {
         std::optional<radiance::RtFrame> traced;
         if (way.radiant) {
             const auto pass = list.pass("acceleration structures");
-            AETHER_TRY(update, rays->update(list, scene, *posed, kMaxLights, way.forget));
+            AETHER_TRY(update, rays->update(list, scene, *posed, kMaxLights, way.forget || way.relight));
             traced = update;
             // The grid of light around glass forgets sooner after a lamp was switched, moved or turned. What is not told here it finds out by itself,
             // but later. The sky is left out: with clouds in it, it counts as new in every picture.
@@ -2391,7 +2392,10 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     const Extent shown{request.width, request.height}, drawn = drawn_size(request.settings, shown);
     const bool other_world = lit_world != request.scene->world;
     const bool other_size = Extent{targets.width, targets.height} != drawn || targets.shown != shown;
-    const bool anew = request.cut || other_world || other_size || live.scene == nullptr || !live.history[0].texture;
+    // Light that was switched off fades from what the world remembers. Its last thousandths are too little to see, until a fixed exposure opens
+    // by stops in the same picture: then a day that is over stays white for seconds. What was gathered for other eyes is of no use to these.
+    const bool other_eyes = request.ev100 && live.ev100 && *live.ev100 - *request.ev100 >= kCoarse;
+    const bool anew = request.cut || other_world || other_eyes || other_size || live.scene == nullptr || !live.history[0].texture;
     if (anew) {
         while (!live.running.empty()) AETHER_CHECK(collect(out));
         const std::uint64_t number = request.cut || other_size ? 0 : live.number;  // a video of a scene that is replaced goes on
@@ -2439,6 +2443,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     way.live = true;
     way.moved = Since::last_picture;
     way.forget = other_world;
+    way.relight = other_eyes;
     if (other_world) beginning = {.whole = false, .known = false, .spreads = way.radiant || way.sees_sky ? kSpreads : 0};
     if (other_world) openness_unknown = true;
     const std::uint64_t sky_before = sky_version;

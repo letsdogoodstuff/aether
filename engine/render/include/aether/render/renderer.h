@@ -158,7 +158,9 @@ struct LiveRequest {
     std::shared_ptr<const RenderScene> scene;
     RenderCamera camera;  // its previous transform is not used: motion is from what was shown before
     std::uint32_t width = 1280, height = 720;
-    std::optional<float> ev100{};  // empty: measured, and followed with a delay like an eye
+    // Empty: measured, and followed with a delay like an eye. One that opens by 6 stops or more from one picture to the next is a cut, after which
+    // the light in the world starts over too: what is left of a day that was switched off would be white at night.
+    std::optional<float> ev100{};
     float seconds = 1.0f / 60;     // since the picture before
     Settings settings{};
     bool cut = false;        // unrelated to the picture before

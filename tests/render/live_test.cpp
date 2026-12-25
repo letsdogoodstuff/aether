@@ -8,6 +8,7 @@
 #include <numeric>
 
 #include "gpu.h"
+#include "testing.h"
 
 using namespace test;
 
@@ -542,6 +543,98 @@ TEST_CASE("after a light was switched, a still view comes to rest without the li
         CHECK(std::fabs(percent(still, 129) - percent(trembling, 129)) < 2);
         CHECK(std::fabs(percent(still, rested)) < 1.5);
     }
+}
+
+namespace {
+// Floor, three walls and a table with a lantern on it, under a sky (the first) and a sun (the second).
+std::array<EntityId, 2> board_with_a_lantern(Stage& s) {
+    for (const char* t : {R"({"position":[0,-0.1,0],"scale":[8.4,0.2,6.4]})", R"({"position":[0,1.25,-3.1],"scale":[8.4,2.5,0.2]})", R"({"position":[-4.1,1.25,0],"scale":[0.2,2.5,6.4]})",
+                          R"({"position":[4.1,1.25,0],"scale":[0.2,2.5,6.4]})", R"({"position":[0,0.74,0],"scale":[1.8,0.08,1]})"})
+        s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", t}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
+    s.add({{"PointLight", R"({"lumens":75,"range":20,"source_radius":0.03})"}, {"Transform", R"({"position":[0.5,1.05,0]})"}});
+    return {s.add({{"SkyLight", R"({"nits":5000})"}}), s.add({{"DirectionalLight", R"({"lux":80000})"}, {"Transform", R"({"rotation":{"deg":[-50,40,0]}})"}})};
+}
+struct NoRoom {
+    NoRoom() { rhi::testing::limit_buffers("render tests", 2u << 20); }
+    ~NoRoom() { rhi::testing::limit_buffers("render tests", 0); }
+};
+const render::RenderCamera kBoard = look({0, 5.5f, 6.5f}, {0, 0.6f, -0.6f}, 45);
+}  // namespace
+
+TEST_CASE("a day that is switched off is gone when a fixed exposure opens to night") {
+    // An open board of three walls, as a game shows it from above. Sun and sky go off and a lantern stays, in the picture in which the exposure
+    // opens by 14.5 stops: of 255, what is left of the day may be off by no more than 2 after a second.
+    Stage s;
+    const auto lights = board_with_a_lantern(s);
+    const auto day = s.extract();
+    s.patch(lights[0], "SkyLight", R"({"intensity":0})");
+    s.patch(lights[1], "DirectionalLight", R"({"lux":0})");
+    const auto night = s.extract();
+    CHECK(day->world == night->world);
+    static constexpr float kDay = 13.8f, kNight = -0.7f;
+    constexpr int kBefore = 150, kAfter = 90;
+    const auto shown = [&](const auto& before, float ev100) {
+        const Film f = film(kBefore + kAfter, [&](int i, auto& q) {
+            as_measured(q);
+            q.scene = i < kBefore ? before : night;
+            q.camera = kBoard;
+            q.ev100 = i < kBefore ? ev100 : kNight;
+        });
+        return std::vector(f.pictures.end() - kAfter, f.pictures.end());
+    };
+    // Squares of 30 x 30 pixels: the picture as a whole, and the square that is off by most.
+    const auto apart = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+        constexpr std::uint32_t kSide = 30;
+        std::array<double, 2> off{};
+        for (std::uint32_t y = 0; y < kHeight; y += kSide)
+            for (std::uint32_t x = 0; x < kWidth; x += kSide) {
+                double sum = 0;
+                for (std::uint32_t i = 0; i < kSide * kSide; ++i) {
+                    const std::size_t at = ((y + i / kSide) * std::size_t{kWidth} + x + i % kSide) * 4 + 1;
+                    sum += int{a[at]} - int{b[at]};
+                }
+                off[0] += sum / (kWidth * kHeight);
+                off[1] = std::max(off[1], std::fabs(sum) / (kSide * kSide));
+            }
+        return off;
+    };
+    renderer().trim();
+    const auto alone = shown(night, kNight), after = shown(day, kDay);
+    std::string course;
+    for (const std::size_t picture : {1u, 2u, 4u, 8u, 10u, 16u, 30u, 60u, 90u}) {
+        const auto off = apart(after[picture - 1], alone.back());
+        course += std::format(" {}: {:+.2f}/{:.1f}", picture, off[0], off[1]);
+    }
+    keep(after[0], "live_night_1");
+    keep(after[59], "live_night_60");
+    MESSAGE("night after a day, off by of 255, whole picture/worst square, after so many pictures:", course);
+    const double lit = std::accumulate(alone.back().begin(), alone.back().end(), 0.0) / static_cast<double>(alone.back().size());
+    CHECK(lit > 80);  // alpha is 64 of it: the lantern is seen
+    CHECK(std::fabs(apart(after[9], alone.back())[0]) < 2);
+    CHECK(apart(after[59], alone.back())[1] < 2);
+
+    // No other exposure is such a cut: while nothing else changes, the pictures of a still view are counted on.
+    const auto counted = [&](const std::function<std::optional<float>(int)>& ev100) {
+        return film(40, [&](int i, auto& q) {
+            as_measured(q);
+            q.scene = night;
+            q.camera = kBoard;
+            q.ev100 = ev100(i);
+        }).last.still;
+    };
+    const std::uint32_t all = counted([](int) { return kNight; });
+    CHECK(all >= 30);
+    CHECK(counted([](int i) { return i < 20 ? kNight : kDay; }) == all);                                    // back into the day
+    CHECK(counted([](int i) { return std::clamp(kDay - 1.5f * static_cast<float>(i - 19), kNight, kDay); }) == all);  // gliding
+    CHECK(counted([](int i) { return i < 20 ? kNight + 5 : kNight; }) == all);                              // by less than 6 stops
+    CHECK(counted([](int) { return std::optional<float>(); }) == all);                                      // measured
+    // And one that is keeps the store of the geometry, as every cut does: here not even the smallest could be made anew.
+    std::optional<NoRoom> no_room;
+    CHECK(counted([&](int i) {
+        if (i == 20) no_room.emplace();
+        return i < 20 ? kDay : kNight;
+    }) == 19);
+    CHECK_FALSE(device().create_buffer({.size = 65536 * 36, .label = "as the smallest store"}).has_value());
 }
 
 TEST_CASE("another scene starts without the light of the one before") {
