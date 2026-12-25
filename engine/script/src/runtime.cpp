@@ -706,7 +706,7 @@ struct Runtime::Impl {
         std::uint32_t cause = 0;  // the player for whose message it was sent
     };
     std::vector<Message> mail;  // sent and not yet delivered; empty between ticks
-    std::size_t posted = 0;     // in this tick
+    std::size_t posted = 0, posted_for = 0;  // in this tick: the game's own, and what was sent while a player's message was handled
     static constexpr std::size_t kMessages = 1000, kMessageName = 64, kMessageData = 4096;
     static constexpr int kRounds = 8;
     std::vector<std::pair<void*, Value>> refused;        // rejected promises nobody has taken
@@ -977,8 +977,9 @@ struct Runtime::Impl {
         if (size > kMessageData) return JS_ThrowPlainError(c, "send %s: data is %zu bytes of JSON, more than the %zu a message carries", name.c_str(), size, kMessageData);
         s.work += 100 + size / 4;
         if (to.value != 0 && !s.host.alive(to)) return JS_FALSE;
-        if (s.posted >= kMessages) return JS_ThrowPlainError(c, "send %s: more than %zu messages in one tick", name.c_str(), kMessages);
-        ++s.posted;
+        std::size_t& posted = s.cause == 0 ? s.posted : s.posted_for;
+        if (posted >= kMessages) return JS_ThrowPlainError(c, "send %s: more than %zu messages in one tick", name.c_str(), kMessages);
+        ++posted;
         s.mail.push_back({to, s.acting, std::move(name), std::move(*data), s.cause});
         return JS_TRUE;
     }
@@ -1428,7 +1429,7 @@ void Runtime::begin_tick(double seconds) {
     s.sim_ms = seconds * 1000;
     s.tick_used = 0;
     s.lines = 0;
-    s.posted = 0;
+    s.posted = s.posted_for = 0;
     s.mail.clear();
     s.look_at = Clock::time_point::max();
 }
@@ -1568,17 +1569,23 @@ std::map<std::uint32_t, std::uint64_t> Runtime::take_player_work() {
 
 void Runtime::deliver() {
     Impl& s = *impl_;
-    // On top of what the tick's updates may use: what was sent cannot wait for the next tick.
-    const std::uint64_t limit = s.work + s.limits.tick_steps * Impl::kStep;
+    // On top of what the tick's updates may use: what was sent cannot wait for the next tick. The game's own and what
+    // was sent while a player's message was handled have a limit each, and the game's own goes first: a player cannot
+    // make it get lost.
+    const std::uint64_t each = s.limits.tick_steps * Impl::kStep;
+    std::uint64_t used[2] = {0, 0};
+    bool over[2] = {false, false};
     for (int round = 0; !s.mail.empty(); ++round) {
         std::vector<Impl::Message> now = std::exchange(s.mail, {});
         const auto dropped = [&](const Impl::Message& m, std::string_view why) {
             s.host.log(LogLevel::error, std::format("{}: {} still sends \"{}\"{}; what was not delivered is dropped", why, s.host.describe(m.from), m.name,
                                                     m.to.value != 0 ? " to " + s.host.describe(m.to) : std::string(" to all")));
-            s.mail.clear();
         };
         if (round == Impl::kRounds) return dropped(now.front(), "messages went back and forth for 8 rounds");
+        std::ranges::stable_partition(now, [](const Impl::Message& m) { return m.cause == 0; });
         for (const Impl::Message& m : now) {
+            const int kind = m.cause == 0 ? 0 : 1;
+            if (over[kind]) continue;
             const auto give = [&](EntityId id, Instance& i) {
                 if (!i.stopped.empty() || !i.self.context || !s.host.alive(id) || (s.frozen && !i.always)) return;
                 s.current = s.units.at(i.file).get();
@@ -1594,16 +1601,28 @@ void Runtime::deliver() {
                 (void)s.run(id, i, "on_message", s.limits.call_steps, {name, data, from});
                 s.cause = 0;
             };
-            if (s.work > limit) return dropped(m, "the messages of one tick did too much work");
+            const auto full = [&] {
+                if (used[kind] <= each) return false;
+                over[kind] = true;
+                dropped(m, "the messages of one tick did too much work");
+                return true;
+            };
+            const auto one = [&](EntityId id, Instance& i) {
+                const std::uint64_t before = s.work;
+                give(id, i);
+                used[kind] += s.work - before;
+            };
+            if (full()) continue;
             if (m.to.value != 0) {
-                if (const auto it = s.instances.find(m.to); it != s.instances.end()) give(it->first, it->second);
+                if (const auto it = s.instances.find(m.to); it != s.instances.end()) one(it->first, it->second);
             } else {
                 for (auto& [id, i] : s.instances) {
-                    if (s.work > limit) return dropped(m, "the messages of one tick did too much work");
-                    give(id, i);
+                    if (full()) break;
+                    one(id, i);
                 }
             }
         }
+        std::erase_if(s.mail, [&](const Impl::Message& m) { return over[m.cause == 0 ? 0 : 1]; });
     }
 }
 

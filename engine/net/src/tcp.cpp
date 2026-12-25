@@ -27,6 +27,9 @@ using std::chrono::milliseconds;
 // oldest of the address that holds the most goes, and one that has shown the code never for one that has not.
 constexpr std::size_t kMostStrangers = 64, kStrangersEach = 16, kMostUnseated = 16, kUnseatedEach = 4;
 constexpr std::size_t kMostAddresses = 1024;  // whose failures are remembered
+constexpr std::size_t kMostAllowances = 2 * kMostAddresses;
+// Seats taken from one address in a minute: each comes with what it may queue while the game loads.
+constexpr std::size_t kJoinsAMinute = 60;
 // Frames that may arrive from one player, and from all of one address.
 constexpr double kFramesPerSecond = 200, kBurst = 1000, kAddressShare = 4;
 constexpr milliseconds kWake{50}, kLastWords{300};
@@ -166,6 +169,7 @@ protected:
                 if (!handle(c, *frame, why)) return false;
                 if (c.closing) break;
             }
+            if (c.metered && !c.house && c.link.secured()) showed(c);
             if (!c.link.broken().empty()) {
                 if (c.metered && !c.link.secured()) {  // the host's side of a stranger
                     c.mute = true;
@@ -225,6 +229,7 @@ protected:
     virtual bool handle(Connection& c, Link::Got& frame, std::string& why) = 0;
     virtual void farewell() = 0;
     virtual void guessed_wrong(const Connection&) {}
+    virtual void showed(Connection&) {}  // at the host: it has the code
 
     mutable std::mutex mutex_;
     Timings timings_;
@@ -340,7 +345,7 @@ public:
 private:
     // The failures of one address.
     struct Guard {
-        std::deque<Clock::time_point> failures;
+        std::deque<Clock::time_point> failures, joins;
         Clock::time_point locked_until{}, next_newcomer{};
     };
 
@@ -369,6 +374,11 @@ private:
             if (c.link.admitted() && !c.closing) put({.type = Event::Type::leave, .peer = c.id, .reason = why});
             it = connections_.erase(it);
         }
+        // A household's rate grows with those of it who have a seat, so that loud ones do not use up a quiet one's.
+        std::map<Allowance*, std::size_t> seated;
+        for (const Connection& c : connections_)
+            if (c.house && c.link.admitted() && !c.closing) ++seated[c.house.get()];
+        for (const auto& [house, players] : seated) house->rate = kFramesPerSecond * std::max(kAddressShare, static_cast<double>(players));
         // Those who have the code and take no seat are not without limit either.
         while (crowd([](const Connection& c) { return !c.link.admitted() && c.link.secured(); }, kMostUnseated, kUnseatedEach, {})) {}
     }
@@ -383,8 +393,8 @@ private:
         const std::size_t room = coming.empty() ? 0 : 1;
         std::string_view busiest;
         std::size_t held = 0;
-        for (const auto& [address, n] : by)
-            if (n > held) busiest = address, held = n;
+        for (const Connection& c : connections_)  // oldest first: among equals, the address of the oldest
+            if (of(c) && by[c.address] > held) busiest = c.address, held = by[c.address];
         std::string_view from;
         if (!coming.empty() && by.contains(coming) && by[coming] + room > each) from = coming;
         else if (held > each || (all != 0 && all + room > most)) from = busiest;
@@ -418,20 +428,31 @@ private:
         if (guards_.size() >= kMostAddresses && !guards_.contains(address)) {
             std::erase_if(guards_, [&](auto& g) {
                 forget_old(g.second, now);
-                return g.second.failures.empty() && now >= g.second.locked_until;
+                return g.second.failures.empty() && now >= g.second.locked_until && (g.second.joins.empty() || now - g.second.joins.back() > std::chrono::seconds(60));
             });
             if (guards_.size() >= kMostAddresses) guards_.erase(guards_.begin());
         }
         return guards_[address];
     }
 
+    void showed(Connection& c) override { c.house = allowance(c.address, kAddressShare); }
+
     std::shared_ptr<Allowance> allowance(const std::string& key, double share) {
-        if (allowances_.size() >= kMostAddresses)
-            // Full again long since: nothing is lost with it.
-            std::erase_if(allowances_, [](const auto& a) { return a.second.use_count() == 1 && Clock::now() - a.second->at > std::chrono::seconds(60); });
-        auto& found = allowances_[key];
-        if (!found) found = std::make_shared<Allowance>(Allowance{.rate = kFramesPerSecond * share, .most = kBurst * share, .frames = kBurst * share});
-        return found;
+        if (const auto found = allowances_.find(key); found != allowances_.end()) return found->second;
+        const auto now = Clock::now();
+        if (allowances_.size() >= kMostAddresses && now >= prune_after_) {
+            // Full again long since: nothing is lost with it. Not gone through more than once a second.
+            std::erase_if(allowances_, [now](const auto& a) { return a.second.use_count() == 1 && now - a.second->at > std::chrono::seconds(60); });
+            prune_after_ = now + std::chrono::seconds(1);
+        }
+        // Never more: one that nobody holds goes.
+        if (allowances_.size() >= kMostAllowances) {
+            const auto idle = std::ranges::find_if(allowances_, [](const auto& a) { return a.second.use_count() == 1; });
+            if (idle != allowances_.end()) allowances_.erase(idle);
+        }
+        auto made = std::make_shared<Allowance>(Allowance{.rate = kFramesPerSecond * share, .most = kBurst * share, .frames = kBurst * share});
+        allowances_.emplace(key, made);
+        return made;
     }
 
     bool accept(int listener) {
@@ -462,7 +483,6 @@ private:
         Connection& c = connections_.emplace_back(socket, Link::host_side(key_, table_.max_message));
         c.metered = true;
         c.address = address;
-        c.house = allowance(address, kAddressShare);
         c.after = after;
         if (after > c.opened) c.opened = after;
         return true;
@@ -473,11 +493,16 @@ private:
         case Link::Kind::hello: {
             const auto seated = std::ranges::count_if(connections_, [](const Connection& one) { return one.link.admitted() && !one.closing; });
             const bool full = static_cast<std::uint32_t>(seated) >= std::min(table_.players, kMostPlayers);
-            if (full || events_.full()) {
-                c.link.say(Link::Kind::refuse, full ? "the table is full" : "the table is busy");
+            const auto now = Clock::now();
+            Guard& guard = guard_of(c.address, now);
+            while (!guard.joins.empty() && now - guard.joins.front() > std::chrono::seconds(60)) guard.joins.pop_front();
+            const bool often = guard.joins.size() >= kJoinsAMinute;
+            if (full || often || events_.full()) {
+                c.link.say(Link::Kind::refuse, full ? "the table is full" : often ? "too many joins from this address; wait a minute" : "the table is busy");
                 c.end_after_pending();
                 return true;
             }
+            guard.joins.push_back(now);
             c.id = next_++;
             c.own = allowance(c.address + '\n' + frame.name, 1);
             c.link.admit(c.id, table_.name);
@@ -499,6 +524,9 @@ private:
             if (c.link.admitted() && !c.closing) c.link.say(Link::Kind::bye, "the host left");
             all.push_back(&c);
         }
+        // Nobody more, from now on; the last words take a moment.
+        platform::close_socket(std::exchange(four_, -1));
+        platform::close_socket(std::exchange(six_, -1));
         flush(all);
         connections_.clear();
     }
@@ -507,7 +535,7 @@ private:
     Key key_{};
     std::map<std::string, Guard> guards_;
     std::map<std::string, std::shared_ptr<Allowance>> allowances_;
-    Clock::time_point accept_after_{};
+    Clock::time_point accept_after_{}, prune_after_{};
     std::uint16_t port_;
     int four_ = -1, six_ = -1;
     std::list<Connection> connections_;  // oldest first

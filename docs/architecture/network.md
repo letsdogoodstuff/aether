@@ -70,18 +70,28 @@ address, and so is everybody on 127.0.0.1.
 - **Without a seat**, 64 connections that have not shown the code are kept, 16 of one address. When there are too many,
   the oldest of the address that holds the most goes. 16 that have shown it, 4 of one address, are counted apart, so that
   one that has not never pushes out one that has. One that is not at the table within 5 s is closed.
+- Of one address, 60 take a seat within a minute; the next is told to wait. When the table closes, it stops listening
+  before it says goodbye.
 - A player closed before the host can have looked at its code (sooner than 1 s) tries again within its 5 s.
 - **Frames**: one player may send 1000 at once and 200 a second after that, and all of one address four times as much. The
-  allowance belongs to the address and the name, not to the connection, so joining again brings no new one.
+  allowance belongs to the address and the name, not to the connection, so joining again brings no new one. A household
+  with more than four seated players gets the rate of one player for each. An address has an allowance only once it has
+  shown the code, and no more than 2048 are kept.
 - **Turns**: what has arrived waits in a queue for each player, taken in turns. A player whose queue holds 256 events or
-  4 MiB is not read from, and TCP makes them wait; the others are.
+  4 MiB is not read from, and TCP makes them wait; the others are. While 4096 events or 64 MiB of all wait, nobody new
+  takes a seat.
 - **Scripts**: the `on_net` calls for one player's messages, and the `on_message` calls for what they sent on, may do 1000
   steps of work in a tick, those of all players 5000. What is over waits for the next tick, in the player's own queue.
+  The game's own messages between scripts are delivered first and have their own limits (1000 a tick, their own steps),
+  so that what players cause cannot make them get lost.
 - **C++**: a game's `on_net` is handed the same events from the same queues, so what waits for the scripts waits for it
   too, with or without a script in the game. No step counts in C++: what `on_net` takes for a player's message is timed
   (processor time of the game's thread, not of work handed to workers), and what is over the message's price becomes that
   player's debt. What the game does with a message later, in `on_tick`, counts against nobody. A player with four pieces of `later()`
   work out, started by their messages or by those pieces' `done`, is not heard until one lands.
+
+**Before a table opens to the internet**, two things are still missing: a key for each player, and a limit of seats per
+address (whoever has the code can sit on every seat).
 
 ## A script that fails at a table
 

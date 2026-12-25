@@ -842,3 +842,19 @@ TEST_CASE("putting out somebody who has hung up silences them too, and that they
     REQUIRE(at_host.has(Event::Type::leave));
     CHECK(at_host.count(Event::Type::message) == 0);
 }
+
+TEST_CASE("one address does not take seats without end, however fast it hangs up") {
+    const auto carrier = tcp_carrier(kQuick);
+    const auto host = open(*carrier);
+    Heard at_host{*host};
+    std::string last;
+    for (int i = 0; i < 80 && last.empty(); ++i) {
+        const auto player = sit(*carrier, *host, "again");
+        Heard at_player{*player};
+        REQUIRE(at_player.until([&] { return at_player.count(Event::Type::joined) + at_player.count(Event::Type::failed) > 0; }));
+        if (const Event* failed = at_player.first(Event::Type::failed)) last = failed->reason;
+        else CHECK(i < 60);
+        at_host.until([] { return true; });
+    }
+    CHECK(last == "too many joins from this address; wait a minute");
+}

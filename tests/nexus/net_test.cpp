@@ -702,3 +702,30 @@ TEST_CASE("long messages and work that no step counts hold their sender back, an
     for (const Seat* s : {&host, &again}) CHECK(write_json((*s->call)("log.query", R"({"limit":1000})")).find("of processor time") == std::string::npos);
     CHECK(again.hash() == hash);
 }
+
+TEST_CASE("what a player makes the scripts send cannot use up the game's own mail") {
+    constexpr std::string_view script_of = R"(export default script({
+  state: { own: 0, theirs: 0 },
+  update() { this.entity.send("own") },
+  on_net(event: NetEvent) {
+    if (event.type === "message") for (let i = 0; i < 100; i++) this.entity.send("theirs")
+  },
+  on_message(name: string) {
+    if (name === "own") { this.state.own += 1; this.entity.transform.position = [this.state.own, 0, 0] }
+    else for (let i = 0; i < 3000; i++) Math.random()
+  },
+}))";
+    const auto carrier = net::memory_carrier();
+    Seat host(carrier, script_of), player(carrier);
+    host.step();
+    player.step();
+    REQUIRE_OK(host("net.host"));
+    host.step();
+    player.join(host);
+    player.step();
+    host.step();
+    const double before = host.x("/table");
+    for (int i = 0; i < 100; ++i) REQUIRE_OK(player("net.send", R"({"data":"go"})"));
+    host.step(20);
+    CHECK(host.x("/table") - before == 20);
+}
