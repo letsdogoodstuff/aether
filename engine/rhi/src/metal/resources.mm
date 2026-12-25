@@ -93,7 +93,7 @@ Result<std::shared_ptr<Buffer>> DeviceState::make_buffer(const BufferDesc& d) {
         return fail(Error{.code = ErrorCode::limit_exceeded, .message = std::format("out of memory for buffer '{}' of {} bytes", d.label, d.size)});
     buffer->metal.label = ns(d.label);
     buffer->desc = d;
-    buffer->allocation = std::make_unique<Allocation>(*this, buffer->metal, d.category, buffer->metal.allocatedSize);
+    buffer->allocation = allocate(buffer->metal, d.category, buffer->metal.allocatedSize);
     return buffer;
 }
 
@@ -128,7 +128,7 @@ Result<Owned<HeapHandle>> Device::create_heap(const HeapDesc& desc) {
             const std::lock_guard lock(state_->memory_mutex);
             [state_->kept_heaps addObject:heap->metal];
         }
-        heap->allocation = std::make_unique<Allocation>(*state_, heap->metal, desc.category, heap->metal.currentAllocatedSize);
+        heap->allocation = state_->allocate(heap->metal, desc.category, heap->metal.currentAllocatedSize);
         return Owned<HeapHandle>(state_, state_->heaps.insert(std::move(heap)));
     }
 }
@@ -148,7 +148,7 @@ Result<Owned<TextureHandle>> Device::create_texture(const TextureDesc& desc) {
         if (metal == nil)
             return state_->failure("create texture", Error{.code = ErrorCode::limit_exceeded, .message = std::format("out of memory for texture '{}'", desc.label)});
         auto texture = wrap(metal, desc);
-        texture->allocation = std::make_unique<Allocation>(*state_, metal, desc.category, metal.allocatedSize);
+        texture->allocation = state_->allocate(metal, desc.category, metal.allocatedSize);
         return Owned<TextureHandle>(state_, state_->textures.insert(std::move(texture)));
     }
 }

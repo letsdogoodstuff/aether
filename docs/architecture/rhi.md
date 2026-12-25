@@ -117,6 +117,14 @@ BC7 match exactly, the others within 2.0 to 2.6 of 255, which is inside the tole
 - Everything is resident until `set_resident(false)`; `MemoryReport::resident` counts it. Upload and scratch memory
   belongs to the list and is reused; what a list needed beyond its keep size is freed when it finishes. Unused lists keep at
   most 128 MiB together, there are at most 64 of them, and one that was not needed for 256 lists goes.
+- New memory has to be made resident, and the thread that asks first waits for the system: 0.3 ms for 16 MB, 1.2 ms for 64 MB,
+  6.2 ms for 256 MB (measured on the M4 with Metal alone, median of 7; private and shared buffers and heaps alike). So on Metal
+  `create_*` does this before it returns, from 1 MB on, with a residency set of its own that the set of the queues then takes
+  over for 0.001 ms. Whoever must not wait, such as the thread of the window, has large things made on another thread and takes
+  them over when they are there. Meanwhile a residency commit elsewhere took at most 1.0 ms beside one piece of 256 MB, and 0.53
+  ms beside pieces of 64 MB or less. A BLAS that needs more than 8 MB of scratch memory brings that of its first build along.
+- The set of the queues is committed before every submission, as before, so nothing is used before it is resident, also if the
+  system puts off what was asked ahead. If that commit takes more than 1 ms, the log tells how long it held up the submission.
 - Destroying the `Device` waits for the GPU, up to ten seconds, also if a list is still open; if the device is lost, one second.
   If the GPU is still not through, everything the device had is leaked, as Metal ends the process when a command allocator in
   use is freed. The logger is not used after that.

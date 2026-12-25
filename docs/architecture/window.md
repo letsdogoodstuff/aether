@@ -42,6 +42,10 @@ and else from when they were begun; `window.status` says which.
   seconds. The file is set up, written and finished on a thread of its own, and pictures go on meanwhile: the recording
   begins when its encoder is ready, `window.status` says `starting` until its first picture was shown, and the answer has
   `first_picture` with when that was. Only a recording with a camera of its own begins and ends with a cut.
+- Longest frames and missed pictures count only without `sample` or another tool that looks into the running process: `sample`
+  held all threads of the engine for up to 147 ms, in one run half a second before the model was placed whose hitch was to be
+  found. With it, 11 windows of the same case had a longest frame of 20 to 150 ms, without it 5 windows 10 to 20 ms (M4, fast,
+  1280x720, a model of 500,000 triangles placed). Where the time goes is a question for a run of its own.
 
 ## Videos on Windows
 

@@ -665,8 +665,15 @@ void CommandList::build_blas(AccelHandle handle) {
     if (!blas) return;
     if (blas->compact_capacity != 0) return s.error(ErrorCode::invalid_value, "build_blas", "a compaction target can only be filled by compact_blas");
     if (!s.inputs_resident(*blas, "build_blas")) return;
-    const BumpAllocator::Slice scratch = s.scratch(blas->build_scratch, "build_blas");
-    if (!scratch.buffer || !s.outside("build_blas")) return;
+    if (!s.outside("build_blas")) return;
+    BumpAllocator::Slice scratch;
+    {
+        const std::lock_guard lock(s.device->memory_mutex);
+        scratch.buffer = std::move(blas->first_scratch);
+    }
+    if (scratch.buffer) s.held.push_back(scratch.buffer);
+    else scratch = s.scratch(blas->build_scratch, "build_blas");
+    if (!scratch.buffer) return;
     s.build(*blas, scratch, false);
     s.built_here.insert(blas);
     ++s.blas_builds[blas];

@@ -27,6 +27,7 @@ inline constexpr std::uint32_t kMaxVertexStride = 2048;    // a D3D12 limit
 inline constexpr std::uint32_t kMaxGroups = 65535;         // per dimension, a D3D12 limit
 inline constexpr std::uint64_t kMaxMeshGroups = 1u << 22;  // in total, a D3D12 limit
 inline constexpr std::uint64_t kBlockAlignment = 256;
+inline constexpr std::uint64_t kPooledScratch = 8u << 20;  // that a recorder keeps for the next list
 
 // Unused recorders and their memory. One that was not needed for the last kRecorderAge lists goes, too.
 inline constexpr std::size_t kMaxPooledRecorders = 64;
@@ -108,6 +109,9 @@ struct AccelState {
     TlasDesc tlas;
     std::vector<std::shared_ptr<Buffer>> inputs;  // keeps geometry alive for refits
     std::uint64_t build_scratch = 0, refit_scratch = 0;
+    // Made with the structure if it is too much for the pool, so that the list with the first build does not wait for it. Taken by
+    // that build; guarded by DeviceState::memory_mutex.
+    std::shared_ptr<Buffer> first_scratch;
     std::shared_ptr<const int> origin;  // the same for a structure and its compaction targets
     // Both guarded by DeviceState::submit_mutex, as only the order of submission says which build a size belongs to.
     std::uint32_t builds = 0;                // submitted; of a compaction target: those of its source when it was measured
@@ -159,7 +163,7 @@ private:
 struct RecorderState {
     QueueType queue = QueueType::graphics;
     BumpAllocator upload{MemoryType::upload, 1u << 20, 16u << 20};
-    BumpAllocator scratch{MemoryType::gpu, 1u << 20, 8u << 20};
+    BumpAllocator scratch{MemoryType::gpu, 1u << 20, kPooledScratch};
     std::uint64_t kept = 0;       // bytes of both, while it is in the pool
     std::uint64_t last_used = 0;  // serial of the list that had it
 };

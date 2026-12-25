@@ -1,5 +1,7 @@
 // Handles, lifetime, memory, copies and capabilities.
 #include <atomic>
+#include <chrono>
+#include <mutex>
 #include <thread>
 
 #include "gpu.h"
@@ -247,6 +249,81 @@ TEST_CASE("memory goes back to the system without another submit") {
     CHECK(device().memory().driver_allocated >= before + (256 << 20));
     b.reset();
     CHECK(device().memory().driver_allocated < before + (64 << 20));
+}
+
+TEST_CASE("who makes memory waits until it is resident, not who submits next") {
+    if (kD3D12) return skip("Metal's residency sets");
+    using Clock = std::chrono::steady_clock;
+    const auto ms_since = [](Clock::time_point begin) { return std::chrono::duration<double, std::milli>(Clock::now() - begin).count(); };
+    constexpr std::uint64_t size = 256 << 20;
+    const Buffer out = readback(256);
+    std::vector<double> making, submitting;
+    for (int round = 0; round < 5; ++round) {
+        Buffer made;
+        std::thread([&] {
+            const auto begin = Clock::now();
+            made = gpu_buffer(size, "from another thread");
+            making.push_back(ms_since(begin));
+        }).join();
+        auto list = ok(device().begin_commands());
+        const std::uint8_t value = static_cast<std::uint8_t>(17 + round);
+        list.fill_buffer(made, size - 256, 256, value);
+        list.barrier(Use::copy_write, Use::copy_read);
+        list.copy_buffer(made, size - 256, out, 0, 256);
+        const auto begin = Clock::now();
+        const rhi::Submission first_use = ok(device().submit(std::move(list)));
+        submitting.push_back(ms_since(begin));
+        ok(device().wait(first_use));
+        CHECK(std::ranges::all_of(mapped<std::uint8_t>(out), [&](std::uint8_t v) { return v == value; }));
+    }
+    MESSAGE("256 MB: ", median(making), " ms where it is made, ", median(submitting), " ms where it is first used");
+    CHECK(median(submitting) < median(making) / 4);
+}
+
+TEST_CASE("memory from another thread can be used at once, while lists go on here") {
+    constexpr std::uint32_t kRounds = 24;
+    constexpr std::uint64_t size = 24 << 20;
+    const Buffer out = readback(kRounds * 256);
+    std::mutex mutex;
+    std::vector<Buffer> ready;
+    std::atomic<bool> over = false;
+    std::thread maker([&] {
+        for (std::uint32_t i = 0; i < kRounds; ++i) {
+            Buffer made = gpu_buffer(size, "from another thread");
+            const Buffer dropped = gpu_buffer(size, "never used");
+            const std::lock_guard lock(mutex);
+            ready.push_back(std::move(made));
+        }
+        over = true;
+    });
+    std::uint32_t used = 0;
+    while (used < kRounds) {
+        Buffer made;
+        const bool last_look = over;
+        {
+            const std::lock_guard lock(mutex);
+            if (!ready.empty()) {
+                made = std::move(ready.back());
+                ready.pop_back();
+            }
+        }
+        if (!made && last_look) break;
+        auto list = ok(device().begin_commands());
+        if (made) {
+            list.fill_buffer(made, size - 256, 256, static_cast<std::uint8_t>(used + 1));
+            list.barrier(Use::copy_write, Use::copy_read);
+            list.copy_buffer(made, size - 256, out, std::uint64_t{used++} * 256, 256);
+        }
+        const rhi::Submission submission = ok(device().submit(std::move(list)));
+        if (!made) ok(device().wait(submission));
+    }
+    maker.join();
+    ok(device().wait_idle());
+    CHECK(used == kRounds);
+    const auto got = mapped<std::uint8_t>(out);
+    std::uint32_t wrong = 0;
+    for (std::uint32_t i = 0; i < got.size(); ++i) wrong += got[i] != i / 256 + 1;
+    CHECK(wrong == 0);
 }
 
 TEST_CASE("a large upload does not keep its staging memory") {

@@ -231,7 +231,7 @@ Result<std::shared_ptr<Pipeline>> DeviceState::make_pipeline(const ShaderProgram
             if (pipeline->table_arguments->desc.memory == MemoryType::readback) return bad("intersection.arguments", "shaders cannot use a readback buffer");
             [pipeline->table setBuffer:pipeline->table_arguments->metal offset:intersection.arguments_offset atIndex:0];
         }
-        pipeline->table_allocation = std::make_unique<Allocation>(*this, pipeline->table, MemoryCategory::acceleration_structure, pipeline->table.allocatedSize);
+        pipeline->table_allocation = allocate(pipeline->table, MemoryCategory::acceleration_structure, pipeline->table.allocatedSize);
         return pipeline;
     }
 }
@@ -271,6 +271,10 @@ Result<std::shared_ptr<Accel>> DeviceState::make_blas(const BlasDesc& desc, std:
         (*accel)->geometry = d;
         (*accel)->build_scratch = sizes.buildScratchBufferSize;
         (*accel)->refit_scratch = sizes.refitScratchBufferSize;
+        if ((*accel)->build_scratch > kPooledScratch) {
+            auto space = make_buffer({.size = (*accel)->build_scratch, .category = MemoryCategory::staging, .label = "scratch"});
+            if (space) (*accel)->first_scratch = std::move(*space);  // otherwise the build asks again, and says so
+        }
         return accel;
     }
 }
@@ -302,7 +306,7 @@ Result<std::shared_ptr<Accel>> DeviceState::make_accel(std::uint64_t size, std::
     if (accel->metal == nil)
         return fail(Error{.code = ErrorCode::limit_exceeded, .message = std::format("out of memory for acceleration structure '{}' of {} bytes", label, size)});
     accel->metal.label = ns(label);
-    accel->allocation = std::make_unique<Allocation>(*this, accel->metal, MemoryCategory::acceleration_structure, accel->metal.allocatedSize);
+    accel->allocation = allocate(accel->metal, MemoryCategory::acceleration_structure, accel->metal.allocatedSize);
     return accel;
 }
 

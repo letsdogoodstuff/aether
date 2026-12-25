@@ -119,6 +119,9 @@ public:
     Result<void> init(const DeviceDesc& desc);
     void collect();
     void commit_residency();  // needs submit_mutex
+    // Memory that is counted, and resident before this returns if it is much: the thread that wants it waits for the system, and
+    // not the next one that submits.
+    std::unique_ptr<Allocation> allocate(AllocationObject object, MemoryCategory category, std::uint64_t bytes);
     void ask_driver(MemoryReport& report) const;
 
     std::unique_ptr<Recorder> make_recorder(QueueType queue);  // null if Metal refuses
@@ -154,6 +157,7 @@ public:
 
     id<MTLResidencySet> residency;
     bool residency_dirty = false;
+    std::vector<id<MTLResidencySet>> ahead;  // keep new memory resident until `residency` has it; guarded by memory_mutex
     // With GPU validation on, Metal crashes in the next commit after a heap was freed that had been resident (macOS
     // 26.6.1), so in that mode heaps live as long as the device. Null otherwise.
     NSMutableArray<id<MTLHeap>>* kept_heaps;

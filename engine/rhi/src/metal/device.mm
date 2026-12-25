@@ -15,6 +15,32 @@ void Allocation::tell_system(bool resident) {
     device_.residency_dirty = true;
 }
 
+namespace {
+// Making new memory resident takes the system 0.02 ms per MB (M4), so 6 ms for 256 MB, and holds up the thread that asks first.
+// Less than this is not worth a set of its own.
+constexpr std::uint64_t kAhead = 1u << 20;
+constexpr double kLongCommit = 1;  // ms
+}  // namespace
+
+// Whether anything is resident in time never depends on this: `residency` has it, too, and is committed before each submission.
+std::unique_ptr<Allocation> DeviceState::allocate(AllocationObject object, MemoryCategory category, std::uint64_t bytes) {
+    id<MTLResidencySet> own = nil;
+    if (bytes >= kAhead) {
+        MTLResidencySetDescriptor* d = [MTLResidencySetDescriptor new];
+        d.label = @"new memory";
+        own = [metal newResidencySetWithDescriptor:d error:nil];
+        [own addAllocation:object];
+        [own commit];
+        [own requestResidency];
+    }
+    auto allocation = std::make_unique<Allocation>(*this, object, category, bytes);
+    if (own != nil) {
+        const std::lock_guard lock(memory_mutex);
+        ahead.push_back(own);
+    }
+    return allocation;
+}
+
 Result<void> DeviceState::init(const DeviceDesc& d) {
     @autoreleasepool {
         desc = d;
@@ -170,10 +196,20 @@ void DeviceState::execute(CommandState& commands, std::span<const Submission> wa
 }
 
 void DeviceState::commit_residency() {
-    const std::lock_guard lock(memory_mutex);
-    if (!residency_dirty) return;
-    [residency commit];
-    residency_dirty = false;
+    std::vector<id<MTLResidencySet>> taken_over;
+    double milliseconds = 0;
+    {
+        const std::lock_guard lock(memory_mutex);
+        if (!residency_dirty) return;
+        const double begun = now();
+        [residency commit];
+        milliseconds = (now() - begun) * 1000;
+        residency_dirty = false;
+        taken_over.swap(ahead);
+    }
+    for (const id<MTLResidencySet>& set : taken_over) [set endResidency];
+    if (milliseconds > kLongCommit && desc.logger != nullptr)
+        desc.logger->log(LogLevel::info, "rhi", std::format("making memory resident held up a submission for {:.1f} ms", milliseconds));
 }
 
 }  // namespace detail

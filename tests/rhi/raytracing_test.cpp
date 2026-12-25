@@ -69,6 +69,47 @@ TEST_CASE("refits follow moved vertices and moved instances") {
     CHECK(rejected([&](rhi::CommandList& c) { c.build_tlas(tlas, instances); }).front().message.contains("never built"));
 }
 
+TEST_CASE("a large structure brings the scratch memory of its first build") {
+    if (kD3D12) return skip("Metal's residency sets");
+    constexpr std::uint32_t kTriangles = 300000;
+    const auto staging = [] { return device().memory()[rhi::MemoryCategory::staging].bytes; };
+    const Buffer triangles = random_triangles(kTriangles, 0.02f);
+    const auto desc = rhi::BlasDesc{.triangles = {{.vertices = triangles, .vertex_count = kTriangles * 3, .triangle_count = kTriangles}}, .label = "soup"};
+    ok(device().wait_idle());
+    const std::uint64_t before = staging();
+    Accel blas = ok(device().create_blas(desc));
+    const std::uint64_t scratch = staging() - before;
+    MESSAGE(kTriangles, " triangles: ", device().memory()[rhi::MemoryCategory::acceleration_structure].bytes, " bytes of structures, ", scratch, " of scratch memory");
+    CHECK(scratch > 8 << 20);
+    const Accel tlas = ok(device().create_tlas({.max_instances = 1}));
+    const Tracer tracer(random_rays(20000));
+    const Pipeline closest = tracer.pipeline("closest");  // makes what it needs
+    const auto traced = [&] {
+        run([&](rhi::CommandList& c) {
+            const std::uint64_t now = staging();
+            c.build_blas(blas);
+            if (now >= before + scratch) CHECK(staging() == now);  // the first time
+            c.barrier(Use::accel_write, Use::accel_read);
+            c.build_tlas(tlas, std::array{rhi::TlasInstance{.blas = blas}});
+            c.barrier(Use::accel_write, Use::accel_read);
+        });
+        return tracer.trace("closest", tlas);
+    };
+    const auto first = traced();
+    ok(device().wait_idle());
+    CHECK(staging() < before + scratch);  // it went with the list
+    const Comparison c = compare(traced(), first);  // with scratch memory of the list
+    CHECK(c.hits > 1000);
+    CHECK(c.different == 0);
+    // A structure that is never built gives it back, too.
+    ok(device().wait_idle());
+    const std::uint64_t settled = staging();
+    Accel unused = ok(device().create_blas(desc));
+    CHECK(staging() >= settled + scratch);
+    unused.reset();
+    CHECK(staging() <= settled);
+}
+
 TEST_CASE("a compacted BLAS is smaller and gives the same hits") {
     Buffer triangles = random_triangles(20000, 0.05f);
     const auto desc = rhi::BlasDesc{.triangles = {{.vertices = triangles, .vertex_count = 60000, .triangle_count = 20000}}, .label = "soup"};
