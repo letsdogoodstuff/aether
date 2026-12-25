@@ -111,6 +111,7 @@ target_link_libraries(nexus_script_tests PRIVATE aether_nexus aether_protocol ae
 add_test(NAME nexus_script_tests COMMAND nexus_script_tests --last=25)
 add_test(NAME nexus_script_later_tests COMMAND nexus_script_tests --first=26)
 target_compile_definitions(nexus_script_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs")
+nexus_test(nexus_author_tests nexus/author_test.cpp)
 nexus_test(nexus_input_tests nexus/input_test.cpp)
 target_link_libraries(nexus_input_tests PRIVATE aether_input)
 target_compile_definitions(nexus_input_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs")

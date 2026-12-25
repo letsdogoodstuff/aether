@@ -326,6 +326,32 @@ TEST_CASE("a damaged save is refused and what runs goes on; a slot is only a nam
     CHECK_FALSE(ok(g.call("game.save", R"({"slot":"one"})")));
 }
 
+TEST_CASE("a game that could not be loaded again is not saved, and what was saved before stays") {
+    TempDir dir;
+    build(dir.path);
+    Game g(dir.path);
+    open(g);
+    g.step(3);
+    g.ask("game.save", R"({"slot":"one"})");
+    const std::string good = contents(dir.path / "saves/one.save");
+    // Each Transform is one that a scene may have, and the last body is 1e12 m out.
+    g.ask("entity.create", R"({"path":"/far","set":{"Transform":{"scale":[1000000,1000000,1000000]}}})");
+    g.ask("entity.create", R"({"path":"/far/away","set":{"Transform":{"position":[1000000,0,0]},"Collider":{"shape":"box","size":[1,1,1]},"RigidBody":{"kinematic":true}}})");
+    g.step(2);
+    const Json refused = g.call("game.save", R"({"slot":"one"})");
+    CHECK_FALSE(ok(refused));
+    const std::string why = write_json(refused);
+    INFO(why);
+    CHECK(why.contains("too far out or too fast for a saved game"));
+    CHECK(why.contains("1e+12 m"));
+    CHECK(contents(dir.path / "saves/one.save") == good);
+    CHECK(ok(g.call("sim.hash", "{}")));
+    g.ask("entity.destroy", R"({"entity":"/far"})");
+    g.step(2);
+    g.ask("game.save", R"({"slot":"one"})");
+    g.ask("game.load", R"({"slot":"one"})");
+}
+
 TEST_CASE("a saved game holds whole entities, and knows its scene again when that is saved without its defaults") {
     TempDir dir;
     build(dir.path);
@@ -569,7 +595,12 @@ Json good_save(Game& g, const fs::path& project, bool walking = true) {
     g.step(1);
     if (walking) g.ask("nav.go", R"({"entity":"/runner","to":[6,0,-6]})");
     g.ask("audio.play", R"({"clip":"tone.wav","loop":true,"entity":"/runner"})");
+    if (walking) {
+        g.ask("author.area", R"({"author":"ann","area":[0,0,0.5,0.5]})");
+        g.ask("author.load", R"j({"author":"ann","entity":"/runner","source":"export default script({ state: { n: 0 }, update() { game.send('n', ++this.state.n) }, on_message() {}, ui() { return ui.text('n') } })"})j");
+    }
     g.step(59);
+    if (walking) g.ask("author.send", R"({"author":"ann","entity":"/runner","name":"hello","data":[1,2]})");
     g.ask("game.save", R"({"slot":"good"})");
     const std::string text = contents(project / "saves/good.save");
     auto parsed = parse_json(std::string_view(text).substr(text.find('\n') + 1));
@@ -579,6 +610,42 @@ Json good_save(Game& g, const fs::path& project, bool walking = true) {
     auto poses = parse_json(R"([{"seen":{"id":")" + walker + R"(","components":{"Animator":{}}},"layers":[["idle",0.5,1,true,0.2,0]]}])");
     REQUIRE(poses);
     return with(*parsed, {"animation"}, *poses);
+}
+
+TEST_CASE("a crafted save gives the authors of scripts no more than they may have") {
+    TempDir dir;
+    build(dir.path);
+    Game g(dir.path);
+    const Json body = good_save(g, dir.path);
+    const auto loads = [&](const Json& saved) {
+        write(dir.path / "saves/bad.save", sealed(write_json(saved)));
+        return test::ok(g.call("game.load", R"({"slot":"bad"})"));
+    };
+    CHECK(loads(body));
+    const Json ann = at(body, "authors.authors.0");
+    REQUIRE(str(ann, "author") == "ann");
+    REQUIRE(at(ann, "mail").as_array()->size() == 1);
+    const Json runner = at(ann, "scripts.0.0");
+    const auto only = [&](std::initializer_list<Json> authors) { return with(body, {"authors", "authors"}, Json(Json::Array(authors))); };
+    const auto changed = [&](const char* key, const Json& value) { return only({with(ann, {key}, value)}); };
+    const auto many = [](std::size_t n, const Json& one) { return Json(Json::Array(n, one)); };
+    CHECK(loads(only({ann})));
+    CHECK_FALSE(loads(only({ann, with(ann, {"author"}, "bob")})));  // both on one entity
+    CHECK_FALSE(loads(changed("author", "a\nb")));
+    CHECK_FALSE(loads(changed("scripts", Json(Json::Array{Json(Json::Array{runner, std::string(70'000, ' ')})}))));
+    const Json fits(Json::Array{runner, "x", std::string(4000, 'x')}), too_long(Json::Array{runner, "x", std::string(5000, 'x')});
+    for (const char* key : {"mail", "sent"}) {
+        CHECK(loads(changed(key, many(100, fits))));
+        CHECK_FALSE(loads(changed(key, many(1, too_long))));
+        CHECK_FALSE(loads(changed(key, many(201, fits))));
+        CHECK_FALSE(loads(changed(key, many(1, Json(Json::Array{runner, std::string(65, 'x'), 1})))));
+    }
+    const Json press = *parse_json(R"({"kind":"click","name":"x"})");
+    CHECK(loads(changed("events", many(50, Json(Json::Array{runner, press})))));
+    CHECK_FALSE(loads(changed("events", many(51, Json(Json::Array{runner, press})))));
+    // For an entity that is gone: left out.
+    CHECK(loads(changed("mail", many(1, Json(Json::Array{std::uint64_t{999}, "x", 1})))));
+    g.step(5);
 }
 
 // However it is crafted, a save is loaded or refused, and what is loaded can be run. A longer turn, under the sanitizers:

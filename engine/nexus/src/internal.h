@@ -54,6 +54,7 @@ struct Guard {
     bool said_unwritten = false;
     std::string last_input, table;
     std::string notice;
+    bool left_out = false;
     std::chrono::steady_clock::time_point notice_until{};
     std::shared_ptr<const ui::Picture> under, composed;
 };
@@ -336,6 +337,7 @@ struct Engine::Impl {
     class AudioSystem* audio = nullptr;      // likewise, commands_audio.cpp
     class NetSystem* net = nullptr;          // likewise, commands_net.cpp
     class GameSystem* game = nullptr;        // likewise, commands_game.cpp
+    class AuthorSystem* authors = nullptr;   // likewise, commands_author.cpp
     bool keeping_table = false;              // while the systems are reset for a saved game: the network table stays
     Guard guard;
 
@@ -492,7 +494,7 @@ void game_saving(Engine::Impl& engine);  // says what a saved game will not hold
 void add_game(Engine::Impl& engine);     // the project's C++, before the scripts; commands_game.cpp
 Json game_snapshot(Engine::Impl& engine);                            // what the C++ keeps, for a snapshot
 void game_restore(Engine::Impl& engine, const Json& kept);          // put back as the game asks for it
-Result<Json> picture_of_run(Engine::Impl& engine);                   // what game.save holds
+Result<Json> picture_of_run(Engine::Impl& engine, bool goes_on);     // what game.save holds, for a snapshot: quickly if the game goes on
 std::string as_save_text(const Json& saved);
 Result<Json> read_save(const std::filesystem::path& path);
 Result<std::vector<std::string>> put_run(Engine::Impl& engine, const Json& saved);
@@ -501,6 +503,7 @@ void guard_quit(Engine::Impl& engine);
 void guard_start(Engine::Impl& engine);
 void guard_hold(Engine::Impl& engine, const std::string& snapshot);
 void guard_notice(Engine::Impl& engine, const std::string& line);
+void guard_left_out(Engine::Impl& engine);  // a script of somebody else (EngineOptions::authors_shut); the player hears it once
 std::shared_ptr<const ui::Picture> guard_picture(Engine::Impl& engine, std::shared_ptr<const ui::Picture> under);
 void register_guard_commands(Registry& registry);
 void game_ui(Engine::Impl& engine, EntityId screen, const Json& event);
@@ -518,6 +521,22 @@ bool game_holds(Engine::Impl& engine, std::uint32_t player);
 // later()'s results and on_tick: at a table after on_net, which the script system hands out, so it calls this then.
 void game_run(Engine::Impl& engine, double dt);
 bool game_waits(Engine::Impl& engine);  // it has not had this tick's turn yet
+// Scripts by others than the game's makers: a player's, or an AI's (commands_author.cpp). Their system comes after the game's
+// scripts. They are not among those: neither runtime nor commands, and no Script component.
+void register_author_commands(Registry& registry);
+void add_authors(Engine::Impl& engine);
+bool is_author_entry(const Json& entry);  // of a recording
+bool any_authors(const Engine::Impl& engine);
+Json save_authors(Engine::Impl& engine, bool snapshot);  // null: there are none
+Result<void> load_authors(Engine::Impl& engine, const Json& saved);
+void author_ui(Engine::Impl& engine, EntityId on, const Json& event);  // what was done on a screen of theirs
+// In the script system, for them. A screen of theirs has this bit in its key, beside the entity's number.
+inline constexpr std::uint64_t kAuthorScreen = std::uint64_t{1} << 62;
+std::string show_author(Engine::Impl& engine, EntityId on, const std::string& author, const Json& tree);  // null: no screen; what is wrong with it
+std::uint64_t author_said(Engine::Impl& engine, SimContext& context, const Json& event, EntityId from);  // on_author of the scripts; the steps it took
+Result<std::vector<script::Module>> script_modules(Engine::Impl& engine, const std::string& path);      // waits for the compiler
+bool scripts_drawing(const Engine::Impl& engine);
+void game_author(Engine::Impl& engine, std::string_view author, std::string_view name, EntityId from, const Json& data);  // on_author of the C++
 // What is within 2 cm of an entity's collider, or in its sensor, as of the last step; ascending.
 std::vector<EntityId> touching(Engine::Impl& engine, EntityId entity);
 std::vector<EntityId> passed(Engine::Impl& engine, EntityId entity);
@@ -580,7 +599,7 @@ Result<void> load_scripts(Engine::Impl& engine, const Json& saved);     // likew
 // The actions of `held` that are a menu's and not the game's, and keeping them from it in a game loaded over this one.
 std::set<std::string, std::less<>> menu_inputs(Engine::Impl& engine, const input::Frame& held);
 void withhold_inputs(Engine::Impl& engine, const std::set<std::string, std::less<>>& names);
-Json save_physics(Engine::Impl& engine, std::string& exact);            // commands_physics.cpp
+Json save_physics(Engine::Impl& engine, std::string& exact, Result<void>* holds);  // commands_physics.cpp; `holds`: whether load_physics() will take it
 Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact, const Json& cooking);
 // What a mesh collider of this model is made of: every triangle up to 200,000; above that the finest detail level under it
 // whose error at `scale` is under 1 cm, else the finest that a collider may have. `fits` false: there is none.

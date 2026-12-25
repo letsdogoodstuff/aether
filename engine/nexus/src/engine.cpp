@@ -926,6 +926,7 @@ Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>(std::move(o
     add_net(*impl_);
     add_game(*impl_);
     add_scripts(*impl_);
+    add_authors(*impl_);
     add_nav(*impl_);
     add_animation(*impl_);
     add_physics(*impl_);

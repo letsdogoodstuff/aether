@@ -147,6 +147,34 @@ struct Run {
         REQUIRE(ok(function("move")));
         pause(1500);
     }
+    double place(const std::string& path) const {
+        const Json reply = call("scene.query", R"({"ids":[")" + path + R"("],"fields":["Transform.position"],"world":"running"})");
+        INFO(write_json(reply));
+        REQUIRE(ok(reply));
+        return num(reply, "result.entities.0.components.Transform.position.0");
+    }
+    // A game that takes in scripts of others, and stumbles over one message.
+    void take_in_others() {
+        std::string game(kGame);
+        game.replace(game.find("    game.on_tick("), 0, R"cpp(    game.on_author([&](const aether::AuthorMessage& m) {
+        if (m.name == "now") write_to_a_bad_address();
+    });
+)cpp");
+        write(dir.path / "game" / "game.cpp", game);
+        start({"--empty"});
+        for (const char* path : {"/ann", "/eve"}) REQUIRE(ok(call("entity.create", std::string(R"({"path":")") + path + R"(","set":{"Transform":{}}})")));
+        REQUIRE(ok(call("scene.save", R"({"path":"main.scene"})")));
+        stop();
+    }
+    void load(const std::string& author, const std::string& update) const {
+        const Json args(Json::Object{{"author", author}, {"entity", "/" + author},
+                                     {"source", "export default script({ state: { n: 0 }, update() { this.entity.transform.position = [++this.state.n, 0, 0]\n" + update + " } })"}});
+        const Json reply = call("author.load", write_json(args));
+        INFO(write_json(reply));
+        REQUIRE(ok(reply));
+    }
+    // Of a test that has failed on the way: nothing goes on running.
+    ~Run() { static_cast<void>(std::system(("pkill -KILL -f '" + socket.string() + "'").c_str())); }
     void stop() {
         // Asked to stop as from a terminal: the one above passes it on.
         std::system(("pkill -TERM -f '" + socket.string() + "'").c_str());
@@ -415,5 +443,160 @@ TEST_CASE("guard: after a crash the C++ hears the same table's id and knows who 
     REQUIRE(heard(*ann, Type::joined, Type::failed).type == Type::joined);
     pause(1500);
     CHECK(said("came") == "ann again");
+    run.stop();
+}
+
+TEST_CASE("guard: a snapshot taken while scripts of others run brings them back where they were") {
+    Run run;
+    // A game that takes in scripts of others and hears them.
+    std::string game(kGame);
+    game.replace(game.find("    game.on_tick("), 0,
+                 "    game.on_author([&](const aether::AuthorMessage&) { ++board.moves; });\n");
+    write(run.dir.path / "game" / "game.cpp", game);
+    run.start({"--empty"});
+    for (const char* path : {"/ann", "/bob", "/eve"}) REQUIRE(ok(run.call("entity.create", std::string(R"({"path":")") + path + R"(","set":{"Transform":{}}})")));
+    REQUIRE(ok(run.call("scene.save", R"({"path":"main.scene"})")));
+    run.stop();
+
+    run.start({"--scene", "main.scene", "--play"});
+    const auto load = [&](const char* author, const std::string& source) {
+        const Json args(Json::Object{{"author", author}, {"entity", std::string("/") + author}, {"source", source}});
+        const Json reply = run.call("author.load", write_json(args));
+        INFO(write_json(reply));
+        REQUIRE(ok(reply));
+    };
+    // `fresh` counts in the module, which a restart reads anew; `n` is in the state, which comes back. The Map holds one object twice.
+    REQUIRE(ok(run.call("author.file", R"({"author":"ann","name":"steps.js","source":"export const step = 1"})")));
+    load("ann", R"js(import { step } from "./steps.js"
+let fresh = 0
+export default script({
+  state: { n: 0, book: new Map() },
+  start() { const page = { turns: 0 }; this.state.book.set("a", page).set("b", page) },
+  update() {
+    this.state.n += step; fresh++
+    this.state.book.get("a").turns++
+    const same = this.state.book.get("a") === this.state.book.get("b")
+    this.entity.transform.position = [this.state.n, fresh, same ? this.state.book.get("b").turns : -1]
+    if (this.state.n === 5) game.send("hello", 1)
+  },
+  ui() { return ui.text("turn " + this.state.n) },
+}))js");
+    load("bob", "export default script({ state: { n: 0 }, update() { this.entity.transform.position = [++this.state.n, 0, 0] } })");
+    // What cannot be kept: a function in the state. It begins anew, and holds up nobody's snapshot.
+    load("eve", "export default script({ state: { n: 0 }, start() { this.state.f = () => 1 }, update() { this.entity.transform.position = [++this.state.n, 0, 0] } })");
+    REQUIRE(ok(run.call("author.area", R"({"author":"ann","area":[0.5,0,0.5,0.5]})")));
+    REQUIRE(ok(run.call("author.off", R"({"author":"bob"})")));
+    const auto place = [&](const std::string& path, int axis) {
+        const Json reply = run.call("scene.query", R"({"ids":[")" + path + R"("],"fields":["Transform.position"],"world":"running"})");
+        INFO(write_json(reply));
+        REQUIRE(ok(reply));
+        return num(reply, "result.entities.0.components.Transform.position." + std::to_string(axis));
+    };
+    for (int i = 0; i < 400 && place("/ann", 0) < 150; ++i) pause(20);
+    CHECK(run.said("a function cannot be saved") == 0);  // a snapshot reads nothing of theirs
+    REQUIRE(ok(run.call("game.save", R"({"slot":"evening"})")));
+    CHECK(run.said("a function cannot be saved") == 1);
+    pause(1500);
+    CHECK(run.said("a function cannot be saved") == 1);
+    const double bob = place("/bob", 0), before = place("/ann", 0);
+    REQUIRE(before >= 150);
+    CHECK(run.moves() == 1);
+    static_cast<void>(run.ask("game.call", R"({"name":"boom"})"));
+    CHECK(run.engine->wait() == 86);
+    // Started by the guard it would go on without them; started by somebody, it has them again.
+    run.start({"--scene", "main.scene"});
+    REQUIRE(ok(run.call("game.recover")));
+    for (int i = 0; i < 400 && place("/ann", 1) < 5; ++i) pause(20);
+    INFO(run.log());
+    // Read anew, so `fresh` is small; what it kept at the last saved game is not, and it is still one object. No message was sent twice.
+    CHECK(place("/ann", 1) >= 5);
+    CHECK(place("/ann", 1) < place("/ann", 0) - 50);
+    CHECK(place("/ann", 2) == place("/ann", 0));
+    CHECK(run.moves() == 1);
+    // Who was off still is, and stands where they stood.
+    CHECK(place("/bob", 0) == bob);
+    const Json all = run.call("author.status");
+    INFO(write_json(all));
+    CHECK(write_json(at(all, "result.authors.0.off")) == "false");
+    CHECK(num(all, "result.authors.0.errors") == 0);
+    CHECK(write_json(at(all, "result.authors.1.off")) == "true");
+    CHECK(num(all, "result.authors.2.errors") == 0);
+    CHECK(place("/eve", 0) < place("/ann", 0) - 50);
+    CHECK(write_json(run.call("ui.tree")).contains("SCRIPT BY"));
+    run.stop();
+}
+
+TEST_CASE("guard: a game that has crashed goes on without others' scripts, and has them back when it is started anew") {
+    Run run;
+    run.take_in_others();
+    run.start({"--scene", "main.scene", "--play", "--guard"});
+    run.load("ann", "");
+    run.two_moves();
+    REQUIRE(ok(run.call("game.save", R"({"slot":"evening"})")));
+    const double saved = run.place("/ann");
+    REQUIRE(saved > 10);
+    pause(2500);  // two snapshots after it: the second crash goes back to the one before the last
+    // The crash is the game's own fault here, and they are left out all the same.
+    static_cast<void>(run.ask("game.call", R"({"name":"boom"})"));
+    run.wait_for("Scripts by other players are off until the game is started anew.");
+    run.wait_for("It goes on");
+    INFO(run.log());
+    CHECK(run.moves() == 2);
+    CHECK_FALSE(write_json(run.call("ui.tree")).contains("Scripts by other players"));  // it is the guard's, not the game's
+    const double ann = run.place("/ann");
+    REQUIRE(ann > 20);
+    CHECK(write_json(run.call("author.status", R"({"author":"ann"})")).contains("until the game is started anew"));
+    CHECK_FALSE(ok(run.call("author.off", R"({"author":"ann","off":false})")));
+    run.load("eve", "game.send('now')");  // taken, and heard by nobody
+    pause(2500);                          // two snapshots of this run
+    CHECK(run.place("/ann") == ann);
+    CHECK(run.place("/eve") == 0);
+    CHECK(run.said("It goes on") == 1);
+    // Another crash: still without them, and said again, as it is another run.
+    static_cast<void>(run.ask("game.call", R"({"name":"boom"})"));
+    run.wait_for("It goes on", 2);
+    CHECK(run.said("Scripts by other players are off until the game is started anew.") == 2);
+    const double stays = run.place("/ann");  // of the snapshot before that one: it was the same trouble
+    CHECK(stays > 0);
+    CHECK(stays <= ann);
+    pause(2500);
+    CHECK(run.place("/ann") == stays);
+    run.stop();
+    run.start({"--scene", "main.scene"});
+    REQUIRE(ok(run.call("game.recover")));
+    // It goes on from the last saved game, and does not begin at 0.
+    double back = run.place("/ann");
+    for (int i = 0; i < 100 && back == stays; ++i) pause(5), back = run.place("/ann");
+    CHECK(back > saved - 5);
+    pause(300);
+    CHECK(run.place("/ann") > back);
+    run.stop();
+}
+
+TEST_CASE("guard: a script that brings the game down from every snapshot does so once") {
+    Run run;
+    run.take_in_others();
+    run.start({"--scene", "main.scene", "--play", "--guard"});
+    run.two_moves();
+    run.load("eve", "if (this.state.n > 80) game.send('now')");
+    run.wait_for("Scripts by other players are off");
+    pause(3000);
+    INFO(run.log());
+    CHECK(run.said("[guard] The game crashed in write_to_a_bad_address (game/game.cpp:5)") == 1);
+    CHECK(run.said("It goes on") == 1);
+    CHECK(run.said("without what its C++ kept") == 0);
+    CHECK(run.moves() == 2);
+    run.stop();
+}
+
+TEST_CASE("guard: where nobody else has scripts, nothing is said of them") {
+    Run run;
+    run.take_in_others();
+    run.start({"--scene", "main.scene", "--play", "--guard"});
+    run.two_moves();
+    static_cast<void>(run.ask("game.call", R"({"name":"boom"})"));
+    run.wait_for("It goes on");
+    CHECK(run.moves() == 2);
+    CHECK(run.said("Scripts by other players") == 0);
     run.stop();
 }

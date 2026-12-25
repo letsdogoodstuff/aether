@@ -17,3 +17,4 @@ Reviewed at the end of each stage. L is likelihood, I is impact (1 low, 3 high).
 | 11 | Clean-room breach | 1 | 3 | Agent reads Unreal source | Rule in every brief; reports state sources read |
 | 12 | Agents diverge or overwrite each other | 2 | 2 | Interface changes in review | Lead owns interfaces and commits; separate directories |
 | 13 | Scope: the full specification outgrows the effort | 3 | 2 | Stages slipping | Stage gates; working engine at the end of each stage |
+| 14 | A flaw in QuickJS lets a player's script out of its lock | 1 | 3 | A fix of that kind in quickjs-ng's releases | `docs/scripting/authors.md`: a process of its own before strangers can share scripts; until then for people who know each other, and all of them can be switched off |

@@ -316,6 +316,109 @@ TEST_CASE("keys, pad and pointer share one focus, and a modal box keeps it") {
     CHECK(events[0].value == doctest::Approx(0.75));
 }
 
+TEST_CASE("only the pointer reaches a stranger's screen, and nothing does while a menu is open") {
+    const auto screen = [](const char* json) {
+        auto node = ui::parse(*parse_json(json));
+        REQUIRE(node.has_value());
+        return std::make_shared<const ui::Node>(std::move(*node));
+    };
+    const auto of = [](std::vector<std::pair<std::uint64_t, std::shared_ptr<const ui::Node>>> all) {
+        ui::Picture out;
+        for (auto& [key, node] : all) out.keys.push_back(key), out.screens.push_back(std::move(node));
+        out.strangers = {{1, "eve"}};  // drawn first, so behind the others
+        return out;
+    };
+    const auto button = screen(R"({"kind":"box","modal":false,"children":[{"kind":"button","text":"Give eve all gold","name":"ok","style":{"width":200,"height":100}}]})");
+    const auto field = screen(R"({"kind":"box","modal":false,"children":[{"kind":"field","name":"say","value":"","style":{"width":200,"height":100}}]})");
+    const auto menu = screen(R"({"kind":"box","children":[{"kind":"button","text":"Continue"},{"kind":"button","text":"Quit"}]})");
+    const auto entry = screen(R"({"kind":"box","children":[{"kind":"field","name":"room code","value":""},{"kind":"button","text":"Join"}]})");
+    const auto shown = screen(R"({"kind":"box","modal":false,"children":[{"kind":"button","text":"End turn","style":{"position":"absolute","left":400,"width":200,"height":100}}]})");
+    const ui::Controls quiet{.quiet = true}, down{.pointer = true, .pressed = true, .px = 50, .py = 50}, up{.pointer = true, .released = true, .px = 50, .py = 50};
+    const auto whose = [](const std::vector<ui::Event>& events) { return events.empty() ? 0 : events.front().key; };
+
+    // The pointer over it: heard, but not while there is a menu, also if that lets it through.
+    {
+        const auto feels = screen(R"({"kind":"box","modal":false,"children":[{"kind":"box","name":"spy","hovers":true,"style":{"width":200,"height":100,"backgroundColor":"#333333"}}]})");
+        const ui::Controls over{.pointer = true, .moved = true, .px = 50, .py = 50};
+        ui::Focus focus;
+        REQUIRE(whose(focus.step(of({{1, feels}}), over)) == 1);
+        ui::Focus other;
+        const auto beside = screen(R"({"kind":"box","children":[{"kind":"button","text":"Continue","style":{"position":"absolute","left":400,"width":200,"height":100}}]})");
+        for (int i = 0; i < 3; ++i)
+            for (const auto& event : other.step(of({{1, feels}, {2, beside}}), over)) CHECK(event.key != 1);
+    }
+
+    // A menu opens over it, or both are there at once.
+    for (const bool before : {true, false}) {
+        ui::Focus focus;
+        if (before) focus.step(of({{1, button}}), quiet), focus.step(of({{1, button}}), down);
+        focus.step(of({{1, button}, {2, menu}}), quiet);
+        CHECK(focus.key() != 1);
+        if (before) CHECK(focus.step(of({{1, button}, {2, menu}}), {.accept = true}).empty());  // after a pointer the first key shows the focus
+        CHECK(focus.name() == "Continue");
+        CHECK(whose(focus.step(of({{1, button}, {2, menu}}), {.accept = true})) == 2);
+        for (int i = 0; i < 3; ++i) {
+            focus.step(of({{1, button}, {2, menu}}), {.tab = 1});
+            CHECK(focus.key() == 2);
+        }
+    }
+    // What is typed into the game's field stays there, also when the stranger's had the keyboard.
+    {
+        ui::Focus focus;
+        const ui::Picture both = of({{1, field}, {2, entry}}), alone = of({{1, field}});
+        focus.step(alone, down), focus.step(alone, up);
+        CHECK(focus.typing());
+        focus.step(both, quiet);
+        CHECK_FALSE((focus.typing() && focus.key() == 1));
+        for (int i = 0; i < 2; ++i) CHECK(focus.step(both, {.accept = true}).empty());  // the first shows the focus, the second begins to type
+        CHECK(focus.key() == 2);
+        CHECK(focus.typing());
+        ui::Controls typed;
+        typed.edits.push_back({true, "secret"});
+        const auto events = focus.step(both, typed);
+        REQUIRE_FALSE(events.empty());
+        for (const ui::Event& e : events) CHECK(e.key == 2);
+    }
+    // Without a menu: no key goes there, presses it or types into it; the pointer does.
+    {
+        ui::Focus focus;
+        const ui::Picture alone = of({{1, button}}), both = of({{1, button}, {2, shown}});
+        for (const ui::Controls& keys : {ui::Controls{.accept = true}, ui::Controls{.x = 1}, ui::Controls{.tab = 1}, ui::Controls{.accept = true}}) CHECK(focus.step(alone, keys).empty());
+        CHECK(focus.key() == 0);
+        focus.step(both, quiet);
+        CHECK(focus.key() == 2);
+        focus.step(both, {.x = -1});
+        CHECK(focus.key() == 2);
+        CHECK(focus.step(both, down).empty());
+        CHECK(whose(focus.step(both, up)) == 1);
+        CHECK(focus.step(both, {.accept = true}).empty());  // the pointer has left the focus there, and still no key presses it
+        focus.step(both, {.x = 1});
+        CHECK(focus.key() == 2);
+    }
+    // A field there takes what is typed after a click, until Tab or Escape. All the while the engine says whose it is.
+    ui::Focus focus;
+    ui::Picture alone = of({{1, field}});
+    ui::Painter painter;
+    const auto drawn = [&] {
+        alone.focus_key = focus.key(), alone.focus_name = focus.name(), alone.typing = focus.typing();
+        return painter.paint(std::make_shared<const ui::Picture>(alone), 1920, 1080)->quads.size();
+    };
+    const std::size_t before = drawn();
+    focus.step(alone, down), focus.step(alone, up);
+    ui::Controls typed, tab;
+    typed.edits.push_back({true, "hello"}), tab.edits.push_back({false, "tab"});
+    CHECK(whose(focus.step(alone, typed)) == 1);
+    CHECK(drawn() > before + 15);
+    // The game's own field takes the keyboard back when it asks for it.
+    const auto asks = screen(R"({"kind":"box","modal":false,"children":[{"kind":"field","name":"name","value":"","autofocus":true,"style":{"position":"absolute","left":400,"width":200,"height":100}}]})");
+    ui::Focus other = focus;
+    CHECK(other.step(of({{1, field}, {2, asks}}), typed).empty());
+    CHECK(other.key() == 2);
+    focus.step(alone, tab);
+    CHECK_FALSE(focus.typing());
+    CHECK(drawn() < before + 15);
+}
+
 TEST_CASE("one button alone is a menu in the middle; Tab goes round; a pointer's menu waits for a key to show the focus") {
     const auto shown = [](std::string_view tree) {
         auto out = std::make_shared<Picture>();

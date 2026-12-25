@@ -102,6 +102,8 @@ struct State {
 class World {
 public:
     State save() const;
+    // Whether load() will take what save() gave: not if something is so far out, or so fast, that the record does not hold it.
+    Result<void> holds(const State& saved) const;
     // Into a World that has not been used, with the scene as it was when save() was called. With `exact` the next steps are
     // those the saved one would have made, bit for bit; without (another build), positions and velocities are right and the
     // rest is found anew. Fails, leaving this World to be thrown away, if the two do not fit the scene.

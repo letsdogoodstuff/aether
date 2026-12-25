@@ -70,6 +70,7 @@ public:
     bool send(std::uint32_t to, std::string_view data, bool bytes);
     Json peers() const;  // {role, me, peers: [{id, name}]}
     bool at_a_table() const { return !role_.empty(); }
+    bool guest() const { return role_ == "player"; }
     // Whether a table is open as far as the recorded events tell, so that a replay answers the same.
     bool table_open() const { return open_; }
     // Of this tick, for on_net: the script system hands them out, to scripts and to C++ alike.

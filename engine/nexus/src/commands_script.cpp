@@ -55,7 +55,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "audio.play", "audio.stop", "audio.volume",
                                       "terrain.add", "terrain.remove", "terrain.query", "terrain.status",
                                       "net.host", "net.join", "net.leave", "net.send", "net.peers", "net.code", "net.addresses", "net.drop", "net.new_code",
-                                      "assets.instantiate", "game.call", "game.cursor", "ui.drag", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
+                                      "assets.instantiate", "game.call", "game.cursor", "ui.drag", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "author.load", "author.file", "author.unload", "author.send", "author.area", "author.status", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;
@@ -321,6 +321,32 @@ declare const net: {
   peers(): { role: "" | "host" | "player"; me: number; peers: { id: number; name: string }[] };
 };
 
+/** What a script by somebody else than the game's makers sent with game.send(name, data). It is that person's word: check
+    `name` and all of `data` before you do anything by it. `author` is who, as you gave it to authors.load. */
+interface AuthorMessage { readonly author: string; readonly name: string; readonly from: Entity; readonly data: any }
+/** Scripts by others: a player's, or what an AI writes while people play. JavaScript, never TypeScript. You say who an
+    author is: one heap of 8 MB, one budget a tick after the game's own scripts. Such a script sees and moves its
+    entity and what is below it, and can send to on_author here; it has no aether, net, scene or input. They run on the
+    host only. Switching one off is the host's: author.off, from the game's C++ or a tool. Only for people who know each
+    other and an AI that the host started: before strangers can share scripts, these need a process of their own (the engine's
+    docs/scripting/authors.md, "What this does not protect from"). */
+declare const authors: {
+  /** Onto an entity; another one replaces it. Throws with the reason if it cannot run; what was there then goes on.
+      `author`, here and below: who it is. Of a player that is `who` of on_net, never the name they give, which proves
+      nothing; of an AI any word of your own. `name` is what is shown for them, behind the beginning of `author`. */
+  load(author: string, entity: Entity | string, javascript: string, name?: string): void;
+  /** A file that this author's scripts may import as "./name.js", for those loaded after it. */
+  file(author: string, name: string, javascript: string): void;
+  /** The script with its state and its screen; without an entity all of this author's, the files too. */
+  unload(author: string, entity?: Entity | string): void;
+  /** To on_message(name, data) of an author's script. */
+  send(author: string, entity: Entity | string, name: string, data?: Data): void;
+  /** Where its ui() may show, [x, y, width, height] of the picture, each 0 to 1; the author's name is above it. None: nowhere. */
+  area(author: string, area?: [number, number, number, number]): void;
+  /** `ms` (a tick) and `memory_mb` are there in ui() only: they differ from computer to computer. */
+  status(author: string): { author: string; off: boolean; why?: string; errors: number; ms?: number; memory_mb?: number; scripts: { entity: EntityId; entity_path?: string; running: boolean; error?: string; resting?: string }[] };
+};
+
 declare const scene: {
   /** A message for every script that has on_message, the sender's too. */
   send(name: string, data?: Data): void;
@@ -388,6 +414,8 @@ interface ScriptDefinition<P, S> {
       script stays on; one that fails over and over rests for a second at a time. this.state may then be half changed:
       check what was received first, then change. */
   on_net?(event: NetEvent): void;
+  /** What a script by somebody else sent (see authors), after the updates of the tick. */
+  on_author?(message: AuthorMessage): void;
   /** What nav.go sent on its way has arrived, at this point on the ground. */
   on_arrive?(at: Vec3): void;
   /** It cannot get there: the nearest it got, and what is in the way. */
@@ -474,8 +502,9 @@ public:
     Json screens(const World& world, float width, float height) {
         Json list = Json::make_array(), problems = Json::make_array();
         for (const auto& [id, screen] : screens_) {
-            Json one(Json::Object{{"entity", to_string(id)}, {"version", screen.version}});
-            if (auto path = world.path(id)) one.set("entity_path", *path);
+            Json one(Json::Object{{"entity", to_string(whose(id))}, {"version", screen.version}});
+            if (auto path = world.path(whose(id))) one.set("entity_path", *path);
+            if (!screen.author.empty()) one.set("author", screen.author);
             if (!screen.root) {
                 one.set("error", screen.error);
                 list.push(std::move(one));
@@ -534,6 +563,26 @@ public:
 
     bool typing() const { return focus_.typing(); }
 
+    // Of the key of a screen, the entity: an author's script has a screen of its own beside the entity's.
+    static EntityId whose(EntityId key) { return EntityId{key.value & ~kAuthorScreen}; }
+    static bool belongs(std::uint64_t key, EntityId entity) { return whose(EntityId{key}) == entity; }
+    static bool strange(std::uint64_t key) { return (key & kAuthorScreen) != 0; }
+    // Where an entity is not named, only the game's own screens are meant: a player's script may call its buttons the same.
+    template <class On>
+    static Result<void> own_first(std::vector<On>& fit, bool named, std::string_view name) {
+        if (fit.empty() || (named && std::ranges::all_of(fit, [](const On& t) { return strange(t.key); }))) return {};
+        std::erase_if(fit, [](const On& t) { return strange(t.key); });
+        if (!fit.empty()) return {};
+        return fail(ErrorCode::not_found, std::format("\"{}\" is only on the screen of a script by a player or an AI: give `entity`", name), "entity");
+    }
+    // The key that an event names, as to_string() has it; or the entity that it names in another way.
+    std::optional<EntityId> named_screen(const std::string& text) const {
+        for (const auto& [id, screen] : screens_)
+            if (to_string(id) == text) return id;
+        const auto found = running().resolve(text);
+        return found ? std::optional(*found) : std::nullopt;
+    }
+
     struct Scroller {
         std::uint64_t key = 0;
         std::string name;
@@ -582,7 +631,7 @@ public:
         for (const Handle& h : all) {
             if (h.drag) draggable += std::format("{}\"{}\"", draggable.empty() ? "" : ", ", h.name);
             if (h.drop) droppable += std::format("{}\"{}\"", droppable.empty() ? "" : ", ", h.name);
-            if (h.drag && h.name == name && (!entity || h.key == wanted.value)) fit.push_back(h);
+            if (h.drag && h.name == name && (!entity || belongs(h.key, wanted))) fit.push_back(h);
         }
         if (fit.empty())
             return fail(ErrorCode::not_found, std::format("nothing that can be dragged is called \"{}\"; {}", name,
@@ -613,7 +662,7 @@ public:
                                        .buttons = step < 2 ? input::Pointer::kLeft : std::uint8_t{0}};
             if (auto queued = engine_.input->queue_pointed(std::move(event), point, static_cast<std::uint64_t>(step)); !queued) return fail(std::move(queued.error()));
         }
-        return Json(Json::Object{{"entity", to_string(EntityId{from.key})}, {"tick", engine_.sim.tick + 1}, {"ends", engine_.sim.tick + 3}});
+        return Json(Json::Object{{"entity", to_string(whose(EntityId{from.key}))}, {"tick", engine_.sim.tick + 1}, {"ends", engine_.sim.tick + 3}});
     }
 
     // ui.scroll: done in the next tick, like what a player does.
@@ -631,8 +680,9 @@ public:
         std::string there;
         for (const Scroller& s : scrollers(width_)) {
             there += std::format("{}\"{}\"", there.empty() ? "" : ", ", s.name);
-            if (s.name == name && (!entity || s.key == wanted.value)) fit.push_back(s);
+            if (s.name == name && (!entity || belongs(s.key, wanted))) fit.push_back(s);
         }
+        if (auto own = own_first(fit, entity.has_value(), name); !own) return fail(std::move(own.error()));
         if (fit.empty())
             return fail(ErrorCode::not_found, std::format("nothing that scrolls is called \"{}\"; {}", name,
                                                           there.empty() ? "there is none on screen (sim.step first?)" : "there are " + there), "name");
@@ -641,7 +691,7 @@ public:
         if (by) event.set("by", *by);
         if (to) event.set("to", *to);
         if (auto queued = engine_.input->queue_event(std::move(event)); !queued) return fail(std::move(queued.error()));
-        return Json(Json::Object{{"entity", to_string(EntityId{fit.front().key})}, {"tick", engine_.sim.tick + 1}});
+        return Json(Json::Object{{"entity", to_string(whose(EntityId{fit.front().key}))}, {"tick", engine_.sim.tick + 1}});
     }
 
     // ui.type and ui.focus: what a player does with a field, in the next tick.
@@ -659,8 +709,9 @@ public:
             for (const ui::Target& t : pressables(width_)) {
                 if (t.node->kind != ui::Kind::field) continue;
                 there += std::format("{}\"{}\"", there.empty() ? "" : ", ", ui::called(*t.node));
-                if (ui::called(*t.node) == *name && (!entity || t.key == wanted.value)) fit.push_back(t);
+                if (ui::called(*t.node) == *name && (!entity || belongs(t.key, wanted))) fit.push_back(t);
             }
+            if (auto own = own_first(fit, entity.has_value(), *name); !own) return fail(std::move(own.error()));
             if (fit.empty())
                 return fail(ErrorCode::not_found, std::format("no field is called \"{}\"; {}", *name,
                                                               there.empty() ? "there is none on screen (sim.step first?)" : "there are " + there), "name");
@@ -694,15 +745,16 @@ public:
         for (const ui::Target& t : pressables(width_)) {
             if (!there.empty()) there += ", ";
             there += std::format("\"{}\"", ui::called(*t.node));
-            if (ui::called(*t.node) == name && (!entity || t.key == wanted.value)) fit.push_back(t);
+            if (ui::called(*t.node) == name && (!entity || belongs(t.key, wanted))) fit.push_back(t);
         }
+        if (auto own = own_first(fit, entity.has_value(), name); !own) return fail(std::move(own.error()));
         // What can only be dragged is clicked too.
         if (fit.empty() && !value)
             for (const Handle& h : handles(width_))
-                if (h.drag && h.name == name && (!entity || h.key == wanted.value)) {
+                if (h.drag && h.name == name && (!entity || belongs(h.key, wanted))) {
                     Json event(Json::Object{{"click", name}, {"entity", to_string(EntityId{h.key})}});
                     if (auto queued = engine_.input->queue_event(std::move(event)); !queued) return fail(std::move(queued.error()));
-                    return Json(Json::Object{{"entity", to_string(EntityId{h.key})}, {"tick", engine_.sim.tick + 1}});
+                    return Json(Json::Object{{"entity", to_string(whose(EntityId{h.key}))}, {"tick", engine_.sim.tick + 1}});
                 }
         if (fit.empty())
             return fail(ErrorCode::not_found,
@@ -711,7 +763,7 @@ public:
         if (fit.size() > 1) {
             std::string both;
             for (const ui::Target& t : fit)
-                both += std::format("{}a {} of {}", both.empty() ? "" : " and ", ui::to_string(t.node->kind), describe(EntityId{t.key}));
+                both += std::format("{}a {} of {}", both.empty() ? "" : " and ", ui::to_string(t.node->kind), describe(whose(EntityId{t.key})));
             return fail(ErrorCode::invalid_value, std::format("\"{}\" is {}: give `entity`, or the elements names of their own", name, both), "name");
         }
         const ui::Node& n = *fit.front().node;
@@ -726,7 +778,7 @@ public:
         }
         event.set("entity", to_string(EntityId{fit.front().key}));
         if (auto queued = engine_.input->queue_event(std::move(event)); !queued) return fail(std::move(queued.error()));
-        return Json(Json::Object{{"entity", to_string(EntityId{fit.front().key})}, {"tick", engine_.sim.tick + 1}});
+        return Json(Json::Object{{"entity", to_string(whose(EntityId{fit.front().key}))}, {"tick", engine_.sim.tick + 1}});
     }
 
     // The screens as a renderer's painter takes them, the same object until one of them changes. Null: none.
@@ -734,12 +786,14 @@ public:
         if (picture_ || screens_.empty()) return picture_;
         auto out = std::make_shared<ui::Picture>();
         Json problems = Json::make_array();
-        for (const auto& [id, screen] : screens_) {
-            if (!screen.root) continue;
-            fonts_for(*screen.root, problems);
-            out->screens.push_back(screen.root);
-            out->keys.push_back(id.value);
-        }
+        for (const bool authors : {true, false})  // the game's screens are over those of authors
+            for (const auto& [id, screen] : screens_) {
+                if (!screen.root || screen.author.empty() == authors) continue;
+                fonts_for(*screen.root, problems);
+                out->screens.push_back(screen.root);
+                out->keys.push_back(id.value);
+                if (authors) out->strangers.emplace(id.value, screen.author);
+            }
         out->focus_key = focus_.key();
         out->focus_name = focus_.name();
         out->hover_key = focus_.hover_key();
@@ -933,7 +987,8 @@ public:
         if (ids.empty() && !runtime_ && !engine_.net->at_a_table() && engine_.net->events().empty() && !game_waits(engine_)) {
             // A pause asked from outside is one of the screens' events, which count without any script too.
             context_ = &context;
-            (void)menus(context.tick());
+            for (const auto& [id, event] : menus(context.tick()))
+                if (id.value & kAuthorScreen) author_ui(engine_, whose(id), event);
             context_ = nullptr;
             return;
         }
@@ -1029,8 +1084,12 @@ public:
             if (runtime_->tick(id, waiting_[id], context.dt(), ways)) waiting_.erase(id), ways_.erase(id);
             else if (next_.value == 0) next_ = id;
         }
-        for (const auto& [id, event] : done) game_ui(engine_, id, event);
-        for (const auto& [id, event] : done) runtime_->ui_event(id, event);
+        for (const auto& [id, event] : done) {
+            if (id.value & kAuthorScreen) author_ui(engine_, whose(id), event);
+            else game_ui(engine_, id, event);
+        }
+        for (const auto& [id, event] : done)
+            if (!(id.value & kAuthorScreen)) runtime_->ui_event(id, event);
         runtime_->deliver();
         draw();
         report();
@@ -1257,8 +1316,8 @@ private:
             const bool drag = e.find("drag") != nullptr;
             if (drag || e.find("hover")) {
                 const Json* entity = e.find("entity");
-                const auto found = entity ? running().resolve(*entity->as_string()) : Result<EntityId>(EntityId{});
-                if (!entity || !found) continue;
+                const auto found = entity ? named_screen(*entity->as_string()) : std::nullopt;
+                if (!found) continue;
                 Json data(Json::Object{{"kind", drag ? "drag" : "hover"}, {"name", *e.find(drag ? "drag" : "hover")->as_string()}});
                 for (const char* key : {"phase", "x", "y", "dx", "dy", "over", "over_ui", "cancelled"})
                     if (const Json* v = e.find(key)) data.set(key, *v);
@@ -1287,19 +1346,18 @@ private:
             const Json* entity = e.find("entity");
             EntityId named{};  // none if there is no such entity
             if (entity)
-                if (const auto found = running().resolve(*entity->as_string())) named = *found;
-            const ui::Node* found = nullptr;
-            EntityId owner{};
-            for (const ui::Target& t : pressables(width_)) {
+                if (const auto found = named_screen(*entity->as_string())) named = *found;
+            std::vector<ui::Target> fit = pressables(width_);
+            std::erase_if(fit, [&](const ui::Target& t) {
                 const ui::Kind kind = t.node->kind;
                 const bool fits = typed || submit ? kind == ui::Kind::field
                                   : change         ? kind == ui::Kind::slider || kind == ui::Kind::toggle
                                                    : kind == ui::Kind::button;
-                if (!fits || ui::called(*t.node) != name || (entity && !(named == EntityId{t.key}))) continue;
-                found = t.node;
-                owner = EntityId{t.key};
-                break;
-            }
+                return !fits || ui::called(*t.node) != name || (entity && !(named == EntityId{t.key}) && !belongs(t.key, named));
+            });
+            static_cast<void>(own_first(fit, entity != nullptr, name));
+            const ui::Node* found = fit.empty() ? nullptr : fit.front().node;
+            const EntityId owner{fit.empty() ? 0 : fit.front().key};
             // A box that can be dragged is clicked by a press that goes nowhere.
             if (!found && !change && !submit)
                 for (const Handle& h : handles(width_))
@@ -1385,6 +1443,7 @@ private:
     // What each script's ui() shows. A tree that is as it was is not read again, and its version stays.
     struct Screen {
         std::string shown;  // as JSON
+        std::string author{};  // whose script it is of, if it is not the game's
         std::uint64_t version = 0;
         std::shared_ptr<const ui::Node> root;
         std::string error;
@@ -1532,7 +1591,7 @@ private:
 
     void draw() {
         refresh_images();
-        std::size_t gone = std::erase_if(screens_, [&](const auto& s) { return !context_->world().alive(s.first); });
+        std::size_t gone = std::erase_if(screens_, [&](const auto& s) { return !context_->world().alive(whose(s.first)); });
         std::set<EntityId> here;
         for (const EntityId id : runtime_->entities()) {
             here.insert(id);
@@ -1564,12 +1623,46 @@ private:
             }
             screen.root = parsed ? std::make_shared<const ui::Node>(std::move(*parsed)) : nullptr;
         }
-        gone += std::erase_if(screens_, [&](const auto& s) { return !here.contains(s.first); });
+        gone += std::erase_if(screens_, [&](const auto& s) { return s.second.author.empty() && !here.contains(s.first); });
         if (gone != 0) picture_.reset();
         // Changed screens: a new menu gets its focus at once, so that it is seen.
         if (!picture_ && !screens_.empty()) (void)settle({.width = width_, .quiet = true});
     }
 
+  public:
+    // The screen of an author's script, made by commands_author.cpp of what that may show. Null: none. Returns what is wrong.
+    std::string show_author(EntityId on, const std::string& author, const Json& tree) {
+        const EntityId key{on.value | kAuthorScreen};
+        if (tree.is_null()) {
+            if (screens_.erase(key) != 0) picture_.reset();
+            return {};
+        }
+        Screen& screen = screens_[key];
+        std::string shown = write_json(tree);
+        if (shown == screen.shown) return screen.error;
+        screen.shown = std::move(shown);
+        screen.author = author;
+        ++screen.version;
+        picture_.reset();
+        auto parsed = ui::parse(tree);
+        screen.error = parsed ? std::string() : "ui(): " + parsed.error().front().message;
+        screen.root = parsed ? std::make_shared<const ui::Node>(std::move(*parsed)) : nullptr;
+        return screen.error;
+    }
+    std::uint64_t author_said(SimContext& context, const Json& event, EntityId from) {
+        if (!runtime_) return 0;
+        context_ = &context;
+        const std::uint64_t before = runtime_->used();
+        for (const EntityId id : runtime_->entities())
+            if (context.world().alive(id)) runtime_->author_event(id, event, from);
+        runtime_->deliver();
+        report();
+        context_ = nullptr;
+        return runtime_->used() - before;
+    }
+    bool drawing() const { return runtime_ && runtime_->drawing(); }
+
+  private:
     // Reads the images that a tree shows, once each, and gives those without a size their own.
     void images_for(ui::Node& node) {
         if (node.kind == ui::Kind::image && !node.src.empty()) {
@@ -2195,6 +2288,11 @@ Result<Reply> script_check(Call& call) {
 
 }  // namespace
 
+// A file without a script of its own, which others import; nothing else is wrong with it.
+static bool for_imports_only(const Compiled& compiled) {
+    return compiled.errors.size() == 1 && compiled.errors.front().file == compiled.entry && compiled.errors.front().message == "has no `export default script({...})`";
+}
+
 void compile_scripts_ahead(Engine::Impl& engine) { if (engine.scripts) engine.scripts->compile_ahead(engine.authored); }
 
 void refresh_types(Engine::Impl& engine) {
@@ -2211,7 +2309,8 @@ Result<Json> Engine::compile_scripts(const std::vector<std::string>& entries) {
     Json scripts = Json::make_object();
     Errors errors;
     for (const std::string& entry : entries) {
-        const Compiled compiled = impl_->scripts->compiled_now(entry);
+        Compiled compiled = impl_->scripts->compiled_now(entry);
+        if (for_imports_only(compiled)) compiled.errors.clear();  // for author.release; an entity that names it is told as the game runs
         for (const Diagnostic& d : compiled.errors) errors.push_back({.code = ErrorCode::invalid_value, .message = place(d), .path = entry});
         Json files = Json::make_array();
         for (const Compiled::File& file : compiled.files) files.push(Json(Json::Object{{"path", file.path}, {"code", file.code}}));
@@ -2332,6 +2431,19 @@ Result<Json> call_as_game(Engine::Impl& engine, std::string_view command, const 
 std::optional<script::Action> game_action(Engine::Impl& engine, std::string_view name) { return engine.scripts->game_action(name); }
 std::optional<script::Pointer> game_pointer(Engine::Impl& engine) { return engine.scripts->game_pointer(); }
 void game_emit(Engine::Impl& engine, EntityId to, std::string name, Json data) { engine.scripts->emit(to, std::move(name), std::move(data)); }
+
+std::string show_author(Engine::Impl& engine, EntityId on, const std::string& author, const Json& tree) { return engine.scripts->show_author(on, author, tree); }
+std::uint64_t author_said(Engine::Impl& engine, SimContext& context, const Json& event, EntityId from) { return engine.scripts->author_said(context, event, from); }
+bool scripts_drawing(const Engine::Impl& engine) { return engine.scripts->drawing(); }
+Result<std::vector<script::Module>> script_modules(Engine::Impl& engine, const std::string& path) {
+    Compiled compiled = engine.scripts->compiled_now(path);
+    if (for_imports_only(compiled)) compiled.errors.clear();
+    if (!compiled.errors.empty()) return fail(ErrorCode::invalid_value, place(compiled.errors.front()), "path");
+    std::vector<script::Module> out;
+    for (Compiled::File& f : compiled.files) out.push_back({std::move(f.path), std::move(f.code)});
+    if (std::ranges::none_of(out, [&](const script::Module& m) { return m.path == path; })) return fail(ErrorCode::not_found, path + ": there is no such script file in the project", "path");
+    return out;
+}
 
 void add_scripts(Engine::Impl& engine) {
     auto system = std::make_unique<ScriptSystem>(engine);

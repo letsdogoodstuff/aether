@@ -50,9 +50,11 @@ inline void error(std::string_view message) { detail::host->log(detail::host->en
 // Bytes that the game owns: the answer of a command, or what save() wrote.
 struct Entity;
 class Game;
+class Author;
 class Text {
     friend struct Entity;
     friend class Game;
+    friend class Author;
 
 public:
     Text() = default;
@@ -380,6 +382,58 @@ struct NetEvent {
     std::string_view text() const { return {reinterpret_cast<const char*>(data.data()), data.size()}; }
 };
 
+// Scripts by others than the game's makers: a player's, or what an AI writes while people play. JavaScript, never C++ and
+// never TypeScript. The game says who an author is, and for a player that is NetEvent::who: the heap of 8 MB, the budget a
+// tick, the files, the area and the host's off() are kept under it. Never the name: anybody may take the same. Such a
+// script sees and moves its entity and what is below it, and can send to on_author; nothing else. They run on the host only.
+struct AuthorMessage {  // what such a script sent with game.send(name, data). Check it as you check a player's.
+    std::string_view author, name;  // who, as given to Game::author, and the message's name
+    Entity from;                    // whose script it is
+    Value data;
+};
+struct AuthorStatus {
+    bool off = false;
+    double ms = 0, memory_mb = 0;  // of processor time a tick. To show: they differ from computer to computer
+    std::uint32_t errors = 0;
+};
+class Author {
+public:
+    explicit Author(std::string_view who, std::string_view name = {}) : who_(who), name_(name) {}
+    // Onto an entity; another one replaces it, and what was there goes on if it cannot run. Not ok(): view() says why.
+    inline Text load(Entity on, std::string_view javascript);
+    inline Text file(std::string_view name, std::string_view javascript);  // that this author's scripts may import: "./name.js"
+    bool unload(Entity on) { return on.id != 0 && detail::host->author_unload(detail::host->engine, me(), on.id) != 0; }  // with its state and its screen
+    void unload() { detail::host->author_unload(detail::host->engine, me(), 0); }                                         // all of this author's, files too
+    // To on_message(name, data) of its script; write(Out) is the data. False: there is none, it is off, or too much waits.
+    template <class F>
+    bool send(Entity to, std::string_view name, F write) {
+        return detail::host->author_send(
+                   detail::host->engine, me(), to.id, detail::text(name), [](void* f, AetherOut* out) { (*static_cast<F*>(f))(Out(out)); }, &write) != 0;
+    }
+    bool send(Entity to, std::string_view name) { return detail::host->author_send(detail::host->engine, me(), to.id, detail::text(name), nullptr, nullptr) != 0; }
+    // Of the picture, 0 to 1: where its ui() may show, under the beginning of `who` and the author's name. Without one it shows nothing.
+    bool area(float x, float y, float width, float height) {
+        const float r[]{x, y, width, height};
+        return detail::host->author_area(detail::host->engine, me(), r) != 0;
+    }
+    void no_area() { detail::host->author_area(detail::host->engine, me(), nullptr); }
+    void off(bool off = true) { detail::host->author_off(detail::host->engine, me(), off ? 1 : 0); }  // the host's switch; lasts over runs and starts
+    AuthorStatus status() const {
+        AetherAuthorStatus s{};
+        detail::host->author_status(detail::host->engine, me(), &s);
+        return {s.off != 0, s.ms, s.memory_mb, s.errors};
+    }
+
+private:
+    struct Kept {  // what is too long is refused by the engine
+        explicit Kept(std::string_view given) : size(given.size() < sizeof text ? given.size() : sizeof text) { std::memcpy(text, given.data(), size); }
+        char text[80];
+        std::size_t size;
+    };
+    AetherText me() const { return {who_.text, who_.size}; }
+    Kept who_, name_;
+};
+
 // What the code registers, and the way into the engine.
 class Game {
 public:
@@ -582,6 +636,23 @@ public:
         return made;
     }
 
+    // Scripts by others: see Author. `who`: of a player NetEvent::who, of an AI any word of the game's. `name` is what the
+    // player calls themselves: the engine shows it from the next load on, behind the beginning of `who`.
+    Author author(std::string_view who, std::string_view name = {}) { return Author(who, name); }
+    template <class F>
+    void on_author(F f) {
+        author_ = detail::Call<void(const AuthorMessage&)>::of(std::move(f));
+    }
+    // A script file of the project that every author may import, with what it imports. Compiled by the engine, so not in a
+    // shipped game: hand the JavaScript over with Author::file there.
+    Text release(std::string_view path) {
+        Text out;
+        out.ok_ = detail::host->author_release(detail::host->engine, detail::text(path), &Text::take, &out) != 0;
+        return out;
+    }
+    // What authors' scripts may do in a tick, in steps of about 2 us: one author (1000 at first), all together (2500).
+    void author_budget(std::uint32_t each, std::uint32_t all) { detail::host->author_budget(detail::host->engine, each, all); }
+
     // To the on_message of an entity's script.
     void emit(Entity to, std::string_view name, Value value = Value()) {
         detail::host->emit(detail::host->engine, to.id, detail::text(name), value.raw());
@@ -628,6 +699,12 @@ public:
             bool resting = false;
             if (game.restored_) game.guard(resting, "on_restore", [&] { game.restored_(); });
         };
+        m.author = [](void* g, const AetherAuthorMessage* a) {
+            Game& game = *static_cast<Game*>(g);
+            if (!game.author_ || game.author_resting_) return;
+            const AuthorMessage message{detail::view(a->author), detail::view(a->name), {a->entity}, Value(a->data)};
+            game.guard(game.author_resting_, "on_author", [&] { game.author_(message); });
+        };
         m.names = [](void* g, AetherOut* out) {
             for (detail::Function* f = static_cast<Game*>(g)->functions_; f; f = f->next) Out(out).string(f->name);
         };
@@ -665,9 +742,21 @@ private:
     detail::Call<void(Out)> view_;
     detail::Call<void(const NetEvent&)> net_;
     detail::Call<void()> restored_;
+    detail::Call<void(const AuthorMessage&)> author_;
     detail::Function* functions_ = nullptr;
-    bool tick_resting_ = false, ui_resting_ = false, view_resting_ = false, net_resting_ = false;
+    bool tick_resting_ = false, ui_resting_ = false, view_resting_ = false, net_resting_ = false, author_resting_ = false;
 };
+
+inline Text Author::load(Entity on, std::string_view javascript) {
+    Text out;
+    out.ok_ = detail::host->author_load(detail::host->engine, me(), {name_.text, name_.size}, on.id, detail::text(javascript), &Text::take, &out) != 0;
+    return out;
+}
+inline Text Author::file(std::string_view name, std::string_view javascript) {
+    Text out;
+    out.ok_ = detail::host->author_file(detail::host->engine, me(), detail::text(name), detail::text(javascript), &Text::take, &out) != 0;
+    return out;
+}
 
 }  // namespace aether
 

@@ -37,7 +37,9 @@ std::vector<Target> targets_of(const Picture& picture, float width) {
     std::vector<Target> out;
     std::size_t modal_from = 0, modal_to = 0;  // of the last modal element, in `out`
     bool modal = false;
+    const bool menu = !picture.strangers.empty() && is_menu(picture);
     for (std::size_t s = 0; s < picture.screens.size() && s < picture.keys.size(); ++s) {
+        if (menu && picture.strangers.contains(picture.keys[s])) continue;
         if (!picture.screens[s] || (!any_in(*picture.screens[s]) && !picture.screens[s]->modal)) continue;
         const std::vector<Placed> placed = layout(*picture.screens[s], fonts, width, 1080, &picture.scrolls, picture.keys[s]);
         // Which elements are under a modal one, or under one that the pointer goes through.
@@ -114,8 +116,9 @@ struct Spot {
 std::vector<Spot> spots_of(const Picture& picture, const Fonts& fonts, float width, const Scrolls& scrolled) {
     std::vector<Spot> out;
     std::size_t modal_from = 0;  // what lies before the last modal element is out of reach
+    const bool menu = !picture.strangers.empty() && is_menu(picture);
     for (std::size_t s = 0; s < picture.screens.size() && s < picture.keys.size(); ++s) {
-        if (!picture.screens[s]) continue;
+        if (!picture.screens[s] || (menu && picture.strangers.contains(picture.keys[s]))) continue;
         const std::vector<Placed> placed = layout(*picture.screens[s], fonts, width, 1080, &scrolled, picture.keys[s]);
         const std::size_t first = out.size();
         std::vector<std::array<float, 4>> seen(placed.size(), {-1e9f, -1e9f, 1e9f, 1e9f});
@@ -307,6 +310,17 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
             if (t.key == key_ && called(*t.node) == name_) return &t;
         return nullptr;
     };
+    // Keys and pads stay among the game's own: what somebody presses or types without looking is not for a stranger.
+    const auto strange = [&](const Target& t) { return picture.strangers.contains(t.key); };
+    const auto beside = [&](const Target& from, int step) -> const Target* {
+        const auto n = static_cast<std::ptrdiff_t>(targets.size());
+        std::ptrdiff_t i = &from - targets.data();
+        for (std::ptrdiff_t left = n; left > 0; --left) {
+            i = (i + step + n) % n;
+            if (const Target& t = targets[static_cast<std::size_t>(i)]; !strange(t)) return &t;
+        }
+        return nullptr;
+    };
     // Keys bring what they go to into view.
     const auto show = [&](const Target& t) {
         if (!t.scroller) return;
@@ -324,14 +338,19 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
         if (t.node->kind == Kind::field && is_menu(picture)) type_into(t.key, *t.node);
     };
     const Target* at = find();
+    // A field of the game that asks for the keyboard takes it back.
+    if (at && strange(*at) && std::ranges::any_of(targets, [&](const Target& t) { return t.node->autofocus && !strange(t); })) at = nullptr;
     bool given = false;  // by this step: its first key only shows where the focus is
     if (!at) {
         held_ = false;
         leave();
         key_ = 0, name_.clear();
-        const auto first = std::ranges::find_if(targets, [](const Target& t) { return t.node->autofocus; });
-        if (first != targets.end() || !pointing_) {
-            at = first != targets.end() ? &*first : &targets.front();
+        auto first = std::ranges::find_if(targets, [&](const Target& t) { return t.node->autofocus && !strange(t); });
+        if (first == targets.end() && !pointing_) {
+            first = std::ranges::find_if_not(targets, strange);
+        }
+        if (first != targets.end()) {
+            at = &*first;
             take(*at);
             given = was_pointing && stepped;
             if (at->node->autofocus) walked_to(*at);  // a field that was only given the focus waits for Return
@@ -413,10 +432,8 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
             if (did == Edited::next || did == Edited::previous) {
                 if (changed) say(Event::Kind::change);
                 changed = false;
-                const auto n = static_cast<std::ptrdiff_t>(targets.size());
-                const std::ptrdiff_t next = ((at - targets.data()) + (did == Edited::next ? 1 : -1) + n) % n;
-                at = &targets[static_cast<std::size_t>(next)];
-                take(*at), show(*at), walked_to(*at);
+                if (const Target* next = beside(*at, did == Edited::next ? 1 : -1)) at = next, take(*at), show(*at), walked_to(*at);
+                else leave();
                 break;
             }
         }
@@ -430,14 +447,14 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
     if (!at || given) return out;
     if (!pointing_) hover_key_ = 0, hover_name_.clear();
     if (c.tab != 0) {
-        const auto n = static_cast<std::ptrdiff_t>(targets.size());
-        const std::ptrdiff_t next = ((at - targets.data()) + (c.tab > 0 ? 1 : -1) + n) % n;
-        at = &targets[static_cast<std::size_t>(next)];
-        take(*at), held_ = false;
-        show(*at), walked_to(*at);
+        if (const Target* next = beside(*at, c.tab > 0 ? 1 : -1)) {
+            at = next;
+            take(*at), held_ = false;
+            show(*at), walked_to(*at);
+        }
         return out;
     }
-    if (at->node->kind == Kind::slider && c.x != 0 && c.y == 0) {
+    if (at->node->kind == Kind::slider && c.x != 0 && c.y == 0 && !strange(*at)) {
         const double value = std::clamp(at->node->value + c.x * (at->node->max - at->node->min) / 10, at->node->min, at->node->max);
         if (value != at->node->value) change(*at, value);
     } else if (c.x != 0 || c.y != 0) {
@@ -448,11 +465,12 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
             const float dx = t.x + t.width / 2 - (at->x + at->width / 2), dy = t.y + t.height / 2 - (at->y + at->height / 2);
             const float along = dx * static_cast<float>(c.x) + dy * static_cast<float>(c.y);
             const float aside = std::abs(dx * static_cast<float>(c.y)) + std::abs(dy * static_cast<float>(c.x));
-            if (along <= 0.5f) continue;
+            if (along <= 0.5f || strange(t)) continue;
             if (const float cost = along + 2 * aside; !best || cost < least) best = &t, least = cost;
         }
         if (best) take(*best), at = best, held_ = false, show(*best), walked_to(*best);
     }
+    if (strange(*at)) return out;
     if (c.accept && at->node->kind == Kind::field) type_into(at->key, *at->node);
     else if (c.accept) press(*at);
     return out;

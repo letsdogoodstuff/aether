@@ -58,6 +58,9 @@ project (imported on first use, which holds that tick); scripts call `assets.ins
 any entity. `pointer().height` is the picture's height in pixels. An export does not yet carry files that only the code
 names (export of C++ games is patch 2).
 
+Scripts by players and AIs: `game.author(who, name)` runs their JavaScript locked in, `on_author` hears what it sends
+(`docs/scripting/authors.md`).
+
 ## State
 
 Components and documents live in the engine. The game's own state is `game.keep<T>("name")`, **with T defined in a header**
@@ -83,7 +86,8 @@ record is then off: the sanitizer says more).
 `aether run` on a project with `game/`, macOS. `--no-guard` (or `AETHER_NO_GUARD=1`) switches all of it off, for a
 debugger.
 
-**Snapshots.** While the game plays: every 5 seconds, at `game.checkpoint()` (at most two a second), and at the end. In
+**Snapshots.** While the game plays: every 5 seconds, at `game.checkpoint()` and, with scripts by others
+in the game, after a saved game (at most two a second), and at the end. In
 one: what `game.save` holds, and what `keep` holds: by `AETHER_FIELDS`, or else what `save` writes; a type with neither
 is named in the log and starts fresh. In `<project>/.aether/guard/`, written off the game's thread (to a file beside it,
 then renamed), the last two kept, damaged ones passed over. `game.on_restore(f)` runs after one has been put back, for
@@ -95,7 +99,8 @@ object starts fresh with one line.
 has played 30 seconds, the one before; then without what the C++ kept; then it stops and says where the report is. It
 also stops when trouble begins at one place (function, or address in the library) for the third time in a sitting, however
 long it played in between; the crashes of one trouble count once. Never
-round and round, only snapshots of the same run, and nothing that may still be gone back to is removed. A crash or hang
+round and round, only snapshots of the same run, and nothing that may still be gone back to is removed. What it has started again
+runs without the scripts of others than the game's makers, whoever's fault the crash was ([authors.md](../scripting/authors.md)). A crash or hang
 while the game ends (window closed, asked to stop) starts nothing. The new window is where the old one was, with its size,
 full screen and render mode. The player sees one line: what crashed and how far back the game is. At the next start, a
 window that may take the focus offers to go on where the last run ended.

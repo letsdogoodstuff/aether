@@ -287,6 +287,16 @@ std::string_view to_string(Kind kind) {
     return names[static_cast<std::size_t>(kind)];
 }
 
+Json marked(std::string_view name, bool has_keys) {
+    const auto word = [](std::string_view text, const char* color, const char* ground, bool shrinks) {
+        return Json(Json::Object{{"kind", "text"}, {"text", text},
+                                 {"style", Json(Json::Object{{"fontSize", 16}, {"padding", 4}, {"flexShrink", shrinks ? 1 : 0}, {"color", color}, {"backgroundColor", ground}})}});
+    };
+    return Json(Json::Object{{"kind", "box"}, {"style", Json(Json::Object{{"flexDirection", "row"}, {"flexShrink", 0}, {"backgroundColor", "#101418e0"}})},
+                             {"children", Json(Json::Array{word(has_keys ? "KEYS GO TO THE SCRIPT BY" : "SCRIPT BY", "#101418", has_keys ? "#ff6b4a" : "#f2b84b", false),
+                                                           word(name, "#ffffff", "#101418e0", true)})}});
+}
+
 Result<Node> parse(const Json& tree) {
     auto root = Parser{}.node(tree, "ui", 1);
     if (!root || (root->kind != Kind::button && root->kind != Kind::slider && root->kind != Kind::toggle)) return root;

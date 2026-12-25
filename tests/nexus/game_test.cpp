@@ -17,7 +17,8 @@ TEST_CASE("a game registers the commands marked for games and no others") {
     std::ranges::sort(names);
     // Adding to this list gives every exported game, and so its scripts' authors, that command.
     std::vector<std::string> expected{
-        "animator.play", "assets.instantiate", "audio.play", "audio.stop", "audio.volume", "document.list", "document.read", "document.remove", "document.write", "entity.create", "entity.destroy", "entity.duplicate", "entity.patch",
+        "animator.play", "assets.instantiate", "audio.play", "audio.stop", "audio.volume",
+        "author.area", "author.file", "author.load", "author.send", "author.status", "author.unload", "document.list", "document.read", "document.remove", "document.write", "entity.create", "entity.destroy", "entity.duplicate", "entity.patch",
         "entity.remove", "entity.reparent", "entity.set", "game.assets", "game.call", "game.carried", "game.cursor", "game.forget", "game.load", "game.load_level", "game.pause", "game.pick", "game.picked", "game.quit", "game.read", "game.restart", "game.save", "game.saves",
         "mesh.list", "mesh.remove", "mesh.set", "nav.go", "nav.path", "nav.state", "nav.stop", "net.addresses", "net.code", "net.drop", "net.host", "net.join", "net.leave", "net.new_code", "net.peers", "net.send", "render.settings", "scene.apply", "scene.load", "scene.query",
         "sim.animation", "sim.contacts", "sim.hash", "sim.impulse", "sim.input", "sim.motion", "sim.move", "sim.place",

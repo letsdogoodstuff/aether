@@ -388,10 +388,11 @@ void meshes_changed(Engine::Impl& engine) {
     if (physics::World* world = engine.physics->made()) world->meshes_changed();
 }
 
-Json save_physics(Engine::Impl& engine, std::string& exact) {
+Json save_physics(Engine::Impl& engine, std::string& exact, Result<void>* holds) {
     physics::World* world = engine.physics->made();
     if (!world) return Json();
     physics::State state = world->save();
+    if (holds) *holds = world->holds(state);
     exact = std::move(state.exact);
     return std::move(state.bodies);
 }

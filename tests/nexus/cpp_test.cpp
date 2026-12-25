@@ -716,3 +716,56 @@ TEST_CASE("the list of allowed projects: lines of folders that are gone drop out
     CHECK(test::persons_allowed_list().find(project.path.string()) == std::string::npos);
     CHECK_FALSE(gamecode::trusted({}, project.path));  // nor is it in this program's list
 }
+
+TEST_CASE("the C++ game takes in a script by somebody else, hears it, and switches it off") {
+    Project p;
+    p.file("game/state.h", "#pragma once\n#include <string>\nstruct Heard { std::string all, why; };\n");
+    p.file("game/game.cpp", R"cpp(
+#include <aether/game.h>
+#include "state.h"
+AETHER_GAME(game) {
+    auto& heard = game.keep<Heard>("heard");
+    game.on_author([&](const aether::AuthorMessage& m) {
+        if (m.name != "roll" || m.data["d"].number() != 20) return;  // checked as what a player sends is
+        heard.all += std::string(m.author) + ":" + std::to_string(static_cast<int>(m.data["n"].number())) + (m.from == game.find("/box") ? ";" : "?");
+    });
+    game.fn("load", [&](aether::Args a) {
+        aether::Author ann = game.author("ann", "Ann of the Hill");
+        ann.area(0, 0, 0.5f, 0.5f);
+        const aether::Text done = ann.load(game.find("/box"), a["source"].string());
+        if (!done.ok()) heard.why = std::string(done.view());
+        return done.ok();
+    });
+    game.fn("tell", [&](aether::Args) { return game.author("ann").send(game.find("/box"), "roll", [](aether::Out out) { out.object().number("n", 7); }); });
+    game.fn("off", [&](aether::Args a) { game.author("ann").off(a["off"].boolean()); });
+    game.fn("unload", [&](aether::Args) { return game.author("ann").unload(game.find("/box")); });
+    game.fn("status", [&](aether::Args, aether::Out out) {
+        const aether::AuthorStatus s = game.author("ann").status();
+        out.object().boolean("off", s.off).number("errors", s.errors).boolean("memory", s.memory_mb > 0);
+    });
+    game.fn("heard", [&](aether::Args) { return heard.all; });
+    game.fn("why", [&](aether::Args) { return heard.why; });
+}
+)cpp");
+    p.create(R"({"path":"/box","set":{"Transform":{}}})");
+    const Json built = p.built();
+    CHECK_MESSAGE(at(built, "errors").as_array()->empty(), write_json(built));
+    p.step(1);
+    CHECK(p.game("load", R"j({"source":"export default script({ on_message(name, data) { game.send('roll', { d: 20, n: data.n }); game.send('roll', { d: 6 }) } })"})j") == Json(true));
+    CHECK(p.game("tell") == Json(true));
+    p.step(2);
+    CHECK_MESSAGE(p.game("heard") == Json("ann:7;"), write_json(p.game("heard")));
+    CHECK(p.game("load", R"j({"source":"export default script({ start(): void {} })"})j") == Json(false));
+    CHECK(str(p.game("why"), "").contains("JavaScript, without TypeScript"));
+    CHECK(num(p.game("status"), "errors") == 1);
+    CHECK(at(p.game("status"), "memory") == Json(true));
+    CHECK(str(p.call("author.status"), "result.authors.0.name") == "Ann of the Hill");
+    p.game("off", R"({"off":true})");
+    CHECK(p.game("tell") == Json(false));
+    CHECK(at(p.game("status"), "off") == Json(true));
+    p.game("off", R"({"off":false})");
+    p.step(1);
+    CHECK(p.game("tell") == Json(true));
+    CHECK(p.game("unload") == Json(true));
+    CHECK(p.game("unload") == Json(false));
+}

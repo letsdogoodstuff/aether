@@ -16,6 +16,8 @@ public:
         Json::Array ui{};  // what was done on screens, and pause asked from outside; such a run is one tick
         std::optional<input::Pointer> pointer{};
         Json::Array net{};  // what happened at the network table; such a run is one tick
+        // What was asked of authors' scripts, the sources with it, and what the clock decided about them; one tick too.
+        Json::Array authors{};
     };
     struct State {
         float x = 0, y = 0;
@@ -43,6 +45,11 @@ public:
     Json::Array take_net() { return std::exchange(net_, {}); }
     bool replaying() const { return replaying_; }
     void keep_net(const Json::Array& events, std::uint64_t tick);  // in the record, up to 256 MiB of them
+    // Of authors' scripts (commands_author.cpp), likewise. A run that was given any does what they say and no more.
+    Json::Array take_authors(std::uint64_t tick);  // up to that tick
+    const std::map<std::uint64_t, Json::Array>& authors_to_come() const { return queued_authors_; }
+    bool replaying_authors() const { return replaying_authors_; }
+    void keep_authors(const Json::Array& done, std::uint64_t tick);
     void keep_debt(Json event, std::uint64_t tick);              // of the network, found after the tick's events were kept
     bool record_cut() const { return net_bytes_ > kMostNetBytes; }
     const std::vector<Run>& record() const { return record_; }
@@ -72,7 +79,8 @@ private:
     std::size_t net_bytes_ = 0;
     bool replaying_ = false;
     Run* run_of(std::uint64_t tick);  // the record's run of this tick alone; null when the record is full
-    std::map<std::uint64_t, Json::Array> queued_events_, queued_net_;  // by tick
+    bool replaying_authors_ = false;
+    std::map<std::uint64_t, Json::Array> queued_events_, queued_net_, queued_authors_;  // by tick
     std::map<std::uint64_t, input::Frame> queued_;  // by tick
     std::map<std::uint64_t, input::Pointer> queued_pointer_;
     std::optional<input::Pointer> pointer_before_, pointer_, kept_pointer_;

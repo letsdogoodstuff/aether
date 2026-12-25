@@ -10,6 +10,19 @@ context, so that only the clock is looked at and what a script may compute stays
 what stands with it is all there is to it. The host's own files are compiled without these questions.
 tests/script/loops_test.cpp holds the calls that would otherwise run for a second or for ever.
 
+Scripts by others are not to see an allocation fail, because the parser and the compiler of regular expressions do not all
+live through that. JS_SetMemoryMargin() gives them a margin over the limit: whoever is over it is ended at the next turn or
+call, a built-in half way through the margin, and one text, buffer, array, source or pattern is not longer than the margin can
+bear. What follows after parsing (which variables a function closes over) asks for the time as well: 64 KB of nested eval()
+took it twelve seconds. Lists of an object's properties have at most as many as an array. Should an allocation be refused all
+the same, that is the end as well, and no try/catch goes on after it. tests/script/memory_test.cpp fills the memory in some
+hundred ways. JS_CountOwnProperties() says how long such a list would be before it is made.
+
+The end of the stack is such an end too, or a script could count how deep it gets, which no two compilers agree on. JS_EnterStack()
+gives every way in the same stack, however deep the host itself is.
+
+A power of a big integer that is refused leaks no more, nor does a normalize() that is ended half way.
+
 --- a/libregexp.c
 +++ b/libregexp.c
 @@ -1449,6 +1449,10 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
@@ -53,7 +66,16 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          if (lre_check_timeout(s->opaque))
              return LRE_RET_TIMEOUT;
      }
-@@ -3251,6 +3262,9 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+@@ -2812,6 +2823,8 @@ static no_inline int stack_realloc(REExecContext *s, size_t n)
+     new_size = s->stack_size * 3 / 2;
+     if (new_size < n)
+         new_size = n;
++    if (lre_check_late(s->opaque, 1))
++        return -1;
+     if (s->stack_buf == s->static_stack_buf) {
+         new_stack = lre_realloc(s->opaque, NULL, new_size * sizeof(StackElem));
+         if (!new_stack)
+@@ -3251,6 +3264,9 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
                      cptr1_end = capture[2 * val + 1];
                      /* test the first not empty capture */
                      if (cptr1_start && cptr1_end) {
@@ -63,7 +85,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                          if (opcode == REOP_back_reference ||
                              opcode == REOP_back_reference_i) {
                              cptr1 = cptr1_start;
-@@ -3399,7 +3413,11 @@ int lre_exec(uint8_t **capture,
+@@ -3399,7 +3415,11 @@ int lre_exec(uint8_t **capture,
      s->cbuf_type = cbuf_type;
      if (s->cbuf_type == 1 && s->is_unicode)
          s->cbuf_type = 2;
@@ -152,7 +174,15 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          if (c >= 0xac00 && c < 0xd7a4) {
              /* Hangul decomposition */
              c -= 0xac00;
-@@ -1087,7 +1120,10 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
+@@ -1080,6 +1113,7 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
+ 
+     to_nfd_rec(dbuf, (const int *)src, src_len, is_compat);
+     if (dbuf_error(dbuf)) {
++        dbuf_free(dbuf);
+     fail:
+         *pdst = NULL;
+         return -1;
+@@ -1087,7 +1121,10 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
      buf = (int *)dbuf->buf;
      buf_len = dbuf->size / sizeof(int);
  
@@ -164,7 +194,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  
      if (buf_len <= 1 || (n_type & 1) != 0) {
          /* NFD / NFKD */
-@@ -1111,6 +1147,10 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
+@@ -1111,6 +1148,10 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
              last_cc = 256;
              starter_pos--;
          }
@@ -188,7 +218,31 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                        void *opaque, void *(*realloc_func)(void *opaque, void *ptr, size_t size));
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -521,7 +521,7 @@ typedef uint64_t js_dlimb_t;
+@@ -220,6 +220,9 @@ typedef enum JSErrorEnum {
+ #define JS_MAX_LOCAL_VARS 65535
+ #define JS_STACK_SIZE_MAX 65534
+ #define JS_STRING_LEN_MAX ((1 << 30) - 1)
++/* Aether: the longest string, in characters of two bytes. An array may have twice as many bytes. */
++#define JS_LONGEST(rt, size, otherwise) (unlikely((rt)->margin.longest) ? (rt)->margin.longest / (size) : (otherwise))
++#define JS_LONGEST_STRING(ctx) JS_LONGEST((ctx)->rt, 2, JS_STRING_LEN_MAX)
+ // 1,024 bytes is about the cutoff point where it starts getting
+ // more profitable to ref slice than to copy
+ #define JS_STRING_SLICE_LEN_MAX 1024 // in bytes
+@@ -361,6 +364,13 @@ struct JSRuntime {
+     struct list_head tmp_obj_list; /* used during GC */
+     JSGCPhaseEnum gc_phase : 8;
+     size_t malloc_gc_threshold;
++    /* Aether: see JS_SetMemoryMargin() */
++    JSMemoryMargin margin;
++    size_t memory_limit;       /* as JS_SetMemoryLimit() was told; malloc_limit is margin.last while memory_over */
++    uint32_t memory_refusals;
++    bool memory_over;
++    bool memory_ended;         /* see JS_TakeMemoryEnded() */
++    bool stack_ended;          /* see JS_TakeStackEnded() */
+ #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
+     struct list_head string_list; /* list of JSString.link */
+ #endif
+@@ -521,7 +531,7 @@ typedef uint64_t js_dlimb_t;
  /* Must match the size of short_big_int in JSValueUnion */
  #define JS_LIMB_BITS 32
  #define JS_SHORT_BIG_INT_BITS JS_LIMB_BITS
@@ -197,7 +251,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  #define JS_SHORT_BIG_INT_MIN INT32_MIN
  #define JS_SHORT_BIG_INT_MAX INT32_MAX
  
-@@ -555,7 +555,9 @@ enum {
+@@ -555,7 +565,9 @@ enum {
  
  /* must be large enough to have a negligible runtime cost and small
     enough to call the interrupt callback often. */
@@ -208,7 +262,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  
  struct JSContext {
      JSGCObjectHeader header; /* must come first */
-@@ -608,6 +610,9 @@ struct JSContext {
+@@ -608,6 +620,9 @@ struct JSContext {
  
      /* when the counter reaches zero, JSRutime.interrupt_handler is called */
      int interrupt_counter;
@@ -218,7 +272,171 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  
      struct list_head loaded_modules; /* list of JSModuleDef.link */
  
-@@ -5166,7 +5171,9 @@ static int js_string_memcmp_pos(JSString *p1, uint32_t pos1,
+@@ -1678,6 +1693,9 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
+     return js_dup(v);
+ }
+ 
++static void js_ask_soon(JSContext *ctx);
++static inline __exception int js_memory_poll(JSContext *ctx);
++
+ static void js_trigger_gc(JSRuntime *rt, size_t size)
+ {
+     bool force_gc;
+@@ -1977,6 +1995,30 @@ static void js_arena_free_all(JSRuntime *rt)
+     }
+ }
+ 
++/* Aether: over the limit. True if there is no margin or `more` does not fit into it either; else whatever runs is asked at
++   its next step, and the allocation is made. */
++static no_inline bool js_memory_refused(JSRuntime *rt, size_t more)
++{
++    JSMallocState *s = &rt->malloc_state;
++    struct list_head *el;
++
++    if (rt->memory_over || !rt->margin.last || s->malloc_size + more > rt->margin.last - 1) {
++        rt->memory_refusals++;
++        if (rt->margin.last) {
++            /* not to happen; if it does, that was the end, whatever the script makes of it */
++            rt->memory_ended = true;
++            list_for_each(el, &rt->context_list)
++                js_ask_soon(list_entry(el, JSContext, link));
++        }
++        return true;
++    }
++    s->malloc_limit = rt->margin.last;
++    rt->memory_over = true;
++    list_for_each(el, &rt->context_list)
++        js_ask_soon(list_entry(el, JSContext, link));
++    return false;
++}
++
+ void *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)
+ {
+     void *ptr;
+@@ -1991,7 +2033,7 @@ void *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)
+ 
+     s = &rt->malloc_state;
+     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
+-    if (unlikely(s->malloc_size + (count * size) > s->malloc_limit - 1))
++    if (unlikely(s->malloc_size + (count * size) > s->malloc_limit - 1) && js_memory_refused(rt, count * size))
+         return NULL;
+ 
+     ptr = js_arena_calloc(rt, count, size);
+@@ -2014,7 +2056,7 @@ void *js_malloc_rt(JSRuntime *rt, size_t size)
+ 
+     s = &rt->malloc_state;
+     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
+-    if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
++    if (unlikely(s->malloc_size + size > s->malloc_limit - 1) && js_memory_refused(rt, size))
+         return NULL;
+ 
+     ptr = js_arena_malloc(rt, size);
+@@ -2061,7 +2103,7 @@ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
+     old_size = js_arena_usable_size(rt, ptr);
+     s = &rt->malloc_state;
+     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
+-    if (s->malloc_size + size - old_size > s->malloc_limit - 1)
++    if (unlikely(s->malloc_size + size - old_size > s->malloc_limit - 1) && js_memory_refused(rt, size - old_size))
+         return NULL;
+ 
+     ptr = js_arena_realloc(rt, ptr, size);
+@@ -2437,6 +2479,48 @@ JSRuntime *JS_NewRuntime(void)
+ void JS_SetMemoryLimit(JSRuntime *rt, size_t limit)
+ {
+     rt->malloc_state.malloc_limit = limit;
++    rt->memory_limit = limit;
++    rt->memory_over = false;
++}
++
++void JS_SetMemoryMargin(JSRuntime *rt, const JSMemoryMargin *margin)
++{
++    rt->margin = *margin;
++}
++
++size_t JS_GetMemorySize(JSRuntime *rt)
++{
++    return rt->malloc_state.malloc_size;
++}
++
++uint32_t JS_GetMemoryRefusals(JSRuntime *rt)
++{
++    return rt->memory_refusals;
++}
++
++bool JS_TakeMemoryEnded(JSRuntime *rt)
++{
++    bool ended = rt->memory_ended;
++    rt->memory_ended = false;
++    return ended;
++}
++
++bool JS_TakeStackEnded(JSRuntime *rt)
++{
++    bool ended = rt->stack_ended;
++    rt->stack_ended = false;
++    return ended;
++}
++
++bool JS_FitMemory(JSRuntime *rt)
++{
++    if (likely(!rt->memory_over))
++        return true;
++    JS_RunGC(rt);
++    if (rt->malloc_state.malloc_size > rt->memory_limit)
++        return false;
++    JS_SetMemoryLimit(rt, rt->memory_limit);
++    return true;
+ }
+ 
+ void JS_SetDumpFlags(JSRuntime *rt, uint64_t flags)
+@@ -3138,6 +3222,14 @@ void JS_UpdateStackTop(JSRuntime *rt)
+     update_stack_limit(rt);
+ }
+ 
++void JS_EnterStack(JSRuntime *rt, size_t stack_size)
++{
++    if (rt->current_stack_frame)
++        return;
++    rt->stack_size = stack_size;
++    JS_UpdateStackTop(rt);
++}
++
+ static inline bool is_strict_mode(JSContext *ctx)
+ {
+     JSStackFrame *sf = ctx->rt->current_stack_frame;
+@@ -4445,11 +4537,11 @@ static no_inline int string_buffer_realloc(StringBuffer *s, int new_len, int c)
+     if (s->error_status)
+         return -1;
+ 
+-    if (new_len > JS_STRING_LEN_MAX) {
++    if (new_len > JS_LONGEST_STRING(s->ctx)) {
+         JS_ThrowRangeError(s->ctx, "invalid string length");
+         return string_buffer_set_error(s);
+     }
+-    new_size = min_int(max_int(new_len, s->size * 3 / 2), JS_STRING_LEN_MAX);
++    new_size = min_int(max_int(new_len, s->size * 3 / 2), JS_LONGEST_STRING(s->ctx));
+     if (!s->is_wide_char && c >= 0x100) {
+         return string_buffer_widen(s, new_size);
+     }
+@@ -4746,7 +4838,7 @@ JSValue JS_NewStringLen(JSContext *ctx, const char *buf, size_t buf_len)
+ 
+     /* Compute string kind and length: 7-bit, 8-bit, 16-bit, 16-bit UTF-16 */
+     kind = utf8_scan(buf, buf_len, &len);
+-    if (unlikely(len > JS_STRING_LEN_MAX))
++    if (unlikely(len > JS_LONGEST_STRING(ctx)))
+         return JS_ThrowRangeError(ctx, "invalid string length");
+ 
+     switch (kind) {
+@@ -4783,7 +4875,7 @@ JSValue JS_NewStringUTF16(JSContext *ctx, const uint16_t *buf, size_t len)
+ 
+     if (unlikely(!len))
+         return js_empty_string(ctx->rt);
+-    if (unlikely(len > JS_STRING_LEN_MAX))
++    if (unlikely(len > JS_LONGEST_STRING(ctx)))
+         return JS_ThrowRangeError(ctx, "invalid string length");
+ 
+     str = js_alloc_string(ctx, len, 1);
+@@ -5166,7 +5258,9 @@ static int js_string_memcmp_pos(JSString *p1, uint32_t pos1,
      return res;
  }
  
@@ -229,7 +447,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                                    JSValueConst op2, bool eq_only)
  {
      uint32_t len1, len2, len, pos1, pos2, l;
-@@ -5189,6 +5196,10 @@ static int js_string_rope_compare(JSValueConst op1,
+@@ -5189,6 +5283,10 @@ static int js_string_rope_compare(JSValueConst op1,
      while (len != 0) {
          l = min_uint32(p1->len - pos1, p2->len - pos2);
          l = min_uint32(l, len);
@@ -240,7 +458,68 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          res = js_string_memcmp_pos(p1, pos1, p2, pos2, l);
          if (res != 0)
              return res;
-@@ -8656,9 +8667,61 @@ static void JS_ThrowInterrupted(JSContext *ctx)
+@@ -5248,7 +5346,7 @@ static JSValue js_new_string_rope(JSContext *ctx, JSValue op1, JSValue op2)
+         is_wide_char |= r2->is_wide_char;
+         depth = max_int(depth, r2->depth);
+     }
+-    if (len > JS_STRING_LEN_MAX) {
++    if (len > JS_LONGEST_STRING(ctx)) {
+         JS_ThrowInternalError(ctx, "string too long");
+         goto fail;
+     }
+@@ -5401,6 +5499,8 @@ static JSValue js_linearize_string_rope(JSContext *ctx, JSValueConst rope)
+     JSStringRope *r;
+     JSValue ret;
+ 
++    if (js_memory_poll(ctx))
++        goto fail;
+     r = JS_VALUE_GET_STRING_ROPE(rope);
+ 
+     /* check whether it is already linearized */
+@@ -5436,7 +5536,7 @@ static JSValue JS_ConcatString1(JSContext *ctx, JSString *p1, JSString *p2)
+     int is_wide_char;
+ 
+     len = p1->len + p2->len;
+-    if (len > JS_STRING_LEN_MAX)
++    if (len > JS_LONGEST_STRING(ctx))
+         return JS_ThrowRangeError(ctx, "invalid string length");
+     is_wide_char = p1->is_wide_char | p2->is_wide_char;
+     p = js_alloc_string(ctx, len, is_wide_char);
+@@ -8569,13 +8669,32 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
+         rt->in_out_of_memory = true;
+         JS_ThrowInternalError(ctx, "out of memory");
+         rt->in_out_of_memory = false;
++        if (rt->margin.last)
++            JS_SetUncatchableError(ctx, rt->current_exception);
+     }
+     return JS_EXCEPTION;
+ }
+ 
++/* Aether: with a margin whoever comes to the end of the stack is ended there, as over the limit of memory: how much there is
++   differs between compilers, and a script that could ask would not run the same everywhere. */
++static no_inline void js_stack_refused(JSRuntime *rt)
++{
++    struct list_head *el;
++
++    if (!rt->margin.last)
++        return;
++    rt->stack_ended = rt->memory_ended = true;
++    list_for_each(el, &rt->context_list)
++        js_ask_soon(list_entry(el, JSContext, link));
++}
++
+ static JSValue JS_ThrowStackOverflow(JSContext *ctx)
+ {
+-    return JS_ThrowRangeError(ctx, "Maximum call stack size exceeded");
++    js_stack_refused(ctx->rt);
++    JS_ThrowRangeError(ctx, "Maximum call stack size exceeded");
++    if (ctx->rt->margin.last)
++        JS_SetUncatchableError(ctx, ctx->rt->current_exception);
++    return JS_EXCEPTION;
+ }
+ 
+ static JSValue JS_ThrowTypeErrorNotAConstructor(JSContext *ctx,
+@@ -8656,9 +8775,115 @@ static void JS_ThrowInterrupted(JSContext *ctx)
      JS_SetUncatchableError(ctx, ctx->rt->current_exception);
  }
  
@@ -248,12 +527,22 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
 +   handler is asked, without a context, whether the time is up. js_builtin_late() says so without an exception. */
 +#define JS_LONG_STRING 1024
 +
++/* Over the limit of memory by so much that not even a built-in goes on: half way to where allocations would fail. */
++static inline bool js_memory_beyond(JSRuntime *rt)
++{
++    return unlikely(rt->memory_over) && rt->malloc_state.malloc_size > (rt->memory_limit + rt->margin.last) / 2;
++}
++
 +static no_inline bool js_builtin_ask(JSContext *ctx)
 +{
 +    JSRuntime *rt = ctx->rt;
-+    ctx->builtin_counter = JS_BUILTIN_COUNTER_INIT;
++    ctx->builtin_counter = rt->memory_over ? 0 : JS_BUILTIN_COUNTER_INIT;
 +    if (ctx->host_compiles)
 +        return false;
++    if (js_memory_beyond(rt) || rt->memory_ended) {
++        rt->memory_ended = true;
++        return true;
++    }
 +    return rt->interrupt_handler && rt->interrupt_handler(NULL, rt->interrupt_opaque);
 +}
 +
@@ -272,15 +561,55 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
 +    return -1;
 +}
 +
++/* For what takes memory in code without a turn or a call. */
++static inline __exception int js_memory_poll(JSContext *ctx)
++{
++    if (likely(!js_memory_beyond(ctx->rt)))
++        return 0;
++    ctx->rt->memory_ended = true;
++    JS_ThrowInterrupted(ctx);
++    return -1;
++}
++
++/* Between two steps of the script: what is garbage goes first, and only what is left counts. */
++static __exception int js_memory_fits(JSContext *ctx)
++{
++    if (likely(!ctx->rt->memory_ended && (!ctx->rt->memory_over || JS_FitMemory(ctx->rt))))
++        return 0;
++    ctx->rt->memory_ended = true;
++    JS_ThrowInterrupted(ctx);
++    return -1;
++}
++
++JSTurns JS_GetTurns(JSContext *ctx)
++{
++    JSTurns turns = { ctx->interrupt_counter, ctx->interrupt_rest, ctx->builtin_counter };
++    return turns;
++}
++
++void JS_SetTurns(JSContext *ctx, JSTurns turns)
++{
++    ctx->interrupt_counter = turns.counter;
++    ctx->interrupt_rest = turns.rest;
++    ctx->builtin_counter = turns.builtin;
++}
++
++static void js_ask_soon(JSContext *ctx)
++{
++    ctx->builtin_counter = 0;
++    if (ctx->interrupt_rest == 0) {
++        ctx->interrupt_rest = ctx->interrupt_counter;
++        ctx->interrupt_counter = 1;
++    }
++}
++
 +/* The same where nothing can fail: the next loop turn or call of the script asks, or js_builtin_poll(ctx, 0). */
 +static void js_builtin_note(JSContext *ctx, uint32_t turns)
 +{
 +    if (ctx->builtin_counter > 0)
 +        ctx->builtin_counter -= (int)min_uint32(turns, 1 << 24);
-+    if (ctx->builtin_counter <= 0 && ctx->interrupt_rest == 0) {
-+        ctx->interrupt_rest = ctx->interrupt_counter;
-+        ctx->interrupt_counter = 1;
-+    }
++    if (ctx->builtin_counter <= 0)
++        js_ask_soon(ctx);
 +}
 +
 +/* So many bytes of code in a row, back to the start of the loop or a whole function: without a loop turn in between. */
@@ -295,6 +624,10 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      JSRuntime *rt = ctx->rt;
 +    int rest = ctx->interrupt_rest;
 +    ctx->interrupt_rest = 0;
++    if (js_memory_fits(ctx)) {
++        ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
++        return -1;
++    }
 +    if (rest > 1) {
 +        ctx->interrupt_counter = rest - 1;
 +        return js_builtin_poll(ctx, 0);
@@ -302,7 +635,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
      if (rt->interrupt_handler) {
          if (rt->interrupt_handler(ctx, rt->interrupt_opaque)) {
-@@ -8678,6 +8741,18 @@ static inline __exception int js_poll_interrupts(JSContext *ctx)
+@@ -8678,6 +8903,18 @@ static inline __exception int js_poll_interrupts(JSContext *ctx)
      }
  }
  
@@ -321,7 +654,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  /* return -1 (exception) or true/false */
  static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
                                     JSValueConst proto_val, bool throw_flag)
-@@ -9169,7 +9244,7 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
+@@ -9169,7 +9406,7 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
          p = JS_VALUE_GET_OBJ(obj);
      }
  
@@ -330,7 +663,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          prs = find_own_property(&pr, p, prop);
          if (prs) {
              /* found */
-@@ -9255,6 +9330,8 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
+@@ -9255,6 +9492,8 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
                  }
              }
          }
@@ -339,7 +672,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          p = p->shape->proto;
          if (!p)
              break;
-@@ -9535,6 +9612,8 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+@@ -9535,6 +9774,8 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
      *ptab = NULL;
      *plen = 0;
  
@@ -348,7 +681,20 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      /* compute the number of returned properties */
      num_keys_count = 0;
      str_keys_count = 0;
-@@ -9898,6 +9977,8 @@ int JS_HasProperty(JSContext *ctx, JSValueConst obj, JSAtom prop)
+@@ -9617,6 +9858,12 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+     /* fill them */
+ 
+     atom_count = num_keys_count + str_keys_count + sym_keys_count + exotic_keys_count;
++    /* Aether: as many as an array may have, and its length */
++    if (unlikely(atom_count > 1 && atom_count - 1 > JS_LONGEST(ctx->rt, sizeof(JSValue) / 2, INT32_MAX))) {
++        js_free_prop_enum(ctx, tab_exotic, exotic_count);
++        JS_ThrowRangeError(ctx, "too many properties to list");
++        return -1;
++    }
+     /* avoid allocating 0 bytes */
+     tab_atom = js_malloc(ctx, sizeof(tab_atom[0]) * max_int(atom_count, 1));
+     if (!tab_atom) {
+@@ -9898,6 +10145,8 @@ int JS_HasProperty(JSContext *ctx, JSValueConst obj, JSAtom prop)
          return false;
      p = JS_VALUE_GET_OBJ(obj);
      for(;;) {
@@ -357,7 +703,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          if (p->is_exotic) {
              const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
              if (em && em->has_property) {
-@@ -9958,6 +10039,11 @@ static JSAtom JS_ValueToAtomInternal(JSContext *ctx, JSValueConst val,
+@@ -9958,6 +10207,11 @@ static JSAtom JS_ValueToAtomInternal(JSContext *ctx, JSValueConst val,
          if (JS_VALUE_GET_TAG(str) == JS_TAG_SYMBOL) {
              atom = js_symbol_to_atom(ctx, str);
          } else {
@@ -369,7 +715,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              atom = JS_NewAtomStr(ctx, JS_VALUE_GET_STRING(str));
          }
      }
-@@ -10098,6 +10184,10 @@ static int JS_TryGetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx,
+@@ -10098,6 +10352,10 @@ static int JS_TryGetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx,
          if (js_get_fast_array_element(ctx, p, idx, pval))
              return true;
      }
@@ -380,7 +726,18 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      val = JS_EXCEPTION;
      present = -1;
      prop = JS_NewAtomInt64(ctx, idx);
-@@ -10559,6 +10649,7 @@ static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop
+@@ -10461,6 +10719,10 @@ static int expand_fast_array(JSContext *ctx, JSObject *p, uint32_t new_len)
+         JS_ThrowOutOfMemory(ctx);
+         return -1;
+     }
++    if (unlikely(new_len > JS_LONGEST(ctx->rt, sizeof(JSValue) / 2, INT32_MAX))) {
++        JS_ThrowRangeError(ctx, "invalid array length");
++        return -1;
++    }
+ 
+     old_size = p->u.array.u1.size;
+     new_size = old_size + old_size/2;
+@@ -10559,6 +10821,7 @@ static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop
      JSProperty *pr;
      JSPropertyDescriptor desc;
      int desc_flags;
@@ -388,7 +745,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      int ret;
  
      switch(JS_VALUE_GET_TAG(this_obj)) {
-@@ -10718,6 +10809,8 @@ retry:
+@@ -10718,6 +10981,8 @@ retry:
                  }
              }
          }
@@ -397,16 +754,37 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          p1 = p1->shape->proto;
      prototype_lookup:
          if (!p1)
-@@ -12666,6 +12759,8 @@ static JSBigInt *js_bigint_new(JSContext *ctx, int len)
+@@ -12666,6 +12931,8 @@ static JSBigInt *js_bigint_new(JSContext *ctx, int len)
          JS_ThrowRangeError(ctx, "BigInt is too large to allocate");
          return NULL;
      }
-+    if (unlikely(len > 32) && js_builtin_poll(ctx, len * len >> 4))
++    if (unlikely(len > 32) && (js_builtin_poll(ctx, len * len >> 4) || js_memory_poll(ctx)))
 +        return NULL;
      r = js_malloc(ctx, sizeof(JSBigInt) + len * sizeof(js_limb_t));
      if (!r)
          return NULL;
-@@ -13999,6 +14094,11 @@ static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
+@@ -13217,14 +13484,18 @@ static JSBigInt *js_bigint_pow(JSContext *ctx, const JSBigInt *a, JSBigInt *b)
+     memcpy(r->tab, a->tab, a->len * sizeof(a->tab[0]));
+     for(i = n_bits - 2; i >= 0; i--) {
+         r1 = js_bigint_mul(ctx, r, r);
+-        if (!r1)
++        if (!r1) {
++            js_free(ctx, r);
+             return NULL;
++        }
+         js_free(ctx, r);
+         r = r1;
+         if ((e >> i) & 1) {
+             r1 = js_bigint_mul(ctx, r, a);
+-            if (!r1)
++            if (!r1) {
++                js_free(ctx, r);
+                 return NULL;
++            }
+             js_free(ctx, r);
+             r = r1;
+         }
+@@ -13999,6 +14270,11 @@ static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
              const char *p;
              size_t len;
  
@@ -418,7 +796,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              str = JS_ToCStringLen(ctx, &len, val);
              JS_FreeValue(ctx, val);
              if (!str)
-@@ -14750,7 +14850,9 @@ static JSValue JS_ToQuotedString(JSContext *ctx, JSValueConst val1)
+@@ -14750,7 +15026,9 @@ static JSValue JS_ToQuotedString(JSContext *ctx, JSValueConst val1)
              break;
          default:
              if (c < 32 || is_surrogate(c)) {
@@ -429,7 +807,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                  if (string_buffer_write8(b, (uint8_t*)buf, 6))
                      goto fail;
              } else {
-@@ -15982,11 +16084,17 @@ static no_inline int js_relational_slow(JSContext *ctx, JSValue *sp,
+@@ -15982,11 +16260,17 @@ static no_inline int js_relational_slow(JSContext *ctx, JSValue *sp,
      tag2 = JS_VALUE_GET_NORM_TAG(op2);
  
      if (tag_is_string(tag1) && tag_is_string(tag2)) {
@@ -449,7 +827,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          }
          switch(op) {
          case OP_lt:
-@@ -16138,6 +16246,8 @@ static no_inline __exception int js_eq_slow(JSContext *ctx, JSValue *sp,
+@@ -16138,6 +16422,8 @@ static no_inline __exception int js_eq_slow(JSContext *ctx, JSValue *sp,
          res = js_strict_eq2(ctx, op1, op2, JS_EQ_STRICT);
          JS_FreeValue(ctx, op1);
          JS_FreeValue(ctx, op2);
@@ -458,7 +836,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      } else if ((tag1 == JS_TAG_NULL && tag2 == JS_TAG_UNDEFINED) ||
                 (tag2 == JS_TAG_NULL && tag1 == JS_TAG_UNDEFINED)) {
          res = true;
-@@ -16286,11 +16396,12 @@ static bool js_strict_eq2(JSContext *ctx, JSValueConst op1, JSValueConst op2,
+@@ -16286,11 +16572,12 @@ static bool js_strict_eq2(JSContext *ctx, JSValueConst op1, JSValueConst op2,
          {
              if (!tag_is_string(tag2)) {
                  res = false;
@@ -473,7 +851,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              }
          }
          break;
-@@ -16404,7 +16515,8 @@ static no_inline int js_strict_eq_slow(JSContext *ctx, JSValue *sp,
+@@ -16404,7 +16691,8 @@ static no_inline int js_strict_eq_slow(JSContext *ctx, JSValue *sp,
      JS_FreeValue(ctx, sp[-2]);
      JS_FreeValue(ctx, sp[-1]);
      sp[-2] = js_bool(res ^ is_neq);
@@ -483,7 +861,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  }
  
  static __exception int js_operator_in(JSContext *ctx, JSValue *sp)
-@@ -17019,6 +17131,8 @@ static JSValue JS_IteratorNext2(JSContext *ctx, JSValueConst enum_obj,
+@@ -17019,6 +17307,8 @@ static JSValue JS_IteratorNext2(JSContext *ctx, JSValueConst enum_obj,
                  args[0] = JS_UNDEFINED;
                  argv = args;
              }
@@ -492,13 +870,41 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              func = p->u.cfunc.c_function;
              return func.iterator_next(ctx, enum_obj, argc, argv,
                                        pdone, p->u.cfunc.magic);
-@@ -17986,6 +18100,14 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
+@@ -17337,6 +17627,8 @@ static __exception int js_append_enumerate(JSContext *ctx, JSValue *sp)
+         return -1;
+     }
+ 
++    if (js_memory_poll(ctx))
++        return -1;
+     pos = JS_VALUE_GET_INT(sp[-2]);
+ 
+     /* XXX: further optimisations:
+@@ -17426,6 +17718,8 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
+ 
+     if (JS_VALUE_GET_TAG(source) != JS_TAG_OBJECT)
+         return 0;
++    if (js_memory_poll(ctx))
++        return -1;
+ 
+     if (JS_VALUE_GET_TAG(excluded) == JS_TAG_OBJECT)
+         pexcl = JS_VALUE_GET_OBJ(excluded);
+@@ -17446,6 +17740,8 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
+         return -1;
+ 
+     for (i = 0; i < tab_atom_count; i++) {
++        if (js_memory_poll(ctx))
++            goto exception;
+         if (pexcl) {
+             ret = JS_GetOwnPropertyInternal(ctx, NULL, pexcl, tab_atom[i].atom);
+             if (ret) {
+@@ -17986,6 +18282,15 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
          abort();
      }
  
 +    /* Aether: a loop of slow built-ins is stopped at the first one that returns too late, not only at the next poll. The
 +       handler is given no context, which says that no work is to be counted. */
-+    if (rt->interrupt_handler && rt->interrupt_handler(NULL, rt->interrupt_opaque)) {
++    if ((rt->interrupt_handler && rt->interrupt_handler(NULL, rt->interrupt_opaque)) || js_memory_beyond(rt)) {
++        rt->memory_ended |= js_memory_beyond(rt);
 +        JS_FreeValue(ctx, ret_val);
 +        JS_ThrowInterrupted(ctx);
 +        ret_val = JS_EXCEPTION;
@@ -507,7 +913,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      rt->current_stack_frame = sf->prev_frame;
      return ret_val;
  }
-@@ -18061,7 +18183,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -18061,7 +18366,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
      JSFunctionBytecode *b;
      JSStackFrame sf_s, *sf = &sf_s;
      uint8_t *pc;
@@ -516,7 +922,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      JSValue *local_buf, *stack_buf, *var_buf, *arg_buf, *sp, ret_val, *pval;
      JSVarRef **var_refs;
      size_t alloca_size;
-@@ -18249,6 +18371,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -18249,6 +18554,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  obj = sp[-1];
                  if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
                      p = JS_VALUE_GET_OBJ(obj);
@@ -524,7 +930,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                      for(;;) {
                          prs = find_own_property(&pr, p, atom);
                          if (prs) {
-@@ -18258,7 +18381,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -18258,7 +18564,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                              val = js_dup(pr->u.value);
                              break;
                          }
@@ -533,7 +939,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                              obj = JS_MKPTR(JS_TAG_OBJECT, p);
                              goto get_length_slow_path;
                          }
-@@ -19169,11 +19292,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19169,11 +19475,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
              BREAK;
  
          CASE(OP_goto):
@@ -547,7 +953,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              pc += (int16_t)get_u16(pc);
              if (unlikely(js_poll_interrupts(ctx)))
                  goto exception;
-@@ -19197,6 +19322,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19197,6 +19505,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  }
                  sp--;
                  if (res) {
@@ -555,7 +961,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                      pc += (int32_t)get_u32(pc - 4) - 4;
                  }
                  if (unlikely(js_poll_interrupts(ctx)))
-@@ -19573,6 +19699,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19573,6 +19882,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  obj = sp[-1];
                  if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
                      p = JS_VALUE_GET_OBJ(obj);
@@ -563,7 +969,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                      for(;;) {
                          prs = find_own_property(&pr, p, atom);
                          if (prs) {
-@@ -19582,7 +19709,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19582,7 +19892,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                              val = js_dup(pr->u.value);
                              break;
                          }
@@ -572,7 +978,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                              /* XXX: should avoid the slow path for arrays
                                 and typed arrays by ensuring that 'prop' is
                                 not numeric */
-@@ -19621,6 +19748,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19621,6 +19931,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  obj = sp[-1];
                  if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
                      p = JS_VALUE_GET_OBJ(obj);
@@ -580,7 +986,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                      for(;;) {
                          prs = find_own_property(&pr, p, atom);
                          if (prs) {
-@@ -19630,7 +19758,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19630,7 +19941,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                              val = js_dup(pr->u.value);
                              break;
                          }
@@ -589,7 +995,16 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                              /* XXX: should avoid the slow path for arrays
                                 and typed arrays by ensuring that 'prop' is
                                 not numeric */
-@@ -23110,6 +23238,8 @@ static __exception int next_token(JSParseState *s)
+@@ -21184,6 +21495,8 @@ static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
+     local_count = arg_buf_len + b->var_count + b->stack_size;
+     alloc_size = sizeof(JSValue) * max_int(local_count, 1) +
+         sizeof(JSVarRef *) * b->var_ref_count;
++    if (js_memory_poll(ctx))
++        return -1;
+     sf->arg_buf = js_malloc(ctx, alloc_size);
+     if (!sf->arg_buf)
+         return -1;
+@@ -23110,6 +23423,8 @@ static __exception int next_token(JSParseState *s)
          JS_ThrowStackOverflow(s->ctx);
          return -1;
      }
@@ -598,15 +1013,172 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  
      free_token(s, &s->token);
  
-@@ -38226,6 +38356,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+@@ -33731,6 +34046,7 @@ static int get_closure_var(JSContext *ctx, JSFunctionDef *s,
+         if (closure_type != JS_CLOSURE_GLOBAL_REF)
+             closure_type = JS_CLOSURE_REF;
+     }
++    js_builtin_note(ctx, s->closure_var_count >> 5);
+     for(i = 0; i < s->closure_var_count; i++) {
+         JSClosureVar *cv = &s->closure_var[i];
+         if (cv->var_idx == var_idx && cv->closure_type == closure_type)
+@@ -33951,6 +34267,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+ 
+     /* resolve local scoped variables */
+     var_idx = -1;
++    js_builtin_note(ctx, s->var_count >> 4);
+     for (idx = s->scopes[scope_level].first; idx >= 0;) {
+         vd = &s->vars[idx];
+         if (vd->var_name == var_name) {
+@@ -34116,6 +34433,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+     for (fd = s; fd->parent;) {
+         scope_level = fd->parent_scope_level;
+         fd = fd->parent;
++        js_builtin_note(ctx, fd->var_count >> 4);
+         for (idx = fd->scopes[scope_level].first; idx >= 0;) {
+             vd = &fd->vars[idx];
+             if (vd->var_name == var_name) {
+@@ -34416,6 +34734,7 @@ static int resolve_scope_private_field1(JSContext *ctx,
+     fd = s;
+     is_ref = false;
+     for(;;) {
++        js_builtin_note(ctx, fd->var_count >> 4);
+         idx = find_private_class_field_all(ctx, fd, var_name, scope_level);
+         if (idx >= 0) {
+             var_kind = fd->vars[idx].var_kind;
+@@ -34592,7 +34911,7 @@ static bool is_var_in_arg_scope(const JSVarDef *vd)
+             vd->var_kind == JS_VAR_FUNCTION_NAME);
+ }
+ 
+-static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
++static __exception int add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+ {
+     JSFunctionDef *fd;
+     JSVarDef *vd;
+@@ -34683,8 +35002,9 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+         while (scope_idx >= 0) {
+             vd = &fd->vars[scope_idx];
+             capture_var(fd, vd);
+-            get_closure_var(ctx, s, fd, JS_CLOSURE_LOCAL, scope_idx,
+-                            vd->var_name, vd->is_const, vd->is_lexical, vd->var_kind);
++            if (js_builtin_poll(ctx, 1) || get_closure_var(ctx, s, fd, JS_CLOSURE_LOCAL, scope_idx,
++                            vd->var_name, vd->is_const, vd->is_lexical, vd->var_kind) < 0)
++                return -1;
+             scope_idx = vd->scope_next;
+         }
+         is_arg_scope = (scope_idx == ARG_SCOPE_END);
+@@ -34695,9 +35015,10 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+                 vd = &fd->args[i];
+                 if (vd->var_name != JS_ATOM_NULL) {
+                     capture_var(fd, vd);
+-                    get_closure_var(ctx, s, fd,
++                    if (js_builtin_poll(ctx, 1) || get_closure_var(ctx, s, fd,
+                                     JS_CLOSURE_ARG, i, vd->var_name, false,
+-                                    vd->is_lexical, JS_VAR_NORMAL);
++                                    vd->is_lexical, JS_VAR_NORMAL) < 0)
++                        return -1;
+                 }
+             }
+             for(i = 0; i < fd->var_count; i++) {
+@@ -34707,9 +35028,10 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+                     vd->var_name != JS_ATOM__ret_ &&
+                     vd->var_name != JS_ATOM_NULL) {
+                     capture_var(fd, vd);
+-                    get_closure_var(ctx, s, fd,
++                    if (js_builtin_poll(ctx, 1) || get_closure_var(ctx, s, fd,
+                                     JS_CLOSURE_LOCAL, i, vd->var_name, false,
+-                                    vd->is_lexical, JS_VAR_NORMAL);
++                                    vd->is_lexical, JS_VAR_NORMAL) < 0)
++                        return -1;
+                 }
+             }
+         } else {
+@@ -34718,9 +35040,10 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+                 /* do not close top level last result */
+                 if (vd->scope_level == 0 && is_var_in_arg_scope(vd)) {
+                     capture_var(fd, vd);
+-                    get_closure_var(ctx, s, fd,
++                    if (js_builtin_poll(ctx, 1) || get_closure_var(ctx, s, fd,
+                                     JS_CLOSURE_LOCAL, i, vd->var_name, false,
+-                                    vd->is_lexical, JS_VAR_NORMAL);
++                                    vd->is_lexical, JS_VAR_NORMAL) < 0)
++                        return -1;
+                 }
+             }
+         }
+@@ -34730,13 +35053,15 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+                top level) */
+             for (idx = 0; idx < fd->closure_var_count; idx++) {
+                 JSClosureVar *cv = &fd->closure_var[idx];
+-                get_closure_var(ctx, s, fd,
++                if (js_builtin_poll(ctx, 1) || get_closure_var(ctx, s, fd,
+                                 JS_CLOSURE_REF,
+                                 idx, cv->var_name, cv->is_const,
+-                                cv->is_lexical, cv->var_kind);
++                                cv->is_lexical, cv->var_kind) < 0)
++                    return -1;
+             }
+         }
+     }
++    return 0;
+ }
+ 
+ static void set_closure_from_var(JSContext *ctx, JSClosureVar *cv,
+@@ -35194,6 +35519,7 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+         int flags;
+ 
+         /* check if global variable (XXX: simplify) */
++        js_builtin_note(ctx, s->closure_var_count >> 5);
+         for(idx = 0; idx < s->closure_var_count; idx++) {
+             JSClosureVar *cv = &s->closure_var[idx];
+             if (cv->var_name == hf->var_name) {
+@@ -35229,6 +35555,8 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+     line_num = 0; /* avoid warning */
+     col_num = 0;
+     for (pos = 0; pos < bc_len; pos = pos_next) {
++        if (js_builtin_poll(ctx, 1))
++            goto fail;
+         op = bc_buf[pos];
+         len = opcode_info[op].size;
+         pos_next = pos + len;
+@@ -37027,6 +37355,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+     int function_size, byte_code_offset, cpool_offset;
+     int closure_var_offset, vardefs_offset;
+ 
++    if (js_builtin_poll(ctx, 20))
++        goto fail;
++
+     /* recompute scope linkage */
+     for (scope = 0; scope < fd->scope_count; scope++) {
+         fd->scopes[scope].first = -1;
+@@ -37058,8 +37389,8 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+        so it is necessary to create the closure variables before any
+        other variable lookup is done. */
+ #ifndef QJS_DISABLE_PARSER
+-    if (fd->has_eval_call)
+-        add_eval_variables(ctx, fd);
++    if (fd->has_eval_call && add_eval_variables(ctx, fd))
++        goto fail;
+ #endif // QJS_DISABLE_PARSER
+ 
+     /* add the module global variables in the closure */
+@@ -38226,6 +38557,16 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
      JSModuleDef *m;
      bool is_strict_mode;
  
++    if ((flags & JS_EVAL_FLAG_ASKS) && ctx->rt->margin.last) {
++        /* Aether: a compilation begins below the limit and is short, so that it never comes to the end of the margin */
++        if (input_len > ctx->rt->margin.source) {
++            JS_ThrowRangeError(ctx, "a source text has at most %u bytes", ctx->rt->margin.source);
++            return JS_EXCEPTION;
++        }
++        if (js_memory_fits(ctx))
++            return JS_EXCEPTION;
++    }
 +    ctx->host_compiles = !(flags & JS_EVAL_FLAG_ASKS);
      js_parse_init(ctx, s, input, input_len, filename, line);
      skip_shebang(&s->buf_ptr, s->buf_end);
  
-@@ -38249,10 +38380,10 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+@@ -38249,10 +38590,10 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
          if (eval_type == JS_EVAL_TYPE_MODULE) {
              JSAtom module_name = JS_NewAtom(ctx, filename);
              if (module_name == JS_ATOM_NULL)
@@ -619,7 +1191,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              is_strict_mode = true;
          }
      }
-@@ -38304,6 +38435,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+@@ -38304,6 +38645,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
  
      /* create the function object and all the enclosed functions */
      fun_obj = js_create_function(ctx, fd);
@@ -627,7 +1199,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      if (JS_IsException(fun_obj))
          goto fail1;
      /* Could add a flag to avoid resolution if necessary */
-@@ -38320,6 +38452,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+@@ -38320,6 +38662,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
      }
      return ret_val;
   fail1:
@@ -635,7 +1207,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      /* XXX: should free all the unresolved dependencies */
      if (m)
          js_free_module_def(ctx, m);
-@@ -38358,7 +38491,7 @@ static JSValue JS_EvalObject(JSContext *ctx, JSValueConst this_obj,
+@@ -38358,7 +38701,7 @@ static JSValue JS_EvalObject(JSContext *ctx, JSValueConst this_obj,
      str = JS_ToCStringLen(ctx, &len, val);
      if (!str)
          return JS_EXCEPTION;
@@ -644,7 +1216,25 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      JS_FreeCString(ctx, str);
      return ret;
  
-@@ -43506,6 +43639,8 @@ static JSValue js_array_concat(JSContext *ctx, JSValueConst this_val,
+@@ -41594,6 +41937,8 @@ static JSValue js_object_getOwnPropertyDescriptors(JSContext *ctx, JSValueConst
+         JSValue atomValue, desc;
+         JSValueConst args[2];
+ 
++        if (js_memory_poll(ctx))
++            goto exception;
+         atomValue = JS_AtomToValue(ctx, props[i].atom);
+         if (JS_IsException(atomValue))
+             goto exception;
+@@ -41641,6 +41986,8 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
+         goto exception;
+     for(j = i = 0; i < len; i++) {
+         JSAtom atom = atoms[i].atom;
++        if (js_memory_poll(ctx))
++            goto exception;
+         if (flags & JS_GPN_ENUM_ONLY) {
+             int desc_flags, res;
+ 
+@@ -43506,6 +43853,8 @@ static JSValue js_array_concat(JSContext *ctx, JSValueConst this_val,
                  goto exception;
              }
              for (k = 0; k < len; k++, n++) {
@@ -653,7 +1243,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                  res = JS_TryGetPropertyInt64(ctx, e, k, &val);
                  if (res < 0)
                      goto exception;
-@@ -43870,6 +44005,30 @@ static JSValue js_array_fill(JSContext *ctx, JSValueConst this_val,
+@@ -43870,6 +44219,30 @@ static JSValue js_array_fill(JSContext *ctx, JSValueConst this_val,
      return JS_EXCEPTION;
  }
  
@@ -684,7 +1274,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  static JSValue js_array_includes(JSContext *ctx, JSValueConst this_val,
                                   int argc, JSValueConst *argv)
  {
-@@ -43891,11 +44050,9 @@ static JSValue js_array_includes(JSContext *ctx, JSValueConst this_val,
+@@ -43891,11 +44264,9 @@ static JSValue js_array_includes(JSContext *ctx, JSValueConst this_val,
                  goto exception;
          }
          if (js_get_fast_array(ctx, obj, &arrp, &count)) {
@@ -699,7 +1289,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              }
          }
          for (; n < len; n++) {
-@@ -43940,10 +44097,9 @@ static JSValue js_array_indexOf(JSContext *ctx, JSValueConst this_val,
+@@ -43940,10 +44311,9 @@ static JSValue js_array_indexOf(JSContext *ctx, JSValueConst this_val,
                  goto exception;
          }
          if (js_get_fast_array(ctx, obj, &arrp, &count)) {
@@ -713,7 +1303,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              }
          }
          for (; n < len; n++) {
-@@ -43991,11 +44147,9 @@ static JSValue js_array_lastIndexOf(JSContext *ctx, JSValueConst this_val,
+@@ -43991,11 +44361,9 @@ static JSValue js_array_lastIndexOf(JSContext *ctx, JSValueConst this_val,
                  goto exception;
          }
          if (js_get_fast_array(ctx, obj, &arrp, &count) && count == len) {
@@ -728,7 +1318,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              }
          }
          for (; n >= 0; n--) {
-@@ -44160,6 +44314,8 @@ static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
+@@ -44160,6 +44528,8 @@ static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
                  string_buffer_concat(b, p, 0, p->len);
              }
          }
@@ -737,7 +1327,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          el = JS_GetPropertyUint32(ctx, obj, i);
          if (JS_IsException(el))
              goto fail;
-@@ -44654,6 +44810,8 @@ static int64_t JS_FlattenIntoArray(JSContext *ctx, JSValueConst target,
+@@ -44654,6 +45024,8 @@ static int64_t JS_FlattenIntoArray(JSContext *ctx, JSValueConst target,
      }
  
      for (sourceIndex = 0; sourceIndex < sourceLen; sourceIndex++) {
@@ -746,7 +1336,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          present = JS_TryGetPropertyInt64(ctx, source, sourceIndex, &element);
          if (present < 0)
              return -1;
-@@ -44759,6 +44917,7 @@ struct array_sort_context {
+@@ -44759,6 +45131,7 @@ struct array_sort_context {
      int exception;
      int has_method;
      JSValueConst method;
@@ -754,7 +1344,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  };
  
  static int js_array_cmp_generic(const void *a, const void *b, void *opaque) {
-@@ -44804,6 +44963,9 @@ static int js_array_cmp_generic(const void *a, const void *b, void *opaque) {
+@@ -44804,6 +45177,9 @@ static int js_array_cmp_generic(const void *a, const void *b, void *opaque) {
                  goto exception;
              bp->str = JS_VALUE_GET_STRING(str);
          }
@@ -764,7 +1354,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          cmp = js_string_compare(ap->str, bp->str);
      }
      if (cmp != 0)
-@@ -44860,6 +45022,7 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
+@@ -44860,6 +45236,7 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
          array[pos].pos = i;
          pos++;
      }
@@ -772,7 +1362,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);
      if (asc.exception)
          goto exception;
-@@ -46239,6 +46402,8 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
+@@ -46239,6 +46616,8 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                  goto close;
              while (it->count > 0) {
                  it->count--;
@@ -781,7 +1371,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                  item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
                  if (JS_IsException(item))
                      goto step_fail;
-@@ -47115,10 +47280,13 @@ static JSValue js_string_raw(JSContext *ctx, JSValueConst this_val,
+@@ -47115,10 +47494,13 @@ static JSValue js_string_raw(JSContext *ctx, JSValueConst this_val,
          goto exception;
  
      for (i = 0; i < n; i++) {
@@ -796,7 +1386,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          if (i < n - 1 && i + 1 < argc) {
              if (string_buffer_concat_value(b, argv[i + 1]))
                  goto exception;
-@@ -47348,7 +47516,8 @@ static int string_indexof_char(JSString *p, int c, int from)
+@@ -47348,7 +47730,8 @@ static int string_indexof_char(JSString *p, int c, int from)
      return -1;
  }
  
@@ -806,7 +1396,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  {
      /* assuming 0 <= from <= p1->len */
      int c, i, j, len1 = p1->len, len2 = p2->len;
-@@ -47358,6 +47527,8 @@ static int string_indexof(JSString *p1, JSString *p2, int from)
+@@ -47358,6 +47741,8 @@ static int string_indexof(JSString *p1, JSString *p2, int from)
          j = string_indexof_char(p1, c, i);
          if (j < 0 || j + len2 > len1)
              break;
@@ -815,7 +1405,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          if (!string_cmp(p1, p2, j + 1, 1, len2 - 1))
              return j;
      }
-@@ -47498,6 +47669,8 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
+@@ -47498,6 +47883,8 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
      ret = -1;
      if (len >= v_len && inc * (stop - start) >= 0) {
          for (i = start;; i += inc) {
@@ -824,7 +1414,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              if (!string_cmp(p, p1, i, 0, v_len)) {
                  ret = i;
                  break;
-@@ -47564,6 +47737,8 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
+@@ -47564,6 +47951,8 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
      }
      if (start >= 0 && start <= stop) {
          for (i = start;; i++) {
@@ -833,7 +1423,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              if (!string_cmp(p, p1, i, 0, v_len)) {
                  ret = 1;
                  break;
-@@ -47833,7 +48008,9 @@ static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
+@@ -47833,7 +48222,9 @@ static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
              else
                  pos = endOfLastMatch + 1;
          } else {
@@ -844,7 +1434,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          }
          if (pos < 0) {
              if (is_first) {
-@@ -47944,7 +48121,9 @@ static JSValue js_string_split(JSContext *ctx, JSValueConst this_val,
+@@ -47944,7 +48335,9 @@ static JSValue js_string_split(JSContext *ctx, JSValueConst this_val,
      }
      q = p;
      for (q = p; (q += !r) <= s - r - !r; q = p = e + r) {
@@ -855,7 +1445,16 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          if (e < 0)
              break;
          T = js_sub_string(ctx, sp, p, e);
-@@ -48108,6 +48287,8 @@ static JSValue js_string_pad(JSContext *ctx, JSValueConst this_val,
+@@ -48094,7 +48487,7 @@ static JSValue js_string_pad(JSContext *ctx, JSValueConst this_val,
+             p1 = NULL;
+         }
+     }
+-    if (n > JS_STRING_LEN_MAX) {
++    if (n > JS_LONGEST_STRING(ctx)) {
+         JS_ThrowRangeError(ctx, "invalid string length");
+         goto fail3;
+     }
+@@ -48108,6 +48501,8 @@ static JSValue js_string_pad(JSContext *ctx, JSValueConst this_val,
      if (p1) {
          while (n > 0) {
              int chunk = min_int(n, p1->len);
@@ -864,7 +1463,16 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              if (string_buffer_concat(b, p1, 0, chunk))
                  goto fail;
              n -= chunk;
-@@ -48175,6 +48356,10 @@ static JSValue js_string_repeat(JSContext *ctx, JSValueConst this_val,
+@@ -48164,7 +48559,7 @@ static JSValue js_string_repeat(JSContext *ctx, JSValueConst this_val,
+     // any number of copies of the empty string is the empty string
+     if (len == 0 || val == 1)
+         return str;
+-    if (val * len > JS_STRING_LEN_MAX) {
++    if (val * len > JS_LONGEST_STRING(ctx)) {
+         JS_ThrowRangeError(ctx, "string too long");
+         goto fail;
+     }
+@@ -48175,6 +48570,10 @@ static JSValue js_string_repeat(JSContext *ctx, JSValueConst this_val,
          string_buffer_fill(b, string_get(p, 0), n);
      } else {
          while (n-- > 0) {
@@ -875,7 +1483,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              string_buffer_concat(b, p, 0, len);
          }
      }
-@@ -48347,7 +48532,7 @@ static JSValue js_string_toLowerCase(JSContext *ctx, JSValueConst this_val,
+@@ -48347,7 +48746,7 @@ static JSValue js_string_toLowerCase(JSContext *ctx, JSValueConst this_val,
      JSValue val;
      StringBuffer b_s, *b = &b_s;
      JSString *p;
@@ -884,7 +1492,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      uint32_t res[LRE_CC_RES_LEN_MAX];
  
      val = JS_ToStringCheckObject(ctx, this_val);
-@@ -48358,7 +48543,11 @@ static JSValue js_string_toLowerCase(JSContext *ctx, JSValueConst this_val,
+@@ -48358,7 +48757,11 @@ static JSValue js_string_toLowerCase(JSContext *ctx, JSValueConst this_val,
          return val;
      if (string_buffer_init(ctx, b, p->len))
          goto fail;
@@ -897,7 +1505,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          c = string_getc(p, &i);
          if (c == 0x3a3 && to_lower && test_final_sigma(p, i - 1)) {
              res[0] = 0x3c2; /* final sigma */
-@@ -48371,6 +48560,7 @@ static JSValue js_string_toLowerCase(JSContext *ctx, JSValueConst this_val,
+@@ -48371,6 +48774,7 @@ static JSValue js_string_toLowerCase(JSContext *ctx, JSValueConst this_val,
                  goto fail;
          }
      }
@@ -905,7 +1513,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      JS_FreeValue(ctx, val);
      return string_buffer_end(b);
   fail:
-@@ -48459,7 +48649,7 @@ static JSValue js_string_normalize(JSContext *ctx, JSValueConst this_val,
+@@ -48459,7 +48863,7 @@ static JSValue js_string_normalize(JSContext *ctx, JSValueConst this_val,
      }
  
      out_len = unicode_normalize(&out_buf, buf, buf_len, n_type,
@@ -914,7 +1522,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
      js_free(ctx, buf);
      if (out_len < 0)
          return JS_EXCEPTION;
-@@ -49198,6 +49388,8 @@ static const JSCFunctionListEntry js_math_obj[] = {
+@@ -49198,6 +49602,8 @@ static const JSCFunctionListEntry js_math_obj[] = {
  /* OS dependent. d = argv[0] is in ms from 1970. Return the difference
     between UTC time and local time 'd' in minutes */
  static int getTimezoneOffset(int64_t time) {
@@ -923,7 +1531,33 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  #if defined(_WIN32)
      DWORD r;
      TIME_ZONE_INFORMATION t;
-@@ -49717,6 +49909,16 @@ int lre_check_timeout(void *opaque)
+@@ -49325,6 +49731,13 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
+                            !(re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)));
+     if (!str)
+         return JS_EXCEPTION;
++    if (ctx->rt->margin.last && (len > ctx->rt->margin.pattern || js_memory_fits(ctx))) {
++        /* Aether: as in __JS_EvalInternal() */
++        JS_FreeCString(ctx, str);
++        if (len > ctx->rt->margin.pattern)
++            JS_ThrowRangeError(ctx, "a regular expression has at most %u bytes", ctx->rt->margin.pattern);
++        return JS_EXCEPTION;
++    }
+     re_bytecode_buf = lre_compile(&re_bytecode_len, error_msg,
+                                   sizeof(error_msg), str, len, re_flags, ctx);
+     JS_FreeCString(ctx, str);
+@@ -49706,7 +50119,10 @@ fail:
+ bool lre_check_stack_overflow(void *opaque, size_t alloca_size)
+ {
+     JSContext *ctx = opaque;
+-    return js_check_stack_overflow(ctx->rt, alloca_size);
++    if (!js_check_stack_overflow(ctx->rt, alloca_size))
++        return false;
++    js_stack_refused(ctx->rt);
++    return true;
+ }
+ 
+ int lre_check_timeout(void *opaque)
+@@ -49717,6 +50133,16 @@ int lre_check_timeout(void *opaque)
              rt->interrupt_handler(ctx, rt->interrupt_opaque));
  }
  
@@ -940,7 +1574,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  void *lre_realloc(void *opaque, void *ptr, size_t size)
  {
      JSContext *ctx = opaque;
-@@ -50058,7 +50260,8 @@ static JSValue JS_RegExpDelete(JSContext *ctx, JSValueConst this_val, JSValue ar
+@@ -50058,7 +50484,8 @@ static JSValue JS_RegExpDelete(JSContext *ctx, JSValueConst this_val, JSValue ar
          if (last_index > str->len)
              break;
  
@@ -950,7 +1584,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                         str_buf, last_index, str->len, shift, ctx);
          if (ret != 1) {
              if (ret >= 0) {
-@@ -51129,6 +51332,8 @@ static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
+@@ -51129,6 +51556,8 @@ static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
              }
              if (s->token.val != '}') {
                  for(;;) {
@@ -959,7 +1593,25 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                      if (s->token.val == TOK_STRING) {
                          prop_name = JS_ValueToAtom(ctx, s->token.u.str.str);
                          if (prop_name == JS_ATOM_NULL)
-@@ -51679,6 +51884,8 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
+@@ -51185,7 +51614,7 @@ static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
+             JSONParseRecord *pr1;
+             int pr_size;
+ 
+-            if (json_next_token(s))
++            if (js_builtin_poll(ctx, 5) || json_next_token(s))
+                 goto fail;
+             val = JS_NewArray(ctx);
+             if (JS_IsException(val))
+@@ -51196,6 +51625,8 @@ static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
+             }
+             if (s->token.val != ']') {
+                 for(idx = 0;; idx++) {
++                    if (unlikely((idx & 15) == 15) && js_builtin_poll(ctx, 60))
++                        goto fail;
+                     if (pr) {
+                         if (js_resize_array(ctx, (void **)&pr->u.array.elements, sizeof(pr->u.array.elements[0]),
+                                             &pr_size, pr->u.array.count + 1))
+@@ -51679,6 +52110,8 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
                  goto exception;
              string_buffer_putc8(jsc->b, '[');
              for(i = 0; i < len; i++) {
@@ -968,7 +1620,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                  if (i > 0)
                      string_buffer_putc8(jsc->b, ',');
                  string_buffer_concat_value(jsc->b, sep);
-@@ -51836,6 +52043,8 @@ JSValue JS_JSONStringify(JSContext *ctx, JSValueConst obj,
+@@ -51836,6 +52269,8 @@ JSValue JS_JSONStringify(JSContext *ctx, JSValueConst obj,
                  goto exception;
              for (i = j = 0; i < n; i++) {
                  JSValue present;
@@ -977,7 +1629,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
                  v = JS_GetPropertyInt64(ctx, replacer, i);
                  if (JS_IsException(v))
                      goto exception;
-@@ -52874,6 +53083,8 @@ static int js_proxy_get_own_property_names(JSContext *ctx,
+@@ -52874,6 +53309,8 @@ static int js_proxy_get_own_property_names(JSContext *ctx,
      /* check duplicate properties (XXX: inefficient, could store the
       * properties an a temporary object to use the hash) */
      for(i = 1; i < len; i++) {
@@ -986,7 +1638,39 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          if (find_prop_key(tab, i, tab[i].atom) >= 0) {
              JS_ThrowTypeError(ctx, "proxy: duplicate property");
              goto fail;
-@@ -60481,6 +60692,8 @@ static JSValue js_typed_array_from(JSContext *ctx, JSValueConst this_val,
+@@ -53162,6 +53599,17 @@ bool JS_IsProxy(JSValueConst val)
+     return false;
+ }
+ 
++/* Aether: how many properties an object has of its own, at once and without asking it */
++uint32_t JS_CountOwnProperties(JSValueConst val)
++{
++    JSObject *p;
++
++    if (JS_VALUE_GET_TAG(val) != JS_TAG_OBJECT)
++        return 0;
++    p = JS_VALUE_GET_OBJ(val);
++    return p->shape->prop_count - p->shape->deleted_prop_count + (p->fast_array ? p->u.array.count : 0);
++}
++
+ static JSValue js_get_proxy_field(JSContext *ctx, JSValueConst proxy,
+                                   int offset)
+ {
+@@ -59207,11 +59655,11 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
+     if (JS_IsException(obj))
+         return obj;
+     /* XXX: we are currently limited to 2 GB */
+-    if (len > INT32_MAX) {
++    if (len > JS_LONGEST(rt, 1, INT32_MAX)) {
+         JS_ThrowRangeError(ctx, "invalid array buffer length");
+         goto fail;
+     }
+-    if (max_len && *max_len > INT32_MAX) {
++    if (max_len && *max_len > JS_LONGEST(rt, 1, INT32_MAX)) {
+         JS_ThrowRangeError(ctx, "invalid max array buffer length");
+         goto fail;
+     }
+@@ -60481,6 +60929,8 @@ static JSValue js_typed_array_from(JSContext *ctx, JSValueConst this_val,
      if (JS_IsException(r))
          goto exception;
      for(k = 0; k < len; k++) {
@@ -995,7 +1679,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          v = JS_GetPropertyInt64(ctx, arr, k);
          if (JS_IsException(v))
              goto exception;
-@@ -61073,6 +61286,8 @@ static JSValue js_typed_array_join(JSContext *ctx, JSValueConst this_val,
+@@ -61073,6 +61523,8 @@ static JSValue js_typed_array_join(JSContext *ctx, JSValueConst this_val,
  
      /* XXX: optimize with direct access */
      for(i = 0; i < len; i++) {
@@ -1004,7 +1688,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
          if (i > 0) {
              if (c >= 0) {
                  if (string_buffer_putc8(b, c))
-@@ -61445,8 +61660,22 @@ struct TA_sort_context {
+@@ -61445,8 +61897,22 @@ struct TA_sort_context {
      JSValueConst cmp;
      JSValue (*getfun)(JSContext *ctx, const void *a);
      int elt_size;
@@ -1027,7 +1711,7 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  static int js_TA_cmp_generic(const void *a, const void *b, void *opaque) {
      struct TA_sort_context *psc = opaque;
      JSContext *ctx = psc->ctx;
-@@ -61640,7 +61869,8 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
+@@ -61640,7 +62106,8 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
          done:
              js_free(ctx, array_idx);
          } else {
@@ -1037,6 +1721,42 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
              if (tsc.exception)
                  return JS_EXCEPTION;
          }
+@@ -64133,7 +64600,7 @@ static JSValue js_btoa(JSContext *ctx, JSValueConst this_val,
+         goto fail;
+     }
+     out_len = 4 * ((len + 2) / 3);
+-    if (unlikely(out_len > JS_STRING_LEN_MAX)) {
++    if (unlikely(out_len > JS_LONGEST_STRING(ctx))) {
+         JS_ThrowRangeError(ctx, "output too large");
+         goto fail;
+     }
+@@ -64202,7 +64669,7 @@ static JSValue js_atob(JSContext *ctx, JSValueConst this_val,
+         goto fail;
+     }
+     out_cap = (slen / 4) * 3 + 3;
+-    if (unlikely(out_cap > JS_STRING_LEN_MAX)) {
++    if (unlikely(out_cap > JS_LONGEST_STRING(ctx))) {
+         JS_ThrowRangeError(ctx, "output too large");
+         goto fail;
+     }
+@@ -64631,7 +65098,7 @@ static JSValue js_uint8array_to_base64(JSContext *ctx, JSValueConst this_val,
+ 
+     out_len = 4 * ((len + 2) / 3);
+ 
+-    if (unlikely(out_len > JS_STRING_LEN_MAX))
++    if (unlikely(out_len > JS_LONGEST_STRING(ctx)))
+         return JS_ThrowRangeError(ctx, "output too large");
+ 
+     ostr = js_alloc_string(ctx, out_len, 0);
+@@ -64667,7 +65134,7 @@ static JSValue js_uint8array_to_hex(JSContext *ctx, JSValueConst this_val,
+         return JS_EXCEPTION;
+ 
+     out_len = len * 2;
+-    if (unlikely(out_len > JS_STRING_LEN_MAX))
++    if (unlikely(out_len > JS_LONGEST_STRING(ctx)))
+         return JS_ThrowRangeError(ctx, "output too large");
+ 
+     ostr = js_alloc_string(ctx, out_len, 0);
 --- a/quickjs.h
 +++ b/quickjs.h
 @@ -463,6 +463,8 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
@@ -1048,3 +1768,54 @@ tests/script/loops_test.cpp holds the calls that would otherwise run for a secon
  
  typedef JSValue JSCFunction(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
  typedef JSValue JSCFunctionMagic(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);
+@@ -513,6 +515,25 @@ JS_EXTERN JSRuntime *JS_NewRuntime(void);
+ JS_EXTERN void JS_SetRuntimeInfo(JSRuntime *rt, const char *info);
+ /* use 0 to disable memory limit */
+ JS_EXTERN void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
++/* Aether: for scripts that must not get to see an allocation fail. Over the limit of JS_SetMemoryLimit() memory is still given,
++   up to `last` bytes, but at its next turn or call the script ends as by the interrupt handler, unless what is over is garbage;
++   a built-in ends at once half way to `last`. One string or buffer has at most `longest` bytes, an array twice that, a text to be compiled
++   with JS_EVAL_FLAG_ASKS `source`, a regular expression `pattern`. */
++typedef struct JSMemoryMargin {
++    size_t last; /* 0: no margin */
++    uint32_t longest;
++    uint32_t source;
++    uint32_t pattern;
++} JSMemoryMargin;
++JS_EXTERN void JS_SetMemoryMargin(JSRuntime *rt, const JSMemoryMargin *margin);
++/* Whether something was ended for its memory since this was last asked. */
++JS_EXTERN bool JS_TakeMemoryEnded(JSRuntime *rt);
++/* The same for the end of the stack; then JS_TakeMemoryEnded() says yes too. */
++JS_EXTERN bool JS_TakeStackEnded(JSRuntime *rt);
++/* Between two calls: collects garbage if it is over. False if what is left is still over the limit. */
++JS_EXTERN bool JS_FitMemory(JSRuntime *rt);
++JS_EXTERN size_t JS_GetMemorySize(JSRuntime *rt);
++JS_EXTERN uint32_t JS_GetMemoryRefusals(JSRuntime *rt); /* allocations that failed, ever */
+ JS_EXTERN void JS_SetDumpFlags(JSRuntime *rt, uint64_t flags);
+ JS_EXTERN uint64_t JS_GetDumpFlags(JSRuntime *rt);
+ JS_EXTERN size_t JS_GetGCThreshold(JSRuntime *rt);
+@@ -522,6 +543,16 @@ JS_EXTERN void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
+ /* should be called when changing thread to update the stack top value
+    used to check stack overflow. */
+ JS_EXTERN void JS_UpdateStackTop(JSRuntime *rt);
++/* Aether: the host comes in, and the stack may have this many bytes from here on, however deep the host itself is. Nothing
++   changes while a function of the runtime is running. */
++JS_EXTERN void JS_EnterStack(JSRuntime *rt, size_t stack_size);
++/* How far a context is from asking the interrupt handler again. A host that calls in to look at something puts back what it
++   found, so that the script is asked at the same turns as if nobody had looked. */
++typedef struct JSTurns {
++    int counter, rest, builtin;
++} JSTurns;
++JS_EXTERN JSTurns JS_GetTurns(JSContext *ctx);
++JS_EXTERN void JS_SetTurns(JSContext *ctx, JSTurns turns);
+ JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
+ JS_EXTERN void JS_FreeRuntime(JSRuntime *rt);
+ JS_EXTERN void *JS_GetRuntimeOpaque(JSRuntime *rt);
+@@ -967,6 +998,7 @@ JS_EXTERN JSValue JS_NewArrayFrom(JSContext *ctx, int count,
+ JS_EXTERN bool JS_IsArray(JSValueConst val);
+ 
+ JS_EXTERN bool JS_IsProxy(JSValueConst val);
++JS_EXTERN uint32_t JS_CountOwnProperties(JSValueConst val); /* Aether: at once and without asking it */
+ JS_EXTERN JSValue JS_GetProxyTarget(JSContext *ctx, JSValueConst proxy);
+ JS_EXTERN JSValue JS_GetProxyHandler(JSContext *ctx, JSValueConst proxy);
+ JS_EXTERN JSValue JS_NewProxy(JSContext *ctx, JSValueConst target,

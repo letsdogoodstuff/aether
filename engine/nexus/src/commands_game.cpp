@@ -17,6 +17,7 @@
 #include "aether/platform/files.h"
 #include "aether/platform/guard.h"
 #include "internal.h"
+#include "author_system.h"
 #include "input_system.h"
 #include "net_system.h"
 
@@ -184,6 +185,11 @@ public:
         }
         cause_ = 0;
         return waited_ms_;
+    }
+    void author(std::string_view who, std::string_view name, EntityId from, const Json& data) {
+        if (!module_.author) return;
+        const AetherAuthorMessage message{text_of(who), text_of(name), from.value, value_of(&data)};
+        module_.author(module_.game, &message);
     }
     bool holds(std::uint32_t player) const {
         return std::ranges::count(work_, player, &Work::cause) >= kWorkOfAPlayer;
@@ -606,6 +612,12 @@ private:
     bool write(EntityId id, scene::ComponentValue value) {
         return world() && engine_.set_in_run(id, std::move(value));
     }
+    int author_asked(Json::Object what, void (*answer)(void*, AetherText) = nullptr, void* user = nullptr) {
+        if (busy("author")) return 0;
+        const auto done = engine_.authors->ask(Json(std::move(what)));
+        if (!done && answer) answer(user, text_of(done.error().front().message));
+        return done ? 1 : 0;
+    }
     const scene::FieldSchema* field_of(AetherText component, AetherText field, const scene::ComponentSchema*& schema) {
         schema = scene::find_component(sv(component));
         if (!schema) return nullptr;
@@ -899,6 +911,46 @@ private:
             const auto id = made && made->as_string() ? parse_entity_id(*made->as_string()) : std::nullopt;
             return id ? id->value : 0;
         };
+        table_.author_load = [](void* e, AetherText author, AetherText name, std::uint64_t entity, AetherText source, void (*answer)(void*, AetherText), void* user) -> int {
+            Json::Object what{{"do", "load"}, {"author", std::string(sv(author))}, {"entity", entity}, {"source", std::string(sv(source))}};
+            if (name.size) what.emplace_back("name", std::string(sv(name)));
+            return of(e).author_asked(std::move(what), answer, user);
+        };
+        table_.author_file = [](void* e, AetherText author, AetherText name, AetherText source, void (*answer)(void*, AetherText), void* user) -> int {
+            return of(e).author_asked({{"do", "file"}, {"author", std::string(sv(author))}, {"name", std::string(sv(name))}, {"source", std::string(sv(source))}}, answer, user);
+        };
+        table_.author_unload = [](void* e, AetherText author, std::uint64_t entity) -> int {
+            Json::Object what{{"do", "unload"}, {"author", std::string(sv(author))}};
+            if (entity) what.emplace_back("entity", entity);
+            return of(e).author_asked(std::move(what));
+        };
+        table_.author_send = [](void* e, AetherText author, std::uint64_t entity, AetherText name, void (*write)(void*, AetherOut*), void* user) -> int {
+            AetherOut out;
+            if (write) write(user, &out);
+            return of(e).author_asked({{"do", "send"}, {"author", std::string(sv(author))}, {"entity", entity}, {"name", std::string(sv(name))}, {"data", out.take()}});
+        };
+        table_.author_area = [](void* e, AetherText author, const float* area) -> int {
+            Json given;
+            if (area) given = Json(Json::Array{area[0], area[1], area[2], area[3]});
+            return of(e).author_asked({{"do", "area"}, {"author", std::string(sv(author))}, {"area", std::move(given)}});
+        };
+        table_.author_off = [](void* e, AetherText author, int off) -> int {
+            return of(e).author_asked({{"do", "off"}, {"author", std::string(sv(author))}, {"off", off != 0}});
+        };
+        table_.author_status = [](void* e, AetherText author, AetherAuthorStatus* out) {
+            if (of(e).busy("author")) return;
+            const Json s = of(e).engine_.authors->status(std::string(sv(author)), true);
+            out->off = s.find("off")->as_bool().value_or(false) ? 1 : 0;
+            out->errors = static_cast<std::uint32_t>(std::min<std::uint64_t>(s.find("errors")->as_uint().value_or(0), UINT32_MAX));
+            out->ms = s.find("ms")->as_number().value_or(0);
+            out->memory_mb = s.find("memory_mb")->as_number().value_or(0);
+        };
+        table_.author_release = [](void* e, AetherText path, void (*answer)(void*, AetherText), void* user) -> int {
+            return of(e).author_asked({{"do", "release"}, {"path", std::string(sv(path))}}, answer, user);
+        };
+        table_.author_budget = [](void* e, std::uint32_t each, std::uint32_t all) -> int {
+            return of(e).author_asked({{"do", "budget"}, {"each", std::uint64_t{each}}, {"all", std::uint64_t{all}}});
+        };
         table_.send = [](void* e, std::uint32_t to, const void* data, std::size_t size, int bytes) -> int {
             GameSystem& self = of(e);
             if (self.busy("send")) return 0;
@@ -974,6 +1026,7 @@ bool game_waits(Engine::Impl& engine) { return engine.game && engine.game->waits
 void game_run(Engine::Impl& engine, double dt) {
     if (engine.game) engine.game->run_waiting(dt);
 }
+void game_author(Engine::Impl& engine, std::string_view author, std::string_view name, EntityId from, const Json& data) { engine.game->author(author, name, from, data); }
 void game_ui(Engine::Impl& engine, EntityId screen, const Json& event) { engine.game->ui(screen, event); }
 void game_saving(Engine::Impl& engine) { engine.game->saving(); }
 Json game_snapshot(Engine::Impl& engine) { return engine.game->snapshot(); }

@@ -45,6 +45,8 @@ typedef struct {
     const char* unit; /* the source file that asks: its headers are the ones that count */
 } AetherType;
 
+typedef struct { int32_t off; uint32_t errors; double ms, memory_mb; } AetherAuthorStatus;
+
 typedef struct {
     uint32_t abi, size;
     void* engine;
@@ -104,6 +106,17 @@ typedef struct {
                             void (*answer)(void* user, AetherText), void* user);
     /* A snapshot of the run at the end of this tick: after a move, a door, a roll; see the guard. */
     void (*checkpoint)(void* engine);
+    /* Scripts by others than the game's makers: a player's, or an AI's. JavaScript. `author` is who it is, for a player
+       AetherNetEvent.who; `name` is only shown, and may be empty. 0 and the reason if it cannot be. `entity` 0 for unload: all of the author's. `area`: x, y, width, height, 0 to 1; null: none. */
+    int (*author_load)(void* engine, AetherText author, AetherText name, uint64_t entity, AetherText source, void (*answer)(void* user, AetherText), void* user);
+    int (*author_file)(void* engine, AetherText author, AetherText name, AetherText source, void (*answer)(void* user, AetherText), void* user);
+    int (*author_unload)(void* engine, AetherText author, uint64_t entity);
+    int (*author_send)(void* engine, AetherText author, uint64_t entity, AetherText name, void (*write)(void* user, AetherOut* data), void* user);
+    int (*author_area)(void* engine, AetherText author, const float* area);
+    int (*author_off)(void* engine, AetherText author, int off);
+    void (*author_status)(void* engine, AetherText author, AetherAuthorStatus* out);
+    int (*author_release)(void* engine, AetherText path, void (*answer)(void* user, AetherText), void* user);
+    int (*author_budget)(void* engine, uint32_t each, uint32_t all);
 } AetherHost;
 
 typedef struct {
@@ -122,6 +135,9 @@ typedef struct {
     AetherText who, table; /* NetEvent in game.h */
 } AetherNetEvent;
 
+/* What a script by somebody else sent with game.send. */
+typedef struct { AetherText author, name; uint64_t entity; const AetherValue* data; } AetherAuthorMessage;
+
 typedef struct {
     void* game;
     void (*tick)(void* game, float dt);                                     /* null: none */
@@ -131,6 +147,7 @@ typedef struct {
     void (*names)(void* game, AetherOut* out);                              /* the functions, for messages */
     void (*net)(void* game, const AetherNetEvent* event);                   /* null: none */
     void (*restored)(void* game);                                           /* a snapshot has been put back; null: none */
+    void (*author)(void* game, const AetherAuthorMessage* message);         /* null: none */
 } AetherModule;
 
 /* The one symbol of a game's library. 0: it refuses (a different AETHER_GAME_ABI, or it failed). */

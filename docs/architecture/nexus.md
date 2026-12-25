@@ -204,6 +204,12 @@ the time of the simulation. A saved file is compiled again and swapped in, `stat
 outside `state` begins anew); a file with errors never replaces the running one. The binding (`engine/script/runtime.h`,
 `Host`) knows nothing of the scene's types beyond fields, so another language can sit on it.
 
+Scripts by others than the game's makers (a player's, or what an AI writes while people play) are not among these: `author.*`,
+`engine/nexus/src/commands_author.cpp`, described in `docs/scripting/authors.md` with what it does not protect from. They have a
+system of their own after the game's scripts, a heap and a budget for each author, and see one entity and what is below it. What
+the clock decides about them is in `sim.recording`, as are their sources, so that a run with them repeats. A script of the game's
+own that calls itself to the end of the stack and goes on from there finds that end at the same depth in every run of one build, but not on another computer.
+
 Scripts tell each other things with `entity.send(name, data?)` and `scene.send(name, data?)` (every script, the sender's
 too), heard by `on_message(name, data, from)`. Delivery is in the same tick, after all updates, in the order of sending;
 what a receiver sends is delivered next, at most 8 rounds, then an error names the sender and the rest is dropped. So
@@ -491,6 +497,21 @@ Release build, Apple M4, macOS 26.6.1, Apple clang 21, 2026-12-22, other agents 
 | edit round trip for 6 s, recovery off / on | p99 0.146 / 0.158 ms, max 0.98 / 1.77 ms |
 | restore at start, 100k entities | 203 ms |
 
+Scripts, Release build, Mac mini M4, 2026-12-25, nothing beside it. The game's own: the fewest ms of 7 runs with 400 scripts, before and
+since scripts by others came in: they are about 3 % slower than in version thirteen, 0.03 ms a tick for 400 `update()`. By others: 64
+authors, the median of each of three runs, and the worst of all.
+
+| Operation | Time |
+|---|---|
+| 8,000 `update()` of the game's own scripts | 20.31 ms before, 20.93 ms now (+3.1 %) |
+| 8,000 messages to them | 1.65 ms before, 1.70 ms now (+3.5 %) |
+| 8,000 `ui()` of them | 8.83 ms before, 9.07 ms now (+2.8 %) |
+| reading the states of 400 of them for a saved game | 27.34 ms before, 12.65 ms now (−53.7 %) |
+| a snapshot of the guard stops the game, authors with small states | 0.4–0.8 ms, worst 1.1 ms |
+| the same, authors who keep the most they may | 1.9–2.2 ms, worst 9.3 ms |
+| `game.save` stops the game, authors with small states | 1.4–2.5 ms, worst 4.6 ms |
+| the same, authors who keep the most they may | 347–351 ms, worst 398 ms |
+
 ## Tests
 
 `ctest -R 'nexus|player'`; `review_test.cpp` holds one test per review defect, `mcp_room_transcript.jsonl` a recorded
@@ -503,6 +524,8 @@ bridge session. Fuzzing: `AETHER_FUZZ_SEED`, `AETHER_FUZZ_ITERATIONS`. No leak c
   killed.
 - The project lock does not stop an engine started on a directory inside or around the project.
 - Memory: a scratch copy doubles the scene, each open transaction adds up to two forks. Not measured.
+- `game.save` stops the game for 0.35 to 0.4 s when 64 authors all keep the most they may (1.4 to 2.5 ms as a rule, with small states): a
+  game that takes in many scripts by others saves best at a pause in play.
 - No job IDs, progress, Luau or profiling; Unix sockets only. Acceptance 1 is tested in two parts (`tests/nexus/mcp_test.cpp`,
   `tests/render/bridge_test.cpp`), and acceptance 6 has no Player to inspect: a test only checks that the runtime modules do not depend on nexus.
 

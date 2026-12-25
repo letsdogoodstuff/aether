@@ -63,6 +63,13 @@ struct EngineOptions {
     // or with trust_code, which is remembered. Only the person who starts the engine sets it: no command does.
     bool trust_code = false;
     std::filesystem::path user_folder{};  // where that is remembered; empty: the user's own folder for Aether
+    // Scripts by others than the game's makers (author.load): every author is off at the start, until the host says otherwise.
+    // And what one of them, and all together, may do in a tick, in steps as script::Limits has them; a game may raise both.
+    bool authors_off = false;
+    // The guard has started the game again after a crash: all are off for as long as this engine is there, and nobody switches
+    // one on. It is not the host's word: a saved game has them as they were. A replay does as its record says.
+    bool authors_shut = false;
+    std::uint64_t author_steps = 1'000, authors_steps = 2'500;
     // How long no file may come before a tick goes on without those that it reads (figures, clips, meshes of colliders, models that
     // it places), and a window without those of a new level's picture.
     std::chrono::milliseconds asset_wait{60'000};

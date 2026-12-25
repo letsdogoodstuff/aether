@@ -1054,6 +1054,16 @@ State World::save() const {
     return out;
 }
 
+Result<void> World::holds(const State& saved) const {
+    if (impl_->fits(saved.exact)) return {};
+    const auto most = [](Vec3 v) { return std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)}); };
+    EntityId worst{};
+    float far = 0;
+    for (const auto& [id, e] : impl_->entries)
+        if (const float out = most(e.seen.position); !(out <= far)) worst = id, far = out;
+    return fail(ErrorCode::invalid_value, std::format("a body is too far out or too fast for a saved game; the farthest is {}, {:.3g} m from the middle of the world", to_string(worst), far), "physics");
+}
+
 Result<void> World::load(const scene::World& scene, const Json& bodies, std::string_view exact) {
     Impl& s = *impl_;
     const auto unfit = [](std::string_view why) { return fail(ErrorCode::invalid_value, "the saved bodies do not fit: " + std::string(why), "physics"); };

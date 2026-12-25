@@ -215,7 +215,8 @@ Result<File> scene_file(const World& world) {
 
 // ---- the picture
 
-Result<Json> picture(Engine::Impl& engine) {
+// `holds`: whether it can be put back; it is still good to compare with.
+Result<Json> picture(Engine::Impl& engine, Result<void>* holds = nullptr, bool snapshot = false) {
     if (!engine.sim.world) return fail(ErrorCode::invalid_value, "the simulation is stopped; there is nothing to save");
     auto authored = scene_file(engine.sim.base(engine.authored));
     if (!authored) return fail(std::move(authored.error()));
@@ -235,7 +236,7 @@ Result<Json> picture(Engine::Impl& engine) {
     auto scripts = save_scripts(engine);
     if (!scripts) return fail(std::move(scripts.error()));
     std::string exact;
-    Json bodies = save_physics(engine, exact);
+    Json bodies = save_physics(engine, exact, holds);
     Json out(Json::Object{
         {"game_version", game_version(engine)},
         {"scene_hash", fingerprint(authored->text)},
@@ -257,6 +258,7 @@ Result<Json> picture(Engine::Impl& engine) {
     });
     if (Json terrain = save_terrain(engine); !terrain.is_null()) out.set("terrain", std::move(terrain));
     if (Json cooking = save_cooking(engine); !cooking.is_null()) out.set("cooking", std::move(cooking));
+    if (Json authors = save_authors(engine, snapshot); !authors.is_null()) out.set("authors", std::move(authors));
     // A save without these is of the authored scene.
     if (engine.sim.level) out.set("level", engine.sim.level_path).set("carried", engine.sim.carried);
     return out;
@@ -423,6 +425,8 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     if (const Json* audio = saved.find("audio"))
         if (auto loaded = load_audio(engine, *audio, warnings); !loaded) return fail(std::move(loaded.error()));
     if (auto loaded = load_scripts(engine, *scripts); !loaded) return fail(std::move(loaded.error()));
+    if (const Json* authors = saved.find("authors"))
+        if (auto loaded = load_authors(engine, *authors); !loaded) return fail(std::move(loaded.error()));
     if (const Json* list = saved.find("not_saved"); list && list->as_array())
         for (const Json& one : *list->as_array())
             if (one.as_string()) warnings.push_back(*one.as_string() + " was at work and is not saved yet");
@@ -437,8 +441,10 @@ std::string save_text_of(const Json& saved) {
 Result<Json> write_save(Engine::Impl& engine, std::string_view slot) {
     auto path = file_of(engine, slot);
     if (!path) return fail(std::move(path.error()));
-    auto saved = picture(engine);
+    Result<void> holds;
+    auto saved = picture(engine, &holds);
     if (!saved) return fail(std::move(saved.error()));
+    if (!holds) return fail(std::move(holds.error()));  // said now, and not when somebody wants to go on
     game_saving(engine);
     const std::string text = save_text_of(*saved);
     if (text.size() > kLimits.max_bytes) return fail(ErrorCode::limit_exceeded, "the saved game would be over 256 MB");
@@ -446,6 +452,8 @@ Result<Json> write_save(Engine::Impl& engine, std::string_view slot) {
     fs::create_directories(save_directory(engine), error);
     if (error) return fail(ErrorCode::permission_denied, "cannot create saves/: " + error.message());
     if (auto written = platform::write_file_atomic(*path, text); !written) return fail(std::move(written.error()));
+    // Snapshots take what authors' scripts keep from here: the next one now, or a crash would find it as it was before.
+    if (any_authors(engine)) engine.guard.checkpoint = true;
     return Json(Json::Object{{"path", "saves/" + std::string(slot) + ".save"}, {"tick", engine.sim.tick}, {"bytes", text.size()},
                              {"not_saved", *saved->find("not_saved")}});
 }
@@ -503,7 +511,12 @@ Result<std::vector<std::string>> load(Engine::Impl& engine, const std::string& s
 
 }  // namespace
 
-Result<Json> picture_of_run(Engine::Impl& engine) { return picture(engine); }
+Result<Json> picture_of_run(Engine::Impl& engine, bool goes_on) {
+    Result<void> holds;
+    auto saved = picture(engine, &holds, goes_on);
+    if (saved && !holds) return fail(std::move(holds.error()));  // no way back would lead to it, and it would push out one that does
+    return saved;
+}
 std::string as_save_text(const Json& saved) { return save_text_of(saved); }
 Result<Json> read_save(const fs::path& path) { return read_save_file(path); }
 
@@ -613,6 +626,7 @@ Result<Reply> sim_hash(Call& call) {
     parts.set("animation", of("animation")).set("input", of("input")).set("nav", of("navigation")).set("audio", of("audio"));
     if (saved->find("terrain")) parts.set("terrain", of("terrain"));
     if (saved->find("cooking")) parts.set("cooking", of("cooking"));
+    if (saved->find("authors")) parts.set("authors", of("authors"));
     if (call.engine.net->at_a_table()) parts.set("net", hex(digest(write_json(call.engine.net->peers()))));
     if (call.engine.sim.level) parts.set("level", hex(digest(call.engine.sim.level_path + "\n" + write_json(call.engine.sim.carried))));
     Reply reply;

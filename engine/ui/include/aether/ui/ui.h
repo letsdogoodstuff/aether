@@ -167,6 +167,9 @@ struct Picture {
     std::vector<std::shared_ptr<const Node>> screens{};
     std::shared_ptr<const Fonts> fonts{};  // null: the engine's own
     std::vector<std::uint64_t> keys{};   // whose each screen is (an entity)
+    // Of the keys: screens by scripts of others, with the name of whoever made them. Only the pointer reaches them, and nothing
+    // does while a menu is open. While one of their fields has the keyboard, the painter says so over everything else.
+    std::map<std::uint64_t, std::string> strangers{};
     std::uint64_t focus_key = 0;         // the element that has the focus: it is drawn with a ring
     std::string focus_name{};            // empty: none
     std::uint64_t hover_key = 0;         // the element under the pointer
@@ -182,6 +185,9 @@ struct Picture {
     // Those of the trees' images that could be read, by the path the tree gives.
     std::map<std::string, std::shared_ptr<const Pixels>, std::less<>> images{};
 };
+
+// The name of a stranger beside the engine's own mark, for ui::parse: names can look like others, the mark is always there.
+Json marked(std::string_view name, bool has_keys);
 
 // ---- focus and presses
 

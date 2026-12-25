@@ -355,6 +355,32 @@ struct Painter::Impl {
     }
 };
 
+namespace {
+
+// Over everything else, at the field of a stranger that has the keyboard: whose it is.
+std::optional<Picture> whose_keys(const Picture& picture, std::uint32_t width, std::uint32_t height) {
+    const auto stranger = picture.typing ? picture.strangers.find(picture.focus_key) : picture.strangers.end();
+    if (stranger == picture.strangers.end()) return std::nullopt;
+    constexpr double kHigh = 30;
+    const float wide = static_cast<float>(width) / static_cast<float>(height) * 1080;
+    for (const Target& t : targets_of(picture, wide)) {
+        if (t.key != picture.focus_key || called(*t.node) != picture.focus_name) continue;
+        const double above = static_cast<double>(t.y) - kHigh - 4, x = std::clamp(static_cast<double>(t.x), 0.0, std::max(static_cast<double>(wide) - 400, 0.0));
+        const double y = above >= 0 ? above : std::min(static_cast<double>(t.y + t.height) + 4, 1080 - kHigh);
+        Json place(Json::Object{{"position", "absolute"}, {"left", x}, {"top", y}, {"height", kHigh}});
+        auto node = parse(Json(Json::Object{{"kind", "box"}, {"children", Json(Json::Array{Json(Json::Object{{"kind", "box"}, {"style", std::move(place)},
+                                                                                                          {"children", Json(Json::Array{marked(stranger->second, true)})}})})}}));
+        if (!node) return std::nullopt;
+        Picture out;
+        out.screens.push_back(std::make_shared<const Node>(std::move(*node)));
+        out.keys.push_back(0);
+        return out;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
 Painter::Painter(Logger* log) : impl_(std::make_unique<Impl>()) { impl_->log = log; }
 Painter::~Painter() = default;
 
@@ -379,6 +405,7 @@ std::shared_ptr<const Overlay> Painter::paint(const std::shared_ptr<const Pictur
         *out = Overlay{.width = width, .height = height, .quads = {}, .atlas = {}};
         for (std::size_t i = 0; i < picture->screens.size(); ++i)
             if (picture->screens[i]) s.screen(*picture, i, fonts, *out);
+        if (const auto whose = whose_keys(*picture, width, height)) s.screen(*whose, 0, fonts, *out);
         if (!s.full || attempt == 2) break;
         s.empty(attempt == 0 ? s.atlas.side : kLargestSide);
     }

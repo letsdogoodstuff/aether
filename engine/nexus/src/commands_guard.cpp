@@ -71,7 +71,7 @@ void take(Engine::Impl& engine, char why) {
     if (!engine.sim.world) return;
     written(engine);
     const auto began = Clock::now();
-    auto saved = picture_of_run(engine);
+    auto saved = picture_of_run(engine, why != 'q');
     if (!saved) {
         engine.logger.log(LogLevel::warn, "guard", "no snapshot: " + saved.error().front().message);
         return;
@@ -224,9 +224,19 @@ void guard_start(Engine::Impl& engine) {
 
 void guard_hold(Engine::Impl& engine, const std::string& snapshot) { engine.guard.held.insert(snapshot); }
 
+constexpr std::string_view kLeftOut = "Scripts by other players are off until the game is started anew.";
+
+void guard_left_out(Engine::Impl& engine) {
+    if (std::exchange(engine.guard.left_out, true)) return;
+    std::string before = std::move(engine.guard.notice);
+    guard_notice(engine, std::string(kLeftOut));
+    if (!before.empty()) engine.guard.notice = before + " " + engine.guard.notice;
+}
+
 void guard_notice(Engine::Impl& engine, const std::string& line) {
     engine.logger.log(LogLevel::warn, "guard", line);
-    engine.guard.notice = line;
+    // They are left out while the snapshot is read, before it is said that there was a crash.
+    engine.guard.notice = engine.guard.notice == kLeftOut ? line + " " + std::string(kLeftOut) : line;
     engine.guard.notice_until = Clock::now() + std::chrono::seconds(12);
     engine.guard.composed.reset();
 }

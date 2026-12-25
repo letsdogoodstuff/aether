@@ -1,7 +1,8 @@
 // The program inside an exported game: <title>.app/Contents/MacOS/<title>, on Windows <title>\<title>.exe. It opens the game
 // beside it in a window.
-// It has no command server; the only options are for hearing nothing, for testing, and for the export.
+// It has no command server; the only options are for hearing nothing, for scripts by others, for testing, and for the export.
 //   --mute        play into a device that makes no sound
+//   --authors-off start with every script by a player or an AI switched off (docs/scripting/authors.md)
 //   --data DIR    write saved games, caches and the log there instead of the folder that platform::application_data gives
 //   --ticks N     run N ticks, print what sim.hash answers once a picture has been shown, and quit
 //   --inputs FILE with --ticks: first take the inputs that sim.recording answered, as sim.input takes them
@@ -210,7 +211,7 @@ int record_pipelines(const fs::path& file, const fs::path& shaders) {
 }
 
 int usage() {
-    std::fprintf(stderr, "options: --mute, --no-focus, --display N, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE, --pick FILE, --record-pipelines FILE --shaders DIR\n");
+    std::fprintf(stderr, "options: --mute, --no-focus, --authors-off, --display N, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE, --pick FILE, --record-pipelines FILE --shaders DIR\n");
     return 2;
 }
 
@@ -218,7 +219,7 @@ int usage() {
 
 int main(int argc, char** argv) {
     const auto start = std::chrono::system_clock::now();
-    bool mute = false, focus = true;
+    bool mute = false, focus = true, authors_off = false;
     std::optional<std::uint32_t> display;
     fs::path data, film, inputs, pipelines, shaders;
     std::string load, save;
@@ -228,6 +229,7 @@ int main(int argc, char** argv) {
         const std::string_view arg = argv[i];
         if (arg == "--mute") mute = true;
         else if (arg == "--no-focus") focus = false;
+        else if (arg == "--authors-off") authors_off = true;
         else if (arg == "--display" && i + 1 < argc) {
             const std::string_view value = argv[++i];
             std::uint32_t n = 0;
@@ -310,7 +312,8 @@ int main(int argc, char** argv) {
 
     nexus::Engine engine({.project = resources / "game", .data = fs::canonical(data), .cooked = resources / "cooked", .picks = picks,
                           // A game that asks may be reached from other machines; a check run, which nobody sits at, may not.
-                          .open_network = ticks == 0, .user_identity = ticks == 0});
+                          .open_network = ticks == 0, .user_identity = ticks == 0,
+                          .authors_off = authors_off});
     engine.log().set_sink([log, ticks](const LogRecord& r) {
         if (r.level >= LogLevel::info) log->line(r);
         if (r.level >= LogLevel::warn && ticks) std::fprintf(stderr, "problem: [%s] %s\n", r.category.c_str(), r.message.c_str());

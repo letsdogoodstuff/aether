@@ -81,6 +81,15 @@ struct Limits {
     std::uint64_t start_steps = 50'000;          // start(), and loading a file
     std::uint64_t tick_steps = 15'000;           // all scripts of one tick together; those that do not fit go first in the next
     double backstop_ms = 250;                    // of the clock, for what counting does not see
+    std::size_t stack = std::size_t{256} << 10;  // of the thread's, for calls within calls, from where the engine comes in; more than 1 MB counts as 1 MB
+    // Scripts by others than the game's makers. All files share one heap of `memory`, each with globals of its own. They have
+    // find(), below their own entity as Host shows it, and game.send(); no aether, net, scene or input. A call that fails
+    // is always skipped, as at a network table, and the clock is looked at from the first milliseconds on. Whoever holds more
+    // than `memory` is ended at the next loop turn or call and after each call: see ended(); so is whoever comes to the end of
+    // `stack`, which no `catch` sees. A single text or buffer may have
+    // 2 MB, an array 262,144 values, a text to be compiled 64 KB, a regular expression 8 KB. What all of them keep in
+    // this.state has 256 KB in a saved game, and reading it out start_steps; a script beyond that is saved without its state.
+    bool of_others = false;
 };
 
 struct Problem {
@@ -125,13 +134,17 @@ public:
     // shape allows; one that was switched off starts again. On failure the old code stays.
     std::optional<Problem> load(const std::string& file, const std::vector<Module>& modules);
     bool loaded(const std::string& file) const;
+    void unload(const std::string& file);  // which no entity runs any more
     struct Memory {
         std::size_t used = 0, allowed = 0;  // bytes of the file's heap
+        std::uint32_t refused = 0;          // how often there was none for what the engine itself asked for
     };
     std::optional<Memory> memory(const std::string& file) const;  // none while it is not loaded
 
     // Puts `file` (loaded) on the entity, or changes its params. Nothing is run yet.
     void attach(EntityId entity, const std::string& file, const Json& params);
+    // The same with an instance made anew whatever was there. On failure what was there goes on, as if nothing had been asked.
+    std::optional<Problem> exchange(EntityId entity, const std::string& file, const Json& params);
     void detach(EntityId entity);
     std::vector<EntityId> entities() const;  // ascending
     // Whether it has on_enter or on_leave and is running: only then are contacts worth finding.
@@ -180,13 +193,35 @@ public:
     // this nothing is waiting: call it in the tick in which things were posted.
     void deliver();
 
+    // Of scripts by others, what game.send sent: at most 50 in a tick.
+    struct Sent {
+        EntityId from{};
+        std::string name;
+        Json data;
+    };
+    std::vector<Sent> take_sent();
+    // on_author of the entity's script, with what such a script sent, from `from`. A failure is skipped and never counts
+    // against the script. Call deliver() after it.
+    void author_event(EntityId entity, const Json& event, EntityId from);
+    // Whose script is running now; none while a file loads.
+    EntityId acting() const;
+    bool drawing() const;               // in ui()
+    std::uint64_t used() const;         // steps since begin_tick()
+    // Whether a call since begin_tick() was ended by backstop_ms. Of scripts of_others also whether one was ended for its
+    // memory, or has left more than its limit behind, or came to the end of the stack: then nothing of them is to be run any more.
+    enum class Ended : std::uint8_t { no, by_clock, by_memory, by_depth };
+    Ended ended();
+    // From the next call on, for scripts of_others: backstop_ms is for all calls from here to the next set_budget() together.
+    void set_budget(std::uint64_t call_steps, std::uint64_t tick_steps, double backstop_ms);
+
     // Why an entity's script is switched off; empty while it runs.
     std::string stopped(EntityId entity) const;
     std::vector<Problem> take_problems();
 
     // For a saved game, between two ticks: each instance's `this.state`, whether it has started, who is inside it, why it is
     // switched off, and where each file's random numbers are. Fails, naming the entity and the field, on a value that cannot
-    // be written down (a function, a class instance, a promise). Module-level variables are not saved.
+    // be written down (a function, a class instance, a promise). Module-level variables are not saved. A script by others
+    // with such a value begins anew instead.
     Result<Json> save();
     // Onto instances that have been attached anew, of files loaded anew; start() does not run again. Where a file's code is
     // not the code that saved, state is taken over as after a change of the file.

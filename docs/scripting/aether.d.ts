@@ -868,6 +868,18 @@ interface Commands {
   "game.assets": { args: { }; result: { assets: (Record<string, any>)[]; bytes: number; most_bytes: number; most_files: number; } };
   /** Remove a kept file. What still names it shows nothing, as with any missing asset. */
   "game.forget": { args: { asset: string; }; result: { removed: boolean; } };
+  /** Run a script by somebody else than the game's makers (a player, an AI) on an entity of the running game: JavaScript, `export default script({state, start, update, on_message, ui, on_ui})`. It sees and moves that entity and what is below it, and can send to the game (game.send, on_author there); nothing else. Another one replaces it. Each author has a heap of 8 MB and a budget a tick after the game's own scripts. */
+  "author.load": { args: { author: string; name?: string; entity: string; source: string; }; result: Record<string, any> };
+  /** A file that this author's scripts may import (import {x} from './name.js'), for those loaded after it. */
+  "author.file": { args: { author: string; name: string; source: string; }; result: Record<string, any> };
+  /** Take an author's script off an entity, with its state and its screen; without `entity` all of the author's scripts and files. */
+  "author.unload": { args: { author: string; entity?: string; }; result: Record<string, any> };
+  /** A message to on_message(name, data) of an author's script. At most 50 reach an author's scripts in a tick; the rest wait. */
+  "author.send": { args: { author: string; entity: string; name: string; data?: any; }; result: Record<string, any> };
+  /** Where in the picture ui() of an author's scripts may show, under the author's name. Without an area it shows nothing. */
+  "author.area": { args: { author: string; area?: any; }; result: Record<string, any> };
+  /** How an author's scripts are doing: off and why, errors, and for tools and menus ms of processor time a tick and memory_mb. Those two differ from computer to computer: show them, decide nothing by them. */
+  "author.status": { args: { author?: string; }; result: { authors: any[]; } };
   /** Make or replace a mesh while the game runs, for MeshRenderer.mesh and mesh colliders: "runtime:<name>". Pictures, light and collisions take the new triangles at once, and the old ones are let go. Make what changes often, such as terrain, in pieces: only the piece that is set is built again. The mesh belongs to the run: sim.reset, game.restart, game.load and a change of level drop it (mesh.list). */
   "mesh.set": { args: { name: string; positions: NumberList; indices: NumberList; normals?: NumberList; uvs?: NumberList; colors?: NumberList; groups?: ({ count: number; material?: string; })[]; }; result: { mesh: string; vertices: number; triangles: number; } };
   /** Drop a mesh that mesh.set made. What still names it is not drawn and collides with nothing. */
@@ -1010,6 +1022,32 @@ declare const net: {
   peers(): { role: "" | "host" | "player"; me: number; peers: { id: number; name: string }[] };
 };
 
+/** What a script by somebody else than the game's makers sent with game.send(name, data). It is that person's word: check
+    `name` and all of `data` before you do anything by it. `author` is who, as you gave it to authors.load. */
+interface AuthorMessage { readonly author: string; readonly name: string; readonly from: Entity; readonly data: any }
+/** Scripts by others: a player's, or what an AI writes while people play. JavaScript, never TypeScript. You say who an
+    author is: one heap of 8 MB, one budget a tick after the game's own scripts. Such a script sees and moves its
+    entity and what is below it, and can send to on_author here; it has no aether, net, scene or input. They run on the
+    host only. Switching one off is the host's: author.off, from the game's C++ or a tool. Only for people who know each
+    other and an AI that the host started: before strangers can share scripts, these need a process of their own (the engine's
+    docs/scripting/authors.md, "What this does not protect from"). */
+declare const authors: {
+  /** Onto an entity; another one replaces it. Throws with the reason if it cannot run; what was there then goes on.
+      `author`, here and below: who it is. Of a player that is `who` of on_net, never the name they give, which proves
+      nothing; of an AI any word of your own. `name` is what is shown for them, behind the beginning of `author`. */
+  load(author: string, entity: Entity | string, javascript: string, name?: string): void;
+  /** A file that this author's scripts may import as "./name.js", for those loaded after it. */
+  file(author: string, name: string, javascript: string): void;
+  /** The script with its state and its screen; without an entity all of this author's, the files too. */
+  unload(author: string, entity?: Entity | string): void;
+  /** To on_message(name, data) of an author's script. */
+  send(author: string, entity: Entity | string, name: string, data?: Data): void;
+  /** Where its ui() may show, [x, y, width, height] of the picture, each 0 to 1; the author's name is above it. None: nowhere. */
+  area(author: string, area?: [number, number, number, number]): void;
+  /** `ms` (a tick) and `memory_mb` are there in ui() only: they differ from computer to computer. */
+  status(author: string): { author: string; off: boolean; why?: string; errors: number; ms?: number; memory_mb?: number; scripts: { entity: EntityId; entity_path?: string; running: boolean; error?: string; resting?: string }[] };
+};
+
 declare const scene: {
   /** A message for every script that has on_message, the sender's too. */
   send(name: string, data?: Data): void;
@@ -1077,6 +1115,8 @@ interface ScriptDefinition<P, S> {
       script stays on; one that fails over and over rests for a second at a time. this.state may then be half changed:
       check what was received first, then change. */
   on_net?(event: NetEvent): void;
+  /** What a script by somebody else sent (see authors), after the updates of the tick. */
+  on_author?(message: AuthorMessage): void;
   /** What nav.go sent on its way has arrived, at this point on the ground. */
   on_arrive?(at: Vec3): void;
   /** It cannot get there: the nearest it got, and what is in the way. */

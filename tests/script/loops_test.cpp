@@ -211,10 +211,10 @@ TEST_CASE("a project's own file is read to its end, however long that takes, and
     Alone host;
     script::Limits limits;
     limits.backstop_ms = kSlow > 1 ? 250 : kScale;  // the engine's own start has to fit in
-    limits.memory = std::size_t{64} << 20;
+    limits.memory = std::size_t{kSlow > 1 ? 192 : 64} << 20;
     script::Runtime runtime(host, limits);
     std::string text = "function never(a) {";
-    for (int i = 0; i < 300'000; ++i) text += "a=1;";
+    for (int i = 0; i < (kSlow > 1 ? 900'000 : 300'000); ++i) text += "a=1;";
     const double from = now_ms();
     const auto problem = runtime.load("a.js", {{"a.js", text + "}\nexport default script({ update() {} })"}});
     REQUIRE_MESSAGE(!problem, problem->message);
