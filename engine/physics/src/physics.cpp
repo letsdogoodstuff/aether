@@ -21,6 +21,7 @@
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
@@ -205,8 +206,14 @@ Result<JPH::ShapeRefC> shape_of(const Part& part, bool dynamic) {
     const scene::Collider& c = part.collider;
     const Vec3 s{std::abs(part.scale.x), std::abs(part.scale.y), std::abs(part.scale.z)};
     JPH::Ref<JPH::ShapeSettings> settings;
-    if (c.shape == scene::ColliderShape::mesh && !dynamic && part.geometry && part.geometry->cooked && part.scale == Vec3{1, 1, 1} && c.offset == Vec3{})
-        return JPH::ShapeRefC(static_cast<const JPH::Shape*>(part.geometry->cooked.get()));
+    if (c.shape == scene::ColliderShape::mesh && part.geometry)
+        if (const auto& made = dynamic ? part.geometry->hull : part.geometry->cooked) {
+            JPH::ShapeRefC shape(static_cast<const JPH::Shape*>(made.get()));
+            if (!(part.scale == Vec3{1, 1, 1})) shape = new JPH::ScaledShape(shape, JPH::Vec3(part.scale.x, part.scale.y, part.scale.z));
+            const Vec3 offset{c.offset.x * part.scale.x, c.offset.y * part.scale.y, c.offset.z * part.scale.z};
+            if (offset.x != 0 || offset.y != 0 || offset.z != 0) shape = new JPH::RotatedTranslatedShape(jolt(offset), JPH::Quat::sIdentity(), shape);
+            return shape;
+        }
     switch (c.shape) {
         case scene::ColliderShape::box: {
             const JPH::Vec3 half(std::max(c.size.x * s.x / 2, 0.01f), std::max(c.size.y * s.y / 2, 0.01f), std::max(c.size.z * s.z / 2, 0.01f));
@@ -640,6 +647,9 @@ struct World::Impl {
             std::ranges::move(grounds, std::back_inserter(out));
             std::ranges::sort(out, by_entity);
         }
+        std::erase_if(out, [](const Wanted::value_type& one) {
+            return std::ranges::any_of(one.second.parts, [](const Part& p) { return p.geometry && p.geometry->pending; });
+        });
         if (!walkers.empty())
             for (auto& [id, r] : out)
                 for (EntityId at = scene.parent(id); at.value != 0; at = scene.parent(at))
@@ -947,12 +957,12 @@ void World::set_terrain(TerrainSource terrain) {
     impl_->lineage = 0;
 }
 
-void cook(Geometry& geometry) {
+void cook(Geometry& geometry, bool hull) {
     start_jolt();
     if (geometry.indices.size() < 3) return;
-    const auto made = shape_of(Part{.collider = {.shape = scene::ColliderShape::mesh}, .geometry = std::shared_ptr<const Geometry>(std::shared_ptr<const Geometry>(), &geometry)}, false);
+    const auto made = shape_of(Part{.collider = {.shape = scene::ColliderShape::mesh}, .geometry = std::shared_ptr<const Geometry>(std::shared_ptr<const Geometry>(), &geometry)}, hull);
     if (!made) return;  // whoever takes it as a collider is told why
-    geometry.cooked = std::shared_ptr<const void>(made->GetPtr(), [held = *made](const void*) {});
+    (hull ? geometry.hull : geometry.cooked) = std::shared_ptr<const void>(made->GetPtr(), [held = *made](const void*) {});
 }
 
 namespace {
@@ -1475,7 +1485,7 @@ std::vector<Solid> solids(const scene::World& scene, const MeshSource& meshes, c
                 if (const auto* renderer = scene.get<scene::MeshRenderer>(id)) reference = renderer->mesh;
             if (meshes && !reference.empty()) one.geometry = meshes(reference);
             const std::size_t most = one.moves == Solid::Moves::dynamic ? kMostMovingTriangles : kMostRestingTriangles;
-            if (!one.geometry || one.geometry->indices.size() / 3 > most) continue;
+            if (!one.geometry || one.geometry->indices.empty() || one.geometry->indices.size() / 3 > most) continue;
         }
         out.push_back(std::move(one));
     }

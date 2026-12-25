@@ -29,11 +29,13 @@ namespace aether::physics {
 struct Geometry {
     std::vector<Vec3> positions;
     std::vector<std::uint32_t> indices;
-    std::shared_ptr<const void> cooked{};  // cook() has made the collision shape; used where the collider is not scaled
+    std::shared_ptr<const void> cooked{};  // cook() has made the shape of one that does not move
+    std::shared_ptr<const void> hull{};    // and of one that does
+    bool pending = false;                  // not solid yet: a body with such a collider waits, without a word
 };
-// Makes the shape of a mesh collider that does not move, so that the game's thread does not have to. On any thread.
-// Does nothing to one with no triangles, or with more than a resting collider may have.
-void cook(Geometry& geometry);
+// Makes the shape of a mesh collider, so that the game's thread does not have to: of one that does not move, or with
+// `hull` of one that does. On any thread. Does nothing to one with no triangles, or with more than such a collider may have.
+void cook(Geometry& geometry, bool hull = false);
 // Null while there is none: it is asked again at the next step.
 using MeshSource = std::function<std::shared_ptr<const Geometry>(std::string_view reference)>;
 

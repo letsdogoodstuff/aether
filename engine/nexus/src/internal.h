@@ -535,7 +535,8 @@ Result<void> load_scripts(Engine::Impl& engine, const Json& saved);     // likew
 std::set<std::string, std::less<>> menu_inputs(Engine::Impl& engine, const input::Frame& held);
 void withhold_inputs(Engine::Impl& engine, const std::set<std::string, std::less<>>& names);
 Json save_physics(Engine::Impl& engine, std::string& exact);            // commands_physics.cpp
-Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact);
+Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact, const Json& cooking);
+Json save_cooking(Engine::Impl& engine);  // large meshes that are solid or on the way; null if there are none
 // Navigation and sound: null where there is nothing to hold. `exact`: the run is the one that saved, on the same build;
 // else those under way are only sent off again to where they were going.
 Json save_terrain(Engine::Impl& engine);                                 // commands_terrain.cpp

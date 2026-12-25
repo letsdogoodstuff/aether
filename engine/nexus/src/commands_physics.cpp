@@ -6,6 +6,7 @@
 #include <iterator>
 #include <map>
 
+#include "aether/core/jobs.h"
 #include "aether/assets/database.h"
 #include "aether/physics/physics.h"
 #include "aether/scene/schema.h"
@@ -26,9 +27,13 @@ public:
     void reset() override {
         world_.reset();
         told_.clear();
+        cooking_.clear();
+        shown_.clear();
+        settled_ = false;
     }
     bool game_time() const override { return true; }
     void tick(SimContext& context) override {
+        take_cooked(context.tick());
         const auto moved = world().step(context.world(), static_cast<float>(context.dt()));
         for (const physics::Moved& m : moved)
             if (auto set = context.set(m.id, m.transform); !set) engine_.logger.log(LogLevel::warn, "physics", set.error().front().message);
@@ -39,7 +44,41 @@ public:
                 const std::string where = context.world().path(id).value_or(to_string(id));
                 engine_.logger.log(LogLevel::warn, "physics", where + ": " + problem);
             }
+        settled_ = true;
     }
+
+    // ---- Large meshes that come into a run that is under way
+    //
+    // What a run starts with is solid from its first tick. A large mesh that comes later is made ready on a worker and is
+    // solid from a tick that follows from its number of triangles, the same in every run that does the same.
+
+    // Which of them are solid, and which are due when; null while there is none.
+    Json save_cooking() const {
+        if (shown_.empty() && cooking_.empty()) return Json();
+        Json::Array shown, waiting;
+        for (const auto& [reference, one] : shown_) shown.push_back(reference);
+        for (const auto& [reference, one] : cooking_) waiting.push_back(Json(Json::Array{reference, one.due}));
+        return Json(Json::Object{{"shown", Json(std::move(shown))}, {"waiting", Json(std::move(waiting))}});
+    }
+
+    // Before the bodies of a saved run are made, in a system that has been reset.
+    void load_cooking(const Json& saved) {
+        const Json *shown = saved.find("shown"), *waiting = saved.find("waiting");
+        if (shown && shown->as_array())
+            for (const Json& one : *shown->as_array())
+                if (one.as_string()) (void)geometry(*one.as_string());
+        if (!waiting || !waiting->as_array()) return;
+        settled_ = true;
+        for (const Json& one : *waiting->as_array()) {
+            const Json::Array* row = one.as_array();
+            if (!row || row->size() != 2 || !(*row)[0].as_string() || !(*row)[1].as_uint()) continue;
+            const std::string& reference = *(*row)[0].as_string();
+            (void)geometry(reference);
+            if (const auto it = cooking_.find(reference); it != cooking_.end())
+                it->second.due = std::min(*(*row)[1].as_uint(), engine_.sim.tick + kMostDelay);
+        }
+    }
+    void loaded() { settled_ = true; }
 
     // What touches an entity now, and what came and went again within the last step.
     std::vector<EntityId> touching(EntityId entity) const {
@@ -103,56 +142,174 @@ private:
         return names;
     }
 
+    static constexpr std::size_t kAtOnce = 10'000;  // triangles: up to here the game's thread makes the shape itself
+    static constexpr std::uint64_t kMostDelay = 600;
+
+    // Which triangles: a mesh of a model, or none of any.
+    struct Source {
+        std::shared_ptr<const assets::Model> model;
+        std::uint32_t index = 0;
+        friend bool operator==(const Source&, const Source&) = default;
+    };
+    struct Made {
+        std::shared_ptr<const physics::Geometry> geometry;
+        Source source;
+        std::uint64_t version = 0;  // of the assets, when `source` was last looked up
+    };
+    struct Cooking {
+        std::shared_ptr<Made> out;
+        JobSystem::Handle job;
+        std::uint64_t due = 0;  // the tick at whose start it is solid
+    };
+
+    static std::size_t triangles(const Source& source) {
+        if (!source.model) return 0;
+        std::size_t out = 0;
+        for (const assets::Submesh& s : source.model->meshes[source.index].submeshes) out += s.lods.front().index_count / 3;
+        return out;
+    }
+
+    // On any thread. `before` is kept if the triangles are the same.
+    static std::shared_ptr<const physics::Geometry> make(const Source& source, const std::shared_ptr<const physics::Geometry>& before, bool hull) {
+        const assets::MeshData& mesh = source.model->meshes[source.index];
+        auto made = std::make_shared<physics::Geometry>();
+        made->positions.assign(mesh.positions.begin(), mesh.positions.end());
+        for (const assets::Submesh& s : mesh.submeshes) {
+            const assets::Lod& lod = s.lods.front();
+            made->indices.insert(made->indices.end(), mesh.indices.begin() + lod.index_offset, mesh.indices.begin() + lod.index_offset + lod.index_count);
+        }
+        if (made->indices.empty()) return nullptr;
+        const bool large = made->indices.size() / 3 > kAtOnce;
+        if (before && before->positions == made->positions && before->indices == made->indices && (!large || (hull ? before->hull : before->cooked))) return before;
+        if (large) physics::cook(*made, hull);
+        return made;
+    }
+
+    // Whether a collider of the run that moves is of this mesh: it wants the hull.
+    bool moving(std::string_view reference) const {
+        if (!engine_.sim.world) return false;
+        const scene::World& world = *engine_.sim.world;
+        for (const EntityId id : world.query(std::array{scene::ComponentType::collider})) {
+            const scene::Collider& c = *world.get<scene::Collider>(id);
+            if (c.shape != scene::ColliderShape::mesh) continue;
+            std::string_view mesh = c.mesh;
+            if (mesh.empty())
+                if (const auto* renderer = world.get<scene::MeshRenderer>(id)) mesh = renderer->mesh;
+            if (mesh != reference) continue;
+            for (EntityId at = id; at.value != 0; at = world.parent(at))
+                if (const auto* body = world.get<scene::RigidBody>(at)) {
+                    if (!body->kinematic) return true;
+                    break;
+                }
+        }
+        return false;
+    }
+
+    void take_cooked(std::uint64_t tick) {
+        bool any = false;
+        for (auto it = cooking_.begin(); it != cooking_.end();) {
+            if (it->second.due > tick) {
+                ++it;
+                continue;
+            }
+            (void)jobs_.wait(it->second.job);  // a late worker holds the tick; the result is the same
+            Made& made = *it->second.out;
+            if (made.geometry) cache_[it->first] = shown_[it->first] = made;
+            it = cooking_.erase(it);
+            any = true;
+        }
+        if (any && world_) world_->meshes_changed();
+    }
+
     // The full-detail triangles of a built-in mesh or a mesh asset.
     std::shared_ptr<const physics::Geometry> geometry(std::string_view reference) {
         if (reference.starts_with(kMadePrefix)) {
             const auto it = engine_.sim.meshes.find(reference);
             return it != engine_.sim.meshes.end() ? it->second.geometry : nullptr;
         }
-        const assets::AssetDatabase* db = engine_.asset_database();
         const std::uint64_t version = engine_.assets_version;
-        // After an import, meshes are read again, but one that came out the same stays the same object, and so do its shapes.
-        if (version != version_) {
-            old_.merge(cache_);
-            cache_.clear();
-        }
-        version_ = version;
-        if (const auto it = cache_.find(reference); it != cache_.end()) return it->second;
-        auto made = std::make_shared<physics::Geometry>();
-#ifdef AETHER_RENDER
-        if (const auto builtin = render::builtin_mesh(reference)) {
-            made->positions = builtin->data().positions;
-            made->indices = builtin->data().indices;
-        }
-#endif
-        if (made->indices.empty() && db) {
-            const auto handle = db->find(reference);
-            const auto info = handle ? db->info(*handle) : std::nullopt;
-            const auto content = handle ? db->model(*handle) : nullptr;
-            const auto index = handle ? db->index_of(*handle) : std::nullopt;
-            if (info && info->type == assets::AssetType::mesh && content && index && *index < content->meshes.size()) {
-                const assets::MeshData& mesh = content->meshes[*index];
-                made->positions.assign(mesh.positions.begin(), mesh.positions.end());
-                for (const assets::Submesh& s : mesh.submeshes) {
-                    const assets::Lod& lod = s.lods.front();
-                    made->indices.insert(made->indices.end(), mesh.indices.begin() + lod.index_offset, mesh.indices.begin() + lod.index_offset + lod.index_count);
-                }
+        static const std::shared_ptr<const physics::Geometry> kNotYet = [] {
+            auto made = std::make_shared<physics::Geometry>();
+            made->pending = true;
+            return made;
+        }();
+        // What a run that is under way has, or is getting, goes by the run.
+        const auto shown = shown_.find(reference);
+        const auto waiting = cooking_.find(reference);
+        const auto solid = [&] { return shown != shown_.end() ? shown->second.geometry : kNotYet; };
+        if (shown != shown_.end() && shown->second.version == version) return shown->second.geometry;
+        if (waiting != cooking_.end() && waiting->second.out->version == version) return solid();
+        const auto cached = cache_.find(reference);
+        // In a run that is under way, only small meshes come straight from here.
+        if (cached != cache_.end() && cached->second.version == version) {
+            const bool large = triangles(cached->second.source) > kAtOnce;
+            if (!large) return cached->second.geometry;
+            if (!settled_ && waiting == cooking_.end() && (cached->second.geometry->hull || !moving(reference))) {
+                shown_.insert_or_assign(std::string(reference), cached->second);
+                return cached->second.geometry;
             }
         }
-        if (made->indices.empty()) return nullptr;  // perhaps not imported yet
-        std::shared_ptr<const physics::Geometry> out = std::move(made);
-        if (const auto it = old_.find(reference); it != old_.end() && it->second->positions == out->positions && it->second->indices == out->indices)
-            out = it->second;
-        old_.erase(std::string(reference));
-        return cache_.emplace(reference, std::move(out)).first->second;
+
+        Source source;
+#ifdef AETHER_RENDER
+        if (const auto builtin = render::builtin_mesh(reference)) {
+            if (cached != cache_.end()) return cached->second.geometry;
+            auto made = std::make_shared<physics::Geometry>();
+            made->positions = builtin->data().positions;
+            made->indices = builtin->data().indices;
+            return cache_.emplace(reference, Made{std::move(made), {}, version}).first->second.geometry;
+        }
+#endif
+        if (const assets::AssetDatabase* db = engine_.asset_database()) {
+            const auto handle = db->find(reference);
+            const auto info = handle ? db->info(*handle) : std::nullopt;
+            auto content = handle ? db->model(*handle) : nullptr;
+            const auto index = handle ? db->index_of(*handle) : std::nullopt;
+            if (info && info->type == assets::AssetType::mesh && content && index && *index < content->meshes.size())
+                source = {std::move(content), static_cast<std::uint32_t>(*index)};
+        }
+        if (!source.model) return nullptr;  // perhaps not imported yet
+
+        // After an import, meshes are looked up again; one of the same model stays the same object, and so do its shapes.
+        const bool large = triangles(source) > kAtOnce;
+        if (shown != shown_.end() && shown->second.source == source) {
+            shown->second.version = version;
+            return shown->second.geometry;
+        }
+        if (large && (settled_ || waiting != cooking_.end())) {
+            if (waiting != cooking_.end() && waiting->second.out->source == source) {
+                waiting->second.out->version = version;  // the job does not look at it
+                return solid();
+            }
+            auto out = std::make_shared<Made>(Made{nullptr, source, version});
+            const std::uint64_t next = engine_.ticking ? engine_.sim.tick : engine_.sim.tick + 1;
+            const std::uint64_t delay = std::min<std::uint64_t>(3 + triangles(source) / 25'000, kMostDelay);
+            const bool hull = moving(reference);
+            std::shared_ptr<const physics::Geometry> before = shown != shown_.end() ? shown->second.geometry : nullptr;
+            auto job = jobs_.submit([out, source = std::move(source), before = std::move(before), hull] { out->geometry = make(source, before, hull); });
+            cooking_.insert_or_assign(std::string(reference), Cooking{std::move(out), std::move(job), next + delay - 1});
+            return solid();
+        }
+        const bool hull = large && moving(reference);
+        Made made{nullptr, source, version};
+        if (cached != cache_.end() && cached->second.source == source && (!hull || cached->second.geometry->hull)) made.geometry = cached->second.geometry;
+        else made.geometry = make(source, cached != cache_.end() ? cached->second.geometry : nullptr, hull);
+        if (!made.geometry) return nullptr;
+        if (large) shown_.insert_or_assign(std::string(reference), made);
+        const auto out = made.geometry;
+        cache_.insert_or_assign(std::string(reference), std::move(made));
+        return out;
     }
 
     Engine::Impl& engine_;
     std::unique_ptr<physics::World> world_;
-    std::map<std::string, std::shared_ptr<const physics::Geometry>, std::less<>> cache_;
-    std::map<std::string, std::shared_ptr<const physics::Geometry>, std::less<>> old_;
-    std::uint64_t version_ = 0, seen_assets_ = 0;
+    std::map<std::string, Made, std::less<>> cache_;  // of every run and of none
+    std::map<std::string, Made, std::less<>> shown_;  // of large meshes: what the run has as solid
+    std::map<std::string, Cooking, std::less<>> cooking_;
+    bool settled_ = false;  // the run is under way
+    std::uint64_t seen_assets_ = 0;
     std::map<EntityId, std::string> told_;
+    JobSystem jobs_;  // last, so that it stops first
 };
 
 std::shared_ptr<const physics::Geometry> collision_geometry(Engine::Impl& engine, std::string_view reference) { return engine.physics->shape(reference); }
@@ -169,10 +326,14 @@ Json save_physics(Engine::Impl& engine, std::string& exact) {
     return std::move(state.bodies);
 }
 
-Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact) {
+Json save_cooking(Engine::Impl& engine) { return engine.physics->save_cooking(); }
+
+Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact, const Json& cooking) {
     engine.physics->reset();
+    engine.physics->load_cooking(cooking);
     auto loaded = engine.physics->unused().load(*engine.sim.world, bodies, exact);
     if (!loaded) engine.physics->reset();
+    else engine.physics->loaded();
     return loaded;
 }
 

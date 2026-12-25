@@ -256,6 +256,7 @@ Result<Json> picture(Engine::Impl& engine) {
         {"not_saved", Json::make_array()},  // what was at work and could not be: nothing, as things are
     });
     if (Json terrain = save_terrain(engine); !terrain.is_null()) out.set("terrain", std::move(terrain));
+    if (Json cooking = save_cooking(engine); !cooking.is_null()) out.set("cooking", std::move(cooking));
     // A save without these is of the authored scene.
     if (engine.sim.level) out.set("level", engine.sim.level_path).set("carried", engine.sim.carried);
     return out;
@@ -410,7 +411,8 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
         std::optional<std::string> raw = same_build ? bytes_of(*exact->as_string()) : std::string();
         if (!raw) return unfit("physics");
         if (!same_build) warnings.push_back("not_exact: bodies keep their places and velocities, contacts are found anew");
-        if (auto loaded = load_physics(engine, *bodies, *raw); !loaded) return fail(std::move(loaded.error()));
+        const Json* cooking = saved.find("cooking");
+        if (auto loaded = load_physics(engine, *bodies, *raw, cooking ? *cooking : Json()); !loaded) return fail(std::move(loaded.error()));
     }
     // Absent from a save made before these were held. Navigation after the bodies: it looks at what they are made of.
     if (const Json* nav = saved.find("navigation"))
@@ -591,6 +593,7 @@ Result<Reply> sim_hash(Call& call) {
     parts.set("scene", fingerprint(*running)).set("scripts", of("scripts")).set("physics", of("physics"));
     parts.set("animation", of("animation")).set("input", of("input")).set("nav", of("navigation")).set("audio", of("audio"));
     if (saved->find("terrain")) parts.set("terrain", of("terrain"));
+    if (saved->find("cooking")) parts.set("cooking", of("cooking"));
     if (call.engine.net->at_a_table()) parts.set("net", hex(digest(write_json(call.engine.net->peers()))));
     if (call.engine.sim.level) parts.set("level", hex(digest(call.engine.sim.level_path + "\n" + write_json(call.engine.sim.carried))));
     Reply reply;
