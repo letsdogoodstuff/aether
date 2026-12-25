@@ -17,6 +17,7 @@
 #include "aether/radiance/reflections.h"
 #include "aether/shader/compiler.h"
 #include "benchmark_scene.h"
+#include "engine_program.h"
 
 using namespace aether;
 using namespace aether::radiance;
@@ -157,16 +158,16 @@ public:
             return other != nullptr ? fs::path(other) : std::move(normally);
         };
         const fs::path root = AETHER_SHADER_ROOT, gi_shaders = folder("AETHER_LAB_GI_SHADERS", AETHER_GI_SHADER_DIR), shaders = folder("AETHER_LAB_REFL_SHADERS", root / "radiance/reflections");
-        const auto compile_with = [this, root](const fs::path& path, const fs::path& own, const fs::path& of_gi) -> Result<rhi::ShaderProgram> {
-            auto out = compiler.compile({.source = path, .include_dirs = {own, of_gi, root / "radiance/rt_scene", root}});
+        const auto compile = [this](const shader::CompileRequest& request) -> Result<rhi::ShaderProgram> {
+            auto out = compiler.compile(request);
             if (!out.program) return std::unexpected(shader::to_errors(out.diagnostics));
             return std::move(*out.program);
         };
-        const auto compile = [&](const fs::path& path) { return compile_with(path, shaders, gi_shaders); };
-        gi = std::make_unique<RealtimeGi>(must(RealtimeGi::create(device, scene, {.width = o.width, .height = o.height, .settings = {.first_frame = o.first_frame}, .load = [&](std::string_view name) { return compile(gi_shaders / (std::string(name) + ".slang")); }})));
+        const std::vector<fs::path> dirs{shaders, gi_shaders, root / "radiance/rt_scene", root};
+        gi = std::make_unique<RealtimeGi>(must(RealtimeGi::create(device, scene, {.width = o.width, .height = o.height, .settings = {.first_frame = o.first_frame}, .load = [&](std::string_view name) { return compile(lab::engine_program(gi_shaders, name, dirs)); }})));
         const auto make = [&](const std::map<std::string, float>& keys, const fs::path& own, const fs::path& of_gi) {
             return std::make_unique<Reflections>(must(Reflections::create(device, scene, *gi, {.width = o.width, .height = o.height, .settings = settings(keys), .load = [&](std::string_view name) {
-                return compile_with(own / (std::string(name) + ".slang"), own, of_gi); }})));
+                return compile(lab::engine_program(own, name, {own, of_gi, root / "radiance/rt_scene", root})); }})));
         };
         reflections = make(o.set, shaders, gi_shaders);
         if (o.versus > 0) {
@@ -174,7 +175,7 @@ public:
             keys.insert(o.set.begin(), o.set.end());
             other = make(keys, folder("AETHER_LAB_VERSUS_REFL_SHADERS", shaders), folder("AETHER_LAB_VERSUS_GI_SHADERS", gi_shaders));
         }
-        const auto program = must(compile(AETHER_LAB_SHADER)), table_program = must(compile(root / "brdf_table.slang"));
+        const auto program = must(compile({.source = AETHER_LAB_SHADER, .include_dirs = dirs})), table_program = must(compile({.source = root / "brdf_table.slang", .include_dirs = dirs}));
         surfaces = must(device.create_compute_pipeline(program, {.entry = "surfaces", .intersection = scene.intersection(), .label = "lab.surfaces"}));
         compose = must(device.create_compute_pipeline(program, {.entry = "compose", .intersection = scene.intersection(), .label = "lab.compose"}));
         const auto table_pipeline = must(device.create_compute_pipeline(table_program, {.entry = "brdf_table", .label = "brdf table"}));

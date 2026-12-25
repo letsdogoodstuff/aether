@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 
+#include "../realtime/lab/engine_program.h"
 #include "../realtime/lab/runner.h"
 #include "../reference/scenes.h"
 #include "aether/radiance/reflections.h"
@@ -27,15 +28,16 @@ public:
         : data(std::move(d)), scene(make_scene(data)), eye(lab::look(from, to, kFovY, static_cast<float>(w) / static_cast<float>(h))), width(w), height(h) {
         const char *other_gi = std::getenv("AETHER_LAB_GI_SHADERS"), *other = std::getenv("AETHER_LAB_REFL_SHADERS");  // for experiments on a copy, as in the lab
         const std::filesystem::path root = AETHER_SHADER_ROOT, gi_shaders = other_gi != nullptr ? other_gi : AETHER_GI_SHADER_DIR, shaders = other != nullptr ? std::filesystem::path(other) : root / "radiance/reflections";
-        const auto compile = [&](const std::filesystem::path& file) -> Result<rhi::ShaderProgram> {
-            auto out = compiler().compile({.source = file, .include_dirs = {shaders, gi_shaders, root / "radiance/rt_scene", root}});
+        const std::vector<std::filesystem::path> dirs{shaders, gi_shaders, root / "radiance/rt_scene", root};
+        const auto compile = [&](const shader::CompileRequest& request) -> Result<rhi::ShaderProgram> {
+            auto out = compiler().compile(request);
             if (!out.program) return std::unexpected(shader::to_errors(out.diagnostics));
             return std::move(*out.program);
         };
-        gi_ = std::make_unique<RealtimeGi>(ok(RealtimeGi::create(device(), scene, {.width = w, .height = h, .load = [&](std::string_view name) { return compile(gi_shaders / (std::string(name) + ".slang")); }})));
+        gi_ = std::make_unique<RealtimeGi>(ok(RealtimeGi::create(device(), scene, {.width = w, .height = h, .load = [&](std::string_view name) { return compile(lab::engine_program(gi_shaders, name, dirs)); }})));
         reflections_ = std::make_unique<Reflections>(ok(Reflections::create(device(), scene, *gi_, {.width = w, .height = h, .settings = settings, .load = [&](std::string_view name) {
-            return compile(shaders / (std::string(name) + ".slang")); }})));
-        surfaces_ = compute_pipeline(ok(compile(AETHER_LAB_SHADER)), "surfaces", scene.intersection());
+            return compile(lab::engine_program(shaders, name, dirs)); }})));
+        surfaces_ = compute_pipeline(ok(compile({.source = AETHER_LAB_SHADER, .include_dirs = dirs})), "surfaces", scene.intersection());
         using rhi::Format;
         for (const auto& [name, format] : {std::pair{"depth", Format::r32_float}, {"normal", Format::rg32_uint}, {"albedo", Format::rgba16_float}, {"surface", Format::rgba16_float},
                                            {"emissive", Format::rgba16_float}, {"motion", Format::rg16_float}})

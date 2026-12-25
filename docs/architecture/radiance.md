@@ -354,6 +354,28 @@ An independent review and its CPU models found these limits, and a test the last
   eye level 1.90 and 1.4 %. Numbers of the two counts must not be compared; the lab (`--react` at
   frame 300 or later) counts the blocks both ways, over the same 200 frames.
 
+## Programs for scenes without water (2026-12-24)
+
+What water does to rays and probes is a few lines behind a test of one flag. In a scene without water those lines never run, and they still cost
+about 0.47 of 18.2 ms in the Sunken Vault: the mere code makes a program slower. So ten programs are compiled twice (`wet_programs` in
+`engine/render/CMakeLists.txt`): `x.shader` with `NO_WATER`, and `x_wet.shader` with all that the source has. A source compiled without any macro has
+everything. `RealtimeGi` and `Reflections` make both when they are created and choose for each picture by `kRtHasWater`, the flag that the shaders
+test as well. Both work on the same buffers, so water may come and go while a game runs.
+
+- Which programs: those whose Metal code changes with `NO_WATER`. These are `gi_cache_light`, `gi_integrate`, `gi_probes_aim`, `gi_probes_filter`, `gi_probes_place`,
+  `gi_probes_trace`, `refl_gather`, `refl_rough`, `refl_soft` and `refl_trace`. A new line for water in another program needs that program in the list.
+- `glass_gather` changes as well and has one form only: a scene with glass and without water still pays there. The vault has no glass. Not measured (`backlog.md`).
+- Measured (M4, radiance mode, 1920x1080 internal and output, still camera, the vault): 18.21 ms, and 18.19 in version ten, which
+  knew nothing of water (median of nine captures of 120 pictures each, by turns, memory traffic 1.6 GB/s). No pass is more than 0.01 ms from version ten. With all code in
+  one form the two patches for water had brought 0.23 and 0.24 ms, each measured against the state before it.
+  Two runs of one version never give the same bits, as threads fill lists in no fixed order. Six runs of 120 pictures each: two of
+  version ten differ by 0.036 % per pixel on average, two of the new form by 0.035 %, one of each by 0.038 %; their means are 0.015 % (+-0.009) apart, and no place
+  differs for good: the largest difference of a block of 24x24 pixels between the means of six is 0.017 stops, and 0.6 % of the blocks are beyond the 1 % limit of chance.
+- The price is the very first start on a machine, when the system has none of these programs yet: the exported vault
+  without its ready pipelines shows its first picture after 8.2 s (three copies, 117 pipelines), where version H with 100 pipelines took 6.3 to 7.1 s. As exported it takes 0.44
+  to 0.45 s, with 117 pipelines ready and none compiled (`rhi.md`). So it is paid by the editor, by an export without `--all-macs` on another type of GPU, and on Windows,
+  which has no ready pipelines. Making only the form that the scene needs first, and the other one in the background, is for the Windows stage.
+
 ## Room in the cache, and surfaces that went away (2026-12-23)
 
 The table of cells has 16,384 buckets of 16. With eight figures in motion 9,100 of them were full, and 57,000 requests a picture were refused:

@@ -217,6 +217,8 @@ struct RtFrame {
 
 // In RtSceneView::flags: the sky is a panorama given as a texture, so its light cannot be sampled by a table.
 inline constexpr std::uint32_t kRtNoSkyTable = 8;
+// There as well: some material has a clear_depth. Without it, passes can run programs that were compiled with NO_WATER.
+inline constexpr std::uint32_t kRtHasWater = 32;
 
 // What a shader block holds: `RtScene` of rt_scene.slang, field for field. Changes with every update.
 struct RtSceneView {
@@ -228,7 +230,7 @@ struct RtSceneView {
     std::uint32_t sky_kind = 0, sky_width = 0, sky_height = 0, frame = 0;
     std::uint32_t instance_slots = 0, light_count = 0, emissive_count = 0, change_count = 0;
     float emissive_power = 0;             // sum of area times mean luminance over the emissive list
-    std::uint32_t flags = 0;              // 1: all_changed, 2: distant_light_changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable, 16: has vertex colours, 32: has water
+    std::uint32_t flags = 0;              // 1: all_changed, 2: distant_light_changed, 4: some geometry needs alpha tests, 8: kRtNoSkyTable, 16: has vertex colours, 32: kRtHasWater
     float sky_diffuse = 1;
     std::uint32_t pad = 0;
 };

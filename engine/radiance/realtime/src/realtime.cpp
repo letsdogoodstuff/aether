@@ -40,18 +40,19 @@ struct Kernel {
     const char* file;
     const char* entry;
     bool traces = false;
+    bool wet = false;  // what it does depends on water: there is a second program, `file` + "_wet", for scenes that have some
 };
 enum KernelId : std::size_t {
     place_begin, place, refine_8, refine_4, place_finish, guide, trace, trace_switched, resolve, resolve_switched, filter, aim, project, tabulate, change_remember, change_agree, manage_begin, manage_scan, manage_divide,
     manage_choose, manage_finish, light_direct, light_bounce, integrate, integrate_switched, temporal, view, kernel_count,
 };
 constexpr std::array<Kernel, kernel_count> kKernels{{
-    {"gi_probes_place", "begin"}, {"gi_probes_place", "place"}, {"gi_probes_place", "refine_8"}, {"gi_probes_place", "refine_4"},
-    {"gi_probes_place", "finish"}, {"gi_probes_guide", "guide"}, {"gi_probes_trace", "trace", true}, {"gi_probes_trace", "trace_switched", true},
+    {"gi_probes_place", "begin"}, {"gi_probes_place", "place", false, true}, {"gi_probes_place", "refine_8", false, true}, {"gi_probes_place", "refine_4", false, true},
+    {"gi_probes_place", "finish"}, {"gi_probes_guide", "guide"}, {"gi_probes_trace", "trace", true, true}, {"gi_probes_trace", "trace_switched", true, true},
     {"gi_probes_resolve", "resolve"}, {"gi_probes_resolve", "resolve_switched"},
-    {"gi_probes_filter", "filter"}, {"gi_probes_aim", "aim", true}, {"gi_probes_filter", "project"}, {"gi_probes_filter", "tabulate"}, {"gi_probes_change", "remember"}, {"gi_probes_change", "agree"}, {"gi_cache_manage", "begin"}, {"gi_cache_manage", "scan"},
-    {"gi_cache_manage", "divide"}, {"gi_cache_manage", "choose"}, {"gi_cache_manage", "finish"}, {"gi_cache_light", "direct", true},
-    {"gi_cache_light", "bounce", true}, {"gi_integrate", "integrate", true}, {"gi_integrate", "integrate_switched", true}, {"gi_temporal", "accumulate"}, {"gi_view", "show"},
+    {"gi_probes_filter", "filter", false, true}, {"gi_probes_aim", "aim", true, true}, {"gi_probes_filter", "project", false, true}, {"gi_probes_filter", "tabulate"}, {"gi_probes_change", "remember"}, {"gi_probes_change", "agree"}, {"gi_cache_manage", "begin"}, {"gi_cache_manage", "scan"},
+    {"gi_cache_manage", "divide"}, {"gi_cache_manage", "choose"}, {"gi_cache_manage", "finish"}, {"gi_cache_light", "direct", true, true},
+    {"gi_cache_light", "bounce", true, true}, {"gi_integrate", "integrate", true, true}, {"gi_integrate", "integrate_switched", true, true}, {"gi_temporal", "accumulate"}, {"gi_view", "show"},
 }};
 
 }  // namespace
@@ -66,8 +67,12 @@ std::string_view to_string(GiImage image) {
 struct RealtimeGi::State {
     rhi::Device* device = nullptr;
     GiDesc desc;
-    std::array<Pipeline, kernel_count> pipelines;
-    std::array<rhi::Descriptor, kernel_count> tables{};
+    struct Program {
+        Pipeline pipeline;
+        rhi::Descriptor table{};
+    };
+    // Both are made at once, so that water which appears while the game runs stalls nothing.
+    std::array<Program, kernel_count> dry, wet;
     std::map<std::string, Buffer> buffers;
     std::map<std::string, std::uint64_t> sizes;
     std::map<std::string, Texture> textures;
@@ -82,12 +87,13 @@ struct RealtimeGi::State {
     rhi::Descriptor write(const std::string& name) const { return *device->storage_descriptor(textures.at(name)); }
 
     void bind(rhi::CommandList& c, KernelId kernel) {
-        c.bind_pipeline(pipelines[kernel]);
-        block.scene.table = tables[kernel];
+        const Program& p = (kKernels[kernel].wet && (block.scene.flags & kRtHasWater) != 0 ? wet : dry)[kernel];
+        c.bind_pipeline(p.pipeline);
+        block.scene.table = p.table;
         c.bind_block(0, block);
     }
     void bind(rhi::CommandList& c, KernelId kernel, const gpu::Manage& manage) {
-        c.bind_pipeline(pipelines[kernel]);
+        c.bind_pipeline(dry[kernel].pipeline);
         c.bind_block(0, manage);
     }
     // Lights and glowing materials that changed lately, for the cells they reach.
@@ -210,24 +216,28 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
     s->scene = &scene;
 
     std::map<std::string, rhi::ShaderProgram, std::less<>> programs;
-    for (std::size_t i = 0; i < kernel_count; ++i) {
-        const Kernel& k = kKernels[i];
-        if (!programs.contains(k.file)) {
-            auto program = desc.load(k.file);
-            if (!program) return std::unexpected(program.error());
-            if (auto checked = gpu::check_layout(*program); !checked) return std::unexpected(checked.error());
-            programs.emplace(k.file, std::move(*program));
+    for (const bool wet : {false, true})
+        for (std::size_t i = 0; i < kernel_count; ++i) {
+            const Kernel& k = kKernels[i];
+            if (wet && !k.wet) continue;
+            const std::string file = std::string(k.file) + (wet ? "_wet" : "");
+            if (!programs.contains(file)) {
+                auto program = desc.load(file);
+                if (!program) return std::unexpected(program.error());
+                if (auto checked = gpu::check_layout(*program); !checked) return std::unexpected(checked.error());
+                programs.emplace(file, std::move(*program));
+            }
+            auto pipeline = device.create_compute_pipeline(programs.find(file)->second,
+                {.entry = k.entry, .intersection = k.traces ? scene.intersection() : rhi::IntersectionDesc{}, .label = std::format("{}.{}", file, k.entry)});
+            if (!pipeline) return std::unexpected(pipeline.error());
+            State::Program& out = (wet ? s->wet : s->dry)[i];
+            out.pipeline = std::move(*pipeline);
+            if (k.traces) {
+                auto table = scene.table(out.pipeline);
+                if (!table) return std::unexpected(table.error());
+                out.table = *table;
+            }
         }
-        auto pipeline = device.create_compute_pipeline(programs.find(k.file)->second,
-            {.entry = k.entry, .intersection = k.traces ? scene.intersection() : rhi::IntersectionDesc{}, .label = std::format("{}.{}", k.file, k.entry)});
-        if (!pipeline) return std::unexpected(pipeline.error());
-        s->pipelines[i] = std::move(*pipeline);
-        if (k.traces) {
-            auto table = scene.table(s->pipelines[i]);
-            if (!table) return std::unexpected(table.error());
-            s->tables[i] = *table;
-        }
-    }
 
     const std::uint32_t across = (desc.width + gpu::kSpacing - 1) / gpu::kSpacing, down = (desc.height + gpu::kSpacing - 1) / gpu::kSpacing;
     const std::uint64_t cells = desc.settings.cache_cells, tiles = std::uint64_t{across} * down, probes = tiles + desc.settings.max_adaptive_probes;

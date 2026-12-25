@@ -42,11 +42,15 @@ uint worth_aiming(Probe p)
 // The height at which the eye looks through the surface of water at a probe, but for the lowest bit of its float. 0: there is none.
 uint water_over(Probe p)
 {
+#ifdef NO_WATER
+    return 0;
+#else
     if ((gi.scene.flags & 32) == 0) return 0;
     float3 to = gi.view.eye.xyz - p.position.xyz;
     float far = max(length(to), 1e-6);
     RtHit hit = rt_closest_opaque(gi.scene, { p.position.xyz, 0, to / far, far }, kRtMaskWater);
     return hit.valid() ? max(asuint(p.position.y + to.y / far * hit.t) & ~1u, 2) : 0;
+#endif
 }
 
 void put(uint number, Probe p)

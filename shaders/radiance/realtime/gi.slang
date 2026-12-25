@@ -72,7 +72,11 @@ public struct Probe
     public bool aims() { return (more & 1) != 0; }  // it also sends rays straight to emitters, see `worth_aiming` in gi_probes_place
     // Whether that water parts it from a point nearby. Below the surface a probe's rays find the bright bottom right beside it, which from
     // above is seen through the water, so neither knows the other's light: the foot of a rock in a pool would glow like dry sand.
+#ifdef NO_WATER
+    public bool parted(float3 from) { return false; }
+#else
     public bool parted(float3 from) { return more > 1 && (from.y > level()) != (position.y > level()); }
+#endif
     public float level() { return asfloat(more & ~1u); }
 }
 // What a probe's ray found, before the light of the cell it hit is known.

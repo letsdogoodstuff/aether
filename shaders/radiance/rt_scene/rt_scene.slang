@@ -420,6 +420,7 @@ struct SceneAlpha : AlphaTest  // the same without pointers, for trace_tested
 // A ray through clear water finds what the eye sees there: what lies below, dimmed by the way through the water, and the color of the water
 // itself. It takes one of the two, by chance, and `share` makes up for it on average. Rays that know nothing of water pass it as if it
 // were not there, as the sun does.
+// With NO_WATER all of this is left out, for scenes that have no water: the mere code made the passes slower. See wet_programs in engine/render/CMakeLists.txt.
 public struct RtWetHit
 {
     public RtHit hit;         // what lies behind, or the surface of the water
@@ -446,6 +447,7 @@ struct Water
 Water water_before(RtScene scene, Ray ray, float far)
 {
     Water w = { { -1, 0, 0, 0, 0 }, false, 1, 0, 0, 0 };
+#ifndef NO_WATER
     if ((scene.flags & 32) == 0) return w;
     if (far >= 0) ray.t_max = far;
     w.hit = rt_closest(scene, ray, kRtMaskWater);
@@ -458,6 +460,7 @@ Water water_before(RtScene scene, Ray ray, float far)
     w.normal = s.normal;
     float flat = 1 - saturate(abs(dot(s.normal, ray.direction)));
     w.mirrors = lerp(kWaterMirrors, 1, flat * flat * flat * flat * flat);
+#endif
     return w;
 }
 // `shows_sky`: the water mirrors the open sky, which some of the rays then find. For those who take light evenly from all sides where a ray

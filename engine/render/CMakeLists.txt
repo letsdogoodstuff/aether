@@ -19,24 +19,38 @@ foreach(source IN LISTS traced_programs)
     list(APPEND packages ${source})
   endif()
 endforeach()
+# Programs that are compiled twice, because the mere code for something that few scenes have makes them slower: x.shader without it and, for scenes
+# that have it, x_wet.shader with all that is in the source. Whoever loads them makes both and chooses for each picture.
+set(wet_programs gi_cache_light gi_integrate gi_probes_aim gi_probes_filter gi_probes_place gi_probes_trace refl_gather refl_rough refl_soft refl_trace)
 set(outputs)
 foreach(source IN LISTS packages)
   get_filename_component(name ${source} NAME_WE)
-  set(output ${AETHER_SHADER_DIR}/${name}.shader)
+  set(variants ${name})
+  set(without)
+  if(name IN_LIST wet_programs)
+    list(APPEND variants ${name}_wet)
+    set(without -D NO_WATER=1)
+  endif()
   # As Metal source: for a precompiled library, aether_shaderc takes warnings about temporaries that Slang generated in
   # these for errors. The cost is that Metal compiles them when radiance mode is first used.
   set(form)
   if(name MATCHES "^(gi|refl)_|^glass_gather$")
     set(form --msl)
   endif()
-  add_custom_command(OUTPUT ${output}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${AETHER_SHADER_DIR}
-    COMMAND aether_shaderc ${source} -o ${output} --depfile ${output}.d -I ${radiance_dir}/reflections -I ${radiance_dir}/realtime -I ${radiance_dir}/rt_scene -I ${shader_dir} ${form}
-    DEPENDS aether_shaderc ${source}
-    DEPFILE ${output}.d
-    COMMENT "Compiling shader ${name}"
-    VERBATIM)
-  list(APPEND outputs ${output})
+  foreach(variant IN LISTS variants)
+    set(output ${AETHER_SHADER_DIR}/${variant}.shader)
+    if(NOT variant STREQUAL name)
+      set(without)
+    endif()
+    add_custom_command(OUTPUT ${output}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${AETHER_SHADER_DIR}
+      COMMAND aether_shaderc ${source} -o ${output} --depfile ${output}.d -I ${radiance_dir}/reflections -I ${radiance_dir}/realtime -I ${radiance_dir}/rt_scene -I ${shader_dir} ${form} ${without}
+      DEPENDS aether_shaderc ${source}
+      DEPFILE ${output}.d
+      COMMENT "Compiling shader ${variant}"
+      VERBATIM)
+    list(APPEND outputs ${output})
+  endforeach()
 endforeach()
 # The direct light of scenes in which no lamp throws a picture.
 foreach(name direct_rays direct_maps)

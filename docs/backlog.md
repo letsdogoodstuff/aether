@@ -267,6 +267,8 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       gets the renderer's rule by roughness. The candles' flames are brighter than their lamp, so there light really is missing: they are to light by themselves
 - [ ] Rock casts no ray-traced shadow if its mesh begins with a river that falls: an entity takes `cast_shadows` from the first part of its mesh, and water
       has none
+- [ ] Scenes with glass and without water still carry the code for water in `glass_gather`, which has one form only. The other ten programs with such code have
+      two (`radiance.md`, "Programs for scenes without water"). What it costs there is not measured
 - [ ] Bounced light and water, see "Light from a pool" in `validation.md`: water that glows, water on figures, and rays from below the surface keep an opacity
       of 0.3; gloss of rough surfaces beside water gets a little of its sky from below the horizon (`refl_blur.slang`, not measured)
 - [ ] A glowing box on the ground (0.5 m, 1.5 m before a wall, nothing else gives light) brings the wall 9 % less light than in the path tracer: 445 against 487
@@ -475,7 +477,8 @@ manner of Ghibli and the graphics of Genshin Impact. Built after Ekadia; until t
       though one costs the GPU 6.6 to 6.7 ms and the CPU 4.6 to 4.7: from its beginning to the end of its GPU work it takes 11.3 ms, more than one refresh, and 172 of
       428 stayed for two. `fps` agreed in all four recordings with the refreshes that showed a new picture. Once in the fight nothing moved for 300 ms, 129 of them
       while the buffer `materials` was made; no pipeline was. Why that takes so long is open
-- [ ] On Windows the first picture of a finished game in radiance mode comes after 9.2 s (fast mode: 3.3 s, later about 1 s): no pipelines are made ready there yet
+- [ ] On Windows the first picture of a finished game in radiance mode comes after 9.2 s (fast mode: 3.3 s, later about 1 s): no pipelines are made ready there yet.
+      Since the programs for scenes without water there are 17 pipelines more. Make the form that the scene needs first and the other one in the background
 
 **Speed at native resolution: begun and parked** (the lead, 2026-12-24). What the user sees comes first, and drawing at 1280x720 for 1920x1080 is there for 60 pictures a second
 (15.0 to 9.7 ms in the village by day, `overview.md`; the vault's fight is not measured yet). If that is not enough, in this order:

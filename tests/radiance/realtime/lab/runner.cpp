@@ -6,6 +6,8 @@
 #include <cstring>
 #include <span>
 
+#include "engine_program.h"
+
 namespace lab {
 using namespace aether;
 using namespace aether::radiance;
@@ -63,18 +65,23 @@ fs::path shader_root() {
     return other != nullptr ? other : AETHER_SHADER_ROOT;
 }
 
-Result<rhi::ShaderProgram> load_shader(shader::Compiler& compiler, const fs::path& path) {
-    const fs::path root = shader_root();
-    auto out = compiler.compile({.source = path, .include_dirs = {root / "radiance/realtime", root / "radiance/rt_scene", root}});
+namespace {
+std::vector<fs::path> include_dirs() { return {shader_root() / "radiance/realtime", shader_root() / "radiance/rt_scene", shader_root()}; }
+
+Result<rhi::ShaderProgram> compiled(shader::Compiler& compiler, const shader::CompileRequest& request) {
+    auto out = compiler.compile(request);
     if (!out.program) return std::unexpected(shader::to_errors(out.diagnostics));
     return std::move(*out.program);
 }
+}  // namespace
+
+Result<rhi::ShaderProgram> load_shader(shader::Compiler& compiler, const fs::path& path) { return compiled(compiler, {.source = path, .include_dirs = include_dirs()}); }
 
 Result<Runner> Runner::create(rhi::Device& device, shader::Compiler& compiler, const RtScene& scene, std::uint32_t width, std::uint32_t height, const GiSettings& settings) {
     Runner r;
     r.device_ = &device, r.scene_ = &scene, r.width_ = width, r.height_ = height;
     TRY(gi, RealtimeGi::create(device, scene, {.width = width, .height = height, .settings = settings, .load = [&](std::string_view name) {
-        return load_shader(compiler, shader_root() / "radiance/realtime" / (std::string(name) + ".slang"));
+        return compiled(compiler, engine_program(shader_root() / "radiance/realtime", name, include_dirs()));
     }}));
     r.gi_ = std::make_unique<RealtimeGi>(std::move(gi));
     TRY(program, load_shader(compiler, AETHER_LAB_SHADER));

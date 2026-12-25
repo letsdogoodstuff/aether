@@ -23,10 +23,11 @@ struct Kernel {
     const char* file;
     const char* entry;
     bool traces = false;
+    bool wet = false;  // as in realtime.cpp
 };
 enum KernelId : std::size_t { tabulate, weigh, begin, classify, finish, trace, go_on, blur, soft, rough, gather, filter, view, kernel_count };
-constexpr std::array<Kernel, kernel_count> kKernels{{{"refl_classify", "tabulate"}, {"refl_blur", "weigh"}, {"refl_classify", "begin"}, {"refl_classify", "classify"}, {"refl_classify", "finish"}, {"refl_trace", "trace", true}, {"refl_trace", "go_on", true}, {"refl_blur", "blur"}, {"refl_soft", "soft"}, {"refl_rough", "rough"},
-                                                     {"refl_gather", "gather"}, {"refl_filter", "filter"}, {"refl_view", "show"}}};
+constexpr std::array<Kernel, kernel_count> kKernels{{{"refl_classify", "tabulate"}, {"refl_blur", "weigh"}, {"refl_classify", "begin"}, {"refl_classify", "classify"}, {"refl_classify", "finish"}, {"refl_trace", "trace", true, true}, {"refl_trace", "go_on", true, true}, {"refl_blur", "blur"}, {"refl_soft", "soft", false, true}, {"refl_rough", "rough", false, true},
+                                                     {"refl_gather", "gather", false, true}, {"refl_filter", "filter"}, {"refl_view", "show"}}};
 
 }  // namespace
 
@@ -40,8 +41,11 @@ struct Reflections::State {
     const RtScene* scene = nullptr;
     const RealtimeGi* gi = nullptr;
     ReflectionDesc desc;
-    std::array<Pipeline, kernel_count> pipelines;
-    rhi::Descriptor trace_table{}, onward_table{};
+    struct Program {
+        Pipeline pipeline;
+        rhi::Descriptor table{};
+    };
+    std::array<Program, kernel_count> dry, wet;
     Buffer rays, counters, tiles, kinds_a, kinds_b, blurred, lobes, onward, stats;
     std::uint32_t probes = 0;  // of the realtime GI, at most
     std::map<std::string, Texture> textures;
@@ -56,8 +60,9 @@ struct Reflections::State {
     rhi::Descriptor read(const std::string& name) const { return *device->texture_descriptor(textures.at(name)); }
     rhi::Descriptor write(const std::string& name) const { return *device->storage_descriptor(textures.at(name)); }
     void bind(rhi::CommandList& c, KernelId kernel) {
-        c.bind_pipeline(pipelines[kernel]);
-        block.scene.table = kernel == trace ? trace_table : kernel == go_on ? onward_table : rhi::Descriptor{};
+        const Program& p = (kKernels[kernel].wet && (block.scene.flags & kRtHasWater) != 0 ? wet : dry)[kernel];
+        c.bind_pipeline(p.pipeline);
+        block.scene.table = p.table;
         c.bind_block(0, block);
     }
 };
@@ -80,24 +85,28 @@ Result<Reflections> Reflections::create(rhi::Device& device, const RtScene& scen
     s->device = &device, s->scene = &scene, s->gi = &gi, s->desc = desc;
 
     std::map<std::string, rhi::ShaderProgram, std::less<>> programs;
-    for (std::size_t i = 0; i < kernel_count; ++i) {
-        const Kernel& k = kKernels[i];
-        if (!programs.contains(k.file)) {
-            auto program = desc.load(k.file);
-            if (!program) return std::unexpected(program.error());
-            if (auto checked = gpu_refl::check_layout(*program); !checked) return std::unexpected(checked.error());
-            programs.emplace(k.file, std::move(*program));
+    for (const bool wet : {false, true})
+        for (std::size_t i = 0; i < kernel_count; ++i) {
+            const Kernel& k = kKernels[i];
+            if (wet && !k.wet) continue;
+            const std::string file = std::string(k.file) + (wet ? "_wet" : "");
+            if (!programs.contains(file)) {
+                auto program = desc.load(file);
+                if (!program) return std::unexpected(program.error());
+                if (auto checked = gpu_refl::check_layout(*program); !checked) return std::unexpected(checked.error());
+                programs.emplace(file, std::move(*program));
+            }
+            auto pipeline = device.create_compute_pipeline(programs.find(file)->second,
+                {.entry = k.entry, .intersection = k.traces ? scene.intersection() : rhi::IntersectionDesc{}, .label = std::format("{}.{}", file, k.entry)});
+            if (!pipeline) return std::unexpected(pipeline.error());
+            State::Program& out = (wet ? s->wet : s->dry)[i];
+            out.pipeline = std::move(*pipeline);
+            if (k.traces) {
+                auto table = scene.table(out.pipeline);
+                if (!table) return std::unexpected(table.error());
+                out.table = *table;
+            }
         }
-        auto pipeline = device.create_compute_pipeline(programs.find(k.file)->second,
-            {.entry = k.entry, .intersection = k.traces ? scene.intersection() : rhi::IntersectionDesc{}, .label = std::format("{}.{}", k.file, k.entry)});
-        if (!pipeline) return std::unexpected(pipeline.error());
-        s->pipelines[i] = std::move(*pipeline);
-    }
-    for (const auto& [out, kernel] : {std::pair{&s->trace_table, trace}, {&s->onward_table, go_on}}) {
-        auto table = scene.table(s->pipelines[kernel]);
-        if (!table) return std::unexpected(table.error());
-        *out = *table;
-    }
 
     const std::uint64_t pixels = std::uint64_t{desc.width} * desc.height;
     s->block.max_rays = static_cast<std::uint32_t>(std::ceil(static_cast<double>(desc.settings.rays_per_pixel) * static_cast<double>(pixels)));

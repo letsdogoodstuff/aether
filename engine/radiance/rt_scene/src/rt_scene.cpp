@@ -28,7 +28,7 @@ constexpr std::size_t kMaxChanges = 4096;         // beyond this, everything cou
 constexpr std::uint32_t kMaxSlots = 1u << 24;     // TlasInstance::id
 constexpr std::uint32_t kInUse = 1;
 constexpr std::uint32_t kHasBaseColor = 1, kHasSurface = 2, kHasEmissive = 4, kOpaque = 8, kOnlySeen = 16;
-constexpr std::uint32_t kVertexColors = 16, kHasWater = 32;  // of RtSceneView::flags
+constexpr std::uint32_t kVertexColors = 16;  // of RtSceneView::flags
 
 Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -1289,7 +1289,7 @@ Result<RtSceneView> RtScene::view(rhi::PipelineHandle pipeline) const {
     v.emissive_count = s.emissive_power > 0 ? static_cast<std::uint32_t>(s.emissive.size()) : 0;
     v.change_count = static_cast<std::uint32_t>(s.changes.size());
     v.emissive_power = static_cast<float>(s.emissive_power);
-    v.flags = (s.colored ? kVertexColors : 0u) | (s.all_changed ? 1u : 0u) | (s.distant_changed ? 2u : 0u) | (s.needs_alpha ? 4u : 0u) | (s.has_water ? kHasWater : 0u) | (s.sky.kind == RtSky::Kind::panorama && s.sky.handle ? kRtNoSkyTable : 0u);
+    v.flags = (s.colored ? kVertexColors : 0u) | (s.all_changed ? 1u : 0u) | (s.distant_changed ? 2u : 0u) | (s.needs_alpha ? 4u : 0u) | (s.has_water ? kRtHasWater : 0u) | (s.sky.kind == RtSky::Kind::panorama && s.sky.handle ? kRtNoSkyTable : 0u);
     return v;
 }
 
