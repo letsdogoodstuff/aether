@@ -2,6 +2,7 @@
 # Keeps heavy commands (full builds, GPU benchmarks, captures) out of each other's way on this machine.
 # Usage: tools/heavy.sh <command> [args...]     tools/heavy.sh --report [minutes]: who waited and who worked, by command
 # AETHER_HEAVY_FIRST=1 passes the queue: only for tools/cleancheck.sh and for what the lead names, or it helps nobody.
+# AETHER_HEAVY_LAST=1 lets everybody else go ahead, for up to half an hour: for work that the version under way does not need.
 # What may run side by side: one AETHER_HEAVY_KIND=build, which only compiles, and two AETHER_HEAVY_KIND=results, which use the GPU
 # for results that no other load can change. Whatever takes a time, or needs much memory, says nothing and runs alone.
 # A turn ends after 300 s with all it has started, or everybody would wait for what hangs. AETHER_HEAVY_LIMIT=<seconds> asks for more.
@@ -16,13 +17,14 @@ fi
 export AETHER_HEAVY_LIMIT="${AETHER_HEAVY_LIMIT:-300}" AETHER_HEAVY_ASKED="$(date +%s)" AETHER_HEAVY_LOG="$log" AETHER_HEAVY_WATCH="$(cd "$(dirname "$0")" && pwd)/memwatch.cpp"
 kind=${AETHER_HEAVY_KIND:-alone}; unset AETHER_HEAVY_KIND
 case "$kind" in build|results|alone) ;; *) echo "AETHER_HEAVY_KIND is build, results or nothing, not $kind" >&2; exit 64;; esac
+passes=${AETHER_HEAVY_FIRST:+first}; [ -z "${AETHER_HEAVY_LAST:-}" ] || passes=last; unset AETHER_HEAVY_FIRST AETHER_HEAVY_LAST
 # Sleeps for the limit, then ends all that the shell given has started, itself and the memory watcher left out.
 export AETHER_HEAVY_GUARD='my ($shell, $limit, $beside) = @ARGV; sleep $limit; $SIG{TERM} = "IGNORE"; my %below;
   for (split /\n/, `ps -axo pid=,ppid=`) { my ($p, $q) = split; push @{$below{$q}}, $p }
   my @all = grep { $_ != $$ && $_ != $beside } @{$below{$shell} || []};
   for (my $i = 0; $i < @all; $i++) { push @all, @{$below{$all[$i]} || []} }
   print STDERR "tools/heavy.sh: over the limit of $limit s, ended\n"; kill "TERM", @all; sleep 3; kill "KILL", @all; exit 9'
-exec /usr/bin/perl "$(cd "$(dirname "$0")" && pwd)/heavy_lane.pl" "$locks" "$kind" "${AETHER_HEAVY_FIRST:+1}" /bin/bash -c '
+exec /usr/bin/perl "$(cd "$(dirname "$0")" && pwd)/heavy_lane.pl" "$locks" "$kind" "$passes" /bin/bash -c '
   asked=$AETHER_HEAVY_ASKED log=$AETHER_HEAVY_LOG source=$AETHER_HEAVY_WATCH limit=$AETHER_HEAVY_LIMIT; unset AETHER_HEAVY_LIMIT AETHER_HEAVY_ASKED AETHER_HEAVY_LOG AETHER_HEAVY_WATCH
   watch="${log%/*}/aether-memwatch" beside=
   [ "$watch" -nt "$source" ] || { xcrun clang++ -std=c++23 -O2 "$source" -framework CoreFoundation -framework IOKit -o "$watch.new" && mv "$watch.new" "$watch"; } > /dev/null 2>&1

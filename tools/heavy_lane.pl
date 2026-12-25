@@ -1,14 +1,15 @@
 #!/usr/bin/perl
 # Part of tools/heavy.sh: waits for a lane, runs the command, and gives the lane back when it ends, however it ends.
-# Usage: heavy_lane.pl <start of the lock files' names> <build|results|alone> <1: passes the queue> <command> [args...]
+# Usage: heavy_lane.pl <start of the lock files' names> <build|results|alone> <first: passes the queue, last: stands back, or empty> <command> [args...]
 # The lanes are flock(2) locks on files that stay, which the system frees with the process:
 #   the GPU's     held alone by "alone", shared by the pictures under way
 #   two places    for "results": while one loads or compares, the other draws (the GPU was busy 47 % of the time with one, 2026-12-24)
 #   the build's   held by "build" and by "alone"
-# Usual jobs come through a door one after the other, and the first of them lets whoever passes the queue go ahead.
+# Usual jobs come through a door one after the other, and the first of them lets whoever passes the queue go ahead. A job that stands back
+# goes through only when nobody is at the door.
 use strict; use warnings; use Fcntl ':flock';
 
-my ($locks, $kind, $first, @command) = @ARGV;
+my ($locks, $kind, $passes, @command) = @ARGV; my ($first, $last) = ($passes eq 'first', $passes eq 'last');
 my %files;
 sub file { my $name = shift; $files{$name} //= do { open(my $f, '>>', "$locks$name.lock") or die "$locks$name.lock: $!\n"; $f } }
 sub take { my ($name, $how) = @_; flock(file($name), $how | LOCK_NB) }
@@ -17,6 +18,7 @@ sub nap { select(undef, undef, undef, $_[0]) }
 
 my $side = $kind eq 'build' ? '-build' : '';
 my ($door, $ahead) = ("$side-door", "$side-ahead");
+if ($last) { my $until = time + 1800; nap(1) until take($door, LOCK_EX) || time > $until }
 flock(file($first ? $ahead : $door), $first ? LOCK_SH : LOCK_EX) or die "lock: $!\n";
 sub my_turn { return 1 if $first; my $free = take($ahead, LOCK_EX); leave($ahead); $free }
 
