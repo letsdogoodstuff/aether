@@ -1,5 +1,7 @@
 #include <fstream>
 
+#include "aether/net/link.h"
+#include "aether/net/noise.h"
 #include "input_system.h"
 #include "net_system.h"
 
@@ -22,14 +24,21 @@ Json json_of(const net::Event& e) {
 Result<Reply> net_host(Call& call) {
     const Json* name = call.args.find("name");
     const Json* players = call.args.find("players");
+    const Json* longest = call.args.find("max_message_kb");
     if (auto done = call.engine.net->host(name ? *name->as_string() : std::string(),
-                                       players ? static_cast<std::uint32_t>(*players->as_number()) : net::kMostPlayers); !done) return fail(std::move(done.error()));
+                                          players ? static_cast<std::uint32_t>(*players->as_number()) : net::kMostPlayers,
+                                          longest ? static_cast<std::size_t>(*longest->as_number()) << 10 : net::kUsualMessage);
+        !done)
+        return fail(std::move(done.error()));
     return Reply{};
 }
 
 Result<Reply> net_join(Call& call) {
     const Json* name = call.args.find("name");
-    if (auto done = call.engine.net->join(*call.args.find("address")->as_string(), name ? *name->as_string() : std::string()); !done) return fail(std::move(done.error()));
+    if (auto done = call.engine.net->join(*call.args.find("address")->as_string(), name ? *name->as_string() : std::string(),
+                                          *call.args.find("code")->as_string());
+        !done)
+        return fail(std::move(done.error()));
     return Reply{};
 }
 
@@ -53,6 +62,25 @@ Result<Reply> net_send(Call& call) {
     const Json* to = call.args.find("to");
     Reply reply;
     reply.result.set("sent", call.engine.net->send(to ? static_cast<std::uint32_t>(*to->as_number()) : 0, payload, bytes != nullptr));
+    return reply;
+}
+
+Result<Reply> net_drop(Call& call) {
+    const Json* reason = call.args.find("reason");
+    Reply reply;
+    reply.result.set("dropped", call.engine.net->drop(static_cast<std::uint32_t>(*call.args.find("player")->as_number()),
+                                                      reason ? *reason->as_string() : std::string()));
+    return reply;
+}
+
+Result<Reply> net_new_code(Call& call) {
+    if (auto done = call.engine.net->new_code(); !done) return fail(std::move(done.error()));
+    return Reply{};
+}
+
+Result<Reply> net_code(Call& call) {
+    Reply reply;
+    reply.result.set("code", call.engine.net->code());
     return reply;
 }
 
@@ -83,39 +111,65 @@ Result<NetSystem::Settings> NetSystem::allowed() const {
     return out;
 }
 
-Result<void> NetSystem::host(std::string name, std::uint32_t players) {
+bool NetSystem::drop(std::uint32_t player, std::string_view reason) {
+    if (role_ != "host" || !peers_.contains(player)) return false;
+    // The leave event that follows is what the simulation knows of it, and what a replay brings back.
+    if (session_) session_->drop(player, reason);
+    return true;
+}
+
+Result<void> NetSystem::new_code() {
+    if (role_ != "host") return fail(ErrorCode::invalid_value, "only the host of a table has a room code");
+    if (engine_.input->replaying()) return {};
+    net::wipe(code_);
+    code_ = net::make_room_code();
+    if (session_) session_->set_code(code_);
+    return {};
+}
+
+Result<void> NetSystem::host(std::string name, std::uint32_t players, std::size_t max_message) {
     if (!engine_.sim.world) return fail(ErrorCode::invalid_value, "simulation is stopped");
     const auto settings = allowed();
     if (!settings) return fail(settings.error());
     if (at_a_table()) return fail(ErrorCode::invalid_value, "this run is at a table already; net.leave first");
     role_ = "host";
     me_ = net::kHost;
-    // Recorded, so that a replay is told apart from a live run before it gets here.
-    pending_.push_back(Json(Json::Object{{"type", "open"}}));
+    // Recorded, so that a replay is told apart from a live run before it gets here; and with it what the run is from now on,
+    // whether a script or a tool asked.
+    pending_.push_back(Json(Json::Object{{"type", "open"}, {"name", role_}}));
     if (engine_.input->replaying()) return {};
-    if (carrier_) session_ = carrier_->host({.name = std::move(name), .players = players, .port = settings->port});
+    code_ = net::make_room_code();
+    leaving_.clear();  // one that is still ending holds the port
+    if (carrier_) session_ = carrier_->host({.name = std::move(name), .code = code_, .players = players, .port = settings->port, .max_message = max_message});
     else pending_.push_back(json_of({.type = net::Event::Type::failed, .reason = "this engine has no network"}));
     return {};
 }
 
-Result<void> NetSystem::join(std::string address, std::string name) {
+Result<void> NetSystem::join(std::string address, std::string name, const std::string& code) {
     if (!engine_.sim.world) return fail(ErrorCode::invalid_value, "simulation is stopped");
     const auto settings = allowed();
     if (!settings) return fail(settings.error());
     if (at_a_table()) return fail(ErrorCode::invalid_value, "this run is at a table already; net.leave first");
     if (!net::split_address(address, settings->port)) return fail(ErrorCode::invalid_value, "not host or host:port", "address");
     role_ = "player";
-    pending_.push_back(Json(Json::Object{{"type", "open"}}));
+    pending_.push_back(Json(Json::Object{{"type", "open"}, {"name", role_}}));
     if (engine_.input->replaying()) return {};
-    if (carrier_) session_ = carrier_->join({.address = std::move(address), .name = std::move(name), .port = settings->port});
+    leaving_.clear();
+    if (carrier_) session_ = carrier_->join({.address = std::move(address), .name = std::move(name), .code = code, .port = settings->port});
     else pending_.push_back(json_of({.type = net::Event::Type::failed, .reason = "this engine has no network"}));
     return {};
 }
 
 void NetSystem::close() {
-    session_.reset();
+    // Not waited for on the game's thread.
+    if (session_) {
+        session_->end();
+        if (!session_->done()) leaving_.push_back(std::move(session_));
+        session_.reset();
+    }
     role_.clear();
     open_ = false;
+    net::wipe(code_);
     me_ = 0;
     peers_.clear();
 }
@@ -149,14 +203,16 @@ void NetSystem::reset() {
 }
 
 void NetSystem::tick(SimContext& context) {
+    std::erase_if(leaving_, [](const auto& one) { return one->done(); });
     Json::Array now = engine_.input->take_net();
     if (engine_.input->replaying()) {
         pending_.clear();
     } else {
         Json::Array live = std::exchange(pending_, {});
         std::ranges::move(live, std::back_inserter(now));
+        // Nothing more is taken from a player whose words the scripts have not caught up with.
         if (session_)
-            for (const net::Event& e : session_->poll(kEventsPerTick, net::kMostMessage)) now.push_back(json_of(e));
+            for (const net::Event& e : session_->poll(kEventsPerTick, net::kMostMessage, players_behind(engine_))) now.push_back(json_of(e));
     }
     events_.clear();
     if (now.empty()) return;
@@ -165,6 +221,10 @@ void NetSystem::tick(SimContext& context) {
         const std::string type = *e.find("type")->as_string();
         if (type == "open") {
             open_ = true;
+            if (const Json* role = e.find("name"); role && role->as_string()) {
+                role_ = *role->as_string() == "host" ? "host" : "player";
+                if (role_ == "host") me_ = net::kHost;
+            }
             continue;
         }
         const Json* peer = e.find("peer");
@@ -200,21 +260,38 @@ void register_net_commands(Registry& registry) {
                   .doc = "Open a table for other players; this run is its host." + where,
                   .kind = CommandKind::mutation,
                   .args = object({{"name", string("What players see as the host's name", net::kMostName)},
-                                  {"players", integer("Most players besides the host; default 16", 1, net::kMostPlayers)}}),
+                                  {"players", integer("Most players besides the host; default 16", 1, net::kMostPlayers)},
+                                  {"max_message_kb", integer("Most of one message of a player, in KiB; default 64. A longer one puts the player out", 1,
+                                                             net::kMostMessage >> 10)}}),
                   .result = object({}), .permission = "sim.control", .handler = &net_host});
     registry.add({.name = "net.join", .game = true, .doc = "Join a host's table." + where,
                   .kind = CommandKind::mutation,
-                  .args = object({{"address", string("host:port; the port may be left out", 260), true}, {"name", string("One's own name", net::kMostName)}}),
+                  .args = object({{"address", string("host:port; the port may be left out", 260), true},
+                                  {"code", string("The room code the host shows, as typed or pasted", 64), true},
+                                  {"name", string("One's own name", net::kMostName)}}),
                   .result = object({}), .permission = "sim.control", .handler = &net_join});
     registry.add({.name = "net.leave", .game = true, .doc = "Leave the table; the host closes it for all.",
                   .kind = CommandKind::mutation, .result = object({}), .permission = "sim.control", .handler = &net_leave});
     registry.add({.name = "net.send", .game = true,
-                  .doc = "Send a message of up to 4 MiB, whole and in order. From a player it goes to the host; from the host to `to`, or to all.",
+                  .doc = "Send a message, whole and in order. From a player it goes to the host, which takes 64 KiB unless net.host said more; "
+                         "from the host, up to 4 MiB to `to`, or to all.",
                   .kind = CommandKind::mutation,
                   .args = object({{"data", string("Text", net::kMostMessage)}, {"bytes", string("Or bytes, as base64", (net::kMostMessage + 2) / 3 * 4)},
                                   {"to", integer("A player's number; default all", 0, 1e9)}}),
                   .result = object({{"sent", boolean("False when there is nobody by that number")}}),
                   .permission = "sim.control", .handler = &net_send});
+    registry.add({.name = "net.code", .game = true,
+                  .doc = "The room code of the table this run hosts, for the player to pass on; else empty. A script may ask in ui() alone.",
+                  .kind = CommandKind::query, .result = object({{"code", string("Four groups of four")}}), .handler = &net_code});
+    registry.add({.name = "net.drop", .game = true,
+                  .doc = "The host puts a player out, who is told the reason. They may join again with the code: to keep them out, net.new_code.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"player", integer("The player's number", 2, 1e9), true}, {"reason", string("For the player", net::kMostReason)}}),
+                  .result = object({{"dropped", boolean("False when there is no such player, or this run is not the host")}}),
+                  .permission = "sim.control", .handler = &net_drop});
+    registry.add({.name = "net.new_code", .game = true,
+                  .doc = "The host's table gets a new room code and the old one ends. Who is at the table stays.",
+                  .kind = CommandKind::mutation, .result = object({}), .permission = "sim.control", .handler = &net_new_code});
     registry.add({.name = "net.peers", .game = true, .doc = "Who is at the table. A player sees the host alone.",
                   .kind = CommandKind::query,
                   .result = object({{"role", string("host, player, or empty")}, {"me", integer("One's own number; the host is 1")},

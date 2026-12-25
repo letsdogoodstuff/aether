@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace aether::platform {
@@ -35,7 +36,8 @@ void close_socket(int socket);
 // Neither accepting, connecting, reading nor writing waits. The sockets are used like the others below.
 int listen_loopback(std::uint16_t& port, bool six);  // port 0: any free one, and says which
 int connect_loopback(std::uint16_t port, bool six);  // done when it can be written; then connect_failed() says how
-int accept_tcp(int listener);
+// `from`, if given, gets who came, as far as connections are told apart: an IPv4 address, or the /64 of an IPv6 one.
+int accept_tcp(int listener, std::string* from = nullptr);
 bool connect_failed(int socket);
 
 // Bytes sent or received, 0 at the end of the stream, or -1; then again() tells whether it is only not possible now.

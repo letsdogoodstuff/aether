@@ -2,31 +2,12 @@
 #include <map>
 #include <mutex>
 
+#include "aether/net/noise.h"
 #include "aether/net/session.h"
+#include "waiting.h"
 
 namespace aether::net {
 namespace {
-
-struct Inbox {
-    std::deque<Event> events;
-    std::size_t bytes = 0;
-
-    void put(Event event) {
-        bytes += event.data.size();
-        events.push_back(std::move(event));
-    }
-    std::vector<Event> take(std::size_t most_events, std::size_t most_bytes) {
-        std::vector<Event> out;
-        std::size_t taken = 0;
-        while (!events.empty() && out.size() < most_events && (out.empty() || taken + events.front().data.size() <= most_bytes)) {
-            taken += events.front().data.size();
-            out.push_back(std::move(events.front()));
-            events.pop_front();
-        }
-        bytes -= taken;
-        return out;
-    }
-};
 
 struct Table;
 
@@ -36,13 +17,13 @@ struct Hub {
 };
 
 struct Seat {
-    Inbox inbox;
+    WaitingEvents inbox;
     Table* table = nullptr;  // null once it is over for this player
     std::uint32_t id = 0;
 };
 
 struct Table {
-    Inbox inbox;
+    WaitingEvents inbox;
     Hosting what;
     std::map<std::uint32_t, Seat*> seats;
     std::uint32_t next = kHost + 1;
@@ -61,7 +42,8 @@ public:
     MemoryHost(std::shared_ptr<Hub> hub, const Hosting& what) : hub_(std::move(hub)) {
         const std::lock_guard lock(hub_->mutex);
         table_.what = what;
-        if (hub_->tables.try_emplace(what.port, &table_).second) table_.inbox.put({.type = Event::Type::hosting});
+        if (!key_of_room_code(what.code)) table_.inbox.put({.type = Event::Type::failed, .reason = "a table needs a room code"});
+        else if (hub_->tables.try_emplace(what.port, &table_).second) table_.inbox.put({.type = Event::Type::hosting});
         else table_.inbox.put({.type = Event::Type::failed, .reason = "the port is taken"});
     }
     ~MemoryHost() override {
@@ -73,9 +55,24 @@ public:
         const auto it = hub_->tables.find(table_.what.port);
         if (it != hub_->tables.end() && it->second == &table_) hub_->tables.erase(it);
     }
-    std::vector<Event> poll(std::size_t most_events, std::size_t most_bytes) override {
+    std::vector<Event> poll(std::size_t most_events, std::size_t most_bytes, std::span<const std::uint32_t> hold) override {
         const std::lock_guard lock(hub_->mutex);
-        return table_.inbox.take(most_events, most_bytes);
+        return table_.inbox.take(most_events, most_bytes, hold);
+    }
+    void drop(std::uint32_t player, std::string_view reason) override {
+        const std::lock_guard lock(hub_->mutex);
+        const auto found = table_.seats.find(player);
+        if (found == table_.seats.end()) return;
+        Seat& seat = *found->second;
+        table_.inbox.forget(player);
+        seat.inbox.put({.type = Event::Type::lost, .reason = std::string(reason.empty() ? "the host put you out" : reason)});
+        table_.seats.erase(found);
+        seat.table = nullptr;
+        table_.inbox.put({.type = Event::Type::leave, .peer = player, .reason = "put out: " + std::string(reason)});
+    }
+    void set_code(std::string_view code) override {
+        const std::lock_guard lock(hub_->mutex);
+        if (key_of_room_code(code)) table_.what.code = code;
     }
     void send(std::uint32_t to, std::string_view data, bool bytes) override {
         const std::lock_guard lock(hub_->mutex);
@@ -83,7 +80,7 @@ public:
         for (auto& [id, seat] : table_.seats) {
             if (to != 0 && to != id) continue;
             // Messages come all or none: a player who does not take them in goes.
-            if (seat->inbox.bytes + data.size() > kMostQueued) slow.push_back(seat);
+            if (seat->inbox.bytes(kHost) + data.size() > kMostQueued) slow.push_back(seat);
             else seat->inbox.put({.type = Event::Type::message, .peer = kHost, .data = std::string(data), .bytes = bytes});
         }
         for (Seat* seat : slow) table_.remove(*seat, "too slow", true);
@@ -105,6 +102,15 @@ public:
             return;
         }
         Table& table = *it->second;
+        const auto key = key_of_room_code(who.code);
+        if (!key) {
+            seat_.inbox.put({.type = Event::Type::failed, .reason = "that is no room code"});
+            return;
+        }
+        if (*key != *key_of_room_code(table.what.code)) {
+            seat_.inbox.put({.type = Event::Type::failed, .reason = "the host did not let us in"});
+            return;
+        }
         if (table.seats.size() >= table.what.players) {
             seat_.inbox.put({.type = Event::Type::failed, .reason = "the table is full"});
             return;
@@ -119,15 +125,16 @@ public:
         const std::lock_guard lock(hub_->mutex);
         if (seat_.table) seat_.table->remove(seat_, "left", false);
     }
-    std::vector<Event> poll(std::size_t most_events, std::size_t most_bytes) override {
+    std::vector<Event> poll(std::size_t most_events, std::size_t most_bytes, std::span<const std::uint32_t> hold) override {
         const std::lock_guard lock(hub_->mutex);
-        return seat_.inbox.take(most_events, most_bytes);
+        return seat_.inbox.take(most_events, most_bytes, hold);
     }
     void send(std::uint32_t, std::string_view data, bool bytes) override {
         const std::lock_guard lock(hub_->mutex);
         Table* const table = seat_.table;
         if (!table) return;
-        if (table->inbox.bytes + data.size() > kMostQueued) table->remove(seat_, "the host cannot take in as much", true);
+        if (data.size() > table->what.max_message) table->remove(seat_, "a message longer than this table takes", true);
+        else if (table->inbox.bytes(seat_.id) + data.size() > kMostQueued) table->remove(seat_, "the host cannot take in as much", true);
         else table->inbox.put({.type = Event::Type::message, .peer = seat_.id, .data = std::string(data), .bytes = bytes});
     }
 

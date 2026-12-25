@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "aether/net/session.h"
 #include "internal.h"
@@ -22,9 +23,13 @@ public:
     void reset() override;
 
     void set_carrier(std::shared_ptr<net::Carrier> carrier) { carrier_ = std::move(carrier); }
-    Result<void> host(std::string name, std::uint32_t players);
-    Result<void> join(std::string address, std::string name);
+    Result<void> host(std::string name, std::uint32_t players, std::size_t max_message);
+    Result<void> join(std::string address, std::string name, const std::string& code);
+    // Of the table this run hosts; else empty. Only for who shows it: never in the record, a log or a save.
+    const std::string& code() const { return code_; }
     void leave();
+    bool drop(std::uint32_t player, std::string_view reason);  // false: not the host, or nobody by that number
+    Result<void> new_code();                                   // of the table this run hosts
     bool send(std::uint32_t to, std::string_view data, bool bytes);
     Json peers() const;  // {role, me, peers: [{id, name}]}
     bool at_a_table() const { return !role_.empty(); }
@@ -44,7 +49,9 @@ private:
     Engine::Impl& engine_;
     std::shared_ptr<net::Carrier> carrier_ = net::tcp_carrier();  // opens nothing until it is asked to
     std::unique_ptr<net::Session> session_;
+    std::vector<std::unique_ptr<net::Session>> leaving_;  // still saying their last words, beside the game
     std::string role_;  // "host", "player" or none
+    std::string code_;
     std::uint32_t me_ = 0;
     bool open_ = false;
     std::map<std::uint32_t, std::string> peers_;

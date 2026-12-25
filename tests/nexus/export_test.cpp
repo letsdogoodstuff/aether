@@ -1,11 +1,14 @@
 // `aether export`: what goes into the application, what does not, and, on the GPU, that it plays as the engine does.
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 #include "aether/nexus/engine.h"
 #include "aether/nexus/export.h"
+#include "aether/platform/sockets.h"
 #include "aether/shader/pipelines.h"
 #include "display.h"
 #include "harness.h"
@@ -103,7 +106,7 @@ TEST_CASE("an export holds compiled scripts, licences and what a computed name m
     CHECK_FALSE(fs::exists(resources / "game/sounds/step_3.wav"));
     for (const auto& entry : fs::recursive_directory_iterator(app)) CHECK(entry.path().extension() != ".ts");
     const std::string licences = contents(resources / "LICENSES.txt");
-    for (const char* part : {"The FreeType Project", "Jolt Physics", "quickjs-ng", "SDL", "HarfBuzz"}) CHECK_MESSAGE(licences.contains(part), part);
+    for (const char* part : {"The FreeType Project", "Jolt Physics", "quickjs-ng", "SDL", "HarfBuzz", "libsodium"}) CHECK_MESSAGE(licences.contains(part), part);
 #ifdef NDEBUG  // a debug build names its object files for the debugger, and nobody hands one on
     const std::string program = contents(app / kProgram);
     for (const char* ours : {AETHER_SOURCE, AETHER_BUILD}) {
@@ -486,5 +489,45 @@ TEST_CASE("the application plays as the engine does, from its own files, and kee
     const auto damaged = play({"--ticks", "1"});
     CHECK_FALSE(damaged.second);
     CHECK_MESSAGE(damaged.first.contains("missing or damaged"), damaged.first);
+}
+#endif
+
+#ifdef AETHER_GPU_TEST
+TEST_CASE("an exported game without network.json opens no port, whatever its script calls") {
+    constexpr std::uint16_t kPort = 47800;  // the default
+    const auto listening = [] {
+        const int socket = platform::connect_loopback(kPort, false);
+        if (socket < 0) return false;
+        platform::Waiting wait{.socket = socket, .write = true};
+        const bool is = platform::wait_sockets({&wait, 1}, 100) && wait.ready && !platform::connect_failed(socket);
+        platform::close_socket(socket);
+        return is;
+    };
+    REQUIRE_MESSAGE(!listening(), "something on this machine already listens at 47800");
+    const std::vector<std::size_t> displays = displays_for_windows();
+    REQUIRE_FALSE(displays.empty());
+    const std::string display = std::to_string(displays.front());
+    // With network.json the same game does listen: that shows that the test would see it.
+    for (const bool asked : {false, true}) {
+        Project p;
+        write(p.root / "scripts/walk.ts", "export default script({\n  start() { net.host() },\n  update() {},\n})\n");
+        if (asked) write(p.root / "network.json", R"({"enabled": true})");
+        const auto made = p.exported();
+        REQUIRE_MESSAGE(made, why(made));
+        std::atomic<bool> over{false}, heard{false};
+        std::thread watch([&] {
+            while (!over) {
+                if (listening()) heard = true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        });
+        const auto played = run({(app_of(made) / kProgram).string(), "--mute", "--data", (p.dir.path / "data").string(), "--no-focus", "--display", display,
+                                 "--ticks", "600"});
+        over = true;
+        watch.join();
+        CAPTURE(played.first);
+        CHECK(heard == asked);
+        CHECK(played.first.contains("does not play over the network") == !asked);
+    }
 }
 #endif

@@ -374,6 +374,14 @@ pass. Not tried: a real window, keyboard, gamepad, fast mode. What it got stuck 
 
 Until 4, each feature gets one short timing at its hand-over, no tuning. Picture tests run two at a time (`tools/heavy.sh`), timings alone.
 
+**Network, step 5: who a player is** (2026-12-24, finding 7 of the network review; after version twelve). A name is not a
+person: two may give the same, or the host's, and whoever has the code can come as one who is away, so a game that keeps
+characters by name hands them over. Today only invisible, control and direction characters and empty names are refused,
+and the game shows the seat beside the name. Wanted: a key of the player's own, kept by the engine for each table and
+outside of saved games, proved in the handshake (a pattern such as Noise_XNpsk0: a third message, which can carry the
+hello, no more round trips); the host's script gets its hash as `who`. A token in the hello will not do, because any host
+could use it at another table. With it: coming back to one's seat on another day.
+
 ## Later stages
 Physics: overlap queries and shape casts are not there yet; neither is a step on more than one thread (2,744 packed crates
 take about 39 ms a tick, measured by the review of the physics patch, 2026-12-23).

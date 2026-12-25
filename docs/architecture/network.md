@@ -1,14 +1,15 @@
 # Network play
 
-One host and up to 16 players. Players talk to the host alone; the host decides what happens and tells them. Messages of
-up to 4 MiB, text or bytes, arrive whole and in order, or the connection ends.
+One host and up to 16 players. Players talk to the host alone; the host decides what happens and tells them. Messages,
+text or bytes, arrive whole and in order, or the connection ends. A host takes up to 64 KiB from a player in one message
+unless `net.host({max_message_kb})` says more (4096 at most); it sends up to 4 MiB.
 
 ## Parts
 
 - `engine/net`: the table (`aether/net/session.h`) and what carries it. No engine types, so it is tested and fuzzed
   alone. `tcp_carrier()` is what an engine has; `memory_carrier()` joins two engines in one process, for tests.
-- `aether/net/link.h`: the protocol of one connection, without the socket.
-- `commands_net.cpp`: `net.host`, `net.join`, `net.leave`, `net.send`, `net.peers`, for scripts and tools.
+- `aether/net/link.h`: the protocol of one connection, without the socket. `aether/net/noise.h`: its encryption.
+- `commands_net.cpp`: `net.host`, `net.join`, `net.leave`, `net.send`, `net.peers`, `net.drop`, `net.code`, `net.new_code`, for scripts and tools.
 - A game asks for the network in its project: `network.json` `{"enabled": true, "port": 47800}`. Without it, `net.host` and
   `net.join` are refused.
 
@@ -16,24 +17,112 @@ up to 4 MiB, text or bytes, arrive whole and in order, or the connection ends.
 
 **Nothing listens unless `net.host` is called**, by a script or a tool, in a project whose `network.json` allows it. A
 table listens at TCP port **47800** unless `network.json` says another, and `net.join` uses the same when the address
-names none. It listens at 127.0.0.1 and ::1 only, and only these (and `localhost`) can be joined: until connections are
-encrypted and a room code is asked for, the engine has no call that opens to, or connects to, another machine.
+names none. It listens at 127.0.0.1 and ::1 only, and only these (and `localhost`) can be joined: the engine has no call
+that opens to, or connects to, another machine. That is a step of its own, after the protocol has been reviewed.
 
 An exported game can host too, so its program asks the system for a listening socket, which it did not before. The check
 `player_program_takes_no_commands` holds it to that one: it has neither the command server nor its listener.
 
+## The room code
+
+The only secret. `net.host` makes it (libsodium's random numbers): 16 characters of 32, without 0, O, 1 and I, so **80
+bits**, shown as `XXXX-XXXX-XXXX-XXXX`. A game cannot set one of its own. `net.code()` gives it to the host's script in
+`ui()` alone, and to a tool; a player passes it on, and `net.join` takes it in either case, with or without dashes. It is
+not in `sim.recording`, the log, `script.status`, `net.peers`, a saved game or an error. A script whose `ui()` wrote it
+into its `state` would put it into saves all the same, and so would a player's script that keeps the typed code there;
+nothing stops that but the script.
+
+`net.new_code` (`net.newCode()`) gives the open table a new code. The old one ends at once, also for who is on the way in
+with it; who has a seat stays. With `net.drop` this is how somebody is kept out for good.
+
 ## The protocol
 
-A frame is 4 bytes of length (least first), one byte of kind and the body. A player says hello (`AENT`, version, name);
-the host answers welcome (the player's number, its name) or refuse. Then text (UTF-8), bytes, bye (why) and ping.
+On the wire every message has its length before it, two bytes. First the handshake of
+**Noise_NNpsk0_25519_ChaChaPoly_SHA256** ([Noise, revision 34](https://noiseprotocol.org/noise.html)) on libsodium's
+primitives, 48 bytes each way, with the prologue `aether table` and the protocol's version and SHA-256 of the room code as
+the pre-shared key. Everything after it is in Noise's transport messages, of up to 65535 bytes.
 
-- A frame longer than 1 KiB before the welcome, or 4 MiB after it, ends the connection as soon as its length is read.
-- Anything out of turn or malformed ends the connection.
-- A connection that is not at the table within 5 s is closed. Eight such are kept at most, the newest.
+Inside them a frame is 4 bytes of length (least first), one byte of kind and the body. A player says hello (its name); the
+host answers welcome (the player's number, its name) or refuse. Then text (UTF-8), bytes, bye (why) and ping.
+
+- A first message that is not the handshake of one who has the code gets **no answer**, and the connection is closed
+  1 s after the message, whatever was wrong: another code, another version, or not this protocol at all. The host makes
+  its key pair only for a first message that passed.
+- A Noise message is full (65519 bytes of the frame) or ends its frame. One that does neither, or is empty, ends the
+  connection, so that nobody makes the host work on messages that carry next to nothing.
+- A frame longer than 1 KiB before the welcome, or than the table takes after it, ends the connection as soon as its
+  length is read.
+- Anything out of turn or malformed ends the connection. A player at the table is told why.
+- A name is 1 to 64 bytes of UTF-8 without control characters, characters that take no room, or characters that turn the
+  direction of writing. **A name proves nothing**: two players may give the same, or the host's, and whoever has the code
+  can come as somebody who is away.
 - A ping when nothing was said for 5 s; 15 s without a byte and the other side is gone.
-- A player may send 1000 frames at once and 200 a second after that; beyond that, and while more than 16 MiB or 4096
-  events wait to be picked up, the host stops reading, and TCP makes the sender wait.
 - One who does not take what is sent, so that more than 16 MiB wait for them, is dropped.
+
+## Those who come and those who send too much
+
+The addresses below are an IPv4 address or the /64 of an IPv6 one. A household, or everybody behind one relay, is one
+address, and so is everybody on 127.0.0.1.
+
+- **Failures** are counted for each address alone: from 5 within 60 s on, one new connection of that address a second; at
+  20, none of it for 60 s. There is no lock for the whole table: the code's 80 bits do the rest. Who is at the table is not
+  touched, and a connection that sends no whole first message is not a guess.
+- **Without a seat**, 64 connections that have not shown the code are kept, 16 of one address. When there are too many,
+  the oldest of the address that holds the most goes. 16 that have shown it, 4 of one address, are counted apart, so that
+  one that has not never pushes out one that has. One that is not at the table within 5 s is closed.
+- A player closed before the host can have looked at its code (sooner than 1 s) tries again within its 5 s.
+- **Frames**: one player may send 1000 at once and 200 a second after that, and all of one address four times as much. The
+  allowance belongs to the address and the name, not to the connection, so joining again brings no new one.
+- **Turns**: what has arrived waits in a queue for each player, taken in turns. A player whose queue holds 256 events or
+  4 MiB is not read from, and TCP makes them wait; the others are.
+- **Scripts**: the `on_net` calls for one player's messages, and the `on_message` calls for what they sent on, may do 1000
+  steps of work in a tick, those of all players 5000. What is over waits for the next tick, in the player's own queue.
+
+## A script that fails at a table
+
+While a table is open, host or guest, a call of a script that fails (an exception, its memory, its steps or time) is
+**skipped and the script stays on**: in `update`, `ui` or anywhere. Another player must not be able to switch a game off.
+`script.status` (`last_error`, `resting`) and the log name it, the log once a second at most.
+
+- The third call in a row that ran out of steps or time, and the sixtieth in a row that threw, **rests for 1 s** and is then
+  tried again. The script's other calls run meanwhile.
+- A failure on what a player sent rests nothing and counts towards neither: it costs that player's share of the tick. The
+  script hears of it in `on_net` as `{type: "error", peer, reason}` and may `net.drop` them.
+- **`this.state` may be half changed** by a call that failed. Check what was received first, then change.
+- When the table closes, the rule of every other time holds again from the next failure on: the script is switched off.
+
+## What it protects against, and what it does not
+
+Who is meant: someone who can reach the host's port, or who reads and changes what passes between host and player. Today
+that means another program or user of the same machine; the same list is meant to hold on a network.
+
+**Protected**
+
+- *Getting in without the code.* A player proves it has the code with its first message; the host says nothing to others.
+- *Guessing the code over the connection.* At most about 30 tries a minute (20, and the 8 that may be open when it locks).
+  2^79 tries, half of the codes, take about 3 x 10^16 years at that rate.
+- *Guessing the code from a recording of the traffic.* The first message lets a listener check a guess at home, with one
+  chain of SHA-256 for each. At 10^10 guesses a second (an estimate of a large rig), half of the codes take about
+  2 million years. There is no password stretching: the code is random and long enough, and only the engine makes it.
+- *Reading, changing, repeating or leaving out messages* after the handshake: each is encrypted and authenticated with its
+  number, and the first that does not fit ends the connection. Both sides make new keys for each connection, so a code
+  that leaks later does not open a recording of an earlier game.
+- *Sending a host or player more than it can take*: the limits of this page.
+
+**Not protected**
+
+- *Whoever has the code* is a friend as far as the engine knows: they can join, and can send anything a player can. What
+  arrives stays untrusted: the parser takes no length, kind or text on trust, and a game must check what a message asks
+  for. Players share one code, so one who has it and also sits between another player and the host can pose as either.
+- *Keeping others out.* One who floods the port can make newcomers slower. One who shares the address of a rightful
+  player (the same household or relay) can get that address slowed or locked for 60 s, again and again. Who is in stays in.
+- *That there is a table.* An open port can be found, and a probe can tell this protocol from others by when the
+  connection is closed. Someone who recorded a friend's first message can send it again and
+  gets the host's 48 bytes back, which say nothing to them; they cannot go on.
+- *The first message's keys.* It carries nothing, but if the code leaks, a recorded handshake can be checked against it.
+- *The host.* It sees and decides everything; players trust it.
+- *Addresses, times and sizes* of messages are not hidden.
+- *A machine that is taken over*, or another program that can read this one's memory, the screen or the clipboard.
 
 ## In the simulation
 
@@ -52,5 +141,5 @@ the host answers welcome (the player's number, its name) or refuse. Then text (U
 
 ## Limits
 
-16 players, 4 MiB per message, 16 MiB waiting for one side, 64 events and 4 MiB per tick,
-256 MiB of events in one record.
+16 players; a player's message 64 KiB (up to 4 MiB if the host says so), the host's 4 MiB; 16 MiB waiting for one side;
+64 events and 4 MiB per tick; 256 MiB of events in one record, each counted with 256 bytes besides its text.

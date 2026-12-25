@@ -38,8 +38,8 @@ aether call scene.save
   path and value. Sounds stop at a change of level; music goes on if each level starts it with
   `aether.call("audio.play", { clip, loop: true, keep: true })`.
   Other music: `audio.stop` with `kept: true`, then `audio.play` with `keep: true`.
-- Several players: `network.json` `{"enabled": true}`, `net.host()` / `net.join("host:port")`, `net.send`, `on_net`. The host
-  runs the game; players send what they want done. `sim.recording` holds what arrived, so a replay needs nobody.
+- Several players: `network.json` `{"enabled": true}`, `net.host()`, `net.join("host:port", {code})`, `net.send`, `on_net`.
+  The host shows `net.code()` in `ui()`; it runs the game, players send what they want done. A replay needs nobody.
 - A "Quit" button calls `aether.call("game.quit")`: the exported game ends. Under `aether run` only the run stops.
 - `capture` writes `.aether/captures/<name>.final.png`: open it and look. It shows the run while there is one
   (`"world":"authored"`: the scene). `"settings":{"mode":"radiance"}` adds bounced light and reflections.

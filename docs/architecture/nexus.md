@@ -434,6 +434,10 @@ bridge session. Fuzzing: `AETHER_FUZZ_SEED`, `AETHER_FUZZ_ITERATIONS`. No leak c
 - No job IDs, progress, Luau or profiling; Unix sockets only. Acceptance 1 is tested in two parts (`tests/nexus/mcp_test.cpp`,
   `tests/render/bridge_test.cpp`), and acceptance 6 has no Player to inspect: a test only checks that the runtime modules do not depend on nexus.
 
+Network, left as it is: An open table can be told from other things on its port: two bytes that are not the length of a first message are closed
+after 1 s, the two that are after 5 s. That somebody runs a table is not a secret on a home network, and closing every
+failure late would make a wrong room code take 5 s to be told. See `network.md`.
+
 ## For the lead to confirm
 
 - Public additions: `World::reserve_ids`, `JsonLimits::max_values`, `default_socket_path(project)`, a send timeout on

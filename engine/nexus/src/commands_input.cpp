@@ -292,6 +292,9 @@ void InputSystem::keep(const Json::Array& events, std::uint64_t tick) {
 }
 
 void InputSystem::keep_net(const Json::Array& events, std::uint64_t tick) {
+    // What an event keeps besides its text, so that empty messages count too.
+    constexpr std::size_t kEach = 256;
+    net_bytes_ += events.size() * kEach;
     for (const Json& e : events)
         for (const char* key : {"data", "bytes", "name"})
             if (const Json* v = e.find(key); v && v->as_string()) net_bytes_ += v->as_string()->size();

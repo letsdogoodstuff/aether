@@ -3,6 +3,7 @@
 #include <fstream>
 #include <thread>
 
+#include "aether/net/noise.h"
 #include "aether/net/session.h"
 #include "harness.h"
 
@@ -29,6 +30,10 @@ struct Seat {
         engine->set_network(carrier);
         call = std::make_unique<Caller>(*engine);
         if (!script.empty()) REQUIRE_OK((*call)("entity.create", R"({"path":"/table","set":{"Script":{"file":"scripts/table.ts"}}})"));
+    }
+    std::string code() const { return str((*call)("net.code"), "result.code"); }
+    Json join(const Seat& host, const std::string& name = "ann", const std::string& address = "localhost") const {
+        return (*call)("net.join", write_json(Json(Json::Object{{"address", address}, {"name", name}, {"code", host.code()}})));
     }
     Json operator()(const std::string& command, const std::string& args = "{}") const { return (*call)(command, args); }
     void step(int ticks = 1) const { REQUIRE_OK((*call)("sim.step", "{\"ticks\":" + std::to_string(ticks) + "}")); }
@@ -82,8 +87,8 @@ TEST_CASE("a host and two players: who is there, text and bytes, in order, and w
     REQUIRE_OK(host("net.host", R"({"name":"gm","players":2})"));
     CHECK_FALSE(ok(host("net.host")));  // once
     host.step();
-    REQUIRE_OK(one("net.join", R"({"address":"localhost","name":"ann"})"));
-    REQUIRE_OK(two("net.join", R"({"address":"localhost","name":"bo"})"));
+    REQUIRE_OK(one.join(host, "ann"));
+    REQUIRE_OK(two.join(host, "bo"));
     one.step();
     two.step();
     host.step();
@@ -113,7 +118,7 @@ TEST_CASE("a host and two players: who is there, text and bytes, in order, and w
     // A full table, then a player who goes, then the host.
     Seat three(carrier);
     three.step();
-    REQUIRE_OK(three("net.join", R"({"address":"localhost","name":"cy"})"));
+    REQUIRE_OK(three.join(host, "cy"));
     three.step();
     CHECK(three.heard().find("the table is full") != std::string::npos);
     CHECK(three.peers() == R"({"role":"","me":0,"peers":[]})");
@@ -138,7 +143,7 @@ TEST_CASE("what cannot be had is told as an event, and a message too long is ref
     Seat host(carrier), other(carrier);
     host.step();
     other.step();
-    REQUIRE_OK(other("net.join", R"({"address":"localhost"})"));
+    REQUIRE_OK(other("net.join", R"({"address":"localhost","code":"ABCD-EFGH-JKLM-NPQR"})"));
     other.step();
     CHECK(other.heard().find("there is no table") != std::string::npos);
     REQUIRE_OK(host("net.host"));
@@ -157,7 +162,7 @@ TEST_CASE("a player who takes nothing in goes, and nothing half arrives") {
     sleeper.step();
     REQUIRE_OK(host("net.host"));
     host.step();
-    REQUIRE_OK(sleeper("net.join", R"({"address":"localhost","name":"z"})"));
+    REQUIRE_OK(sleeper.join(host, "z"));
     host.step();
     const std::string big = "{\"data\":\"" + std::string(net::kMostMessage, 'a') + "\"}";
     for (int i = 0; i < 6; ++i) REQUIRE_OK(host("net.send", big));
@@ -177,7 +182,7 @@ TEST_CASE("the record replays a run without a network, also what arrived while t
     };
     begin();
     player.step();
-    REQUIRE_OK(player("net.join", R"({"address":"localhost","name":"ann"})"));
+    REQUIRE_OK(player.join(host));
     host.step(3);
     player.step();  // it can send once it has heard that it joined
     CHECK(at(player("net.send", R"({"data":"before"})"), "result.sent").as_bool() == true);
@@ -221,7 +226,7 @@ TEST_CASE("the table outlasts a change of level and a loaded game, not a restart
     player.step();
     REQUIRE_OK(host("net.host"));
     host.step();
-    REQUIRE_OK(player("net.join", R"({"address":"localhost","name":"ann"})"));
+    REQUIRE_OK(player.join(host));
     host.step();
     player.step();
     const std::string table = host.peers();
@@ -251,9 +256,10 @@ TEST_CASE("a script hosts, another joins, and bytes go there and back") {
     if (event.type === "message") net.send(event.data!, event.peer)
   },
 }))");
-    Seat player(carrier, R"(export default script({
+    host.step();
+    const std::string joiner = R"(export default script({
   state: { got: "" },
-  start() { net.join("localhost", { name: "ann" }) },
+  start() { net.join("localhost", { name: "ann", code: "CODE" }) },
   on_net(event: NetEvent) {
     if (event.type === "joined") {
       const bytes = new Uint8Array([9, 0, 1, 2, 255, 9])
@@ -266,8 +272,8 @@ TEST_CASE("a script hosts, another joins, and bytes go there and back") {
     }
   },
   ui() { return ui.text("at the table: " + net.peers().peers.length) },
-}))");
-    host.step();
+}))";
+    Seat player(carrier, std::string(joiner).replace(joiner.find("CODE"), 4, host.code()));
     player.step();
     host.step();
     player.step();  // joined: it sends
@@ -280,7 +286,7 @@ TEST_CASE("a script hosts, another joins, and bytes go there and back") {
 
 TEST_CASE("two engines over TCP on this machine") {
     // A port that is free now.
-    std::uint16_t port = net::tcp_carrier()->host({})->port();
+    std::uint16_t port = net::tcp_carrier()->host({.code = net::make_room_code()})->port();
     REQUIRE(port != 0);
     Seat host(net::tcp_carrier(), kListener), player(net::tcp_carrier(), kListener);
     for (const Seat* seat : {&host, &player}) write(seat->dir.path / "network.json", std::format(R"({{"enabled": true, "port": {}}})", port));
@@ -296,7 +302,7 @@ TEST_CASE("two engines over TCP on this machine") {
         }
         return false;
     };
-    REQUIRE_OK(player("net.join", R"({"address":"localhost","name":"ann"})"));
+    REQUIRE_OK(player.join(host));
     REQUIRE(until(player, "joined gm"));
     REQUIRE(until(host, "join ann"));
     REQUIRE_OK(player("net.send", R"({"data":"over the wire"})"));
@@ -344,8 +350,8 @@ struct Table {
         two.step();
         REQUIRE_OK(host("net.host"));
         host.step();
-        REQUIRE_OK(one("net.join", R"({"address":"localhost","name":"ann"})"));
-        REQUIRE_OK(two("net.join", R"({"address":"localhost","name":"bo"})"));
+        REQUIRE_OK(one.join(host, "ann"));
+        REQUIRE_OK(two.join(host, "bo"));
         one.step();
         two.step();
         host.step();
@@ -419,4 +425,99 @@ TEST_CASE("one player's costly messages wait their turn and leave the others' al
     CHECK(u.host.x("/count") <= 3);
     u.host.step(60);
     CHECK(u.host.x("/count") == 40);
+}
+
+TEST_CASE("the room code is shown in ui() and is nowhere else") {
+    const auto carrier = net::memory_carrier();
+    Seat host(carrier, R"(export default script({
+  state: { tried: "" },
+  start() { net.host() },
+  update() {
+    if (this.state.tried) return
+    try { this.state.tried = net.code() } catch (e) { this.state.tried = String(e); console.log(String(e)) }
+  },
+  ui() { return ui.text("code " + net.code()) },
+}))"), player(carrier);
+    host.step(2);
+    player.step();
+    const std::string code = host.code();
+    REQUIRE(code.size() == 19);
+    CHECK(net::key_of_room_code(code));
+    CHECK(write_json(host("ui.tree")).find("code " + code) != std::string::npos);
+    CHECK(said(host).find("the room code is for ui() to show") != std::string::npos);
+    // A wrong one, and one that is none, are answered without repeating them.
+    // A code typed wrong is an outcome like any other, not an error: a script goes on, and a replay, which has dots where the
+    // code was, takes the same way.
+    const Json none = player("net.join", R"({"address":"localhost","code":"my secret words"})");
+    REQUIRE_OK(none);
+    CHECK(write_json(none).find("secret") == std::string::npos);
+    player.step();
+    CHECK(player.heard().find("that is no room code") != std::string::npos);
+    CHECK(player.heard().find("secret") == std::string::npos);
+    REQUIRE_OK(player("net.join", R"({"address":"localhost","code":"ZZZZ-ZZZZ-ZZZZ-ZZZZ"})"));
+    player.step();
+    CHECK(player.heard().find("did not let us in") != std::string::npos);
+    REQUIRE_OK(player.join(host));
+    player.step();
+    host.step();
+    REQUIRE_OK(host("game.save", R"({"slot":"s"})"));
+    host.step();
+    const std::string squeezed = code.substr(0, 4) + code.substr(5, 4) + code.substr(10, 4) + code.substr(15);
+    const auto absent = [&](const std::string& where, const std::string& text) {
+        INFO(where);
+        for (const std::string& form : {code, squeezed, std::string("ZZZZ-ZZZZ")}) CHECK(text.find(form) == std::string::npos);
+    };
+    for (const Seat* seat : {&host, &player}) {
+        absent("recording", seat->heard());
+        absent("log", write_json((*seat->call)("log.query", R"({"limit":1000})")));
+        absent("status", write_json((*seat->call)("script.status")));
+        absent("peers", seat->peers());
+        absent("state", write_json((*seat->call)("scene.query", R"({"world":"running"})")));
+    }
+    std::size_t saves = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(host.dir.path)) {
+        if (!entry.is_regular_file()) continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        absent(entry.path().string(), {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()});
+        saves += entry.path().extension() == ".save";
+    }
+    CHECK(saves == 1);
+    // And not the host's once the table is closed.
+    REQUIRE_OK(host("net.leave"));
+    CHECK(host.code().empty());
+}
+
+TEST_CASE("a script or a tool puts a player out and changes the code, and a message may be as long as the table says") {
+    const auto carrier = net::memory_carrier();
+    Seat host(carrier, R"(export default script({
+  start() { net.host({ max_message_kb: 1 }) },
+  on_net(event: NetEvent) {
+    if (event.data === "out") { net.drop(event.peer!, "enough"); net.newCode() }
+    if (event.data === "after") console.log("heard after")
+  },
+}))"), one(carrier), two(carrier);
+    host.step(2);
+    one.step();
+    two.step();
+    const std::string before = host.code();
+    REQUIRE_OK(one.join(host, "ann"));
+    REQUIRE_OK(two.join(host, "bo"));
+    one.step();
+    two.step();
+    host.step();
+    REQUIRE_OK(one("net.send", R"({"data":"out"})"));
+    REQUIRE_OK(one("net.send", R"({"data":"after"})"));
+    host.step(3);
+    one.step();
+    CHECK(said(host).find("heard after") == std::string::npos);  // what still waited of who was put out
+    CHECK(said(one).empty());
+    CHECK(one.heard().find("enough") != std::string::npos);
+    CHECK(host.code() != before);
+    CHECK(host.peers().find("ann") == std::string::npos);
+    CHECK(at(host("net.drop", R"({"player":99})"), "result.dropped").as_bool() == false);
+    REQUIRE_OK(two("net.send", R"({"data":")" + std::string(1025, 'x') + "\"}"));
+    host.step(2);
+    two.step();
+    CHECK(two.heard().find("a message longer than this table takes") != std::string::npos);
+    CHECK(host.peers().find("bo") == std::string::npos);
 }

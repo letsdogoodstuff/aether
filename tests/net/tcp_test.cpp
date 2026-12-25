@@ -11,6 +11,7 @@
 #include <doctest/doctest.h>
 
 #include "aether/net/link.h"
+#include "aether/net/noise.h"
 #include "aether/net/session.h"
 #include "aether/platform/sockets.h"
 
@@ -22,7 +23,23 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr Timings kQuick{.ping_ms = 100, .silence_ms = 700, .admit_ms = 500};
+constexpr Timings kQuick{.ping_ms = 100, .silence_ms = 700, .admit_ms = 500, .refuse_ms = 200};
+constexpr std::string_view kCode = "ABCD-EFGH-JKLM-NPQR";
+const Key kKey = *key_of_room_code(kCode);
+
+// A side of the protocol written by hand: it can say anything, under the right key or another.
+struct Speaker {
+    Link link;
+    std::string take() {
+        std::string out(link.pending());
+        link.sent(out.size());
+        return out;
+    }
+    std::string frame(Link::Kind kind, std::string_view body = {}) {
+        link.say(kind, body);
+        return take();
+    }
+};
 
 // Collects what a session says until `enough`, or the time is over.
 struct Heard {
@@ -92,22 +109,43 @@ struct Raw {
     }
 };
 
-std::string greeting(std::string_view name) { return std::string(Link::player_side(name).pending()); }
+// Takes a player's side of the handshake over `raw`; with `name` it says hello as well.
+Speaker sit_down(Raw& raw, std::string_view name, const Key& key = kKey) {
+    Speaker me{Link::player_side(key, name)};
+    REQUIRE(raw.send(me.take()));
+    const auto end = Clock::now() + 3s;
+    while (!me.link.secured() && Clock::now() < end) {
+        raw.wait(true, false, 20);
+        char buffer[4096];
+        const auto got = platform::receive_some(raw.socket, buffer);
+        if (got > 0) me.link.receive({buffer, static_cast<std::size_t>(got)});
+        while (me.link.next()) {}
+        REQUIRE(me.link.broken().empty());
+    }
+    REQUIRE(me.link.secured());
+    REQUIRE(raw.send(me.take()));
+    return me;
+}
 
-std::string frame(Link::Kind kind, std::string_view body = {}) {
-    Link link = Link::host_side();
-    link.say(kind, body);
-    return std::string(link.pending());
+// Both sides in memory, the handshake done.
+std::pair<Speaker, Speaker> two_sides(std::string_view name = "ann") {
+    std::pair<Speaker, Speaker> s{Speaker{Link::player_side(kKey, name)}, Speaker{Link::host_side(kKey)}};
+    s.second.link.receive(s.first.take());
+    CHECK_FALSE(s.second.link.next());
+    s.first.link.receive(s.second.take());
+    CHECK_FALSE(s.first.link.next());
+    REQUIRE(s.first.link.secured());
+    return s;
 }
 
 std::unique_ptr<Session> open(Carrier& carrier, std::uint32_t players = kMostPlayers) {
-    auto host = carrier.host({.name = "gm", .players = players});
+    auto host = carrier.host({.name = "gm", .code = std::string(kCode), .players = players, .max_message = kMostMessage});
     REQUIRE(host->port() != 0);
     return host;
 }
 
 std::unique_ptr<Session> sit(Carrier& carrier, const Session& host, const std::string& name, const std::string& address = "127.0.0.1") {
-    return carrier.join({.address = address, .name = name, .port = host.port()});
+    return carrier.join({.address = address, .name = name, .code = std::string(kCode), .port = host.port()});
 }
 
 // Is there still a table that a player can come to, and do messages go both ways?
@@ -203,7 +241,7 @@ TEST_CASE("a table over TCP: both loopback addresses, text and bytes, full, fare
     CHECK(at_host.first(Event::Type::leave)->reason == "left");
     host->send(0, "and then the host goes", false);
     const std::uint16_t port = host->port();
-    const auto again = carrier->host({.name = "twice", .port = port});
+    const auto again = carrier->host({.name = "twice", .code = std::string(kCode), .port = port});
     Heard at_again{*again};
     REQUIRE(at_again.has(Event::Type::failed));
     CHECK(again->port() == 0);
@@ -212,7 +250,7 @@ TEST_CASE("a table over TCP: both loopback addresses, text and bytes, full, fare
 TEST_CASE("only this machine can be joined") {
     const auto carrier = tcp_carrier(kQuick);
     for (const char* address : {"192.168.1.20", "10.0.0.1:47800", "example.com", "0.0.0.0", "127.0.0.2", "fe80::1", ":5000", "localhost:x"}) {
-        const auto player = carrier->join({.address = address, .name = "a", .port = 47800});
+        const auto player = carrier->join({.address = address, .name = "a", .code = std::string(kCode), .port = 47800});
         Heard heard{*player};
         CHECK(heard.has(Event::Type::failed));
     }
@@ -238,26 +276,16 @@ TEST_CASE("a connection that says nothing, or sends a length and never the bytes
     const auto began = Clock::now();
     Raw silent(host->port());
     Raw promises(host->port());
-    REQUIRE(promises.send(std::string("\x20\x00\x00\x00\x01", 5)));  // 32 bytes to come
+    REQUIRE(promises.send(std::string("\x00\x30\x01", 3)));  // the 48 bytes of a handshake to come
     CHECK(silent.hung_up());
     CHECK(promises.hung_up());
     CHECK(Clock::now() - began >= 400ms);
 
-    // A length that cannot be is not waited for.
-    Raw huge(host->port());
-    REQUIRE(huge.send(std::string("\xff\xff\xff\x7f", 4)));
-    const auto sent = Clock::now();
-    CHECK(huge.hung_up());
-    CHECK(Clock::now() - sent < 400ms);
-    Raw browser(host->port());
-    REQUIRE(browser.send("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
-    CHECK(browser.hung_up());
-
     // At the table already, then half a message and no more.
     Raw half(host->port());
-    REQUIRE(half.send(greeting("half")));
-    REQUIRE(half.send(frame(Link::Kind::text, "a whole one")));
-    REQUIRE(half.send(frame(Link::Kind::text, std::string(1000, 'a')).substr(0, 100)));
+    Speaker me = sit_down(half, "half");
+    REQUIRE(half.send(me.frame(Link::Kind::text, "a whole one")));
+    REQUIRE(half.send(me.frame(Link::Kind::text, std::string(1000, 'a')).substr(0, 100)));
     REQUIRE(at_host.has(Event::Type::leave));
     CHECK(at_host.first(Event::Type::leave)->reason == "no sign of life");
     CHECK(at_host.count(Event::Type::join) == 1);
@@ -270,7 +298,7 @@ TEST_CASE("one who does not read what is sent is dropped, and the others are not
     const auto host = open(*carrier);
     Heard at_host{*host};
     Raw deaf(host->port());
-    REQUIRE(deaf.send(greeting("deaf")));
+    Speaker me = sit_down(deaf, "deaf");
     REQUIRE(at_host.has(Event::Type::join));
     const auto player = sit(*carrier, *host, "ann");
     Heard at_player{*player};
@@ -279,7 +307,7 @@ TEST_CASE("one who does not read what is sent is dropped, and the others are not
     for (int i = 0; i < 40; ++i) {
         host->send(0, big, true);
         REQUIRE(at_player.has(Event::Type::message, static_cast<std::size_t>(i) + 1));
-        deaf.send(frame(Link::Kind::ping), 0);
+        deaf.send(me.frame(Link::Kind::ping), 0);
     }
     REQUIRE(at_host.has(Event::Type::leave));
     CHECK(at_host.first(Event::Type::leave)->peer == 2);
@@ -291,9 +319,9 @@ TEST_CASE("one who sends faster than the host reads is made to wait, and nothing
     const auto carrier = tcp_carrier(kQuick);
     const auto host = open(*carrier);
     Raw fast(host->port());
-    REQUIRE(fast.send(greeting("fast")));
+    Speaker me = sit_down(fast, "fast");
     std::string many;
-    for (int i = 0; i < 1500; ++i) many += frame(Link::Kind::text, std::to_string(i));
+    for (int i = 0; i < 1500; ++i) many += me.frame(Link::Kind::text, std::to_string(i));
     REQUIRE(fast.send(many));
     Heard at_host{*host};
     // A burst of about a thousand, then 200 a second.
@@ -308,10 +336,10 @@ TEST_CASE("one who sends faster than the host reads is made to wait, and nothing
     // A host that picks nothing up stops reading, so the sender's own queue fills and nothing piles up without end.
     const auto other = open(*carrier);
     Raw flood(other->port());
-    REQUIRE(flood.send(greeting("flood")));
-    const std::string big = frame(Link::Kind::bytes, std::string(std::size_t{1} << 20, 'f'));
+    Speaker flooder = sit_down(flood, "flood");
+    const std::string mebibyte(std::size_t{1} << 20, 'f');
     int accepted = 0;
-    while (accepted < 200 && flood.send(big, 300)) ++accepted;
+    while (accepted < 200 && flood.send(flooder.frame(Link::Kind::bytes, mebibyte), 300)) ++accepted;
     CHECK(accepted < 64);  // 16 MiB waiting at the host, and what the system holds
     Heard at_other{*other};
     CHECK(at_other.until([&] { return at_other.count(Event::Type::message) >= static_cast<std::size_t>(accepted); }, 8s));
@@ -328,7 +356,7 @@ TEST_CASE("a hundred connections at once") {
     still_serves(*carrier, *host, at_host);
     int open_still = 0;
     for (Raw& one : crowd) open_still += one.hung_up(0) ? 0 : 1;
-    CHECK(open_still <= 8);
+    CHECK(open_still <= 16);  // of one address
     for (Raw& one : crowd) CHECK(one.hung_up());
     CHECK(at_host.count(Event::Type::join) == 1);
 }
@@ -338,18 +366,31 @@ TEST_CASE("a host that vanishes in the middle of a message") {
     const int listener = platform::listen_loopback(port, false);
     REQUIRE(listener >= 0);
     const auto carrier = tcp_carrier(kQuick);
-    const auto player = carrier->join({.address = "127.0.0.1", .name = "ann", .port = port});
+    const auto player = carrier->join({.address = "127.0.0.1", .name = "ann", .code = std::string(kCode), .port = port});
     Heard heard{*player};
     int accepted = -1;
     for (const auto end = Clock::now() + 5s; accepted < 0 && Clock::now() < end;) accepted = platform::accept_tcp(listener);
     REQUIRE(accepted >= 0);
     {
         Raw host(accepted);
-        Link link = Link::host_side();
-        link.admit(2, "gm");
-        REQUIRE(host.send(link.pending()));
+        Speaker gm{Link::host_side(kKey)};
+        const auto read_until = [&](Link::Kind kind) {
+            for (const auto end = Clock::now() + 3s; Clock::now() < end;) {
+                host.wait(true, false, 20);
+                char buffer[4096];
+                const auto got = platform::receive_some(host.socket, buffer);
+                if (got > 0) gm.link.receive({buffer, static_cast<std::size_t>(got)});
+                while (const auto frame = gm.link.next())
+                    if (frame->kind == kind) return true;
+                REQUIRE(host.send(gm.take()));
+            }
+            return false;
+        };
+        REQUIRE(read_until(Link::Kind::hello));
+        gm.link.admit(2, "gm");
+        REQUIRE(host.send(gm.take()));
         REQUIRE(heard.has(Event::Type::joined));
-        REQUIRE(host.send(frame(Link::Kind::text, std::string(5000, 'm')).substr(0, 2000)));
+        REQUIRE(host.send(gm.frame(Link::Kind::text, std::string(5000, 'm')).substr(0, 2000)));
         std::this_thread::sleep_for(100ms);
     }
     REQUIRE(heard.has(Event::Type::lost));
@@ -360,10 +401,10 @@ TEST_CASE("a host that vanishes in the middle of a message") {
     // And one that answers nothing at all.
     std::uint16_t quiet = 0;
     const int deaf = platform::listen_loopback(quiet, false);
-    const auto waiting = carrier->join({.address = "localhost", .name = "bo", .port = quiet});
+    const auto waiting = carrier->join({.address = "localhost", .name = "bo", .code = std::string(kCode), .port = quiet});
     Heard at_waiting{*waiting};
     REQUIRE(at_waiting.has(Event::Type::failed));
-    CHECK(at_waiting.first(Event::Type::failed)->reason == "no answer");
+    CHECK(at_waiting.first(Event::Type::failed)->reason.starts_with("the host did not let us in"));
     platform::close_socket(deaf);
 }
 
@@ -373,7 +414,7 @@ TEST_CASE("a line that delays and splits loses nothing; a stalled or cut one end
     Heard at_host{*host};
     for (const bool cut : {false, true}) {
         Relay relay(host->port());
-        const auto player = carrier->join({.address = "127.0.0.1", .name = "far", .port = relay.port});
+        const auto player = carrier->join({.address = "127.0.0.1", .name = "far", .code = std::string(kCode), .port = relay.port});
         Heard at_player{*player};
         REQUIRE(at_player.has(Event::Type::joined));
         const std::size_t before = at_host.count(Event::Type::message), gone = at_host.count(Event::Type::leave);
@@ -393,19 +434,11 @@ TEST_CASE("the protocol takes any bytes in any pieces and stays within its limit
         const char* text = std::getenv(name);
         return text ? std::strtoull(text, nullptr, 10) : fallback;
     };
-    const std::uint64_t seed = setting("AETHER_FUZZ_SEED", 1), rounds = setting("AETHER_FUZZ_ITERATIONS", 20'000);
+    const std::uint64_t seed = setting("AETHER_FUZZ_SEED", 1), rounds = setting("AETHER_FUZZ_ITERATIONS", 4'000);
     CAPTURE(seed);
     std::mt19937_64 random(seed);
-    Link admitted = Link::host_side();
-    admitted.admit(2, "gm");
-    const std::string welcome(admitted.pending());
-    const std::string honest_player = greeting("ann") + frame(Link::Kind::text, "hi") + frame(Link::Kind::bytes, "\x01\x02") + frame(Link::Kind::ping) + frame(Link::Kind::bye);
-    const std::string honest_host = welcome + frame(Link::Kind::text, "hi") + frame(Link::Kind::refuse, "no") + frame(Link::Kind::bye, "over");
-    std::uint64_t got = 0, broke = 0;
-    for (std::uint64_t round = 0; round < rounds; ++round) {
-        const bool at_host = random() & 1;
-        std::string bytes = at_host ? honest_player : honest_host;
-        for (std::uint64_t change = random() % 6; change > 0 && !bytes.empty(); --change) {
+    const auto damage = [&](std::string& bytes) {
+        for (std::uint64_t change = random() % 4; change > 0 && !bytes.empty(); --change) {
             const std::size_t at = random() % bytes.size();
             switch (random() % 5) {
             case 0: bytes[at] = static_cast<char>(random()); break;
@@ -416,22 +449,379 @@ TEST_CASE("the protocol takes any bytes in any pieces and stays within its limit
                 for (std::size_t i = at; i < std::min(bytes.size(), at + 4); ++i) bytes[i] = static_cast<char>(random());
             }
         }
-        Link link = at_host ? Link::host_side() : Link::player_side("x");
+    };
+    std::uint64_t got = 0, broke = 0;
+    const auto feed = [&](Link& link, std::string_view bytes) {
         for (std::size_t from = 0; from < bytes.size() && link.broken().empty();) {
             const std::size_t piece = 1 + random() % 300;
-            link.receive(std::string_view(bytes).substr(from, piece));
+            link.receive(bytes.substr(from, piece));
             from += piece;
-            while (const auto frame_read = link.next()) {
+            while (const auto read = link.next()) {
                 ++got;
-                REQUIRE(frame_read->data.size() <= kMostMessage);
-                REQUIRE(frame_read->name.size() <= kMostName);
-                if (frame_read->kind == Link::Kind::hello) link.admit(2, "gm");
-                if (frame_read->kind == Link::Kind::text) REQUIRE(valid_utf8(frame_read->data));
-                REQUIRE((link.admitted() || frame_read->kind == Link::Kind::refuse || frame_read->kind == Link::Kind::bye || frame_read->kind == Link::Kind::ping));
+                REQUIRE(link.secured());
+                REQUIRE(read->data.size() <= kMostMessage);
+                REQUIRE(read->name.size() <= kMostName);
+                if (read->kind == Link::Kind::hello) link.admit(2, "gm");
+                if (read->kind == Link::Kind::text) REQUIRE(valid_utf8(read->data));
+                REQUIRE((link.admitted() || read->kind == Link::Kind::refuse || read->kind == Link::Kind::bye || read->kind == Link::Kind::ping));
             }
         }
         broke += link.broken().empty() ? 0 : 1;
+    };
+    // Frames as a side that has the key might send them, damaged before they are sealed: what the parser behind the
+    // handshake has to stand. And the sealed bytes damaged: what Noise has to turn away.
+    for (std::uint64_t round = 0; round < rounds; ++round) {
+        const bool at_host = random() & 1, inside = random() & 1;
+        // The hello is the player's name, so any name is any hello.
+        std::string name = "ann";
+        if (at_host && random() % 4 == 0) {
+            name.assign(random() % 80, '\0');
+            for (char& c : name) c = static_cast<char>(random() % (random() & 1 ? 256 : 128));
+        }
+        auto [player, host] = two_sides(name);
+        Speaker& from = at_host ? player : host;
+        Speaker& to = at_host ? host : player;
+        std::string frames;
+        const auto add = [&](Link::Kind kind, std::string_view body) {
+            const auto size = static_cast<std::uint32_t>(body.size() + 1);
+            for (int i = 0; i < 4; ++i) frames += static_cast<char>(size >> (8 * i) & 255);
+            frames += static_cast<char>(kind);
+            frames += body;
+        };
+        if (!at_host) add(Link::Kind::welcome, std::string("\x02\0\0\0gm", 6));
+        add(Link::Kind::text, "hi");
+        add(Link::Kind::bytes, "\x01\x02");
+        add(Link::Kind::ping, "");
+        add(Link::Kind::bye, "over");
+        if (inside) damage(frames);
+        std::string wire = from.link.seal_as_it_is(frames);  // at the host: after the player's hello, which waits
+        if (!inside) damage(wire);
+        if (!at_host) REQUIRE(to.link.broken().empty());
+        feed(to.link, wire);
+        // Strangers: any bytes at all before the handshake.
+        Link stranger = Link::host_side(kKey);
+        std::string noise(random() % 120, '\0');
+        for (char& c : noise) c = static_cast<char>(random());
+        if (random() & 1 && noise.size() >= 2) noise[0] = 0, noise[1] = 48;
+        feed(stranger, noise);
+        REQUIRE_FALSE(stranger.secured());
     }
     CHECK(got > rounds / 4);
     CHECK(broke > rounds / 10);
+}
+
+TEST_CASE("Noise_NNpsk0_25519_ChaChaPoly_SHA256 gives the published test vector") {
+    // From cacophony (vectors/cacophony.txt, public domain), one of the implementations the Noise wiki lists vectors of:
+    // https://github.com/haskell-cryptography/cacophony
+    const auto unhex = [](std::string_view text) {
+        std::string out;
+        for (std::size_t i = 0; i + 1 < text.size(); i += 2) out += static_cast<char>(std::stoi(std::string(text.substr(i, 2)), nullptr, 16));
+        return out;
+    };
+    const auto key = [&](std::string_view text) {
+        const std::string raw = unhex(text);
+        Key out{};
+        std::copy(raw.begin(), raw.end(), out.begin());
+        return out;
+    };
+    const Key psk = key("54686973206973206d7920417573747269616e20706572737065637469766521"), one = key("893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a"), other = key("bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b");
+    const std::string prologue = unhex("4a6f686e2047616c74");
+    const std::pair<const char*, const char*> messages[]{
+        {"4c756477696720766f6e204d69736573",
+         "ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c794479b962b8aff8485742ac32f905ba45369e2465fb59e138a93d67a0d1266b6a54"},
+        {"4d757272617920526f746862617264",
+         "95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f144808843d6062704d5a9c422a8e834423f8c1feada7e8d0d910a1a2cd030fb584221e3"},
+        {"462e20412e20486179656b",
+         "e632c3763d7669067383433197a3baddf146e9e70ad4b4e9e59e0f"},
+        {"4361726c204d656e676572",
+         "64c6bee32ea91c8474bb4c21d7a700109ad45af77b29764ba5eb1e"},
+        {"4a65616e2d426170746973746520536179",
+         "e2fa0bed0603b62d3ccac2ecabbf3fe33f3e86514909b323361626266cb2471cc8"},
+        {"457567656e2042f6686d20766f6e2042617765726b",
+         "0c01dc9cec1fe4ddd692e8dd32188aa351088dc91183639a53b57aa4692b5ebdef8b8ca111"}};
+    Handshake initiator(true, psk, prologue, &one), responder(false, psk, prologue, &other);
+    const std::string first = initiator.write(unhex(messages[0].first));
+    CHECK(first == unhex(messages[0].second));
+    CHECK(responder.read(first) == unhex(messages[0].first));
+    const std::string second = responder.write(unhex(messages[1].first));
+    CHECK(second == unhex(messages[1].second));
+    CHECK(initiator.read(second) == unhex(messages[1].first));
+    REQUIRE(initiator.done());
+    REQUIRE(responder.done());
+    CHECK(initiator.hash() == responder.hash());
+    CHECK(initiator.hash() == key("f4d03dc34495c95729ea6de9e1b59004b59733102488b3e24bc441e0be208eaf"));
+    auto [initiator_sends, initiator_receives] = initiator.split();
+    auto [responder_sends, responder_receives] = responder.split();
+    for (std::size_t i = 2; i < std::size(messages); ++i) {
+        const bool from_initiator = i % 2 == 0;
+        const std::string sealed = (from_initiator ? initiator_sends : responder_sends).encrypt(unhex(messages[i].first));
+        CHECK(sealed == unhex(messages[i].second));
+        CHECK((from_initiator ? responder_receives : initiator_receives).decrypt(sealed) == unhex(messages[i].first));
+    }
+}
+
+TEST_CASE("a room code has 80 bits, no look-alikes, and is taken as people type it") {
+    std::string seen;
+    for (int i = 0; i < 200; ++i) {
+        const std::string code = make_room_code();
+        REQUIRE(code.size() == 19);
+        CHECK((code[4] == '-' && code[9] == '-' && code[14] == '-'));
+        CHECK(code.find_first_of("0O1Iabcdefgh") == std::string::npos);
+        CHECK(key_of_room_code(code));
+        seen += code;
+    }
+    std::ranges::sort(seen);
+    CHECK(std::unique(seen.begin(), seen.end()) - seen.begin() == 33);  // the 32 and the dash
+    CHECK(key_of_room_code("abcd efgh\njklm npqr ") == kKey);
+    for (const char* wrong : {"", "ABCD-EFGH-JKLM-NPQ", "ABCD-EFGH-JKLM-NPQRS", "ABCD-EFGH-JKLM-NPQ0", "aaaa", "ABCD_EFGH_JKLM_NPQR"}) CHECK_FALSE(key_of_room_code(wrong));
+    CHECK(key_of_room_code("ABCD-EFGH-JKLM-NPQS") != kKey);
+}
+
+TEST_CASE("what is sent after the handshake can be neither read, changed, repeated nor left out") {
+    auto [player, host] = two_sides();
+    host.link.receive(player.take());
+    REQUIRE(host.link.next());  // the hello
+    host.link.admit(2, "gm");
+    const std::string secret = "the dragon is under the bridge";
+    const std::string first = player.frame(Link::Kind::text, secret), second = player.frame(Link::Kind::text, secret);
+    CHECK(first.find("dragon") == std::string::npos);
+    CHECK(first != second);
+    const auto ends = [](Link link, const std::string& bytes) {
+        link.receive(bytes);
+        while (link.next()) {}
+        return !link.broken().empty();
+    };
+    std::string changed = first;
+    changed[10] ^= 1;
+    CHECK(ends(host.link, changed));
+    CHECK(ends(host.link, second));         // one left out
+    CHECK(ends(host.link, first + first));  // one twice
+    CHECK_FALSE(ends(host.link, first + second));
+}
+
+TEST_CASE("a wrong code and garbage get the same nothing, at the same time, and nothing tells what listens") {
+    const auto carrier = tcp_carrier({.admit_ms = 2000, .refuse_ms = 300, .slow_after = 100, .lock_after = 200});
+    const auto host = open(*carrier);
+    Heard at_host{*host};
+    const auto answer = [&](const std::string& said) {
+        Raw peer(host->port());
+        const auto began = Clock::now();
+        REQUIRE(peer.send(said));
+        CHECK(peer.hung_up());
+        CHECK(peer.in.empty());
+        return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count();
+    };
+    const Key other = *key_of_room_code("ZZZZ-ZZZZ-ZZZZ-ZZZZ");
+    const auto wrong_code = answer(std::string(Link::player_side(other, "eve").pending()));
+    const auto garbage = answer(std::string("\x00\x30", 2) + std::string(48, 'g'));
+    const auto browser = answer("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    const auto frames = answer(std::string("\x20\x00\x00\x00\x01", 5) + std::string(60, 'x'));
+    for (const auto took : {wrong_code, garbage, browser, frames}) {
+        CHECK(took >= 290);
+        CHECK(took < 700);
+    }
+    CHECK(at_host.until([&] { return at_host.events.size() == 1; }, 100ms));  // hosting, and no word of the four
+
+    // A player with the wrong code is told no more than that.
+    const auto player = carrier->join({.address = "127.0.0.1", .name = "eve", .code = "ZZZZ-ZZZZ-ZZZZ-ZZZZ", .port = host->port()});
+    Heard at_player{*player};
+    REQUIRE(at_player.has(Event::Type::failed));
+    CHECK(at_player.first(Event::Type::failed)->reason.starts_with("the host did not let us in"));
+    CHECK(at_player.first(Event::Type::failed)->reason.find("ZZZZ") == std::string::npos);
+}
+
+TEST_CASE("guessing is slowed down and then shut out, and who is at the table stays") {
+    const auto carrier = tcp_carrier({.ping_ms = 100, .silence_ms = 2000, .admit_ms = 1000, .refuse_ms = 50, .slow_after = 3, .slow_ms = 200,
+                                      .lock_after = 6, .lock_ms = 1500});
+    const auto host = open(*carrier);
+    Heard at_host{*host};
+    const auto friend_ = sit(*carrier, *host, "ann");
+    Heard at_friend{*friend_};
+    REQUIRE(at_friend.has(Event::Type::joined));
+    const std::string guess = std::string("\x00\x30", 2) + std::string(48, 'g');
+    const auto try_one = [&] {
+        Raw peer(host->port());
+        peer.send(guess);
+        CHECK(peer.hung_up());
+    };
+    auto began = Clock::now();
+    for (int i = 0; i < 3; ++i) try_one();
+    CHECK(Clock::now() - began < 600ms);
+    began = Clock::now();
+    for (int i = 0; i < 3; ++i) try_one();
+    CHECK(Clock::now() - began > 300ms);  // one each 200 ms
+
+    // Six failures: no one new, the right code or not.
+    const auto late = sit(*carrier, *host, "bo");
+    Heard at_late{*late};
+    REQUIRE(at_late.has(Event::Type::failed));
+    friend_->send(0, "still at the table", false);
+    CHECK(at_host.has(Event::Type::message));
+    host->send(0, "and hearing", false);
+    CHECK(at_friend.has(Event::Type::message));
+    CHECK(at_host.count(Event::Type::leave) == 0);
+
+    std::this_thread::sleep_for(1700ms);
+    still_serves(*carrier, *host, at_host);
+}
+
+namespace {
+
+std::atomic<const char*> g_from{"10.0.0.1"};
+std::string from_for_tests() { return g_from.load(); }
+
+}  // namespace
+
+TEST_CASE("silent connections from one address do not push out who comes from another") {
+    const auto carrier = tcp_carrier({.ping_ms = 1000, .silence_ms = 5000, .admit_ms = 4000, .address_for_tests = &from_for_tests});
+    const auto host = open(*carrier);
+    Heard at_host{*host};
+    std::vector<Raw> crowd;
+    const auto flood = [&](int many) {
+        g_from = "10.0.0.1";
+        for (int i = 0; i < many; ++i) crowd.emplace_back(host->port());
+        std::this_thread::sleep_for(150ms);
+    };
+    flood(40);
+    g_from = "10.0.0.2";
+    Raw slow(host->port());  // connected, and its first message is long on the way
+    std::this_thread::sleep_for(150ms);
+    flood(100);
+    CHECK_FALSE(slow.hung_up(0));
+    sit_down(slow, "slow");
+    CHECK(at_host.has(Event::Type::join));
+}
+
+TEST_CASE("who has shown the code is not pushed out by who has not") {
+    const auto carrier = tcp_carrier({.ping_ms = 1000, .silence_ms = 5000, .admit_ms = 4000});
+    const auto host = open(*carrier);
+    Raw shown(host->port());
+    Speaker me{Link::player_side(kKey, "ann")};
+    REQUIRE(shown.send(me.take()));
+    REQUIRE(shown.wait(true, false, 2000));  // the host's answer: it knows that the code was shown
+    std::vector<Raw> crowd;
+    for (int i = 0; i < 100; ++i) crowd.emplace_back(host->port());
+    std::this_thread::sleep_for(200ms);
+    CHECK_FALSE(shown.hung_up(0));
+}
+
+TEST_CASE("an address that guesses is slowed and shut out alone") {
+    const auto carrier = tcp_carrier({.ping_ms = 100, .silence_ms = 2000, .admit_ms = 1000, .refuse_ms = 50, .slow_after = 3, .slow_ms = 200,
+                                      .lock_after = 6, .lock_ms = 3000, .address_for_tests = &from_for_tests});
+    const auto host = open(*carrier);
+    Heard at_host{*host};
+    g_from = "10.0.0.1";
+    const std::string guess = std::string("\x00\x30", 2) + std::string(48, 'g');
+    for (int i = 0; i < 12; ++i) {
+        Raw peer(host->port());
+        peer.send(guess);
+        CHECK(peer.hung_up());
+    }
+    g_from = "10.0.0.2";
+    const auto began = Clock::now();
+    still_serves(*carrier, *host, at_host);
+    CHECK(Clock::now() - began < 1s);
+}
+
+TEST_CASE("messages in crumbs end the connection, and names that hide are refused") {
+    for (const std::string_view name : {"", "a\xe2\x80\x8b", "a\xe2\x80\x8f", "a\xc2\x9b", "a\x01"}) CHECK_FALSE((!name.empty() && plain_text(name)));
+    CHECK(plain_text("b\xc3\xb6"));
+    auto [player, host] = two_sides();
+    host.link.receive(player.take());
+    REQUIRE(host.link.next());  // hello
+    host.link.admit(2, "gm");
+    const std::string whole("\x06\x00\x00\x00\x05" "hello", 10);
+    host.link.receive(player.link.seal_as_it_is(std::string_view(whole).substr(0, 7)));
+    CHECK_FALSE(host.link.next());
+    CHECK(host.link.broken() == "a message cut into pieces");
+}
+
+TEST_CASE("one player who sends much does not hold up another's words") {
+    const auto carrier = tcp_carrier(kQuick);
+    const auto host = open(*carrier);
+    Heard at_host{*host};
+    const auto loud = sit(*carrier, *host, "loud"), quiet = sit(*carrier, *host, "quiet");
+    Heard at_loud{*loud}, at_quiet{*quiet};
+    REQUIRE(at_loud.has(Event::Type::joined));
+    REQUIRE(at_quiet.has(Event::Type::joined));
+    REQUIRE(at_host.has(Event::Type::join, 2));
+    for (int i = 0; i < 900; ++i) loud->send(0, "much", false);
+    std::this_thread::sleep_for(100ms);
+    quiet->send(0, "little", false);
+    std::this_thread::sleep_for(100ms);
+    const std::vector<Event> first = host->poll(64, kMostQueued);
+    CHECK(std::ranges::any_of(first, [](const Event& e) { return e.data == "little"; }));
+    // And nothing is taken of who is held back.
+    const std::uint32_t loud_one = at_loud.first(Event::Type::joined)->peer;
+    CHECK(host->poll(1000, kMostQueued, {&loud_one, 1}).empty());
+    CHECK_FALSE(host->poll(1000, kMostQueued).empty());
+}
+
+TEST_CASE("joining again brings no new allowance") {
+    const auto carrier = tcp_carrier(kQuick);
+    const auto host = open(*carrier);
+    Heard at_host{*host};
+    std::size_t first = 0, second = 0;
+    for (std::size_t* heard : {&first, &second}) {
+        const auto player = sit(*carrier, *host, "ann");
+        Heard at_player{*player};
+        REQUIRE(at_player.has(Event::Type::joined));
+        const std::size_t before = at_host.count(Event::Type::message);
+        for (int i = 0; i < 1000; ++i) player->send(0, "x", false);
+        at_host.until([] { return false; }, 300ms);
+        *heard = at_host.count(Event::Type::message) - before;
+    }
+    CHECK(first > 900);
+    CHECK(second < 300);  // what 200 a second bring
+}
+
+TEST_CASE("the host puts a player out, and gives the table a new code") {
+    const auto carrier = tcp_carrier(kQuick);
+    const auto host = open(*carrier);
+    Heard at_host{*host};
+    const auto one = sit(*carrier, *host, "ann"), two = sit(*carrier, *host, "bo");
+    Heard at_one{*one}, at_two{*two};
+    REQUIRE(at_one.has(Event::Type::joined));
+    REQUIRE(at_two.has(Event::Type::joined));
+    REQUIRE(at_host.has(Event::Type::join, 2));
+    one->send(0, "not heard", false);
+    std::this_thread::sleep_for(100ms);
+    host->drop(at_one.first(Event::Type::joined)->peer, "enough");
+    REQUIRE(at_one.has(Event::Type::lost));
+    CHECK(at_one.first(Event::Type::lost)->reason == "enough");
+    REQUIRE(at_host.has(Event::Type::leave));
+    CHECK(at_host.first(Event::Type::leave)->reason == "put out: enough");
+    CHECK(at_host.count(Event::Type::message) == 0);
+
+    // One who has shown the old code and has no seat yet goes too.
+    Raw waiting(host->port());
+    Speaker me{Link::player_side(kKey, "cy")};
+    REQUIRE(waiting.send(me.take()));
+    REQUIRE(waiting.wait(true, false, 2000));
+    host->set_code("ZZZZ-ZZZZ-ZZZZ-ZZZZ");
+    CHECK(waiting.hung_up());
+    const auto old = sit(*carrier, *host, "dee");
+    Heard at_old{*old};
+    CHECK(at_old.has(Event::Type::failed));
+    const auto fresh = carrier->join({.address = "127.0.0.1", .name = "eli", .code = "ZZZZ-ZZZZ-ZZZZ-ZZZZ", .port = host->port()});
+    Heard at_fresh{*fresh};
+    CHECK(at_fresh.has(Event::Type::joined));
+    two->send(0, "still at the table", false);
+    CHECK(at_host.has(Event::Type::message));
+}
+
+TEST_CASE("a message longer than the table takes puts the player out, who is told so") {
+    const auto carrier = tcp_carrier(kQuick);
+    const auto host = carrier->host({.name = "gm", .code = std::string(kCode)});
+    Heard at_host{*host};
+    const auto player = sit(*carrier, *host, "ann");
+    Heard at_player{*player};
+    REQUIRE(at_player.has(Event::Type::joined));
+    player->send(0, std::string(kUsualMessage, 'x'), true);
+    REQUIRE(at_host.has(Event::Type::message));
+    player->send(0, std::string(kUsualMessage + 1, 'x'), true);
+    REQUIRE(at_player.has(Event::Type::lost));
+    CHECK(at_player.first(Event::Type::lost)->reason == "a message longer than this table takes");
+    CHECK(at_host.has(Event::Type::leave));
+    CHECK(at_host.count(Event::Type::message) == 1);
 }

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,6 +18,7 @@ inline constexpr std::size_t kMostMessage = std::size_t{4} << 20;  // bytes of o
 inline constexpr std::size_t kMostQueued = std::size_t{16} << 20;  // bytes that wait for one player, or the host
 inline constexpr std::uint32_t kMostPlayers = 16;                  // besides the host
 inline constexpr std::size_t kMostName = 64;
+inline constexpr std::size_t kUsualMessage = std::size_t{64} << 10;  // what a host takes of a player unless it says more
 inline constexpr std::uint32_t kHost = 1;  // the host's number; players count on from 2, and 0 means all
 
 struct Event {
@@ -39,22 +41,32 @@ struct Event {
 class Session {
 public:
     virtual ~Session() = default;
-    // What has happened since the last call, oldest first, up to these many; at least one event if there is one.
-    virtual std::vector<Event> poll(std::size_t most_events, std::size_t most_bytes) = 0;
+    // What has happened since the last call, up to these many; at least one event if there is one. What one player sent
+    // is in the order of sending; the players take turns. Nothing is picked up of those in `hold`.
+    virtual std::vector<Event> poll(std::size_t most_events, std::size_t most_bytes, std::span<const std::uint32_t> hold = {}) = 0;
+    // At the host: that player goes and is told `reason`; what they had sent and has not been picked up is dropped.
+    virtual void drop(std::uint32_t player, std::string_view reason) { static_cast<void>(player), static_cast<void>(reason); }
+    // At the host: from now on the table is joined with this code. Who has a seat stays; who is on the way in goes.
+    virtual void set_code(std::string_view code) { static_cast<void>(code); }
     // From the host to one player or, with `to` 0, to all; from a player to the host, whatever `to`.
     virtual void send(std::uint32_t to, std::string_view data, bool bytes) = 0;
+    // Begins to end without waiting: the last words are sent beside the caller. done() says when destroying it will not
+    // wait for them, which takes a moment at most; destroying it sooner waits.
+    virtual void end() {}
+    virtual bool done() const { return true; }
     // The port a host listens at; 0 otherwise.
     virtual std::uint16_t port() const { return 0; }
 };
 
 struct Hosting {
-    std::string name;
+    std::string name, code;  // code: the room code (make_room_code); without one there is no table
     std::uint32_t players = kMostPlayers;
     std::uint16_t port = 0;
+    std::size_t max_message = kUsualMessage;  // bytes of a player's message; at most kMostMessage
 };
 
 struct Joining {
-    std::string address, name;
+    std::string address, name, code;
     std::uint16_t port = 0;  // where the address names none
 };
 
@@ -81,10 +93,18 @@ struct Timings {
     int ping_ms = 5000;     // said when nothing else was
     int silence_ms = 15000; // then the other side is gone
     int admit_ms = 5000;    // from connecting to being at the table
+    // Against guessing the room code. A first message that fails is answered with silence, and the connection closed this
+    // long after it came, whatever was wrong with it.
+    int refuse_ms = 1000;
+    // Failures of one address within `lock_ms`: from `slow_after` on, one new connection of it each `slow_ms`; at
+    // `lock_after`, none for `lock_ms`. Others and who is at the table are not touched.
+    int slow_after = 5, slow_ms = 1000;
+    int lock_after = 20, lock_ms = 60000;
+    // For tests, whose connections all come from one address: what a new connection counts as instead.
+    std::string (*address_for_tests)() = nullptr;
 };
 
-// Over TCP. So far on this machine alone (127.0.0.1, ::1, localhost): without encryption and a room code nothing else may be
-// reached or let in.
+// Over TCP, encrypted under the room code (aether/net/link.h). So far on this machine alone (127.0.0.1, ::1, localhost).
 std::shared_ptr<Carrier> tcp_carrier(const Timings& timings = {});
 
 }  // namespace aether::net

@@ -128,9 +128,26 @@ int connect_loopback(std::uint16_t port, bool six) {
     return failed(socket);
 }
 
-int accept_tcp(int listener) {
-    const SOCKET socket = ::accept(large_socket(listener), nullptr, nullptr);
+int accept_tcp(int listener, std::string* from) {
+    sockaddr_storage who{};
+    int size = sizeof(who);
+    const SOCKET socket = ::accept(large_socket(listener), reinterpret_cast<sockaddr*>(&who), &size);
     if (socket == INVALID_SOCKET) return -1;
+    if (from) {
+        char text[INET6_ADDRSTRLEN] = {};
+        if (who.ss_family == AF_INET) {
+            ::inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(&who)->sin_addr, text, sizeof(text));
+        } else if (who.ss_family == AF_INET6) {
+            in6_addr address = reinterpret_cast<sockaddr_in6*>(&who)->sin6_addr;
+            if (IN6_IS_ADDR_V4MAPPED(&address)) {
+                ::inet_ntop(AF_INET, &address.s6_addr[12], text, sizeof(text));
+            } else {
+                for (int i = 8; i < 16; ++i) address.s6_addr[i] = 0;
+                ::inet_ntop(AF_INET6, &address, text, sizeof(text));
+            }
+        }
+        *from = text;
+    }
     ::SetHandleInformation(reinterpret_cast<HANDLE>(socket), HANDLE_FLAG_INHERIT, 0);
     prepare_tcp(socket);
     return small_socket(socket);

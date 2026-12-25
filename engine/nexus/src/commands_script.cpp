@@ -52,7 +52,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
                                       "audio.play", "audio.stop", "audio.volume",
-                                      "net.host", "net.join", "net.leave", "net.send", "net.peers",
+                                      "net.host", "net.join", "net.leave", "net.send", "net.peers", "net.code", "net.drop", "net.new_code",
                                       "game.cursor", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
@@ -271,11 +271,19 @@ interface NetEvent {
 }
 
 /** Network play: one host, its players, who talk to the host alone. network.json: {"enabled": true}. A message arrives
-    whole and in order, or the connection ends. */
+    whole and in order, or the connection ends. A name proves nothing about who sent it. */
 declare const net: {
-  host(options?: { name?: string; players?: number }): void;
-  join(address: string, options?: { name?: string }): void;
+  /** max_message_kb: most of one message of a player, default 64; a longer one puts the player out. */
+  host(options?: { name?: string; players?: number; max_message_kb?: number }): void;
+  /** `code`: what the host's player passes on. */
+  join(address: string, options: { code: string; name?: string }): void;
+  /** The room code of the table this run hosts, to show: only in ui(), so that it gets into no save and no record. */
+  code(): string;
   leave(): void;
+  /** The host puts a player out, who is told the reason. To keep them out: newCode(). */
+  drop(player: number, reason?: string): boolean;
+  /** A new room code for the host's table; the old one ends, and who is at the table stays. */
+  newCode(): void;
   /** To the host, or from the host to one player or all. False when there is nobody by that number. */
   send(data: string | ArrayBuffer | ArrayBufferView, to?: number): boolean;
   peers(): { role: "" | "host" | "player"; me: number; peers: { id: number; name: string }[] };
@@ -654,6 +662,13 @@ public:
             spent_.clear();
             notices_.clear();
         }
+    }
+
+    std::vector<std::uint32_t> behind() const {
+        std::vector<std::uint32_t> out;
+        for (const auto& [player, queue] : from_player_)
+            if (queue.size() >= kBehind) out.push_back(player);
+        return out;
     }
 
     script::Toolchain& toolchain() { return toolchain_; }
@@ -1219,6 +1234,9 @@ private:
             const auto player = peer ? static_cast<std::uint32_t>(peer->as_uint().value_or(0)) : 0;
             const std::string type = *event.find("type")->as_string();
             if (type == "lost" || type == "failed") from_player_.clear(), spent_.clear();
+            // Of who is put out, what still waits is not heard.
+            if (const Json* reason = event.find("reason"); type == "leave" && reason && reason->as_string() && reason->as_string()->starts_with("put out"))
+                from_player_.erase(player);
             if (player == 0 || type == "joined") everyone(event);
             else from_player_[player].push_back(event);
         }
@@ -1528,6 +1546,9 @@ private:
         Errors errors;
         validate(spec->args, args, "", errors);
         if (!errors.empty()) return fail(std::move(errors));
+        // Nothing more is heard of who a script puts out, from here on: in a replay as in the run.
+        if (command == "net.drop")
+            if (const auto queue = from_player_.find(static_cast<std::uint32_t>(*args.find("player")->as_number())); queue != from_player_.end()) queue->second.clear();
         // The command itself changes the authored scene and writes the journal; a script acts on the running one.
         if (command == "animator.play") return play(args);
         Call call{.engine = engine_, .args = args, .connection = 0, .session = session_};
@@ -1663,6 +1684,7 @@ private:
     EntityId next_{};                                    // who goes first
     // Steps of on_net and what it sends, of one player and of all of them, in a tick.
     static constexpr std::uint64_t kPlayerSteps = 1'000, kPlayersSteps = 5'000;
+    static constexpr std::size_t kBehind = 64;
     std::map<std::uint32_t, std::deque<Json>> from_player_;
     std::map<std::uint32_t, std::uint64_t> spent_;
     std::uint32_t turn_ = 0;
@@ -1934,6 +1956,7 @@ Result<void> Engine::ship_scripts(const Json& shipped) {
 void script_events(Engine::Impl& engine, SimContext& context, std::span<const animation::Player::Fired> fired) { engine.scripts->events(context, fired); }
 
 Json take_broken_scripts(Engine::Impl& engine) { return engine.scripts->take_broke(); }
+std::vector<std::uint32_t> players_behind(Engine::Impl& engine) { return engine.scripts ? engine.scripts->behind() : std::vector<std::uint32_t>(); }
 std::vector<Json> script_warnings(Engine::Impl& engine) {
     return engine.sim.world ? engine.scripts->warnings(*engine.sim.world) : std::vector<Json>{};
 }

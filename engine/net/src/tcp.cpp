@@ -1,16 +1,21 @@
 // Tables over TCP. Each has one thread that does all the reading and writing; the game's thread queues and picks up.
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <list>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
 
 #include "aether/net/link.h"
+#include "aether/net/noise.h"
 #include "aether/net/session.h"
 #include "aether/platform/sockets.h"
+#include "waiting.h"
 
 namespace aether::net {
 namespace {
@@ -18,20 +23,37 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
-constexpr std::size_t kMostEventsWaiting = 4096;
-constexpr std::size_t kMostStrangers = 8;  // connections that are not at the table yet
-constexpr double kFramesPerSecond = 200, kBurst = 1000;
+// Connections without a seat: those that have not shown the code, and those that have. When there are too many, the
+// oldest of the address that holds the most goes, and one that has shown the code never for one that has not.
+constexpr std::size_t kMostStrangers = 64, kStrangersEach = 16, kMostUnseated = 16, kUnseatedEach = 4;
+constexpr std::size_t kMostAddresses = 1024;  // whose failures are remembered
+// Frames that may arrive from one player, and from all of one address.
+constexpr double kFramesPerSecond = 200, kBurst = 1000, kAddressShare = 4;
 constexpr milliseconds kWake{50}, kLastWords{300};
+
+// What may still arrive. It outlasts the connection, so that joining again brings no new allowance.
+struct Allowance {
+    double rate = kFramesPerSecond, most = kBurst, frames = kBurst;
+    Clock::time_point at = Clock::now();
+    void refill() {
+        const auto now = Clock::now();
+        frames = std::min(most, frames + rate * std::chrono::duration<double>(now - at).count());
+        at = now;
+    }
+};
 
 struct Connection {
     int socket = -1;
     Link link;
     std::uint32_t id = 0;
     Clock::time_point opened = Clock::now(), heard = opened, said = opened, ends{};
-    double frames = kBurst;  // how many more may arrive now
+    std::string address;     // at the host: where it came from
+    std::shared_ptr<Allowance> own = std::make_shared<Allowance>(), house;  // house: of the address
+    Clock::time_point after{};  // at the host: nothing is read before then
     bool closing = false;    // only what is pending is still sent
     bool dead = false;
     bool metered = false;  // at the host: how fast the other side may send is limited
+    bool mute = false;     // at the host: it failed the handshake; nothing is said, and `ends` closes it
 
     Connection(int s, Link l) : socket(s), link(std::move(l)) {}
     Connection(const Connection&) = delete;
@@ -47,18 +69,25 @@ struct Connection {
 // What both kinds of table share: the thread, the events that wait for the game, and the reading and writing.
 class Tcp : public Session {
 public:
-    std::vector<Event> poll(std::size_t most_events, std::size_t most_bytes) override {
-        const std::lock_guard lock(mutex_);
+    std::vector<Event> poll(std::size_t most_events, std::size_t most_bytes, std::span<const std::uint32_t> hold) override {
         std::vector<Event> out;
-        std::size_t taken = 0;
-        while (!events_.empty() && out.size() < most_events && (out.empty() || taken + events_.front().data.size() <= most_bytes)) {
-            taken += events_.front().data.size();
-            out.push_back(std::move(events_.front()));
-            events_.pop_front();
+        {
+            const std::lock_guard lock(mutex_);
+            out = events_.take(most_events, most_bytes, hold);
         }
-        waiting_bytes_ -= taken;
+        if (!out.empty()) wake();  // there may be room to read again
         return out;
     }
+
+public:
+    void end() override {
+        {
+            const std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        wake();
+    }
+    bool done() const override { return !thread_.joinable() || finished_; }
 
 protected:
     Tcp(const Timings& timings) : timings_(timings) {
@@ -74,21 +103,22 @@ protected:
     }
     // Called by the destructor of the derived class: the thread uses its members.
     void stop() {
-        {
-            const std::lock_guard lock(mutex_);
-            stopping_ = true;
-        }
-        wake();
+        end();
         if (thread_.joinable()) thread_.join();
     }
     void wake() {
         if (wake_in_ >= 0) (void)platform::send_some(wake_in_, "!");
     }
-    void put(Event event) {
-        waiting_bytes_ += event.data.size();
-        events_.push_back(std::move(event));
+    void put(Event event) { events_.put(std::move(event)); }
+    // Whether more may be read from this one now.
+    bool taking(const Connection& c) const {
+        if (c.metered) {
+            c.own->refill();
+            if (c.house) c.house->refill();
+            if (c.own->frames < 1 || (c.house && c.house->frames < 1)) return false;
+        }
+        return events_.room(c.metered ? c.id : kHost);
     }
-    bool room() const { return events_.size() < kMostEventsWaiting && waiting_bytes_ < kMostQueued; }
 
     // Queues a message, unless the other side has not been taking what it is sent.
     static bool give(Connection& c, std::string_view data, bool bytes) {
@@ -98,15 +128,13 @@ protected:
     }
 
     void want(const Connection& c, std::vector<platform::Waiting>& out) const {
-        out.push_back({.socket = c.socket, .read = c.closing || ((!c.metered || c.frames >= 1) && room()), .write = !c.link.pending().empty()});
+        out.push_back({.socket = c.socket, .read = c.closing || c.mute || (Clock::now() >= c.after && taking(c)), .write = !c.link.pending().empty()});
     }
 
     // Reads and writes what can be. False when the connection is over, for the reason given.
-    bool serve(Connection& c, bool ready, milliseconds passed, std::string& why) {
+    bool serve(Connection& c, bool ready, std::unique_lock<std::mutex>& lock, std::string& why) {
         const auto now = Clock::now();
-        c.frames = std::min(kBurst, c.frames + kFramesPerSecond * static_cast<double>(passed.count()) / 1000);
-        const auto taking = [&] { return (!c.metered || c.frames >= 1) && room(); };
-        const bool reading = c.closing || taking();
+        const bool reading = c.closing || c.mute || (now >= c.after && taking(c));
         if (!reading) c.heard = now;  // not its silence but ours
         if (ready && reading) {
             char buffer[std::size_t{1} << 16];
@@ -117,20 +145,40 @@ protected:
             }
             if (got > 0) {
                 c.heard = now;
-                if (!c.closing) c.link.receive({buffer, static_cast<std::size_t>(got)});
+                if (!c.closing && !c.mute) c.link.receive({buffer, static_cast<std::size_t>(got)});
             }
         }
+        if (c.mute) return now < c.ends;
         if (!c.closing) {
             // What is not taken now stays where it is, and nothing more is read until it has been.
-            while (taking()) {
+            while (!c.closing && taking(c)) {
+                // Opening a message is the costly part. At the table it touches nothing that the game's thread does, so
+                // the game is not made to wait for it.
+                const bool free = c.link.admitted();
+                if (free) lock.unlock();
                 auto frame = c.link.next();
-                if (!frame) break;
-                c.frames -= 1;
+                if (free) lock.lock();
+                if (!frame || c.closing) break;
+                if (c.metered) {
+                    c.own->frames -= 1;
+                    if (c.house) c.house->frames -= 1;
+                }
                 if (!handle(c, *frame, why)) return false;
                 if (c.closing) break;
             }
             if (!c.link.broken().empty()) {
+                if (c.metered && !c.link.secured()) {  // the host's side of a stranger
+                    c.mute = true;
+                    c.link.discard_pending();
+                    c.ends = now + milliseconds(timings_.refuse_ms);
+                    guessed_wrong(c);
+                    return true;
+                }
                 why = c.link.broken();
+                if (c.metered) {  // the player is told why
+                    c.link.say(Link::Kind::bye, why);
+                    (void)write(c);
+                }
                 return false;
             }
         }
@@ -173,16 +221,16 @@ protected:
     }
 
     virtual void prepare(std::vector<platform::Waiting>& out) = 0;
-    virtual void work(std::span<const platform::Waiting> ready, milliseconds passed) = 0;
+    virtual void work(std::span<const platform::Waiting> ready, std::unique_lock<std::mutex>& lock) = 0;
     virtual bool handle(Connection& c, Link::Got& frame, std::string& why) = 0;
     virtual void farewell() = 0;
+    virtual void guessed_wrong(const Connection&) {}
 
     mutable std::mutex mutex_;
     Timings timings_;
 
 private:
     void run() {
-        auto last = Clock::now();
         std::vector<platform::Waiting> waits;
         for (;;) {
             waits.clear();
@@ -197,20 +245,24 @@ private:
                 char buffer[256];
                 (void)platform::receive_some(wake_out_, buffer);
             }
-            const auto passed = std::chrono::duration_cast<milliseconds>(Clock::now() - last);
-            last += passed;
-            const std::lock_guard lock(mutex_);
-            work(std::span(waits).subspan(1), passed);
+            std::unique_lock lock(mutex_);
+            work(std::span(waits).subspan(1), lock);
         }
-        const std::lock_guard lock(mutex_);
-        farewell();
+        {
+            const std::lock_guard lock(mutex_);
+            farewell();
+        }
+        finished_ = true;
     }
 
-    std::deque<Event> events_;
-    std::size_t waiting_bytes_ = 0;
+protected:
+    WaitingEvents events_;
+
+private:
     std::thread thread_;
     int wake_in_ = -1, wake_out_ = -1;
     bool stopping_ = false;
+    std::atomic<bool> finished_{false};
 };
 
 bool is_ready(std::span<const platform::Waiting> waits, int socket) {
@@ -220,6 +272,14 @@ bool is_ready(std::span<const platform::Waiting> waits, int socket) {
 class TcpHost final : public Tcp {
 public:
     TcpHost(const Timings& timings, const Hosting& table) : Tcp(timings), table_(table), port_(table.port) {
+        const auto key = key_of_room_code(table.code);
+        wipe(table_.code);
+        table_.max_message = std::min(table_.max_message, kMostMessage);
+        if (!key) {
+            put({.type = Event::Type::failed, .reason = "a table needs a room code"});
+            return;
+        }
+        key_ = *key;
         four_ = platform::listen_loopback(port_, false);
         if (four_ < 0) {
             put({.type = Event::Type::failed, .reason = "the port is taken"});
@@ -250,24 +310,57 @@ public:
         wake();
     }
 
+    void drop(std::uint32_t player, std::string_view reason) override {
+        {
+            const std::lock_guard lock(mutex_);
+            for (Connection& c : connections_) {
+                if (c.id != player || !c.link.admitted() || c.closing) continue;
+                c.link.say(Link::Kind::bye, reason.empty() ? std::string_view("the host put you out") : reason.substr(0, kMostReason));
+                c.end_after_pending();
+                events_.forget(player);
+                put({.type = Event::Type::leave, .peer = player, .reason = "put out: " + std::string(reason)});
+            }
+        }
+        wake();
+    }
+
+    void set_code(std::string_view code) override {
+        const auto key = key_of_room_code(code);
+        if (!key) return;
+        {
+            const std::lock_guard lock(mutex_);
+            key_ = *key;
+            // Also those who have shown the old one and have no seat yet. The thread takes them away.
+            for (Connection& c : connections_)
+                if (!c.link.admitted()) c.dead = true;
+        }
+        wake();
+    }
+
 private:
+    // The failures of one address.
+    struct Guard {
+        std::deque<Clock::time_point> failures;
+        Clock::time_point locked_until{}, next_newcomer{};
+    };
+
     void prepare(std::vector<platform::Waiting>& out) override {
-        out.push_back({.socket = four_, .read = true});
-        out.push_back({.socket = six_, .read = true});
+        if (Clock::now() >= accept_after_) {
+            out.push_back({.socket = four_, .read = true});
+            out.push_back({.socket = six_, .read = true});
+        }
         for (const Connection& c : connections_) want(c, out);
     }
 
-    void work(std::span<const platform::Waiting> ready, milliseconds passed) override {
-        // A few at a time, so that who has said hello gets a seat before newer ones push them out.
+    void work(std::span<const platform::Waiting> ready, std::unique_lock<std::mutex>& lock) override {
         for (const int listener : {four_, six_})
             if (listener >= 0 && is_ready(ready, listener))
-                for (int i = 0; i < 4 && accept(listener); ++i) {}
-        const auto now = Clock::now();
+                for (int i = 0; i < 32 && accept(listener); ++i) {}
         for (auto it = connections_.begin(); it != connections_.end();) {
             Connection& c = *it;
             std::string why = "too slow";
-            bool stays = !c.dead && serve(c, is_ready(ready, c.socket), passed, why);
-            if (stays && !c.link.admitted() && !c.closing && now - c.opened > milliseconds(timings_.admit_ms)) stays = false;
+            bool stays = !c.dead && serve(c, is_ready(ready, c.socket), lock, why);
+            if (stays && !c.link.admitted() && !c.closing && !c.mute && Clock::now() - c.opened > milliseconds(timings_.admit_ms)) stays = false;
             if (stays) {
                 ++it;
                 continue;
@@ -276,17 +369,102 @@ private:
             if (c.link.admitted() && !c.closing) put({.type = Event::Type::leave, .peer = c.id, .reason = why});
             it = connections_.erase(it);
         }
+        // Those who have the code and take no seat are not without limit either.
+        while (crowd([](const Connection& c) { return !c.link.admitted() && c.link.secured(); }, kMostUnseated, kUnseatedEach, {})) {}
+    }
+
+    // Of the connections that `of` picks: if there are more than `most`, or more than `each` of one address, the oldest
+    // of the address that holds the most goes. With `coming`, room is made for one more of that address.
+    bool crowd(bool (*of)(const Connection&), std::size_t most, std::size_t each, const std::string& coming) {
+        std::map<std::string_view, std::size_t> by;
+        std::size_t all = 0;
+        for (const Connection& c : connections_)
+            if (of(c)) ++by[c.address], ++all;
+        const std::size_t room = coming.empty() ? 0 : 1;
+        std::string_view busiest;
+        std::size_t held = 0;
+        for (const auto& [address, n] : by)
+            if (n > held) busiest = address, held = n;
+        std::string_view from;
+        if (!coming.empty() && by.contains(coming) && by[coming] + room > each) from = coming;
+        else if (held > each || (all != 0 && all + room > most)) from = busiest;
+        else return false;
+        const auto oldest = std::ranges::find_if(connections_, [&](const Connection& c) { return of(c) && c.address == from; });
+        if (oldest == connections_.end()) return false;
+        if (oldest->link.admitted()) return false;
+        connections_.erase(oldest);
+        return true;
+    }
+
+    // A first message that failed. Nothing but the room code would have passed, so each is a guess.
+    void guessed_wrong(const Connection& c) override {
+        const auto now = Clock::now();
+        Guard& guard = guard_of(c.address, now);
+        forget_old(guard, now);
+        guard.failures.push_back(now);
+        if (guard.failures.size() >= static_cast<std::size_t>(timings_.lock_after)) {
+            guard.locked_until = now + milliseconds(timings_.lock_ms);
+            guard.failures.clear();
+            for (Connection& other : connections_)
+                if (other.address == c.address && !other.link.secured() && !other.mute) other.dead = true;
+        }
+    }
+
+    void forget_old(Guard& guard, Clock::time_point now) {
+        while (!guard.failures.empty() && now - guard.failures.front() > milliseconds(timings_.lock_ms)) guard.failures.pop_front();
+    }
+
+    Guard& guard_of(const std::string& address, Clock::time_point now) {
+        if (guards_.size() >= kMostAddresses && !guards_.contains(address)) {
+            std::erase_if(guards_, [&](auto& g) {
+                forget_old(g.second, now);
+                return g.second.failures.empty() && now >= g.second.locked_until;
+            });
+            if (guards_.size() >= kMostAddresses) guards_.erase(guards_.begin());
+        }
+        return guards_[address];
+    }
+
+    std::shared_ptr<Allowance> allowance(const std::string& key, double share) {
+        if (allowances_.size() >= kMostAddresses)
+            // Full again long since: nothing is lost with it.
+            std::erase_if(allowances_, [](const auto& a) { return a.second.use_count() == 1 && Clock::now() - a.second->at > std::chrono::seconds(60); });
+        auto& found = allowances_[key];
+        if (!found) found = std::make_shared<Allowance>(Allowance{.rate = kFramesPerSecond * share, .most = kBurst * share, .frames = kBurst * share});
+        return found;
     }
 
     bool accept(int listener) {
-        const int socket = platform::accept_tcp(listener);
-        if (socket < 0) return false;
-        // Of those who are not at the table only a few are kept, the newest: connections that say nothing cannot keep
-        // a player out.
-        const auto stranger = [](const Connection& c) { return !c.link.admitted(); };
-        if (static_cast<std::size_t>(std::ranges::count_if(connections_, stranger)) >= kMostStrangers)
-            connections_.erase(std::ranges::find_if(connections_, stranger));
-        connections_.emplace_back(socket, Link::host_side()).metered = true;
+        const auto now = Clock::now();
+        std::string address;
+        const int socket = platform::accept_tcp(listener, &address);
+        if (socket < 0) {
+            // Out of file numbers the listener stays ready: not to turn without a pause.
+            if (!platform::again()) accept_after_ = now + milliseconds(100);
+            return false;
+        }
+        if (timings_.address_for_tests) address = timings_.address_for_tests();
+        Clock::time_point after{};
+        if (const auto found = guards_.find(address); found != guards_.end()) {
+            Guard& guard = found->second;
+            forget_old(guard, now);
+            const bool slowed = guard.failures.size() >= static_cast<std::size_t>(timings_.slow_after);
+            // A slowed address waits its turn, one each `slow_ms`; where the turn is too far off to be reached in time,
+            // or the address is locked, it is turned away.
+            if (slowed) after = std::max(now, guard.next_newcomer);
+            if (now < guard.locked_until || (slowed && after - now >= milliseconds(timings_.admit_ms))) {
+                platform::close_socket(socket);
+                return true;
+            }
+            if (slowed) guard.next_newcomer = after + milliseconds(timings_.slow_ms);
+        }
+        (void)crowd([](const Connection& c) { return !c.link.secured(); }, kMostStrangers, kStrangersEach, address);
+        Connection& c = connections_.emplace_back(socket, Link::host_side(key_, table_.max_message));
+        c.metered = true;
+        c.address = address;
+        c.house = allowance(address, kAddressShare);
+        c.after = after;
+        if (after > c.opened) c.opened = after;
         return true;
     }
 
@@ -294,12 +472,14 @@ private:
         switch (frame.kind) {
         case Link::Kind::hello: {
             const auto seated = std::ranges::count_if(connections_, [](const Connection& one) { return one.link.admitted() && !one.closing; });
-            if (static_cast<std::uint32_t>(seated) >= std::min(table_.players, kMostPlayers)) {
-                c.link.say(Link::Kind::refuse, "the table is full");
+            const bool full = static_cast<std::uint32_t>(seated) >= std::min(table_.players, kMostPlayers);
+            if (full || events_.full()) {
+                c.link.say(Link::Kind::refuse, full ? "the table is full" : "the table is busy");
                 c.end_after_pending();
                 return true;
             }
             c.id = next_++;
+            c.own = allowance(c.address + '\n' + frame.name, 1);
             c.link.admit(c.id, table_.name);
             put({.type = Event::Type::join, .peer = c.id, .name = std::move(frame.name)});
             return true;
@@ -324,26 +504,36 @@ private:
     }
 
     Hosting table_;
+    Key key_{};
+    std::map<std::string, Guard> guards_;
+    std::map<std::string, std::shared_ptr<Allowance>> allowances_;
+    Clock::time_point accept_after_{};
     std::uint16_t port_;
     int four_ = -1, six_ = -1;
-    std::list<Connection> connections_;
+    std::list<Connection> connections_;  // oldest first
     std::uint32_t next_ = kHost + 1;
 };
 
 class TcpPlayer final : public Tcp {
 public:
-    TcpPlayer(const Timings& timings, const Joining& who) : Tcp(timings) {
+    TcpPlayer(const Timings& timings, const Joining& who) : Tcp(timings), name_(who.name) {
         const auto address = split_address(who.address, who.port);
         if (!address || (address->host != "127.0.0.1" && address->host != "::1" && address->host != "localhost")) {
             put({.type = Event::Type::failed, .reason = "only tables on this machine can be joined so far (127.0.0.1, ::1, localhost)"});
             return;
         }
-        const int socket = platform::connect_loopback(address->port, address->host == "::1");
-        if (socket < 0) {
+        const auto key = key_of_room_code(who.code);
+        if (!key) {
+            put({.type = Event::Type::failed, .reason = "that is no room code"});
+            return;
+        }
+        key_ = *key;
+        port_ = address->port;
+        six_ = address->host == "::1";
+        if (!connect()) {
             put({.type = Event::Type::failed, .reason = "there is no table at this address"});
             return;
         }
-        connection_ = std::make_unique<Connection>(socket, Link::player_side(who.name));
         start();
     }
     ~TcpPlayer() override { stop(); }
@@ -359,14 +549,31 @@ public:
     }
 
 private:
+    bool connect() {
+        const int socket = platform::connect_loopback(port_, six_);
+        connected_ = false;
+        if (socket < 0) return false;
+        connection_ = std::make_unique<Connection>(socket, Link::player_side(key_, name_));
+        return true;
+    }
+
     void prepare(std::vector<platform::Waiting>& out) override {
         if (!connection_) return;
         if (connected_) want(*connection_, out);
         else out.push_back({.socket = connection_->socket, .write = true});
     }
 
-    void work(std::span<const platform::Waiting> ready, milliseconds passed) override {
-        if (!connection_) return;
+    void work(std::span<const platform::Waiting> ready, std::unique_lock<std::mutex>& lock) override {
+        const auto now = Clock::now();
+        const bool late = now - began_ > milliseconds(timings_.admit_ms);
+        if (!connection_) {
+            if (again_ == Clock::time_point{} || now < again_) return;
+            again_ = {};
+            if (!connect()) {
+                put({.type = Event::Type::failed, .reason = kTurnedAway});
+                return;
+            }
+        }
         Connection& c = *connection_;
         std::string why = "the host cannot take in as much";
         const bool admitted = c.link.admitted();
@@ -379,13 +586,29 @@ private:
                 why = "there is no table at this address";
             }
         } else if (stays) {
-            stays = serve(c, is, passed, why);
+            stays = serve(c, is, lock, why);
         }
-        if (stays && !c.link.admitted() && Clock::now() - c.opened > milliseconds(timings_.admit_ms)) {
+        if (stays && !c.link.admitted() && late) {
             stays = false;
             why = "no answer";
         }
         if (stays) return;
+        // A host turns a wrong code away no sooner than `refuse_ms`. Closed before that, it has not been looked at:
+        // connections that crowd in can do that, and it is tried again within the time that joining has.
+        if (connected_ && !c.link.secured() && !late && now - c.opened < milliseconds(timings_.refuse_ms)) {
+            connection_.reset();
+            again_ = now + kWake * 2;
+            tried_ = true;
+            return;
+        }
+        // Where an earlier try reached the host, one that cannot connect is tried again too.
+        if (!connected_ && tried_ && !late) {
+            connection_.reset();
+            again_ = now + kWake * 2;
+            return;
+        }
+        // The host says nothing to who it will not have, whatever the reason.
+        if ((connected_ && !c.link.secured()) || (tried_ && !c.link.secured())) why = kTurnedAway;
         put({.type = admitted || c.link.admitted() ? Event::Type::lost : Event::Type::failed, .reason = why});
         connection_.reset();
     }
@@ -410,7 +633,12 @@ private:
     }
 
     std::unique_ptr<Connection> connection_;
-    bool connected_ = false;
+    std::string name_;
+    Key key_{};
+    Clock::time_point began_ = Clock::now(), again_{};
+    std::uint16_t port_ = 0;
+    bool six_ = false, connected_ = false, tried_ = false;
+    static constexpr const char* kTurnedAway = "the host did not let us in: a wrong room code, another version, or it takes no one new just now";
 };
 
 class TcpCarrier final : public Carrier {

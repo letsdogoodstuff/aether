@@ -773,15 +773,21 @@ interface Commands {
   /** How loud everything is in this run: what a volume slider sets. A run that starts again has audio.json's master_volume. */
   "audio.volume": { args: { volume: number; }; result: { master_volume: number; } };
   /** Open a table for other players; this run is its host. The game asks for the network in network.json: {"enabled": true, "port": 47800}. What happens then arrives in on_net. */
-  "net.host": { args: { name?: string; players?: number; }; result: Record<string, any> };
+  "net.host": { args: { name?: string; players?: number; max_message_kb?: number; }; result: Record<string, any> };
   /** Join a host's table. The game asks for the network in network.json: {"enabled": true, "port": 47800}. What happens then arrives in on_net. */
-  "net.join": { args: { address: string; name?: string; }; result: Record<string, any> };
+  "net.join": { args: { address: string; code: string; name?: string; }; result: Record<string, any> };
   /** Leave the table; the host closes it for all. */
   "net.leave": { args: { }; result: Record<string, any> };
-  /** Send a message of up to 4 MiB, whole and in order. From a player it goes to the host; from the host to `to`, or to all. */
+  /** Send a message, whole and in order. From a player it goes to the host, which takes 64 KiB unless net.host said more; from the host, up to 4 MiB to `to`, or to all. */
   "net.send": { args: { data?: string; bytes?: string; to?: number; }; result: { sent: boolean; } };
   /** Who is at the table. A player sees the host alone. */
   "net.peers": { args: { }; result: { role: string; me: number; peers: any[]; } };
+  /** The room code of the table this run hosts, for the player to pass on; else empty. A script may ask in ui() alone. */
+  "net.code": { args: { }; result: { code: string; } };
+  /** The host puts a player out, who is told the reason. They may join again with the code: to keep them out, net.new_code. */
+  "net.drop": { args: { player: number; reason?: string; }; result: { dropped: boolean; } };
+  /** The host's table gets a new room code and the old one ends. Who is at the table stays. */
+  "net.new_code": { args: { }; result: Record<string, any> };
   /** Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: a held mouse only turns (input.look). */
   "game.cursor": { args: { free: boolean; }; result: { free: boolean; } };
   /** Give a field the keyboard, the cursor at its end, in the next tick; without name, take it back. While a field has it the game gets no actions. */
@@ -898,11 +904,19 @@ interface NetEvent {
 }
 
 /** Network play: one host, its players, who talk to the host alone. network.json: {"enabled": true}. A message arrives
-    whole and in order, or the connection ends. */
+    whole and in order, or the connection ends. A name proves nothing about who sent it. */
 declare const net: {
-  host(options?: { name?: string; players?: number }): void;
-  join(address: string, options?: { name?: string }): void;
+  /** max_message_kb: most of one message of a player, default 64; a longer one puts the player out. */
+  host(options?: { name?: string; players?: number; max_message_kb?: number }): void;
+  /** `code`: what the host's player passes on. */
+  join(address: string, options: { code: string; name?: string }): void;
+  /** The room code of the table this run hosts, to show: only in ui(), so that it gets into no save and no record. */
+  code(): string;
   leave(): void;
+  /** The host puts a player out, who is told the reason. To keep them out: newCode(). */
+  drop(player: number, reason?: string): boolean;
+  /** A new room code for the host's table; the old one ends, and who is at the table stays. */
+  newCode(): void;
   /** To the host, or from the host to one player or all. False when there is nobody by that number. */
   send(data: string | ArrayBuffer | ArrayBufferView, to?: number): boolean;
   peers(): { role: "" | "host" | "player"; me: number; peers: { id: number; name: string }[] };

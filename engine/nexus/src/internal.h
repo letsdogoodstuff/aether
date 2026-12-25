@@ -461,6 +461,8 @@ void quit_run(Engine::Impl& engine);     // what game.quit does; commands_sim.cp
 void check_changed_scripts(Engine::Impl& engine, Reply& reply);  // commands_script.cpp
 // Scripts that went wrong since the last call, and every one that does not run now; the same file.
 Json take_broken_scripts(Engine::Impl& engine);
+// Players whose messages wait for their turn at the scripts in such numbers that no more should be picked up.
+std::vector<std::uint32_t> players_behind(Engine::Impl& engine);
 std::vector<Json> script_warnings(Engine::Impl& engine);
 // sim.step's "actions": checked first, then queued for the next `ticks`; commands_input.cpp.
 Result<input::Frame> actions_of(Engine::Impl& engine, const Json& actions);
