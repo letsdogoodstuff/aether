@@ -124,6 +124,30 @@ that means another program or user of the same machine; the same list is meant t
 - *Addresses, times and sizes* of messages are not hidden.
 - *A machine that is taken over*, or another program that can read this one's memory, the screen or the clipboard.
 
+## Opening to other machines (not built)
+
+After the protocol has been reviewed, as a change of its own: a table is reachable from outside only when the game asks
+for it, and under `aether run` only with `--lan`. What the player is asked then, by the system (none of it is tested
+here; loopback asks nothing):
+
+- **macOS firewall** (System Settings, Network, Firewall). When it is on and a connection arrives for an app that is not
+  in its list, an alert asks to allow or deny it, and until it is answered the connection is refused
+  ([Apple](https://support.apple.com/guide/mac-help/mh34041/mac)). So the host's player is asked when the first guest
+  knocks, not when the table opens: that guest's first try may fail.
+- **macOS local network privacy** (macOS 15 and later). Connecting out to an address of the local network needs the
+  player's permission, accepting a connection does not
+  ([TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)). So it is
+  the guest who is asked. An exported game needs `NSLocalNetworkUsageDescription`, the sentence the question shows.
+- **Windows Firewall.** The first time a program listens without a rule, a dialog asks to allow or block it; who cancels
+  it, or is not an administrator, gets block rules, and is not asked again
+  ([Microsoft](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules)).
+  A game has to say what to do then, or its export has to bring a rule.
+
+## The sample
+
+`samples/table`: a host and a guest, one figure and one die, and a guest who leaves and comes back. It tells the host's
+player that whoever has the code is trusted; a game that shows a room code should say so too.
+
 ## In the simulation
 
 - A carrier only queues. At the start of a tick the run takes up to 64 events or 4 MiB, records them with the inputs, and

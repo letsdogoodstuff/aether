@@ -1,5 +1,6 @@
 // Network play without a network: two engines in one process, joined by the memory carrier.
 #include <format>
+#include <functional>
 #include <fstream>
 #include <thread>
 
@@ -520,4 +521,94 @@ TEST_CASE("a script or a tool puts a player out and changes the code, and a mess
     two.step();
     CHECK(two.heard().find("a message longer than this table takes") != std::string::npos);
     CHECK(host.peers().find("bo") == std::string::npos);
+}
+
+TEST_CASE("the sample table: two players see one die and one figure, and a guest who comes back finds them") {
+    const std::uint16_t port = net::tcp_carrier()->host({.code = net::make_room_code()})->port();
+    REQUIRE(port != 0);
+    // Each from a folder of its own, as two copies of the sample are.
+    Seat host(net::tcp_carrier(), {}, false), guest(net::tcp_carrier(), {}, false);
+    for (Seat* seat : {&host, &guest}) {
+        std::filesystem::copy(AETHER_SAMPLES "/table", seat->dir.path, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing);
+        write(seat->dir.path / "network.json", std::format(R"({{"enabled": true, "port": {}}})", port));
+        REQUIRE_OK((*seat)("scene.load", R"({"path":"main.scene"})"));
+        seat->step(2);
+    }
+    const Json checked = host("script.check", R"({"file":"scripts/table.ts"})");
+    REQUIRE_MESSAGE(at(checked, "result.ok").as_bool() == true, write_json(checked));
+    const auto screen = [](const Seat& seat) { return write_json(at(seat("ui.tree"), "result")); };
+    const auto step_both = [&] {
+        host.step();
+        guest.step();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    };
+    const auto until = [&](const std::function<bool()>& done) {
+        for (int i = 0; i < 1000 && !done(); ++i) step_both();
+        return done();
+    };
+    const auto shows = [&](const Seat& seat, const std::string& what) { return until([&] { return screen(seat).find(what) != std::string::npos; }); };
+    const auto press = [&](const Seat& seat, const std::string& name) {
+        REQUIRE_OK(seat("ui.press", R"({"name":")" + name + R"("})"));
+        step_both();
+    };
+    // As a player does it: the code into the secret field, and Enter.
+    const auto type_code = [&](const std::string& code) {
+        REQUIRE(shows(guest, "Or join one"));
+        REQUIRE_OK(guest("ui.type", R"({"name":"code","text":")" + code + R"(","submit":true})"));
+        step_both();
+    };
+    const auto join = [&] { type_code(host.code()); };
+
+    press(host, "Host a table");
+    CHECK(shows(host, "Whoever has the code is trusted"));
+    type_code("a typo");
+    REQUIRE(shows(guest, "Not at a table: that is no room code."));
+    CHECK(screen(guest).find("typo") == std::string::npos);
+    join();
+    // The guest first reads that they are at the table; the host's news, which follows at once, replaces that.
+    REQUIRE(shows(host, "Guest sat down."));
+    REQUIRE(shows(guest, "Guest sat down."));
+
+    press(guest, "Roll");
+    REQUIRE(shows(guest, "Guest rolled "));
+    REQUIRE(shows(host, "Guest rolled "));
+    const auto die = [&](const Seat& seat) {
+        const std::string all = screen(seat);
+        const std::size_t from = all.find("Die: ");
+        return all.substr(from, all.find('"', from) - from);
+    };
+    CHECK(die(host) == die(guest));
+    press(guest, "Right");
+    press(host, "Up");
+    REQUIRE(until([&] { return guest.x("/figure") == 1 && host.x("/figure") == 1; }));
+    REQUIRE(shows(guest, "Host moved up."));
+
+    press(guest, "Leave");
+    REQUIRE(shows(host, "The guest left."));
+    press(host, "Right");
+    CHECK(guest.x("/figure") == 1);
+    join();
+    REQUIRE(until([&] { return guest.x("/figure") == 2; }));
+    CHECK(die(host) == die(guest));
+    CHECK(host.peers().find(R"("id":3)") != std::string::npos);  // a new number
+
+    // What a guest makes up moves nothing.
+    for (const char* made_up : {"not json", "{\\\"want\\\":\\\"__proto__\\\"}", "null", "{\\\"x\\\":3}"})
+        REQUIRE_OK(guest("net.send", std::string(R"({"data":")") + made_up + "\"}"));
+    for (int i = 0; i < 20; ++i) step_both();
+    CHECK(host.x("/figure") == 2);
+    CHECK(said(host).find("Error") == std::string::npos);
+
+    // The code is in neither record; and the guest's run replays, with dots for the code and nobody at the other end.
+    const std::string code = host.code();
+    for (const Seat* seat : {&host, &guest}) CHECK(write_json((*seat->call)("sim.recording")).find(code) == std::string::npos);
+    CHECK(screen(guest).find(code) == std::string::npos);
+    const Json recorded = at(guest("sim.recording"), "result.runs");
+    const int ticks = static_cast<int>(at(guest("sim.hash"), "result.tick").as_number().value_or(0));
+    const std::string there = guest.hash();
+    REQUIRE_OK(guest("sim.reset"));
+    REQUIRE_OK(guest("sim.input", write_json(Json(Json::Object{{"runs", recorded}}))));
+    guest.step(ticks);
+    CHECK(guest.x("/figure") == 2);
+    CHECK(guest.hash() == there);
 }
