@@ -1,5 +1,6 @@
 #include "aether/net/link.h"
 
+#include <algorithm>
 #include <charconv>
 #include <tuple>
 #include <utility>
@@ -106,6 +107,20 @@ bool near_address(std::string_view address) {
     if (at != end) return false;
     const auto [a, b] = std::pair{part[0], part[1]};
     return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) || (a == 100 && b >= 64 && b <= 127);
+}
+
+bool near_through(std::string_view from, std::string_view local, std::span<const Adapter> adapters) {
+    const auto shared = [](std::string_view a) {
+        unsigned second = 0;
+        return a.starts_with("100.") && std::from_chars(a.data() + 4, a.data() + a.size(), second).ec == std::errc{} && second >= 64 && second <= 127;
+    };
+    if (!near_address(from)) return false;
+    if (!shared(from)) return true;
+    if (!shared(local)) return false;
+    return std::ranges::any_of(adapters, [&](const Adapter& a) {
+        const bool tunnel = a.name.starts_with("utun") || a.name.starts_with("tailscale") || a.name == "Tailscale";
+        return tunnel && std::ranges::find(a.addresses, local) != a.addresses.end();
+    });
 }
 
 Link Link::player_side(const Key& key, std::string_view name, const Key* identity) {

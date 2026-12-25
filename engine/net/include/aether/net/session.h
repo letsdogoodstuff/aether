@@ -105,6 +105,16 @@ std::optional<Address> split_address(std::string_view text, std::uint16_t port);
 // takes and makes connections to these alone.
 bool near_address(std::string_view address);
 
+// The same for a connection that has come in from `from` to this machine's `local`. 100.64/10 is also what providers give
+// their customers behind one address of theirs, so it counts only where `local` is an address out of it on a tunnel of
+// the person's own (utun, tailscale; on Windows the adapter "Tailscale"), never on a network card. The other ranges count
+// as near_address says.
+struct Adapter {
+    std::string name;
+    std::vector<std::string> addresses;
+};
+bool near_through(std::string_view from, std::string_view local, std::span<const Adapter> adapters);
+
 class Carrier {
 public:
     virtual ~Carrier() = default;
@@ -129,6 +139,8 @@ struct Timings {
     int lock_after = 20, lock_ms = 60000;
     // For tests, whose connections all come from one address: what a new connection counts as instead.
     std::string (*address_for_tests)() = nullptr;
+    // For tests: asked for this machine's interfaces in place of the system.
+    std::vector<Adapter> (*adapters_for_tests)() = nullptr;
     // For tests, which must open nothing: an open table does all it does, and listens on the loopback alone.
     bool loopback_only_for_tests = false;
 };

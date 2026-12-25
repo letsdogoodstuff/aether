@@ -15,9 +15,11 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <format>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -134,8 +136,8 @@ int connect_address(const std::string& text, std::uint16_t port) {
     return failed(fd);
 }
 
-std::vector<std::string> local_addresses() {
-    std::vector<std::string> out;
+std::vector<Interface> interfaces() {
+    std::vector<Interface> out;
     ifaddrs* all = nullptr;
     if (::getifaddrs(&all) != 0) return out;
     const std::unique_ptr<ifaddrs, decltype(&::freeifaddrs)> owned(all, &::freeifaddrs);
@@ -149,9 +151,27 @@ std::vector<std::string> local_addresses() {
             const in6_addr& a = reinterpret_cast<const sockaddr_in6*>(one->ifa_addr)->sin6_addr;
             if (!IN6_IS_ADDR_LINKLOCAL(&a)) ::inet_ntop(AF_INET6, &a, text, sizeof(text));
         }
-        if (text[0]) out.emplace_back(text);
+        if (!text[0]) continue;
+        const auto found = std::ranges::find(out, std::string_view(one->ifa_name), &Interface::name);
+        (found != out.end() ? *found : out.emplace_back(Interface{one->ifa_name, {}})).addresses.emplace_back(text);
     }
     return out;
+}
+
+std::vector<std::string> local_addresses() {
+    std::vector<std::string> out;
+    for (Interface& one : interfaces()) std::ranges::move(one.addresses, std::back_inserter(out));
+    return out;
+}
+
+std::string local_of(int socket) {
+    sockaddr_storage at{};
+    socklen_t size = sizeof(at);
+    char text[INET6_ADDRSTRLEN] = {};
+    if (::getsockname(socket, reinterpret_cast<sockaddr*>(&at), &size) != 0) return {};
+    if (at.ss_family == AF_INET) ::inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(&at)->sin_addr, text, sizeof(text));
+    else if (at.ss_family == AF_INET6) ::inet_ntop(AF_INET6, &reinterpret_cast<const sockaddr_in6*>(&at)->sin6_addr, text, sizeof(text));
+    return text;
 }
 
 int connect_loopback(std::uint16_t port, bool six) {

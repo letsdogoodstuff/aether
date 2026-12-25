@@ -579,4 +579,17 @@ finished game ships its scripts compiled and has no TypeScript compiler.
 
 ## Before a table opens to the internet (2026-12-25, not for version thirteen)
 
-- **Seats per address.** Whoever has the code can sit on every seat (`docs/architecture/network.md`).
+- **Seats per address.** Whoever has the code can sit on every seat (`docs/architecture/network.md`). A cap: estimate 1 h.
+- The way preferred for Ekadia's players: **Steam's relay** (no router to touch, no address shown; 1-2 days of agent work,
+  estimate). It needs the user's Steamworks account and fee, so it waits for them.
+- A switch of its own, asked by the game and by whoever runs it, that lifts the near-only fence: today a forwarded port is
+  closed by design. Estimate 1 h.
+- Flooding: the limits count by address, so a few addresses can fill the 64 waiting places. A rate for the whole table and
+  places kept free; without a relay it cannot be stopped altogether. Estimate 2-3 h.
+- A long fuzz run of the handshake and the frames under sanitizers, then a fresh security review of the opened path.
+  Estimate 2-3 h and a night's run.
+- A home router: one TCP port forwarded to the host's computer, a fixed local address for it, the host's firewall; the
+  guest types the public address, which the engine cannot know by itself. Words for the player and in the game. Estimate
+  1 h. Behind a provider's shared address it cannot work at all: relay only.
+- IPv6 (a table listens on `::1` alone), with a router's pinholes: estimate 3-4 h. Host names instead of numbers: 1 h.
+- A list of banned `who` that the engine keeps. Estimate 1-2 h.

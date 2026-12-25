@@ -981,6 +981,57 @@ TEST_CASE("near addresses are this machine and the network close by") {
         CHECK_MESSAGE(!near_address(a), a);
 }
 
+TEST_CASE("100.64/10 is near only through a tunnel of one's own that has such an address") {
+    const std::vector<Adapter> adapters{{"en0", {"100.70.1.2", "192.168.1.5"}},  // a card with a provider's address
+                                        {"eth0", {"100.71.0.9"}},
+                                        {"utun4", {"100.101.1.1", "fd7a::1"}},
+                                        {"utun5", {"10.8.0.2"}},
+                                        {"tailscale0", {"100.102.1.1"}},
+                                        {"Tailscale", {"100.103.1.1"}},
+                                        {"Ethernet", {"100.72.0.1"}}};
+    for (const char* mine : {"100.101.1.1", "100.102.1.1", "100.103.1.1"}) CHECK_MESSAGE(near_through("100.64.5.5", mine, adapters), mine);
+    // At a network card, at a tunnel's other address, at an address of no interface.
+    for (const char* mine : {"100.70.1.2", "100.71.0.9", "100.72.0.1", "192.168.1.5", "10.8.0.2", "100.99.9.9", ""})
+        CHECK_MESSAGE(!near_through("100.64.5.5", mine, adapters), mine);
+    CHECK_FALSE(near_through("100.64.5.5", "100.101.1.1", {}));
+    // The other ranges ask no interface, and what is far stays far through any.
+    CHECK(near_through("192.168.1.9", "192.168.1.5", adapters));
+    CHECK(near_through("10.1.2.3", "100.70.1.2", {}));
+    CHECK(near_through("127.0.0.1", "127.0.0.1", {}));
+    CHECK_FALSE(near_through("8.8.8.8", "100.101.1.1", adapters));
+    CHECK_FALSE(near_through("100.200.0.1", "100.101.1.1", adapters));
+}
+
+TEST_CASE("a knock costs no look at the interfaces, save from 100.64/10, and then one a second") {
+    static std::atomic<int> asked{0};
+    Timings timings = kQuick;
+    timings.loopback_only_for_tests = true;
+    timings.address_for_tests = &from_for_tests;
+    timings.adapters_for_tests = [] { return ++asked, std::vector<Adapter>{}; };
+    const auto carrier = tcp_carrier(timings);
+    const auto host = carrier->host({.name = "gm", .code = std::string(kCode), .open = true});
+    const int at_opening = asked;
+    for (const char* from : {"127.0.0.1", "192.168.7.7", "8.8.8.8"}) {
+        g_from = from;
+        for (int i = 0; i < 20; ++i) {
+            const Raw knock(host->port());
+        }
+    }
+    g_from = "192.168.7.7";
+    Heard at_host{*host};
+    still_serves(*carrier, *host, at_host);
+    CHECK(asked == at_opening);
+    g_from = "100.64.3.3";
+    const auto began = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; ++i) {
+        Raw knock(host->port());
+        CHECK(knock.hung_up());
+    }
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - began).count();
+    CHECK(asked > at_opening);
+    CHECK(asked - at_opening <= seconds + 1);
+}
+
 TEST_CASE("a table that is open serves who is near and closes who is far; a closed one says no address") {
     Timings timings = kQuick;
     timings.loopback_only_for_tests = true;
@@ -997,6 +1048,10 @@ TEST_CASE("a table that is open serves who is near and closes who is far; a clos
     g_from = "203.0.113.7";
     Raw far(host->port());
     CHECK(far.hung_up());
+    // Came in at 127.0.0.1, so at no tunnel: as far as a neighbour at a provider.
+    g_from = "100.64.3.3";
+    Raw neighbour(host->port());
+    CHECK(neighbour.hung_up());
     g_from = "192.168.7.7";
     still_serves(*carrier, *host, at_host);
 }

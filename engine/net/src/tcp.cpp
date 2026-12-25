@@ -78,6 +78,12 @@ struct Connection {
     }
 };
 
+std::vector<Adapter> adapters() {
+    std::vector<Adapter> out;
+    for (platform::Interface& one : platform::interfaces()) out.push_back({std::move(one.name), std::move(one.addresses)});
+    return out;
+}
+
 // What both kinds of table share: the thread, the events that wait for the game, and the reading and writing.
 class Tcp : public Session {
 public:
@@ -315,9 +321,12 @@ public:
         // nor hold one machine that has thousands. ::1 is served as before.
         six_ = platform::listen_loopback(same, true);  // a machine may be without IPv6
         listening_ = true;
-        if (table_.open)
+        if (table_.open) {
+            // Those that a guest would be let in at.
+            const std::vector<Adapter> mine = asked_adapters();
             for (const std::string& a : platform::local_addresses())
-                if (a.find(':') == std::string::npos && near_address(a)) addresses_.push_back(std::format("{}:{}", a, port_));
+                if (a.find(':') == std::string::npos && near_through(a, a, mine)) addresses_.push_back(std::format("{}:{}", a, port_));
+        }
         put({.type = Event::Type::hosting, .table = table_.table});
         start();
     }
@@ -539,6 +548,8 @@ private:
         return made;
     }
 
+    std::vector<Adapter> asked_adapters() const { return timings_.adapters_for_tests ? timings_.adapters_for_tests() : adapters(); }
+
     bool accept(int listener) {
         const auto now = Clock::now();
         std::string address;
@@ -550,7 +561,13 @@ private:
         }
         if (timings_.address_for_tests) address = timings_.address_for_tests();
         // An open port is reached from wherever the machine can be: only what is close by gets further.
-        if (table_.open && !near_address(address)) {
+        // Asking the system for its interfaces takes long beside the rest, and the lock is held: only for the one range
+        // that needs it, and once a second.
+        const auto through = [&] {
+            if (now >= adapters_until_) adapters_ = asked_adapters(), adapters_until_ = now + std::chrono::seconds(1);
+            return near_through(address, platform::local_of(socket), adapters_);
+        };
+        if (table_.open && !(near_address(address) && (near_through(address, {}, {}) || through()))) {
             platform::close_socket(socket);
             return true;
         }
@@ -645,7 +662,8 @@ private:
     Key key_{}, table_hash_{};
     std::map<std::string, Guard> guards_;
     std::map<std::string, std::shared_ptr<Allowance>> allowances_;
-    Clock::time_point accept_after_{}, prune_after_{}, no_burst_until_{};
+    Clock::time_point accept_after_{}, prune_after_{}, no_burst_until_{}, adapters_until_{};
+    std::vector<Adapter> adapters_;
     std::uint16_t port_;  // set before the thread starts
     std::atomic<bool> listening_{false};  // port() is asked from the game's thread
     int four_ = -1, six_ = -1;

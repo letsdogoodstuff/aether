@@ -944,7 +944,7 @@ TEST_CASE("a costly player does not get back before the quiet ones by saying che
             worst = std::max(worst, ticks);
             host.step(1 + round % 5);
         }
-        MESSAGE((leaves ? "they left with much waiting: " : "cheap ones in between: ") << "the quiet one waits " << worst << " ticks at worst");
+        MESSAGE(std::string(leaves ? "they left with much waiting: " : "cheap ones in between: ") << "the quiet one waits " << worst << " ticks at worst");
         CHECK(worst <= 1);
     }
 }

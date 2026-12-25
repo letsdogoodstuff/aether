@@ -191,7 +191,12 @@ exported game is run by its player, so `network.json` decides there (a check run
   IPv6 stays on `::1`: on one network every guest is in the same /64, which the limits count as one address.
   No name is looked up.
 - **Near machines alone.** A connection from, or to, an address outside loopback, the private and link-local ranges
-  (RFC 1918, RFC 3927, RFC 4193) and 100.64/10 (mesh networks between one's own machines) is closed or refused. A port
+  (RFC 1918, RFC 3927, RFC 4193) and 100.64/10 (mesh networks between one's own machines) is closed or refused. Providers
+  give 100.64/10 to their customers too, so **a connection from it is let in only where it comes in at an address out of it
+  on a tunnel** (utun, tailscale; on Windows the adapter "Tailscale"), never on a network card; `net.addresses()` leaves a
+  card's such address out. Joining one is not held to this: who types an address chose it. A commercial VPN's tunnel is
+  a utun too: if it gives out addresses of 100.64/10, its other customers count as near, and the room code and the limits
+  are what holds there. A port
   forwarded from the internet keeps the far side's address and is closed too. This is a fence, not a proof: behind a
   relay or a router that rewrites addresses, everybody looks near, and the room code and the limits above are what holds.
 - The host's screen says whether the table is open and where: `net.addresses()`, in `ui()` alone like the code, so that

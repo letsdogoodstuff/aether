@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstring>
 #include <format>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -156,8 +157,8 @@ int connect_address(const std::string& text, std::uint16_t port) {
     return failed(socket);
 }
 
-std::vector<std::string> local_addresses() {
-    std::vector<std::string> out;
+std::vector<Interface> interfaces() {
+    std::vector<Interface> out;
     start_sockets();
     ULONG size = 1 << 15;
     std::vector<unsigned char> memory;
@@ -170,6 +171,9 @@ std::vector<std::string> local_addresses() {
     if (code != NO_ERROR) return out;
     for (const auto* adapter = reinterpret_cast<const IP_ADAPTER_ADDRESSES*>(memory.data()); adapter; adapter = adapter->Next) {
         if (adapter->OperStatus != IfOperStatusUp || adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+        // Plain letters are all that is compared with it.
+        Interface found;
+        for (const wchar_t* c = adapter->FriendlyName; c && *c; ++c) found.name += *c < 128 ? static_cast<char>(*c) : '?';
         for (const auto* one = adapter->FirstUnicastAddress; one; one = one->Next) {
             const sockaddr* const address = one->Address.lpSockaddr;
             char text[INET6_ADDRSTRLEN] = {};
@@ -180,10 +184,27 @@ std::vector<std::string> local_addresses() {
                 const auto& a = reinterpret_cast<const sockaddr_in6*>(address)->sin6_addr;
                 if (!IN6_IS_ADDR_LINKLOCAL(&a)) ::inet_ntop(AF_INET6, &a, text, sizeof(text));
             }
-            if (text[0]) out.emplace_back(text);
+            if (text[0]) found.addresses.emplace_back(text);
         }
+        if (!found.addresses.empty()) out.push_back(std::move(found));
     }
     return out;
+}
+
+std::vector<std::string> local_addresses() {
+    std::vector<std::string> out;
+    for (Interface& one : interfaces()) std::ranges::move(one.addresses, std::back_inserter(out));
+    return out;
+}
+
+std::string local_of(int socket) {
+    sockaddr_storage at{};
+    int size = sizeof(at);
+    char text[INET6_ADDRSTRLEN] = {};
+    if (::getsockname(large_socket(socket), reinterpret_cast<sockaddr*>(&at), &size) != 0) return {};
+    if (at.ss_family == AF_INET) ::inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(&at)->sin_addr, text, sizeof(text));
+    else if (at.ss_family == AF_INET6) ::inet_ntop(AF_INET6, &reinterpret_cast<sockaddr_in6*>(&at)->sin6_addr, text, sizeof(text));
+    return text;
 }
 
 int connect_loopback(std::uint16_t port, bool six) {

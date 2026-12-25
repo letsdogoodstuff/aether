@@ -41,8 +41,17 @@ int listen_open(std::uint16_t& port, bool six);
 int connect_loopback(std::uint16_t port, bool six);  // done when it can be written; then connect_failed() says how
 // To a numeric address, IPv4 or IPv6; no name is looked up.
 int connect_address(const std::string& address, std::uint16_t port);
-// The addresses of this machine's network interfaces that are up, without the loopback's and the link-local ones.
+// This machine's network interfaces that are up, without the loopback: each one's name (on Windows the name its user sees,
+// such as "Tailscale") and addresses, without the link-local ones.
+struct Interface {
+    std::string name;
+    std::vector<std::string> addresses;
+};
+std::vector<Interface> interfaces();
+// The addresses of all of them.
 std::vector<std::string> local_addresses();
+// The address of this machine that a connection is at; empty if it cannot be told.
+std::string local_of(int socket);
 // `from`, if given, gets who came, as far as connections are told apart: an IPv4 address, or the /64 of an IPv6 one.
 int accept_tcp(int listener, std::string* from = nullptr);
 bool connect_failed(int socket);
