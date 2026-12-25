@@ -8,6 +8,7 @@
 
 #include "aether/gamecode.h"
 #include "aether/net/session.h"
+#include "aether/nexus/guard.h"
 #include "aether/platform/library.h"
 #include "aether/platform/process.h"
 #include "harness.h"
@@ -1071,6 +1072,125 @@ AETHER_GAME(game) {
         p.built();
         test::set_environment("AETHER_TEST_DONE", nullptr);
         replaced("game.restart", registered);
+    }
+}
+
+TEST_CASE("a load or a restart that on_restore asks for has its own ground, and nothing of the snapshot's") {
+    Project p{.snapshots = true};
+    p.file("game/table.h", R"cpp(#pragma once
+struct Table {
+    int made = 0;
+    float level = 0;
+};
+)cpp");
+    // The ground is made when a run begins; a shelf, and a lower ground, only when somebody asks.
+    p.file("game/game.cpp", R"cpp(
+#include <aether/game.h>
+#include <cstdlib>
+#include <string>
+#include "table.h"
+AETHER_FIELDS(Table, made, level)
+AETHER_GAME(game) {
+    auto& table = game.keep<Table>("table");
+    static std::string kept;
+    const auto square = [&game](const char* name, float x, float y) {
+        const float p[] = {x - 5, y, -5, x - 5, y, 5, x + 5, y, 5, x + 5, y, -5};
+        const std::uint32_t at[] = {0, 1, 2, 0, 2, 3};
+        game.mesh("{\"name\":\"" + std::string(name) + "\"}", p, at);
+    };
+    game.on_tick([&table, square](float) {
+        if (table.made) return;
+        table.made = 1;
+        square("ground", 0, table.level);
+    });
+    game.fn("lower", [&table, square, &game](aether::Args) {
+        table.level = -2;
+        square("ground", 0, table.level);
+        square("shelf", 20, 3);
+        game.checkpoint();
+    });
+    game.on_restore([&game] {
+        kept = std::string(game.call("sim.raycast", "{\"origin\":[3,9,3],\"direction\":[0,-1,0]}").view()) +
+               std::string(game.call("sim.raycast", "{\"origin\":[23,9,3],\"direction\":[0,-1,0]}").view());
+        if (const char* what = std::getenv("AETHER_TEST_RESTORED"); what && *what)
+            game.call(what, std::string(what) == "game.load" ? "{\"slot\":\"one\"}" : "{}");
+        kept += std::string(game.call("sim.raycast", "{\"origin\":[23,9,3],\"direction\":[0,-1,0]}").view());  // still there under its feet
+    });
+    game.fn("kept", [](aether::Args) { return kept; });
+}
+)cpp");
+    p.create(R"({"path":"/ground","set":{"Transform":{},"Collider":{"shape":"mesh","mesh":"runtime:ground"}}})");
+    p.create(R"({"path":"/shelf","set":{"Transform":{},"Collider":{"shape":"mesh","mesh":"runtime:shelf"}}})");
+    p.create(R"({"path":"/crate","set":{"Transform":{"position":[0,1,0]},"Collider":{},"RigidBody":{}}})");
+    REQUIRE_OK(p.call("scene.save", R"({"path":"one.scene"})"));
+    p.built();
+    // How far down it is solid at x, or -1 where nothing is; in the air above the crate it is asked beside it.
+    const auto below = [&](int x) {
+        const Json out = p.call("sim.raycast", R"({"origin":[)" + std::to_string(x) + R"(,9,3],"direction":[0,-1,0]})");
+        REQUIRE_OK(out);
+        return at(out, "result.hit").as_bool() == true ? num(out, "result.distance") : -1.0;
+    };
+    const auto crate = [&] {
+        return num(p.call("scene.query", R"({"ids":["/crate"],"fields":["Transform.position"],"world":"running"})"), "result.entities.0.components.Transform.position.1");
+    };
+    const auto meshes = [&] { return at(p.call("mesh.list"), "result.meshes").as_array()->size(); };
+    // Made meshes whose triangles a save of the run holds.
+    const auto held = [&] {
+        REQUIRE_OK(p.call("game.save", R"({"slot":"after"})"));
+        std::ifstream in(p.dir.path / "saves/after.save", std::ios::binary);
+        std::stringstream text;
+        text << in.rdbuf();
+        const std::string all = text.str();
+        const Json saved = J(all.substr(all.find('\n') + 1));
+        const Json* shapes = saved.find("shapes");
+        return shapes ? write_json(*shapes) : std::string("none");
+    };
+    p.step(90);
+    REQUIRE(crate() == doctest::Approx(0.5).epsilon(0.05));
+    REQUIRE_OK(p.call("game.save", R"({"slot":"one"})"));
+    for (const std::string what : {"", "game.load", "game.restart"}) {
+        CAPTURE(what);
+        // A snapshot with the lower ground, the crate on it, and the shelf.
+        p.game("lower");
+        p.step(90);
+        REQUIRE(crate() == doctest::Approx(-1.5).epsilon(0.05));
+        const auto newest = [&] {
+            const auto all = aether::nexus::snapshots(p.dir.path);
+            return all.empty() ? std::filesystem::path() : all.front().path;
+        };
+        const std::filesystem::path before = newest();
+        p.game("lower");
+        REQUIRE_OK(p.call("sim.play"));  // they are taken only while it plays, half a second apart
+        for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30); std::chrono::steady_clock::now() < end && newest() == before;)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2)), p.engine.advance(std::chrono::steady_clock::now());
+        REQUIRE(newest() != before);
+        test::set_environment("AETHER_TEST_RESTORED", what.c_str());
+        const Json back = p.call("game.recover");
+        test::set_environment("AETHER_TEST_RESTORED", nullptr);
+        REQUIRE_OK(back);
+        REQUIRE_OK(p.call("sim.pause"));
+        CHECK(meshes() == 0);  // nobody has made any yet
+        if (what.empty()) {
+            CHECK(below(3) == doctest::Approx(11));
+            CHECK(below(23) == doctest::Approx(6));
+        } else {
+            CHECK(below(3) == doctest::Approx(what == "game.load" ? 9 : -1));
+            CHECK(below(23) == -1);
+            const std::string holds = held();
+            CHECK(holds.contains("runtime:ground") == (what == "game.load"));
+            CHECK_FALSE(holds.contains("runtime:shelf"));
+        }
+        p.step(120);
+        // While on_restore ran, before and after it had asked, all of the snapshot was still there.
+        const std::string kept = write_json(p.game("kept"));
+        std::size_t hits = 0;
+        for (std::size_t i = kept.find("hit\\\":true"); i != std::string::npos; i = kept.find("hit\\\":true", i + 1)) ++hits;
+        CHECK_MESSAGE(hits == 3, kept);
+        if (what.empty()) continue;
+        CHECK(meshes() == 1);  // the ground: this run began anew and made its own
+        CHECK(below(3) == doctest::Approx(9));
+        CHECK(below(23) == -1);
+        CHECK(crate() == doctest::Approx(0.5).epsilon(0.05));
     }
 }
 
