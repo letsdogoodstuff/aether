@@ -3,6 +3,8 @@
 // An immutable picture of what a World looks like at one tick boundary. Safe to read from any thread. Everything the
 // renderer needs is here; it never touches the World.
 
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -69,7 +71,9 @@ struct RenderLight {
     float radius = 0;     // metres; directional: half the angular diameter in radians
     float cos_inner = 1, cos_outer = 0;
     float half_width = 0, half_height = 0;
-    SurfaceTexture pattern{};  // point and spot: the picture it throws; right and up then lay it out
+    SurfaceTexture pattern{};
+    // A sun with drifting cloud shadows (strength > 0): `pattern` is then the map of where clouds are.
+    float shade_strength = 0, shade_size = 20, shade_cover = 0;  // point and spot: the picture it throws; right and up then lay it out
     friend bool operator==(const RenderLight&, const RenderLight&) = default;
 };
 
@@ -87,6 +91,13 @@ struct RenderCamera {
     float night_darkness = -1;     // for that: how much darker than day night is shown, 0 to 1. Below 0: 1 with a computed sky, 0 without
     bool active = false;
 };
+
+// What the shaders need of a sun's cloud shadows: where the map of clouds lies now (xy, in map widths, drifted), one over
+// its width in metres, and the strength. The patches drift with the sky's wind by a patch width in 84 s.
+inline std::array<float, 4> cloud_drift(const RenderLight& l, double seconds) {
+    const double widths = seconds / 840;  // the map is ten patches wide
+    return {static_cast<float>(std::fmod(widths * 0.928, 1.0)), static_cast<float>(std::fmod(widths * 0.371, 1.0)), 1 / (10 * l.shade_size), l.shade_strength};
+}
 
 struct RenderSky {
     enum class Kind : std::uint8_t { none, uniform, atmosphere };

@@ -82,6 +82,8 @@ struct DirectionalLight {  // shines along the entity's -Z
     float lux = 100000.0f;
     float angular_diameter = 0.0093f;
     bool cast_shadows = true;
+    float cloud_shadow_strength = 0.0f;  // of the sun that drifting clouds take where they are, 0: none
+    float cloud_shadow_size = 20.0f;     // metres, the width of a patch
     friend bool operator==(const DirectionalLight&, const DirectionalLight&) = default;
 };
 

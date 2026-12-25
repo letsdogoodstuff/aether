@@ -1,3 +1,4 @@
+#include "cloud_map.h"
 #include "aether/render/render_scene.h"
 
 #include <algorithm>
@@ -401,6 +402,8 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             l.intensity = d->lux;
             l.radius = d->angular_diameter / 2;
             l.cast_shadows = d->cast_shadows;
+            l.shade_strength = std::clamp(d->cloud_shadow_strength, 0.0f, 1.0f);
+            l.shade_size = std::max(d->cloud_shadow_size, 1.0f);
             if (l.intensity > 0) directional.push_back(l);
         }
         if (const auto* p = world.get<scene::PointLight>(id)) {
@@ -483,6 +486,14 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
 
     // Draws are grouped by part.
     std::ranges::sort(out.instances, {}, [](const RenderInstance& i) { return std::tuple(i.mesh, i.part, i.entity); });
+    // Cloud shadows take as much of the sky as the clouds of the SkyLight cover.
+    const float covered = std::clamp((sky ? *sky : scene::SkyLight{}).clouds, 0.0f, 1.0f);
+    for (RenderLight& l : directional) {
+        if (l.shade_strength <= 0 || covered <= 0) continue;
+        l.shade_cover = covered;
+        l.pattern = {kCloudMap, 0};
+        texture_models.try_emplace(kCloudMap, cloud_map());
+    }
     for (auto& [handle, content] : texture_models) out.textures.push_back({handle, std::move(content)});
     std::ranges::sort(out.cameras, {}, &RenderCamera::entity);
     std::ranges::sort(out.mists, {}, &RenderMist::entity);

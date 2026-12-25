@@ -109,6 +109,10 @@ interface Components {
     angular_diameter: number;
     /** Whether it casts shadows */
     cast_shadows: boolean;
+    /** How much of this light drifting clouds take where they are; 0: no cloud shadows. They cover the share of the ground that SkyLight.clouds says (0.4 without a SkyLight), so the ground gets on average 1 - cloud_shadow_strength * clouds of the light. Skylight and the sun's disk stay as they are [0 to 1] */
+    cloud_shadow_strength: number;
+    /** The width of a patch of cloud shadow; 20 suits a board of 20 to 50 m. They drift with the sky's wind, a width in 84 s, and repeat every ten widths (m) [1 to 10000] */
+    cloud_shadow_size: number;
   };
   /** Light emitting in all directions */
   PointLight: {
@@ -449,6 +453,10 @@ interface ComponentsInput {
     angular_diameter?: Angle;
     /** Whether it casts shadows */
     cast_shadows?: boolean;
+    /** How much of this light drifting clouds take where they are; 0: no cloud shadows. They cover the share of the ground that SkyLight.clouds says (0.4 without a SkyLight), so the ground gets on average 1 - cloud_shadow_strength * clouds of the light. Skylight and the sun's disk stay as they are [0 to 1] */
+    cloud_shadow_strength?: number;
+    /** The width of a patch of cloud shadow; 20 suits a board of 20 to 50 m. They drift with the sky's wind, a width in 84 s, and repeat every ten widths (m) [1 to 10000] */
+    cloud_shadow_size?: number;
   };
   /** Light emitting in all directions */
   PointLight?: {

@@ -197,6 +197,11 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
             case LightType::spot: out.type = RtLightType::spot; break;
             case LightType::rect: out.type = RtLightType::rect; break;
         }
+        if (l.type == LightType::directional && l.pattern) {
+            const std::array<float, 4> at = cloud_drift(l, s.seconds);
+            out.right = {at[0], at[1], at[2]};
+            out.up = {at[3], l.shade_cover, 0};
+        }
         lights_.push_back(out);
     }
 }

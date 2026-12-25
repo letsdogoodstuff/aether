@@ -1024,7 +1024,9 @@ Result<void> RtScene::State::sync_lights(rhi::CommandList& c, const RtSceneInput
         const auto old = before.find(l.id);
         if (old == before.end()) report(l, i, 1, 0);
         else {
-            if (const RtLight& was = *old->second; !(was == l)) {
+            RtLight drifted = l;  // cloud shadows that only drifted on are no change of the light: everything follows them as it goes
+            if (l.type == RtLightType::directional && l.pattern != 0) drifted.right = old->second->right;
+            if (const RtLight& was = *old->second; !(was == drifted)) {
                 RtLight same = l;  // but for what the two numbers tell, and the place
                 same.position = was.position, same.direction = was.direction, same.right = was.right, same.up = was.up, same.color = was.color, same.intensity = was.intensity;
                 const float strength = same == was ? relative_change(std::span(&was, 1), std::span(&l, 1), [](const RtLight& x) { return x.color * x.intensity; }) : 1;
@@ -1046,6 +1048,14 @@ Result<void> RtScene::State::sync_lights(rhi::CommandList& c, const RtSceneInput
             g.two_sided = 1;
             g.right = four(l.right, l.cos_outer);
             g.up = four(l.up, 1 / std::max(l.cos_inner - l.cos_outer, 1e-5f));
+            g.pattern = t.descriptor;
+            g.pattern_sampler = sampler_descriptors[static_cast<std::size_t>(t.address.u) * 3 + static_cast<std::size_t>(t.address.v)];
+        }
+        if (l.pattern != 0 && l.type == RtLightType::directional) {  // cloud shadows: right is where, up the strength and the cover
+            const TextureEntry& t = textures.at(l.pattern);
+            g.two_sided = 1;
+            g.right = four(l.right, l.up.x);
+            g.up = four({l.up.y, 0, 0}, 0);
             g.pattern = t.descriptor;
             g.pattern_sampler = sampler_descriptors[static_cast<std::size_t>(t.address.u) * 3 + static_cast<std::size_t>(t.address.v)];
         }

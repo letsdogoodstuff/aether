@@ -324,7 +324,15 @@ std::vector<ComponentSchema> build_schemas() {
                                        "air dims and reddens it, to nothing as it sets"),
          field<&DirectionalLight::angular_diameter>("angular_diameter", number, "rad", {0.0f, kPi},
                                                     "Apparent size, for soft shadows"),
-         shadows_field<DirectionalLight>()});
+         shadows_field<DirectionalLight>(),
+         field<&DirectionalLight::cloud_shadow_strength>("cloud_shadow_strength", number, "", {0.0f, 1.0f},
+                                                         "How much of this light drifting clouds take where they are; 0: no cloud shadows. They "
+                                                         "cover the share of the ground that SkyLight.clouds says (0.4 without a SkyLight), so "
+                                                         "the ground gets on average 1 - cloud_shadow_strength * clouds of the light. Skylight and "
+                                                         "the sun's disk stay as they are"),
+         field<&DirectionalLight::cloud_shadow_size>("cloud_shadow_size", number, "m", {1.0f, 1e4f},
+                                                     "The width of a patch of cloud shadow; 20 suits a board of 20 to 50 m. They drift with the "
+                                                     "sky's wind, a width in 84 s, and repeat every ten widths")});
 
     add(ComponentType::point_light, "PointLight", "Light emitting in all directions",
         {color_field<PointLight>(), lumens_field<PointLight>(), range_field<PointLight>(),

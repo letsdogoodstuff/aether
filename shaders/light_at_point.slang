@@ -20,6 +20,7 @@ public Arriving arriving(Light light, float3 p, float2 u, float width = 0)
         basis(l, t, b);
         float r = tan(min(light.direction.w, 1.5)) * sqrt(u.x), phi = 2 * kPi * u.y;
         o.light = light.color.rgb;
+        if (light.two_sided != 0) o.light *= shaded(light, p);
         o.direction = l;
         o.way = normalize(l + t * (r * cos(phi)) + b * (r * sin(phi))) * 1e6;
         return o;

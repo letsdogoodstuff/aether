@@ -53,12 +53,13 @@ float3 in_cap(float3 axis, float height, float2 u)
     return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + axis * (1 - down));
 }
 
-// The picture of a point or spot lamp that has one, towards `p`.
+// The picture of a point or spot lamp that has one, towards `p`; for a sun, what drifting clouds leave of it there.
 float3 thrown(RtLight light, float3 p)
 {
+    if (light.type == kRtDirectional) return sun_shade(nonuniform(light.pattern), nonuniform(light.pattern_sampler), p, -light.direction.xyz, light.right, light.up.x);
     return lamp_picture(nonuniform(light.pattern), nonuniform(light.pattern_sampler), light.type == kRtSpot, p - light.position.xyz, light.right.xyz, light.up.xyz, light.direction.xyz, light.right.w, light.direction.w);
 }
-bool patterned(RtLight light) { return (light.type == kRtPoint || light.type == kRtSpot) && light.two_sided != 0; }
+bool patterned(RtLight light) { return light.type != kRtRect && light.two_sided != 0; }
 
 // One direction towards the light from `p`. The light does not test for occlusion or for the horizon of the surface.
 public RtLightSample rt_sample_light(RtLight light, float3 p, float2 u)

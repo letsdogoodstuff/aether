@@ -836,6 +836,11 @@ struct Renderer::Impl {
                 g.up = four(l.up, 1 / (l.cos_inner - l.cos_outer));
                 g.pattern = it->second.descriptor;
                 g.pattern_sampler = it->second.sampler;
+                if (l.type == LightType::directional) {
+                    const std::array<float, 4> at = cloud_drift(l, s.seconds);
+                    g.right = {at[0], at[1], at[2], at[3]};
+                    g.up = {l.shade_cover, 0, 0, 0};
+                }
             }
         }
         AETHER_TRY(c, make_buffer("lights", bytes_of(lights)));

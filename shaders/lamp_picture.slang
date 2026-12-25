@@ -31,3 +31,15 @@ public float3 lamp_picture(Texture2D<float4> picture, SamplerState how, bool spo
     if (spot) uv.x = clamp(uv.x, edge.x, 1 - edge.x);
     return picture.SampleLevel(how, uv, level).rgb;
 }
+
+// The share of the sun that reaches p past drifting clouds. map: see cloud_map.h. to_sun: the way to the sun. at: where the map
+// lies (xy, in widths of it), one over its width in metres, and the strength. cover: the share of the ground in shade.
+public float sun_shade(Texture2D<float4> map, SamplerState how, float3 p, float3 to_sun, float4 at, float cover)
+{
+    // On the ground at height 0, where the way to the sun meets it. Heights shift it as under a sun no lower than 44 degrees,
+    // or walls would be striped by a low one, and the shade would race as it moves.
+    float2 ground = p.xz - to_sun.xz * (p.y / max(to_sun.y, 0.7));
+    float here = map.SampleLevel(how, ground * at.z - at.xy, 0).r, soft = min(0.12, min(cover, 1 - cover));
+    float shade = saturate((here - (1 - cover - soft)) / max(2 * soft, 1e-4));
+    return 1 - at.w * shade * shade * (3 - 2 * shade);
+}

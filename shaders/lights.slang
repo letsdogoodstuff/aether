@@ -168,9 +168,25 @@ public float3 thrown(Light light, float3 from)
 }
 
 // What one light would send to a white matt surface if nothing were in its way: irradiance over pi. Costs much less than `unshadowed`.
+// What drifting clouds leave of the sun at p.
+public float shaded(Light light, float3 p)
+{
+#ifdef NO_LAMP_PATTERNS
+    return 1;
+#else
+    return sun_shade(nonuniform(light.pattern), nonuniform(light.pattern_sampler), p, -light.direction.xyz, light.right, light.up.x);
+#endif
+}
+
+// What one light would send to a white matt surface if nothing were in its way: irradiance over pi. Costs much less than `unshadowed`.
 public float3 open_light(Light light, float3 position, float3 normal)
 {
-    if (light.type == kDirectional) return light.color.rgb * (max(-dot(normal, light.direction.xyz), 0) / kPi);
+    if (light.type == kDirectional)
+    {
+        float3 sent = light.color.rgb * (max(-dot(normal, light.direction.xyz), 0) / kPi);
+        if (light.two_sided != 0) sent *= shaded(light, position);
+        return sent;
+    }
     float3 to = light.position.xyz - position;
     float d2 = dot(to, to), range = light.position.w;
     if (d2 >= range * range) return 0;
@@ -213,6 +229,7 @@ bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, bo
         if (n_dot_l <= 0) return false;
         float radius = light.direction.w;
         result = light.color.rgb * n_dot_l * (s.diffuse / kPi + specular(s, l, radius * radius / 4, s.turns));
+        if (light.two_sided != 0) result *= shaded(light, s.position);
         if (!way) return true;
         path.direction = normalize(l + above_horizon(l, on_disk(l, tan(min(radius, 1.5)), u), s.normal));
         path.distance = 1e6;
