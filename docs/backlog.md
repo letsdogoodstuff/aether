@@ -499,8 +499,10 @@ manner of Ghibli and the graphics of Genshin Impact. Built after Ekadia; until t
       and were not compared that way, so "only names differ" is not proven. Direction: a range of their own, counted from the same start in every run; `sim.keep` gives
       a real id; a saved game holds the counter; answers would need a run number, so that a tool does not take an old id for a new entity
 - [ ] Closing while the TypeScript compiler checks takes 62 to 126 ms on Windows (limit 100; beside seven other runs up to 174). Cause not known
-- [ ] The reflections' grain test ("something that glows evenly while it is carried about", limit 1.05) stands at 1.042 on version G, mean of six runs, one of them 1.053:
-      it can fail without a fault. When it was written it gave 1.00 to 1.02. Suspect, not proven: 883fb14, which picks glowing things by the root of their power
+- [ ] A small glowing thing that is carried makes the grain in glossy metal 4.8 % stronger than at rest (roughness 0.3; 1.048 +- 0.002, 20 starts with other random
+      numbers, 2026-12-24; versions eleven and twelve alike: 1.052 and 1.045, +- 0.003 each). When the test was written, one run gave 1.00. Lying still it
+      costs 0.7 %. The cause is not known; suspect, not proven: 883fb14, which picks glowing things by the root of their power. The
+      test takes the mean of five starts and allows 1.07 there. To do: the same five starts on 3b7ce79, which brought it
 - [ ] After a door slams, the brightest pixel of the dark room keeps half the light before for over 120 pictures
 - [ ] In a window on Windows (RTX A4500, 119.88 Hz, radiance, 1920x1080 native) 86 pictures a second are shown at the start of the vault and 79 in its fight,
       though one costs the GPU 6.6 to 6.7 ms and the CPU 4.6 to 4.7: from its beginning to the end of its GPU work it takes 11.3 ms, more than one refresh, and 172 of

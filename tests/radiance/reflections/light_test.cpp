@@ -219,27 +219,36 @@ TEST_CASE("a panel whose glow changes a little in every frame does not make refl
 
 // A figure with glowing eyes changes the light a little wherever it walks, but nothing was switched. If its steps counted as that, reflections would
 // be restless for as long as it walks. Nor may those of a dark one count. Limit, measured: with that rule both scatter 1.08 to 1.22 times as much
-// as at rest, without it 1.00 to 1.02 times.
+// as at rest, without it 1.00 to 1.02 (one start each).
 TEST_CASE("something that glows evenly while it is carried about does not make reflections noisy") {
-    for (const float roughness : {0.3f, 0.7f}) {
+    // One start says little: other random numbers change it by 1.1 % at roughness 0.3 (standard deviation of 20 starts). So the mean of five counts, and each
+    // looks at 32 pictures of its own. The true figure there is 1.048 +- 0.002, on versions eleven and twelve alike; the 1.00 of the time when this was
+    // written came from one start. The fault to be caught, a changed place that counts as a switched light, gave 1.20 there and 1.08 to 1.10 at 0.7.
+    struct Case {
+        float roughness;
+        double limit;
+    };
+    constexpr int kStarts = 5;
+    for (const auto [roughness, limit] : {Case{0.3f, 1.07}, Case{0.7f, 1.05}}) {
         std::array<double, 3> noise{};  // at rest, a dark one is carried, a glowing one
-        for (const std::size_t kind : {0u, 1u, 2u}) {
-            SceneData d;
-            d.add(box({-2, 0, -2}, {2, 2.6f, 2}, true), matte(0.5f));
-            d.add(quad({0, 0.05f, -0.2f}, {1.5f, 0, 0}, {0, 0, -0.9f}), metal(roughness));
-            d.add(box({0.3f, 2.5f, -0.3f}, {0.9f, 2.55f, 0.3f}), matte(0, 2000));
-            d.add(box({-0.05f, -0.05f, -0.05f}, {0.05f, 0.05f, 0.05f}), matte(0, kind == 2 ? 200.0f : 0.0f), move({0, 0.4f, 1.6f}));  // below the camera, not in the picture
-            Stage s(std::move(d), kFrom, kTo);
-            float way = 0;
-            const auto carry = [&] {
-                if (kind != 0) way += 0.02f, s.data.objects.back().transform = move({std::sin(way), 0.4f, 1.6f});  // 2 cm a frame
-            };
-            s.frames(100);
-            for (int i = 0; i < 40; ++i) carry(), s.frames(1);
-            noise[kind] = grain(s, 32, carry);
-        }
+        for (const std::size_t kind : {0u, 1u, 2u})
+            for (int start = 0; start < kStarts; ++start) {
+                SceneData d;
+                d.add(box({-2, 0, -2}, {2, 2.6f, 2}, true), matte(0.5f));
+                d.add(quad({0, 0.05f, -0.2f}, {1.5f, 0, 0}, {0, 0, -0.9f}), metal(roughness));
+                d.add(box({0.3f, 2.5f, -0.3f}, {0.9f, 2.55f, 0.3f}), matte(0, 2000));
+                d.add(box({-0.05f, -0.05f, -0.05f}, {0.05f, 0.05f, 0.05f}), matte(0, kind == 2 ? 200.0f : 0.0f), move({0, 0.4f, 1.6f}));  // below the camera, not in the picture
+                Stage s(std::move(d), kFrom, kTo);
+                float way = 0;
+                const auto carry = [&] {
+                    if (kind != 0) way += 0.02f, s.data.objects.back().transform = move({std::sin(way), 0.4f, 1.6f});  // 2 cm a frame
+                };
+                s.frames(100 + 32 * start);
+                for (int i = 0; i < 40; ++i) carry(), s.frames(1);
+                noise[kind] += grain(s, 32, carry) / kStarts;
+            }
         MESSAGE("roughness ", roughness, ": grain ", noise[0], " at rest, ", noise[1], " while something dark is carried, ", noise[2], " while it glows");
-        CHECK(std::max(noise[1], noise[2]) < 1.05 * noise[0]);
+        CHECK(std::max(noise[1], noise[2]) < limit * noise[0]);
     }
 }
 
