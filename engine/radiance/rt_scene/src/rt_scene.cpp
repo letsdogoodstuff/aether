@@ -960,7 +960,7 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         std::vector<gpu::Geometry> geometries;
         std::vector<gpu::Instance> table(slot_count);
         // For each geometry where its colours are, then the colours, each mesh's once.
-        std::vector<const Resident*> of_geometry;
+        std::vector<std::pair<const Resident*, std::size_t>> of_geometry;
         for (std::size_t i = 0; i < entries.size(); ++i) {
             InstanceEntry& e = *entries[i];
             if (!e.visible) continue;
@@ -995,22 +995,21 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
                     }
                 }
                 geometries.push_back(record);
-                of_geometry.push_back(&r);
+                of_geometry.emplace_back(&r, g);
             }
             e.emissive_count = static_cast<std::uint32_t>(emissive.size()) - e.first_emissive;
         }
         std::vector<std::uint32_t> colors;
-        colored = std::ranges::any_of(of_geometry, [](const Resident* r) { return !r->colors.empty(); });
+        colored = std::ranges::any_of(of_geometry, [](const auto& x) { return !x.first->colors.empty(); });
         if (colored) {
             colors.assign(of_geometry.size(), 0);
             std::unordered_map<const Resident*, std::uint32_t> placed;  // word of the mesh's word 0
-            for (std::size_t i = 0, g = 0; i < of_geometry.size(); ++i, ++g) {
-                const Resident& r = *of_geometry[i];
-                if (i == 0 || of_geometry[i - 1] != &r) g = 0;
+            for (std::size_t i = 0; i < of_geometry.size(); ++i) {
+                const Resident& r = *of_geometry[i].first;
                 if (r.colors.empty()) continue;
                 const auto [at, fresh] = placed.try_emplace(&r, static_cast<std::uint32_t>(colors.size()) - 1);
                 if (fresh) colors.insert(colors.end(), r.colors.begin() + 1, r.colors.end());
-                colors[i] = r.color_at[g] + at->second * 2;
+                colors[i] = r.color_at[of_geometry[i].second] + at->second * 2;
             }
         }
         if (auto r = upload_all(c, color_table, colors); !r) return std::unexpected(r.error());

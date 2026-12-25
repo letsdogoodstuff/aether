@@ -474,6 +474,22 @@ TEST_CASE("compaction frees memory and changes no hit") {
     CHECK(different == 0);
 }
 
+TEST_CASE("neighbours that show the same coloured mesh have its colours") {
+    SceneData data;
+    Mesh tile = floor_tile();
+    tile.colors.assign(tile.positions.size(), {0.2f, 0.4f, 0.8f, 1});
+    const std::uint64_t mesh = data.mesh(tile), material = data.material({.base_color = {1, 1, 1}});
+    std::vector<Ray> rays;
+    for (int i = 0; i < 40; ++i) {
+        data.instance(mesh, {material}, move({static_cast<float>(2 * i), 0, 0}));
+        rays.push_back(down(static_cast<float>(2 * i) + 0.1f, 0.1f));
+    }
+    const RtScene scene = make_scene(data);
+    std::uint32_t wrong = 0;
+    for (const Found& f : Probe(scene).trace(rays)) wrong += std::fabs(f.base_color[0] - 0.2f) < 1e-3f && std::fabs(f.base_color[1] - 0.4f) < 1e-3f && std::fabs(f.base_color[2] - 0.8f) < 1e-3f ? 0 : 1;
+    CHECK(wrong == 0);
+}
+
 TEST_CASE("a mesh that must be rebuilt when it could be compacted") {
     // Each change makes the BLAS stale in the very update that learns its compacted size, and keeps the mesh's version.
     bool transparent = false, deforming = false;
