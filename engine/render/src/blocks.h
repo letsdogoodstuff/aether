@@ -388,10 +388,11 @@ struct LocalExposure {
     std::uint32_t cell = 1;
     std::int32_t radius = 1;
     std::uint32_t down = 0, fit = 0;
-    Descriptor source{}, target{}, clamped{};
+    float share = 0, spread = 1;
+    Descriptor source{}, wide{}, target{}, clamped{};
     using Self = LocalExposure;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(size), F(from), F(cell), F(radius), F(down), F(fit), F(source), F(target), F(clamped)});
+        return rhi::check_block(b, sizeof(Self), {F(size), F(from), F(cell), F(radius), F(down), F(fit), F(share), F(spread), F(source), F(wide), F(target), F(clamped)});
     }
 };
 

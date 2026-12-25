@@ -88,7 +88,7 @@ void upscaler_warning(const std::string& problem, Json::Array& out) {
 Json to_json(const render::Settings& s) {
     return Json(Json::Object{{"mode", render::to_string(s.mode)}, {"resolution_scale", s.resolution_scale}, {"shadows", render::to_string(s.shadows)}, {"sky_visibility", s.sky_visibility}, {"ambient_occlusion", s.ambient_occlusion},
                              {"occlusion_radius", s.occlusion_radius}, {"tone_curve", render::to_string(s.tone_curve)},
-                             {"exposure_compensation", s.exposure_compensation}, {"bloom", s.bloom}, {"local_exposure", s.local_exposure}, {"vignette", s.vignette}, {"aerial_perspective", s.aerial_perspective},
+                             {"exposure_compensation", s.exposure_compensation}, {"bloom", s.bloom}, {"local_exposure", s.local_exposure}, {"local_exposure_blur", s.local_exposure_blur}, {"local_exposure_blur_width", s.local_exposure_blur_width}, {"vignette", s.vignette}, {"aerial_perspective", s.aerial_perspective},
                              {"reflections", s.reflections}, {"fewer_rays", s.fewer_rays},
                              {"geometry_error_pixels", s.geometry_error_pixels}});
 }
@@ -109,6 +109,8 @@ Result<render::Settings> changed(render::Settings s, const Json& args, const std
     if (const auto v = number_in(args, "exposure_compensation")) s.exposure_compensation = static_cast<float>(*v);
     if (const auto v = number_in(args, "bloom")) s.bloom = static_cast<float>(*v);
     if (const auto v = number_in(args, "local_exposure")) s.local_exposure = static_cast<float>(*v);
+    if (const auto v = number_in(args, "local_exposure_blur")) s.local_exposure_blur = static_cast<float>(*v);
+    if (const auto v = number_in(args, "local_exposure_blur_width")) s.local_exposure_blur_width = static_cast<float>(*v);
     if (const auto v = number_in(args, "vignette")) s.vignette = static_cast<float>(*v);
     if (const auto v = number_in(args, "aerial_perspective")) s.aerial_perspective = static_cast<float>(*v);
     if (const auto v = number_in(args, "geometry_error_pixels")) s.geometry_error_pixels = static_cast<float>(*v);
@@ -631,6 +633,8 @@ Shape settings_shape(std::string doc) {
                    {"exposure_compensation", number("Stops; positive is brighter", -10, 10)},
                    {"bloom", number("The share of all light that spreads around bright things, as in a lens or an eye. Default 0.05; 0: off", 0, 1)},
                    {"local_exposure", number("How much closer dark and bright areas come to middle grey, as a share of the stops between; the contrast within them stays. Default 0.2; 0: off", 0, 1)},
+                   {"local_exposure_blur", number("The share of a plain blur in what local exposure takes for an area. More of it leaves small shadows in the sun deeper and draws faint halos along borders of areas. Default 0.6; 0: areas end at their borders", 0, 1)},
+                   {"local_exposure_blur_width", number("The standard deviation of that blur, as a share of the picture's width. Default 0.05; 0: no blur", 0, 0.25)},
                    {"vignette", number("How much of a lens's falloff towards the corners there is. Default 0.85, which takes two fifths of the light there; automatic exposure makes up for it. 0: off", 0, 1)},
                    {"aerial_perspective", number("Factor on the haze that the air of a computed sky puts in front of distant surfaces, from 100 m on, and on the light haze near the ground that it has where the scene has no HeightFog. Default 1, as in the sky; 0: off", 0, 100)}}, std::move(doc));
 }
@@ -649,7 +653,7 @@ void register_render_commands(Registry& registry) {
     registry.add({.name = "render.settings", .game = true, .doc = "Change how captures are rendered, for all sessions, and read the settings. Without arguments it only reads.",
                   .kind = CommandKind::mutation, .args = settings_shape(""),
                   .result = object({{"mode", string("")}, {"resolution_scale", number("")}, {"shadows", string("")}, {"sky_visibility", boolean("")}, {"ambient_occlusion", boolean("")}, {"occlusion_radius", number("")},
-                                    {"tone_curve", string("")}, {"exposure_compensation", number("")}, {"bloom", number("")}, {"local_exposure", number("")}, {"vignette", number("")}, {"aerial_perspective", number("")}, {"reflections", boolean("")}, {"fewer_rays", boolean("")}, {"geometry_error_pixels", number("")}, {"indirect_light", string("What stands in for indirect light")}}),
+                                    {"tone_curve", string("")}, {"exposure_compensation", number("")}, {"bloom", number("")}, {"local_exposure", number("")}, {"local_exposure_blur", number("")}, {"local_exposure_blur_width", number("")}, {"vignette", number("")}, {"aerial_perspective", number("")}, {"reflections", boolean("")}, {"fewer_rays", boolean("")}, {"geometry_error_pixels", number("")}, {"indirect_light", string("What stands in for indirect light")}}),
                   .permission = "render.settings", .dry_run = true, .handler = &render_settings});
 
     std::vector<std::string> buffers;

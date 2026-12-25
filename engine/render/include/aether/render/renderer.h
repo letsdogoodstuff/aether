@@ -70,6 +70,8 @@ struct Settings {
     float exposure_compensation = 0;  // stops, added to manual and automatic exposure
     float bloom = 0.05f;              // the share of all light that spreads around where it comes from. 0: off
     float local_exposure = 0.2f;      // how much closer dark and bright areas come to middle grey, in stops; the contrast within them stays. 0: off
+    float local_exposure_blur = 0.6f;    // the share of a plain blur in what counts as an area, 0 to 1: with it small shadows keep more of their depth, and borders of areas get faint halos
+    float local_exposure_blur_width = 0.05f;  // its standard deviation, as a share of the picture's width. 0: no blur
     float vignette = 0.85f;           // how much of a lens's falloff towards the corners there is, two fifths of the light at the default. 0: off
     friend bool operator==(const Settings&, const Settings&) = default;
 };

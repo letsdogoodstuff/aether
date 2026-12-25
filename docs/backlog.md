@@ -261,7 +261,10 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [ ] Gloss of what GI rays hit goes in its own direction. It is spread evenly today, which makes the shaded side of the starter's box 8 % too bright in red above sunlit ground; without any it is 4 % too dark (`validation.md`, "The box's
       shaded side"). After metal in the GI, which needs the same
 - [ ] Small: the same side in the main view, 10 pixels wide and seen at 8 degrees, is up to 21 % too bright near the floor beside the white ball, 2 to 13 % seen less flat. Not the size of the cells (a quarter of it), not the probes' filter, not the guided rays
-- [ ] Small cast shadows are too bright on the screen beside Unreal's, 0.34 to 0.46 stops in Mossbell where their light differs by 0.11 to 0.15 (`validation.md`, "Ekadia by day beside Unreal"). Look at `local_exposure` first
+- [ ] Small cast shadows are too bright on the screen beside Unreal's. The larger part was `local_exposure`: with Unreal's blurred share the figure's shadow on Mossbell's path is 0.29 stops too bright instead of 0.54. 0.13 of
+      that come from the light, 0.08 are not explained (`validation.md`, "What local exposure takes for an area")
+- [ ] Sunlit surfaces are up to 0.05 stops brighter against Unreal's since the blurred share (Mossbell's path +0.07, pale rock in Twin Cascades +0.07 and +0.14). The cause is not known; not the order of exposure and local exposure (same place)
+- [ ] For the next session with Unreal: Mossbell at night, which the blurred share makes 0.30 stops brighter (accepted by eye, not yet compared), and its automatic exposure with 0 and 1 of the blur in a second scene
 - [ ] Later: Unreal darkens the corners of the picture more than we do, and its sky is greener: 0.53:1:1.70 against 0.57:1:1.85, 14 degrees up
 - [ ] Later: shade in the evening is bluer than Unreal's: 0.75:1:1.27 on the village's plaza against 1.02:1:1.04 (0.86:1:1.15 before the clearer air).
       First compare the colour of the sky light alone with the mean colour of the sky at that height of the sun, before looking at the air

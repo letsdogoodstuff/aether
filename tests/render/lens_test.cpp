@@ -5,6 +5,7 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <numbers>
 #include <optional>
 
 #include "aether/radiance/rt_scene.h"
@@ -200,7 +201,7 @@ struct Halves {
         return sum;
     }
 };
-Halves halves(float local, double left = 100, double right = 1600, float compensation = 0) {
+Halves halves(float local, double left = 100, double right = 1600, float compensation = 0, float blur = 0, float width = 0) {
     Stage s;
     const auto panel = [&](double x, double y, double w, double h, double z, double nits) {
         s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", std::format(R"({{"position":[{},{},{}],"scale":[{},{},0.01]}})", x, y, z, w, h)},
@@ -223,6 +224,8 @@ Halves halves(float local, double left = 100, double right = 1600, float compens
         q.settings.tone_curve = render::ToneCurve::linear;
         q.settings.bloom = 0;
         q.settings.local_exposure = local;
+        q.settings.local_exposure_blur = blur;
+        q.settings.local_exposure_blur_width = width;
         q.settings.vignette = 0;
         q.settings.exposure_compensation = compensation;
     });
@@ -262,6 +265,23 @@ TEST_CASE("local exposure brings dark and bright areas together and keeps the de
     }
     MESSAGE("largest halo at 0.2: ", halo, " stops");
     CHECK(halo < 0.12);
+}
+
+TEST_CASE("the blurred share of local exposure is a Gaussian of the width that was asked for") {
+    // Across the border between two halves 4 stops apart, a Gaussian of standard deviation w is their error function. Local exposure takes back 0.2 of it.
+    constexpr double w = 0.05;
+    const Halves off = halves(0), usual = halves(0.2f), all = halves(0.2f, 100, 1600, 0, 1, static_cast<float>(w)), half = halves(0.2f, 100, 1600, 0, 0.5f, static_cast<float>(w)), no_width = halves(0.2f, 100, 1600, 0, 1, 0);
+    double most = 0, between = 0, same = 0;
+    for (std::size_t x = 12; x < 500; ++x) {
+        const double taken = off.middle(x, x + 1) - all.middle(x, x + 1), from_border = (static_cast<double>(x) + 0.5 - 256) / 512;
+        most = std::max(most, std::fabs(taken - 0.2 * 2 * std::erf(from_border / (w * std::numbers::sqrt2))));
+        between = std::max(between, std::fabs(half.middle(x, x + 1) - (usual.middle(x, x + 1) + all.middle(x, x + 1)) / 2));
+        same = std::max(same, std::fabs(no_width.middle(x, x + 1) - usual.middle(x, x + 1)));
+    }
+    MESSAGE("off by at most ", most, " stops; half of it lies between by ", between);
+    CHECK(most < 0.04);
+    CHECK(between < 0.03);
+    CHECK(same == 0);
 }
 
 TEST_CASE("local exposure leaves an even picture of middle grey alone, and follows the compensation") {
@@ -334,6 +354,7 @@ TEST_CASE("an effect that is off leaves the picture byte for byte as if it did n
             q.settings.mode = render::Mode::fast;
             q.settings.bloom = c.bloom;
             q.settings.local_exposure = c.local;
+            q.settings.local_exposure_blur = 0;  // the plain shader has no blurred share: without one the picture must be as before there was any
             q.settings.vignette = c.vignette;
         });
         Light light(641, 360, 1);

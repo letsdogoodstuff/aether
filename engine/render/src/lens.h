@@ -36,7 +36,8 @@ public:
     float bloom_share(float amount) const;
 
     // Between the two: measures how bright the surroundings of each pixel are.
-    void look_around(rhi::CommandList& list);
+    // `blurred`: the share of them that is a plain blur, `width` its standard deviation as a share of the picture's width.
+    void look_around(rhi::CommandList& list, float blurred = 0, float width = 0);
     // Then: them, as a line (slope, start) of the pixel's own brightness, ready for compute_read.
     const Layer& surroundings() const { return cells_[0]; }
     gpu::float2 cells_per_pixel() const;  // to its texture coordinates
@@ -48,12 +49,12 @@ private:
     Result<Layer> make(std::string label, rhi::Format format, std::uint32_t width, std::uint32_t height);
 
     rhi::Device* device_;
-    rhi::Owned<rhi::PipelineHandle> halve_, widen_, reduce_, blur_;
+    rhi::Owned<rhi::PipelineHandle> halve_, widen_, reduce_, blur_, soften_;
     rhi::Owned<rhi::SamplerHandle> clamped_;
     rhi::Descriptor clamped_descriptor_{};
     gpu::uint2 size_{};
     std::vector<Layer> levels_;  // each half as large as the one before
-    std::array<Layer, 2> cells_;
+    std::array<Layer, 2> cells_, wide_;
     std::uint32_t cell_ = 2;  // side in pixels
 };
 

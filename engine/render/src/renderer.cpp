@@ -2103,7 +2103,7 @@ struct Renderer::Impl {
         }
         if (local > 0) {
             const auto pass = list.pass("local exposure");
-            lens->look_around(list);
+            lens->look_around(list, settings.local_exposure_blur, settings.local_exposure_blur_width);
         }
         if (bloom > 0) {
             const auto pass = list.pass("bloom");

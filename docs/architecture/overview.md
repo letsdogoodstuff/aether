@@ -322,7 +322,10 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   roughness, which reflections and GI read, does not change.
 - **Local exposure** (`local_exposure`, 0.2; 0 is off) takes back that share of the stops between an area and middle grey, so
   that a dim room and its sunny window both show detail; contrast within an area stays. A guided filter on cells of 12 pixels at
-  1080p finds the areas and follows their borders. `shaders/local_exposure.slang`.
+  1080p finds the areas and follows their borders. `shaders/local_exposure.slang`. A share of 0.6 of the areas (`local_exposure_blur`) is a plain
+  blur of the same cells, whose standard deviation is 0.05 of the picture's width (`local_exposure_blur_width`): shadows smaller than that
+  keep their depth, and borders of areas get faint halos. Unreal mixes the two as well; the share is its default, the width is measured from its pictures
+  ([validation.md](validation.md)).
 - **Vignette** (`vignette`, 0.85; 0 is off) is that share of the natural falloff of a 35 mm lens: two fifths of the light in the
   corners, nothing in the centre. Metering looks at the picture before it, and automatic exposure makes up for what it takes from the
   picture as a whole, 0.17 stops at the default. A set exposure stays as it is.

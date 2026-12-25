@@ -18,6 +18,7 @@ constexpr float kWidest = 8;    // height in pixels of the last level, about: gl
 constexpr float kOctaves = 7;   // of a picture 1080 pixels high, which gets the bloom that was asked for
 constexpr float kCells = 90;    // along the shorter side, at most about: 12 pixels at 1080p
 constexpr float kWindow = 17;   // of these make the radius of what counts as surroundings: 6 % of the side
+constexpr float kWidestBlur = 0.25f;  // of the width: the standard deviation that `look_around` takes at most
 }  // namespace
 
 Result<Lens> Lens::create(Device& device, const std::filesystem::path& shaders) {
@@ -35,7 +36,7 @@ Result<Lens> Lens::create(Device& device, const std::filesystem::path& shaders) 
         return {};
     };
     if (auto ok = load("bloom.shader", blocks::Bloom::check, {{"halve", &out.halve_}, {"widen", &out.widen_}}); !ok) return fail(std::move(ok.error()));
-    if (auto ok = load("local_exposure.shader", blocks::LocalExposure::check, {{"reduce", &out.reduce_}, {"blur", &out.blur_}}); !ok) return fail(std::move(ok.error()));
+    if (auto ok = load("local_exposure.shader", blocks::LocalExposure::check, {{"reduce", &out.reduce_}, {"blur", &out.blur_}, {"soften", &out.soften_}}); !ok) return fail(std::move(ok.error()));
     auto sampler = device.create_sampler({.mip = Filter::nearest, .address = AddressMode::clamp, .label = "lens"});
     if (!sampler) return fail(std::move(sampler.error()));
     out.clamped_ = std::move(*sampler);
@@ -73,14 +74,15 @@ Result<void> Lens::resize(std::uint32_t width, std::uint32_t height) {
     }
     const gpu::uint2 half = levels[0].size;
     const auto cell = std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<float>(std::min(half[0], half[1])) / kCells)));
-    std::array<Layer, 2> cells;
-    for (Layer& layer : cells) {
+    std::array<Layer, 2> cells, wide;
+    for (Layer* layer : {&cells[0], &cells[1], &wide[0], &wide[1]}) {
         auto made = make("surroundings", Format::rg16_float, (half[0] + cell - 1) / cell, (half[1] + cell - 1) / cell);
         if (!made) return fail(std::move(made.error()));
-        layer = std::move(*made);
+        *layer = std::move(*made);
     }
     levels_ = std::move(levels);
     cells_ = std::move(cells);
+    wide_ = std::move(wide);
     cell_ = 2 * cell;
     size_ = {width, height};
     return {};
@@ -114,22 +116,29 @@ gpu::float2 Lens::cells_per_pixel() const {
     return {1 / static_cast<float>(cell_ * cells_[0].size[0]), 1 / static_cast<float>(cell_ * cells_[0].size[1])};
 }
 
-void Lens::look_around(CommandList& list) {
+void Lens::look_around(CommandList& list, float blurred, float width) {
     const gpu::uint2 size = cells_[0].size;
     const int radius = std::max(1, static_cast<int>(std::lround(static_cast<float>(std::min(size[0], size[1])) / kWindow)));
-    const auto run = [&](const PipelineHandle pipeline, Descriptor source, Layer& target, std::uint32_t down, std::uint32_t fit) {
+    const float spread = std::clamp(width, 0.0f, kWidestBlur) * static_cast<float>(size[0]);  // in cells
+    const float share = spread > 0 ? std::clamp(blurred, 0.0f, 1.0f) : 0;
+    const auto run = [&](const PipelineHandle pipeline, Descriptor source, Layer& target, std::uint32_t down, std::uint32_t fit, float of_wide = 0) {
         to(list, target, Use::compute_write);
         list.bind_pipeline(pipeline);
-        list.bind_block(0, blocks::LocalExposure{.size = size, .from = levels_[0].size, .cell = cell_ / 2, .radius = radius, .down = down, .fit = fit, .source = source, .target = target.write, .clamped = clamped_descriptor_});
+        list.bind_block(0, blocks::LocalExposure{.size = size, .from = levels_[0].size, .cell = cell_ / 2, .radius = pipeline == soften_.get() ? static_cast<int>(std::ceil(2.5f * spread)) : radius, .down = down, .fit = fit,
+                                                 .share = of_wide, .spread = spread, .source = source, .wide = share > 0 ? wide_[0].read : source, .target = target.write, .clamped = clamped_descriptor_});
         list.dispatch((size[0] + 7) / 8, (size[1] + 7) / 8);
         to(list, target, Use::compute_read);
     };
     run(reduce_, levels_[0].read, cells_[0], 0, 0);
+    if (share > 0) {
+        run(soften_, cells_[0].read, wide_[1], 0, 0);
+        run(soften_, wide_[1].read, wide_[0], 1, 0);
+    }
     run(blur_, cells_[0].read, cells_[1], 0, 0);
     run(blur_, cells_[1].read, cells_[0], 1, 1);
     // The lines of all windows that a cell is in, averaged.
     run(blur_, cells_[0].read, cells_[1], 0, 0);
-    run(blur_, cells_[1].read, cells_[0], 1, 0);
+    run(blur_, cells_[1].read, cells_[0], 1, 0, share);
 }
 
 }  // namespace aether::render

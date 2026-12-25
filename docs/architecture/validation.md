@@ -407,7 +407,50 @@ In Mossbell everything but the sky is at a median of 0.012, and 90 % of it below
 1. *The boulders at the pool*, 0.65 stops darker and turquoise, distance 0.12 (close). Ours is right, see above. It stays.
 2. *The clouds*, up to 0.23: other places and another shape. In the backlog, with their even spread.
 3. *Small cast shadows in Mossbell*: a figure's shadow is 0.34 stops brighter on the path and 0.46 on the grass, though its light is only 0.11 and 0.15 brighter, and sunlit ground beside it 0.07 to 0.12 darker. The rest is made between the light
-   and the picture. In the shade of Twin Cascades it does not show (+0.04 to +0.12). The cause is not known; what evens out bright and dark places (`local_exposure`) is the first thing to look at.
+   and the picture. In the shade of Twin Cascades it does not show (+0.04 to +0.12). The cause was `local_exposure`, see below.
+
+### What local exposure takes for an area
+
+Both engines bring an area closer to middle grey by a fifth of the stops between. Ours found areas with a filter that follows their borders, so a figure's shadow on a sunlit path was an area of its own and was lifted. Unreal takes 0.6 of a blurred
+brightness into the mix (`local_exposure_blurred_luminance_blend` of a new camera in 5.8.4, read with the editor's Python; its `kernel_size_percent` is 50). How wide that is was measured 2026-12-25 from two of its pictures of
+Mossbell, with 0 and with 1 of it: the shown picture is computed from Unreal's own raw light, with Gaussians of different widths (standard deviation as a share of the picture's width) on the stops of the light, and held against the one it made. 1920x1080,
+even blocks of 8x8 pixels, half of the middle 68 % of the errors in stops:
+
+| Gaussian | Mossbell, all of it | 1 against 0 (root mean square) | Mossbell, 0.6 as by default | Twin Cascades, 0.6 as by default |
+|---|---|---|---|---|
+| none, as before | | 0.242 | 0.066 | 0.063 |
+| 0.02 | 0.061 | 0.136 | 0.046 | 0.051 |
+| 0.04 | 0.034 | 0.065 | 0.025 | 0.036 |
+| **0.05** | 0.028 | 0.056 | 0.022 | 0.034 |
+| 0.06 | 0.032 | 0.059 | 0.023 | 0.034 |
+| 0.08 | 0.043 | 0.072 | 0.029 | 0.044 |
+| 0.16 | 0.061 | 0.106 | 0.047 | 0.107 |
+
+Twin Cascades was not used to find the width. The figure's shadow on the path is off by +0.38 stops without the blur and by +0.08 with it, the grass in that shadow by +0.42 and +0.03. With none of it in the mix our filter comes to
+Unreal's picture within 0.030, so the filter that follows borders can stay as it is.
+
+In the engine (measured 2026-12-25; radiance mode, 1920x1080 internal and output, 256 pictures, against the pictures of Unreal's session 12 at its own exposure; OKLab distance over blocks of 40x40 pixels, median):
+
+| View | Without the blur | 0.6 of it, the default |
+|---|---|---|
+| Mossbell, eye level | 0.0251 | 0.0238 |
+| Twin Cascades, eye level | 0.0386 | 0.0349 |
+| Twin Cascades, close | 0.0349 | 0.0325 |
+
+The figure's shadow on Mossbell's path was 0.54 stops brighter than Unreal's and is now 0.29. Of these, 0.13 come from the light itself (the raw light of both engines sent through the same computed picture; it is 0.11 brighter in ours before that),
+0.08 are what the calculation above leaves over, and 0.08 are not explained. On the M4 the blur adds at most 0.025 ms at 1920x1080 (vault and Mossbell, both modes, four turns of 100 pictures each against version twelve).
+
+What the blur leaves behind: sunlit surfaces moved up by as much as 0.05 stops against Unreal, at its exposure. Mossbell's path went from +0.01 to +0.07, the pale rock of Twin Cascades from +0.09 to +0.14 at eye level and from +0.02 to +0.07 close,
+its sand from 0.00 to +0.04 and from +0.01 to +0.02. **It is not the order of exposure and local exposure.** Unreal seems to measure the exposure after local exposure: from 0 to 1 of the blur its exposure in Mossbell moves by -0.042 stops, where measuring
+before would give 0 and measuring after -0.040 (one scene). Ours measures before. What measuring after would do to ours was calculated from its raw light (radiance mode, 1920x1080, 256 pictures; no pictures were taken at the new exposure):
+
+| View | The exposure would move by, in stops (above 0: a darker picture) |
+|---|---|
+| Mossbell, eye level | +0.031 |
+| Twin Cascades, eye level | +0.010 |
+| Twin Cascades, close | -0.024 |
+
+So it cannot take 0.05 stops off both scenes, and close it would add to them. The order stays as it is.
 
 ## Leaves that Unreal draws black
 
