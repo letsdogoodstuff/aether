@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <future>
@@ -316,6 +317,9 @@ interface ScriptDefinition<P, S> {
   ui?(): UIElement | null | undefined | false;
   /** Goes on while the game is paused (game.pause): a menu, and whatever else must. */
   always?: boolean;
+  /** MB of memory for this file, 16 if not said, at most 256; the files that ask for more than 16 share 768. What the
+      top level of a file makes is under 16 whatever is asked for: make large things in start(). */
+  memory_mb?: number;
   /** What the player did with a button, slider or toggle of this script's ui(), by keyboard, gamepad or mouse, or "back" (Escape, b).
       After the updates of the tick. A button is called by its name, or else by its words; the others need a name. */
   on_ui?(event: UIEvent): void;
@@ -825,7 +829,12 @@ public:
         for (const auto& [path, file] : files_) {
             Json errors = Json::make_array();
             for (const Diagnostic& d : file.errors) errors.push(place(d));
-            files.push(Json(Json::Object{{"file", path}, {"loaded", runtime_ && runtime_->loaded(path)}, {"errors", std::move(errors)}}));
+            Json one(Json::Object{{"file", path}, {"loaded", runtime_ && runtime_->loaded(path)}, {"errors", std::move(errors)}});
+            if (const auto memory = runtime_ ? runtime_->memory(path) : std::nullopt) {
+                const auto mb = [](std::size_t bytes) { return std::round(static_cast<double>(bytes) / (1 << 20) * 10) / 10; };
+                one.set("memory", Json(Json::Object{{"used_mb", mb(memory->used)}, {"allowed_mb", mb(memory->allowed)}}));
+            }
+            files.push(std::move(one));
         }
         return Json(Json::Object{{"scripts", std::move(list)}, {"files", std::move(files)}});
     }
@@ -1610,7 +1619,7 @@ void register_script_commands(Registry& registry) {
     registry.add({.name = "script.status",
                   .doc = "The scripts of the running world: which run, which are switched off and why, and errors of their files.",
                   .kind = CommandKind::query,
-                  .result = object({{"scripts", array(map(""), "")}, {"files", array(map(""), "")}}),
+                  .result = object({{"scripts", array(map(""), "")}, {"files", array(map(""), "file, loaded, errors; memory: used_mb and allowed_mb of its heap")}}),
                   .handler = &script_status});
 }
 

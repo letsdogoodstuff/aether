@@ -70,6 +70,8 @@ protected:
 // 2 µs on an M4, between 0.6 and 3 by the kind of work.
 struct Limits {
     std::size_t memory = std::size_t{16} << 20;  // of one script file, shared by the entities that run it
+    std::size_t most_memory = std::size_t{256} << 20;  // that a file may ask for (memory_mb in script({...}))
+    std::size_t asked_memory = std::size_t{768} << 20;  // allowed to all files that asked for more than `memory`, together
     std::uint64_t call_steps = 5'000;            // one event of one entity: about 10 ms
     std::uint64_t start_steps = 50'000;          // start(), and loading a file
     std::uint64_t tick_steps = 15'000;           // all scripts of one tick together; those that do not fit go first in the next
@@ -113,6 +115,10 @@ public:
     // shape allows; one that was switched off starts again. On failure the old code stays.
     std::optional<Problem> load(const std::string& file, const std::vector<Module>& modules);
     bool loaded(const std::string& file) const;
+    struct Memory {
+        std::size_t used = 0, allowed = 0;  // bytes of the file's heap
+    };
+    std::optional<Memory> memory(const std::string& file) const;  // none while it is not loaded
 
     // Puts `file` (loaded) on the entity, or changes its params. Nothing is run yet.
     void attach(EntityId entity, const std::string& file, const Json& params);

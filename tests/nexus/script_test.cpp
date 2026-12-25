@@ -171,6 +171,60 @@ export default script({
     CHECK_MESSAGE(write_json(found).find(",4.0,0.0]") != std::string::npos, write_json(found));
 }
 
+TEST_CASE("a script file asks for more memory in its own words") {
+    // 40 MB, kept: more than a file has unless it asks.
+    const auto big = [](std::string_view head, std::string_view top = "") {
+        return std::string(top) + "export default script({\n" + std::string(head) +
+               "  start() { (this as any).keep = new Float64Array(5_000_000) },\n  update() { this.entity.transform.position = [1, 0, 0] },\n})\n";
+    };
+    Project p;
+    const auto one = [&](const char* name, const std::string& text) {
+        p.script(std::string(name) + ".ts", text);
+        p.create(std::string(R"({"path":"/)") + name + R"(","set":{"Transform":{},"Script":{"file":"scripts/)" + name + R"(.ts"}}})");
+    };
+    one("plain", big(""));
+    one("asked", big("  memory_mb: 64,\n"));
+    one("top", big("  memory_mb: 64,\n", "const early = new Float64Array(5_000_000)\n"));
+    one("greedy", big("  memory_mb: 300,\n"));
+    p.step(2);
+    const std::string status = write_json(p.status());
+    CHECK(p.x("/asked") == 1);
+    CHECK(p.x("/plain") == 0);
+    CHECK_MESSAGE(status.find("16 MB of memory that this script file has; it can ask for more with script({ memory_mb: 64") != std::string::npos, status);
+    CHECK_MESSAGE(status.find("make it in start()") != std::string::npos, status);
+    CHECK_MESSAGE(status.find("a number from 1 to 256") != std::string::npos, status);
+    bool seen = false;
+    const Json files = at(p.status(), "result.files");
+    for (const Json& file : *files.as_array()) {
+        if (*file.find("file")->as_string() != "scripts/asked.ts") continue;
+        seen = true;
+        const Json* memory = file.find("memory");
+        REQUIRE(memory);
+        CHECK(*memory->find("allowed_mb")->as_number() == 64);
+        CHECK(*memory->find("used_mb")->as_number() > 38);
+    }
+    CHECK(seen);
+}
+
+TEST_CASE("only the files that ask for more memory count towards what they share") {
+    Project p;
+    const auto one = [&](const std::string& name, std::string_view head) {
+        p.script(name + ".ts", "export default script({\n" + std::string(head) + "  update() { this.entity.transform.position = [1, 0, 0] },\n})\n");
+        p.create(R"({"path":"/)" + name + R"(","set":{"Transform":{},"Script":{"file":"scripts/)" + name + R"(.ts"}}})");
+    };
+    // 50 at 16 MB are more than the 768 MB, and load as ever.
+    for (int i = 0; i < 50; ++i) one("small" + std::to_string(i), "");
+    for (int i = 0; i < 4; ++i) one("large" + std::to_string(i), "  memory_mb: 256,\n");
+    p.step(2);
+    int small = 0, large = 0;
+    for (int i = 0; i < 50; ++i) small += p.x(("/small" + std::to_string(i)).c_str()) == 1;
+    for (int i = 0; i < 4; ++i) large += p.x(("/large" + std::to_string(i)).c_str()) == 1;
+    CHECK(small == 50);
+    CHECK(large == 3);
+    const std::string status = write_json(p.status());
+    CHECK_MESSAGE(status.find("asks for 256 MB of memory, and other scripts have been given 768 of the 768 MB") != std::string::npos, status);
+}
+
 TEST_CASE("script.check finds type errors and wrong params without running anything") {
     Project p;
     p.script("bad.ts", "export default script({\n  state: { n: 0 },\n  update(dt) {\n    this.state.n = \"one\"\n    console.log(dt)\n  },\n})\n");

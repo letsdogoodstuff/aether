@@ -932,6 +932,9 @@ interface ScriptDefinition<P, S> {
   ui?(): UIElement | null | undefined | false;
   /** Goes on while the game is paused (game.pause): a menu, and whatever else must. */
   always?: boolean;
+  /** MB of memory for this file, 16 if not said, at most 256; the files that ask for more than 16 share 768. What the
+      top level of a file makes is under 16 whatever is asked for: make large things in start(). */
+  memory_mb?: number;
   /** What the player did with a button, slider or toggle of this script's ui(), by keyboard, gamepad or mouse, or "back" (Escape, b).
       After the updates of the tick. A button is called by its name, or else by its words; the others need a name. */
   on_ui?(event: UIEvent): void;

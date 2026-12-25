@@ -159,7 +159,9 @@ declarations and every file it asked for read the same, so `sim.reset` compiles 
 compiling of its scripts beside everything else, and the first tick waits only for what is left. A compiler not yet running
 waits a quarter of a second for that, so that a short visit does not pay for it, and closing ends a check under way. A script reaches the scene through handles (`find`,
 `entity.transform.position = ...`, `entity.animator.play("Attack")`) and through the listed commands (`aether.call`), and
-nothing else: no files, no network. Each script file has a JavaScript heap of its own (16 MB), shared by the entities that run
+nothing else: no files, no network. Each script file has a JavaScript heap of its own (16 MB, or `memory_mb` in its `script({ ... })`: at most
+256 for one file and 768 for all the files together that ask for more than 16; its top level still runs under 16, and
+`script.status` says what each file uses), shared by the entities that run
 it, with the built-in objects frozen; limits count work, not time, and a script that throws or overruns is switched off for its
 entity, with file, line and entity, while the run goes on. A run repeats: `Math.random` has a seed of the run and `Date` tells
 the time of the simulation. A saved file is compiled again and swapped in, `state` kept where its shape allows (a variable

@@ -622,6 +622,7 @@ struct Unit {
     JSRuntime* runtime = nullptr;  // owned, and the context with it
     JSContext* context = nullptr;
     Value prelude, api, definition;  // definition: empty until a version has loaded
+    std::size_t memory = 0;          // what the heap may take
     Json declared;
     std::uint32_t seed = 0;
     std::uint64_t code = 0;  // of the modules that run, for saved games
@@ -998,9 +999,12 @@ struct Runtime::Impl {
         JSMemoryUsage use{};
         JS_ComputeMemoryUsage(current->runtime, &use);
         if (JS_IsNull(thrown) || out.message == "InternalError" || out.message.find("out of memory") != std::string::npos ||
-            static_cast<std::size_t>(use.malloc_size) > limits.memory / 10 * 9) {
+            static_cast<std::size_t>(use.malloc_size) > current->memory / 10 * 9) {
             full = true;
-            out.message = std::format("needs more than the {} MB of memory a script file has", limits.memory >> 20);
+            out.message = std::format("needs more than the {} MB of memory that this script file has", current->memory >> 20);
+            if (current->memory < limits.most_memory)
+                out.message += std::format("; it can ask for more with script({{ memory_mb: {}, ... }}), at most {}",
+                                           std::min(current->memory * 4, limits.most_memory) >> 20, limits.most_memory >> 20);
         }
         if (was == Over::steps) out.message = std::format("did more than {} steps of work in one call (an endless loop?)", allowed);
         if (was == Over::clock)
@@ -1026,7 +1030,8 @@ struct Runtime::Impl {
         for (const char c : file) unit->seed = (unit->seed ^ static_cast<unsigned char>(c)) * 16777619u;
         unit->runtime = JS_NewRuntime();
         if (!unit->runtime) return nullptr;
-        JS_SetMemoryLimit(unit->runtime, limits.memory);
+        unit->memory = limits.memory;
+        JS_SetMemoryLimit(unit->runtime, unit->memory);
         JS_SetMaxStackSize(unit->runtime, 256 * 1024 * kStackScale);
         JS_SetInterruptHandler(unit->runtime, &interrupt, this);
         JS_SetModuleLoaderFunc(unit->runtime, &normalize, &load_module, this);
@@ -1173,7 +1178,12 @@ std::optional<Problem> Runtime::load(const std::string& file, const std::vector<
     Unit& unit = fresh ? *fresh : *old->second;
     s.current = &unit;
     JSContext* const c = unit.context;
-    const auto failed = [&] { return s.exception(file, s.limits.start_steps); };
+    const auto failed = [&] {
+        Problem out = s.exception(file, s.limits.start_steps);
+        if (s.full && unit.memory == s.limits.memory)
+            out.message += std::format(". What the top level of a file makes is under {} MB whatever it asks for: make it in start()", s.limits.memory >> 20);
+        return out;
+    };
 
     s.arm(s.limits.start_steps);
     Value compiled(c, JS_Eval(c, entry->second.data(), entry->second.size(), entry->first.c_str(), JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY));
@@ -1194,6 +1204,30 @@ std::optional<Problem> Runtime::load(const std::string& file, const std::vector<
     Value definition(c, exports.failed() ? JS_EXCEPTION : JS_GetPropertyStr(c, exports, "default"));
     if (definition.failed()) return failed();
     if (!JS_IsObject(definition)) return Problem{.file = file, .message = "has no `export default script({...})`"};
+    // What it asks for is its own word, so it is known only now that the top level has run.
+    std::size_t memory = s.limits.memory;
+    {
+        const Value asked(c, JS_GetPropertyStr(c, definition, "memory_mb"));
+        if (asked.failed()) return failed();
+        if (!JS_IsUndefined(asked)) {
+            double mb = 0;
+            const std::size_t most = s.limits.most_memory >> 20;
+            if (!JS_IsNumber(asked) || JS_ToFloat64(c, &mb, asked) != 0 || !(mb >= 1 && mb <= static_cast<double>(most)))
+                return Problem{.file = file, .message = std::format("memory_mb is the MB of memory the file asks for, a number from 1 to {}", most)};
+            memory = std::max(memory, static_cast<std::size_t>(mb * 1024 * 1024));
+        }
+    }
+    if (memory > s.limits.memory) {
+        std::size_t others = 0;
+        for (const auto& [name, one] : s.units)
+            if (name != file && one->memory > s.limits.memory) others += one->memory;
+        if (others + memory > s.limits.asked_memory)
+            return Problem{.file = file, .message = std::format("asks for {} MB of memory, and other scripts have been given {} of the {} MB that those "
+                                                                "asking for more than {} MB share",
+                                                                memory >> 20, others >> 20, s.limits.asked_memory >> 20, s.limits.memory >> 20)};
+    }
+    JS_SetMemoryLimit(unit.runtime, memory);
+    unit.memory = memory;
     Value declared = s.invoke(unit.api, "declared", {definition});
     if (declared.failed()) return failed();
     auto json = to_json_value(c, declared);
@@ -1217,6 +1251,14 @@ std::optional<Problem> Runtime::load(const std::string& file, const std::vector<
 }
 
 bool Runtime::loaded(const std::string& file) const { return impl_->units.contains(file); }
+
+std::optional<Runtime::Memory> Runtime::memory(const std::string& file) const {
+    const auto found = impl_->units.find(file);
+    if (found == impl_->units.end()) return std::nullopt;
+    JSMemoryUsage use{};
+    JS_ComputeMemoryUsage(found->second->runtime, &use);
+    return Memory{static_cast<std::size_t>(use.malloc_size), found->second->memory};
+}
 
 void Runtime::attach(EntityId entity, const std::string& file, const Json& params) {
     Impl& s = *impl_;
