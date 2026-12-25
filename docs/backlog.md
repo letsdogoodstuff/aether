@@ -335,7 +335,10 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [ ] Fast mode, the played vault: shadows of its torches cost 7.5 of 11.7 ms at the start view, 6.9 of 10.9 further on (1920x1080)
 - [ ] The GPU builds the ray structure of a large model in one go, and pictures wait: 14 to 19 ms with 500,000 triangles, 46 to 49 ms with 2,000,000 (M4). With
       default detail levels and the budget for uploads the longest frame was 20 ms or less in 12 windows (100 Hz, without `sample`; before: 20 to 40 and 100 to
-      110 ms). Refreshes without a new picture: 1 to 3 with 500,000 triangles, more than one in 3 of 7 windows; 0 or 1 with 2,000,000. Two cures were tried on
+      110 ms). Refreshes without a new picture: 1 to 3 with 500,000 triangles, more than one in 3 of 7 windows; 0 or 1 with 2,000,000. Those
+      were two different views: the smaller model drew the camera inside its bounds, which counts as 0.1 m away, and was shown in full (498,436 triangles, 15 to
+      19 ms, one refresh lost each time); the larger is too large for a mesh collider, stayed 4 m away and showed 124,962. From near it was not measured. To do:
+      let rays keep a coarser level than the picture, and measure the distance to the surface when the camera is inside the bounds. Two cures were tried on
       2026-12-25 for scenes that show every triangle, and not taken. Built on the compute queue: longest frame 20 and 30 ms instead of 50, but the
       pictures lost were as many, as both queues share the GPU. Built in pieces of at most 65,536 triangles, one per picture: 20 ms instead of 60 and 70, but GI,
       reflections and shadows together became 6 to 7 % slower beside that model; the limit was 3 % (each run compared with its own passes that trace no rays, a
