@@ -192,7 +192,9 @@ nothing else: no files, no network. Each script file has a JavaScript heap of it
 256 for one file and 768 for all the files together that ask for more than 16; its top level still runs under 16, and
 `script.status` says what each file uses), shared by the entities that run
 it, with the built-in objects frozen; limits count work, not time, and a script that throws or overruns is switched off for its
-entity, with file, line and entity, while the run goes on. A run repeats: `Math.random` has a seed of the run and `Date` tells
+entity, with file, line and entity, while the run goes on. What counting does not see is one long call of a built-in function: a
+quarter of a second of processor time ends that, also in the middle of a sort, a search or `JSON.stringify` (our patch of QuickJS
+asks inside those loops; `tests/script/loops_test.cpp` holds what was found to run on for seconds). A run repeats: `Math.random` has a seed of the run and `Date` tells
 the time of the simulation. A saved file is compiled again and swapped in, `state` kept where its shape allows (a variable
 outside `state` begins anew); a file with errors never replaces the running one. The binding (`engine/script/runtime.h`,
 `Host`) knows nothing of the scene's types beyond fields, so another language can sit on it.
