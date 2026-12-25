@@ -185,9 +185,12 @@ the floor of a new scene has it. The pattern is computed in metres of the world 
 one and a half times what a pixel covers, so that far lines do not crawl. Its mean is 1, so `base_color` stays the mean colour.
 Limits: on an object that moves the tiles slide, and rays (GI, reflections) see the mean, so mirrors show no joints.
 
-A surface with `Material.emissive_lights = false` looks bright to the camera and in reflections but lights nothing: the glass
-of a lamp that has a light of its own. GI and path tracer follow the same rule. For the brightness of such a glass, a sphere of
-diameter d around a light of F lumens has F / (pi d)^2 nits: 1500 lm in 0.42 m are 860.
+A surface with `Material.emissive_lights = false` looks bright to the camera and in smooth reflections but lights nothing: the glass
+of a lamp or the flame of a torch that has a light of its own. Its reflection fades from roughness 0.35 on and is gone at 0.5. Rough
+surfaces spread it so far that it is light and no longer a picture, and the highlight of the lamp already is that light: beside a torch
+in the Sunken Vault both were equal within 4 to 8 %, so together they counted it twice. GI and path tracer follow the same rule. It
+needs a lamp as bright as the glow. For a sphere of diameter d around a light of F lumens that is F / (pi d)^2 nits: 1500 lm in 0.42 m
+are 860. What has no such lamp should light by itself.
 
 Known limits of ambient occlusion: right beside an object that moves fast (seen at 4 m/s) its contact shadow is slightly
 banded, and while the camera turns it adds flicker (window_room at 20 degrees per second, 1920x1080: 2.3 of 255, without it 1.4).

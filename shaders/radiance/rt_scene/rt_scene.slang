@@ -109,7 +109,7 @@ public struct RtScene
 
 // ---- Tracing. `t` is negative without a hit. Alpha-tested and partly transparent surfaces are resolved inside.
 
-public static const uint kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskSolid = 4, kRtMaskCamera = 8, kRtMaskWater = 16;  // solid: all but the glass of lamps; camera: primary rays; water: only that, see rt_closest_wet
+public static const uint kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskCamera = 8, kRtMaskWater = 16;  // camera: primary rays; water: only that, see rt_closest_wet
 public typealias RtHit = Hit;
 public RtHit rt_closest(RtScene scene, Ray ray, uint mask = kRtMaskVisible)
 {

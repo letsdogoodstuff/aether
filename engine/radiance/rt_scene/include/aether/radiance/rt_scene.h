@@ -87,8 +87,8 @@ struct RtMaterial {
     Vec3 base_color{0.8f, 0.8f, 0.8f};
     float opacity = 1;       // below 1 without a cutoff, that share of the rays is stopped
     Vec3 emissive{};         // nits, from both sides, of what is there: at opacity 0.5 half of it is seen and lights others
-    // false: seen, also in reflections, but it lights nothing. It stands for a light of its own, the lamp inside: if the instance
-    // casts no shadow either, analytic lights shine through it, and no other light does (kRtMaskSolid).
+    // false: seen, also in reflections, but it lights nothing. It stands for a light of its own, the lamp inside, which
+    // shines through it if the instance casts no shadow.
     bool emissive_lights = true;
     float roughness = 0.5f;  // perceptual
     float metallic = 0;
@@ -242,11 +242,10 @@ struct RtSceneDesc {
     bool compact = true;
 };
 
-// Ray masks. All rays but shadow rays use `visible`. `solid` leaves out the glass of lamps: instances that cast no shadow and
-// whose materials all have emissive_lights off. The path tracer, for which everything else casts shadows, uses it for lights.
+// Ray masks. All rays but the shadow rays of analytic lights use `visible`.
 // `camera` is for primary rays: it leaves out what the camera looks through. `water` is for clear water, which has no other bit:
 // rt_closest_wet asks for it by itself.
-inline constexpr std::uint8_t kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskSolid = 4, kRtMaskCamera = 8, kRtMaskWater = 16;
+inline constexpr std::uint8_t kRtMaskShadow = 1, kRtMaskVisible = 2, kRtMaskCamera = 8, kRtMaskWater = 16;
 
 // Owns the acceleration structures and tables of one scene. Single-threaded; its Device must outlive it.
 class RtScene {

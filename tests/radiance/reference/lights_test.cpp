@@ -333,6 +333,22 @@ TEST_CASE("a surface that only looks bright is seen, also in mirrors, and lights
     CHECK(brightest(only_seen.indirect_diffuse) == 0);  // nor by way of the mirror
     CHECK(brightest(only_seen.indirect_specular) == 0);
 
+    // Rough surfaces do not mirror it: the highlight of the lamp that it belongs to stands for it.
+    const auto mirrored = [&](float roughness) {
+        for (RtMaterial& m : data.materials)
+            if (m.metallic == 1) m.roughness = roughness;
+        update(scene, data);
+        double sum = 0;
+        for (const auto& c : render(tracer, r).direct_specular) sum += luminance(c);
+        return sum;
+    };
+    const double smooth = mirrored(0.02f), half = mirrored(0.425f), rough = mirrored(0.5f);
+    MESSAGE("mirrored glow at roughness 0.425 over that at 0.02: ", half / smooth, ", at 0.5: ", rough / smooth);
+    CHECK(half > 0.25 * smooth);
+    CHECK(half < 0.75 * smooth);
+    CHECK(rough == 0);
+    mirrored(0.02f);
+
     // Changed in place, it is a light like any other.
     for (RtMaterial& m : data.materials)
         if (m.id == glass) m.emissive_lights = true;
@@ -345,7 +361,7 @@ TEST_CASE("a surface that only looks bright is seen, also in mirrors, and lights
 }
 
 // How much a lamp's glass adds to what its own light does: a floor 1 m below a lamp of 1500 lm in a glass sphere of 0.42 m.
-TEST_CASE("a lamp shines through its own glass, and through nothing else") {
+TEST_CASE("a lamp shines through what casts no shadow, and through nothing else") {
     struct Around { const char* what; bool sphere, casts_shadows, lights; };
     std::array<ReferenceImage, 4> images;
     constexpr std::array<Around, 4> kCases{{{"nothing", false, false, false}, {"its glass", true, false, false}, {"a sphere that casts shadows", true, true, false}, {"a sphere that lights", true, false, true}}};
@@ -371,16 +387,16 @@ TEST_CASE("a lamp shines through its own glass, and through nothing else") {
     const auto free = light(0), glass = light(1);
     MESSAGE("the lamp alone: ", free[0], " and ", free[1], ", in its glass: ", glass[0], " and ", glass[1]);
     CHECK(free[0] > 1);
-    CHECK(std::fabs(glass[0] / free[0] - 1) < 0.01);
-    CHECK(std::fabs(glass[1] / free[1] - 1) < 0.02);  // by both ways to sample it, or a part would be missing
+    for (const std::size_t i : {1u, 3u}) {
+        CAPTURE(kCases[i].what);
+        CHECK(std::fabs(light(i)[0] / free[0] - 1) < 0.01);
+        CHECK(std::fabs(light(i)[1] / free[1] - 1) < 0.02);  // by both ways to sample it, or a part would be missing
+    }
     MESSAGE("light of the sky: ", sky(0), ", behind the glass ", sky(1), ", behind a sphere that casts shadows ", sky(2));
     CHECK(sky(1) < 0.995 * sky(0));  // only the lamp shines through
     CHECK(std::fabs(sky(1) / sky(2) - 1) < 0.001);
-    for (std::size_t i = 2; i < 4; ++i) {
-        CAPTURE(kCases[i].what);
-        CHECK(light(i)[0] == 0);
-        CHECK(light(i)[1] == 0);
-    }
+    CHECK(light(2)[0] == 0);
+    CHECK(light(2)[1] == 0);
 }
 
 TEST_CASE("measure: glass around a lamp" * doctest::skip()) {

@@ -143,7 +143,6 @@ Not there, or not right yet:
 - Of several level waters in line rays see only the first. They see no foam and no waves on level water.
 - In the mirror of water that a ray meets there is only the open sky, not what stands around it. The path tracer has that, but with the
   roughness of the material, 0.5 by default, where the eye sees smooth waves.
-- In the path tracer a falling sheet stops its share of the sun, in the game nothing: a wall behind one was 20 % darker there.
 
 **The foot of a rock in a pool** had an orange band, some centimetres high: screen probes on the rock below the surface find the bright bottom right
 beside them, without water between, and pixels above the surface on the same plane took their light. Now water parts them. A wall that goes on down to
@@ -205,11 +204,37 @@ luminance of a patch; reference: our path tracer, 256 samples, standard error of
 What this does not say: nothing about motion, where ours is still grainy near the torches. The path tracer is our own, checked
 against furnace tests and Cycles, not against Unreal's. Lumen's indirect light is its picture without bloom minus its picture
 with direct light only. On the barrel one flat board of the lid is too bright in ours (open). Direct light agrees between the
-engines within 9 % per patch, everything together within 6 %. Both lack the mirrored flames that the path tracer shows on
-rough walls, up to 1.73 of 7.11 nits.
+engines within 9 % per patch, everything together within 6 %. Both lack the mirrored flames that the path tracer of that day
+showed on rough walls, up to 1.73 of 7.11 nits; it no longer does, see "Flames in rough walls".
 
 Time per picture: Lumen 48.8 ms from above and 45.1 ms at eye level at 100 % resolution (30.8 and 28.8 ms with its default
 upscaling), Aether 21.8 and 19.8 ms.
+
+### Flames in rough walls
+
+A torch is a lamp and a flame that is only seen (`emissive_lights` off). A rough wall spreads the mirrored flame so far that it is light, and the lamp's
+highlight is that light already. The renderer leaves the flame out there, since its rays find such a glow and its probes do not. The path tracer mirrored it in
+every surface and so counted the torch twice. Since 2026-12-24 it has the renderer's rule: what is only seen fades out of the gloss from roughness 0.35 on and is gone
+at 0.5. Unreal 5.8 mirrors the flame on top of the lamp, as our path tracer did: measured the same day in the same view and with the same settings, once with and
+once without the nine surfaces of the flames, lamps unchanged. The Sunken Vault, eye view, nits; path tracer 640x360 with 1024 samples, Aether in Radiance mode:
+
+| place | Unreal, with -> without flames | path tracer, before -> now | Aether |
+|---|---|---|---|
+| wall beside the lamp | 13.135 -> 8.565 | 13.20 -> 8.80 | 8.91 |
+| wall below the lamp | 1.257 -> 1.125 | 1.108 -> 0.980 | 0.981 |
+| floor | unchanged | 0.530 -> 0.510 | 0.507 |
+| pedestal | unchanged | 0.305 -> 0.298 | 0.348 |
+| a wall far away | 0.641 -> 0.643 | 0.672 -> 0.654 | 0.653 |
+
+So beside a torch Unreal is brighter than ours by its mirrored flame, 4.57 of 13.14 nits, and that is meant: our rule counts the torch once. It needs a lamp as bright as
+its flame. The candles' flames are brighter than their lamp, so there light is missing (`backlog.md`).
+
+The second rule that the path tracer took over: lamps and the sun shine through everything that casts no shadow, not only through the glass of lamps. A falling sheet of
+water stopped its share of the sun there and nothing in the game, and a wall behind one was 20 % darker.
+
+What this moves in the references (mean of red, green and blue, now / before): vault at eye level 0.973, 0.972, 0.878, from above 0.981, 0.974, 0.968, single
+blocks of it by up to -1.84 stops; Twin Cascades at eye level 1.002, blocks behind the falling sheet by up to +0.62 stops; Mossbell not at all. Aether against the new ones:
+0.990, 0.990, 0.991 and 0.994, 0.995, 0.996 in the vault. Tables above and below that name an older day are measured against the old rule.
 
 ### What the torches' own holders shade
 

@@ -13,6 +13,7 @@ import brdf;
 public static const float kFar = 60000;        // distance given for the sky; fits a half float
 
 // Surfaces smoother than kRaysOnly are seen by rays alone, rougher than kProbesOnly by screen probes alone, with a blend between.
+// What is only seen fades by that too, since the probes leave it out; the path tracer follows it, see mirrors_glow in path_trace.slang.
 public static const float kRaysOnly = 0.35, kProbesOnly = 0.5;
 // Up to here every pixel traces a ray and nothing is shared between pixels, so that mirrors stay sharp.
 public static const float kSharp = 0.1;

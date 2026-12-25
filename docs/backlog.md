@@ -261,10 +261,13 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 ## Known faults and open measurements (2026-12-23)
 - [ ] Reflections of what has just moved are blotchy: below a fallen figure a quarter of the rays find no cell of the GI cache and are
       dropped. An extra ray for each cures it at 1.9 ms, too much; limit 0.5 ms. In work: room in full buckets of the cache
+- [ ] Small things that are only seen (`emissive_lights` off, such as the flame of a torch) are too dark in glossy reflections: a panel of 0.2 m at a metre has
+      0.78 of the path tracer's light in metal of roughness 0.3, one of 0.6 m 0.92. If it gives light, so that rays are aimed at it, it is right. Not by its
+      brightness. Two steps lose it: rays shared between neighbours (0.89 with them alone) and the filter over the picture (0.77 with it alone);
+      without both it has 1.00 (2026-12-24, 320x192, radiance)
 - [ ] Vault: one board on the lid of a barrel gets 20 % too much bounced light against the path tracer (`validation.md`)
-- [ ] A flame with `emissive_lights` off is not mirrored by rough walls; the path tracer shows it, and so counts the light of a torch twice: by its lamp
-      and by its flame. That is 5.0, 8.9 and 12.9 % of red, green and blue of the vault in a fight; without it we lack 0.3, 0.5 and 1.3 %. Decided: the path tracer
-      gets the renderer's rule by roughness. The candles' flames are brighter than their lamp, so there light really is missing: they are to light by themselves
+- [ ] The candles' flames are brighter than their lamp, so light really is missing there: they are to light by themselves. (That rough walls mirror no
+      flame is settled: `validation.md`, "Flames in rough walls")
 - [ ] Rock casts no ray-traced shadow if its mesh begins with a river that falls: an entity takes `cast_shadows` from the first part of its mesh, and water
       has none
 - [ ] Scenes with glass and without water still carry the code for water in `glass_gather`, which has one form only. The other ten programs with such code have
@@ -275,6 +278,9 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       nits (`water_light_test.cpp`, without water). The cause is not known
 - [ ] The foot of a wall is too bright where light changes within centimetres, since screen probes stand 16 pixels apart: on dry ground the lowest 10 cm
       by 0.17 stops where a probe stands for 4.3 cm, by 0.56 where it stands for 12 (`validation.md`, "The foot of a rock in a pool")
+- [ ] The wall over 1 m of water in the test of a pool's foot gets 0.5 % more or less light (standard deviation, at most 1.1 %) with the number that the water happens
+      to have among the instances, and that lasts from 96 to 416 pictures. It is not the random number by which rays choose between the surface and what lies below:
+      with the picture's number in it the spread was 0.56 instead of 0.52 % (2026-12-24, twelve numbers, chance alone gives 0.2). Cause unknown, too small to see
 - [ ] Light that a moving figure carries (glowing eyes) trails behind it by 35 cm at 1.2 m/s (limit of the test 40)
 - [x] Unreal showed the same light brighter and in other colours. Measured in six sessions of our own (Unreal 5.8.4) and mended with version F: haze below
       the horizon, the sky light's share on matt surfaces, the display transform (published ACES 1.3 steps with its blue correction), and the

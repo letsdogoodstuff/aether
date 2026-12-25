@@ -820,12 +820,11 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
             continue;
         }
         const Resident& r = *mesh.resident;
-        bool material_changed = !same_materials, emits = false, solid = n.cast_shadows, water = false;
+        bool material_changed = !same_materials, emits = false, water = false;
         for (const std::uint64_t m : n.materials) {
             const MaterialEntry& value = materials.at(m);
             material_changed |= value.changed;
             emits |= value.emits() && !r.posed;
-            solid |= value.value.emissive_lights;
             water |= value.value.clear_depth > 0;
         }
         if (r.posed)
@@ -861,7 +860,7 @@ Result<void> RtScene::State::sync_instances(rhi::CommandList& c, const RtSceneIn
         if (!same_materials) e.materials.assign(n.materials.begin(), n.materials.end());
         ++stats.instances;
         stats.instanced_triangles += r.triangles;
-        tlas_instances.push_back({.transform = {}, .blas = r.blas, .id = e.slot, .mask = water ? kRtMaskWater : static_cast<std::uint8_t>(kRtMaskVisible | (n.cast_shadows ? kRtMaskShadow : 0) | (solid ? kRtMaskSolid : 0) | (n.camera_visible ? kRtMaskCamera : 0))});
+        tlas_instances.push_back({.transform = {}, .blas = r.blas, .id = e.slot, .mask = water ? kRtMaskWater : static_cast<std::uint8_t>(kRtMaskVisible | (n.cast_shadows ? kRtMaskShadow : 0) | (n.camera_visible ? kRtMaskCamera : 0))});
         has_water |= water;
         const auto t = rows(n.transform);
         for (std::size_t k = 0; k < 12; ++k) tlas_instances.back().transform[k] = t[k / 4][k % 4];

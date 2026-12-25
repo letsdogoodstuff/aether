@@ -129,10 +129,15 @@ bool sample_direction(Bsdf b, float3 u, out float3 l)
     return d.z > 0 && dot(l, b.geometric) > 0;
 }
 
+// How much a surface mirrors of what is only seen (RtMaterial::emissive_lights off), such as the flame around a lamp. In a smooth one it is a
+// picture. A rough one spreads it like light, and that light is the lamp's, whose highlight is there already: both together would count it
+// twice. The renderer has the same rule, since its rays find such a glow and its probes do not: kRaysOnly and kProbesOnly in refl.slang.
+float mirrors_glow(float roughness) { return 1 - smoothstep(0.35, 0.5, roughness); }
+
 struct Path
 {
     float3 diffuse, specular;  // throughput, split by what the first surface did
-    float3 seen;               // the part that every surface so far reflected, and none scattered: what the eye sees in mirrors
+    float3 seen;               // the part that every surface so far reflected, and none scattered: what the eye sees in mirrors, see mirrors_glow
     float3 sky_diffuse, sky_specular;  // factors on the sky's light, by what the last surface did: see rt_sky_diffuse
     uint bounce;               // surfaces so far
     float3 total;
@@ -162,7 +167,7 @@ void add_sample(inout Path path, inout Layers sum, Bsdf b, RtLightSample s, floa
     float3 light = s.light / choice;
     if (s.density > 0 && params.sampling == kMis) light *= balance(s.density * choice, r.density);
     sum.emission.w += 1;
-    if (rt_any(params.scene, shadow, analytic ? kRtMaskSolid : kRtMaskVisible)) return;
+    if (rt_any(params.scene, shadow, analytic ? kRtMaskShadow : kRtMaskVisible)) return;
     if (!analytic) light *= rt_through_water(params.scene, shadow, s.density > 0 && shadow.t_max >= kRtFar);
     if (path.bounce == 0)
     {
@@ -198,18 +203,13 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
         float3 light = 0, only_seen = 0, sky = 0;
         RtSurface at = {};
         RtHitMaterial material = {};
-        float reach = met.behind >= 0 ? met.behind : 1e30;  // up to here analytic lights are met
+        float reach = met.behind >= 0 ? met.behind : 1e30;
         if (hit.valid())
         {
             at = rt_surface(scene, hit, ray.direction);
             material = rt_material(scene, at);
             material.base_color *= met.own;
             material.emissive *= met.share;
-            if (material.only_seen && path.bounce > 0 && scene.light_count > 0)
-            {
-                RtHit solid = rt_closest(scene, ray, kRtMaskSolid);  // a lamp shines through its glass
-                reach = solid.valid() ? solid.t : 1e30;
-            }
         }
         if (wanted && (path.bounce == 0 || see_lights))
         {
@@ -218,7 +218,9 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
                 RtLight source = scene.lights[i];
                 if (path.bounce == 0 && source.camera_visible == 0) continue;
                 RtLightHit h = rt_hit_light(source, ray.origin, ray.direction);
-                if (h.distance < 0 || reach < h.distance) continue;
+                if (h.distance < 0) continue;
+                // Analytic lights shine through what casts no shadow, whether they are met or aimed at. The eye does not see them through it.
+                if (h.distance > reach && (path.bounce == 0 || rt_any(scene, { ray.origin, 0, ray.direction, h.distance }, kRtMaskShadow))) continue;
                 float weight = 1;
                 if (path.bounce > 0 && params.sampling == kMis && light_weights > 0)
                     weight = balance(density, h.density * rt_light_importance(source, ray.origin, leaving) / light_weights);
@@ -309,7 +311,7 @@ void trace_path(uint2 pixel, uint number, inout Layers sum)
         path.sky_diffuse = scene.sky_diffuse;
         path.sky_specular = 1;
         if (path.bounce == 0) { path.diffuse = path.first * r.diffuse / density; path.specular = path.first * r.specular / density; }
-        path.seen *= r.specular / density;
+        path.seen *= r.specular / density * mirrors_glow(b.s.roughness);
         if (path.bounce > 0)
         {
             float3 through = (r.diffuse + r.specular) / density;

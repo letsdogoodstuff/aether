@@ -62,6 +62,39 @@ TEST_CASE("a plate reflects as much light of small lamps as there is, of one alo
     }
 }
 
+// The panel is 0.6 m wide, so that many rays find it: no rays are aimed at what is only seen. One of 0.2 m comes out a fifth darker than in the path tracer
+// (backlog.md), which has nothing to do with the fading. Before the path tracer had the rule, its panel was as bright at every roughness.
+TEST_CASE("what is only seen is mirrored by smooth surfaces and fades with roughness as in the path tracer") {
+    for (const float roughness : {0.3f, 0.42f, 0.6f}) {
+        std::array<double, 2> exact{}, ours{};
+        for (const bool flame : {false, true}) {
+            SceneData d;
+            d.add(quad({0, 0.02f, 0}, {1.5f, 0, 0}, {0, 0, -1.5f}), metal(roughness));
+            d.uniform_sky(10);
+            RtMaterial glow = matte(0, flame ? 555.0f : 0.0f);  // a dark one hides as much of the sky
+            glow.emissive_lights = false;
+            d.add(quad({0.1f, 0.9f, -1.2f}, {0.3f, 0, 0}, {0, 0.3f, 0}), glow);
+            Stage s(std::move(d), {0, 1.5f, 1.8f}, {0, 0.1f, -0.2f});
+            s.frames(80);
+            const Truth truly = truth(s, 2048);
+            for (const double l : truly.light) exact[flame] += l;
+            double r = 0;
+            for (int i = 0; i < 16; ++i) s.frames(4), r += ratio(reflected(s), truly) / 16;
+            ours[flame] = r * exact[flame];
+        }
+        const double part = (exact[1] - exact[0]) / exact[0], own = (ours[1] - ours[0]) / exact[0];
+        MESSAGE("roughness ", roughness, ": the glow adds ", part, " of the light without it in the path tracer, ", own, " in ours");
+        if (roughness > 0.5f) {
+            CHECK(std::fabs(part) < 0.01);
+            CHECK(std::fabs(own) < 0.02);
+        } else {
+            CHECK(part > 0.3);
+            CHECK(own / part > 0.85);
+            CHECK(own / part < 1.08);
+        }
+    }
+}
+
 TEST_CASE("the last of many lights shines in reflections like the first") {
     std::array<double, 2> light{};
     for (const bool last : {false, true}) {
