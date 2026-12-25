@@ -353,6 +353,25 @@ interface Components {
     /** Values for the parameters the script declares; those left out keep their defaults */
     params: Record<string, number | boolean | string | Vec3>;
   };
+  /** Voxel ground with caves and overhangs, made from a list of strokes; terrain.add appends to it */
+  Terrain: {
+    /** Lowest corner of its bounds, from the entity's position (m) */
+    min: Vec3;
+    /** Highest corner (m) */
+    max: Vec3;
+    /** Distance between samples; 0.5 shows things of 1 m and more (m) [0.25 to 2] */
+    cell: number;
+    /** Another number: other noise on rough strokes and other mottling [0 to 1e+06] */
+    seed: number;
+    /** [{name, color: [r,g,b], color2?, roughness?, emissive?}], at most 16 */
+    materials: { clip: string; time: number; name: string }[];
+    /** [{op: add|subtract|smooth|paint|flatten|erase, shape: {kind: ground|box|sphere|path|hill|prism|trench, ...}, material?, blend?, rough?, seed?, strength?, tag?}], applied in order */
+    strokes: { clip: string; time: number; name: string }[];
+    /** false: it is only seen */
+    collide: boolean;
+    /** Collision layer */
+    layer: string;
+  };
 }
 /** Components as commands take them. */
 interface ComponentsInput {
@@ -697,6 +716,25 @@ interface ComponentsInput {
     /** Values for the parameters the script declares; those left out keep their defaults */
     params?: Record<string, number | boolean | string | Vec3>;
   };
+  /** Voxel ground with caves and overhangs, made from a list of strokes; terrain.add appends to it */
+  Terrain?: {
+    /** Lowest corner of its bounds, from the entity's position (m) */
+    min?: Vec3;
+    /** Highest corner (m) */
+    max?: Vec3;
+    /** Distance between samples; 0.5 shows things of 1 m and more (m) [0.25 to 2] */
+    cell?: number;
+    /** Another number: other noise on rough strokes and other mottling [0 to 1e+06] */
+    seed?: number;
+    /** [{name, color: [r,g,b], color2?, roughness?, emissive?}], at most 16 */
+    materials?: { clip: string; time: number; name: string }[];
+    /** [{op: add|subtract|smooth|paint|flatten|erase, shape: {kind: ground|box|sphere|path|hill|prism|trench, ...}, material?, blend?, rough?, seed?, strength?, tag?}], applied in order */
+    strokes?: { clip: string; time: number; name: string }[];
+    /** false: it is only seen */
+    collide?: boolean;
+    /** Collision layer */
+    layer?: string;
+  };
 }
 type ComponentName = keyof Components;
 
@@ -782,6 +820,14 @@ interface Commands {
   "audio.stop": { args: { voice?: number; entity?: string; kept?: boolean; }; result: { stopped: number; } };
   /** How loud everything is in this run: what a volume slider sets. A run that starts again has audio.json's master_volume. */
   "audio.volume": { args: { volume: number; }; result: { master_volume: number; } };
+  /** Add strokes to a Terrain: dig, build, smooth, paint, flatten or erase. The strokes are what is saved; only the pieces they touch are built again. In a run they are solid and seen a few ticks later (terrain.status). */
+  "terrain.add": { args: { terrain: string; strokes: TerrainStroke[]; }; result: { first: number; count: number; entry: number; } };
+  /** Take strokes off the end of a Terrain's list, from the given place on: the usual undo while sculpting. */
+  "terrain.remove": { args: { terrain: string; from: number; }; result: { removed: number; entry: number; } };
+  /** Ask a Terrain about many points at once, in world space, of the running world while there is one. ask: height (x, y, z each: heights, the highest floor not above the point), solid (x, y, z: solid), material (x, y, z: materials, into Terrain.materials), surfaces (x, z each: counts, and in heights every floor of the columns from the top down), ray (origin and direction: distances, normals, materials). No hit: NaN to a script, null to a tool. A script gets typed arrays and may give one as points. */
+  "terrain.query": { args: { terrain: string; ask: "height" | "solid" | "material" | "surfaces" | "ray"; points: NumberList; }; result: { count: number; heights?: Float32Array; solid?: Uint8Array; materials?: Int32Array; counts?: Int32Array; distances?: Float32Array; normals?: Float32Array } };
+  /** How a Terrain stands: its strokes, the changes still being built, the delay in ticks of the last one, its pieces and what building took. */
+  "terrain.status": { args: { terrain: string; }; result: { strokes: number; revision: number; pending: number; delay_ticks: number; pieces: number; vertices: number; triangles: number; rebuilt_pieces: number; field_ms: number; pieces_ms: number; problem: string; } };
   /** Open a table for other players; this run is its host. The game asks for the network in network.json: {"enabled": true, "port": 47800}. What happens then arrives in on_net. */
   "net.host": { args: { name?: string; players?: number; max_message_kb?: number; }; result: Record<string, any> };
   /** Join a host's table. The game asks for the network in network.json: {"enabled": true, "port": 47800}. What happens then arrives in on_net. */
@@ -954,6 +1000,16 @@ declare function find(path: string): Entity;
 declare function tryFind(path: string): Entity | undefined;
 
 type NumberList = number[] | Float32Array | Float64Array | Uint32Array | Uint16Array | Uint8Array | Int32Array | Int16Array | Int8Array;
+type TerrainMaterial = { name: string; color: Vec3; color2?: Vec3; roughness?: number; emissive?: Vec3 };
+type TerrainShape =
+  | { kind: "ground"; from: [number, number]; to: [number, number]; height: number; relief?: number; scale?: number }
+  | { kind: "box"; min: Vec3; max: Vec3; round?: number }
+  | { kind: "sphere"; center: Vec3; radius: number }
+  | { kind: "path"; points: Vec3[]; radius: number | number[]; flat?: boolean }
+  | { kind: "hill"; center: Vec3; radius: number; height: number; plateau?: number }
+  | { kind: "prism"; points: [number, number][]; bottom: number; top: number; batter?: number; round?: number; wobble?: number }
+  | { kind: "trench"; points: Vec3[]; width: number; flare?: number; height?: number };
+type TerrainStroke = { op: "add" | "subtract" | "smooth" | "paint" | "flatten" | "erase"; shape: TerrainShape; material?: string; blend?: number; rough?: number; seed?: number; strength?: number; tag?: string };
 type ParamValue<T> = T extends EntityRef ? Entity : T extends Range ? number : T extends boolean ? boolean : T extends number ? number : T extends string ? string : T extends number[] ? Vec3 : never;
 
 interface ScriptSelf<P, S> {

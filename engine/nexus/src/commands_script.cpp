@@ -52,6 +52,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
                                       "audio.play", "audio.stop", "audio.volume",
+                                      "terrain.add", "terrain.remove", "terrain.query", "terrain.status",
                                       "net.host", "net.join", "net.leave", "net.send", "net.peers", "net.code", "net.drop", "net.new_code",
                                       "game.call", "game.cursor", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
 
@@ -172,11 +173,17 @@ std::string make_types(const input::Map& map) {
         // A script may give these as typed arrays too.
         if (spec->name == "mesh.set")
             for (std::size_t at = 0; (at = args.find("number[]", at)) != std::string::npos;) args.replace(at, 8, "NumberList");
+        if (spec->name == "terrain.query")
+            for (std::size_t at = 0; (at = args.find("number[]", at)) != std::string::npos;) args.replace(at, 8, "NumberList");
+        if (spec->name == "terrain.add")
+            for (std::size_t at = 0; (at = args.find("any[]", at)) != std::string::npos;) args.replace(at, 5, "TerrainStroke[]");
         out += comment(spec->doc, "  ");
         Shape answer = spec->result;
         // In a script it changes the running scene, which has no journal.
         if (spec->name == "animator.play") std::erase_if(answer.fields, [](const Field& f) { return f.name == "entry"; });
         std::string result = answer.fields.empty() ? "Record<string, any>" : shape_type(answer, true);
+        if (spec->name == "terrain.query")
+            result = "{ count: number; heights?: Float32Array; solid?: Uint8Array; materials?: Int32Array; counts?: Int32Array; distances?: Float32Array; normals?: Float32Array }";
         // A ray that hits nothing has only `hit`, a clear way only `sees`.
         if (spec->name == "sim.raycast" || spec->name == "sim.sees")
             for (std::size_t at = result.find(": "); (at = result.find(": ", at + 2)) != std::string::npos;)
@@ -309,6 +316,16 @@ declare function find(path: string): Entity;
 declare function tryFind(path: string): Entity | undefined;
 
 type NumberList = number[] | Float32Array | Float64Array | Uint32Array | Uint16Array | Uint8Array | Int32Array | Int16Array | Int8Array;
+type TerrainMaterial = { name: string; color: Vec3; color2?: Vec3; roughness?: number; emissive?: Vec3 };
+type TerrainShape =
+  | { kind: "ground"; from: [number, number]; to: [number, number]; height: number; relief?: number; scale?: number }
+  | { kind: "box"; min: Vec3; max: Vec3; round?: number }
+  | { kind: "sphere"; center: Vec3; radius: number }
+  | { kind: "path"; points: Vec3[]; radius: number | number[]; flat?: boolean }
+  | { kind: "hill"; center: Vec3; radius: number; height: number; plateau?: number }
+  | { kind: "prism"; points: [number, number][]; bottom: number; top: number; batter?: number; round?: number; wobble?: number }
+  | { kind: "trench"; points: Vec3[]; width: number; flare?: number; height?: number };
+type TerrainStroke = { op: "add" | "subtract" | "smooth" | "paint" | "flatten" | "erase"; shape: TerrainShape; material?: string; blend?: number; rough?: number; seed?: number; strength?: number; tag?: string };
 type ParamValue<T> = T extends EntityRef ? Entity : T extends Range ? number : T extends boolean ? boolean : T extends number ? number : T extends string ? string : T extends number[] ? Vec3 : never;
 
 interface ScriptSelf<P, S> {
@@ -1548,8 +1565,8 @@ private:
     }
     Result<Json> call_numbers(std::string_view command, const Json& given, const std::vector<script::Numbers>& numbers,
                               std::vector<TypedResult>& returned) override {
-        if (!numbers.empty() && command != "mesh.set")
-            return fail(ErrorCode::invalid_value, "only mesh.set takes typed arrays; give a plain array (Array.from)", numbers.front().name);
+        if (!numbers.empty() && command != "mesh.set" && command != "terrain.query")
+            return fail(ErrorCode::invalid_value, "only mesh.set and terrain.query take typed arrays; give a plain array (Array.from)", numbers.front().name);
         if (std::ranges::find(kAllowed, command) == std::end(kAllowed))
             return fail(ErrorCode::permission_denied, "scripts may not use this command");
         const CommandSpec* spec = builtin_registry().find(command);

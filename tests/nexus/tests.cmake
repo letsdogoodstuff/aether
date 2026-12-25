@@ -77,6 +77,7 @@ endif()
 nexus_test(nexus_animation_tests nexus/animation_test.cpp animation/figure_gltf.cpp)
 target_link_libraries(nexus_animation_tests PRIVATE aether_stb)
 nexus_test(nexus_physics_tests nexus/physics_test.cpp)
+nexus_test(nexus_terrain_tests nexus/terrain_test.cpp)
 # One binary, several CTest entries, so that `ctest -j` runs them side by side: the 48 parts of the sweep over the
 # physics record in four groups, everything else in the first.
 add_executable(nexus_save_tests nexus/save_test.cpp support/main.cpp)

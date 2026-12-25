@@ -108,7 +108,7 @@ void apply(const Field::Impl& f, const Stroke& s, const Range& range, const std:
                 } else {
                     float q = distance(s.shape, p, f.settings.min.y);
                     if (q >= reach) continue;
-                    if (s.rough != 0) q += s.rough * fbm3(p.x * 1.1f, p.y * 1.1f, p.z * 1.1f, s.seed);
+                    if (s.rough != 0) q += s.rough * fbm3(p.x * 0.55f, p.y * 0.55f, p.z * 0.55f, s.seed);
                     if (cut < cell) q = std::max(q, -cut);
                     if (q >= far) continue;
                     switch (s.op) {
@@ -251,9 +251,22 @@ Field::~Field() = default;
 
 Field Field::clone() const { return Field(std::make_unique<Impl>(*impl_)); }
 
-Result<Field> Field::create(const Settings& settings, std::vector<Material> materials) {
+Result<void> Field::check(const Settings& settings) {
     if (!(settings.cell >= kLeastCell && settings.cell <= kMostCell))
         return fail(ErrorCode::invalid_value, "a cell is 0.25 to 2 m", "cell");
+    const float size[3]{settings.max.x - settings.min.x, settings.max.y - settings.min.y, settings.max.z - settings.min.z};
+    std::uint64_t total = 1;
+    for (const float one : size) {
+        if (!(one >= 2 * settings.cell && one <= 4096))
+            return fail(ErrorCode::invalid_value, "the bounds are at least two cells and at most 4096 m along each axis", "max");
+        total *= static_cast<std::uint64_t>(std::ceil(one / settings.cell - 0.001f)) + 1;
+    }
+    if (total > kMostSamples) return fail(ErrorCode::limit_exceeded, "the bounds hold more than 32 million samples: larger cells, or smaller bounds", "cell");
+    return {};
+}
+
+Result<Field> Field::create(const Settings& settings, std::vector<Material> materials) {
+    if (auto ok = check(settings); !ok) return fail(std::move(ok.error()));
     if (materials.size() > kMostMaterials) return fail(ErrorCode::limit_exceeded, "a terrain has at most 16 materials", "materials");
     auto f = std::make_unique<Impl>();
     f->settings = settings;
@@ -261,27 +274,22 @@ Result<Field> Field::create(const Settings& settings, std::vector<Material> mate
     if (f->materials.empty()) f->materials.push_back({.name = "ground"});
     f->far = std::max(2.0f, 4 * settings.cell);
     const float size[3]{settings.max.x - settings.min.x, settings.max.y - settings.min.y, settings.max.z - settings.min.z};
-    std::uint64_t total = 1;
     for (int a = 0; a < 3; ++a) {
-        if (!(size[a] >= 2 * settings.cell && size[a] <= 4096))
-            return fail(ErrorCode::invalid_value, "the bounds are at least two cells and at most 4096 m along each axis", "max");
         f->samples[a] = static_cast<int>(std::ceil(size[a] / settings.cell - 0.001f)) + 1;
         f->blocks[a] = (f->samples[a] + kBlock - 1) / kBlock;
-        total *= static_cast<std::uint64_t>(f->samples[a]);
     }
-    if (total > kMostSamples) return fail(ErrorCode::limit_exceeded, "the bounds hold more than 32 million samples: larger cells, or smaller bounds", "cell");
     f->cells.resize(static_cast<std::size_t>(f->blocks[0]) * static_cast<std::size_t>(f->blocks[1]) * static_cast<std::size_t>(f->blocks[2]));
     return Field(std::move(f));
 }
 
-std::uint64_t Field::work(std::span<const Stroke> strokes) const {
+std::uint64_t Field::work(std::span<const Stroke> was_given, std::span<const Stroke> next_given) const {
     const Impl& f = *impl_;
-    const std::vector<Stroke> next(strokes.begin(), strokes.end());
-    const Change change = change_of(f.strokes, next);
+    const std::vector<Stroke> was(was_given.begin(), was_given.end()), next(next_given.begin(), next_given.end());
+    const Change change = change_of(was, next);
     std::vector<Range> ranges;
     for (const Stroke& s : next) ranges.push_back(range_of(f, s));
     std::uint64_t n = 0;
-    if (change.same == f.strokes.size()) {
+    if (change.same == was.size()) {
         for (std::size_t i = change.same; i < next.size(); ++i) {
             if (next[i].op != Op::erase) {
                 n += ranges[i].count() * (next[i].op == Op::smooth ? 4 : 1);
@@ -294,7 +302,7 @@ std::uint64_t Field::work(std::span<const Stroke> strokes) const {
         return n;
     }
     std::vector<Range> changed;
-    for (std::size_t i = change.same; i + change.tail < f.strokes.size(); ++i) changed.push_back(f.ranges[i]);
+    for (std::size_t i = change.same; i + change.tail < was.size(); ++i) changed.push_back(range_of(f, was[i]));
     for (std::size_t i = change.same; i + change.tail < next.size(); ++i) changed.push_back(ranges[i]);
     const std::vector<char> region = region_of(f, changed, next, ranges);
     for (std::size_t i = 0; i < next.size(); ++i)

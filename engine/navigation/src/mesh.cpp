@@ -279,8 +279,9 @@ void Mesh::Impl::mark(const Pieces& old, const Pieces& now) {
     auto a = old.begin();
     auto b = now.begin();
     while (a != old.end() || b != now.end()) {
-        if (b == now.end() || (a != old.end() && a->id < b->id)) add(*a++);
-        else if (a == old.end() || b->id < a->id) add(*b++);
+        const auto before = [](const Piece& x, const Piece& y) { return x.id < y.id || (!(y.id < x.id) && x.part < y.part); };
+        if (b == now.end() || (a != old.end() && before(*a, *b))) add(*a++);
+        else if (a == old.end() || before(*b, *a)) add(*b++);
         else {
             if (a->signature != b->signature) add(*a), add(*b);
             ++a, ++b;

@@ -205,6 +205,8 @@ Result<JPH::ShapeRefC> shape_of(const Part& part, bool dynamic) {
     const scene::Collider& c = part.collider;
     const Vec3 s{std::abs(part.scale.x), std::abs(part.scale.y), std::abs(part.scale.z)};
     JPH::Ref<JPH::ShapeSettings> settings;
+    if (c.shape == scene::ColliderShape::mesh && !dynamic && part.geometry && part.geometry->cooked && part.scale == Vec3{1, 1, 1} && c.offset == Vec3{})
+        return JPH::ShapeRefC(static_cast<const JPH::Shape*>(part.geometry->cooked.get()));
     switch (c.shape) {
         case scene::ColliderShape::box: {
             const JPH::Vec3 half(std::max(c.size.x * s.x / 2, 0.01f), std::max(c.size.y * s.y / 2, 0.01f), std::max(c.size.z * s.z / 2, 0.01f));
@@ -302,6 +304,8 @@ struct World::Impl {
     }
 
     MeshSource meshes;
+    TerrainSource terrain;
+    std::vector<EntityId> read_terrains;
     Combinations combinations;
     std::vector<std::string> layers_named;
     bool declared = false;  // by the project: then no other name is a layer
@@ -335,7 +339,8 @@ struct World::Impl {
         const auto changes = scene.changes_since(synced);
         if (!changes) return true;
         const auto bit = [](scene::ComponentType type) { return 1u << static_cast<unsigned>(type); };
-        const std::uint32_t makes = bit(scene::ComponentType::collider) | bit(scene::ComponentType::rigid_body) | bit(scene::ComponentType::character_controller);
+        const std::uint32_t makes = bit(scene::ComponentType::collider) | bit(scene::ComponentType::rigid_body) | bit(scene::ComponentType::character_controller) |
+                                    bit(scene::ComponentType::terrain);
         return std::ranges::any_of(*changes, [&](const scene::Change& c) {
             if (c.structure || (c.components & makes)) return true;
             if ((c.components & bit(scene::ComponentType::transform)) && carriers.contains(c.id)) return true;
@@ -617,6 +622,24 @@ struct World::Impl {
         }
         std::ranges::move(rest, std::back_inserter(out));
         std::ranges::sort(out, by_entity);
+        // A terrain is one still body of its pieces. One that has a Collider or a body of its own is left to those.
+        Wanted grounds;
+        for (const EntityId id : read_terrains) {
+            const scene::Terrain& t = *scene.get<scene::Terrain>(id);
+            if (!t.collide || !terrain || find(out, id)) continue;
+            Recipe r;
+            r.pose = pose(id);
+            r.pose.rotation = JPH::Quat::sIdentity();
+            r.pose.scale = {1, 1, 1};
+            const scene::Collider as{.shape = scene::ColliderShape::mesh, .layer = t.layer};
+            material(id, r, as);
+            for (TerrainShape& piece : terrain(scene, id)) r.parts.push_back(Part{.collider = as, .geometry = std::move(piece.geometry)});
+            if (!r.parts.empty()) grounds.emplace_back(id, std::move(r));
+        }
+        if (!grounds.empty()) {
+            std::ranges::move(grounds, std::back_inserter(out));
+            std::ranges::sort(out, by_entity);
+        }
         if (!walkers.empty())
             for (auto& [id, r] : out)
                 for (EntityId at = scene.parent(id); at.value != 0; at = scene.parent(at))
@@ -635,6 +658,7 @@ struct World::Impl {
             read_movers = scene.query(std::array{scene::ComponentType::rigid_body});
             read_walkers = scene.query(std::array{scene::ComponentType::character_controller});
             read_colliders = scene.query(std::array{scene::ComponentType::collider});
+            read_terrains = scene.query(std::array{scene::ComponentType::terrain});
             problems.clear();
         } else {
             problems = rest_problems;
@@ -748,10 +772,12 @@ struct World::Impl {
             for (EntityId at = id; at.value != 0 && carriers.insert(at).second; at = scene.parent(at)) {}
             if (const auto it = problems.find(id); it != problems.end()) rest_problems.insert(*it);
         }
-        std::erase_if(read_colliders, [&](EntityId id) {
+        const auto resting = [&](EntityId id) {
             const auto it = entries.find(id);
             return it != entries.end() && it->second.rest;
-        });
+        };
+        std::erase_if(read_colliders, resting);
+        std::erase_if(read_terrains, resting);
     }
 
     static JPH::Quat jolt_quat(Quat q) { return JPH::Quat(q.x, q.y, q.z, q.w).Normalized(); }
@@ -916,6 +942,18 @@ World::~World() {
 }
 
 void World::meshes_changed() { impl_->lineage = 0; }
+void World::set_terrain(TerrainSource terrain) {
+    impl_->terrain = std::move(terrain);
+    impl_->lineage = 0;
+}
+
+void cook(Geometry& geometry) {
+    start_jolt();
+    if (geometry.indices.size() < 3) return;
+    const auto made = shape_of(Part{.collider = {.shape = scene::ColliderShape::mesh}, .geometry = std::shared_ptr<const Geometry>(std::shared_ptr<const Geometry>(), &geometry)}, false);
+    if (!made) return;  // whoever takes it as a collider is told why
+    geometry.cooked = std::shared_ptr<const void>(made->GetPtr(), [held = *made](const void*) {});
+}
 
 namespace {
 
@@ -1418,7 +1456,7 @@ std::size_t World::bodies() const { return impl_->system.GetNumBodies(); }
 
 std::vector<std::pair<EntityId, std::string>> World::problems() const { return {impl_->problems.begin(), impl_->problems.end()}; }
 
-std::vector<Solid> solids(const scene::World& scene, const MeshSource& meshes) {
+std::vector<Solid> solids(const scene::World& scene, const MeshSource& meshes, const TerrainSource& terrain) {
     std::vector<Solid> out;
     for (const EntityId id : scene.query(std::array{scene::ComponentType::collider})) {
         const scene::Collider& c = *scene.get<scene::Collider>(id);
@@ -1441,7 +1479,17 @@ std::vector<Solid> solids(const scene::World& scene, const MeshSource& meshes) {
         }
         out.push_back(std::move(one));
     }
-    std::ranges::sort(out, {}, &Solid::entity);
+    for (const EntityId id : terrain ? scene.query(std::array{scene::ComponentType::terrain}) : std::vector<EntityId>{}) {
+        const scene::Terrain& t = *scene.get<scene::Terrain>(id);
+        if (!t.collide || scene.get<scene::Collider>(id)) continue;
+        Mat4 place;
+        const Mat4 at = *scene.world_transform(id);
+        for (std::size_t i = 12; i < 15; ++i) place.m[i] = at.m[i];
+        for (TerrainShape& piece : terrain(scene, id))
+            out.push_back({.entity = id, .transform = place, .collider = {.shape = scene::ColliderShape::mesh, .layer = t.layer},
+                           .geometry = std::move(piece.geometry), .part = piece.part});
+    }
+    std::ranges::stable_sort(out, {}, &Solid::entity);
     return out;
 }
 

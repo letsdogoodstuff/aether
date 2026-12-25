@@ -288,6 +288,30 @@ games, documents and at the next start.
   8 GiB over all; single steps inside it (simplifying one large mesh, say) are finished first.
   `nexus_pick_tests` mutates files (`AETHER_FUZZ_SECONDS` for longer).
 
+## Terrain
+
+`engine/terrain` is plain C++ with no knowledge of the engine: a `Field` takes strokes and answers questions over spans
+of points (`heights_below`, `solid`, `materials_at`, `rays`); every `const` member is safe from several threads while
+nothing changes it. The `Terrain` component holds bounds, cell size, materials and the list of strokes (`add`,
+`subtract`, `smooth`, `paint`, `flatten`, `erase`; `ground`, `box`, `sphere`, `hill`, `path`, `prism`, `trench`). The
+strokes are what is saved, journalled and recorded; samples, meshes and colliders are a cache that any machine builds
+from them. `commands_terrain.cpp` connects it: `terrain.add`, `terrain.remove`, `terrain.query`, `terrain.status`.
+Scripts and games change the running world, everything else the authored one, with undo.
+
+The surface is surface nets (S. Gibson, "Constrained Elastic Surface Nets", MICCAI 1998; MERL TR99-24) in pieces of 32
+cells a side; a piece owns the edges whose lower end is in it, so neighbours share their border vertices and normals. A
+changed stroke builds again only the pieces it reaches. Materials are blended per vertex into vertex colours; there is no
+terrain shader, textures or detail yet.
+
+**When a change shows.** Loading a scene and editing the authored world build at once. In a run the pieces are built on
+worker threads and taken at the start of a later tick, the same one on every machine: 3 ticks after the change for up to
+200,000 samples, one more for each further 200,000, at most 600. Drawing, rays, physics and queries change together at
+that tick; a worker that is late holds the tick. Navigation reads the new colliders then and follows with its own 6
+ticks. A game saved in between keeps what is shown and what is due.
+
+A terrain collides as one static body of one mesh per piece (`collide`, `layer`), has no scale or rotation (only its
+entity's position moves it), and a rigid body or `Collider` on the same entity is not added to it.
+
 ## Navigation
 
 `engine/navigation` (Recast and Detour; `commands_nav.cpp` connects it). Any CharacterController walks: `nav.go`

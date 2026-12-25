@@ -267,18 +267,32 @@ struct Script {
     friend bool operator==(const Script&, const Script&) = default;
 };
 
+// Voxel ground that can be dug and built at any time, also while the game runs: caves and overhangs included. The list of
+// strokes is what there is; the voxels, the meshes and the colliders are made from it (terrain.add, docs/architecture/
+// nexus.md). The entity's position places it; its rotation and scale do nothing.
+struct Terrain {
+    Vec3 min{0, -4, 0}, max{32, 12, 32};  // the bounds, from the entity's position
+    float cell = 0.5f;                    // metres between samples
+    float seed = 0;
+    Json materials = Json::make_array();  // [{name, color, color2?, roughness?, emissive?}]; strokes name them
+    Json strokes = Json::make_array();    // [{op, shape, material?, blend?, rough?, seed?, strength?, tag?}], in order
+    bool collide = true;
+    std::string layer = "default";        // of its collider
+    friend bool operator==(const Terrain&, const Terrain&) = default;
+};
+
 using ComponentValue = std::variant<Name, Transform, Camera, MeshRenderer, Material, DirectionalLight,
                                     PointLight, SpotLight, RectLight, SkyLight, HeightFog, FogVolume, Particles,
-                                    Collider, RigidBody, CharacterController, Animator, Socket, AudioSource, AudioListener, Script>;
+                                    Collider, RigidBody, CharacterController, Animator, Socket, AudioSource, AudioListener, Script, Terrain>;
 
 enum class ComponentType : std::uint8_t {
     name, transform, camera, mesh_renderer, material, directional_light, point_light, spot_light,
     rect_light, sky_light, height_fog, fog_volume, particles, collider, rigid_body, character_controller, animator, socket,
-    audio_source, audio_listener, script,
+    audio_source, audio_listener, script, terrain,
 };
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<ComponentValue>;
-static_assert(static_cast<std::size_t>(ComponentType::script) + 1 == kComponentTypeCount);
+static_assert(static_cast<std::size_t>(ComponentType::terrain) + 1 == kComponentTypeCount);
 
 inline ComponentType type_of(const ComponentValue& value) { return static_cast<ComponentType>(value.index()); }
 

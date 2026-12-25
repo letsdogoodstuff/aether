@@ -1,5 +1,6 @@
 #pragma once
 
+#include "aether/core/id.h"
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -14,6 +15,7 @@
 
 namespace aether::assets { struct Model; }
 
+namespace aether::scene { class World; }
 namespace aether::render {
 
 struct Bounds {
@@ -78,12 +80,21 @@ private:
     bool vertex_alpha_ = false;
 };
 
+// One piece of a Terrain: a mesh in the terrain's space and a material for each of its parts.
+struct TerrainMesh {
+    std::uint32_t piece = 0;
+    std::shared_ptr<const Mesh> mesh;
+    std::vector<SurfaceMaterial> materials;
+};
+
 // Where scene extraction finds what references name; see asset_source.h. It is asked on the thread that owns the world and
 // must answer at once: with nothing while an asset is still loading or if there is none.
 class MeshSource {
 public:
     virtual ~MeshSource() = default;
     virtual std::shared_ptr<const Mesh> find_mesh(std::string_view reference) = 0;
+    // The meshes of the Terrain of an entity, as they are now.
+    virtual std::vector<TerrainMesh> terrain(const scene::World& /*world*/, EntityId /*entity*/) { return {}; }
     // One per part of that mesh, as it was imported; empty: the default material.
     virtual std::vector<SurfaceMaterial> materials_of(std::string_view /*mesh*/) { return {}; }
     virtual std::optional<SurfaceMaterial> find_material(std::string_view /*reference*/) { return std::nullopt; }

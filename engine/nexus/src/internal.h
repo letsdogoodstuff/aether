@@ -28,7 +28,7 @@
 
 namespace aether::assets { class AssetDatabase; }
 namespace aether::animation { class Library; class Player; }
-namespace aether::physics { struct Geometry; class World; }
+namespace aether::physics { struct Geometry; struct TerrainShape; class World; }
 namespace aether::script { struct NavEvent; struct Numbers; }
 namespace aether::ui { struct Picture; }
 
@@ -275,6 +275,7 @@ struct Engine::Impl {
     class PhysicsSystem* physics = nullptr;  // the one in `systems`, for the commands that ask it
     class ScriptSystem* scripts = nullptr;   // likewise
     class NavSystem* nav = nullptr;          // likewise
+    class TerrainSystem* terrain = nullptr;  // likewise, commands_terrain.cpp
     class InputSystem* input = nullptr;      // likewise
     std::shared_ptr<input::Devices> devices;  // what the window reports to
     bool ticking = false;                    // systems are running
@@ -457,6 +458,11 @@ void forget_run(Engine::Impl& engine);    // likewise: stopped
 void register_save_commands(Registry& registry);
 void register_document_commands(Registry& registry);  // commands_document.cpp
 void register_mesh_commands(Registry& registry);      // commands_mesh.cpp
+// Terrain, commands_terrain.cpp. Its system comes first, so that the others find the ground of the tick.
+void register_terrain_commands(Registry& registry);
+void add_terrain(Engine::Impl& engine);
+// The collision shapes of the pieces of an entity's Terrain, as it is solid now; in its own space.
+std::vector<physics::TerrainShape> terrain_shapes(Engine::Impl& engine, const scene::World& world, EntityId id);
 void meshes_changed(Engine::Impl& engine);            // commands_physics.cpp: the bodies are asked about their triangles again
 void save_if_asked(Engine::Impl& engine);
 void load_asked(Engine::Impl& engine, const std::string& slot);  // a script's game.load; commands_save.cpp
@@ -492,6 +498,8 @@ Json save_physics(Engine::Impl& engine, std::string& exact);            // comma
 Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact);
 // Navigation and sound: null where there is nothing to hold. `exact`: the run is the one that saved, on the same build;
 // else those under way are only sent off again to where they were going.
+Json save_terrain(Engine::Impl& engine);                                 // commands_terrain.cpp
+Result<void> load_terrain(Engine::Impl& engine, const Json& saved);      // before physics reads the world
 Json save_navigation(Engine::Impl& engine);                             // commands_nav.cpp
 Result<void> load_navigation(Engine::Impl& engine, const Json& saved, bool exact);
 Json save_audio(Engine::Impl& engine);                                  // commands_audio.cpp

@@ -51,6 +51,9 @@ std::uint64_t mixed(std::uint64_t hash, const void* bytes, std::size_t size) {
     return hash;
 }
 
+// An entity, and which of its pieces: a terrain has several.
+using Slot = std::pair<EntityId, std::uint32_t>;
+
 // What the run has seen of one collider.
 struct Track {
     Mat4 anchor;  // where it was when it last moved
@@ -184,7 +187,7 @@ public:
         follows_.erase(id);
     }
 
-    std::map<EntityId, navigation::Piece> at_rest(const scene::World& world);
+    std::map<Slot, navigation::Piece> at_rest(const scene::World& world);
     Json save(const scene::World& world);
     Result<void> load(const scene::World& world, const Json& saved, bool exact);
     std::vector<script::NavEvent> take(EntityId id) {
@@ -211,7 +214,7 @@ public:
     navigation::Mesh& asked(const Key& key, const scene::World& world, bool running) {
         if (running)
             if (const auto it = run_.find(key); it != run_.end()) return *it->second;
-        std::map<EntityId, Track> tracks;
+        std::map<Slot, Track> tracks;
         if (running) tracks = tracks_;
         if (!asked_.contains(key) && asked_.size() >= kMeshes) asked_.clear();
         auto& mesh = asked_[key];
@@ -221,11 +224,11 @@ public:
     }
 
     // What is solid now and at rest. `advance`: this is a tick of the run, which counts how long things have been still.
-    std::vector<Entry> gather(const scene::World& world, std::map<EntityId, Track>& tracks, bool advance) {
+    std::vector<Entry> gather(const scene::World& world, std::map<Slot, Track>& tracks, bool advance) {
         std::vector<Entry> out;
         const auto meshes = [this](std::string_view reference) { return collision_geometry(engine_, reference); };
-        for (physics::Solid& s : physics::solids(world, meshes)) {
-            const auto [it, first] = tracks.try_emplace(s.entity);
+        for (physics::Solid& s : physics::solids(world, meshes, [this](const scene::World& in, EntityId id) { return terrain_shapes(engine_, in, id); })) {
+            const auto [it, first] = tracks.try_emplace({s.entity, s.part});
             Track& track = it->second;
             if (first) track.anchor = s.transform;
             else if (advance && moved(track.anchor, s.transform)) {
@@ -254,7 +257,7 @@ public:
                     high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
                 }
                 track.signature = signature;
-                track.piece = {.id = s.entity, .signature = signature, .min = low, .max = high, .triangles = std::move(made),
+                track.piece = {.id = s.entity, .part = s.part, .signature = signature, .min = low, .max = high, .triangles = std::move(made),
                                .convex = c.shape != scene::ColliderShape::mesh, .movable = s.moves != physics::Solid::Moves::never, .loose = loose};
             }
             out.push_back({track.piece, c.layer, c.mask});
@@ -283,7 +286,7 @@ public:
     std::map<EntityId, EntityId> follows_;
     std::map<EntityId, std::vector<script::NavEvent>> events_;
     std::map<Key, std::unique_ptr<navigation::Mesh>> run_, asked_;
-    std::map<EntityId, Track> tracks_;
+    std::map<Slot, Track> tracks_;
     std::map<Key, std::shared_ptr<const navigation::Pieces>> pieces_;
 };
 
@@ -353,38 +356,49 @@ std::vector<EntityId> ids_from(Saved& read, const Json& v) {
     return out;
 }
 
+// A number for an entity's one piece, [entity, piece] for one of several.
+Json slot_json(EntityId id, std::uint32_t part) {
+    if (part == 0) return Json(id.value);
+    return Json(Json::Array{id.value, std::uint64_t{part}});
+}
+Slot slot_from(Saved& read, const Json& v) {
+    if (!v.as_array()) return {read.id(v), 0};
+    const Json::Array& a = read.row(v, 2);
+    return {read.id(a[0]), static_cast<std::uint32_t>(read.whole(a[1], 0xFFFFFFFF))};
+}
+
 // A piece that is as the collider is now is named; one that has changed or gone since the mesh took it is written out.
-Json pieces_json(const std::shared_ptr<const navigation::Pieces>& pieces, const std::map<EntityId, navigation::Piece>& now) {
+Json pieces_json(const std::shared_ptr<const navigation::Pieces>& pieces, const std::map<Slot, navigation::Piece>& now) {
     if (!pieces) return Json();
     Json::Array out;
     for (const navigation::Piece& p : *pieces) {
-        if (const auto it = now.find(p.id); it != now.end() && it->second.signature == p.signature) {
-            out.push_back(p.id.value);
+        if (const auto it = now.find({p.id, p.part}); it != now.end() && it->second.signature == p.signature) {
+            out.push_back(slot_json(p.id, p.part));
             continue;
         }
         Json::Array points, indices;
         for (const Vec3 v : p.triangles->positions) points.push_back(triple_of(v));
         for (const std::uint32_t i : p.triangles->indices) indices.push_back(std::uint64_t{i});
-        out.push_back(Json(Json::Object{{"id", p.id.value}, {"signature", p.signature}, {"min", triple_of(p.min)}, {"max", triple_of(p.max)},
+        out.push_back(Json(Json::Object{{"id", slot_json(p.id, p.part)}, {"signature", p.signature}, {"min", triple_of(p.min)}, {"max", triple_of(p.max)},
                                         {"convex", p.convex}, {"movable", p.movable}, {"loose", p.loose},
                                         {"points", Json(std::move(points))}, {"indices", Json(std::move(indices))}}));
     }
     return Json(std::move(out));
 }
 
-std::shared_ptr<const navigation::Pieces> pieces_from(Saved& read, const Json& v, const std::map<EntityId, navigation::Piece>& now) {
+std::shared_ptr<const navigation::Pieces> pieces_from(Saved& read, const Json& v, const std::map<Slot, navigation::Piece>& now) {
     auto out = std::make_shared<navigation::Pieces>();
-    std::uint64_t last = 0;
+    Slot last{};
     std::size_t written_out = 0;  // few change in the ticks a build takes
     for (const Json& one : read.list(v)) {
         navigation::Piece p;
-        if (one.as_uint()) {
-            const auto it = now.find(read.id(one));
+        if (!one.as_object()) {
+            const auto it = now.find(slot_from(read, one));
             read.good = read.good && it != now.end();
             if (read.good) p = it->second;
         } else {
             read.good = read.good && ++written_out <= 1024;
-            p.id = read.id(read.at(one, "id"));
+            std::tie(p.id, p.part) = slot_from(read, read.at(one, "id"));
             p.signature = read.whole(read.at(one, "signature"));
             p.min = read.vector(read.at(one, "min"));
             p.max = read.vector(read.at(one, "max"));
@@ -404,9 +418,10 @@ std::shared_ptr<const navigation::Pieces> pieces_from(Saved& read, const Json& v
             p.triangles = std::move(triangles);
         }
         // Ascending by id, as the mesh compares them.
-        read.good = read.good && p.id.value > last;
+        const Slot slot{p.id, p.part};
+        read.good = read.good && p.id.value > 0 && (out->empty() || last < slot);
         if (!read.good) break;
-        last = p.id.value;
+        last = slot;
         out->push_back(std::move(p));
     }
     return out;
@@ -500,22 +515,24 @@ navigation::Walker walker_from(Saved& read, const Json& v) {
 }  // namespace
 
 // The pieces of the colliders at rest, as the next tick of the run would take them.
-std::map<EntityId, navigation::Piece> NavSystem::at_rest(const scene::World& world) {
-    std::map<EntityId, Track> tracks = tracks_;  // seen without the run counting them as looked at
-    std::map<EntityId, navigation::Piece> out;
-    for (Entry& e : gather(world, tracks, false))
-        if (tracks_.contains(e.piece.id)) out.emplace(e.piece.id, std::move(e.piece));
+std::map<Slot, navigation::Piece> NavSystem::at_rest(const scene::World& world) {
+    std::map<Slot, Track> tracks = tracks_;  // seen without the run counting them as looked at
+    std::map<Slot, navigation::Piece> out;
+    for (Entry& e : gather(world, tracks, false)) {
+        const Slot slot{e.piece.id, e.piece.part};
+        if (tracks_.contains(slot)) out.emplace(slot, std::move(e.piece));
+    }
     return out;
 }
 
 Json NavSystem::save(const scene::World& world) {
     if (walkers_->empty() && run_.empty() && tracks_.empty() && follows_.empty() && events_.empty()) return Json();
-    const std::map<EntityId, navigation::Piece> now = at_rest(world);
+    const std::map<Slot, navigation::Piece> now = at_rest(world);
     Json::Array tracks, meshes, walkers, follows, events;
     for (const auto& [id, track] : tracks_) {
         Json::Array anchor;
         for (const float f : track.anchor.m) anchor.push_back(f);
-        tracks.push_back(Json(Json::Array{id.value, std::uint64_t{track.still}, Json(std::move(anchor))}));
+        tracks.push_back(Json(Json::Array{slot_json(id.first, id.second), std::uint64_t{track.still}, Json(std::move(anchor))}));
     }
     for (const auto& [key, mesh] : run_) {
         const navigation::Mesh::Kept k = mesh->kept();
@@ -578,12 +595,13 @@ Result<void> NavSystem::load(const scene::World& world, const Json& saved, bool 
         const Json::Array& anchor = read.row(a[2], 16);
         for (std::size_t i = 0; i < 16; ++i) track.anchor.m[i] = read.number(anchor[i]);
         track.still = static_cast<std::uint32_t>(read.whole(a[1], kLooseRest));
-        tracks_.emplace(read.id(a[0]), std::move(track));
+        const Slot slot = slot_from(read, a[0]);
+        tracks_.emplace(slot, std::move(track));
     }
     if (!read.good) return unfit();
     // A mesh is built where the colliders are: an anchor is near its collider, or it is not taken.
     for (const physics::Solid& s : physics::solids(world, [this](std::string_view reference) { return collision_geometry(engine_, reference); }))
-        if (const auto it = tracks_.find(s.entity); it != tracks_.end())
+        if (const auto it = tracks_.find({s.entity, s.part}); it != tracks_.end())
             for (std::size_t i = 0; i < 16; ++i)
                 if (!(std::abs(it->second.anchor.m[i] - s.transform.m[i]) <= 100)) {
                     it->second.anchor = s.transform;
@@ -591,11 +609,11 @@ Result<void> NavSystem::load(const scene::World& world, const Json& saved, bool 
                 }
     // The tracks' own pieces, so that the next tick finds them made. Only of those that were: one that is new since the run
     // last looked is its to find.
-    std::map<EntityId, Track> seen = tracks_;
+    std::map<Slot, Track> seen = tracks_;
     (void)gather(world, seen, false);
     for (auto& [id, track] : tracks_)
         if (const auto it = seen.find(id); it != seen.end()) track = it->second;
-    const std::map<EntityId, navigation::Piece> now = at_rest(world);
+    const std::map<Slot, navigation::Piece> now = at_rest(world);
     for (const Json& one : read.list(read.at(saved, "meshes"), kMeshes)) {
         Key key{{read.number(read.at(one, "radius"), 100), read.number(read.at(one, "height"), 100), read.number(read.at(one, "step"), 100),
                  read.number(read.at(one, "slope"), 2)},

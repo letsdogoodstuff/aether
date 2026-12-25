@@ -1,4 +1,5 @@
 #include "aether/scene/schema.h"
+#include "aether/terrain/terrain.h"
 
 #include <algorithm>
 #include <array>
@@ -161,6 +162,32 @@ void check_script(const ComponentValue& value, std::string_view path, Errors& er
     if (!object || object->size() > 64 || !std::ranges::all_of(*object, [&](const auto& m) { return m.first.size() <= kMaxNameBytes && plain(m.second); })) {
         add_error(errors, {.code = ErrorCode::invalid_value, .message = "params is an object of at most 64 numbers, booleans, strings and [x,y,z]",
                            .path = join_path(path, "params")});
+    }
+}
+
+// Every material and stroke is one that the terrain can be built from.
+void check_terrain(const ComponentValue& value, std::string_view path, Errors& errors) {
+    const Terrain& t = std::get<Terrain>(value);
+    const auto take = [&](const auto& made) {
+        if (!made)
+            for (const Error& e : made.error()) add_error(errors, e);
+        return static_cast<bool>(made);
+    };
+    const Json::Array none;
+    const Json::Array& materials = t.materials.as_array() ? *t.materials.as_array() : none;
+    const Json::Array& strokes = t.strokes.as_array() ? *t.strokes.as_array() : none;
+    std::vector<terrain::Material> known;
+    if (materials.size() > terrain::kMostMaterials) add_error(errors, {.code = ErrorCode::limit_exceeded, .message = "a terrain has at most 16 materials", .path = join_path(path, "materials")});
+    for (std::size_t i = 0; i < std::min(materials.size(), terrain::kMostMaterials); ++i) {
+        auto made = terrain::parse_material(materials[i], index_path(join_path(path, "materials"), i));
+        if (take(made)) known.push_back(std::move(*made));
+    }
+    if (strokes.size() > terrain::kMostStrokes) add_error(errors, {.code = ErrorCode::limit_exceeded, .message = "a terrain has at most 4096 strokes", .path = join_path(path, "strokes")});
+    if (errors.empty() && known.size() == materials.size()) {
+        if (known.empty()) known.push_back({.name = "ground"});
+        for (std::size_t i = 0; i < std::min(strokes.size(), terrain::kMostStrokes) && errors.empty(); ++i)
+            take(terrain::parse_stroke(strokes[i], known, 0, index_path(join_path(path, "strokes"), i)));
+        take(terrain::Field::check({.min = t.min, .max = t.max, .cell = t.cell}));
     }
 }
 
@@ -486,6 +513,17 @@ std::vector<ComponentSchema> build_schemas() {
         {field<&Script::file>("file", string, "", {}, "Path within the project, e.g. scripts/door.ts"),
          field<&Script::params>("params", FieldType::json, "", {}, "Values for the parameters the script declares; those left out keep their defaults")},
         check_script);
+
+    add(ComponentType::terrain, "Terrain", "Voxel ground with caves and overhangs, made from a list of strokes; terrain.add appends to it",
+        {field<&Terrain::min>("min", FieldType::vec3, "m", {}, "Lowest corner of its bounds, from the entity's position"),
+         field<&Terrain::max>("max", FieldType::vec3, "m", {}, "Highest corner"),
+         field<&Terrain::cell>("cell", number, "m", {0.25f, 2.0f}, "Distance between samples; 0.5 shows things of 1 m and more"),
+         field<&Terrain::seed>("seed", number, "", {0.0f, 1e6f}, "Another number: other noise on rough strokes and other mottling"),
+         field<&Terrain::materials>("materials", FieldType::list, "", {}, "[{name, color: [r,g,b], color2?, roughness?, emissive?}], at most 16"),
+         field<&Terrain::strokes>("strokes", FieldType::list, "", {}, "[{op: add|subtract|smooth|paint|flatten|erase, shape: {kind: ground|box|sphere|path|hill|prism|trench, ...}, material?, blend?, rough?, seed?, strength?, tag?}], applied in order"),
+         field<&Terrain::collide>("collide", boolean, "", {}, "false: it is only seen"),
+         field<&Terrain::layer>("layer", string, "", {}, "Collision layer")},
+        check_terrain);
 
     return out;
 }

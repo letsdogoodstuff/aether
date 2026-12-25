@@ -9,6 +9,7 @@ namespace aether::render {
 using namespace radiance;
 namespace {
 constexpr std::uint64_t kWater = std::uint64_t{1} << 61;  // in RtInstance::id, beside the number of the entity: its level water
+constexpr std::uint64_t kTerrain = std::uint64_t{1} << 60;  // one piece of one
 }
 
 Result<RayScene> RayScene::create(rhi::Device& device) {
@@ -76,8 +77,12 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
     falls_.find(s);
     std::vector<Whole> wholes;
     std::unordered_map<std::uint64_t, std::size_t> numbers;  // by id
+    // Each piece of a terrain is an instance of its own, since it has a mesh of its own.
+    const auto number_of = [](const RenderInstance& i) {
+        return i.piece == 0 ? i.entity.value : kTerrain | (i.entity.value & ((std::uint64_t{1} << 40) - 1)) << 20 | (i.piece - 1);
+    };
     const auto whole_of = [&](const RenderInstance& i, bool water) -> Whole& {
-        const std::uint64_t id = i.entity.value | (water ? kWater : 0);
+        const std::uint64_t id = number_of(i) | (water ? kWater : 0);
         const auto [slot, fresh] = numbers.try_emplace(id, wholes.size());
         if (fresh) wholes.push_back({&i, id, false, std::vector<std::uint64_t>(s.meshes[i.mesh]->data().parts.size()), {}});
         return wholes[slot->second];
@@ -97,7 +102,7 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
             std::vector<std::array<float, 4>> sheet = d.colors, level;
             if (sheet.empty()) sheet.assign(d.positions.size(), {1, 1, 1, 1});
             // Parts share the colours of their mesh, so those that were there before keep theirs.
-            const auto known = numbers.find(i.entity.value), known_level = numbers.find(i.entity.value | kWater);
+            const auto known = numbers.find(number_of(i)), known_level = numbers.find(number_of(i) | kWater);
             if (known != numbers.end() && !wholes[known->second].colors.empty()) sheet = wholes[known->second].colors;
             level = known_level != numbers.end() && !wholes[known_level->second].colors.empty() ? wholes[known_level->second].colors : sheet;
             mean_colors(d, d.parts[i.part], i.transform, feet, material, sheet, level);

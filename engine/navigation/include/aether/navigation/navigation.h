@@ -33,6 +33,7 @@ struct Triangles {
 // Something solid where it is now.
 struct Piece {
     EntityId id{};
+    std::uint32_t part = 0;       // which of several pieces of one entity, as of a terrain
     std::uint64_t signature = 0;  // another one whenever the triangles are
     Vec3 min{}, max{};
     std::shared_ptr<const Triangles> triangles;
@@ -40,7 +41,7 @@ struct Piece {
     bool movable = false;  // a door or a crate: what to name when it is in the way
     bool loose = false;    // lies about: built in only where it is taller than a step
 };
-using Pieces = std::vector<Piece>;  // ascending by id
+using Pieces = std::vector<Piece>;  // ascending by id and part
 
 enum class Reason : std::uint8_t { none, blocked, gap, no_ground_at_from, no_ground_at_to, stuck, target_gone };
 std::string_view to_string(Reason reason);

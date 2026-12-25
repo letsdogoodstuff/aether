@@ -368,6 +368,19 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                 }
             }
         }
+        if (world.get<scene::Terrain>(id) != nullptr && meshes_ != nullptr) {
+            Mat4 place;
+            for (std::size_t i = 12; i < 15; ++i) place.m[i] = transform.m[i];
+            for (TerrainMesh& piece : meshes_->terrain(world, id)) {
+                const auto number = static_cast<std::uint32_t>(out.meshes.size());
+                out.meshes.push_back(std::move(piece.mesh));
+                const Mesh& mesh = *out.meshes.back();
+                const Bounds bounds = transform_bounds(place, mesh.bounds());
+                for (std::uint32_t part = 0; part < mesh.data().parts.size() && part < piece.materials.size(); ++part)
+                    out.instances.push_back({.entity = id, .mesh = number, .part = part, .material = number_of(piece.materials[part]), .piece = piece.piece + 1,
+                                             .transform = place, .previous_transform = earlier(id, place), .bounds = bounds});
+            }
+        }
         if (const auto* c = world.get<scene::Camera>(id)) {
             const Mat4 frame = rigid(transform);
             out.cameras.push_back({.entity = id, .transform = frame, .previous_transform = earlier(id, frame),
@@ -557,10 +570,10 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             return (a == nullptr) == (b == nullptr) && (a == nullptr || *a == *b);
         };
         out.distant_light_changed = !same_sun() || !(out.sky == old.sky);
-        std::map<std::pair<EntityId, std::uint32_t>, const RenderInstance*> were;
-        for (const RenderInstance& i : old.instances) were.emplace(std::pair(i.entity, i.part), &i);
+        std::map<std::tuple<EntityId, std::uint32_t, std::uint32_t>, const RenderInstance*> were;
+        for (const RenderInstance& i : old.instances) were.emplace(std::tuple(i.entity, i.part, i.piece), &i);
         for (const RenderInstance& i : out.instances) {
-            const auto it = were.find({i.entity, i.part});
+            const auto it = were.find({i.entity, i.part, i.piece});
             if (it == were.end()) {
                 out.changes.push_back({ChangedRegion::Kind::added, i.entity, i.bounds});
                 continue;
@@ -572,7 +585,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
             else if (!(old.materials[o.material] == out.materials[i.material])) out.changes.push_back({ChangedRegion::Kind::surface, i.entity, i.bounds});
             were.erase(it);
         }
-        for (const auto& [key, i] : were) out.changes.push_back({ChangedRegion::Kind::removed, key.first, i->bounds});
+        for (const auto& [key, i] : were) out.changes.push_back({ChangedRegion::Kind::removed, std::get<0>(key), i->bounds});
         std::unordered_map<EntityId, const RenderLight*> lit;
         for (const RenderLight& l : old.lights)
             if (l.type != LightType::directional) lit.emplace(l.entity, &l);

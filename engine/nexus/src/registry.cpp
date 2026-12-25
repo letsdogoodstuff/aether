@@ -37,6 +37,7 @@ const Registry& builtin_registry() {
         register_save_commands(out);
         register_document_commands(out);
         register_mesh_commands(out);
+        register_terrain_commands(out);
         register_input_commands(out);
         register_net_commands(out);
         register_game_commands(out);

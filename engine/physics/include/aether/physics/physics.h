@@ -29,7 +29,11 @@ namespace aether::physics {
 struct Geometry {
     std::vector<Vec3> positions;
     std::vector<std::uint32_t> indices;
+    std::shared_ptr<const void> cooked{};  // cook() has made the collision shape; used where the collider is not scaled
 };
+// Makes the shape of a mesh collider that does not move, so that the game's thread does not have to. On any thread.
+// Does nothing to one with no triangles, or with more than a resting collider may have.
+void cook(Geometry& geometry);
 // Null while there is none: it is asked again at the next step.
 using MeshSource = std::function<std::shared_ptr<const Geometry>(std::string_view reference)>;
 
@@ -41,9 +45,17 @@ struct Solid {
     scene::Collider collider;
     std::shared_ptr<const Geometry> geometry;  // shape mesh
     Moves moves = Moves::never;  // of the body that it is part of
+    std::uint32_t part = 0;      // of a terrain: which piece, counted from 1; the same while the piece is there
 };
-// Every solid collider, ascending by entity. Sensors, characters and what hangs under a character are left out.
-std::vector<Solid> solids(const scene::World& scene, const MeshSource& meshes);
+// The pieces of the Terrain of an entity, in the terrain's own space, as they are solid now.
+struct TerrainShape {
+    std::uint32_t part = 0;  // Solid::part
+    std::shared_ptr<const Geometry> geometry;
+};
+using TerrainSource = std::function<std::vector<TerrainShape>(const scene::World& scene, EntityId entity)>;  // ascending by part
+// Every solid collider, ascending by entity. Sensors, characters and what hangs under a character are left out. A terrain
+// is one Solid of shape mesh for each of its pieces.
+std::vector<Solid> solids(const scene::World& scene, const MeshSource& meshes, const TerrainSource& terrain = {});
 // Its shape in world space, appended; faces wind counter-clockwise seen from outside.
 void triangles(const Solid& solid, std::vector<Vec3>& positions, std::vector<std::uint32_t>& indices);
 // Whether two that name these layers and masks (as of a Collider) meet.
@@ -102,6 +114,8 @@ public:
     // What the MeshSource answered before may have changed: ask it again for every body, at the next sync or step.
     // Without this, a still body that has its triangles is not asked about again.
     void meshes_changed();
+    // Where the Terrain components get their shapes. Call meshes_changed() when it answers otherwise than before.
+    void set_terrain(TerrainSource terrain);
     // sync(), then `dt` seconds.
     std::vector<Moved> step(const scene::World& scene, float dt);
 

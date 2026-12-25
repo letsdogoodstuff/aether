@@ -76,7 +76,10 @@ public:
 
 private:
     physics::World& world() {
-        if (!world_) world_ = std::make_unique<physics::World>([this](std::string_view reference) { return geometry(reference); }, layers());
+        if (!world_) {
+            world_ = std::make_unique<physics::World>([this](std::string_view reference) { return geometry(reference); }, layers());
+            world_->set_terrain([this](const scene::World& world, EntityId id) { return terrain_shapes(engine_, world, id); });
+        }
         // After an import a mesh may have other triangles, also one that rests.
         else if (seen_assets_ != engine_.assets_version) world_->meshes_changed();
         seen_assets_ = engine_.assets_version;

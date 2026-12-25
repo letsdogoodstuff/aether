@@ -101,6 +101,7 @@ class Field {
 public:
     // Fails on bounds or a cell that are out of the limits above.
     static Result<Field> create(const Settings& settings, std::vector<Material> materials);
+    static Result<void> check(const Settings& settings);  // what create() would refuse of them
     // A field with the same strokes and voxels, to change while this one is still read. Cheap: the two share every
     // block of voxels that neither has changed.
     Field clone() const;
@@ -115,8 +116,9 @@ public:
     std::vector<std::uint32_t> set(std::vector<Stroke> strokes, JobSystem* jobs);
     static constexpr std::size_t kUndo = 32;
 
-    // Samples that set() of this list would compute, counted before it starts: the same on every machine.
-    std::uint64_t work(std::span<const Stroke> strokes) const;
+    // Samples that set() would compute to go from the list `was` to the list `next`, counted from the two lists and the
+    // bounds alone: the same on every machine, whatever this field holds.
+    std::uint64_t work(std::span<const Stroke> was, std::span<const Stroke> next) const;
 
     std::span<const Stroke> strokes() const;
     std::span<const Material> materials() const;

@@ -21,7 +21,7 @@ TEST_CASE("a game registers the commands marked for games and no others") {
         "entity.remove", "entity.reparent", "entity.set", "game.assets", "game.call", "game.carried", "game.cursor", "game.forget", "game.load", "game.load_level", "game.pause", "game.pick", "game.picked", "game.quit", "game.read", "game.restart", "game.save", "game.saves",
         "mesh.list", "mesh.remove", "mesh.set", "nav.go", "nav.path", "nav.state", "nav.stop", "net.code", "net.drop", "net.host", "net.join", "net.leave", "net.new_code", "net.peers", "net.send", "render.settings", "scene.apply", "scene.load", "scene.query",
         "sim.animation", "sim.contacts", "sim.hash", "sim.impulse", "sim.input", "sim.motion", "sim.move", "sim.place",
-        "sim.play", "sim.raycast", "sim.sees", "sim.step", "sim.velocity", "ui.focus", "ui.press", "ui.scroll", "ui.type"};
+        "sim.play", "sim.raycast", "sim.sees", "sim.step", "sim.velocity", "terrain.add", "terrain.query", "terrain.remove", "terrain.status", "ui.focus", "ui.press", "ui.scroll", "ui.type"};
     if (!AETHER_DRAWS) std::erase(expected, "render.settings");
     CHECK(names == expected);
 }

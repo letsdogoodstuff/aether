@@ -899,6 +899,7 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
 
 Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>(std::move(options))) {
     impl_->devices = std::make_shared<input::Devices>();
+    add_terrain(*impl_);
     add_input(*impl_);
     add_net(*impl_);
     add_game(*impl_);

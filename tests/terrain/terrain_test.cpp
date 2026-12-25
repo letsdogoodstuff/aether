@@ -321,7 +321,7 @@ TEST_CASE("times of a 40 x 40 m board" * doctest::skip()) {
         for (int i = 0; i < 21; ++i) {
             std::vector<Stroke> more = strokes;
             more.push_back(stroke(std::string(R"({"op":")") + op + R"(","material":"rock","shape":{"kind":"sphere","radius":3,"center":[)" + at(i, 7, 3) + ",0.5," + at(i, 13, 9) + "]}}"));
-            work = f.work(more);
+            work = f.work(strokes, more);
             std::vector<std::uint32_t> changed;
             apply.push_back(ms([&] { changed = f.set(more, &jobs); }));
             meshing.push_back(ms([&] { mesh(f, changed, &jobs); }));

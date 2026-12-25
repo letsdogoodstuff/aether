@@ -251,6 +251,7 @@ Result<Json> picture(Engine::Impl& engine) {
         {"audio", save_audio(engine)},
         {"not_saved", Json::make_array()},  // what was at work and could not be: nothing, as things are
     });
+    if (Json terrain = save_terrain(engine); !terrain.is_null()) out.set("terrain", std::move(terrain));
     // A save without these is of the authored scene.
     if (engine.sim.level) out.set("level", engine.sim.level_path).set("carried", engine.sim.carried);
     return out;
@@ -394,6 +395,9 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     engine.input->restore_pointer(pointer_from(input->find("pointer_before")), pointer_from(input->find("pointer")));
     if (const Json* free = input->find("cursor_free")) engine.input->free_cursor(free->as_bool().value_or(false));
     if (auto loaded = load_animation(engine, *animation, file->scene, next_id); !loaded) return fail(std::move(loaded.error()));
+
+    if (const Json* terrain = saved.find("terrain"))
+        if (auto loaded = load_terrain(engine, *terrain); !loaded) return fail(std::move(loaded.error()));
 
     const Json *build = physics->find("build"), *bodies = physics->find("bodies"), *exact = physics->find("exact");
     if (!build || !build->as_string() || !bodies || !exact || !exact->as_string()) return unfit("physics");
@@ -581,6 +585,7 @@ Result<Reply> sim_hash(Call& call) {
     Json parts = Json::make_object();
     parts.set("scene", fingerprint(*running)).set("scripts", of("scripts")).set("physics", of("physics"));
     parts.set("animation", of("animation")).set("input", of("input")).set("nav", of("navigation")).set("audio", of("audio"));
+    if (saved->find("terrain")) parts.set("terrain", of("terrain"));
     if (call.engine.net->at_a_table()) parts.set("net", hex(digest(write_json(call.engine.net->peers()))));
     if (call.engine.sim.level) parts.set("level", hex(digest(call.engine.sim.level_path + "\n" + write_json(call.engine.sim.carried))));
     Reply reply;

@@ -33,6 +33,7 @@ struct RenderInstance {
     bool cast_shadows = true;
     bool camera_visible = true;  // false: only light meets it
     std::uint32_t figure = kNoFigure;  // into RenderScene::figures, which places the vertices; `transform` is the figure's then
+    std::uint32_t piece = 0;     // of a Terrain, counted from 1, 0 elsewhere; an entity has each (part, piece) once
     Mat4 transform{};            // object to world
     Mat4 previous_transform{};   // at the previous tick that was extracted; equal if the entity is new
     Bounds bounds{};             // world space

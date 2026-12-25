@@ -8,6 +8,7 @@
 #include "aether/ui/ui.h"
 #include "aether/render/service.h"
 #include "internal.h"
+#include "terrain_system.h"
 
 namespace aether::nexus {
 
@@ -20,6 +21,23 @@ public:
         if (!reference.starts_with(kMadePrefix)) return assets_.find_mesh(reference);
         const auto it = engine_.sim.meshes.find(reference);
         return it != engine_.sim.meshes.end() ? it->second.mesh : nullptr;
+    }
+    std::vector<render::TerrainMesh> terrain(const scene::World& world, EntityId id) override {
+        std::vector<render::TerrainMesh> out;
+        const TerrainState* state = engine_.terrain->of(world, id);
+        if (!state || !state->now || !state->now->field) return out;
+        const std::span<const terrain::Material> materials = state->now->field->materials();
+        for (const auto& [number, piece] : state->now->pieces) {
+            if (!piece.mesh) continue;
+            render::TerrainMesh one{.piece = number, .mesh = piece.mesh, .materials = {}};
+            for (const int i : piece.materials) {
+                const terrain::Material& m = materials[static_cast<std::size_t>(i)];
+                // The vertices carry the colour.
+                one.materials.push_back({.base_color = {1, 1, 1}, .emissive = {m.emissive[0], m.emissive[1], m.emissive[2]}, .roughness = m.roughness});
+            }
+            out.push_back(std::move(one));
+        }
+        return out;
     }
     std::vector<render::SurfaceMaterial> materials_of(std::string_view mesh) override {
         if (!mesh.starts_with(kMadePrefix)) return assets_.materials_of(mesh);
