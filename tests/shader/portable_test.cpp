@@ -15,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -34,6 +35,7 @@ struct Exception {
     std::string_view what, target, reason;
 };
 constexpr Exception kExceptions[] = {
+    {"tests/rhi/shaders/group_bits.slang", "spirv", "shows the fault that rule 5 in docs/architecture/rhi.md is about"},
     {"tests/rhi/shaders/pointers.slang", "hlsl", "HLSL has no pointers; the engine's shaders use a DescriptorHandle instead"},
 };
 
@@ -46,6 +48,30 @@ constexpr std::pair<std::uint32_t, std::string_view> kCapabilities[] = {
     {5308, "StorageBufferArrayNonUniformIndexing"}, {6016, "DotProductInputAll"}, {6019, "DotProduct"},
 };
 
+// Programs that trace rays and have an atomic with a value that is no constant, and why rule 5 of docs/architecture/rhi.md holds. One breaks it.
+struct AfterRays {
+    std::string_view file, entry, reason;
+};
+constexpr std::string_view kCells = "gi_cache.slang: each thread writes to the cell where its own ray ended, and gives the number of the picture or a hash of that place";
+constexpr AfterRays kAfterRays[] = {
+    {"shaders/glass_gather.slang", "gather_light", kCells},
+    {"shaders/glass_gather.slang", "light_nearest", kCells},
+    {"shaders/glass_gather.slang", "mirror", kCells},
+    {"shaders/openness.slang", "wander_alpha", "each tile adds to the cells of its own place"},
+    {"shaders/openness.slang", "wander_solid", "each tile adds to the cells of its own place"},
+    {"shaders/radiance/realtime/gi_cache_light.slang", "bounce", kCells},
+    {"shaders/radiance/realtime/gi_integrate.slang", "integrate", kCells},
+    {"shaders/radiance/realtime/gi_integrate.slang", "integrate_switched", kCells},
+    {"shaders/radiance/realtime/gi_probes_trace.slang", "trace", kCells},
+    {"shaders/radiance/realtime/gi_probes_trace.slang", "trace_switched", kCells},
+    {"shaders/radiance/reflections/refl_trace.slang", "go_on", "BREAKS RULE 5: adds the number of rounds to one word, kCountSecond. It came out right on an M4 (143,829 in glossy_room, as with 1 added per round), and only refl_lab reads it. The cells are right"},
+    {"shaders/radiance/reflections/refl_trace.slang", "trace", kCells},
+    {"tests/radiance/realtime/shaders/lookup.slang", "lookup", kCells},
+    {"tests/radiance/realtime/shaders/lookup.slang", "own", kCells},
+    {"tests/rhi/shaders/group_bits.slang", "by_buffer", "shows the fault"},
+    {"tests/rhi/shaders/group_bits.slang", "by_ones", "the value is a bit that no ray decides; a ray decides whether it is set"},
+};
+
 struct Findings {
     std::mutex mutex;
     int entry_points = 0;
@@ -53,7 +79,35 @@ struct Findings {
     std::set<std::string> structures;                                // all that were compared
     std::map<std::uint32_t, std::set<std::string>> capabilities;     // of SPIR-V: the engine's files that need them
     std::map<std::string, std::set<std::string>> warnings;
+    std::set<std::string> after_rays;  // entries that kAfterRays should have
 };
+
+// What a program does with atomics, in SPIR-V, which has all of it in the open: rule 5 in docs/architecture/rhi.md.
+struct Atomics {
+    bool rays = false;
+    bool group = false;   // any on groupshared memory
+    bool shared = false;  // one elsewhere that combines a word with a value which is no constant
+};
+Atomics atomics_of(std::span<const std::uint32_t> words) {
+    constexpr std::uint32_t kTypePointer = 32, kConstant = 43, kConstantNull = 46, kVariable = 59, kAccessChain = 65, kInBoundsAccessChain = 66, kFirstChange = 229, kLastChange = 242, kFirstWithValue = 234,
+                            kRayQueryInitialize = 4473, kWorkgroup = 4;
+    std::set<std::uint32_t> group_types, group_pointers, constants;
+    Atomics found;
+    for (std::size_t w = 5; w < words.size() && (words[w] >> 16) != 0; w += words[w] >> 16) {
+        const std::uint32_t op = words[w] & 0xFFFF;
+        const std::size_t length = words[w] >> 16;
+        if (w + length > words.size()) break;
+        if (op == kTypePointer && words[w + 2] == kWorkgroup) group_types.insert(words[w + 1]);
+        if (op == kConstant || op == kConstantNull) constants.insert(words[w + 2]);
+        if ((op == kVariable || op == kAccessChain || op == kInBoundsAccessChain) && group_types.contains(words[w + 1])) group_pointers.insert(words[w + 2]);
+        if (op >= kFirstChange && op <= kLastChange && length > 3) {
+            if (group_pointers.contains(words[w + 3])) found.group = true;
+            else if (op >= kFirstWithValue && length > 6) found.shared |= !constants.contains(words[w + 6]);
+        }
+        found.rays |= op == kRayQueryInitialize;
+    }
+    return found;
+}
 
 std::string text_of(slang::IBlob* blob) {
     if (blob == nullptr) return {};
@@ -249,6 +303,11 @@ void check(slang::IGlobalSession* global, const fs::path& path, Findings& found)
             }
             // Words: a header of five, then instructions with their length in the high half. 17 is OpCapability.
             const auto* words = static_cast<const std::uint32_t*>(code->getBufferPointer());
+            const std::string entry = entries[i]->getFunctionReflection()->getName();
+            const Atomics atomics = atomics_of({words, code->getBufferSize() / 4});
+            if (atomics.rays && atomics.group)
+                fail_locked(t, std::format("{} traces rays and has an atomic operation on groupshared memory, which Metal may do for one thread of each 32 only: see rule 5 in docs/architecture/rhi.md", entry));
+            if (atomics.rays && atomics.shared && std::ranges::none_of(kAfterRays, [&](const AfterRays& a) { return a.file == file && a.entry == entry; })) found.after_rays.insert(file + ": " + entry);
             for (std::size_t w = 5; w < code->getBufferSize() / 4 && (words[w] >> 16) != 0; w += words[w] >> 16)
                 if ((words[w] & 0xFFFF) == 17 && file.starts_with("shaders/")) found.capabilities[words[w + 1]].insert(file);
         }
@@ -307,6 +366,9 @@ TEST_CASE("every shader compiles for Vulkan and D3D12 as well") {
         if (known != std::end(kExceptions)) used.insert(&*known);
         else FAIL_CHECK(target, ", ", key.first, ": ", message);
     }
+    for (const std::string& entry : found.after_rays)
+        FAIL_CHECK(entry, " traces rays and has an atomic operation on a buffer or texture with a value that is no constant. If rays alone decide the value and the whole group writes to one word, Metal does it for one "
+                   "thread of each 32 only. See rule 5 in docs/architecture/rhi.md, then list the entry in kAfterRays with why it is right");
     if (std::getenv("AETHER_TEST_SHADERS") == nullptr)
         for (const Exception& e : kExceptions) CHECK_MESSAGE(used.contains(&e), e.target, ", ", e.what, " passes now: take it from the list (", e.reason, ")");
     for (const auto& [number, where] : found.capabilities)

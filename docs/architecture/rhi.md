@@ -151,6 +151,22 @@ Rules, each from a failure seen here with Slang 2026.24.2:
    Where neither will do, as in a fragment shader with alpha tests, declare `RayDesc` for Metal with `__requirePrelude`:
    `shaders/light_through.slang` does. That can go when a newer Slang emits the declaration.
 4. `SV_InstanceID` starts at 0. Read `SV_StartInstanceLocation` for `first_instance`.
+5. In a program that traces rays, no atomic operation that gives one word, the same for the whole group, a value that rays decide:
+   neither in `groupshared` memory nor in a buffer. Metal may do it with what the first thread of each 32 has, and the other 31 are
+   lost. Not Slang's fault: Apple's intermediate code is still right, so the fault is in the compiler for the GPU, which comes with
+   macOS. What is right instead:
+   - each thread writes to a place of its own, plainly, and one thread puts them together after the barrier (`glass_gather.slang`);
+   - the ray only decides whether the operation is done, and its value is a constant: `if (hit) InterlockedAdd(count, 1);`
+   - the threads of a group write to different words, as those that look up a cell by position do.
+
+   Measured on an M4 with macOS 26.6.1, in plain Metal without Slang or the engine: 80 of 864 small programs are wrong. In each of
+   them the value comes from hits and misses alone (1 or 0, a bit for each of seven rays, the number of rounds until a ray misses)
+   and the word is the group's or one for all. With 8 words a group, with a primitive's number in the value, or with a constant, none
+   is. But the shader where this was found also had in its value which lamps reach a pixel, and was wrong: so do not rely on what is
+   mixed in. **Shader validation may hide it**: it did for `groupshared` memory (0 of 288, against 64) and in `rhi.raytracing`, but
+   not in these 864.
+   `shader.portable` fails for every program with rays and an atomic on `groupshared` memory, and for those with one elsewhere whose
+   value is no constant, until the entry is listed there with why it is right. `rhi.raytracing` tells whether a system has the fault.
 
 ## Warnings of Apple's and Microsoft's compilers
 

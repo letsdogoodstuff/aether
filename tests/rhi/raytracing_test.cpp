@@ -421,6 +421,49 @@ TEST_CASE("a ray is told of each triangle once") {
     }
 }
 
+// Rule 5 of docs/architecture/rhi.md. What it forbids runs too, to see whether this system still has the fault; it never does under shader validation.
+TEST_CASE("what its rays find reaches the whole group") {
+    constexpr std::uint32_t kAcross = 16, kGroups = kAcross * kAcross, kThreads = 64;
+    std::mt19937 random(7);
+    std::vector<float> v;  // a floor of small squares, every other one missing
+    for (int y = 0; y < 100; ++y)
+        for (int x = 0; x < 100; ++x)
+            if (random() % 2 == 0) {
+                const float a = static_cast<float>(x) * 0.2f, b = static_cast<float>(y) * 0.2f, c = a + 0.2f, d = b + 0.2f;
+                for (const float f : {a, b, 0.0f, c, b, 0.0f, c, d, 0.0f, a, b, 0.0f, c, d, 0.0f, a, d, 0.0f}) v.push_back(f);
+            }
+    const auto corners = static_cast<std::uint32_t>(v.size() / 3);
+    const Buffer triangles = upload(v, "floor");
+    const Accel blas = ok(device().create_blas({.triangles = {{.vertices = triangles, .vertex_count = corners, .triangle_count = corners / 3}}, .label = "floor"}));
+    const Accel tlas = ok(device().create_tlas({.max_instances = 1}));
+    build(blas, tlas, std::array{rhi::TlasInstance{.transform = at(0, 0, 0), .blas = blas}});
+    const rhi::ShaderProgram program = compile("group_bits.slang");
+    for (const std::string entry : {"by_slots", "by_ones", "by_buffer", "by_atomic"}) {
+        CAPTURE(entry);
+        const Pipeline p = compute_pipeline(program, entry);
+        const Buffer own = readback(kGroups * kThreads * 4), result = readback(kGroups * 4);
+        const struct { rhi::Descriptor scene, own, result; std::uint32_t across, pad = 0; } block{ok(device().tlas_descriptor(tlas)), ok(device().buffer_descriptor(own)), ok(device().buffer_descriptor(result)), kAcross};
+        run([&](rhi::CommandList& c) {
+            c.fill_buffer(result, 0, kGroups * 4, 0);
+            c.barrier(Use::copy_write, Use::compute_read | Use::compute_write);
+            c.bind_pipeline(p);
+            c.bind_block(0, block);
+            c.dispatch(kAcross, kAcross);
+        });
+        const auto bits = mapped<std::uint32_t>(own), found = mapped<std::uint32_t>(result);
+        int wrong = 0, telling = 0;
+        for (std::uint32_t g = 0; g < kGroups; ++g) {
+            std::uint32_t all = 0;
+            for (std::uint32_t t = 0; t < kThreads; ++t) all |= bits[g * kThreads + t];
+            wrong += found[g] != all;
+            telling += (bits[g * kThreads] | bits[g * kThreads + 32]) != all;  // the fault would show here, with 32 threads together
+        }
+        CHECK(telling > 100);
+        if (entry == "by_slots" || entry == "by_ones") CHECK(wrong == 0);
+        else MESSAGE(entry, ": wrong in ", wrong, " of ", kGroups, " groups", std::string(wrong == 0 ? ", so the fault of rule 5 does not show here" : ""));
+    }
+}
+
 TEST_CASE("the generated any-hit trace stops at the first hit") {
     // ADR 0002: Slang's RayQuery drops this on Metal, which is why the helper exists.
     if (kD3D12) return skip("Metal");
