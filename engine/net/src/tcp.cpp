@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <format>
 #include <list>
 #include <map>
 #include <memory>
@@ -285,13 +286,19 @@ public:
             return;
         }
         key_ = *key;
-        four_ = platform::listen_loopback(port_, false);
+        const bool open = table_.open && !timings_.loopback_only_for_tests;
+        four_ = open ? platform::listen_open(port_, false) : platform::listen_loopback(port_, false);
         if (four_ < 0) {
             put({.type = Event::Type::failed, .reason = "the port is taken"});
             return;
         }
         std::uint16_t same = port_;
-        six_ = platform::listen_loopback(same, true);  // a machine may be without ::1
+        // Other machines come over IPv4 alone for now: what limits an address cannot tell IPv6 guests apart (they share a /64),
+        // nor hold one machine that has thousands. ::1 is served as before.
+        six_ = platform::listen_loopback(same, true);  // a machine may be without IPv6
+        if (table_.open)
+            for (const std::string& a : platform::local_addresses())
+                if (a.find(':') == std::string::npos && near_address(a)) addresses_.push_back(std::format("{}:{}", a, port_));
         put({.type = Event::Type::hosting});
         start();
     }
@@ -302,6 +309,7 @@ public:
     }
 
     std::uint16_t port() const override { return four_ < 0 ? 0 : port_; }
+    std::vector<std::string> addresses() const override { return addresses_; }  // set before the thread starts
 
     void send(std::uint32_t to, std::string_view data, bool bytes) override {
         if (data.size() > kMostMessage) return;
@@ -465,6 +473,11 @@ private:
             return false;
         }
         if (timings_.address_for_tests) address = timings_.address_for_tests();
+        // An open port is reached from wherever the machine can be: only what is close by gets further.
+        if (table_.open && !near_address(address)) {
+            platform::close_socket(socket);
+            return true;
+        }
         Clock::time_point after{};
         if (const auto found = guards_.find(address); found != guards_.end()) {
             Guard& guard = found->second;
@@ -539,6 +552,7 @@ private:
     std::uint16_t port_;
     int four_ = -1, six_ = -1;
     std::list<Connection> connections_;  // oldest first
+    std::vector<std::string> addresses_;
     std::uint32_t next_ = kHost + 1;
 };
 
@@ -546,8 +560,13 @@ class TcpPlayer final : public Tcp {
 public:
     TcpPlayer(const Timings& timings, const Joining& who) : Tcp(timings), name_(who.name) {
         const auto address = split_address(who.address, who.port);
-        if (!address || (address->host != "127.0.0.1" && address->host != "::1" && address->host != "localhost")) {
-            put({.type = Event::Type::failed, .reason = "only tables on this machine can be joined so far (127.0.0.1, ::1, localhost)"});
+        const bool here = address && (address->host == "127.0.0.1" || address->host == "::1" || address->host == "localhost");
+        if (!here && !who.open) {
+            put({.type = Event::Type::failed, .reason = "only tables on this machine can be joined: the game or this run is not open to other machines"});
+            return;
+        }
+        if (!here && (!address || address->host.find(':') != std::string::npos || !near_address(address->host))) {
+            put({.type = Event::Type::failed, .reason = "a table is joined by the IPv4 address of a machine on the same network, as its host shows it"});
             return;
         }
         const auto key = key_of_room_code(who.code);
@@ -558,6 +577,7 @@ public:
         key_ = *key;
         port_ = address->port;
         six_ = address->host == "::1";
+        if (!here) host_ = address->host;
         if (!connect()) {
             put({.type = Event::Type::failed, .reason = "there is no table at this address"});
             return;
@@ -578,7 +598,7 @@ public:
 
 private:
     bool connect() {
-        const int socket = platform::connect_loopback(port_, six_);
+        const int socket = host_.empty() ? platform::connect_loopback(port_, six_) : platform::connect_address(host_, port_);
         connected_ = false;
         if (socket < 0) return false;
         connection_ = std::make_unique<Connection>(socket, Link::player_side(key_, name_));
@@ -661,7 +681,7 @@ private:
     }
 
     std::unique_ptr<Connection> connection_;
-    std::string name_;
+    std::string name_, host_;  // host_: of another machine; empty: this one
     Key key_{};
     Clock::time_point began_ = Clock::now(), again_{};
     std::uint16_t port_ = 0;

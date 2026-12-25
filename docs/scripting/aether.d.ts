@@ -840,6 +840,8 @@ interface Commands {
   "net.peers": { args: { }; result: { role: string; me: number; peers: any[]; } };
   /** The room code of the table this run hosts, for the player to pass on; else empty. A script may ask in ui() alone. */
   "net.code": { args: { }; result: { code: string; } };
+  /** Where a guest on the same network reaches the table this run hosts, as address:port; empty while it is open to this machine alone. A script may ask in ui() alone. */
+  "net.addresses": { args: { }; result: { addresses: any[]; } };
   /** The host puts a player out, who is told the reason. They may join again with the code: to keep them out, net.new_code. */
   "net.drop": { args: { player: number; reason?: string; }; result: { dropped: boolean; } };
   /** The host's table gets a new room code and the old one ends. Who is at the table stays. */
@@ -983,6 +985,9 @@ declare const net: {
   join(address: string, options: { code: string; name?: string }): void;
   /** The room code of the table this run hosts, to show: only in ui(), so that it gets into no save and no record. */
   code(): string;
+  /** Where guests on the same network reach the table this run hosts ("address:port"), to show; empty: this machine
+      alone. A table is open to others only with "lan": true in network.json, under aether run only with --lan. */
+  addresses(): string[];
   leave(): void;
   /** The host puts a player out, who is told the reason. To keep them out: newCode(). */
   drop(player: number, reason?: string): boolean;

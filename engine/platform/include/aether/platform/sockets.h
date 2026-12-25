@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace aether::platform {
 
@@ -32,10 +33,16 @@ void set_waiting(int socket, bool waits);
 bool is_same_user(int socket);
 void close_socket(int socket);
 
-// TCP, over the loopback of this machine alone (127.0.0.1, or ::1 with `six`): there is no call that opens to other machines.
-// Neither accepting, connecting, reading nor writing waits. The sockets are used like the others below.
-int listen_loopback(std::uint16_t& port, bool six);  // port 0: any free one, and says which
+// TCP. Neither accepting, connecting, reading nor writing waits. The sockets are used like the others below.
+int listen_loopback(std::uint16_t& port, bool six);  // 127.0.0.1, or ::1 with `six`; port 0: any free one, and says which
+// At every address of this machine (IPv4, or IPv6 with `six`): other machines can reach it. Who calls this has been asked
+// to by the game and by whoever runs it, and turns away what comes from far (aether::net::near_address).
+int listen_open(std::uint16_t& port, bool six);
 int connect_loopback(std::uint16_t port, bool six);  // done when it can be written; then connect_failed() says how
+// To a numeric address, IPv4 or IPv6; no name is looked up.
+int connect_address(const std::string& address, std::uint16_t port);
+// The addresses of this machine's network interfaces that are up, without the loopback's and the link-local ones.
+std::vector<std::string> local_addresses();
 // `from`, if given, gets who came, as far as connections are told apart: an IPv4 address, or the /64 of an IPv6 one.
 int accept_tcp(int listener, std::string* from = nullptr);
 bool connect_failed(int socket);

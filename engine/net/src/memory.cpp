@@ -70,6 +70,11 @@ public:
         seat.table = nullptr;
         table_.inbox.put({.type = Event::Type::leave, .peer = player, .reason = "put out: " + std::string(reason)});
     }
+    std::vector<std::string> addresses() const override {
+        const std::lock_guard lock(hub_->mutex);
+        if (!table_.what.open) return {};
+        return {"memory:" + std::to_string(table_.what.port)};  // nothing is opened: tests see that it was asked for
+    }
     void set_code(std::string_view code) override {
         const std::lock_guard lock(hub_->mutex);
         if (key_of_room_code(code)) table_.what.code = code;

@@ -9,5 +9,5 @@ add_library(aether_platform STATIC src/pages.cpp src/paths.cpp
 target_include_directories(aether_platform PUBLIC include)
 target_link_libraries(aether_platform PUBLIC aether_core PRIVATE aether_warnings)
 if(WIN32)
-  target_link_libraries(aether_platform PRIVATE ws2_32 winmm shell32 ole32 advapi32)
+  target_link_libraries(aether_platform PRIVATE ws2_32 iphlpapi winmm shell32 ole32 advapi32)
 endif()

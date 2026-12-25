@@ -37,7 +37,9 @@ constexpr const char* kUsage =
     "  aether new DIR                       a project that runs at once, in a new or empty folder\n"
     "  aether run [--headless] [--project DIR] [--scene FILE | --empty] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
     "             [--size WIDTHxHEIGHT] [--display N] [--max-fps N] [--no-even-pace] [--fullscreen] [--no-focus]\n"
-    "             [--play] [--mode fast|radiance] [--mute] [--pick FILE]... [--trust-code]\n"
+    "             [--play] [--mode fast|radiance] [--mute] [--lan] [--pick FILE]... [--trust-code]\n"
+    "                                       --lan: a game whose network.json has \"lan\": true may be reached by, and join, other\n"
+    "                                       machines of the same network; without it the network is this machine alone\n"
     "  aether call <command> [json | -] [--socket PATH] [--session NAME] [--scope S]...\n"
     "                                   [--dry-run] [--txn ID] [--timeout-ms N] [--project DIR]\n"
     "  aether describe [command | component] [--json]\n"
@@ -66,7 +68,7 @@ struct Options {
     std::string mode;
     std::string out, name, id, check;  // of export
     bool all_macs = false;
-    bool play = false, mute = false, trust_code = false;
+    bool play = false, mute = false, trust_code = false, lan = false;
     bool headless = false, dry_run = false, json = false, autostart = true, discard_recovery = false, empty = false;
     long txn_timeout = 0, timeout_ms = 0;
 };
@@ -98,6 +100,7 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
         else if (arg == "--play") out.play = true;
         else if (arg == "--trust-code") out.trust_code = true;
         else if (arg == "--mute") out.mute = true;
+        else if (arg == "--lan") out.lan = true;
         else if (arg == "--mode") { if (!value(out.mode)) return false; }
         else if (arg == "--json") out.json = true;
         else if (arg == "--discard-recovery") out.discard_recovery = true;
@@ -195,6 +198,7 @@ int run(const Options& options) {
     nexus::EngineOptions engine_options;
     engine_options.project = fs::canonical(options.project);
     for (const fs::path& file : options.picks) engine_options.picks.push_back(fs::absolute(file));
+    engine_options.open_network = options.lan;
     engine_options.trust_code = options.trust_code;
 #ifdef AETHER_WINDOW
     // Somebody sits at a window that may take the focus: ask them. Otherwise the engine says in game.status what allows it.

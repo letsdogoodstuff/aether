@@ -17,8 +17,8 @@ unless `net.host({max_message_kb})` says more (4096 at most); it sends up to 4 M
 
 **Nothing listens unless `net.host` is called**, by a script or a tool, in a project whose `network.json` allows it. A
 table listens at TCP port **47800** unless `network.json` says another, and `net.join` uses the same when the address
-names none. It listens at 127.0.0.1 and ::1 only, and only these (and `localhost`) can be joined: the engine has no call
-that opens to, or connects to, another machine. That is a step of its own, after the protocol has been reviewed.
+names none. It listens at 127.0.0.1 and ::1 only, and only these (and `localhost`) can be joined, unless the game and
+whoever runs it both ask for more ([Opening to other machines](#opening-to-other-machines)).
 
 An exported game can host too, so its program asks the system for a listening socket, which it did not before. The check
 `player_program_takes_no_commands` holds it to that one: it has neither the command server nor its listener.
@@ -141,11 +141,28 @@ that means another program or user of the same machine; the same list is meant t
 - *Addresses, times and sizes* of messages are not hidden.
 - *A machine that is taken over*, or another program that can read this one's memory, the screen or the clipboard.
 
-## Opening to other machines (not built)
+## Opening to other machines
 
-After the protocol has been reviewed, as a change of its own: a table is reachable from outside only when the game asks
-for it, and under `aether run` only with `--lan`. What the player is asked then, by the system (none of it is tested
-here; loopback asks nothing):
+Off unless **both ask**: the game, with `"lan": true` in `network.json`, and whoever runs it, with `aether run --lan`. An
+exported game is run by its player, so `network.json` decides there (a check run, `export --check`, never opens). Then:
+
+- `net.host` listens at every IPv4 address of the machine, and `net.join` also takes the IPv4 address of another machine.
+  IPv6 stays on `::1`: on one network every guest is in the same /64, which the limits count as one address.
+  No name is looked up.
+- **Near machines alone.** A connection from, or to, an address outside loopback, the private and link-local ranges
+  (RFC 1918, RFC 3927, RFC 4193) and 100.64/10 (mesh networks between one's own machines) is closed or refused. A port
+  forwarded from the internet keeps the far side's address and is closed too. This is a fence, not a proof: behind a
+  relay or a router that rewrites addresses, everybody looks near, and the room code and the limits above are what holds.
+- The host's screen says whether the table is open and where: `net.addresses()`, in `ui()` alone like the code, so that
+  this computer's addresses get into no save and no record.
+
+On macOS an open table and a loopback table of two engines can both take one port, one at every address and one at
+`127.0.0.1`; who then types `127.0.0.1` on that Mac reaches the loopback one. Give one of them another `port`.
+
+Not tested on a real network yet: `tools/lan_test.sh` does it between two machines. The tests here run the open table
+with its listener held on the loopback.
+
+What the player is asked then, by the system (from the makers' documentation, not seen here):
 
 - **macOS firewall** (System Settings, Network, Firewall). When it is on and a connection arrives for an app that is not
   in its list, an alert asks to allow or deny it, and until it is answered the connection is refused

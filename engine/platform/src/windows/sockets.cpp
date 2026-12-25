@@ -5,6 +5,7 @@
 #include <afunix.h>
 #include <aclapi.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <shlobj.h>
 
 #include <algorithm>
@@ -101,9 +102,9 @@ void prepare_tcp(SOCKET socket) {
 
 }  // namespace
 
-int listen_loopback(std::uint16_t& port, bool six) {
-    sockaddr_storage address{};
-    int size = loopback(address, port, six);
+namespace {
+
+int listen_at(sockaddr_storage address, int size, std::uint16_t& port, bool six) {
     const SOCKET socket = make_tcp(address.ss_family);
     if (socket == INVALID_SOCKET) return -1;
     // Nobody else may take the port while we have it.
@@ -116,6 +117,73 @@ int listen_loopback(std::uint16_t& port, bool six) {
     port = ::ntohs(six ? reinterpret_cast<const sockaddr_in6&>(address).sin6_port : reinterpret_cast<const sockaddr_in&>(address).sin_port);
     set_waiting(small_socket(socket), false);
     return small_socket(socket);
+}
+
+}  // namespace
+
+int listen_loopback(std::uint16_t& port, bool six) {
+    sockaddr_storage address{};
+    const int size = loopback(address, port, six);
+    return listen_at(address, size, port, six);
+}
+
+int listen_open(std::uint16_t& port, bool six) {
+    sockaddr_storage address{};
+    const int size = loopback(address, port, six);
+    if (six) reinterpret_cast<sockaddr_in6&>(address).sin6_addr = in6addr_any;
+    else reinterpret_cast<sockaddr_in&>(address).sin_addr.s_addr = ::htonl(INADDR_ANY);
+    return listen_at(address, size, port, six);
+}
+
+int connect_address(const std::string& text, std::uint16_t port) {
+    sockaddr_storage address{};
+    int size = 0;
+    if (auto& four = reinterpret_cast<sockaddr_in&>(address); ::inet_pton(AF_INET, text.c_str(), &four.sin_addr) == 1) {
+        four.sin_family = AF_INET;
+        four.sin_port = ::htons(port);
+        size = sizeof(four);
+    } else if (auto& six = reinterpret_cast<sockaddr_in6&>(address); ::inet_pton(AF_INET6, text.c_str(), &six.sin6_addr) == 1) {
+        six.sin6_family = AF_INET6;
+        six.sin6_port = ::htons(port);
+        size = sizeof(six);
+    } else {
+        return -1;
+    }
+    const SOCKET socket = make_tcp(address.ss_family);
+    if (socket == INVALID_SOCKET) return -1;
+    prepare_tcp(socket);
+    if (::connect(socket, reinterpret_cast<const sockaddr*>(&address), size) == 0 || ::WSAGetLastError() == WSAEWOULDBLOCK) return small_socket(socket);
+    return failed(socket);
+}
+
+std::vector<std::string> local_addresses() {
+    std::vector<std::string> out;
+    start_sockets();
+    ULONG size = 1 << 15;
+    std::vector<unsigned char> memory;
+    ULONG code = ERROR_BUFFER_OVERFLOW;
+    for (int i = 0; i < 3 && code == ERROR_BUFFER_OVERFLOW; ++i) {
+        memory.resize(size);
+        code = ::GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, nullptr,
+                                      reinterpret_cast<IP_ADAPTER_ADDRESSES*>(memory.data()), &size);
+    }
+    if (code != NO_ERROR) return out;
+    for (const auto* adapter = reinterpret_cast<const IP_ADAPTER_ADDRESSES*>(memory.data()); adapter; adapter = adapter->Next) {
+        if (adapter->OperStatus != IfOperStatusUp || adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+        for (const auto* one = adapter->FirstUnicastAddress; one; one = one->Next) {
+            const sockaddr* const address = one->Address.lpSockaddr;
+            char text[INET6_ADDRSTRLEN] = {};
+            if (address->sa_family == AF_INET) {
+                const auto& a = reinterpret_cast<const sockaddr_in*>(address)->sin_addr;
+                if ((::ntohl(a.s_addr) >> 16) != 0xa9fe) ::inet_ntop(AF_INET, &a, text, sizeof(text));
+            } else if (address->sa_family == AF_INET6) {
+                const auto& a = reinterpret_cast<const sockaddr_in6*>(address)->sin6_addr;
+                if (!IN6_IS_ADDR_LINKLOCAL(&a)) ::inet_ntop(AF_INET6, &a, text, sizeof(text));
+            }
+            if (text[0]) out.emplace_back(text);
+        }
+    }
+    return out;
 }
 
 int connect_loopback(std::uint16_t port, bool six) {

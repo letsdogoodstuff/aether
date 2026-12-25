@@ -54,7 +54,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
                                       "audio.play", "audio.stop", "audio.volume",
                                       "terrain.add", "terrain.remove", "terrain.query", "terrain.status",
-                                      "net.host", "net.join", "net.leave", "net.send", "net.peers", "net.code", "net.drop", "net.new_code",
+                                      "net.host", "net.join", "net.leave", "net.send", "net.peers", "net.code", "net.addresses", "net.drop", "net.new_code",
                                       "assets.instantiate", "game.call", "game.cursor", "ui.drag", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
@@ -296,6 +296,9 @@ declare const net: {
   join(address: string, options: { code: string; name?: string }): void;
   /** The room code of the table this run hosts, to show: only in ui(), so that it gets into no save and no record. */
   code(): string;
+  /** Where guests on the same network reach the table this run hosts ("address:port"), to show; empty: this machine
+      alone. A table is open to others only with "lan": true in network.json, under aether run only with --lan. */
+  addresses(): string[];
   leave(): void;
   /** The host puts a player out, who is told the reason. To keep them out: newCode(). */
   drop(player: number, reason?: string): boolean;

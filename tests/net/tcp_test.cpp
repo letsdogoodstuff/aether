@@ -858,3 +858,54 @@ TEST_CASE("one address does not take seats without end, however fast it hangs up
     }
     CHECK(last == "too many joins from this address; wait a minute");
 }
+
+// Nothing here listens or connects beyond the loopback: a test machine asks its user before that.
+TEST_CASE("near addresses are this machine and the network close by") {
+    for (const char* a : {"127.0.0.1", "10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.20", "169.254.3.4", "100.64.0.1", "100.127.9.9", "::1", "::",
+                          "fd12:3456:789a::1", "fc00::1", "fe80::1"})
+        CHECK_MESSAGE(near_address(a), a);
+    for (const char* a : {"8.8.8.8", "172.32.0.1", "172.15.0.1", "192.169.0.1", "100.63.0.1", "100.128.0.1", "0.0.0.0", "1.2.3", "1.2.3.4.5", "10.0.0.256", "2001:db8::1",
+                          "2a00:1450::1", "example.com", "10.example.com", "fd.example", ""})
+        CHECK_MESSAGE(!near_address(a), a);
+}
+
+TEST_CASE("a table that is open serves who is near and closes who is far; a closed one says no address") {
+    Timings timings = kQuick;
+    timings.loopback_only_for_tests = true;
+    timings.address_for_tests = &from_for_tests;
+    const auto carrier = tcp_carrier(timings);
+    const auto closed = open(*carrier);
+    CHECK(closed->addresses().empty());
+    const auto host = carrier->host({.name = "gm", .code = std::string(kCode), .open = true});
+    Heard at_host{*host};
+    for (const std::string& a : host->addresses()) {
+        CHECK(a.ends_with(":" + std::to_string(host->port())));
+        CHECK(a.find('[') == std::string::npos);  // IPv4 alone
+    }
+    g_from = "203.0.113.7";
+    Raw far(host->port());
+    CHECK(far.hung_up());
+    g_from = "192.168.7.7";
+    still_serves(*carrier, *host, at_host);
+}
+
+TEST_CASE("another machine is joined only when both ask, and only a near one by its numeric address") {
+    const auto carrier = tcp_carrier(kQuick);
+    const auto refused = [&](const std::string& address, bool open) {
+        const auto player = carrier->join({.address = address, .name = "ann", .code = std::string(kCode), .port = 47800, .open = open});
+        const std::vector<Event> said = player->poll(4, kMostQueued);
+        REQUIRE(said.size() == 1);
+        CHECK(said[0].type == Event::Type::failed);
+        return said[0].reason;
+    };
+    CHECK(refused("192.168.1.20", false).find("not open to other machines") != std::string::npos);
+    for (const char* a : {"8.8.8.8", "example.com", "[2001:db8::1]:47800", "[fd12::1]:47800", "fe80::1"}) CHECK(refused(a, true).find("same network") != std::string::npos);
+    std::uint16_t port = 0;
+    const int listener = platform::listen_loopback(port, false);
+    REQUIRE(listener >= 0);
+    const int made = platform::connect_address("127.0.0.1", port);
+    CHECK(made >= 0);
+    CHECK(platform::connect_address("localhost", port) < 0);  // no name is looked up
+    platform::close_socket(made);
+    platform::close_socket(listener);
+}

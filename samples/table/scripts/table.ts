@@ -1,6 +1,7 @@
 // Two players at one table. The host's game decides what happens; a guest asks, and is told. One figure and one die.
 //
 // The host:  aether run --project samples/table --play, then "Host a table". It shows a room code.
+// Between two computers of one network: both run with --lan as well, and the guest types the address the host shows.
 // The guest: the same from a copy of this folder (a project is run by one engine): type or paste the code and press Enter.
 // A guest who leaves may come back with the same code, and finds the table as it is now.
 //
@@ -103,6 +104,9 @@ export default script({
       role === "" && ui.field({ name: "code", value: "", secret: true, placeholder: "Room code", style: { width: 420 } }),
       role === "host" && ui.text("Room code: " + net.code(), { style: { fontSize: 24 } }),
       role === "host" && ui.text("Whoever has the code is trusted: give it to friends only."),
+      role === "host" && ui.text(net.addresses().length
+        ? "Open to other computers on this network, at " + net.addresses().join("  or  ")
+        : "Open to this computer only (aether run --lan opens it to your network)."),
       (role === "host" || together) && ui.box({ style: { flexDirection: "row", gap: 8 } },
         ui.button("Roll"), ui.button("Left"), ui.button("Up"), ui.button("Down"), ui.button("Right")),
       role !== "" && ui.button("Leave"),

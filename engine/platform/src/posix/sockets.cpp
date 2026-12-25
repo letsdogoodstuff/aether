@@ -1,6 +1,8 @@
 #include "aether/platform/sockets.h"
 
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -13,6 +15,7 @@
 #include <cerrno>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -70,15 +73,18 @@ void prepare_tcp(int fd) {
 
 }  // namespace
 
-int listen_loopback(std::uint16_t& port, bool six) {
-    sockaddr_storage address{};
-    socklen_t size = loopback(address, port, six);
+namespace {
+
+int listen_at(sockaddr_storage address, socklen_t size, std::uint16_t& port, bool six) {
     const int fd = ::socket(address.ss_family, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     prepare(fd);
-    // So that a table can be opened again at once. It does not let two listen at one port.
+    // So that a table can be opened again at once. Two listeners at the same address of one port it does not allow; on
+    // macOS one at every address and another at the loopback alone it does.
     const int on = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    // IPv4 has a listener of its own.
+    if (six) ::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof(on));
     if (::bind(fd, reinterpret_cast<const sockaddr*>(&address), size) != 0 || ::listen(fd, 128) != 0 ||
         ::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) != 0) {
         return failed(fd);
@@ -86,6 +92,63 @@ int listen_loopback(std::uint16_t& port, bool six) {
     port = ntohs(six ? reinterpret_cast<const sockaddr_in6&>(address).sin6_port : reinterpret_cast<const sockaddr_in&>(address).sin_port);
     set_waiting(fd, false);
     return fd;
+}
+
+}  // namespace
+
+int listen_loopback(std::uint16_t& port, bool six) {
+    sockaddr_storage address{};
+    const socklen_t size = loopback(address, port, six);
+    return listen_at(address, size, port, six);
+}
+
+int listen_open(std::uint16_t& port, bool six) {
+    sockaddr_storage address{};
+    const socklen_t size = loopback(address, port, six);
+    if (six) reinterpret_cast<sockaddr_in6&>(address).sin6_addr = in6addr_any;
+    else reinterpret_cast<sockaddr_in&>(address).sin_addr.s_addr = htonl(INADDR_ANY);
+    return listen_at(address, size, port, six);
+}
+
+int connect_address(const std::string& text, std::uint16_t port) {
+    sockaddr_storage address{};
+    socklen_t size = 0;
+    if (auto& four = reinterpret_cast<sockaddr_in&>(address); ::inet_pton(AF_INET, text.c_str(), &four.sin_addr) == 1) {
+        four.sin_family = AF_INET;
+        four.sin_port = htons(port);
+        size = sizeof(four);
+    } else if (auto& six = reinterpret_cast<sockaddr_in6&>(address); ::inet_pton(AF_INET6, text.c_str(), &six.sin6_addr) == 1) {
+        six.sin6_family = AF_INET6;
+        six.sin6_port = htons(port);
+        size = sizeof(six);
+    } else {
+        return -1;
+    }
+    const int fd = ::socket(address.ss_family, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    prepare_tcp(fd);
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), size) == 0 || errno == EINPROGRESS) return fd;
+    return failed(fd);
+}
+
+std::vector<std::string> local_addresses() {
+    std::vector<std::string> out;
+    ifaddrs* all = nullptr;
+    if (::getifaddrs(&all) != 0) return out;
+    const std::unique_ptr<ifaddrs, decltype(&::freeifaddrs)> owned(all, &::freeifaddrs);
+    for (const ifaddrs* one = all; one; one = one->ifa_next) {
+        if (!one->ifa_addr || !(one->ifa_flags & IFF_UP) || (one->ifa_flags & IFF_LOOPBACK)) continue;
+        char text[INET6_ADDRSTRLEN] = {};
+        if (one->ifa_addr->sa_family == AF_INET) {
+            const in_addr& a = reinterpret_cast<const sockaddr_in*>(one->ifa_addr)->sin_addr;
+            if ((ntohl(a.s_addr) >> 16) != 0xa9fe) ::inet_ntop(AF_INET, &a, text, sizeof(text));
+        } else if (one->ifa_addr->sa_family == AF_INET6) {
+            const in6_addr& a = reinterpret_cast<const sockaddr_in6*>(one->ifa_addr)->sin6_addr;
+            if (!IN6_IS_ADDR_LINKLOCAL(&a)) ::inet_ntop(AF_INET6, &a, text, sizeof(text));
+        }
+        if (text[0]) out.emplace_back(text);
+    }
+    return out;
 }
 
 int connect_loopback(std::uint16_t port, bool six) {

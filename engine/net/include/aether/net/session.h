@@ -54,6 +54,9 @@ public:
     // wait for them, which takes a moment at most; destroying it sooner waits.
     virtual void end() {}
     virtual bool done() const { return true; }
+    // At the host of a table that is open to other machines: "address:port" for each address of this machine that a guest
+    // on the same network may type; else empty.
+    virtual std::vector<std::string> addresses() const { return {}; }
     // The port a host listens at; 0 otherwise.
     virtual std::uint16_t port() const { return 0; }
 };
@@ -63,11 +66,13 @@ struct Hosting {
     std::uint32_t players = kMostPlayers;
     std::uint16_t port = 0;
     std::size_t max_message = kUsualMessage;  // bytes of a player's message; at most kMostMessage
+    bool open = false;                        // to other machines of the same network, not this machine alone
 };
 
 struct Joining {
     std::string address, name, code;
     std::uint16_t port = 0;  // where the address names none
+    bool open = false;       // another machine of the same network may be joined
 };
 
 struct Address {
@@ -77,6 +82,11 @@ struct Address {
 
 // "host", "host:port", "::1", "[::1]:port"; nothing for a port that is none.
 std::optional<Address> split_address(std::string_view text, std::uint16_t port);
+
+// A numeric address of this machine or of a network close by: loopback, the private and link-local ranges (RFC 1918,
+// RFC 4193, RFC 3927) and 100.64/10, which mesh networks between one's own machines use. A table open to other machines
+// takes and makes connections to these alone.
+bool near_address(std::string_view address);
 
 class Carrier {
 public:
@@ -102,9 +112,12 @@ struct Timings {
     int lock_after = 20, lock_ms = 60000;
     // For tests, whose connections all come from one address: what a new connection counts as instead.
     std::string (*address_for_tests)() = nullptr;
+    // For tests, which must open nothing: an open table does all it does, and listens on the loopback alone.
+    bool loopback_only_for_tests = false;
 };
 
-// Over TCP, encrypted under the room code (aether/net/link.h). So far on this machine alone (127.0.0.1, ::1, localhost).
+// Over TCP, encrypted under the room code (aether/net/link.h). This machine alone (127.0.0.1, ::1, localhost) unless the
+// table or the player says `open`.
 std::shared_ptr<Carrier> tcp_carrier(const Timings& timings = {});
 
 }  // namespace aether::net

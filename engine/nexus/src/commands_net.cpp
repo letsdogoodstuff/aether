@@ -105,6 +105,14 @@ Result<Reply> net_code(Call& call) {
     return reply;
 }
 
+Result<Reply> net_addresses(Call& call) {
+    Json list = Json::make_array();
+    for (std::string& a : call.engine.net->addresses()) list.push(std::move(a));
+    Reply reply;
+    reply.result.set("addresses", std::move(list));
+    return reply;
+}
+
 Result<Reply> net_peers(Call& call) {
     Reply reply;
     reply.result = call.engine.net->peers();
@@ -121,6 +129,9 @@ Result<NetSystem::Settings> NetSystem::allowed() const {
     if (!parsed) return fail(ErrorCode::invalid_value, "network.json: " + parsed.error().front().message);
     const Json* enabled = parsed->find("enabled");
     out.enabled = enabled && enabled->as_bool().value_or(false);
+    const Json* lan = parsed->find("lan");
+    // Both ask: the game, and whoever runs it.
+    out.lan = engine_.options.open_network && lan && lan->as_bool().value_or(false);
     if (const Json* port = parsed->find("port")) {
         const auto number = port->as_uint();
         if (!number || *number < 1024 || *number > 65535) return fail(ErrorCode::invalid_value, "network.json: port is from 1024 to 65535");
@@ -167,7 +178,7 @@ Result<void> NetSystem::host(std::string name, std::uint32_t players, std::size_
     if (engine_.input->replaying()) return {};
     code_ = net::make_room_code();
     leaving_.clear();  // one that is still ending holds the port
-    if (carrier_) session_ = carrier_->host({.name = std::move(name), .code = code_, .players = players, .port = settings->port, .max_message = max_message});
+    if (carrier_) session_ = carrier_->host({.name = std::move(name), .code = code_, .players = players, .port = settings->port, .max_message = max_message, .open = settings->lan});
     else pending_.push_back(json_of({.type = net::Event::Type::failed, .reason = "this engine has no network"}));
     return {};
 }
@@ -182,7 +193,7 @@ Result<void> NetSystem::join(std::string address, std::string name, const std::s
     pending_.push_back(Json(Json::Object{{"type", "open"}, {"name", role_}}));
     if (engine_.input->replaying()) return {};
     leaving_.clear();
-    if (carrier_) session_ = carrier_->join({.address = std::move(address), .name = std::move(name), .code = code, .port = settings->port});
+    if (carrier_) session_ = carrier_->join({.address = std::move(address), .name = std::move(name), .code = code, .port = settings->port, .open = settings->lan});
     else pending_.push_back(json_of({.type = net::Event::Type::failed, .reason = "this engine has no network"}));
     return {};
 }
@@ -323,6 +334,10 @@ void register_net_commands(Registry& registry) {
     registry.add({.name = "net.new_code", .game = true,
                   .doc = "The host's table gets a new room code and the old one ends. Who is at the table stays.",
                   .kind = CommandKind::mutation, .result = object({}), .permission = "sim.control", .handler = &net_new_code});
+    registry.add({.name = "net.addresses", .game = true,
+                  .doc = "Where a guest on the same network reaches the table this run hosts, as address:port; empty while it is open to this machine "
+                         "alone. A script may ask in ui() alone.",
+                  .kind = CommandKind::query, .result = object({{"addresses", array(any(""), "")}}), .handler = &net_addresses});
     registry.add({.name = "net.peers", .game = true, .doc = "Who is at the table. A player sees the host alone.",
                   .kind = CommandKind::query,
                   .result = object({{"role", string("host, player, or empty")}, {"me", integer("One's own number; the host is 1")},

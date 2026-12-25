@@ -32,6 +32,8 @@ public:
     Result<void> join(std::string address, std::string name, const std::string& code);
     // Of the table this run hosts; else empty. Only for who shows it: never in the record, a log or a save.
     const std::string& code() const { return code_; }
+    // Where the table this run hosts is reached from other machines. Of this computer: for showing only, like the code.
+    std::vector<std::string> addresses() const { return session_ ? session_->addresses() : std::vector<std::string>(); }
     void leave();
     // That player's calls took this many steps more than were counted (commands_script.cpp), after `after` of their
     // events of this tick: written into the record. False in a replay, which reads it there.
@@ -53,6 +55,7 @@ private:
     struct Settings {
         bool enabled = false;
         std::uint16_t port = 47800;
+        bool lan = false;
     };
     Result<Settings> allowed() const;  // <project>/network.json
     void close();

@@ -84,6 +84,29 @@ std::optional<Address> split_address(std::string_view text, std::uint16_t port) 
     return Address{std::string(host), port};
 }
 
+bool near_address(std::string_view address) {
+    if (address.find(':') != std::string_view::npos) {
+        // ::1 and, as accept_tcp tells connections apart, its /64; link-local fe80::/10; unique local fc00::/7.
+        if (address == "::1" || address == "::") return true;
+        const auto starts = [&](std::string_view a, std::string_view b) {
+            return address.size() > 4 && address[4] == ':' && (address.substr(0, a.size()) == a || address.substr(0, b.size()) == b);
+        };
+        return starts("fc", "fd") || starts("fe8", "fe9") || starts("fea", "feb");
+    }
+    std::uint32_t part[4]{};
+    const char* at = address.data();
+    const char* const end = at + address.size();
+    for (int i = 0; i < 4; ++i) {
+        if (i && (at == end || *at++ != '.')) return false;
+        const auto [next, error] = std::from_chars(at, end, part[i]);
+        if (error != std::errc{} || next == at || part[i] > 255) return false;
+        at = next;
+    }
+    if (at != end) return false;
+    const auto [a, b] = std::pair{part[0], part[1]};
+    return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) || (a == 100 && b >= 64 && b <= 127);
+}
+
 Link Link::player_side(const Key& key, std::string_view name) {
     Link link(false, key);
     link.name_ = name.empty() ? std::string_view("player") : name.substr(0, kMostName);

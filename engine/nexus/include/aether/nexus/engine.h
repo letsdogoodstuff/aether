@@ -41,6 +41,9 @@ struct EngineOptions {
     // For tests and a run that nobody sits at: the files that answer game.pick, in order; further picks are cancelled.
     // Empty: a pick waits for its answer (game.choose).
     std::vector<std::filesystem::path> picks{};
+    // Whether a game that asks for it (network.json "lan") may open its table to other machines, and join one there:
+    // `aether run --lan`, and an exported game that is played. Otherwise the network is this machine alone.
+    bool open_network = false;
     std::size_t max_batch_ops = 100'000;
     std::size_t max_page = 200;
     std::size_t max_entities = 1'000'000;

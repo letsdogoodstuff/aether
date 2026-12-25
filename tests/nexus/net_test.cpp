@@ -24,10 +24,10 @@ struct Seat {
     std::unique_ptr<Engine> engine;
     std::unique_ptr<Caller> call;
 
-    Seat(const std::shared_ptr<net::Carrier>& carrier, std::string_view script = {}, bool allowed = true) {
-        if (allowed) write(dir.path / "network.json", R"({"enabled": true})");
+    Seat(const std::shared_ptr<net::Carrier>& carrier, std::string_view script = {}, bool allowed = true, bool lan = false, bool run_lan = false) {
+        if (allowed) write(dir.path / "network.json", lan ? R"({"enabled": true, "lan": true})" : R"({"enabled": true})");
         if (!script.empty()) write(dir.path / "scripts/table.ts", script);
-        engine = std::make_unique<Engine>(EngineOptions{.project = dir.path});
+        engine = std::make_unique<Engine>(EngineOptions{.project = dir.path, .open_network = run_lan});
         engine->set_network(carrier);
         call = std::make_unique<Caller>(*engine);
         if (!script.empty()) REQUIRE_OK((*call)("entity.create", R"({"path":"/table","set":{"Script":{"file":"scripts/table.ts"}}})"));
@@ -449,7 +449,9 @@ TEST_CASE("one player's costly messages wait their turn and leave the others' al
     u.host.step(1);
     CHECK(said(u.host).find("mine after 1\n") != std::string::npos);
     CHECK(u.host.x("/count") <= 3);
-    u.host.step(60);
+    // Each of these messages counts more steps than a tick allows a player, so 40 take some 50 ticks at the least. What a
+    // slow computer takes beyond the counted steps the player owes too, so how many more depends on the computer.
+    for (int i = 0; i < 2000 && u.host.x("/count") < 40; ++i) u.host.step();
     CHECK(u.host.x("/count") == 40);
 }
 
@@ -728,4 +730,27 @@ TEST_CASE("what a player makes the scripts send cannot use up the game's own mai
     for (int i = 0; i < 100; ++i) REQUIRE_OK(player("net.send", R"({"data":"go"})"));
     host.step(20);
     CHECK(host.x("/table") - before == 20);
+}
+
+TEST_CASE("a table is open to other machines only when the game and the run both ask, and the script says where in ui() alone") {
+    constexpr std::string_view host_script = R"(export default script({
+  state: { tried: "" },
+  start() { net.host() },
+  update() {
+    if (this.state.tried) return
+    try { this.state.tried = String(net.addresses()) } catch (e) { this.state.tried = String(e); console.log(String(e)) }
+  },
+  ui() { return ui.text("open at " + net.addresses().join(" ")) },
+}))";
+    for (const auto [game, run] : {std::pair{false, false}, {true, false}, {false, true}, {true, true}}) {
+        INFO("game " << game << " run " << run);
+        const auto carrier = net::memory_carrier();
+        Seat host(carrier, host_script, true, game, run);
+        host.step(3);
+        const bool is_open = game && run;
+        CHECK((write_json(host("net.addresses")).find("memory:47800") != std::string::npos) == is_open);
+        CHECK((write_json(host("ui.tree")).find("open at memory:47800") != std::string::npos) == is_open);
+        CHECK(said(host).find("addresses are for ui() to show") != std::string::npos);
+        CHECK(host.heard().find("memory:47800") == std::string::npos);
+    }
 }

@@ -93,6 +93,8 @@ Result<std::vector<Foreign>> finish_bundle(const Bundle& made, const std::string
         "<key>CFBundleName</key><string>" + xml(title) + "</string>\n"
         "<key>CFBundlePackageType</key><string>APPL</string>\n"
         "<key>NSHighResolutionCapable</key><true/>\n"
+        // macOS asks the player before a program connects to the local network, and shows this sentence.
+        "<key>NSLocalNetworkUsageDescription</key><string>To join a table that a friend hosts on this network.</string>\n"
         "</dict></plist>\n";
     if (auto written = platform::write_file_atomic(made.app / "Contents/Info.plist", plist); !written) return std::unexpected(written.error());
     // Signed for this Mac alone (no identity): it seals the files, so that a changed one can be told.
