@@ -4,6 +4,7 @@
 // language: a command by name, and components field by field. Nothing here is thread-safe.
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -86,6 +87,9 @@ struct Problem {
     std::string file;
     int line = 0, column = 0;  // 0 if unknown
     std::string message;
+    bool skipped = false;       // at a network table: the call was passed over, the script stays on
+    std::uint32_t player = 0;   // whose message the call was for; 0: none
+    bool rests = false;         // and the call is left alone for a second
 };
 
 // The JavaScript of a script and of the files it imports, by path within the project.
@@ -146,6 +150,16 @@ public:
     void freeze(bool frozen);
     // Whether the script that is running now says `always: true`; asked from within Host::call.
     bool acting_always() const;
+    // Whether a network table is open, host or guest; `seconds` of the run, going on while the game is paused. While it
+    // is, a call of a script that fails (an exception, its memory, its steps or time) is skipped and the script stays on:
+    // other players must not be able to switch a script off. The third call in a row that ran out of steps or time, or the
+    // sixtieth that threw, rests for a second and is then tried again. A call for a player's message (on_net, and
+    // on_message of what was sent from there) never rests. this.state may be half changed by a call that failed.
+    void at_table(bool open, double seconds);
+    // Which call of the entity's script rests, and why; empty if none.
+    std::string resting(EntityId entity) const;
+    // Steps of the calls made for each player's messages since the last time this was asked.
+    std::map<std::uint32_t, std::uint64_t> take_player_work();
     // on_ui of the entity's script: what was done on its screen. Call it between tick() and deliver().
     void ui_event(EntityId entity, const Json& event);
     // on_net of the entity's script, also while frozen. `bytes` of the event (base64) arrives as `data`, an ArrayBuffer.

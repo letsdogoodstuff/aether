@@ -617,6 +617,13 @@ struct Instance {
     bool started = false, watches = false, draws = false, always = false;
     std::set<std::uint64_t> inside;  // who it has been told came and not yet left
     std::string stopped;
+    // Of the calls that failed at a network table, by name, until one goes well again.
+    struct Failing {
+        int threw = 0, slow = 0;  // in a row
+        double until = 0;         // rests up to then
+        std::string why;
+    };
+    std::map<std::string_view, Failing> failing;
 };
 
 // One script file, with a heap, globals and promises of its own.
@@ -690,6 +697,7 @@ struct Runtime::Impl {
         EntityId to{}, from{};  // to 0: every script
         std::string name;
         Json data;
+        std::uint32_t cause = 0;  // the player for whose message it was sent
     };
     std::vector<Message> mail;  // sent and not yet delivered; empty between ticks
     std::size_t posted = 0;     // in this tick
@@ -697,6 +705,13 @@ struct Runtime::Impl {
     static constexpr int kRounds = 8;
     std::vector<std::pair<void*, Value>> refused;        // rejected promises nobody has taken
     int lines = 0;                                       // logged in this tick
+    bool table = false;                                  // a network table is open
+    double table_ms = 0;
+    std::uint32_t cause = 0;                             // the player whose message is being handled
+    std::map<std::uint32_t, std::uint64_t> player_work;  // in the units of `work`
+    static constexpr int kSlowInRow = 3, kThrowsInRow = 60;
+    static constexpr double kRestMs = 1000;
+    enum class Ran { done, skipped, off };
 
     static Impl& of(JSContext* c) { return *static_cast<Impl*>(JS_GetContextOpaque(c)); }
 
@@ -954,7 +969,7 @@ struct Runtime::Impl {
         if (to.value != 0 && !s.host.alive(to)) return JS_FALSE;
         if (s.posted >= kMessages) return JS_ThrowPlainError(c, "send %s: more than %zu messages in one tick", name.c_str(), kMessages);
         ++s.posted;
-        s.mail.push_back({to, s.acting, std::move(name), std::move(*data)});
+        s.mail.push_back({to, s.acting, std::move(name), std::move(*data), s.cause});
         return JS_TRUE;
     }
     static JSValue native_id(JSContext* c, JSValueConst, int, JSValueConst* argv) {
@@ -1110,8 +1125,35 @@ struct Runtime::Impl {
         problems.push_back(std::move(problem));
     }
 
-    // One of the handlers of an entity's script, under its limits. False once the script is switched off.
-    bool run(EntityId entity, Instance& i, const char* name, std::uint64_t allowed, std::initializer_list<JSValueConst> args) {
+    bool resting(const Instance& i, const char* name) const {
+        const auto found = i.failing.find(name);
+        return table && found != i.failing.end() && table_ms < found->second.until;
+    }
+
+    // A call failed: the script is switched off, or at a table the call is passed over.
+    Ran failed(EntityId entity, Instance& i, const char* name, Problem problem, bool slow) {
+        if (!table) {
+            stop(entity, i, std::move(problem));
+            return Ran::off;
+        }
+        problem.entity = entity;
+        problem.skipped = true;
+        problem.player = cause;
+        Instance::Failing& f = i.failing[name];
+        f.why = problem.message;
+        // What a player sends must not count against the script: it costs that player's share.
+        if (cause == 0 && (slow ? ++f.slow >= kSlowInRow : ++f.threw >= kThrowsInRow)) {
+            problem.rests = true;
+            f.until = table_ms + kRestMs;
+            f.slow = f.threw = 0;
+        }
+        problems.push_back(std::move(problem));
+        return Ran::skipped;
+    }
+
+    // One of the handlers of an entity's script, under its limits.
+    Ran run(EntityId entity, Instance& i, const char* name, std::uint64_t allowed, std::initializer_list<JSValueConst> args) {
+        if (resting(i, name)) return Ran::skipped;
         current = units.at(i.file).get();
         acting = entity;
         arm(allowed);
@@ -1119,17 +1161,22 @@ struct Runtime::Impl {
         const Value result = invoke(i.self, name, args);
         const bool good = !result.failed() && finish_jobs();
         tick_used += work - before;
-        if (good)
+        if (cause != 0) player_work[cause] += work - before;
+        Ran ran = Ran::done;
+        if (good) {
             look_at = Clock::time_point::max();  // nothing is being held to it until the next call
-        else
-            stop(entity, i, exception(i.file, allowed));
+            if (!i.failing.empty()) i.failing.erase(name);
+        } else {
+            const bool slow = over != Over::none;
+            ran = failed(entity, i, name, exception(i.file, allowed), slow);
+        }
         acting = {};
-        return good;
+        return ran;
     }
 
     bool start(EntityId entity, Instance& i) {
         if (i.started) return true;
-        if (!run(entity, i, "start", limits.start_steps, {})) return false;
+        if (run(entity, i, "start", limits.start_steps, {}) != Ran::done) return false;
         i.started = true;
         return true;
     }
@@ -1142,6 +1189,7 @@ struct Runtime::Impl {
         Unit& script = *current;
         JSContext* const context = script.context;
         i.stopped.clear();
+        i.failing.clear();
         const Json::Object* given = i.params.as_object();
         if (given)
             for (const auto& [name, value] : *given) {
@@ -1314,6 +1362,7 @@ std::optional<Json> Runtime::draw(EntityId entity) {
     if (it == s.instances.end() || !it->second.draws || !it->second.stopped.empty() || !it->second.self.context || !it->second.started) return Json();
     if (s.tick_used >= s.limits.tick_steps * Impl::kStep) return std::nullopt;
     Instance& i = it->second;
+    if (s.resting(i, "ui")) return std::nullopt;
     s.current = s.units.at(i.file).get();
     Unit& unit = *s.current;
     JSContext* const c = unit.context;
@@ -1337,10 +1386,18 @@ std::optional<Json> Runtime::draw(EntityId entity) {
     s.drawing = false;
     s.acting = {};
     s.tick_used += s.work - before;
-    if (!good) s.stop(entity, i, s.exception(i.file, s.limits.call_steps));
-    else if (!wrong.empty()) s.stop(entity, i, {.file = i.file, .message = wrong});
+    bool skipped = false;
+    if (!good) {
+        const bool slow = s.over != Impl::Over::none;
+        skipped = s.failed(entity, i, "ui", s.exception(i.file, s.limits.call_steps), slow) == Impl::Ran::skipped;
+    } else if (!wrong.empty()) {
+        skipped = s.failed(entity, i, "ui", {.file = i.file, .message = wrong}, false) == Impl::Ran::skipped;
+    } else if (!i.failing.empty()) {
+        i.failing.erase("ui");
+    }
     (void)s.invoke(unit.api, "seed", {seed});
     s.look_at = Clock::time_point::max();
+    if (skipped) return std::nullopt;  // what it showed before stays
     return tree;
 }
 
@@ -1369,7 +1426,7 @@ bool Runtime::tick(EntityId entity, const std::vector<Contact>& contacts, double
     Unit& unit = *s.current;
     JSContext* const c = unit.context;
     const auto run = [&](const char* name, std::uint64_t allowed, std::initializer_list<JSValueConst> args) {
-        return s.run(entity, i, name, allowed, args);
+        return s.run(entity, i, name, allowed, args) != Impl::Ran::off;
     };
     if (!s.start(entity, i)) return true;
     for (const Contact& contact : contacts) {
@@ -1453,7 +1510,30 @@ void Runtime::net_event(EntityId entity, const Json& event) {
     }
     const Value given(c, to_js(c, plain));
     if (bytes) JS_SetPropertyStr(c, given, "data", JS_NewArrayBufferCopy(c, reinterpret_cast<const std::uint8_t*>(bytes->data()), bytes->size()));
+    const Json* peer = event.find("peer");
+    s.cause = peer ? static_cast<std::uint32_t>(peer->as_uint().value_or(0)) : 0;
     (void)s.run(entity, i, "on_net", s.limits.call_steps, {given});
+    s.cause = 0;
+}
+
+void Runtime::at_table(bool open, double seconds) {
+    impl_->table = open;
+    impl_->table_ms = seconds * 1000;
+}
+
+std::string Runtime::resting(EntityId entity) const {
+    const Impl& s = *impl_;
+    const auto it = s.instances.find(entity);
+    if (it == s.instances.end()) return {};
+    for (const auto& [name, f] : it->second.failing)
+        if (s.resting(it->second, name.data())) return std::format("{} rests: {}", name, f.why);
+    return {};
+}
+
+std::map<std::uint32_t, std::uint64_t> Runtime::take_player_work() {
+    std::map<std::uint32_t, std::uint64_t> out = std::exchange(impl_->player_work, {});
+    for (auto& [player, work] : out) work = (work + Impl::kStep - 1) / Impl::kStep;
+    return out;
 }
 
 void Runtime::deliver() {
@@ -1480,7 +1560,9 @@ void Runtime::deliver() {
                 Value data(c, to_js(c, m.data));
                 Value n(c, JS_NewFloat64(c, static_cast<double>(m.from.value)));
                 const Value from = s.invoke(unit.api, "entity", {n});
+                s.cause = m.cause;
                 (void)s.run(id, i, "on_message", s.limits.call_steps, {name, data, from});
+                s.cause = 0;
             };
             if (s.work > limit) return dropped(m, "the messages of one tick did too much work");
             if (m.to.value != 0) {

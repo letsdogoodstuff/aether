@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <format>
 #include <fstream>
 #include <future>
@@ -258,9 +259,10 @@ declare const game: {
 };
 
 /** What happened at the network table. A host: hosting, join, message, leave, failed. A player: joined (peer: one's own
-    number, name: the host's), message, lost, failed. The host is peer 1. */
+    number, name: the host's), message, lost, failed. The host is peer 1. "error": this script's on_net or on_message
+    failed on what player `peer` sent; reason says how. */
 interface NetEvent {
-  type: "hosting" | "joined" | "join" | "leave" | "message" | "lost" | "failed";
+  type: "hosting" | "joined" | "join" | "leave" | "message" | "lost" | "failed" | "error";
   peer?: number;
   name?: string;
   /** Of a message: its text, or its bytes. */
@@ -331,7 +333,10 @@ interface ScriptDefinition<P, S> {
       is delivered next, in the same tick, at most 8 times over. data is a copy, typed as whatever the sender meant. */
   on_message?(name: string, data: any, from: Entity): void;
   /** What happened at the network table, before update. Also runs while the game is paused, whatever `always` says:
-      what it changes in the world then, it changes. What it posts to scripts that stand meanwhile is dropped. */
+      what it changes in the world then, it changes. What it posts to scripts that stand meanwhile is dropped.
+      While a table is open, host or guest, a call that fails (here, in update, ui or anywhere else) is skipped and the
+      script stays on; one that fails over and over rests for a second at a time. this.state may then be half changed:
+      check what was received first, then change. */
   on_net?(event: NetEvent): void;
   /** What nav.go sent on its way has arrived, at this point on the ground. */
   on_arrive?(at: Vec3): void;
@@ -642,6 +647,13 @@ public:
         inside_.clear();
         waiting_.clear();
         next_ = {};
+        told_.clear();
+        // What players have sent and has had no turn stays with the table.
+        if (!engine_.changing_level && !engine_.keeping_table) {
+            from_player_.clear();
+            spent_.clear();
+            notices_.clear();
+        }
     }
 
     script::Toolchain& toolchain() { return toolchain_; }
@@ -791,6 +803,7 @@ public:
         runtime_->begin_tick(static_cast<double>(context.tick() - engine_.sim.still) * context.dt());  // stands while paused
         const bool frozen = engine_.sim.frozen;
         runtime_->freeze(frozen);
+        runtime_->at_table(engine_.net->table_open(), static_cast<double>(context.tick()) * context.dt());
         if (fresh)
             for (auto& [path, file] : files_)
                 if (!file.good.empty() && !runtime_->loaded(path)) static_cast<void>(runtime_->load(path, file.good));
@@ -857,9 +870,7 @@ public:
         std::ranges::rotate(order, std::ranges::lower_bound(order, next_));
         next_ = {};
         // What arrived over the network, before anyone's update; also to those that stand while the game is paused.
-        for (const Json& event : engine_.net->events())
-            for (const EntityId id : order)
-                if (context_->world().alive(id)) runtime_->net_event(id, event);
+        hear(order);
         for (const EntityId id : order) {
             if (!context_->world().alive(id)) continue;
             std::vector<script::NavEvent>& ways = ways_[id];
@@ -937,6 +948,7 @@ public:
             Json one(Json::Object{{"entity", to_string(id)}, {"running", running}, {"error", error}, {"file", component.file}});
             if (auto path = world.path(id)) one.set("entity_path", *path);
             if (const auto said = said_.find(id); said != said_.end() && said->second.message != error) one.set("last_error", said->second.message);
+            if (const std::string why = runtime_ ? runtime_->resting(id) : std::string(); !why.empty()) one.set("resting", why);
             list.push(std::move(one));
         }
         Json files = Json::make_array();
@@ -1189,6 +1201,55 @@ private:
         for (auto& [id, screen] : screens_) screen.shown.clear();  // read again on the next draw
     }
 
+    // on_net of every script for what the table told. What is of one player waits in that player's queue, and the queues
+    // take turns: a player whose messages have cost their share of steps is heard again in a later tick.
+    void hear(const std::vector<EntityId>& order) {
+        const auto everyone = [&](const Json& event) {
+            for (const EntityId id : order)
+                if (context_->world().alive(id)) runtime_->net_event(id, event);
+        };
+        for (const auto& [id, event] : std::exchange(notices_, {})) {
+            if (context_->world().alive(id)) runtime_->net_event(id, event);
+            telling_ = true;
+            report();
+            telling_ = false;
+        }
+        for (const Json& event : engine_.net->events()) {
+            const Json* peer = event.find("peer");
+            const auto player = peer ? static_cast<std::uint32_t>(peer->as_uint().value_or(0)) : 0;
+            const std::string type = *event.find("type")->as_string();
+            if (type == "lost" || type == "failed") from_player_.clear(), spent_.clear();
+            if (player == 0 || type == "joined") everyone(event);
+            else from_player_[player].push_back(event);
+        }
+        for (auto& [player, steps] : spent_) steps -= std::min(steps, kPlayerSteps);
+        charge();
+        std::uint64_t all = 0;
+        for (bool more = true; more && all < kPlayersSteps;) {
+            more = false;
+            // From a different player each time, so that none is always last.
+            auto at = from_player_.upper_bound(turn_);
+            for (std::size_t n = from_player_.size(); n > 0 && all < kPlayersSteps; --n) {
+                if (at == from_player_.end()) at = from_player_.begin();
+                auto& [player, queue] = *at++;
+                if (queue.empty() || spent_[player] >= kPlayerSteps) continue;
+                const Json event = std::move(queue.front());
+                queue.pop_front();
+                turn_ = player;
+                everyone(event);
+                all += charge();
+                more = true;
+            }
+        }
+        std::erase_if(from_player_, [](const auto& q) { return q.second.empty(); });
+        std::erase_if(spent_, [](const auto& s) { return s.second == 0; });
+    }
+    std::uint64_t charge() {
+        std::uint64_t sum = 0;
+        for (const auto& [player, steps] : runtime_->take_player_work()) spent_[player] += steps, sum += steps;
+        return sum;
+    }
+
     void draw() {
         refresh_images();
         std::size_t gone = std::erase_if(screens_, [&](const auto& s) { return !context_->world().alive(s.first); });
@@ -1412,11 +1473,36 @@ private:
     void report() {
         for (const script::Problem& p : runtime_->take_problems()) {
             const std::string where = p.line > 0 ? std::format("{}:{}:{}", p.file, p.line, p.column) : p.file;
+            if (p.skipped) {
+                skipped(p, where);
+                continue;
+            }
             if (broke_.size() < 50)
                 broke_.push_back(Json(Json::Object{{"entity", describe(p.entity)}, {"file", p.file}, {"message", where + ": " + p.message}}));
             engine_.logger.log(LogLevel::error, "script", std::format("{} on {}: {}; this script is switched off until it changes", where, describe(p.entity), p.message));
             if (p.entity) note(p.entity, where + ": " + p.message);
         }
+    }
+
+    // A call that was passed over at a table: the script hears of one for a player's message, and the log says each error
+    // at most once a second.
+    void skipped(const script::Problem& p, const std::string& where) {
+        std::string text = where + ": " + p.message;
+        if (p.player != 0) {
+            text += std::format(" (on what player {} sent)", p.player);
+            const bool told = std::ranges::any_of(notices_, [&](const auto& n) { return n.second.find("peer")->as_uint() == p.player; });
+            // Not of a failure to handle such a notice.
+            if (!told && !telling_) notices_.emplace_back(p.entity, Json(Json::Object{{"type", "error"}, {"peer", p.player}, {"reason", where + ": " + p.message}}));
+        }
+        if (p.entity) note(p.entity, text);
+        const auto now = Clock::now();
+        const auto [said, fresh] = told_.try_emplace({p.entity, p.rests ? text + " rests" : text}, now);
+        if (!fresh && now - said->second < std::chrono::seconds(1)) return;
+        said->second = now;
+        if (told_.size() > 256) told_.clear();
+        if (broke_.size() < 50) broke_.push_back(Json(Json::Object{{"entity", describe(p.entity)}, {"file", p.file}, {"message", text}}));
+        engine_.logger.log(LogLevel::error, "script",
+                           std::format("{} on {}; {}", text, describe(p.entity), p.rests ? "this call rests for 1 s" : "this call was skipped"));
     }
 
     // ---- script::Host
@@ -1575,6 +1661,14 @@ private:
     std::map<EntityId, std::vector<script::Contact>> waiting_;  // for those who have had no turn
     std::map<EntityId, std::vector<script::NavEvent>> ways_;    // likewise, of nav.go
     EntityId next_{};                                    // who goes first
+    // Steps of on_net and what it sends, of one player and of all of them, in a tick.
+    static constexpr std::uint64_t kPlayerSteps = 1'000, kPlayersSteps = 5'000;
+    std::map<std::uint32_t, std::deque<Json>> from_player_;
+    std::map<std::uint32_t, std::uint64_t> spent_;
+    std::uint32_t turn_ = 0;
+    std::vector<std::pair<EntityId, Json>> notices_;     // of failures, for the next tick
+    bool telling_ = false;                               // on_net is being given one
+    std::map<std::pair<EntityId, std::string>, Clock::time_point> told_;
     Json::Array broke_;                                  // since take_broke()
     struct Found {
         std::string file;
@@ -1945,7 +2039,7 @@ void register_script_commands(Registry& registry) {
                   .result = object({{"text", string("")}}),
                   .handler = &script_types});
     registry.add({.name = "script.status",
-                  .doc = "The scripts of the running world: which run, which are switched off and why, and errors of their files.",
+                  .doc = "The scripts of the running world: which run, which are switched off and why, which rest at a network table (resting), and errors of their files.",
                   .kind = CommandKind::query,
                   .result = object({{"scripts", array(map(""), "")}, {"files", array(map(""), "file, loaded, errors; memory: used_mb and allowed_mb of its heap")}}),
                   .handler = &script_status});

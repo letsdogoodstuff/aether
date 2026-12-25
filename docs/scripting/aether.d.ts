@@ -886,9 +886,10 @@ declare const game: {
 };
 
 /** What happened at the network table. A host: hosting, join, message, leave, failed. A player: joined (peer: one's own
-    number, name: the host's), message, lost, failed. The host is peer 1. */
+    number, name: the host's), message, lost, failed. The host is peer 1. "error": this script's on_net or on_message
+    failed on what player `peer` sent; reason says how. */
 interface NetEvent {
-  type: "hosting" | "joined" | "join" | "leave" | "message" | "lost" | "failed";
+  type: "hosting" | "joined" | "join" | "leave" | "message" | "lost" | "failed" | "error";
   peer?: number;
   name?: string;
   /** Of a message: its text, or its bytes. */
@@ -959,7 +960,10 @@ interface ScriptDefinition<P, S> {
       is delivered next, in the same tick, at most 8 times over. data is a copy, typed as whatever the sender meant. */
   on_message?(name: string, data: any, from: Entity): void;
   /** What happened at the network table, before update. Also runs while the game is paused, whatever `always` says:
-      what it changes in the world then, it changes. What it posts to scripts that stand meanwhile is dropped. */
+      what it changes in the world then, it changes. What it posts to scripts that stand meanwhile is dropped.
+      While a table is open, host or guest, a call that fails (here, in update, ui or anywhere else) is skipped and the
+      script stays on; one that fails over and over rests for a second at a time. this.state may then be half changed:
+      check what was received first, then change. */
   on_net?(event: NetEvent): void;
   /** What nav.go sent on its way has arrived, at this point on the ground. */
   on_arrive?(at: Vec3): void;

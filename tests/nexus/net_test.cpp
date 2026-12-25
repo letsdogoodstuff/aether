@@ -306,3 +306,117 @@ TEST_CASE("two engines over TCP on this machine") {
     REQUIRE_OK(host("sim.reset"));
     CHECK(until(player, "lost the host left"));
 }
+
+namespace {
+
+// Each word a player sends does one thing that can go wrong.
+constexpr std::string_view kFragile = R"(export default script({
+  state: { heard: "", keep: "", updates: 0 },
+  on_net(event: NetEvent) {
+    if (event.type === "error") { this.state.heard += "E" + event.peer + ";"; return }
+    if (event.type !== "message") return
+    const word = event.data as string
+    if (word === "throw") JSON.parse("x")
+    if (word === "memory") { const all: string[] = []; for (;;) all.push("y".repeat(1000)) }
+    if (word === "steps") for (;;) {}
+    if (word === "later") this.entity.send("do", "throw")
+    if (word === "store") this.state.keep = "x"
+    if (word === "stuck") this.state.keep = "stuck"
+    if (word === "heavy") for (let k = 0; k < 60000; k++) {}
+    this.state.heard += word + event.peer + ";"
+  },
+  on_message(name: string, data: any) { JSON.parse(data) },
+  update() {
+    if (this.state.keep === "x") JSON.parse("x")
+    if (this.state.keep === "stuck") for (;;) {}
+    this.state.updates++
+  },
+}))";
+
+Json status_of(const Seat& seat) { return at(seat("script.status"), "result.scripts.0"); }
+
+struct Table {
+    std::shared_ptr<net::Carrier> carrier = net::memory_carrier();
+    Seat host{carrier, kFragile}, one{carrier}, two{carrier};
+    Table() {
+        host.step();
+        one.step();
+        two.step();
+        REQUIRE_OK(host("net.host"));
+        host.step();
+        REQUIRE_OK(one("net.join", R"({"address":"localhost","name":"ann"})"));
+        REQUIRE_OK(two("net.join", R"({"address":"localhost","name":"bo"})"));
+        one.step();
+        two.step();
+        host.step();
+    }
+    void say(const Seat& who, const std::string& word) const { REQUIRE_OK(who("net.send", R"({"data":")" + word + "\"}")); }
+};
+
+}  // namespace
+
+TEST_CASE("at a table a call that fails is skipped and the script stays on, and the game hears whose message it was") {
+    Table t;
+    for (const char* word : {"throw", "memory", "steps", "later"}) t.say(t.one, word);
+    t.say(t.two, "hello");
+    t.host.step(5);
+    for (int i = 0; i < 100; ++i) t.say(t.one, "throw");
+    t.host.step(8);
+    t.say(t.one, "after");
+    t.host.step(2);
+    CHECK(at(status_of(t.host), "running").as_bool() == true);
+    CHECK(str(t.host("script.status"), "result.scripts.0.error").empty());
+    CHECK(str(t.host("script.status"), "result.scripts.0.last_error").find("on what player 2 sent") != std::string::npos);
+    CHECK(at(status_of(t.host), "resting").is_null());  // a player's message rests nothing
+    const std::string log = said(t.host);
+    CHECK(log.find("out of memory") == std::string::npos);
+    CHECK(log.find("MB of memory") != std::string::npos);
+    CHECK(log.find("steps of work in one call") != std::string::npos);
+    CHECK(log.find("this call was skipped") != std::string::npos);
+}
+
+TEST_CASE("at a table update that keeps failing rests for a second and is tried again; after the table it is off") {
+    Table t;
+    t.say(t.one, "store");
+    t.host.step(70);
+    CHECK(at(status_of(t.host), "running").as_bool() == true);
+    CHECK(str(t.host("script.status"), "result.scripts.0.resting").starts_with("update rests: "));
+    t.host.step(60);  // the second is over, and it is tried again
+    CHECK(at(status_of(t.host), "running").as_bool() == true);
+    CHECK(at(status_of(t.host), "resting").is_null());
+    REQUIRE_OK(t.host("net.leave"));
+    t.host.step(2);
+    CHECK(at(status_of(t.host), "running").as_bool() == false);
+}
+
+TEST_CASE("at a table three calls in a row out of steps rest the call, and the others run") {
+    Table t;
+    t.say(t.one, "stuck");
+    t.host.step(5);
+    CHECK(str(t.host("script.status"), "result.scripts.0.resting").starts_with("update rests: "));
+    t.say(t.two, "hello");
+    t.host.step(2);
+    CHECK(at(status_of(t.host), "running").as_bool() == true);
+    CHECK(said(t.host).find("this call rests for 1 s") != std::string::npos);
+}
+
+TEST_CASE("one player's costly messages wait their turn and leave the others' alone") {
+    Table t;
+    write(t.host.dir.path / "scripts/count.ts", R"(export default script({
+  state: { heavy: 0 },
+  on_net(event: NetEvent) {
+    if (event.data === "heavy") this.entity.transform.position = [++this.state.heavy, 0, 0]
+    if (event.data === "mine") console.log("mine after " + this.state.heavy)
+  },
+}))");
+    REQUIRE_OK(t.host("entity.create", R"({"path":"/count","set":{"Script":{"file":"scripts/count.ts"}}})"));
+    Table& u = t;
+    u.host.step(2);
+    for (int i = 0; i < 40; ++i) u.say(u.one, "heavy");
+    u.say(u.two, "mine");
+    u.host.step(1);
+    CHECK(said(u.host).find("mine after 1\n") != std::string::npos);
+    CHECK(u.host.x("/count") <= 3);
+    u.host.step(60);
+    CHECK(u.host.x("/count") == 40);
+}

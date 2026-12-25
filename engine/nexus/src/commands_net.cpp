@@ -115,6 +115,7 @@ Result<void> NetSystem::join(std::string address, std::string name) {
 void NetSystem::close() {
     session_.reset();
     role_.clear();
+    open_ = false;
     me_ = 0;
     peers_.clear();
 }
@@ -162,7 +163,10 @@ void NetSystem::tick(SimContext& context) {
     engine_.input->keep_net(now, context.tick());
     for (Json& e : now) {
         const std::string type = *e.find("type")->as_string();
-        if (type == "open") continue;
+        if (type == "open") {
+            open_ = true;
+            continue;
+        }
         const Json* peer = e.find("peer");
         const Json* name = e.find("name");
         const auto id = peer ? static_cast<std::uint32_t>(peer->as_uint().value_or(0)) : 0;

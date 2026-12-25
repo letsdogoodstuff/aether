@@ -28,6 +28,8 @@ public:
     bool send(std::uint32_t to, std::string_view data, bool bytes);
     Json peers() const;  // {role, me, peers: [{id, name}]}
     bool at_a_table() const { return !role_.empty(); }
+    // Whether a table is open as far as the recorded events tell, so that a replay answers the same.
+    bool table_open() const { return open_; }
     // Of this tick, for on_net.
     const Json::Array& events() const { return events_; }
 
@@ -44,6 +46,7 @@ private:
     std::unique_ptr<net::Session> session_;
     std::string role_;  // "host", "player" or none
     std::uint32_t me_ = 0;
+    bool open_ = false;
     std::map<std::uint32_t, std::string> peers_;
     Json::Array pending_, events_;  // what the engine itself has to tell at the next tick; what this tick brought
 };
