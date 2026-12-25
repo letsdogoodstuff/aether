@@ -198,7 +198,7 @@ against the same limits and the oldest go first. What a script reads is not in `
 file dialog are not there yet: they would copy between a chosen file and a document.
 
 **Meshes made while the game runs.** `mesh.set` takes positions, indices and optionally normals, UVs, vertex colours and
-material groups, and `runtime:<name>` then stands wherever a mesh does (`MeshRenderer.mesh`, a mesh collider). Setting a
+material groups (a script may give the number lists as typed arrays, which are then taken as they are), and `runtime:<name>` then stands wherever a mesh does (`MeshRenderer.mesh`, a mesh collider). Setting a
 name again replaces the mesh: the rasteriser, the ray scene (and so shadows, bounced light and reflections) and the
 bodies take the new one at once, what rested on it wakes, and only that mesh is built again. So terrain that is edited
 live is made in pieces, a mesh each. The meshes belong to the run: `sim.reset`, `game.restart`, `game.load` and a change of

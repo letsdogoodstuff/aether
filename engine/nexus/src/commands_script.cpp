@@ -149,6 +149,9 @@ std::string make_types(const input::Map& map) {
             std::erase_if(rest.fields, [](const Field& f) { return f.name == "ops"; });
             args = "{ ops: Operation[] } & " + shape_type(rest);
         }
+        // A script may give these as typed arrays too.
+        if (spec->name == "mesh.set")
+            for (std::size_t at = 0; (at = args.find("number[]", at)) != std::string::npos;) args.replace(at, 8, "NumberList");
         out += comment(spec->doc, "  ");
         Shape answer = spec->result;
         // In a script it changes the running scene, which has no journal.
@@ -250,6 +253,7 @@ declare function range(value: number, min: number, max: number): Range;
 declare function find(path: string): Entity;
 declare function tryFind(path: string): Entity | undefined;
 
+type NumberList = number[] | Float32Array | Float64Array | Uint32Array | Uint16Array | Uint8Array | Int32Array | Int16Array | Int8Array;
 type ParamValue<T> = T extends EntityRef ? Entity : T extends Range ? number : T extends boolean ? boolean : T extends number ? number : T extends string ? string : T extends number[] ? Vec3 : never;
 
 interface ScriptSelf<P, S> {
@@ -1087,7 +1091,10 @@ private:
 
     const World& running() const { return *engine_.sim.world; }
 
-    Result<Json> call(std::string_view command, const Json& given) override {
+    Result<Json> call(std::string_view command, const Json& given) override { return call_numbers(command, given, {}); }
+    Result<Json> call_numbers(std::string_view command, const Json& given, const std::vector<script::Numbers>& numbers) override {
+        if (!numbers.empty() && command != "mesh.set")
+            return fail(ErrorCode::invalid_value, "only mesh.set takes typed arrays; give a plain array (Array.from)", numbers.front().name);
         if (std::ranges::find(kAllowed, command) == std::end(kAllowed))
             return fail(ErrorCode::permission_denied, "scripts may not use this command");
         const CommandSpec* spec = builtin_registry().find(command);
@@ -1103,6 +1110,7 @@ private:
         if (command == "animator.play") return play(args);
         Call call{.engine = engine_, .args = args, .connection = 0, .session = session_};
         call.script = true;
+        call.numbers = &numbers;
         call.deadline = Clock::now() + std::chrono::seconds(1);
         auto reply = spec->handler(call);
         if (!reply) return fail(std::move(reply.error()));

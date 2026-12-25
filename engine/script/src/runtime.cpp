@@ -3,6 +3,7 @@
 #include <quickjs.h>
 
 #include <algorithm>
+#include <cstring>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -396,8 +397,47 @@ JSValue to_js(JSContext* c, const Json& json) {
 // How deep a value may be that leaves a script. Counted from below zero, a caller has more levels.
 constexpr int kDeepest = 24;
 
-// What JSON can say of a value. `budget` bounds the whole of it.
-Result<Json> to_json_value(JSContext* c, JSValueConst v, int depth, std::size_t& budget) {
+constexpr std::size_t kMostNumbers = std::size_t{4} << 20;  // of one typed array
+constexpr std::size_t kMostInCall = 6'000'000;                  // of all of one call, seen to before any is copied
+
+// The elements of a typed array of whole or floating numbers.
+Result<std::vector<double>> numbers_of(JSContext* c, JSValueConst v, int type, std::size_t room) {
+    std::size_t offset = 0, bytes = 0, each = 0, size = 0;
+    Value buffer(c, JS_GetTypedArrayBuffer(c, v, &offset, &bytes, &each));
+    const std::uint8_t* data = buffer.failed() ? nullptr : JS_GetArrayBuffer(c, &size, buffer);
+    if (buffer.failed() || (!data && bytes != 0) || offset + bytes > size) {
+        JS_FreeValue(c, JS_GetException(c));
+        return fail(ErrorCode::invalid_value, "a typed array cannot be read");
+    }
+    const std::size_t count = each != 0 ? bytes / each : 0;
+    if (count > kMostNumbers) return fail(ErrorCode::limit_exceeded, "the typed array is too large to pass to a command");
+    if (count > room) return fail(ErrorCode::limit_exceeded, std::format("the typed arrays of one call hold at most {} numbers together", kMostInCall));
+    std::vector<double> out(count);
+    const auto take = [&]<class T>(T) {
+        for (std::size_t i = 0; i < count; ++i) {
+            T one;
+            std::memcpy(&one, data + offset + i * sizeof(T), sizeof(T));
+            out[i] = static_cast<double>(one);
+        }
+    };
+    switch (type) {
+        case JS_TYPED_ARRAY_UINT8C:
+        case JS_TYPED_ARRAY_UINT8: take(std::uint8_t{}); break;
+        case JS_TYPED_ARRAY_INT8: take(std::int8_t{}); break;
+        case JS_TYPED_ARRAY_INT16: take(std::int16_t{}); break;
+        case JS_TYPED_ARRAY_UINT16: take(std::uint16_t{}); break;
+        case JS_TYPED_ARRAY_INT32: take(std::int32_t{}); break;
+        case JS_TYPED_ARRAY_UINT32: take(std::uint32_t{}); break;
+        case JS_TYPED_ARRAY_FLOAT32: take(float{}); break;
+        case JS_TYPED_ARRAY_FLOAT64: take(double{}); break;
+        default: return fail(ErrorCode::invalid_value, "a typed array of this kind cannot be passed to a command");
+    }
+    return out;
+}
+
+// What JSON can say of a value. `budget` bounds the whole of it. With `numbers`, the typed arrays that are properties of
+// the value itself go there, and an empty array stands for each.
+Result<Json> to_json_value(JSContext* c, JSValueConst v, int depth, std::size_t& budget, std::vector<Numbers>* numbers = nullptr) {
     if (depth > kDeepest || budget == 0) return fail(ErrorCode::limit_exceeded, "the value is too deep or too large to pass to a command");
     --budget;
     if (JS_IsNull(v) || JS_IsUndefined(v)) return Json();
@@ -437,11 +477,16 @@ Result<Json> to_json_value(JSContext* c, JSValueConst v, int depth, std::size_t&
     if (JS_GetOwnPropertyNames(c, &names, &count, v, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) return fail(ErrorCode::invalid_value, "an object cannot be read");
     Json::Object out;
     Errors errors;
+    std::size_t room = kMostInCall;
     for (std::uint32_t i = 0; i < count && errors.empty(); ++i) {
         Value item(c, JS_GetProperty(c, v, names[i].atom));
         if (JS_IsUndefined(item)) continue;
         const char* key = JS_AtomToCString(c, names[i].atom);
-        auto made = to_json_value(c, item, depth + 1, budget);
+        const int typed = numbers ? JS_GetTypedArrayType(item) : -1;
+        Result<Json> made = Json::make_array();
+        if (typed < 0) made = to_json_value(c, item, depth + 1, budget);
+        else if (auto read = numbers_of(c, item, typed, room)) room -= read->size(), numbers->push_back({key ? key : "", std::move(*read)});
+        else made = fail(std::move(read.error()));
         if (made) out.emplace_back(key ? key : "", std::move(*made));
         else errors = std::move(made.error());
         if (key) JS_FreeCString(c, key);
@@ -781,9 +826,11 @@ struct Runtime::Impl {
         if (of(c).drawing && text_of(c, argv[0]) != "game.carried") return JS_ThrowPlainError(c, "ui() only reads: commands are for update()");
         const std::string command = text_of(c, argv[0]);
         of(c).work += 500;  // a command does far more than a loop turn
-        auto args = to_json_value(c, argv[1]);
+        std::vector<Numbers> numbers;
+        std::size_t budget = 1'000'000;
+        auto args = to_json_value(c, argv[1], 0, budget, &numbers);
         if (!args) return throw_text(c, args.error());
-        auto result = of(c).host.call(command, *args);
+        auto result = of(c).host.call_numbers(command, *args, numbers);
         if (result) of(c).work += size_of(*result) * 10;
         if (!result) return JS_ThrowPlainError(c, "%s: %s%s%s", command.c_str(), result.error().front().path.c_str(),
                                                result.error().front().path.empty() ? "" : ": ", result.error().front().message.c_str());

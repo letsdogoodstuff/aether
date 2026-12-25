@@ -134,6 +134,42 @@ export default script({
     CHECK_MESSAGE(p.x("/marker") == doctest::Approx(2), write_json(p.status()));
 }
 
+TEST_CASE("a script gives mesh.set typed arrays, which no other command takes") {
+    Project p;
+    p.script("typed.ts", R"(
+export default script({
+  state: { y: 0, said: "" },
+  update() {
+    const y = ++this.state.y
+    // A view into a larger buffer, as a script cuts its pieces.
+    const all = new Float32Array([9, 9, 9, -5, y, -5, -5, y, 5, 5, y, 5, 5, y, -5])
+    aether.call("mesh.set", { name: "ground", positions: all.subarray(3), indices: new Uint16Array([0, 1, 2, 0, 2, 3]),
+      uvs: new Float64Array([0, 0, 0, 1, 1, 1, 1, 0]), normals: [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0] })
+    const hit = aether.call("sim.raycast", { origin: [1, 9, 2], direction: [0, -1, 0] })
+    const wrong: string[] = []
+    const tri = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
+    try { aether.call("mesh.set", { name: "a", positions: tri, indices: new Float32Array([0, 1, 1.5]) }) } catch (e) { wrong.push(String(e)) }
+    try { aether.call("mesh.set", { name: "a", positions: new Float32Array([NaN, 0, 0, 1, 0, 0, 0, 1, 0]), indices: [0, 1, 2] }) } catch (e) { wrong.push(String(e)) }
+    try { aether.call("sim.raycast", { origin: new Float32Array(3) as any, direction: [0, -1, 0] }) } catch (e) { wrong.push(String(e)) }
+    // One buffer under four names: each is within what one may hold, all of them together are not.
+    const bytes = new Uint8Array(2_000_000)
+    try { aether.call("mesh.set", { name: "a", positions: bytes, indices: bytes, uvs: bytes, colors: bytes }) } catch (e) { if (String(e).includes("together")) wrong.push(String(e)) }
+    this.state.said = wrong.join(" | ")
+    console.log(this.state.said)
+    this.entity.transform.position = [9 - (hit.distance ?? 100), wrong.length, 0]
+  },
+})
+)");
+    p.create(R"({"path":"/ground","set":{"Transform":{},"MeshRenderer":{"mesh":"runtime:ground"},"Collider":{"shape":"mesh"}}})");
+    p.create(R"({"path":"/marker","set":{"Transform":{},"Script":{"file":"scripts/typed.ts"}}})");
+    const Json checked = p.check("scripts/typed.ts");
+    CHECK_MESSAGE(at(checked, "result.ok").as_bool() == true, write_json(checked));
+    p.step(2);
+    CHECK_MESSAGE(p.x("/marker") == doctest::Approx(2), write_json(p.status()));
+    const Json found = p.call("scene.query", R"({"ids":["/marker"],"fields":["Transform.position"],"world":"running"})");
+    CHECK_MESSAGE(write_json(found).find(",4.0,0.0]") != std::string::npos, write_json(found));
+}
+
 TEST_CASE("script.check finds type errors and wrong params without running anything") {
     Project p;
     p.script("bad.ts", "export default script({\n  state: { n: 0 },\n  update(dt) {\n    this.state.n = \"one\"\n    console.log(dt)\n  },\n})\n");

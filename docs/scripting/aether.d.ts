@@ -767,7 +767,7 @@ interface Commands {
   /** Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: a held mouse only turns (input.look). */
   "game.cursor": { args: { free: boolean; }; result: { free: boolean; } };
   /** Make or replace a mesh while the game runs, for MeshRenderer.mesh and mesh colliders: "runtime:<name>". Pictures, light and collisions take the new triangles at once, and the old ones are let go. Make what changes often, such as terrain, in pieces: only the piece that is set is built again. The mesh belongs to the run: sim.reset, game.restart, game.load and a change of level drop it (mesh.list). */
-  "mesh.set": { args: { name: string; positions: number[]; indices: number[]; normals?: number[]; uvs?: number[]; colors?: number[]; groups?: ({ count: number; material?: string; })[]; }; result: { mesh: string; vertices: number; triangles: number; } };
+  "mesh.set": { args: { name: string; positions: NumberList; indices: NumberList; normals?: NumberList; uvs?: NumberList; colors?: NumberList; groups?: ({ count: number; material?: string; })[]; }; result: { mesh: string; vertices: number; triangles: number; } };
   /** Drop a mesh that mesh.set made. What still names it is not drawn and collides with nothing. */
   "mesh.remove": { args: { name: string; }; result: { removed: boolean; } };
   /** The meshes that mesh.set made in this run. */
@@ -868,6 +868,7 @@ declare function range(value: number, min: number, max: number): Range;
 declare function find(path: string): Entity;
 declare function tryFind(path: string): Entity | undefined;
 
+type NumberList = number[] | Float32Array | Float64Array | Uint32Array | Uint16Array | Uint8Array | Int32Array | Int16Array | Int8Array;
 type ParamValue<T> = T extends EntityRef ? Entity : T extends Range ? number : T extends boolean ? boolean : T extends number ? number : T extends string ? string : T extends number[] ? Vec3 : never;
 
 interface ScriptSelf<P, S> {

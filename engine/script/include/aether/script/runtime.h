@@ -33,8 +33,19 @@ struct Pointer {
     Vec3 origin{}, direction{};                 // from that camera through the pointer, world space
 };
 
+// A typed array that a call was given, taken as it is instead of as a JSON array; the arguments hold an empty one for it.
+struct Numbers {
+    std::string name;
+    std::vector<double> values;
+};
+
 class Host {
 public:
+    // call(), with the typed arrays among the arguments. Who takes none refuses them.
+    virtual Result<Json> call_numbers(std::string_view command, const Json& args, const std::vector<Numbers>& numbers) {
+        if (!numbers.empty()) return fail(ErrorCode::invalid_value, "typed arrays are not taken here", numbers.front().name);
+        return call(command, args);
+    }
     virtual std::optional<Pointer> pointer() { return std::nullopt; }
     // Empty if there is no action of that name.
     virtual std::optional<Action> action(std::string_view name) = 0;

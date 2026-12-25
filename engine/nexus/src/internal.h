@@ -28,7 +28,7 @@
 namespace aether::assets { class AssetDatabase; }
 namespace aether::animation { class Library; class Player; }
 namespace aether::physics { struct Geometry; class World; }
-namespace aether::script { struct NavEvent; }
+namespace aether::script { struct NavEvent; struct Numbers; }
 namespace aether::ui { struct Picture; }
 
 namespace aether::nexus {
@@ -218,6 +218,7 @@ struct Call {
     const std::atomic<bool>* cancel_flag = nullptr;
     Clock::time_point deadline{};
     bool script = false;  // from a script: acts on the running world, and is not journalled
+    const std::vector<script::Numbers>* numbers = nullptr;  // the typed arrays of a script's call (mesh.set)
     double waited_assets_s = 0;  // before this call: the command was put off until assets were in
 
     // Fails once the request is cancelled or out of time.

@@ -5,9 +5,11 @@
 #include <cmath>
 #include <format>
 #include <limits>
+#include <span>
 
 #include "aether/assets/database.h"
 #include "aether/physics/physics.h"
+#include "aether/script/runtime.h"
 #include "internal.h"
 #ifdef AETHER_RENDER
 #include "aether/render/mesh.h"
@@ -36,21 +38,34 @@ Result<void> need_run(const Engine::Impl& engine) {
                  .hint = "sim.play or sim.step first"});
 }
 
+// The numbers of an argument: a script's typed array as it is, else the JSON array. Empty if it was not given.
+std::span<const double> values(const Call& call, std::string_view key, std::vector<double>& storage) {
+    if (call.numbers)
+        for (const script::Numbers& one : *call.numbers)
+            if (one.name == key) return one.values;
+    if (const Json* given = call.args.find(key)) {
+        const Json::Array& a = *given->as_array();
+        storage.reserve(a.size());
+        for (const Json& v : a) storage.push_back(*v.as_number());
+    }
+    return storage;
+}
+
 // Flat numbers, `each` to a vertex; `vertices` 0: any count.
-Result<std::vector<float>> numbers(const Json& args, std::string_view key, std::size_t each, std::size_t vertices) {
+Result<std::vector<float>> numbers(const Call& call, std::string_view key, std::size_t each, std::size_t vertices) {
     std::vector<float> out;
-    const Json* given = args.find(key);
-    if (!given) return out;
-    const Json::Array& a = *given->as_array();
+    if (!call.args.find(key)) return out;
+    std::vector<double> storage;
+    const std::span<const double> a = values(call, key, storage);
     if (vertices != 0 ? a.size() != vertices * each : a.size() % each != 0)
         return fail(ErrorCode::invalid_value,
                     vertices != 0 ? std::format("{} has {} numbers; {} vertices need {}", key, a.size(), vertices, vertices * each)
                                   : std::format("{} has {} numbers, which is not {} to a vertex", key, a.size(), each),
                     std::string(key));
     out.reserve(a.size());
-    for (const Json& v : a) {
-        const float f = static_cast<float>(*v.as_number());
-        if (!std::isfinite(f)) return fail(ErrorCode::invalid_value, std::format("{} holds a number too large for a mesh", key), std::string(key));
+    for (const double v : a) {
+        const float f = static_cast<float>(v);
+        if (!std::isfinite(f)) return fail(ErrorCode::invalid_value, std::format("{} holds a number that is none, or too large for a mesh", key), std::string(key));
         out.push_back(f);
     }
     return out;
@@ -132,10 +147,11 @@ Result<Reply> set(Call& call) {
     auto reference = reference_of(call.args);
     if (!reference) return fail(std::move(reference.error()));
 
-    auto flat = numbers(call.args, "positions", 3, 0);
+    auto flat = numbers(call, "positions", 3, 0);
     if (!flat) return fail(std::move(flat.error()));
     const std::size_t vertices = flat->size() / 3;
-    const Json::Array& given = *call.args.find("indices")->as_array();
+    std::vector<double> storage;
+    const std::span<const double> given = values(call, "indices", storage);
     if (vertices < 3 || given.empty())
         return fail({.code = ErrorCode::invalid_value, .message = "a mesh needs at least one triangle", .path = "indices", .hint = "mesh.remove takes one away"});
     if (vertices > kMostVertices || given.size() > kMostIndices)
@@ -144,9 +160,8 @@ Result<Reply> set(Call& call) {
     if (given.size() % 3 != 0) return fail(ErrorCode::invalid_value, std::format("{} indices are not three to a triangle", given.size()), "indices");
     std::vector<std::uint32_t> indices;
     indices.reserve(given.size());
-    for (const Json& v : given) {
-        const double d = *v.as_number();
-        if (d < 0 || d >= static_cast<double>(vertices))
+    for (const double d : given) {
+        if (!(d >= 0 && d < static_cast<double>(vertices) && d == std::floor(d)))
             return fail(ErrorCode::invalid_value, std::format("an index is {}; the vertices are 0 to {}", d, vertices - 1), "indices");
         indices.push_back(static_cast<std::uint32_t>(d));
     }
@@ -158,11 +173,11 @@ Result<Reply> set(Call& call) {
         return fail({.code = ErrorCode::limit_exceeded, .message = std::format("a run holds at most {} made meshes and {} of their vertices together", kMostMeshes, kMostAll),
                      .path = "name", .hint = "mesh.remove what is not shown any more"});
 
-    auto normals = numbers(call.args, "normals", 3, vertices);
+    auto normals = numbers(call, "normals", 3, vertices);
     if (!normals) return fail(std::move(normals.error()));
-    auto uvs = numbers(call.args, "uvs", 2, vertices);
+    auto uvs = numbers(call, "uvs", 2, vertices);
     if (!uvs) return fail(std::move(uvs.error()));
-    auto colors = numbers(call.args, "colors", 4, vertices);
+    auto colors = numbers(call, "colors", 4, vertices);
     if (!colors) return fail(std::move(colors.error()));
 
     MadeMesh made;
