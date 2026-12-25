@@ -887,6 +887,13 @@ Json::Array Engine::Impl::asset_issues(const World& world) const {
     std::set<std::string> told;  // files whose settings were already mentioned
     for (const auto& record : world.snapshot().records()) {
         for (const std::string& reference : assets::references_of(*record)) {
+            // A mesh that the game made is in no file and not built in. Outside a run none is made yet.
+            if (reference.starts_with(kMadePrefix)) {
+                if (sim.world && !sim.meshes.contains(reference) && out.size() < kMost)
+                    out.push_back(Json(Json::Object{{"code", "asset_missing"}, {"entity", to_string(record->id)}, {"reference", reference},
+                                                    {"message", reference.substr(0, 200) + ": the game has made no mesh of this name (mesh.set, mesh.list)"}}));
+                continue;
+            }
             const std::string path = source_file(reference);
 #if defined(AETHER_RENDER)
             if (const std::string why = unknown_builtin(reference); !why.empty() && out.size() < kMost)

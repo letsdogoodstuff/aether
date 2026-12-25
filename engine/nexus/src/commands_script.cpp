@@ -1044,7 +1044,7 @@ public:
         under_pointer_ = under_pointer_ || focus_.over_scroll();  // its wheel is the screen's
         const std::uint8_t down = point ? point->buttons : 0;
         const std::uint8_t was = engine_.input->pointer_before() ? engine_.input->pointer_before()->buttons : 0;
-        taken_ = static_cast<std::uint8_t>(taken_ & (down | was));  // a tick after it was let go
+        taken_ = static_cast<std::uint8_t>(taken_ & was);  // through the tick in which it is let go
         if (menu_open_ || under_pointer_) taken_ = static_cast<std::uint8_t>(taken_ | (down & ~was));
         // On the screens as they were drawn at the end of the tick before, which is what the player saw.
         const std::vector<std::pair<EntityId, Json>> done = menus(context.tick());

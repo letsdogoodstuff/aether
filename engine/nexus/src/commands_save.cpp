@@ -231,6 +231,7 @@ Result<Json> picture(Engine::Impl& engine, Result<void>* holds = nullptr, bool s
     }
     for (const auto& [id, record] : authored->records)
         if (!running->records.contains(id)) destroyed.push(Json(Json::Object{{"id", id}, {"was", was_of(record)}}));
+    forget_dead(engine.sim);  // a command may have destroyed one since the last tick
     for (const auto& [id, type] : engine.sim.driven) driven.push(Json(Json::Array{id.value, static_cast<std::uint64_t>(type)}));
 
     auto scripts = save_scripts(engine);
@@ -398,6 +399,7 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
         if (!a || a->size() != 2 || !(*a)[0].as_uint() || !(*a)[1].as_uint() || *(*a)[1].as_uint() >= scene::kComponentTypeCount) return unfit("what is driven");
         engine.sim.driven.emplace(EntityId{*(*a)[0].as_uint()}, static_cast<ComponentType>(*(*a)[1].as_uint()));
     }
+    forget_dead(engine.sim);  // a save of an earlier version carries the dead ones too
 
     const auto previous = frame_from(input->find("previous")), current = frame_from(input->find("current"));
     if (!previous || !current) return unfit("input");
@@ -544,13 +546,14 @@ Result<Reply> game_load(Call& call) {
     Engine::Impl& engine = call.engine;
     const std::string slot = *call.args.find("slot")->as_string();
     Reply reply;
-    // A script asks in the middle of a tick: it happens when that is over.
-    if (engine.ticking) {
+    // A script asks in the middle of a tick, or the game's code: it happens when that is over.
+    if (engine.must_wait()) {
         if (auto path = file_of(engine, slot); !path) return fail(std::move(path.error()));
         engine.sim.load = slot;
         engine.sim.restart = false;
         engine.sim.next_level.reset();
         reply.result.set("tick", engine.sim.tick).set("warnings", Json::make_array());
+        if (!engine.ticking) reply.result.set("note", "it is loaded when the game's code has returned");
         return reply;
     }
     auto loaded = load(engine, slot);
@@ -581,7 +584,8 @@ Result<Reply> game_load_level(Call& call) {
     engine.sim.next_level = Simulation::Level{std::move(level->first), std::move(level->second), std::move(carried)};
     engine.sim.load.clear();
     engine.sim.restart = false;
-    if (!engine.ticking) change_level(engine);
+    if (!engine.must_wait()) change_level(engine);
+    else if (!engine.ticking) reply.result.set("note", "the level changes when the game's code has returned");
     return reply;
 }
 

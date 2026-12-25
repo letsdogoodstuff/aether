@@ -230,6 +230,23 @@ bool reads_other_files(const Delta& d) {
 }
 }  // namespace
 
+void forget_dead(Simulation& sim) {
+    if (!sim.world) return;
+    const World& world = *sim.world;
+    const bool same = sim.driven_world == world.lineage();
+    if (same && sim.driven_revision == world.revision()) return;
+    const auto changes = same ? world.changes_since(sim.driven_revision) : std::nullopt;
+    if (!changes) {
+        std::erase_if(sim.driven, [&](const auto& key) { return !world.alive(key.first); });
+    } else {
+        for (const scene::Change& change : *changes)
+            if (change.structure && !world.alive(change.id))
+                for (auto it = sim.driven.lower_bound({change.id, ComponentType{}}); it != sim.driven.end() && it->first == change.id;) it = sim.driven.erase(it);
+    }
+    sim.driven_world = world.lineage();
+    sim.driven_revision = world.revision();
+}
+
 Result<Reply> mutate(Call& call, const std::string& label, const std::string& kind,
                      const std::function<Result<void>(Editor&, Reply&)>& body, bool forward) {
     Engine::Impl& engine = call.engine;
@@ -424,9 +441,14 @@ void Engine::Impl::run_tick(std::vector<double>* took) {
     }
     ticking = false;
     if (const auto asked = std::exchange(freeze_asked, std::nullopt)) sim.frozen = *asked;
+    forget_dead(sim);
     save_if_asked(*this);
     guard_tick(*this);
-    // In this order: the save above; then game.quit, or else the last asked of game.load and game.restart.
+    do_asked();  // after the save above
+}
+
+void Engine::Impl::do_asked() {
+    // game.quit, or else the last asked of game.load and game.restart.
     if (std::exchange(sim.quit, false)) {
         guard_quit(*this);
         quit_run(*this);
@@ -1060,7 +1082,7 @@ void Engine::told_by_guard(const std::vector<std::string>& lines) {
         if (line.starts_with("hold ")) guard_hold(*impl_, line.substr(5));
         if (line == "fresh") {
             const auto data = impl_->options.guard.empty() ? data_directory(impl_->options) : impl_->options.guard;
-            if (const auto report = crash_report(data)) guard_notice(*impl_, crash_line(*report) + ". There was nothing to go back to: it starts anew.");
+            if (const auto report = crash_report(data)) guard_notice(*impl_, "The game had a problem and started again.", crash_line(*report) + ". There was nothing to go back to: it starts anew.");
             crash_dealt_with(data);
         }
         if (!line.starts_with("table ")) continue;

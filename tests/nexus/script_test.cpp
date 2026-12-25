@@ -1737,3 +1737,26 @@ TEST_CASE("an engine killed inside a level has its authored edits, and the level
     CHECK(num(call("game.carried"), "result.carried.coins") == 5);
 }
 
+
+TEST_CASE("a press on the world in the tick after one on the screen is let go is the world's") {
+    Project p;
+    p.script("table.ts", R"js(
+export default script({
+  state: { held: 0 },
+  update() { const pointer = this.input.pointer; if (pointer && pointer.held("left")) this.state.held += 1 },
+  ui() { return ui.box({ modal: false }, ui.button("card", { name: "card", style: { width: 200, height: 200 } }), ui.text("held=" + this.state.held)) },
+})
+)js");
+    p.create(R"({"path":"/table","set":{"Script":{"file":"scripts/table.ts"}}})");
+    p.step(2);
+    REQUIRE_OK(p.call("game.cursor", R"({"free":true})"));
+    const auto at_point = [&](const char* point, const char* buttons, int ticks) {
+        REQUIRE_OK(p.call("sim.input", std::format(R"({{"pointer":{{"at":{},"buttons":{}}},"ticks":{}}})", point, buttons, ticks)));
+        p.step(ticks);
+    };
+    at_point("[0.02,0.02]", R"(["left"])", 1);  // on the card
+    at_point("[0.02,0.02]", "[]", 1);
+    at_point("[0.5,0.5]", R"(["left"])", 3);  // on the world at once, and held
+    p.step(1);
+    CHECK_MESSAGE(write_json(p.call("ui.tree")).find("held=3") != std::string::npos, write_json(p.call("ui.tree")), write_json(p.call("log.query")), write_json(p.call("script.status")));
+}

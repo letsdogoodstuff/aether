@@ -1121,3 +1121,45 @@ TEST_CASE("a removed document can be brought back, and what is kept of removed o
     CHECK(done("document.write", R"({"name":"too-many","content":"x"})"));
     CHECK_FALSE(done("document.read", R"({"name":"n0","previous":true})"));
 }
+
+TEST_CASE("what is destroyed is no longer driven: a thousand things made and destroyed leave the saves as they were") {
+    TempDir dir;
+    write(dir.path / "scripts/maker.ts", R"ts(
+export default script({
+  update() {
+    aether.call("entity.create", { path: "/made", set: { Transform: {}, PointLight: {} } })
+    aether.call("entity.create", { path: "/made/part", set: { Transform: {} } })
+    aether.call("entity.destroy", { entity: "/made" })
+    this.entity.transform.position = [1, 0, 0]
+  },
+})
+)ts");
+    Game g(dir.path);
+    g.ask("entity.create", R"({"path":"/maker","set":{"Transform":{},"Script":{"file":"scripts/maker.ts"}}})");
+    const auto driven = [&](const char* slot) {
+        g.ask("game.save", std::string(R"({"slot":")") + slot + "\"}");
+        const std::string text = contents(dir.path / "saves" / (std::string(slot) + ".save"));
+        const auto saved = parse_json(text.substr(text.find('\n') + 1), {.max_bytes = 1u << 24});
+        REQUIRE(saved.has_value());
+        return *saved;
+    };
+    g.step(2);
+    const Json first = driven("first");
+    g.step(1000);
+    const Json later = driven("later");
+    CHECK(write_json(*later.find("driven")) == write_json(*first.find("driven")));
+    CHECK(later.find("driven")->as_array()->size() == 1);  // the maker's own place
+    CHECK(contents(dir.path / "saves/later.save").size() < contents(dir.path / "saves/first.save").size() + 100);
+
+    // A save of an earlier version carries the dead ones: they are not taken over.
+    Json old = later;
+    Json list = *old.find("driven");
+    list.push(Json(Json::Array{std::uint64_t{999999}, std::uint64_t{0}}));
+    old.set("driven", std::move(list));
+    const std::string body = write_json(old);
+    std::uint64_t digest = 14695981039346656037ull;
+    for (const char c : body) digest = (digest ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+    write(dir.path / "saves/old.save", std::format("aether.save 1 {:016x} {}\n", digest, body.size()) + body);
+    g.ask("game.load", R"({"slot":"old"})");
+    CHECK(write_json(*driven("again").find("driven")) == write_json(*first.find("driven")));
+}

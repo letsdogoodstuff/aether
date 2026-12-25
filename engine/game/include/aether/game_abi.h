@@ -148,6 +148,8 @@ typedef struct {
     void (*net)(void* game, const AetherNetEvent* event);                   /* null: none */
     void (*restored)(void* game);                                           /* a snapshot has been put back; null: none */
     void (*author)(void* game, const AetherAuthorMessage* message);         /* null: none */
+    /* Frees all that this registration made. Called once nothing of it can run any more; `game` is gone afterwards. */
+    void (*release)(void* game);
 } AetherModule;
 
 /* The one symbol of a game's library. 0: it refuses (a different AETHER_GAME_ABI, or it failed). */

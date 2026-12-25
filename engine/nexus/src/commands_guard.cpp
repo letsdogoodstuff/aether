@@ -21,6 +21,18 @@ namespace {
 namespace fs = std::filesystem;
 fs::path guard_data(const Engine::Impl& engine) { return engine.options.guard.empty() ? data_directory(engine.options) : engine.options.guard; }
 constexpr auto kCheckpointsApart = std::chrono::milliseconds(500);
+constexpr auto kNoticeFor = std::chrono::seconds(4);
+
+// The notice, in units of a picture 1080 high: at the top, in the middle, always this big, so that where it is is known
+// without laying it out.
+constexpr float kNoticeTop = 24;
+struct NoticeSize {
+    float width, height;
+};
+NoticeSize notice_size(const Guard& guard) {
+    const bool more = guard.also_left_out || !guard.notice_detail.empty();
+    return {more || guard.notice.size() > 50 ? 900.f : 640.f, 56.f + (guard.also_left_out ? 30.f : 0.f) + (guard.notice_detail.empty() ? 0.f : 36.f)};
+}
 
 std::int64_t unix_now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -160,14 +172,16 @@ Result<Reply> recover(Engine::Impl& engine, const Json* name, const Json* cpp) {
         line = std::format("{}. It goes on from {}{}.", crash_line(*report), lost < 2 ? std::string("just before that") : std::format("{} seconds before that", lost),
                            cpp && !cpp->as_bool().value_or(true) ? ", without what its C++ kept" : "");
         crash_dealt_with(data);
+        guard_notice(engine, "The game had a problem and went back " + (lost < 2 ? std::string("a moment.") : std::format("{} seconds.", lost)), line);
     } else {
         line = std::format("Restored from {} seconds ago.", age);
+        guard_notice(engine, line);
     }
-    guard_notice(engine, line);
     Json warnings = Json::make_array();
     for (const std::string& w : *put) warnings.push(w);
     Reply reply;
     reply.result.set("snapshot", chosen->path.filename().string()).set("tick", engine.sim.tick).set("said", line).set("warnings", std::move(warnings));
+    if (!engine.must_wait()) engine.do_asked();  // what on_restore asked for
     return reply;
 }
 
@@ -233,18 +247,43 @@ void guard_hold(Engine::Impl& engine, const std::string& snapshot) { engine.guar
 constexpr std::string_view kLeftOut = "Scripts by other players are off until the game is started anew.";
 
 void guard_left_out(Engine::Impl& engine) {
-    if (std::exchange(engine.guard.left_out, true)) return;
-    std::string before = std::move(engine.guard.notice);
-    guard_notice(engine, std::string(kLeftOut));
-    if (!before.empty()) engine.guard.notice = before + " " + engine.guard.notice;
+    Guard& guard = engine.guard;
+    if (std::exchange(guard.left_out, true)) return;
+    if (guard.notice.empty()) return guard_notice(engine, std::string(kLeftOut));
+    engine.logger.log(LogLevel::warn, "guard", std::string(kLeftOut));
+    guard.also_left_out = true;
+    guard.composed.reset();
 }
 
-void guard_notice(Engine::Impl& engine, const std::string& line) {
-    engine.logger.log(LogLevel::warn, "guard", line);
+void guard_notice(Engine::Impl& engine, const std::string& player, const std::string& detail) {
+    engine.logger.log(LogLevel::warn, "guard", detail.empty() ? player : detail);
     // They are left out while the snapshot is read, before it is said that there was a crash.
-    engine.guard.notice = engine.guard.notice == kLeftOut ? line + " " + std::string(kLeftOut) : line;
-    engine.guard.notice_until = Clock::now() + std::chrono::seconds(12);
+    engine.guard.also_left_out = engine.guard.notice == kLeftOut && player != kLeftOut;
+    engine.guard.notice = player;
+#ifdef AETHER_SHIPPED
+    engine.guard.notice_detail.clear();  // a file and a line say nothing to a player
+#else
+    engine.guard.notice_detail = detail;
+#endif
+    engine.guard.notice_until = Clock::now() + kNoticeFor;
     engine.guard.composed.reset();
+}
+
+void guard_pointer(Engine::Impl& engine, std::optional<input::Pointer>& pointer) {
+    Guard& guard = engine.guard;
+    const std::uint8_t down = pointer ? pointer->buttons : 0;
+    const std::uint8_t before = std::exchange(guard.pointer_buttons, down);
+    if (!down) guard.notice_pressed = false;
+    if (down && !before && !guard.notice.empty() && Clock::now() < guard.notice_until && engine.input->cursor_free()) {  // held, the cursor is nowhere
+        const NoticeSize size = notice_size(guard);
+        const float x = pointer->x * pointer->aspect * 1080 - (pointer->aspect * 1080 - size.width) / 2, y = pointer->y * 1080 - kNoticeTop;
+        if (x >= 0 && x < size.width && y >= 0 && y < size.height) {
+            guard.notice.clear();
+            guard.composed.reset();
+            guard.notice_pressed = true;
+        }
+    }
+    if (guard.notice_pressed) pointer->buttons = 0;
 }
 
 std::shared_ptr<const ui::Picture> guard_picture(Engine::Impl& engine, std::shared_ptr<const ui::Picture> under) {
@@ -256,13 +295,22 @@ std::shared_ptr<const ui::Picture> guard_picture(Engine::Impl& engine, std::shar
         return under;
     }
     if (guard.composed && guard.under == under) return guard.composed;
-    const Json box(Json::Object{
-        {"kind", "box"},
-        {"style", Json(Json::Object{{"position", "absolute"}, {"left", 40}, {"right", 40}, {"bottom", 40}, {"padding", 16},
-                                    {"backgroundColor", "#101418e6"}, {"alignItems", "center"}})},
-        {"children", Json(Json::Array{Json(Json::Object{{"kind", "text"}, {"text", guard.notice},
-                                                        {"style", Json(Json::Object{{"color", "#ffffff"}, {"fontSize", 28}})}})})}});
-    const auto root = ui::parse(Json(Json::Object{{"kind", "box"}, {"children", Json(Json::Array{box})}}));
+    const auto text = [](const std::string& what, const char* color, int size) {
+        return Json(Json::Object{{"kind", "text"}, {"text", what}, {"style", Json(Json::Object{{"color", color}, {"fontSize", size}})}});
+    };
+    Json lines = Json::make_array();
+    lines.push(text(guard.notice, "#ffffff", 24));
+    if (guard.also_left_out) lines.push(text(std::string(kLeftOut), "#ffffff", 20));
+    if (!guard.notice_detail.empty()) lines.push(text(guard.notice_detail, "#a8b0b8", 16));
+    const NoticeSize size = notice_size(guard);
+    const Json box(Json::Object{{"kind", "box"},
+                                {"style", Json(Json::Object{{"width", size.width}, {"height", size.height}, {"backgroundColor", "#101418e6"},
+                                                            {"alignItems", "center"}, {"justifyContent", "center"}})},
+                                {"children", std::move(lines)}});
+    const Json across(Json::Object{{"kind", "box"},
+                                   {"style", Json(Json::Object{{"position", "absolute"}, {"left", 0}, {"right", 0}, {"top", kNoticeTop}, {"alignItems", "center"}})},
+                                   {"children", Json(Json::Array{box})}});
+    const auto root = ui::parse(Json(Json::Object{{"kind", "box"}, {"children", Json(Json::Array{across})}}));
     if (!root) return under;
     auto out = under ? std::make_shared<ui::Picture>(*under) : std::make_shared<ui::Picture>();
     out->screens.push_back(std::make_shared<const ui::Node>(*root));
@@ -281,7 +329,7 @@ void register_guard_commands(Registry& registry) {
                   .kind = CommandKind::mutation,
                   .args = object({{"snapshot", string("Which; without it, the one of the crash or else the newest of the last run")},
                                   {"cpp", boolean("false: without what the C++ kept, which then starts fresh")}}),
-                  .result = object({{"snapshot", string("")}, {"tick", integer("")}, {"said", string("What the player is told")},
+                  .result = object({{"snapshot", string("")}, {"tick", integer("")}, {"said", string("What happened, with the place in the code")},
                                     {"warnings", array(string(""), "")}}),
                   .handler = &game_recover});
 }

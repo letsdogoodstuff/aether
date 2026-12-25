@@ -24,7 +24,8 @@ void write(const std::filesystem::path& path, std::string_view text) {
 struct Project {
     TempDir dir, user;
     std::filesystem::path identity{};  // the player's key file; empty: a key of this run
-    Engine engine{{.project = dir.path, .identity = identity, .trust_code = true, .user_folder = user.path}};
+    bool snapshots = false;
+    Engine engine{{.project = dir.path, .identity = identity, .trust_code = true, .user_folder = user.path, .snapshots = snapshots}};
     Caller call{engine};
     void file(std::string_view name, std::string_view text) const {
         write(dir.path / name, text);
@@ -863,4 +864,266 @@ TEST_CASE("a swap of the C++ is written into the record, which is then not repla
     CHECK_FALSE(ok(refused));
     CHECK(write_json(refused).contains("would not be the same run"));
     p.engine.log().set_sink({});
+}
+
+TEST_CASE("a registration is released: functions and callbacks do not pile up over changes of level and swaps") {
+    Project p;
+    // Every closure holds a token: how many live is told in the environment, which outlasts a library.
+    const std::string code = R"cpp(
+#include <aether/game.h>
+#include <chrono>
+#include <cstdlib>
+#include <string>
+#include <thread>
+static void count(const char* name, int by) {
+    const char* v = std::getenv(name);
+    ::setenv(name, std::to_string((v ? std::atoi(v) : 0) + by).c_str(), 1);
+}
+struct Token {
+    bool alive = true;
+    Token() { count("AETHER_TEST_LIVE", 1); }
+    Token(const Token&) { count("AETHER_TEST_LIVE", 1); }
+    ~Token() { alive = false, count("AETHER_TEST_LIVE", -1); }
+    void use() const {
+        if (!alive) count("AETHER_TEST_DEAD", 1);
+    }
+};
+AETHER_GAME(game) {
+    count("AETHER_TEST_REGISTRATIONS", 1);
+    for (int i = 0; i < 30; ++i) game.fn("f" + std::to_string(i), [t = Token{}, i](aether::Args) { return t.use(), i; });
+    game.on_tick([t = Token{}](float) { t.use(); });  // put aside by the next one, and freed all the same
+    game.on_tick([t = Token{}, &game](float) {
+        t.use();
+        // A build that ends while this tick runs: a command of its own must not swap the code it runs in.
+        if (std::getenv("AETHER_TEST_SLEEP")) {
+            const char* before = std::getenv("AETHER_TEST_REGISTRATIONS");
+            const std::string registered = before ? before : "";
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            game.call("game.call", R"({"name":"f1"})");
+            if (const char* after = std::getenv("AETHER_TEST_REGISTRATIONS"); after && registered != after) count("AETHER_TEST_UNDER", 1);
+        }
+        // Work that takes a while and is not due for long: under way when the level changes, or the code.
+        if (const char* work = std::getenv("AETHER_TEST_WORK"); work && !std::getenv("AETHER_TEST_WORKING")) {
+            ::setenv("AETHER_TEST_WORKING", "1", 1);
+            game.later(
+                1000,
+                [t = Token{}] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                    return t.use(), 1;
+                },
+                [t = Token{}](int) { t.use(), count("AETHER_TEST_DONE", 1); });
+        }
+        if (!std::getenv("AETHER_TEST_TRAVEL")) return;
+        game.call("game.load_level", game.tick() % 2 ? R"({"path":"one.scene"})" : R"({"path":"two.scene"})");
+    });
+    game.on_ui([t = Token{}](const aether::UiEvent&) { t.use(); });
+    game.on_net([t = Token{}](const aether::NetEvent&) { t.use(); });
+    game.on_restore([t = Token{}] { t.use(); });
+    game.on_author([t = Token{}](const aether::AuthorMessage&) { t.use(); });
+    game.view([t = Token{}](aether::Out out) { t.use(), out.number(1); });
+}
+)cpp";
+    p.file("game/game.cpp", code);
+    for (const char* name : {"AETHER_TEST_LIVE", "AETHER_TEST_DEAD", "AETHER_TEST_REGISTRATIONS", "AETHER_TEST_TRAVEL", "AETHER_TEST_WORK", "AETHER_TEST_SLEEP", "AETHER_TEST_UNDER"}) test::set_environment(name, nullptr);
+    const auto told = [](const char* name) {
+        const char* v = std::getenv(name);
+        return v ? std::atoi(v) : 0;
+    };
+    constexpr int kClosures = 37;  // 30 functions, on_tick twice, and five more
+    p.create(R"({"path":"/thing","set":{"Transform":{}}})");
+    for (const char* name : {"one.scene", "two.scene"}) REQUIRE_OK(p.call("scene.save", std::string(R"({"path":")") + name + R"("})"));
+    p.built();
+    p.step(1);
+    CHECK(p.game("f7").as_number() == 7);
+    CHECK(told("AETHER_TEST_LIVE") == kClosures);
+    const int before = told("AETHER_TEST_REGISTRATIONS");
+
+    test::set_environment("AETHER_TEST_TRAVEL", "1");
+    p.step(1100);
+    test::set_environment("AETHER_TEST_TRAVEL", nullptr);
+    p.step(2);
+    CHECK(told("AETHER_TEST_REGISTRATIONS") - before >= 1000);
+    CHECK(told("AETHER_TEST_LIVE") == kClosures);
+    CHECK(p.game("f29").as_number() == 29);
+
+    const int travelled = told("AETHER_TEST_REGISTRATIONS");
+    for (int i = 0; i < 100; ++i) {
+        p.built();  // the same library again: a swap all the same
+        p.step(1);
+        CHECK(p.game("f1").as_number() == 1);
+    }
+    CHECK(told("AETHER_TEST_REGISTRATIONS") - travelled >= 100);
+    CHECK(told("AETHER_TEST_LIVE") == kClosures);
+    // Work under way: finished and dropped before its closures are freed at a change of level, finished and heard of
+    // before a swap.
+    for (const bool swap : {false, true}) {
+        for (const char* name : {"AETHER_TEST_WORKING", "AETHER_TEST_DONE"}) test::set_environment(name, nullptr);
+        test::set_environment("AETHER_TEST_WORK", "1");
+        if (!swap) test::set_environment("AETHER_TEST_TRAVEL", "1");
+        p.step(1);
+        test::set_environment("AETHER_TEST_WORK", nullptr);
+        test::set_environment("AETHER_TEST_TRAVEL", nullptr);
+        if (swap) p.built();
+        p.step(2);
+        CHECK(told("AETHER_TEST_WORKING") == 1);
+        CHECK(told("AETHER_TEST_DONE") == (swap ? 1 : 0));
+        CHECK(told("AETHER_TEST_LIVE") == kClosures);
+    }
+
+    // A change of the code that is built while the game runs, and asks for a command of its own meanwhile.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));  // a file is changed when its time differs
+    p.file("game/game.cpp", code + "// changed\n");
+    test::set_environment("AETHER_TEST_SLEEP", "1");
+    const int swapped_from = told("AETHER_TEST_REGISTRATIONS");
+    for (int i = 0; i < 600 && told("AETHER_TEST_REGISTRATIONS") == swapped_from; ++i) p.step(1);
+    test::set_environment("AETHER_TEST_SLEEP", nullptr);
+    p.step(1);
+    CHECK(told("AETHER_TEST_REGISTRATIONS") > swapped_from);
+    CHECK(told("AETHER_TEST_UNDER") == 0);
+    CHECK(told("AETHER_TEST_LIVE") == kClosures);
+
+    REQUIRE_OK(p.call("sim.reset"));
+    CHECK(told("AETHER_TEST_LIVE") == 0);  // nothing runs: nothing is held
+    CHECK(told("AETHER_TEST_DEAD") == 0);
+}
+
+TEST_CASE("the run is not replaced under the game's code: restart, quit and the two loads wait for it") {
+    Project p{.snapshots = true};
+    // What ask() keeps must still be there when the command that it calls has answered.
+    p.file("game/game.cpp", R"cpp(
+#include <aether/game.h>
+#include <cstdlib>
+#include <string>
+static int told(const char* name) {
+    const char* v = std::getenv(name);
+    return v ? std::atoi(v) : 0;
+}
+static void count(const char* name, int by) { ::setenv(name, std::to_string(told(name) + by).c_str(), 1); }
+struct Token {
+    Token() { count("AETHER_TEST_LIVE", 1); }
+    Token(const Token&) { count("AETHER_TEST_LIVE", 1); }
+    ~Token() { count("AETHER_TEST_LIVE", -1); }
+};
+static bool ask(aether::Game& game, const char* from) {
+    const char* command = std::getenv(from);
+    if (!command) return false;
+    const std::string what = command;
+    const int before = told("AETHER_TEST_LIVE");
+    const std::string args = what == "game.load" ? R"({"slot":"one"})" : what == "game.load_level" ? R"({"path":"one.scene"})" : "";
+    if (!game.call(what, args).ok()) count("AETHER_TEST_REFUSED", 1);
+    if (told("AETHER_TEST_LIVE") == before) count("AETHER_TEST_HELD", 1);
+    return true;
+}
+AETHER_GAME(game) {
+    count("AETHER_TEST_REGISTRATIONS", 1);
+    game.fn("ask", [t = Token{}, &game](aether::Args) { return ask(game, "AETHER_TEST_CALL"); });
+    game.fn("mark", [t = Token{}, &game](aether::Args) { game.checkpoint(); });
+    game.fn("work", [t = Token{}, &game](aether::Args) {
+        game.later(1000, [] { return 1; }, [t = Token{}, &game](int) { ask(game, "AETHER_TEST_DONE"); });
+    });
+    game.on_restore([t = Token{}, &game] { ask(game, "AETHER_TEST_RESTORED"); });
+}
+)cpp");
+    const char* names[] = {"AETHER_TEST_LIVE", "AETHER_TEST_REGISTRATIONS", "AETHER_TEST_HELD",     "AETHER_TEST_REFUSED",
+                           "AETHER_TEST_CALL", "AETHER_TEST_DONE",          "AETHER_TEST_RESTORED"};
+    for (const char* name : names) test::set_environment(name, nullptr);
+    const auto told = [](const char* name) {
+        const char* v = std::getenv(name);
+        return v ? std::atoi(v) : 0;
+    };
+    p.create(R"({"path":"/thing","set":{"Transform":{}}})");
+    REQUIRE_OK(p.call("scene.save", R"({"path":"one.scene"})"));
+    p.built();
+    p.step(1);
+    REQUIRE_OK(p.call("game.save", R"({"slot":"one"})"));
+    int held = 0;
+    // The run was replaced, and only after the code had returned: it registers anew.
+    const auto replaced = [&](const char* command, int registered) {
+        INFO(command);
+        CHECK(told("AETHER_TEST_HELD") == ++held);
+        CHECK(told("AETHER_TEST_REFUSED") == 0);
+        if (std::string_view(command) == "game.quit") {
+            CHECK_FALSE(test::ok(p.call("sim.pause")));  // nothing runs to hold still
+        }
+        p.step(1);
+        CHECK(told("AETHER_TEST_REGISTRATIONS") > registered);
+    };
+    for (const char* command : {"game.restart", "game.load", "game.load_level", "game.quit"}) {
+        const int registered = told("AETHER_TEST_REGISTRATIONS");
+        test::set_environment("AETHER_TEST_CALL", command);
+        CHECK(p.game("ask").as_bool());
+        test::set_environment("AETHER_TEST_CALL", nullptr);
+        replaced(command, registered);
+    }
+    {  // from on_restore
+        p.game("mark");
+        p.step(2);
+        const int registered = told("AETHER_TEST_REGISTRATIONS");
+        test::set_environment("AETHER_TEST_RESTORED", "game.restart");
+        REQUIRE_OK(p.call("game.recover"));
+        test::set_environment("AETHER_TEST_RESTORED", nullptr);
+        replaced("game.restart", registered);
+    }
+    {  // from done() of work that a change of the code finishes
+        p.game("work");
+        const int registered = told("AETHER_TEST_REGISTRATIONS");
+        test::set_environment("AETHER_TEST_DONE", "game.restart");
+        p.built();
+        test::set_environment("AETHER_TEST_DONE", nullptr);
+        replaced("game.restart", registered);
+    }
+}
+
+TEST_CASE("a registration that fails leaves the code before with its own objects, and nothing of its own behind") {
+    Project p;
+    const auto header = [&](const char* more) {
+        p.file("game/state.h", std::string("#pragma once\n#include <aether/game.h>\nstruct State {\n    int gold = 0;\n") + more +
+                                   "};\nAETHER_FIELDS(State, gold)\n");
+    };
+    header("");
+    p.file("game/game.cpp", R"cpp(
+#include "state.h"
+#include <chrono>
+#include <cstdlib>
+#include <stdexcept>
+#include <thread>
+AETHER_GAME(game) {
+    State& state = game.keep<State>("state");
+    if (std::getenv("AETHER_TEST_THROW")) {
+        state.gold = -1;
+        game.later(
+            1,
+            [] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                return 1;
+            },
+            [&game](int) {
+                ::setenv("AETHER_TEST_DONE", "1", 1);
+                game.fn("late", [](aether::Args) {});
+            });
+        throw std::runtime_error("no");
+    }
+    game.fn("set", [&state](aether::Args) { state.gold = 5; });
+    game.fn("gold", [&state](aether::Args) { return state.gold; });
+}
+)cpp");
+    for (const char* name : {"AETHER_TEST_THROW", "AETHER_TEST_DONE"}) test::set_environment(name, nullptr);
+    p.create(R"({"path":"/thing","set":{"Transform":{}}})");
+    p.built();
+    p.step(1);
+    p.game("set");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));  // a file is changed when its time differs
+    header("    int silver = 0;\n");
+    test::set_environment("AETHER_TEST_THROW", "1");
+    p.built();
+    test::set_environment("AETHER_TEST_THROW", nullptr);
+    p.step(3);
+    CHECK(p.game("gold").as_number() == 5);
+    CHECK(std::getenv("AETHER_TEST_DONE") == nullptr);
+    // And a good one after it carries the fields over from the object that stayed.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    header("    int copper = 0;\n    int tin = 0;\n");
+    p.built();
+    p.step(1);
+    CHECK(p.game("gold").as_number() == 5);
 }

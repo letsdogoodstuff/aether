@@ -177,7 +177,7 @@ Result<Reply> input(Call& call) {
             if (auto r = add(*a, list[i].find("ui"), list[i].find("net"), list[i].find("authors"), list[i].find("pointer"), list[i].find("at"), list[i].find("ticks"), index_path("runs", i)); !r) return fail(std::move(r.error()));
         }
     }
-    if (auto ok = system.queue(wanted); !ok) return fail(std::move(ok.error()));
+    if (auto ok = system.queue(wanted, runs != nullptr); !ok) return fail(std::move(ok.error()));
     Reply reply;
     reply.result.set("at", wanted.empty() ? engine.sim.tick + 1 : wanted.front().at).set("tick", engine.sim.tick);
     return reply;
@@ -285,12 +285,12 @@ void InputSystem::reset() {
     controls_ = {};
     events_.clear();
     // What was asked for before the run began is for the run that begins.
-    if (!early_) queued_.clear(), queued_events_.clear(), queued_pointer_.clear(), queued_net_.clear(), queued_authors_.clear(), replaying_ = replaying_authors_ = false;
+    if (!early_) queued_.clear(), queued_events_.clear(), queued_pointer_.clear(), recorded_.clear(), queued_net_.clear(), queued_authors_.clear(), replaying_ = replaying_authors_ = false;
     early_ = false;
     if (!engine_.sim.world) map_.reset();  // input.json is read again for the next run
 }
 
-Result<void> InputSystem::queue(const std::vector<Run>& runs) {
+Result<void> InputSystem::queue(const std::vector<Run>& runs, bool recorded) {
     std::uint64_t total = queued_.size();
     for (const Run& r : runs) total += r.ticks;
     if (total > 10 * kMostTicks) return fail(ErrorCode::limit_exceeded, "too many ticks of input are waiting", "ticks");
@@ -299,7 +299,11 @@ Result<void> InputSystem::queue(const std::vector<Run>& runs) {
         for (std::uint64_t t = 0; t < r.ticks; ++t)
             for (const auto& [name, value] : r.frame) queued_[r.at + t][name] = value;
         if (r.pointer)
-            for (std::uint64_t t = 0; t < r.ticks; ++t) queued_pointer_[r.at + t] = *r.pointer;
+            for (std::uint64_t t = 0; t < r.ticks; ++t) {
+                queued_pointer_[r.at + t] = *r.pointer;
+                if (recorded) recorded_.insert(r.at + t);
+                else recorded_.erase(r.at + t);
+            }
         // Once, in its first tick.
         if (!r.net.empty()) {
             replaying_ = true;
@@ -383,6 +387,9 @@ void InputSystem::tick(SimContext& context) {
     input::Frame now = engine_.devices->sample(m, static_cast<float>(context.dt()));
     if (const auto it = queued_pointer_.find(context.tick()); it != queued_pointer_.end()) point = it->second;
     queued_pointer_.erase(queued_pointer_.begin(), queued_pointer_.upper_bound(context.tick()));
+    // A click on the guard's notice closes it, no more. A recorded press was the game's, and stays it.
+    if (!recorded_.contains(context.tick())) guard_pointer(engine_, point);
+    recorded_.erase(recorded_.begin(), recorded_.upper_bound(context.tick()));
     pointer_before_ = pointer_;
     pointer_ = point;
     if (const auto kept = std::exchange(kept_pointer_, {}); kept && pointer_)

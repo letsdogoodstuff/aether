@@ -323,7 +323,7 @@ struct Call<R(A...)> {
     void* self = nullptr;
     R (*run)(void*, A...) = nullptr;
     template <class F>
-    // Never freed: old libraries stay loaded as long as the engine runs, and what they made with them.
+    // Its owner deletes `self`: see Game::own.
     static Call of(F f) {
         return {::new F(std::move(f)), [](void* s, A... a) -> R { return (*static_cast<F*>(s))(std::forward<A>(a)...); }};
     }
@@ -337,6 +337,13 @@ struct Function {
     bool resting = false;
     char why[256] = {};  // what it threw
     Function* next = nullptr;
+};
+
+// What a registration made and frees at its release, the newest first.
+struct Owned {
+    void* self = nullptr;
+    void (*drop)(void*) = nullptr;
+    Owned* next = nullptr;
 };
 
 // What a worker's code threw, taken back to the game's thread: the first of them.
@@ -452,23 +459,23 @@ public:
 
     template <class F>
     void on_tick(F f) {
-        tick_ = detail::Call<void(float)>::of(std::move(f));
+        tick_ = own<void(float)>(std::move(f));
     }
     template <class F>
     void on_ui(F f) {
-        ui_ = detail::Call<void(const UiEvent&)>::of(std::move(f));
+        ui_ = own<void(const UiEvent&)>(std::move(f));
     }
     // What menus may see: asked when a menu reads, at most once a tick.
     template <class F>
     void view(F f) {
-        view_ = detail::Call<void(Out)>::of(std::move(f));
+        view_ = own<void(Out)>(std::move(f));
     }
     // A function for scripts and tools: f(Args) returns a number, a bool, a string or nothing; or f(Args, Out) writes.
     template <class F>
     void fn(std::string_view name, F f) {
         auto* added = new detail::Function;
         std::memcpy(added->name, name.data(), name.size() < 63 ? name.size() : 63);
-        added->call = detail::Call<void(Args, AetherOut*)>::of([f = std::move(f)](Args args, AetherOut* out) mutable {
+        added->call = own<void(Args, AetherOut*)>([f = std::move(f)](Args args, AetherOut* out) mutable {
             if constexpr (std::is_invocable_v<F&, Args, Out>) {
                 f(args, Out(out));
             } else if constexpr (std::is_void_v<std::invoke_result_t<F&, Args>>) {
@@ -492,7 +499,7 @@ public:
     // Called after a snapshot has been put back: make anew what is not in it, such as meshes built here.
     template <class F>
     void on_restore(F f) {
-        restored_ = detail::Call<void()>::of(std::move(f));
+        restored_ = own<void()>(std::move(f));
     }
     Entity find(std::string_view path) { return {detail::host->find(detail::host->engine, detail::text(path))}; }
     // Entities with all of these components, ascending; returns how many there are, writes at most out.size().
@@ -554,7 +561,7 @@ public:
     // game is paused. A replay brings the same. A host hears each player at a measured pace, as its scripts do: what one player sends in a flood waits.
     template <class F>
     void on_net(F f) {
-        net_ = detail::Call<void(const NetEvent&)>::of(std::move(f));
+        net_ = own<void(const NetEvent&)>(std::move(f));
     }
     // To a player (or, from a player, to the host); 0: to all. Whole and in order. False: nobody by that number.
     // Host, join and leave are commands: call("net.host", ...).
@@ -641,7 +648,7 @@ public:
     Author author(std::string_view who, std::string_view name = {}) { return Author(who, name); }
     template <class F>
     void on_author(F f) {
-        author_ = detail::Call<void(const AuthorMessage&)>::of(std::move(f));
+        author_ = own<void(const AuthorMessage&)>(std::move(f));
     }
     // A script file of the project that every author may import, with what it imports. Compiled by the engine, so not in a
     // shipped game: hand the JavaScript over with Author::file there.
@@ -661,6 +668,7 @@ public:
     // The engine's side of the above.
     void fill(AetherModule& m) {
         m.game = this;
+        m.release = [](void* g) { delete static_cast<Game*>(g); };
         m.tick = [](void* g, float dt) {
             Game& game = *static_cast<Game*>(g);
             if (game.tick_ && !game.tick_resting_) game.guard(game.tick_resting_, "on_tick", [&] { game.tick_(dt); });
@@ -744,6 +752,33 @@ private:
     detail::Call<void()> restored_;
     detail::Call<void(const AuthorMessage&)> author_;
     detail::Function* functions_ = nullptr;
+    // What the registration made, to be freed at its release: also what a later on_tick or fn has put aside, which may
+    // still be running as it is put aside.
+    detail::Owned* owned_ = nullptr;
+    template <class Signature, class F>
+    detail::Call<Signature> own(F f) {
+        const auto made = detail::Call<Signature>::of(std::move(f));
+        owned_ = new detail::Owned{made.self, [](void* s) { delete static_cast<F*>(s); }, owned_};
+        return made;
+    }
+
+public:
+    Game() = default;
+    Game(const Game&) = delete;
+    Game& operator=(const Game&) = delete;
+    ~Game() {
+        while (detail::Owned* o = owned_) {
+            owned_ = o->next;
+            o->drop(o->self);
+            delete o;
+        }
+        while (detail::Function* f = functions_) {
+            functions_ = f->next;
+            delete f;
+        }
+    }
+
+private:
     bool tick_resting_ = false, ui_resting_ = false, view_resting_ = false, net_resting_ = false, author_resting_ = false;
 };
 

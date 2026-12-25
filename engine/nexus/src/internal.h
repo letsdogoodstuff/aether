@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -53,9 +54,11 @@ struct Guard {
     std::future<std::string> writing;  // why it was not written, if it was not
     bool said_unwritten = false;
     std::string last_input, table;
-    std::string notice;
-    bool left_out = false;
+    std::string notice, notice_detail;  // what the player reads, and below it, in a development run, the place in the code
+    bool left_out = false, also_left_out = false;  // also_left_out: the notice says it under its line
     std::chrono::steady_clock::time_point notice_until{};
+    bool notice_pressed = false;       // the button that closed it has not been let go
+    std::uint8_t pointer_buttons = 0;  // that were down at the tick before, taken or not
     std::shared_ptr<const ui::Picture> under, composed;
 };
 
@@ -214,6 +217,7 @@ struct Simulation {
     double clock(double tick_hz) const { return static_cast<double>(tick - still) / tick_hz; }
     Clock::time_point next_tick{};
     std::set<std::pair<EntityId, ComponentType>> driven;
+    std::uint64_t driven_world = 0, driven_revision = 0;  // how far forget_dead has looked
     MadeMeshes meshes;  // mesh.set
     bool restart = false;  // asked for during the tick, done when it is over
     bool quit = false;     // the same for game.quit
@@ -325,6 +329,11 @@ struct Engine::Impl {
     class InputSystem* input = nullptr;      // likewise
     std::shared_ptr<input::Devices> devices;  // what the window reports to
     bool ticking = false;                    // systems are running
+    std::atomic<int> game_code = 0;          // calls into the game's C++ that are under way, in a tick or outside one
+    // game.restart, game.quit, game.load and game.load_level: what they ask for waits while this holds, for a system of a
+    // tick or the game's own code may be on the stack. do_asked() does it, when the tick or the call that ran the code ends.
+    bool must_wait() const { return ticking || game_code > 0; }
+    void do_asked();
     std::string save_asked;                  // the slot a script asked to save to, done when the tick is over
     bool quit_asked = false;                 // a shipped game has asked to end
     bool changing_level = false;             // with `restarting`: the record of inputs goes on as well
@@ -499,12 +508,18 @@ Result<Json> picture_of_run(Engine::Impl& engine, bool goes_on);     // what gam
 std::string as_save_text(const Json& saved);
 Result<Json> read_save(const std::filesystem::path& path);
 Result<std::vector<std::string>> put_run(Engine::Impl& engine, const Json& saved);
+// Takes the entities that are gone out of what the simulation drives: the set and the saves would grow with every one.
+void forget_dead(Simulation& sim);
 void guard_tick(Engine::Impl& engine);
 void guard_quit(Engine::Impl& engine);
 void guard_start(Engine::Impl& engine);
 Result<void> guard_recover(Engine::Impl& engine, const std::string& snapshot, bool cpp);  // what game.recover does
 void guard_hold(Engine::Impl& engine, const std::string& snapshot);
-void guard_notice(Engine::Impl& engine, const std::string& line);
+// `player` is shown; `detail` goes to the log and, in a development run, under it.
+void guard_notice(Engine::Impl& engine, const std::string& player, const std::string& detail = {});
+// Takes from the pointer of a tick the buttons that closed the notice, up to the letting go. The input system asks before
+// it records the tick, so that the record holds what the game saw and a replay, which has no notice, sees the same.
+void guard_pointer(Engine::Impl& engine, std::optional<input::Pointer>& pointer);
 void guard_left_out(Engine::Impl& engine);  // a script of somebody else (EngineOptions::authors_shut); the player hears it once
 std::shared_ptr<const ui::Picture> guard_picture(Engine::Impl& engine, std::shared_ptr<const ui::Picture> under);
 void register_guard_commands(Registry& registry);

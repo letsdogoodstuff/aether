@@ -55,12 +55,23 @@ const AetherValue* value_of(const Json* v) { return reinterpret_cast<const Aethe
 
 }  // namespace
 
+// The game's code is on the stack: for the hang clock, and for what has to wait until it has returned.
+struct Running {
+    explicit Running(Engine::Impl& engine) : depth(engine.game_code) { ++depth; }
+    ~Running() { --depth; }
+    Running(const Running&) = delete;
+    Running& operator=(const Running&) = delete;
+    platform::guard::InGameCode hang_clock{};
+    std::atomic<int>& depth;
+};
+
 class GameSystem final : public SimSystem {
 public:
     explicit GameSystem(Engine::Impl& engine) : engine_(engine) { fill_table(); }
     ~GameSystem() override {
         if (pending_.valid()) pending_.wait();
         finish_work(false);
+        retire();
         drop_kept();
     }
 
@@ -94,7 +105,7 @@ public:
         ++game_ticks_;
         deliver(game_ticks_);
         if (module_.tick) {
-            const platform::guard::InGameCode inside;
+            const Running inside{engine_};
             module_.tick(module_.game, static_cast<float>(dt));
         }
     }
@@ -126,7 +137,7 @@ public:
             } else if (k.type.save && k.type.load) {
                 AetherBytes bytes;
                 {
-                    const platform::guard::InGameCode inside;
+                    const Running inside{engine_};
                     k.type.save(k.object, &bytes);
                 }
                 one.set("bytes", base64_of({reinterpret_cast<const char*>(bytes.data()), bytes.size()}));
@@ -144,8 +155,8 @@ public:
     // here; on_restore is called after that.
     void restore(const Json& kept) {
         finish_work(false);
+        retire();
         drop_kept();
-        module_ = {};
         registered_ = false;
         view_at_.reset();
         restoring_.clear();
@@ -155,7 +166,7 @@ public:
         if (!present() || !allowed()) return;
         ready();
         if (module_.restored) {
-            const platform::guard::InGameCode inside;
+            const Running inside{engine_};
             module_.restored(module_.game);
         }
     }
@@ -167,9 +178,9 @@ public:
         waits_ = false;
         engine_.code_swaps.clear();
         texts_.clear();
+        retire();
         drop_kept();
         restoring_.clear();
-        module_ = {};
         registered_ = false;
         view_at_.reset();
     }
@@ -182,7 +193,7 @@ public:
         cause_ = of;
         waited_ms_ = 0;
         {
-            const platform::guard::InGameCode inside;
+            const Running inside{engine_};
             module_.net(module_.game, &event);
         }
         cause_ = 0;
@@ -210,11 +221,20 @@ public:
                             .value_text = text_of(value && value->as_string() ? std::string_view(*value->as_string()) : std::string_view()),
                             .value_number = value ? value->as_number().value_or(value->as_bool().value_or(false) ? 1 : 0) : 0,
                             .entity = screen.value, .all = value_of(&data)};
-        const platform::guard::InGameCode inside;
+        const Running inside{engine_};
         module_.ui(module_.game, &event);
     }
 
     Result<Json> call_function(std::string_view function, const Json& args) {
+        Result<Json> out = called_function(function, args);
+        settle();
+        return out;
+    }
+    // After the outermost call from outside a tick: what the code asked for while it ran.
+    void settle() {
+        if (!engine_.must_wait()) engine_.do_asked();
+    }
+    Result<Json> called_function(std::string_view function, const Json& args) {
         if (!present()) return fail(ErrorCode::not_found, "the project has no game/ folder with C++");
         if (!allowed()) return fail(ErrorCode::permission_denied, refusal());
         ready();
@@ -224,7 +244,7 @@ public:
         view_at_.reset();
         int called = 0;
         {
-            const platform::guard::InGameCode inside;
+            const Running inside{engine_};
             called = module_.call(module_.game, text_of(function), value_of(&args), &out);
         }
         if (called < 0) {
@@ -247,6 +267,11 @@ public:
 
     // What menus may see, asked of the game at most once a tick.
     Result<Json> view() {
+        Result<Json> out = seen();
+        settle();
+        return out;
+    }
+    Result<Json> seen() {
         if (!present()) return fail(ErrorCode::not_found, "the project has no game/ folder with C++");
         if (!allowed()) return fail(ErrorCode::permission_denied, refusal());
         ready();
@@ -254,7 +279,7 @@ public:
         const std::uint64_t now = engine_.sim.tick;
         if (view_at_ != now) {
             AetherOut out;
-            const platform::guard::InGameCode inside;
+            const Running inside{engine_};
             view_ = module_.view && module_.view(module_.game, &out) ? out.take() : Json();
             view_at_ = now;
         }
@@ -264,16 +289,23 @@ public:
     // game.build: now, and applied at once.
     Json build_now() {
         allowed_.reset();  // it may have been allowed since
-        if (present() && !allowed()) return status();
+        if (present() && !allowed()) return said();
         if (pending_.valid()) take(true);
         start();
         take(true);
         ready_to_call();
-        return status();
+        Json out = said();
+        settle();
+        return out;
     }
 
     Json status() {
         take(false);
+        Json out = said();
+        settle();
+        return out;
+    }
+    Json said() {
         Json errors = Json::make_array(), warnings = Json::make_array(), notes = Json::make_array();
         for (const gamecode::Diagnostic& d : last_.diagnostics)
             (d.error ? errors : warnings).push(Json(Json::Object{{"file", d.file}, {"line", std::int64_t{d.line}}, {"column", std::int64_t{d.column}}, {"text", d.text}}));
@@ -353,6 +385,7 @@ private:
     }
     void take(bool wait) {
         if (!pending_.valid() || (!wait && pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) return;
+        if (asking_) return;  // the next tick takes it
         gamecode::Built built = pending_.get();
         tried_ = true;
         last_ = built;
@@ -376,12 +409,47 @@ private:
         texts_.clear();
         AetherModule module{};
         platform::guard::note_image(current_.library.string(), reinterpret_cast<const void*>(current_.load));
-        const platform::guard::InGameCode inside;
-        if (!current_.load(&table_, &module)) {
+        const auto kept_before = kept_;
+        const std::size_t work_before = work_.size();
+        // What kept_before holds and kept_ no longer does.
+        const auto drop_replaced = [&] {
+            for (const auto& [name, was] : kept_before)
+                if (const auto now = kept_.find(name); now == kept_.end() || now->second.object != was.object) {
+                    Kept gone = was;
+                    destroy(gone);
+                }
+        };
+        bool started = false;
+        {
+            const Running inside{engine_};
+            registering_ = true;
+            started = current_.load(&table_, &module) != 0;
+            registering_ = false;
+        }
+        if (!started) {
             engine_.logger.log(LogLevel::error, "game", "the game's code did not start: it was built for another engine, or its registration failed");
+            // Work it asked for is thrown away, before what that may write into.
+            const std::vector<Work> its(work_.begin() + static_cast<std::ptrdiff_t>(work_before), work_.end());
+            work_.resize(work_before);
+            for (const Work& w : its) {
+                const Running inside{engine_};
+                static_cast<void>(jobs().wait(w.job));
+                w.done(w.user, 0);
+            }
+            if (module.release) {
+                const Running inside{engine_};
+                module.release(module.game);
+            }
+            if (!module_.game) return drop_replaced();
+            // The code before goes on, with its own objects as they were.
+            for (auto& [name, now] : kept_)
+                if (const auto was = kept_before.find(name); was == kept_before.end() || was->second.object != now.object) destroy(now);
+            kept_ = kept_before;
+            --generation_;
             return;
         }
-        module_ = module;
+        retire(module);  // the registration before has run for the last time
+        drop_replaced();
         engine_.logger.log(LogLevel::info, "game", std::format("code {} loaded: {} files compiled in {:.2f} s", swaps_, current_.compiled, current_.seconds));
     }
     bool changed() const {
@@ -422,7 +490,7 @@ private:
             return w.due <= now;
         });
         for (const Work& w : ready) {
-            const platform::guard::InGameCode inside;  // work that never ends is a hang too
+            const Running inside{engine_};  // work that never ends is a hang too
             static_cast<void>(jobs().wait(w.job));
             cause_ = w.cause;
             w.done(w.user, 1);
@@ -433,13 +501,13 @@ private:
         // done() may ask for more: that is finished too, but not without end.
         for (int round = 0; round < 8 && !work_.empty(); ++round) {
             for (const Work& w : std::exchange(work_, {})) {
-                const platform::guard::InGameCode inside;  // work that never ends is a hang too
+                const Running inside{engine_};  // work that never ends is a hang too
                 static_cast<void>(jobs().wait(w.job));
                 w.done(w.user, wanted ? 1 : 0);
             }
         }
         for (const Work& w : std::exchange(work_, {})) {
-            const platform::guard::InGameCode inside;  // work that never ends is a hang too
+            const Running inside{engine_};  // work that never ends is a hang too
             static_cast<void>(jobs().wait(w.job));
             w.done(w.user, 0);
         }
@@ -475,6 +543,14 @@ private:
         k.type.destroy(k.object);
         ::operator delete(k.object, std::align_val_t(k.type.align));
         k.object = nullptr;
+    }
+    // Takes `next` for what runs, and lets the one before free what it made. Before drop_kept: what is freed there may
+    // look at what is kept.
+    void retire(const AetherModule& next = {}) {
+        const AetherModule old = std::exchange(module_, next);
+        if (!old.release) return;
+        const Running inside{engine_};
+        old.release(old.game);
     }
     void drop_kept() {
         for (auto& [name, k] : kept_) destroy(k);
@@ -573,7 +649,7 @@ private:
             *fresh = 1;
         }
         note(std::format("keep: \"{}\" ({}) changed: {}", name, type_name, how));
-        destroy(k);
+        if (!registering_) destroy(k);  // during a registration the old one lives until that has succeeded (enter)
         k.object = made, k.type = *type, k.type_name = type_name, k.headers = headers;
         return made;
     }
@@ -606,7 +682,7 @@ private:
         }
         if (same && !k.type.fields && k.type.load && bytes) {
             if (const auto data = bytes_of(text(bytes))) {
-                const platform::guard::InGameCode inside;
+                const Running inside{engine_};
                 if (k.type.load(k.object, reinterpret_cast<const std::uint8_t*>(data->data()), data->size())) return true;
                 k.type.destroy(k.object);
                 k.type.construct(k.object);
@@ -810,6 +886,12 @@ private:
             if (of(e).busy("call")) return 0;
             const platform::guard::OutsideGameCode outside;
             GameSystem& self = of(e);
+            // Until this returns the code that asked is on the stack: what it asks for must not swap it away.
+            struct Asking {
+                int& depth;
+                explicit Asking(int& d) : depth(d) { ++depth; }
+                ~Asking() { --depth; }
+            } const asking{self.asking_};
             const auto refuse = [&](const std::string& why) {
                 answer(user, text_of(why));
                 return 0;
@@ -1059,6 +1141,8 @@ private:
     gamecode::Built current_, last_;  // the library in use; and the last build, which may have failed
     std::future<gamecode::Built> pending_;
     bool tried_ = false, registered_ = false;
+    int asking_ = 0;  // commands of the game's code that are under way
+    bool registering_ = false;
     std::int64_t swaps_ = 0;
     std::uint64_t generation_ = 0;
     int since_look_ = 0;

@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -54,7 +55,10 @@ AETHER_GAME(game) {
     auto& board = game.keep<Board>("board");
     auto& counter = game.keep<Counter>("counter");
     static int poisoned_for = 0;  // ticks of this process
+    static int presses = 0;       // of the left button, as the game sees them
+    game.fn("presses", [&](aether::Args) { return presses; });
     game.on_tick([&](float) {
+        if (const auto p = game.pointer(); p.present && (p.held & 1) && !(p.before & 1)) ++presses;
         ++counter.ticks;
         if (board.poisoned && ++poisoned_for > 150) write_to_a_bad_address();
         if (board.fuse && !--board.fuse) write_to_a_bad_address();
@@ -601,5 +605,42 @@ TEST_CASE("guard: where nobody else has scripts, nothing is said of them") {
     run.wait_for("It goes on");
     CHECK(run.moves() == 2);
     CHECK(run.said("Scripts by other players") == 0);
+    run.stop();
+}
+
+TEST_CASE("guard: a click on the notice closes it and is no click of the game's; elsewhere the game has its clicks") {
+    Run run;
+    run.start({"--empty", "--play", "--guard"});
+    run.two_moves();
+    static_cast<void>(run.ask("game.call", R"({"name":"vanish"})"));
+    run.wait_for("Restored from");
+    const auto presses = [&] {
+        const Json answer = run.function("presses");
+        REQUIRE_MESSAGE(at(answer, "ok").as_bool(), write_json(answer));
+        return static_cast<int>(at(answer, "result.value").as_number().value_or(-1));
+    };
+    const auto click = [&](double y) {
+        for (const char* buttons : {R"(["left"])", "[]"}) {
+            const Json answer = run.call("sim.input", std::format(R"({{"pointer":{{"at":[0.5,{}],"buttons":{}}},"ticks":2}})", y, buttons));
+            REQUIRE_MESSAGE(at(answer, "ok").as_bool(), write_json(answer));
+            pause(300);  // the run is playing: its ticks come by the clock
+        }
+    };
+    REQUIRE(at(run.call("game.cursor", R"({"free":true})"), "ok").as_bool());
+    const int before = presses();
+    click(0.5);  // the middle of the picture: the game's, with the notice up
+    CHECK(presses() == before + 1);
+    click(0.05);  // on the notice
+    CHECK(presses() == before + 1);
+    click(0.05);  // it is gone
+    CHECK(presses() == before + 2);
+    // The record holds what the game saw: of the two clicks up there only the one that was its own.
+    const Json recording = run.call("sim.recording");
+    int up_there = 0;
+    for (const Json& one : *at(recording, "result.runs").as_array()) {
+        const std::string pointer = one.find("pointer") ? write_json(*one.find("pointer")) : std::string();
+        if (pointer.contains("0.05") && pointer.contains("left")) ++up_there;
+    }
+    CHECK_MESSAGE(up_there == 1, write_json(recording));
     run.stop();
 }

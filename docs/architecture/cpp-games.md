@@ -72,6 +72,15 @@ Lost in a change of code: statics, and anything that runs old code still (virtua
 objects call the code they were made with). A new run (restart, level, load) keeps nothing: **saved games do not hold
 kept objects yet** (the log says so once, at the first save).
 
+What a callback has captured is destroyed at a change of code and of level, when the registration ends (`release`). So a
+kept object or a thread of your own must not point into a capture, and a `std::thread` there that is still joinable ends
+the program. A registration that fails leaves the code before it at work with its own objects; what it asked of `later`
+is thrown away.
+
+`game.restart`, `game.quit`, `game.load` and `game.load_level` never replace the run under your code: asked in a tick or
+from any code of yours (a function called by `game.call`, `on_restore`, `done` of `later`), they happen when it has
+returned, and the answer says so.
+
 ## Mistakes
 
 An exception that leaves a registered function is caught in the library and reported; that function rests until the code

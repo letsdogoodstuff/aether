@@ -45,3 +45,25 @@ TEST_CASE("a mesh made while the game runs gives its bounced light, and a replac
     CHECK(gone[0] == doctest::Approx(none[0]).epsilon(0.05));
     CHECK(gone[1] == doctest::Approx(none[1]).epsilon(0.05));
 }
+
+TEST_CASE("a mesh that the game made is no missing asset, whatever its name; a wrong built-in name is") {
+    TempDir dir;
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("entity.create", R"({"path":"/dice","set":{"Transform":{},"MeshRenderer":{"mesh":"runtime:dice"}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/piece","set":{"Transform":{},"MeshRenderer":{"mesh":"runtime:table/piece.1"}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/wrong","set":{"Transform":{},"MeshRenderer":{"mesh":"asset:boxx"}}})"));
+    const auto issues = [&] {
+        const Json checked = call("scene.validate");
+        REQUIRE_OK(checked);
+        return write_json(checked);
+    };
+    REQUIRE_OK(call("sim.step"));
+    for (const char* name : {"dice", "table/piece.1"})
+        REQUIRE_OK(call("mesh.set", std::format(R"({{"name":"{}","positions":[0,0,0,1,0,0,0,1,0],"indices":[0,1,2]}})", name)));
+    const std::string made = issues();
+    CHECK_MESSAGE(made.find("runtime:") == std::string::npos, made);
+    CHECK_MESSAGE(made.find("asset:boxx: nothing built in") != std::string::npos, made);
+    REQUIRE_OK(call("mesh.remove", R"({"name":"dice"})"));
+    CHECK_MESSAGE(issues().find("runtime:dice: the game has made no mesh") != std::string::npos, issues());
+}

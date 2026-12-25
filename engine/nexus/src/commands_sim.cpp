@@ -83,14 +83,15 @@ namespace {
 
 Result<Reply> quit(Call& call) {
     Engine::Impl& engine = call.engine;
-    const bool later = engine.ticking;
+    const bool later = engine.must_wait();
     if (later) engine.sim.quit = true;
     else quit_run(engine);
     Reply reply = state_reply(engine);
 #ifdef AETHER_SHIPPED
-    reply.result.set("note", later ? "the game ends when this tick is over" : "the game ends");
+    reply.result.set("note", !later ? "the game ends" : engine.ticking ? "the game ends when this tick is over" : "the game ends when its code has returned");
 #else
-    reply.result.set("note", later ? "the run stops when this tick is over; the engine goes on (an exported game would end here)"
+    reply.result.set("note", later && !engine.ticking ? "the run stops when the game's code has returned; the engine goes on (an exported game would end here)"
+                             : later ? "the run stops when this tick is over; the engine goes on (an exported game would end here)"
                                    : "the run is stopped and the engine goes on (an exported game would end here)");
 #endif
     return reply;
@@ -99,9 +100,12 @@ Result<Reply> quit(Call& call) {
 Result<Reply> restart(Call& call) {
     Engine::Impl& engine = call.engine;
     if (engine.sim.state == Simulation::State::stopped) return fail(ErrorCode::invalid_value, "simulation is stopped");
-    if (engine.ticking) engine.sim.restart = true, engine.sim.load.clear(), engine.sim.next_level.reset();
+    const bool later = engine.must_wait();
+    if (later) engine.sim.restart = true, engine.sim.load.clear(), engine.sim.next_level.reset();
     else restart_run(engine);
-    return state_reply(engine);
+    Reply reply = state_reply(engine);
+    if (later && !engine.ticking) reply.result.set("note", "it starts again when the game's code has returned");
+    return reply;
 }
 
 Result<Reply> play(Call& call) {

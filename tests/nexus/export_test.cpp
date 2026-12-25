@@ -621,4 +621,43 @@ TEST_CASE("an export stops at a file that only the C++ names, until game/build.j
     CHECK(contents(data / ".aether/guard/report.json").contains("bad memory access"));
 #endif
 }
+
+#ifdef AETHER_GPU_TEST
+TEST_CASE("an exported game: a restart that its C++ asks for through game.call waits until the code has returned") {
+    Project p;
+    TempDir user;
+    write(p.root / "game/game.cpp", R"cpp(
+#include <aether/game.h>
+#include <memory>
+AETHER_GAME(game) {
+    static int registrations = 0;
+    ++registrations;
+    game.fn("ask", [held = std::make_shared<int>(7), &game](aether::Args) {
+        const std::weak_ptr<int> watch = held;
+        game.call("game.restart");
+        aether::log(!watch.expired() && *held == 7 ? "still here after the restart was asked for" : "freed under the call");
+    });
+    game.on_tick([&game, ticks = 0](float) mutable {
+        ++ticks;
+        if (registrations == 1 && ticks == 5) game.call("game.call", R"({"name":"ask"})");
+        if (registrations == 2 && ticks == 5) {
+            aether::log("and it started again");
+            game.call("game.quit");
+        }
+    });
+}
+)cpp");
+    const auto made = nexus::export_game({.project = p.root, .out = p.out, .ready_pipelines = false, .player = AETHER_PLAYER, .trust_code = true, .user_folder = user.path});
+    REQUIRE_MESSAGE(made, why(made));
+    const std::vector<std::size_t> displays = displays_for_windows();
+    REQUIRE_FALSE(displays.empty());
+    const fs::path data = p.dir.path / "data";
+    const auto played = run({(app_of(made) / kProgram).string(), "--mute", "--no-focus", "--display", std::to_string(displays.front()), "--data", data.string(),
+                             "--ticks", "60"});
+    REQUIRE_MESSAGE(played.second, played.first);
+    const std::string log = contents(data / "game.log");
+    CHECK_MESSAGE(log.contains("still here after the restart was asked for"), log);
+    CHECK_MESSAGE(log.contains("and it started again"), log);
+}
+#endif
 #endif

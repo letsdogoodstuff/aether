@@ -32,7 +32,8 @@ public:
     const input::Map& map();
     // Drops the map if input.json is not as it was read; true then, and the first time.
     bool changed_on_disk();
-    Result<void> queue(const std::vector<Run>& runs);
+    // `recorded`: a recording played again.
+    Result<void> queue(const std::vector<Run>& runs, bool recorded = false);
     State action(std::string_view name) const;  // of this tick
     // Of this tick: what the devices did with menus, and the events that were asked for. ScriptSystem makes events of the
     // former, adds them to the latter and has all of them kept.
@@ -83,6 +84,7 @@ private:
     std::map<std::uint64_t, Json::Array> queued_events_, queued_net_, queued_authors_;  // by tick
     std::map<std::uint64_t, input::Frame> queued_;  // by tick
     std::map<std::uint64_t, input::Pointer> queued_pointer_;
+    std::set<std::uint64_t> recorded_;  // ticks whose pointer is of a recording
     std::optional<input::Pointer> pointer_before_, pointer_, kept_pointer_;
     bool cursor_free_ = false;
     std::vector<Run> record_;
