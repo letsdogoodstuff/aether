@@ -849,3 +849,140 @@ TEST_CASE("an address and a code pasted with blanks around them are taken") {
     host.step();
     CHECK(host.peers().find(R"("name":"ann")") != std::string::npos);
 }
+
+// What a quiet player waits beside players whose every message costs what 15 ms of the processor's time would be billed
+// as. The cost is in counted steps, so that the number of ticks is the same on every computer.
+TEST_CASE("players whose messages are costly do not make a quiet one wait longer the more of them there are") {
+    constexpr std::string_view work = R"(export default script({
+  state: { heard: 0 },
+  on_net(event: NetEvent) {
+    if (event.data === "heavy") { let n = 0; for (let i = 0; i < 440000; i++) n += i; if (n < 0) console.log(n) }
+    if (event.data === "mine") this.entity.transform.position = [++this.state.heard, 0, 0]
+  },
+}))";
+    for (const int loud : {1, 3, 8}) {
+        const auto carrier = net::memory_carrier();
+        Seat host(carrier);
+        write(host.dir.path / "scripts/work.ts", work);
+        REQUIRE_OK(host("entity.create", R"({"path":"/work","set":{"Script":{"file":"scripts/work.ts"}}})"));
+        host.step();
+        REQUIRE_OK(host("net.host"));
+        host.step();
+        std::vector<std::unique_ptr<Seat>> seats;
+        for (int i = 0; i <= loud; ++i) {
+            seats.push_back(std::make_unique<Seat>(carrier));
+            seats.back()->step();
+            REQUIRE_OK(seats.back()->join(host, "p" + std::to_string(i)));
+            seats.back()->step();
+            host.step();
+        }
+        const auto say = [](const Seat& who, const std::string& word) { REQUIRE_OK(who("net.send", R"({"data":")" + word + "\"}")); };
+        for (int i = 0; i < loud; ++i)
+            for (int m = 0; m < 60; ++m) say(*seats[static_cast<std::size_t>(i)], "heavy");
+        host.step(20);  // until all of them are known for what they are
+        // A step is 100 turns of a loop: each of those costs most of what one event of one entity may take, about 10 ms.
+        int worst = 0;
+        for (int round = 1; round <= 30; ++round) {
+            say(*seats.back(), "mine");
+            int ticks = 0;
+            while (ticks < 200 && host.x("/work") < round) host.step(), ++ticks;
+            worst = std::max(worst, ticks);
+            host.step(1 + round % 5);  // at another point of the others' turns each time
+        }
+        MESSAGE(loud << " costly players: the quiet one waits " << worst << " ticks at worst");
+        CHECK(worst <= 1);
+    }
+}
+
+// Every event it hears, in order, so that the run's hash knows the order; "mine<n>" puts the figure at n.
+constexpr std::string_view kOrder = R"(export default script({
+  state: { heard: "" },
+  on_net(event: NetEvent) {
+    const what = typeof event.data === "string" ? event.data : ""
+    if (what === "heavy") { let n = 0; for (let i = 0; i < 440000; i++) n += i; if (n < 0) console.log(n) }
+    this.state.heard = (this.state.heard + event.type[0] + event.peer + what[0] + ";").slice(-4000)
+    if (what.startsWith("mine")) this.entity.transform.position = [Number(what.slice(4)), 0, 0]
+  },
+}))";
+
+TEST_CASE("a costly player does not get back before the quiet ones by saying cheap things in between, or by leaving") {
+    constexpr int kLoud = 14, kRounds = 12;
+    for (const bool leaves : {false, true}) {
+        CAPTURE(leaves);
+        const auto carrier = net::memory_carrier();
+        Seat host(carrier);
+        write(host.dir.path / "scripts/work.ts", kOrder);
+        REQUIRE_OK(host("entity.create", R"({"path":"/work","set":{"Script":{"file":"scripts/work.ts"}}})"));
+        host.step();
+        REQUIRE_OK(host("net.host", R"({"players":16})"));
+        host.step();
+        std::vector<std::unique_ptr<Seat>> seats;
+        for (int i = 0; i <= kLoud; ++i) {
+            seats.push_back(std::make_unique<Seat>(carrier));
+            seats.back()->step();
+            REQUIRE_OK(seats.back()->join(host, "p" + std::to_string(i)));
+            seats.back()->step();
+            host.step();
+        }
+        const auto say = [](const Seat& who, const std::string& word) { REQUIRE_OK(who("net.send", R"({"data":")" + word + "\"}")); };
+        // One costly message and sixteen cheap ones, over and over; or only costly ones, many of which still wait at the end.
+        std::vector<int> said(kLoud);
+        const auto feed = [&] {
+            for (int i = 0; i < kLoud; ++i)
+                for (int m = 0; m < 24; ++m) say(*seats[static_cast<std::size_t>(i)], leaves || said[static_cast<std::size_t>(i)]++ % 17 == 0 ? "heavy" : "cheap");
+        };
+        for (int warm = 0; warm < (leaves ? 2 : 4); ++warm) feed(), host.step(leaves ? 10 : 5);
+        if (leaves) {
+            for (int i = 0; i < kLoud; ++i) REQUIRE_OK((*seats[static_cast<std::size_t>(i)])("net.leave"));
+        }
+        int worst = 0;
+        for (int round = 1; round <= kRounds; ++round) {
+            if (!leaves && round % 3 == 1) feed();
+            say(*seats.back(), "mine" + std::to_string(round));
+            int ticks = 0;
+            while (ticks < 400 && host.x("/work") < round) host.step(), ++ticks;
+            worst = std::max(worst, ticks);
+            host.step(1 + round % 5);
+        }
+        MESSAGE((leaves ? "they left with much waiting: " : "cheap ones in between: ") << "the quiet one waits " << worst << " ticks at worst");
+        CHECK(worst <= 1);
+    }
+}
+
+TEST_CASE("a second run in one engine hears its players in the order that its replay does") {
+    const auto carrier = net::memory_carrier();
+    Seat host(carrier);
+    write(host.dir.path / "scripts/work.ts", kOrder);
+    REQUIRE_OK(host("entity.create", R"({"path":"/work","set":{"Script":{"file":"scripts/work.ts"}}})"));
+    std::vector<std::unique_ptr<Seat>> seats;
+    const auto open = [&] {
+        host.step();
+        REQUIRE_OK(host("net.host"));
+        host.step();
+        seats.clear();
+        for (int i = 0; i < 3; ++i) {
+            seats.push_back(std::make_unique<Seat>(carrier));
+            seats.back()->step();
+            REQUIRE_OK(seats.back()->join(host, "p" + std::to_string(i)));
+            seats.back()->step();
+        }
+        host.step(2);
+    };
+    open();
+    REQUIRE_OK((*seats[1])("net.send", R"({"data":"a"})"));  // the last whose turn it was: the second
+    host.step(3);
+    for (const auto& s : seats) REQUIRE_OK((*s)("net.leave"));
+    host.step(2);
+    REQUIRE_OK(host("sim.reset"));
+    open();
+    for (const auto& s : seats) REQUIRE_OK((*s)("net.send", R"({"data":"b"})"));
+    host.step(5);
+    const std::string hash = host.hash();
+    const Json record = at(host("sim.recording"), "result");
+    Seat again(net::memory_carrier());
+    write(again.dir.path / "scripts/work.ts", kOrder);
+    REQUIRE_OK(again("entity.create", R"({"path":"/work","set":{"Script":{"file":"scripts/work.ts"}}})"));
+    REQUIRE_OK(again("sim.input", write_json(Json(Json::Object{{"runs", *record.find("runs")}}))));
+    again.step(static_cast<int>(num(host("sim.hash"), "result.tick")));
+    CHECK(again.hash() == hash);
+}

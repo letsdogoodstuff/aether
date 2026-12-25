@@ -117,6 +117,10 @@ address, and so is everybody on 127.0.0.1.
   steps of work in a tick, those of all players 5000. What is over waits for the next tick, in the player's own queue.
   The game's own messages between scripts are delivered first and have their own limits (1000 a tick, their own steps),
   so that what players cause cannot make them get lost.
+  A player one of whose messages took a whole share (1000 steps) is heard after the others for the next 120 ticks, so that
+  mixing in cheap ones or leaving does not bring them to the front again. One of their messages is heard in a tick even
+  when the others have used it up. Somebody who joins gets a new number, which starts among the quiet: who leaves and joins
+  again and again still delays them, as often as joining is allowed (60 times a minute from one address).
 - **C++**: a game's `on_net` is handed the same events from the same queues, so what waits for the scripts waits for it
   too, with or without a script in the game. No step counts in C++: what `on_net` takes for a player's message is timed
   (processor time of the game's thread, not of work handed to workers), and what is over the message's price becomes that

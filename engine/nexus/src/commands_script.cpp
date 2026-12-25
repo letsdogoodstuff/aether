@@ -785,6 +785,8 @@ public:
         if (!engine_.changing_level && !engine_.keeping_table) {
             from_player_.clear();
             spent_.clear();
+            costly_.clear();
+            turn_[0] = turn_[1] = 0;
             notices_.clear();
         }
     }
@@ -1428,6 +1430,8 @@ private:
         }
         owed_.clear();
         heard_.clear();
+        for (auto& [player, left] : costly_) --left;
+        std::erase_if(costly_, [](const auto& c) { return c.second <= 0; });
         for (const Json& event : engine_.net->events()) {
             const Json* peer = event.find("peer");
             const auto player = peer ? static_cast<std::uint32_t>(peer->as_uint().value_or(0)) : 0;
@@ -1438,7 +1442,7 @@ private:
                 if (steps && after) owed_[{player, after->as_uint().value_or(0)}] += std::min(steps->as_uint().value_or(0), kMostDebt);
                 continue;
             }
-            if (type == "lost" || type == "failed") from_player_.clear(), spent_.clear();
+            if (type == "lost" || type == "failed") from_player_.clear(), spent_.clear(), costly_.clear();
             // Of who is put out, what still waits is not heard.
             if (const Json* reason = event.find("reason"); type == "leave" && reason && reason->as_string() && reason->as_string()->starts_with("put out"))
                 silence(player);
@@ -1459,17 +1463,22 @@ private:
             if (which.second == 0) spent_[which.first] += steps;
         charge();
         std::uint64_t all = 0;
-        for (bool more = true; more && all < kPlayersSteps;) {
+        // Those whose messages have been costly come after the others, so that however many they are, they do not make a
+        // quiet player wait. One of their messages is heard even when the others have used up the tick.
+        bool served = false;
+        for (const bool costly : {false, true}) for (bool more = true; more;) {
+            const auto open = [&] { return all < kPlayersSteps || (costly && !served); };
+            if (!open()) break;
             more = false;
             // From a different player each time, so that none is always last.
-            auto at = from_player_.upper_bound(turn_);
-            for (std::size_t n = from_player_.size(); n > 0 && all < kPlayersSteps; --n) {
+            auto at = from_player_.upper_bound(turn_[costly]);
+            for (std::size_t n = from_player_.size(); n > 0 && open(); --n) {
                 if (at == from_player_.end()) at = from_player_.begin();
                 auto& [player, queue] = *at++;
-                if (queue.empty() || spent_[player] >= budget(player) || (player > net::kHost && game_holds(engine_, player))) continue;
+                if (queue.empty() || costly_.contains(player) != costly || spent_[player] >= budget(player) || (player > net::kHost && game_holds(engine_, player))) continue;
                 const Json event = std::move(queue.front());
                 queue.pop_front();
-                turn_ = player;
+                turn_[costly] = player;
                 // A player's message costs before it is heard: parsing and the like are work that no step counts.
                 std::uint64_t price = 0;
                 if (player > net::kHost && *event.find("type")->as_string() == "message") {
@@ -1480,7 +1489,12 @@ private:
                 }
                 everyone(event, player);
                 ++heard_[player];
-                all += price + charge(player, price) + owes(player);
+                const std::uint64_t cost = price + charge(player, price) + owes(player);
+                all += cost;
+                served = served || costly;
+                // By what the record holds, so that a replay orders them the same. It wears off by ticks alone: neither
+                // cheap messages in between nor leaving, with messages still waiting, undo it.
+                if (player > net::kHost && cost >= kPlayerSteps) costly_[player] = kForgiven;
                 more = true;
             }
         }
@@ -1940,6 +1954,7 @@ private:
     // Steps of on_net and what it sends, of one player and of all of them, in a tick.
     static constexpr std::uint64_t kPlayerSteps = 1'000, kPlayersSteps = 5'000;
     static constexpr std::size_t kBehind = 64;
+    static constexpr int kForgiven = 120;
     static constexpr std::uint64_t kMessageSteps = 100, kMostDebt = 200'000;
     static constexpr double kMsPerStep = 0.002, kUnseenMs = 4, kForgottenMs = 0.1;
     std::map<std::uint32_t, std::deque<Json>> from_player_;
@@ -1947,7 +1962,8 @@ private:
     std::map<std::uint32_t, std::uint64_t> heard_;  // events of each player in this tick
     std::map<std::uint32_t, double> native_ms_, unseen_;  // of this tick: what the C++ took for them, and what no step counted
     std::map<std::pair<std::uint32_t, std::uint64_t>, std::uint64_t> owed_;  // by player and `heard_`: from a replay's record
-    std::uint32_t turn_ = 0;
+    std::uint32_t turn_[2] = {};  // whose turn it was last, of the quiet and of the costly
+    std::map<std::uint32_t, int> costly_;  // ticks until a player counts as quiet again
     std::vector<std::pair<EntityId, Json>> notices_;     // of failures, for the next tick
     bool telling_ = false;                               // on_net is being given one
     std::map<std::pair<EntityId, std::string>, Clock::time_point> told_;
