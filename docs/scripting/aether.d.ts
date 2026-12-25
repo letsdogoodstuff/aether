@@ -744,6 +744,8 @@ interface Commands {
   "game.restart": { args: { }; result: { state: string; tick: number; } };
   /** End the game, as the Quit button of a menu does. In an exported game the window closes and the program ends, after what the tick has begun (a game.save of the same tick is written). Under `aether run` the run stops and the engine goes on. */
   "game.quit": { args: { }; result: { state: string; tick: number; note: string; } };
+  /** What the game's C++ shows to menus (game.view), asked of it at most once a tick. */
+  "game.read": { args: { }; result: { value: any; } };
   /** Walk a CharacterController to a point, or after an entity, around walls, closed doors and other characters. It goes on until it is there, nav.stop, or a sim.move of the entity with a horizontal velocity (standing still does not end it). Needs a run. */
   "nav.go": { args: { entity: string; to?: Vec3; follow?: string; speed?: number; arrive?: number; turn?: number; }; result: { state: string; length: number; reaches: boolean; } };
   /** Stop one that nav.go sent, or all. */
@@ -788,6 +790,8 @@ interface Commands {
   "net.drop": { args: { player: number; reason?: string; }; result: { dropped: boolean; } };
   /** The host's table gets a new room code and the old one ends. Who is at the table stays. */
   "net.new_code": { args: { }; result: Record<string, any> };
+  /** Call a function that the game's C++ registered with game.fn; scripts have it as game.call. */
+  "game.call": { args: { name: string; args?: any; }; result: { value: any; } };
   /** Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: a held mouse only turns (input.look). */
   "game.cursor": { args: { free: boolean; }; result: { free: boolean; } };
   /** Give a field the keyboard, the cursor at its end, in the next tick; without name, take it back. While a field has it the game gets no actions. */
@@ -889,6 +893,10 @@ declare const game: {
   load_level(path: string, carried?: unknown): void;
   /** What load_level brought to this scene; null in the first. */
   readonly carried: any;
+  /** A function that the project's C++ (game/) registered with game.fn: what it returns. */
+  call(name: string, args?: unknown): any;
+  /** What the C++ shows to menus (game.view); null if nothing. */
+  read(): any;
 };
 
 /** What happened at the network table. A host: hosting, join, message, leave, failed. A player: joined (peer: one's own

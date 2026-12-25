@@ -123,6 +123,8 @@ constexpr std::string_view kPrelude = R"js(
     game: Object.freeze({
       load_level: (path, carried) => { native.call("game.load_level", carried === undefined ? { path: String(path) } : { path: String(path), carried }) },
       get carried() { return native.call("game.carried", {}).carried },
+      call: (name, args) => native.call("game.call", args === undefined ? { name: String(name) } : { name: String(name), args }).value,
+      read: () => native.call("game.read", {}).value,
     }),
     net: Object.freeze({
       host: options => { native.call("net.host", { ...options }) },
@@ -899,7 +901,7 @@ struct Runtime::Impl {
         return out;
     }
     static JSValue native_call(JSContext* c, JSValueConst, int, JSValueConst* argv) {
-        if (of(c).drawing && text_of(c, argv[0]) != "game.carried" && text_of(c, argv[0]) != "net.peers" && text_of(c, argv[0]) != "net.code") return JS_ThrowPlainError(c, "ui() only reads: commands are for update()");
+        if (of(c).drawing && text_of(c, argv[0]) != "game.carried" && text_of(c, argv[0]) != "net.peers" && text_of(c, argv[0]) != "net.code" && text_of(c, argv[0]) != "game.read") return JS_ThrowPlainError(c, "ui() only reads: commands are for update()");
         // What a script holds is saved, sent and recorded; what it draws is not.
         if (!of(c).drawing && text_of(c, argv[0]) == "net.code") return JS_ThrowPlainError(c, "the room code is for ui() to show, and nowhere else");
         const std::string command = text_of(c, argv[0]);

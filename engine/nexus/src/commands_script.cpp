@@ -48,12 +48,12 @@ using script::Compiled, script::Diagnostic;
 // simulation. Nothing that reaches files (but the game's own documents, by name), the project, pictures or the window.
 constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.create", "entity.set", "entity.patch", "entity.remove", "entity.destroy",
                                       "entity.reparent", "entity.duplicate", "sim.raycast", "sim.contacts", "sim.impulse", "sim.move",
-                                      "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees", "game.restart", "game.quit",
+                                      "sim.motion", "sim.velocity", "sim.place", "sim.animation", "sim.sees", "game.restart", "game.quit", "game.read",
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
                                       "audio.play", "audio.stop", "audio.volume",
                                       "net.host", "net.join", "net.leave", "net.send", "net.peers", "net.code", "net.drop", "net.new_code",
-                                      "game.cursor", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
+                                      "game.call", "game.cursor", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;
@@ -256,6 +256,10 @@ declare const game: {
   load_level(path: string, carried?: unknown): void;
   /** What load_level brought to this scene; null in the first. */
   readonly carried: any;
+  /** A function that the project's C++ (game/) registered with game.fn: what it returns. */
+  call(name: string, args?: unknown): any;
+  /** What the C++ shows to menus (game.view); null if nothing. */
+  read(): any;
 };
 
 /** What happened at the network table. A host: hosting, join, message, leave, failed. A player: joined (peer: one's own
@@ -893,6 +897,7 @@ public:
             if (runtime_->tick(id, waiting_[id], context.dt(), ways)) waiting_.erase(id), ways_.erase(id);
             else if (next_.value == 0) next_ = id;
         }
+        for (const auto& [id, event] : done) game_ui(engine_, id, event);
         for (const auto& [id, event] : done) runtime_->ui_event(id, event);
         runtime_->deliver();
         draw();
@@ -910,6 +915,16 @@ public:
     }
 
     Json take_broke() { return Json(std::exchange(broke_, {})); }
+    // For the project's C++: the same calls and input as a script has.
+    Result<Json> from_game(std::string_view command, const Json& args, const std::vector<script::Numbers>& numbers) {
+        std::vector<TypedResult> returned;
+        return call_numbers(command, args, numbers, returned);
+    }
+    std::optional<script::Action> game_action(std::string_view name) { return action(name); }
+    std::optional<script::Pointer> game_pointer() { return pointer(); }
+    void emit(EntityId to, std::string name, Json data) {
+        if (runtime_) runtime_->post(to, to, std::move(name), std::move(data));
+    }
     // What the check of a committed Script found, for script.status while no run has read the file.
     void remember(EntityId id, const std::string& file, const std::string& message) { checked_[id] = {file, stamp(file).second, message}; }
 
@@ -1541,7 +1556,7 @@ private:
         if (!spec) return fail(ErrorCode::unknown_command, "unknown command");
         Json args = given.as_object() ? given : Json::make_object();
         // What a menu sounds is heard while the game it paused stands still.
-        if (command == "audio.play" && !args.find("while_paused") && runtime_->acting_always()) args.set("while_paused", true);
+        if (command == "audio.play" && !args.find("while_paused") && runtime_ && runtime_->acting_always()) args.set("while_paused", true);
         if (std::ranges::any_of(spec->args.fields, [](const Field& f) { return f.name == "world"; })) args.set("world", "running");
         Errors errors;
         validate(spec->args, args, "", errors);
@@ -1593,7 +1608,7 @@ private:
     std::optional<script::Action> action(std::string_view name) override {
         if (!engine_.input->map().actions.contains(name)) return std::nullopt;
         const InputSystem::State s = engine_.input->action(name);
-        if ((menu_open_ || withheld_.contains(name)) && !runtime_->acting_always()) return script::Action{};
+        if ((menu_open_ || withheld_.contains(name)) && !(runtime_ && runtime_->acting_always())) return script::Action{};
         return script::Action{s.x, s.y, s.held, s.was_held};
     }
 
@@ -1605,7 +1620,7 @@ private:
         script::Pointer out{.x = now->x, .y = now->y, .aspect = now->aspect, .wheel = now->wheel, .held = now->buttons,
                             .before = was ? was->buttons : std::uint8_t{0}, .over_ui = menu_open_ || under_pointer_ || taken_ != 0};
         // What was pressed on a screen is the screen's until it has been let go.
-        if (!runtime_->acting_always()) {
+        if (!(runtime_ && runtime_->acting_always())) {
             out.held = static_cast<std::uint8_t>(out.held & ~taken_);
             out.before = static_cast<std::uint8_t>(out.before & ~taken_);
             if (menu_open_ || under_pointer_) out.wheel = 0;
@@ -2038,6 +2053,13 @@ Result<void> load_scripts(Engine::Impl& engine, const Json& saved) {
 }
 
 bool scripts_ready(Engine::Impl& engine) { return !engine.scripts || !engine.sim.world || engine.scripts->ready(*engine.sim.world); }
+
+Result<Json> call_as_game(Engine::Impl& engine, std::string_view command, const Json& args, const std::vector<script::Numbers>& numbers) {
+    return engine.scripts->from_game(command, args, numbers);
+}
+std::optional<script::Action> game_action(Engine::Impl& engine, std::string_view name) { return engine.scripts->game_action(name); }
+std::optional<script::Pointer> game_pointer(Engine::Impl& engine) { return engine.scripts->game_pointer(); }
+void game_emit(Engine::Impl& engine, EntityId to, std::string name, Json data) { engine.scripts->emit(to, std::move(name), std::move(data)); }
 
 void add_scripts(Engine::Impl& engine) {
     auto system = std::make_unique<ScriptSystem>(engine);

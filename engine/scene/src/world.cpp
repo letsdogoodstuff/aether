@@ -1,6 +1,7 @@
 #include "aether/scene/world.h"
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <array>
 #include <entt/entt.hpp>
@@ -533,6 +534,34 @@ Result<void> World::set(EntityId id, ComponentValue value, std::string_view path
     w.put(e, value);
     w.touch(*n, type);
     return {};
+}
+
+std::size_t World::set_transforms(std::span<const EntityId> ids, std::span<const Transform> values, std::uint8_t* done) noexcept {
+    Impl& w = *impl_;
+    const ComponentSchema& schema = schema_of(ComponentType::transform);
+    const float most_position = schema.fields[0].max.value_or(1e9f), most_scale = schema.fields[2].max.value_or(1e6f);
+    const auto within = [](Vec3 v, float most) { return std::fabs(v.x) <= most && std::fabs(v.y) <= most && std::fabs(v.z) <= most; };  // false for NaN
+    const std::uint64_t next = w.revision + 1;
+    std::size_t taken = 0;
+    for (std::size_t i = 0; i < ids.size() && i < values.size(); ++i) {
+        if (done) done[i] = 0;
+        Node* n = w.node(ids[i]);
+        if (!n) continue;
+        Transform value = values[i];
+        const Quat& q = value.rotation;
+        const float squared = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+        if (!within(value.position, most_position) || !within(value.scale, most_scale) || !(squared >= 1e-12f) || !std::isfinite(squared)) continue;
+        if (std::fabs(squared - 1.0f) > 1e-5f) {
+            const float length = std::sqrt(squared);
+            value.rotation = {q.x / length, q.y / length, q.z / length, q.w / length};
+        }
+        w.revision = next;
+        w.registry.emplace_or_replace<Transform>(w.handle(ids[i]), value);
+        w.touch(*n, ComponentType::transform);
+        if (done) done[i] = 1;
+        ++taken;
+    }
+    return taken;
 }
 
 Result<void> World::patch(EntityId id, std::string_view component, const Json& fields, std::string_view path) noexcept {

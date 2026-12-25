@@ -148,3 +148,5 @@ if(TARGET aether_player AND NOT (WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Debug"))  
     COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:aether_player> -DSERVER=$<TARGET_FILE:aether> ${maps}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/nexus/check_player.cmake)
 endif()
+nexus_test(nexus_cpp_tests nexus/cpp_test.cpp)
+set_tests_properties(nexus_cpp_tests PROPERTIES TIMEOUT 300)

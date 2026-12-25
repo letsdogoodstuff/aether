@@ -1,0 +1,681 @@
+// A project's C++ (game/): the system that runs it, what it may ask of the engine, and the game.* commands.
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <future>
+#include <map>
+#include <set>
+
+#include "aether/core/json.h"
+#include "aether/gamecode.h"
+#include "internal.h"
+#include "input_system.h"
+
+struct AetherValue;
+struct AetherBytes : std::vector<std::uint8_t> {};
+// What the game writes: the arrays and objects still open, and the value once they are closed.
+struct AetherOut {
+    std::vector<std::pair<std::string, aether::Json>> open;
+    std::optional<aether::Json> value;
+    void add(std::string key, aether::Json v) {
+        if (open.empty()) value = std::move(v);
+        else if (open.back().second.as_array()) open.back().second.push(std::move(v));
+        else open.back().second.set(key, std::move(v));
+    }
+    aether::Json take() {
+        while (!open.empty()) end();
+        return value ? std::move(*value) : aether::Json();
+    }
+    void end() {
+        if (open.empty()) return;
+        auto [key, v] = std::move(open.back());
+        open.pop_back();
+        add(std::move(key), std::move(v));
+    }
+};
+
+namespace aether::nexus {
+namespace {
+
+std::string_view sv(AetherText t) { return {t.data ? t.data : "", t.data ? t.size : 0}; }
+AetherText text_of(std::string_view s) { return {s.data(), s.size()}; }
+const Json* json_of_value(const AetherValue* v) { return reinterpret_cast<const Json*>(v); }
+const AetherValue* value_of(const Json* v) { return reinterpret_cast<const AetherValue*>(v); }
+
+}  // namespace
+
+class GameSystem final : public SimSystem {
+public:
+    explicit GameSystem(Engine::Impl& engine) : engine_(engine) { fill_table(); }
+    ~GameSystem() override {
+        if (pending_.valid()) pending_.wait();
+        drop_kept();
+    }
+
+    std::string_view name() const override { return "game"; }
+    bool game_time() const override { return true; }
+
+    void tick(SimContext& context) override {
+        if (!present()) return;
+        ready();
+        if (!pending_.valid() && ++since_look_ >= 15) {
+            since_look_ = 0;
+            if (changed()) start();
+        }
+        take(false);
+        if (module_.tick) module_.tick(module_.game, static_cast<float>(context.dt()));
+    }
+
+    // A new run: what was kept belongs to the one before. The code registers anew in the next tick or call.
+    void reset() override {
+        drop_kept();
+        module_ = {};
+        registered_ = false;
+        view_at_.reset();
+    }
+
+    void ui(EntityId screen, const Json& data) {
+        if (!present()) return;
+        ready();
+        if (!module_.ui) return;
+        const auto word = [&](const char* key) {
+            const Json* v = data.find(key);
+            return v && v->as_string() ? std::string_view(*v->as_string()) : std::string_view();
+        };
+        const Json* value = data.find("value");
+        AetherUiEvent event{.kind = text_of(word("kind")), .name = text_of(word("name")),
+                            .value_text = text_of(value && value->as_string() ? std::string_view(*value->as_string()) : std::string_view()),
+                            .value_number = value ? value->as_number().value_or(value->as_bool().value_or(false) ? 1 : 0) : 0,
+                            .entity = screen.value, .all = value_of(&data)};
+        module_.ui(module_.game, &event);
+    }
+
+    Result<Json> call_function(std::string_view function, const Json& args) {
+        if (!present()) return fail(ErrorCode::not_found, "the project has no game/ folder with C++");
+        ready();
+        take(false);
+        if (!module_.call) return fail(ErrorCode::conflict, "the C++ code of the game is not loaded: " + first_error());
+        AetherOut out;
+        view_at_.reset();
+        const int called = module_.call(module_.game, text_of(function), value_of(&args), &out);
+        if (called < 0) {
+            const Json why = out.take();
+            return fail(ErrorCode::internal, std::format("game function \"{}\" threw: {}. It rests until the code is changed.", function,
+                                                         why.as_string() ? *why.as_string() : std::string()), "name");
+        }
+        if (called == 0) {
+            AetherOut names;
+            names.open.emplace_back("", Json::make_array());
+            module_.names(module_.game, &names);
+            const Json list = names.take();
+            std::string there;
+            for (const Json& n : *list.as_array()) there += std::format("{}\"{}\"", there.empty() ? "" : ", ", *n.as_string());
+            return fail(ErrorCode::not_found, std::format("there is no game function \"{}\"; {}", function,
+                                                          there.empty() ? "there is none" : "there are " + there), "name");
+        }
+        return Json(Json::Object{{"value", out.take()}});
+    }
+
+    // What menus may see, asked of the game at most once a tick.
+    Result<Json> view() {
+        if (!present()) return fail(ErrorCode::not_found, "the project has no game/ folder with C++");
+        ready();
+        take(false);
+        const std::uint64_t now = engine_.sim.tick;
+        if (view_at_ != now) {
+            AetherOut out;
+            view_ = module_.view && module_.view(module_.game, &out) ? out.take() : Json();
+            view_at_ = now;
+        }
+        return Json(Json::Object{{"value", view_}});
+    }
+
+    // game.build: now, and applied at once.
+    Json build_now() {
+        if (pending_.valid()) take(true);
+        start();
+        take(true);
+        ready_to_call();
+        return status();
+    }
+
+    Json status() {
+        take(false);
+        Json errors = Json::make_array(), warnings = Json::make_array(), notes = Json::make_array();
+        for (const gamecode::Diagnostic& d : last_.diagnostics)
+            (d.error ? errors : warnings).push(Json(Json::Object{{"file", d.file}, {"line", std::int64_t{d.line}}, {"column", std::int64_t{d.column}}, {"text", d.text}}));
+        for (const std::string& n : notes_) notes.push(n);
+        Json functions = Json::make_array();
+        if (module_.names) {
+            AetherOut out;
+            out.open.emplace_back("", Json::make_array());
+            module_.names(module_.game, &out);
+            functions = out.take();
+        }
+        return Json(Json::Object{{"code", present()}, {"loaded", current_.load != nullptr}, {"swaps", swaps_}, {"building", pending_.valid()},
+                                 {"compiled", std::int64_t{last_.compiled}}, {"seconds", last_.seconds}, {"load_ms", last_.load_seconds * 1000},
+                                 {"errors", std::move(errors)}, {"warnings", std::move(warnings)}, {"notes", std::move(notes)},
+                                 {"functions", std::move(functions)}});
+    }
+
+private:
+    bool present() const {
+#ifdef AETHER_SHIPPED
+        return false;
+#else
+        return gamecode::has_code(engine_.options.project);
+#endif
+    }
+    std::filesystem::path build_folder() const { return data_directory(engine_.options) / ".aether" / "game"; }
+    std::string first_error() const {
+        for (const gamecode::Diagnostic& d : last_.diagnostics)
+            if (d.error) return std::format("{}:{}: {} (game.status)", d.file, d.line, d.text);
+        return "see game.status";
+    }
+
+    void start() {
+        auto project = engine_.options.project;
+        auto into = build_folder();
+        last_.diagnostics.clear();  // what game.status says is of the newest build, or nothing while it runs
+        pending_ = std::async(std::launch::async, [project, into] { return gamecode::build(project, into); });
+    }
+    // The first time: before the first tick or call, so that a run has its code from the start.
+    void ready() {
+        if (!tried_) {
+            tried_ = true;
+            start();
+            take(true);
+        }
+        ready_to_call();
+    }
+    void ready_to_call() {
+        if (!registered_ && current_.load) enter();
+    }
+    void take(bool wait) {
+        if (!pending_.valid() || (!wait && pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) return;
+        gamecode::Built built = pending_.get();
+        tried_ = true;
+        last_ = built;
+        for (const gamecode::Diagnostic& d : built.diagnostics)
+            if (d.error) engine_.logger.log(LogLevel::error, "game", std::format("{}:{}: {}", d.file, d.line, d.text));
+        if (!built.ok) return;  // the old code goes on
+        current_ = built;
+        ++swaps_;
+        registered_ = false;
+        if (engine_.sim.world) enter();
+    }
+    // Lets the loaded library register itself.
+    void enter() {
+        registered_ = true;
+        ++generation_;
+        notes_.clear();
+        view_at_.reset();
+        AetherModule module{};
+        if (!current_.load(&table_, &module)) {
+            engine_.logger.log(LogLevel::error, "game", "the game's code did not start: it was built for another engine, or its registration failed");
+            return;
+        }
+        module_ = module;
+        engine_.logger.log(LogLevel::info, "game", std::format("code {} loaded: {} files compiled in {:.2f} s", swaps_, current_.compiled, current_.seconds));
+    }
+    bool changed() const {
+        for (const auto& [file, time] : current_.load ? current_.watched : last_.watched) {
+            std::error_code ec;
+            const auto now = std::filesystem::last_write_time(file, ec);
+            if ((ec ? std::filesystem::file_time_type{} : now) != time) return true;
+        }
+        // A file that failed to build is watched by the last build's list.
+        if (current_.load)
+            for (const auto& [file, time] : last_.watched) {
+                std::error_code ec;
+                const auto now = std::filesystem::last_write_time(file, ec);
+                if ((ec ? std::filesystem::file_time_type{} : now) != time) return true;
+            }
+        return false;
+    }
+
+    // ---- kept objects
+
+    struct Kept {
+        void* object = nullptr;
+        AetherType type{};
+        std::string type_name;
+        std::uint64_t headers = 0;
+        std::uint64_t generation = 0;  // the load that last asked for it
+    };
+    std::uint64_t headers_of(const char* unit) const {
+        const auto found = current_.units.find(unit ? unit : "");
+        return found == current_.units.end() ? current_.headers : found->second;
+    }
+    static void* make(const AetherType& type) {
+        void* at = ::operator new(type.size, std::align_val_t(type.align));
+        type.construct(at);
+        return at;
+    }
+    static void destroy(Kept& k) {
+        if (!k.object) return;
+        k.type.destroy(k.object);
+        ::operator delete(k.object, std::align_val_t(k.type.align));
+        k.object = nullptr;
+    }
+    void drop_kept() {
+        for (auto& [name, k] : kept_) destroy(k);
+        kept_.clear();
+    }
+    // "[T = party::Party]" of the compiler's name of the function.
+    static std::string short_name(const char* full) {
+        std::string_view all = full ? full : "";
+        const std::size_t from = all.find("T = ");
+        if (from == std::string_view::npos) return std::string(all);
+        all.remove_prefix(from + 4);
+        if (const std::size_t to = all.rfind(']'); to != std::string_view::npos) all = all.substr(0, to);
+        return std::string(all);
+    }
+    // A type that is defined in a .cpp: a change of it is not seen by looking at headers. Found by text, so roughly.
+    void look_for_definition(const std::string& type) {
+        std::string word = type.substr(0, type.find('<'));
+        if (const std::size_t colon = word.rfind(':'); colon != std::string::npos) word = word.substr(colon + 1);
+        if (word.empty() || word.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos) return;
+        for (const auto& [file, time] : current_.watched) {
+            if (file.extension() != ".cpp" && file.extension() != ".cc") continue;
+            std::ifstream in(file, std::ios::binary);
+            const std::string content{std::istreambuf_iterator<char>(in), {}};
+            // "struct Name {" or "class Name : Base {". Not a regular expression: this runs on the game's thread.
+            const auto defines = [&](std::string_view key) {
+                const std::string start = std::string(key) + " " + word;
+                for (std::size_t at = content.find(start); at != std::string::npos; at = content.find(start, at + 1)) {
+                    std::size_t i = at + start.size();
+                    if (i < content.size() && (std::isalnum(static_cast<unsigned char>(content[i])) || content[i] == '_')) continue;
+                    while (i < content.size() && std::string_view(";(){}=").find(content[i]) == std::string_view::npos) ++i;
+                    if (i < content.size() && content[i] == '{') return true;
+                }
+                return false;
+            };
+            if (defines("struct") || defines("class"))
+                note(std::format("keep: {} is defined in {}: move it into a header, or a change of its layout is not noticed", type, file.filename().string()));
+        }
+    }
+    void note(std::string what) {
+        if (std::ranges::find(notes_, what) != notes_.end()) return;
+        engine_.logger.log(LogLevel::warn, "game", what);
+        notes_.push_back(std::move(what));
+    }
+
+    void* keep(std::string_view name, const AetherType* type, std::int32_t* fresh) {
+        *fresh = 0;
+        const std::string type_name = short_name(type->name);
+        const std::uint64_t headers = headers_of(type->unit);
+        const auto found = kept_.find(name);
+        if (found == kept_.end()) {
+            *fresh = 1;
+            Kept k{make(*type), *type, type_name, headers, generation_};
+            look_for_definition(type_name);
+            return kept_.emplace(std::string(name), std::move(k)).first->second.object;
+        }
+        Kept& k = found->second;
+        const bool same_name = k.type_name == type_name;
+        if (k.generation == generation_) {
+            if (same_name && k.type.size == type->size) return k.object;
+            engine_.logger.log(LogLevel::error, "game", std::format("keep(\"{}\") is asked for two types, {} and {}", name, k.type_name, type_name));
+            return nullptr;
+        }
+        k.generation = generation_;
+        look_for_definition(type_name);
+        if (same_name && k.type.size == type->size && k.type.align == type->align && k.headers == headers) {
+            if (type->polymorphic) note(std::format("keep: \"{}\" has virtual functions, which still run the code it was made with", name));
+            k.type = *type;
+            return k.object;
+        }
+        void* made = make(*type);
+        std::string how;
+        if (same_name && k.type.fields && type->fields) {
+            std::size_t carried = 0;
+            for (std::size_t i = 0; i < type->field_count; ++i)
+                for (std::size_t j = 0; j < k.type.field_count; ++j) {
+                    const AetherField& now = type->fields[i];
+                    const AetherField& was = k.type.fields[j];
+                    if (std::strcmp(now.name, was.name) != 0 || now.size != was.size || now.type != was.type) continue;
+                    std::memcpy(static_cast<std::byte*>(made) + now.offset, static_cast<const std::byte*>(k.object) + was.offset, now.size);
+                    ++carried;
+                }
+            how = std::format("{} of {} fields carried over", carried, type->field_count);
+        } else if (same_name && k.type.save && type->load) {
+            AetherBytes bytes;
+            k.type.save(k.object, &bytes);
+            if (type->load(made, bytes.data(), bytes.size())) how = std::format("saved and loaded, {} bytes", bytes.size());
+            else {
+                type->destroy(made);
+                type->construct(made);
+                how = "load() refused what save() wrote: started fresh";
+                *fresh = 1;
+            }
+        } else {
+            how = "started fresh (no AETHER_FIELDS, or save() and load())";
+            *fresh = 1;
+        }
+        note(std::format("keep: \"{}\" ({}) changed: {}", name, type_name, how));
+        destroy(k);
+        k.object = made, k.type = *type, k.type_name = type_name, k.headers = headers;
+        return made;
+    }
+
+    // ---- what the library may ask
+
+    static GameSystem& of(void* engine) { return *static_cast<GameSystem*>(engine); }
+    scene::World* world() { return engine_.sim.world ? &*engine_.sim.world : nullptr; }
+    bool write(EntityId id, scene::ComponentValue value) {
+        scene::World* w = world();
+        if (!w) return false;
+        const scene::ComponentType type = scene::type_of(value);
+        if (!w->set(id, std::move(value))) return false;
+        engine_.sim.driven.emplace(id, type);
+        return true;
+    }
+    const scene::FieldSchema* field_of(AetherText component, AetherText field, const scene::ComponentSchema*& schema) {
+        schema = scene::find_component(sv(component));
+        if (!schema) return nullptr;
+        for (const scene::FieldSchema& f : schema->fields)
+            if (f.name == sv(field)) return &f;
+        return nullptr;
+    }
+
+    void fill_table() {
+        table_ = {};
+        table_.abi = AETHER_GAME_ABI;
+        table_.size = sizeof(AetherHost);
+        table_.engine = this;
+        table_.log = [](void* e, int level, AetherText message) {
+            of(e).engine_.logger.log(level >= 2 ? LogLevel::error : level == 1 ? LogLevel::warn : LogLevel::info, "game", std::string(sv(message)));
+        };
+        table_.find = [](void* e, AetherText reference) -> std::uint64_t {
+            scene::World* w = of(e).world();
+            if (!w) return 0;
+            const auto id = w->resolve(sv(reference));
+            return id && w->alive(*id) ? id->value : 0;
+        };
+        table_.alive = [](void* e, std::uint64_t id) -> int {
+            scene::World* w = of(e).world();
+            return w && w->alive(EntityId{id}) ? 1 : 0;
+        };
+        table_.query = [](void* e, const AetherText* components, std::size_t count, std::uint64_t* out, std::size_t capacity) -> std::size_t {
+            scene::World* w = of(e).world();
+            if (!w) return 0;
+            std::vector<scene::ComponentType> types;
+            for (std::size_t i = 0; i < count; ++i) {
+                const scene::ComponentSchema* s = scene::find_component(sv(components[i]));
+                if (!s) {
+                    of(e).engine_.logger.log(LogLevel::error, "game", std::format("there is no component \"{}\"", sv(components[i])));
+                    return 0;
+                }
+                types.push_back(s->type);
+            }
+            const std::vector<EntityId> ids = w->query(types);
+            for (std::size_t i = 0; i < ids.size() && i < capacity; ++i) out[i] = ids[i].value;
+            return ids.size();
+        };
+        table_.get_transforms = [](void* e, const std::uint64_t* ids, std::size_t count, AetherTransform* out, std::uint8_t* done) -> std::size_t {
+            scene::World* w = of(e).world();
+            std::size_t had = 0;
+            for (std::size_t i = 0; i < count; ++i) {
+                const scene::Transform* t = w ? w->get<scene::Transform>(EntityId{ids[i]}) : nullptr;
+                if (done) done[i] = t != nullptr;
+                if (!t) continue;
+                out[i] = {{t->position.x, t->position.y, t->position.z}, {t->rotation.x, t->rotation.y, t->rotation.z, t->rotation.w},
+                          {t->scale.x, t->scale.y, t->scale.z}};
+                ++had;
+            }
+            return had;
+        };
+        table_.set_transforms = [](void* e, const std::uint64_t* ids, std::size_t count, const AetherTransform* in, std::uint8_t* done) -> std::size_t {
+            GameSystem& self = of(e);
+            scene::World* w = self.world();
+            if (!w) return 0;
+            static_assert(sizeof(EntityId) == sizeof(std::uint64_t));
+            static_assert(sizeof(scene::Transform) == sizeof(AetherTransform) && offsetof(scene::Transform, rotation) == offsetof(AetherTransform, rotation) &&
+                          offsetof(scene::Transform, scale) == offsetof(AetherTransform, scale));
+            std::vector<std::uint8_t> took(count);
+            const std::size_t n = w->set_transforms({reinterpret_cast<const EntityId*>(ids), count}, {reinterpret_cast<const scene::Transform*>(in), count}, took.data());
+            for (std::size_t i = 0; i < count; ++i) {
+                if (done) done[i] = took[i];
+                // What simulation moves is noted once; most are noted already.
+                if (took[i] && !self.engine_.sim.driven.contains({EntityId{ids[i]}, scene::ComponentType::transform}))
+                    self.engine_.sim.driven.emplace(EntityId{ids[i]}, scene::ComponentType::transform);
+            }
+            return n;
+        };
+        table_.get_field = [](void* e, std::uint64_t id, AetherText component, AetherText field, float out[4]) -> int {
+            GameSystem& self = of(e);
+            const scene::ComponentSchema* schema = nullptr;
+            const scene::FieldSchema* f = self.field_of(component, field, schema);
+            scene::World* w = self.world();
+            if (!f || !w) return 0;
+            const auto value = w->component(EntityId{id}, schema->type);
+            if (!value) return 0;
+            const scene::FieldValue v = f->get(*value);
+            if (const bool* b = std::get_if<bool>(&v)) out[0] = *b ? 1.0f : 0.0f;
+            else if (const float* n = std::get_if<float>(&v)) out[0] = *n;
+            else if (const Vec3* three = std::get_if<Vec3>(&v)) out[0] = three->x, out[1] = three->y, out[2] = three->z;
+            else if (const Quat* four = std::get_if<Quat>(&v)) out[0] = four->x, out[1] = four->y, out[2] = four->z, out[3] = four->w;
+            else return 0;
+            return 1;
+        };
+        table_.set_field = [](void* e, std::uint64_t id, AetherText component, AetherText field, const float* v, std::size_t count) -> int {
+            GameSystem& self = of(e);
+            const scene::ComponentSchema* schema = nullptr;
+            const scene::FieldSchema* f = self.field_of(component, field, schema);
+            scene::World* w = self.world();
+            if (!f || !w) return 0;
+            auto value = w->component(EntityId{id}, schema->type);
+            if (!value) return 0;
+            const scene::FieldValue was = f->get(*value);
+            if (std::holds_alternative<bool>(was) && count == 1) f->set(*value, scene::FieldValue(v[0] != 0));
+            else if (std::holds_alternative<float>(was) && count == 1) f->set(*value, scene::FieldValue(v[0]));
+            else if (std::holds_alternative<Vec3>(was) && count == 3) f->set(*value, scene::FieldValue(Vec3{v[0], v[1], v[2]}));
+            else if (std::holds_alternative<Quat>(was) && count == 4) f->set(*value, scene::FieldValue(Quat{v[0], v[1], v[2], v[3]}));
+            else return 0;
+            return self.write(EntityId{id}, std::move(*value)) ? 1 : 0;
+        };
+        table_.get_text = [](void* e, std::uint64_t id, AetherText component, AetherText field, void (*answer)(void*, AetherText), void* user) -> int {
+            GameSystem& self = of(e);
+            const scene::ComponentSchema* schema = nullptr;
+            const scene::FieldSchema* f = self.field_of(component, field, schema);
+            scene::World* w = self.world();
+            if (!f || !w) return 0;
+            const auto value = w->component(EntityId{id}, schema->type);
+            if (!value) return 0;
+            const scene::FieldValue v = f->get(*value);
+            const std::string* s = std::get_if<std::string>(&v);
+            if (!s) return 0;
+            answer(user, text_of(*s));
+            return 1;
+        };
+        table_.set_text = [](void* e, std::uint64_t id, AetherText component, AetherText field, AetherText given) -> int {
+            GameSystem& self = of(e);
+            const scene::ComponentSchema* schema = nullptr;
+            const scene::FieldSchema* f = self.field_of(component, field, schema);
+            scene::World* w = self.world();
+            if (!f || !w) return 0;
+            auto value = w->component(EntityId{id}, schema->type);
+            if (!value || !std::holds_alternative<std::string>(f->get(*value))) return 0;
+            f->set(*value, scene::FieldValue(std::string(sv(given))));
+            return self.write(EntityId{id}, std::move(*value)) ? 1 : 0;
+        };
+        table_.call = [](void* e, AetherText command, AetherText json, const AetherArray* arrays, std::size_t count, void (*answer)(void*, AetherText),
+                         void* user) -> int {
+            GameSystem& self = of(e);
+            const auto refuse = [&](const std::string& why) {
+                answer(user, text_of(why));
+                return 0;
+            };
+            if (!self.world()) return refuse("the game is not running");
+            Json args = Json::make_object();
+            if (json.size) {
+                auto parsed = parse_json(sv(json), JsonLimits{.max_bytes = std::size_t{64} << 20});
+                if (!parsed) return refuse(std::string(sv(command)) + ": the arguments are not JSON");
+                args = std::move(*parsed);
+            }
+            std::vector<script::Numbers> numbers;
+            for (std::size_t i = 0; i < count; ++i) {
+                const AetherArray& a = arrays[i];
+                numbers.push_back({std::string(sv(a.name)), {}});
+                if (a.type == AETHER_UINT32) {
+                    const auto* v = static_cast<const std::uint32_t*>(a.values);
+                    numbers.back().values.assign(v, v + a.count);
+                } else {
+                    const auto* v = static_cast<const float*>(a.values);
+                    numbers.back().values.assign(v, v + a.count);
+                }
+            }
+            auto done = call_as_game(self.engine_, sv(command), args, numbers);
+            if (!done) return refuse(std::string(sv(command)) + ": " + done.error().front().message);
+            const std::string said = write_json(*done);
+            answer(user, text_of(said));
+            return 1;
+        };
+        table_.action = [](void* e, AetherText name, AetherAction* out) -> int {
+            const auto a = game_action(of(e).engine_, sv(name));
+            if (!a) return 0;
+            *out = {a->x, a->y, a->held, a->was_held};
+            return 1;
+        };
+        table_.pointer = [](void* e, AetherPointer* out) -> int {
+            const auto p = game_pointer(of(e).engine_);
+            if (!p) return 0;
+            *out = {p->x, p->y, p->aspect, p->wheel, p->held, p->before, p->over_ui, p->has_ray,
+                    {p->origin.x, p->origin.y, p->origin.z}, {p->direction.x, p->direction.y, p->direction.z}};
+            return 1;
+        };
+        table_.tick = [](void* e) -> std::uint64_t { return of(e).engine_.sim.tick; };
+        table_.time = [](void* e) -> double {
+            const Engine::Impl& engine = of(e).engine_;
+            return static_cast<double>(engine.sim.tick - engine.sim.still) / engine.options.tick_hz;
+        };
+        table_.keep = [](void* e, AetherText name, const AetherType* type, std::int32_t* fresh) { return of(e).keep(sv(name), type, fresh); };
+        table_.write_bytes = [](AetherBytes* into, const void* data, std::size_t size) {
+            const auto* from = static_cast<const std::uint8_t*>(data);
+            into->insert(into->end(), from, from + size);
+        };
+        table_.kind = [](const AetherValue* v) -> int {
+            const Json& j = *json_of_value(v);
+            if (j.as_bool()) return AETHER_BOOL;
+            if (j.as_number()) return AETHER_NUMBER;
+            if (j.as_string()) return AETHER_STRING;
+            if (j.as_array()) return AETHER_ARRAY;
+            if (j.as_object()) return AETHER_OBJECT;
+            return AETHER_NULL;
+        };
+        table_.number = [](const AetherValue* v) {
+            const Json& j = *json_of_value(v);
+            if (const auto b = j.as_bool()) return *b ? 1.0 : 0.0;
+            return j.as_number().value_or(0);
+        };
+        table_.string = [](const AetherValue* v) {
+            const std::string* s = json_of_value(v)->as_string();
+            return s ? text_of(*s) : AetherText{"", 0};
+        };
+        table_.count = [](const AetherValue* v) -> std::size_t {
+            const Json& j = *json_of_value(v);
+            if (j.as_array()) return j.as_array()->size();
+            return j.as_object() ? j.as_object()->size() : 0;
+        };
+        table_.at = [](const AetherValue* v, std::size_t i) -> const AetherValue* {
+            const Json& j = *json_of_value(v);
+            if (j.as_array()) return i < j.as_array()->size() ? value_of(&(*j.as_array())[i]) : nullptr;
+            return j.as_object() && i < j.as_object()->size() ? value_of(&(*j.as_object())[i].second) : nullptr;
+        };
+        table_.member = [](const AetherValue* v, AetherText key) -> const AetherValue* {
+            const Json* found = json_of_value(v)->find(sv(key));
+            return found ? value_of(found) : nullptr;
+        };
+        table_.out_value = [](AetherOut* out, AetherText key, int kind, double number, AetherText string) {
+            const std::string name(sv(key));
+            if (kind == AETHER_OBJECT) out->open.emplace_back(name, Json::make_object());
+            else if (kind == AETHER_ARRAY) out->open.emplace_back(name, Json::make_array());
+            else if (kind == AETHER_BOOL) out->add(name, Json(number != 0));
+            else if (kind == AETHER_NUMBER) out->add(name, Json(number));
+            else if (kind == AETHER_STRING) out->add(name, Json(std::string(sv(string))));
+            else out->add(name, Json());
+        };
+        table_.out_end = [](AetherOut* out) { out->end(); };
+        table_.emit = [](void* e, std::uint64_t to, AetherText name, const AetherValue* value) {
+            game_emit(of(e).engine_, EntityId{to}, std::string(sv(name)), value ? *json_of_value(value) : Json());
+        };
+    }
+
+    Engine::Impl& engine_;
+    AetherHost table_{};
+    AetherModule module_{};
+    gamecode::Built current_, last_;  // the library in use; and the last build, which may have failed
+    std::future<gamecode::Built> pending_;
+    bool tried_ = false, registered_ = false;
+    std::int64_t swaps_ = 0;
+    std::uint64_t generation_ = 0;
+    int since_look_ = 0;
+    std::map<std::string, Kept, std::less<>> kept_;
+    std::vector<std::string> notes_;
+    std::optional<std::uint64_t> view_at_;
+    Json view_;
+};
+
+void add_game(Engine::Impl& engine) {
+    auto system = std::make_unique<GameSystem>(engine);
+    engine.game = system.get();
+    engine.systems.push_back(std::move(system));
+}
+
+void game_ui(Engine::Impl& engine, EntityId screen, const Json& event) { engine.game->ui(screen, event); }
+
+namespace {
+
+#ifndef AETHER_SHIPPED
+Result<Reply> game_build(Call& call) {
+    Reply reply;
+    reply.result = call.engine.game->build_now();
+    return reply;
+}
+Result<Reply> game_status(Call& call) {
+    Reply reply;
+    reply.result = call.engine.game->status();
+    return reply;
+}
+#endif
+Result<Reply> game_call(Call& call) {
+    const Json* args = call.args.find("args");
+    auto done = call.engine.game->call_function(*call.args.find("name")->as_string(), args ? *args : Json::make_object());
+    if (!done) return fail(std::move(done.error()));
+    Reply reply;
+    reply.result = std::move(*done);
+    return reply;
+}
+Result<Reply> game_read(Call& call) {
+    auto done = call.engine.game->view();
+    if (!done) return fail(std::move(done.error()));
+    Reply reply;
+    reply.result = std::move(*done);
+    return reply;
+}
+
+}  // namespace
+
+void register_game_commands(Registry& registry) {
+    using namespace shape;
+    registry.add({.name = "game.call", .game = true, .doc = "Call a function that the game's C++ registered with game.fn; scripts have it as game.call.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"name", string("The function", 63), true}, {"args", any("What it gets")}}),
+                  .result = object({{"value", any("What it returned")}}), .permission = "sim.control", .handler = &game_call});
+    registry.add({.name = "game.read", .game = true, .doc = "What the game's C++ shows to menus (game.view), asked of it at most once a tick.",
+                  .kind = CommandKind::query, .result = object({{"value", any("null if it shows nothing")}}), .handler = &game_read});
+#ifndef AETHER_SHIPPED
+    registry.add({.name = "game.build",
+                  .doc = "Compile the project's C++ (game/) and take it into use. Changed files are built anyway while the game runs; this waits and says "
+                         "how it went. The code of a project has full access to the computer.",
+                  .kind = CommandKind::mutation, .result = object({}), .permission = "code", .handler = &game_build});
+    registry.add({.name = "game.status",
+                  .doc = "The project's C++: whether it is loaded, compile errors with file and line, what became of kept objects, the functions.",
+                  .kind = CommandKind::query, .result = object({}), .handler = &game_status});
+#endif
+}
+
+}  // namespace aether::nexus

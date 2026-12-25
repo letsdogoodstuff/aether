@@ -1,0 +1,114 @@
+/* The border between the engine and a game's C++: plain C, versioned, no exceptions across it.
+   Games include aether/game.h, which puts C++ over this. A change here raises AETHER_GAME_ABI. */
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define AETHER_GAME_ABI 1
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct { const char* data; size_t size; } AetherText;
+typedef struct { float position[3]; float rotation[4]; float scale[3]; } AetherTransform;
+typedef struct { float x, y; int32_t held, was_held; } AetherAction;
+typedef struct {
+    float x, y, aspect, wheel;
+    uint8_t held, before, over_ui, has_ray;
+    float origin[3], direction[3];
+} AetherPointer;
+enum { AETHER_FLOAT32, AETHER_UINT32 };
+typedef struct { AetherText name; const void* values; size_t count; int32_t type; } AetherArray; /* a typed array of a command: mesh.set */
+
+/* What a command, a script or the engine gives the game: read only, alive for the call that hands it over. */
+typedef struct AetherValue AetherValue;
+/* What the game gives back, written member by member; a key is empty in an array and for the value itself. */
+typedef struct AetherOut AetherOut;
+
+enum { AETHER_NULL, AETHER_BOOL, AETHER_NUMBER, AETHER_STRING, AETHER_ARRAY, AETHER_OBJECT };
+
+/* A field of a kept type that is flat, named so that it can be carried over when the type changes. */
+typedef struct { const char* name; size_t offset, size; uint64_t type; } AetherField;
+typedef struct AetherBytes AetherBytes; /* where save() writes */
+typedef struct {
+    size_t size, align;
+    const char* name;          /* as the compiler calls the type */
+    int32_t polymorphic;
+    void (*construct)(void*);
+    void (*destroy)(void*);
+    const AetherField* fields; /* null if none were listed */
+    size_t field_count;
+    void (*save)(const void* object, AetherBytes* into);          /* null if the type has none */
+    int (*load)(void* object, const uint8_t* bytes, size_t size);  /* likewise; 0: it could not */
+    const char* unit; /* the source file that asks: its headers are the ones that count */
+} AetherType;
+
+typedef struct {
+    uint32_t abi, size;
+    void* engine;
+    void (*log)(void* engine, int level, AetherText message); /* 0 info, 1 warning, 2 error */
+
+    uint64_t (*find)(void* engine, AetherText path_or_id); /* 0: none */
+    int (*alive)(void* engine, uint64_t entity);
+    /* Entities that have all the components, ascending. Returns how many; writes at most `capacity`. */
+    size_t (*query)(void* engine, const AetherText* components, size_t count, uint64_t* out, size_t capacity);
+    /* One Transform for each entity; `done[i]` (if given) says whether there was one. Returns how many there were. */
+    size_t (*get_transforms)(void* engine, const uint64_t* entities, size_t count, AetherTransform* out, uint8_t* done);
+    size_t (*set_transforms)(void* engine, const uint64_t* entities, size_t count, const AetherTransform* in, uint8_t* done);
+    /* A field of a component by name. Numbers, booleans and vectors in `out` (up to 4); 0: no such thing. */
+    int (*get_field)(void* engine, uint64_t entity, AetherText component, AetherText field, float out[4]);
+    int (*set_field)(void* engine, uint64_t entity, AetherText component, AetherText field, const float* values, size_t count);
+    int (*get_text)(void* engine, uint64_t entity, AetherText component, AetherText field, void (*answer)(void* user, AetherText), void* user);
+    int (*set_text)(void* engine, uint64_t entity, AetherText component, AetherText field, AetherText value);
+
+    /* A command of the engine, as scripts call it. `json` is its arguments ("" for none). `answer` gets the result, or
+       on failure (0) the error's message. */
+    int (*call)(void* engine, AetherText command, AetherText json, const AetherArray* arrays, size_t count,
+                void (*answer)(void* user, AetherText), void* user);
+
+    int (*action)(void* engine, AetherText name, AetherAction* out); /* 0: no such action */
+    int (*pointer)(void* engine, AetherPointer* out);               /* 0: there is none */
+    double (*time)(void* engine);
+    uint64_t (*tick)(void* engine);
+
+    /* The object kept under `name`, made and kept by the engine; `fresh` is set when it has just been constructed. */
+    void* (*keep)(void* engine, AetherText name, const AetherType* type, int32_t* fresh);
+    void (*write_bytes)(AetherBytes* into, const void* data, size_t size);
+
+    int (*kind)(const AetherValue* value);
+    double (*number)(const AetherValue* value);
+    AetherText (*string)(const AetherValue* value);
+    size_t (*count)(const AetherValue* value);
+    const AetherValue* (*at)(const AetherValue* value, size_t index);
+    const AetherValue* (*member)(const AetherValue* value, AetherText key); /* null: none */
+    void (*out_value)(AetherOut* out, AetherText key, int kind, double number, AetherText string);
+    void (*out_end)(AetherOut* out); /* ends the array or object that out_value began */
+
+    /* Tell the script of an entity (its on_message). */
+    void (*emit)(void* engine, uint64_t entity, AetherText name, const AetherValue* value);
+} AetherHost;
+
+typedef struct {
+    AetherText kind, name, value_text; /* "click", "change", "submit", "back", "drag", "hover" */
+    double value_number;
+    uint64_t entity;                   /* whose screen */
+    const AetherValue* all;            /* everything it says, as on_ui of a script gets it */
+} AetherUiEvent;
+
+typedef struct {
+    void* game;
+    void (*tick)(void* game, float dt);                                     /* null: none */
+    void (*ui)(void* game, const AetherUiEvent* event);                     /* null: none */
+    int (*call)(void* game, AetherText name, const AetherValue* args, AetherOut* out); /* 0: no such function; -1: it threw, out says what */
+    int (*view)(void* game, AetherOut* out);                                /* what menus may see; 0: nothing */
+    void (*names)(void* game, AetherOut* out);                              /* the functions, for messages */
+} AetherModule;
+
+/* The one symbol of a game's library. 0: it refuses (a different AETHER_GAME_ABI, or it failed). */
+typedef int (*AetherGameLoad)(const AetherHost* host, AetherModule* out);
+
+#ifdef __cplusplus
+}
+#endif

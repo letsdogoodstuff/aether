@@ -1,0 +1,335 @@
+#include "aether/gamecode.h"
+
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cstdlib>
+#include <format>
+#include <fstream>
+#include <map>
+#include <set>
+#include <thread>
+
+#include "aether/core/json.h"
+#include "aether/platform/process.h"
+
+#if !defined(_WIN32)
+#include <dlfcn.h>
+#endif
+
+namespace aether::gamecode {
+namespace fs = std::filesystem;
+namespace {
+
+std::string read(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+std::uint64_t mix(std::uint64_t h, std::string_view bytes) {
+    for (char c : bytes) h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
+    return h;
+}
+
+fs::file_time_type time_of(const fs::path& file) {
+    std::error_code ec;
+    const auto t = fs::last_write_time(file, ec);
+    return ec ? fs::file_time_type{} : t;
+}
+
+bool is_source(const fs::path& p) {
+    const std::string e = p.extension().string();
+    return e == ".cpp" || e == ".cc" || e == ".cxx" || e == ".c";
+}
+
+struct Setup {
+    std::vector<fs::path> sources, includes;
+    std::vector<std::string> defines;
+    std::string sanitize;  // "", "address" or "undefined"
+    int optimize = 1;
+    std::vector<Diagnostic> wrong;
+};
+
+// Every source of a folder, or the file itself.
+void add_sources(const fs::path& at, std::vector<fs::path>& out) {
+    std::error_code ec;
+    if (fs::is_regular_file(at, ec)) {
+        out.push_back(at);
+        return;
+    }
+    for (auto it = fs::recursive_directory_iterator(at, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (it->is_regular_file(ec) && is_source(it->path())) out.push_back(it->path());
+}
+
+Setup setup_of(const fs::path& project) {
+    const fs::path game = project / "game";
+    Setup out;
+    add_sources(game, out.sources);
+    out.includes.push_back(game);
+    const fs::path file = game / "build.json";
+    std::error_code ec;
+    if (fs::exists(file, ec)) {
+        const auto wrong = [&](std::string why) { out.wrong.push_back({"game/build.json", 0, 0, true, std::move(why)}); };
+        const auto parsed = parse_json(read(file));
+        if (!parsed || !parsed->as_object()) {
+            wrong("not a JSON object");
+        } else {
+            for (const auto& [key, value] : *parsed->as_object()) {
+                const Json::Array* list = value.as_array();
+                if (key == "sanitize" && value.as_string() && (*value.as_string() == "address" || *value.as_string() == "undefined" || value.as_string()->empty())) {
+                    out.sanitize = *value.as_string();
+                } else if (key == "optimize" && value.as_number() && *value.as_number() >= 0 && *value.as_number() <= 3) {
+                    out.optimize = static_cast<int>(*value.as_number());
+                } else if ((key == "sources" || key == "include" || key == "defines") && list &&
+                           std::ranges::all_of(*list, [](const Json& j) { return j.as_string() != nullptr; })) {
+                    for (const Json& j : *list) {
+                        if (key == "defines") {
+                            out.defines.push_back(*j.as_string());
+                            continue;
+                        }
+                        const fs::path at = (game / *j.as_string()).lexically_normal();
+                        if (!fs::exists(at, ec)) wrong(std::format("{}: there is no {}", key, *j.as_string()));
+                        else if (key == "include") out.includes.push_back(at);
+                        else add_sources(at, out.sources);
+                    }
+                } else {
+                    wrong(std::format("\"{}\": it takes sources, include and defines (lists of text), sanitize (\"address\" or \"undefined\") and optimize (0 to 3)", key));
+                }
+            }
+        }
+    }
+    std::ranges::sort(out.sources);
+    out.sources.erase(std::unique(out.sources.begin(), out.sources.end()), out.sources.end());
+    return out;
+}
+
+// "path: a.h b.h \" as -MMD writes it.
+std::vector<fs::path> dependencies(const fs::path& file) {
+    const std::string text = read(file);
+    std::vector<fs::path> out;
+    std::size_t i = text.find(": ");
+    if (i == std::string::npos) return out;
+    std::string word;
+    const auto end = [&] {
+        if (!word.empty()) out.emplace_back(word);
+        word.clear();
+    };
+    for (i += 2; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '\\' && i + 1 < text.size() && (text[i + 1] == ' ' || text[i + 1] == '#')) word += text[++i];
+        else if (c == '\\' && i + 1 < text.size() && (text[i + 1] == '\n' || text[i + 1] == '\r')) ++i;
+        else if (c == ' ' || c == '\n' || c == '\r') end();
+        else word += c;
+    }
+    end();
+    return out;
+}
+
+// The lines of a compiler's output that name a place: "file:line:column: error: text".
+void diagnostics_of(const std::string& log, const fs::path& project, std::vector<Diagnostic>& out) {
+    std::size_t at = 0;
+    while (at < log.size() && out.size() < 100) {
+        const std::size_t end = std::min(log.find('\n', at), log.size());
+        const std::string_view line(log.data() + at, end - at);
+        at = end + 1;
+        for (const auto& [word, error] : {std::pair<std::string_view, bool>{": error: ", true}, {": fatal error: ", true}, {": warning: ", false}}) {
+            const std::size_t found = line.find(word);
+            if (found == std::string_view::npos) continue;
+            Diagnostic d{.error = error, .text = std::string(line.substr(found + word.size()))};
+            std::string_view place = line.substr(0, found);
+            int numbers[2] = {0, 0};
+            int count = 0;
+            while (count < 2) {
+                const std::size_t colon = place.rfind(':');
+                if (colon == std::string_view::npos) break;
+                int n = 0;
+                const auto digits = place.substr(colon + 1);
+                if (std::from_chars(digits.data(), digits.data() + digits.size(), n).ptr != digits.data() + digits.size() || digits.empty()) break;
+                numbers[count++] = n;
+                place = place.substr(0, colon);
+            }
+            d.line = count == 2 ? numbers[1] : numbers[0];
+            d.column = count == 2 ? numbers[0] : 0;
+            std::error_code ec;
+            const fs::path file(place);
+            const fs::path inside = fs::relative(file, project, ec);
+            d.file = !ec && file.is_absolute() && !inside.empty() && *inside.begin() != ".." ? inside.generic_string() : std::string(place);
+            out.push_back(std::move(d));
+            break;
+        }
+    }
+}
+
+// What an object was made from: the words of the command, and each file it read with its time. Equality, not "newer":
+// a file that is put back with an older time is a change too.
+std::string stamp_of(const std::vector<std::string>& words, const fs::path& deps) {
+    std::string out;
+    for (const std::string& w : words) out += w + '\n';
+    for (const fs::path& dep : dependencies(deps)) out += std::format("{}\t{}\n", dep.string(), time_of(dep).time_since_epoch().count());
+    return out;
+}
+
+struct Unit {
+    fs::path source, object, deps, log, stamp;
+    std::vector<std::string> words;
+    bool stale = true;
+};
+
+}  // namespace
+
+bool has_code(const fs::path& project) {
+    std::error_code ec;
+    return fs::is_directory(project / "game", ec);
+}
+
+std::vector<std::pair<fs::path, fs::file_time_type>> sources_now(const fs::path& project) {
+    std::vector<std::pair<fs::path, fs::file_time_type>> out;
+    std::error_code ec;
+    const Setup setup = setup_of(project);
+    for (const fs::path& file : setup.sources) out.emplace_back(file, time_of(file));
+    out.emplace_back(project / "game", time_of(project / "game"));
+    out.emplace_back(project / "game" / "build.json", time_of(project / "game" / "build.json"));
+    return out;
+}
+
+Built build(const fs::path& project_given, const fs::path& into) {
+    Built out;
+    const auto began = std::chrono::steady_clock::now();
+    const auto done = [&]() -> Built& {
+        out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+        return out;
+    };
+    const auto fail_with = [&](std::string why) -> Built& {
+        out.diagnostics.push_back({"", 0, 0, true, std::move(why)});
+        return done();
+    };
+#if defined(_WIN32)
+    (void)project_given, (void)into;
+    return fail_with("C++ games are not supported on Windows yet");
+#else
+    std::error_code ec;
+    const fs::path project = fs::weakly_canonical(project_given, ec);
+    out.watched = sources_now(project);
+    Setup setup = setup_of(project);
+    if (!setup.wrong.empty()) {
+        out.diagnostics = setup.wrong;
+        return done();
+    }
+    if (setup.sources.empty()) return fail_with("game/ has no .cpp file");
+    const fs::path compiler = platform::find_program("clang++"), c_compiler = platform::find_program("clang");
+    if (compiler.empty() || c_compiler.empty()) return fail_with("there is no C++ compiler: install Apple's command line tools (xcode-select --install)");
+    fs::create_directories(into / "obj", ec);
+    if (ec) return fail_with("cannot make " + into.string());
+
+    std::vector<std::string> common{"-fPIC", "-g", "-ffp-contract=off", "-fvisibility=hidden", std::format("-O{}", setup.optimize),
+                                    "-I" AETHER_GAME_INCLUDE};
+    for (const fs::path& include : setup.includes) common.push_back("-I" + include.string());
+    for (const std::string& define : setup.defines) common.push_back("-D" + define);
+    if (!setup.sanitize.empty()) common.push_back("-fsanitize=" + setup.sanitize);
+    const std::vector<std::string> cpp{"-std=c++23", "-fvisibility-inlines-hidden", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE",
+                                       "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror=return-type", "-Werror=uninitialized",
+                                       "-Werror=sometimes-uninitialized", "-Werror=dangling", "-Werror=return-stack-address", "-Werror=format",
+                                       "-Werror=delete-non-abstract-non-virtual-dtor"};
+
+    std::vector<Unit> units;
+    for (const fs::path& source : setup.sources) {
+        Unit u{.source = source};
+        const bool c = source.extension() == ".c";
+        const std::string name = std::format("{}-{:016x}", source.stem().string(), mix(14695981039346656037ULL, source.string()));
+        u.object = into / "obj" / (name + ".o"), u.deps = into / "obj" / (name + ".d");
+        u.log = into / "obj" / (name + ".log"), u.stamp = into / "obj" / (name + ".words");
+        u.words.push_back((c ? c_compiler : compiler).string());
+        u.words.insert(u.words.end(), common.begin(), common.end());
+        if (c) u.words.push_back("-std=c11");
+        else u.words.insert(u.words.end(), cpp.begin(), cpp.end());
+        for (const std::string& word : {std::string("-MMD"), std::string("-MF"), u.deps.string(), std::string("-c"), source.string(), std::string("-o"), u.object.string()})
+            u.words.push_back(word);
+        u.stale = time_of(u.object) == fs::file_time_type{} || read(u.stamp) != stamp_of(u.words, u.deps);
+        units.push_back(std::move(u));
+    }
+
+    // Side by side, the changed ones only.
+    const std::size_t most = std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 6);
+    std::vector<std::pair<Unit*, platform::Background>> running;
+    bool failed = false;
+    const auto wall = fs::file_time_type::clock::now();
+    const auto finish_one = [&] {
+        auto [unit, process] = std::move(running.front());
+        running.erase(running.begin());
+        const int code = process.wait();
+        diagnostics_of(read(unit->log), project, out.diagnostics);
+        if (code == 0) {
+            // A file changed while it was being compiled leaves no stamp, so that the next build looks again.
+            if (std::ranges::none_of(dependencies(unit->deps), [&](const fs::path& dep) { return time_of(dep) > wall; }))
+                std::ofstream(unit->stamp, std::ios::binary) << stamp_of(unit->words, unit->deps);
+        } else {
+            failed = true;
+            fs::remove(unit->object, ec);
+            if (std::ranges::none_of(out.diagnostics, [](const Diagnostic& d) { return d.error; }))
+                out.diagnostics.push_back({unit->source.string(), 0, 0, true, read(unit->log).substr(0, 2000)});
+        }
+    };
+    for (Unit& u : units) {
+        if (!u.stale) continue;
+        if (running.size() == most) finish_one();
+        fs::remove(u.log, ec);
+        fs::remove(u.stamp, ec);
+        auto started = platform::Background::start(u.words, u.log);
+        if (!started) {
+            failed = true;
+            out.diagnostics.push_back({u.source.string(), 0, 0, true, started.error().front().message});
+            break;
+        }
+        running.emplace_back(&u, std::move(*started));
+        ++out.compiled;
+    }
+    while (!running.empty()) finish_one();
+    // The same header gives the same warning from every file that includes it.
+    std::set<std::string> said;
+    std::erase_if(out.diagnostics, [&](const Diagnostic& d) { return !said.insert(std::format("{}:{}:{}:{}", d.file, d.line, d.column, d.text)).second; });
+
+    // What was read, for the watch, and what the headers say, for what is kept.
+    std::set<fs::path> read_files;
+    for (const Unit& u : units)
+        for (const fs::path& dep : dependencies(u.deps)) read_files.insert(dep);
+    out.headers = 14695981039346656037ULL;
+    for (const Unit& u : units) {
+        std::uint64_t h = 14695981039346656037ULL;
+        std::vector<fs::path> headers = dependencies(u.deps);
+        std::ranges::sort(headers);
+        for (const fs::path& file : headers)
+            if (!is_source(file)) h = mix(mix(h, file.filename().string()), read(file));
+        out.units[u.source.string()] = h;
+    }
+    for (const fs::path& file : read_files) {
+        out.watched.emplace_back(file, time_of(file));
+        if (!is_source(file)) out.headers = mix(mix(out.headers, file.filename().string()), read(file));
+    }
+    if (failed) return done();
+
+    static int made = 0;
+    const fs::path library = into / std::format("game-{}-{}.dylib", platform::process_id(), ++made);
+    std::vector<std::string> link{compiler.string(), "-dynamiclib", "-o", library.string()};
+    if (!setup.sanitize.empty()) link.push_back("-fsanitize=" + setup.sanitize);
+    for (const Unit& u : units) link.push_back(u.object.string());
+    const fs::path log = into / "link.log";
+    fs::remove(log, ec);
+    auto linked = platform::Background::start(link, log);
+    if (!linked) return fail_with(linked.error().front().message);
+    if (linked->wait() != 0) return fail_with(read(log).substr(0, 4000));
+    if (setup.sanitize == "address" && !dlsym(RTLD_DEFAULT, "__asan_init"))
+        return fail_with("to load a library built with the address sanitizer, start the engine with "
+                         "DYLD_INSERT_LIBRARIES=$(clang++ -print-resource-dir)/lib/darwin/libclang_rt.asan_osx_dynamic.dylib");
+    const auto loading = std::chrono::steady_clock::now();
+    void* handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);  // never closed
+    if (!handle) return fail_with(dlerror());
+    out.load = reinterpret_cast<AetherGameLoad>(dlsym(handle, "aether_game_load"));
+    if (!out.load) return fail_with("the code has no AETHER_GAME(game) { ... }");
+    out.load_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - loading).count();
+    out.library = library;
+    out.ok = true;
+    return done();
+#endif
+}
+
+}  // namespace aether::gamecode

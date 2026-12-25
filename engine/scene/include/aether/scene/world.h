@@ -109,6 +109,9 @@ public:
     // Applies JSON fields over the existing component, or over the default if absent.
     Result<void> patch(EntityId id, std::string_view component, const Json& fields, std::string_view path = {}) noexcept;
     Result<void> remove(EntityId id, ComponentType type) noexcept;
+    // set() of many Transforms at once, as one mutation and several times quicker: values[i] for ids[i]. One that is
+    // not alive or not valid is left as it was; `done[i]` (if given) says which were taken. Returns how many.
+    std::size_t set_transforms(std::span<const EntityId> ids, std::span<const Transform> values, std::uint8_t* done = nullptr) noexcept;
 
     template <class T>
     const T* get(EntityId id) const {

@@ -22,6 +22,7 @@
 #include "aether/nexus/project.h"
 #include "aether/nexus/registry.h"
 #include "aether/scene/schema.h"
+#include "aether/script/runtime.h"
 #include "made_meshes.h"
 #include "recovery.h"
 
@@ -288,6 +289,7 @@ struct Engine::Impl {
 
     class AudioSystem* audio = nullptr;      // likewise, commands_audio.cpp
     class NetSystem* net = nullptr;          // likewise, commands_net.cpp
+    class GameSystem* game = nullptr;        // likewise, commands_game.cpp
     bool keeping_table = false;              // while the systems are reset for a saved game: the network table stays
 
     std::unique_ptr<RecoveryStore> recovery;
@@ -430,6 +432,14 @@ std::string base64_of(std::string_view bytes);
 std::optional<std::string> bytes_of(std::string_view text);
 void add_input(Engine::Impl& engine);  // the first system
 void add_scripts(Engine::Impl& engine);  // before physics, which then moves what scripts told it
+void add_game(Engine::Impl& engine);     // the project's C++, before the scripts; commands_game.cpp
+void game_ui(Engine::Impl& engine, EntityId screen, const Json& event);
+void register_game_commands(Registry& registry);
+// What game code asks of the script system, which has it; commands_script.cpp.
+Result<Json> call_as_game(Engine::Impl& engine, std::string_view command, const Json& args, const std::vector<script::Numbers>& numbers);
+std::optional<script::Action> game_action(Engine::Impl& engine, std::string_view name);
+std::optional<script::Pointer> game_pointer(Engine::Impl& engine);
+void game_emit(Engine::Impl& engine, EntityId to, std::string name, Json data);
 // What is within 2 cm of an entity's collider, or in its sensor, as of the last step; ascending.
 std::vector<EntityId> touching(Engine::Impl& engine, EntityId entity);
 std::vector<EntityId> passed(Engine::Impl& engine, EntityId entity);
