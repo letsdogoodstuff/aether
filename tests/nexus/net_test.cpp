@@ -949,6 +949,101 @@ TEST_CASE("a costly player does not get back before the quiet ones by saying che
     }
 }
 
+// The game takes in what its players write, as they send it: a script whose reading costs much, over and over. What a load
+// costs is the author's, and what the whole message took is the player's. Both are measured by the clock, so a replay has to
+// take them from the record.
+constexpr std::string_view kTakesScripts = R"(export default script({
+  state: { mine: 0, taken: 0, refused: 0, again: 0 },
+  on_net(event: NetEvent) {
+    const what = typeof event.data === "string" ? event.data : ""
+    if (what === "mine") this.state.mine++
+    else if (what !== "") {
+      try { authors.load("p" + event.peer, "/theirs" + event.peer, what); this.state.taken++ }
+      catch (e) { this.state.refused++; if (String(e).includes("load again in")) this.state.again++ }
+    }
+    this.entity.transform.position = [this.state.mine, this.state.taken, this.state.again]
+    this.entity.transform.scale = [1 + this.state.refused, 1, 1]
+  },
+}))";
+
+TEST_CASE("players whose scripts are costly to read, taken in as they send them, keep nobody waiting, and the run repeats") {
+    constexpr int kLoud = 3, kRounds = 20;
+    const auto world = [](const Seat& seat) {
+        write(seat.dir.path / "scripts/work.ts", kTakesScripts);
+        REQUIRE_OK(seat("entity.create", R"({"path":"/work","set":{"Script":{"file":"scripts/work.ts"}}})"));
+        for (int id = 2; id <= kLoud + 2; ++id) REQUIRE_OK(seat("entity.create", R"({"path":"/theirs)" + std::to_string(id) + R"(","set":{"Transform":{}}})"));
+    };
+    const auto place = [](const Seat& seat, const std::string& path, const std::string& what) {
+        const Json found = seat("scene.query", R"({"ids":[")" + path + R"("],"fields":["Transform.)" + what.substr(0, what.find('.')) + R"("],"world":"running"})");
+        REQUIRE_OK(found);
+        return num(found, "result.entities.0.components.Transform." + what);
+    };
+    const auto carrier = net::memory_carrier();
+    Seat host(carrier);
+    world(host);
+    host.step();
+    REQUIRE_OK(host("net.host"));
+    host.step();
+    std::vector<std::unique_ptr<Seat>> seats;
+    for (int i = 0; i <= kLoud; ++i) {
+        seats.push_back(std::make_unique<Seat>(carrier));
+        seats.back()->step();
+        REQUIRE_OK(seats.back()->join(host, "p" + std::to_string(i)));
+        seats.back()->step();
+        host.step();
+    }
+    int sent = 0;
+    const auto feed = [&] {
+        for (int i = 0; i < kLoud; ++i)
+            for (int m = 0; m < 10; ++m) {
+                // Built-in functions, in which nothing counts steps; another text each time, so that none is known already.
+                const std::string js = "const a = new Array(40000).fill(1.5); for (let i = 0; i < 2; i++) JSON.stringify(a)\n"
+                                       "export default script({ state: { n: 0 }, update() { this.entity.transform.position = [++this.state.n, 0, 0] } }) // " + std::to_string(++sent);
+                REQUIRE_OK((*seats[static_cast<std::size_t>(i)])("net.send", write_json(Json(Json::Object{{"data", js}}))));
+            }
+    };
+    feed();
+    host.step(10);  // until all of them are known for what they are
+    int worst = 0;
+    for (int round = 1; round <= kRounds; ++round) {
+        if (round % 4 == 1) feed();
+        REQUIRE_OK((*seats.back())("net.send", R"({"data":"mine"})"));
+        int ticks = 0;
+        while (ticks < 200 && host.x("/work") < round) host.step(), ++ticks;
+        worst = std::max(worst, ticks);
+        host.step(1 + round % 5);
+    }
+    const auto heard_so_far = [&] { return place(host, "/work", "position.1") + place(host, "/work", "scale.0") - 1; };
+    // What was read for them they owe: of ten more scripts of each, most still wait a tick later.
+    host.step(30);
+    CHECK(heard_so_far() == sent);
+    feed();
+    host.step();
+    CHECK(heard_so_far() < sent - kLoud * 10 / 2);
+    const double taken = place(host, "/work", "position.1"), again = place(host, "/work", "position.2"), refused = place(host, "/work", "scale.0") - 1;
+    MESSAGE(std::format("{} sent, {} taken, {} refused, {} of them as too soon; the quiet one waits {} ticks at worst", sent, taken, refused, again, worst));
+    CHECK(worst <= 1);
+    CHECK(taken >= kLoud);
+    // Each loud player's script is there and runs.
+    for (int id = 2; id < kLoud + 2; ++id) CHECK(place(host, "/theirs" + std::to_string(id), "position.0") > 0);
+    const std::string heard = host.heard();
+    CHECK(heard.contains(R"("type":"debt")"));
+
+    // With nobody at the other end, in another engine: nothing is measured there, and the same loads are taken and refused.
+    const std::string hash = host.hash();
+    const Json record = at(host("sim.recording"), "result");
+    Seat again_there(net::memory_carrier());
+    world(again_there);
+    REQUIRE_OK(again_there("sim.input", write_json(Json(Json::Object{{"runs", *record.find("runs")}}))));
+    again_there.step();
+    REQUIRE_OK(again_there("net.host"));
+    again_there.step(static_cast<int>(record.find("tick")->as_number().value_or(0)) - 1);
+    CHECK(place(again_there, "/work", "position.1") == taken);
+    CHECK(place(again_there, "/work", "position.2") == again);
+    CHECK(again_there.hash() == hash);
+    CHECK(again_there.heard() == heard);
+}
+
 TEST_CASE("a second run in one engine hears its players in the order that its replay does") {
     const auto carrier = net::memory_carrier();
     Seat host(carrier);
