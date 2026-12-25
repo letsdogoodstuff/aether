@@ -28,7 +28,7 @@ struct Air {
     const char* fog = nullptr;       // HeightFog
     float aerial = 1;
     double base = 0;  // of the fog
-    const char* sky = R"({"visual_range":54000,"clouds":0})";  // SkyLight: air in which there is something to see
+    const char* sky = R"({"visual_range":54000,"cloud_cover":0})";  // SkyLight: air in which there is something to see
 };
 void add_air(Stage& s, const Air& air) {
     if (air.sun) s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", std::format(R"({{"rotation":{{"deg":[{},30,0]}}}})", -*air.sun)}});
@@ -145,7 +145,7 @@ TEST_CASE("at night the air does not glow") {
 
 TEST_CASE("rooms by day hold no haze from outside") {
     // A closed, dark room of 12 m with a lamp, in full sun. What is nearer than `start` stays as it is, byte for byte.
-    const auto room = [](const char* fog, float aerial, const char* sky = R"({"visual_range":54000,"clouds":0})") {
+    const auto room = [](const char* fog, float aerial, const char* sky = R"({"visual_range":54000,"cloud_cover":0})") {
         Stage s;
         add_air(s, {.fog = fog, .aerial = aerial, .sky = sky});
         const auto wall = [&](double x, double y, double z, double w, double h, double d) {
@@ -164,7 +164,7 @@ TEST_CASE("rooms by day hold no haze from outside") {
         return most;
     };
     // The haze near the ground also changes the sky, and with sky visibility off that lights the room: so under a black sky.
-    constexpr const char* kBlack = R"({"color":[0,0,0],"clouds":0})";
+    constexpr const char* kBlack = R"({"color":[0,0,0],"cloud_cover":0})";
     CHECK(room(nullptr, 1, kBlack) == room(nullptr, 0, kBlack));
     CHECK(largest(room(R"({"visual_range":8000})", 1)) == 0);
     // Told to start at the eye, fog adds what the distance gives, and no more: 10 m of 8 km are 0.5 % of its light.
@@ -179,7 +179,7 @@ TEST_CASE("rooms by day hold no haze from outside") {
 TEST_CASE("without a ground there is haze in the colour of the sky below the horizon") {
     const auto toward = [](double azimuth, double elevation, const char* fog) {
         Stage s;
-        add_air(s, {.fog = fog, .sky = R"({"clouds":0})"});
+        add_air(s, {.fog = fog, .sky = R"({"cloud_cover":0})"});
         const double a = azimuth * std::numbers::pi / 180, e = elevation * std::numbers::pi / 180;
         const Vec3 at{static_cast<float>(std::cos(e) * std::sin(a)), 1.7f + static_cast<float>(std::sin(e)), static_cast<float>(-std::cos(e) * std::cos(a))};
         return mean(draw(s.extract(), far_camera({0, 1.7f, 0}, at, kLevel), {Buffer::hdr}, [](auto& q) { q.width = q.height = 64; q.ev100 = 14.0f; }).images[0], 32, 32, 4);
@@ -216,7 +216,7 @@ TEST_CASE("the haze near the ground takes hold of far things and leaves near one
 TEST_CASE("what faces the horizon is lit by the haze below it") {
     const auto wall = [](const char* fog) {
         Stage s;
-        add_air(s, {.fog = fog, .sky = R"({"clouds":0})"});
+        add_air(s, {.fog = fog, .sky = R"({"cloud_cover":0})"});
         s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,5,-5],"scale":[4,4,0.1]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
         return mean(draw(s.extract(), look({0, 5, 5}, {0, 5, -5}, 20), {Buffer::indirect}, [](auto& q) { q.width = q.height = 64; q.ev100 = 14.0f; q.settings.sky_visibility = q.settings.ambient_occlusion = false; }).images[0], 32, 32, 4);
     };

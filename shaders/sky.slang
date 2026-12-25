@@ -18,7 +18,7 @@ public struct Sky
     public uint kind;
     public float stored;  // factor on the radiance in the panorama, which is for 1 lux above the air
     public float haze;    // see atmosphere.slang
-    public float cover;   // how much of an atmosphere's sky clouds cover, 0 to 1
+    public float cover;   // the level of an atmosphere's clouds, see cloud_layer.slang: 0 none
     public float4 low;    // the haze that an atmosphere has near the ground, see air.slang. x: extinction per km at height 0, y: height over which it falls to 1/e
                           // z: how much of the light of the visible sky falls on what scatters it, see SkyLight.diffuse; mirrors and gloss show all of it
 

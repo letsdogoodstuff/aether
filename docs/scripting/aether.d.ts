@@ -109,7 +109,7 @@ interface Components {
     angular_diameter: number;
     /** Whether it casts shadows */
     cast_shadows: boolean;
-    /** How much of this light drifting clouds take where they are; 0: no cloud shadows. They cover the share of the ground that SkyLight.clouds says (0.4 without a SkyLight), so the ground gets on average 1 - cloud_shadow_strength * clouds of the light. Skylight and the sun's disk stay as they are [0 to 1] */
+    /** How much of this light drifting clouds take where they are; 0: no cloud shadows. They cover the share of the ground that SkyLight.cloud_cover says (0.16 without a SkyLight), so the ground gets on average 1 - cloud_shadow_strength * cloud_cover of the light. Skylight and the sun's disk stay as they are [0 to 1] */
     cloud_shadow_strength: number;
     /** The width of a patch of cloud shadow; 20 suits a board of 20 to 50 m. They drift with the sky's wind, a width in 84 s, and repeat every ten widths (m) [1 to 10000] */
     cloud_shadow_size: number;
@@ -179,8 +179,8 @@ interface Components {
     yaw: number;
     /** How clear the air of the computed sky is: the distance at which 2 % of the contrast is left near the ground. 20000 in haze, 54000 on a slightly hazy day, 215000, the default, in very clear air, 285000 and more without any haze. Less makes the sky whiter, shadows brighter and a low sun weaker; for fog near the ground add a HeightFog (m) [5000 to 3e+05] */
     visual_range: number;
-    /** How much of the computed sky clouds cover: 0 none, 0.4, the default, scattered heaps, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; they do not shade the sun yet [0 to 1] */
-    clouds: number;
+    /** The share of the computed sky that clouds cover: 0 none, 0.16, the default, scattered heaps, 0.5 half of it, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; for their shadows on the ground see DirectionalLight.cloud_shadow_strength [0 to 1] */
+    cloud_cover: number;
     /** How much of the light of the visible computed sky falls on matte surfaces, so how bright shadows are by day. 1 is what the visible sky really gives; the default, 0.75, is what Unreal's template gives on open ground. Mirrors, water and gloss always show the sky as the eye sees it. A uniform sky (nits) always gives all of its light [0 to 4] */
     diffuse: number;
   };
@@ -472,7 +472,7 @@ interface ComponentsInput {
     angular_diameter?: Angle;
     /** Whether it casts shadows */
     cast_shadows?: boolean;
-    /** How much of this light drifting clouds take where they are; 0: no cloud shadows. They cover the share of the ground that SkyLight.clouds says (0.4 without a SkyLight), so the ground gets on average 1 - cloud_shadow_strength * clouds of the light. Skylight and the sun's disk stay as they are [0 to 1] */
+    /** How much of this light drifting clouds take where they are; 0: no cloud shadows. They cover the share of the ground that SkyLight.cloud_cover says (0.16 without a SkyLight), so the ground gets on average 1 - cloud_shadow_strength * cloud_cover of the light. Skylight and the sun's disk stay as they are [0 to 1] */
     cloud_shadow_strength?: number;
     /** The width of a patch of cloud shadow; 20 suits a board of 20 to 50 m. They drift with the sky's wind, a width in 84 s, and repeat every ten widths (m) [1 to 10000] */
     cloud_shadow_size?: number;
@@ -542,8 +542,8 @@ interface ComponentsInput {
     yaw?: Angle;
     /** How clear the air of the computed sky is: the distance at which 2 % of the contrast is left near the ground. 20000 in haze, 54000 on a slightly hazy day, 215000, the default, in very clear air, 285000 and more without any haze. Less makes the sky whiter, shadows brighter and a low sun weaker; for fog near the ground add a HeightFog (m) [5000 to 3e+05] */
     visual_range?: number;
-    /** How much of the computed sky clouds cover: 0 none, 0.4, the default, scattered heaps, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; they do not shade the sun yet [0 to 1] */
-    clouds?: number;
+    /** The share of the computed sky that clouds cover: 0 none, 0.16, the default, scattered heaps, 0.5 half of it, 1 all. They drift with the simulation, light the scene as a part of the sky and are seen in reflections; for their shadows on the ground see DirectionalLight.cloud_shadow_strength [0 to 1] */
+    cloud_cover?: number;
     /** How much of the light of the visible computed sky falls on matte surfaces, so how bright shadows are by day. 1 is what the visible sky really gives; the default, 0.75, is what Unreal's template gives on open ground. Mirrors, water and gloss always show the sky as the eye sees it. A uniform sky (nits) always gives all of its light [0 to 4] */
     diffuse?: number;
   };

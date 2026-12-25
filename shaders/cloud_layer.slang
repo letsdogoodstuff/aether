@@ -50,14 +50,18 @@ public struct CloudLayer
         if (h <= 0 || h >= 1) return 0;
         float3 q = p + float3(over.x, 0, over.y);
         float2 here = map.SampleLevel(repeats, q.xz / kMapRepeat, 0);
-        float cover = saturate(here.x + 2 * sky.cover - 1 - kOpens * smoothstep(5, 30, away));
+        // The level: up to 1 it is where the map begins to count. At 1 the coarse noise still leaves a fifth of the sky open, so what is above 1 fills its holes.
+        // engine/scene/src/cloud_cover.cpp has the share of the sky that each level covers: whoever changes this shape makes that table anew.
+        float cover = saturate(here.x + 2 * min(sky.cover, 1) - 1 - kOpens * smoothstep(5, 30, away));
         float top = lerp(0.3, 0.9, here.y);  // flat ones and tall ones
         float profile = saturate(h / 0.12) * saturate((top - h) / (0.7 * top));
         if (cover * profile <= 0.01) return 0;
         // The fine noise also moves the coarse one about, or edges would stand upright and look drawn out from below.
         float small = fine > 0 ? detail.SampleLevel(repeats, turned(q, kDetailTurns), 0) : 0.5;
         float3 moved = q + (small - 0.5) * fine * float3(0.25, -0.2, -0.15);
-        float d = saturate((base.SampleLevel(repeats, turned(moved, kBaseTurns) * float3(1, 4, 1), 0) * sqrt(profile) - (1 - cover)) / cover);
+        float heaps = base.SampleLevel(repeats, turned(moved, kBaseTurns) * float3(1, 4, 1), 0);
+        heaps += (1 - heaps) * max(sky.cover - 1, 0);
+        float d = saturate((heaps * sqrt(profile) - (1 - cover)) / cover);
         if (d <= 0 || fine <= 0) return d * d;
         small = lerp(1 - small, small, saturate(h * 5)) * kFrays * fine;  // billows on top, wisps below
         d = saturate((d - small) / (1 - small));

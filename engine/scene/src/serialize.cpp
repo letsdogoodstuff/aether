@@ -4,6 +4,8 @@
 #include <format>
 #include <utility>
 
+#include "aether/scene/cloud_cover.h"
+
 namespace aether::scene {
 namespace {
 
@@ -18,6 +20,21 @@ Error invalid(std::string path, std::string message, const Json* got = nullptr) 
 std::optional<EntityId> read_id(const Json& json) {
     const std::string* text = json.as_string();
     return text ? parse_entity_id(*text) : std::nullopt;
+}
+
+// Until 2026-12-24 a SkyLight had `clouds`, the level of cloud_cover.h. It is read as the share that it covered, and never written.
+std::optional<Json> with_cloud_cover(const Json& fields) {
+    const Json* clouds = fields.find("clouds");
+    const Json::Object* object = fields.as_object();
+    if (!clouds || !object) return std::nullopt;
+    Json::Object out;
+    for (const auto& [key, value] : *object)
+        if (key != "clouds") out.emplace_back(key, value);
+    if (!fields.find("cloud_cover")) {
+        const std::optional<double> level = clouds->as_number();  // what is no number from 0 to 1 is refused as it would be in the new field
+        out.emplace_back("cloud_cover", level && *level >= 0 && *level <= 1 ? Json(static_cast<double>(cloud_share(static_cast<float>(*level)))) : *clouds);
+    }
+    return Json(std::move(out));
 }
 
 constexpr float kFormerRange = 54000;  // the air of every computed sky before version 3
@@ -54,7 +71,8 @@ EntityRecord read_record(const Json& json, const std::string& at, std::uint64_t 
                     add_error(errors, invalid(join_path(where, name), "unknown component"));
                     continue;
                 }
-                auto component = component_from_json(default_component(schema->type), fields, join_path(where, name));
+                const std::optional<Json> renamed = schema->type == ComponentType::sky_light ? with_cloud_cover(fields) : std::nullopt;
+                auto component = component_from_json(default_component(schema->type), renamed ? *renamed : fields, join_path(where, name));
                 if (component) {
                     // Before there was automatic exposure for cameras, exposure_ev100 always held, 12 being what nobody had chosen.
                     if (auto* camera = std::get_if<Camera>(&*component); camera && version == 1 && fields.find("exposure_ev100") && !fields.find("manual_exposure"))

@@ -62,7 +62,7 @@ void keep(const std::vector<std::uint8_t>& p, const std::string& name) {
 TEST_CASE("a still view converges to the averaged picture, and says when it has") {
     Stage s;
     benchmark_outdoors(s);
-    s.add({{"SkyLight", R"({"clouds":0})"}});  // for clouds see cloud_test.cpp
+    s.add({{"SkyLight", R"({"cloud_cover":0})"}});  // for clouds see cloud_test.cpp
     const auto scene = s.extract();
     const auto camera = look({0.6f, 1.7f, 7.2f}, {0, 0.9f, 0}, 45);
     const Film f = film(140, [&](int, auto& q) { q.scene = scene; q.camera = camera; });
@@ -599,7 +599,7 @@ struct SunnyYard {
 TEST_CASE("a sun that moved leaves the light of a sun that never did") {
     // Every frame has another sky, which the rays read on the GPU, with two pictures under way. A still view of clouds stays 0.08 from
     // their average, each time another way: cloud_test.cpp.
-    for (const auto& [sky, limit] : {std::pair(R"({"clouds":0})", 0.15), std::pair("{}", 0.25)}) {
+    for (const auto& [sky, limit] : {std::pair(R"({"cloud_cover":0})", 0.15), std::pair("{}", 0.25)}) {
         SunnyYard yard;
         yard.s.patch(yard.air, "SkyLight", sky);
         const auto under = [&](double height) { return yard.under(height); };
@@ -714,7 +714,7 @@ TEST_CASE("the sky follows a moving sun without jumps, and arrives at exactly th
 
 TEST_CASE("another time of day is shown at once") {
     // The first picture of clouds has dots, and between those the filter over time lets more of what was before pass.
-    for (const auto& [sky_light, limit] : {std::pair(R"({"clouds":0})", 0.5), std::pair("{}", 3.0)}) {
+    for (const auto& [sky_light, limit] : {std::pair(R"({"cloud_cover":0})", 0.5), std::pair("{}", 3.0)}) {
         SunnyYard yard;
         yard.s.patch(yard.air, "SkyLight", sky_light);
         const auto morning = yard.under(4), noon = yard.under(60);
@@ -749,7 +749,7 @@ TEST_CASE("other air is shown at once, also while the sun moves") {
     const auto shown = [&](int before) {
         return film(before + 2, [&](int i, auto& q) {
             const int at = kChange - before + i;
-            yard.s.patch(yard.air, "SkyLight", at < kChange ? R"({"visual_range":54000,"clouds":0})" : R"({"visual_range":20000,"clouds":0})");
+            yard.s.patch(yard.air, "SkyLight", at < kChange ? R"({"visual_range":54000,"cloud_cover":0})" : R"({"visual_range":20000,"cloud_cover":0})");
             q.scene = yard.under(8 + at * kDegree);
             q.camera = yard.camera;
             q.settings.mode = render::Mode::fast;

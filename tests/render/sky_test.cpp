@@ -11,7 +11,7 @@ using namespace test;
 
 namespace {
 double luminance(Vec3 c) { return static_cast<double>(0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z); }
-constexpr const char* kHazy = R"({"visual_range":54000,"clouds":0,"diffuse":1})";  // what the numbers from photons and from measured skies are for
+constexpr const char* kHazy = R"({"visual_range":54000,"cloud_cover":0,"diffuse":1})";  // what the numbers from photons and from measured skies are for
 constexpr const char* kNoHaze = R"({"density":0})";  // and that is all of their haze: none near the ground, which a scene has only without a HeightFog
 std::string sun_at(double elevation) { return std::format(R"({{"rotation":{{"deg":[{},0,0]}}}})", -elevation); }
 }  // namespace
@@ -151,7 +151,7 @@ TEST_CASE("a mirror shows the sky it reflects") {
     Stage s;
     const std::string turn = sun_at(35);
     s.add({{"DirectionalLight", "{}"}, {"Transform", turn}});
-    s.add({{"SkyLight", R"({"clouds":0})"}});  // for clouds see cloud_test.cpp
+    s.add({{"SkyLight", R"({"cloud_cover":0})"}});  // for clouds see cloud_test.cpp
     s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[0.5,1,0.5]})"}, {"Material", R"({"base_color":[1,1,1],"metallic":1,"roughness":0})"}});
     const auto scene = s.extract();
     for (const float height : {0.3f, 1.0f, 3.0f}) {
@@ -277,7 +277,7 @@ TEST_CASE("the visual range clears the air of the sky, of the sunlight and in fr
         return scene;
     };
     // tests/render/sky_reference.py 100, three channels: sunlight, and the sky with the sun at 40 degrees.
-    constexpr const char* kClear = R"({"visual_range":100000,"clouds":0})";
+    constexpr const char* kClear = R"({"visual_range":100000,"cloud_cover":0})";
     for (const auto& [e, expected] : {std::pair(90.0, Vec3{1.0796f, 0.9901f, 0.8634f}), std::pair(45.0, Vec3{1.0459f, 0.9256f, 0.7627f}), std::pair(20.0, Vec3{0.9329f, 0.7267f, 0.4879f}),
                                       std::pair(10.0, Vec3{0.7606f, 0.4734f, 0.2186f}), std::pair(5.0, Vec3{0.5323f, 0.2281f, 0.0533f}), std::pair(2.0, Vec3{0.2588f, 0.0569f, 0.0033f})}) {
         Stage s;

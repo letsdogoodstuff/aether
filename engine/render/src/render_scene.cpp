@@ -12,6 +12,7 @@
 #include <tuple>
 
 #include "aether/animation/player.h"
+#include "aether/scene/cloud_cover.h"
 #include "atmosphere.h"
 #include "posed.h"
 #include "surface.h"
@@ -500,7 +501,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
     // Draws are grouped by part.
     std::ranges::sort(out.instances, {}, [](const RenderInstance& i) { return std::tuple(i.mesh, i.part, i.entity); });
     // Cloud shadows take as much of the sky as the clouds of the SkyLight cover.
-    const float covered = std::clamp((sky ? *sky : scene::SkyLight{}).clouds, 0.0f, 1.0f);
+    const float covered = std::clamp((sky ? *sky : scene::SkyLight{}).cloud_cover, 0.0f, 1.0f);
     for (RenderLight& l : directional) {
         if (l.shade_strength <= 0 || covered <= 0) continue;
         l.shade_cover = covered;
@@ -552,7 +553,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         const float sine = -sun.direction.y;
         const scene::SkyLight air = sky ? *sky : scene::SkyLight{};
         out.sky.haze = atmosphere::haze_of(air.visual_range);
-        out.sky.clouds = std::clamp(air.clouds, 0.0f, 1.0f);
+        out.sky.clouds = scene::cloud_level(air.cloud_cover);
         out.sky.diffuse = std::max(air.diffuse, 0.0f);
         const atmosphere::Sunlight light = atmosphere::sunlight(sine, sun.radius, out.sky.haze);
         const Vec3 lux = sun.color * sun.intensity;

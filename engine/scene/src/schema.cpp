@@ -355,8 +355,8 @@ std::vector<ComponentSchema> build_schemas() {
          shadows_field<DirectionalLight>(),
          field<&DirectionalLight::cloud_shadow_strength>("cloud_shadow_strength", number, "", {0.0f, 1.0f},
                                                          "How much of this light drifting clouds take where they are; 0: no cloud shadows. They "
-                                                         "cover the share of the ground that SkyLight.clouds says (0.4 without a SkyLight), so "
-                                                         "the ground gets on average 1 - cloud_shadow_strength * clouds of the light. Skylight and "
+                                                         "cover the share of the ground that SkyLight.cloud_cover says (0.16 without a SkyLight), so "
+                                                         "the ground gets on average 1 - cloud_shadow_strength * cloud_cover of the light. Skylight and "
                                                          "the sun's disk stay as they are"),
          field<&DirectionalLight::cloud_shadow_size>("cloud_shadow_size", number, "m", {1.0f, 1e4f},
                                                      "The width of a patch of cloud shadow; 20 suits a board of 20 to 50 m. They drift with the "
@@ -409,9 +409,9 @@ std::vector<ComponentSchema> build_schemas() {
                                         "How clear the air of the computed sky is: the distance at which 2 % of the contrast is left near the ground. "
                                         "20000 in haze, 54000 on a slightly hazy day, 215000, the default, in very clear air, 285000 and more without any haze. Less makes the sky "
                                         "whiter, shadows brighter and a low sun weaker; for fog near the ground add a HeightFog"),
-         field<&SkyLight::clouds>("clouds", number, "", {0.0f, 1.0f},
-                                  "How much of the computed sky clouds cover: 0 none, 0.4, the default, scattered heaps, 1 all. They drift with the "
-                                  "simulation, light the scene as a part of the sky and are seen in reflections; they do not shade the sun yet"),
+         field<&SkyLight::cloud_cover>("cloud_cover", number, "", {0.0f, 1.0f},
+                                       "The share of the computed sky that clouds cover: 0 none, 0.16, the default, scattered heaps, 0.5 half of it, 1 all. They drift with the "
+                                       "simulation, light the scene as a part of the sky and are seen in reflections; for their shadows on the ground see DirectionalLight.cloud_shadow_strength"),
          field<&SkyLight::diffuse>("diffuse", number, "", {0.0f, 4.0f},
                                    "How much of the light of the visible computed sky falls on matte surfaces, so how bright shadows are by day. 1 is what the visible sky really "
                                    "gives; the default, 0.75, is what Unreal's template gives on open ground. Mirrors, water and gloss always show the sky as the eye sees it. "

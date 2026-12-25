@@ -17,7 +17,7 @@ struct Field {
     Stage s;
     EntityId sun, sky;
     Field() {
-        sky = s.add({{"SkyLight", R"({"intensity":0,"clouds":0.4})"}});
+        sky = s.add({{"SkyLight", R"({"intensity":0,"cloud_cover":0.4})"}});
         sun = s.add({{"DirectionalLight", R"({"lux":10000,"cloud_shadow_size":6})"}, {"Transform", R"({"rotation":{"deg":[-55,30,0]}})"}});
         s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,-0.5,0],"scale":[400,1,400]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":1})"}});
     }
@@ -50,7 +50,7 @@ TEST_CASE("cloud shadows take from the ground what their strength and the sky's 
         const auto plain = shot(f.s.extract(), mode);
         for (const float strength : {0.5f, 1.0f}) {
             for (const float clouds : {0.1f, 0.4f, 0.8f}) {
-                f.s.patch(f.sky, "SkyLight", std::format(R"({{"clouds":{}}})", clouds));
+                f.s.patch(f.sky, "SkyLight", std::format(R"({{"cloud_cover":{}}})", clouds));
                 f.s.patch(f.sun, "DirectionalLight", std::format(R"({{"cloud_shadow_strength":{}}})", strength));
                 const auto shaded = shot(f.s.extract(), mode);
                 const double share = total(shaded) / total(plain);
@@ -72,9 +72,9 @@ TEST_CASE("cloud shadows take from the ground what their strength and the sky's 
         f.s.patch(f.sun, "DirectionalLight", R"({"cloud_shadow_strength":0})");
         CHECK(shot(f.s.extract(), mode).values == plain.values);
         f.s.patch(f.sun, "DirectionalLight", R"({"cloud_shadow_strength":1})");
-        f.s.patch(f.sky, "SkyLight", R"({"clouds":0})");
+        f.s.patch(f.sky, "SkyLight", R"({"cloud_cover":0})");
         CHECK(shot(f.s.extract(), mode).values == plain.values);
-        f.s.patch(f.sky, "SkyLight", R"({"clouds":0.4})");
+        f.s.patch(f.sky, "SkyLight", R"({"cloud_cover":0.4})");
     }
 }
 

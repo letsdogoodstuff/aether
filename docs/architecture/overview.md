@@ -339,7 +339,7 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   behind (0.2 s at 60 FPS), move without steps, and end at exactly what is made at once. That costs 0.45 ms per picture on the GPU
   instead of 2.1 (M4). All at once is made for a sun that moves faster, another time of day, a cut, and every capture.
   `prepare_sky` in `engine/render/src/renderer.cpp`, `shaders/sky_blend.slang`.
-- **Clouds** (`SkyLight.clouds`, 0.4; 0 is off) are heaps between 1.5 and 3.5 km in the computed sky. They light the scene and are mirrored
+- **Clouds** (`SkyLight.cloud_cover`, the share of the sky, 0.16; 0 is off, 1 covers all) are heaps between 1.5 and 3.5 km in the computed sky. They light the scene and are mirrored
   as they look: background, sky light, reflections and rays read the same clouds. They drift with the simulation and stand still
   in a pause and in captures. They do not shade the sun yet. `shaders/cloud_layer.slang`, `engine/render/src/clouds.h`; costs and
   sources in `docs/research/clouds.md`.

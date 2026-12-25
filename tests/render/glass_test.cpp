@@ -307,7 +307,7 @@ TEST_CASE("water shows what is below it as far as clear_depth says, and its own 
 
 TEST_CASE("waves move with the time of the simulation only, and are calm in the distance") {
     const auto lake = [](Stage& s, double wave_height, std::string_view base) {
-        s.add({{"SkyLight", R"({"clouds":0})"}});  // they move too
+        s.add({{"SkyLight", R"({"cloud_cover":0})"}});  // they move too
         s.add({{"HeightFog", R"({"density":0})"}});  // what the waves mirror is the clear sky down to the horizon
         s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-40,30,0]}})"}});
         s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 4000, 1, 4000)}, {"Material", water(5, wave_height, base)}});
@@ -517,7 +517,7 @@ TEST_CASE("waves that move keep their shape in what they mirror") {
     // Against the mean of 256 frames of the same moment: how much of its contrast the live picture has.
     const Film how{.before = 60, .count = 1, .ev100 = 9};
     Stage s;
-    s.add({{"SkyLight", R"({"nits":1000,"clouds":0})"}});
+    s.add({{"SkyLight", R"({"nits":1000,"cloud_cover":0})"}});
     s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 60, 1, 60)}, {"Material", water(1, 0.03, "[0.05,0.05,0.05]")}});
     for (int i = -6; i <= 6; ++i) s.add({{"MeshRenderer", kBox}, {"Transform", place(i * 1.6, 2, -6, 0.6, 4, 0.3)}, {"Material", pane(0.05, 1, 1)}});
     const auto at = [&](std::uint64_t tick) { return s.extractor.extract(s.world, s.world.revision(), tick, nullptr, static_cast<double>(tick) / 60); };
@@ -630,10 +630,10 @@ TEST_CASE("water mirrors the clouds that one sees above it, also when they have 
     // The light of the clouds alone: with them less without them, in blocks, as clouds behind the scene are drawn sharper than mirrored ones.
     const auto clouds = [&](const How& how, double seconds, bool down) {
         std::vector<double> out(std::size_t{kSize / kBlock} * (kSize / kBlock));
-        for (const double cover : {0.6, 0.0}) {
+        for (const double cover : {0.53, 0.0}) {
             Stage s;
             s.add({{"DirectionalLight", R"({"lux":100000,"cast_shadows":false,"angular_diameter":0})"}, {"Transform", R"({"rotation":{"deg":[-50,90,0]}})"}});
-            s.add({{"SkyLight", std::format(R"({{"clouds":{}}})", cover)}});
+            s.add({{"SkyLight", std::format(R"({{"cloud_cover":{}}})", cover)}});
             s.add({{"MeshRenderer", kPlane}, {"Transform", place(0, 0, 0, 4000, 1, 4000)}, {"Material", water(5, 0, "[0,0,0]")}});
             const auto camera = look({0, 2, 0}, {0, static_cast<float>(2 + (down ? -4 : 4) * std::tan(pitch)), -4}, 40);
             const auto r = draw(s.extractor.extract(s.world, s.world.revision(), 0, nullptr, seconds), camera, {Buffer::hdr}, [&](auto& q) {

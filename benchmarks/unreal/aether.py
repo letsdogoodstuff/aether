@@ -118,7 +118,7 @@ def session(job_path):
             sky = (find("SkyLight") or find("DirectionalLight"))[0]
             for thing in what:
                 if thing == "clouds":
-                    client.command("entity.patch", entity=sky, patch={"SkyLight": {"clouds": 0}})
+                    client.command("entity.patch", entity=sky, patch={"SkyLight": {"cloud_cover": 0}})
                 else:  # a HeightFog takes the place of the haze that a new scene has; without density it is none
                     for entity in find("HeightFog") or [sky]:
                         client.command("entity.patch", entity=entity, patch={"HeightFog": {"density": 0}})

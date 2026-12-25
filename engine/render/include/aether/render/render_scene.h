@@ -109,7 +109,7 @@ struct RenderSky {
     Vec3 above_air{};  // before the air takes its part; lights the sky
     Vec3 disk{};       // at the ground, from the whole disk. The light itself has what is above the horizon
     float haze = 0;    // its extinction per km at the ground, at 550 nm
-    float clouds = 0;  // how much of it they cover, 0 to 1
+    float clouds = 0;  // their level, see cloud_cover.h: 0 none
     float diffuse = 1; // factor on what falls on surfaces that scatter it, see SkyLight
     friend bool operator==(const RenderSky&, const RenderSky&) = default;
 };

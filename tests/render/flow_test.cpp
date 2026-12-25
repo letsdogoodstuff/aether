@@ -352,7 +352,7 @@ TEST_CASE("water foams and ripples where a fall arrives, also if it does neither
     // Ripples: seen by what they mirror of a sky that is brighter lower down. Without a sun it would be black.
     const auto ripples = [&](float z) {
         const auto camera = look({0, 1.5f, z + 3}, {0, 0, z}, 20);
-        const auto first = drawn(pool(0, R"({"clouds":0})", 600, true), camera)[0], later = drawn(pool(0, R"({"clouds":0})", 615, true), camera)[0];
+        const auto first = drawn(pool(0, R"({"cloud_cover":0})", 600, true), camera)[0], later = drawn(pool(0, R"({"cloud_cover":0})", 615, true), camera)[0];
         REQUIRE(mean(first, 128, 128, 100).y > 1);
         return difference(first, later);
     };

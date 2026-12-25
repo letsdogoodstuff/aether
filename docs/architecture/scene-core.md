@@ -64,7 +64,7 @@ defaults is `{}`, as its presence means something. So a scene follows a default 
 
 - A value that somebody set and that happens to be the default is not told apart from one that nobody set.
 - Files from before 2026-12-25 hold every field, and so what the defaults were then. Saved again, they lose those that are today's defaults and
-  keep the others, `"clouds":0.5` for one: only somebody who knows the scene can say whether that was meant.
+  keep the others, a `clouds` of 0.5 for one, which becomes `"cloud_cover":0.324`: only somebody who knows the scene can say whether that was meant.
 - To change a default so that saved scenes look as they did, raise the version and fill in the old value on loading, as for version 3.
 - Whoever reads a scene file without `load_scene` has to fill in the defaults (`describe`), or ask the engine: `scene.query` gives all fields.
 

@@ -39,7 +39,7 @@ double row(const render::Image& image, std::uint32_t y) {
 
 TEST_CASE("the reference of a view has the sky of the game below the horizon, and no air in front of surfaces") {
     // From a small island in the sky one sees far down past its edge. A black board stands 3 km away, where the air is bright.
-    for (const char* sky : {R"({"clouds":0})", R"({"clouds":0.5})"}) {
+    for (const char* sky : {R"({"cloud_cover":0})", R"({"cloud_cover":0.32})"}) {
         Stage s;
         s.add({{"DirectionalLight", R"({"lux":100000})"}, {"Transform", R"({"rotation":{"deg":[-40,30,0]}})"}});
         s.add({{"SkyLight", sky}});

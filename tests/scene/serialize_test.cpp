@@ -1,7 +1,9 @@
 #include <cmath>
+#include <cmath>
 #include <filesystem>
 
 #include "aether/platform/files.h"
+#include "aether/scene/cloud_cover.h"
 #include "aether/scene/diff.h"
 #include "aether/scene/schema.h"
 #include "aether/scene/serialize.h"
@@ -138,13 +140,13 @@ TEST_CASE("a file with every field, as they were, is read as the short one") {
     for (const ComponentSchema& schema : component_schemas()) {
         ComponentValue value = default_component(schema.type);
         if (auto* name = std::get_if<Name>(&value)) name->value = "named";
-        if (auto* sky = std::get_if<SkyLight>(&value)) sky->clouds = 0.5f;  // once the default, and what somebody chose for all we know
+        if (auto* sky = std::get_if<SkyLight>(&value)) sky->cloud_cover = 0.5f;
         ok(world.create({value}));
     }
     const std::string whole = ok(save_scene(world, kSceneLimits, Fields::all)), brief = text_of(world);
     CHECK(whole.contains(R"("lumens":800.0)"));
     CHECK_FALSE(brief.contains("lumens"));
-    CHECK(brief.contains(R"("SkyLight":{"clouds":0.5})"));
+    CHECK(brief.contains(R"("SkyLight":{"cloud_cover":0.5})"));
     CHECK(brief.size() < whole.size() / 2);
     const World from_whole = ok(load_scene(whole)), from_brief = ok(load_scene(brief));
     CHECK(diff(from_whole.snapshot(), from_brief.snapshot()).empty());
@@ -259,6 +261,39 @@ TEST_CASE("all errors are reported at once") {
     for (int i = 0; i < 1000; ++i) many += "5,";
     many.pop_back();
     CHECK(errors(load_scene(scene_text(many))).size() == kMaxErrors);
+}
+
+TEST_CASE("the former SkyLight.clouds is read as the share that those clouds covered, and never written") {
+    const auto text = [](const std::string& fields) {
+        return R"({"format":"aether.scene","version":3,"next_id":"e_0000000000000009","entities":[{"id":"e_0000000000000001","components":{"SkyLight":)" + fields + "}}]}";
+    };
+    const auto cover = [&](const std::string& fields) { return ok(load_scene(text(fields))).get<SkyLight>(EntityId{1})->cloud_cover; };
+    CHECK(cover(R"({"clouds":0.4})") == SkyLight{}.cloud_cover);  // the default then and now
+    CHECK(cover(R"({"clouds":0})") == 0);
+    CHECK(cover(R"({"clouds":0.5})") == 0.324f);
+    CHECK(cover(R"({"clouds":1})") == 0.8021f);
+    CHECK(cover("{}") == SkyLight{}.cloud_cover);
+    // The default of then was in every file. It is the default of now to the bit, and so is gone with the next save.
+    CHECK(ok(save_scene(ok(load_scene(text(R"({"clouds":0.4,"yaw":0.0})"))))).contains(R"("SkyLight":{})"));
+    CHECK(cover(R"({"clouds":0.5,"cloud_cover":0.25})") == 0.25f);
+    CHECK(ok(load_scene(text(R"({"clouds":0.5,"visual_range":20000})"))).get<SkyLight>(EntityId{1})->visual_range == 20000);
+    const std::string saved = ok(save_scene(ok(load_scene(text(R"({"clouds":0.5})")))));
+    CHECK(saved.contains("\"cloud_cover\""));
+    CHECK_FALSE(saved.contains("\"clouds\""));
+    for (const char* wrong : {R"({"clouds":2})", R"({"clouds":-0.1})", R"({"clouds":"many"})"}) {
+        CAPTURE(wrong);
+        CHECK(errors(load_scene(text(wrong))).size() == 1);
+    }
+    // There and back, and rising all the way.
+    float last = -1;
+    for (int i = 0; i <= 100; ++i) {
+        const float level = static_cast<float>(i) / 100, share = cloud_share(level);
+        CHECK(std::fabs(cloud_level(share) - level) < 1e-4f);
+        const float now = cloud_level(static_cast<float>(i) / 100);
+        CHECK(now > last);
+        last = now;
+    }
+    CHECK(cloud_level(SkyLight{}.cloud_cover) == 0.4f);
 }
 
 TEST_CASE("an over-deep hierarchy in a file is refused quickly") {
