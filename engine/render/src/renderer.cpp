@@ -182,7 +182,11 @@ struct Renderer::Impl {
     bool water_of_live = false;                      // and they are of the live view
     bool glass_of_live = false, glass_lit = false;   // and it was one of the live view, with global illumination
     gpu::float2 glass_range{};                       // of its slices, see glass_light.slang
-    bool motion_is_live = false, at_rest = false;  // what instance_buffer holds as previous transforms
+    // Since when motion counts. The frames of a still are all of one moment, so nothing moves from one to the next, and each finds what those
+    // before it left where it is itself. Only the buffer `motion` says how far things have come since the last extraction.
+    enum class Since { nothing, extraction, last_picture };
+    Since moved_since = Since::nothing;  // what instance_buffer holds as previous transforms
+    bool at_rest = false;                // and they are the present ones
 
     // Textures of imported models. Made with the first of them.
     std::unique_ptr<asset_gpu::AssetGpu> assets;
@@ -919,25 +923,24 @@ struct Renderer::Impl {
         return {};
     }
 
-    // With `live_motion`, motion is from the last live picture and not from the last extraction.
-    Result<void> prepare_scene(CommandList& list, const std::shared_ptr<const RenderScene>& next, bool live_motion) {
+    Result<void> prepare_scene(CommandList& list, const std::shared_ptr<const RenderScene>& next, Since since) {
         const bool same = scene == next;
-        if (same && motion_is_live == live_motion && (!live_motion || at_rest)) return {};
+        if (same && moved_since == since && (since != Since::last_picture || at_rest)) return {};
         const RenderScene& s = *next;
         blocks::MeshVertices vertices;
         if (!s.figures.empty()) {
             AETHER_TRY(there, describe_vertices());
             vertices = there;
         }
-        const RenderScene& last = live_motion && live.scene ? *live.scene : s;
-        AETHER_CHECK(posed->prepare(list, s, live_motion ? &last : nullptr, {.positions = vertices.positions, .attributes = vertices.attributes, .first_vertex = [this](std::uint64_t mesh) { return meshes.at(mesh).base_vertex; }}));
+        const RenderScene& last = since == Since::last_picture && live.scene ? *live.scene : s;
+        AETHER_CHECK(posed->prepare(list, s, since == Since::extraction ? nullptr : &last, {.positions = vertices.positions, .attributes = vertices.attributes, .first_vertex = [this](std::uint64_t mesh) { return meshes.at(mesh).base_vertex; }}));
         std::vector<gpu::Instance> instances;
         instances.reserve(s.instances.size());
         at_rest = !posed->moving();
-        motion_is_live = live_motion;
+        moved_since = since;
         for (const RenderInstance& i : s.instances) {
-            const auto shown = live_motion ? live.shown.find(i.entity) : live.shown.end();
-            const Mat4 &t = i.transform, &p = !live_motion ? i.previous_transform : shown != live.shown.end() ? shown->second : t;
+            const auto shown = since == Since::last_picture ? live.shown.find(i.entity) : live.shown.end();
+            const Mat4 &t = i.transform, &p = since == Since::extraction ? i.previous_transform : shown != live.shown.end() ? shown->second : t;
             at_rest = at_rest && t == p;
             const Posed::Part bent = i.figure != kNoFigure ? posed->part(i.entity) : Posed::Part{};
             instances.push_back({.world = {row(t, 0), row(t, 1), row(t, 2)}, .previous = {row(p, 0), row(p, 1), row(p, 2)}, .material = i.material,
@@ -1081,8 +1084,9 @@ struct Renderer::Impl {
         bool without_air = false;
         bool live = false;
         bool still = true;  // every pixel shows what it showed in the frame before
+        Since moved = Since::nothing;  // what previous places and `passed` tell
         bool specks_later = false;  // they are drawn over what the upscaler makes
-        bool shows_indirect = false;  // somebody wants to see that light alone
+        bool shows_indirect = false;  // somebody wants to see that light alone, or the occlusion beside it
         gpu::Sky sky;
         gpu::Air air;  // without the height of the eye
         Clouds::Place place{};  // of the eye among the clouds
@@ -1875,7 +1879,7 @@ struct Renderer::Impl {
                 ++inputs.feet;
             }
             // What water carries has moved on since the picture before, which history is taken from.
-            const double before = !way.live ? scene->previous_seconds : live.scene && !way.cut ? live.scene->seconds : scene->seconds;
+            const double before = way.moved == Since::extraction ? scene->previous_seconds : way.live && live.scene && !way.cut ? live.scene->seconds : scene->seconds;
             inputs.passed = static_cast<float>(std::clamp(scene->seconds - before, 0.0, 0.25));
             blocks::GlassRays by_rays{.inputs = inputs};
             blocks::GlassMaps by_maps{.inputs = inputs};
@@ -2143,8 +2147,8 @@ struct Renderer::Impl {
     }
     static float through_lens(const Settings& s) { return metering::kThroughLens * std::clamp(s.vignette, 0.0f, 1.0f); }
 
-    // Uploads and computes what frames of this scene need and is not there yet. While `live`, motion is from the last live
-    // picture, and large meshes may appear in the rays' scene some frames later.
+    // Uploads and computes what frames of this scene need and is not there yet. While `live`, large meshes may appear in the rays'
+    // scene some frames later.
     Result<Submission> prepare(const std::shared_ptr<const RenderScene>& next, const RenderCamera& camera, std::uint32_t width, std::uint32_t height,
                                const Way& way, bool is_live) {
         const Shadows how = way.shadows;
@@ -2181,7 +2185,7 @@ struct Renderer::Impl {
                     if (meshes.at(mesh->id()).complete()) whole_ones.push_back(mesh);
                 rays->set_ahead(std::move(whole_ones));
             }
-            AETHER_CHECK(prepare_scene(list, next, is_live));
+            AETHER_CHECK(prepare_scene(list, next, way.moved));
             AETHER_CHECK(prepare_materials());
             if (!panes.empty()) AETHER_CHECK(need_glass(way));
             if (Specks::any_matt(*next) || !next->mists.empty()) AETHER_CHECK(need_around(way));
@@ -2389,6 +2393,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
 
     way.cut = anew;
     way.live = true;
+    way.moved = Since::last_picture;
     way.forget = other_world;
     if (other_world) beginning = {.whole = false, .known = false, .spreads = way.radiant || way.sees_sky ? kSpreads : 0};
     if (other_world) openness_unknown = true;
@@ -2579,13 +2584,18 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     way.radiant = radiant;
     way.exact_occlusion = request.exact_occlusion;
     way.without_air = request.without_air;
-    way.shows_indirect = std::ranges::contains(request.buffers, Buffer::indirect);
+    way.shows_indirect = std::ranges::contains(request.buffers, Buffer::indirect) || std::ranges::contains(request.buffers, Buffer::occlusion);
     out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
-    openness_unknown = true;  // so that a capture does not depend on those before
-    lit_world.reset();        // whatever comes of it, the caches no longer hold what they held
-    occlusion_known = glass_known = false;
-    if (clouds) clouds->forget();
-    local_air->forget();
+    lit_world.reset();  // whatever comes of it, the caches no longer hold what they held
+    const auto start_anew = [this] {  // so that a capture does not depend on those before
+        openness_unknown = true;
+        occlusion_known = glass_known = false;
+        if (clouds) clouds->forget();
+        local_air->forget();
+    };
+    start_anew();
+    RenderCamera camera = request.camera;
+    camera.previous_transform = camera.transform;
     const Extent shown{request.width, request.height}, drawn = drawn_size(request.settings, shown);
     AETHER_CHECK(prepare_targets(drawn, shown, drawn == shown));
     std::array<Target, 2> larger;  // what is gathered at the size shown, if that is not the size drawn
@@ -2597,7 +2607,8 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     out.upscaler = scaled() ? Upscaler::own : Upscaler::none;
     const LevelView eye = level_view(request.camera, request.height);
     ahead.clear();
-    AETHER_TRY(preparation, prepare(levels.choose(request.scene, {&eye, 1}, request.settings.geometry_error_pixels, false), request.camera, drawn.width, drawn.height, way, false));
+    const std::shared_ptr<const RenderScene> chosen = levels.choose(request.scene, {&eye, 1}, request.settings.geometry_error_pixels, false);
+    AETHER_TRY(preparation, prepare(chosen, camera, drawn.width, drawn.height, way, false));
     const RenderScene& s = *scene;
     out.instances = static_cast<std::uint32_t>(s.instances.size());
     out.lights = light_count;
@@ -2610,12 +2621,51 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         for (const std::string& problem : t.problems) out.warnings.push_back(problem);
     }
 
-    AETHER_TRY(visible, visible_in(request.camera, request.width, request.height));
+    AETHER_TRY(visible, visible_in(camera, request.width, request.height));
     out.instances_drawn = visible.instances;
     out.triangles_drawn = visible.triangles;
     out.draws = visible.draw_count;
 
-    const auto frame_at = [&](std::uint32_t index, float ev100) { return frame_of(request.camera, index, exposure_scale(ev100), true); };
+    const std::uint32_t gx = (drawn.width + 7) / 8, gy = (drawn.height + 7) / 8;
+    for (const Buffer b : request.buffers) {
+        if (b == Buffer::final || b == Buffer::hdr || targets.inspected.contains(b)) continue;
+        AETHER_TRY(t, make_target("inspect " + std::string(to_string(b)), Format::rgba32_float, drawn.width, drawn.height, TextureUsage::sampled | TextureUsage::storage));
+        targets.inspected.emplace(b, std::move(t));
+    }
+    const auto keep = [&](CommandList& list, const gpu::Frame& frame, Buffer buffer, Target& target) {
+        target.to(list, Use::compute_write);
+        dispatch(list, inspect, blocks::Inspect{.frame = frame, .kind = static_cast<std::uint32_t>(buffer), .depth = targets.depth.read, .normal = targets.normal.read,
+                                                .albedo = targets.albedo.read, .surface = targets.surface.read, .emissive = targets.emissive.read,
+                                                .motion = targets.motion.read, .direct = targets.direct.read, .indirect = targets.indirect.read,
+                                                .target = target.write}, gx, gy);
+    };
+    if (std::ranges::contains(request.buffers, Buffer::motion)) {
+        // A frame of its own, before all others, which start anew after it. It samples pixel centres.
+        AETHER_CHECK(device.wait(preparation));
+        const auto drawn_since = [&](Since since) -> Result<void> {
+            way.moved = since;
+            AETHER_TRY(list, device.begin_commands(QueueType::graphics, "motion"));
+            AETHER_CHECK(prepare_scene(list, chosen, since));
+            if (since == Since::extraction) {
+                const gpu::Frame frame = frame_of(request.camera, 0, exposure_scale(request.ev100.value_or(12)), true);
+                AETHER_CHECK(record_frame(list, way, frame, visible, false));
+                keep(list, frame, Buffer::motion, targets.inspected.at(Buffer::motion));
+            }
+            AETHER_TRY(submission, device.submit(std::move(list)));
+            return device.wait(submission);
+        };
+        way.forget = way.cut = true;
+        auto done = drawn_since(Since::extraction);
+        if (done) done = drawn_since(Since::nothing);
+        if (!done) {
+            forget();
+            return fail(std::move(done.error()));
+        }
+        way.forget = way.cut = false;
+        start_anew();
+    }
+
+    const auto frame_at = [&](std::uint32_t index, float ev100) { return frame_of(camera, index, exposure_scale(ev100), true); };
     const float compensation = request.settings.exposure_compensation, brighter = through_lens(request.settings);
     if (way.radiant) {
         // Each capture starts in the dark, so that it does not depend on those before. The camera stands still meanwhile.
@@ -2641,17 +2691,10 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     const float night = night_of(*request.scene, request.camera);
     float ev100 = request.ev100.value_or(0) - compensation;
     if (!request.ev100) {
-        AETHER_TRY(metered, meter(way, request.camera, visible, night, brighter));
+        AETHER_TRY(metered, meter(way, camera, visible, night, brighter));
         ev100 = metered.value_or(kGuess) - compensation;
     }
     out.ev100 = ev100;
-
-    for (const Buffer b : request.buffers) {
-        if (b == Buffer::final || b == Buffer::hdr || targets.inspected.contains(b)) continue;
-        AETHER_TRY(t, make_target("inspect " + std::string(to_string(b)), Format::rgba32_float, drawn.width, drawn.height, TextureUsage::sampled | TextureUsage::storage));
-        targets.inspected.emplace(b, std::move(t));
-    }
-    const std::uint32_t gx = (drawn.width + 7) / 8, gy = (drawn.height + 7) / 8;
 
     if (out.shadows == Shadows::maps) {
         out.shadow_views = shadows.sun_views + static_cast<std::uint32_t>(shadows.views.size());
@@ -2710,13 +2753,9 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         AETHER_CHECK(record_frame(list, way, frame, visible, !scaled()));
         way.forget = way.cut = false;
         for (auto& [buffer, target] : targets.inspected) {
-            // Geometry comes from the first frame, which samples pixel centres.
-            if (std::ranges::find(request.buffers, buffer) == request.buffers.end() || (index > 0 && buffer < Buffer::direct)) continue;
-            target.to(list, Use::compute_write);
-            dispatch(list, inspect, blocks::Inspect{.frame = frame, .kind = static_cast<std::uint32_t>(buffer), .depth = targets.depth.read, .normal = targets.normal.read,
-                                                    .albedo = targets.albedo.read, .surface = targets.surface.read, .emissive = targets.emissive.read,
-                                                    .motion = targets.motion.read, .direct = targets.direct.read, .indirect = targets.indirect.read,
-                                                    .target = target.write}, gx, gy);
+            // Geometry comes from the first frame, which samples pixel centres. Motion is there already.
+            if (std::ranges::find(request.buffers, buffer) == request.buffers.end() || buffer == Buffer::motion || (index > 0 && buffer < Buffer::direct)) continue;
+            keep(list, frame, buffer, target);
         }
         // A window would show every frame, so its cost counts in every frame.
         Target& picture = scaled() ? larger[index % 2] : targets.sum;

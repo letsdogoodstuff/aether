@@ -461,6 +461,26 @@ TEST_CASE("motion is that of each point of the surface, also where two joints sh
         CHECK(worst[0] < 0.02);
         CHECK(worst[1] < 0.02);
     }
+    // The light in a still does not depend on where they were: its frames are of one moment. Bounced light alone, of a wall that glows.
+    const auto lit = [&](const std::vector<Mat4>& before) {
+        Stage night;
+        night.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Material", R"({"base_color":[0.6,0.6,0.6],"roughness":0.8})"}, {"Transform", R"({"position":[0,-0.5,0],"scale":[12,1,12]})"}});
+        night.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Material", R"({"base_color":[0,0,0],"emissive_color":[1,0.8,0.6],"emissive_nits":500})"}, {"Transform", R"({"position":[-2.5,1.5,-1],"scale":[0.2,3,6]})"}});
+        const Scene s = std::make_shared<render::RenderScene>(*night.extract());
+        add_figure(*s, bent(-0.4f, 0.05f), before, here);
+        return draw(s, kCamera, {Buffer::indirect, Buffer::motion}, [](render::RenderRequest& q) { q.frames = 8, q.settings.mode = render::Mode::radiance; }).images;
+    };
+    const auto came = lit(bent(-0.3f, 0.05f)), stood = lit(bent(-0.4f, 0.05f)), again = lit(bent(-0.4f, 0.05f));
+    double off = 0, chance = 0, light = 0;
+    for (std::uint32_t y = 0; y < 256; ++y)
+        for (std::uint32_t x = 0; x < 256; ++x) {
+            if (std::hypot(pixel(came[1], x, y).x, pixel(came[1], x, y).y) < 0.5f) continue;
+            const auto green = [&](const std::vector<render::Image>& of) { return static_cast<double>(pixel(of[0], x, y).y); };
+            off += std::fabs(green(came) - green(stood)), chance += std::fabs(green(again) - green(stood)), light += green(stood);
+        }
+    MESSAGE("bounced light where a figure has moved differs by ", 100 * off / light, " % from that on one that stood there before, and by chance by ", 100 * chance / light, " %");
+    REQUIRE(light > 0);
+    CHECK(off < 0.05 * light);  // was 108 %
     // And nothing moves once the pose stays.
     const Scene still = stage();
     add_figure(*still, bent(0, 0.1f), bent(0, 0.1f), stands());

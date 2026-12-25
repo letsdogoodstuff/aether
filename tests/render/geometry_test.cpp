@@ -73,6 +73,99 @@ TEST_CASE("motion leads back to where the surface was, for moving objects and a 
     CHECK(std::fabs(m.y) < 0.02f);
 }
 
+namespace {
+// How much of a picture is off by more than a tenth, and the mean of how far it is off, both of what it should be.
+struct Off { double pixels = 0, mean = 0; };
+Off off(const render::Image& found, const render::Image& wanted) {
+    Off out;
+    double light = 0;
+    const std::size_t each = wanted.channels, pixels = wanted.values.size() / each;
+    const auto brightness = [each](const render::Image& i, std::size_t p) {
+        double sum = 0;
+        for (std::size_t c = 0; c < each; ++c) sum += static_cast<double>(i.values[p * each + c]) / static_cast<double>(each);
+        return sum;
+    };
+    for (std::size_t p = 0; p < pixels; ++p) light += brightness(wanted, p) / static_cast<double>(pixels);
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const double is = brightness(found, p), should = brightness(wanted, p), by = std::fabs(is - should);
+        out.pixels += by > 0.1 * (should + 0.1 * light) ? 1 / static_cast<double>(pixels) : 0;
+        out.mean += by / light / static_cast<double>(pixels);
+    }
+    return out;
+}
+}  // namespace
+
+// The frames of a still are of one moment. When bounced light and reflections looked their history up as if the things and the camera had
+// moved since the last still, the floor showed pale shapes from elsewhere, and furniture a second outline. Fast mode never did.
+TEST_CASE("a still shows nothing of where the camera and the things were in the still before") {
+    struct Kind { std::string name; render::Mode mode; bool all; };  // `all`: also a sky with clouds, water that flows, mist and specks
+    for (const Kind& kind : {Kind{"radiance, at night", render::Mode::radiance, false}, Kind{"radiance", render::Mode::radiance, true}, Kind{"fast", render::Mode::fast, true}}) {
+        CAPTURE(kind.name);
+        // Beside each glowing column is one that does not glow, so the floor is lit very differently from place to place.
+        Stage s;
+        s.add({{"MeshRenderer", kBox}, {"Transform", at(0, -0.5, 0, 24, 1, 24)}, {"Material", R"({"base_color":[0.35,0.3,0.25],"roughness":0.5})"}});
+        s.add({{"MeshRenderer", kBox}, {"Transform", at(0, 2, -6, 24, 4, 0.2)}, {"Material", R"({"base_color":[0.6,0.6,0.6],"roughness":0.8})"}});
+        for (int i = 0; i < 5; ++i)
+            s.add({{"MeshRenderer", kBox}, {"Transform", at(2.5 * i - 5, 0.8, -3 + i % 2, 0.4, 1.6, 0.4)},
+                   {"Material", i % 2 == 0 ? R"({"base_color":[0,0,0],"emissive_color":[1,0.7,0.4],"emissive_nits":300})" : R"({"base_color":[0.7,0.2,0.1],"roughness":0.5})"}});
+        if (kind.all) {
+            s.add({{"SkyLight", R"({"intensity":0.2,"cloud_cover":0.5})"}});
+            s.add({{"DirectionalLight", R"({"lux":40})"}, {"Transform", R"({"rotation":{"deg":[-30,60,0]}})"}});
+            s.add({{"MeshRenderer", kPlane}, {"Transform", at(-1.2, 0.03, 0, 2, 1, 2)}, {"Material", R"({"base_color":[0.01,0.01,0.01],"clear_depth":1,"wave_height":0.02,"foam":0.3,"flow":1.5})"}});
+            s.add({{"FogVolume", R"({"visual_range":15,"noise":0.6,"wind":[1,0,0]})"}, {"Transform", at(1.5, 1, -1, 2.5, 2, 2.5)}});
+            s.add({{"Particles", R"({"rate":200,"lifetime":2,"area":[1,1,1],"velocity":[0,0.5,0],"size":0.03,"emissive_nits":100})"}, {"Transform", at(0.5, 1, 0)}});
+        }
+        const EntityId box = s.add({{"MeshRenderer", kBox}, {"Transform", at(-0.4, 0.4, 1.5, 0.8, 0.8, 0.8)}, {"Material", R"({"base_color":[0.7,0.6,0.4],"roughness":0.4})"}});
+        const auto turned = [](float degrees) {
+            const float by = degrees * 0.01745329252f;
+            return look({0.4f, 1.6f, 5.6f}, {0.4f + 5 * std::sin(by), 0.9f, 5.6f - 5 * std::cos(by)}, 48);
+        };
+        const auto still = [&](render::Renderer& by, const std::shared_ptr<const render::RenderScene>& scene, const render::RenderCamera& from, bool motion = false) {
+            std::vector<Buffer> buffers{Buffer::hdr};
+            if (motion) buffers.push_back(Buffer::motion);
+            if (motion || kind.mode == render::Mode::fast) buffers.push_back(Buffer::occlusion);
+            return ok(by.render({.scene = scene, .camera = from, .width = 256, .height = 256, .frames = 32, .ev100 = 4.0f, .settings = {.mode = kind.mode}, .buffers = std::move(buffers)})).images;
+        };
+        const auto one = ok(render::Renderer::create(device(), {.shaders = AETHER_SHADER_DIR})), fresh = ok(render::Renderer::create(device(), {.shaders = AETHER_SHADER_DIR}));
+        auto camera = turned(4);
+        (void)still(*one, s.running(120), turned(-4));
+        s.patch(box, "Transform", at(0.6, 0.4, 1.7, 0.8, 0.8, 0.8));
+        camera.previous_transform = turned(-4).transform;
+        const auto scene = s.running(180);
+        const auto second = still(*one, scene, camera), asked = still(*one, scene, camera, true);
+        // In the other engine it is the first still there is, of a world that nobody has looked at before. Taken twice, it says what chance does.
+        const auto alone = render::Extractor{}.extract(s.world, s.world.revision(), 180, nullptr, 3);
+        camera.previous_transform = camera.transform;
+        const auto first = still(*fresh, alone, camera), twice = still(*fresh, alone, camera, true);
+        const Off by = off(second[0], first[0]), then = off(asked[0], first[0]), chance = off(twice[0], first[0]);
+        MESSAGE(kind.name, ": pixels that are off by more than a tenth, and mean: after another still ", 100 * by.pixels, " %, ", 100 * by.mean, " %; when asked for motion ", 100 * then.pixels, " %, ",
+                100 * then.mean, " %; by chance ", 100 * chance.pixels, " %, ", 100 * chance.mean, " %");
+        for (const Off& o : {by, then}) {
+            CHECK(o.pixels < 0.02);  // was 18 % at night
+            CHECK(o.mean < 0.01);    // was 3.6 %
+        }
+        if (kind.mode == render::Mode::fast) {
+            const Off corners = off(second[1], first[1]);
+            MESSAGE("shading of corners ", 100 * corners.pixels, " %, ", 100 * corners.mean, " %; the darkest is ", std::ranges::min(first[1].values));
+            CHECK(corners.pixels < 0.001);
+            CHECK(corners.mean < 0.001);
+            CHECK(std::ranges::min(first[1].values) < 0.8f);
+        } else {
+            CHECK(std::ranges::all_of(asked[2].values, [](float open) { return open == 1; }));  // this mode has none
+        }
+        // `motion` says all the same how far they have come.
+        double moved = 0, stood = 0;
+        for (std::uint32_t y = 0; y < 256; ++y)
+            for (std::uint32_t x = 0; x < 256; ++x) {
+                moved += std::fabs(static_cast<double>(pixel(asked[1], x, y).x)) / (256 * 256);
+                stood = std::max(stood, std::fabs(static_cast<double>(pixel(twice[1], x, y).x)));
+            }
+        MESSAGE("`motion` is ", moved, " pixels in the mean after another still, and at most ", stood, " in the first one");
+        CHECK(moved > 30);
+        CHECK(stood < 0.5);
+    }
+}
+
 TEST_CASE("back faces are drawn only for double-sided materials, also when mirrored") {
     const auto seen = [](const std::string& transform, bool both, float height) {
         Stage s;

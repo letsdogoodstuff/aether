@@ -249,11 +249,8 @@ Result<void> render_offline(Video& v, render::Renderer& renderer, const std::ato
     std::vector<float> ev;
     render::Shadows shadows{};
     std::uint64_t bad = 0;
-    RenderCamera before = v.camera(0, *v.scene);
     for (std::size_t i = 0; i < count; ++i) {
         render::RenderRequest request{.scene = v.scene, .camera = v.camera(static_cast<double>(i) / v.fps, *v.scene), .width = v.width, .height = v.height, .frames = v.frames};
-        request.camera.previous_transform = before.transform;
-        before = request.camera;
         request.ev100 = v.ev100 ? v.ev100 : metered;
         request.metered = !v.ev100;
         request.settings = v.settings;

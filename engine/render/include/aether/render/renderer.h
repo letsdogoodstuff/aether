@@ -104,6 +104,8 @@ struct PassTime {
     bool every_frame = true;  // false: done once, because the scene, its sky or the camera changed
 };
 
+// A picture of one moment, in which nothing moves, however many frames it takes. Where the camera and the things in the scene were
+// before is only seen in Buffer::motion, which takes a frame more.
 struct RenderRequest {
     std::shared_ptr<const RenderScene> scene;
     RenderCamera camera;
