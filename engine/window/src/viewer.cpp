@@ -630,7 +630,9 @@ struct Viewer::Impl {
     }
     // A key pressed or repeated while a field has the keyboard, by its scancode: what edits the text.
     void type(input::Devices& d, std::uint16_t code) {
-        const bool shift = held_modifiers & 0x22, control = held_modifiers & 0x11, alt = held_modifiers & 0x44, command = held_modifiers & 0x88;
+        const bool shift = held_modifiers & 0x22, alt = held_modifiers & 0x44, command = held_modifiers & 0x88;
+        // AltGr arrives as Control with Alt and types letters: Control with Alt is no command.
+        const bool control = (held_modifiers & 0x11) && !alt;
         const bool far = command || control;
         if (far && code == 25) return d.type({.text = true, .what = window->clipboard()});  // V
         const char* name = nullptr;
@@ -653,8 +655,14 @@ struct Viewer::Impl {
         }
         if (!name) return;
         std::string what = shift ? "shift+" : "";
+#if defined(_WIN32)
+        // There Control goes by words, and with Home and End to the ends of the text.
+        if (alt || (control && code != 74 && code != 77 && code >= 40)) what += "alt+";
+        if (control && (code == 74 || code == 77)) what += "cmd+";
+#else
         if (alt) what += "alt+";
         if (far && code >= 40) what += "cmd+";
+#endif
         d.type({.text = false, .what = what + name});
     }
     // Whether a field has the keyboard, and what one has copied.

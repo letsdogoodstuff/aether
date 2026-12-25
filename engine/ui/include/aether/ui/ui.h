@@ -50,6 +50,7 @@ struct Node {
     std::string placeholder{};
     std::size_t max_length = 1000;  // in characters (code points)
     bool multiline = false, secret = false;
+    bool stick_end = false;  // of one that scrolls: it stays at the end while it is there
     std::vector<Node> children;
 };
 
@@ -110,6 +111,9 @@ struct Placed {
     float inner_x = 0, inner_y = 0, inner_width = 0, inner_height = 0;  // inside border and padding
     std::size_t parent = 0;                     // index of it; of the root: 0
     Text text;                                  // of a text node
+    // Of one that scrolls (`overflow: "scroll"`): how far down it is, and how far it could be.
+    bool scrolls = false;
+    float offset = 0, most = 0;
     float font_size = 0;
 };
 // ---- typing into a field. Places in a text are in bytes, always between two characters.
@@ -146,9 +150,15 @@ Field shown_field(const Node& field, const Fonts& fonts, std::string_view font, 
 // The place in the field's own text nearest to a point of its inside box.
 std::size_t place_at(const Node& field, const Fonts& fonts, std::string_view font, float size, float width, float height, Caret caret, float x, float y);
 
+// How far the elements that scroll are down: by screen and name. kAtEnd: at its end, wherever that comes to be; one that
+// is not named here is at its start, or at its end if it sticks there.
+using Scrolls = std::map<std::pair<std::uint64_t, std::string>, float>;
+inline constexpr float kAtEnd = 1e9f;
+bool scrolls(const Node& node);
+
 // Every node shown, parents before their children; `display: "none"` leaves a node and what is in it out. The tree's root
-// fills the picture unless its style says otherwise.
-std::vector<Placed> layout(const Node& root, const Fonts& fonts, float width, float height);
+// fills the picture unless its style says otherwise. What is in an element that scrolls lies moved up by its offset.
+std::vector<Placed> layout(const Node& root, const Fonts& fonts, float width, float height, const Scrolls* scrolled = nullptr, std::uint64_t key = 0);
 
 // What there is to draw at one moment: every screen, the first at the back. Not changed once handed on.
 struct Picture {
@@ -164,6 +174,7 @@ struct Picture {
     bool typing = false;                 // the focused element is a field that has the keyboard
     Caret caret{};                       // of that field
     std::string composing{};             // what an input method has not committed yet
+    Scrolls scrolls{};
     std::uint64_t copies = 0;            // counts what was copied or cut; the window then gives `copied` to the system
     std::string copied{};
     // Those of the trees' images that could be read, by the path the tree gives.
@@ -185,7 +196,13 @@ struct Target {
     bool clickable = true;  // not under pointerEvents "none"
     float inner_x = 0, inner_y = 0, inner_width = 0, inner_height = 0, font_size = 0;
     std::string font{};  // as layout() took it over
-    bool holds(float px, float py) const { return px >= x && px < x + width && py >= y && py < y + height; }
+    // What of it can be seen: cut to the elements around it that hide or scroll.
+    float seen_left = -1e9f, seen_top = -1e9f, seen_right = 1e9f, seen_bottom = 1e9f;
+    const Node* scroller = nullptr;  // the nearest element around it that scrolls, and where that lies
+    float view_top = 0, view_height = 0, scrolled = 0;
+    bool holds(float px, float py) const {
+        return px >= x && px < x + width && py >= y && py < y + height && px >= seen_left && px < seen_right && py >= seen_top && py < seen_bottom;
+    }
 };
 std::vector<Target> targets_of(const Picture& picture, float width);
 
@@ -197,6 +214,7 @@ struct Controls {
     float px = 0, py = 0;  // in units of 1/1080 of the picture's height
     float width = 1920;    // of the picture, in the same units
     int tab = 0;           // the next (1) or the one before (-1)
+    float wheel = 0;            // notches; positive away from the user
     std::vector<Edit> edits{};  // for a field that has the keyboard; then x, y, accept, back and tab are not looked at
     std::string composing{};
 };
@@ -224,6 +242,10 @@ public:
     bool held() const { return held_; }
     void clear() { key_ = hover_key_ = 0, name_.clear(), hover_name_.clear(), held_ = false, leave(); }
     bool typing() const { return typing_; }
+    const Scrolls& scrolls() const { return scrolls_; }
+    // Puts an element that scrolls somewhere: kAtEnd, or how far down.
+    void scroll_to(std::uint64_t key, const std::string& name, float offset) { scrolls_[{key, name}] = offset; }
+    bool over_scroll() const { return over_scroll_; }  // the pointer is over an element that scrolls
     bool waiting() const { return !pending_.empty(); }  // typed, and not yet done
     Caret caret() const { return caret_; }
     const std::string& composing() const { return composing_; }
@@ -245,7 +267,19 @@ private:
     std::string composing_, clipboard_;
     std::uint64_t copies_ = 0;
     std::vector<Edit> pending_;  // typed after a submit, for when the script has seen it
+    Scrolls scrolls_;
+    // The bar that is held: whose, and where on its thumb.
+    std::optional<std::pair<std::uint64_t, std::string>> bar_;
+    float bar_at_ = 0;
+    bool over_scroll_ = false;
 };
+
+// The bar of an element that scrolls, along its right edge; nothing if all of it is seen.
+struct Bar {
+    float x = 0, y = 0, width = 0, height = 0, thumb_y = 0, thumb_height = 0;
+};
+std::optional<Bar> bar_of(const Placed& placed);
+inline constexpr float kWheelStep = 60;  // units of a notch
 
 inline constexpr std::size_t kMostQuads = 20'000;
 

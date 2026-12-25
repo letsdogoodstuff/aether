@@ -208,6 +208,7 @@ Menu Devices::menu() {
     Menu out = pointing_;
     pointing_.moved = pointing_.pressed = pointing_.released = false;
     pointing_.typed.clear();
+    pointing_.wheel = 0;
     const auto any = [&](const char* a, const char* b) { return struck_.contains(a) || struck_.contains(b); };
     out.x = (any("key:Right", "pad:right") ? 1 : 0) - (any("key:Left", "pad:left") ? 1 : 0);
     out.y = (any("key:Down", "pad:down") ? 1 : 0) - (any("key:Up", "pad:up") ? 1 : 0);
@@ -227,6 +228,7 @@ Menu Devices::menu() {
 void Devices::wheel(float notches) {
     const std::lock_guard lock(mutex_);
     wheel_ += notches;
+    pointing_.wheel += notches;
 }
 
 std::optional<Pointer> Devices::pointing() {

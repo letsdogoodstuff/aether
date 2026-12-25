@@ -544,6 +544,41 @@ TEST_CASE("a check that does not end is stopped and said so") {
     }
 }
 
+TEST_CASE("a list of a chat scrolls by command, stays at the newest, and the tree says where it is") {
+    Project p;
+    p.script("log.ts", R"js(
+export default script({
+  state: { lines: 20 },
+  update() { if (this.input.pressed("jump")) this.state.lines += 1 },
+  ui() {
+    return ui.box({ modal: false, style: { flexDirection: "column" } },
+      ui.list({ name: "log", stick: "end", style: { overflow: "scroll", flexDirection: "column", height: 300 } },
+        Array.from({ length: this.state.lines }, (_, i) => ui.text("line " + i, { style: { height: 50 } }))))
+  },
+})
+)js");
+    p.create(R"({"path":"/log","set":{"Script":{"file":"scripts/log.ts"}}})");
+    p.step(1);
+    const auto tree = [&] { return write_json(p.call("ui.tree")); };
+    CHECK_MESSAGE(tree().find(R"("scroll":700.0,"content":1000.0)") != std::string::npos, tree());
+    CHECK(str(p.call("ui.scroll", R"({"name":"nothing","by":1})"), "error.message").find("there are \"log\"") != std::string::npos);
+    CHECK(str(p.call("ui.scroll", R"({"name":"log"})"), "error.message").find("give by") != std::string::npos);
+    CHECK(str(p.call("ui.scroll", R"({"name":"log","to":"middle"})"), "error.message").find("start") != std::string::npos);
+    REQUIRE_OK(p.call("ui.scroll", R"({"name":"log","by":-200})"));
+    p.step(1);
+    CHECK_MESSAGE(tree().find(R"("scroll":500.0,)") != std::string::npos, tree());
+    REQUIRE_OK(p.call("sim.input", R"({"actions":{"jump":true},"ticks":1})"));
+    p.step(2);
+    CHECK_MESSAGE(tree().find(R"("scroll":500.0,"content":1050.0)") != std::string::npos, tree());
+    REQUIRE_OK(p.call("ui.scroll", R"({"name":"log","to":"end"})"));
+    p.step(1);
+    REQUIRE_OK(p.call("sim.input", R"({"actions":{"jump":true},"ticks":1})"));
+    p.step(2);
+    CHECK_MESSAGE(tree().find(R"("scroll":800.0,"content":1100.0)") != std::string::npos, tree());
+    CHECK(write_json(p.call("sim.recording")).find("\"scroll\"") == std::string::npos);
+    CHECK_MESSAGE(write_json(p.status()).find("last_error") == std::string::npos, write_json(p.status()));
+}
+
 TEST_CASE("a chat types, submits and keeps its text in state, and the game sees no keys while a field has them") {
     Project p;
     p.script("chat.ts", R"js(

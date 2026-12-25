@@ -505,3 +505,66 @@ TEST_CASE("a field has the keyboard from a click until Escape or a click elsewhe
     focus.step(*picture, {.pointer = true, .pressed = true, .px = 1900, .py = 1000});
     CHECK_FALSE(focus.typing());
 }
+
+TEST_CASE("what scrolls keeps the height of what is in it, turns with the wheel and its bar, and sticks to the newest") {
+    const auto shown = [](int lines) {
+        std::string children;
+        for (int i = 0; i < lines; ++i)
+            children += std::format(R"({}{{"kind":"button","text":"line {}","style":{{"height":50,"padding":0}}}})", i ? "," : "", i);
+        auto out = std::make_shared<Picture>();
+        out->screens.push_back(std::make_shared<const Node>(tree(
+            R"({"kind":"box","children":[{"kind":"list","name":"log","stick":"end","style":{"overflow":"scroll","flexDirection":"column","width":300,"height":200},"children":[)" +
+            children + "]}]}")));
+        out->keys = {9};
+        return out;
+    };
+    const auto list_of = [](const Picture& p, const Scrolls& s) {
+        for (const Placed& one : layout(*p.screens[0], Fonts{}, 1920, 1080, &s, 9))
+            if (one.scrolls) return one;
+        return Placed{};
+    };
+    Focus focus;
+    auto picture = shown(10);
+    Placed list = list_of(*picture, focus.scrolls());
+    CHECK(list.most == 300);
+    CHECK(list.offset == 300);  // at the newest from the start
+    // What has been scrolled away cannot be pointed at.
+    Picture now = *picture;
+    now.scrolls = focus.scrolls();
+    CHECK_FALSE(targets_of(now, 1920)[0].holds(10, 25));
+    focus.step(*picture, {.pointer = true, .moved = true, .px = 10, .py = 100, .wheel = 2});
+    CHECK(focus.over_scroll());
+    CHECK(list_of(*picture, focus.scrolls()).offset == 180);
+    CHECK(list_of(*shown(12), focus.scrolls()).offset == 180);  // turned away from the end, it stays where it is
+    focus.step(*picture, {.pointer = true, .px = 10, .py = 100, .wheel = -9});
+    CHECK(list_of(*shown(12), focus.scrolls()).offset == 400);  // back at the end, it goes with it
+    // The bar: a press on its track, then held and moved.
+    const Bar bar = *bar_of(list_of(*picture, focus.scrolls()));
+    focus.step(*picture, {.pointer = true, .pressed = true, .px = bar.x + 2, .py = bar.y + 1});
+    CHECK(list_of(*picture, focus.scrolls()).offset == 0);
+    CHECK(focus.step(*picture, {.pointer = true, .moved = true, .px = 1000, .py = 900}).empty());
+    CHECK(list_of(*picture, focus.scrolls()).offset == 300);
+    focus.step(*picture, {.pointer = true, .released = true, .px = 1000, .py = 900});
+    // Keys bring what they go to into view.
+    Focus keys;
+    keys.scroll_to(9, "log", 0);
+    for (int i = 0; i < 5; ++i) keys.step(*picture, {.tab = 1});
+    CHECK(keys.name() == "line 5");
+    CHECK(list_of(*picture, keys.scrolls()).offset == 100);
+    CHECK(refusal(R"({"kind":"box","style":{"overflow":"scroll"}})").find("needs a name") != std::string::npos);
+    CHECK(refusal(R"({"kind":"box","name":"a","stick":"end"})").find("stick") != std::string::npos);
+}
+
+TEST_CASE("of a long list only what is seen is drawn") {
+    std::string children;
+    for (int i = 0; i < 1000; ++i) children += std::format(R"({}{{"kind":"text","text":"Ana: I attack the goblin with my longbow {}"}})", i ? "," : "", i);
+    const std::string json = R"({"kind":"box","children":[{"kind":"list","name":"log","stick":"end","style":{"overflow":"scroll","flexDirection":"column","width":500,"height":400},"children":[)" +
+                             children + "]}]}";
+    auto picture = std::make_shared<Picture>();
+    picture->screens.push_back(std::make_shared<const Node>(tree(json)));
+    picture->keys = {1};
+    Painter painter;
+    const auto out = painter.paint(picture, 1920, 1080);
+    REQUIRE(out);
+    CHECK(out->quads.size() < 1000);  // a dozen of the thousand lines
+}

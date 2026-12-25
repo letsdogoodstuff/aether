@@ -74,6 +74,7 @@ struct Menu {
     float px = 0, py = 0, width = 1920;  // in units of 1/1080 of the picture's height
     std::vector<Typed> typed{};          // in the order of typing
     std::string composing{};             // what an input method has not committed
+    float wheel = 0;                     // notches since the last step; positive away from the user
 };
 
 // The pointer as a game sees it, in one tick: only while the cursor is free.

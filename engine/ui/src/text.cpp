@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <mutex>
+#include <unordered_map>
 #include <cmath>
 
 #include <ft2build.h>
@@ -66,6 +68,8 @@ const unsigned char kStandard[] = {
 }  // namespace
 
 struct Font::Impl {
+    std::mutex mutex;
+    std::unordered_map<std::string, float> widths;  // of words, at a size of 1
     std::string bytes;  // both libraries read it where it lies
     hb_blob_t* blob = nullptr;
     hb_face_t* face = nullptr;
@@ -126,8 +130,15 @@ bool Font::has(char32_t codepoint) const {
 }
 
 float Font::width(std::string_view utf8, float size) const {
+    // Words come again and again, in a long list above all. A width is the same share of every size, so one is kept.
+    const std::lock_guard lock(impl_->mutex);
+    const std::string word(utf8);
+    if (const auto found = impl_->widths.find(word); found != impl_->widths.end()) return found->second * size;
     std::vector<Shaped> unused;
-    return shape(utf8, size, unused);
+    const float one = shape(utf8, impl_->units, unused) / impl_->units;
+    if (impl_->widths.size() >= 50'000) impl_->widths.clear();
+    impl_->widths.emplace(word, one);
+    return one * size;
 }
 
 float Font::ascent(float size) const { return (impl_->ascender + impl_->gap / 2) / impl_->units * size; }

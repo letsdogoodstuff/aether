@@ -102,6 +102,7 @@ void apply(YGNodeRef y, const Node& n) {
     if (word(n, "position") == "absolute") YGNodeStyleSetPositionType(y, YGPositionTypeAbsolute);
     if (word(n, "display") == "none") YGNodeStyleSetDisplay(y, YGDisplayNone);
     if (word(n, "overflow") == "hidden") YGNodeStyleSetOverflow(y, YGOverflowHidden);
+    if (scrolls(n)) YGNodeStyleSetOverflow(y, YGOverflowScroll);
     if (const auto v = amount(n, "flex")) {  // as CSS has `flex: N`
         YGNodeStyleSetFlexGrow(y, *v);
         YGNodeStyleSetFlexShrink(y, 1);
@@ -152,14 +153,19 @@ struct Build {
             YGNodeSetContext(y, measured.back().get());
             YGNodeSetMeasureFunc(y, &measure);
         }
-        for (std::size_t i = 0; i < n.children.size(); ++i) YGNodeInsertChild(y, build(n.children[i], text), i);
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            const YGNodeRef child = build(n.children[i], text);
+            // What is in something that scrolls keeps its height, and goes past the end.
+            if (scrolls(n) && !amount(n.children[i], "flexShrink") && !amount(n.children[i], "flex")) YGNodeStyleSetFlexShrink(child, 0);
+            YGNodeInsertChild(y, child, i);
+        }
         return y;
     }
 };
 
 }  // namespace
 
-std::vector<Placed> layout(const Node& root, const Fonts& fonts, float width, float height) {
+std::vector<Placed> layout(const Node& root, const Fonts& fonts, float width, float height, const Scrolls* scrolled, std::uint64_t key) {
     const std::unique_ptr<YGConfig, Freed> config(YGConfigNew());
     YGConfigSetUseWebDefaults(config.get(), true);  // row, and things give way: as a browser does it
     YGConfigSetPointScaleFactor(config.get(), 0);   // no rounding: whoever draws knows its pixels
@@ -190,7 +196,25 @@ std::vector<Placed> layout(const Node& root, const Fonts& fonts, float width, fl
             if (n.kind != Kind::field && !n.text.empty() && n.children.empty()) p.text = wrap(fonts, n.text, info->text.font, info->text.size, p.inner_width);
             out.push_back(std::move(p));
         }
-        const float left = x + YGNodeLayoutGetLeft(yoga), upper = y + YGNodeLayoutGetTop(yoga);
+        const float left = x + YGNodeLayoutGetLeft(yoga);
+        float upper = y + YGNodeLayoutGetTop(yoga);
+        if (shown && scrolls(n)) {
+            // As far as the lowest of what is in it, with the padding under that.
+            float lowest = 0;
+            for (std::uint32_t i = 0; i < YGNodeGetChildCount(yoga); ++i) {
+                const YGNodeRef child = YGNodeGetChild(const_cast<YGNodeRef>(yoga), i);
+                if (YGNodeStyleGetDisplay(child) == YGDisplayNone) continue;
+                lowest = std::max(lowest, YGNodeLayoutGetTop(child) + YGNodeLayoutGetHeight(child) + YGNodeLayoutGetMargin(child, YGEdgeBottom));
+            }
+            Placed& p = out[at];
+            p.scrolls = true;
+            p.most = std::max(lowest + YGNodeLayoutGetPadding(yoga, YGEdgeBottom) + YGNodeLayoutGetBorder(yoga, YGEdgeBottom) - p.height, 0.0f);
+            float to = n.stick_end ? kAtEnd : 0;
+            if (scrolled)
+                if (const auto found = scrolled->find({key, n.name}); found != scrolled->end()) to = found->second;
+            p.offset = std::clamp(to, 0.0f, p.most);
+            upper -= p.offset;
+        }
         for (const Node& child : n.children) self(self, child, left, upper, at, shown);
     };
     walk(walk, root, 0, 0, 0, true);

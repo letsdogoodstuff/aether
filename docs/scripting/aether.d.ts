@@ -778,6 +778,8 @@ interface Commands {
   "game.cursor": { args: { free: boolean; }; result: { free: boolean; } };
   /** Give a field the keyboard, the cursor at its end, in the next tick; without name, take it back. While a field has it the game gets no actions. */
   "ui.focus": { args: { name?: string; entity?: string; }; result: { entity: string; tick: number; } };
+  /** Scroll an element with overflow "scroll" of what the scripts' ui() shows, in the next tick: by units down, or to a place. ui.tree gives its `scroll` and the height of its `content`. */
+  "ui.scroll": { args: { name: string; by?: number; to?: any; entity?: string; }; result: { entity: string; tick: number; } };
   /** Type into a field of what the scripts' ui() shows, as a player would, in the next tick: text, then keys, then enter if submit. The field takes the keyboard. The script hears change and submit, and those are what sim.recording keeps. */
   "ui.type": { args: { name?: string; text?: string; keys?: string[]; submit?: boolean; entity?: string; }; result: { entity: string; tick: number; } };
   /** Ask the player for a file of their own, a model or an image; game.picked says what became of it. One at a time. */
@@ -969,7 +971,7 @@ type UIJustify = "flex-start" | "center" | "flex-end" | "space-between" | "space
 interface UIStyle {
   flexDirection?: "row" | "column" | "row-reverse" | "column-reverse"; flexWrap?: "nowrap" | "wrap" | "wrap-reverse";
   justifyContent?: UIJustify; alignItems?: UIAlign; alignSelf?: UIAlign | "auto"; alignContent?: UIJustify | "stretch";
-  position?: "relative" | "absolute"; display?: "flex" | "none"; overflow?: "visible" | "hidden"; textAlign?: "left" | "center" | "right"; pointerEvents?: "auto" | "none";
+  position?: "relative" | "absolute"; display?: "flex" | "none"; overflow?: "visible" | "hidden" | "scroll"; textAlign?: "left" | "center" | "right"; pointerEvents?: "auto" | "none";
   flex?: number; flexGrow?: number; flexShrink?: number; flexBasis?: UILength;
   width?: UILength; height?: UILength; minWidth?: UILength; minHeight?: UILength; maxWidth?: UILength; maxHeight?: UILength;
   margin?: UILength; marginTop?: UILength; marginRight?: UILength; marginBottom?: UILength; marginLeft?: UILength;
@@ -985,7 +987,7 @@ interface UIStyle {
 type UIState = Pick<UIStyle, "color" | "backgroundColor" | "borderColor" | "borderWidth" | "borderRadius" | "opacity">;
 /** A screen with something to press is a menu: the mouse is free for it, and scripts without `always` get no input.
     `modal: false` at the root keeps the game going; `modal: true` on a box holds focus and pointer inside it. */
-interface UIProps { name?: string; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
+interface UIProps { name?: string; /** Of an element with overflow "scroll" (it needs a name): stays at the newest while it is there. Every child is laid out, seen or not: give it the last 200 at most. */ stick?: "end"; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
 interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" | "field" }
 /** "change" and "submit" of a field have its text as value. */
 type UIEvent = { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "submit"; name: string; value: string } | { kind: "back" };

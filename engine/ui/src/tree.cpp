@@ -25,7 +25,7 @@ constexpr Property kProperties[]{
     {"alignContent", Takes::choice, "stretch|flex-start|center|flex-end|space-between|space-around|space-evenly"},
     {"position", Takes::choice, "relative|absolute"},
     {"display", Takes::choice, "flex|none"},
-    {"overflow", Takes::choice, "visible|hidden"},
+    {"overflow", Takes::choice, "visible|hidden|scroll"},
     {"textAlign", Takes::choice, "left|center|right"},
     {"pointerEvents", Takes::choice, "auto|none"},
     {"flex", Takes::amount}, {"flexGrow", Takes::amount}, {"flexShrink", Takes::amount}, {"flexBasis", Takes::length},
@@ -190,6 +190,9 @@ struct Parser {
             } else if (key == "multiline") {
                 of_fields = "multiline";
                 good = flag(out.multiline);
+            } else if (key == "stick") {
+                good = string && *string == "end";
+                out.stick_end = good;
             } else if (key == "secret") {
                 of_fields = "secret";
                 good = flag(out.secret);
@@ -248,6 +251,8 @@ struct Parser {
                 out.children.push_back(std::move(*made));
             }
         }
+        if (scrolls(out) && out.name.empty()) return wrong("an element that scrolls needs a name");
+        if (out.stick_end && !scrolls(out)) return wrong("stick: only an element with overflow \"scroll\" has that");
         if (out.kind == Kind::button) {
             set_unless(out, "padding", "padding", Json(16.0));
             set_unless(out, "minWidth", "minWidth", Json(240.0));
@@ -264,6 +269,11 @@ struct Parser {
 };
 
 }  // namespace
+
+bool scrolls(const Node& node) {
+    const Json* v = node.style.find("overflow");
+    return v && v->as_string() && *v->as_string() == "scroll";
+}
 
 std::string_view to_string(Kind kind) {
     constexpr std::string_view names[]{"box", "text", "button", "image", "slider", "toggle", "list", "field"};

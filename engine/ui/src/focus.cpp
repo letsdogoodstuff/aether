@@ -10,6 +10,10 @@ bool takes_focus(const Node& n) {
     return (n.kind == Kind::button || n.kind == Kind::slider || n.kind == Kind::toggle || n.kind == Kind::field) && !n.disabled && !called(n).empty();
 }
 
+bool word_is(const Node& n, std::string_view key, std::string_view word) {
+    const Json* v = n.style.find(key);
+    return v && v->as_string() && *v->as_string() == word;
+}
 bool hidden(const Node& n) {
     const Json* v = n.style.find("display");
     return v && v->as_string() && *v->as_string() == "none";
@@ -33,7 +37,7 @@ std::vector<Target> targets_of(const Picture& picture, float width) {
     bool modal = false;
     for (std::size_t s = 0; s < picture.screens.size() && s < picture.keys.size(); ++s) {
         if (!picture.screens[s] || (!any_in(*picture.screens[s]) && !picture.screens[s]->modal)) continue;
-        const std::vector<Placed> placed = layout(*picture.screens[s], fonts, width, 1080);
+        const std::vector<Placed> placed = layout(*picture.screens[s], fonts, width, 1080, &picture.scrolls, picture.keys[s]);
         // Which elements are under a modal one, or under one that the pointer goes through.
         std::vector<const Node*> under(placed.size(), nullptr);
         std::vector<bool> through(placed.size(), false);
@@ -61,6 +65,16 @@ std::vector<Target> targets_of(const Picture& picture, float width) {
             }
             out.push_back({picture.keys[s], p.node, p.x, p.y, p.width, p.height, !through[i], p.inner_x, p.inner_y, p.inner_width, p.inner_height,
                            p.font_size, std::string(font)});
+            Target& t = out.back();
+            for (std::size_t at = i; at != 0;) {
+                at = placed[at].parent;
+                const Placed& a = placed[at];
+                if (!a.scrolls && word_is(*a.node, "overflow", "visible")) continue;
+                if (!a.scrolls && !a.node->style.find("overflow")) continue;
+                t.seen_left = std::max(t.seen_left, a.x), t.seen_top = std::max(t.seen_top, a.y);
+                t.seen_right = std::min(t.seen_right, a.x + a.width), t.seen_bottom = std::min(t.seen_bottom, a.y + a.height);
+                if (a.scrolls && !t.scroller) t.scroller = a.node, t.view_top = a.y, t.view_height = a.height, t.scrolled = a.offset;
+            }
         }
         if (last_modal) modal_to = out.size();
     }
@@ -84,13 +98,60 @@ void Focus::type_into(std::uint64_t key, const Node& field) {
     caret_ = {field.text.size(), field.text.size()};
 }
 
+std::optional<Bar> bar_of(const Placed& p) {
+    if (!p.scrolls || p.most <= 0 || p.height <= 0) return std::nullopt;
+    Bar out{.x = p.x + p.width - 10, .y = p.y, .width = 10, .height = p.height};
+    out.thumb_height = std::max(p.height * p.height / (p.height + p.most), std::min(p.height, 24.0f));
+    out.thumb_y = p.y + (p.height - out.thumb_height) * p.offset / p.most;
+    return out;
+}
+
 std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
     std::vector<Event> out;
     static const Fonts kOwn;
     const Fonts& fonts = picture.fonts ? *picture.fonts : kOwn;
+    // The wheel turns the innermost element that scrolls under the pointer, and its bar can be held.
+    bool on_bar = false;
+    if (!c.pointer || c.released) bar_.reset();
+    if (!c.pointer) over_scroll_ = false;
+    if (c.pointer && (c.moved || c.wheel != 0 || c.pressed || bar_)) {
+        over_scroll_ = false;
+        for (std::size_t s = picture.screens.size(); s-- > 0;) {
+            if (!picture.screens[s] || s >= picture.keys.size()) continue;
+            const std::uint64_t key = picture.keys[s];
+            const std::vector<Placed> placed = layout(*picture.screens[s], fonts, c.width, 1080, &scrolls_, key);
+            bool done = false;
+            for (std::size_t i = placed.size(); i-- > 0 && !done;) {
+                const Placed& p = placed[i];
+                if (!p.scrolls) continue;
+                const auto put = [&](float to) {
+                    to = std::clamp(to, 0.0f, p.most);
+                    scrolls_[{key, p.node->name}] = p.node->stick_end && to >= p.most ? kAtEnd : to;
+                };
+                const std::optional<Bar> bar = bar_of(p);
+                if (bar_ && bar_->first == key && bar_->second == p.node->name) {
+                    if (bar && bar->height > bar->thumb_height) put((c.py - bar_at_ - bar->y) / (bar->height - bar->thumb_height) * p.most);
+                    on_bar = done = true;
+                } else if (!bar_ && c.px >= p.x && c.px < p.x + p.width && c.py >= p.y && c.py < p.y + p.height) {
+                    over_scroll_ = true;
+                    if (c.pressed && bar && c.px >= bar->x) {
+                        const bool on_thumb = c.py >= bar->thumb_y && c.py < bar->thumb_y + bar->thumb_height;
+                        bar_ = {key, p.node->name};
+                        bar_at_ = on_thumb ? c.py - bar->thumb_y : bar->thumb_height / 2;
+                        if (!on_thumb && bar->height > bar->thumb_height) put((c.py - bar_at_ - bar->y) / (bar->height - bar->thumb_height) * p.most);
+                        on_bar = done = true;
+                    }
+                    if (c.wheel != 0 && p.most > 0) put(p.offset - c.wheel * kWheelStep), done = true;
+                }
+            }
+            if (done) break;
+        }
+    }
     // While a field has the keyboard, the keys that would move the focus or press are its own.
     const bool was_typing = typing_;
-    const std::vector<Target> targets = targets_of(picture, c.width);
+    Picture moved = picture;
+    moved.scrolls = scrolls_;
+    const std::vector<Target> targets = targets_of(moved, c.width);
     // Keys and pads want something to be on; a pointer only what it is on.
     const bool stepped = !was_typing && (c.x != 0 || c.y != 0 || c.tab != 0 || c.accept);
     const bool was_pointing = pointing_;
@@ -105,6 +166,14 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
         for (const Target& t : targets)
             if (t.key == key_ && called(*t.node) == name_) return &t;
         return nullptr;
+    };
+    // Keys bring what they go to into view.
+    const auto show = [&](const Target& t) {
+        if (!t.scroller) return;
+        float by = 0;
+        if (t.y < t.view_top) by = t.y - t.view_top;
+        else if (t.y + t.height > t.view_top + t.view_height) by = std::min(t.y + t.height - t.view_top - t.view_height, t.y - t.view_top);
+        if (by != 0) scrolls_[{t.key, t.scroller->name}] = std::max(t.scrolled + by, 0.0f);
     };
     const auto take = [&](const Target& t) {
         if (t.key != key_ || called(*t.node) != name_) leave();
@@ -147,7 +216,7 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
         caret_.cursor = place_at(*t.node, fonts, t.font, t.font_size, t.inner_width, t.inner_height, caret_, c.px - t.inner_x, c.py - t.inner_y);
         if (from_here) caret_.anchor = caret_.cursor;
     };
-    if (c.pointer && (c.moved || c.pressed || c.released)) {
+    if (!on_bar && c.pointer && (c.moved || c.pressed || c.released)) {
         const Target* over = nullptr;
         for (const Target& t : targets)
             if (t.clickable && t.holds(c.px, c.py)) over = &t;  // the last is in front
@@ -207,7 +276,7 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
                 const auto n = static_cast<std::ptrdiff_t>(targets.size());
                 const std::ptrdiff_t next = ((at - targets.data()) + (did == Edited::next ? 1 : -1) + n) % n;
                 at = &targets[static_cast<std::size_t>(next)];
-                take(*at), walked_to(*at);
+                take(*at), show(*at), walked_to(*at);
                 break;
             }
         }
@@ -225,7 +294,7 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
         const std::ptrdiff_t next = ((at - targets.data()) + (c.tab > 0 ? 1 : -1) + n) % n;
         at = &targets[static_cast<std::size_t>(next)];
         take(*at), held_ = false;
-        walked_to(*at);
+        show(*at), walked_to(*at);
         return out;
     }
     if (at->node->kind == Kind::slider && c.x != 0 && c.y == 0) {
@@ -242,7 +311,7 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
             if (along <= 0.5f) continue;
             if (const float cost = along + 2 * aside; !best || cost < least) best = &t, least = cost;
         }
-        if (best) take(*best), at = best, held_ = false, walked_to(*best);
+        if (best) take(*best), at = best, held_ = false, show(*best), walked_to(*best);
     }
     if (c.accept && at->node->kind == Kind::field) type_into(at->key, *at->node);
     else if (c.accept) press(*at);

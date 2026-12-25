@@ -174,7 +174,7 @@ struct Painter::Impl {
         const Node& root = *picture.screens[screen_at];
         const std::uint64_t key = screen_at < picture.keys.size() ? picture.keys[screen_at] : 0;
         const float scale = static_cast<float>(out.height) / 1080.0f;
-        const std::vector<Placed> placed = layout(root, fonts, static_cast<float>(out.width) / scale, 1080);
+        const std::vector<Placed> placed = layout(root, fonts, static_cast<float>(out.width) / scale, 1080, &picture.scrolls, key);
         std::vector<Inherited> down(placed.size());
         const auto edge = [&](float units) { return std::round(units * scale); };
         for (std::size_t i = 0; i < placed.size(); ++i) {
@@ -212,6 +212,8 @@ struct Painter::Impl {
                                      .clip_right = in.clip[2], .clip_bottom = in.clip[3], .color = fill, .edge = line, .radius = radius, .border = border});
             };
             const float x0 = edge(p.x), y0 = edge(p.y), x1 = edge(p.x + p.width), y1 = edge(p.y + p.height);
+            // What lies wholly outside what is seen is not shaped or drawn: a long list costs what of it shows.
+            const bool unseen = (y1 <= in.clip[1] || y0 >= in.clip[3]) && !focused && !p.scrolls;
             const float border = number_of(*look, "borderWidth", 0) > 0 ? std::max(edge(number_of(*look, "borderWidth", 0)), 1.0f) : 0.0f;
             const float radius = number_of(*look, "borderRadius", button || field ? 6.0f : 0.0f) * scale;
             std::uint32_t background = color_of(*look, "backgroundColor", button ? 0xcc333333u : field ? 0xcc111111u : slider || toggle ? 0x99000000u : 0u);
@@ -245,7 +247,7 @@ struct Painter::Impl {
                     pen += advance;
                 });
             };
-            if (!p.text.lines.empty()) {
+            if (!p.text.lines.empty() && !unseen) {
                 const std::string_view font_name = word_of(n, "font").empty() ? inherited_font(placed, i) : word_of(n, "font");
                 const std::vector<const Font*> order = order_of(fonts, font_name);
                 const std::string_view align = in.align.empty() && button ? std::string_view("center") : in.align;
@@ -296,12 +298,16 @@ struct Painter::Impl {
                 if (empty && !n.placeholder.empty())
                     write(order, n.placeholder, p.inner_x, std::round((p.inner_y + order.front()->ascent(p.font_size)) * scale), faded(in.color, in.opacity * 0.45f), within);
             }
+            if (const std::optional<Bar> bar = bar_of(p)) {
+                rectangle(edge(bar->x + 3), edge(bar->thumb_y + 2), edge(bar->x + bar->width - 2), edge(bar->thumb_y + bar->thumb_height - 2), 0x80ffffffu, 0, 0,
+                          2.5f * scale);
+            }
             if (focused) {
                 const float wide = std::max(edge(3), 2.0f);
                 rectangle(x0 - wide, y0 - wide, x1 + wide, y1 + wide, 0, 0xffffffffu, wide, radius + wide);
             }
             down[i] = in;
-            if (word_of(n, "overflow") == "hidden") {
+            if (word_of(n, "overflow") == "hidden" || p.scrolls) {
                 down[i].clip[0] = std::max(in.clip[0], x0);
                 down[i].clip[1] = std::max(in.clip[1], y0);
                 down[i].clip[2] = std::min(in.clip[2], x1);

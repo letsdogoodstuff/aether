@@ -363,6 +363,13 @@ navigation; one without (an idle script, or only a jump) does not.
   pasted into and not copied out of, is without `value` in `ui.tree`, is not in saved games, status or logs, and is
   recorded as dots, so a replay types dots. The script gets the text in `change` and `submit`; what it keeps in
   `this.state` is in saved games, so it should not keep that there.
+- **Scrolling.** `overflow: "scroll"` on an element with a name: what is in it keeps its height and can be turned with the
+  wheel, dragged by the bar at its right edge, or is brought into view when keys come to it. `stick: "end"` keeps it at
+  the newest while it is there. Vertical only. Where it is scrolled to is the player's, not the game's: not saved, not
+  recorded. `ui.scroll` does it without a window; `ui.tree` gives `scroll` and `content`.
+  Every line of a list is made and laid out, seen or not, so give it the last 200 at most. Measured 2026-12-24 on the M4
+  (release, headless, one run, a list of chat lines that does not change): a tick 0.25 ms with 200 lines, 0.6 with 500,
+  1.2 with 1000; laying it out, which a new line, a moving pointer over a menu and `ui.tree` do, 0.4, 1.0 and 2.1 ms.
 - **Looks.** A button without any style is at least 240 wide with 16 of padding, a `modal` box is a dimmed column in the
   middle, and a root that is only a button lies in the middle. Focus draws a ring, the pointer lightens the ground and a
   press darkens it; `focus`, `hover` and `active` of an element say otherwise (colours, border, opacity).

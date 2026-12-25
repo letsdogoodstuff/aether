@@ -52,7 +52,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
                                       "audio.play", "audio.stop", "audio.volume",
                                       "net.host", "net.join", "net.leave", "net.send", "net.peers",
-                                      "game.cursor", "ui.focus", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
+                                      "game.cursor", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;
@@ -351,7 +351,7 @@ type UIJustify = "flex-start" | "center" | "flex-end" | "space-between" | "space
 interface UIStyle {
   flexDirection?: "row" | "column" | "row-reverse" | "column-reverse"; flexWrap?: "nowrap" | "wrap" | "wrap-reverse";
   justifyContent?: UIJustify; alignItems?: UIAlign; alignSelf?: UIAlign | "auto"; alignContent?: UIJustify | "stretch";
-  position?: "relative" | "absolute"; display?: "flex" | "none"; overflow?: "visible" | "hidden"; textAlign?: "left" | "center" | "right"; pointerEvents?: "auto" | "none";
+  position?: "relative" | "absolute"; display?: "flex" | "none"; overflow?: "visible" | "hidden" | "scroll"; textAlign?: "left" | "center" | "right"; pointerEvents?: "auto" | "none";
   flex?: number; flexGrow?: number; flexShrink?: number; flexBasis?: UILength;
   width?: UILength; height?: UILength; minWidth?: UILength; minHeight?: UILength; maxWidth?: UILength; maxHeight?: UILength;
   margin?: UILength; marginTop?: UILength; marginRight?: UILength; marginBottom?: UILength; marginLeft?: UILength;
@@ -367,7 +367,7 @@ interface UIStyle {
 type UIState = Pick<UIStyle, "color" | "backgroundColor" | "borderColor" | "borderWidth" | "borderRadius" | "opacity">;
 /** A screen with something to press is a menu: the mouse is free for it, and scripts without `always` get no input.
     `modal: false` at the root keeps the game going; `modal: true` on a box holds focus and pointer inside it. */
-interface UIProps { name?: string; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
+interface UIProps { name?: string; /** Of an element with overflow "scroll" (it needs a name): stays at the newest while it is there. Every child is laid out, seen or not: give it the last 200 at most. */ stick?: "end"; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
 interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" | "field" }
 /** "change" and "submit" of a field have its text as value. */
 type UIEvent = { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "submit"; name: string; value: string } | { kind: "back" };
@@ -424,7 +424,7 @@ public:
             fonts_for(*screen.root, problems);
             const std::vector<ui::Target> targets = pressables(width);
             Json elements = Json::make_array();
-            for (const ui::Placed& p : ui::layout(*screen.root, fonts_, width, height)) {
+            for (const ui::Placed& p : ui::layout(*screen.root, fonts_, width, height, &focus_.scrolls(), id.value)) {
                 const ui::Node& n = *p.node;
                 Json e(Json::Object{{"kind", std::string(ui::to_string(n.kind))}, {"parent", std::uint64_t{p.parent}},
                                     {"box", Json(Json::Array{p.x, p.y, p.width, p.height})}});
@@ -434,6 +434,7 @@ public:
                 if (!p.text.lines.empty()) e.set("lines", std::uint64_t{p.text.lines.size()});
                 if (n.kind == ui::Kind::slider || n.kind == ui::Kind::toggle) e.set("value", n.value);
                 if (n.disabled) e.set("disabled", true);
+                if (p.scrolls) e.set("scroll", p.offset).set("content", p.height + p.most);
                 if (n.kind == ui::Kind::field) {
                     if (n.secret) e.set("secret", true);
                     else e.set("value", n.text);
@@ -469,6 +470,50 @@ public:
     }
 
     bool typing() const { return focus_.typing(); }
+
+    struct Scroller {
+        std::uint64_t key = 0;
+        std::string name;
+        float offset = 0, most = 0;
+        bool sticks = false;
+    };
+    std::vector<Scroller> scrollers(float width) {
+        std::vector<Scroller> out;
+        for (const auto& [id, screen] : screens_) {
+            if (!screen.root) continue;
+            for (const ui::Placed& p : ui::layout(*screen.root, fonts_, width, 1080, &focus_.scrolls(), id.value))
+                if (p.scrolls) out.push_back({id.value, p.node->name, p.offset, p.most, p.node->stick_end});
+        }
+        return out;
+    }
+
+    // ui.scroll: done in the next tick, like what a player does.
+    Result<Json> scroll(const std::string& name, const Json* by, const Json* to, const std::optional<std::string>& entity) {
+        if ((by == nullptr) == (to == nullptr)) return fail(ErrorCode::invalid_value, "give by (units down) or to (\"start\", \"end\" or units from the top)", "by");
+        if (to && !to->as_number() && !(to->as_string() && (*to->as_string() == "start" || *to->as_string() == "end")))
+            return fail(ErrorCode::invalid_value, "to is \"start\", \"end\" or a number", "to");
+        EntityId wanted{};
+        if (entity && engine_.sim.world) {
+            const auto found = running().resolve(*entity);
+            if (!found) return fail(found.error());
+            wanted = *found;
+        }
+        std::vector<Scroller> fit;
+        std::string there;
+        for (const Scroller& s : scrollers(width_)) {
+            there += std::format("{}\"{}\"", there.empty() ? "" : ", ", s.name);
+            if (s.name == name && (!entity || s.key == wanted.value)) fit.push_back(s);
+        }
+        if (fit.empty())
+            return fail(ErrorCode::not_found, std::format("nothing that scrolls is called \"{}\"; {}", name,
+                                                          there.empty() ? "there is none on screen (sim.step first?)" : "there are " + there), "name");
+        if (fit.size() > 1) return fail(ErrorCode::invalid_value, std::format("two elements that scroll are called \"{}\": give `entity`", name), "name");
+        Json event(Json::Object{{"scroll", name}, {"entity", to_string(EntityId{fit.front().key})}});
+        if (by) event.set("by", *by);
+        if (to) event.set("to", *to);
+        if (auto queued = engine_.input->queue_event(std::move(event)); !queued) return fail(std::move(queued.error()));
+        return Json(Json::Object{{"entity", to_string(EntityId{fit.front().key})}, {"tick", engine_.sim.tick + 1}});
+    }
 
     // ui.type and ui.focus: what a player does with a field, in the next tick.
     Result<Json> type(const std::string* name, Json::Array edits, const std::optional<std::string>& entity, bool focus_only) {
@@ -566,6 +611,7 @@ public:
         out->typing = focus_.typing();
         out->caret = focus_.caret();
         out->composing = focus_.composing();
+        out->scrolls = focus_.scrolls();
         out->copies = focus_.copies();
         out->copied = focus_.copied();
         out->menu = ui::is_menu(*out);
@@ -784,6 +830,7 @@ public:
         if (point)
             for (const ui::Target& t : pressables(point->aspect * 1080))
                 under_pointer_ = under_pointer_ || (t.clickable && t.holds(point->x * point->aspect * 1080, point->y * 1080));
+        under_pointer_ = under_pointer_ || focus_.over_scroll();  // its wheel is the screen's
         const std::uint8_t down = point ? point->buttons : 0;
         const std::uint8_t was = engine_.input->pointer_before() ? engine_.input->pointer_before()->buttons : 0;
         taken_ = static_cast<std::uint8_t>(taken_ & (down | was));  // a tick after it was let go
@@ -925,6 +972,7 @@ private:
                               .pressed = m.pressed, .released = m.released, .px = m.px, .py = m.py, .width = m.width, .tab = m.tab};
         for (const input::Typed& t : m.typed) controls.edits.push_back({t.text, t.what});
         controls.composing = m.composing;
+        controls.wheel = m.wheel;
         width_ = m.width;
         Json::Array done;
         const auto say = [&](const std::vector<ui::Event>& happened) {
@@ -941,11 +989,27 @@ private:
                 done.push_back(std::move(one));
             }
         };
-        if (m.x != 0 || m.y != 0 || m.tab != 0 || m.accept || m.back || m.moved || m.pressed || m.released || !m.typed.empty() ||
+        if (m.x != 0 || m.y != 0 || m.tab != 0 || m.accept || m.back || m.moved || m.pressed || m.released || m.wheel != 0 || !m.typed.empty() ||
             m.composing != focus_.composing() || focus_.waiting())
             say(settle(controls));
         // What ui.type and ui.focus asked for is done here, and what comes of it is what is recorded.
         for (std::size_t i = 0; i < events.size(); ++i) {
+            if (const Json* named = events[i].find("scroll")) {  // ui.scroll: the player's own, not recorded
+                const Json* entity = events[i].find("entity");
+                for (const Scroller& s : scrollers(width_)) {
+                    if (s.name != *named->as_string() || to_string(EntityId{s.key}) != *entity->as_string()) continue;
+                    float to = s.offset;
+                    if (const Json* by = events[i].find("by")) to += static_cast<float>(by->as_number().value_or(0));
+                    else if (const Json* at = events[i].find("to")) {
+                        if (const std::string* word = at->as_string()) to = *word == "end" ? ui::kAtEnd : 0;
+                        else to = static_cast<float>(at->as_number().value_or(0));
+                    }
+                    const float held = std::clamp(to, 0.0f, s.most);
+                    focus_.scroll_to(s.key, s.name, s.sticks && held >= s.most ? ui::kAtEnd : held);
+                    picture_.reset();
+                }
+                continue;
+            }
             const Json* asked = events[i].find("type");
             if (!asked) {
                 done.push_back(events[i]);
@@ -1061,7 +1125,7 @@ private:
         }
         const auto look = [&] {
             return std::tuple(focus_.key(), focus_.name(), focus_.hover_key(), focus_.hover_name(), focus_.held(), focus_.typing(), focus_.caret().cursor,
-                              focus_.caret().anchor, focus_.composing(), focus_.copies());
+                              focus_.caret().anchor, focus_.composing(), focus_.copies(), focus_.scrolls());
         };
         const auto before = look();
         std::vector<ui::Event> out = focus_.step(*shown, controls);
@@ -1573,6 +1637,16 @@ Result<Reply> ui_type(Call& call) {
     return reply;
 }
 
+Result<Reply> ui_scroll(Call& call) {
+    std::optional<std::string> entity;
+    if (const Json* given = call.args.find("entity")) entity = *given->as_string();
+    Reply reply;
+    auto done = call.engine.scripts->scroll(*call.args.find("name")->as_string(), call.args.find("by"), call.args.find("to"), entity);
+    if (!done) return fail(std::move(done.error()));
+    reply.result = std::move(*done);
+    return reply;
+}
+
 Result<Reply> ui_focus(Call& call) {
     std::optional<std::string> entity;
     if (const Json* given = call.args.find("entity")) entity = *given->as_string();
@@ -1906,6 +1980,16 @@ void register_ui_commands(Registry& registry) {
                                   {"entity", string("ID or /path of whose screen, if two have the name")}}),
                   .result = object({{"entity", string("")}, {"tick", integer("When it is typed")}}),
                   .handler = &ui_type});
+    registry.add({.name = "ui.scroll", .game = true,
+                  .doc = "Scroll an element with overflow \"scroll\" of what the scripts' ui() shows, in the next tick: by units down, or to a place. "
+                         "ui.tree gives its `scroll` and the height of its `content`.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"name", string("Its name"), true},
+                                  {"by", number("Units down; negative: up")},
+                                  {"to", any("\"start\", \"end\" or units from the top")},
+                                  {"entity", string("ID or /path of whose screen, if two have the name")}}),
+                  .result = object({{"entity", string("")}, {"tick", integer("")}}),
+                  .handler = &ui_scroll});
     registry.add({.name = "ui.focus", .game = true,
                   .doc = "Give a field the keyboard, the cursor at its end, in the next tick; without name, take it back. While a field has it the game gets no actions.",
                   .kind = CommandKind::mutation,
