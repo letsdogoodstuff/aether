@@ -1,6 +1,9 @@
 // Tables over TCP. Each has one thread that does all the reading and writing; the game's thread queues and picks up.
 
 #include <algorithm>
+#include <array>
+#include <ranges>
+#include <charconv>
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -31,6 +34,9 @@ constexpr std::size_t kMostAddresses = 1024;  // whose failures are remembered
 constexpr std::size_t kMostAllowances = 2 * kMostAddresses;
 // Seats taken from one address in a minute: each comes with what it may queue while the game loads.
 constexpr std::size_t kJoinsAMinute = 60;
+constexpr std::size_t kMostCarried = 64;  // addresses whose counts go on to a table that is opened again
+// After that, for this long, nobody starts with a burst: whoever can crash a host gets none back by doing so.
+constexpr std::chrono::seconds kNoBurst{60};
 constexpr std::size_t kMostDeparted = 64;  // whose waiting words may still give way
 // Frames that may arrive from one player, and from all of one address.
 constexpr double kFramesPerSecond = 200, kBurst = 1000, kAddressShare = 4, kNeighbourFrames = 100;
@@ -286,6 +292,8 @@ class TcpHost final : public Tcp {
 public:
     TcpHost(const Timings& timings, const Hosting& table) : Tcp(timings), table_(table), port_(table.port) {
         next_ = std::max(next_, table.first_peer);
+        if (table.first_peer != 0) no_burst_until_ = Clock::now() + kNoBurst;
+        recall(table.limits);
         const auto key = key_of_room_code(table.code);
         wipe(table_.code);
         if (table_.table.empty()) table_.table = make_table_id();
@@ -321,6 +329,28 @@ public:
 
     std::uint16_t port() const override { return listening_ ? port_ : 0; }
     std::vector<std::string> addresses() const override { return addresses_; }  // set before the thread starts
+
+    // "address,failures,newest,joins,newest,locked until;" for each. The times are of the steady clock, which the
+    // processes of one machine share, in ms.
+    std::string limits() const override {
+        const std::lock_guard lock(mutex_);
+        const auto now = Clock::now();
+        const auto ms = [](Clock::time_point at) { return std::chrono::duration_cast<milliseconds>(at.time_since_epoch()).count(); };
+        std::string out;
+        std::size_t carried = 0;
+        // The locked and the guessing first: they are what must not be forgotten when there are too many.
+        for (const bool guessing : {true, false}) {
+            for (const auto& [address, guard] : guards_) {
+                const bool wrong = now < guard.locked_until || (!guard.failures.empty() && now - guard.failures.back() <= milliseconds(timings_.lock_ms));
+                const bool joined = !guard.joins.empty() && now - guard.joins.back() <= std::chrono::seconds(60);
+                if (wrong != guessing || (!wrong && !joined) || carried == kMostCarried) continue;
+                ++carried;
+                out += std::format("{},{},{},{},{},{};", address, guard.failures.size(), guard.failures.empty() ? 0 : ms(guard.failures.back()),
+                                   guard.joins.size(), guard.joins.empty() ? 0 : ms(guard.joins.back()), ms(guard.locked_until));
+            }
+        }
+        return out;
+    }
 
     void send(std::uint32_t to, std::string_view data, bool bytes) override {
         if (data.size() > kMostMessage) return;
@@ -447,6 +477,32 @@ private:
         }
     }
 
+    // What limits() of the table before said; what does not fit is passed over.
+    void recall(std::string_view limits) {
+        const auto now = Clock::now();
+        for (const auto part : std::views::split(limits, ';')) {
+            std::array<std::string_view, 6> word;
+            std::size_t n = 0;
+            for (const auto field : std::views::split(std::string_view(part.begin(), part.end()), ',')) {
+                if (n < word.size()) word[n] = std::string_view(field.begin(), field.end());
+                ++n;
+            }
+            if (n != word.size() || guards_.size() >= kMostAddresses) continue;
+            const auto number = [](std::string_view text) {
+                std::int64_t out = 0;
+                std::from_chars(text.data(), text.data() + text.size(), out);
+                return out;
+            };
+            // Held to what can be meant before it becomes a time, which counts finer and would overflow.
+            const std::int64_t latest = std::chrono::duration_cast<milliseconds>(now.time_since_epoch()).count() + timings_.lock_ms;
+            const auto at = [&](std::string_view text) { return Clock::time_point(milliseconds(std::clamp<std::int64_t>(number(text), 0, latest))); };
+            Guard& guard = guards_[std::string(word[0])];
+            guard.failures.assign(static_cast<std::size_t>(std::clamp<std::int64_t>(number(word[1]), 0, timings_.lock_after)), std::min(at(word[2]), now));
+            guard.joins.assign(static_cast<std::size_t>(std::clamp<std::int64_t>(number(word[3]), 0, kJoinsAMinute)), std::min(at(word[4]), now));
+            guard.locked_until = std::min(at(word[5]), now + milliseconds(timings_.lock_ms));
+        }
+    }
+
     void forget_old(Guard& guard, Clock::time_point now) {
         while (!guard.failures.empty() && now - guard.failures.front() > milliseconds(timings_.lock_ms)) guard.failures.pop_front();
     }
@@ -478,6 +534,7 @@ private:
             if (idle != allowances_.end()) allowances_.erase(idle);
         }
         auto made = std::make_shared<Allowance>(Allowance{.rate = kFramesPerSecond * share, .most = kBurst * share, .frames = kBurst * share});
+        if (now < no_burst_until_) made->frames = std::min(made->frames, kNeighbourFrames);
         allowances_.emplace(key, made);
         return made;
     }
@@ -588,7 +645,7 @@ private:
     Key key_{}, table_hash_{};
     std::map<std::string, Guard> guards_;
     std::map<std::string, std::shared_ptr<Allowance>> allowances_;
-    Clock::time_point accept_after_{}, prune_after_{};
+    Clock::time_point accept_after_{}, prune_after_{}, no_burst_until_{};
     std::uint16_t port_;  // set before the thread starts
     std::atomic<bool> listening_{false};  // port() is asked from the game's thread
     int four_ = -1, six_ = -1;

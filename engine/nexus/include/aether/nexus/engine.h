@@ -110,7 +110,7 @@ public:
     // Destroying an engine without this looks like a crash to the next one.
     void shutdown();
     // What the process above has for a run that it starts again (platform/guard): "hold <snapshot>" keeps that one,
-    // "table <players> <max bytes> <next number> <code> <table id> <name>" opens the table again under the same room code.
+    // "table <players> <max bytes> <next number> <code> <table id> <limits or -> <name>" opens the table again under the same room code.
     void told_by_guard(const std::vector<std::string>& lines);
 
     // The scene for a window: the running world, or else the authored one. advance() keeps it current while it is

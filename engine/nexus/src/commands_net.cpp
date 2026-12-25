@@ -201,7 +201,7 @@ Result<std::array<unsigned char, 32>> NetSystem::identity() {
     return out;
 }
 
-Result<void> NetSystem::host(std::string name, std::uint32_t players, std::size_t max_message, std::string table, const std::string& code, std::uint32_t first_peer) {
+Result<void> NetSystem::host(std::string name, std::uint32_t players, std::size_t max_message, std::string table, const std::string& code, std::uint32_t first_peer, std::string limits) {
     if (!net::plain_text(table)) return fail(ErrorCode::invalid_value, "a table's id is plain text", "table");
     if (!engine_.sim.world) return fail(ErrorCode::invalid_value, "simulation is stopped");
     const auto settings = allowed();
@@ -218,7 +218,7 @@ Result<void> NetSystem::host(std::string name, std::uint32_t players, std::size_
     next_peer_ = first_peer;
     leaving_.clear();  // one that is still ending holds the port
     table_ = table.empty() ? net::make_table_id() : std::move(table);
-    if (carrier_) session_ = carrier_->host({.name = std::move(name), .code = code_, .players = players, .port = settings->port, .max_message = max_message, .open = settings->lan, .first_peer = first_peer, .table = table_});
+    if (carrier_) session_ = carrier_->host({.name = std::move(name), .code = code_, .players = players, .port = settings->port, .max_message = max_message, .open = settings->lan, .first_peer = first_peer, .limits = std::move(limits), .table = table_});
     else pending_.push_back(json_of({.type = net::Event::Type::failed, .reason = "this engine has no network"}));
     return {};
 }

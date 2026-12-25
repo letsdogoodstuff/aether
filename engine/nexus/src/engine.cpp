@@ -1064,12 +1064,12 @@ void Engine::told_by_guard(const std::vector<std::string>& lines) {
         std::istringstream in(line.substr(6));
         std::uint32_t players = 0;
         std::size_t most = 0;
-        std::string room, table, name;
+        std::string room, table, limits, name;
         std::uint32_t first = 0;
-        in >> players >> most >> first >> room >> table;
+        in >> players >> most >> first >> room >> table >> limits;
         std::getline(in >> std::ws, name);
         std::ranges::replace(table, '\x1f', ' ');
-        if (auto opened = impl_->net->host(name, players, most, table, room, first); !opened)
+        if (auto opened = impl_->net->host(name, players, most, table, room, first, limits == "-" ? std::string() : limits); !opened)
             impl_->logger.log(LogLevel::error, "guard", "the table could not be opened again: " + opened.error().front().message);
         net::wipe(room);
     }

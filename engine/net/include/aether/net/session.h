@@ -62,6 +62,9 @@ public:
     // At the host of a table that is open to other machines: "address:port" for each address of this machine that a guest
     // on the same network may type; else empty.
     virtual std::vector<std::string> addresses() const { return {}; }
+    // At the host: the wrong codes and joins that still count against an address, as one word without spaces, for
+    // Hosting.limits. Empty: none, or a table that counts none.
+    virtual std::string limits() const { return {}; }
     // The port a host listens at; 0 otherwise.
     virtual std::uint16_t port() const { return 0; }
 };
@@ -75,6 +78,8 @@ struct Hosting {
     // The number of the first player to join; 0: from the start. A table opened again after a crash goes on counting, so
     // that nobody is given a number that the game still knows as somebody else's.
     std::uint32_t first_peer = 0;
+    // Session::limits() of the table before, so that a table opened again after a crash does not forget who it had slowed.
+    std::string limits{};
     // The table's id, which the game keeps with its campaign: a player is somebody else at each table. Empty: a new one.
     std::string table{};
 };

@@ -824,7 +824,7 @@ TEST_CASE("what the process above says opens the table again as it was") {
     Seat host(carrier);
     host.step();
     const std::string code = net::make_room_code();
-    host.engine->told_by_guard({"table 16 65536 41 " + code + " campaign\x1f" "1 gm"});
+    host.engine->told_by_guard({"table 16 65536 41 " + code + " campaign\x1f" "1 - gm"});
     host.step();
     CHECK(host.code() == code);
     CHECK(host.heard().find(R"("table":"campaign 1")") != std::string::npos);

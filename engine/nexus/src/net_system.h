@@ -37,14 +37,19 @@ public:
     void set_carrier(std::shared_ptr<net::Carrier> carrier) { carrier_ = std::move(carrier); }
     // `code` empty: a new room code. Another is that of the table which this run hosted before it was started again.
     // `table` empty: a new one.
-    Result<void> host(std::string name, std::uint32_t players, std::size_t max_message, std::string table = {}, const std::string& code = {}, std::uint32_t first_peer = 0);
-    // Of the table this run hosts, for the process above: "<players> <max bytes> <next number> <code> <table> <name>". Else empty.
+    Result<void> host(std::string name, std::uint32_t players, std::size_t max_message, std::string table = {}, const std::string& code = {}, std::uint32_t first_peer = 0, std::string limits = {});
+    // Of the table this run hosts, for the process above: "<players> <max bytes> <next number> <code> <table> <limits or -> <name>". Else empty.
     std::string hosting() const {
         if (role_ != "host" || code_.empty()) return {};
         // The table's id is one word of that line: its spaces go as a byte that plain text never holds.
         std::string table = table_;
         std::ranges::replace(table, ' ', '\x1f');
-        return std::to_string(players_) + " " + std::to_string(max_message_) + " " + std::to_string(next_peer_) + " " + code_ + " " + table + " " + name_;
+        return std::to_string(players_) + " " + std::to_string(max_message_) + " " + std::to_string(next_peer_) + " " + code_ + " " + table + " " + limits() + " " + name_;
+    }
+    // What the table still counts against addresses, as one word; "-" for nothing.
+    std::string limits() const {
+        std::string out = session_ ? session_->limits() : std::string();
+        return out.empty() ? "-" : out;
     }
     // For a snapshot: {role, peers: [ids]}; null away from a table.
     Json snapshot_state() const;

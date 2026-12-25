@@ -124,7 +124,8 @@ address, and so is everybody on 127.0.0.1.
   work out, started by their messages or by those pieces' `done`, is not heard until one lands.
 
 **A table that the crash guard opens again** keeps its code, its id and its numbering, so who joins again has the same
-`who` and a number nobody had before. Its counts of wrong codes and of joins start anew.
+`who` and a number nobody had before. What it counts against an address (wrong codes, a lock, the joins of the last minute) goes with
+it, and for 60 s nobody starts with a burst.
 
 **Before a table opens to the internet**, one thing is still missing: a limit of seats per address (whoever has the code
 can sit on every seat, with a key made for each).

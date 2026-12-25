@@ -579,7 +579,4 @@ finished game ships its scripts compiled and has no TypeScript compiler.
 
 ## Before a table opens to the internet (2026-12-25, not for version thirteen)
 
-- **Limits outlast a crash.** A table that the crash guard opens again starts its per-address speeds and its counts of
-  wrong codes and joins afresh, so somebody who can crash a host gets a full burst back each time. Carry them over in
-  what goes through the process above, the way the code and the next number do.
 - **Seats per address.** Whoever has the code can sit on every seat (`docs/architecture/network.md`).

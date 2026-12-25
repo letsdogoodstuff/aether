@@ -1160,3 +1160,48 @@ TEST_CASE("who hangs up with a full queue gives the seat back before any ping wo
 }
 
 }  // namespace
+
+namespace {
+
+TEST_CASE("a table opened again still locks out who had guessed, and gives nobody a burst back") {
+    Timings timings = kQuick;
+    timings.slow_after = 100;
+    timings.lock_after = 3;
+    timings.lock_ms = 60000;
+    const auto carrier = tcp_carrier(timings);
+    auto host = carrier->host({.name = "gm", .code = std::string(kCode)});
+    const std::uint16_t port = host->port();
+    const auto tries = [&](const std::string& code) {
+        const auto player = carrier->join({.address = "127.0.0.1", .name = "ann", .code = code, .port = port});
+        Heard at{*player};
+        at.until([&] { return at.count(Event::Type::joined) + at.count(Event::Type::failed) + at.count(Event::Type::lost) > 0; });
+        return at.count(Event::Type::joined) == 1;
+    };
+    CHECK(host->limits().empty());
+    for (int i = 0; i < 3; ++i) CHECK_FALSE(tries(make_room_code()));
+    CHECK_FALSE(tries(std::string(kCode)));  // locked
+    const std::string carried = host->limits();
+    CHECK(carried.find(' ') == std::string::npos);
+    CHECK_FALSE(carried.empty());
+    host.reset();
+    host = carrier->host({.name = "gm", .code = std::string(kCode), .port = port, .first_peer = 41, .limits = carried});
+    CHECK_FALSE(tries(std::string(kCode)));
+    host.reset();
+    // A lock until the end of time is one of lock_ms, not one long past.
+    host = carrier->host({.name = "gm", .code = std::string(kCode), .port = port, .first_peer = 41, .limits = "127.0.0.1,0,0,0,0,9223372036854775807;"});
+    CHECK_FALSE(tries(std::string(kCode)));
+    host.reset();
+    host = carrier->host({.name = "gm", .code = std::string(kCode), .port = port, .first_peer = 41, .limits = "rubbish;1,2;"});
+    CHECK(tries(std::string(kCode)));
+    // Nobody starts with a burst there: of many sent at once, those beyond the little one come at the rate.
+    Heard at_host{*host};
+    const auto loud = carrier->join({.address = "127.0.0.1", .name = "loud", .code = std::string(kCode), .port = port});
+    Heard at_loud{*loud};
+    REQUIRE(at_loud.has(Event::Type::joined));
+    for (int m = 0; m < 900; ++m) loud->send(kHost, "x", false);
+    at_host.until([] { return false; }, 1s);
+    CHECK(at_host.count(Event::Type::message) < 600);
+    CHECK(at_host.count(Event::Type::message) > 50);
+}
+
+}  // namespace
