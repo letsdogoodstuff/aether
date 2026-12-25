@@ -66,6 +66,7 @@ struct RtMesh {
     // In place of the spans above but `colors`, if it has a buffer; `deforming` is implied. Raise `version` when the buffer or a place in
     // it is another. Nothing here waits for the budget, as the vertices have changed already.
     RtPosed posed{};
+    bool wanted = false;  // build it although no instance shows it yet, so that it can appear for rays the moment it is shown
 };
 
 struct RtMip {
@@ -260,6 +261,8 @@ public:
     // barrier. Call it once per frame and submit every list it was given, in order. Invalid input is an error that
     // changes nothing.
     Result<RtFrame> update(rhi::CommandList& commands, const RtSceneInput& input);
+    // Whether the mesh of this id has a structure that the next list can trace.
+    bool built(std::uint64_t mesh) const;
 
     // For every pipeline that traces with rt_closest or rt_any. Stays valid for the life of the scene. Empty with D3D12.
     rhi::IntersectionDesc intersection() const;

@@ -22,6 +22,7 @@
 #include "aether/asset_gpu/asset_gpu.h"
 #include "clouds.h"
 #include "falls.h"
+#include "levels.h"
 #include "glass_order.h"
 #include "lens.h"
 #include "local_air.h"
@@ -165,6 +166,7 @@ struct Renderer::Impl {
     // Surfaces that let light through, see glass_pass.slang. All of it is made with the first of them.
     std::vector<std::uint32_t> panes;  // which of the scene's instances they are
     Falls falls;                       // of water
+    Levels levels;                     // of detail
     std::array<Pipeline, 8> glass_rays, glass_maps;  // back faces, front faces, and those of mirrored meshes; then the same for radiance mode
     std::optional<ShaderProgram> glass_program;      // glass_gather
     Pipeline gather_light, share_light, gather_openness, light_nearest, lamps_in_water, mirror, combine_lit, combine_with_glass, combine_with_specks, combine_onto, combine_onto_with_glass;
@@ -268,8 +270,14 @@ struct Renderer::Impl {
     // ---- geometry: all meshes in shared buffers
     struct Placed {
         std::shared_ptr<const Mesh> mesh;
-        std::uint32_t first_index = 0, base_vertex = 0, color = 0;
+        std::uint32_t first_index = 0, base_vertex = 0, color = 0, color_words = 0;
+        std::size_t vertices_sent = 0, indices_sent = 0;  // of one that is shown, all of them
+        bool complete() const { return vertices_sent == mesh->data().positions.size() && indices_sent == mesh->data().indices.size(); }
     };
+    // Of meshes that are not shown yet, per picture: what a CPU copies in one or two milliseconds.
+    static constexpr std::size_t kAheadBytesPerPicture = 8u << 20;
+    std::vector<std::shared_ptr<const Mesh>> ahead;  // of the live picture: what is to be got ready
+    bool arriving = false;                           // something of it is not yet shown as asked for
     std::unordered_map<std::uint64_t, Placed> meshes;
     Buffers positions, attributes, indices, colors;
     std::vector<std::uint32_t> color_words;  // what `colors` holds; its first word is not used
@@ -753,54 +761,116 @@ struct Renderer::Impl {
 
     // ---- scene upload
 
-    Result<void> prepare_geometry(CommandList& list, const RenderScene& s) {
-        std::uint64_t new_vertices = 0, new_indices = 0, all_vertices = 0, all_indices = 0;
-        for (const auto& mesh : s.meshes) {
-            const std::uint64_t v = mesh->data().positions.size(), i = mesh->data().indices.size();
-            all_vertices += v;
-            all_indices += i;
-            if (!meshes.contains(mesh->id())) new_vertices += v, new_indices += i;
-        }
-        if (new_vertices == 0) return {};
-        const auto pass = list.pass("geometry upload");
-        if (vertices_used + new_vertices > vertex_capacity || indices_used + new_indices > index_capacity) {
-            // Start again with the meshes in use and some room to grow.
-            meshes.clear();
-            vertices_used = indices_used = 0;
-            color_words.clear();
-            vertex_capacity = std::max<std::uint64_t>(all_vertices + all_vertices / 2, 65536);
-            index_capacity = std::max<std::uint64_t>(all_indices + all_indices / 2, 262144);
-            const auto make = [&](Buffers& out, std::string label, std::uint64_t size) -> Result<void> {
-                AETHER_TRY(b, device.create_buffer({.size = size, .category = MemoryCategory::geometry, .label = std::move(label)}));
-                out = std::move(b);
-                return {};
-            };
-            AETHER_CHECK(make(positions, "positions", vertex_capacity * 12));
-            AETHER_CHECK(make(attributes, "attributes", vertex_capacity * kAttributeFloats * 4));
-            AETHER_CHECK(make(indices, "indices", index_capacity * 4));
-        }
-        if (color_words.empty()) color_words = {0}, color_capacity = 0;
-        const std::size_t colors_before = color_words.size();
-        list.barrier(Use::vertex_input | Use::vertex_read | Use::compute_read, Use::copy_write);
-        for (const auto& mesh : s.meshes) {
-            if (meshes.contains(mesh->id())) continue;
-            const MeshData& d = mesh->data();
+    // Sends a mesh's vertices and indices, or as much of them as `budget` allows.
+    void send(CommandList& list, Placed& p, std::size_t& budget) {
+        const MeshData& d = p.mesh->data();
+        constexpr std::size_t kVertexBytes = 12 + kAttributeFloats * 4;
+        if (const std::size_t count = std::min(d.positions.size() - p.vertices_sent, budget / kVertexBytes); count != 0) {
             std::vector<float> packed;
-            packed.reserve(d.positions.size() * kAttributeFloats);
-            for (std::size_t i = 0; i < d.positions.size(); ++i) {
+            packed.reserve(count * kAttributeFloats);
+            for (std::size_t i = p.vertices_sent; i < p.vertices_sent + count; ++i) {
                 const auto uv = d.uvs.empty() ? std::array<float, 2>{} : d.uvs[i];
                 const auto t = d.tangents.empty() ? std::array<float, 4>{} : d.tangents[i];
                 packed.insert(packed.end(), {d.normals[i].x, d.normals[i].y, d.normals[i].z, uv[0], uv[1], t[0], t[1], t[2], t[3]});
             }
-            list.update_buffer(positions, vertices_used * 12, bytes_of(d.positions));
-            list.update_buffer(attributes, vertices_used * kAttributeFloats * 4, bytes_of(packed));
-            list.update_buffer(indices, indices_used * 4, bytes_of(d.indices));
-            meshes.emplace(mesh->id(), Placed{.mesh = mesh, .first_index = static_cast<std::uint32_t>(indices_used),
-                                              .base_vertex = static_cast<std::uint32_t>(vertices_used),
-                                              .color = d.colors.empty() ? 0 : radiance::pack_colors(d.colors, color_words)});
-            vertices_used += d.positions.size();
-            indices_used += d.indices.size();
+            const std::uint64_t at = p.base_vertex + p.vertices_sent;
+            list.update_buffer(positions, at * 12, std::as_bytes(std::span(d.positions).subspan(p.vertices_sent, count)));
+            list.update_buffer(attributes, at * kAttributeFloats * 4, bytes_of(packed));
+            p.vertices_sent += count;
+            budget -= count * kVertexBytes;
         }
+        if (const std::size_t count = std::min(d.indices.size() - p.indices_sent, budget / 4); count != 0) {
+            list.update_buffer(indices, (p.first_index + p.indices_sent) * 4, std::as_bytes(std::span(d.indices).subspan(p.indices_sent, count)));
+            p.indices_sent += count;
+            budget -= count * 4;
+        }
+    }
+
+    // Larger buffers, with room to grow, for the meshes of this scene and those on their way. What the GPU has of them it
+    // copies itself; the others go.
+    Result<void> grow_geometry(CommandList& list, const std::unordered_map<std::uint64_t, const Mesh*>& wanted) {
+        std::uint64_t all_vertices = 0, all_indices = 0;
+        for (const auto& [id, mesh] : wanted) all_vertices += mesh->data().positions.size(), all_indices += mesh->data().indices.size();
+        vertex_capacity = std::max<std::uint64_t>(all_vertices + all_vertices / 2, 65536);
+        index_capacity = std::max<std::uint64_t>(all_indices + all_indices / 2, 262144);
+        const Buffers old_positions = std::move(positions), old_attributes = std::move(attributes), old_indices = std::move(indices);
+        const auto make = [&](Buffers& out, std::string label, std::uint64_t size) -> Result<void> {
+            AETHER_TRY(b, device.create_buffer({.size = size, .category = MemoryCategory::geometry, .label = std::move(label)}));
+            out = std::move(b);
+            return {};
+        };
+        AETHER_CHECK(make(positions, "positions", vertex_capacity * 12));
+        AETHER_CHECK(make(attributes, "attributes", vertex_capacity * kAttributeFloats * 4));
+        AETHER_CHECK(make(indices, "indices", index_capacity * 4));
+        std::vector<std::uint32_t> words{0};
+        vertices_used = indices_used = 0;
+        if (!meshes.empty()) list.barrier(Use::copy_write | Use::vertex_input | Use::vertex_read | Use::compute_read, Use::copy_read | Use::copy_write);
+        std::erase_if(meshes, [&](const auto& one) { return !wanted.contains(one.first); });
+        for (auto& [id, p] : meshes) {
+            if (p.vertices_sent != 0) {
+                list.copy_buffer(old_positions, std::uint64_t{p.base_vertex} * 12, positions, vertices_used * 12, p.vertices_sent * 12);
+                list.copy_buffer(old_attributes, std::uint64_t{p.base_vertex} * kAttributeFloats * 4, attributes, vertices_used * kAttributeFloats * 4, p.vertices_sent * kAttributeFloats * 4);
+            }
+            if (p.indices_sent != 0) list.copy_buffer(old_indices, std::uint64_t{p.first_index} * 4, indices, indices_used * 4, p.indices_sent * 4);
+            p.base_vertex = static_cast<std::uint32_t>(vertices_used);
+            p.first_index = static_cast<std::uint32_t>(indices_used);
+            vertices_used += p.mesh->data().positions.size();
+            indices_used += p.mesh->data().indices.size();
+            if (p.color_words != 0) {
+                const auto from = color_words.begin() + p.color / 2;
+                const std::uint32_t at = static_cast<std::uint32_t>(words.size()) * 2 + p.color % 2;
+                words.insert(words.end(), from, from + p.color_words);
+                p.color = at;
+            }
+        }
+        color_words = std::move(words);
+        color_capacity = 0;  // made and sent again
+        scene = nullptr;     // the instances say where each mesh is
+        return {};
+    }
+
+    // The meshes that the scene shows, all of them, and then some more of those on their way.
+    Result<void> prepare_geometry(CommandList& list, const RenderScene& s) {
+        const auto to_send = [&](const std::shared_ptr<const Mesh>& m) {
+            const auto at = meshes.find(m->id());
+            return at == meshes.end() || !at->second.complete();
+        };
+        if (std::ranges::none_of(s.meshes, to_send) && std::ranges::none_of(ahead, to_send)) return {};
+        const auto pass = list.pass("geometry upload");
+        std::unordered_map<std::uint64_t, const Mesh*> wanted;
+        std::uint64_t new_vertices = 0, new_indices = 0;
+        const std::vector<std::shared_ptr<const Mesh>>& coming = ahead;
+        for (const auto* from : {&s.meshes, &coming})
+            for (const auto& mesh : *from)
+                if (wanted.emplace(mesh->id(), mesh.get()).second && !meshes.contains(mesh->id())) new_vertices += mesh->data().positions.size(), new_indices += mesh->data().indices.size();
+        if (vertices_used + new_vertices > vertex_capacity || indices_used + new_indices > index_capacity) AETHER_CHECK(grow_geometry(list, wanted));
+        if (color_words.empty()) color_words = {0};
+        const std::size_t colors_before = color_words.size();
+        list.barrier(Use::copy_write | Use::vertex_input | Use::vertex_read | Use::compute_read, Use::copy_write);
+        const auto placed = [&](const std::shared_ptr<const Mesh>& mesh) -> Placed& {
+            const auto [at, fresh] = meshes.try_emplace(mesh->id());
+            Placed& p = at->second;
+            if (fresh) {
+                const MeshData& d = mesh->data();
+                p.mesh = mesh;
+                p.first_index = static_cast<std::uint32_t>(indices_used);
+                p.base_vertex = static_cast<std::uint32_t>(vertices_used);
+                if (!d.colors.empty()) {
+                    const std::size_t before = color_words.size();
+                    p.color = radiance::pack_colors(d.colors, color_words);
+                    p.color_words = static_cast<std::uint32_t>(color_words.size() - before);
+                }
+                vertices_used += d.positions.size();
+                indices_used += d.indices.size();
+            }
+            return p;
+        };
+        for (const auto& mesh : s.meshes) {
+            std::size_t all = std::numeric_limits<std::size_t>::max();
+            send(list, placed(mesh), all);
+        }
+        std::size_t budget = kAheadBytesPerPicture;
+        for (const auto& mesh : ahead) send(list, placed(mesh), budget);
         if (color_words.size() > color_capacity) {
             color_capacity = std::max<std::uint64_t>(color_words.size() + color_words.size() / 2, 16);
             AETHER_TRY(b, device.create_buffer({.size = color_capacity * 4, .category = MemoryCategory::geometry, .label = "vertex colours"}));
@@ -2105,6 +2175,12 @@ struct Renderer::Impl {
             if (clouds && sky.cover <= 0) clouds->forget(true);
             AETHER_CHECK(prepare_sky(list, sky, way.place, is_live && !way.cut && !way.forget));
             AETHER_CHECK(prepare_geometry(list, *next));
+            if (rays) {  // what the GPU has whole, so that its structure is made
+                std::vector<std::shared_ptr<const Mesh>> whole_ones;
+                for (const auto& mesh : ahead)
+                    if (meshes.at(mesh->id()).complete()) whole_ones.push_back(mesh);
+                rays->set_ahead(std::move(whole_ones));
+            }
             AETHER_CHECK(prepare_scene(list, next, is_live));
             AETHER_CHECK(prepare_materials());
             if (!panes.empty()) AETHER_CHECK(need_glass(way));
@@ -2215,6 +2291,7 @@ struct Renderer::Impl {
         std::optional<float> night;            // see night_of; it changes within a second
         float stored_exposure = 1;
         std::unordered_map<EntityId, Mat4> shown;  // where everything was in it
+        std::size_t meshes_named = 0;              // by its scene, before levels of detail were chosen
         std::deque<Pending> running;
         std::vector<std::shared_ptr<Readback>> pool;
     } live;
@@ -2293,6 +2370,18 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
             live.moving = std::move(made);
         }
     }
+    const LevelView eye = level_view(request.camera, request.height);
+    // A world that begins has everything at once, as a capture does: its first picture, and until all that it named when it
+    // was new has been read. After that what is new comes when the GPU has it.
+    Staging staging{.on_time = request.seconds <= 1.25f / 60};
+    const bool traces = way.shadows == Shadows::rays || way.radiant || way.sees_sky;
+    staging.ready = [&](const Mesh& mesh) {
+        const auto at = meshes.find(mesh.id());
+        return at != meshes.end() && at->second.complete() && (!rays || !traces || rays->built(mesh));
+    };
+    const std::shared_ptr<const RenderScene> chosen = levels.choose(request.scene, {&eye, 1}, request.settings.geometry_error_pixels, true, anew || !beginning.whole ? nullptr : &staging);
+    ahead = std::move(staging.ahead);
+    arriving = staging.waiting;
     const RenderCamera& now = request.camera;
     const RenderCamera before = anew ? now : live.camera;
     const bool same_view = before.transform == now.transform && before.orthographic == now.orthographic && before.fov_y == now.fov_y &&
@@ -2304,9 +2393,9 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     if (other_world) beginning = {.whole = false, .known = false, .spreads = way.radiant || way.sees_sky ? kSpreads : 0};
     if (other_world) openness_unknown = true;
     const std::uint64_t sky_before = sky_version;
-    AETHER_CHECK(prepare(request.scene, now, drawn.width, drawn.height, way, true));
+    AETHER_CHECK(prepare(chosen, now, drawn.width, drawn.height, way, true));
     const bool new_look = std::exchange(look_changed, false);  // textures arrive after the scene that names them
-    const bool still = !anew && same_view && live.scene == request.scene && live.settings == request.settings && !new_look &&
+    const bool still = !anew && same_view && live.scene == chosen && live.settings == request.settings && !new_look &&
                        sky_version == sky_before;  // it may still follow a sun that has come to rest
     way.still = still;
     const Rest& rest = way.radiant ? kRestOfGi : way.sees_sky ? kRestOfOpenness : kRestOfTheOthers;
@@ -2316,7 +2405,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     live.night = std::clamp(night, live.night.value_or(night) - seconds, live.night.value_or(night) + seconds);
     // A picture is shown with the exposure that belongs to it after a cut, and also when something is in it only now that the world named when it
     // was new: that is no light that changed, for eyes to get used to. A black picture has none, so whatever is lit first gives it.
-    const bool arrived = !beginning.whole && live.scene != nullptr && (new_look || request.scene->meshes.size() != live.scene->meshes.size());
+    const bool arrived = !beginning.whole && live.scene != nullptr && (new_look || request.scene->meshes.size() != live.meshes_named);
     if (arrived) beginning.spreads = kSpreads;
     const bool first_light = live.measured && !live.used_to && std::fabs(*live.measured - *live.ev100) >= kCoarse;
     if (request.ev100) {
@@ -2455,11 +2544,12 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     live.latest = 1 - live.latest;
     live.stored_exposure = exposure;
     live.still = still ? live.still + 1 : 0;
-    if (live.scene != request.scene) {
+    if (live.scene != chosen) {
         live.shown.clear();
-        for (const RenderInstance& i : request.scene->instances) live.shown.emplace(i.entity, i.transform);
+        for (const RenderInstance& i : chosen->instances) live.shown.emplace(i.entity, i.transform);
     }
-    live.scene = request.scene;
+    live.scene = chosen;
+    live.meshes_named = request.scene->meshes.size();
     live.camera = now;
     live.settings = request.settings;
     out.number = live.number++;
@@ -2468,7 +2558,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     out.still = live.still;
     out.upscaler = !scaled() ? Upscaler::none : live.scaler && live.warms == 0 ? Upscaler::metalfx : Upscaler::own;
     if (scaled()) out.upscaler_problem = metalfx.problem();
-    out.settled = static_cast<float>(live.still) * share() >= static_cast<float>(rest.frames) && !loading() && (request.ev100 || !live.measured || (std::fabs(*live.measured - *live.ev100) < 0.01f && live.night == night));  // not measured: all is black, and the exposure stays
+    out.settled = static_cast<float>(live.still) * share() >= static_cast<float>(rest.frames) && !loading() && !arriving && (request.ev100 || !live.measured || (std::fabs(*live.measured - *live.ev100) < 0.01f && live.night == night));  // not measured: all is black, and the exposure stays
     return out;
 }
 
@@ -2505,7 +2595,9 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
             t = std::move(made);
         }
     out.upscaler = scaled() ? Upscaler::own : Upscaler::none;
-    AETHER_TRY(preparation, prepare(request.scene, request.camera, drawn.width, drawn.height, way, false));
+    const LevelView eye = level_view(request.camera, request.height);
+    ahead.clear();
+    AETHER_TRY(preparation, prepare(levels.choose(request.scene, {&eye, 1}, request.settings.geometry_error_pixels, false), request.camera, drawn.width, drawn.height, way, false));
     const RenderScene& s = *scene;
     out.instances = static_cast<std::uint32_t>(s.instances.size());
     out.lights = light_count;

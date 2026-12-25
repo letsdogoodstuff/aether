@@ -330,3 +330,38 @@ TEST_CASE("a run whose clock stands is stepped, ended and left like any other") 
         CHECK(s.engine.assets_loading());
     }
 }
+
+TEST_CASE("a new level is another world for the picture, which a quick load or a restart within it is not") {
+    TempDir dir;
+    build(dir.path);
+    Shown s(dir.path, 0ms);
+    const auto world = [&] {
+        s.round();
+        s.until([&] { return s.live->get().scene && !s.waiting(); });
+        return s.live->get().scene->world;
+    };
+    s.ask("sim.step");
+    const auto first = world();
+    s.ask("game.save", R"({"slot":"first"})");
+    s.ask("game.load_level", R"({"path":"two"})");
+    const auto two = world();
+    CHECK(two != first);
+    s.ask("sim.step", R"({"ticks":3})");
+    s.ask("game.save", R"({"slot":"second"})");
+    s.ask("sim.step", R"({"ticks":3})");
+    CHECK(world() == two);
+    s.ask("game.load", R"({"slot":"second"})");
+    CHECK(world() == two);
+    s.ask("game.load", R"({"slot":"first"})");
+    const auto back = world();
+    CHECK(back != two);
+    s.ask("game.load", R"({"slot":"second"})");
+    const auto again = world();
+    CHECK(again != back);
+    s.ask("game.restart");  // out of the level
+    const auto restarted = world();
+    CHECK(restarted != again);
+    s.ask("sim.step", R"({"ticks":3})");
+    s.ask("game.restart");  // within the authored scene
+    CHECK(world() == restarted);
+}

@@ -30,9 +30,12 @@ void fork_running(Engine::Impl& engine) {
 void restart_run(Engine::Impl& engine) {
     const auto state = engine.sim.state;
     const auto next = engine.sim.next_tick;
+    // Out of a level into the authored scene: for the picture another world, see render_state.
+    const bool another_scene = engine.sim.level && engine.sim.level_path != engine.scene_path;
     engine.restarting = true;
     fork_running(engine);
     engine.restarting = false;
+    if (another_scene) ++engine.levels;
     engine.sim.state = state;
     engine.sim.next_tick = next;
 }
@@ -62,6 +65,7 @@ void change_level(Engine::Impl& engine) {
     engine.sim.world = engine.sim.level->fork();
     want_assets(engine);
     engine.level_changed = true;
+    ++engine.levels;
 }
 
 // A shipped game holds still and tells its player to end it. Elsewhere there is no program to end: the run ends.

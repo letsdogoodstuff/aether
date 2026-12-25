@@ -63,6 +63,7 @@ struct RenderState {
     MeshesAndAssets source;
     render::Extractor authored{&source}, running{&source};
     std::optional<std::uint64_t> worlds;  // Engine::Impl::worlds when the extractors were last told; they show one world
+    std::uint64_t levels = 0;             // Engine::Impl::levels, likewise
     // What the authored world looks like now. The same object while nothing changes.
     const std::shared_ptr<const render::RenderScene>& authored_scene(const Engine::Impl& engine);
     std::shared_ptr<const render::RenderScene> last_authored;

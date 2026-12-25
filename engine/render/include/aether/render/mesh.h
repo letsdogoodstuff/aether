@@ -37,6 +37,13 @@ struct SkinVertex {
 };
 SkinVertex skin_vertex(const std::array<std::uint16_t, 4>& joints, const std::array<float, 4>& weights);  // of any positive sum
 
+// The same surface with fewer triangles over the same vertices, for where the difference cannot be seen.
+struct MeshLevel {
+    std::vector<std::uint32_t> indices{};
+    std::vector<MeshPart> parts{};  // as many as MeshData::parts has, in that order, covering `indices` here
+    float error = 0;                // metres, mesh space: how far it may lie from the full detail, as the importer estimates it
+};
+
 // Triangles in object space, counter-clockwise seen from the front. What an importer produces.
 struct MeshData {
     std::vector<Vec3> positions{};
@@ -49,6 +56,7 @@ struct MeshData {
     // One per position, or empty: linear, not sRGB, as glTF has COLOR_0. They multiply the base colour, and alpha the
     // opacity where the material reads alpha. Held to 0 to 1.
     std::vector<std::array<float, 4>> colors{};
+    std::vector<MeshLevel> levels{};  // coarser ones, the finest of them first, errors never falling. The renderer picks
 };
 
 // Immutable and shared by every scene snapshot that shows it. A changed asset is a new Mesh with a new id.

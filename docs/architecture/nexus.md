@@ -140,6 +140,11 @@ stop everybody. Without a window nothing waits for a picture. When no file has c
 log that names the files. Commands are answered in every wait of a playing run, and `status` says under `simulation.loading` how many files are
 left, which, whether the simulation or the picture needs them, whether the clock stands, and for how long at most if no more come.
 
+**For the picture a new level is another world**: its light and exposure start anew and its first picture has every mesh. That holds
+for `game.load_level`, for `game.load` of a save made in another scene, and for `game.restart` out of a level. Within one scene
+`game.load` and `game.restart` keep the light. Known: the renderer drops the meshes that no picture shows, so a quick load that brings
+back many models which were removed since may show them over a few pictures.
+
 `sim.step` takes `actions` (held for its ticks, as in `sim.input`) and returns `log`, the first 50 lines those ticks
 logged, `log_left_out`, and `broke`, the scripts switched off in them. A script that does not run (no file, a type error, a
 parameter it does not declare, an error while running) is a warning of every `sim.step`; the commit that puts it on an entity

@@ -32,6 +32,12 @@ void RayScene::set_sky(rhi::TextureHandle panorama, std::uint32_t width, std::ui
     sky_ = {.kind = RtSky::Kind::panorama, .diffuse = diffuse, .version = sky_.version + 1, .width = width, .height = height, .handle = panorama};
 }
 
+void RayScene::set_ahead(std::vector<std::shared_ptr<const Mesh>> meshes) {
+    if (meshes == ahead_) return;
+    ahead_ = std::move(meshes);
+    scene_ = nullptr;
+}
+
 void RayScene::set_textures(Textures textures) {
     textures_ = std::move(textures);
     texture_list_.clear();
@@ -167,7 +173,7 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
         if (!sheets_.contains(w.id)) used[w.first->mesh][kind_of(w)] = true;
     meshes_.clear();
     parts_.clear();
-    parts_.reserve(s.meshes.size());
+    parts_.reserve(s.meshes.size() + ahead_.size());
     for (std::uint32_t m = 0; m < s.meshes.size(); ++m) {
         const MeshData& d = s.meshes[m]->data();
         std::vector<RtGeometry>& parts = parts_.emplace_back();
@@ -175,6 +181,15 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
         for (std::uint32_t kind = 0; kind < used[m].size(); ++kind)
             if (used[m][kind])
                 meshes_.push_back({.id = mesh_id(m, kind), .version = 1, .positions = d.positions, .normals = d.normals, .uvs = d.uvs, .colors = d.colors, .indices = d.indices, .geometries = parts});
+    }
+    // Those that nothing shows yet, built as what lets no light through.
+    for (const std::shared_ptr<const Mesh>& mesh : ahead_) {
+        const std::uint64_t id = mesh->id() << 2;
+        if (std::ranges::any_of(meshes_, [&](const RtMesh& m) { return m.id == id; })) continue;
+        const MeshData& d = mesh->data();
+        std::vector<RtGeometry>& parts = parts_.emplace_back();  // room for them was made above
+        for (const MeshPart& p : d.parts) parts.push_back({p.first_index, p.index_count});
+        meshes_.push_back({.id = id, .version = 1, .positions = d.positions, .normals = d.normals, .uvs = d.uvs, .colors = d.colors, .indices = d.indices, .geometries = parts, .wanted = true});
     }
     const auto sheet_id = [](std::uint64_t whole) { return std::uint64_t{1} << 62 | whole; };  // no mesh has that number, and figures have the bit above it
     for (const Whole& w : wholes)

@@ -401,6 +401,18 @@ Film scene, `radiance`, 1920x1080 internal and output, release, M4, picture 60, 
 GPU time: at most 0.04 ms more per frame in the village by day and night and in a hall with one torch, which is within the scatter;
 0.05 ms more in the film scene. What remains on the floor are mostly cells whose sample point is hidden from the place that asks (3.4 %).
 
+## Detail levels (2026-12-25)
+
+A model's import cooks up to five simpler versions of each of its parts, each with its error in metres. The error counts positions,
+normals and the first texture coordinates, not vertex colours, the second coordinates, tangents or joints, and it is an estimate,
+not a bound. The renderer shows each instance with the coarsest version whose error stays under
+`render.settings {geometry_error_pixels}` (default 1) at the picture's output size, the same for the picture and for the rays;
+0 shows every triangle. A version goes coarser only under 0.8 of the limit, so that a camera at the edge does not switch back and
+forth. Skinned figures, see-through, water, flow and terrain pieces stay full.
+
+In a running world what is new, and a finer version, is shown once the GPU has it, picture and rays at once; until then the last
+version stays, or a new thing is not shown. A world that begins has everything in its first picture, and so do captures.
+
 ## Requirements on other modules
 
 - **Materials** must provide a constant-cost hit material: base color, emissive, roughness, metallic and opacity, from

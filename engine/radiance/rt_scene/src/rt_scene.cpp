@@ -1,5 +1,7 @@
 #include "aether/radiance/rt_scene.h"
 
+#include <limits>
+#include <memory>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -19,6 +21,8 @@ namespace {
 
 using rhi::Use;
 using Buffer = rhi::Owned<rhi::BufferHandle>;
+// Of the data of meshes that are wanted ahead, per update: 8 MB, which a CPU copies in about a millisecond.
+constexpr std::size_t kAheadWordsPerUpdate = 2u << 20;
 using Texture = rhi::Owned<rhi::TextureHandle>;
 using Accel = rhi::Owned<rhi::AccelHandle>;
 
@@ -145,6 +149,13 @@ struct MeshEntry {
     std::size_t checked_vertices = 0, checked_indices = 0;
     bool checked = false;
     std::uint64_t last_refit = 0;
+    // The data of a mesh that is wanted ahead, on its way to the GPU in pieces; its structure is built when all of it is there.
+    struct Ahead {
+        std::vector<std::uint32_t> words;
+        Buffer data;
+        std::size_t sent = 0;  // words
+    };
+    std::unique_ptr<Ahead> ahead;
 
     // The BLAS must be replaced, not refitted or compacted: either would then name a BLAS that no longer exists.
     bool stale() const {
@@ -332,7 +343,10 @@ struct RtScene::State {
     Result<void> sync_textures(rhi::CommandList& c, const RtSceneInput& in);
     Result<void> sync_materials(rhi::CommandList& c, const RtSceneInput& in);
     Result<void> sync_meshes(rhi::CommandList& c, const RtSceneInput& in);
-    Result<void> build(rhi::CommandList& c, MeshEntry& entry, std::vector<std::uint32_t>& words);
+    Result<void> build(rhi::CommandList& c, MeshEntry& entry);
+    // Sends up to `most` words more of a mesh's data. True when the GPU has all of it.
+    Result<bool> send_ahead(rhi::CommandList& c, MeshEntry& entry, std::size_t most);
+    std::size_t ahead_words = 0;  // that may still be sent in this update
     Result<void> sync_instances(rhi::CommandList& c, const RtSceneInput& in);
     Result<void> sync_lights(rhi::CommandList& c, const RtSceneInput& in);
     Result<void> sync_sky(rhi::CommandList& c, const RtSky& next);
@@ -624,7 +638,25 @@ void RtScene::State::collect_corners(MeshEntry& entry, const std::vector<bool>& 
     }
 }
 
-Result<void> RtScene::State::build(rhi::CommandList& c, MeshEntry& entry, std::vector<std::uint32_t>& words) {
+Result<bool> RtScene::State::send_ahead(rhi::CommandList& c, MeshEntry& entry, std::size_t most) {
+    const RtMesh& m = *entry.input;
+    if (!entry.ahead) {
+        auto made = std::make_unique<MeshEntry::Ahead>();
+        fill_vertices(m, made->words);
+        made->words.insert(made->words.end(), m.indices.begin(), m.indices.end());
+        auto data = device->create_buffer({.size = made->words.size() * 4, .category = rhi::MemoryCategory::geometry, .element_size = 4, .label = "rt mesh"});
+        if (!data) return std::unexpected(data.error());
+        made->data = std::move(*data);
+        entry.ahead = std::move(made);
+    }
+    MeshEntry::Ahead& a = *entry.ahead;
+    const std::size_t count = std::min(most, a.words.size() - a.sent);
+    if (count != 0) c.update_buffer(a.data, a.sent * 4, std::as_bytes(std::span(a.words).subspan(a.sent, count)));
+    a.sent += count;
+    return a.sent == a.words.size();
+}
+
+Result<void> RtScene::State::build(rhi::CommandList& c, MeshEntry& entry) {
     const RtMesh& m = *entry.input;
     const auto n = static_cast<std::uint32_t>(m.positions.size());
     Resident r;
@@ -640,14 +672,11 @@ Result<void> RtScene::State::build(rhi::CommandList& c, MeshEntry& entry, std::v
         r.geometries.assign(m.posed.geometries.begin(), m.posed.geometries.end());
         for (RtPosedGeometry& g : r.geometries) g.rest = {};  // the caller's, and read during this update only
     } else {
-        fill_vertices(m, words);
-        words.insert(words.end(), m.indices.begin(), m.indices.end());
         r.bounds = around(m.positions);
-        auto data = device->create_buffer({.size = words.size() * 4, .category = rhi::MemoryCategory::geometry, .element_size = 4, .label = "rt mesh"});
-        if (!data) return std::unexpected(data.error());
-        r.data = std::move(*data);
+        if (auto sent = send_ahead(c, entry, std::numeric_limits<std::size_t>::max()); !sent) return std::unexpected(sent.error());
+        r.data = std::move(entry.ahead->data);
         from = r.data;
-        c.update_buffer(r.data, 0, std::as_bytes(std::span(words)));
+        entry.ahead.reset();
         for (std::size_t g = 0; g < geometry_count(m); ++g)
             r.geometries.push_back({.attributes = n * 3, .vertex_count = n, .indices = n * 6 + geometry(m, g).first_index, .index_count = geometry(m, g).index_count});
     }
@@ -724,6 +753,7 @@ Result<void> RtScene::State::sync_meshes(rhi::CommandList& c, const RtSceneInput
         return true;
     };
     std::vector<std::uint32_t> words;
+    ahead_words = kAheadWordsPerUpdate;
     std::vector<MeshEntry*> poses;
     for (const RtMesh& m : in.meshes)
         if (MeshEntry& e = meshes.at(m.id); used.contains(m.id) && !e.stale() && e.resident->pose != m.pose) poses.push_back(&e);
@@ -758,12 +788,22 @@ Result<void> RtScene::State::sync_meshes(rhi::CommandList& c, const RtSceneInput
     }
     for (const RtMesh& m : in.meshes) {
         MeshEntry& e = meshes.at(m.id);
-        if (!used.contains(m.id) || !e.stale()) continue;  // one that nobody shows can wait at no cost
+        if ((!used.contains(m.id) && !m.wanted) || !e.stale()) continue;  // one that nobody shows or wants can wait at no cost
+        if (!used.contains(m.id) && !m.posed.buffer) {
+            const std::size_t before = e.ahead ? e.ahead->sent : 0;
+            auto sent = send_ahead(c, e, ahead_words);
+            if (!sent) return std::unexpected(sent.error());
+            ahead_words -= std::min(ahead_words, e.ahead->sent - before);
+            if (!*sent) {
+                ++stats.waiting_meshes;
+                continue;
+            }
+        }
         if (!afford(triangle_count(m) * 4) && !m.posed.buffer) {
             ++stats.waiting_meshes;
             continue;
         }
-        if (auto built = build(c, e, words); !built) return built;
+        if (auto built = build(c, e); !built) return built;
     }
     needs_alpha = false;
     for (const auto& [id, m] : meshes) {
@@ -1163,6 +1203,11 @@ Result<RtScene> RtScene::create(rhi::Device& device, const RtSceneDesc& desc) {
     auto state = std::make_unique<State>(device, desc);
     if (auto ok = state->create(); !ok) return std::unexpected(ok.error());
     return RtScene(std::move(state));
+}
+
+bool RtScene::built(std::uint64_t mesh) const {
+    const auto it = state_->meshes.find(mesh);
+    return it != state_->meshes.end() && it->second.resident.has_value();
 }
 
 Result<RtFrame> RtScene::update(rhi::CommandList& c, const RtSceneInput& in) {

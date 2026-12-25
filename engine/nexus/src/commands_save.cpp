@@ -368,6 +368,8 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     auto built = world_of(file->scene, std::move(all), next_id);
     if (!built) return fail(std::move(built.error()));
 
+    // A save of another scene than the run is in brings a new level, see render_state. A quick load keeps its light.
+    const bool another_scene = (engine.sim.level ? engine.sim.level_path : engine.scene_path) != (level ? level->first : engine.scene_path);
     engine.keeping_table = true;
     fork_running(engine);
     engine.keeping_table = false;
@@ -388,6 +390,7 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     engine.sim.tick = *tick->as_uint();
     if (const Json* still = saved.find("still")) engine.sim.still = std::min(still->as_uint().value_or(0), engine.sim.tick);
     want_assets(engine);  // what follows is made of them
+    if (another_scene) ++engine.levels;
     for (const Json& one : *driven->as_array()) {
         const Json::Array* a = one.as_array();
         if (!a || a->size() != 2 || !(*a)[0].as_uint() || !(*a)[1].as_uint() || *(*a)[1].as_uint() >= scene::kComponentTypeCount) return unfit("what is driven");

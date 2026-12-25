@@ -90,6 +90,20 @@ std::shared_ptr<const Mesh> AssetSource::find_mesh(std::string_view reference) {
         const auto first = from.indices.begin() + full.index_offset;
         data.indices.insert(data.indices.end(), first, first + full.index_count);
     }
+    // Level k of the mesh is level k of every submesh, or its coarsest one.
+    std::size_t levels = 1;
+    for (const assets::Submesh& s : from.submeshes) levels = std::max(levels, s.lods.size());
+    for (std::size_t k = 1; k < levels; ++k) {
+        MeshLevel level;
+        for (const assets::Submesh& s : from.submeshes) {
+            const assets::Lod& lod = s.lods[std::min(k, s.lods.size() - 1)];
+            level.parts.push_back({static_cast<std::uint32_t>(level.indices.size()), lod.index_count});
+            const auto first = from.indices.begin() + lod.index_offset;
+            level.indices.insert(level.indices.end(), first, first + lod.index_count);
+            level.error = std::max(level.error, lod.error);
+        }
+        data.levels.push_back(std::move(level));
+    }
     auto made = Mesh::create(info->ref, std::move(data));
     if (!made) return nullptr;
     entry = {info->content_hash, std::move(*made)};

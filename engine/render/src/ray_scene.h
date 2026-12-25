@@ -29,6 +29,10 @@ public:
     // The same from a texture, as RtSky::handle says. Call it whenever the content has changed.
     void set_sky(rhi::TextureHandle panorama, std::uint32_t width, std::uint32_t height, float diffuse);
 
+    // Meshes that no instance shows yet, but one will: their structures are made now, and built() says when.
+    void set_ahead(std::vector<std::shared_ptr<const Mesh>> meshes);
+    bool built(const Mesh& mesh) const { return rt_->built(mesh.id() << 2); }  // as it is traced for what lets no light through
+
     // Once per frame in which rays are traced; cheap if nothing changed. Submit the list. With `forget`, whoever keeps
     // light over time is told to start over. `posed` has been prepared for that scene, in this list or before.
     Result<radiance::RtFrame> update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, const Posed& posed, std::size_t max_lights, bool forget);
@@ -45,6 +49,7 @@ private:
 
     std::unique_ptr<radiance::RtScene> rt_;  // in one place, since the GI refers to it
     std::shared_ptr<const RenderScene> scene_;
+    std::vector<std::shared_ptr<const Mesh>> ahead_;
     bool waiting_ = false;
 
     std::unordered_map<SurfaceMaterial, std::uint64_t, SurfaceMaterialHash> material_ids_;  // the same number while a material looks the same

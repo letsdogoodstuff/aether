@@ -43,6 +43,11 @@ RenderState& render_state(Engine::Impl& engine) {
         const std::uint64_t other = render::new_world();
         for (render::Extractor* e : {&r.authored, &r.running, &r.for_live}) e->replace(other);
     }
+    // A new level has nothing to do with the last one, not even its light: its first picture has everything, and its exposure.
+    if (std::exchange(r.levels, engine.levels) != engine.levels) {
+        const std::uint64_t other = render::new_world();
+        for (render::Extractor* e : {&r.running, &r.for_live}) e->replace(other);
+    }
     return r;
 }
 
@@ -84,7 +89,8 @@ Json to_json(const render::Settings& s) {
     return Json(Json::Object{{"mode", render::to_string(s.mode)}, {"resolution_scale", s.resolution_scale}, {"shadows", render::to_string(s.shadows)}, {"sky_visibility", s.sky_visibility}, {"ambient_occlusion", s.ambient_occlusion},
                              {"occlusion_radius", s.occlusion_radius}, {"tone_curve", render::to_string(s.tone_curve)},
                              {"exposure_compensation", s.exposure_compensation}, {"bloom", s.bloom}, {"local_exposure", s.local_exposure}, {"vignette", s.vignette}, {"aerial_perspective", s.aerial_perspective},
-                             {"reflections", s.reflections}, {"fewer_rays", s.fewer_rays}});
+                             {"reflections", s.reflections}, {"fewer_rays", s.fewer_rays},
+                             {"geometry_error_pixels", s.geometry_error_pixels}});
 }
 
 Result<render::Settings> changed(render::Settings s, const Json& args, const std::string&) {
@@ -105,6 +111,7 @@ Result<render::Settings> changed(render::Settings s, const Json& args, const std
     if (const auto v = number_in(args, "local_exposure")) s.local_exposure = static_cast<float>(*v);
     if (const auto v = number_in(args, "vignette")) s.vignette = static_cast<float>(*v);
     if (const auto v = number_in(args, "aerial_perspective")) s.aerial_perspective = static_cast<float>(*v);
+    if (const auto v = number_in(args, "geometry_error_pixels")) s.geometry_error_pixels = static_cast<float>(*v);
     return s;
 }
 
@@ -615,6 +622,7 @@ Shape settings_shape(std::string doc) {
                    {"resolution_scale", number("How much of the output's width and height is drawn. Less than 1 is faster; earlier pictures add the detail, so things that move or were just uncovered look softer. Default 1. Results state internal_size and output_size", 0.5, 1)},
                    {"reflections", boolean("Radiance mode: smooth surfaces and metal show the scene. Off, they show only the sky, even indoors, which is faster. Default true")},
                    {"fewer_rays", boolean("Radiance mode: trace fewer rays for reflections, which is a little faster and adds noise to polished surfaces. Default false")},
+                   {"geometry_error_pixels", number("Models with levels of detail are drawn and traced with the coarsest one that lies within this many pixels of the output from the full one. Default 1; 0: every triangle. Skinned models and what lets light through are always full", 0, 16)},
                    {"shadows", one_of({"auto", "off", "maps", "rays"}, "auto: rays where the GPU traces them, else shadow maps")},
                    {"sky_visibility", boolean("Fast mode: dim sky light where little sky can be reached, as in rooms, by a coarse estimate; needs a GPU that traces rays. Default true")},
                    {"ambient_occlusion", boolean("Fast mode: darken sky light in corners")},
@@ -641,7 +649,7 @@ void register_render_commands(Registry& registry) {
     registry.add({.name = "render.settings", .game = true, .doc = "Change how captures are rendered, for all sessions, and read the settings. Without arguments it only reads.",
                   .kind = CommandKind::mutation, .args = settings_shape(""),
                   .result = object({{"mode", string("")}, {"resolution_scale", number("")}, {"shadows", string("")}, {"sky_visibility", boolean("")}, {"ambient_occlusion", boolean("")}, {"occlusion_radius", number("")},
-                                    {"tone_curve", string("")}, {"exposure_compensation", number("")}, {"bloom", number("")}, {"local_exposure", number("")}, {"vignette", number("")}, {"aerial_perspective", number("")}, {"reflections", boolean("")}, {"fewer_rays", boolean("")}, {"indirect_light", string("What stands in for indirect light")}}),
+                                    {"tone_curve", string("")}, {"exposure_compensation", number("")}, {"bloom", number("")}, {"local_exposure", number("")}, {"vignette", number("")}, {"aerial_perspective", number("")}, {"reflections", boolean("")}, {"fewer_rays", boolean("")}, {"geometry_error_pixels", number("")}, {"indirect_light", string("What stands in for indirect light")}}),
                   .permission = "render.settings", .dry_run = true, .handler = &render_settings});
 
     std::vector<std::string> buffers;

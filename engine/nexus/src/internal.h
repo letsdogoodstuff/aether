@@ -379,6 +379,7 @@ struct Engine::Impl {
     void check_pixels();  // AssetDatabase::check_pixels, if there is a database
     void note_references();  // of the whole scene, after it has been replaced
     std::uint64_t worlds = 0;  // how often the authored world was replaced by another
+    std::uint64_t levels = 0;  // how often the run went to another scene: for the picture of it that is another world too
     bool references_unread = true;
     // References that show nothing, or not yet: warnings with code asset_missing or asset_loading, entity and reference.
     Json::Array asset_issues(const World& world) const;

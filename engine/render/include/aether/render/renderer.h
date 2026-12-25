@@ -54,6 +54,9 @@ struct Settings {
     // How much of the output's width and of its height is drawn, 0.5 to 1. Earlier pictures add what is missing; at rest that is all of it.
     // Bloom, exposure and the tone curve always work at the output's size.
     float resolution_scale = 1;
+    // Meshes with levels are drawn and traced with the coarsest one whose error covers less than this many pixels of the output,
+    // the same one for the picture and for rays. 0: every triangle. Skinned meshes and what lets light through are always full.
+    float geometry_error_pixels = 1;
     Shadows shadows = Shadows::automatic;
     // These three only in fast mode; radiance finds what is dark by itself.
     bool sky_visibility = true;     // dims sky light in rooms, by a coarse estimate that needs a GPU that traces rays

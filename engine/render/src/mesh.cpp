@@ -189,6 +189,19 @@ Result<std::shared_ptr<const Mesh>> Mesh::create(std::string name, MeshData data
         covered += p.index_count;
     }
     if (covered != data.indices.size()) return bad("its parts must cover the indices in order");
+    float error = 0;
+    for (const MeshLevel& level : data.levels) {
+        if (!(level.error >= error)) return bad("the errors of its levels must not fall");
+        error = level.error;
+        if (level.parts.size() != data.parts.size()) return bad("each level must have as many parts as the mesh");
+        std::uint64_t end = 0;
+        for (const MeshPart& p : level.parts) {
+            if (p.first_index != end || p.index_count == 0 || p.index_count % 3 != 0) return bad("the parts of a level must cover its indices in order");
+            end += p.index_count;
+        }
+        if (end != level.indices.size()) return bad("the parts of a level must cover its indices in order");
+        if (std::ranges::any_of(level.indices, [&](std::uint32_t i) { return i >= count; })) return bad("an index of a level is out of range");
+    }
     Bounds bounds{data.positions.front(), data.positions.front()};
     for (const Vec3& p : data.positions) bounds = merge(bounds, {p, p});
     std::map<std::uint32_t, Bounds> by_joint;
