@@ -355,6 +355,12 @@ std::ptrdiff_t receive_some(int socket, std::span<char> into) {
     return ::recv(large_socket(socket), into.data(), static_cast<int>(std::min(into.size(), std::size_t{1} << 30)), 0);
 }
 
+bool hung_up(int socket) {
+    // WSAPoll says POLLHUP for a close or a reset, whatever waits to be read.
+    WSAPOLLFD entry{large_socket(socket), POLLRDNORM, 0};
+    return ::WSAPoll(&entry, 1, 0) > 0 && (entry.revents & (POLLHUP | POLLERR)) != 0;
+}
+
 std::ptrdiff_t peek(int socket) {
     WSAPOLLFD entry{large_socket(socket), POLLRDNORM, 0};
     const int ready = ::WSAPoll(&entry, 1, 0);

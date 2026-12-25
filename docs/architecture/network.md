@@ -71,11 +71,13 @@ address, and so is everybody on 127.0.0.1.
   the oldest of the address that holds the most goes. 16 that have shown it, 4 of one address, are counted apart, so that
   one that has not never pushes out one that has. One that is not at the table within 5 s is closed.
 - Of one address, 60 take a seat within a minute; the next is told to wait. When the table closes, it stops listening
-  before it says goodbye.
+  before it says goodbye. A player who hangs up gives the seat back at once, also while the host has not taken in what they
+  sent; what had not been read is lost, and what waited for the game gives way if a newcomer would be kept out by it.
 - A player closed before the host can have looked at its code (sooner than 1 s) tries again within its 5 s.
 - **Frames**: one player may send 1000 at once and 200 a second after that, and all of one address four times as much. The
   allowance belongs to the address and the name, not to the connection, so joining again brings no new one. A household
-  with more than four seated players gets the rate of one player for each. An address has an allowance only once it has
+  with more than four seated players gets the rate and the burst of one player for each. A new name at an address
+  where somebody sits starts with 100 frames and not 1000. An address has an allowance only once it has
   shown the code, and no more than 2048 are kept.
 - **Turns**: what has arrived waits in a queue for each player, taken in turns. A player whose queue holds 256 events or
   4 MiB is not read from, and TCP makes them wait; the others are. While 4096 events or 64 MiB of all wait, nobody new

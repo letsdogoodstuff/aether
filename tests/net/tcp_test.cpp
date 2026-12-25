@@ -909,3 +909,114 @@ TEST_CASE("another machine is joined only when both ask, and only a near one by 
     platform::close_socket(made);
     platform::close_socket(listener);
 }
+
+namespace {
+
+// Sixteen who join, say much and hang up while the host's game asks for nothing; then one who stays.
+void seats_come_back(Carrier& carrier, Session& host, std::uint32_t first) {
+    for (int i = 0; i < 16; ++i) {
+        const auto player = sit(carrier, host, std::format("g{}", i));
+        Heard at_player{*player};
+        REQUIRE(at_player.has(Event::Type::joined));
+        for (int m = 0; m < 300; ++m) player->send(kHost, "x", false);
+    }
+    std::this_thread::sleep_for(1s);
+    const auto honest = sit(carrier, host, "ann");
+    Heard at_honest{*honest};
+    CHECK(at_honest.until([&] { return at_honest.count(Event::Type::joined) + at_honest.count(Event::Type::failed) > 0; }));
+    REQUIRE(at_honest.count(Event::Type::joined) == 1);
+    CHECK(at_honest.first(Event::Type::joined)->peer == first + 16);
+}
+
+TEST_CASE("who hangs up while nobody takes in their words gives the seat back") {
+    const auto carrier = tcp_carrier(kQuick);
+    const auto host = open(*carrier, 16);
+    seats_come_back(*carrier, *host, kHost + 1);
+}
+
+// What the guard does after a crash: the same code and port, and counting on.
+TEST_CASE("a table opened again goes on counting and gives seats back") {
+    const auto carrier = tcp_carrier(kQuick);
+    auto host = open(*carrier, 16);
+    const std::uint16_t port = host->port();
+    const auto before = sit(*carrier, *host, "ann");
+    Heard at_before{*before};
+    REQUIRE(at_before.has(Event::Type::joined));
+    host.reset();
+    host = carrier->host({.name = "gm", .code = std::string(kCode), .players = 16, .port = port, .first_peer = 41});
+    Heard at_host{*host};
+    REQUIRE(at_host.has(Event::Type::hosting));
+    seats_come_back(*carrier, *host, 41);
+}
+
+TEST_CASE("a table in memory goes on counting too") {
+    const auto carrier = memory_carrier();
+    const auto host = carrier->host({.name = "gm", .code = std::string(kCode), .port = 47800, .first_peer = 41});
+    const auto player = carrier->join({.address = "127.0.0.1", .name = "ann", .code = std::string(kCode), .port = 47800});
+    Heard at_player{*player};
+    REQUIRE(at_player.has(Event::Type::joined));
+    CHECK(at_player.first(Event::Type::joined)->peer == 41);
+}
+
+TEST_CASE("loud players at an address leave a quiet one there room") {
+    const auto carrier = tcp_carrier(kQuick);
+    const auto host = open(*carrier);
+    Heard at_host{*host};
+    std::vector<std::unique_ptr<Session>> loud;
+    for (int i = 0; i < 4; ++i) {
+        loud.push_back(sit(*carrier, *host, std::format("loud{}", i)));
+        Heard at_player{*loud.back()};
+        REQUIRE(at_player.has(Event::Type::joined));
+    }
+    const auto quiet = sit(*carrier, *host, "quiet");
+    Heard at_quiet{*quiet};
+    REQUIRE(at_quiet.has(Event::Type::joined));
+    for (const auto& one : loud)
+        for (int m = 0; m < 3000; ++m) one->send(kHost, "x", false);
+    for (int m = 0; m < 30; ++m) quiet->send(kHost, "q", false);
+    CHECK(at_host.until([&] { return std::ranges::count_if(at_host.events, [](const Event& e) { return e.data == "q"; }) == 30; }, 20s));
+}
+
+TEST_CASE("a table that ends stops listening without being asked anything") {
+    const auto carrier = tcp_carrier(kQuick);
+    const auto host = open(*carrier);
+    const std::uint16_t port = host->port();
+    host->end();
+    for (int i = 0; i < 500 && !host->done(); ++i) std::this_thread::sleep_for(2ms);
+    REQUIRE(host->done());
+    CHECK(host->port() == 0);
+    const int late = platform::connect_loopback(port, false);
+    if (late >= 0) {  // it is refused, at once or when it can be asked
+        std::this_thread::sleep_for(100ms);
+        CHECK(platform::connect_failed(late));
+        platform::close_socket(late);
+    }
+}
+
+}  // namespace
+
+namespace {
+
+// Pings 20 s apart, so that a failing ping cannot free the seat: only asking the system about a connection that is not
+// being read does. The one test of platform::hung_up(), to be run on every system.
+TEST_CASE("who hangs up with a full queue gives the seat back before any ping would tell") {
+    const auto carrier = tcp_carrier({.ping_ms = 20000, .silence_ms = 60000, .admit_ms = 2000, .refuse_ms = 200});
+    const auto host = open(*carrier, 1);
+    {
+        const auto loud = sit(*carrier, *host, "loud");
+        Heard at_loud{*loud};
+        REQUIRE(at_loud.has(Event::Type::joined));
+        for (int m = 0; m < 300; ++m) loud->send(kHost, "x", false);
+        std::this_thread::sleep_for(300ms);
+    }  // and hangs up
+    bool in = false;
+    for (const auto end = Clock::now() + 3s; !in && Clock::now() < end;) {
+        const auto next = sit(*carrier, *host, "next");
+        Heard at_next{*next};
+        (void)at_next.until([&] { return at_next.count(Event::Type::joined) + at_next.count(Event::Type::failed) > 0; }, 1s);
+        in = at_next.count(Event::Type::joined) == 1;
+    }
+    CHECK(in);
+}
+
+}  // namespace

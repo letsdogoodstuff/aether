@@ -5,6 +5,9 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#if defined(__APPLE__)
+#include <netinet/tcp_fsm.h>
+#endif
 #include <poll.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -188,6 +191,20 @@ bool connect_failed(int socket) {
     int error = 0;
     socklen_t size = sizeof(error);
     return ::getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &size) != 0 || error != 0;
+}
+
+bool hung_up(int socket) {
+#if defined(__APPLE__)
+    tcp_connection_info info{};
+    socklen_t size = sizeof(info);
+    if (::getsockopt(socket, IPPROTO_TCP, TCP_CONNECTION_INFO, &info, &size) != 0) return true;
+    return info.tcpi_state == TCPS_CLOSE_WAIT || info.tcpi_state == TCPS_CLOSED;
+#else
+    tcp_info info{};
+    socklen_t size = sizeof(info);
+    if (::getsockopt(socket, IPPROTO_TCP, TCP_INFO, &info, &size) != 0) return true;
+    return info.tcpi_state == TCP_CLOSE_WAIT || info.tcpi_state == TCP_CLOSE;
+#endif
 }
 
 std::size_t max_socket_path() { return sizeof(sockaddr_un::sun_path) - 1; }

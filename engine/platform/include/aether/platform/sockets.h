@@ -46,6 +46,8 @@ std::vector<std::string> local_addresses();
 // `from`, if given, gets who came, as far as connections are told apart: an IPv4 address, or the /64 of an IPv6 one.
 int accept_tcp(int listener, std::string* from = nullptr);
 bool connect_failed(int socket);
+// The other side of a TCP connection has closed or reset it, also while what it sent before has not been read.
+bool hung_up(int socket);
 
 // Bytes sent or received, 0 at the end of the stream, or -1; then again() tells whether it is only not possible now.
 std::ptrdiff_t send_some(int socket, std::string_view bytes);

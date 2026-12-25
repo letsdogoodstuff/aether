@@ -31,8 +31,9 @@ constexpr std::size_t kMostAddresses = 1024;  // whose failures are remembered
 constexpr std::size_t kMostAllowances = 2 * kMostAddresses;
 // Seats taken from one address in a minute: each comes with what it may queue while the game loads.
 constexpr std::size_t kJoinsAMinute = 60;
+constexpr std::size_t kMostDeparted = 64;  // whose waiting words may still give way
 // Frames that may arrive from one player, and from all of one address.
-constexpr double kFramesPerSecond = 200, kBurst = 1000, kAddressShare = 4;
+constexpr double kFramesPerSecond = 200, kBurst = 1000, kAddressShare = 4, kNeighbourFrames = 100;
 constexpr milliseconds kWake{50}, kLastWords{300};
 
 // What may still arrive. It outlasts the connection, so that joining again brings no new allowance.
@@ -140,6 +141,11 @@ protected:
         const auto now = Clock::now();
         const bool reading = c.closing || c.mute || (now >= c.after && taking(c));
         if (!reading) c.heard = now;  // not its silence but ours
+        // One that is not being read, its queue full or its allowance used up, would keep its seat after hanging up.
+        if (!reading && c.metered && !c.closing && !c.mute && platform::hung_up(c.socket)) {
+            why = "connection lost";
+            return false;
+        }
         if (ready && reading) {
             char buffer[std::size_t{1} << 16];
             const auto got = platform::receive_some(c.socket, buffer);
@@ -297,6 +303,7 @@ public:
         // Other machines come over IPv4 alone for now: what limits an address cannot tell IPv6 guests apart (they share a /64),
         // nor hold one machine that has thousands. ::1 is served as before.
         six_ = platform::listen_loopback(same, true);  // a machine may be without IPv6
+        listening_ = true;
         if (table_.open)
             for (const std::string& a : platform::local_addresses())
                 if (a.find(':') == std::string::npos && near_address(a)) addresses_.push_back(std::format("{}:{}", a, port_));
@@ -309,7 +316,7 @@ public:
         platform::close_socket(six_);
     }
 
-    std::uint16_t port() const override { return four_ < 0 ? 0 : port_; }
+    std::uint16_t port() const override { return listening_ ? port_ : 0; }
     std::vector<std::string> addresses() const override { return addresses_; }  // set before the thread starts
 
     void send(std::uint32_t to, std::string_view data, bool bytes) override {
@@ -380,14 +387,22 @@ private:
                 continue;
             }
             // A player who was at the table and was not already said to be gone.
-            if (c.link.admitted() && !c.closing) put({.type = Event::Type::leave, .peer = c.id, .reason = why});
+            if (c.link.admitted() && !c.closing) {
+                put({.type = Event::Type::leave, .peer = c.id, .reason = why});
+                if (departed_.size() >= kMostDeparted) departed_.erase(departed_.begin());
+                departed_.push_back(c.id);
+            }
             it = connections_.erase(it);
         }
         // A household's rate grows with those of it who have a seat, so that loud ones do not use up a quiet one's.
         std::map<Allowance*, std::size_t> seated;
         for (const Connection& c : connections_)
             if (c.house && c.link.admitted() && !c.closing) ++seated[c.house.get()];
-        for (const auto& [house, players] : seated) house->rate = kFramesPerSecond * std::max(kAddressShare, static_cast<double>(players));
+        for (const auto& [house, players] : seated) {
+            const double share = std::max(kAddressShare, static_cast<double>(players));
+            house->rate = kFramesPerSecond * share;
+            house->most = kBurst * share;
+        }
         // Those who have the code and take no seat are not without limit either.
         while (crowd([](const Connection& c) { return !c.link.admitted() && c.link.secured(); }, kMostUnseated, kUnseatedEach, {})) {}
     }
@@ -511,6 +526,11 @@ private:
             Guard& guard = guard_of(c.address, now);
             while (!guard.joins.empty() && now - guard.joins.front() > std::chrono::seconds(60)) guard.joins.pop_front();
             const bool often = guard.joins.size() >= kJoinsAMinute;
+            // What those said who have hung up gives way, if it is what keeps a newcomer out.
+            if (!full && !often && events_.full()) {
+                for (const std::uint32_t gone : departed_) events_.silence(gone);
+                departed_.clear();
+            }
             if (full || often || events_.full()) {
                 c.link.say(Link::Kind::refuse, full ? "the table is full" : often ? "too many joins from this address; wait a minute" : "the table is busy");
                 c.end_after_pending();
@@ -518,7 +538,12 @@ private:
             }
             guard.joins.push_back(now);
             c.id = next_++;
-            c.own = allowance(c.address + '\n' + frame.name, 1);
+            const bool neighbour = std::ranges::any_of(connections_, [&](const Connection& one) { return one.link.admitted() && !one.closing && one.address == c.address; });
+            const std::string who = c.address + '\n' + frame.name;
+            const bool fresh = !allowances_.contains(who);
+            c.own = allowance(who, 1);
+            // A new name where somebody sits already starts with little: joining under new names brings no new bursts.
+            if (fresh && neighbour) c.own->frames = kNeighbourFrames;
             c.link.admit(c.id, table_.name);
             put({.type = Event::Type::join, .peer = c.id, .name = std::move(frame.name)});
             return true;
@@ -539,6 +564,7 @@ private:
             all.push_back(&c);
         }
         // Nobody more, from now on; the last words take a moment.
+        listening_ = false;
         platform::close_socket(std::exchange(four_, -1));
         platform::close_socket(std::exchange(six_, -1));
         flush(all);
@@ -550,10 +576,12 @@ private:
     std::map<std::string, Guard> guards_;
     std::map<std::string, std::shared_ptr<Allowance>> allowances_;
     Clock::time_point accept_after_{}, prune_after_{};
-    std::uint16_t port_;
+    std::uint16_t port_;  // set before the thread starts
+    std::atomic<bool> listening_{false};  // port() is asked from the game's thread
     int four_ = -1, six_ = -1;
     std::list<Connection> connections_;  // oldest first
     std::vector<std::string> addresses_;
+    std::deque<std::uint32_t> departed_;
     std::uint32_t next_ = kHost + 1;
 };
 

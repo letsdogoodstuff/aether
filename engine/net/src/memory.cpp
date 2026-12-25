@@ -42,6 +42,7 @@ public:
     MemoryHost(std::shared_ptr<Hub> hub, const Hosting& what) : hub_(std::move(hub)) {
         const std::lock_guard lock(hub_->mutex);
         table_.what = what;
+        table_.next = std::max(table_.next, what.first_peer);
         if (!key_of_room_code(what.code)) table_.inbox.put({.type = Event::Type::failed, .reason = "a table needs a room code"});
         else if (hub_->tables.try_emplace(what.port, &table_).second) table_.inbox.put({.type = Event::Type::hosting});
         else table_.inbox.put({.type = Event::Type::failed, .reason = "the port is taken"});
