@@ -1,7 +1,10 @@
+#include <cstring>
 #include <fstream>
 
 #include "aether/net/link.h"
 #include "aether/net/noise.h"
+#include "aether/platform/files.h"
+#include "aether/platform/process.h"
 #include "input_system.h"
 #include "net_system.h"
 
@@ -9,7 +12,7 @@ namespace aether::nexus {
 namespace {
 
 constexpr std::size_t kEventsPerTick = 64;
-constexpr std::string_view kTypes[]{"hosting", "joined", "join", "leave", "message", "lost", "failed"};
+constexpr std::string_view kTypes[]{"hosting", "joined", "join", "leave", "message", "lost", "failed", "back"};
 
 }  // namespace
 
@@ -25,6 +28,8 @@ net::Event event_of(const Json& e) {
     if (const Json* peer = e.find("peer")) out.peer = static_cast<std::uint32_t>(peer->as_uint().value_or(0));
     out.name = text("name");
     out.reason = text("reason");
+    out.who = text("who");
+    out.table = text("table");
     out.bytes = e.find("bytes") != nullptr;
     out.data = out.bytes ? bytes_of(text("bytes")).value_or(std::string()) : text("data");
     return out;
@@ -39,6 +44,8 @@ Json json_of(const net::Event& e) {
     if (!e.name.empty()) out.set("name", e.name);
     if (e.type == net::Event::Type::message) out.set(e.bytes ? "bytes" : "data", e.bytes ? base64_of(e.data) : e.data);
     if (!e.reason.empty()) out.set("reason", e.reason);
+    if (!e.who.empty()) out.set("who", e.who);
+    if (!e.table.empty()) out.set("table", e.table);
     return out;
 }
 
@@ -46,9 +53,11 @@ Result<Reply> net_host(Call& call) {
     const Json* name = call.args.find("name");
     const Json* players = call.args.find("players");
     const Json* longest = call.args.find("max_message_kb");
+    const Json* table = call.args.find("table");
     if (auto done = call.engine.net->host(name ? *name->as_string() : std::string(),
                                           players ? static_cast<std::uint32_t>(*players->as_number()) : net::kMostPlayers,
-                                          longest ? static_cast<std::size_t>(*longest->as_number()) << 10 : net::kUsualMessage);
+                                          longest ? static_cast<std::size_t>(*longest->as_number()) << 10 : net::kUsualMessage,
+                                          table ? *table->as_string() : std::string());
         !done)
         return fail(std::move(done.error()));
     return Reply{};
@@ -165,7 +174,35 @@ Result<void> NetSystem::new_code() {
     return {};
 }
 
-Result<void> NetSystem::host(std::string name, std::uint32_t players, std::size_t max_message, const std::string& code, std::uint32_t first_peer) {
+Result<std::array<unsigned char, 32>> NetSystem::identity() {
+    namespace fs = std::filesystem;
+    fs::path file = engine_.options.identity;
+    if (file.empty() && engine_.options.user_identity) {
+        const auto folder = platform::application_data("aether.player");
+        if (!folder) return fail(folder.error());
+        file = *folder / "player.key";
+    }
+    if (file.empty()) {
+        if (!own_) own_ = net::make_identity();
+        return *own_;
+    }
+    std::error_code error;
+    if (!fs::exists(file, error)) {
+        const net::Key made = net::make_identity();
+        const auto written = platform::create_private_file(file, std::string_view(reinterpret_cast<const char*>(made.data()), made.size()));
+        // Another run of this user may have made it just now: then that one is read.
+        if (!written && written.error().front().code != ErrorCode::conflict) return fail(written.error());
+    }
+    // One that is damaged is not replaced: it is who the player is at every table they have sat at.
+    const auto text = platform::read_file(file, 33);
+    if (!text || text->size() != 32) return fail(ErrorCode::invalid_value, "the player's key file is damaged or cannot be read: " + file.string());
+    net::Key out;
+    std::memcpy(out.data(), text->data(), out.size());
+    return out;
+}
+
+Result<void> NetSystem::host(std::string name, std::uint32_t players, std::size_t max_message, std::string table, const std::string& code, std::uint32_t first_peer) {
+    if (!net::plain_text(table)) return fail(ErrorCode::invalid_value, "a table's id is plain text", "table");
     if (!engine_.sim.world) return fail(ErrorCode::invalid_value, "simulation is stopped");
     const auto settings = allowed();
     if (!settings) return fail(settings.error());
@@ -180,7 +217,8 @@ Result<void> NetSystem::host(std::string name, std::uint32_t players, std::size_
     name_ = name, players_ = players, max_message_ = max_message;
     next_peer_ = first_peer;
     leaving_.clear();  // one that is still ending holds the port
-    if (carrier_) session_ = carrier_->host({.name = std::move(name), .code = code_, .players = players, .port = settings->port, .max_message = max_message, .open = settings->lan, .first_peer = first_peer});
+    table_ = table.empty() ? net::make_table_id() : std::move(table);
+    if (carrier_) session_ = carrier_->host({.name = std::move(name), .code = code_, .players = players, .port = settings->port, .max_message = max_message, .open = settings->lan, .first_peer = first_peer, .table = table_});
     else pending_.push_back(json_of({.type = net::Event::Type::failed, .reason = "this engine has no network"}));
     return {};
 }
@@ -190,13 +228,24 @@ Result<void> NetSystem::join(std::string address, std::string name, const std::s
     const auto settings = allowed();
     if (!settings) return fail(settings.error());
     if (at_a_table()) return fail(ErrorCode::invalid_value, "this run is at a table already; net.leave first");
+    // A pasted address brings its surroundings along.
+    constexpr std::string_view kBlank = " \t\r\n";
+    address.erase(0, address.find_first_not_of(kBlank));
+    address.erase(address.find_last_not_of(kBlank) + 1);
     if (!net::split_address(address, settings->port)) return fail(ErrorCode::invalid_value, "not host or host:port", "address");
+    std::optional<net::Key> secret;
+    if (!engine_.input->replaying()) {
+        const auto own = identity();
+        if (!own) return fail(own.error());
+        secret = *own;
+    }
     role_ = "player";
     pending_.push_back(Json(Json::Object{{"type", "open"}, {"name", role_}}));
     if (engine_.input->replaying()) return {};
     leaving_.clear();
-    if (carrier_) session_ = carrier_->join({.address = std::move(address), .name = std::move(name), .code = code, .port = settings->port, .open = settings->lan});
+    if (carrier_) session_ = carrier_->join({.address = std::move(address), .name = std::move(name), .code = code, .port = settings->port, .open = settings->lan, .identity = secret});
     else pending_.push_back(json_of({.type = net::Event::Type::failed, .reason = "this engine has no network"}));
+    if (secret) net::wipe(*secret);
     return {};
 }
 
@@ -210,9 +259,11 @@ void NetSystem::close() {
     role_.clear();
     open_ = false;
     net::wipe(code_);
+    table_.clear();
     me_ = 0;
     next_peer_ = 0;
     peers_.clear();
+    who_.clear();
 }
 
 void NetSystem::leave() {
@@ -231,7 +282,11 @@ bool NetSystem::send(std::uint32_t to, std::string_view data, bool bytes) {
 
 Json NetSystem::peers() const {
     Json list = Json::make_array();
-    for (const auto& [id, name] : peers_) list.push(Json(Json::Object{{"id", id}, {"name", name}}));
+    for (const auto& [id, name] : peers_) {
+        Json one(Json::Object{{"id", id}, {"name", name}});
+        if (const auto found = who_.find(id); found != who_.end()) one.set("who", found->second);
+        list.push(std::move(one));
+    }
     return Json(Json::Object{{"role", role_}, {"me", me_}, {"peers", std::move(list)}});
 }
 
@@ -297,14 +352,16 @@ void NetSystem::tick(SimContext& context) {
         const Json* name = e.find("name");
         const auto id = peer ? static_cast<std::uint32_t>(peer->as_uint().value_or(0)) : 0;
         const std::string called = name && name->as_string() ? *name->as_string() : std::string();
-        if (type == "join") {
+        if (type == "join" || type == "back") {
             peers_[id] = called;
             next_peer_ = std::max(next_peer_, id + 1);
+            if (const Json* who = e.find("who"); who && who->as_string()) who_[id] = *who->as_string();
         } else if (type == "joined") {
             me_ = id;
             peers_[net::kHost] = called;
         } else if (type == "leave") {
             peers_.erase(id);
+            who_.erase(id);
         } else if (type == "lost" || type == "failed") {
             close();
         }
@@ -328,6 +385,8 @@ void register_net_commands(Registry& registry) {
                   .kind = CommandKind::mutation,
                   .args = object({{"name", string("What players see as the host's name", net::kMostName)},
                                   {"players", integer("Most players besides the host; default 16", 1, net::kMostPlayers)},
+                                  {"table", string("The table's id, which the game keeps with its campaign: the \"hosting\" event brings it. Without it the "
+                                                   "table is a new one, and everybody at it is somebody new", 64)},
                                   {"max_message_kb", integer("Most of one message of a player, in KiB; default 64. A longer one puts the player out", 1,
                                                              net::kMostMessage >> 10)}}),
                   .result = object({}), .permission = "sim.control", .handler = &net_host});
@@ -366,7 +425,7 @@ void register_net_commands(Registry& registry) {
     registry.add({.name = "net.peers", .game = true, .doc = "Who is at the table. A player sees the host alone.",
                   .kind = CommandKind::query,
                   .result = object({{"role", string("host, player, or empty")}, {"me", integer("One's own number; the host is 1")},
-                                    {"peers", array(any("{id, name}"), "The others")}}),
+                                    {"peers", array(any("{id, name, who}; `name` proves nothing, `who` (at the host) stands for the player's key at this table"), "The others")}}),
                   .handler = &net_peers});
 }
 

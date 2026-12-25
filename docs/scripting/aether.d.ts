@@ -829,7 +829,7 @@ interface Commands {
   /** How a Terrain stands: its strokes, the changes still being built, the delay in ticks of the last one, its pieces and what building took. */
   "terrain.status": { args: { terrain: string; }; result: { strokes: number; revision: number; pending: number; delay_ticks: number; pieces: number; vertices: number; triangles: number; rebuilt_pieces: number; field_ms: number; pieces_ms: number; problem: string; } };
   /** Open a table for other players; this run is its host. The game asks for the network in network.json: {"enabled": true, "port": 47800}. What happens then arrives in on_net. */
-  "net.host": { args: { name?: string; players?: number; max_message_kb?: number; }; result: Record<string, any> };
+  "net.host": { args: { name?: string; players?: number; table?: string; max_message_kb?: number; }; result: Record<string, any> };
   /** Join a host's table. The game asks for the network in network.json: {"enabled": true, "port": 47800}. What happens then arrives in on_net. */
   "net.join": { args: { address: string; code: string; name?: string; }; result: Record<string, any> };
   /** Leave the table; the host closes it for all. */
@@ -961,11 +961,22 @@ declare const game: {
   read(): any;
 };
 
-/** What happened at the network table. A host: hosting, join, message, leave, failed. A player: joined (peer: one's own
-    number, name: the host's), message, lost, failed. The host is peer 1. "error": this script's on_net or on_message
-    failed on what player `peer` sent; reason says how. */
+/** What happened at the network table. A host: hosting, join, back, message, leave, failed. A player: joined (peer:
+    one's own number, name: the host's), message, lost, failed. The host is peer 1. "error": this script's on_net or
+    on_message failed on what player `peer` sent; reason says how.
+
+    Who a player is: at a host, "join" and "back" bring `who`, 32 characters that stand for the player's key at this
+    table. It is the same every evening and cannot be claimed by anybody without that key: keep seats, roles and private
+    notes under `who`. `name` is what they call themselves and PROVES NOTHING: never give anything to a name. A player's
+    second computer, or one set up anew, has another `who`: let the host say "this is Ann" and keep both. "back": the same
+    key came again while its old connection was still held; the newer one has the seat, under the same `peer`, and there
+    is no "leave" or "join". */
 interface NetEvent {
-  type: "hosting" | "joined" | "join" | "leave" | "message" | "lost" | "failed" | "error";
+  type: "hosting" | "joined" | "join" | "back" | "leave" | "message" | "lost" | "failed" | "error";
+  /** Of join and back, at the host: see above. */
+  who?: string;
+  /** Of hosting: the table's id. Keep it with the campaign (in state that is saved) and give it to host() next time. */
+  table?: string;
   peer?: number;
   name?: string;
   /** Of a message: its text, or its bytes. */
@@ -980,7 +991,8 @@ interface NetEvent {
     script does with them is slow. What waits is heard later. */
 declare const net: {
   /** max_message_kb: most of one message of a player, default 64; a longer one puts the player out. */
-  host(options?: { name?: string; players?: number; max_message_kb?: number }): void;
+  /** `table`: the id that an earlier "hosting" event brought; without it every player is somebody new. */
+  host(options?: { name?: string; players?: number; max_message_kb?: number; table?: string }): void;
   /** `code`: what the host's player passes on. */
   join(address: string, options: { code: string; name?: string }): void;
   /** The room code of the table this run hosts, to show: only in ui(), so that it gets into no save and no record. */

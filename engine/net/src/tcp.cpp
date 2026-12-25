@@ -35,6 +35,7 @@ constexpr std::size_t kMostDeparted = 64;  // whose waiting words may still give
 // Frames that may arrive from one player, and from all of one address.
 constexpr double kFramesPerSecond = 200, kBurst = 1000, kAddressShare = 4, kNeighbourFrames = 100;
 constexpr milliseconds kWake{50}, kLastWords{300};
+constexpr std::string_view kTakenOver = "this seat was taken over by another connection of yours";
 
 // What may still arrive. It outlasts the connection, so that joining again brings no new allowance.
 struct Allowance {
@@ -178,7 +179,7 @@ protected:
             }
             if (c.metered && !c.house && c.link.secured()) showed(c);
             if (!c.link.broken().empty()) {
-                if (c.metered && !c.link.secured()) {  // the host's side of a stranger
+                if (c.metered && !c.link.shown()) {  // the host's side of a stranger
                     c.mute = true;
                     c.link.discard_pending();
                     c.ends = now + milliseconds(timings_.refuse_ms);
@@ -287,6 +288,8 @@ public:
         next_ = std::max(next_, table.first_peer);
         const auto key = key_of_room_code(table.code);
         wipe(table_.code);
+        if (table_.table.empty()) table_.table = make_table_id();
+        table_hash_ = table_hash(table_.table);
         table_.max_message = std::min(table_.max_message, kMostMessage);
         if (!key) {
             put({.type = Event::Type::failed, .reason = "a table needs a room code"});
@@ -307,7 +310,7 @@ public:
         if (table_.open)
             for (const std::string& a : platform::local_addresses())
                 if (a.find(':') == std::string::npos && near_address(a)) addresses_.push_back(std::format("{}:{}", a, port_));
-        put({.type = Event::Type::hosting});
+        put({.type = Event::Type::hosting, .table = table_.table});
         start();
     }
     ~TcpHost() override {
@@ -404,7 +407,7 @@ private:
             house->most = kBurst * share;
         }
         // Those who have the code and take no seat are not without limit either.
-        while (crowd([](const Connection& c) { return !c.link.admitted() && c.link.secured(); }, kMostUnseated, kUnseatedEach, {})) {}
+        while (crowd([](const Connection& c) { return !c.link.admitted() && c.link.shown(); }, kMostUnseated, kUnseatedEach, {})) {}
     }
 
     // Of the connections that `of` picks: if there are more than `most`, or more than `each` of one address, the oldest
@@ -440,7 +443,7 @@ private:
             guard.locked_until = now + milliseconds(timings_.lock_ms);
             guard.failures.clear();
             for (Connection& other : connections_)
-                if (other.address == c.address && !other.link.secured() && !other.mute) other.dead = true;
+                if (other.address == c.address && !other.link.shown() && !other.mute) other.dead = true;
         }
     }
 
@@ -508,8 +511,8 @@ private:
             }
             if (slowed) guard.next_newcomer = after + milliseconds(timings_.slow_ms);
         }
-        (void)crowd([](const Connection& c) { return !c.link.secured(); }, kMostStrangers, kStrangersEach, address);
-        Connection& c = connections_.emplace_back(socket, Link::host_side(key_, table_.max_message));
+        (void)crowd([](const Connection& c) { return !c.link.shown(); }, kMostStrangers, kStrangersEach, address);
+        Connection& c = connections_.emplace_back(socket, Link::host_side(key_, table_.max_message, table_hash_));
         c.metered = true;
         c.address = address;
         c.after = after;
@@ -520,8 +523,14 @@ private:
     bool handle(Connection& c, Link::Got& frame, std::string& why) override {
         switch (frame.kind) {
         case Link::Kind::hello: {
+            // The same key at the table already: the newer connection has the seat. Somebody whose line dropped comes back
+            // while the old one still looks alive.
+            const auto held = std::ranges::find_if(connections_, [&](const Connection& one) {
+                return &one != &c && one.link.admitted() && !one.closing && one.link.who() == c.link.who();
+            });
+            Connection* const old = held == connections_.end() ? nullptr : &*held;
             const auto seated = std::ranges::count_if(connections_, [](const Connection& one) { return one.link.admitted() && !one.closing; });
-            const bool full = static_cast<std::uint32_t>(seated) >= std::min(table_.players, kMostPlayers);
+            const bool full = !old && static_cast<std::uint32_t>(seated) >= std::min(table_.players, kMostPlayers);
             const auto now = Clock::now();
             Guard& guard = guard_of(c.address, now);
             while (!guard.joins.empty() && now - guard.joins.front() > std::chrono::seconds(60)) guard.joins.pop_front();
@@ -537,15 +546,19 @@ private:
                 return true;
             }
             guard.joins.push_back(now);
-            c.id = next_++;
-            const bool neighbour = std::ranges::any_of(connections_, [&](const Connection& one) { return one.link.admitted() && !one.closing && one.address == c.address; });
+            c.id = old ? old->id : next_++;
+            const bool neighbour = std::ranges::any_of(connections_, [&](const Connection& one) { return &one != old && one.link.admitted() && !one.closing && one.address == c.address; });
             const std::string who = c.address + '\n' + frame.name;
             const bool fresh = !allowances_.contains(who);
             c.own = allowance(who, 1);
             // A new name where somebody sits already starts with little: joining under new names brings no new bursts.
             if (fresh && neighbour) c.own->frames = kNeighbourFrames;
             c.link.admit(c.id, table_.name);
-            put({.type = Event::Type::join, .peer = c.id, .name = std::move(frame.name)});
+            if (old) {
+                old->link.say(Link::Kind::bye, kTakenOver);
+                old->end_after_pending();
+            }
+            put({.type = old ? Event::Type::back : Event::Type::join, .peer = c.id, .name = std::move(frame.name), .who = std::move(frame.who)});
             return true;
         }
         case Link::Kind::text:
@@ -572,7 +585,7 @@ private:
     }
 
     Hosting table_;
-    Key key_{};
+    Key key_{}, table_hash_{};
     std::map<std::string, Guard> guards_;
     std::map<std::string, std::shared_ptr<Allowance>> allowances_;
     Clock::time_point accept_after_{}, prune_after_{};
@@ -587,7 +600,7 @@ private:
 
 class TcpPlayer final : public Tcp {
 public:
-    TcpPlayer(const Timings& timings, const Joining& who) : Tcp(timings), name_(who.name) {
+    TcpPlayer(const Timings& timings, const Joining& who) : Tcp(timings), name_(who.name), identity_(who.identity.value_or(make_identity())) {
         const auto address = split_address(who.address, who.port);
         const bool here = address && (address->host == "127.0.0.1" || address->host == "::1" || address->host == "localhost");
         if (!here && !who.open) {
@@ -613,7 +626,10 @@ public:
         }
         start();
     }
-    ~TcpPlayer() override { stop(); }
+    ~TcpPlayer() override {
+        stop();
+        wipe(identity_);
+    }
 
     void send(std::uint32_t, std::string_view data, bool bytes) override {
         if (data.size() > kMostMessage) return;
@@ -630,7 +646,7 @@ private:
         const int socket = host_.empty() ? platform::connect_loopback(port_, six_) : platform::connect_address(host_, port_);
         connected_ = false;
         if (socket < 0) return false;
-        connection_ = std::make_unique<Connection>(socket, Link::player_side(key_, name_));
+        connection_ = std::make_unique<Connection>(socket, Link::player_side(key_, name_, &identity_));
         return true;
     }
 
@@ -711,7 +727,7 @@ private:
 
     std::unique_ptr<Connection> connection_;
     std::string name_, host_;  // host_: of another machine; empty: this one
-    Key key_{};
+    Key key_{}, identity_;  // identity_: the same for every try
     Clock::time_point began_ = Clock::now(), again_{};
     std::uint16_t port_ = 0;
     bool six_ = false, connected_ = false, tried_ = false;

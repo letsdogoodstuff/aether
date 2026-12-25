@@ -11,6 +11,7 @@ set -u
 on=$1 exe=$2 far=$3 mac=${4:-build/release/bin/aether}
 root=$(cd "$(dirname "$0")/.." && pwd)
 here=$(mktemp -d) || exit 2
+keys=$(mktemp -d) || exit 2  # a key for this test only, not the one in this person's application data
 cp -R "$root/samples/table/." "$here/"
 fail() { echo "FAILED: $*" >&2; exit 1; }
 
@@ -19,7 +20,7 @@ fail() { echo "FAILED: $*" >&2; exit 1; }
 # The engine runs as long as this shell does; its end is its own.
 "$on" "& '$exe' run --headless --mute --play --lan --project '$far/table'" > "$here/pc.log" 2>&1 &
 pc=$!
-"$mac" run --headless --mute --play --lan --project "$here" > "$here/mac.log" 2>&1 &
+"$mac" run --headless --mute --play --lan --identity "$keys/player.key" --project "$here" > "$here/mac.log" 2>&1 &
 own=$!
 trap 'kill $own $pc 2>/dev/null; "$on" "Get-Process aether -ErrorAction SilentlyContinue | Where-Object { \$_.Path -eq (Resolve-Path \"$exe\").Path } | Stop-Process" >/dev/null 2>&1' EXIT
 

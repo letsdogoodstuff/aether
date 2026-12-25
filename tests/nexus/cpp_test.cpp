@@ -18,7 +18,8 @@ void write(const std::filesystem::path& path, std::string_view text) {
 
 struct Project {
     TempDir dir, user;
-    Engine engine{{.project = dir.path, .trust_code = true, .user_folder = user.path}};
+    std::filesystem::path identity{};  // the player's key file; empty: a key of this run
+    Engine engine{{.project = dir.path, .identity = identity, .trust_code = true, .user_folder = user.path}};
     Caller call{engine};
     void file(std::string_view name, std::string_view text) const {
         write(dir.path / name, text);
@@ -377,6 +378,68 @@ AETHER_GAME(game) {
     player.step(1);
     CHECK(host.game("heard") == Json("t2:5;"));
     CHECK(player.game("heard") == Json("b1:5;"));
+}
+
+TEST_CASE("the C++ hears who a player is, the table's id, and that one is back") {
+    const auto carrier = net::memory_carrier();
+    constexpr const char* kCode = R"(
+#include <aether/game.h>
+#include <string>
+AETHER_GAME(game) {
+    static std::string heard;
+    game.on_net([](const aether::NetEvent& e) {
+        using Type = aether::NetEvent::Type;
+        if (e.type == Type::hosting) heard += "table " + std::to_string(e.table.size()) + ";";
+        if (e.type == Type::join) heard += "join " + std::to_string(e.peer) + " " + std::string(e.who) + ";";
+        if (e.type == Type::back) heard += "back " + std::to_string(e.peer) + " " + std::string(e.who) + ";";
+        if (e.type == Type::leave) heard += "leave;";
+    });
+    game.fn("heard", [](aether::Args) { return heard; });
+}
+)";
+    TempDir keys;
+    // ann twice, with one key file; bo with another key.
+    Project host, first{.identity = keys.path / "player.key"}, second{.identity = keys.path / "player.key"}, bo;
+    for (Project* p : {&host, &first, &second, &bo}) {
+        p->file("network.json", R"({"enabled": true})");
+        p->file("game/game.cpp", kCode);
+        p->engine.set_network(carrier);
+        CHECK(at(p->built(), "errors").as_array()->empty());
+        p->step(1);
+    }
+    REQUIRE_OK(host.call("net.host", R"({"name":"gm"})"));
+    host.step(1);
+    const std::string join = write_json(Json(Json::Object{{"address", "localhost"}, {"name", "ann"}, {"code", str(host.call("net.code"), "result.code")}}));
+    for (Project* p : {&first, &bo, &second}) {
+        REQUIRE_OK(p->call("net.join", join));
+        p->step(1);
+        host.step(1);
+    }
+    const std::string heard = *host.game("heard").as_string();
+    const auto joined = heard.find("join 2 "), back = heard.find("back 2 ");
+    CHECK(heard.starts_with("table 32;"));
+    REQUIRE(joined != std::string::npos);
+    REQUIRE(back != std::string::npos);
+    CHECK(heard.substr(joined + 7, 32) == heard.substr(back + 7, 32));
+    const auto other = heard.find("join 3 ");
+    REQUIRE(other != std::string::npos);
+    CHECK(heard.substr(other + 7, 32) != heard.substr(joined + 7, 32));
+    CHECK(heard.find("leave") == std::string::npos);
+}
+
+TEST_CASE("a library built for another version of the border is not loaded, and the engine says so") {
+    Project p;
+    // What a library of ABI 3 does when an engine of today loads it.
+    p.file("game/game.cpp", R"(
+#include <aether/game_abi.h>
+#undef AETHER_GAME_ABI
+#define AETHER_GAME_ABI 3
+#include <aether/game.h>
+AETHER_GAME(game) { game.fn("ok", [](aether::Args) { return 1; }); }
+)");
+    CHECK(at(p.built(), "errors").as_array()->empty());
+    CHECK_FALSE(ok(p.call("game.call", R"({"name":"ok"})")));
+    CHECK(write_json(p.call("log.query", R"({"limit":1000})")).find("built for another engine") != std::string::npos);
 }
 
 TEST_CASE("a player's flood reaches the C++ at the player's share, also in a game without a script") {

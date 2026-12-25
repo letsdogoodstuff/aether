@@ -174,7 +174,8 @@ public:
     double heard(const Json& recorded, std::uint32_t of) {
         if (!module_.net) return 0;
         const net::Event e = event_of(recorded);
-        const AetherNetEvent event{static_cast<std::int32_t>(e.type), e.bytes, e.peer, text_of(e.name), text_of(e.reason), text_of(e.data)};
+        const AetherNetEvent event{static_cast<std::int32_t>(e.type), e.bytes, e.peer, text_of(e.name), text_of(e.reason), text_of(e.data),
+                                   text_of(e.who), text_of(e.table)};
         cause_ = of;
         waited_ms_ = 0;
         {

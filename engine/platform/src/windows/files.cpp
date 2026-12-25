@@ -91,6 +91,41 @@ bool rename_over(HANDLE file, const std::wstring& target) {
 
 }  // namespace
 
+Result<void> create_private_file(const fs::path& path, std::string_view data) {
+    if (has_nul(path)) return fail(ErrorCode::invalid_value, "path contains a NUL byte");
+    // An access list of one entry, for whoever runs this, and nothing inherited from the folder.
+    HANDLE process = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &process)) return io_error("cannot tell the user", path, ::GetLastError());
+    alignas(TOKEN_USER) unsigned char token[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    const BOOL told = ::GetTokenInformation(process, TokenUser, token, sizeof(token), &size);
+    const DWORD why = ::GetLastError();
+    ::CloseHandle(process);
+    if (!told) return io_error("cannot tell the user", path, why);
+    const PSID user = reinterpret_cast<const TOKEN_USER*>(token)->User.Sid;
+    alignas(ACL) unsigned char list[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE];
+    SECURITY_DESCRIPTOR descriptor;
+    ACL* const acl = reinterpret_cast<ACL*>(list);
+    if (!::InitializeAcl(acl, sizeof(list), ACL_REVISION) || !::AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, user) ||
+        !::InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) || !::SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE) ||
+        !::SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED))
+        return io_error("cannot make an access list", path, ::GetLastError());
+    SECURITY_ATTRIBUTES attributes{.nLength = sizeof(SECURITY_ATTRIBUTES), .lpSecurityDescriptor = &descriptor, .bInheritHandle = FALSE};
+    const fs::path temp = long_path(path.parent_path() / std::format(L".aether-{:x}-{:x}", ::GetCurrentProcessId(), ::GetTickCount64() & 0xFFFFFF));
+    Handle file(::CreateFileW(temp.c_str(), GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file) return io_error("cannot create a file", path, ::GetLastError());
+    DWORD written = 0;
+    const bool whole = ::WriteFile(file.get(), data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size() && ::FlushFileBuffers(file.get());
+    const DWORD failed = ::GetLastError();
+    file.close();
+    // MoveFileW does not replace, and the file keeps its access list.
+    if (whole && ::MoveFileW(temp.c_str(), long_path(path).c_str())) return {};
+    const DWORD code = whole ? ::GetLastError() : failed;
+    ::DeleteFileW(temp.c_str());
+    if (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS) return fail(ErrorCode::conflict, "there is such a file already", path.string());
+    return io_error("cannot write", path, code);
+}
+
 std::chrono::system_clock::time_point system_time(fs::file_time_type time) { return since_1601(time.time_since_epoch().count()); }
 
 Result<std::string> read_file(const fs::path& path, std::size_t max_bytes, Links links) { return read_whole<std::string>(path, max_bytes, links); }

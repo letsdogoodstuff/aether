@@ -38,16 +38,22 @@ public:
         Kind kind = Kind::ping;
         std::uint32_t peer = 0;
         std::string name, data;
+        std::string who;  // of a hello: what stands for the player's key at this table (noise.h)
     };
 
     // `most_message`: bytes of what a player at the table may send in one message.
-    static Link host_side(const Key& key, std::size_t most_message = std::size_t{4} << 20) {
+    // `table`: the hash of the table's id (table_hash), which the player is told.
+    static Link host_side(const Key& key, std::size_t most_message = std::size_t{4} << 20, const Key& table = {}) {
         Link link(true, key);
         link.most_ = most_message;
+        link.table_ = table;
         return link;
     }
-    // Its first handshake message waits to be sent; the hello follows once the host has answered.
-    static Link player_side(const Key& key, std::string_view name);
+    // Its first handshake message waits to be sent; the third and the hello follow once the host has answered. `identity`:
+    // the player's secret; without one, somebody new.
+    static Link player_side(const Key& key, std::string_view name, const Key* identity = nullptr);
+    // At the host, once secured: who the player is (who_of their key at this table).
+    const std::string& who() const { return who_; }
 
     void receive(std::string_view bytes) {
         if (broken_.empty()) wire_ += bytes;
@@ -59,8 +65,10 @@ public:
     // At the host, after hello.
     void admit(std::uint32_t peer, std::string_view host_name);
     bool admitted() const { return admitted_; }
-    // The handshake is done: the other side has the room code.
+    // The handshake is done.
     bool secured() const { return secured_; }
+    // The other side has shown that it has the room code: at the host from the first message on, before it is secured.
+    bool shown() const { return secured_ || (handshake_ && handshake_->step() > 0 && host_); }
     // Forgets what waits to be sent.
     void discard_pending() {
         out_.clear();
@@ -76,7 +84,7 @@ public:
 
 private:
     Link(bool host, const Key& key) : host_(host) { handshake_.emplace(!host, key, kPrologue); }
-    static constexpr std::string_view kPrologue = "aether table\x01";  // another version of the protocol finds no table
+    static constexpr std::string_view kPrologue = "aether table\x02";  // another version of the protocol finds no table
     void record(std::string_view message);
     // Takes one Noise message off the wire; false while there is not a whole one.
     bool unseal();
@@ -86,6 +94,8 @@ private:
     bool short_ = false;                  // the last message was not full, so it had to end a frame
     std::size_t most_ = std::size_t{4} << 20;
     Cipher seal_, open_;
+    Key table_{}, identity_{};  // the host's table; the player's own secret, until it has been used
+    std::string who_;
     std::string name_;  // a player's, until it can be said
     std::string wire_, in_, out_, broken_;  // wire_: as it arrived; in_: what was in it
     std::size_t wire_read_ = 0, read_ = 0, sent_ = 0;

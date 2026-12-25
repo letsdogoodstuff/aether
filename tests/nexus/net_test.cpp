@@ -24,10 +24,10 @@ struct Seat {
     std::unique_ptr<Engine> engine;
     std::unique_ptr<Caller> call;
 
-    Seat(const std::shared_ptr<net::Carrier>& carrier, std::string_view script = {}, bool allowed = true, bool lan = false, bool run_lan = false) {
+    Seat(const std::shared_ptr<net::Carrier>& carrier, std::string_view script = {}, bool allowed = true, bool lan = false, bool run_lan = false, const std::filesystem::path& identity = {}) {
         if (allowed) write(dir.path / "network.json", lan ? R"({"enabled": true, "lan": true})" : R"({"enabled": true})");
         if (!script.empty()) write(dir.path / "scripts/table.ts", script);
-        engine = std::make_unique<Engine>(EngineOptions{.project = dir.path, .open_network = run_lan});
+        engine = std::make_unique<Engine>(EngineOptions{.project = dir.path, .open_network = run_lan, .identity = identity});
         engine->set_network(carrier);
         call = std::make_unique<Caller>(*engine);
         if (!script.empty()) REQUIRE_OK((*call)("entity.create", R"({"path":"/table","set":{"Script":{"file":"scripts/table.ts"}}})"));
@@ -38,7 +38,12 @@ struct Seat {
     }
     Json operator()(const std::string& command, const std::string& args = "{}") const { return (*call)(command, args); }
     void step(int ticks = 1) const { REQUIRE_OK((*call)("sim.step", "{\"ticks\":" + std::to_string(ticks) + "}")); }
-    std::string peers() const { return write_json(at((*call)("net.peers"), "result")); }
+    // Without `who`, which is another each run.
+    std::string peers() const {
+        std::string out = write_json(at((*call)("net.peers"), "result"));
+        for (std::size_t from = out.find(R"(,"who":")"); from != std::string::npos; from = out.find(R"(,"who":")")) out.erase(from, 41);
+        return out;
+    }
     // The events that have arrived, as the record has them.
     std::string heard() const { return write_json(at((*call)("sim.recording"), "result.runs")); }
     std::string hash() const { return str((*call)("sim.hash"), "result.all"); }
@@ -140,6 +145,11 @@ TEST_CASE("what cannot be had is told as an event, and a message too long is ref
     REQUIRE_OK(alone("net.host"));
     alone.step();
     CHECK(alone.heard().find("this engine has no network") != std::string::npos);
+    Seat nowhere(nullptr);
+    nowhere.step();
+    REQUIRE_OK(nowhere("net.join", R"({"address":"localhost","code":"ABCD-EFGH-JKLM-NPQR"})"));
+    nowhere.step();
+    CHECK(nowhere.heard().find("this engine has no network") != std::string::npos);
     const auto carrier = net::memory_carrier();
     Seat host(carrier), other(carrier);
     host.step();
@@ -753,4 +763,89 @@ TEST_CASE("a table is open to other machines only when the game and the run both
         CHECK(said(host).find("addresses are for ui() to show") != std::string::npos);
         CHECK(host.heard().find("memory:47800") == std::string::npos);
     }
+}
+
+TEST_CASE("the player's key is a file made at the first join, the same every time, and a damaged one is not replaced") {
+    const auto carrier = net::memory_carrier();
+    Seat host(carrier);
+    host.step();
+    REQUIRE_OK(host("net.host", R"({"table":"campaign one"})"));
+    host.step(2);
+    CHECK(host.heard().find(R"("table":"campaign one")") != std::string::npos);
+    TempDir keys;
+    const std::filesystem::path file = keys.path / "player.key";
+    std::string who;
+    for (int evening = 0; evening < 2; ++evening) {
+        Seat guest(carrier, {}, true, false, false, file);
+        CHECK(!std::filesystem::exists(file) == (evening == 0));
+        guest.step();
+        guest.join(host, "Ann");
+        guest.step(2);
+        host.step(2);
+        const std::string now = write_json(host("net.peers"));
+        const auto at = now.find(R"("who":")");
+        REQUIRE(at != std::string::npos);
+        if (evening == 0) who = now.substr(at + 7, 32);
+        CHECK(now.substr(at + 7, 32) == who);
+        guest("net.leave");
+        guest.step(1);
+        host.step(2);
+    }
+    CHECK(std::filesystem::file_size(file) == 32);
+#ifndef _WIN32
+    CHECK((std::filesystem::status(file).permissions() & (std::filesystem::perms::group_all | std::filesystem::perms::others_all)) == std::filesystem::perms::none);
+#endif
+    // Two runs with one key: the second has the seat, and the host hears of no one going or coming.
+    Seat first(carrier, {}, true, false, false, file), second(carrier, {}, true, false, false, file);
+    first.step();
+    second.step();
+    first.join(host, "Ann");
+    first.step(2);
+    host.step(2);
+    const std::string before = host.peers();
+    second.join(host, "Ann");
+    second.step(2);
+    first.step(2);
+    host.step(2);
+    CHECK(host.peers() == before);
+    CHECK(host.heard().find(R"("type":"back")") != std::string::npos);
+    CHECK(first.heard().find("taken over by another connection") != std::string::npos);
+    CHECK(first.peers() == R"({"role":"","me":0,"peers":[]})");
+    write(file, "short");
+    Seat damaged(carrier, {}, true, false, false, file);
+    damaged.step();
+    const Json refused = damaged("net.join", write_json(Json(Json::Object{{"address", "localhost"}, {"code", host.code()}})));
+    CHECK(write_json(refused).find("damaged") != std::string::npos);
+    CHECK(std::filesystem::file_size(file) == 5);
+}
+
+TEST_CASE("what the process above says opens the table again as it was") {
+    const auto carrier = net::memory_carrier();
+    Seat host(carrier);
+    host.step();
+    const std::string code = net::make_room_code();
+    host.engine->told_by_guard({"table 16 65536 41 " + code + " campaign\x1f" "1 gm"});
+    host.step();
+    CHECK(host.code() == code);
+    CHECK(host.heard().find(R"("table":"campaign 1")") != std::string::npos);
+    Seat ann(carrier);
+    ann.step();
+    REQUIRE_OK(ann.join(host));
+    ann.step();
+    host.step();
+    CHECK(host.peers().find(R"("id":41)") != std::string::npos);
+}
+
+TEST_CASE("an address and a code pasted with blanks around them are taken") {
+    const auto carrier = net::memory_carrier();
+    Seat host(carrier);
+    host.step();
+    REQUIRE_OK(host("net.host"));
+    host.step();
+    Seat ann(carrier);
+    ann.step();
+    REQUIRE_OK(ann("net.join", write_json(Json(Json::Object{{"address", " 127.0.0.1 \r\n"}, {"name", "ann"}, {"code", "  " + host.code() + " \n"}}))));
+    ann.step();
+    host.step();
+    CHECK(host.peers().find(R"("name":"ann")") != std::string::npos);
 }

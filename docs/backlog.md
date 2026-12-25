@@ -576,3 +576,10 @@ finished game ships its scripts compiled and has no TypeScript compiler.
 - ui(): a list that lays out only what is seen (every line is laid out now; 200 is the documented most).
 - ui.field: move and delete by grapheme (HarfBuzz clusters), not by code point; `max_length` likewise.
 - ui.field: tell the input method where the cursor is (`SDL_SetTextInputArea`), so its choices stand there.
+
+## Before a table opens to the internet (2026-12-25, not for version thirteen)
+
+- **Limits outlast a crash.** A table that the crash guard opens again starts its per-address speeds and its counts of
+  wrong codes and joins afresh, so somebody who can crash a host gets a full burst back each time. Carry them over in
+  what goes through the process above, the way the code and the next number do.
+- **Seats per address.** Whoever has the code can sit on every seat (`docs/architecture/network.md`).

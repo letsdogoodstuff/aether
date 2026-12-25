@@ -364,15 +364,19 @@ void caught(Thrown& thrown, F&& f) {
 
 }  // namespace detail
 
-// What happened at the network table. A host: hosting, join, message, leave, failed. A player: joined, message, lost,
-// failed. `data` is what was sent; it and the names are gone after the call that gives them.
+// What happened at the network table. A host: hosting, join, back, message, leave, failed. A player: joined, message,
+// lost, failed. `data` is what was sent; it and the names are gone after the call that gives them.
 struct NetEvent {
-    enum class Type { hosting, joined, join, leave, message, lost, failed };
+    enum class Type { hosting, joined, join, leave, message, lost, failed, back };
     Type type = Type::failed;
     std::uint32_t peer = 0;  // 1 is the host; players count on from 2
     std::string_view name, reason;
     std::span<const std::uint8_t> data;
     bool bytes = false;
+    // At the host. `who`, with join and back: 32 characters that stand for the player's key at this table; keep seats and
+    // notes under it, never under the name. `back`: the same player again, under the same number, in place of a connection
+    // that was still held; send them the table as it stands. `table`, with hosting: keep it, and give it to net.host.
+    std::string_view who, table;
     std::string_view text() const { return {reinterpret_cast<const char*>(data.data()), data.size()}; }
 };
 
@@ -615,7 +619,8 @@ public:
             Game& game = *static_cast<Game*>(g);
             if (!game.net_ || game.net_resting_) return;
             const NetEvent event{static_cast<NetEvent::Type>(e->type), e->peer, detail::view(e->name), detail::view(e->reason),
-                                 {reinterpret_cast<const std::uint8_t*>(e->data.data), e->data.size}, e->bytes != 0};
+                                 {reinterpret_cast<const std::uint8_t*>(e->data.data), e->data.size}, e->bytes != 0,
+                                 detail::view(e->who), detail::view(e->table)};
             game.guard(game.net_resting_, "on_net", [&] { game.net_(event); });
         };
         m.restored = [](void* g) {

@@ -3,6 +3,7 @@
 // A table of one host and its players, who talk only to the host. Messages arrive whole and in the order they were sent,
 // or the connection ends. Nothing here calls back: what happens is picked up with poll(). Thread-safe.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -30,11 +31,15 @@ struct Event {
         message,
         lost,    // at a player: the table is gone
         failed,  // it could not be opened or joined
+        back,    // at the host: a player who has a seat has come again on a new connection, which has it now
     };
     Type type = Type::failed;
     std::uint32_t peer = 0;
     std::string name, data, reason;
     bool bytes = false;  // `data` is bytes, not text
+    // At the host, of join and back: what stands for the player's key at this table, the same every time (`name` proves
+    // nothing). Of hosting: `table` is the table's id.
+    std::string who{}, table{};
 };
 
 // Ends with its destructor: the others are told.
@@ -70,12 +75,16 @@ struct Hosting {
     // The number of the first player to join; 0: from the start. A table opened again after a crash goes on counting, so
     // that nobody is given a number that the game still knows as somebody else's.
     std::uint32_t first_peer = 0;
+    // The table's id, which the game keeps with its campaign: a player is somebody else at each table. Empty: a new one.
+    std::string table{};
 };
 
 struct Joining {
     std::string address, name, code;
     std::uint16_t port = 0;  // where the address names none
     bool open = false;       // another machine of the same network may be joined
+    // The player's own secret (aether::net::Key), from which their key at each table is made. None: somebody new.
+    std::optional<std::array<unsigned char, 32>> identity{};
 };
 
 struct Address {

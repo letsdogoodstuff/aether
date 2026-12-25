@@ -82,12 +82,12 @@ bool is_net_event(const Json& event) {
     const Json::Object* fields = event.as_object();
     const Json* type = event.find("type");
     if (!fields || !type || !type->as_string()) return false;
-    constexpr std::string_view kTypes[]{"open", "hosting", "joined", "join", "leave", "message", "lost", "failed", "debt"};
+    constexpr std::string_view kTypes[]{"open", "hosting", "joined", "join", "leave", "message", "lost", "failed", "back", "debt"};
     if (std::ranges::find(kTypes, *type->as_string()) == std::end(kTypes)) return false;
     return std::ranges::all_of(*fields, [](const auto& field) {
         const auto& [key, value] = field;
         if (key == "peer" || key == "steps" || key == "after") return value.as_uint().has_value();
-        return (key == "type" || key == "name" || key == "data" || key == "bytes" || key == "reason") && value.as_string();
+        return (key == "type" || key == "name" || key == "data" || key == "bytes" || key == "reason" || key == "who" || key == "table") && value.as_string();
     });
 }
 
@@ -140,7 +140,7 @@ Result<Reply> input(Call& call) {
             if (!list || list->size() > 200) return fail(ErrorCode::invalid_value, "a list of at most 200 events", where);
             for (std::size_t i = 0; i < list->size(); ++i) {
                 if (!is_net_event((*list)[i]))
-                    return fail(ErrorCode::invalid_value, "a network event is {type, peer?, name?, data? or bytes? (base64), reason?}, as sim.recording returns it", index_path(where, i));
+                    return fail(ErrorCode::invalid_value, "a network event is {type, peer?, name?, who?, table?, data? or bytes? (base64), reason?}, as sim.recording returns it", index_path(where, i));
                 run.net.push_back((*list)[i]);
             }
         }
@@ -417,7 +417,7 @@ void register_input_commands(Registry& registry) {
                   .kind = CommandKind::mutation,
                   .args = object({{"actions", any("{\"move\":[0,1],\"jump\":true}; look is degrees per tick")},
                                   {"ui", array(any("{click: name} | {change: name, value} | {submit: name, value} | {back: true} | {pause: bool}"), "Done on the screens of ui() in the first of these ticks, without a pointer; see ui.tree for names", 1, 100)},
-                                  {"net", array(any("{type, peer?, name?, data? | bytes?, reason?}"), "What arrived over the network in the first of these ticks, as sim.recording returns it; a run that is given any opens no table", 1, 200)},
+                                  {"net", array(any("{type, peer?, name?, who?, table?, data? | bytes?, reason?}"), "What arrived over the network in the first of these ticks, as sim.recording returns it; a run that is given any opens no table", 1, 200)},
                                   {"pointer", any("{at: [x, y] in the picture, 0 to 1 from the top left, buttons?: [\"left\"], wheel?: notches, aspect?, height?: pixels of the picture}; scripts read it as input.pointer")},
                                   {"ticks", integer("For how many ticks; default 1", 1, static_cast<double>(kMostTicks))},
                                   {"at", integer("The first of them, counted from 1; default the next tick")},

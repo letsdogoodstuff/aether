@@ -3,7 +3,8 @@
 // The host:  aether run --project samples/table --play, then "Host a table". It shows a room code.
 // Between two computers of one network: both run with --lan as well, and the guest types the address the host shows.
 // The guest: the same from a copy of this folder (a project is run by one engine): type or paste the code and press Enter.
-// A guest who leaves may come back with the same code, and finds the table as it is now.
+// A guest who leaves may come back with the same code, and finds the table as it is now; the host's game knows them again.
+// Both on one computer share the player's key only as guests: a second guest there needs `--identity FILE`.
 //
 // The code is a secret, so its field is `secret: true`: what is typed stays out of the run's record, saved games and
 // ui.tree. The script gets it once, in "submit", hands it to net.join and keeps it nowhere. In a replay it is dots, and
@@ -13,7 +14,8 @@ const EDGE = 3
 const STEPS: Record<string, [number, number]> = { Left: [-1, 0], Right: [1, 0], Up: [0, -1], Down: [0, 1] }
 
 export default script({
-  state: { x: 0, z: 0, roll: 0, roller: "", address: "localhost", news: "Nobody is at the table yet." },
+  // table: this table's id; guest: who sat here last (net's `who`, not the name, which proves nothing).
+  state: { x: 0, z: 0, roll: 0, roller: "", address: "localhost", news: "Nobody is at the table yet.", table: "", guest: "" },
 
   start() {
     aether.call("game.cursor", { free: true }) // the game is played by pointing
@@ -27,7 +29,7 @@ export default script({
     }
     if (event.kind !== "click") return
     if (event.name === "Host a table") {
-      net.host({ name: "Host", players: 1 })
+      net.host({ name: "Host", players: 1, table: this.state.table })
       this.state.news = "Waiting for a guest."
     } else if (event.name === "Leave") {
       net.leave()
@@ -66,8 +68,11 @@ export default script({
 
   on_net(event: NetEvent) {
     const host = net.peers().role === "host"
-    if (event.type === "join") {
-      this.state.news = event.name + " sat down."
+    if (event.type === "hosting") {
+      this.state.table = event.table! // a saved game keeps it: the same guest is then the same another day
+    } else if (event.type === "join" || event.type === "back") {
+      this.state.news = event.name + (event.who === this.state.guest ? " is back." : " sat down.")
+      this.state.guest = event.who!
       this.tell()
     } else if (event.type === "leave") {
       this.state.news = "The guest left. The table stays as it is."

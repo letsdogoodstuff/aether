@@ -74,6 +74,32 @@ Result<String> read_whole(const fs::path& path, std::size_t max_bytes, Links lin
 
 }  // namespace
 
+Result<void> create_private_file(const fs::path& path, std::string_view data) {
+    if (has_nul(path)) return fail(ErrorCode::invalid_value, "path contains a NUL byte");
+    std::string temp = (path.parent_path() / ".aether-XXXXXX").string();
+    Fd fd(::mkstemp(temp.data()));  // mode 0600
+    if (fd.get() < 0) return io_error("cannot create a file", path, errno);
+    const auto abandon = [&](std::string_view what, int code) {
+        ::unlink(temp.c_str());
+        return io_error(what, path, code);
+    };
+    while (!data.empty()) {
+        const ssize_t n = ::write(fd.get(), data.data(), data.size());
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return abandon("cannot write", errno);
+        data.remove_prefix(static_cast<std::size_t>(n));
+    }
+    if (::fsync(fd.get()) != 0 || fd.close() != 0) return abandon("cannot sync", errno);
+    // Not rename, which would replace one that another process made meanwhile.
+    if (::link(temp.c_str(), path.c_str()) != 0) {
+        if (errno != EEXIST) return abandon("cannot create", errno);
+        ::unlink(temp.c_str());
+        return fail(ErrorCode::conflict, "there is such a file already", path.string());
+    }
+    ::unlink(temp.c_str());
+    return {};
+}
+
 std::chrono::system_clock::time_point system_time(fs::file_time_type time) {
     return std::chrono::time_point_cast<std::chrono::system_clock::duration>(std::chrono::file_clock::to_sys(time));
 }

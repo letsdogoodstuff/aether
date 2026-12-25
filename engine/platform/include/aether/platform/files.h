@@ -32,6 +32,10 @@ Result<LargeString> read_large_file(const std::filesystem::path& path, std::size
 // extended attributes or hard links; a new file gets mode 0644.
 Result<void> write_file_atomic(const std::filesystem::path& path, std::string_view data, Links links = Links::follow);
 
+// Makes a new file that the user alone can read and write (mode 0600; on Windows an access list with the user alone) and
+// that appears whole or not at all. conflict when there is one already, which is left as it is.
+Result<void> create_private_file(const std::filesystem::path& path, std::string_view data);
+
 // Resolves `path` (relative to `root`, or absolute) following every symlink, including dangling
 // ones, and fails with permission_denied if the result is outside `root`. `root` must exist.
 // The answer reflects the file system at the time of the call.

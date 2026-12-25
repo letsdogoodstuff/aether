@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "aether/nexus/guard.h"
+#include "aether/net/noise.h"
 #include "aether/net/session.h"
 #include "aether/nexus/protocol.h"
 #include "aether/platform/process.h"
@@ -351,3 +352,68 @@ TEST_CASE("guard: a table is opened again as it was: its code, its seats, its li
     }
 }
 
+
+namespace {
+
+// Keeps the seat under who the player is, and says which table it hosts.
+constexpr std::string_view kTableGame = R"cpp(#include <aether/game.h>
+#include <cstring>
+#include <string>
+struct Seats {
+    char ann[33] = {};
+    void save(aether::Bytes& into) const { into.write(this, sizeof *this); }
+    bool load(std::span<const std::uint8_t> from) {
+        if (from.size() != sizeof *this) return false;
+        std::memcpy(this, from.data(), from.size());
+        return true;
+    }
+};
+volatile int* nowhere = nullptr;
+AETHER_GAME(game) {
+    auto& seats = game.keep<Seats>("seats");
+    static std::string table, came = "nobody";
+    game.on_net([&](const aether::NetEvent& e) {
+        using Type = aether::NetEvent::Type;
+        if (e.type == Type::hosting) table = e.table;
+        if (e.type != Type::join) return;
+        if (!seats.ann[0]) std::memcpy(seats.ann, e.who.data(), std::min<std::size_t>(e.who.size(), 32)), came = "new";
+        else came = e.who == seats.ann ? "ann again" : "somebody else";
+        game.checkpoint();
+    });
+    game.fn("table", [](aether::Args) { return table; });
+    game.fn("came", [](aether::Args) { return came; });
+    game.fn("boom", [](aether::Args) { *nowhere = 1; return 0; });
+}
+)cpp";
+
+}  // namespace
+
+TEST_CASE("guard: after a crash the C++ hears the same table's id and knows who comes back") {
+    using Type = aether::net::Event::Type;
+    Run run;
+    write(run.dir.path / "game" / "game.cpp", kTableGame);
+    write(run.dir.path / "network.json", R"({"enabled": true, "port": 47933})");
+    run.start({"--empty", "--play", "--guard"});
+    REQUIRE(ok(run.call("net.host")));
+    pause(1500);
+    const auto said = [&](const std::string& name) { return *run.function(name).find("result")->find("value")->as_string(); };
+    const std::string table = said("table"), code = *run.call("net.code").find("result")->find("code")->as_string();
+    CHECK(table.size() == 32);
+    const auto carrier = aether::net::tcp_carrier();
+    const aether::net::Joining joining{.address = "127.0.0.1:47933", .name = "ann", .code = code, .identity = aether::net::make_identity()};
+    {
+        const auto ann = carrier->join(joining);
+        REQUIRE(heard(*ann, Type::joined, Type::failed).type == Type::joined);
+        pause(1500);
+        CHECK(said("came") == "new");
+        static_cast<void>(run.ask("game.call", R"({"name":"boom"})"));
+    }
+    run.wait_for("It goes on");
+    pause(1000);
+    CHECK(said("table") == table);
+    const auto ann = carrier->join(joining);
+    REQUIRE(heard(*ann, Type::joined, Type::failed).type == Type::joined);
+    pause(1500);
+    CHECK(said("came") == "ann again");
+    run.stop();
+}

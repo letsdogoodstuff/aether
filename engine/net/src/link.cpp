@@ -11,7 +11,8 @@ namespace {
 
 // A frame is its length (32 bits, least byte first, without itself), one byte of kind, and the body.
 constexpr std::size_t kMostPlain = 65535 - 16;  // of one Noise message
-constexpr std::size_t kHandshakeMessage = 48;    // a public key and a tag: it carries no payload
+// The three handshake messages: a key and a tag; a key, the table's id and a tag; a sealed key and a tag.
+constexpr std::size_t kHandshake[]{48, 80, 64};
 
 void put32(std::string& out, std::uint32_t v) {
     for (int i = 0; i < 4; ++i) out += static_cast<char>(v >> (8 * i) & 255);
@@ -107,8 +108,9 @@ bool near_address(std::string_view address) {
     return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) || (a == 100 && b >= 64 && b <= 127);
 }
 
-Link Link::player_side(const Key& key, std::string_view name) {
+Link Link::player_side(const Key& key, std::string_view name, const Key* identity) {
     Link link(false, key);
+    link.identity_ = identity ? *identity : make_identity();
     link.name_ = name.empty() ? std::string_view("player") : name.substr(0, kMostName);
     link.record(link.handshake_->write({}));
     return link;
@@ -146,7 +148,7 @@ bool Link::unseal() {
     const std::string_view left = std::string_view(wire_).substr(wire_read_);
     if (left.size() < 2) return whole();
     const std::size_t size = std::size_t{static_cast<unsigned char>(left[0])} << 8 | static_cast<unsigned char>(left[1]);
-    if (!secured_ && size != kHandshakeMessage) {
+    if (!secured_ && size != kHandshake[handshake_->step()]) {
         broken_ = "not the handshake";
         return false;
     }
@@ -155,15 +157,27 @@ bool Link::unseal() {
     wire_read_ += 2 + size;
     if (!secured_) {
         const auto payload = handshake_->read(message);
-        if (!payload || !payload->empty()) {
+        // Only the host's message carries anything: which table this is.
+        if (!payload || payload->size() != (host_ ? 0 : table_.size())) {
             broken_ = "the handshake failed";
             return false;
         }
-        if (host_) record(handshake_->write({}));
+        if (host_ && !handshake_->done()) {
+            const std::string_view table(reinterpret_cast<const char*>(table_.data()), table_.size());
+            record(handshake_->write(table));
+            return true;
+        }
+        if (!host_) {
+            std::copy(payload->begin(), payload->end(), table_.begin());
+            handshake_->set_static(player_secret(identity_, table_));
+            wipe(identity_);
+            record(handshake_->write({}));
+        }
         if (!handshake_->done()) {
             broken_ = "the handshake failed";
             return false;
         }
+        if (host_) who_ = who_of(handshake_->remote_static());
         std::tie(seal_, open_) = handshake_->split();
         handshake_.reset();
         secured_ = true;
@@ -247,6 +261,7 @@ std::optional<Link::Got> Link::next() {
         if (body.empty() || body.size() > kMostName || !plain_text(body)) return wrong("a name that cannot be");
         greeted_ = true;
         got.name = body;
+        got.who = who_;
         break;
     case Kind::welcome:
         if (host_ || admitted_ || body.size() < 4) return wrong("a welcome out of turn");

@@ -3,14 +3,18 @@
 // The run's table, if it has one. What happens at it reaches the simulation at the start of a tick and is recorded with the
 // inputs; a run whose inputs bring such events back is a replay and opens nothing.
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
+#include "aether/net/noise.h"
 #include "aether/net/session.h"
 #include "internal.h"
 
@@ -22,6 +26,9 @@ net::Event event_of(const Json& event);
 class NetSystem final : public SimSystem {
 public:
     explicit NetSystem(Engine::Impl& engine) : engine_(engine) {}
+    ~NetSystem() override {
+        if (own_) net::wipe(*own_);
+    }
     std::string_view name() const override { return "net"; }
     bool game_time() const override { return false; }  // a table is served while the game is paused
     void tick(SimContext& context) override;
@@ -29,10 +36,15 @@ public:
 
     void set_carrier(std::shared_ptr<net::Carrier> carrier) { carrier_ = std::move(carrier); }
     // `code` empty: a new room code. Another is that of the table which this run hosted before it was started again.
-    Result<void> host(std::string name, std::uint32_t players, std::size_t max_message, const std::string& code = {}, std::uint32_t first_peer = 0);
-    // Of the table this run hosts, for the process above: "<players> <max bytes> <next number> <code> <name>". Else empty.
+    // `table` empty: a new one.
+    Result<void> host(std::string name, std::uint32_t players, std::size_t max_message, std::string table = {}, const std::string& code = {}, std::uint32_t first_peer = 0);
+    // Of the table this run hosts, for the process above: "<players> <max bytes> <next number> <code> <table> <name>". Else empty.
     std::string hosting() const {
-        return role_ == "host" && !code_.empty() ? std::to_string(players_) + " " + std::to_string(max_message_) + " " + std::to_string(next_peer_) + " " + code_ + " " + name_ : std::string();
+        if (role_ != "host" || code_.empty()) return {};
+        // The table's id is one word of that line: its spaces go as a byte that plain text never holds.
+        std::string table = table_;
+        std::ranges::replace(table, ' ', '\x1f');
+        return std::to_string(players_) + " " + std::to_string(max_message_) + " " + std::to_string(next_peer_) + " " + code_ + " " + table + " " + name_;
     }
     // For a snapshot: {role, peers: [ids]}; null away from a table.
     Json snapshot_state() const;
@@ -68,6 +80,7 @@ private:
         bool lan = false;
     };
     Result<Settings> allowed() const;  // <project>/network.json
+    Result<std::array<unsigned char, 32>> identity();  // the player's secret (EngineOptions::identity)
     void close();
 
     Engine::Impl& engine_;
@@ -82,6 +95,9 @@ private:
     std::uint32_t next_peer_ = 0;  // one above the highest number a player of this table has had
     bool open_ = false;
     std::map<std::uint32_t, std::string> peers_;
+    std::string table_;  // the id of the table this run hosts
+    std::map<std::uint32_t, std::string> who_;  // at the host: of each player's key
+    std::optional<std::array<unsigned char, 32>> own_;  // the secret of a run that keeps none
     Json::Array pending_, events_;  // what the engine itself has to tell at the next tick; what this tick brought
 };
 

@@ -44,6 +44,11 @@ struct EngineOptions {
     // Whether a game that asks for it (network.json "lan") may open its table to other machines, and join one there:
     // `aether run --lan`, and an exported game that is played. Otherwise the network is this machine alone.
     bool open_network = false;
+    // Who the player is at network tables (docs/architecture/network.md). The file that holds their secret, made when
+    // they first join one; with `user_identity` and no file named, player.key in the user's application data; else a
+    // secret that ends with the run.
+    std::filesystem::path identity{};
+    bool user_identity = false;
     std::size_t max_batch_ops = 100'000;
     std::size_t max_page = 200;
     std::size_t max_entities = 1'000'000;
@@ -105,7 +110,7 @@ public:
     // Destroying an engine without this looks like a crash to the next one.
     void shutdown();
     // What the process above has for a run that it starts again (platform/guard): "hold <snapshot>" keeps that one,
-    // "table <players> <max bytes> <code> <name>" opens the table again under the same room code.
+    // "table <players> <max bytes> <next number> <code> <table id> <name>" opens the table again under the same room code.
     void told_by_guard(const std::vector<std::string>& lines);
 
     // The scene for a window: the running world, or else the authored one. advance() keeps it current while it is

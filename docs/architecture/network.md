@@ -38,9 +38,10 @@ with it; who has a seat stays. With `net.drop` this is how somebody is kept out 
 ## The protocol
 
 On the wire every message has its length before it, two bytes. First the handshake of
-**Noise_NNpsk0_25519_ChaChaPoly_SHA256** ([Noise, revision 34](https://noiseprotocol.org/noise.html)) on libsodium's
-primitives, 48 bytes each way, with the prologue `aether table` and the protocol's version and SHA-256 of the room code as
-the pre-shared key. Everything after it is in Noise's transport messages, of up to 65535 bytes.
+**Noise_XNpsk0_25519_ChaChaPoly_SHA256** ([Noise, revision 34](https://noiseprotocol.org/noise.html)) on libsodium's
+primitives: 48 bytes from the player, 80 from the host (with the table's id, hashed), 64 from the player again (their key,
+sealed). The prologue is `aether table` and the protocol's version, the pre-shared key SHA-256 of the room code. No more
+round trips than without the third message: the hello goes with it. Everything after it is in Noise's transport messages, of up to 65535 bytes.
 
 Inside them a frame is 4 bytes of length (least first), one byte of kind and the body. A player says hello (its name); the
 host answers welcome (the player's number, its name) or refuse. Then text (UTF-8), bytes, bye (why) and ping.
@@ -54,10 +55,40 @@ host answers welcome (the player's number, its name) or refuse. Then text (UTF-8
   length is read.
 - Anything out of turn or malformed ends the connection. A player at the table is told why.
 - A name is 1 to 64 bytes of UTF-8 without control characters, characters that take no room, or characters that turn the
-  direction of writing. **A name proves nothing**: two players may give the same, or the host's, and whoever has the code
-  can come as somebody who is away.
+  direction of writing. **A name proves nothing**: two players may give the same, or the host's. Who somebody is, the
+  host learns from their key (below).
 - A ping when nothing was said for 5 s; 15 s without a byte and the other side is gone.
 - One who does not take what is sent, so that more than 16 MiB wait for them, is dropped.
+
+## Who a player is
+
+The host's `on_net` gets `who` with `join` and `back`: 32 hex characters, a hash of the public key that the player proved
+to hold in the handshake. Keep seats, roles and notes under `who`, never under the name. Others at the table get neither
+unless the game sends it.
+
+- **One secret per player, one key per table.** The player's engine keeps 32 random bytes; the key shown at a table is
+  made from them and the table's id (HMAC-SHA-256). Two tables cannot tell that they see the same person.
+- **The table's id** is made by the first `net.host` and comes with the `hosting` event. The game keeps it in the state
+  that its saved games hold and gives it to `net.host({table})` from then on. **Without it everybody is new** each time.
+- **The file** is `player.key` in the user's application data (`aether.player`), made at the first join, readable by that
+  user alone (mode 0600; on Windows an access list with that user only: **not tried, no Windows machine yet**). It is not
+  encrypted, like an SSH key without a passphrase, and never in a project, a saved game, a record or a log. A damaged one
+  is reported and left as it is. `aether run --identity FILE` takes another: needed for two guests on one computer.
+  An exported game has no such switch: two copies of it as guests on one computer take the seat from each other.
+- **Changing computers, or a new installation:** before the first join on the new one, copy `player.key` there. It is in
+  `~/Library/Application Support/aether.player/` on macOS and `%LOCALAPPDATA%\aether.player\` on Windows; make the folder
+  if it is not there, and keep the file from other people. A join with no file there makes a new one, which the copy then
+  replaces. With the file the player has their `who` at every table as before. There is no export command.
+- **`player.key` lost, and no copy of it:** there is no account and no recovery. The next join makes a new key, so at
+  every table the player is somebody new. They tell the host who they are; the game, if it has a way, moves the seat
+  to the new `who` and forgets the old one.
+- **A stolen file and the room code** let somebody sit as that player. `net.new_code`, and the game forgetting that `who`,
+  end it.
+- **The same key again** while its connection is still held (a line that dropped, a second window): the newer one has the
+  seat, with the same number; the older is told "this seat was taken over by another connection of yours" and the engine
+  does not connect again by itself. The host's game hears `back`, not `leave` and `join`. A full table lets its own back in.
+- A host that names another table's id gets the key the player has there, but cannot use it elsewhere: what is proved is
+  bound to that one handshake. It could tell that this is a player whose `who` at that table it already had.
 
 ## Those who come and those who send too much
 
@@ -92,8 +123,11 @@ address, and so is everybody on 127.0.0.1.
   player's debt. What the game does with a message later, in `on_tick`, counts against nobody. A player with four pieces of `later()`
   work out, started by their messages or by those pieces' `done`, is not heard until one lands.
 
-**Before a table opens to the internet**, two things are still missing: a key for each player, and a limit of seats per
-address (whoever has the code can sit on every seat).
+**A table that the crash guard opens again** keeps its code, its id and its numbering, so who joins again has the same
+`who` and a number nobody had before. Its counts of wrong codes and of joins start anew.
+
+**Before a table opens to the internet**, one thing is still missing: a limit of seats per address (whoever has the code
+can sit on every seat, with a key made for each).
 
 ## A script that fails at a table
 

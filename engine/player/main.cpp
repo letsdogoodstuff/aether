@@ -310,7 +310,7 @@ int main(int argc, char** argv) {
 
     nexus::Engine engine({.project = resources / "game", .data = fs::canonical(data), .cooked = resources / "cooked", .picks = picks,
                           // A game that asks may be reached from other machines; a check run, which nobody sits at, may not.
-                          .open_network = ticks == 0});
+                          .open_network = ticks == 0, .user_identity = ticks == 0});
     engine.log().set_sink([log, ticks](const LogRecord& r) {
         if (r.level >= LogLevel::info) log->line(r);
         if (r.level >= LogLevel::warn && ticks) std::fprintf(stderr, "problem: [%s] %s\n", r.category.c_str(), r.message.c_str());

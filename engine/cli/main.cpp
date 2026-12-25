@@ -43,9 +43,10 @@ constexpr const char* kUsage =
     "  aether new DIR                       a project that runs at once, in a new or empty folder\n"
     "  aether run [--headless] [--project DIR] [--scene FILE | --empty] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
     "             [--size WIDTHxHEIGHT] [--display N] [--max-fps N] [--no-even-pace] [--fullscreen] [--no-focus] [--guard | --no-guard]\n"
-    "             [--play] [--mode fast|radiance] [--mute] [--lan] [--pick FILE]... [--trust-code]\n"
+    "             [--play] [--mode fast|radiance] [--mute] [--lan] [--identity FILE] [--pick FILE]... [--trust-code]\n"
     "                                       --lan: a game whose network.json has \"lan\": true may be reached by, and join, other\n"
     "                                       machines of the same network; without it the network is this machine alone\n"
+    "                                       --identity: the file of the player's key, to be another player on the same computer\n"
     "  aether call <command> [json | -] [--socket PATH] [--session NAME] [--scope S]...\n"
     "                                   [--dry-run] [--txn ID] [--timeout-ms N] [--project DIR]\n"
     "  aether describe [command | component] [--json]\n"
@@ -63,7 +64,7 @@ int usage(const std::string& problem) {
 
 struct Options {
     std::vector<std::string> words;  // positional
-    fs::path socket, project = ".";
+    fs::path socket, project = ".", identity;
     std::string scene, size;
     long display = -1, max_fps = 0;
     bool fullscreen = false, focus = true, even_pace = true;
@@ -131,6 +132,7 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
         else if (arg == "--project") { if (!value(text)) return false; out.project = text; out.project_given = true; }
         else if (arg == "--session") { if (!value(out.session)) return false; }
         else if (arg == "--txn") { if (!value(out.txn)) return false; }
+        else if (arg == "--identity") { if (!value(text)) return false; out.identity = text; }
         else if (arg == "--pick") { if (!value(text)) return false; out.picks.emplace_back(text); }
         else if (arg == "--scope") { if (!value(text)) return false; out.scopes.push_back(text); }
         else if (arg == "--txn-timeout") { if (!number(out.txn_timeout)) return false; }
@@ -239,6 +241,8 @@ int run(const Options& options) {
     engine_options.project = fs::canonical(options.project);
     for (const fs::path& file : options.picks) engine_options.picks.push_back(fs::absolute(file));
     engine_options.open_network = options.lan;
+    engine_options.user_identity = true;
+    if (!options.identity.empty()) engine_options.identity = fs::absolute(options.identity);
     engine_options.trust_code = options.trust_code;
 #ifdef AETHER_WINDOW
     // Somebody sits at a window that may take the focus: ask them. Otherwise the engine says in game.status what allows it.

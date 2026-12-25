@@ -9,7 +9,7 @@
 namespace aether::net {
 namespace {
 
-constexpr std::string_view kName = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
+constexpr std::string_view kNames[]{"Noise_XNpsk0_25519_ChaChaPoly_SHA256", "Noise_NNpsk0_25519_ChaChaPoly_SHA256", "Noise_XNpsk3_25519_ChaChaPoly_SHA256"};
 constexpr std::string_view kAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 constexpr std::size_t kCodeLength = 16, kTag = crypto_aead_chacha20poly1305_ietf_ABYTES;
 static_assert(kAlphabet.size() == 32);
@@ -84,10 +84,11 @@ std::optional<std::string> Cipher::decrypt(std::string_view sealed, std::string_
     return out;
 }
 
-Handshake::Handshake(bool initiator, const Key& psk, std::string_view prologue, const Key* ephemeral) : initiator_(initiator), psk_(psk) {
+Handshake::Handshake(bool initiator, const Key& psk, std::string_view prologue, const Key* ephemeral, Pattern pattern)
+    : pattern_(pattern), initiator_(initiator), psk_(psk) {
     ready();
     // The name is longer than a hash, so it is hashed (section 5.2).
-    h_ = sha256(kName);
+    h_ = sha256(kNames[static_cast<std::size_t>(pattern)]);
     ck_ = h_;
     mix_hash(prologue);
     if (ephemeral) e_ = *ephemeral;
@@ -95,7 +96,7 @@ Handshake::Handshake(bool initiator, const Key& psk, std::string_view prologue, 
 }
 
 Handshake::~Handshake() {
-    for (Key* key : {&psk_, &ck_, &e_}) sodium_memzero(key->data(), key->size());
+    for (Key* key : {&psk_, &ck_, &e_, &s_}) sodium_memzero(key->data(), key->size());
 }
 
 void Handshake::mix_hash(std::string_view data) { h_ = sha256(view(h_), data); }
@@ -119,24 +120,45 @@ std::string Handshake::encrypt_and_hash(std::string_view plain) {
     return out;
 }
 
+std::optional<std::string> Handshake::decrypt_and_hash(std::string_view sealed) {
+    auto plain = cipher_.decrypt(sealed, view(h_));
+    if (plain) mix_hash(sealed);
+    return plain;
+}
+
+bool Handshake::mix_shared(const Key& secret, const Key& their) {
+    Key shared;
+    if (crypto_scalarmult_curve25519(shared.data(), secret.data(), their.data()) != 0) return false;
+    mix_key(view(shared));
+    sodium_memzero(shared.data(), shared.size());
+    return true;
+}
+
 std::string Handshake::write(std::string_view payload) {
-    if (failed_ || step_ != (initiator_ ? 0 : 1)) return {};
-    if (step_ == 0) mix_key_and_hash(view(psk_));
-    // Made only now: a host does this work for nobody whose first message did not pass.
-    if (!has_key_) randombytes_buf(e_.data(), e_.size());
-    has_key_ = true;
-    crypto_scalarmult_curve25519_base(e_public_.data(), e_.data());
-    std::string out(view(e_public_));
-    mix_hash(out);
-    mix_key(out);  // as `e` does wherever a pre-shared key is used (section 9.2)
-    if (step_ == 1) {
-        Key shared;
-        if (crypto_scalarmult_curve25519(shared.data(), e_.data(), remote_.data()) != 0) {
+    // The initiator writes the messages with an even number, the responder the other.
+    if (failed_ || done() || (step_ % 2 == 0) != initiator_) return {};
+    std::string out;
+    if (step_ < 2) {
+        if (step_ == 0 && pattern_ != Pattern::xn_psk3) mix_key_and_hash(view(psk_));
+        // Made only now: a host does this work for nobody whose first message did not pass.
+        if (!has_key_) randombytes_buf(e_.data(), e_.size());
+        has_key_ = true;
+        crypto_scalarmult_curve25519_base(e_public_.data(), e_.data());
+        out = view(e_public_);
+        mix_hash(out);
+        mix_key(out);  // as `e` does wherever a pre-shared key is used (section 9.2)
+        if (step_ == 1 && !mix_shared(e_, remote_)) {
             failed_ = true;
             return {};
         }
-        mix_key(view(shared));
-        sodium_memzero(shared.data(), shared.size());
+    } else {
+        const Key mine = public_of(s_);
+        out = encrypt_and_hash(view(mine));
+        if (!mix_shared(s_, remote_)) {
+            failed_ = true;
+            return {};
+        }
+        if (pattern_ == Pattern::xn_psk3) mix_key_and_hash(view(psk_));
     }
     out += encrypt_and_hash(payload);
     ++step_;
@@ -148,22 +170,24 @@ std::optional<std::string> Handshake::read(std::string_view message) {
         failed_ = true;
         return std::optional<std::string>{};
     };
-    if (failed_ || step_ != (initiator_ ? 1 : 0) || message.size() < remote_.size() + kTag) return wrong();
-    if (step_ == 0) mix_key_and_hash(view(psk_));
-    const std::string_view their = message.substr(0, remote_.size());
-    std::copy(their.begin(), their.end(), remote_.begin());
-    mix_hash(their);
-    mix_key(their);
-    if (step_ == 1) {
-        Key shared;
-        if (crypto_scalarmult_curve25519(shared.data(), e_.data(), remote_.data()) != 0) return wrong();
-        mix_key(view(shared));
-        sodium_memzero(shared.data(), shared.size());
+    const std::size_t key_size = remote_.size() + (step_ == 2 ? kTag : 0);
+    if (failed_ || done() || (step_ % 2 == 0) == initiator_ || message.size() < key_size + kTag) return wrong();
+    const std::string_view their = message.substr(0, key_size);
+    if (step_ < 2) {
+        if (step_ == 0 && pattern_ != Pattern::xn_psk3) mix_key_and_hash(view(psk_));
+        std::copy(their.begin(), their.end(), remote_.begin());
+        mix_hash(their);
+        mix_key(their);
+        if (step_ == 1 && !mix_shared(e_, remote_)) return wrong();
+    } else {
+        const auto opened = decrypt_and_hash(their);
+        if (!opened) return wrong();
+        std::copy(opened->begin(), opened->end(), remote_static_.begin());
+        if (!mix_shared(e_, remote_static_)) return wrong();
+        if (pattern_ == Pattern::xn_psk3) mix_key_and_hash(view(psk_));
     }
-    const std::string_view sealed = message.substr(remote_.size());
-    auto payload = cipher_.decrypt(sealed, view(h_));
+    auto payload = decrypt_and_hash(message.substr(key_size));
     if (!payload) return wrong();
-    mix_hash(sealed);
     ++step_;
     return payload;
 }
@@ -173,6 +197,49 @@ std::pair<Cipher, Cipher> Handshake::split() const {
     const Cipher first(out[0]), second(out[1]);
     return initiator_ ? std::pair{first, second} : std::pair{second, first};
 }
+
+Key make_identity() {
+    ready();
+    Key out;
+    randombytes_buf(out.data(), out.size());
+    return out;
+}
+
+std::string make_table_id() {
+    ready();
+    std::array<unsigned char, 16> random;
+    randombytes_buf(random.data(), random.size());
+    std::string out;
+    for (const unsigned char byte : random) out += {"0123456789abcdef"[byte >> 4], "0123456789abcdef"[byte & 15]};
+    return out;
+}
+
+Key table_hash(std::string_view id) {
+    ready();
+    return sha256("aether table id\x01", id);
+}
+
+Key player_secret(const Key& identity, const Key& table) {
+    ready();
+    return hmac(identity, "aether player key\x01", view(table));
+}
+
+Key public_of(const Key& secret) {
+    ready();
+    Key out;
+    crypto_scalarmult_curve25519_base(out.data(), secret.data());
+    return out;
+}
+
+std::string who_of(const Key& public_key) {
+    ready();
+    const Key hash = sha256("aether player\x01", view(public_key));
+    std::string out;
+    for (std::size_t i = 0; i < 16; ++i) out += {"0123456789abcdef"[hash[i] >> 4], "0123456789abcdef"[hash[i] & 15]};
+    return out;
+}
+
+void wipe(Key& secret) { sodium_memzero(secret.data(), secret.size()); }
 
 void wipe(std::string& secret) {
     sodium_memzero(secret.data(), secret.size());

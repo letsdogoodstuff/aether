@@ -135,6 +135,12 @@ std::pair<Speaker, Speaker> two_sides(std::string_view name = "ann") {
     s.first.link.receive(s.second.take());
     CHECK_FALSE(s.first.link.next());
     REQUIRE(s.first.link.secured());
+    // The third handshake message; the hello stays where it is, to be sent.
+    constexpr std::size_t third = 2 + 64;
+    s.second.link.receive(s.first.link.pending().substr(0, third));
+    s.first.link.sent(third);
+    CHECK_FALSE(s.second.link.next());
+    REQUIRE(s.second.link.secured());
     return s;
 }
 
@@ -539,7 +545,7 @@ TEST_CASE("Noise_NNpsk0_25519_ChaChaPoly_SHA256 gives the published test vector"
          "e2fa0bed0603b62d3ccac2ecabbf3fe33f3e86514909b323361626266cb2471cc8"},
         {"457567656e2042f6686d20766f6e2042617765726b",
          "0c01dc9cec1fe4ddd692e8dd32188aa351088dc91183639a53b57aa4692b5ebdef8b8ca111"}};
-    Handshake initiator(true, psk, prologue, &one), responder(false, psk, prologue, &other);
+    Handshake initiator(true, psk, prologue, &one, Handshake::Pattern::nn_psk0), responder(false, psk, prologue, &other, Handshake::Pattern::nn_psk0);
     const std::string first = initiator.write(unhex(messages[0].first));
     CHECK(first == unhex(messages[0].second));
     CHECK(responder.read(first) == unhex(messages[0].first));
@@ -558,6 +564,112 @@ TEST_CASE("Noise_NNpsk0_25519_ChaChaPoly_SHA256 gives the published test vector"
         CHECK(sealed == unhex(messages[i].second));
         CHECK((from_initiator ? responder_receives : initiator_receives).decrypt(sealed) == unhex(messages[i].first));
     }
+}
+
+TEST_CASE("Noise_XNpsk3_25519_ChaChaPoly_SHA256 gives the published test vector") {
+    // From cacophony, as above. It has every step of XNpsk0, which the table uses, with the pre-shared key mixed in last
+    // instead of first; NNpsk0 above has it mixed in first. No published vector of XNpsk0 itself was found.
+    const auto unhex = [](std::string_view text) {
+        std::string out;
+        for (std::size_t i = 0; i + 1 < text.size(); i += 2) out += static_cast<char>(std::stoi(std::string(text.substr(i, 2)), nullptr, 16));
+        return out;
+    };
+    const auto key = [&](std::string_view text) {
+        const std::string raw = unhex(text);
+        Key out{};
+        std::copy(raw.begin(), raw.end(), out.begin());
+        return out;
+    };
+    const Key psk = key("54686973206973206d7920417573747269616e20706572737065637469766521"), mine = key("e61ef9919cde45dd5f82166404bd08e38bceb5dfdfded0a34c8df7ed542214d1"), one = key("893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a"), other = key("bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b");
+    const std::string prologue = unhex("4a6f686e2047616c74");
+    const std::pair<const char*, const char*> messages[]{
+        {"4c756477696720766f6e204d69736573",
+         "ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c7944f3ef7ece9904d3b488f58eda535e82720ab66c0999797c721aedca869c00482f"},
+        {"4d757272617920526f746862617264",
+         "95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f1448088432dbe66e7d7325bbe1c20944117bd997d72856275f8ee8a3b40e35231358626"},
+        {"462e20412e20486179656b",
+         "157b2941579b738727f67a7c0990fc4d9527da6d0392b9be53e4aa4ae055f1c9e4357e153473874b445f6d9f4c2021a83128a85deb5e396779ef27bdf476bc7294660766ac17fb221eafd4"},
+        {"4361726c204d656e676572",
+         "ef7bb1b7521fe1c8eefc0b024f3763a4683f70a1e8713891243545"},
+        {"4a65616e2d426170746973746520536179",
+         "437b82d61a9c8553ecf104d59b30c7f2c784f5ded7a30acf99c371e8ccaada0252"},
+        {"457567656e2042f6686d20766f6e2042617765726b",
+         "48462e582831f9f5e3cbace0820b1c67a69a8ee7ceaec553d756367ff631000ea2207bf8ba"}};
+    Handshake initiator(true, psk, prologue, &one, Handshake::Pattern::xn_psk3), responder(false, psk, prologue, &other, Handshake::Pattern::xn_psk3);
+    initiator.set_static(mine);
+    for (std::size_t i = 0; i < 3; ++i) {
+        Handshake &from = i == 1 ? responder : initiator, &to = i == 1 ? initiator : responder;
+        const std::string sent = from.write(unhex(messages[i].first));
+        CHECK(sent == unhex(messages[i].second));
+        CHECK(to.read(sent) == unhex(messages[i].first));
+    }
+    REQUIRE(initiator.done());
+    REQUIRE(responder.done());
+    CHECK(responder.remote_static() == public_of(mine));
+    CHECK(initiator.hash() == key("8b20c9e687e3a40f8669457a82ed091cdd51c82fb7e8529e8fe905c073b67ca5"));
+    CHECK(responder.hash() == initiator.hash());
+    auto [initiator_sends, initiator_receives] = initiator.split();
+    auto [responder_sends, responder_receives] = responder.split();
+    // Transport messages go on taking turns: the responder has the fourth.
+    for (std::size_t i = 3; i < std::size(messages); ++i) {
+        const bool from_initiator = i % 2 == 0;
+        const std::string sealed = (from_initiator ? initiator_sends : responder_sends).encrypt(unhex(messages[i].first));
+        CHECK(sealed == unhex(messages[i].second));
+        CHECK((from_initiator ? responder_receives : initiator_receives).decrypt(sealed) == unhex(messages[i].first));
+    }
+}
+
+TEST_CASE("a player is the same at one table every time, somebody else at another, and only with the secret") {
+    const Key me = make_identity(), table = table_hash("aaaa"), another = table_hash("bbbb");
+    const auto who = [](const Key& identity, const Key& at) { return who_of(public_of(player_secret(identity, at))); };
+    CHECK(who(me, table).size() == 32);
+    CHECK(who(me, table) == who(me, table));
+    CHECK(who(me, table) != who(me, another));
+    CHECK(who(me, table) != who(make_identity(), table));
+    CHECK(make_table_id() != make_table_id());
+}
+
+TEST_CASE("over TCP the host is told who a player is; the newer connection of the same key takes the seat") {
+    const auto carrier = tcp_carrier(kQuick);
+    const auto host = carrier->host({.name = "gm", .code = std::string(kCode), .players = 1, .table = "the table"});
+    Heard at_host{*host};
+    REQUIRE(at_host.has(Event::Type::hosting));
+    CHECK(at_host.first(Event::Type::hosting)->table == "the table");
+    const Key mine = make_identity();
+    const auto come = [&](const std::string& name) {
+        return carrier->join({.address = "127.0.0.1", .name = name, .code = std::string(kCode), .port = host->port(), .identity = mine});
+    };
+    const auto first = come("Ann");
+    Heard at_first{*first};
+    REQUIRE(at_first.has(Event::Type::joined));
+    REQUIRE(at_host.has(Event::Type::join));
+    const Event join = *at_host.first(Event::Type::join);
+    CHECK(join.who == who_of(public_of(player_secret(mine, table_hash("the table")))));
+    // The table has one seat and it is taken: its own player gets in all the same.
+    const auto second = come("Ann again");
+    Heard at_second{*second};
+    REQUIRE(at_second.has(Event::Type::joined));
+    REQUIRE(at_first.has(Event::Type::lost));
+    CHECK(at_first.first(Event::Type::lost)->reason == "this seat was taken over by another connection of yours");
+    REQUIRE(at_host.has(Event::Type::back));
+    const Event back = *at_host.first(Event::Type::back);
+    CHECK(back.peer == join.peer);
+    CHECK(back.who == join.who);
+    CHECK(back.name == "Ann again");
+    second->send(0, "me", false);
+    REQUIRE(at_host.has(Event::Type::message));
+    CHECK(at_host.first(Event::Type::message)->peer == join.peer);
+    host->send(join.peer, "you", false);
+    REQUIRE(at_second.has(Event::Type::message));
+    std::this_thread::sleep_for(700ms);  // longer than the last words take
+    at_host.until([] { return true; });
+    CHECK(at_host.count(Event::Type::leave) == 0);
+    CHECK(at_host.count(Event::Type::join) == 1);
+    // Another player finds the table full.
+    const auto other = sit(*carrier, *host, "Bo");
+    Heard at_other{*other};
+    REQUIRE(at_other.has(Event::Type::failed));
+    CHECK(at_other.first(Event::Type::failed)->reason == "the table is full");
 }
 
 TEST_CASE("a room code has 80 bits, no look-alikes, and is taken as people type it") {
@@ -991,6 +1103,34 @@ TEST_CASE("a table that ends stops listening without being asked anything") {
         CHECK(platform::connect_failed(late));
         platform::close_socket(late);
     }
+}
+
+}  // namespace
+
+namespace {
+
+TEST_CASE("a table opened again under its id knows who comes back") {
+    const auto carrier = tcp_carrier(kQuick);
+    const Key mine = make_identity();
+    const auto come = [&](Session& host, Heard& at_host) {
+        auto player = carrier->join({.address = "127.0.0.1", .name = "ann", .code = std::string(kCode), .port = host.port(), .identity = mine});
+        REQUIRE(at_host.has(Event::Type::join));
+        return player;
+    };
+    auto host = carrier->host({.name = "gm", .code = std::string(kCode), .table = "campaign-1"});
+    Heard first{*host};
+    REQUIRE(first.has(Event::Type::hosting));
+    const std::uint16_t port = host->port();
+    const auto before = come(*host, first);
+    const std::string who = first.first(Event::Type::join)->who;
+    REQUIRE(who.size() == 32);
+    host.reset();
+    host = carrier->host({.name = "gm", .code = std::string(kCode), .port = port, .first_peer = 41, .table = "campaign-1"});
+    Heard again{*host};
+    REQUIRE(again.has(Event::Type::hosting));
+    const auto after = come(*host, again);
+    CHECK(again.first(Event::Type::join)->who == who);
+    CHECK(again.first(Event::Type::join)->peer == 41);
 }
 
 }  // namespace

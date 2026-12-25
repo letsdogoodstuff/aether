@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define AETHER_GAME_ABI 3
+#define AETHER_GAME_ABI 4
 
 #ifdef __cplusplus
 extern "C" {
@@ -113,11 +113,13 @@ typedef struct {
     const AetherValue* all;            /* everything it says, as on_ui of a script gets it */
 } AetherUiEvent;
 
-/* What happened at the network table: hosting, joined, join, leave, message, lost, failed, in this order from 0. */
+/* What happened at the network table: hosting, joined, join, leave, message, lost, failed, back, in this order
+   from 0. */
 typedef struct {
     int32_t type, bytes; /* bytes: `data` was sent as bytes, not text */
     uint32_t peer;
     AetherText name, reason, data;
+    AetherText who, table; /* NetEvent in game.h */
 } AetherNetEvent;
 
 typedef struct {

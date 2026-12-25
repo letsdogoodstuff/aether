@@ -20,6 +20,7 @@ struct Seat {
     WaitingEvents inbox;
     Table* table = nullptr;  // null once it is over for this player
     std::uint32_t id = 0;
+    std::string who;
 };
 
 struct Table {
@@ -43,8 +44,9 @@ public:
         const std::lock_guard lock(hub_->mutex);
         table_.what = what;
         table_.next = std::max(table_.next, what.first_peer);
+        if (table_.what.table.empty()) table_.what.table = make_table_id();
         if (!key_of_room_code(what.code)) table_.inbox.put({.type = Event::Type::failed, .reason = "a table needs a room code"});
-        else if (hub_->tables.try_emplace(what.port, &table_).second) table_.inbox.put({.type = Event::Type::hosting});
+        else if (hub_->tables.try_emplace(what.port, &table_).second) table_.inbox.put({.type = Event::Type::hosting, .table = table_.what.table});
         else table_.inbox.put({.type = Event::Type::failed, .reason = "the port is taken"});
     }
     ~MemoryHost() override {
@@ -117,14 +119,23 @@ public:
             seat_.inbox.put({.type = Event::Type::failed, .reason = "the host did not let us in"});
             return;
         }
-        if (table.seats.size() >= table.what.players) {
+        const std::string mine = who_of(public_of(player_secret(who.identity.value_or(make_identity()), table_hash(table.what.table))));
+        Seat* old = nullptr;
+        for (auto& [id, seat] : table.seats)
+            if (seat->who == mine) old = seat;
+        if (!old && table.seats.size() >= table.what.players) {
             seat_.inbox.put({.type = Event::Type::failed, .reason = "the table is full"});
             return;
         }
         seat_.table = &table;
-        seat_.id = table.next++;
-        table.seats.emplace(seat_.id, &seat_);
-        table.inbox.put({.type = Event::Type::join, .peer = seat_.id, .name = who.name});
+        seat_.id = old ? old->id : table.next++;
+        seat_.who = mine;
+        if (old) {
+            old->inbox.put({.type = Event::Type::lost, .reason = "this seat was taken over by another connection of yours"});
+            old->table = nullptr;
+        }
+        table.seats.insert_or_assign(seat_.id, &seat_);
+        table.inbox.put({.type = old ? Event::Type::back : Event::Type::join, .peer = seat_.id, .name = who.name, .who = mine});
         seat_.inbox.put({.type = Event::Type::joined, .peer = seat_.id, .name = table.what.name});
     }
     ~MemoryPlayer() override {
