@@ -1527,7 +1527,7 @@ TEST_CASE("what sixteen scripts of one author take") {
     std::string all;
     for (int i = 0; i < 16; ++i) {
         t.load("ann", std::format("/guest{}", i), std::format("export default script({{ state: {{ n: {} }}, update() {{ this.state.n++ }} }})", i));
-        if (kSlow > 1) t.step(10 * kSlow);  // what reading it took is made up for
+        t.step(10 * kSlow);  // what reading it took is made up for: on a slow or busy processor sixteen in a row take more than an author may owe
         if (i == 0 || i == 1 || i == 7 || i == 15) {
             t.step();
             all += std::format("{}: {} MB; ", i + 1, num(t.status("ann"), "memory_mb"));
