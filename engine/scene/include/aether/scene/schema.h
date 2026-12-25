@@ -51,8 +51,11 @@ void validate_component(const ComponentValue& value, std::string_view path, Erro
 // Canonical stored form: rotations are normalised. Call on valid values only.
 void canonicalize_component(ComponentValue& value);
 
-// Every field, in schema order.
-Json component_to_json(const ComponentValue& value);
+// Which fields are written. What `not_default` leaves out is what component_from_json fills in over default_component(), to the bit.
+enum class Fields : std::uint8_t { all, not_default };
+
+// In schema order. With `not_default` a component of nothing but defaults is an empty object.
+Json component_to_json(const ComponentValue& value, Fields which = Fields::all);
 
 // Applies the fields present in `json` over `base`; absent fields keep their value. Unknown
 // fields are errors. Returns the validated result, or every error found.

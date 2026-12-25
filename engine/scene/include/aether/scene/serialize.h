@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "aether/core/json.h"
+#include "aether/scene/schema.h"
 #include "aether/scene/world.h"
 
 namespace aether::scene {
@@ -11,12 +12,14 @@ namespace aether::scene {
 inline constexpr int kSceneFormatVersion = 3, kOldestSceneFormat = 1;  // older ones are read, and look as they did
 inline constexpr JsonLimits kSceneLimits{.max_bytes = std::size_t{512} << 20, .max_depth = 16};
 
-Json record_to_json(const EntityRecord& record);  // {"id", "parent"?, "components"}
+Json record_to_json(const EntityRecord& record, Fields which = Fields::all);  // {"id", "parent"?, "components"}
 
 // Deterministic: entities ascending by ID, components and fields in schema order, one entity per
 // line. Equal content and next_id give identical bytes. Fails with limit_exceeded rather than
 // produce a scene over limits.max_bytes, which load_scene would refuse.
-Result<std::string> save_scene(const World& world, const JsonLimits& limits = kSceneLimits);
+// A scene holds only the fields that somebody has changed, so that it follows a default that we change. `Fields::all` is for what has
+// to stay as it was under another engine too: saved games.
+Result<std::string> save_scene(const World& world, const JsonLimits& limits = kSceneLimits, Fields which = Fields::not_default);
 
 // All or nothing; reports every error found (up to kMaxErrors). Absent component fields take
 // their defaults; unknown fields, components and versions are errors.

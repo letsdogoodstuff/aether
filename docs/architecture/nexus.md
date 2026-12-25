@@ -72,7 +72,7 @@ client is disconnected for a frame over 32 MiB, 256 MiB of unread responses, or 
 ## Recovery after a crash
 
 While the authored scene has unsaved changes, a copy is kept in `<project>/.aether/recovery.scene`: one header line
-(revision, time, scene path, entity count, length, checksum), then a scene document. A writer thread builds it from an
+(revision, time, scene path, entity count, length, checksum), then a scene document as `scene.save` writes it. A writer thread builds it from an
 immutable `Snapshot` and replaces it atomically; it is removed once the scene is saved, discarded, or the engine exits
 cleanly with nothing unsaved. The user's scene files are never written except by `scene.save`. Before a save,
 `scene.new` or `scene.load`, `.aether/state` records what it supersedes, so a kill never brings older work back.
@@ -229,7 +229,7 @@ the ears keep the camera's direction and stand on its view axis as deep as the `
 ### Saved games
 
 `game.save {slot}` writes the running world, between two ticks, to `<project>/saves/<slot>.save`: the scene's entities as far
-as they differ from the loaded scene, the tick, each script's `this.state` and each file's random numbers, the bodies (with
+as they differ from the loaded scene, each with all its fields, the tick, each script's `this.state` and each file's random numbers, the bodies (with
 Jolt's own record), clip times and the last tick's input. `game.load {slot}` puts it in place of the run; on any failure what
 ran goes on. A script may call `game.save`; it happens when the tick is over. **The same inputs after a load make the same
 run**, tick for tick (`sim.hash` gives a fingerprint per part; tested). That is so on one system with one build, not yet

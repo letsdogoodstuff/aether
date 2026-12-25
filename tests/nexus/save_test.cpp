@@ -15,6 +15,7 @@
 #include <doctest/doctest.h>
 
 #include "aether/core/json.h"
+#include "aether/scene/serialize.h"
 #include "aether/script/runtime.h"
 #include "harness.h"
 
@@ -323,6 +324,43 @@ TEST_CASE("a damaged save is refused and what runs goes on; a slot is only a nam
         CHECK_FALSE(ok(g.call("game.save", std::string(R"({"slot":")") + slot + "\"}")));
     g.ask("sim.reset");
     CHECK_FALSE(ok(g.call("game.save", R"({"slot":"one"})")));
+}
+
+TEST_CASE("a saved game holds whole entities, and knows its scene again when that is saved without its defaults") {
+    TempDir dir;
+    build(dir.path);
+    const fs::path level = dir.path / "level.scene";
+    // The file as engines wrote it that put down every field.
+    write(level, scene::save_scene(scene::load_scene(contents(level)).value(), scene::kSceneLimits, scene::Fields::all).value());
+    const auto whole = fs::file_size(level);
+    std::string state;
+    {
+        Game g(dir.path);
+        open(g);
+        g.step(30);
+        g.ask("game.save", R"({"slot":"one"})");
+        state = write_json(at(g.ask("sim.hash"), "result.parts.scene"));
+        const std::string saved = contents(dir.path / "saves" / "one.save");
+        const Json body = parse_json(std::string_view(saved).substr(saved.find('\n') + 1)).value();
+        std::size_t bodies = 0;
+        for (const Json& one : *body.find("changed")->as_array())
+            if (const Json* rigid = one.find("is")->find("components")->find("RigidBody")) {
+                ++bodies;
+                CHECK(rigid->as_object()->size() == scene::find_component("RigidBody")->fields.size());
+            }
+        CHECK(bodies > 0);
+    }
+    {
+        Game g(dir.path);
+        open(g);
+        g.ask("scene.save");
+        CHECK(fs::file_size(level) < whole / 2);
+    }
+    Game g(dir.path);
+    open(g);
+    const std::string warnings = write_json(at(g.ask("game.load", R"({"slot":"one"})"), "result.warnings"));
+    CHECK_MESSAGE(warnings.find("the scene has changed") == std::string::npos, warnings);
+    CHECK(write_json(at(g.ask("sim.hash"), "result.parts.scene")) == state);
 }
 
 TEST_CASE("a patched scene takes the save by id, and another kind of thing under an id is left alone") {

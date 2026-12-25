@@ -1027,7 +1027,7 @@ void register_scene_commands(Registry& registry) {
                   .args = object({{"path", string("Relative to the project directory"), true}, {"discard", discard}}),
                   .result = object({{"path", string("")}, {"entities", integer("")}}),
                   .permission = "project.write", .handler = &scene_load});
-    registry.add({.name = "scene.save", .doc = "Save the authored world to a scene file in the project.",
+    registry.add({.name = "scene.save", .doc = "Save the authored world to a scene file in the project. The file holds only the fields that differ from their defaults (describe), and follows those if a later engine has others.",
                   .kind = CommandKind::mutation,
                   .args = object({{"path", string("Relative to the project directory; default: the current file")},
                                   {"overwrite", boolean("Replace the file even if something else changed it since it was loaded")}}),

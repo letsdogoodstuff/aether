@@ -52,11 +52,28 @@ and `engine/scene`.
 ## Scene file, version 3
 
 `{"format":"aether.scene","version":3,"next_id":"e_...","entities":[{"id","parent"?,"components":{...}}]}`.
-Entities ascend by ID, one per line, all fields written, floats in shortest float form. Missing fields take defaults;
+Entities ascend by ID, one per line, floats in shortest float form. Missing fields take defaults;
 unknown keys, components, fields or versions are errors. Older versions are read and look as they did (`load_scene`): version 1
 had another meaning of `SkyLight.nits` and cameras that always kept `exposure_ev100`; before version 3 the air of every
 computed sky had a visual range of 54 km, so `SkyLight.visual_range` becomes that where the file has none, and a scene with a
 sun but without a SkyLight gets one on the sun's entity. Saving writes the current version.
+
+**Only the fields that differ from the component's default are written**, compared to the bit (-0 is not 0); a component of nothing but
+defaults is `{}`, as its presence means something. So a scene follows a default that we change, and shows what somebody chose. This holds for
+`scene.save` and the recovery file. What follows from it:
+
+- A value that somebody set and that happens to be the default is not told apart from one that nobody set.
+- Files from before 2026-12-25 hold every field, and so what the defaults were then. Saved again, they lose those that are today's defaults and
+  keep the others, `"clouds":0.5` for one: only somebody who knows the scene can say whether that was meant.
+- To change a default so that saved scenes look as they did, raise the version and fill in the old value on loading, as for version 3.
+- Whoever reads a scene file without `load_scene` has to fill in the defaults (`describe`), or ask the engine: `scene.query` gives all fields.
+
+Every field is written (`Fields::all`) where a value must not depend on the engine that reads it: in saved games, and with them in `sim.hash`,
+and in every answer: queries, `snapshot.diff`, conflicts. An exported game has its scenes and its engine together, so its defaults stay.
+
+No default is worked out from something else. Some stand for "as something else says" and are left out like any other: `Camera.night_darkness`
+-1 (as the sky is), `SkyLight.nits` 0 (the sky that the sun makes), `Collider.mesh` "" (the MeshRenderer's). `Script.params` always held only
+what differs from what the script declares.
 
 ## Measured
 
@@ -79,6 +96,13 @@ and run alternately with "after" in one session (load average 4 to 7); middle of
 | destroy all, by group | 22 | 23 |
 
 The reads are from the OS file cache, and `fsync` on macOS does not force the drive to flush.
+
+Without the defaults (2026-12-24, Apple M4, every field written against only what differs, by turns; `scene_bench FILE` takes a scene file):
+
+| Scene | file | save | load |
+|---|---|---|---|
+| Cascades, 1,757 entities (15 rounds, each a median of 5) | 453,086 -> 319,545 bytes | 1.44 -> 1.15 ms | 2.56 -> 2.13 ms |
+| the 100,000 entities above (one round) | 29.7 -> 19.4 MiB | 83 -> 73 ms | 170 -> 141 ms |
 
 ## Known limits
 

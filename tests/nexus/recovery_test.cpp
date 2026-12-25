@@ -79,6 +79,8 @@ TEST_CASE("unsaved work comes back marked unsaved, and each session is told once
         first.settle();
         CHECK(fs::exists(recovery_file(dir)));
         CHECK(num(first.call("status"), "result.recovery.last_written.entities") == 2);
+        // As a saved scene, it holds no defaults: what comes back has to follow those of the engine that reads it.
+        CHECK(slurp(recovery_file(dir)).contains(R"("PointLight":{"lumens":750.0})"));
     }
     {
         Local second(dir);

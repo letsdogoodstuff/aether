@@ -295,7 +295,7 @@ Result<void> RecoveryStore::write_now(const RecoveryImage& image) {
     const char* separator = "\n";
     for (const auto& record : image.snapshot.records()) {
         body += separator;
-        body += write_json(scene::record_to_json(*record));
+        body += write_json(scene::record_to_json(*record, scene::Fields::not_default));  // as save_scene, which is what follows
         separator = ",\n";
         if (body.size() > scene::kSceneLimits.max_bytes) {
             return fail(ErrorCode::limit_exceeded, "the scene is too large for a recovery file");

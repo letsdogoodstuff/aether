@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cfloat>
 #include <cmath>
 #include <format>
@@ -753,6 +754,40 @@ ComponentValue make_default(std::size_t index, std::index_sequence<I...>) {
     return table[index]();
 }
 
+// The fields of default_component(), by component and field. Not FieldSchema::default_value, which says the same and is written down a
+// second time for the enumerations.
+const std::vector<std::vector<FieldValue>>& defaults() {
+    static const std::vector<std::vector<FieldValue>> instance = [] {
+        std::vector<std::vector<FieldValue>> out;
+        for (const ComponentSchema& schema : schemas()) {
+            const ComponentValue value = default_component(schema.type);
+            std::vector<FieldValue>& fields = out.emplace_back();
+            for (const FieldSchema& f : schema.fields) fields.push_back(f.get(value));
+        }
+        return out;
+    }();
+    return instance;
+}
+
+bool same_bits(float a, float b) { return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b); }
+
+// To the bit: -0 is not the default 0, and has to come back as -0.
+bool same_value(const FieldValue& a, const FieldValue& b) {
+    if (a.index() != b.index()) return false;
+    if (const auto* v = std::get_if<float>(&a)) return same_bits(*v, std::get<float>(b));
+    if (const auto* v = std::get_if<Vec3>(&a)) {
+        const Vec3& w = std::get<Vec3>(b);
+        return same_bits(v->x, w.x) && same_bits(v->y, w.y) && same_bits(v->z, w.z);
+    }
+    if (const auto* v = std::get_if<Quat>(&a)) {
+        const Quat& w = std::get<Quat>(b);
+        return same_bits(v->x, w.x) && same_bits(v->y, w.y) && same_bits(v->z, w.z) && same_bits(v->w, w.w);
+    }
+    // The defaults of these are empty, so no number is compared here.
+    if (std::holds_alternative<Json>(a)) return field_to_json(a) == field_to_json(b);
+    return a == b;
+}
+
 }  // namespace
 
 std::span<const ComponentSchema> component_schemas() { return schemas(); }
@@ -788,11 +823,17 @@ void canonicalize_component(ComponentValue& value) {
     q = {q.x / length, q.y / length, q.z / length, q.w / length};
 }
 
-Json component_to_json(const ComponentValue& value) {
+Json component_to_json(const ComponentValue& value, Fields which) {
     const ComponentSchema& schema = schema_of(type_of(value));
+    const std::vector<FieldValue>& standard = defaults()[value.index()];
     Json::Object out;
-    out.reserve(schema.fields.size());
-    for (const FieldSchema& f : schema.fields) out.emplace_back(std::string(f.name), field_to_json(f.get(value)));
+    if (which == Fields::all) out.reserve(schema.fields.size());
+    for (std::size_t i = 0; i < schema.fields.size(); ++i) {
+        const FieldSchema& f = schema.fields[i];
+        const FieldValue field = f.get(value);
+        if (which == Fields::not_default && same_value(field, standard[i])) continue;
+        out.emplace_back(std::string(f.name), field_to_json(field));
+    }
     return Json(std::move(out));
 }
 

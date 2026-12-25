@@ -1,3 +1,4 @@
+#include <cmath>
 #include <filesystem>
 
 #include "aether/platform/files.h"
@@ -62,6 +63,95 @@ TEST_CASE("absent fields take defaults") {
     CHECK(world.get<PointLight>(EntityId{1})->range == PointLight{}.range);
 }
 
+namespace {
+// Another value of the same form: one that the schema allows, unless a rule between fields forbids it.
+FieldValue another(const FieldSchema& f) {
+    switch (f.type) {
+        case FieldType::boolean: return !std::get<bool>(f.default_value);
+        case FieldType::number: {
+            const float v = std::get<float>(f.default_value), more = v + 0.125f;
+            return !f.max || more <= *f.max ? more : v - 0.125f;
+        }
+        case FieldType::string:
+        case FieldType::asset: return std::string("other");
+        case FieldType::enumeration: return std::string(f.enum_values.back());
+        case FieldType::vec3:
+        case FieldType::color: return Vec3{0.25f, 0.5f, 0.75f};
+        case FieldType::rotation: return Quat{0, 1, 0, 0};
+        case FieldType::json: return Json(Json::Object{{"a", 1}});
+        case FieldType::list: return Json(Json::Array{Json(Json::Object{{"clip", "a"}, {"time", 1}, {"name", "b"}})});
+    }
+    return false;
+}
+}  // namespace
+
+TEST_CASE("a scene holds only the fields that differ from the default, and comes back the same") {
+    std::size_t fields = 0, loaded = 0;
+    for (const ComponentSchema& schema : component_schemas()) {
+        CAPTURE(schema.name);
+        const ComponentValue standard = default_component(schema.type);
+        CHECK(component_to_json(standard, Fields::not_default) == Json::make_object());
+        for (const FieldSchema& f : schema.fields) {
+            CAPTURE(f.name);
+            ComponentValue value = standard;
+            f.set(value, another(f));
+            REQUIRE(value != standard);
+            const Json written = component_to_json(value, Fields::not_default), whole = component_to_json(value);
+            REQUIRE(written.as_object()->size() == 1);
+            REQUIRE(written.find(f.name));
+            CHECK(*written.find(f.name) == *whole.find(f.name));
+            CHECK(whole.as_object()->size() == schema.fields.size());
+            ++fields;
+            if (const auto back = component_from_json(standard, written, "c")) {
+                ++loaded;
+                CHECK(*back == value);
+            }
+        }
+    }
+    CHECK(fields > 100);
+    CHECK(loaded > fields - 5);  // a rule between fields forbids the others: a light's inner angle above the outer one
+
+    World world;
+    ok(world.create({Name{"a"}, PointLight{}, Material{.roughness = 0.25f}}));
+    CHECK(text_of(world) == R"({"format":"aether.scene","version":3,"next_id":"e_0000000000000002","entities":[
+{"id":"e_0000000000000001","components":{"Name":{"value":"a"},"Material":{"roughness":0.25},"PointLight":{}}}
+]}
+)");
+}
+
+TEST_CASE("a value a bit beside the default, or -0 for 0, is written and stays") {
+    Transform t;
+    t.position = {-0.0f, 0, 0};
+    t.scale = {1, std::nextafter(1.0f, 2.0f), 1};
+    World world;
+    const EntityId id = ok(world.create({t, SkyLight{.yaw = -0.0f}, Material{.metallic = -0.0f}}));
+    const World back = ok(load_scene(text_of(world)));
+    CHECK(std::signbit(back.get<Transform>(id)->position.x));
+    CHECK(back.get<Transform>(id)->scale.y > 1.0f);
+    CHECK(std::signbit(back.get<SkyLight>(id)->yaw));
+    CHECK(std::signbit(back.get<Material>(id)->metallic));
+    CHECK(text_of(back) == text_of(world));
+}
+
+TEST_CASE("a file with every field, as they were, is read as the short one") {
+    World world;
+    for (const ComponentSchema& schema : component_schemas()) {
+        ComponentValue value = default_component(schema.type);
+        if (auto* name = std::get_if<Name>(&value)) name->value = "named";
+        if (auto* sky = std::get_if<SkyLight>(&value)) sky->clouds = 0.5f;  // once the default, and what somebody chose for all we know
+        ok(world.create({value}));
+    }
+    const std::string whole = ok(save_scene(world, kSceneLimits, Fields::all)), brief = text_of(world);
+    CHECK(whole.contains(R"("lumens":800.0)"));
+    CHECK_FALSE(brief.contains("lumens"));
+    CHECK(brief.contains(R"("SkyLight":{"clouds":0.5})"));
+    CHECK(brief.size() < whole.size() / 2);
+    const World from_whole = ok(load_scene(whole)), from_brief = ok(load_scene(brief));
+    CHECK(diff(from_whole.snapshot(), from_brief.snapshot()).empty());
+    CHECK(text_of(from_whole) == brief);
+    CHECK(ok(save_scene(from_brief, kSceneLimits, Fields::all)) == whole);
+}
+
 TEST_CASE("scenes of version 1 look as they did") {
     const auto load = [](const std::string& sun, const std::string& sky) {
         const World w = ok(load_scene(R"({"format":"aether.scene","version":1,"next_id":"e_0000000000000009","entities":[)" + sun +
@@ -105,6 +195,8 @@ TEST_CASE("scenes from before version 3 keep their hazier air") {
         CHECK_FALSE(load(version, sun + "," + sky("{}")).get<SkyLight>(EntityId{1}));  // never a second one
         // Saved and loaded again, it stays.
         CHECK(ok(load_scene(ok(save_scene(alone)))).get<SkyLight>(EntityId{1})->visual_range == 54000);
+        // What it has kept is not today's default, and so is in the file.
+        CHECK(ok(save_scene(alone)).contains(R"("SkyLight":{"visual_range":54000.0})"));
     }
     CHECK_FALSE(load(3, sun).get<SkyLight>(EntityId{1}));
     CHECK(load(3, sky("{}")).get<SkyLight>(EntityId{2})->visual_range == SkyLight{}.visual_range);

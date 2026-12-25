@@ -1,5 +1,6 @@
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <tuple>
 
 #include "aether/nexus/registry.h"
@@ -443,6 +444,37 @@ TEST_CASE("scene files stay inside the project and unsaved work is protected") {
     CHECK(str(call("scene.load", R"({"path":"bad.scene"})"), "error.path") == "format");
     CHECK(engine.authored().find_path("/a"));
     REQUIRE_OK(call("log.query", R"({"contains":"failed"})"));
+}
+
+TEST_CASE("a scene file holds what differs from the defaults, and every answer all fields") {
+    TempDir dir;
+    Engine engine({.project = dir.path});
+    Caller call{engine};
+    REQUIRE_OK(call("entity.create", R"({"path":"/lamp","set":{"PointLight":{"lumens":750},"Material":{}}})"));
+    REQUIRE_OK(call("scene.save", R"({"path":"a.scene"})"));
+    const auto text = [&] {
+        std::ifstream in(dir.path / "a.scene", std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const std::string first = text();
+    CHECK_MESSAGE(first.contains(R"("components":{"Name":{"value":"lamp"},"Transform":{},"Material":{},"PointLight":{"lumens":750.0}})"), first);
+    REQUIRE_OK(call("scene.load", R"({"path":"a.scene"})"));
+    const std::size_t lamp = scene::find_component("PointLight")->fields.size(), material = scene::find_component("Material")->fields.size();
+    const Json asked = call("scene.query", R"({"ids":["/lamp"],"fields":["PointLight","Material"]})");
+    CHECK(at(asked, "result.entities.0.components.PointLight").as_object()->size() == lamp);
+    CHECK(at(asked, "result.entities.0.components.Material").as_object()->size() == material);
+    REQUIRE_OK(call("snapshot.create", R"({"name":"before"})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/other","set":{"PointLight":{}}})"));
+    const Json changed = call("snapshot.diff", R"({"from":"before"})");
+    CHECK_MESSAGE(at(changed, "result.diff.added.0.components.PointLight").as_object()->size() == lamp, write_json(changed));
+    // Set back to the default, a value is nobody's choice any more. The same scene is the same file.
+    REQUIRE_OK(call("entity.destroy", R"({"entity":"/other"})"));
+    REQUIRE_OK(call("entity.patch", R"({"entity":"/lamp","patch":{"PointLight":{"lumens":800}}})"));
+    REQUIRE_OK(call("scene.save"));
+    CHECK(text().contains(R"("PointLight":{}})"));
+    REQUIRE_OK(call("entity.patch", R"({"entity":"/lamp","patch":{"PointLight":{"lumens":750}}})"));
+    REQUIRE_OK(call("scene.save"));
+    CHECK(text().substr(text().find("\"entities\"")) == first.substr(first.find("\"entities\"")));
 }
 
 TEST_CASE("a new scene is empty, or has a floor, a sun and a camera as they come") {

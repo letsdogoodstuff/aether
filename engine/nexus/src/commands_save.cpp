@@ -191,15 +191,16 @@ std::uint64_t id_of(const Json& record) {
 }
 
 struct File {
-    std::string text;  // as save_scene wrote it
+    std::string text;  // as save_scene wrote it, with every field
     Json scene;        // the same, read
     std::map<std::uint64_t, Json> records;
 };
 // Of the entities, which start on the text's second line. The first holds next_id, which is nobody's state: it tells which IDs were given
 // out before, by an earlier run too, and is far higher after an engine that was killed.
+// With every field: an entity comes back as it was under an engine with other defaults too, and the hash tells when those have changed the scene.
 std::string fingerprint(std::string_view scene) { return hex(digest(scene.substr(std::min(scene.find('\n'), scene.size())))); }
 Result<File> scene_file(const World& world) {
-    auto text = scene::save_scene(world);
+    auto text = scene::save_scene(world, scene::kSceneLimits, scene::Fields::all);
     if (!text) return fail(std::move(text.error()));
     auto parsed = parse_json(*text, scene::kSceneLimits);
     if (!parsed) return fail(std::move(parsed.error()));
@@ -579,7 +580,7 @@ Result<Reply> game_saves(Call& call) {
 Result<Reply> sim_hash(Call& call) {
     auto saved = picture(call.engine);
     if (!saved) return fail(std::move(saved.error()));
-    auto running = scene::save_scene(*call.engine.sim.world);
+    auto running = scene::save_scene(*call.engine.sim.world, scene::kSceneLimits, scene::Fields::all);
     if (!running) return fail(std::move(running.error()));
     const auto of = [&](const char* key) { return hex(digest(write_json(*saved->find(key)))); };
     Json parts = Json::make_object();

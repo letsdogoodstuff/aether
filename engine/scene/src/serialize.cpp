@@ -4,8 +4,6 @@
 #include <format>
 #include <utility>
 
-#include "aether/scene/schema.h"
-
 namespace aether::scene {
 namespace {
 
@@ -104,11 +102,11 @@ void upgrade_sky(std::vector<EntityRecord>& records) {
 
 }  // namespace
 
-Json record_to_json(const EntityRecord& record) {
+Json record_to_json(const EntityRecord& record, Fields which) {
     Json::Object components;
     components.reserve(record.components.size());
     for (const ComponentValue& c : record.components) {
-        components.emplace_back(std::string(schema_of(type_of(c)).name), component_to_json(c));
+        components.emplace_back(std::string(schema_of(type_of(c)).name), component_to_json(c, which));
     }
     Json::Object out;
     out.emplace_back("id", to_string(record.id));
@@ -117,7 +115,7 @@ Json record_to_json(const EntityRecord& record) {
     return Json(std::move(out));
 }
 
-Result<std::string> save_scene(const World& world, const JsonLimits& limits) {
+Result<std::string> save_scene(const World& world, const JsonLimits& limits, Fields which) {
     const Snapshot snapshot = world.snapshot();
     std::string out = std::format("{{\"format\":\"{}\",\"version\":{},\"next_id\":\"{}\",\"entities\":[", kFormat,
                                   kSceneFormatVersion, to_string(EntityId{world.next_id()}));
@@ -125,7 +123,7 @@ Result<std::string> save_scene(const World& world, const JsonLimits& limits) {
     const char* separator = "\n";
     for (const auto& record : snapshot.records()) {
         out += separator;
-        out += write_json(record_to_json(*record));
+        out += write_json(record_to_json(*record, which));
         separator = ",\n";
         if (out.size() > limits.max_bytes) break;
     }

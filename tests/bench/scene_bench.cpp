@@ -67,7 +67,16 @@ World build() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2) {  // a scene file instead: scene_bench village.scene
+        std::string text = must(platform::read_file(argv[1]));
+        World world = must(load_scene(text));
+        std::printf("entities: %zu, file: %zu bytes, saved: %zu bytes\n", world.size(), text.size(), text_of(world).size());
+        std::string out;
+        measure("save", [&] { out = text_of(world); });
+        measure("load what was saved", [&] { world = must(load_scene(out)); });
+        return 0;
+    }
     World world;
     measure("create 100k", [&] { world = build(); }, [&] { world = World(); });
     std::printf("entities: %zu\n", world.size());
