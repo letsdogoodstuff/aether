@@ -135,17 +135,24 @@ struct Measuring {  // the passes of pictures
     double last = Window::now();  // when its last picture was drawn
 };
 
+struct FileWanted {
+    std::string kind, endings;
+    std::function<void(Result<std::optional<std::filesystem::path>>)> done;
+};
+
 struct Task {
     std::optional<Change> change;
     std::function<void(Result<Status>)> changed;
     std::optional<RecordDesc> record;
     std::function<void(Result<Recording>)> recorded;
     std::optional<Measuring> measure{};
+    std::optional<FileWanted> file{};
     double asked = Window::now();
     void refuse(Error error) {
         if (changed) changed(fail(error));
         if (recorded) recorded(fail(error));
         if (measure) measure->done(fail(error));
+        if (file) file->done(fail(error));
     }
 };
 
@@ -282,6 +289,8 @@ struct Viewer::Impl {
     std::uint64_t copies = 0;  // of what fields copied, as many as the system's clipboard has been given
     std::uint8_t held_modifiers = 0;  // a bit each: the scancodes from left control on
     bool held_before = false;  // it was captured when the menu came up, and is again when it goes
+    // A file dialog is up; shared with its answer, which may come after the window.
+    std::shared_ptr<std::atomic<bool>> choosing = std::make_shared<std::atomic<bool>>(false);
     std::array<float, 6> pad_axes{};
     render::RenderCamera camera;
     std::optional<float> ev100;
@@ -1214,10 +1223,21 @@ struct Viewer::Impl {
                 task = std::move(tasks.front());
                 tasks.pop_front();
             }
-            if (task.record) begin_recording(std::move(task));
+            if (task.file) open_dialog(std::move(*task.file));
+            else if (task.record) begin_recording(std::move(task));
             else if (task.measure) begin_measuring(std::move(*task.measure));
             else apply(std::move(task));
         }
+    }
+    void open_dialog(FileWanted wanted) {
+        if (choosing->exchange(true)) return wanted.done(fail(ErrorCode::conflict, "a file dialog is open already"));
+        hold_mouse(false);
+        held_before = false;
+        if (desc.input) desc.input->release_all();  // what is down now comes up in the dialog, not here
+        window->choose_file(wanted.kind, wanted.endings, [open = choosing, done = std::move(wanted.done)](Result<std::optional<std::filesystem::path>> chosen) {
+            open->store(false);
+            done(std::move(chosen));
+        });
     }
     void apply(Task task) {
         const Change& c = *task.change;
@@ -1386,6 +1406,11 @@ Result<std::unique_ptr<Viewer>> Viewer::create(const ViewerDesc& desc, std::shar
 }
 
 Result<void> Viewer::run() { return impl_->run(); }
+void Viewer::choose_file(std::string kind, std::string endings, std::function<void(Result<std::optional<std::filesystem::path>>)> done) {
+    Task task;
+    task.file = FileWanted{std::move(kind), std::move(endings), std::move(done)};
+    impl_->post(std::move(task));
+}
 void Viewer::stop() {
     impl_->stopping = true;
     impl_->window->wake();

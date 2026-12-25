@@ -52,7 +52,7 @@ never touches the file system; accessors, sparse data and views are read with ou
 - **Materials.** Submeshes carry default materials; `MeshRenderer.material` overrides all of them.
 - **References.** `dir/file.glb`, `dir/file.glb#mesh/<name>`, `#material/`, `#texture/`; the index replaces a name that
   is empty, numeric or repeated, so renaming or reordering such items changes their references.
-- **Geometry.** Per primitive: flat normals if missing, MikkTSpace tangents if missing, weld, cache and overdraw order.
+- **Geometry.** Per primitive: flat normals if missing, MikkTSpace tangents if missing (none for a mesh without UVs), weld, cache and overdraw order.
   Each LOD is simplified from full detail with its error in metres, and has meshlets (64 vertices, 124 triangles).
   Borders are locked when a mesh has several materials. The ray proxy is an index list into the same vertices (target
   50%, error cap 1% of submesh size), so hits keep UVs.
@@ -170,8 +170,10 @@ counted, never downscaled. Without BC support textures are decoded to RGBA8 on t
 Measured (`assets_gpu_bench`, release, M4; BC on, MB of buffers and texels RGBA8 -> BC, upload including a GPU wait
 per frame, all read back identical): DamagedHelmet 113 -> 29, 4 ms; FlightHelmet 291 -> 77, 13 ms; Lantern 90 -> 23,
 4 ms; `furniture_room` (untextured) 14, 4 ms.
-`RtScene` takes compact CPU copies of the ray proxies and shares the textures (`append_rt`); rays see base colour,
-opacity, metallic-roughness and emissive, not normal or occlusion maps (`RtMaterial` has none).
+`append_rt` gives `RtScene` compact CPU copies of the ray proxies and shares the textures, but **the renderer does not
+use it for meshes**: its ray scene takes every triangle of the full detail, as its pictures do. The ray proxy and the
+LODs are cooked and not read by it. Rays see base colour, opacity, metallic-roughness and emissive, not normal or
+occlusion maps (`RtMaterial` has none).
 `AssetMeshSource` (target `aether_asset_mesh_source`) is the renderer's `MeshSource`; the renderer does not call
 `asset_gpu` or it yet.
 
@@ -214,4 +216,4 @@ Lantern; CC0-1.0 and CC-BY-4.0 for Fox; **CC-BY-NC-4.0 and CC-BY-4.0 for Damaged
 - CPU hit sampling of BC textures decodes a block per texel. Cached files are checksummed, not authenticated.
 - Fuzzing is a seeded mutation loop (Apple clang has no libFuzzer), so not coverage-guided. No leak checking.
 - One model larger than the memory limits still needs what it needs.
-- Only unique ray triangles are budgeted (1.5 M), not instances or overlap.
+- Only the unique triangles of a model are budgeted (1.5 M, a warning; rays trace every one), not instances or overlap.

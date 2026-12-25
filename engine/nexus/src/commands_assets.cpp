@@ -48,8 +48,8 @@ Result<AssetDatabase*> database(Engine::Impl& engine) {
     if (engine.assets) return engine.assets->db.get();
     assets::DatabaseConfig config{.root = engine.options.project, .release_pixels = true};
     const auto files = player_files_folder(engine.options);
-    if (!files) return std::unexpected(files.error());
-    config.files = *files;
+    if (files) config.files = *files;  // else there are none, and game.pick says why
+    config.files_cache = player_cache_folder(engine.options);
     config.file_limits.max_triangles = kMostFileTriangles;
     if (engine.options.cooked.empty()) {
         const auto cache = platform::resolve_within(data_directory(engine.options), ".aether/asset_cache");
@@ -713,7 +713,7 @@ std::vector<std::string> Engine::Impl::incomplete_assets(const World& world) con
 
 std::optional<Clock::time_point> Engine::Impl::assets_wakeup() const {
     // Only while there is something to swap in; watching files rides on the server's own slow wake.
-    if (!assets || (assets->db->pending() == 0 && assets->db->encoding() == 0 && !picks_importing())) return std::nullopt;
+    if (!assets || (assets->db->pending() == 0 && assets->db->encoding() == 0 && !picks_waiting())) return std::nullopt;
     return Clock::now() + kBusyWake;
 }
 

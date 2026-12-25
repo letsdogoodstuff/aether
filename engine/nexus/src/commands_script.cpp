@@ -11,6 +11,7 @@
 #include <set>
 #include <tuple>
 
+#include "aether/assets/database.h"
 #include "aether/assets/texture.h"
 #include "aether/platform/files.h"
 #include "aether/scene/schema.h"
@@ -585,6 +586,7 @@ public:
         taken_ = 0;
         under_pointer_ = false;
         images_.clear();
+        missing_.clear();
         fonts_ = {};
         unread_.clear();
         runtime_.reset();
@@ -1108,7 +1110,23 @@ private:
         std::string error;
     };
 
+    // A player's picture goes when its file does, and one that was not there is looked for again.
+    void refresh_images() {
+        if (assets_seen_ == engine_.assets_version) return;
+        assets_seen_ = engine_.assets_version;
+        const std::size_t dropped = std::erase_if(images_, [&](const auto& image) {
+            if (!image.first.starts_with(assets::kFilePrefix)) return false;
+            const bool there = player_image_file(engine_.options, image.first).has_value();
+            // What did not fit or could not be read is not decoded again at every change of an asset.
+            return image.second ? !there : there && missing_.erase(image.first) != 0;
+        });
+        if (dropped == 0) return;
+        picture_.reset();
+        for (auto& [id, screen] : screens_) screen.shown.clear();  // read again on the next draw
+    }
+
     void draw() {
+        refresh_images();
         std::size_t gone = std::erase_if(screens_, [&](const auto& s) { return !context_->world().alive(s.first); });
         std::set<EntityId> here;
         for (const EntityId id : runtime_->entities()) {
@@ -1153,7 +1171,12 @@ private:
             auto known = images_.find(node.src);
             if (known == images_.end() && images_.size() < kImages) {
                 std::string why;
-                known = images_.emplace(node.src, read_image(node.src, why)).first;
+                if (node.src.starts_with(assets::kFilePrefix) && !player_image_file(engine_.options, node.src)) missing_.insert(node.src);
+                auto pixels = read_image(node.src, why);
+                std::size_t held = pixels ? pixels->rgba.size() : 0;
+                for (const auto& [src, other] : images_) held += other ? other->rgba.size() : 0;
+                if (held > kMostImageHeld) pixels = nullptr, why = "the pictures shown would take more than 512 MB together";
+                known = images_.emplace(node.src, std::move(pixels)).first;
                 if (!why.empty()) engine_.logger.log(LogLevel::error, "ui", node.src + ": " + why);
             }
             if (known != images_.end() && known->second && !node.style.find("width") && !node.style.find("height")) {
@@ -1171,8 +1194,9 @@ private:
         std::error_code error;
         const auto size = fs::file_size(*resolved, error);
         if (error || (!picked && size > kMostImageBytes)) return why = error ? "it cannot be read" : "this image is refused: its file is over 32 MB", nullptr;
-        std::ifstream in(*resolved, std::ios::binary);
-        const std::string bytes{std::istreambuf_iterator<char>(in), {}};
+        const auto read = platform::read_file(*resolved, std::size_t{512} << 20, picked ? platform::Links::refuse : platform::Links::follow);
+        if (!read) return why = "it cannot be read", nullptr;
+        const std::string& bytes = *read;
         auto mip = assets::decode_image(bytes, {.max_image_dimension = picked ? 16384u : 4096u});
         if (!mip) return why = mip.error().front().message, nullptr;
         // A player's large picture is made smaller, as its texture is; game.picked has said so.
@@ -1212,6 +1236,9 @@ private:
     }
 
     static constexpr std::size_t kFonts = 16, kImages = 64, kMostImageBytes = std::size_t{32} << 20;
+    static constexpr std::size_t kMostImageHeld = std::size_t{512} << 20;
+    std::uint64_t assets_seen_ = 0;
+    std::set<std::string> missing_;  // players' pictures that were asked for before they were there
     std::map<std::string, std::shared_ptr<const ui::Pixels>> images_;  // null: could not be read
     // While a menu is open, scripts without `always` see no input; what was down when it closed, not until it is let go.
   public:

@@ -1,4 +1,5 @@
 #include "aether/assets/mesh.h"
+#include "watch.h"
 
 #include <meshoptimizer.h>
 #include <mikktspace.h>
@@ -267,8 +268,13 @@ Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitiv
                             std::vector<Warning>& warnings) {
     MeshData mesh;
     mesh.name = std::move(name);
+    // Tangents serve normal maps, which need UVs: a mesh without any does without them (an STL file's would be a
+    // third of what is cooked). The shaders make their own where a material asks all the same.
+    const bool textured = std::ranges::any_of(primitives, [](const PrimitiveInput& p) { return !p.uv0.empty() || !p.uv1.empty() || !p.tangents.empty(); });
+
     std::size_t prepared = 0;
     for (std::size_t n = 0; n < primitives.size(); ++n) {
+        if (!carry_on()) return fail(ErrorCode::limit_exceeded, "the import was ended");
         PrimitiveInput& p = primitives[n];
         const std::string path = index_path("primitives", n);
         const std::size_t count = p.positions.size();
@@ -323,14 +329,16 @@ Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitiv
         if (p.tangents.empty() && !p.uv0.empty()) {
             if (!mikk_tangents(p)) return fail(ErrorCode::internal, "tangent generation failed", path);
         }
-        if (p.tangents.empty()) {
+        if (p.tangents.empty() && textured) {
             p.tangents.reserve(p.normals.size());
             for (const Vec3& normal : p.normals) {
                 const Vec3 t = perpendicular(normal);
                 p.tangents.push_back({t.x, t.y, t.z, 1});
             }
         }
+        if (!carry_on()) return fail(ErrorCode::limit_exceeded, "the import was ended");
         weld(p);
+        if (!carry_on()) return fail(ErrorCode::limit_exceeded, "the import was ended");
         reorder(p);
         ++prepared;
     }
@@ -366,7 +374,7 @@ Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitiv
 
         std::size_t previous = p.indices.size();
         double target = static_cast<double>(p.indices.size());
-        for (std::uint32_t level = 1; level < settings.max_lods && previous > 64 * 3; ++level) {
+        for (std::uint32_t level = 1; level < settings.max_lods && previous > 64 * 3 && carry_on(); ++level) {
             target *= static_cast<double>(settings.lod_ratio);
             Simplified s = simplify(p, static_cast<std::size_t>(target) / 3 * 3, settings.lod_max_error, options);
             // Each level is simplified from full detail, so its error is against the source surface.
@@ -381,6 +389,7 @@ Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitiv
         }
 
         sub.ray_proxy = {full.index_offset, full.index_count, 0, 0, 0};
+        if (!carry_on()) return fail(ErrorCode::limit_exceeded, "the import was ended");
         if (settings.ray_proxy_ratio < 1 && p.indices.size() > 64 * 3) {
             const auto want = static_cast<std::size_t>(static_cast<double>(p.indices.size()) *
                                                        static_cast<double>(settings.ray_proxy_ratio));

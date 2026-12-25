@@ -28,6 +28,7 @@
 #include <Jolt/RegisterTypes.h>
 
 #include <algorithm>
+#include <format>
 #include <cmath>
 #include <iterator>
 #include <limits>
@@ -36,6 +37,8 @@
 
 namespace aether::physics {
 namespace {
+
+constexpr std::size_t kMostRestingTriangles = 1'050'000, kMostMovingTriangles = 300'000;
 
 constexpr float kGravity = 9.81f;
 constexpr float kContactDistance = 0.02f;
@@ -219,6 +222,11 @@ Result<JPH::ShapeRefC> shape_of(const Part& part, bool dynamic) {
         case scene::ColliderShape::mesh: {
             if (!part.geometry || part.geometry->indices.size() < 3) return fail(ErrorCode::not_found, "there is no mesh to collide with");
             const Geometry& g = *part.geometry;
+            // The shape is built on the game thread: 1,000,000 triangles take 0.5 s resting and 2.2 s as a hull (M4).
+            const std::size_t most = dynamic ? kMostMovingTriangles : kMostRestingTriangles;
+            if (g.indices.size() / 3 > most)
+                return fail(ErrorCode::limit_exceeded, std::format("a mesh collider {} may have {} triangles; this mesh has {}: use a box or a simpler mesh",
+                                                                   dynamic ? "that moves" : "at rest", most, g.indices.size() / 3));
             const auto at = [&](std::size_t i) { return JPH::Float3{g.positions[i].x * part.scale.x, g.positions[i].y * part.scale.y, g.positions[i].z * part.scale.z}; };
             if (dynamic) {  // a moving mesh has no inside, so its hull is taken
                 JPH::Array<JPH::Vec3> points;
@@ -1428,7 +1436,8 @@ std::vector<Solid> solids(const scene::World& scene, const MeshSource& meshes) {
             if (reference.empty())
                 if (const auto* renderer = scene.get<scene::MeshRenderer>(id)) reference = renderer->mesh;
             if (meshes && !reference.empty()) one.geometry = meshes(reference);
-            if (!one.geometry) continue;
+            const std::size_t most = one.moves == Solid::Moves::dynamic ? kMostMovingTriangles : kMostRestingTriangles;
+            if (!one.geometry || one.geometry->indices.size() / 3 > most) continue;
         }
         out.push_back(std::move(one));
     }

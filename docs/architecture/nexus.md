@@ -263,17 +263,30 @@ a byte; they get `user:<32 hex of the content>.glb|png|jpg|stl`, which works whe
 games, documents and at the next start.
 
 - The files lie in `<data>/saves/.files`, each with what it is beside it (`<name>.json`, written once the import is in)
-  and their cooked forms in `cache/`. In a shipped game that is the player's folder; its own assets stay as exported.
-- **Without a dialog**, `game.choose {pick, path | cancel}` answers (a tool with `asset.write`; scripts cannot call it),
+  Their cooked forms lie outside `saves`, in `<data>/.aether/files_cache`: what is there is believed, so it is not handed
+  on with a saved game. In a shipped game `<data>` is the player's folder; its own assets stay as exported.
+- **Without a dialog**, `game.choose {pick, path | cancel}` answers (a tool with `asset.write`, with a file inside the
+  project, as `assets.import` has it; scripts cannot call it),
   and `--pick FILE`, for `aether run` and for an export's check run (`--ticks`), answers the picks in order. In a check
-  run, ticks wait while a file is read. **There is no dialog yet**: without `--pick` a pick stays `choosing`.
-- **Limits**: 512 MiB a file, 4,000,000 triangles, 1024 files and 4 GiB together. Images above 4096 pixels are reduced;
+  run, ticks wait while a file is read.
+- **The dialog** is the system's (SDL), over the window of `aether run` and of an exported game, offering only the kinds
+  that can be used. It lets the mouse go first; the game runs on behind it. A check run opens none. Without a window and
+  without `--pick` a pick stays `choosing`. On macOS it is **untried by a person**; on Windows it is written and **never run**.
+- **Limits**: 512 MiB a file, 4,000,000 triangles, 1024 files and 4 GiB together; the cooked forms are kept
+  below another 4 GiB (the oldest go first and are made again when needed). Images above 4096 pixels are reduced;
   `notes` says so, as it says what else was left out, and from 1,000,000 triangles on that the game may slow down.
   `.fbx`, `.gif` and `.webp` are answered with "this kind can't be used yet".
+- **As a collider** a mesh may have 1,050,000 triangles at rest and 300,000 if it moves (any mesh, not only a picked one):
+  the shape is built on the game thread, 0.47 s and 2.2 s for 1,000,000 on an M4. Above that the collider is a problem that says so.
 - **STL** names no unit (`unit: "none"`, the numbers as written; the game scales). It is Z-up by custom and is turned
   to Y-up. Triangles are wound to agree with the facet normals the file states.
 - **Untrusted**: a glTF file that refers to another file is refused, so is what is none of the kinds by its content or
-  name; errors hold no paths. `nexus_pick_tests` mutates files (`AETHER_FUZZ_SECONDS` for longer).
+  name; errors hold no paths. A small file that asks for much is refused before it is unpacked, a link in the folder is
+  not followed (read or written), and what a killed run left half done goes after an hour. An import ends when it is
+  cancelled (by `game.forget` or by quitting), after 300 s of processor time (players' files only), a JPEG with more than
+  100 scans (or 16 over 16384 x 16384) is refused, or when its pictures unpack to more than
+  8 GiB over all; single steps inside it (simplifying one large mesh, say) are finished first.
+  `nexus_pick_tests` mutates files (`AETHER_FUZZ_SECONDS` for longer).
 
 ## Navigation
 

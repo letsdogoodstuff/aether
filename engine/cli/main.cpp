@@ -149,6 +149,9 @@ int show(const Options& options, window::Size size, nexus::Engine& engine, nexus
         return 1;
     }
     engine.set_window(viewer->get());
+    engine.set_file_chooser([window = viewer->get()](bool image, nexus::Engine::FileAnswer done) {
+        window->choose_file(image ? "Images" : "Models", image ? "png;jpg;jpeg" : "glb;gltf;stl", std::move(done));
+    });
     const auto work = [&] {
         server.run();
         (*viewer)->stop();
@@ -157,6 +160,7 @@ int show(const Options& options, window::Size size, nexus::Engine& engine, nexus
     auto thread = platform::DeepThread::start(std::size_t{8} << 20, work);
     if (!thread) {
         engine.set_window(nullptr);
+        engine.set_file_chooser({});
         std::fputs("aether: no thread for the engine\n", stderr);
         return 1;
     }
@@ -165,6 +169,7 @@ int show(const Options& options, window::Size size, nexus::Engine& engine, nexus
     thread->join();
     engine.bind_thread();
     engine.set_window(nullptr);
+    engine.set_file_chooser({});
     if (!ended) std::fprintf(stderr, "aether: %s\n", ended.error().front().message.c_str());
     return ended ? 0 : 1;
 }

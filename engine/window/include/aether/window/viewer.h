@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -72,6 +73,9 @@ public:
     void change(Change change, std::function<void(Result<Status>)> done) override;
     void record(RecordDesc desc, std::function<void(Result<Recording>)> done) override;
     void measure(std::uint32_t pictures, std::shared_ptr<const std::atomic<bool>> cancelled, std::function<void(Result<PassTimes>)> done) override;
+
+    // Window::choose_file from any thread. One dialog at a time; the mouse is let go first.
+    void choose_file(std::string kind, std::string endings, std::function<void(Result<std::optional<std::filesystem::path>>)> done);
 
     Window& window();  // for tests
 

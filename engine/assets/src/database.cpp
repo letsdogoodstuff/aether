@@ -120,7 +120,7 @@ void write_cache(const fs::path& cached, std::uint64_t limit, Model& model, std:
         warnings.push_back({"cache_skipped", "cooked file is larger than the cache limit", cached.string()});
         return;
     }
-    if (auto written = platform::write_file_atomic(cached, bytes); !written) {
+    if (auto written = platform::write_file_atomic(cached, bytes, store.links()); !written) {
         warnings.push_back({"cache_write_failed", written.error().front().message, cached.string()});
         return;
     }
@@ -236,6 +236,7 @@ struct Request {
     bool release_pixels = false;
     std::shared_ptr<TextureStore> textures{};
     std::optional<std::string> shipped{};  // of a shipped game: the key of its cooked file; empty: it has none
+    std::shared_ptr<std::atomic<bool>> cancel{};  // limits.cancel points at it
 };
 
 // Fills in the textures a cooked model left to their own files; false if one of those is gone.
@@ -295,6 +296,10 @@ Done run_import(const Request& r, JobSystem& jobs) {
     done.stamps[r.path] = stamp_of(r.root / r.file);
     done.stamps[r.path + std::string(kSettingsSuffix)] = r.settings_stamp;
 
+    if (r.cancel && *r.cancel) {
+        done.errors = {{.code = ErrorCode::conflict, .message = "the import was cancelled", .path = r.path}};
+        return done;
+    }
     auto bundle = read_source(r.root, r.file, r.limits, &done.dependencies);
     // Whatever else lies among the players' files is not this file's to read.
     if (r.path != r.file && !done.dependencies.empty()) {
@@ -317,7 +322,7 @@ Done run_import(const Request& r, JobSystem& jobs) {
         std::vector<Warning> cache_warnings;
         std::error_code ec;
         if (!cached.empty() && fs::exists(cached, ec)) {
-            auto bytes = platform::read_large_file(cached);
+            auto bytes = platform::read_large_file(cached, std::size_t{1} << 30, r.limits.links);
             const bool gone = !bytes && bytes.error().front().code == ErrorCode::not_found;  // just evicted
             Result<Cooked> cooked = bytes ? read_cooked(*bytes) : Result<Cooked>(std::unexpected(std::move(bytes.error())));
             const bool whole = cooked && cooked->key == done.key && take_textures(cooked->model, *r.textures);
@@ -355,6 +360,10 @@ Done run_import(const Request& r, JobSystem& jobs) {
                               std::ranges::all_of(model->textures, [](const TextureData& t) { return t.format != TextureFormat::rgba8; });
             // Nothing to encode, so the cooked file is already final.
             if (!done.cache_hit && done.final_form) {
+                if (r.cancel && *r.cancel) {
+                    done.errors = {{.code = ErrorCode::conflict, .message = "the import was cancelled", .path = r.path}};
+                    return done;
+                }
                 write_cache(cached, r.cache_limit, *model, done.key, *r.textures, cache_warnings);
             }
             done.items = describe(*model);
@@ -428,6 +437,7 @@ struct AssetDatabase::Impl {
         std::vector<AssetHandle> items;  // sub-assets of the current content
         bool final_form = false;         // the published textures are not waiting for an encode
         bool preview = false;            // they are reduced
+        std::shared_ptr<std::atomic<bool>> cancel;
     };
     struct EncodeTask {
         Request request;
@@ -526,13 +536,14 @@ struct AssetDatabase::Impl {
         }
         // Two workers stay free for imports.
         const unsigned workers = jobs->worker_count() > 2 ? jobs->worker_count() - 2 : 1;
-        auto encoded = compressed(*source, r.settings.compression, jobs, workers, &stopping, r.textures.get());
+        auto encoded = compressed(*source, r.settings.compression, jobs, workers, r.cancel ? r.cancel.get() : &stopping, r.textures.get());
         if (!encoded) {
-            if (!stopping) report(LogLevel::error, "texture encode failed", Json(encoded.error().front().message));
+            if (!stopping && !(r.cancel && *r.cancel)) report(LogLevel::error, "texture encode failed", Json(encoded.error().front().message));
             return std::nullopt;
         }
         Model& model = *encoded;
         std::vector<Warning> cache_warnings;
+        if (r.cancel && *r.cancel) return std::nullopt;  // forgotten while it was encoded: nothing of it is kept
         write_cache(cache_file(r.cache, task.key), r.cache_limit, model, task.key, *r.textures, cache_warnings);
         Done done;
         done.path = r.path;
@@ -642,11 +653,14 @@ struct AssetDatabase::Impl {
         }
         source.settings_problems = std::move(saved.problems);
         show_settings_problems(source);
+        if (!source.cancel) source.cancel = std::make_shared<std::atomic<bool>>(false);
         const std::string file = mine ? source.path.substr(kFilePrefix.size()) : source.path;
-        Request request{mine ? config.files : config.root, mine ? config.files / "cache" : config.cache_dir, source.path, file, source.settings,
+        Request request{mine ? config.files : config.root, mine ? config.files_cache : config.cache_dir, source.path, file, source.settings,
                         mine ? config.file_limits : config.limits, source.requested, config.max_cache_bytes,
                         &backlog,      config.max_uncompressed_bytes, source.final_form && !source.recook ? source.key : std::string(),
                         settings_stamp,   config.release_pixels, mine ? file_textures : textures};
+        request.cancel = source.cancel;
+        request.limits.cancel = source.cancel.get();
         if (!mine && !config.cooked.empty()) {
             const auto found = config.cooked.find(source.path);
             request.shipped = found == config.cooked.end() ? std::string() : found->second;
@@ -768,10 +782,11 @@ struct AssetDatabase::Impl {
         for (auto& [handle, e] : entries) {
             if (e.source == source.path && e.index && !present.contains(handle)) e.removed = true;
         }
-        if (model.info.ray_triangles > config.max_unique_ray_triangles) {
+        // The renderer's rays take the full detail, not the reduced form, so that is what counts.
+        if (model.info.triangles > config.max_unique_ray_triangles) {
             model.info.warnings.push_back({"ray_triangle_budget",
-                                           std::format("{} unique ray-tracing triangles; the budget is {}",
-                                                       model.info.ray_triangles, config.max_unique_ray_triangles), ""});
+                                           std::format("{} unique triangles, and rays trace every one of them; the budget is {}",
+                                                       model.info.triangles, config.max_unique_ray_triangles), ""});
         }
     }
 };
@@ -779,6 +794,8 @@ struct AssetDatabase::Impl {
 AssetDatabase::AssetDatabase(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 AssetDatabase::~AssetDatabase() {
     impl_->stopping = true;
+    for (const auto& [path, source] : impl_->sources)
+        if (source.cancel) *source.cancel = true;
     impl_->wait_all();
 }
 
@@ -793,9 +810,22 @@ Result<std::unique_ptr<AssetDatabase>> AssetDatabase::open(DatabaseConfig config
     }
     auto impl = std::make_unique<Impl>();
     impl->config = std::move(config);
+    // Players' files come from anywhere: one file each, and no link to another.
+    impl->config.file_limits.links = platform::Links::refuse;
+    impl->config.file_limits.max_files = 0;
+    if (impl->config.file_limits.max_processor_seconds == 0) impl->config.file_limits.max_processor_seconds = 300;
+    if (impl->config.file_limits.max_unpacked_bytes == 0) impl->config.file_limits.max_unpacked_bytes = std::size_t{8} << 30;
     if (!impl->config.files.empty()) {
-        impl->file_textures = std::make_shared<TextureStore>(impl->config.files / "cache");
-        trim(impl->config.files / "cache", impl->config.max_cache_bytes);
+        // A folder of saved games may come from a stranger, and a link in it would have us write wherever it points.
+        if (impl->config.files_cache.empty()) impl->config.files_cache = impl->config.files / "cache";
+        const fs::path cache = impl->config.files_cache;
+        std::vector<fs::path> links;
+        if (!platform::is_link(cache))
+            for (fs::directory_iterator it(cache, ec), end; !ec && it != end; it.increment(ec))
+                if (std::error_code each; it->is_symlink(each)) links.push_back(it->path());
+        for (const fs::path& link : links) fs::remove(link, ec);
+        impl->file_textures = std::make_shared<TextureStore>(cache, platform::Links::refuse);
+        if (!platform::is_link(cache)) trim(cache, impl->config.max_cache_bytes);
     }
     impl->textures = std::make_shared<TextureStore>(impl->config.cache_dir);
     impl->jobs = &jobs;
@@ -814,7 +844,9 @@ Result<AssetHandle> AssetDatabase::request_import(std::string_view path, std::op
         std::error_code ec;
         if (settings || !fs::is_regular_file(fs::symlink_status(impl_->config.files / relative, ec)))
             return fail(ErrorCode::not_found, "there is no such file", std::string(path));
-        fs::create_directories(impl_->config.files / "cache", ec);  // made with the first file, not with the database
+        fs::create_directories(impl_->config.files_cache, ec);  // made with the first file, not with the database
+        if (platform::is_link(impl_->config.files) || platform::is_link(impl_->config.files_cache))
+            return fail(ErrorCode::permission_denied, "a folder of players' files is a link", std::string(path));
     }
     if (path.find('\0') != std::string_view::npos || relative.empty() || relative.is_absolute() || *relative.begin() == "..") {
         return fail(ErrorCode::permission_denied, "source path must stay inside the asset root", std::string(path));
@@ -982,6 +1014,7 @@ bool AssetDatabase::forget(std::string_view source) {
             return true;
         });
     }
+    if (found->second.cancel) *found->second.cancel = true;
     impl_->sources.erase(found);
     return true;
 }

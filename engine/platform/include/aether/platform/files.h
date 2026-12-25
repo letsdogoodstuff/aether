@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -11,18 +12,25 @@
 
 namespace aether::platform {
 
+// What is done where the last part of a path is a symbolic link (or, on Windows, a junction). `refuse` is for folders
+// that may come from a stranger: a read fails and a write replaces the link itself. Links among the folders on the way
+// there are followed either way (is_link tells of one).
+enum class Links : std::uint8_t { follow, refuse };
+
 // Reads a regular file. Fails with limit_exceeded above max_bytes.
-Result<std::string> read_file(const std::filesystem::path& path, std::size_t max_bytes = std::size_t{1} << 30);
+Result<std::string> read_file(const std::filesystem::path& path, std::size_t max_bytes = std::size_t{1} << 30,
+                              Links links = Links::follow);
 
 // The same, into memory that goes back to the system when freed (pages.h).
-Result<LargeString> read_large_file(const std::filesystem::path& path, std::size_t max_bytes = std::size_t{1} << 30);
+Result<LargeString> read_large_file(const std::filesystem::path& path, std::size_t max_bytes = std::size_t{1} << 30,
+                                    Links links = Links::follow);
 
 // Writes to a temporary file beside the target, syncs it, then renames it over the target, so
 // readers see the old or the new content and never a partial one. The parent directory must exist.
 // A symbolic link is followed and its target replaced (confine untrusted paths with
-// resolve_within first). An existing file keeps its permission bits, but not its owner, ACLs,
+// resolve_within first), unless `links` says to refuse: then the link is what is replaced. An existing file keeps its permission bits, but not its owner, ACLs,
 // extended attributes or hard links; a new file gets mode 0644.
-Result<void> write_file_atomic(const std::filesystem::path& path, std::string_view data);
+Result<void> write_file_atomic(const std::filesystem::path& path, std::string_view data, Links links = Links::follow);
 
 // Resolves `path` (relative to `root`, or absolute) following every symlink, including dangling
 // ones, and fails with permission_denied if the result is outside `root`. `root` must exist.

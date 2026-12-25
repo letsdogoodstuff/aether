@@ -368,6 +368,8 @@ struct Engine::Impl {
     std::shared_ptr<struct PlayerFiles> player_files;               // commands_pick.cpp
     void picks_tick();                                              // takes up what was read, and finishes what is in
     bool picks_importing() const;
+    bool picks_waiting() const;                                     // for a dialog or an import
+    Engine::FileChooser file_chooser;
     std::shared_ptr<struct AnimationState> animation;               // commands_animation.cpp, as the next two
     animation::Library& clips() const;
     // Of the running world, or of the authored one. After look() it has what the world shows.
@@ -490,6 +492,8 @@ Result<assets::AssetDatabase*> project_assets(Engine::Impl& engine);
 Result<void> may_import(const Connection& session, const std::string& path);
 // Where a player's files are kept (commands_pick.cpp).
 Result<std::filesystem::path> player_files_folder(const EngineOptions& options);
+// Outside the saved games: a friend's folder must not bring cooked files, which are believed.
+std::filesystem::path player_cache_folder(const EngineOptions& options);
 // The file of "user:<digest>.png" or ".jpg"; none for any other name.
 std::optional<std::filesystem::path> player_image_file(const EngineOptions& options, std::string_view reference);
 void register_export_commands(Registry& registry);  // export.cpp, not in a shipped game

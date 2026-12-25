@@ -15,6 +15,7 @@
 
 #include "aether/assets/types.h"
 #include "aether/core/error.h"
+#include "aether/platform/files.h"
 #include "bake.h"
 
 namespace aether::assets {
@@ -29,7 +30,9 @@ struct StoredTexture {
 class TextureStore {
 public:
     // `directory`: where the files are; empty keeps everything in memory only.
-    explicit TextureStore(std::filesystem::path directory = {}) : directory_(std::move(directory)) {}
+    explicit TextureStore(std::filesystem::path directory = {}, platform::Links links = platform::Links::follow)
+        : directory_(std::move(directory)), links_(links) {}
+    platform::Links links() const { return links_; }
 
     // The texture of `key`: the encoded one if there is one, else the rgba8 one. `make` is called if neither is there; who
     // asks while another is making it waits for that one. It must not use the job system.
@@ -69,6 +72,7 @@ private:
     std::optional<StoredTexture> find_locked(Entry& e, const std::string& key);
 
     const std::filesystem::path directory_;
+    const platform::Links links_;
     std::atomic<std::uint64_t> written_ = 0;
     std::mutex mutex_;
     std::map<std::string, std::shared_ptr<Entry>> entries_;

@@ -334,6 +334,12 @@ Result<void> check(const Model& model, bool textures_elsewhere) {
             }
         }
     }
+    for (std::size_t i = 0; i < model.textures.size(); ++i) {
+        // A key names a file, so it is a digest and nothing else.
+        const std::string& key = model.textures[i].key;
+        if (!key.empty() && (key.size() != 64 || key.find_first_not_of("0123456789abcdef") != std::string::npos))
+            return bad("a texture key is not a digest", index_path("textures", i));
+    }
     for (std::size_t i = 0; i < model.nodes.size(); ++i) {
         const Node& n = model.nodes[i];
         if (!index_or_none(n.parent, i) || !index_or_none(n.mesh, model.meshes.size()) ||
@@ -352,6 +358,11 @@ Result<void> check(const Model& model, bool textures_elsewhere) {
     for (std::size_t i = 0; i < model.animations.size(); ++i) {
         for (const AnimationChannel& c : model.animations[i].channels) {
             if (c.node >= model.nodes.size()) return bad("a channel node is out of range", index_path("animations", i));
+            const std::size_t per_key = (c.path == ChannelPath::rotation ? 4u : c.path == ChannelPath::weights ? 1u : 3u) *
+                                        (c.interpolation == Interpolation::cubic ? 3u : 1u);
+            const std::size_t expected = c.times.size() * per_key;
+            if (c.path == ChannelPath::weights ? expected != 0 && c.values.size() % expected != 0 : c.values.size() != expected)
+                return bad("a channel's values do not fit its times", index_path("animations", i));
         }
     }
     return {};

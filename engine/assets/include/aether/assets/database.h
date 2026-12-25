@@ -116,9 +116,13 @@ struct DatabaseConfig {
     // here, `cache_dir` holds the cooked files and is only read, no source is looked at, and a path that is not listed fails.
     std::map<std::string, std::string> cooked{};
     // Files that came in while running, of a player's own, named "user:<name>". They are imported from here in a shipped
-    // game too, with their cache in "cache" below it, and have to be self-contained. Empty: there are none.
-    // Whoever puts a file there makes the folder; "cache" below it is made when it is first needed.
+    // game too, with their cooked forms in files_cache, and have to be self-contained. Empty: there are none.
+    // Whoever puts a file there makes the folder; the cache is made when it is first needed.
     std::filesystem::path files{};
+    // Where their cooked forms go. It must be a folder that nobody hands on: what lies there is believed, as `cache_dir`
+    // is. Empty: "cache" below `files`. Their imports also end after 300 s of processor time and 8 GiB of unpacked
+    // pictures, unless file_limits says otherwise.
+    std::filesystem::path files_cache{};
     ImportLimits file_limits{};
 };
 

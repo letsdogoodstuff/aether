@@ -296,3 +296,17 @@ TEST_CASE("matrices come apart and go together again") {
         }
     }
 }
+
+TEST_CASE("a clip whose curves come to too many keys is refused") {
+    assets::Model m = arm();
+    assets::AnimationData clip = bend();
+    assets::AnimationChannel& c = clip.channels.front();
+    c.interpolation = assets::Interpolation::cubic;
+    const std::size_t width = c.values.size() / c.times.size();
+    c.times.clear();
+    for (int k = 0; k < 5000; ++k) c.times.push_back(static_cast<float>(k) * 20);  // a thousand pieces each
+    c.values.assign(c.times.size() * width * 3, 0.0f);
+    m.animations.push_back(clip);
+    const auto rig = ok(Rig::create(m));
+    CHECK(test::errors(Clip::create(*rig, m, 0)).front().code == ErrorCode::limit_exceeded);
+}

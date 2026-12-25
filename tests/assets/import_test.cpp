@@ -7,6 +7,7 @@
 #include "aether/assets/cooked.h"
 #include "aether/assets/import.h"
 #include "aether/assets/material.h"
+#include "aether/assets/mesh.h"
 #include "aether/assets/scene.h"
 #include "aether/assets/texture.h"
 #include "gltf_builder.h"
@@ -582,4 +583,66 @@ TEST_CASE("the cook step compresses to bc7 and bc5, keeping identity and hit val
     const std::atomic<bool> stop{true};
     CHECK_FALSE(compress_textures(stopped, TextureCompression::slow, &jobs, 0, &stop).has_value());
     CHECK(stopped == source);
+}
+
+TEST_CASE("a mesh without UVs has no tangents") {
+    std::vector<PrimitiveInput> one(1);
+    one[0].positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    one[0].indices = {0, 1, 2};
+    std::vector<Warning> warnings;
+    const MeshData mesh = ok(build_mesh("bare", one, {}, warnings));
+    CHECK(mesh.tangents.empty());
+    CHECK(mesh.normals.size() == mesh.positions.size());
+}
+
+TEST_CASE("an import ends when its pictures unpack to too much, when it takes too long and when it is cancelled") {
+    Gltf g;
+    const std::string picture = test::png(512, 512, std::vector<std::uint8_t>(512 * 512 * 4, 130));
+    for (int i = 0; i < 4; ++i) {
+        const std::string own = picture + std::string(static_cast<std::size_t>(i), '\0');  // four pictures, not one
+        Json image = json(R"({"mimeType":"image/png"})");
+        image.set("bufferView", g.view(own.data(), own.size()));
+        g.add("images", std::move(image));
+        Json texture = json("{}");
+        texture.set("source", i);
+        g.add("textures", std::move(texture));
+        Json material = json(R"({"pbrMetallicRoughness":{"baseColorTexture":{}}})");
+        Json base = json("{}");
+        base.set("index", i);
+        material.set("pbrMetallicRoughness", Json(Json::Object{{"baseColorTexture", base}}));
+        g.add("materials", std::move(material));
+    }
+    test::add_grid(g, test::grid(4), 0);
+    test::TempDir dir;
+    dir.write("four.glb", g.glb());
+    const SourceBundle bundle = ok(read_source(dir.path, "four.glb"));
+    CHECK(import_source(bundle).has_value());
+    const auto why = [&](const ImportLimits& limits) {
+        const auto model = import_source(bundle, {}, limits);
+        return model ? std::string("imported") : model.error().front().message;
+    };
+    CHECK(why({.max_unpacked_bytes = 3 << 20}).find("unpack") != std::string::npos);  // one takes 1 MiB and more
+    CHECK(why({.max_processor_seconds = 1e-7}).find("processor time") != std::string::npos);
+    const std::atomic<bool> stop{true};
+    CHECK(why({.cancel = &stop}).find("cancelled") != std::string::npos);
+}
+
+TEST_CASE("a cooked file is held to what the importer would have made") {
+    Model model;
+    model.nodes.push_back({});
+    AnimationData clip;
+    AnimationChannel channel;
+    channel.node = 0;
+    channel.path = ChannelPath::translation;
+    channel.times = {0, 1};
+    channel.values = {0, 0, 0};  // one key's worth for two keys
+    clip.channels.push_back(channel);
+    model.animations.push_back(clip);
+    const auto written = write_cooked(model, "k");
+    CHECK_FALSE(read_cooked(written).has_value());
+    model.animations.clear();
+    CHECK(read_cooked(write_cooked(model, "k")).has_value());
+    model.textures.push_back({});
+    model.textures[0].key = "../../x";
+    CHECK_FALSE(read_cooked(write_cooked(model, "k")).has_value());
 }

@@ -3,6 +3,7 @@
 // A window with a native layer to draw on, and the input that arrives in it.
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -105,6 +106,11 @@ public:
     // The system's clipboard, as text.
     std::string clipboard() const;
     void set_clipboard(const std::string& text);
+
+    // The system's dialog for opening one file, over this window. `endings` are what it offers, as "png;jpg", under
+    // `kind`. Returns at once; `done` is called once, on any thread, also after the window is gone: the file, or none if
+    // the dialog was cancelled. A failure says why there is no dialog. On the main thread, while events are being polled.
+    void choose_file(const std::string& kind, const std::string& endings, std::function<void(Result<std::optional<std::filesystem::path>>)> done);
 
     // What has happened, oldest first.
     std::vector<Event> poll();

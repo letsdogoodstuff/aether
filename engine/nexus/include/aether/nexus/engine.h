@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "aether/core/error.h"
 #include "aether/core/json_value.h"
 #include "aether/core/log.h"
 #include "aether/nexus/sim.h"
@@ -96,6 +97,12 @@ public:
     // What the window.* commands act on. Must live until no more commands run; null: there is no window. Exists only in
     // builds with a window (AETHER_WINDOW).
     void set_window(window::Control* window);
+    // What game.pick asks whoever sits at the computer with. It is called on the engine's thread with a model or an image
+    // wanted; `done` is to be called once, from any thread: the file, or none if they cancelled, or why there is no
+    // dialog. Empty: there is nobody to ask, and a pick waits for game.choose.
+    using FileAnswer = std::function<void(Result<std::optional<std::filesystem::path>>)>;
+    using FileChooser = std::function<void(bool image, FileAnswer done)>;
+    void set_file_chooser(FileChooser chooser);
 
     // Plays the simulation's sounds through the default audio device. For a process that somebody sits at: tests and
     // headless runs do without, and audio.capture needs none. With `silent`, miniaudio's null backend: nothing is heard.

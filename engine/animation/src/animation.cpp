@@ -145,6 +145,9 @@ constexpr float kCurveStep = 1.0f / 60;
 Float3 value(const float* v, Float3*) { return {v[0], v[1], v[2]}; }
 Quaternion value(const float* v, Quaternion*) { return quaternion({v[0], v[1], v[2], v[3]}); }
 
+// The keys a clip may come to, over all its joints: 4 million take some 80 MB.
+constexpr std::size_t kMostClipKeys = 4'000'000;
+
 // The keys of one channel in the library's form, which knows straight lines only. Times are made to start at `start`.
 template <class Key>
 void convert(const assets::AnimationChannel& c, float start, ozz::vector<Key>& out) {
@@ -219,6 +222,18 @@ Result<std::shared_ptr<const Clip>> Clip::create(const Rig& rig, const assets::M
         else lost[c.node] = true;
     }
     if (used.empty()) return fail(ErrorCode::not_found, std::format("clip '{}' moves no joint of this figure", in.name));
+
+    // A curve becomes many keys, so a small file can ask for billions of them.
+    std::size_t keys_needed = 0;
+    for (const Used& u : used) {
+        const std::vector<float>::size_type n = u.channel->times.size();
+        keys_needed += n * 2;
+        if (u.channel->interpolation == assets::Interpolation::cubic)
+            for (std::size_t k = 0; k + 1 < n; ++k)
+                keys_needed += static_cast<std::size_t>(std::clamp(std::ceil((u.channel->times[k + 1] - u.channel->times[k]) / kCurveStep), 0.0f, 1000.0f));
+        if (keys_needed > kMostClipKeys)
+            return fail(ErrorCode::limit_exceeded, std::format("clip '{}' has more than {} keys", in.name, kMostClipKeys));
+    }
 
     RawAnimation raw;
     const float seconds = std::max(end - start, 0.0f);

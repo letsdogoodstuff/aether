@@ -315,11 +315,17 @@ int main(int argc, char** argv) {
     Game game{.engine = engine, .viewer = **viewer, .scene = text(*settings, "scene"), .mode = text(*settings, "mode"), .ticks = ticks, .film = film, .inputs = inputs, .load = load, .save = save, .picking = !picks.empty(), .start = start};
     running = &game;
     // As much stack as the main thread has: the default of a thread is 512 KB, half of which a script may use.
+    // A check run has nobody to choose a file: what --pick names answers it.
+    if (!ticks)
+        engine.set_file_chooser([window = viewer->get()](bool image, nexus::Engine::FileAnswer done) {
+            window->choose_file(image ? "Images" : "Models", image ? "png;jpg;jpeg" : "glb;gltf;stl", std::move(done));
+        });
     auto thread = platform::DeepThread::start(std::size_t{8} << 20, [&game] { game.run(); });
     if (!thread) return give_up("there is no thread for the game");
     const auto ended = (*viewer)->run();
     game.quit = true;
     thread->join();
+    engine.set_file_chooser({});
     const window::Status shown = (*viewer)->status();
     const render::Extent drawn = render::drawn_size(shown.settings, {shown.pixels.width, shown.pixels.height});
     engine.log().log(LogLevel::info, "game", std::format("{} mode, {}x{} drawn, {}x{} shown, {} pictures, the first {:.2f} s after the start{}{}{}",

@@ -42,12 +42,18 @@ bool patiently(Try&& attempt) {
 constexpr DWORD kShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 template <class String>
-Result<String> read_whole(const fs::path& path, std::size_t max_bytes) {
+Result<String> read_whole(const fs::path& path, std::size_t max_bytes, Links links) {
     if (has_nul(path)) return fail(ErrorCode::invalid_value, "path contains a NUL byte");
     // Shared with everybody, so that reading never keeps a writer from replacing the file.
     const Handle file(::CreateFileW(long_path(path).c_str(), GENERIC_READ, kShareAll, nullptr, OPEN_EXISTING,
-                                    FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+                                    FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_BACKUP_SEMANTICS |
+                                        (links == Links::refuse ? FILE_FLAG_OPEN_REPARSE_POINT : 0), nullptr));
     if (!file) return io_error("cannot open", path, ::GetLastError());
+    if (FILE_ATTRIBUTE_TAG_INFO tag{}; links == Links::refuse &&
+                                       ::GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &tag, sizeof tag) &&
+                                       (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && IsReparseTagNameSurrogate(tag.ReparseTag)) {
+        return fail(ErrorCode::permission_denied, "it is a link", path.string());
+    }
     BY_HANDLE_FILE_INFORMATION info{};
     if (::GetFileType(file.get()) != FILE_TYPE_DISK || !::GetFileInformationByHandle(file.get(), &info) ||
         (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
@@ -87,14 +93,14 @@ bool rename_over(HANDLE file, const std::wstring& target) {
 
 std::chrono::system_clock::time_point system_time(fs::file_time_type time) { return since_1601(time.time_since_epoch().count()); }
 
-Result<std::string> read_file(const fs::path& path, std::size_t max_bytes) { return read_whole<std::string>(path, max_bytes); }
-Result<LargeString> read_large_file(const fs::path& path, std::size_t max_bytes) { return read_whole<LargeString>(path, max_bytes); }
+Result<std::string> read_file(const fs::path& path, std::size_t max_bytes, Links links) { return read_whole<std::string>(path, max_bytes, links); }
+Result<LargeString> read_large_file(const fs::path& path, std::size_t max_bytes, Links links) { return read_whole<LargeString>(path, max_bytes, links); }
 
-Result<void> write_file_atomic(const fs::path& path, std::string_view data) {
+Result<void> write_file_atomic(const fs::path& path, std::string_view data, Links follow) {
     if (has_nul(path)) return fail(ErrorCode::invalid_value, "path contains a NUL byte");
     // Follow links by hand so that the file they name is replaced, not the link.
     fs::path target = path;
-    for (int links = 0;; ++links) {
+    for (int links = 0; follow == Links::follow; ++links) {
         std::error_code ec;
         if (fs::symlink_status(target, ec).type() != fs::file_type::symlink) break;
         if (links == 40) return fail(ErrorCode::invalid_value, "too many symbolic links", path.string());

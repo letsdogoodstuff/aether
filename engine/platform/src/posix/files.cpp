@@ -44,10 +44,11 @@ private:
 bool has_nul(const fs::path& path) { return path.native().find('\0') != fs::path::string_type::npos; }
 
 template <class String>
-Result<String> read_whole(const fs::path& path, std::size_t max_bytes) {
+Result<String> read_whole(const fs::path& path, std::size_t max_bytes, Links links) {
     if (has_nul(path)) return fail(ErrorCode::invalid_value, "path contains a NUL byte");
     // O_NONBLOCK so opening a FIFO cannot hang.
-    const Fd fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
+    const Fd fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | (links == Links::refuse ? O_NOFOLLOW : 0)));
+    if (fd.get() < 0 && errno == ELOOP && links == Links::refuse) return fail(ErrorCode::permission_denied, "it is a link", path.string());
     if (fd.get() < 0) return io_error("cannot open", path, errno);
     struct stat info {};
     if (::fstat(fd.get(), &info) != 0) return io_error("cannot stat", path, errno);
@@ -77,18 +78,18 @@ std::chrono::system_clock::time_point system_time(fs::file_time_type time) {
     return std::chrono::time_point_cast<std::chrono::system_clock::duration>(std::chrono::file_clock::to_sys(time));
 }
 
-Result<std::string> read_file(const fs::path& path, std::size_t max_bytes) {
-    return read_whole<std::string>(path, max_bytes);
+Result<std::string> read_file(const fs::path& path, std::size_t max_bytes, Links links) {
+    return read_whole<std::string>(path, max_bytes, links);
 }
-Result<LargeString> read_large_file(const fs::path& path, std::size_t max_bytes) {
-    return read_whole<LargeString>(path, max_bytes);
+Result<LargeString> read_large_file(const fs::path& path, std::size_t max_bytes, Links links) {
+    return read_whole<LargeString>(path, max_bytes, links);
 }
 
-Result<void> write_file_atomic(const fs::path& path, std::string_view data) {
+Result<void> write_file_atomic(const fs::path& path, std::string_view data, Links follow) {
     if (has_nul(path)) return fail(ErrorCode::invalid_value, "path contains a NUL byte");
     // Follow links by hand so that the file they name is replaced, not the link.
     fs::path target = path;
-    for (int links = 0;; ++links) {
+    for (int links = 0; follow == Links::follow; ++links) {
         std::error_code ec;
         if (fs::symlink_status(target, ec).type() != fs::file_type::symlink) break;
         if (links == 40) return fail(ErrorCode::invalid_value, "too many symbolic links", path.string());
@@ -98,9 +99,11 @@ Result<void> write_file_atomic(const fs::path& path, std::string_view data) {
     }
     mode_t mode = 0644;
     struct stat existing {};
-    if (::stat(target.c_str(), &existing) == 0) {
-        if (!S_ISREG(existing.st_mode)) return fail(ErrorCode::invalid_value, "not a regular file", path.string());
-        mode = existing.st_mode & 07777;
+    if ((follow == Links::follow ? ::stat : ::lstat)(target.c_str(), &existing) == 0) {
+        if (follow == Links::refuse && S_ISLNK(existing.st_mode)) {
+            // The rename below puts the new file where the link was.
+        } else if (!S_ISREG(existing.st_mode)) return fail(ErrorCode::invalid_value, "not a regular file", path.string());
+        if (S_ISREG(existing.st_mode)) mode = existing.st_mode & 07777;
     } else if (errno != ENOENT) {
         return io_error("cannot stat", path, errno);
     }

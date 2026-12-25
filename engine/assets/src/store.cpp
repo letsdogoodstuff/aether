@@ -41,7 +41,7 @@ std::optional<StoredTexture> TextureStore::find_locked(Entry& e, const std::stri
     }
     if (filed(key)) {
         const auto file = file_of(key);
-        if (auto bytes = platform::read_large_file(file)) {
+        if (auto bytes = platform::read_large_file(file, std::size_t{1} << 30, links_)) {
             if (auto read = read_texture(*bytes, key)) {
                 e.meta = without_levels(read->texture);
                 e.statistics = read->statistics;
@@ -112,7 +112,7 @@ Result<void> TextureStore::keep_final(TextureData& texture) {
     }
     const auto file = file_of(texture.key);
     if (file.empty() || filed(texture.key)) return {};
-    if (auto written = platform::write_file_atomic(file, write_texture(texture, e->statistics)); !written) {
+    if (auto written = platform::write_file_atomic(file, write_texture(texture, e->statistics), links_); !written) {
         return std::unexpected(std::move(written.error()));
     }
     return {};

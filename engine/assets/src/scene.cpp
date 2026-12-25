@@ -57,6 +57,7 @@ std::vector<std::string> node_keys(const Model& model) {
     for (const Node& node : model.nodes) ++uses[clean_name(node.name)];
     for (const auto& [name, count] : uses)
         if (count == 1 && !name.empty()) taken.insert(name);
+    std::map<std::string, std::size_t> next;  // of each name: the number to try first
     for (std::size_t i = 0; i < model.nodes.size(); ++i) {
         std::string name = clean_name(model.nodes[i].name);
         if (!name.empty() && uses[name] == 1) {
@@ -65,7 +66,8 @@ std::vector<std::string> node_keys(const Model& model) {
         }
         if (name.empty()) name = std::format("node{}", i);
         std::string key = name;
-        for (std::size_t n = 2; !taken.insert(key).second; ++n) key = std::format("{}_{}", name, n);
+        std::size_t& n = next.try_emplace(name, 2).first->second;
+        while (!taken.insert(key).second) key = std::format("{}_{}", name, n++);
         out.push_back(std::move(key));
     }
     return out;

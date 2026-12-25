@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <format>
 #include <future>
+#include <mutex>
 
 #include "aether/assets/database.h"
 #include "aether/assets/import.h"
@@ -29,7 +31,10 @@ constexpr std::size_t kMostFiles = 1024;
 constexpr std::uint64_t kSlowTriangles = 1'000'000;
 constexpr std::size_t kMostPicks = 64;  // that are remembered
 constexpr std::size_t kMostName = 100;
+constexpr std::size_t kMostParts = 1000;  // of each kind, that a manifest lists
 constexpr std::string_view kManifest = ".json";
+// What a script is told of a kept file, of all that its manifest says.
+constexpr std::string_view kTold[]{"bytes", "triangles", "bounds", "unit", "meshes", "materials", "animations", "notes"};
 
 enum class State : std::uint8_t { choosing, cancelled, importing, ready, failed };
 constexpr std::string_view kStates[]{"choosing", "cancelled", "importing", "ready", "failed"};
@@ -49,14 +54,22 @@ struct Pick {
     std::string asset;  // "user:..." once copied
     std::string error;
     std::future<Taken> taking;
+    bool asked = false;  // a dialog is up for it, or about to be
     std::uint64_t bytes = 0;
     bool added = false;
 };
 
 }  // namespace
 
+// Where dialogs leave their answers, from whatever thread; it outlives the engine if a dialog does.
+struct Answers {
+    std::mutex mutex;
+    std::map<std::uint64_t, Result<std::optional<fs::path>>> by_pick;
+};
+
 struct PlayerFiles {
-    fs::path folder;
+    std::shared_ptr<Answers> answers = std::make_shared<Answers>();
+    fs::path folder, cache;
     std::map<std::uint64_t, Pick> picks;
     std::uint64_t next = 1;
     std::size_t answered = 0;  // of EngineOptions::picks
@@ -80,8 +93,8 @@ bool is_id(std::string_view id) {
 
 std::optional<Json> manifest_of(const fs::path& folder, const std::string& id) {
     std::error_code ec;
-    const auto text = platform::read_file(folder / (id + std::string(kManifest)), std::size_t{4} << 20);
-    if (!text || !fs::is_regular_file(folder / id, ec)) return std::nullopt;
+    const auto text = platform::read_file(folder / (id + std::string(kManifest)), std::size_t{4} << 20, platform::Links::refuse);
+    if (!text || !fs::is_regular_file(fs::symlink_status(folder / id, ec))) return std::nullopt;
     auto parsed = parse_json(*text, {.max_bytes = std::size_t{4} << 20});
     if (!parsed || !parsed->as_object() || !parsed->find("name") || !parsed->find("name")->as_string() || !parsed->find("bytes")) return std::nullopt;
     return std::move(*parsed);
@@ -101,10 +114,41 @@ std::vector<Kept> kept(const fs::path& folder) {
     return out;
 }
 
-std::uint64_t bytes_of(const Json& manifest) {
-    const Json* v = manifest.find("bytes");
-    return v && v->as_uint() ? *v->as_uint() : 0;
+// As it is on the disk: a manifest may have been edited.
+std::uint64_t size_on_disk(const fs::path& file) {
+    std::error_code ec;
+    if (!fs::is_regular_file(fs::symlink_status(file, ec))) return 0;
+    const std::uintmax_t size = fs::file_size(file, ec);
+    return ec ? 0 : size;
 }
+
+// Files of players, listed or not, and how much they take.
+std::pair<std::size_t, std::uint64_t> held(const fs::path& folder) {
+    std::pair<std::size_t, std::uint64_t> out{};
+    std::error_code ec;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+        if (is_id(it->path().filename().string())) ++out.first, out.second += size_on_disk(it->path());
+    return out;
+}
+
+// What a killed run left behind: files half written, and files whose import never ended. An hour old, so that
+// nothing another run of the game is busy with goes.
+void clean_up(const fs::path& folder) {
+    std::error_code ec;
+    std::vector<fs::path> left;
+    const auto before = fs::file_time_type::clock::now() - std::chrono::hours(1);
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        std::error_code each;
+        const bool missing = is_id(name) && !fs::exists(folder / (name + std::string(kManifest)), each);
+        const bool orphan = missing && !each;  // a failed look is no answer
+        if (!orphan && !name.starts_with(".aether-")) continue;
+        if (const auto written = fs::last_write_time(it->path(), each); !each && written < before) left.push_back(it->path());
+    }
+    for (const fs::path& file : left) fs::remove(file, ec);
+}
+
+
 
 // ---- reading the chosen file, on a thread of its own
 
@@ -161,14 +205,16 @@ Taken take(const fs::path& from, const fs::path& folder, bool image) {
 
     Taken out{.id = assets::content_digest(text).substr(0, 32) + "." + *kind, .bytes = text.size()};
     if (manifest_of(folder, out.id)) return out;
-    const std::vector<Kept> there = kept(folder);
-    std::uint64_t total = text.size();
-    for (const Kept& one : there) total += bytes_of(one.manifest);
-    if (there.size() >= kMostFiles) return failed(std::format("{} files are kept, which is the most; remove one first", kMostFiles));
+    if (platform::is_link(folder)) return failed("the folder of kept files is a link");
+    // A link under that name is not the file: the new one takes its place.
+    const bool was = fs::is_regular_file(fs::symlink_status(folder / out.id, ec));
+    const auto [files, held_bytes] = held(folder);
+    const std::uint64_t total = held_bytes + (was ? 0 : text.size());
+    if (!was && files >= kMostFiles) return failed(std::format("{} files are kept, which is the most; remove one first", kMostFiles));
     if (total > kMostFilesBytes) return failed(std::format("the kept files would have more than {} GiB together; remove some first", kMostFilesBytes >> 30));
     fs::create_directories(folder, ec);
-    if (ec || !platform::write_file_atomic(folder / out.id, text)) return failed("the file cannot be kept: the disk may be full");
-    out.added = true;
+    if (ec || !platform::write_file_atomic(folder / out.id, text, platform::Links::refuse)) return failed("the file cannot be kept: the disk may be full");
+    out.added = !was;
     return out;
 }
 
@@ -180,6 +226,9 @@ Result<PlayerFiles*> files_of(Engine::Impl& engine) {
         if (!folder) return std::unexpected(std::move(folder.error()));
         engine.player_files = std::make_shared<PlayerFiles>();
         engine.player_files->folder = std::move(*folder);
+        engine.player_files->cache = player_cache_folder(engine.options);
+        clean_up(engine.player_files->folder);
+        clean_up(engine.player_files->cache);
     }
     return engine.player_files.get();
 }
@@ -197,11 +246,15 @@ void remove_file(const fs::path& folder, const std::string& id) {
 }
 
 // Drops the database's assets of a file, and what it cooked of them.
-void unload(AssetDatabase& db, const fs::path& folder, const std::string& asset) {
+void unload(AssetDatabase& db, const fs::path& cache, const std::string& asset) {
     const std::string key = db.cache_key_of(asset);
-    db.forget(asset);
     std::error_code ec;
-    if (!key.empty()) fs::remove(folder / "cache" / (key + ".aecook"), ec);
+    if (const auto handle = db.find(asset))
+        if (const auto model = db.model(*handle))
+            for (const assets::TextureData& texture : model->textures)
+                if (!texture.key.empty()) fs::remove(cache / (texture.key + ".aetex"), ec);
+    db.forget(asset);
+    if (!key.empty()) fs::remove(cache / (key + ".aecook"), ec);
 }
 
 // The box of everything, with the places the file's nodes put it in.
@@ -209,6 +262,7 @@ assets::Bounds placed_bounds(const assets::Model& model) {
     assets::Bounds out{};
     bool first = true;
     const auto add = [&](const Vec3& p) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) return;  // scales may overflow
         if (first) out.min = out.max = {p.x, p.y, p.z};
         first = false;
         out.min = {std::min(out.min.x, p.x), std::min(out.min.y, p.y), std::min(out.min.z, p.z)};
@@ -235,13 +289,17 @@ assets::Bounds placed_bounds(const assets::Model& model) {
 // What the manifest says of an import that is in.
 Json describe_import(const AssetDatabase& db, const assets::AssetInfo& info, const assets::Model& model, const Pick& pick) {
     Json::Array meshes, materials, animations, notes;
+    bool cut = false;
     for (const assets::AssetInfo& part : db.search({.text = pick.asset + "#", .limit = 100'000}).items) {
-        if (part.type == AssetType::mesh) meshes.push_back(Json(part.ref));
-        else if (part.type == AssetType::material) materials.push_back(Json(part.ref));
-        else if (part.type == AssetType::animation) animations.push_back(Json(part.ref));
+        Json::Array* list = part.type == AssetType::mesh ? &meshes : part.type == AssetType::material ? &materials : part.type == AssetType::animation ? &animations : nullptr;
+        if (!list) continue;
+        if (list->size() < kMostParts) list->push_back(Json(part.ref));
+        else cut = true;
     }
+    if (cut) notes.push_back(Json(std::format("only {} meshes, materials or animations of each are listed", kMostParts)));
     for (const assets::Warning& w : info.warnings) {
-        if (w.code == "texture_preview" || w.code.starts_with("cache_")) continue;  // nothing is lost by these
+        // Nothing is lost by these, and of a large model the note below says it.
+        if (w.code == "texture_preview" || w.code == "ray_triangle_budget" || w.code.starts_with("cache_")) continue;
         if (notes.size() < 32) notes.push_back(Json(w.message));
     }
     if (info.triangles >= kSlowTriangles)
@@ -291,8 +349,8 @@ void advance_pick(Engine::Impl& engine, PlayerFiles& files, Pick& pick) {
     if (info->status == AssetStatus::pending) return;
     if (info->status != AssetStatus::ready) {
         const std::string why = info->errors.empty() ? "the file cannot be imported" : info->errors.front().message;
-        unload(**db, files.folder, pick.asset);
-        remove_file(files.folder, id);
+        unload(**db, files.cache, pick.asset);
+        if (pick.added) remove_file(files.folder, id);  // one that was kept before may work another time
         return give_up(why);
     }
     if (!manifest_of(files.folder, id)) {
@@ -301,8 +359,14 @@ void advance_pick(Engine::Impl& engine, PlayerFiles& files, Pick& pick) {
         std::error_code ec;
         if (!fs::is_regular_file(files.folder / id, ec)) return give_up("it was removed while it was read");
         const Json manifest = describe_import(**db, *info, *model, pick);
-        if (!platform::write_file_atomic(files.folder / (id + std::string(kManifest)), write_json(manifest)))
-            return give_up("the file cannot be kept: the disk may be full");
+        const fs::path beside = files.folder / (id + std::string(kManifest));
+        const bool written = !platform::is_link(files.folder) && platform::write_file_atomic(beside, write_json(manifest), platform::Links::refuse).has_value();
+        // Read back: what cannot be read again would be a file that nothing lists and nothing can remove.
+        if (!written || !manifest_of(files.folder, id)) {
+            unload(**db, files.cache, pick.asset);
+            if (pick.added) remove_file(files.folder, id);
+            return give_up(written ? "what the file holds cannot be listed" : "the file cannot be kept: the disk may be full");
+        }
     }
     pick.state = State::ready;
 }
@@ -339,6 +403,12 @@ Result<Reply> pick_file(Call& call) {
     if (const auto& queued = call.engine.options.picks; !queued.empty()) {
         if (all.answered < queued.size()) choose(all, pick, queued[all.answered++]);
         else pick.state = State::cancelled;
+    } else if (call.engine.file_chooser) {
+        pick.asked = true;
+        call.engine.file_chooser(pick.image, [answers = all.answers, number](Result<std::optional<fs::path>> chosen) {
+            const std::lock_guard lock(answers->mutex);
+            answers->by_pick.insert_or_assign(number, std::move(chosen));
+        });
     }
     Reply reply;
     reply.result.set("pick", number);
@@ -361,8 +431,8 @@ Result<Reply> picked(Call& call) {
         const auto manifest = manifest_of((*files)->folder, pick.asset.substr(assets::kFilePrefix.size()));
         if (!manifest) return reply.result.set("state", "failed").set("error", "it has been removed"), reply;
         reply.result.set("asset", pick.asset);
-        for (const auto& [key, value] : *manifest->as_object())
-            if (key != "name" && key != "kind" && key != "state" && key != "asset") reply.result.set(key, value);
+        for (const std::string_view key : kTold)
+            if (const Json* value = manifest->find(key)) reply.result.set(std::string(key), *value);
     }
     return reply;
 }
@@ -383,7 +453,9 @@ Result<Reply> answer(Call& call) {
     } else {
         const std::string& given = *path->as_string();
         if (given.empty() || given.size() > 4096 || given.contains('\0')) return fail(ErrorCode::invalid_value, "give a path of at most 4096 bytes", "path");
-        choose(**files, pick, fs::path(std::u8string(given.begin(), given.end())));
+        const auto inside = platform::resolve_within(call.engine.options.project, fs::path(std::u8string(given.begin(), given.end())));
+        if (!inside) return fail(ErrorCode::permission_denied, "give a file inside the project, as assets.import does", "path");
+        choose(**files, pick, *inside);
     }
     Reply reply;
     reply.result.set("state", kStates[static_cast<std::size_t>(pick.state)]);
@@ -398,9 +470,11 @@ Result<Reply> list_files(Call& call) {
     for (const Kept& one : kept((*files)->folder)) {
         Json entry = Json::make_object();
         entry.set("asset", std::string(assets::kFilePrefix) + one.id);
-        for (const auto& [key, value] : *one.manifest.as_object())
-            if (key != "asset") entry.set(key, value);
-        used += bytes_of(one.manifest);
+        for (const std::string_view key : {"name", "kind"})
+            if (const Json* value = one.manifest.find(key)) entry.set(std::string(key), *value);
+        for (const std::string_view key : kTold)
+            if (const Json* value = one.manifest.find(key)) entry.set(std::string(key), *value);
+        used += size_on_disk((*files)->folder / one.id);
         out.push_back(std::move(entry));
     }
     Reply reply;
@@ -418,7 +492,7 @@ Result<Reply> forget(Call& call) {
     const bool was = fs::exists((*files)->folder / id, ec);
     auto db = project_assets(call.engine);
     if (!db) return std::unexpected(std::move(db.error()));
-    unload(**db, (*files)->folder, asset);
+    unload(**db, (*files)->cache, asset);
     remove_file((*files)->folder, id);
     for (auto& [number, pick] : (*files)->picks)
         if (pick.asset == asset && pick.state == State::importing) pick.state = State::failed, pick.error = "it was removed while it was read";
@@ -430,7 +504,12 @@ Result<Reply> forget(Call& call) {
 
 }  // namespace
 
+fs::path player_cache_folder(const EngineOptions& options) { return data_directory(options) / ".aether" / "files_cache"; }
+
 Result<fs::path> player_files_folder(const EngineOptions& options) {
+    // A saved-games folder may come from somebody: a link here would have players' files go wherever it points.
+    if (platform::is_link(data_directory(options) / "saves" / ".files"))
+        return fail(ErrorCode::permission_denied, "the folder of players' files is a link", "saves/.files");
     return platform::resolve_within(data_directory(options), "saves/.files");
 }
 
@@ -443,14 +522,34 @@ std::optional<fs::path> player_image_file(const EngineOptions& options, std::str
     return *folder / id;
 }
 
+void Engine::set_file_chooser(FileChooser chooser) { impl_->file_chooser = std::move(chooser); }
+
 void Engine::Impl::picks_tick() {
     if (!player_files) return;
+    decltype(Answers::by_pick) answered;
+    {
+        const std::lock_guard lock(player_files->answers->mutex);
+        answered.swap(player_files->answers->by_pick);
+    }
+    for (auto& [number, chosen] : answered) {
+        const auto found = player_files->picks.find(number);
+        if (found == player_files->picks.end() || found->second.state != State::choosing) continue;  // game.choose was first
+        Pick& pick = found->second;
+        if (!chosen) pick.state = State::failed, pick.error = chosen.error().front().message;
+        else if (!*chosen) pick.state = State::cancelled;
+        else choose(*player_files, pick, **chosen);
+    }
     for (auto& [number, pick] : player_files->picks)
         if (pick.state == State::importing) advance_pick(*this, *player_files, pick);
 }
 
 bool Engine::Impl::picks_importing() const {
     return player_files && std::ranges::any_of(player_files->picks, [](const auto& p) { return p.second.state == State::importing; });
+}
+
+bool Engine::Impl::picks_waiting() const {
+    return picks_importing() ||
+           (player_files && std::ranges::any_of(player_files->picks, [](const auto& p) { return p.second.state == State::choosing && p.second.asked; }));
 }
 
 void register_pick_commands(Registry& registry) {
@@ -496,7 +595,7 @@ void register_pick_commands(Registry& registry) {
                   .doc = "Answer a game.pick in place of the player, for a test or an AI: the file at path, on the computer the engine runs on, or cancel. "
                          "Scripts cannot call it.",
                   .kind = CommandKind::mutation,
-                  .args = object({{"pick", number, true}, {"path", string("Absolute, or from the engine's working folder")}, {"cancel", boolean("")}}),
+                  .args = object({{"pick", number, true}, {"path", string("A file inside the project: from its folder, or absolute")}, {"cancel", boolean("")}}),
                   .result = object({{"state", string("")}}),
                   .permission = "asset.write", .handler = &answer});
 }

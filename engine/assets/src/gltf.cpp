@@ -28,6 +28,7 @@
 #include "source.h"
 #include "stl.h"
 #include "store.h"
+#include "watch.h"
 
 namespace aether::assets {
 namespace {
@@ -371,6 +372,8 @@ struct Importer {
         auto key() const { return std::tie(image, usage, srgb, wrap_u, wrap_v, nearest, cutoff, weighted); }
     };
     std::vector<TextureRequest> requests{};
+    std::map<std::tuple<std::size_t, TextureUsage, bool, Wrap, Wrap, bool, float, bool>, std::size_t> request_places{};
+    std::size_t triangle_count = 0, vertex_count = 0;  // of the primitives read so far
 
     static Wrap to_wrap(fg::Wrap w) {
         return w == fg::Wrap::ClampToEdge ? Wrap::clamp : w == fg::Wrap::MirroredRepeat ? Wrap::mirror : Wrap::repeat;
@@ -406,9 +409,9 @@ struct Importer {
             uv = 1;
         }
         ref.uv_set = static_cast<std::uint8_t>(uv);
-        const auto found = std::ranges::find_if(requests, [&](const TextureRequest& r) { return r.key() == request.key(); });
-        ref.texture = static_cast<std::int32_t>(found - requests.begin());
-        if (found == requests.end()) requests.push_back(request);
+        const auto [place, added] = request_places.try_emplace(request.key(), requests.size());
+        ref.texture = static_cast<std::int32_t>(place->second);
+        if (added) requests.push_back(request);
         return ref;
     }
 
@@ -578,12 +581,17 @@ struct Importer {
     // Runs fn(i) for i in [0, count), on the job system if there is one.
     Result<void> for_each(std::size_t count, const std::function<void(std::size_t)>& fn) {
         if (!jobs) {
-            for (std::size_t i = 0; i < count; ++i) fn(i);
-            return {};
+            for (std::size_t i = 0; i < count && carry_on(); ++i) fn(i);
+        } else {
+            Watch* const watch = Watched::current();
+            auto ran = jobs->parallel_for(count, 1, [&](std::size_t begin, std::size_t end) {
+                const Watched watched(watch);
+                for (std::size_t i = begin; i < end && carry_on(); ++i) fn(i);
+            });
+            if (!ran) return ran;
         }
-        return jobs->parallel_for(count, 1, [&](std::size_t begin, std::size_t end) {
-            for (std::size_t i = begin; i < end; ++i) fn(i);
-        });
+        if (!carry_on()) return fail(ErrorCode::limit_exceeded, "the import was ended");
+        return {};
     }
 
     Result<void> textures() {
@@ -592,6 +600,7 @@ struct Importer {
         std::map<std::size_t, std::string> digests;  // of each image's bytes
         std::set<std::string> counted;
         std::set<std::size_t> counted_images;
+        std::map<std::pair<const void*, std::size_t>, std::string> hashed;  // images may share their bytes
         struct Slot {
             Bytes bytes;
             std::array<std::uint32_t, 2> size{};
@@ -602,6 +611,7 @@ struct Importer {
         std::vector<Slot> slots(requests.size());
         std::size_t total = 0, unknown = 0;
         for (std::size_t i = 0; i < requests.size(); ++i) {
+            if (!carry_on()) return fail(ErrorCode::limit_exceeded, "the import was ended");
             const TextureRequest& r = requests[i];
             Slot& s = slots[i];
             auto bytes = image_bytes(r.image);
@@ -622,7 +632,11 @@ struct Importer {
                 return fail(ErrorCode::limit_exceeded, "decoded textures exceed the limit", index_path("images", r.image));
             }
             std::string& digest = digests[r.image];
-            if (digest.empty()) digest = digest_of(text);
+            if (digest.empty()) {
+                std::string& of_bytes = hashed[{text.data(), text.size()}];
+                if (of_bytes.empty()) of_bytes = digest_of(text);
+                digest = of_bytes;
+            }
             s.key = texture_key(digest, {.usage = r.usage, .srgb = r.srgb, .wrap_u = r.wrap_u, .wrap_v = r.wrap_v,
                                          .nearest = r.nearest, .alpha_cutoff = r.cutoff}, r.weighted, settings);
             // What is there already costs nothing: only new textures are held for the encoder.
@@ -639,7 +653,7 @@ struct Importer {
             const auto make = [&]() -> Result<StoredTexture> {
                 // The decoder's own buffers and the pixels, the float level and the mips.
                 const std::size_t texels = std::size_t{s.size[0]} * s.size[1];
-                const DecodeBudget::Hold hold(texels * 10, limits.max_decoding_bytes);
+                const DecodeBudget::Hold hold(texels * 10 + s.bytes.size() * 2, limits.max_decoding_bytes);
                 const std::string_view text(reinterpret_cast<const char*>(s.bytes.data()), s.bytes.size());
                 auto mip = decode_image(text, limits);
                 if (!mip) return std::unexpected(std::move(mip.error()));
@@ -738,6 +752,21 @@ struct Importer {
             if (*p.materialIndex >= asset.materials.size()) return bad("material index is out of range", path);
             in.material = static_cast<std::int32_t>(*p.materialIndex);
         }
+        if (limits.max_triangles != 0) {
+            // An accessor without data costs a file nothing and can claim any count.
+            const std::size_t at = position->accessorIndex, by = p.indicesAccessor ? *p.indicesAccessor : at;
+            if (at < asset.accessors.size() && by < asset.accessors.size()) {
+                const std::size_t vertices = asset.accessors[at].count, corners = asset.accessors[by].count;
+                const std::size_t more = p.type == fg::PrimitiveType::Triangles ? corners / 3 : corners < 3 ? 0 : corners - 2;
+                if (more > limits.max_triangles - triangle_count)
+                    return fail(ErrorCode::limit_exceeded, std::format("it has more than {} triangles", limits.max_triangles), "meshes");
+                // Primitives that share one list of vertices each have a copy of it.
+                if (vertices > limits.max_triangles * 3 || vertices > limits.max_triangles * 16 - vertex_count)
+                    return fail(ErrorCode::limit_exceeded, "it has too many vertices", "meshes");
+                triangle_count += more;
+                vertex_count += vertices;
+            }
+        }
         auto positions = floats(position->accessorIndex, {fg::AccessorType::Vec3}, path + ".POSITION");
         if (!positions) return std::unexpected(std::move(positions.error()));
         const std::size_t count = positions->size() / 3;
@@ -800,7 +829,7 @@ struct Importer {
             Errors errors;
         };
         std::vector<Work> work(asset.meshes.size());
-        std::size_t primitives = 0, triangles = 0;
+        std::size_t primitives = 0;
         for (std::size_t i = 0; i < asset.meshes.size(); ++i) {
             const fg::Mesh& mesh = asset.meshes[i];
             work[i].name = mesh.name.empty() ? std::format("mesh{}", i) : std::string(mesh.name);
@@ -808,11 +837,8 @@ struct Importer {
             if (primitives > limits.max_items) return fail(ErrorCode::limit_exceeded, "too many primitives", "meshes");
             std::size_t n = 0;
             for (const fg::Primitive& p : mesh.primitives) {
-                const std::size_t before = work[i].primitives.size();
+                if (!carry_on()) return fail(ErrorCode::limit_exceeded, "the import was ended");
                 auto r = primitive(p, index_path("meshes", i) + "." + index_path("primitives", n++), work[i].primitives);
-                if (work[i].primitives.size() > before) triangles += work[i].primitives.back().indices.size() / 3;
-                if (limits.max_triangles != 0 && triangles > limits.max_triangles)
-                    return fail(ErrorCode::limit_exceeded, std::format("it has more than {} triangles", limits.max_triangles), "meshes");
                 if (!r) return r;
             }
         }
@@ -1114,7 +1140,9 @@ struct Importer {
         if (!missing.empty()) return fail(std::move(missing));
         for (const std::string& name : strings("extensionsUsed")) {
             if (!supported(name)) {
-                warn("unsupported_extension", std::format("{} is ignored", name.substr(0, 100)), "extensionsUsed");
+                std::size_t cut = std::min<std::size_t>(name.size(), 100);
+                while (cut > 0 && cut < name.size() && (static_cast<unsigned char>(name[cut]) & 0xC0) == 0x80) --cut;
+                warn("unsupported_extension", std::format("{} is ignored", name.substr(0, cut)), "extensionsUsed");
             }
         }
 
@@ -1159,6 +1187,7 @@ Result<Model> import_image(const SourceBundle& bundle, const ImportSettings& set
                          !keep_uncompressed(full + full / 3);
     bool previewed = false;
     const auto make = [&]() -> Result<StoredTexture> {
+        const DecodeBudget::Hold hold(full / 4 * 10 + text.size() * 2, limits.max_decoding_bytes);
         auto mip = decode_image(text, limits);
         if (!mip) return std::unexpected(std::move(mip.error()));
         previewed = preview && shrink_to_preview(*mip, settings);
@@ -1186,9 +1215,7 @@ Result<Model> import_image(const SourceBundle& bundle, const ImportSettings& set
     return model;
 }
 
-}  // namespace
-
-Result<Model> import_source(const SourceBundle& bundle, const ImportSettings& settings, const ImportLimits& limits,
+Result<Model> import_watched(const SourceBundle& bundle, const ImportSettings& settings, const ImportLimits& limits,
                             JobSystem* jobs, const KeepUncompressed& keep_uncompressed, TextureStore* store) {
     static const bool meshopt_allocator = [] {
         meshopt_setAllocator(platform::aether_large_malloc, platform::aether_large_free);
@@ -1214,6 +1241,23 @@ Result<Model> import_source(const SourceBundle& bundle, const ImportSettings& se
     } catch (const std::exception& e) {
         return fail(ErrorCode::internal, std::format("import failed: {}", e.what()));
     }
+}
+
+}  // namespace
+
+Result<Model> import_source(const SourceBundle& bundle, const ImportSettings& settings, const ImportLimits& limits,
+                            JobSystem* jobs, const KeepUncompressed& keep_uncompressed, TextureStore* store) {
+    Watch watch(limits);
+    const Watched watched(&watch);
+    auto model = import_watched(bundle, settings, limits, jobs, keep_uncompressed, store);
+    // What a step made of being ended matters less than why it was.
+    carry_on();
+    if (watch.cancelled()) return fail(ErrorCode::conflict, "the import was cancelled", bundle.path);
+    if (watch.late())
+        return fail(ErrorCode::limit_exceeded, std::format("it took more than {} s of processor time to read", limits.max_processor_seconds), bundle.path);
+    if (watch.over())
+        return fail(ErrorCode::limit_exceeded, std::format("its pictures unpack to more than {} MiB", limits.max_unpacked_bytes >> 20), bundle.path);
+    return model;
 }
 
 }  // namespace aether::assets

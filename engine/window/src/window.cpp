@@ -251,6 +251,32 @@ std::string Window::clipboard() const {
 }
 void Window::set_clipboard(const std::string& text) { SDL_SetClipboardText(text.c_str()); }
 
+namespace {
+// What has to stay until the dialog has answered.
+struct Asked {
+    std::string kind, endings;
+    SDL_DialogFileFilter filter{};
+    std::function<void(Result<std::optional<std::filesystem::path>>)> done;
+};
+void SDLCALL answered(void* data, const char* const* files, int) {
+    const std::unique_ptr<Asked> asked(static_cast<Asked*>(data));
+    if (files == nullptr) {
+        asked->done(fail(ErrorCode::capability_missing, std::string("no file dialog: ") + SDL_GetError()));
+    } else if (*files == nullptr) {
+        asked->done(std::optional<std::filesystem::path>{});
+    } else {
+        asked->done(std::optional<std::filesystem::path>(std::u8string(reinterpret_cast<const char8_t*>(*files))));
+    }
+}
+}  // namespace
+
+void Window::choose_file(const std::string& kind, const std::string& endings, std::function<void(Result<std::optional<std::filesystem::path>>)> done) {
+    auto asked = std::make_unique<Asked>(Asked{.kind = kind, .endings = endings, .done = std::move(done)});
+    asked->filter = {asked->kind.c_str(), asked->endings.c_str()};
+    Asked* const held = asked.release();  // `answered` takes it back
+    SDL_ShowOpenFileDialog(&answered, held, impl_->window.get(), &held->filter, 1, nullptr, false);
+}
+
 std::vector<Event> Window::poll() {
     std::vector<Event> out;
     if (impl_->in_live_resize) return out;

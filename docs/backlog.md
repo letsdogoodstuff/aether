@@ -494,3 +494,18 @@ navmesh, and those who wait have places of their own beside each mouth.
 
 **Scripts compiled on disk** (with the export step, 2026-12-24). The engine keeps compiled scripts only while it runs. A
 finished game ships its scripts compiled and has no TypeScript compiler.
+
+**Players' files: left open** (2026-12-24, after an outside reading of `game.pick`; none of it lets a file leave its folder).
+- A large picture is decoded again on the game thread the first time `ui.image` shows it (up to 16384 a side). Show the imported
+  texture instead, or keep a reduced copy.
+- The renderer keeps the mesh of a forgotten file until it closes (`AssetSource::meshes_`).
+- `game.assets` reads every manifest from disk on each call.
+- Nothing compares a kept file with the digest in its name (power loss, a file changed by hand).
+- One step of an import cannot be interrupted: hashing 512 MiB, or simplifying a mesh of millions of triangles. Quitting waits for it.
+- Cooked size: an STL of 2,000,000 triangles is 298 MB cooked with filler tangents, about 202 MB without (they are left out from
+  importer version 3). The rest is vertices that share nothing (normals per face): weld by position and pack normals.
+- Models that share a picture share its cooked file; forgetting one makes the others import again. Navigation sorts a
+  collider's triangles again for every tile (sort them once). After a cancel a script may open the dialog again at once: ask
+  for a key or a click first. `take` counts the kept bytes without a lock, so two picks in one second can pass 4 GiB.
+- `ui.image` decodes on the game thread with the importer's bound: a JPEG of 8192 x 8192 with 64 scans stops the game for
+  some 20 s (estimate). Give the UI a tighter one (scans x texels up to 10 x 4096 x 4096).

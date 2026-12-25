@@ -2,8 +2,48 @@
 
 // What the decoder allocates is as large as the images; it has to go back to the system too.
 #include "aether/platform/pages.h"
-#define STBI_MALLOC(size) aether::platform::aether_large_malloc(size)
-#define STBI_REALLOC(memory, size) aether::platform::aether_large_realloc(memory, size)
+#include "watch.h"
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <limits>
+namespace {
+// The largest buffer the picture being decoded on this thread can need. A PNG's compressed data may unpack to
+// gigabytes whatever size the picture says it has, and stb grows its buffer for as long as data comes.
+thread_local std::size_t stb_allowance = std::numeric_limits<std::size_t>::max();
+bool stb_may(std::size_t size, std::size_t more) {
+    return size <= stb_allowance && aether::assets::unpack(more) && aether::assets::carry_on();
+}
+void* stb_malloc(std::size_t size) { return stb_may(size, size) ? aether::platform::aether_large_malloc(size) : nullptr; }
+void* stb_realloc(void* memory, std::size_t before, std::size_t size) {
+    return stb_may(size, size > before ? size - before : 0) ? aether::platform::aether_large_realloc(memory, size) : nullptr;
+}
+
+// The decoder reads through this, so that a picture that takes long can be left: it sees the file end.
+struct Source {
+    const char* at;
+    const char* end;
+    bool left = false;
+};
+int read_source_bytes(void* from, char* out, int size) {
+    Source& s = *static_cast<Source*>(from);
+    if (s.left || !aether::assets::carry_on()) return s.left = true, 0;
+    const auto n = std::min<std::ptrdiff_t>(size, s.end - s.at);
+    std::memcpy(out, s.at, static_cast<std::size_t>(n));
+    s.at += n;
+    return static_cast<int>(n);
+}
+void skip_source_bytes(void* from, int n) {
+    Source& s = *static_cast<Source*>(from);
+    s.at += std::clamp<std::ptrdiff_t>(n, 0, s.end - s.at);
+}
+int source_ended(void* from) {
+    const Source& s = *static_cast<Source*>(from);
+    return s.left || s.at == s.end;
+}
+}  // namespace
+#define STBI_MALLOC(size) stb_malloc(size)
+#define STBI_REALLOC_SIZED(memory, before, size) stb_realloc(memory, before, size)
 #define STBI_FREE(memory) aether::platform::aether_large_free(memory)
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
@@ -153,18 +193,57 @@ Result<std::array<std::uint32_t, 2>> image_size(std::string_view bytes, const Im
     return std::array{width, height};
 }
 
+namespace {
+
+// Every scan of a JPEG goes over the whole picture, and needs no more than 15 bytes to say so: a few KB can be
+// minutes of work, inside one call that nothing can end. Walks the markers as the decoder meets them.
+std::size_t jpeg_scans(std::string_view bytes) {
+    const auto at = [&](std::size_t i) { return static_cast<unsigned char>(bytes[i]); };
+    std::size_t scans = 0;
+    for (std::size_t i = 2; i + 1 < bytes.size();) {
+        const unsigned char marker = at(i + 1);
+        if (at(i) != 0xFF || marker == 0xFF) {
+            ++i;
+        } else if (marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) {
+            i += 2;
+        } else if (marker == 0xD9 || i + 3 >= bytes.size()) {
+            break;
+        } else {
+            scans += marker == 0xDA;
+            i += 2 + std::max<std::size_t>(2, std::size_t{at(i + 2)} << 8 | at(i + 3));
+        }
+    }
+    return scans;
+}
+
+// A progressive JPEG has some 10. The second bound is what the largest pictures may have: 16 at 16384 a side.
+constexpr std::size_t kMostScans = 100;
+constexpr std::uint64_t kMostScanTexels = std::uint64_t{16} * 16384 * 16384;
+
+}  // namespace
+
 Result<Mip> decode_image(std::string_view bytes, const ImportLimits& limits, bool* reduced_precision) {
     auto size = image_size(bytes, limits);
     if (!size) return std::unexpected(std::move(size.error()));
     if (std::size_t{(*size)[0]} * (*size)[1] * 4 > limits.max_texture_bytes) {
         return fail(ErrorCode::limit_exceeded, "image exceeds the texture memory limit");
     }
+    if (bytes.starts_with("\xFF\xD8")) {
+        const std::size_t scans = jpeg_scans(bytes);
+        if (scans > kMostScans || scans * std::uint64_t{(*size)[0]} * (*size)[1] > kMostScanTexels)
+            return fail(ErrorCode::limit_exceeded, std::format("the JPEG has {} scans, too many for its size", scans));
+    }
     const auto* data = reinterpret_cast<const stbi_uc*>(bytes.data());
     const int length = static_cast<int>(bytes.size());
     if (reduced_precision) *reduced_precision = stbi_is_16_bit_from_memory(data, length) != 0;
     int w = 0, h = 0, channels = 0;
+    // 16-bit colour with alpha is 8 bytes a texel and the buffer grows by doubling; the file's own data is collected too.
+    stb_allowance = std::size_t{(*size)[0]} * (*size)[1] * 20 + bytes.size() * 2 + (std::size_t{1} << 20);
+    Source source{bytes.data(), bytes.data() + bytes.size()};
+    const stbi_io_callbacks through{&read_source_bytes, &skip_source_bytes, &source_ended};
     const std::unique_ptr<stbi_uc, void (*)(void*)> pixels(
-        stbi_load_from_memory(data, length, &w, &h, &channels, 4), &stbi_image_free);
+        stbi_load_from_callbacks(&through, &source, &w, &h, &channels, 4), &stbi_image_free);
+    stb_allowance = std::numeric_limits<std::size_t>::max();
     if (!pixels || static_cast<std::uint32_t>(w) != (*size)[0] || static_cast<std::uint32_t>(h) != (*size)[1]) {
         return fail(ErrorCode::invalid_value, "image data is damaged");
     }

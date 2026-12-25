@@ -97,7 +97,8 @@ Result<SourceBundle> read_source(const fs::path& root, const std::string& path, 
     if (!is_importable(relative)) return fail(ErrorCode::capability_missing, "not an importable file type", path);
     auto resolved = platform::resolve_within(root, relative);
     if (!resolved) return std::unexpected(std::move(resolved.error()));
-    auto bytes = platform::read_large_file(*resolved, limits.max_source_bytes);
+    // Where links are refused, the path as given is opened, not what it leads to.
+    auto bytes = platform::read_large_file(limits.links == platform::Links::refuse ? root / relative : *resolved, limits.max_source_bytes, limits.links);
     if (!bytes) return std::unexpected(std::move(bytes.error()));
 
     SourceBundle bundle;
@@ -141,6 +142,7 @@ Result<SourceBundle> read_source(const fs::path& root, const std::string& path, 
                 continue;
             }
             references.push_back({text, joined.generic_string(), where});
+            if (limits.max_files == 0) return fail(ErrorCode::permission_denied, "it refers to other files; give one that holds everything", array);
             if (references.size() > limits.max_files) return fail(ErrorCode::limit_exceeded, "too many external files", array);
         }
     }

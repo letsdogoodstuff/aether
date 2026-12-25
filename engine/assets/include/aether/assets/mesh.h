@@ -12,7 +12,8 @@
 namespace aether::assets {
 
 // One primitive before processing: a triangle list, streams parallel to `positions`, optional ones
-// empty. Missing normals are generated flat (as glTF requires), missing tangents with MikkTSpace.
+// empty. Missing normals are generated flat (as glTF requires), missing tangents with MikkTSpace
+// where there are UVs; a mesh without any UVs gets no tangents.
 struct PrimitiveInput {
     std::int32_t material = -1;
     LargeVector<Vec3> positions, normals;
