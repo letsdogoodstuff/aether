@@ -21,6 +21,24 @@ Json json_of(const net::Event& e) {
     return out;
 }
 
+// An event back from the form it is recorded in.
+net::Event event_of(const Json& e) {
+    net::Event out;
+    const auto text = [&](const char* key) {
+        const Json* v = e.find(key);
+        return v && v->as_string() ? *v->as_string() : std::string();
+    };
+    const std::string type = text("type");
+    for (std::size_t i = 0; i < std::size(kTypes); ++i)
+        if (type == kTypes[i]) out.type = static_cast<net::Event::Type>(i);
+    if (const Json* peer = e.find("peer")) out.peer = static_cast<std::uint32_t>(peer->as_uint().value_or(0));
+    out.name = text("name");
+    out.reason = text("reason");
+    out.bytes = e.find("bytes") != nullptr;
+    out.data = out.bytes ? bytes_of(text("bytes")).value_or(std::string()) : text("data");
+    return out;
+}
+
 Result<Reply> net_host(Call& call) {
     const Json* name = call.args.find("name");
     const Json* players = call.args.find("players");
@@ -196,6 +214,7 @@ Json NetSystem::peers() const {
 
 void NetSystem::reset() {
     events_.clear();
+    received_.clear();
     // The table outlasts a change of level and a saved game that is loaded; a run that starts again or ends leaves it.
     if (engine_.changing_level || engine_.keeping_table) return;
     close();
@@ -215,6 +234,7 @@ void NetSystem::tick(SimContext& context) {
             for (const net::Event& e : session_->poll(kEventsPerTick, net::kMostMessage, players_behind(engine_))) now.push_back(json_of(e));
     }
     events_.clear();
+    received_.clear();
     if (now.empty()) return;
     engine_.input->keep_net(now, context.tick());
     for (Json& e : now) {
@@ -241,6 +261,7 @@ void NetSystem::tick(SimContext& context) {
         } else if (type == "lost" || type == "failed") {
             close();
         }
+        received_.push_back(event_of(e));
         events_.push_back(std::move(e));
     }
 }

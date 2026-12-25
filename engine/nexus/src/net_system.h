@@ -3,9 +3,11 @@
 // The run's table, if it has one. What happens at it reaches the simulation at the start of a tick and is recorded with the
 // inputs; a run whose inputs bring such events back is a replay and opens nothing.
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,12 @@ public:
     bool table_open() const { return open_; }
     // Of this tick, for on_net.
     const Json::Array& events() const { return events_; }
+    // The same for code in C++, bytes as they are. Made from what was recorded, so a replay brings the same. Valid until
+    // the next tick.
+    std::span<const net::Event> received() const { return received_; }
+    bool send(std::uint32_t to, std::span<const std::byte> data) {
+        return send(to, std::string_view(reinterpret_cast<const char*>(data.data()), data.size()), true);
+    }
 
 private:
     struct Settings {
@@ -55,6 +63,7 @@ private:
     std::uint32_t me_ = 0;
     bool open_ = false;
     std::map<std::uint32_t, std::string> peers_;
+    std::vector<net::Event> received_;
     Json::Array pending_, events_;  // what the engine itself has to tell at the next tick; what this tick brought
 };
 
