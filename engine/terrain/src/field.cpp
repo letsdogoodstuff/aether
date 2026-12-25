@@ -108,7 +108,7 @@ void apply(const Field::Impl& f, const Stroke& s, const Range& range, const std:
                 } else {
                     float q = distance(s.shape, p, f.settings.min.y);
                     if (q >= reach) continue;
-                    if (s.rough != 0) q += s.rough * fbm3(p.x * 0.55f, p.y * 0.55f, p.z * 0.55f, s.seed);
+                    if (s.rough != 0) q += s.rough * roughness(p, cell, s.seed);
                     if (cut < cell) q = std::max(q, -cut);
                     if (q >= far) continue;
                     switch (s.op) {

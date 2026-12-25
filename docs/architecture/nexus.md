@@ -333,6 +333,13 @@ cells a side; a piece owns the edges whose lower end is in it, so neighbours sha
 changed stroke builds again only the pieces it reaches. Materials are blended per vertex into vertex colours; there is no
 terrain shader, textures or detail yet.
 
+A stroke's `rough` is metres of noise on its surface, in three octaves whose lattices are 1.82, 0.90 and 0.45 m wide.
+Bumps narrower than about two cells cannot be meshed (they come out as single folded triangles, dark in sunlight), so
+the two finer octaves are only there when the cells carry them: an octave fades out as its lattice goes from three cells
+wide to two. The second is whole up to cells of 0.30 m and gone from 0.45 m; the third never shows, as cells are 0.25 m
+or more; the widest is always there. Whoever wants finer rock takes smaller cells. (Terrain saved before this looks
+smoother than it did where its cells are larger than that; its strokes are unchanged.)
+
 **When a change shows.** Loading a scene and editing the authored world build at once. In a run the pieces are built on
 worker threads and taken at the start of a later tick, the same one on every machine: 3 ticks after the change for up to
 200,000 samples, one more for each further 200,000, at most 600. Drawing, rays, physics and queries change together at

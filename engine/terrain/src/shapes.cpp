@@ -70,6 +70,20 @@ float fbm3(float x, float y, float z, std::uint32_t seed) {
             0.25f * noise3(x * 4.01f, y * 4.01f, z * 4.01f, seed + 2)) / 1.75f;
 }
 
+// Bumps narrower than about two cells cannot be meshed: they come out as single folded triangles, which stay dark in
+// sunlight that their neighbours see. So a finer octave fades in only as the cells get small enough for it: none of it
+// where its lattice is two cells wide, all of it from three. The widest one is always there.
+float roughness(Vec3 p, float cell, std::uint32_t seed) {
+    constexpr float kLattice[3]{0.55f, 0.55f * 2.03f, 0.55f * 4.01f};  // points per metre
+    constexpr float kWeight[3]{1.0f, 0.5f, 0.25f};
+    float sum = 0;
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        const float carried = i == 0 ? 1.0f : std::clamp(1 / (kLattice[i] * cell) - 2, 0.0f, 1.0f);
+        if (carried > 0) sum += kWeight[i] * carried * noise3(p.x * kLattice[i], p.y * kLattice[i], p.z * kLattice[i], seed + i);
+    }
+    return sum / 1.75f;
+}
+
 Box box_of(const Shape& s, float floor) {
     const auto around = [](const std::vector<Vec3>& points) {
         Box b{points.front(), points.front()};

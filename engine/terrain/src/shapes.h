@@ -17,6 +17,8 @@ inline float smooth01(float x) {
 }
 float noise3(float x, float y, float z, std::uint32_t seed);  // -1 to 1
 float fbm3(float x, float y, float z, std::uint32_t seed);    // three octaves of it, -1 to 1
+// What a stroke's `rough` adds, in the octaves of it that cells of this size can carry.
+float roughness(Vec3 p, float cell, std::uint32_t seed);
 
 struct Box {
     Vec3 min{}, max{};
