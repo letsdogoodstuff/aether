@@ -345,6 +345,22 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       way chosen after the data). The way back in is cheaper rays over several pieces, not a faster build. The patches and numbers are kept in
       `build/parked/v13-not-taken`, which is not in git
 
+### Left open by version thirteen (2026-12-25)
+
+- **A camera that jumps into 300 things** took 41.6 ms for its longest frame with detail levels and 19.5 ms with every triangle (Radiance, 1920x1080
+  native, one run each, other work beside it), 36.7 ms of it on the CPU. A guess: all wanted levels are chosen and built in that one frame.
+- **Stills and the window share the scene with its chosen levels.** After a still with other levels, a resting window averages anew once (read in the
+  code, not seen).
+- **`normalize()` on a very long text.** If one of a game's own scripts is stopped by its limit in the middle of it, the memory for that text is not given
+  back until the program ends; about 13 MB each time was measured with a text of a million letters in a development build of the next version, while in
+  this version the fault was read in the source and not run.
+- **Several loud players at once.** From 12 ms for each message, one player's debt fills a tick's shared budget, and the others are heard a tick later. How
+  long a quiet one waits beside three such players is not measured.
+- **Tests write into the person's own list of allowed projects** (`trusted-projects`), and a permission for a temporary folder outlives the folder.
+- **A light's edge on rounded ground**, seen as steps of the triangles: the right rule is known and loses no contact shadow in three views, but costs 0.26 to
+  0.28 ms of direct light; the limit is 0.15.
+- Open to players from the internet only after a key for each player, limits per address that survive a restart by the guard, and another review.
+
 ## Order of work (the user's word, 2026-12-24: colours and core features first, then speed)
 1. Version F: Unreal's colours, shade and brightness, mist, text on the screen.
 2. The test of the goal "made for AI", moved forward by the user's word: an AI that has never seen this repository builds a small dungeon game with
