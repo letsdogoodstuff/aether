@@ -221,6 +221,30 @@ pictures from the same places, six instants; in steps of 255. Time of the GPU, m
 
 A new point or spot light of the engine has 1 cm too, since the same day (5 before; Unreal's has 0).
 
+## Leaves that Unreal draws black
+
+In Mossbell some plants are nearly black in Unreal and green in ours: birches, bushes made of leaves, some wildflowers. Many stand in the sun; it is not a matter of shade. In Twin Cascades it is the same, but weaker
+(such leaves in the sun, seen from above: 671 nits in Unreal, 1772 in ours). Firs and round trees look alike in both. Ours is right, and the cause is in the models, not in Lumen.
+
+- **The models:** all normals of these leaves are set by hand and point upwards, which lights a crown softly. But on 76 to 81 % of the leaves' area (wildflower: 65 %) the triangle's front looks the other way.
+- **Unreal** goes by the triangle's front: seen from above it takes such a leaf for its back and turns the normal into the ground. Its buffer has exactly the opposite of our normal there, cosine -1.000 [M]. A leaf
+  in the sun goes black, and one in the shade is lit as if in the sun.
+- **Ours** turns the normal to the side that the eye sees (`shaders/geometry.slang`), whatever the front is. The path tracer has the same rule, so it cannot decide; for this it was built once more with no stored
+  normals at all, every leaf lit by its real direction.
+
+Mean luminance in nits, only blocks that are wholly leaf with opposite normals, and wholly in the sun or in the shade [M, 2026-12-24; ours Radiance mode and Unreal 5.8.4 with hardware Lumen, 1920 x 1080 internal and output,
+from the second run of session 8; path tracer 1280 x 720, 512 samples]:
+
+| Mossbell | blocks | path tracer, real direction | Aether | Unreal |
+|---|---|---|---|---|
+| eye level, in the sun | 219 | 6680 | 6119, -0.13 stops | 154, -5.4 stops |
+| eye level, in the shade | 263 | 990 | 592, -0.74 | 2999, +1.60 |
+| from above, in the sun | 139 | 3689 | 4472, +0.28 | 92, -5.3 |
+| from above, in the shade | 15 | 493 | 412, -0.26 | 160, -1.6 |
+
+What is left in ours comes with the normals set by hand; the path tracer with our rule is within 0.4 stops of ours everywhere. Nothing is changed. Before Unreal is started again with plants, the scene writer should turn the
+triangles whose front looks against their normals, or its leaves say nothing about Unreal's light.
+
 ## Water in the scenes for Unreal
 
 Until 2026-12-24 every picture of Twin Cascades and Mossbell Brook that Unreal made for us had water that was too dark, by our mistake: the pool of Twin Cascades 1577 nits

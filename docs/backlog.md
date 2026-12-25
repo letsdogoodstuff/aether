@@ -443,6 +443,7 @@ manner of Ghibli and the graphics of Genshin Impact. Built after Ekadia; until t
 4. Less urgent than for a wide world: loading and unloading the world around the player within the memory-traffic limit of `validation.md`; levels of
    detail (made at import, but the renderer always draws the first); culling on the GPU, also of what is hidden; positions far from the origin (all are
    32-bit floats today); a distant form of light and shadow; climbing, gliding and swimming.
+5. An idea to look at, because foliage is most of this game's picture: leaves with normals set by hand get their shade from the wrong half of the sky, at eye level in Mossbell 0.74 stops less than their real direction gives [M] (`validation.md`).
 
 **Left by version H**
 - [ ] First in the light: places that are wrong for long. In 9 of 12 fresh starts of the vault one 8x8 block or more is off by over 10 of 255 in the mean of 32
