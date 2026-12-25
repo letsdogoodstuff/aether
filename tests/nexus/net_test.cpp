@@ -654,12 +654,8 @@ TEST_CASE("long messages and work that no step counts hold their sender back, an
     // Parsing is inside a built-in function: the script counts next to no steps of its own.
     // The "slow" message has to take far more processor time than its steps say, and stay under the script's limit of
     // 250 ms: a call that the clock cuts is cut in this run and maybe not in its replay, and the two then differ. The
-    // record does not say so yet. A debug build takes about ten times as long for the same work.
-#ifdef NDEBUG
+    // record does not say so yet.
     const std::string repeats = "100";
-#else
-    const std::string repeats = "10";
-#endif
     std::string busy = R"(export default script({
   state: { heard: 0, slow: 0 },
   on_net(event: NetEvent) {

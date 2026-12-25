@@ -15,6 +15,11 @@ add_library(aether_quickjs STATIC ${quickjs_SOURCE_DIR}/quickjs.c ${quickjs_SOUR
 target_include_directories(aether_quickjs SYSTEM PUBLIC ${quickjs_SOURCE_DIR})
 target_compile_definitions(aether_quickjs PRIVATE _GNU_SOURCE)
 target_compile_options(aether_quickjs PRIVATE -w)
+# Scripts are held to limits of time and stack that are about this code. Not optimised it takes about ten times as long and
+# twice the stack, and a debug build refused scripts that a release takes.
+if(NOT MSVC)
+  target_compile_options(aether_quickjs PRIVATE $<$<CONFIG:Debug>:-O2>)
+endif()
 set_target_properties(aether_quickjs PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
 
 # TypeScript 5.9.3 and ts-blank-space 0.10.1 (both Apache-2.0): JavaScript that the engine runs inside QuickJS to check
