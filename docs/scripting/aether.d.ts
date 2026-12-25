@@ -766,6 +766,14 @@ interface Commands {
   "audio.volume": { args: { volume: number; }; result: { master_volume: number; } };
   /** Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: a held mouse only turns (input.look). */
   "game.cursor": { args: { free: boolean; }; result: { free: boolean; } };
+  /** Ask the player for a file of their own, a model or an image; game.picked says what became of it. One at a time. */
+  "game.pick": { args: { kind: "model" | "image"; }; result: { pick: number; } };
+  /** What became of a pick. state: choosing, cancelled, importing, ready or failed (error says why, for the player). Once ready, asset names the file ("user:...") wherever an asset is named, in a saved game and at the next start too; of a model, meshes, materials and animations name its parts, bounds is in the file's unit (unit: "m", or "none" for STL, which has none), and notes says, a sentence each, what was left out or made smaller. */
+  "game.picked": { args: { pick: number; }; result: { state: string; name: string; error: string; asset: string; bytes: number; triangles: number; bounds: any; unit: string; meshes: string[]; materials: string[]; animations: string[]; notes: string[]; } };
+  /** The files that are kept from earlier picks, with what game.picked said of each. */
+  "game.assets": { args: { }; result: { assets: (Record<string, any>)[]; bytes: number; most_bytes: number; most_files: number; } };
+  /** Remove a kept file. What still names it shows nothing, as with any missing asset. */
+  "game.forget": { args: { asset: string; }; result: { removed: boolean; } };
   /** Make or replace a mesh while the game runs, for MeshRenderer.mesh and mesh colliders: "runtime:<name>". Pictures, light and collisions take the new triangles at once, and the old ones are let go. Make what changes often, such as terrain, in pieces: only the piece that is set is built again. The mesh belongs to the run: sim.reset, game.restart, game.load and a change of level drop it (mesh.list). */
   "mesh.set": { args: { name: string; positions: NumberList; indices: NumberList; normals?: NumberList; uvs?: NumberList; colors?: NumberList; groups?: ({ count: number; material?: string; })[]; }; result: { mesh: string; vertices: number; triangles: number; } };
   /** Drop a mesh that mesh.set made. What still names it is not drawn and collides with nothing. */

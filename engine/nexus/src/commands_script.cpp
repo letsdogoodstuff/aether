@@ -23,6 +23,21 @@ namespace aether::nexus {
 namespace {
 
 namespace fs = std::filesystem;
+
+// Half the width and height, each texel the mean of four.
+void halve(assets::Mip& mip) {
+    const std::uint32_t width = std::max(1u, mip.width / 2), height = std::max(1u, mip.height / 2);
+    assets::LargeVector<std::uint8_t> out(std::size_t{width} * height * 4);
+    for (std::uint32_t y = 0; y < height; ++y)
+        for (std::uint32_t x = 0; x < width; ++x)
+            for (std::uint32_t c = 0; c < 4; ++c) {
+                const auto at = [&](std::uint32_t dx, std::uint32_t dy) {
+                    return unsigned{mip.bytes[(std::size_t{std::min(mip.height - 1, y * 2 + dy)} * mip.width + std::min(mip.width - 1, x * 2 + dx)) * 4 + c]};
+                };
+                out[(std::size_t{y} * width + x) * 4 + c] = static_cast<std::uint8_t>((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4);
+            }
+    mip = {width, height, std::move(out)};
+}
 using script::Compiled, script::Diagnostic;
 
 // What a script may do through aether.call: ask about the scene, change the running one, and ask and tell the
@@ -33,7 +48,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
                                       "audio.play", "audio.stop", "audio.volume",
-                                      "game.cursor", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
+                                      "game.cursor", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;
@@ -927,15 +942,19 @@ private:
         for (ui::Node& child : node.children) images_for(child);
     }
     std::shared_ptr<const ui::Pixels> read_image(const std::string& path, std::string& why) {
-        const auto resolved = platform::resolve_within(engine_.options.project, path);
+        // A picked file is bounded by what game.pick takes, not by what a project may carry.
+        const auto picked = player_image_file(engine_.options, path);
+        const auto resolved = picked ? Result<fs::path>(*picked) : platform::resolve_within(engine_.options.project, path);
         if (!resolved) return why = resolved.error().front().message, nullptr;
         std::error_code error;
         const auto size = fs::file_size(*resolved, error);
-        if (error || size > kMostImageBytes) return why = error ? "it cannot be read" : "this image is refused: its file is over 32 MB", nullptr;
+        if (error || (!picked && size > kMostImageBytes)) return why = error ? "it cannot be read" : "this image is refused: its file is over 32 MB", nullptr;
         std::ifstream in(*resolved, std::ios::binary);
         const std::string bytes{std::istreambuf_iterator<char>(in), {}};
-        auto mip = assets::decode_image(bytes, {.max_image_dimension = 4096});
+        auto mip = assets::decode_image(bytes, {.max_image_dimension = picked ? 16384u : 4096u});
         if (!mip) return why = mip.error().front().message, nullptr;
+        // A player's large picture is made smaller, as its texture is; game.picked has said so.
+        while (std::max(mip->width, mip->height) > 4096) halve(*mip);
         return std::make_shared<const ui::Pixels>(ui::Pixels{.width = mip->width, .height = mip->height, .rgba = {mip->bytes.begin(), mip->bytes.end()}});
     }
 

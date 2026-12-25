@@ -221,7 +221,8 @@ std::vector<Item> describe(const Model& model) {
 
 struct Request {
     fs::path root, cache;
-    std::string path;
+    std::string path;   // the source's name
+    std::string file;   // where it is, relative to the root: the same, but for a file of DatabaseConfig::files
     ImportSettings settings;
     ImportLimits limits;
     std::uint64_t sequence = 0;
@@ -259,7 +260,7 @@ fs::path cache_file(const fs::path& cache, const std::string& key) {
 bool is_gltf(const fs::path& path) {
     std::string ext = path.extension().string();
     for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return ext == ".gltf" || ext == ".glb";
+    return ext == ".gltf" || ext == ".glb" || ext == ".stl";
 }
 
 Done run_import(const Request& r, JobSystem& jobs) {
@@ -291,10 +292,15 @@ Done run_import(const Request& r, JobSystem& jobs) {
         return done;
     }
     // Stamped before reading, so that a change during the import is noticed by the next poll.
-    done.stamps[r.path] = stamp_of(r.root / r.path);
+    done.stamps[r.path] = stamp_of(r.root / r.file);
     done.stamps[r.path + std::string(kSettingsSuffix)] = r.settings_stamp;
 
-    auto bundle = read_source(r.root, r.path, r.limits, &done.dependencies);
+    auto bundle = read_source(r.root, r.file, r.limits, &done.dependencies);
+    // Whatever else lies among the players' files is not this file's to read.
+    if (r.path != r.file && !done.dependencies.empty()) {
+        bundle = fail(ErrorCode::permission_denied, "it refers to other files; give one that holds everything", r.path);
+        done.dependencies.clear();
+    }
     for (const std::string& dependency : done.dependencies) {
         Stamp s = stamp_of(r.root / dependency);
         // Written while we were reading: keep a stamp that cannot match.
@@ -404,7 +410,8 @@ Json to_json(const AssetInfo& a) {
 }
 
 struct AssetDatabase::Impl {
-    std::shared_ptr<TextureStore> textures;
+    std::shared_ptr<TextureStore> textures, file_textures;
+    static bool is_file(std::string_view source) { return source.starts_with(kFilePrefix); }
     struct Source {
         std::string path;
         ImportSettings settings;
@@ -507,7 +514,7 @@ struct AssetDatabase::Impl {
         std::shared_ptr<const Model> source = task.model;
         if (!source) {
             std::vector<std::string> dependencies;
-            auto bundle = read_source(r.root, r.path, r.limits, &dependencies);
+            auto bundle = read_source(r.root, r.file, r.limits, &dependencies);
             // Changed or gone since the preview: the next poll imports it again.
             if (!bundle || cache_key(*bundle, r.settings) != task.key) return std::nullopt;
             auto full = import_source(*bundle, r.settings, r.limits, jobs, {}, r.textures.get());
@@ -624,8 +631,9 @@ struct AssetDatabase::Impl {
     void submit(Source& source) {
         source.requested = next_sequence++;
         // The file beside the source is the one place the settings are kept, so it is read each time.
-        const Stamp settings_stamp = stamp_of(config.root / (source.path + std::string(kSettingsSuffix)));
-        SavedSettings saved = read_import_settings(config.root, source.path, config.settings);
+        const bool mine = is_file(source.path);
+        const Stamp settings_stamp = mine ? Stamp{} : stamp_of(config.root / (source.path + std::string(kSettingsSuffix)));
+        SavedSettings saved = mine ? SavedSettings{config.settings, {}} : read_import_settings(config.root, source.path, config.settings);
         source.settings = saved.settings;
         if (saved.problems != source.settings_problems) {
             for (const std::string& problem : saved.problems) {
@@ -634,11 +642,12 @@ struct AssetDatabase::Impl {
         }
         source.settings_problems = std::move(saved.problems);
         show_settings_problems(source);
-        Request request{config.root,   config.cache_dir, source.path,      source.settings,
-                        config.limits, source.requested, config.max_cache_bytes,
+        const std::string file = mine ? source.path.substr(kFilePrefix.size()) : source.path;
+        Request request{mine ? config.files : config.root, mine ? config.files / "cache" : config.cache_dir, source.path, file, source.settings,
+                        mine ? config.file_limits : config.limits, source.requested, config.max_cache_bytes,
                         &backlog,      config.max_uncompressed_bytes, source.final_form && !source.recook ? source.key : std::string(),
-                        settings_stamp,   config.release_pixels, textures};
-        if (!config.cooked.empty()) {
+                        settings_stamp,   config.release_pixels, mine ? file_textures : textures};
+        if (!mine && !config.cooked.empty()) {
             const auto found = config.cooked.find(source.path);
             request.shipped = found == config.cooked.end() ? std::string() : found->second;
         }
@@ -784,6 +793,10 @@ Result<std::unique_ptr<AssetDatabase>> AssetDatabase::open(DatabaseConfig config
     }
     auto impl = std::make_unique<Impl>();
     impl->config = std::move(config);
+    if (!impl->config.files.empty()) {
+        impl->file_textures = std::make_shared<TextureStore>(impl->config.files / "cache");
+        trim(impl->config.files / "cache", impl->config.max_cache_bytes);
+    }
     impl->textures = std::make_shared<TextureStore>(impl->config.cache_dir);
     impl->jobs = &jobs;
     impl->log = log;
@@ -792,7 +805,17 @@ Result<std::unique_ptr<AssetDatabase>> AssetDatabase::open(DatabaseConfig config
 }
 
 Result<AssetHandle> AssetDatabase::request_import(std::string_view path, std::optional<ImportSettings> settings) {
-    const fs::path relative = fs::path(path).lexically_normal();
+    const bool mine = Impl::is_file(path);
+    const fs::path relative = fs::path(mine ? path.substr(kFilePrefix.size()) : path).lexically_normal();
+    if (mine) {
+        if (impl_->config.files.empty()) return fail(ErrorCode::not_found, "there are no players' files here", std::string(path));
+        if (relative.generic_string() != path.substr(kFilePrefix.size()) || relative.has_parent_path())
+            return fail(ErrorCode::permission_denied, "that is not the name of a player's file", std::string(path));
+        std::error_code ec;
+        if (settings || !fs::is_regular_file(fs::symlink_status(impl_->config.files / relative, ec)))
+            return fail(ErrorCode::not_found, "there is no such file", std::string(path));
+        fs::create_directories(impl_->config.files / "cache", ec);  // made with the first file, not with the database
+    }
     if (path.find('\0') != std::string_view::npos || relative.empty() || relative.is_absolute() || *relative.begin() == "..") {
         return fail(ErrorCode::permission_denied, "source path must stay inside the asset root", std::string(path));
     }
@@ -801,13 +824,13 @@ Result<AssetHandle> AssetDatabase::request_import(std::string_view path, std::op
     if (path.find('#') != std::string_view::npos) {
         return fail(ErrorCode::invalid_value, "asset file names must not contain '#'", std::string(path));
     }
-    if (auto inside = platform::resolve_within(impl_->config.root, relative); !inside) {
+    if (auto inside = platform::resolve_within(mine ? impl_->config.files : impl_->config.root, relative); !inside) {
         return std::unexpected(std::move(inside.error()));
     }
     if (settings) {
         if (auto valid = validate(*settings); !valid) return std::unexpected(std::move(valid.error()));
     }
-    const std::string key = relative.generic_string();
+    const std::string key = mine ? std::string(path) : relative.generic_string();
     if (settings) {
         if (auto saved = write_import_settings(impl_->config.root, key, *settings, impl_->config.settings); !saved) {
             return std::unexpected(std::move(saved.error()));
@@ -939,32 +962,40 @@ std::size_t AssetDatabase::encoding() const {
     return impl_->encodes.size() + (impl_->encode_active ? 1 : 0) + unapplied;
 }
 
+bool AssetDatabase::forget(std::string_view source) {
+    const auto found = impl_->sources.find(std::string(source));
+    if (found == impl_->sources.end()) return false;
+    const std::string path = found->first;
+    for (auto entry = impl_->entries.begin(); entry != impl_->entries.end();) {
+        if (entry->second.source != path) {
+            ++entry;
+            continue;
+        }
+        impl_->by_ref.erase(entry->second.info.ref);
+        entry = impl_->entries.erase(entry);
+    }
+    {
+        const std::lock_guard lock(impl_->mutex);
+        std::erase_if(impl_->encodes, [&](const Impl::EncodeTask& t) {
+            if (t.request.path != path) return false;
+            impl_->backlog.fetch_sub(t.held);
+            return true;
+        });
+    }
+    impl_->sources.erase(found);
+    return true;
+}
+
 std::vector<std::string> AssetDatabase::forget_deleted() {
     std::vector<std::string> dropped;
     if (!impl_->config.cooked.empty()) return dropped;  // there are no sources to be gone
-    for (auto it = impl_->sources.begin(); it != impl_->sources.end();) {
-        const Impl::Source& source = it->second;
+    for (const auto& [path, source] : impl_->sources) {
         std::error_code ec;
         // Only when the answer is certain, and no import is on its way.
-        if (source.requested > source.applied || fs::exists(impl_->config.root / source.path, ec) || ec) {
-            ++it;
-            continue;
-        }
-        for (auto entry = impl_->entries.begin(); entry != impl_->entries.end();) {
-            if (entry->second.source != source.path) {
-                ++entry;
-                continue;
-            }
-            impl_->by_ref.erase(entry->second.info.ref);
-            entry = impl_->entries.erase(entry);
-        }
-        {
-            const std::lock_guard lock(impl_->mutex);
-            std::erase_if(impl_->encodes, [&](const Impl::EncodeTask& t) { return t.request.path == source.path; });
-        }
-        dropped.push_back(source.path);
-        it = impl_->sources.erase(it);
+        if (Impl::is_file(path) || source.requested > source.applied || fs::exists(impl_->config.root / path, ec) || ec) continue;
+        dropped.push_back(path);
     }
+    for (const std::string& path : dropped) forget(path);
     return dropped;
 }
 
@@ -1044,6 +1075,7 @@ Result<std::size_t> AssetDatabase::scan() {
 std::vector<std::string> AssetDatabase::poll_files() {
     std::vector<std::string> requested;
     for (auto& [path, source] : impl_->sources) {
+        if (Impl::is_file(path)) continue;  // only the engine writes those
         if (source.requested > source.applied) continue;  // being imported
         Stamps now;
         for (const auto& [file, stamp] : source.known) now[file] = stamp_of(impl_->config.root / file);

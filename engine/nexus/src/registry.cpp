@@ -40,6 +40,7 @@ const Registry& builtin_registry() {
         register_input_commands(out);
         register_audio_commands(out);
         register_asset_commands(out);
+        register_pick_commands(out);
 #ifndef AETHER_SHIPPED
         register_export_commands(out);
 #endif

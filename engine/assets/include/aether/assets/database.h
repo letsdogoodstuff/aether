@@ -115,7 +115,15 @@ struct DatabaseConfig {
     // For a shipped game, which carries its assets cooked and not their sources: source path to cache key. With entries
     // here, `cache_dir` holds the cooked files and is only read, no source is looked at, and a path that is not listed fails.
     std::map<std::string, std::string> cooked{};
+    // Files that came in while running, of a player's own, named "user:<name>". They are imported from here in a shipped
+    // game too, with their cache in "cache" below it, and have to be self-contained. Empty: there are none.
+    // Whoever puts a file there makes the folder; "cache" below it is made when it is first needed.
+    std::filesystem::path files{};
+    ImportLimits file_limits{};
 };
+
+// What names a file of DatabaseConfig::files.
+inline constexpr std::string_view kFilePrefix = "user:";
 
 class AssetDatabase {
 public:
@@ -164,6 +172,9 @@ public:
     std::vector<std::string> forget_deleted();
     // Applies max_cache_bytes now; returns the bytes the cache then holds.
     std::uint64_t trim_cache();
+
+    // Drops one source and all its assets, as forget_deleted does. False: there is none of that name.
+    bool forget(std::string_view source);
 
     std::optional<AssetHandle> find(std::string_view ref) const;  // an "asset:" prefix is accepted
     std::optional<AssetInfo> info(AssetHandle handle) const;

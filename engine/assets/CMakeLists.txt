@@ -2,7 +2,7 @@ include(dependencies.cmake)
 
 add_library(aether_assets STATIC
   src/compress.cpp src/cooked.cpp src/database.cpp src/gltf.cpp src/hash.cpp src/material.cpp src/mesh.cpp src/pixels.cpp
-  src/scene.cpp src/source.cpp src/store.cpp src/texture.cpp)
+  src/scene.cpp src/source.cpp src/stl.cpp src/store.cpp src/texture.cpp)
 target_include_directories(aether_assets PUBLIC include PRIVATE src)
 target_link_libraries(aether_assets
   PUBLIC aether_core aether_platform aether_scene

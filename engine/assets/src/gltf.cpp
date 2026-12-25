@@ -26,12 +26,21 @@
 #include "budget.h"
 #include "hash.h"
 #include "source.h"
+#include "stl.h"
 #include "store.h"
 
 namespace aether::assets {
 namespace {
 
 namespace fg = fastgltf;
+
+// Mips above the setting are dropped (build_mips), which nobody should have to find out from the picture.
+void note_reduced_size(std::vector<Warning>& warnings, std::array<std::uint32_t, 2> size, std::uint32_t most, std::string path) {
+    if (std::max(size[0], size[1]) <= most) return;
+    std::array<std::uint32_t, 2> to = size;
+    while (std::max(to[0], to[1]) > most) to = {std::max(1u, to[0] / 2), std::max(1u, to[1] / 2)};
+    warnings.push_back({"reduced_size", std::format("an image of {}x{} was reduced to {}x{}", size[0], size[1], to[0], to[1]), std::move(path)});
+}
 
 inline constexpr std::size_t kMaxWarnings = 200;
 inline constexpr float kPi = std::numbers::pi_v<float>;
@@ -582,6 +591,7 @@ struct Importer {
         TextureStore& shared = textures_elsewhere ? *textures_elsewhere : alone;
         std::map<std::size_t, std::string> digests;  // of each image's bytes
         std::set<std::string> counted;
+        std::set<std::size_t> counted_images;
         struct Slot {
             Bytes bytes;
             std::array<std::uint32_t, 2> size{};
@@ -605,6 +615,7 @@ struct Importer {
             }
             s.size = *size;
             s.reduced = reduced_precision(text);
+            if (counted_images.insert(r.image).second) note_reduced_size(model.warnings, s.size, settings.max_texture_size, index_path("images", r.image));
             const std::size_t rgba8 = std::size_t{s.size[0]} * s.size[1] * 4;
             total += rgba8;
             if (total > limits.max_texture_bytes) {
@@ -789,7 +800,7 @@ struct Importer {
             Errors errors;
         };
         std::vector<Work> work(asset.meshes.size());
-        std::size_t primitives = 0;
+        std::size_t primitives = 0, triangles = 0;
         for (std::size_t i = 0; i < asset.meshes.size(); ++i) {
             const fg::Mesh& mesh = asset.meshes[i];
             work[i].name = mesh.name.empty() ? std::format("mesh{}", i) : std::string(mesh.name);
@@ -797,7 +808,11 @@ struct Importer {
             if (primitives > limits.max_items) return fail(ErrorCode::limit_exceeded, "too many primitives", "meshes");
             std::size_t n = 0;
             for (const fg::Primitive& p : mesh.primitives) {
+                const std::size_t before = work[i].primitives.size();
                 auto r = primitive(p, index_path("meshes", i) + "." + index_path("primitives", n++), work[i].primitives);
+                if (work[i].primitives.size() > before) triangles += work[i].primitives.back().indices.size() / 3;
+                if (limits.max_triangles != 0 && triangles > limits.max_triangles)
+                    return fail(ErrorCode::limit_exceeded, std::format("it has more than {} triangles", limits.max_triangles), "meshes");
                 if (!r) return r;
             }
         }
@@ -1166,6 +1181,7 @@ Result<Model> import_image(const SourceBundle& bundle, const ImportSettings& set
     Model model;
     model.textures.push_back(std::move(texture->texture));
     if (previewed) model.warnings.push_back(preview_warning());
+    note_reduced_size(model.warnings, *size, settings.max_texture_size, "");
     if (reduced_precision(text)) model.warnings.push_back({"reduced_precision", "16-bit image was reduced to 8 bits", ""});
     return model;
 }
@@ -1182,9 +1198,17 @@ Result<Model> import_source(const SourceBundle& bundle, const ImportSettings& se
     if (auto valid = validate(settings); !valid) return std::unexpected(std::move(valid.error()));
     try {
         if (bundle.kind == SourceKind::image) return import_image(bundle, settings, limits, keep_uncompressed, store);
-        auto document = gltf_document(bundle.bytes, limits);
+        SourceBundle converted;  // an STL file as the glTF it goes in as
+        if (bundle.kind == SourceKind::stl) {
+            auto glb = stl_to_glb({bundle.bytes.data(), bundle.bytes.size()}, limits.max_triangles);
+            if (!glb) return std::unexpected(std::move(glb.error()));
+            converted.path = bundle.path;
+            converted.bytes = std::move(*glb);
+        }
+        const SourceBundle& source = bundle.kind == SourceKind::stl ? converted : bundle;
+        auto document = gltf_document(source.bytes, limits);
         if (!document) return std::unexpected(std::move(document.error()));
-        Importer importer{bundle, settings, limits, jobs, keep_uncompressed, store};
+        Importer importer{source, settings, limits, jobs, keep_uncompressed, store};
         if (auto r = importer.run(*document); !r) return std::unexpected(std::move(r.error()));
         return std::move(importer.model);
     } catch (const std::exception& e) {

@@ -33,6 +33,9 @@ struct EngineOptions {
     // A shipped game's cooked assets: a folder with the cooked files and index.json, {source path: cache key}. Empty:
     // assets are imported from their sources in the project.
     std::filesystem::path cooked{};
+    // For tests and a run that nobody sits at: the files that answer game.pick, in order; further picks are cancelled.
+    // Empty: a pick waits for its answer (game.choose).
+    std::vector<std::filesystem::path> picks{};
     std::size_t max_batch_ops = 100'000;
     std::size_t max_page = 200;
     std::size_t max_entities = 1'000'000;

@@ -236,6 +236,28 @@ between macOS and Windows: there, physics and scripts part in their last digits.
   sample. A device starts it again from there with the 5 ms ramp, so what is heard in the first ticks after a load is not
   sample for sample what was heard the first time; game state does not depend on it.
 
+### Players' files
+
+A player hands the running game a model (`.glb`, self-contained `.gltf`, `.stl`) or an image (`.png`, `.jpg`):
+`game.pick {kind}`, then `game.picked {pick}` until it is `ready`, `failed` or `cancelled`. Scripts see neither a path nor
+a byte; they get `user:<32 hex of the content>.glb|png|jpg|stl`, which works wherever an asset is named (with
+`#mesh/...` and the like for a model's parts, and as the `src` of `ui.image`). `game.assets` lists what is kept,
+`game.forget` removes one, and what still names it shows nothing. The same file is the same name, so it holds in saved
+games, documents and at the next start.
+
+- The files lie in `<data>/saves/.files`, each with what it is beside it (`<name>.json`, written once the import is in)
+  and their cooked forms in `cache/`. In a shipped game that is the player's folder; its own assets stay as exported.
+- **Without a dialog**, `game.choose {pick, path | cancel}` answers (a tool with `asset.write`; scripts cannot call it),
+  and `--pick FILE`, for `aether run` and for an export's check run (`--ticks`), answers the picks in order. In a check
+  run, ticks wait while a file is read. **There is no dialog yet**: without `--pick` a pick stays `choosing`.
+- **Limits**: 512 MiB a file, 4,000,000 triangles, 1024 files and 4 GiB together. Images above 4096 pixels are reduced;
+  `notes` says so, as it says what else was left out, and from 1,000,000 triangles on that the game may slow down.
+  `.fbx`, `.gif` and `.webp` are answered with "this kind can't be used yet".
+- **STL** names no unit (`unit: "none"`, the numbers as written; the game scales). It is Z-up by custom and is turned
+  to Y-up. Triangles are wound to agree with the facet normals the file states.
+- **Untrusted**: a glTF file that refers to another file is refused, so is what is none of the kinds by its content or
+  name; errors hold no paths. `nexus_pick_tests` mutates files (`AETHER_FUZZ_SECONDS` for longer).
+
 ## Navigation
 
 `engine/navigation` (Recast and Detour; `commands_nav.cpp` connects it). Any CharacterController walks: `nav.go`

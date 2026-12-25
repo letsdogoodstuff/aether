@@ -8,6 +8,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "aether/assets/settings.h"
@@ -18,7 +19,7 @@
 
 namespace aether::assets {
 
-enum class SourceKind : std::uint8_t { gltf, image };
+enum class SourceKind : std::uint8_t { gltf, image, stl };
 
 struct SourceBundle {
     SourceKind kind = SourceKind::gltf;
@@ -28,7 +29,7 @@ struct SourceBundle {
     std::vector<std::string> dependencies;     // relative paths of those files, sorted
 };
 
-// ".gltf", ".glb", ".png", ".jpg", ".jpeg" (any case).
+// ".gltf", ".glb", ".stl", ".png", ".jpg", ".jpeg" (any case).
 bool is_importable(const std::filesystem::path& path);
 
 // Reads a source and every file it references. URIs that leave `root` (directly, or through a
@@ -36,6 +37,9 @@ bool is_importable(const std::filesystem::path& path);
 // source names, also on failure, so that a watcher knows what to wait for.
 Result<SourceBundle> read_source(const std::filesystem::path& root, const std::string& path,
                                  const ImportLimits& limits = {}, std::vector<std::string>* referenced = nullptr);
+
+// SHA-256, as hex, of these bytes alone: the identity of a file, whatever imports it.
+std::string content_digest(std::string_view bytes);
 
 // SHA-256, as hex, of the importer version, the settings, the source and its dependencies.
 std::string cache_key(const SourceBundle& bundle, const ImportSettings& settings);

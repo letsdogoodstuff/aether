@@ -56,7 +56,7 @@ bool leaves(const fs::path& relative) {
 
 bool is_importable(const fs::path& path) {
     const std::string ext = lower_extension(path);
-    return ext == ".gltf" || ext == ".glb" || ext == ".png" || ext == ".jpg" || ext == ".jpeg";
+    return ext == ".gltf" || ext == ".glb" || ext == ".stl" || ext == ".png" || ext == ".jpg" || ext == ".jpeg";
 }
 
 Result<Json> gltf_document(std::string_view bytes, const ImportLimits& limits) {
@@ -104,8 +104,8 @@ Result<SourceBundle> read_source(const fs::path& root, const std::string& path, 
     bundle.path = relative.generic_string();
     bundle.bytes = std::move(*bytes);
     const std::string ext = lower_extension(relative);
-    bundle.kind = ext == ".gltf" || ext == ".glb" ? SourceKind::gltf : SourceKind::image;
-    if (bundle.kind == SourceKind::image) return bundle;
+    bundle.kind = ext == ".gltf" || ext == ".glb" ? SourceKind::gltf : ext == ".stl" ? SourceKind::stl : SourceKind::image;
+    if (bundle.kind != SourceKind::gltf) return bundle;
 
     auto document = gltf_document(bundle.bytes, limits);
     if (!document) return std::unexpected(std::move(document.error()));
@@ -187,12 +187,14 @@ Result<SourceBundle> read_source(const fs::path& root, const std::string& path, 
     return bundle;
 }
 
+std::string content_digest(std::string_view bytes) { return digest_of(bytes); }
+
 std::string cache_key(const SourceBundle& bundle, const ImportSettings& settings) {
     Sha256 hash;
     hash.field(std::format("aether {} {}", kImporterVersion, kCookedVersion));
     hash.field(write_json(to_json(settings)));
     // The source path is not part of the key, but relative URIs are: moved copies share a cook.
-    hash.field(bundle.kind == SourceKind::gltf ? "gltf" : "image");
+    hash.field(bundle.kind == SourceKind::gltf ? "gltf" : bundle.kind == SourceKind::stl ? "stl" : "image");
     hash.field(bundle.bytes);
     for (const auto& [uri, content] : bundle.files) {
         hash.field(uri);

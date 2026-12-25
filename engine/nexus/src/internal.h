@@ -363,6 +363,9 @@ struct Engine::Impl {
     const assets::AssetDatabase* asset_database() const;            // null until a command needs it
     std::uint64_t assets_version = 0;                               // rises when the content of any asset changes
     std::uint64_t meshes_version = 0;                               // and this one with Simulation::meshes
+    std::shared_ptr<struct PlayerFiles> player_files;               // commands_pick.cpp
+    void picks_tick();                                              // takes up what was read, and finishes what is in
+    bool picks_importing() const;
     std::shared_ptr<struct AnimationState> animation;               // commands_animation.cpp, as the next two
     animation::Library& clips() const;
     // Of the running world, or of the authored one. After look() it has what the world shows.
@@ -472,6 +475,15 @@ Result<void> load_navigation(Engine::Impl& engine, const Json& saved, bool exact
 Json save_audio(Engine::Impl& engine);                                  // commands_audio.cpp
 Result<void> load_audio(Engine::Impl& engine, const Json& saved, std::vector<std::string>& warnings);
 void register_asset_commands(Registry& registry);
+void register_pick_commands(Registry& registry);  // commands_pick.cpp
+// The project's database, made by the first that needs it (commands_assets.cpp).
+Result<assets::AssetDatabase*> project_assets(Engine::Impl& engine);
+// Whether the caller's scopes allow importing this path of the project; empty: any.
+Result<void> may_import(const Connection& session, const std::string& path);
+// Where a player's files are kept (commands_pick.cpp).
+Result<std::filesystem::path> player_files_folder(const EngineOptions& options);
+// The file of "user:<digest>.png" or ".jpg"; none for any other name.
+std::optional<std::filesystem::path> player_image_file(const EngineOptions& options, std::string_view reference);
 void register_export_commands(Registry& registry);  // export.cpp, not in a shipped game
 void register_render_commands(Registry& registry);
 

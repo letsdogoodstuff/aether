@@ -34,6 +34,7 @@ using assets::AssetInfo;
 
 constexpr std::chrono::milliseconds kPollEvery{500};
 constexpr std::chrono::milliseconds kBusyWake{20};
+constexpr std::size_t kMostFileTriangles = 4'000'000;  // of a player's file
 constexpr std::size_t kListed = 100;
 constexpr double kImportWait = 30;  // seconds, the longest assets.instantiate waits
 
@@ -46,6 +47,10 @@ std::string text(const Json& args, std::string_view key) {
 Result<AssetDatabase*> database(Engine::Impl& engine) {
     if (engine.assets) return engine.assets->db.get();
     assets::DatabaseConfig config{.root = engine.options.project, .release_pixels = true};
+    const auto files = player_files_folder(engine.options);
+    if (!files) return std::unexpected(files.error());
+    config.files = *files;
+    config.file_limits.max_triangles = kMostFileTriangles;
     if (engine.options.cooked.empty()) {
         const auto cache = platform::resolve_within(data_directory(engine.options), ".aether/asset_cache");
         if (!cache) return std::unexpected(cache.error());
@@ -86,6 +91,8 @@ Result<std::string> project_path(const Engine::Impl& engine, const std::string& 
     return out;
 }
 
+}  // namespace
+
 // asset.write, whole or for a part of the project: "asset.write:models/**".
 Result<void> may_import(const Connection& session, const std::string& path) {
     for (const std::string& scope : session.scopes) {
@@ -105,6 +112,8 @@ Result<void> may_import(const Connection& session, const std::string& path) {
                       .message = std::format("session '{}' may not import {}", session.session, path.empty() ? "the whole project" : path),
                       .path = "path"});
 }
+
+namespace {
 
 std::string id_of(AssetHandle handle) { return std::format("a_{}", handle.value); }
 
@@ -489,9 +498,12 @@ Result<Reply> asset_instantiate(Call& call) {
 
 }  // namespace
 
+Result<AssetDatabase*> project_assets(Engine::Impl& engine) { return database(engine); }
+
 void Engine::Impl::assets_tick(Clock::time_point now) {
     if (!assets) return;
     if (!assets->db->apply_completed().empty()) ++assets_version;
+    picks_tick();
     if (now >= assets->next_poll) {
         assets->next_poll = now + kPollEvery;
         assets->db->poll_files();
@@ -560,7 +572,7 @@ bool Engine::Impl::await_import(std::uint64_t connection_id, const Json& request
     return true;
 }
 
-bool Engine::assets_loading() const { return impl_->assets && impl_->assets->db->pending() != 0; }
+bool Engine::assets_loading() const { return (impl_->assets && impl_->assets->db->pending() != 0) || impl_->picks_importing(); }
 
 const AssetDatabase* Engine::Impl::asset_database() const { return assets ? assets->db.get() : nullptr; }
 
@@ -701,7 +713,7 @@ std::vector<std::string> Engine::Impl::incomplete_assets(const World& world) con
 
 std::optional<Clock::time_point> Engine::Impl::assets_wakeup() const {
     // Only while there is something to swap in; watching files rides on the server's own slow wake.
-    if (!assets || (assets->db->pending() == 0 && assets->db->encoding() == 0)) return std::nullopt;
+    if (!assets || (assets->db->pending() == 0 && assets->db->encoding() == 0 && !picks_importing())) return std::nullopt;
     return Clock::now() + kBusyWake;
 }
 

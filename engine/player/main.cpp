@@ -8,6 +8,7 @@
 //   --load SLOT   with --ticks: first load that saved game
 //   --save SLOT   with --ticks: at the end, save the game there
 //   --film FILE   with --ticks: before quitting, record a second of what the window shows (.mp4)
+//   --pick FILE   with --ticks: the answer to the next game.pick (given again for the one after it)
 //   --record-pipelines FILE --shaders DIR
 //                 play nothing: make every pipeline, describe them in FILE for Apple's metal-tt, and print the type of this GPU. The
 //                 export asks for it
@@ -58,6 +59,7 @@ struct Game {
     std::uint64_t ticks = 0;  // 0: play until the window is closed
     fs::path film{}, inputs{};
     std::string load{}, save{};
+    bool picking = false;  // --pick: ticks wait for a picked file
     std::atomic<bool> quit{false};
     std::atomic<int> asked_mode{-1};
     std::string failure;
@@ -117,7 +119,7 @@ struct Game {
                     started = true;
                     if (auto begun = begin(); !begun) return std::unexpected(begun.error());
                 }
-            } else if (ticks && done < ticks && !engine.quit_asked()) {
+            } else if (ticks && done < ticks && !engine.quit_asked() && !(picking && engine.assets_loading())) {
                 if (auto stepped = command("sim.step", Json(Json::Object{{"ticks", 1}})); !stepped) return std::unexpected(stepped.error());
                 ++done;
             } else if (ticks && !film.empty() && !filming) {
@@ -207,7 +209,7 @@ int record_pipelines(const fs::path& file, const fs::path& shaders) {
 }
 
 int usage() {
-    std::fprintf(stderr, "options: --mute, --no-focus, --display N, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE, --record-pipelines FILE --shaders DIR\n");
+    std::fprintf(stderr, "options: --mute, --no-focus, --display N, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE, --pick FILE, --record-pipelines FILE --shaders DIR\n");
     return 2;
 }
 
@@ -219,6 +221,7 @@ int main(int argc, char** argv) {
     std::optional<std::uint32_t> display;
     fs::path data, film, inputs, pipelines, shaders;
     std::string load, save;
+    std::vector<fs::path> picks;
     std::uint64_t ticks = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -232,6 +235,7 @@ int main(int argc, char** argv) {
         }
         else if (arg == "--data" && i + 1 < argc) data = argv[++i];
         else if (arg == "--film" && i + 1 < argc) film = fs::absolute(argv[++i]);
+        else if (arg == "--pick" && i + 1 < argc) picks.push_back(fs::absolute(argv[++i]));
         else if (arg == "--inputs" && i + 1 < argc) inputs = fs::absolute(argv[++i]);
         else if (arg == "--load" && i + 1 < argc) load = argv[++i];
         else if (arg == "--save" && i + 1 < argc) save = argv[++i];
@@ -244,6 +248,7 @@ int main(int argc, char** argv) {
             return usage();
         }
     }
+    if (!picks.empty() && !ticks) return usage();
     if (!pipelines.empty() || !shaders.empty()) return pipelines.empty() || shaders.empty() ? usage() : record_pipelines(pipelines, shaders);
     // Never silent: somebody who started this from the Finder sees a box. A test run has nobody to close one.
     std::string title = "Game";
@@ -278,7 +283,7 @@ int main(int argc, char** argv) {
     log_file = data / "game.log";
     std::FILE* const log = std::fopen(log_file.string().c_str(), "w");
 
-    nexus::Engine engine({.project = resources / "game", .data = fs::canonical(data), .cooked = resources / "cooked"});
+    nexus::Engine engine({.project = resources / "game", .data = fs::canonical(data), .cooked = resources / "cooked", .picks = picks});
     engine.log().set_sink([log, ticks](const LogRecord& r) {
         if (r.level >= LogLevel::info && log) std::fprintf(log, "[%s] %s\n", r.category.c_str(), r.message.c_str()), std::fflush(log);
         if (r.level >= LogLevel::warn && ticks) std::fprintf(stderr, "problem: [%s] %s\n", r.category.c_str(), r.message.c_str());
@@ -307,7 +312,7 @@ int main(int argc, char** argv) {
     if (!viewer) {
         return give_up(viewer.error().front().message);
     }
-    Game game{.engine = engine, .viewer = **viewer, .scene = text(*settings, "scene"), .mode = text(*settings, "mode"), .ticks = ticks, .film = film, .inputs = inputs, .load = load, .save = save, .start = start};
+    Game game{.engine = engine, .viewer = **viewer, .scene = text(*settings, "scene"), .mode = text(*settings, "mode"), .ticks = ticks, .film = film, .inputs = inputs, .load = load, .save = save, .picking = !picks.empty(), .start = start};
     running = &game;
     // As much stack as the main thread has: the default of a thread is 512 KB, half of which a script may use.
     auto thread = platform::DeepThread::start(std::size_t{8} << 20, [&game] { game.run(); });

@@ -36,7 +36,7 @@ constexpr const char* kUsage =
     "  aether new DIR                       a project that runs at once, in a new or empty folder\n"
     "  aether run [--headless] [--project DIR] [--scene FILE | --empty] [--socket PATH] [--txn-timeout SECONDS] [--discard-recovery]\n"
     "             [--size WIDTHxHEIGHT] [--display N] [--max-fps N] [--no-even-pace] [--fullscreen] [--no-focus]\n"
-    "             [--play] [--mode fast|radiance] [--mute]\n"
+    "             [--play] [--mode fast|radiance] [--mute] [--pick FILE]...\n"
     "  aether call <command> [json | -] [--socket PATH] [--session NAME] [--scope S]...\n"
     "                                   [--dry-run] [--txn ID] [--timeout-ms N] [--project DIR]\n"
     "  aether describe [command | component] [--json]\n"
@@ -60,6 +60,7 @@ struct Options {
     bool fullscreen = false, focus = true, even_pace = true;
     std::string session, txn;
     std::vector<std::string> scopes;
+    std::vector<fs::path> picks;
     bool project_given = false;
     std::string mode;
     std::string out, name, id, check;  // of export
@@ -116,6 +117,7 @@ bool parse(int argc, char** argv, Options& out, std::string& problem) {
         else if (arg == "--project") { if (!value(text)) return false; out.project = text; out.project_given = true; }
         else if (arg == "--session") { if (!value(out.session)) return false; }
         else if (arg == "--txn") { if (!value(out.txn)) return false; }
+        else if (arg == "--pick") { if (!value(text)) return false; out.picks.emplace_back(text); }
         else if (arg == "--scope") { if (!value(text)) return false; out.scopes.push_back(text); }
         else if (arg == "--txn-timeout") { if (!number(out.txn_timeout)) return false; }
         else if (arg == "--timeout-ms") { if (!number(out.timeout_ms)) return false; }
@@ -185,6 +187,7 @@ int run(const Options& options) {
     if (!fs::is_directory(options.project, error)) return usage("--project must be a directory");
     nexus::EngineOptions engine_options;
     engine_options.project = fs::canonical(options.project);
+    for (const fs::path& file : options.picks) engine_options.picks.push_back(fs::absolute(file));
     if (options.txn_timeout) engine_options.txn_timeout = std::chrono::seconds(options.txn_timeout);
     nexus::Engine engine(engine_options);
     engine.log().set_sink([](const LogRecord& r) {

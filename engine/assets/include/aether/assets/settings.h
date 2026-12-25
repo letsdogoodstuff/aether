@@ -41,6 +41,7 @@ struct ImportLimits {
     std::uint32_t max_image_dimension = 16384;
     std::size_t max_items = 100'000;                          // of any one glTF array
     std::size_t max_files = 4096;                             // external files of one source
+    std::size_t max_triangles = 0;                            // of all meshes together; 0: no limit of its own
 };
 
 }  // namespace aether::assets

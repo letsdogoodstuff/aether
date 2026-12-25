@@ -83,6 +83,10 @@ never touches the file system; accessors, sparse data and views are read with ou
   `trim_cache()`). A texture file that is gone makes the model import again.
 - **Untrusted input.** Paths are confined to the asset root after resolving symlinks. Unsupported required extensions
   fail; ignored ones are warnings.
+- **STL** (binary or ASCII) is turned into a GLB with one mesh, `model`, Z-up to Y-up, and imported as one.
+- **Players' files** (`DatabaseConfig::files`, [nexus.md](nexus.md)) are sources named `user:<file>` beside the
+  project's: imported from their own folder with their own cache and limits, in a shipped game too. They are not
+  watched, scanned or given `.import` settings, and one that refers to another file fails.
 
 ## Memory
 macOS keeps large blocks freed to malloc and charges them to the process, so buffers of 1 MiB and more are mapped
