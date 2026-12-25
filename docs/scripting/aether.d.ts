@@ -850,6 +850,8 @@ interface Commands {
   "game.call": { args: { name: string; args?: any; }; result: { value: any; } };
   /** Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: a held mouse only turns (input.look). */
   "game.cursor": { args: { free: boolean; }; result: { free: boolean; } };
+  /** Drag an element with drag: true as the pointer would, in the next three ticks: down on its middle, to the place, let go. The script hears drag start, move and end, and sees input.pointer (and its ray) meanwhile. A distance of 6 units or less is a click. */
+  "ui.drag": { args: { name: string; by?: any; to?: any; onto?: string; entity?: string; }; result: { entity: string; tick: number; ends: number; } };
   /** Give a field the keyboard, the cursor at its end, in the next tick; without name, take it back. While a field has it the game gets no actions. */
   "ui.focus": { args: { name?: string; entity?: string; }; result: { entity: string; tick: number; } };
   /** Scroll an element with overflow "scroll" of what the scripts' ui() shows, in the next tick: by units down, or to a place. ui.tree gives its `scroll` and the height of its `content`. */
@@ -1089,10 +1091,15 @@ interface UIStyle {
 type UIState = Pick<UIStyle, "color" | "backgroundColor" | "borderColor" | "borderWidth" | "borderRadius" | "opacity">;
 /** A screen with something to press is a menu: the mouse is free for it, and scripts without `always` get no input.
     `modal: false` at the root keeps the game going; `modal: true` on a box holds focus and pointer inside it. */
-interface UIProps { name?: string; /** Of an element with overflow "scroll" (it needs a name): stays at the newest while it is there. Every child is laid out, seen or not: give it the last 200 at most. */ stick?: "end"; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
+interface UIProps { name?: string; drag?: boolean; drop?: boolean; hovers?: boolean; /** Of an element with overflow "scroll" (it needs a name): stays at the newest while it is there. Every child is laid out, seen or not: give it the last 200 at most. */ stick?: "end"; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
 interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" | "field" }
 /** "change" and "submit" of a field have its text as value. */
-type UIEvent = { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "submit"; name: string; value: string } | { kind: "back" };
+/** "drag" of an element with drag: true, once the pointer has gone more than 6 units (less is a "click"): x and y where
+    it is, dx and dy since the last one, over the name of what has drop: true under it, over_ui whether anything of a
+    screen is; cancelled if the element went or the window lost the input. Move things yourself, from this.state.
+    input.pointer.ray is there while it is dragged. "hover" of one with hovers: true, as the pointer comes to rest on it. */
+type UIDrag = { kind: "drag"; name: string; phase: "start" | "move" | "end"; x: number; y: number; dx: number; dy: number; over?: string; over_ui: boolean; cancelled?: boolean };
+type UIEvent = UIDrag | { kind: "hover"; name: string; phase: "start" | "end" } | { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "submit"; name: string; value: string } | { kind: "back" };
 type UIChild = UIElement | readonly UIChild[] | false | null | undefined;
 declare const ui: {
   box(props?: UIProps, ...children: UIChild[]): UIElement;

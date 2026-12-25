@@ -54,7 +54,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "audio.play", "audio.stop", "audio.volume",
                                       "terrain.add", "terrain.remove", "terrain.query", "terrain.status",
                                       "net.host", "net.join", "net.leave", "net.send", "net.peers", "net.code", "net.drop", "net.new_code",
-                                      "assets.instantiate", "game.call", "game.cursor", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
+                                      "assets.instantiate", "game.call", "game.cursor", "ui.drag", "ui.focus", "ui.scroll", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;
@@ -403,10 +403,15 @@ interface UIStyle {
 type UIState = Pick<UIStyle, "color" | "backgroundColor" | "borderColor" | "borderWidth" | "borderRadius" | "opacity">;
 /** A screen with something to press is a menu: the mouse is free for it, and scripts without `always` get no input.
     `modal: false` at the root keeps the game going; `modal: true` on a box holds focus and pointer inside it. */
-interface UIProps { name?: string; /** Of an element with overflow "scroll" (it needs a name): stays at the newest while it is there. Every child is laid out, seen or not: give it the last 200 at most. */ stick?: "end"; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
+interface UIProps { name?: string; drag?: boolean; drop?: boolean; hovers?: boolean; /** Of an element with overflow "scroll" (it needs a name): stays at the newest while it is there. Every child is laid out, seen or not: give it the last 200 at most. */ stick?: "end"; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
 interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" | "field" }
 /** "change" and "submit" of a field have its text as value. */
-type UIEvent = { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "submit"; name: string; value: string } | { kind: "back" };
+/** "drag" of an element with drag: true, once the pointer has gone more than 6 units (less is a "click"): x and y where
+    it is, dx and dy since the last one, over the name of what has drop: true under it, over_ui whether anything of a
+    screen is; cancelled if the element went or the window lost the input. Move things yourself, from this.state.
+    input.pointer.ray is there while it is dragged. "hover" of one with hovers: true, as the pointer comes to rest on it. */
+type UIDrag = { kind: "drag"; name: string; phase: "start" | "move" | "end"; x: number; y: number; dx: number; dy: number; over?: string; over_ui: boolean; cancelled?: boolean };
+type UIEvent = UIDrag | { kind: "hover"; name: string; phase: "start" | "end" } | { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "submit"; name: string; value: string } | { kind: "back" };
 type UIChild = UIElement | readonly UIChild[] | false | null | undefined;
 declare const ui: {
   box(props?: UIProps, ...children: UIChild[]): UIElement;
@@ -470,6 +475,9 @@ public:
                 if (!p.text.lines.empty()) e.set("lines", std::uint64_t{p.text.lines.size()});
                 if (n.kind == ui::Kind::slider || n.kind == ui::Kind::toggle) e.set("value", n.value);
                 if (n.disabled) e.set("disabled", true);
+                if (n.drag) e.set("drag", true);
+                if (n.drop) e.set("drop", true);
+                if (n.hovers) e.set("hovers", true);
                 if (p.scrolls) e.set("scroll", p.offset).set("content", p.height + p.most);
                 if (n.kind == ui::Kind::field) {
                     if (n.secret) e.set("secret", true);
@@ -521,6 +529,72 @@ public:
                 if (p.scrolls) out.push_back({id.value, p.node->name, p.offset, p.most, p.node->stick_end});
         }
         return out;
+    }
+
+    // What can be dragged or dropped on, and where its middle is.
+    struct Handle {
+        std::uint64_t key = 0;
+        std::string name;
+        float x = 0, y = 0;
+        bool drag = false, drop = false;
+    };
+    std::vector<Handle> handles(float width) {
+        std::vector<Handle> out;
+        for (const auto& [id, screen] : screens_) {
+            if (!screen.root) continue;
+            for (const ui::Placed& p : ui::layout(*screen.root, fonts_, width, 1080, &focus_.scrolls(), id.value))
+                if (p.node->drag || p.node->drop) out.push_back({id.value, p.node->name, p.x + p.width / 2, p.y + p.height / 2, p.node->drag, p.node->drop});
+        }
+        return out;
+    }
+
+    // ui.drag: the pointer goes down on an element, moves and lets go, in the next three ticks.
+    Result<Json> carry(const std::string& name, const Json* by, const Json* to, const std::string* onto, const std::optional<std::string>& entity) {
+        if ((by != nullptr) + (to != nullptr) + (onto != nullptr) != 1) return fail(ErrorCode::invalid_value, "give one of by ([dx, dy]), to ([x, y]) or onto (a name)", "by");
+        EntityId wanted{};
+        if (entity && engine_.sim.world) {
+            const auto found = running().resolve(*entity);
+            if (!found) return fail(found.error());
+            wanted = *found;
+        }
+        const std::vector<Handle> all = handles(width_);
+        std::vector<Handle> fit;
+        std::string draggable, droppable;
+        for (const Handle& h : all) {
+            if (h.drag) draggable += std::format("{}\"{}\"", draggable.empty() ? "" : ", ", h.name);
+            if (h.drop) droppable += std::format("{}\"{}\"", droppable.empty() ? "" : ", ", h.name);
+            if (h.drag && h.name == name && (!entity || h.key == wanted.value)) fit.push_back(h);
+        }
+        if (fit.empty())
+            return fail(ErrorCode::not_found, std::format("nothing that can be dragged is called \"{}\"; {}", name,
+                                                          draggable.empty() ? "there is none on screen (drag: true; sim.step first?)" : "there are " + draggable), "name");
+        if (fit.size() > 1) return fail(ErrorCode::invalid_value, std::format("two elements that can be dragged are called \"{}\": give `entity`", name), "name");
+        const Handle& from = fit.front();
+        float x = from.x, y = from.y;
+        if (onto) {
+            const auto found = std::ranges::find_if(all, [&](const Handle& h) { return h.drop && h.name == *onto; });
+            if (found == all.end())
+                return fail(ErrorCode::not_found, std::format("nothing to drop on is called \"{}\"; {}", *onto,
+                                                              droppable.empty() ? "there is none on screen (drop: true)" : "there are " + droppable), "onto");
+            x = found->x, y = found->y;
+        } else {
+            const Json::Array* two = (by ? by : to)->as_array();
+            if (!two || two->size() != 2 || !(*two)[0].as_number() || !(*two)[1].as_number())
+                return fail(ErrorCode::invalid_value, "two numbers, [x, y] in the units of ui.tree", by ? "by" : "to");
+            x = static_cast<float>((*two)[0].as_number().value_or(0)) + (by ? from.x : 0);
+            y = static_cast<float>((*two)[1].as_number().value_or(0)) + (by ? from.y : 0);
+        }
+        const float width = width_;
+        for (int step = 0; step < 3; ++step) {
+            const float px = step == 0 ? from.x : x, py = step == 0 ? from.y : y;
+            Json event(Json::Object{{"carry", Json(Json::Array{px, py})}});
+            if (step == 0) event.set("press", true);
+            if (step == 2) event.set("release", true);
+            const input::Pointer point{.x = std::clamp(px / width, 0.0f, 1.0f), .y = std::clamp(py / 1080.0f, 0.0f, 1.0f), .aspect = width / 1080.0f,
+                                       .buttons = step < 2 ? input::Pointer::kLeft : std::uint8_t{0}};
+            if (auto queued = engine_.input->queue_pointed(std::move(event), point, static_cast<std::uint64_t>(step)); !queued) return fail(std::move(queued.error()));
+        }
+        return Json(Json::Object{{"entity", to_string(EntityId{from.key})}, {"tick", engine_.sim.tick + 1}, {"ends", engine_.sim.tick + 3}});
     }
 
     // ui.scroll: done in the next tick, like what a player does.
@@ -603,6 +677,14 @@ public:
             there += std::format("\"{}\"", ui::called(*t.node));
             if (ui::called(*t.node) == name && (!entity || t.key == wanted.value)) fit.push_back(t);
         }
+        // What can only be dragged is clicked too.
+        if (fit.empty() && !value)
+            for (const Handle& h : handles(width_))
+                if (h.drag && h.name == name && (!entity || h.key == wanted.value)) {
+                    Json event(Json::Object{{"click", name}, {"entity", to_string(EntityId{h.key})}});
+                    if (auto queued = engine_.input->queue_event(std::move(event)); !queued) return fail(std::move(queued.error()));
+                    return Json(Json::Object{{"entity", to_string(EntityId{h.key})}, {"tick", engine_.sim.tick + 1}});
+                }
         if (fit.empty())
             return fail(ErrorCode::not_found,
                         std::format("nothing that can be pressed is called \"{}\"; {}", name, there.empty() ? "there is nothing on screen (sim.step first?)" : "there are " + there),
@@ -667,6 +749,7 @@ public:
         withheld_.clear();
         taken_ = 0;
         under_pointer_ = false;
+        carried_ = carry_ends_ = false;
         images_.clear();
         missing_.clear();
         fonts_ = {};
@@ -888,6 +971,10 @@ public:
         if (menu_open_ || under_pointer_) taken_ = static_cast<std::uint8_t>(taken_ | (down & ~was));
         // On the screens as they were drawn at the end of the tick before, which is what the player saw.
         const std::vector<std::pair<EntityId, Json>> done = menus(context.tick());
+        if (focus_.over_drag()) {  // what can be dragged takes its presses, as a button does
+            under_pointer_ = true;
+            taken_ = static_cast<std::uint8_t>(taken_ | (down & ~was));
+        }
         for (const EntityId id : order) {
             if (frozen || !runtime_->watches(id)) continue;
             std::vector<EntityId> now = touching(engine_, id), entered, left;
@@ -1034,6 +1121,7 @@ private:
         for (const input::Typed& t : m.typed) controls.edits.push_back({t.text, t.what});
         controls.composing = m.composing;
         controls.wheel = m.wheel;
+        controls.lost = m.lost;
         width_ = m.width;
         Json::Array done;
         const auto say = [&](const std::vector<ui::Event>& happened) {
@@ -1041,7 +1129,12 @@ private:
                 Json one = Json::make_object();
                 if (e.kind == ui::Event::Kind::click) one.set("click", e.name);
                 else if (e.kind == ui::Event::Kind::back) one.set("back", true);
-                else {
+                else if (e.kind == ui::Event::Kind::hover) one.set("hover", e.name).set("phase", e.phase);
+                else if (e.kind == ui::Event::Kind::drag) {
+                    one.set("drag", e.name).set("phase", e.phase).set("x", e.x).set("y", e.y).set("dx", e.dx).set("dy", e.dy).set("over_ui", e.over_ui);
+                    if (!e.over.empty()) one.set("over", e.over);
+                    if (e.cancelled) one.set("cancelled", true);
+                } else {
                     one.set(e.kind == ui::Event::Kind::change ? "change" : "submit", e.name);
                     if (e.field) one.set("value", e.text);
                     else one.set("value", e.value);
@@ -1050,11 +1143,18 @@ private:
                 done.push_back(std::move(one));
             }
         };
-        if (m.x != 0 || m.y != 0 || m.tab != 0 || m.accept || m.back || m.moved || m.pressed || m.released || m.wheel != 0 || !m.typed.empty() ||
+        if (m.x != 0 || m.y != 0 || m.tab != 0 || m.accept || m.back || m.moved || m.pressed || m.released || m.wheel != 0 || m.lost || focus_.holding() || !m.typed.empty() ||
             m.composing != focus_.composing() || focus_.waiting())
             say(settle(controls));
         // What ui.type and ui.focus asked for is done here, and what comes of it is what is recorded.
         for (std::size_t i = 0; i < events.size(); ++i) {
+            if (const Json* at = events[i].find("carry")) {  // ui.drag: the pointer of one tick
+                const auto flag = [&](const char* name) { const Json* v = events[i].find(name); return v && v->as_bool().value_or(false); };
+                say(settle({.pointer = true, .moved = true, .pressed = flag("press"), .released = flag("release"),
+                            .px = static_cast<float>((*at->as_array())[0].as_number().value_or(0)),
+                            .py = static_cast<float>((*at->as_array())[1].as_number().value_or(0)), .width = width_}));
+                continue;
+            }
             if (const Json* named = events[i].find("scroll")) {  // ui.scroll: the player's own, not recorded
                 const Json* entity = events[i].find("entity");
                 for (const Scroller& s : scrollers(width_)) {
@@ -1108,6 +1208,7 @@ private:
             if (!typing.edits.empty()) say(settle(typing));
         }
         events = std::move(done);
+        engine_.devices->set_dragging(focus_.dragging());
         // What goes into a secret field is not recorded: the record has a dot for each character.
         Json::Array recorded = events;
         for (Json& e : recorded) {
@@ -1125,7 +1226,25 @@ private:
         }
         engine_.input->keep(recorded, tick);
         std::vector<std::pair<EntityId, Json>> out;
+        if (std::exchange(carry_ends_, false)) carried_ = false;
         for (const Json& e : events) {
+            const bool drag = e.find("drag") != nullptr;
+            if (drag || e.find("hover")) {
+                const Json* entity = e.find("entity");
+                const auto found = entity ? running().resolve(*entity->as_string()) : Result<EntityId>(EntityId{});
+                if (!entity || !found) continue;
+                Json data(Json::Object{{"kind", drag ? "drag" : "hover"}, {"name", *e.find(drag ? "drag" : "hover")->as_string()}});
+                for (const char* key : {"phase", "x", "y", "dx", "dy", "over", "over_ui", "cancelled"})
+                    if (const Json* v = e.find(key)) data.set(key, *v);
+                // The script sees the pointer while something is carried, and so does a replay of it.
+                if (drag) {
+                    const Json* phase = e.find("phase");
+                    carried_ = true;
+                    carry_ends_ = phase && phase->as_string() && *phase->as_string() == "end";
+                }
+                out.emplace_back(*found, std::move(data));
+                continue;
+            }
             if (const Json* pause = e.find("pause")) {
                 engine_.freeze_asked = pause->as_bool().value_or(false);
                 continue;
@@ -1155,6 +1274,14 @@ private:
                 owner = EntityId{t.key};
                 break;
             }
+            // A box that can be dragged is clicked by a press that goes nowhere.
+            if (!found && !change && !submit)
+                for (const Handle& h : handles(width_))
+                    if (h.drag && h.name == name && (!entity || named == EntityId{h.key})) {
+                        out.emplace_back(EntityId{h.key}, Json(Json::Object{{"kind", "click"}, {"name", name}}));
+                        break;
+                    }
+            if (!found && !change && !submit && !out.empty() && out.back().second.find("name") && *out.back().second.find("name")->as_string() == name) continue;
             if (!found || (submit && !typed)) {
                 engine_.logger.log(LogLevel::warn, "ui", std::format("there is no {} called \"{}\" on a screen to {}; see ui.tree",
                                                                      typed || submit ? "field" : change ? "slider or toggle" : "button", name,
@@ -1180,9 +1307,11 @@ private:
     // Moves the focus, and gives it to something where nothing has it.
     std::vector<ui::Event> settle(const ui::Controls& controls) {
         const std::shared_ptr<const ui::Picture> shown = picture();
-        if (!shown) {
-            focus_.clear();
-            return {};
+        if (!shown) {  // every screen has gone: what was dragged is given up
+            static const ui::Picture kNone;
+            std::vector<ui::Event> last = controls.quiet ? std::vector<ui::Event>() : focus_.step(kNone, controls);
+            if (!controls.quiet || !focus_.holding()) focus_.clear();
+            return last;
         }
         const auto look = [&] {
             return std::tuple(focus_.key(), focus_.name(), focus_.hover_key(), focus_.hover_name(), focus_.held(), focus_.typing(), focus_.caret().cursor,
@@ -1339,7 +1468,7 @@ private:
         gone += std::erase_if(screens_, [&](const auto& s) { return !here.contains(s.first); });
         if (gone != 0) picture_.reset();
         // Changed screens: a new menu gets its focus at once, so that it is seen.
-        if (!picture_ && !screens_.empty()) (void)settle({.width = width_});
+        if (!picture_ && !screens_.empty()) (void)settle({.width = width_, .quiet = true});
     }
 
     // Reads the images that a tree shows, once each, and gives those without a size their own.
@@ -1440,6 +1569,7 @@ private:
     std::set<std::string, std::less<>> withheld_;
     std::uint8_t taken_ = 0;      // pointer buttons that are a screen's
     bool under_pointer_ = false;  // something on a screen is
+    bool carried_ = false, carry_ends_ = false;  // by the events: a drag is going on, and this is its last tick
     std::map<EntityId, Screen> screens_;
     std::shared_ptr<const ui::Picture> picture_;  // of the screens; empty after a change
     ui::Focus focus_;
@@ -1634,7 +1764,7 @@ private:
     std::optional<script::Pointer> pointer() override {
         const std::optional<input::Pointer>& now = engine_.input->pointer();
         // Held, the cursor is nowhere, without a window too.
-        if (!now || !engine_.input->cursor_free()) return std::nullopt;
+        if (!now || !(engine_.input->cursor_free() || focus_.dragging() || carried_)) return std::nullopt;
         const std::optional<input::Pointer>& was = engine_.input->pointer_before();
         script::Pointer out{.x = now->x, .y = now->y, .aspect = now->aspect, .wheel = now->wheel, .height = now->height, .held = now->buttons,
                             .before = was ? was->buttons : std::uint8_t{0}, .over_ui = menu_open_ || under_pointer_ || taken_ != 0};
@@ -1797,6 +1927,17 @@ Result<Reply> ui_scroll(Call& call) {
     if (const Json* given = call.args.find("entity")) entity = *given->as_string();
     Reply reply;
     auto done = call.engine.scripts->scroll(*call.args.find("name")->as_string(), call.args.find("by"), call.args.find("to"), entity);
+    if (!done) return fail(std::move(done.error()));
+    reply.result = std::move(*done);
+    return reply;
+}
+
+Result<Reply> ui_drag(Call& call) {
+    std::optional<std::string> entity;
+    if (const Json* given = call.args.find("entity")) entity = *given->as_string();
+    const Json* onto = call.args.find("onto");
+    Reply reply;
+    auto done = call.engine.scripts->carry(*call.args.find("name")->as_string(), call.args.find("by"), call.args.find("to"), onto ? onto->as_string() : nullptr, entity);
     if (!done) return fail(std::move(done.error()));
     reply.result = std::move(*done);
     return reply;
@@ -2153,6 +2294,17 @@ void register_ui_commands(Registry& registry) {
                                   {"entity", string("ID or /path of whose screen, if two have the name")}}),
                   .result = object({{"entity", string("")}, {"tick", integer("")}}),
                   .handler = &ui_scroll});
+    registry.add({.name = "ui.drag", .game = true,
+                  .doc = "Drag an element with drag: true as the pointer would, in the next three ticks: down on its middle, to the place, let go. "
+                         "The script hears drag start, move and end, and sees input.pointer (and its ray) meanwhile. A distance of 6 units or less is a click.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"name", string("The element's name"), true},
+                                  {"by", any("[dx, dy] in the units of ui.tree")},
+                                  {"to", any("[x, y] in the units of ui.tree: 1080 high, 1920 wide at 16:9")},
+                                  {"onto", string("The name of an element with drop: true")},
+                                  {"entity", string("ID or /path of whose screen, if two have the name")}}),
+                  .result = object({{"entity", string("")}, {"tick", integer("When it begins")}, {"ends", integer("When it is let go")}}),
+                  .handler = &ui_drag});
     registry.add({.name = "ui.focus", .game = true,
                   .doc = "Give a field the keyboard, the cursor at its end, in the next tick; without name, take it back. While a field has it the game gets no actions.",
                   .kind = CommandKind::mutation,

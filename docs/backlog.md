@@ -528,3 +528,7 @@ finished game ships its scripts compiled and has no TypeScript compiler.
   for a key or a click first. `take` counts the kept bytes without a lock, so two picks in one second can pass 4 GiB.
 - `ui.image` decodes on the game thread with the importer's bound: a JPEG of 8192 x 8192 with 64 scans stops the game for
   some 20 s (estimate). Give the UI a tighter one (scans x texels up to 10 x 4096 x 4096).
+
+- ui(): a list that lays out only what is seen (every line is laid out now; 200 is the documented most).
+- ui.field: move and delete by grapheme (HarfBuzz clusters), not by code point; `max_length` likewise.
+- ui.field: tell the input method where the cursor is (`SDL_SetTextInputArea`), so its choices stand there.

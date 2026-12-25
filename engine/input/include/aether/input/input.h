@@ -75,6 +75,7 @@ struct Menu {
     std::vector<Typed> typed{};          // in the order of typing
     std::string composing{};             // what an input method has not committed
     float wheel = 0;                     // notches since the last step; positive away from the user
+    bool lost = false;                   // the input was taken away since the last step
 };
 
 // The pointer as a game sees it, in one tick: only while the cursor is free.
@@ -111,6 +112,8 @@ public:
     // last call counts as down for this one, so sample() is called after this.
     std::optional<Pointer> pointing();
     void release_all();                                  // focus lost, or nobody is playing
+    // While something of a screen is dragged, the game sees the pointer even where it has not freed the cursor.
+    void set_dragging(bool on) { const std::lock_guard l(mutex_); dragging_ = on; }
     void set_active(bool playing) { const std::lock_guard l(mutex_); active_ = playing; }
     bool active() const { const std::lock_guard l(mutex_); return active_; }
 
@@ -128,7 +131,7 @@ private:
     float mouse_x_ = 0, mouse_y_ = 0;
     float stick_[2][2]{};
     float wheel_ = 0;
-    bool active_ = false, cursor_free_ = false;
+    bool active_ = false, cursor_free_ = false, dragging_ = false;
 };
 
 }  // namespace aether::input

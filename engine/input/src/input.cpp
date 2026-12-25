@@ -185,6 +185,7 @@ void Devices::release_all() {
     tapped_.clear();
     struck_.clear();
     pointing_ = {};
+    pointing_.lost = true;
     leaning_x_ = leaning_y_ = 0;
     mouse_x_ = mouse_y_ = wheel_ = 0;
     for (auto& s : stick_) s[0] = s[1] = 0;
@@ -213,6 +214,7 @@ Menu Devices::menu() {
     pointing_.moved = pointing_.pressed = pointing_.released = false;
     pointing_.typed.clear();
     pointing_.wheel = 0;
+    pointing_.lost = false;
     const auto any = [&](const char* a, const char* b) { return struck_.contains(a) || struck_.contains(b); };
     out.x = (any("key:Right", "pad:right") ? 1 : 0) - (any("key:Left", "pad:left") ? 1 : 0);
     out.y = (any("key:Down", "pad:down") ? 1 : 0) - (any("key:Up", "pad:up") ? 1 : 0);
@@ -238,7 +240,7 @@ void Devices::wheel(float notches) {
 std::optional<Pointer> Devices::pointing() {
     const std::lock_guard lock(mutex_);
     const float turned = std::exchange(wheel_, 0.0f);
-    if (!cursor_free_ || !pointing_.pointer || pointing_.width <= 0) return std::nullopt;
+    if (!(cursor_free_ || dragging_) || !pointing_.pointer || pointing_.width <= 0) return std::nullopt;
     Pointer out{.x = std::clamp(pointing_.px / pointing_.width, 0.0f, 1.0f), .y = std::clamp(pointing_.py / 1080.0f, 0.0f, 1.0f),
                 .aspect = pointing_.width / 1080.0f, .wheel = turned, .height = picture_height_};
     constexpr std::pair<std::uint8_t, const char*> kButtons[]{{Pointer::kLeft, "mouse:left"}, {Pointer::kRight, "mouse:right"}, {Pointer::kMiddle, "mouse:middle"}};

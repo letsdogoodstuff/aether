@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "aether/ui/ui.h"
@@ -10,6 +11,7 @@ bool takes_focus(const Node& n) {
     return (n.kind == Kind::button || n.kind == Kind::slider || n.kind == Kind::toggle || n.kind == Kind::field) && !n.disabled && !called(n).empty();
 }
 
+bool wants_pointer(const Node& n) { return n.drag || n.hovers || std::ranges::any_of(n.children, wants_pointer); }
 bool word_is(const Node& n, std::string_view key, std::string_view word) {
     const Json* v = n.style.find(key);
     return v && v->as_string() && *v->as_string() == word;
@@ -20,7 +22,7 @@ bool hidden(const Node& n) {
 }
 bool any_in(const Node& n) {
     if (hidden(n)) return false;
-    return takes_focus(n) || std::ranges::any_of(n.children, any_in);
+    return takes_focus(n) || n.drag || std::ranges::any_of(n.children, any_in);
 }
 bool any_modal(const Node& n) {
     if (hidden(n)) return false;
@@ -98,6 +100,143 @@ void Focus::type_into(std::uint64_t key, const Node& field) {
     caret_ = {field.text.size(), field.text.size()};
 }
 
+namespace {
+
+// Every element shown, the last in front.
+struct Spot {
+    std::uint64_t key = 0;
+    const Node* node = nullptr;
+    float x = 0, y = 0, width = 0, height = 0;
+    std::size_t parent = 0;  // in the list; of a root: itself
+    bool reachable = true;   // by the pointer
+    bool holds(float px, float py) const { return reachable && px >= x && px < x + width && py >= y && py < y + height; }
+};
+std::vector<Spot> spots_of(const Picture& picture, const Fonts& fonts, float width, const Scrolls& scrolled) {
+    std::vector<Spot> out;
+    std::size_t modal_from = 0;  // what lies before the last modal element is out of reach
+    for (std::size_t s = 0; s < picture.screens.size() && s < picture.keys.size(); ++s) {
+        if (!picture.screens[s]) continue;
+        const std::vector<Placed> placed = layout(*picture.screens[s], fonts, width, 1080, &scrolled, picture.keys[s]);
+        const std::size_t first = out.size();
+        std::vector<std::array<float, 4>> seen(placed.size(), {-1e9f, -1e9f, 1e9f, 1e9f});
+        std::vector<bool> through(placed.size(), false);
+        for (std::size_t i = 0; i < placed.size(); ++i) {
+            const Placed& p = placed[i];
+            const Node& n = *p.node;
+            const Json* events = n.style.find("pointerEvents");
+            const std::string* word = events ? events->as_string() : nullptr;
+            through[i] = word ? *word == "none" : i != 0 && through[p.parent];
+            if (i != 0) {
+                seen[i] = seen[p.parent];
+                const Placed& a = placed[p.parent];
+                if (a.scrolls || word_is(*a.node, "overflow", "hidden"))
+                    seen[i] = {std::max(seen[i][0], a.x), std::max(seen[i][1], a.y), std::min(seen[i][2], a.x + a.width), std::min(seen[i][3], a.y + a.height)};
+            }
+            const float x = std::max(p.x, seen[i][0]), y = std::max(p.y, seen[i][1]);
+            const float right = std::min(p.x + p.width, seen[i][2]), bottom = std::min(p.y + p.height, seen[i][3]);
+            out.push_back({picture.keys[s], p.node, x, y, std::max(right - x, 0.0f), std::max(bottom - y, 0.0f), i == 0 ? first : first + p.parent, !through[i]});
+            if (n.modal) modal_from = first + i;
+        }
+    }
+    for (std::size_t i = 0; i < modal_from && i < out.size(); ++i) out[i].reachable = false;
+    return out;
+}
+// Something of a screen is there to be seen or used, not only the space that a box takes.
+bool solid(const Node& n) {
+    return takes_focus(n) || n.drag || n.drop || scrolls(n) || n.kind == Kind::text || n.kind == Kind::image || n.modal ||
+           n.style.find("backgroundColor") || n.style.find("borderWidth");
+}
+
+}  // namespace
+
+bool Focus::drag_step(const Picture& picture, const Fonts& fonts, const Controls& c, std::vector<Event>& out) {
+    constexpr float kFar = 6;  // units: less is a click
+    over_drag_ = false;
+    const bool wanted = std::ranges::any_of(picture.screens, [](const auto& root) { return root && wants_pointer(*root); });
+    if (!wanted && !drag_ && !hovering_) return false;
+    const std::vector<Spot> spots = spots_of(picture, fonts, c.width, scrolls_);
+    const auto find = [&](std::uint64_t key, const std::string& name) {
+        std::size_t i = 0;
+        while (i < spots.size() && !(spots[i].key == key && spots[i].node->name == name && (spots[i].node->drag || spots[i].node->hovers))) ++i;
+        return i;
+    };
+    const auto inside = [&](std::size_t i, std::size_t of) {
+        for (;; i = spots[i].parent) {
+            if (i == of) return true;
+            if (spots[i].parent == i) return false;
+        }
+    };
+    // The front one under the pointer that is solid and not part of `but`; spots.size() if none.
+    const auto front = [&](std::size_t but, const auto& like) {
+        for (std::size_t i = spots.size(); i-- > 0;)
+            if (spots[i].holds(c.px, c.py) && like(*spots[i].node) && !(but < spots.size() && inside(i, but))) return i;
+        return spots.size();
+    };
+    const auto say = [&](const char* phase, float dx, float dy, bool cancelled) {
+        Event e{.kind = Event::Kind::drag, .key = drag_->key, .name = drag_->name};
+        e.phase = phase, e.x = drag_->x, e.y = drag_->y, e.dx = dx, e.dy = dy, e.cancelled = cancelled;
+        if (c.pointer && !cancelled) {
+            const std::size_t held = find(drag_->key, drag_->name);
+            const std::size_t under = front(held, solid);
+            e.over_ui = under < spots.size();
+            const std::size_t onto = front(held, [](const Node& n) { return n.drop; });
+            if (onto < spots.size()) e.over = spots[onto].node->name;
+        }
+        out.push_back(std::move(e));
+    };
+    if (drag_ && (c.lost || find(drag_->key, drag_->name) == spots.size())) {
+        if (drag_->moved) say("end", 0, 0, true);
+        drag_.reset();
+    }
+    const std::size_t hit = c.pointer ? front(spots.size(), solid) : spots.size();
+    // The first from the front one outwards that is so, as far as one that takes presses itself.
+    const auto outwards = [&](const auto& like) {
+        for (std::size_t i = hit; i < spots.size(); i = spots[i].parent) {
+            if (like(*spots[i].node)) return i;
+            if (takes_focus(*spots[i].node) || spots[i].parent == i) break;
+        }
+        return spots.size();
+    };
+    const std::size_t grip = outwards([](const Node& n) { return n.drag; });
+    over_drag_ = grip < spots.size();
+    if (c.pointer && c.pressed && grip < spots.size()) drag_ = {spots[grip].key, spots[grip].node->name, c.px, c.py, c.px, c.py, false};
+    bool taken = false;  // the pointer is the drag's
+    if (drag_ && c.pointer) {
+        const float dx = c.px - drag_->x, dy = c.py - drag_->y;
+        if (!drag_->moved && std::hypot(c.px - drag_->from_x, c.py - drag_->from_y) > kFar) {
+            drag_->moved = true, drag_->x = c.px, drag_->y = c.py, held_ = false;
+            say("start", c.px - drag_->from_x, c.py - drag_->from_y, false);
+        } else if (drag_->moved && (dx != 0 || dy != 0)) {
+            drag_->x = c.px, drag_->y = c.py;
+            say("move", dx, dy, false);
+        }
+        taken = drag_->moved;
+        if (c.released) {
+            const std::size_t at = find(drag_->key, drag_->name);
+            if (drag_->moved) say("end", 0, 0, false);
+            // What cannot be pressed otherwise is clicked by a press that went nowhere.
+            else if (at == grip && at < spots.size() && !takes_focus(*spots[at].node)) out.push_back({.kind = Event::Kind::click, .key = drag_->key, .name = drag_->name});
+            drag_.reset();
+        }
+    }
+    const std::size_t rests = outwards([](const Node& n) { return n.hovers; });
+    std::optional<std::pair<std::uint64_t, std::string>> now;
+    if (c.pointer && !c.lost && rests < spots.size()) now = {spots[rests].key, spots[rests].node->name};
+    // Without a pointer in this step, what it rested on stays while that is there.
+    if (!c.pointer && !c.lost && hovering_ && find(hovering_->first, hovering_->second) < spots.size()) now = hovering_;
+    if (now != hovering_) {
+        const auto tell = [&](const std::pair<std::uint64_t, std::string>& whose, const char* phase) {
+            Event e{.kind = Event::Kind::hover, .key = whose.first, .name = whose.second};
+            e.phase = phase;
+            out.push_back(std::move(e));
+        };
+        if (hovering_) tell(*hovering_, "end");
+        if (now) tell(*now, "start");
+        hovering_ = now;
+    }
+    return taken;
+}
+
 std::optional<Bar> bar_of(const Placed& p) {
     if (!p.scrolls || p.most <= 0 || p.height <= 0) return std::nullopt;
     Bar out{.x = p.x + p.width - 10, .y = p.y, .width = 10, .height = p.height};
@@ -147,6 +286,7 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
             if (done) break;
         }
     }
+    if (!c.quiet && drag_step(picture, fonts, c, out)) on_bar = true;  // the pointer is a drag's: it presses nothing
     // While a field has the keyboard, the keys that would move the focus or press are its own.
     const bool was_typing = typing_;
     Picture moved = picture;

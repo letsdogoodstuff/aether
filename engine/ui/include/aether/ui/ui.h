@@ -50,6 +50,8 @@ struct Node {
     std::string placeholder{};
     std::size_t max_length = 1000;  // in characters (code points)
     bool multiline = false, secret = false;
+    // What the pointer can do with it, each needing a name: drag it, drop on it, be told that it rests there.
+    bool drag = false, drop = false, hovers = false;
     bool stick_end = false;  // of one that scrolls: it stays at the end while it is there
     std::vector<Node> children;
 };
@@ -215,18 +217,25 @@ struct Controls {
     float width = 1920;    // of the picture, in the same units
     int tab = 0;           // the next (1) or the one before (-1)
     float wheel = 0;            // notches; positive away from the user
+    bool lost = false;          // the window lost the input: what is held is given up
+    bool quiet = false;         // nothing happened: only the focus is settled
     std::vector<Edit> edits{};  // for a field that has the keyboard; then x, y, accept, back and tab are not looked at
     std::string composing{};
 };
 
 struct Event {
-    enum class Kind : std::uint8_t { click, change, back, submit };
+    enum class Kind : std::uint8_t { click, change, back, submit, drag, hover };
     Kind kind{};
     std::uint64_t key = 0;  // of the screen
     std::string name;
     double value = 0;       // of change
     bool field = false;     // of change and submit: `text` is the value
     std::string text{};
+    // Of drag and hover: "start", "move" or "end"; of a drag, where the pointer is, how far it went since the last one,
+    // what with `drop` it is over, whether it is over anything of a screen, and whether it was given up.
+    std::string phase{}, over{};
+    float x = 0, y = 0, dx = 0, dy = 0;
+    bool over_ui = false, cancelled = false;
 };
 
 // The focus that keyboard, pad and pointer share, and the cursor of a field. It is not part of the game: what comes of it are Events, and a run
@@ -246,6 +255,9 @@ public:
     // Puts an element that scrolls somewhere: kAtEnd, or how far down.
     void scroll_to(std::uint64_t key, const std::string& name, float offset) { scrolls_[{key, name}] = offset; }
     bool over_scroll() const { return over_scroll_; }  // the pointer is over an element that scrolls
+    bool holding() const { return drag_.has_value() || hovering_.has_value(); }  // step() is to be called each tick
+    bool dragging() const { return drag_.has_value(); }                          // down on something that can be dragged
+    bool over_drag() const { return over_drag_; }                                // the pointer is over one
     bool waiting() const { return !pending_.empty(); }  // typed, and not yet done
     Caret caret() const { return caret_; }
     const std::string& composing() const { return composing_; }
@@ -272,6 +284,16 @@ private:
     std::optional<std::pair<std::uint64_t, std::string>> bar_;
     float bar_at_ = 0;
     bool over_scroll_ = false;
+    struct Drag {
+        std::uint64_t key = 0;
+        std::string name;
+        float from_x = 0, from_y = 0, x = 0, y = 0;
+        bool moved = false;  // far enough to be a drag and no click
+    };
+    std::optional<Drag> drag_;
+    std::optional<std::pair<std::uint64_t, std::string>> hovering_;
+    bool over_drag_ = false;
+    bool drag_step(const Picture& picture, const Fonts& fonts, const Controls& controls, std::vector<Event>& out);
 };
 
 // The bar of an element that scrolls, along its right edge; nothing if all of it is seen.

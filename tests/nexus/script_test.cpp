@@ -579,6 +579,70 @@ export default script({
     CHECK_MESSAGE(write_json(p.status()).find("last_error") == std::string::npos, write_json(p.status()));
 }
 
+TEST_CASE("an item is dragged from a list to a point on the floor: the script hears where, and has the pointer's ray meanwhile") {
+    Project p;
+    p.script("bag.ts", R"js(
+export default script({
+  state: { heard: [] as string[], rays: 0, at: null as number[] | null, clicks: 0, gone: false },
+  update() {
+    if (this.input.pressed("jump")) this.state.gone = true
+    const ray = this.input.pointer && this.input.pointer.ray
+    if (!ray) return
+    this.state.rays += 1
+    const t = -ray.origin[1] / ray.direction[1]
+    this.state.at = [ray.origin[0] + t * ray.direction[0], ray.origin[2] + t * ray.direction[2]]
+  },
+  on_ui(e) {
+    if (e.kind === "click") this.state.clicks += 1
+    else if (e.kind === "drag") this.state.heard.push([e.kind, e.phase, e.name, e.over || "", e.over_ui, e.cancelled || false].join(":"))
+  },
+  ui() {
+    return ui.box({ modal: false, style: { flexDirection: "row", width: "100%" } },
+      ui.list({ name: "bag", style: { width: 300, flexDirection: "column", backgroundColor: "#222222" } },
+        this.state.gone ? [] : [ui.box({ name: "torch", drag: true, style: { height: 100 } }, ui.text("torch"))]),
+      ui.box({ name: "chest", drop: true, style: { width: 200, height: 200, backgroundColor: "#444444" } }),
+      ui.text([...this.state.heard, "rays=" + this.state.rays, "clicks=" + this.state.clicks, "at=" + (this.state.at ? Math.round(this.state.at[0]) : "?")].join(" "), { style: { width: 400 } }))
+  },
+})
+)js");
+    p.create(R"({"path":"/cam","set":{"Camera":{},"Transform":{"position":[0,10,10],"rotation":[-0.3826834,0,0,0.9238795]}}})");
+    p.create(R"({"path":"/bag","set":{"Script":{"file":"scripts/bag.ts"}}})");
+    p.step(2);
+    const auto state = [&] { return write_json(p.call("ui.tree")); };
+    CHECK(str(p.call("ui.drag", R"({"name":"rope","by":[1,1]})"), "error.message").find("there are \"torch\"") != std::string::npos);
+    CHECK(str(p.call("ui.drag", R"({"name":"torch"})"), "error.message").find("give one of") != std::string::npos);
+    CHECK(str(p.call("ui.drag", R"({"name":"torch","onto":"bin"})"), "error.message").find("there are \"chest\"") != std::string::npos);
+
+    REQUIRE_OK(p.call("ui.drag", R"({"name":"torch","to":[1600,700]})"));
+    p.step(5);
+    CHECK_MESSAGE(state().find("drag:start:torch::false:false drag:end:torch::false:false") != std::string::npos, state());
+    CHECK_MESSAGE(state().find("rays=3 ") != std::string::npos, state());  // while it is carried and as it is let go
+    CHECK_MESSAGE(state().find("at=?") == std::string::npos, state());
+
+    REQUIRE_OK(p.call("ui.drag", R"({"name":"torch","onto":"chest"})"));
+    p.step(5);
+    CHECK_MESSAGE(state().find("drag:end:torch:chest:true:false") != std::string::npos, state());
+    REQUIRE_OK(p.call("ui.drag", R"({"name":"torch","by":[4,0]})"));  // no further than a click
+    p.step(5);
+    CHECK_MESSAGE(state().find("clicks=1 ") != std::string::npos, state());
+    REQUIRE_OK(p.call("ui.press", R"({"name":"torch"})"));
+    p.step(2);
+    CHECK_MESSAGE(state().find("clicks=2 ") != std::string::npos, state());
+
+    // It goes while it is carried: the end says so.
+    REQUIRE_OK(p.call("ui.drag", R"({"name":"torch","to":[1600,700]})"));
+    p.step(1);
+    REQUIRE_OK(p.call("sim.input", R"({"actions":{"jump":true},"ticks":1})"));
+    p.step(4);
+    CHECK_MESSAGE(state().find("drag:end:torch::false:true") != std::string::npos, state());
+
+    // What the script heard is recorded, the pointer's steps are not.
+    const std::string recording = write_json(p.call("sim.recording"));
+    CHECK(recording.find("\"drag\"") != std::string::npos);
+    CHECK(recording.find("\"carry\"") == std::string::npos);
+    CHECK_MESSAGE(write_json(p.status()).find("last_error") == std::string::npos, write_json(p.status()));
+}
+
 TEST_CASE("a chat types, submits and keeps its text in state, and the game sees no keys while a field has them") {
     Project p;
     p.script("chat.ts", R"js(

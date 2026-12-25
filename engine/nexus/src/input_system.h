@@ -38,6 +38,7 @@ public:
     Json::Array take_events() { return std::exchange(events_, {}); }
     void keep(const Json::Array& events, std::uint64_t tick);
     Result<void> queue_event(Json event);  // for the next tick
+    Result<void> queue_pointed(Json event, const input::Pointer& point, std::uint64_t after);  // with the pointer of that tick
     // Network events that sim.input brought for this tick. A run that has any is a replay: it opens no table.
     Json::Array take_net() { return std::exchange(net_, {}); }
     bool replaying() const { return replaying_; }

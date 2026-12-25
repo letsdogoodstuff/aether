@@ -568,3 +568,46 @@ TEST_CASE("of a long list only what is seen is drawn") {
     REQUIRE(out);
     CHECK(out->quads.size() < 1000);  // a dozen of the thousand lines
 }
+
+TEST_CASE("a press that goes further than six units drags, a shorter one clicks, and a lost window gives up") {
+    const char* json = R"({"kind":"box","style":{"flexDirection":"row"},"children":[
+        {"kind":"box","name":"card","drag":true,"hovers":true,"style":{"width":100,"height":100},"children":[{"kind":"text","text":"x"}]},
+        {"kind":"box","name":"pile","drop":true,"style":{"width":100,"height":100,"backgroundColor":"#333333"}}]})";
+    auto picture = std::make_shared<Picture>();
+    picture->screens.push_back(std::make_shared<const Node>(tree(json)));
+    picture->keys = {1};
+    Focus focus;
+    const auto at = [&](float x, float y, bool pressed = false, bool released = false) {
+        return focus.step(*picture, {.pointer = true, .moved = true, .pressed = pressed, .released = released, .px = x, .py = y});
+    };
+    auto out = at(50, 50);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].kind == Event::Kind::hover);
+    CHECK(out[0].phase == "start");
+    CHECK(focus.over_drag());
+    CHECK(at(50, 50, true).empty());
+    CHECK(at(53, 50).empty());
+    out = at(53, 50, false, true);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].kind == Event::Kind::click);
+
+    CHECK(at(50, 50, true).empty());
+    out = at(150, 50);
+    REQUIRE(!out.empty());
+    CHECK(out[0].phase == "start");
+    CHECK(out[0].dx == 100);
+    CHECK(out[0].over == "pile");
+    CHECK(out[0].over_ui);
+    out = at(150, 600);
+    REQUIRE(!out.empty());
+    CHECK(out[0].phase == "move");
+    CHECK(out[0].dy == 550);
+    CHECK(out[0].over.empty());
+    CHECK(!out[0].over_ui);
+    out = focus.step(*picture, {.lost = true});
+    REQUIRE(!out.empty());
+    CHECK(out[0].phase == "end");
+    CHECK(out[0].cancelled);
+    CHECK(!focus.dragging());
+    CHECK(focus.step(*picture, {.pointer = true, .released = true, .px = 150, .py = 600}).empty());
+}

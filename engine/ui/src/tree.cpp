@@ -190,6 +190,12 @@ struct Parser {
             } else if (key == "multiline") {
                 of_fields = "multiline";
                 good = flag(out.multiline);
+            } else if (key == "drag") {
+                good = flag(out.drag);
+            } else if (key == "drop") {
+                good = flag(out.drop);
+            } else if (key == "hovers") {
+                good = flag(out.hovers);
             } else if (key == "stick") {
                 good = string && *string == "end";
                 out.stick_end = good;
@@ -251,6 +257,7 @@ struct Parser {
                 out.children.push_back(std::move(*made));
             }
         }
+        if ((out.drag || out.drop || out.hovers) && out.name.empty()) return wrong("drag, drop and hovers need a name");
         if (scrolls(out) && out.name.empty()) return wrong("an element that scrolls needs a name");
         if (out.stick_end && !scrolls(out)) return wrong("stick: only an element with overflow \"scroll\" has that");
         if (out.kind == Kind::button) {

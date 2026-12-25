@@ -20,6 +20,10 @@ bool is_ui_event(const Json& e) {
     for (const auto& [key, value] : *fields) {
         if (key == "click" || key == "change" || key == "submit") kinds += value.as_string() ? 1 : 2;
         else if (key == "back" || key == "pause") kinds += value.as_bool() ? 1 : 2;
+        else if (key == "drag" || key == "hover") kinds += value.as_string() ? 1 : 2;
+        else if (key == "phase" || key == "over") kinds += value.as_string() ? 0 : 2;
+        else if (key == "x" || key == "y" || key == "dx" || key == "dy") kinds += value.as_number() ? 0 : 2;
+        else if (key == "over_ui" || key == "cancelled") kinds += value.as_bool() ? 0 : 2;
         else if (!(key == "value" && (value.as_number() || value.as_string())) && !(key == "entity" && value.as_string())) return false;
     }
     return kinds == 1 && (!(e.find("change") || e.find("submit")) || e.find("value"));
@@ -287,6 +291,10 @@ InputSystem::Run* InputSystem::run_of(std::uint64_t tick) {
     if (record_.size() >= kMostRuns) return nullptr;
     record_.push_back({.at = tick, .ticks = 1, .frame = current_, .pointer = pointer_});
     return &record_.back();
+}
+
+Result<void> InputSystem::queue_pointed(Json event, const input::Pointer& point, std::uint64_t after) {
+    return queue({{.at = engine_.sim.tick + 1 + after, .ticks = 1, .frame = {}, .ui = {std::move(event)}, .pointer = point}});
 }
 
 void InputSystem::keep(const Json::Array& events, std::uint64_t tick) {

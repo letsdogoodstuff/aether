@@ -394,6 +394,12 @@ navigation; one without (an idle script, or only a jump) does not.
   Every line of a list is made and laid out, seen or not, so give it the last 200 at most. Measured 2026-12-24 on the M4
   (release, headless, one run, a list of chat lines that does not change): a tick 0.25 ms with 200 lines, 0.6 with 500,
   1.2 with 1000; laying it out, which a new line, a moving pointer over a menu and `ui.tree` do, 0.4, 1.0 and 2.1 ms.
+- **Dragging.** `drag: true` on a named element: a press that goes more than 6 units is a drag (`on_ui` hears `drag` with
+  `start`, `move`, `end`), a shorter one a click. The engine moves nothing: the script does, from its state, so places are
+  saved with it. `over` is the named `drop: true` element under the pointer, `over_ui` whether anything drawn of a screen
+  is (not the dragged one), and `input.pointer.ray` is there meanwhile, so a figure can be shown on the table and put down
+  at `end`. If the element goes or the window loses the input, `end` has `cancelled`. `ui.drag` does it without a window.
+  `hovers: true` gets `hover` start and end.
 - **Looks.** A button without any style is at least 240 wide with 16 of padding, a `modal` box is a dimmed column in the
   middle, and a root that is only a button lies in the middle. Focus draws a ring, the pointer lightens the ground and a
   press darkens it; `focus`, `hover` and `active` of an element say otherwise (colours, border, opacity).

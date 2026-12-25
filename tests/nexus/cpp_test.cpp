@@ -449,3 +449,52 @@ AETHER_GAME(game) {
     p.step(1);
     CHECK(p.game("height").as_number() == 1440);
 }
+
+TEST_CASE("a thing dragged out of a menu arrives in the C++ game, with where it was let go") {
+    Project p;
+    p.file("scripts/palette.ts", R"js(
+export default script({
+  ui() {
+    return ui.box({ modal: false, style: { flexDirection: "row", width: "100%" } },
+      ui.list({ name: "palette", style: { width: 300, flexDirection: "column", backgroundColor: "#222222" } },
+        ui.box({ name: "knight", drag: true, style: { height: 100 } }, ui.text("knight"))))
+  },
+})
+)js");
+    p.file("game/state.h", "#pragma once\n#include <string>\nstruct Dropped { std::string heard; };\n");
+    p.file("game/game.cpp", R"cpp(
+#include <aether/game.h>
+#include "state.h"
+AETHER_GAME(game) {
+    auto& dropped = game.keep<Dropped>("dropped");
+    game.on_ui([&game, &dropped](const aether::UiEvent& e) {
+        if (e.kind != "drag") return;
+        const std::string_view phase = e.all["phase"].string();
+        dropped.heard += std::string(e.name) + ":" + std::string(phase) + ";";
+        if (phase != "end" || e.all["over_ui"].boolean() || e.all["cancelled"].boolean()) return;
+        const aether::Pointer pointer = game.pointer();
+        if (!pointer.has_ray || pointer.direction.y >= 0) return;
+        const float t = -pointer.origin.y / pointer.direction.y;
+        aether::Entity piece = game.find("/piece");
+        aether::Transform at;
+        piece.get(at);
+        at.position = {pointer.origin.x + t * pointer.direction.x, 0, pointer.origin.z + t * pointer.direction.z};
+        piece.set(at);
+    });
+    game.fn("heard", [&dropped](aether::Args) { return dropped.heard; });
+}
+)cpp");
+    p.create(R"({"path":"/cam","set":{"Camera":{},"Transform":{"position":[0,10,10],"rotation":[-0.3826834,0,0,0.9238795]}}})");
+    p.create(R"({"path":"/piece","set":{"Transform":{"position":[5,0,5]}}})");
+    p.create(R"({"path":"/menu","set":{"Script":{"file":"scripts/palette.ts"}}})");
+    const Json built = p.built();
+    CHECK_MESSAGE(at(built, "errors").as_array()->empty(), write_json(built));
+    p.step(2);
+    REQUIRE_OK(p.call("ui.drag", R"({"name":"knight","to":[960,540]})"));
+    p.step(5);
+    CHECK_MESSAGE(p.game("heard") == Json("knight:start;knight:end;"), write_json(p.game("heard")));
+    const Json found = p.call("scene.query", R"({"ids":["/piece"],"fields":["Transform.position"],"world":"running"})");
+    REQUIRE_OK(found);
+    CHECK_MESSAGE(std::abs(num(found, "result.entities.0.components.Transform.position.0")) < 0.05, write_json(found));
+    CHECK_MESSAGE(std::abs(num(found, "result.entities.0.components.Transform.position.2")) < 0.05, write_json(found));
+}
