@@ -11,6 +11,7 @@
 #include "aether/net/noise.h"
 #include "aether/net/session.h"
 #include "aether/nexus/protocol.h"
+#include "aether/platform/process.h"
 #include "harness.h"
 
 using namespace test;
@@ -727,4 +728,55 @@ TEST_CASE("guard: a click on the notice closes it and is no click of the game's;
     }
     CHECK_MESSAGE(up_there == 1, write_json(recording));
     run.stop();
+}
+
+TEST_CASE("guard: the closing snapshot is taken on another thread than scripts ran on, and one that fails is tried again") {
+    TempDir dir;
+    write(dir.path / "scripts" / "a.ts", "export default script({ state: { n: 0 }, update() { this.state.n += Math.random() } })\n");
+    set_environment("AETHER_TEST_FAIL_SNAPSHOT", nullptr);
+    std::vector<std::string> said;
+    std::optional<aether::nexus::Engine> engine;
+    const auto told = [&](const char* what) { return std::ranges::count_if(said, [&](const std::string& s) { return s.contains(what); }); };
+    const auto call = [&](const char* command, const char* args) {
+        const Json reply = engine->handle(0, Json(Json::Object{{"id", 0}, {"cmd", command}, {"args", J(args)}}));
+        REQUIRE_MESSAGE(ok(reply), write_json(reply));
+    };
+    // A window has a thread of its own for the engine, and closes it on the main one.
+    auto thread = aether::platform::DeepThread::start(std::size_t{8} << 20, [&] {
+        engine.emplace(aether::nexus::EngineOptions{.project = dir.path, .snapshots = true, .snapshot_every = 3600});
+        engine->log().set_sink([&](const aether::LogRecord& r) { said.push_back(r.message); });
+        call("entity.create", R"({"path":"/a","set":{"Transform":{},"Script":{"file":"scripts/a.ts"}}})");
+        call("sim.play", "{}");
+        set_environment("AETHER_TEST_FAIL_SNAPSHOT", "1");
+        // Ticks as a server runs them: the first snapshot is due at once and fails, and is taken at the next tick, long before
+        // the next one is due.
+        for (int i = 0; i < 20; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            engine->advance(std::chrono::steady_clock::now());
+        }
+    });
+    REQUIRE(thread);
+    thread->join();
+    std::string all;
+    for (const std::string& line : said)
+        if (line.contains("snapshot")) all += line + "\n";
+    INFO(all);
+    CHECK(told("it is tried once more") == 1);
+    engine->shutdown();
+    set_environment("AETHER_TEST_FAIL_SNAPSHOT", nullptr);
+    CHECK(told("no snapshot") == 1);
+    int ticked = 0, closing = 0;
+    REQUIRE(std::filesystem::exists(dir.path / ".aether" / "guard"));
+    for (const auto& entry : std::filesystem::directory_iterator(dir.path / ".aether" / "guard")) {
+        const std::string name = entry.path().filename().string();
+        ticked += name.ends_with("-t.save");
+        closing += name.ends_with("-q.save");
+    }
+    all.clear();  // the closing one's too: a failure says why
+    for (const std::string& line : said)
+        if (line.contains("snapshot")) all += line + "\n";
+    INFO(all);
+    CHECK(ticked == 1);
+    CHECK(closing == 1);
+    engine->log().set_sink({});
 }

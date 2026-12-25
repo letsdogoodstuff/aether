@@ -1895,7 +1895,8 @@ Result<Json> Runtime::save() {
         s.arm(s.limits.call_steps);
         const Value seed = s.invoke(unit->api, "seed", {});
         std::int32_t at = 0;
-        if (seed.failed() || JS_ToInt32(unit->context, &at, seed) != 0) return fail(ErrorCode::internal, name + ": cannot read its random numbers");
+        if (seed.failed() || JS_ToInt32(unit->context, &at, seed) != 0)
+            return fail(ErrorCode::internal, name + ": cannot read its random numbers: " + s.exception(name, s.limits.call_steps).message);
         files.push(Json(Json::Object{{"file", name}, {"random", std::int64_t{at}}, {"code", unit->code}}));
     }
     // Of scripts by others one limit for all of them together: a save is asked for by the host, every few seconds too.

@@ -58,6 +58,8 @@ struct Guard {
     std::string notice, notice_detail;  // what the player reads, and below it, in a development run, the place in the code
     bool left_out = false, also_left_out = false;  // also_left_out: the notice says it under its line
     std::chrono::steady_clock::time_point notice_until{};
+    bool again = false;               // a snapshot failed and is to be tried once more
+    bool failed_for_a_test = false;
     bool notice_pressed = false;       // the button that closed it has not been let go
     std::uint8_t pointer_buttons = 0;  // that were down at the tick before, taken or not
     std::shared_ptr<const ui::Picture> under, composed;

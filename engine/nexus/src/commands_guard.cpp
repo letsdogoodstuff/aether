@@ -85,10 +85,16 @@ void take(Engine::Impl& engine, char why) {
     written(engine);
     const auto began = Clock::now();
     auto saved = picture_of_run(engine, why != 'q');
+    if (saved && std::getenv("AETHER_TEST_FAIL_SNAPSHOT") && !std::exchange(guard.failed_for_a_test, true))
+        saved = fail(ErrorCode::internal, "AETHER_TEST_FAIL_SNAPSHOT asked for this one to fail");
     if (!saved) {
-        engine.logger.log(LogLevel::warn, "guard", "no snapshot: " + saved.error().front().message);
+        // Once more: at the next tick, or at once where there is none to come.
+        guard.again = !guard.again;
+        engine.logger.log(LogLevel::warn, "guard", "no snapshot: " + saved.error().front().message + (guard.again ? "; it is tried once more" : ""));
+        if (why == 'q' && guard.again) take(engine, why);
         return;
     }
+    guard.again = false;
     if (engine.game) saved->set("kept", game_snapshot(engine));
     MadeShapes shapes = made_shapes(engine);
     if (std::getenv("AETHER_TEST_TIME_SNAPSHOT"))
@@ -226,7 +232,7 @@ void guard_tick(Engine::Impl& engine) {
     if (!engine.options.snapshots || engine.sim.state != Simulation::State::playing || engine.input->replaying()) return;
     const auto now = Clock::now();
     const auto since = now - guard.last;
-    const bool due = since >= std::chrono::duration<double>(engine.options.snapshot_every) || (guard.checkpoint && since >= kCheckpointsApart);
+    const bool due = guard.again || since >= std::chrono::duration<double>(engine.options.snapshot_every) || (guard.checkpoint && since >= kCheckpointsApart);
     if (!due) return;
     const char why = guard.checkpoint ? 'c' : 't';
     guard.checkpoint = false;
