@@ -531,3 +531,94 @@ TEST_CASE("an exported game without network.json opens no port, whatever its scr
     }
 }
 #endif
+
+namespace {
+
+constexpr std::string_view kNamesFiles = R"cpp(#include <aether/game.h>
+#include <string>
+AETHER_GAME(game) {
+    static bool back = false;
+    static int ticks = 0;
+    game.on_restore([] { back = true; });
+    game.on_tick([&](float) {
+        if (++ticks == 150 && !back) {
+            volatile int* nowhere = nullptr;
+            *nowhere = 1;
+        }
+        if (ticks == 1) aether::log(std::string("read ") + std::string(game.text("data/words.txt").view()));
+    });
+}
+)cpp";
+
+}  // namespace
+
+#ifndef _WIN32  // C++ games are untried there
+TEST_CASE("an export stops at a file that only the C++ names, until game/build.json lists it") {
+    Project p;
+    TempDir user;
+    write(p.root / "game/game.cpp", std::string(kNamesFiles) + "const char* kOther[] = {\"saves.json\", \"sounds/\", \"/Table/board\", \"v {}.json\"};\n");
+    write(p.root / "data/words.txt", "hello");
+    write(p.root / "sounds/a.wav", "x");
+    const auto make = [&](const char* lists) {
+        if (lists) write(p.root / "game/build.json", lists);
+        return nexus::export_game({.project = p.root, .out = p.out, .ready_pipelines = false, .player = AETHER_PLAYER, .trust_code = true, .user_folder = user.path});
+    };
+    const auto first = make(nullptr);
+    REQUIRE_FALSE(first);
+    // One error for each name, and what to write about it beside it, whole.
+    std::string said;
+    for (const Error& e : first.error()) said += e.message + "\n" + e.hint + "\n";
+    CHECK(first.error().size() == 3);
+    CHECK_MESSAGE(said.contains("game/game.cpp:12: \"data/words.txt\" is a file of the project"), said);
+    CHECK_MESSAGE(said.contains(R"("files": ["data/words.txt"])"), said);
+    CHECK_MESSAGE(said.contains(R"("not_packed": ["data/words.txt"])"), said);
+    CHECK_MESSAGE(said.contains("\"saves.json\" looks like a file, and the project has none"), said);
+    CHECK_MESSAGE(said.contains("\"sounds/\" is a folder of the project"), said);
+    CHECK_FALSE(said.contains("/Table"));
+    CHECK_FALSE(said.contains("v {}"));
+    CHECK_FALSE(fs::exists(p.out / kFolder));
+
+    const auto missing = make(R"({"files": ["data/words.txt", "sounds", "gone.png"], "not_packed": ["saves.json"]})");
+    CHECK_MESSAGE(why(missing).contains("\"gone.png\", and the project has no file of that name"), why(missing));
+    const auto out = make(R"({"files": ["../private.txt"]})");
+    CHECK_MESSAGE(why(out).contains("not a path inside the project"), why(out));
+    const auto hidden = make(R"({"files": [".aether"]})");
+    CHECK_FALSE(hidden);
+
+    const auto made = make(R"({"files": ["data", "sounds"], "not_packed": ["saves.json"]})");
+    REQUIRE_MESSAGE(made, why(made));
+    const fs::path app = app_of(made), resources = app / kResources;
+    CHECK(contents(resources / "game/data/words.txt") == "hello");
+    CHECK(fs::exists(resources / "game/sounds/a.wav"));
+    CHECK(contents(resources / "game.json").contains("libgame.dylib"));
+    CHECK(fs::exists(app / "Contents/Frameworks/libgame.dylib"));
+    CHECK_FALSE(fs::exists(resources / "game/game"));  // no sources
+    // Signed as one thing, and nothing of this computer's folders in the library.
+    CHECK(run({"/usr/bin/codesign", "--verify", "--deep", "--strict", app.string()}).second);
+    CHECK_FALSE(contents(app / "Contents/Frameworks/libgame.dylib").contains("/Users/"));
+    CHECK_FALSE(contents(app / "Contents/Frameworks/libgame.dylib").contains(p.root.string()));
+
+#ifdef AETHER_GPU_TEST
+    // The application runs the C++ without a compiler or a question, crashes once, and starts again where it was.
+    const std::vector<std::size_t> displays = displays_for_windows();
+    REQUIRE_FALSE(displays.empty());
+    const fs::path data = p.dir.path / "data";
+    ::setenv("AETHER_SNAPSHOT_SECONDS", "1", 1);
+    const std::vector<std::string> words{(app / kProgram).string(), "--mute", "--no-focus", "--display", std::to_string(displays.front()),
+                                         "--guard", "--data", data.string()};
+    const Pipe in = make_pipe(), output = make_pipe();
+    const long player = start(words, in.read, output.write, {.folder = fs::current_path().root_path(), .errors_too = true});
+    for (int i = 0; i < 600 && !contents(data / "game.log").contains("It goes on"); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    CHECK(std::system(("pkill -TERM -f 'data " + data.string() + "'").c_str()) == 0);
+    close_file(in.write);
+    wait_for(player);
+    close_file(output.read);
+    ::unsetenv("AETHER_SNAPSHOT_SECONDS");
+    const std::string log = contents(data / "game.log");
+    CHECK_MESSAGE(log.contains("read hello"), log);
+    CHECK_MESSAGE(log.contains("It goes on"), log);
+    CHECK(contents(data / ".aether/guard/report.json").contains("bad memory access"));
+#endif
+}
+#endif

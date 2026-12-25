@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cxxabi.h>
+
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -326,13 +328,36 @@ std::optional<Crash> read_record(const std::filesystem::path& record) {
         }
     }
     if (out.what.empty()) return std::nullopt;
-    const fs::path tool = "/usr/bin/atos";
     for (const std::uint64_t address : addresses) {
         const auto image = std::ranges::find_if(images, [&](const Found& f) { return address >= f.base && address < f.end; });
         out.frames.push_back({address, image == images.end() ? address : address - image->base, image == images.end() ? std::string() : image->path, {}, {}, 0});
     }
+    // Apple's own, not the program in /usr/bin that asks a person without the tools to install them.
     std::error_code ec;
-    if (!fs::exists(tool, ec)) return out;
+    fs::path tool;
+    for (const char* at : {"/Library/Developer/CommandLineTools/usr/bin/atos", "/Applications/Xcode.app/Contents/Developer/usr/bin/atos"})
+        if (tool.empty() && fs::exists(at, ec)) tool = at;
+    if (tool.empty()) {
+        // A player's computer: the names of functions, as the loader knows them.
+        for (const Found& image : images) {
+            if (std::ranges::none_of(out.frames, [&](const Frame& f) { return f.image == image.path; })) continue;
+            void* loaded = ::dlopen(image.path.c_str(), RTLD_LAZY | RTLD_LOCAL);
+            void* known = loaded ? ::dlsym(loaded, "aether_game_load") : nullptr;
+            Dl_info here{};
+            if (!known || !::dladdr(known, &here)) continue;
+            for (Frame& f : out.frames) {
+                Dl_info info{};
+                if (f.image == image.path && ::dladdr(reinterpret_cast<const char*>(here.dli_fbase) + (f.address - image.base), &info) && info.dli_sname)
+                {
+                    int failed = 0;
+                    char* plain = abi::__cxa_demangle(info.dli_sname, nullptr, nullptr, &failed);
+                    f.function = !failed && plain ? plain : info.dli_sname;
+                    std::free(plain);
+                }
+            }
+        }
+        return out;
+    }
     // One run per image: "function (in name) (/full/path.cpp:12)", inlined ones first, an empty line after each address.
     for (const Found& image : images) {
         std::vector<std::string> words{tool.string(), "-o", image.path, "-l", std::format("0x{:x}", image.base), "-fullPath", "-i"};

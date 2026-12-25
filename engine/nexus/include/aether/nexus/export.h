@@ -29,6 +29,9 @@ struct ExportOptions {
     std::filesystem::path player;  // the aether_player program; empty: the one built with this program, beside it
     std::filesystem::path shaders;  // empty: those of this build
     std::filesystem::path licences;  // the text that goes into the application; empty: LICENSES.txt beside `player`
+    // A project with C++ (game/) is compiled by its export, so it must have been allowed, as for a run: see EngineOptions.
+    bool trust_code = false;
+    std::filesystem::path user_folder{};
 };
 
 // What it wrote: {"app", "id", "id_is": given or made from the title, "scene", "files": copied, "cooked": models and textures, "scripts": compiled, "shaders" and "pipelines": what

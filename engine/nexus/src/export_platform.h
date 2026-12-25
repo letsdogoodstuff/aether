@@ -16,6 +16,7 @@ struct Bundle {
     std::filesystem::path app;        // what the user starts
     std::filesystem::path program;    // the player inside it
     std::filesystem::path resources;  // everything else
+    std::filesystem::path library;    // the game's C++, if it has any
 };
 
 // A file in the application that others made and that has terms of its own.
@@ -28,6 +29,8 @@ struct Foreign {
 bool fits_every_system(std::string_view name);
 
 Result<Bundle> bundle(const std::filesystem::path& out, const std::string& title, const std::string& id);
+// Keeps what a report of a crash needs to name lines in `symbols`, takes it out of the library and signs that.
+Result<void> finish_library(const std::filesystem::path& library, const std::filesystem::path& symbols);
 // The player that was built with this program.
 std::filesystem::path built_player();
 // What the system wants in the application or to know about it, once the other files are there. `player` is where the player came from.

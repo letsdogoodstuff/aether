@@ -18,6 +18,7 @@
 #include "aether/platform/guard.h"
 #include "internal.h"
 #include "author_system.h"
+#include "packing.h"
 #include "input_system.h"
 #include "net_system.h"
 
@@ -164,6 +165,7 @@ public:
         finish_work(false);
         game_ticks_ = 0;
         waits_ = false;
+        engine_.code_swaps.clear();
         texts_.clear();
         drop_kept();
         restoring_.clear();
@@ -294,12 +296,15 @@ public:
 private:
     bool present() const {
 #ifdef AETHER_SHIPPED
-        return false;
+        return !engine_.options.game_library.empty();  // it came with the program
 #else
         return gamecode::has_code(engine_.options.project);
 #endif
     }
     bool allowed() {
+#ifdef AETHER_SHIPPED
+        return true;  // whoever starts the program has allowed what is part of it
+#endif
         if (!allowed_) {
             const auto& o = engine_.options;
             if (o.trust_code) {
@@ -325,6 +330,10 @@ private:
     }
 
     void start() {
+#ifdef AETHER_SHIPPED
+        pending_ = std::async(std::launch::deferred, [library = engine_.options.game_library] { return gamecode::load(library); });
+        return;
+#endif
         auto project = engine_.options.project;
         auto into = build_folder();
         last_.diagnostics.clear();  // what game.status says is of the newest build, or nothing while it runs
@@ -351,6 +360,8 @@ private:
             if (d.error) engine_.logger.log(LogLevel::error, "game", std::format("{}:{}: {}", d.file, d.line, d.text));
         if (!built.ok) return;  // the old code goes on
         finish_work(true);      // the old code ends what it began, before the new code takes over what is kept
+        // From here on the run is of two programs: its record says so.
+        if (current_.load && engine_.sim.world && engine_.sim.tick && engine_.code_swaps.size() < 1000) engine_.code_swaps.push_back(engine_.sim.tick);
         current_ = built;
         ++swaps_;
         registered_ = false;
@@ -607,6 +618,48 @@ private:
 
     // ---- what the library may ask
 
+    // ---- what the export would miss
+
+    // The code asks for a file by name. In a run from the project: said once if an export would not take it along, so that
+    // it shows while the game is made. In an exported game: said once if the file is not there.
+    void asked(std::string_view text, bool failed) {
+        const std::string_view name = file_name_in(text);
+        if (name.empty() || asked_.contains(name)) return;
+        asked_.emplace(name);
+#ifdef AETHER_SHIPPED
+        if (failed) engine_.logger.log(LogLevel::warn, "game", std::format("the C++ asks for \"{}\", which is not in this game", name));
+#else
+        (void)failed;
+        std::error_code ec;
+        const std::string file(name);
+        if (!std::filesystem::is_regular_file(engine_.options.project / file, ec) || packed(file)) return;
+        engine_.logger.log(LogLevel::warn, "game",
+                           std::format("the C++ asks for \"{}\", which an export would not take along: add it to \"files\" in game/build.json", file));
+#endif
+    }
+#ifndef AETHER_SHIPPED
+    bool packed(const std::string& name) {
+        const gamecode::Packing packing = gamecode::packing_of(engine_.options.project);
+        if (name.ends_with(".scene") || set_aside(packing.not_packed, name) || set_aside(packing.files, name)) return true;
+        for (const std::string_view settings : {"project.json", "input.json", "physics.json", "audio.json", "network.json"})
+            if (name == settings) return true;
+        if (!named_) {
+            // What scenes, scripts and the export's settings name: the export takes that along anyway.
+            named_.emplace();
+            std::error_code ec;
+            for (std::filesystem::recursive_directory_iterator it(engine_.options.project, ec), end; !ec && it != end && named_->size() < (std::size_t{64} << 20);
+                 it.increment(ec)) {
+                if (it->is_directory() && it->path().filename().string().starts_with('.')) it.disable_recursion_pending();
+                const std::string file = it->path().filename().string();
+                if (!it->is_regular_file() || !(file.ends_with(".scene") || file.ends_with(".ts") || file == "project.json" || file == "export.json")) continue;
+                if (file.ends_with(".d.ts")) continue;
+                if (const auto text = platform::read_file(it->path(), std::size_t{16} << 20)) *named_ += *text;
+            }
+        }
+        return named_->contains(name);
+    }
+#endif
+
     static GameSystem& of(void* engine) { return *static_cast<GameSystem*>(engine); }
     scene::World* world() { return engine_.sim.world ? &*engine_.sim.world : nullptr; }
     bool write(EntityId id, scene::ComponentValue value) {
@@ -783,6 +836,16 @@ private:
                 }
             }
             auto done = call_as_game(self.engine_, sv(command), args, numbers);
+            // What the code names in a command, as a sound to play or a picture of a screen.
+            const auto names = [&](const auto& again, const Json& value, int depth) -> void {
+                if (const std::string* text = value.as_string()) self.asked(*text, false);
+                if (depth > 8) return;
+                if (const Json::Array* list = value.as_array())
+                    for (const Json& one : *list) again(again, one, depth + 1);
+                if (const Json::Object* object = value.as_object())
+                    for (const auto& [key, one] : *object) again(again, one, depth + 1);
+            };
+            if (done) names(names, args, 0);
             if (!done) {
                 const Error& why = done.error().front();
                 return refuse(std::string(sv(command)) + ": " + why.message + (why.path.empty() ? "" : " (" + why.path + ")"));
@@ -882,6 +945,7 @@ private:
                 const auto inside = platform::resolve_within(self.engine_.options.project, std::filesystem::path(std::u8string(path.begin(), path.end())));
                 if (path.empty() || path.contains('\0') || !inside) return refuse("text(\"" + path + "\"): give a file inside the project");
                 auto read = platform::read_file(*inside, std::size_t{64} << 20, platform::Links::follow);
+                self.asked(path, !read);
                 if (!read) return refuse("text(\"" + path + "\"): " + read.error().front().message);
                 found = self.texts_.emplace(path, std::move(*read)).first;
             }
@@ -902,6 +966,7 @@ private:
                 args.set("scale", Json(Json::Array{at->scale[0], at->scale[1], at->scale[2]}));
             }
             auto done = call_as_game(self.engine_, "assets.instantiate", args, {});
+            self.asked(sv(asset), !done);
             if (!done) {
                 const std::string why = "instantiate " + std::string(sv(asset)) + ": " + done.error().front().message;
                 answer(user, text_of(why));
@@ -998,6 +1063,8 @@ private:
     std::uint64_t generation_ = 0;
     int since_look_ = 0;
     std::map<std::string, Kept, std::less<>> kept_;
+    std::set<std::string, std::less<>> asked_;  // names of files that asked() has seen
+    std::optional<std::string> named_;
     std::map<std::string, Json, std::less<>> restoring_;  // of a snapshot, until keep() asks
     std::vector<std::string> notes_;
     std::optional<std::uint64_t> view_at_;
@@ -1043,7 +1110,7 @@ Result<Reply> game_build(Call& call) {
 Result<Reply> game_status(Call& call) {
     Reply reply;
     reply.result = call.engine.game->status();
-    if (auto crash = crash_report(data_directory(call.engine.options))) reply.result.set("crash", std::move(*crash));
+    if (auto crash = crash_report(call.engine.options.guard.empty() ? data_directory(call.engine.options) : call.engine.options.guard)) reply.result.set("crash", std::move(*crash));
     return reply;
 }
 #endif

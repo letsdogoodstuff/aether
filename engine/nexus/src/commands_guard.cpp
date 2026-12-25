@@ -19,6 +19,7 @@ namespace aether::nexus {
 namespace {
 
 namespace fs = std::filesystem;
+fs::path guard_data(const Engine::Impl& engine) { return engine.options.guard.empty() ? data_directory(engine.options) : engine.options.guard; }
 constexpr auto kCheckpointsApart = std::chrono::milliseconds(500);
 
 std::int64_t unix_now() {
@@ -79,7 +80,7 @@ void take(Engine::Impl& engine, char why) {
     if (engine.game) saved->set("kept", game_snapshot(engine));
     if (std::getenv("AETHER_TEST_TIME_SNAPSHOT"))
         engine.logger.log(LogLevel::info, "guard", std::format("snapshot taken on the tick's thread in {:.2f} ms", std::chrono::duration<double, std::milli>(Clock::now() - began).count()));
-    const fs::path folder = guard_folder(data_directory(engine.options));
+    const fs::path folder = guard_folder(guard_data(engine));
     std::error_code ec;
     fs::create_directories(folder, ec);
     if (!guard.number)
@@ -88,7 +89,7 @@ void take(Engine::Impl& engine, char why) {
     saved->set("since", guard.since);
     if (engine.net && engine.net->at_a_table()) saved->set("table", engine.net->snapshot_state());
     const fs::path file = folder / std::format("snap-{:08}-{}-{}.save", ++guard.number, unix_now(), why);
-    guard.writing = std::async(std::launch::async, [saved = std::move(*saved), file, folder, held = guard.held, data = data_directory(engine.options),
+    guard.writing = std::async(std::launch::async, [saved = std::move(*saved), file, folder, held = guard.held, data = guard_data(engine),
                                                     told = engine.options.on_snapshot]() -> std::string {
         const std::string text = as_save_text(saved);
         constexpr std::size_t kMost = std::size_t{256} << 20;  // what reading takes
@@ -118,11 +119,8 @@ void note_inputs(Engine::Impl& engine) {
     platform::guard::note_input(std::format("tick {}:{}", engine.sim.tick, line));
 }
 
-Result<Reply> game_recover(Call& call) {
-    Engine::Impl& engine = call.engine;
-    const fs::path data = data_directory(engine.options);
-    const Json* name = call.args.find("snapshot");
-    const Json* cpp = call.args.find("cpp");
+Result<Reply> recover(Engine::Impl& engine, const Json* name, const Json* cpp) {
+    const fs::path data = guard_data(engine);
     const std::optional<Json> report = crash_report(data);
     const std::vector<Snapshot> all = snapshots(data);
     std::string wanted = name ? *name->as_string() : std::string();
@@ -173,7 +171,15 @@ Result<Reply> game_recover(Call& call) {
     return reply;
 }
 
+Result<Reply> game_recover(Call& call) { return recover(call.engine, call.args.find("snapshot"), call.args.find("cpp")); }
+
 }  // namespace
+
+Result<void> guard_recover(Engine::Impl& engine, const std::string& snapshot, bool cpp) {
+    const Json name(snapshot), with(cpp);
+    if (auto done = recover(engine, &name, &with); !done) return std::unexpected(done.error());
+    return {};
+}
 
 void guard_tick(Engine::Impl& engine) {
     platform::guard::note_tick(engine.sim.tick);
@@ -208,15 +214,15 @@ void guard_quit(Engine::Impl& engine) {
 
 void guard_start(Engine::Impl& engine) {
     if (!engine.options.snapshots) return;
-    const auto report = crash_report(data_directory(engine.options));
+    const auto report = crash_report(guard_data(engine));
     if (report)
         if (const Json* s = report->find("snapshot"); s && s->as_string()) engine.guard.held.insert(*s->as_string());
     if (!engine.guard.since) {
         std::uint64_t highest = 0;
-        for (const auto& [n, path] : snapshot_files(guard_folder(data_directory(engine.options)))) highest = std::max(highest, n);
+        for (const auto& [n, path] : snapshot_files(guard_folder(guard_data(engine)))) highest = std::max(highest, n);
         tell_since(engine.guard, highest + 1);
     }
-    const auto all = snapshots(data_directory(engine.options));
+    const auto all = snapshots(guard_data(engine));
     if (all.empty()) return;
     engine.guard.last_run = all.front().path.filename().string();
     engine.guard.held.insert(engine.guard.last_run);

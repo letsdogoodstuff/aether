@@ -769,3 +769,36 @@ AETHER_GAME(game) {
     CHECK(p.game("unload") == Json(true));
     CHECK(p.game("unload") == Json(false));
 }
+
+TEST_CASE("a swap of the C++ is written into the record, which is then not replayed; a file an export would miss is named") {
+    Project p;
+    const auto game = [](int by) {
+        return "#include <aether/game.h>\n#include <string>\nAETHER_GAME(game) {\n    static int ticks = 0;\n    game.on_tick([&](float) {\n"
+               "        if (ticks++ == 0) aether::log(std::string(game.text(\"words.txt\").view()));\n        ticks += " +
+               std::to_string(by) + ";\n    });\n}\n";
+    };
+    p.file("words.txt", "hello");
+    p.file("game/game.cpp", game(0));
+    p.built();
+    std::vector<std::string> said;
+    p.engine.log().set_sink([&](const LogRecord& r) { said.push_back(r.message); });
+    REQUIRE_OK(p.call("sim.play"));
+    REQUIRE_OK(p.call("sim.pause"));
+    p.step(3);
+    CHECK(std::ranges::count_if(said, [](const std::string& s) { return s.contains("\"words.txt\", which an export would not take along"); }) == 1);
+    Json recording = at(p.call("sim.recording"), "result");
+    CHECK(recording.find("code_swapped") == nullptr);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));  // a file is changed when its time differs
+    p.file("game/game.cpp", game(1));
+    p.built();
+    p.step(3);
+    recording = at(p.call("sim.recording"), "result");
+    REQUIRE(recording.find("code_swapped") != nullptr);
+    CHECK(recording.find("code_swapped")->as_array()->size() == 1);
+    // Nobody has pressed anything here, and an empty list of runs is refused for itself.
+    const Json refused = p.call("sim.input", R"({"runs":[{"ticks":6}],"code_swapped":)" + write_json(*recording.find("code_swapped")) + "}");
+    CHECK_FALSE(ok(refused));
+    CHECK(write_json(refused).contains("would not be the same run"));
+    p.engine.log().set_sink({});
+}

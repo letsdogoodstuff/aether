@@ -9,7 +9,7 @@ add_library(aether_nexus STATIC
   src/commands_txn.cpp src/commands_sim.cpp
   src/commands_animation.cpp src/commands_physics.cpp src/commands_script.cpp src/commands_author.cpp src/commands_input.cpp src/recovery.cpp src/server.cpp src/commands_assets.cpp
   src/commands_audio.cpp src/commands_nav.cpp src/commands_save.cpp src/commands_document.cpp
-  src/commands_mesh.cpp src/commands_net.cpp src/commands_pick.cpp src/commands_game.cpp src/commands_terrain.cpp src/commands_guard.cpp)
+  src/commands_mesh.cpp src/commands_net.cpp src/commands_pick.cpp src/commands_game.cpp src/commands_terrain.cpp src/commands_guard.cpp src/packing.cpp)
 target_link_libraries(aether_nexus PUBLIC aether_protocol aether_scene aether_net PRIVATE aether_gamecode aether_animation aether_assets aether_audio aether_physics aether_navigation aether_script aether_script_tools aether_ui aether_input aether_platform aether_terrain aether_warnings)
 if(TARGET aether_capture)
   target_sources(aether_nexus PRIVATE src/commands_render.cpp src/commands_video.cpp)

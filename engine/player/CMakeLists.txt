@@ -1,6 +1,8 @@
 # The program of an exported game. It links the engine without its command server and without any compiler.
-add_executable(aether_player main.cpp)
-target_link_libraries(aether_player PRIVATE aether_nexus_game aether_viewer aether_assets aether_ui aether_platform aether_warnings)
+add_executable(aether_player main.cpp ../cli/guard.cpp)
+target_include_directories(aether_player PRIVATE ../cli)
+target_compile_definitions(aether_player PRIVATE AETHER_WINDOW)
+target_link_libraries(aether_player PRIVATE aether_nexus_game aether_protocol aether_viewer aether_assets aether_ui aether_platform aether_warnings)
 # Without the functions nobody calls, among them those of the platform layer that would listen for connections.
 target_link_options(aether_player PRIVATE $<IF:$<PLATFORM_ID:Windows>,/OPT:REF,LINKER:-dead_strip>)
 # On Windows a program with windows, for which the system opens no console.

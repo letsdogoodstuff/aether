@@ -1053,11 +1053,13 @@ Result<void> Engine::claim_project(const std::filesystem::path& socket) {
     return {};
 }
 void Engine::shutdown() { impl_->shutdown(); }
+Result<void> Engine::recover(const std::string& snapshot, bool cpp) { return guard_recover(*impl_, snapshot, cpp); }
 void Engine::told_by_guard(const std::vector<std::string>& lines) {
+    guard_start(*impl_);  // again where enable_recovery did it: it only notes what is there
     for (const std::string& line : lines) {
         if (line.starts_with("hold ")) guard_hold(*impl_, line.substr(5));
         if (line == "fresh") {
-            const auto data = data_directory(impl_->options);
+            const auto data = impl_->options.guard.empty() ? data_directory(impl_->options) : impl_->options.guard;
             if (const auto report = crash_report(data)) guard_notice(*impl_, crash_line(*report) + ". There was nothing to go back to: it starts anew.");
             crash_dealt_with(data);
         }

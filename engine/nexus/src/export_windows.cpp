@@ -22,7 +22,17 @@ Result<Bundle> bundle(const fs::path& out, const std::string& title, const std::
     if (kDebugRuntime) return fail(ErrorCode::capability_missing, "a debug build cannot export a game on Windows: use a release build");
     if (!fits_every_system(id)) return fail(ErrorCode::invalid_value, "Windows cannot name a folder like this id: it ends in a dot, or is the name of a device", "id");
     const fs::path app = out / title;
-    return Bundle{.app = app, .program = app / (title + ".exe"), .resources = app / "data"};
+    return Bundle{.app = app, .program = app / (title + ".exe"), .resources = app / "data", .library = app / "game.dll"};
+}
+
+// The linker put the symbols beside the DLL, in a .pdb: that is kept for the developer and not shipped.
+Result<void> finish_library(const fs::path& library, const fs::path& symbols) {
+    std::error_code error;
+    fs::create_directories(symbols, error);
+    const fs::path pdb = fs::path(library).replace_extension(".pdb");
+    if (fs::exists(pdb, error)) fs::rename(pdb, symbols / pdb.filename(), error);
+    for (const char* ending : {".lib", ".exp"}) fs::remove(fs::path(library).replace_extension(ending), error);
+    return {};
 }
 
 fs::path built_player() { return platform::executable_path().parent_path() / "aether_player.exe"; }

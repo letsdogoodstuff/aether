@@ -78,7 +78,22 @@ ReadyPipelines ready_pipelines(const fs::path& player, const fs::path& shaders, 
 
 Result<Bundle> bundle(const fs::path& out, const std::string& title, const std::string&) {
     const fs::path app = out / (title + ".app");
-    return Bundle{.app = app, .program = app / "Contents/MacOS" / title, .resources = app / "Contents/Resources"};
+    return Bundle{.app = app, .program = app / "Contents/MacOS" / title, .resources = app / "Contents/Resources", .library = app / "Contents/Frameworks/libgame.dylib"};
+}
+
+Result<void> finish_library(const fs::path& library, const fs::path& symbols) {
+    std::error_code error;
+    fs::remove_all(symbols, error);
+    fs::create_directories(symbols, error);
+    const fs::path said = symbols / "said";
+    run({"/usr/bin/xcrun", "dsymutil", library.string(), "-o", (symbols / "libgame.dylib.dSYM").string()}, said);
+    // Without the notes on where its objects lay; the names of functions stay, for the report.
+    if (!run({"/usr/bin/xcrun", "strip", "-S", library.string()}, said) || !run({"/usr/bin/codesign", "--force", "--sign", "-", library.string()}, said)) {
+        const auto why = platform::read_file(said, 1 << 20);
+        return fail(ErrorCode::internal, "cannot finish the game's library: " + (why ? why->substr(0, 2000) : std::string()));
+    }
+    fs::remove(said, error);
+    return {};
 }
 
 fs::path built_player() { return platform::executable_path().parent_path() / "aether_player"; }

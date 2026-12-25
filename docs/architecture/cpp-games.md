@@ -8,12 +8,12 @@ macOS only so far: Windows needs a loader and a compiler driver and is unvalidat
 
 - Every `.cpp` and `.c` below `game/`. `game/build.json` (all optional): `sources` (more folders or files), `include`,
   `defines`, `sanitize` (`"address"` or `"undefined"`), `optimize` (0 to 3, default 1). Paths are relative to `game/`.
+  For an export, `files` and `not_packed` (below), relative to the project.
 - Changed files only are compiled, six side by side; objects and libraries are in `.aether/game/`. The library is loaded on
   a worker and swapped in between ticks. A file is changed when its time differs from what the object was made from.
 - While the game runs, the folder is looked at every 15 ticks. `game.build` builds now and says how it went;
   `game.status` has the errors with file and line. A mistake leaves the code from before running.
-- Needs Apple's command line tools (`xcode-select --install`). A shipped game has no compiler; putting the library into
-  an export is patch 2.
+- Needs Apple's command line tools (`xcode-select --install`). A shipped game has no compiler: see Export.
 - Flags that are always there: `-ffp-contract=off`, hidden symbols, libc++ extensive hardening (also in exports), and as
   errors: missing return, uninitialised, dangling, wrong format, deleting through a base without a virtual destructor.
 
@@ -55,8 +55,7 @@ drops it, and a saved game does not hold it.
 `text(path)` reads a file of the project once (catalogs, starting data). `instantiate(asset, parent, name, at)` puts a
 model with its parts, skeleton and materials into the running world, a player's picked file (`user:...`) or a file of the
 project (imported on first use, which holds that tick); scripts call `assets.instantiate`. What it makes is saved like
-any entity. `pointer().height` is the picture's height in pixels. An export does not yet carry files that only the code
-names (export of C++ games is patch 2).
+any entity. `pointer().height` is the picture's height in pixels.
 
 Scripts by players and AIs: `game.author(who, name)` runs their JavaScript locked in, `on_author` hears what it sends
 (`docs/scripting/authors.md`).
@@ -80,6 +79,26 @@ changes, the rest goes on. A bad memory access, an abort, a trap or a hang ends 
 sanitizers: `sanitize: "undefined"` loads into a normal engine; `"address"` only into an engine started with
 `DYLD_INSERT_LIBRARIES=$(clang++ -print-resource-dir)/lib/darwin/libclang_rt.asan_osx_dynamic.dylib` (the guard's crash
 record is then off: the sanitizer says more).
+
+## Export
+
+`aether export` builds the C++ for release (at least -O2, no folder names of the developer's computer in it) and puts it
+into the application, signed with it: a player needs no compiler and is asked nothing. The export compiles code, so the
+project must be allowed as for a run (`--trust-code`). macOS: `Contents/Frameworks/libgame.dylib`; its symbols stay in
+`.aether/export/symbols/`.
+
+**Files that only the code names.** An export takes what scenes and scripts name. For the C++, `game/build.json` lists:
+
+    "files": ["data", "art/title.png"],   packed, files and folders (folders cover names put together at run time)
+    "not_packed": ["settings.json"]       names in the code that are no file to pack, such as one the game writes
+
+Every string written in `game/` (and in its include folders inside the project) is looked at. One that is a file of the
+project, or a folder written with a `/`, and would not be packed stops the export, as does one with the ending of an asset
+that the project does not have, and a listed path that is not there. The message gives file, line and the line for
+`build.json`, ready to copy. Never packed: what is outside the project or behind a link that leads out of it, folders
+that begin with a dot (snapshots, reports), saved games, the list of allowed projects. A run from the project logs once
+a file that `text`, `instantiate` or a command is given and an export would leave out; an exported game logs a name it
+does not have.
 
 ## Crashes: the guard
 
@@ -121,16 +140,21 @@ Limits: a snapshot is put back *without* replaying the inputs since, or the same
 been damaged before the crash and a checksum cannot see it: going back further is the only remedy. A hang is 10 seconds
 in the game's code (`AETHER_HANG_SECONDS`): in one callback, or waiting for work of `later`. `call` and `instantiate` are
 not counted, the other short engine functions are. Time in which the computer slept is not. Work of `later` that is under way,
-and scripts' and the network's own state beyond what a saved game holds, are not in a snapshot. **Exported games do not
-carry C++ yet, so there is no guard in an exported `.app`.** Windows: none.
+and scripts' and the network's own state beyond what a saved game holds, are not in a snapshot. Windows: none.
+
+**In an exported game** the guard is the same, started from the Finder. Snapshots and the report are in the user's Aether
+folder, `~/Library/Application Support/Aether/games/<id>/.aether/guard/`. A player's computer has no `atos`: the report
+names functions, not lines (the developer keeps the symbols; the report does not yet carry what would turn
+its addresses into lines with them). `--ticks` runs (checks) are not restarted unless `--guard` is given.
 
 Code is compiled only from the project's own folder, never from a save or a player's file; `game.build` needs the
 permission `code`.
 
 ## To come
 
-Export of games with C++ (with the files that only code names), and swaps in recordings. For the guard: players of a
-crashed host joining again by themselves.
+A recording of a run in which the code was swapped is refused at replay (`code_swapped` in `sim.recording`); replaying
+across a swap would need each version of the code. Windows: the same with `game.dll` and LLVM's clang++, written and not
+tried. For the guard: players of a crashed host joining again by themselves.
 
 ## Measured
 

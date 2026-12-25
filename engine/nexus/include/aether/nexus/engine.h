@@ -77,6 +77,9 @@ struct EngineOptions {
     // While a game with C++ plays: a picture of the run beside its data every `snapshot_every` seconds, at
     // game.checkpoint() and at the end, the last two kept. game.recover goes back to one.
     bool snapshots = false;
+    std::filesystem::path guard{};  // where they and crash reports go, under .aether/guard; empty: with the other data
+    // An exported game's C++, built by the export (the shipped engine loads it; a developer's engine builds game/).
+    std::filesystem::path game_library{};
     double snapshot_every = 5;
     std::function<void()> on_snapshot{};  // after one is written, on the thread that wrote it
 };
@@ -116,6 +119,8 @@ public:
     // A clean exit: writes unsaved changes out, or removes the recovery file when there are none.
     // Destroying an engine without this looks like a crash to the next one.
     void shutdown();
+    // What game.recover does, for a host that has not that command: an exported game. On the engine's thread.
+    Result<void> recover(const std::string& snapshot, bool cpp = true);
     // What the process above has for a run that it starts again (platform/guard): "hold <snapshot>" keeps that one,
     // "table <players> <max bytes> <next number> <code> <table id> <limits or -> <name>" opens the table again under the same room code.
     void told_by_guard(const std::vector<std::string>& lines);

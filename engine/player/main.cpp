@@ -24,11 +24,15 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <mutex>
 #include <string>
 #include <thread>
 
 #include "aether/core/json.h"
 #include "aether/nexus/engine.h"
+#include "aether/nexus/guard.h"
+#include "aether/platform/guard.h"
+#include "guard.h"
 #include "aether/assets/texture.h"
 #include "aether/platform/files.h"
 #include "aether/platform/process.h"
@@ -65,6 +69,8 @@ struct Game {
     std::atomic<bool> quit{false};
     std::atomic<int> asked_mode{-1};
     std::string failure;
+    std::vector<std::string> told{};  // by the process above, which started this one again
+    fs::path guard{};
     std::chrono::system_clock::time_point start;
     double first_picture = -1;  // seconds after `start`
 
@@ -79,6 +85,15 @@ struct Game {
     Result<void> begin() {
         if (!ticks) {
             if (auto playing = command("sim.play", Json::make_object()); !playing) return std::unexpected(playing.error());
+            for (const std::string& line : told) {
+                if (!line.starts_with("restore ") || line.size() < 11) continue;
+                if (auto back = engine.recover(line.substr(10), line[8] == '1'); !back) {
+                    engine.log().log(LogLevel::error, "guard", back.error().front().message);
+                    // One step less: ending as a crash has the process above take the next.
+                    std::_Exit(platform::guard::kCrashExit);
+                }
+            }
+            engine.told_by_guard(told);
             return {};
         }
         if (!load.empty())
@@ -86,6 +101,8 @@ struct Game {
         if (!inputs.empty()) {
             const auto recorded = read_json(inputs);
             if (!recorded) return std::unexpected(recorded.error());
+            if (const Json* swapped = recorded->find("code_swapped"); swapped && swapped->as_array() && !swapped->as_array()->empty())
+                return fail(ErrorCode::invalid_value, "the C++ of the game was swapped while these inputs were recorded: they cannot be replayed as they were");
             const Json* runs = recorded->find("runs");
             if (!runs || !runs->as_array()) return fail(ErrorCode::invalid_value, "the inputs have no runs");
             if (runs->as_array()->empty()) return {};
@@ -210,6 +227,17 @@ int record_pipelines(const fs::path& file, const fs::path& shaders) {
     return type ? 0 : 1;
 }
 
+// Where and how the window is, for the process above to open the next one the same way.
+std::mutex g_viewer_mutex;
+window::Viewer* g_viewer = nullptr;
+void tell_place() {
+    const std::lock_guard lock(g_viewer_mutex);
+    if (!g_viewer) return;
+    const window::Status s = g_viewer->status();
+    platform::guard::tell(std::format("place {} {} {} {} {} {}", s.position.first, s.position.second, s.pixels.width, s.pixels.height, s.fullscreen ? 1 : 0,
+                                      render::to_string(s.settings.mode)));
+}
+
 int usage() {
     std::fprintf(stderr, "options: --mute, --no-focus, --authors-off, --display N, --data DIR, --ticks N, --inputs FILE, --load SLOT, --save SLOT, --film FILE, --pick FILE, --record-pipelines FILE --shaders DIR\n");
     return 2;
@@ -219,7 +247,7 @@ int usage() {
 
 int main(int argc, char** argv) {
     const auto start = std::chrono::system_clock::now();
-    bool mute = false, focus = true, authors_off = false;
+    bool mute = false, focus = true, authors_off = false, guard_asked = false;
     std::optional<std::uint32_t> display;
     fs::path data, film, inputs, pipelines, shaders;
     std::string load, save;
@@ -230,6 +258,7 @@ int main(int argc, char** argv) {
         if (arg == "--mute") mute = true;
         else if (arg == "--no-focus") focus = false;
         else if (arg == "--authors-off") authors_off = true;
+        else if (arg == "--guard") guard_asked = true;  // start again after a crash in a check run too
         else if (arg == "--display" && i + 1 < argc) {
             const std::string_view value = argv[++i];
             std::uint32_t n = 0;
@@ -269,6 +298,7 @@ int main(int argc, char** argv) {
     }
     title = text(*settings, "title");
     fs::path caches;
+    const bool data_given = !data.empty();
     if (data.empty()) {
         auto own = platform::application_data(text(*settings, "id"));
         if (!own) return give_up("it has no folder of its own: " + own.error().front().message);
@@ -284,6 +314,33 @@ int main(int argc, char** argv) {
         return give_up("it cannot make its folder " + data.string() + " (" + error.message() + ")");
     }
     log_file = data / "game.log";
+
+    // A game in C++ is guarded: snapshots of the run and a report of a crash, in the user's folder for Aether, and a process
+    // above this one that starts it again. Nothing of it leaves this computer.
+    const std::string library = text(*settings, "library");
+    nexus::EngineOptions options{.project = resources / "game", .data = fs::canonical(data), .cooked = resources / "cooked", .picks = picks};
+    std::vector<std::string> told;
+    fs::path guard;
+    if (!library.empty()) {
+        options.game_library = resources / library;
+        if (data_given) guard = options.data;
+        else if (auto own = platform::application_data("Aether")) guard = *own / "games" / text(*settings, "id");
+        if (!guard.empty() && !std::getenv("AETHER_NO_GUARD")) {
+            fs::create_directories(nexus::guard_folder(guard), error);
+            if ((!ticks || guard_asked) && !platform::guard::guarded()) {
+                std::vector<std::string> words(argv, argv + argc);
+                words.front() = platform::executable_path().string();
+                return cli::watch(words, guard, !ticks && focus);
+            }
+            told = platform::guard::told();
+            static_cast<void>(nexus::crash_report(guard));  // of a record that nobody has read
+            platform::guard::install(nexus::crash_record(guard), 10);
+            options.guard = guard;
+            options.snapshots = true;
+            if (const char* every = std::getenv("AETHER_SNAPSHOT_SECONDS")) options.snapshot_every = std::atof(every);
+            if (platform::guard::guarded()) options.on_snapshot = tell_place;
+        }
+    }
     // Not without end, whatever a game or those it plays with make it say: the one before is kept beside it.
     struct Log {
         fs::path file;
@@ -308,12 +365,14 @@ int main(int argc, char** argv) {
     };
     const auto log = std::make_shared<Log>();
     log->file = log_file;
-    log->out = std::fopen(log_file.string().c_str(), "w");
+    log->out = std::fopen(log_file.string().c_str(), told.empty() ? "w" : "a");  // a restart after a crash adds to it
+    if (std::error_code sized; !told.empty()) log->size = static_cast<std::size_t>(fs::file_size(log_file, sized));
+    if (log->size == static_cast<std::size_t>(-1)) log->size = 0;
 
-    nexus::Engine engine({.project = resources / "game", .data = fs::canonical(data), .cooked = resources / "cooked", .picks = picks,
-                          // A game that asks may be reached from other machines; a check run, which nobody sits at, may not.
-                          .open_network = ticks == 0, .user_identity = ticks == 0,
-                          .authors_off = authors_off});
+    // A game that asks may be reached from other machines; a check run, which nobody sits at, may not.
+    options.open_network = options.user_identity = ticks == 0;
+    options.authors_off = authors_off;
+    nexus::Engine engine(options);
     engine.log().set_sink([log, ticks](const LogRecord& r) {
         if (r.level >= LogLevel::info) log->line(r);
         if (r.level >= LogLevel::warn && ticks) std::fprintf(stderr, "problem: [%s] %s\n", r.category.c_str(), r.message.c_str());
@@ -331,6 +390,14 @@ int main(int argc, char** argv) {
     window::ViewerDesc desc{.window = {.pixels = {size("width", 1280), size("height", 720)}, .display = display, .focus = focus && ticks == 0},
                             .shaders = resources / "shaders", .ready = {.folder = resources / "pipelines", .cache = caches}, .title = title, .measurements = false, .start_time = start};
     desc.window.title = title;
+    for (const std::string& line : told) {
+        int x = 0, y = 0, full = 0;
+        unsigned width = 0, height = 0;
+        if (std::sscanf(line.c_str(), "place %d %d %u %u %d", &x, &y, &width, &height, &full) != 5) continue;
+        desc.window.position = std::pair(x, y);
+        desc.fullscreen = full != 0;
+        if (!desc.fullscreen) desc.window.pixels = {width, height};
+    }
     desc.loading = loading_of(resources / "game", title);
     desc.choose_mode = [&running](render::Mode mode) { running->asked_mode = static_cast<int>(mode); };
     desc.input = engine.input_devices();
@@ -342,7 +409,15 @@ int main(int argc, char** argv) {
     if (!viewer) {
         return give_up(viewer.error().front().message);
     }
-    Game game{.engine = engine, .viewer = **viewer, .scene = text(*settings, "scene"), .mode = text(*settings, "mode"), .ticks = ticks, .film = film, .inputs = inputs, .load = load, .save = save, .picking = !picks.empty(), .start = start};
+    {
+        const std::lock_guard lock(g_viewer_mutex);
+        g_viewer = viewer->get();
+    }
+    // What the last run ended with is offered to somebody who can answer.
+    if (options.snapshots && told.empty() && !ticks && focus)
+        if (const auto last = nexus::snapshots(guard); !last.empty() && window::confirm("Go on where you left off?", "The last game is still here.", "Go on", "Start new"))
+            told.push_back("restore 1 " + last.front().path.filename().string());
+    Game game{.engine = engine, .viewer = **viewer, .scene = text(*settings, "scene"), .mode = text(*settings, "mode"), .ticks = ticks, .film = film, .inputs = inputs, .load = load, .save = save, .picking = !picks.empty(), .told = told, .guard = guard, .start = start};
     running = &game;
     // As much stack as the main thread has: the default of a thread is 512 KB, half of which a script may use.
     // A check run has nobody to choose a file: what --pick names answers it.
@@ -350,11 +425,19 @@ int main(int argc, char** argv) {
         engine.set_file_chooser([window = viewer->get()](bool image, nexus::Engine::FileAnswer done) {
             window->choose_file(image ? "Images" : "Models", image ? "png;jpg;jpeg" : "glb;gltf;stl", std::move(done));
         });
-    auto thread = platform::DeepThread::start(std::size_t{8} << 20, [&game] { game.run(); });
+    auto thread = platform::DeepThread::start(std::size_t{8} << 20, [&game] {
+        platform::guard::ready_thread();
+        game.run();
+    });
     if (!thread) return give_up("there is no thread for the game");
     const auto ended = (*viewer)->run();
+    platform::guard::tell("ending");  // closed: a hang or crash from here on starts nothing again
     game.quit = true;
     thread->join();
+    {
+        const std::lock_guard lock(g_viewer_mutex);
+        g_viewer = nullptr;
+    }
     engine.set_file_chooser({});
     const window::Status shown = (*viewer)->status();
     const render::Extent drawn = render::drawn_size(shown.settings, {shown.pixels.width, shown.pixels.height});

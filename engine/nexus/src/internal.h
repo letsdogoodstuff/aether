@@ -340,6 +340,7 @@ struct Engine::Impl {
     class AuthorSystem* authors = nullptr;   // likewise, commands_author.cpp
     bool keeping_table = false;              // while the systems are reset for a saved game: the network table stays
     Guard guard;
+    std::vector<std::uint64_t> code_swaps;   // ticks of this run at which the C++ was swapped: its record cannot be replayed
 
     std::unique_ptr<RecoveryStore> recovery;
     std::string recovery_problem;  // why there is no store, or what was wrong at start
@@ -501,6 +502,7 @@ Result<std::vector<std::string>> put_run(Engine::Impl& engine, const Json& saved
 void guard_tick(Engine::Impl& engine);
 void guard_quit(Engine::Impl& engine);
 void guard_start(Engine::Impl& engine);
+Result<void> guard_recover(Engine::Impl& engine, const std::string& snapshot, bool cpp);  // what game.recover does
 void guard_hold(Engine::Impl& engine, const std::string& snapshot);
 void guard_notice(Engine::Impl& engine, const std::string& line);
 void guard_left_out(Engine::Impl& engine);  // a script of somebody else (EngineOptions::authors_shut); the player hears it once

@@ -540,6 +540,7 @@ int export_game(const Options& options) {
     nexus::ExportOptions what{.project = options.project, .out = options.out, .title = options.name, .id = options.id,
                               .scene = options.scene, .all_macs = options.all_macs};
     what.mode = options.mode;
+    what.trust_code = options.trust_code;
     if (!options.size.empty()) {
         int read = 0;
         if (std::sscanf(options.size.c_str(), "%ux%u%n", &what.width, &what.height, &read) != 2 || static_cast<std::size_t>(read) != options.size.size() || what.width < 16 || what.height < 16)
@@ -547,7 +548,10 @@ int export_game(const Options& options) {
     }
     const auto done = nexus::export_game(what);
     if (!done) {
-        for (const Error& e : done.error()) std::fprintf(stderr, "aether: %s\n", e.message.c_str());
+        for (const Error& e : done.error()) {
+            std::fprintf(stderr, "aether: %s\n", e.message.c_str());
+            if (!e.hint.empty()) std::fprintf(stderr, "    %s\n", e.hint.c_str());
+        }
         return 1;
     }
     std::printf("%s\n", write_json(*done, JsonStyle::pretty).c_str());

@@ -15,13 +15,23 @@
 #include "aether/platform/files.h"
 #include "aether/platform/process.h"
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <dlfcn.h>
 #endif
 
 namespace aether::gamecode {
 namespace fs = std::filesystem;
 namespace {
+
+bool has_asan() {
+#if defined(_WIN32)
+    return false;
+#else
+    return dlsym(RTLD_DEFAULT, "__asan_init") != nullptr;
+#endif
+}
 
 std::string read(const fs::path& file) {
     std::ifstream in(file, std::ios::binary);
@@ -95,8 +105,10 @@ Setup setup_of(const fs::path& project) {
                         else if (key == "include") out.includes.push_back(at);
                         else add_sources(at, out.sources);
                     }
+                } else if ((key == "files" || key == "not_packed") && list && std::ranges::all_of(*list, [](const Json& j) { return j.as_string() != nullptr; })) {
+                    // For the export: see packing_of.
                 } else {
-                    wrong(std::format("\"{}\": it takes sources, include and defines (lists of text), sanitize (\"address\" or \"undefined\") and optimize (0 to 3)", key));
+                    wrong(std::format("\"{}\": it takes sources, include and defines (lists of text), sanitize (\"address\" or \"undefined\"), optimize (0 to 3), and files and not_packed (lists of text, for the export)", key));
                 }
             }
         }
@@ -272,6 +284,99 @@ Result<void> trust(const fs::path& user_folder, const fs::path& project) {
     return {};
 }
 
+Packing packing_of(const fs::path& project) {
+    Packing out;
+    const fs::path file = project / "game" / "build.json";
+    std::error_code ec;
+    if (!fs::exists(file, ec)) return out;
+    const auto parsed = parse_json(read(file));
+    if (!parsed || !parsed->as_object()) {
+        out.wrong = "game/build.json is not a JSON object";
+        return out;
+    }
+    for (const auto& [key, list] : {std::pair("files", &out.files), std::pair("not_packed", &out.not_packed)}) {
+        const Json* value = parsed->find(key);
+        if (!value) continue;
+        if (!value->as_array() || !std::ranges::all_of(*value->as_array(), [](const Json& j) { return j.as_string() != nullptr; })) {
+            out.wrong = std::format("game/build.json: \"{}\" is a list of paths", key);
+            return out;
+        }
+        for (const Json& j : *value->as_array()) list->push_back(*j.as_string());
+    }
+    return out;
+}
+
+namespace {
+
+// The strings of C++ and C: not those of comments, characters or #include lines.
+void scan(std::string_view code, const std::string& file, std::vector<Literal>& out) {
+    int line = 1;
+    bool include = false;  // this line is one
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        const char c = code[i];
+        const auto pass = [&](std::size_t end) {
+            end = std::min(end, code.size());
+            line += static_cast<int>(std::count(code.begin() + static_cast<std::ptrdiff_t>(i), code.begin() + static_cast<std::ptrdiff_t>(end), '\n'));
+            i = end - 1;
+        };
+        const auto word = [](char x) { return std::isalnum(static_cast<unsigned char>(x)) || x == '_'; };
+        if (c == '\n') {
+            ++line, include = false;
+        } else if (c == '#' && code.substr(i + 1).substr(0, 32).find("include") != std::string_view::npos) {
+            const std::string_view rest = code.substr(i + 1);
+            const std::size_t at = rest.find_first_not_of(" \t");
+            include = at != std::string_view::npos && rest.substr(at).starts_with("include");
+        } else if (code.substr(i, 2) == "//") {
+            pass(std::min(code.find('\n', i), code.size()));
+        } else if (code.substr(i, 2) == "/*") {
+            const std::size_t end = code.find("*/", i + 2);
+            pass(end == std::string_view::npos ? code.size() : end + 2);
+        } else if (c == '\'' && !(i > 0 && word(code[i - 1]) && i + 1 < code.size() && word(code[i + 1]) && (i + 2 >= code.size() || code[i + 2] != '\''))) {
+            // A character, not the mark between digits of 1'000.
+            std::size_t j = i + 1;
+            while (j < code.size() && code[j] != '\'' && code[j] != '\n') j += code[j] == '\\' ? 2 : 1;
+            pass(j + 1);
+        } else if (c == 'R' && i + 1 < code.size() && code[i + 1] == '"') {
+            const std::size_t open = code.find('(', i + 2);
+            if (open == std::string_view::npos || open - i > 20) continue;
+            const std::string close = ")" + std::string(code.substr(i + 2, open - i - 2)) + "\"";
+            const std::size_t end = code.find(close, open + 1);
+            if (end == std::string_view::npos) return;
+            out.push_back({file, line, std::string(code.substr(open + 1, end - open - 1))});
+            pass(end + close.size());
+        } else if (c == '"') {
+            std::string text;
+            std::size_t j = i + 1;
+            for (; j < code.size() && code[j] != '"' && code[j] != '\n'; ++j) {
+                if (code[j] == '\\' && j + 1 < code.size()) ++j;
+                text += code[j];
+            }
+            if (!include && !text.empty()) out.push_back({file, line, std::move(text)});
+            pass(j + 1);
+        }
+    }
+}
+
+}  // namespace
+
+std::vector<Literal> literals_of(const fs::path& project_given) {
+    std::error_code ec;
+    const fs::path project = fs::weakly_canonical(project_given, ec);
+    const Setup setup = setup_of(project);
+    std::set<fs::path> files(setup.sources.begin(), setup.sources.end());
+    for (const fs::path& folder : setup.includes) {
+        const fs::path inside = folder.lexically_relative(project);
+        if (inside.empty() || *inside.begin() == "..") continue;
+        for (auto it = fs::recursive_directory_iterator(folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            const std::string e = it->path().extension().string();
+            if (it->is_regular_file(ec) && (is_source(it->path()) || e == ".h" || e == ".hpp" || e == ".hh" || e == ".inl")) files.insert(it->path());
+        }
+    }
+    std::vector<Literal> out;
+    for (const fs::path& file : files) scan(read(file), file.lexically_relative(project).generic_string(), out);
+    return out;
+}
+
 bool has_code(const fs::path& project) {
     std::error_code ec;
     return fs::is_directory(project / "game", ec);
@@ -287,7 +392,7 @@ std::vector<std::pair<fs::path, fs::file_time_type>> sources_now(const fs::path&
     return out;
 }
 
-Built build(const fs::path& project_given, const fs::path& into) {
+Built build(const fs::path& project_given, const fs::path& into, const fs::path& release) {
     Built out;
     const auto began = std::chrono::steady_clock::now();
     const auto done = [&]() -> Built& {
@@ -298,10 +403,12 @@ Built build(const fs::path& project_given, const fs::path& into) {
         out.diagnostics.push_back({"", 0, 0, true, std::move(why)});
         return done();
     };
+    // Windows: LLVM's clang++ with the same words, for the MSVC toolchain. Written without a Windows computer: untried.
 #if defined(_WIN32)
-    (void)project_given, (void)into;
-    return fail_with("C++ games are not supported on Windows yet");
+    constexpr bool kWindows = true;
 #else
+    constexpr bool kWindows = false;
+#endif
     std::error_code ec;
     const fs::path project = fs::weakly_canonical(project_given, ec);
     out.watched = sources_now(project);
@@ -312,12 +419,26 @@ Built build(const fs::path& project_given, const fs::path& into) {
     }
     if (setup.sources.empty()) return fail_with("game/ has no .cpp file");
     const fs::path compiler = platform::find_program("clang++"), c_compiler = platform::find_program("clang");
-    if (compiler.empty() || c_compiler.empty()) return fail_with("there is no C++ compiler: install Apple's command line tools (xcode-select --install)");
+    if (compiler.empty() || c_compiler.empty())
+        return fail_with(kWindows ? "there is no C++ compiler: install LLVM and have its clang++ on PATH, from a Visual Studio command prompt"
+                                  : "there is no C++ compiler: install Apple's command line tools (xcode-select --install)");
     fs::create_directories(into / "obj", ec);
     if (ec) return fail_with("cannot make " + into.string());
 
     std::vector<std::string> common{"-fPIC", "-g", "-ffp-contract=off", "-fvisibility=hidden", std::format("-O{}", setup.optimize),
                                     "-I" AETHER_GAME_INCLUDE};
+    if (!release.empty()) {
+        if (!setup.sanitize.empty()) return fail_with("game/build.json asks for a sanitizer: that is not for an exported game");
+        for (std::string& word : common)
+            if (word.starts_with("-O")) word = std::format("-O{}", std::max(setup.optimize, 2));
+        common.push_back("-ffile-prefix-map=" + project.string() + "=.");  // no folders of this computer in a game
+    }
+    if (kWindows) {
+        // Position independence and hidden symbols are how a DLL is anyway. CodeView for the .pdb of the linker.
+        std::erase(common, std::string("-fPIC"));
+        std::erase(common, std::string("-fvisibility=hidden"));
+        common.insert(common.end(), {"-gcodeview", "-D_MSVC_STL_HARDENING=1", "-D_CRT_SECURE_NO_WARNINGS"});
+    }
     for (const fs::path& include : setup.includes) common.push_back("-I" + include.string());
     for (const std::string& define : setup.defines) common.push_back("-D" + define);
     if (!setup.sanitize.empty()) common.push_back("-fsanitize=" + setup.sanitize);
@@ -403,8 +524,10 @@ Built build(const fs::path& project_given, const fs::path& into) {
     if (failed) return done();
 
     static int made = 0;
-    const fs::path library = into / std::format("game-{}-{}.dylib", platform::process_id(), ++made);
-    std::vector<std::string> link{compiler.string(), "-dynamiclib", "-o", library.string()};
+    const fs::path library = release.empty() ? into / std::format("game-{}-{}.{}", platform::process_id(), ++made, kWindows ? "dll" : "dylib") : release;
+    std::vector<std::string> link{compiler.string(), kWindows ? "-shared" : "-dynamiclib", "-o", library.string()};
+    if (kWindows) link.insert(link.end(), {"-g", "-Wl,/DEBUG"});
+    else if (!release.empty()) link.insert(link.end(), {"-Wl,-install_name,@rpath/libgame.dylib", "-Wl,-oso_prefix," + into.string()});
     if (!setup.sanitize.empty()) link.push_back("-fsanitize=" + setup.sanitize);
     for (const Unit& u : units) link.push_back(u.object.string());
     const fs::path log = into / "link.log";
@@ -412,19 +535,22 @@ Built build(const fs::path& project_given, const fs::path& into) {
     auto linked = platform::Background::start(link, log);
     if (!linked) return fail_with(linked.error().front().message);
     if (linked->wait() != 0) return fail_with(read(log).substr(0, 4000));
-    if (setup.sanitize == "address" && !dlsym(RTLD_DEFAULT, "__asan_init"))
+    if (setup.sanitize == "address" && !kWindows && !has_asan())
         return fail_with("to load a library built with the address sanitizer, start the engine with "
                          "DYLD_INSERT_LIBRARIES=$(clang++ -print-resource-dir)/lib/darwin/libclang_rt.asan_osx_dynamic.dylib");
+    if (!release.empty()) {
+        out.library = library;
+        out.ok = true;
+        return done();
+    }
     const auto loading = std::chrono::steady_clock::now();
-    void* handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);  // never closed
-    if (!handle) return fail_with(dlerror());
-    out.load = reinterpret_cast<AetherGameLoad>(dlsym(handle, "aether_game_load"));
-    if (!out.load) return fail_with("the code has no AETHER_GAME(game) { ... }");
+    const Built loaded = load(library);
+    if (!loaded.ok) return fail_with(loaded.diagnostics.front().text);
+    out.load = loaded.load;
     out.load_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - loading).count();
     out.library = library;
     out.ok = true;
     return done();
-#endif
 }
 
 }  // namespace aether::gamecode

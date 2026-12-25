@@ -111,6 +111,10 @@ Result<Reply> input(Call& call) {
     const Json* authors = call.args.find("authors");
     if ((actions != nullptr || ui != nullptr || pointer != nullptr || net != nullptr || authors != nullptr) == (runs != nullptr))
         return fail(ErrorCode::invalid_value, "give either actions, pointer, ui, net and authors, or runs", "actions");
+    if (const Json* swapped = call.args.find("code_swapped"); swapped && swapped->as_array() && !swapped->as_array()->empty())
+        return fail(ErrorCode::conflict, std::format("the C++ of the game was swapped while this was recorded, at tick {}: a replay would not be the same run",
+                                                     (*swapped->as_array())[0].as_uint().value_or(0)),
+                    "code_swapped");
     if (const Json* player = call.args.find("player"); player && player->as_number().value_or(0) != 0)
         return fail(ErrorCode::invalid_value, "there is one player so far: 0", "player");
     const input::Map& map = system.map();
@@ -205,6 +209,12 @@ Result<Reply> recording(Call& call) {
     Reply reply;
     reply.result.set("runs", std::move(list)).set("tick", engine.sim.tick);
     if (engine.input->record_cut()) reply.warnings.emplace_back("more than 256 MiB arrived over the network or in authors' scripts: the record stops short of all of it");
+    if (!engine.code_swaps.empty()) {
+        Json ticks = Json::make_array();
+        for (const std::uint64_t tick : engine.code_swaps) ticks.push(tick);
+        reply.result.set("code_swapped", std::move(ticks));
+        reply.warnings.emplace_back("the C++ of the game was swapped during this run: it cannot be replayed as it was");
+    }
     if (more) reply.result.set("more_from", more);
     if (!engine.sim.without.empty()) {
         Json files = Json::make_array();
@@ -456,7 +466,8 @@ void register_input_commands(Registry& registry) {
                                   {"ticks", integer("For how many ticks; default 1", 1, static_cast<double>(kMostTicks))},
                                   {"at", integer("The first of them, counted from 1; default the next tick")},
                                   {"runs", array(any("{at, ticks, actions}"), "Instead of the three above: as sim.recording returns them", 1, kPage)},
-                                  {"player", integer("Only 0 so far", 0, 0)}}),
+                                  {"player", integer("Only 0 so far", 0, 0)},
+                                  {"code_swapped", array(integer(""), "As sim.recording returns it: a recording with one is refused")}}),
                   .result = object({{"at", integer("")}, {"tick", integer("The last tick that ran")}}),
                   .permission = "sim.control", .handler = &input});
     registry.add({.name = "game.cursor", .game = true,
@@ -476,7 +487,8 @@ void register_input_commands(Registry& registry) {
                                                               {"came", boolean("It has come after all")}}),
                                                       "Files that the simulation reads and did not have, if any: with the same inputs the run is the same only where they are missing too")},
                                     {"cut", array(object({{"at", integer("The tick")}, {"file", string("")}}),
-                                                  "Calls of scripts that ran past the processor time of one call and were cut short, if any (the first 100): from the first of them on, a replay may differ")}}),
+                                                  "Calls of scripts that ran past the processor time of one call and were cut short, if any (the first 100): from the first of them on, a replay may differ")},
+                                    {"code_swapped", array(integer(""), "Ticks at which the C++ was swapped; such a run cannot be replayed")}}),
                   .handler = &recording});
 }
 

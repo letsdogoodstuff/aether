@@ -16,6 +16,7 @@
 #include "aether/assets/import.h"
 #include "aether/core/jobs.h"
 #include "aether/core/json.h"
+#include "aether/gamecode.h"
 #include "aether/nexus/engine.h"
 #include "aether/nexus/export.h"
 #include "aether/platform/files.h"
@@ -23,6 +24,7 @@
 #include "aether/ui/ui.h"
 #include "export_platform.h"
 #include "internal.h"
+#include "packing.h"
 
 namespace aether::nexus {
 namespace {
@@ -228,6 +230,7 @@ Result<Json> export_game(const ExportOptions& options) {
         const fs::path within = it->path().lexically_relative(project);
         // What a link leads to outside the project is not the game's, as the engine has it too.
         const bool outside = platform::is_link(it->path()) && !platform::resolve_within(project, within);
+        if (name == "trusted-projects") continue;  // what this computer has allowed is nobody else's
         if (it->is_directory() && (outside || it.depth() > 32 || name.starts_with('.') || is_application(it->path()) || (it.depth() == 0 && name == "saves"))) {
             it.disable_recursion_pending();
         } else if (!outside && it->is_regular_file()) {
@@ -268,6 +271,41 @@ Result<Json> export_game(const ExportOptions& options) {
         }
     }
 
+    // What only the C++ names: game/build.json lists it.
+    const bool has_cpp = gamecode::has_code(project);
+    gamecode::Packing packing;
+    if (has_cpp) {
+        packing = gamecode::packing_of(project);
+        if (!packing.wrong.empty()) return fail(ErrorCode::invalid_value, packing.wrong, "game/build.json");
+        for (const std::string& entry : packing.files) {
+            std::string under = entry;
+            while (under.ends_with('/')) under.pop_back();
+            const fs::path given(under);
+            const auto refuse = [&](const std::string& why) {
+                return fail(ErrorCode::not_found, "game/build.json: \"files\" lists \"" + entry + "\", " + why, "game/build.json");
+            };
+            if (under.empty() || given.is_absolute() || std::ranges::contains(given, fs::path("..")) || std::ranges::contains(given, fs::path(".")))
+                return refuse("which is not a path inside the project");
+            if (std::ranges::binary_search(gathered.all, under)) {
+                if (auto added = gathered.add(under); !added) return std::unexpected(added.error());
+                continue;
+            }
+            std::size_t found = 0;
+            for (const std::string& path : gathered.all)
+                if (path.starts_with(under + "/")) {
+                    ++found;
+                    if (auto added = gathered.add(path); !added) return std::unexpected(added.error());
+                }
+            if (found == 0)
+                return refuse("and the project has no file of that name that a game may take along (saved games, folders that begin with a dot and links "
+                              "that lead out of the project never go)");
+            // A link out of the project below a listed folder would be left out without a word.
+            for (fs::recursive_directory_iterator it(project / under, error), end; !error && it != end; it.increment(error))
+                if (platform::is_link(it->path()) && !platform::resolve_within(project, it->path().lexically_relative(project)))
+                    return refuse("in which " + it->path().lexically_relative(project).generic_string() + " is a link that leads out of the project");
+        }
+    }
+
     // Scripts, and the scripts and files that their compiled text names.
     Engine engine({.project = project});
     Json scripts = Json::make_object();
@@ -281,6 +319,30 @@ Result<Json> export_game(const ExportOptions& options) {
             for (const Json& file : *value.find("files")->as_array())
                 for (const std::string& literal : literals(*file.find("code")->as_string()))
                     if (auto named = gathered.name(literal); !named) return std::unexpected(named.error());
+        }
+    }
+
+    if (has_cpp) {
+        std::set<std::string> packed = gathered.assets;
+        packed.insert(gathered.scripts.begin(), gathered.scripts.end());
+        packed.insert(scenes.begin(), scenes.end());
+        for (const char* const settings : {"project.json", "input.json", "physics.json", "audio.json", "network.json"})
+            if (std::ranges::binary_search(gathered.all, settings)) packed.insert(settings);
+        Errors problems;
+        std::set<std::string> said;
+        for (const gamecode::Literal& literal : gamecode::literals_of(project)) {
+            const std::string_view name = file_name_in(literal.text);
+            if (name.empty() || !said.insert(std::string(name)).second) continue;
+            const auto problem = unpacked_problem(name, gathered.all, packed, packing.files, packing.not_packed, fs::is_directory(project / name, error));
+            if (problem && problems.size() < 20)
+                problems.push_back({.code = ErrorCode::not_found, .message = std::format("{}:{}: {}", literal.file, literal.line, problem->what),
+                                    .path = "game/build.json", .hint = problem->fix});
+        }
+        if (!problems.empty()) return fail(std::move(problems));
+        if (!gamecode::trusted(options.user_folder, project)) {
+            if (!options.trust_code)
+                return fail(ErrorCode::permission_denied, "this project's C++ has not been allowed on this computer, and an export compiles it: aether export --trust-code");
+            if (auto done = gamecode::trust(options.user_folder, project); !done) return std::unexpected(done.error());
         }
     }
 
@@ -342,8 +404,25 @@ Result<Json> export_game(const ExportOptions& options) {
     if (auto copied = bring(licences, resources / "LICENSES.txt"); !copied) return std::unexpected(copied.error());
 
     if (auto copied = bring(player, layout->program); !copied) return std::unexpected(copied.error());
-    const Json settings(Json::Object{{"title", title}, {"id", id}, {"scene", start}, {"mode", mode},
-                                     {"width", options.width}, {"height", options.height}});
+    Json settings(Json::Object{{"title", title}, {"id", id}, {"scene", start}, {"mode", mode},
+                               {"width", options.width}, {"height", options.height}});
+    // The game's C++, built for players: they need no compiler, and nobody is asked, since it is part of the program.
+    if (has_cpp) {
+        const fs::path work = project / ".aether/export/game";
+        fs::create_directories(layout->library.parent_path(), error);
+        const gamecode::Built built = gamecode::build(project, work, layout->library);
+        if (!built.ok) {
+            Errors why;
+            for (const gamecode::Diagnostic& d : built.diagnostics)
+                if (d.error && why.size() < 20)
+                    why.push_back({.code = ErrorCode::invalid_value,
+                                   .message = std::format("the C++ of the game does not build: {}:{}: {}", d.file, d.line, d.text), .path = "game"});
+            if (why.empty()) why.push_back({.code = ErrorCode::invalid_value, .message = "the C++ of the game does not build", .path = "game"});
+            return fail(std::move(why));
+        }
+        if (auto done = finish_library(layout->library, project / ".aether/export/symbols"); !done) return std::unexpected(done.error());
+        settings.set("library", layout->library.lexically_relative(resources).generic_string());
+    }
     if (auto written = write(resources / "game.json", write_json(settings, JsonStyle::pretty)); !written) return std::unexpected(written.error());
     if (auto written = write(resources / "scripts.json", write_json(Json(Json::Object{{"scripts", scripts}}))); !written) return std::unexpected(written.error());
     const auto foreign = finish_bundle(*layout, title, id, player);
@@ -384,6 +463,7 @@ Result<Reply> project_export(Call& call) {
     const auto inside = platform::resolve_within(project, out);
     if (!inside) return std::unexpected(inside.error());
     ExportOptions what{.project = project, .out = *inside, .title = text("name"), .id = text("id"), .scene = text("scene"), .mode = text("mode")};
+    what.user_folder = call.engine.options.user_folder;
     if (const Json* value = call.args.find("width"); value && value->as_uint()) what.width = static_cast<std::uint32_t>(*value->as_uint());
     if (const Json* value = call.args.find("height"); value && value->as_uint()) what.height = static_cast<std::uint32_t>(*value->as_uint());
     if (const Json* value = call.args.find("all_macs"); value) what.all_macs = value->as_bool().value_or(false);
