@@ -13,7 +13,8 @@ A game engine in C++23 with real-time global illumination, made to be driven by 
 - **Made for AI first.** There is no editor to click in. Everything the engine can do is a command, and an AI uses the same commands as a person at the terminal: build a scene, run it for
   exactly 60 ticks, look at a picture, change something, undo it. An [MCP](https://modelcontextprotocol.io) server is built in.
 - **Two modes, one switch.** `radiance` has the full light; `fast` is for quick work and slower machines. Same scene, same game, switched while it runs.
-- **Games in TypeScript.** Scripts reload while the game runs. The same inputs give the same run.
+- **Games in C++, changed while they run.** Save a file, and a second or two later the running game has the new code. A mistake leaves the old code at work; a crash takes the game
+  back a few seconds instead of ending it. Menus and small scripts are in TypeScript. The same inputs give the same run.
 
 ## Where it stands
 
@@ -22,10 +23,10 @@ Aether is young: work began in December 2026, and it changes every day. It is de
 | | |
 |---|---|
 | macOS on Apple silicon (Metal) | Works. Developed and tested here |
-| Windows (Direct3D 12) | In progress. Draws and plays on our test machine, not yet checked with Microsoft's validation layer |
+| Windows (Direct3D 12) | In progress. Draws and plays on our test machine. Microsoft's validation layer found one kind of error; its fix has not been checked there yet. Games in C++ and the guard against crashes are written for it and have never run there |
 | Linux, consoles, phones, the web | Not there |
-| **Works** | Bounced light and reflections, sky, clouds, fog, water, glass, particles, physics, figures with animation, sound, navigation, text and menus, saved games, export as an app |
-| **Missing** | Networking for games, 2D, large open worlds, a visual editor |
+| **Works** | Bounced light and reflections, sky, clouds, fog, water, glass, particles, physics, figures with animation, sound, navigation, text and menus, saved games, playing together over a network (tried on one computer so far), games in C++, export as an app |
+| **Missing** | 2D, large open worlds, a visual editor |
 
 Measured on the Mac mini M4 (10-core GPU, 16 GB): this village by day, `radiance` mode at 1920×1080, takes 15.0 ms per picture on the GPU, and 9.7 ms when it is drawn at 1280×720 and scaled up.
 Heavier scenes with many lamps take more. How it was measured is in [docs/architecture/overview.md](docs/architecture/overview.md).

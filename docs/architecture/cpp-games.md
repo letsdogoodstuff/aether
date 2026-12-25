@@ -208,3 +208,5 @@ compile 0.33 s at -O0, 0.84 s at -O1, 1.27 s at -O2; link 0.05 s; load 0.2 s, of
 tick (0.015 ms without reading).
 A snapshot on the game's thread, in a copy of a game of 570 entities (25 in one headless run, load average 6.6, its board
 not in them): median 2.8 ms, most 8.1 ms; 174 kB.
+With eight pieces of made ground at rest (42,432 triangles, 120 things): 1.7 ms, and 11.8 ms with 500 falling crates, which
+may show as a stutter (not looked at); the pieces are 774 KB, written once (2026-12-25, medians, alone in the queue).
