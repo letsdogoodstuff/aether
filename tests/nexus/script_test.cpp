@@ -733,6 +733,45 @@ TEST_CASE("a script is switched off for what it computes, not for how long it wa
     CHECK_MESSAGE(std::string(runtime.stopped(EntityId{2})).find("ms of processor time") != std::string::npos, runtime.stopped(EntityId{2}));
 }
 
+namespace {
+struct Answering final : script::Host {
+    std::optional<script::Action> action(std::string_view) override { return script::Action{}; }
+    Result<Json> call(std::string_view, const Json&) override { return Json::make_object(); }
+    Result<Json> call_numbers(std::string_view command, const Json& args, const std::vector<script::Numbers>&,
+                              std::vector<TypedResult>& returned) override {
+        if (command == "say") {
+            said = write_json(args);
+            return Json::make_object();
+        }
+        returned.push_back({"floats", std::vector<float>{1.5f, -2, std::numeric_limits<float>::quiet_NaN()}});
+        returned.push_back({"ints", std::vector<std::int32_t>{-7, 8}});
+        returned.push_back({"bytes", std::vector<std::uint8_t>{}});
+        return Json(Json::Object{{"count", 3}});
+    }
+    std::string said;
+    std::optional<EntityId> find(std::string_view) override { return std::nullopt; }
+    bool alive(EntityId) override { return true; }
+    std::string describe(EntityId) override { return "/a"; }
+    bool has(EntityId, scene::ComponentType) override { return false; }
+    std::optional<scene::FieldValue> read(EntityId, scene::ComponentType, std::size_t) override { return std::nullopt; }
+    Result<void> write(EntityId, scene::ComponentType, std::size_t, const scene::FieldValue&) override { return {}; }
+    void log(LogLevel, std::string_view) override {}
+};
+}  // namespace
+
+TEST_CASE("a command answers a script with typed arrays") {
+    Answering host;
+    script::Runtime runtime(host, {});
+    REQUIRE_FALSE(runtime.load("a.js", {{"a.js", "export default script({ update() { const r = aether.call('ask', {}); aether.call('say', { "
+                                                 "kinds: [r.floats.constructor.name, r.ints.constructor.name, r.bytes.constructor.name], "
+                                                 "values: [r.floats[0], r.floats[1], String(r.floats[2]), r.ints[0], r.ints[1], r.bytes.length, r.count] }) } })"}}));
+    runtime.attach(EntityId{1}, "a.js", Json::make_object());
+    runtime.begin_tick(1.0);
+    runtime.tick(EntityId{1}, {}, 1.0 / 60);
+    CHECK_MESSAGE(runtime.stopped(EntityId{1}).empty(), runtime.stopped(EntityId{1}));
+    CHECK(host.said == R"({"kinds":["Float32Array","Int32Array","Uint8Array"],"values":[1.5,-2,"NaN",-7,8,0,3]})");
+}
+
 TEST_CASE("searching, splitting and dropping through long texts and lengths is stopped as a loop is") {
     const std::pair<const char*, const char*> cases[]{
         {"indexOf", "\"a\".repeat(2e5).indexOf(\"a\".repeat(1e5) + \"b\")"},

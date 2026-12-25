@@ -11,6 +11,7 @@
 #include <format>
 #include <map>
 #include <set>
+#include <span>
 
 #include "aether/core/json.h"
 
@@ -887,11 +888,32 @@ struct Runtime::Impl {
         std::size_t budget = 1'000'000;
         auto args = to_json_value(c, argv[1], 0, budget, &numbers);
         if (!args) return throw_text(c, args.error());
-        auto result = of(c).host.call_numbers(command, *args, numbers);
+        std::vector<TypedResult> returned;
+        auto result = of(c).host.call_numbers(command, *args, numbers, returned);
         if (result) of(c).work += size_of(*result) * 10;
         if (!result) return JS_ThrowPlainError(c, "%s: %s%s%s", command.c_str(), result.error().front().path.c_str(),
                                                result.error().front().path.empty() ? "" : ": ", result.error().front().message.c_str());
-        return to_js(c, *result);
+        JSValue out = to_js(c, *result);
+        for (const TypedResult& one : returned) {
+            const JSValue made = std::visit([&](const auto& values) { return typed_array(c, std::span(values)); }, one.values);
+            if (JS_IsException(made)) return JS_FreeValue(c, out), made;
+            of(c).work += std::visit([](const auto& values) { return values.size(); }, one.values) / 16;
+            if (JS_SetPropertyStr(c, out, one.name.c_str(), made) < 0) return JS_FreeValue(c, out), JS_EXCEPTION;
+        }
+        return out;
+    }
+    // A typed array with a copy of the numbers, in the script's own memory.
+    template <class T>
+    static JSValue typed_array(JSContext* c, std::span<const T> values) {
+        constexpr JSTypedArrayEnum kind = std::is_same_v<T, float>          ? JS_TYPED_ARRAY_FLOAT32
+                                          : std::is_same_v<T, std::int32_t> ? JS_TYPED_ARRAY_INT32
+                                                                            : JS_TYPED_ARRAY_UINT8;
+        static constexpr std::uint8_t nothing = 0;
+        JSValue buffer = JS_NewArrayBufferCopy(c, values.empty() ? &nothing : reinterpret_cast<const std::uint8_t*>(values.data()), values.size_bytes());
+        if (JS_IsException(buffer)) return buffer;
+        const JSValue out = JS_NewTypedArray(c, 1, &buffer, kind);
+        JS_FreeValue(c, buffer);
+        return out;
     }
     // The bytes of an ArrayBuffer or of a view on one, as commands take them.
     static JSValue native_base64(JSContext* c, JSValueConst, int, JSValueConst* argv) {

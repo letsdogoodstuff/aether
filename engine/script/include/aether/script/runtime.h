@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "aether/core/error.h"
+#include "aether/core/typed.h"
 #include "aether/core/id.h"
 #include "aether/core/log.h"
 #include "aether/core/math.h"
@@ -41,8 +42,10 @@ struct Numbers {
 
 class Host {
 public:
-    // call(), with the typed arrays among the arguments. Who takes none refuses them.
-    virtual Result<Json> call_numbers(std::string_view command, const Json& args, const std::vector<Numbers>& numbers) {
+    // call(), with the typed arrays among the arguments. Who takes none refuses them. What it puts into `returned`
+    // becomes typed arrays in the result.
+    virtual Result<Json> call_numbers(std::string_view command, const Json& args, const std::vector<Numbers>& numbers,
+                                      [[maybe_unused]] std::vector<TypedResult>& returned) {
         if (!numbers.empty()) return fail(ErrorCode::invalid_value, "typed arrays are not taken here", numbers.front().name);
         return call(command, args);
     }

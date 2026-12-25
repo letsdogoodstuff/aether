@@ -1423,8 +1423,12 @@ private:
 
     const World& running() const { return *engine_.sim.world; }
 
-    Result<Json> call(std::string_view command, const Json& given) override { return call_numbers(command, given, {}); }
-    Result<Json> call_numbers(std::string_view command, const Json& given, const std::vector<script::Numbers>& numbers) override {
+    Result<Json> call(std::string_view command, const Json& given) override {
+        std::vector<TypedResult> none;
+        return call_numbers(command, given, {}, none);
+    }
+    Result<Json> call_numbers(std::string_view command, const Json& given, const std::vector<script::Numbers>& numbers,
+                              std::vector<TypedResult>& returned) override {
         if (!numbers.empty() && command != "mesh.set")
             return fail(ErrorCode::invalid_value, "only mesh.set takes typed arrays; give a plain array (Array.from)", numbers.front().name);
         if (std::ranges::find(kAllowed, command) == std::end(kAllowed))
@@ -1446,6 +1450,7 @@ private:
         call.deadline = Clock::now() + std::chrono::seconds(1);
         auto reply = spec->handler(call);
         if (!reply) return fail(std::move(reply.error()));
+        returned = std::move(reply->typed);
         return std::move(reply->result);
     }
 

@@ -7,6 +7,7 @@
 
 #include "aether/core/error.h"
 #include "aether/core/id.h"
+#include "aether/core/typed.h"
 #include "aether/nexus/shape.h"
 
 namespace aether::nexus {
@@ -19,6 +20,7 @@ struct Reply {
     Json result = Json::make_object();
     std::vector<EntityId> affected{};
     Json::Array warnings{};
+    std::vector<TypedResult> typed{};  // for a script only (Call::script): arrays that it gets as typed arrays
     // Set by queries whose work goes on elsewhere, such as rendering: starts it, and calls back once, from any
     // thread, with the result and further warnings. Nothing may touch the engine then.
     std::function<void(std::function<void(Result<Reply>)>)> later{};
