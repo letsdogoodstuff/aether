@@ -135,7 +135,18 @@ within 0.05 stops, where Unreal is 0.36 stops brighter: for a lamp of that size 
 
 What the game itself does (Unity: `TorchShadows.cs`, `LightMarkerNode.cs`, `InstancedGroup.cs`, `PC_RPAsset.asset`): placed models cast shadows, torches too; a lamp is a point
 without size; the four nearest lamps get a shadow, at 85 % of its depth and with a narrow filter at the edge, the others none [read, not rendered]. So the game's look is the sharp one. The 4 cm
-of our lamps are the choice of the scene's converter, not the game's; which size Ekadia's torches get is open.
+of our lamps were the choice of the scene's converter, not the game's. Since 2026-12-24 it gives every lamp 1 cm: the slits of light and the bright patch are there, and it is the quieter picture too.
+
+Measured with the engine named above, the eye view, Radiance mode, 1920x1080 native, fixed exposure. Grain and crawling: a live film while the camera turns by 1 degree a second, against converged
+pictures from the same places, six instants; in steps of 255. Time of the GPU, median, camera standing, two runs of 5 s each, alone on the machine:
+
+| radius | grain, floor | grain, slits on the wall | crawling, floor | crawling, slits | GPU, ms |
+|---|---|---|---|---|---|
+| 4 cm | 4.50 | 2.71 | 0.64 | 0.51 | 19.0, 18.9 |
+| 2 cm | 3.25 | 2.11 | 0.49 | 0.48 | 18.5, 18.5 |
+| 1 cm | 2.46 | 1.84 | 0.38 | 0.46 | 18.5, 18.3 |
+
+A new lamp of the engine still has 5 cm.
 
 ## Water in the scenes for Unreal
 
