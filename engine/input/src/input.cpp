@@ -207,6 +207,7 @@ Menu Devices::menu() {
     const std::lock_guard lock(mutex_);
     Menu out = pointing_;
     pointing_.moved = pointing_.pressed = pointing_.released = false;
+    pointing_.typed.clear();
     const auto any = [&](const char* a, const char* b) { return struck_.contains(a) || struck_.contains(b); };
     out.x = (any("key:Right", "pad:right") ? 1 : 0) - (any("key:Left", "pad:left") ? 1 : 0);
     out.y = (any("key:Down", "pad:down") ? 1 : 0) - (any("key:Up", "pad:up") ? 1 : 0);

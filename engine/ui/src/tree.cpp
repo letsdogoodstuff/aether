@@ -143,6 +143,8 @@ struct Parser {
         Node out;
         bool named_kind = false;
         const Json* children = nullptr;
+        const std::string* typed = nullptr;  // `value` as a string
+        const char* of_fields = nullptr;     // a property that only a field has
         for (const auto& [key, value] : *object) {
             const std::string* string = value.as_string();
             const auto flag = [&](bool& into) {
@@ -156,7 +158,7 @@ struct Parser {
             bool good = true;
             if (key == "kind") {
                 good = false;
-                for (int k = 0; k <= static_cast<int>(Kind::list); ++k)
+                for (int k = 0; k <= static_cast<int>(Kind::field); ++k)
                     if (string && *string == to_string(static_cast<Kind>(k))) out.kind = static_cast<Kind>(k), good = named_kind = true;
             } else if (key == "name") {
                 good = string && string->size() <= 128;
@@ -176,8 +178,24 @@ struct Parser {
             } else if (key == "children") {
                 good = value.as_array();
                 children = &value;
+            } else if (key == "placeholder") {
+                of_fields = "placeholder";
+                good = string && string->size() <= kMostText && (text += string->size()) <= kMostTreeText;
+                if (good) out.placeholder = *string;
+            } else if (key == "max_length") {
+                of_fields = "max_length";
+                const double most = value.as_number().value_or(0);
+                good = value.as_number() && most >= 1 && most <= static_cast<double>(kMostText) && most == std::floor(most);
+                if (good) out.max_length = static_cast<std::size_t>(most);
+            } else if (key == "multiline") {
+                of_fields = "multiline";
+                good = flag(out.multiline);
+            } else if (key == "secret") {
+                of_fields = "secret";
+                good = flag(out.secret);
             } else if (key == "value") {
-                if (value.as_bool()) out.value = *value.as_bool() ? 1 : 0;
+                if (string) typed = string;
+                else if (value.as_bool()) out.value = *value.as_bool() ? 1 : 0;
                 else good = number(out.value);
             } else if (key == "min") {
                 good = number(out.min);
@@ -209,6 +227,18 @@ struct Parser {
             if (!good) return wrong(key + ": not a value it takes");
         }
         if (!named_kind) return wrong("expected an element, as ui.box() makes it");
+        if (out.kind == Kind::field) {
+            if (!typed) return wrong("value: a field takes a string");
+            if (typed->size() > kMostText || (text += typed->size()) > kMostTreeText) return wrong("value: not a value it takes");
+            if (out.name.empty()) return wrong("a field needs a name");
+            if (children && !children->as_array()->empty()) return wrong("a field holds no elements");
+            out.text = *typed;
+            set_unless(out, "padding", "padding", Json(8.0));
+            set_unless(out, "minWidth", "minWidth", Json(320.0));
+        } else {
+            if (typed) return wrong("value: not a value it takes");
+            if (of_fields) return wrong(std::string(of_fields) + ": only a field has that");
+        }
         if (children) {
             if (out.kind == Kind::text && !children->as_array()->empty()) return wrong("a text holds no elements");
             std::size_t i = 0;
@@ -236,7 +266,7 @@ struct Parser {
 }  // namespace
 
 std::string_view to_string(Kind kind) {
-    constexpr std::string_view names[]{"box", "text", "button", "image", "slider", "toggle", "list"};
+    constexpr std::string_view names[]{"box", "text", "button", "image", "slider", "toggle", "list", "field"};
     return names[static_cast<std::size_t>(kind)];
 }
 

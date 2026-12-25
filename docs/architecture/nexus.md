@@ -312,7 +312,7 @@ navigation; one without (an idle script, or only a jump) does not.
 
 ## Text and menus
 
-- **Form.** A script's `ui()` returns a tree of `ui.box/text/image/button/slider/toggle/list` with a part of CSS flexbox
+- **Form.** A script's `ui()` returns a tree of `ui.box/text/image/button/slider/toggle/list/field` with a part of CSS flexbox
   as `style`. It runs after the updates of every tick and only reads: the game is closed to it and the random numbers it
   takes are given back. It must not change `this.state`; that is not checked. State stays in `this.state`; the tree is
   never saved, and is drawn again as a saved game loads.
@@ -337,6 +337,18 @@ navigation; one without (an idle script, or only a jump) does not.
   focus belongs to the player, not to the game. What comes of it are events (`click`, `change`, `back`), delivered to
   `on_ui` of the script whose screen it is and kept in `sim.recording`. Without a window, `ui.tree` says what is
   `pressable` and `focused`, and `ui.press` presses by name; two of one name are reported, and neither is pressed.
+- **Fields.** `ui.field` is a line to type into (`multiline`: lines; Shift+Enter makes a new one, Enter submits). Its text
+  is the script's `value`: typing sends `change` with the whole new text, and nothing shows that the script does not
+  keep. `max_length` counts characters (1000 unless said, 4096 bytes at most). A field has the keyboard after a click,
+  Tab, `autofocus` in a menu or `ui.focus`; while it does, the game gets no actions (keys held then stay unseen until let
+  go), Escape and a click elsewhere only take the keyboard back, and Tab goes on to the next element. Cursor, selection,
+  clipboard (copy, cut, paste; of a secret nothing) and input methods are the player's. `ui.type` does the same without a
+  window (`text`, `keys`, `submit`), and `ui.tree` shows `value`, `typing`, `cursor` and `selection` in characters.
+- **What is recorded.** `sim.recording` holds what players type, as `change` and `submit`. A field with `secret: true`
+  (room codes, passwords) is different: the engine keeps its text and `value` is not looked at; it shows dots, can be
+  pasted into and not copied out of, is without `value` in `ui.tree`, is not in saved games, status or logs, and is
+  recorded as dots, so a replay types dots. The script gets the text in `change` and `submit`; what it keeps in
+  `this.state` is in saved games, so it should not keep that there.
 - **Looks.** A button without any style is at least 240 wide with 16 of padding, a `modal` box is a dimmed column in the
   middle, and a root that is only a button lies in the middle. Focus draws a ring, the pointer lightens the ground and a
   press darkens it; `focus`, `hover` and `active` of an element say otherwise (colours, border, opacity).

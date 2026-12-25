@@ -180,10 +180,10 @@ struct Painter::Impl {
         for (std::size_t i = 0; i < placed.size(); ++i) {
             const Placed& p = placed[i];
             const Node& n = *p.node;
-            const bool button = n.kind == Kind::button, slider = n.kind == Kind::slider, toggle = n.kind == Kind::toggle;
+            const bool button = n.kind == Kind::button, slider = n.kind == Kind::slider, toggle = n.kind == Kind::toggle, field = n.kind == Kind::field;
             // What has the focus, lies under the pointer or is pressed looks so: by its own words for that state, over
             // its style, and else by a lighter or darker ground.
-            const bool pressable = (button || slider || toggle) && !n.disabled && !called(n).empty();
+            const bool pressable = (button || slider || toggle || field) && !n.disabled && !called(n).empty();
             const bool focused = pressable && key == picture.focus_key && called(n) == picture.focus_name;
             const bool hovered = pressable && key == picture.hover_key && called(n) == picture.hover_name;
             const bool pushed = hovered && picture.held;
@@ -213,8 +213,8 @@ struct Painter::Impl {
             };
             const float x0 = edge(p.x), y0 = edge(p.y), x1 = edge(p.x + p.width), y1 = edge(p.y + p.height);
             const float border = number_of(*look, "borderWidth", 0) > 0 ? std::max(edge(number_of(*look, "borderWidth", 0)), 1.0f) : 0.0f;
-            const float radius = number_of(*look, "borderRadius", button ? 6.0f : 0.0f) * scale;
-            std::uint32_t background = color_of(*look, "backgroundColor", button ? 0xcc333333u : slider || toggle ? 0x99000000u : 0u);
+            const float radius = number_of(*look, "borderRadius", button || field ? 6.0f : 0.0f) * scale;
+            std::uint32_t background = color_of(*look, "backgroundColor", button ? 0xcc333333u : field ? 0xcc111111u : slider || toggle ? 0x99000000u : 0u);
             if (pushed && !(n.active.as_object() && n.active.find("backgroundColor"))) background = shaded(background, -0.6f);
             else if (hovered && !pushed && !(n.hover.as_object() && n.hover.find("backgroundColor"))) background = shaded(background, 0.22f);
             rectangle(x0, y0, x1, y1, background, color_of(*look, "borderColor", in.color), border, radius);
@@ -228,6 +228,23 @@ struct Painter::Impl {
                 rectangle(x0 + inset, y0 + inset, x1 - inset, y1 - inset, in.color, 0, 0, std::max(radius - inset, 0.0f));
             }
 
+            const auto write = [&](const std::vector<const Font*>& order, std::string_view text, float pen, float baseline, std::uint32_t color, const float (&clip)[4]) {
+                runs(order, text, [&](const Font& font, std::string_view piece) {
+                    std::vector<Font::Shaped> shaped;
+                    const float advance = font.shape(piece, p.font_size, shaped);
+                    const std::shared_ptr<const Font> held = holder(fonts, font);
+                    for (const Font::Shaped& s : shaped) {
+                        const Glyph* g = glyph(held, s.glyph, p.font_size * scale);
+                        if (!g || g->width == 0 || out.quads.size() >= kMostQuads || color >> 24 == 0) continue;
+                        out.quads.push_back({.x = std::round((pen + s.x) * scale) + static_cast<float>(g->left),
+                                             .y = baseline - std::round(s.y * scale) - static_cast<float>(g->top),
+                                             .width = static_cast<float>(g->width), .height = static_cast<float>(g->height),
+                                             .clip_left = clip[0], .clip_top = clip[1], .clip_right = clip[2], .clip_bottom = clip[3],
+                                             .atlas_x = static_cast<float>(g->x), .atlas_y = static_cast<float>(g->y), .color = color, .glyph = 1});
+                    }
+                    pen += advance;
+                });
+            };
             if (!p.text.lines.empty()) {
                 const std::string_view font_name = word_of(n, "font").empty() ? inherited_font(placed, i) : word_of(n, "font");
                 const std::vector<const Font*> order = order_of(fonts, font_name);
@@ -238,25 +255,46 @@ struct Painter::Impl {
                 if (button) top += std::max(p.inner_height - p.text.height, 0.0f) / 2;
                 const std::uint32_t color = faded(in.color, in.opacity);
                 for (const Line& line : p.text.lines) {
-                    float pen = p.inner_x + (align == "center" ? (p.inner_width - line.width) / 2 : align == "right" ? p.inner_width - line.width : 0.0f);
-                    const float baseline = std::round((top + order.front()->ascent(p.font_size)) * scale);
-                    runs(order, line.text, [&](const Font& font, std::string_view piece) {
-                        std::vector<Font::Shaped> shaped;
-                        const float advance = font.shape(piece, p.font_size, shaped);
-                        const std::shared_ptr<const Font> held = holder(fonts, font);
-                        for (const Font::Shaped& s : shaped) {
-                            const Glyph* g = glyph(held, s.glyph, p.font_size * scale);
-                            if (!g || g->width == 0 || out.quads.size() >= kMostQuads || color >> 24 == 0) continue;
-                            out.quads.push_back({.x = std::round((pen + s.x) * scale) + static_cast<float>(g->left),
-                                                 .y = baseline - std::round(s.y * scale) - static_cast<float>(g->top),
-                                                 .width = static_cast<float>(g->width), .height = static_cast<float>(g->height),
-                                                 .clip_left = in.clip[0], .clip_top = in.clip[1], .clip_right = in.clip[2], .clip_bottom = in.clip[3],
-                                                 .atlas_x = static_cast<float>(g->x), .atlas_y = static_cast<float>(g->y), .color = color, .glyph = 1});
-                        }
-                        pen += advance;
-                    });
+                    const float pen = p.inner_x + (align == "center" ? (p.inner_width - line.width) / 2 : align == "right" ? p.inner_width - line.width : 0.0f);
+                    write(order, line.text, pen, std::round((top + order.front()->ascent(p.font_size)) * scale), color, in.clip);
                     top += line_height;
                 }
+            }
+            if (field) {
+                const std::string_view font_name = word_of(n, "font").empty() ? inherited_font(placed, i) : word_of(n, "font");
+                const std::vector<const Font*> order = order_of(fonts, font_name);
+                const bool typing = focused && picture.typing;
+                const Field f = shown_field(n, fonts, font_name, p.font_size, p.inner_width, p.inner_height,
+                                            typing ? picture.caret : Caret{n.text.size(), n.text.size()}, typing ? std::string_view(picture.composing) : std::string_view());
+                float within[4]{std::max(in.clip[0], edge(p.inner_x)), std::max(in.clip[1], edge(p.inner_y)), std::min(in.clip[2], edge(p.inner_x + p.inner_width)),
+                                std::min(in.clip[3], edge(p.inner_y + p.inner_height))};
+                const auto bar = [&](float x, float y, float w, float h, std::uint32_t color) {
+                    const float left = std::max(edge(x), within[0]), top = std::max(edge(y), within[1]);
+                    const float right = std::min(std::max(edge(x + w), edge(x) + 1), within[2]), bottom = std::min(edge(y + h), within[3]);
+                    if (right > left && bottom > top && out.quads.size() < kMostQuads)
+                        out.quads.push_back({.x = left, .y = top, .width = right - left, .height = bottom - top, .clip_left = within[0], .clip_top = within[1],
+                                             .clip_right = within[2], .clip_bottom = within[3], .color = faded(color, in.opacity)});
+                };
+                const bool empty = f.shown.empty();
+                const auto [from, to] = std::minmax(f.cursor, f.anchor);
+                float top = p.inner_y - (typing ? f.top : 0.0f);
+                for (std::size_t l = 0; l < f.lines.size(); ++l, top += f.line_height) {
+                    const Span line = f.lines[l];
+                    const float pen = p.inner_x - (typing ? f.left : 0.0f);
+                    const auto x_of = [&](std::size_t at) { return pen + width_of(fonts, std::string_view(f.shown).substr(line.from, at - line.from), font_name, p.font_size); };
+                    const auto under = [&](std::size_t a, std::size_t b, float y, float h, std::uint32_t color) {
+                        const std::size_t x = std::clamp(a, line.from, line.to), until = std::clamp(b, line.from, line.to);
+                        if (until > x) bar(x_of(x), y, x_of(until) - x_of(x), h, color);
+                    };
+                    if (typing) under(from, to, top, f.line_height, 0x66ffaa55u);
+                    const float baseline = std::round((top + order.front()->ascent(p.font_size)) * scale);
+                    write(order, std::string_view(f.shown).substr(line.from, line.to - line.from), pen, baseline, faded(in.color, in.opacity), within);
+                    if (typing) under(f.under_from, f.under_to, top + f.line_height - 3, 2, in.color);
+                    const bool here = f.cursor >= line.from && (l + 1 == f.lines.size() || f.cursor < f.lines[l + 1].from);
+                    if (typing && here) bar(x_of(std::min(f.cursor, line.to)), top + 2, 2, f.line_height - 4, in.color);
+                }
+                if (empty && !n.placeholder.empty())
+                    write(order, n.placeholder, p.inner_x, std::round((p.inner_y + order.front()->ascent(p.font_size)) * scale), faded(in.color, in.opacity * 0.45f), within);
             }
             if (focused) {
                 const float wide = std::max(edge(3), 2.0f);

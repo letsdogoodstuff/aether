@@ -403,3 +403,105 @@ TEST_CASE("an image lies in its box as `fit` says, and one drawn small is reduce
     CHECK(small.border == doctest::Approx(1.25));
     CHECK(reduced->rgba[0] == 255);
 }
+
+TEST_CASE("typing edits a field's text by characters: the cursor, selecting, words, lines, the clipboard, the limit") {
+    Node field = tree(R"({"kind":"field","name":"f","value":"","max_length":8})");
+    std::string text, clipboard;
+    Caret caret;
+    const auto type = [&](const char* typed) { return ui::edit(field, text, caret, {true, typed}, clipboard); };
+    const auto key = [&](const char* name) { return ui::edit(field, text, caret, {false, name}, clipboard); };
+    CHECK(type("h\u00e9 w\u00f6\x01rld and more") == Edited::text);
+    CHECK(text == "h\u00e9 w\u00f6rld");  // eight characters, the control one left out
+    CHECK(length_of(text) == 8);
+    CHECK(type("x") == Edited::no);
+    CHECK(key("backspace") == Edited::text);
+    CHECK(text == "h\u00e9 w\u00f6rl");
+    type("d");
+    key("home"), key("right"), key("shift+right");
+    CHECK(key("copy") == Edited::no);
+    CHECK(clipboard == "\u00e9");
+    key("end"), key("alt+left");
+    CHECK(key("paste") == Edited::no);  // it is full
+    CHECK(key("shift+cmd+right") == Edited::no);
+    CHECK(key("cut") == Edited::text);
+    CHECK(text == "h\u00e9 ");
+    CHECK(clipboard == "w\u00f6rld");
+    key("all");
+    type("a b");
+    CHECK(text == "a b");
+    key("alt+backspace");
+    CHECK(text == "a ");
+    CHECK(key("enter") == Edited::submit);
+    CHECK(key("shift+enter") == Edited::submit);  // one line has no new line
+    CHECK(key("tab") == Edited::next);
+    CHECK(key("shift+tab") == Edited::previous);
+    CHECK(key("escape") == Edited::leave);
+
+    field.multiline = true;
+    field.max_length = 100;
+    text = "one\ntwo", caret = {2, 2};
+    CHECK(key("shift+enter") == Edited::text);
+    CHECK(text == "on\ne\ntwo");
+    CHECK(key("enter") == Edited::submit);
+    key("down"), key("end"), key("up");
+    CHECK(caret.cursor == 4);  // the line "e" is shorter
+
+    field.secret = true;
+    field.text = "pw";
+    text = "pw", clipboard = "old", caret = {2, 0};
+    key("copy");
+    CHECK(clipboard == "old");
+    const Field shown = shown_field(field, Fonts{}, "", 24, 300, 30, caret);
+    CHECK(shown.shown == "\u2022\u2022");
+}
+
+TEST_CASE("a field has the keyboard from a click until Escape or a click elsewhere, and what moves a focus does not move it") {
+    const auto shown = [](const std::string& value) {
+        auto out = std::make_shared<Picture>();
+        out->screens.push_back(std::make_shared<const Node>(tree(
+            R"({"kind":"box","style":{"flexDirection":"column"},"children":[{"kind":"field","name":"a","value":")" + value +
+            R"("},{"kind":"field","name":"b","value":""},{"kind":"button","text":"Go"}]})")));
+        out->keys = {5};
+        return out;
+    };
+    const auto picture = shown("abc");
+    const auto targets = targets_of(*picture, 1920);
+    REQUIRE(targets.size() == 3);
+    const float x = targets[0].inner_x + 1, y = targets[0].inner_y + 5;
+    Focus focus;
+    CHECK(focus.step(*picture, {.pointer = true, .pressed = true, .px = x, .py = y}).empty());
+    CHECK(focus.typing());
+    CHECK(focus.caret().cursor == 0);
+    focus.step(*picture, {.pointer = true, .released = true, .px = x, .py = y});
+    // The pointer passing over the button takes nothing away.
+    focus.step(*picture, {.pointer = true, .moved = true, .px = targets[2].x + 5, .py = targets[2].y + 5});
+    CHECK(focus.typing());
+    auto events = focus.step(*picture, {.accept = true, .edits = {{true, "Z"}, {false, "enter"}, {true, "later"}}});
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == ui::Event::Kind::change);
+    CHECK(events[0].text == "Zabc");
+    CHECK(events[1].kind == ui::Event::Kind::submit);
+    CHECK(focus.waiting());
+    // The script cleared it: what was typed after the submit goes into what is there now.
+    events = focus.step(*shown(""), {});
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].text == "later");
+    events = focus.step(*picture, {.back = true, .edits = {{false, "escape"}}});
+    CHECK(events.empty());  // neither typed nor "back"
+    CHECK_FALSE(focus.typing());
+    CHECK(focus.name() == "a");
+    events = focus.step(*picture, {.back = true});
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == ui::Event::Kind::back);
+    focus.step(*picture, {.tab = 1});
+    CHECK(focus.name() == "b");
+    CHECK(focus.typing());
+    focus.step(*picture, {.edits = {{false, "tab"}}});
+    CHECK(focus.name() == "Go");
+    CHECK_FALSE(focus.typing());
+    focus.step(*picture, {.pointer = true, .pressed = true, .px = x, .py = y});
+    CHECK(focus.typing());
+    focus.step(*picture, {.pointer = true, .released = true, .px = 1900, .py = 1000});
+    focus.step(*picture, {.pointer = true, .pressed = true, .px = 1900, .py = 1000});
+    CHECK_FALSE(focus.typing());
+}

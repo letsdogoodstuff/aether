@@ -108,6 +108,7 @@ constexpr std::string_view kPrelude = R"js(
       button: (label, props) => element("button", { ...props, text: String(label) }),
       slider: props => element("slider", props),
       toggle: props => element("toggle", props),
+      field: props => element("field", props),
     }),
     entityRef: path => ({ __entity: String(path) }),
     range: (value, min, max) => ({ __range: [value, min, max] }),

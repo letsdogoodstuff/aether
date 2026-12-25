@@ -51,7 +51,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
                                       "audio.play", "audio.stop", "audio.volume",
                                       "net.host", "net.join", "net.leave", "net.send", "net.peers",
-                                      "game.cursor", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
+                                      "game.cursor", "ui.focus", "ui.type", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
     std::vector<const CommandSpec*> out;
@@ -367,8 +367,9 @@ type UIState = Pick<UIStyle, "color" | "backgroundColor" | "borderColor" | "bord
 /** A screen with something to press is a menu: the mouse is free for it, and scripts without `always` get no input.
     `modal: false` at the root keeps the game going; `modal: true` on a box holds focus and pointer inside it. */
 interface UIProps { name?: string; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
-interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" }
-type UIEvent = { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "back" };
+interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" | "field" }
+/** "change" and "submit" of a field have its text as value. */
+type UIEvent = { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "submit"; name: string; value: string } | { kind: "back" };
 type UIChild = UIElement | readonly UIChild[] | false | null | undefined;
 declare const ui: {
   box(props?: UIProps, ...children: UIChild[]): UIElement;
@@ -379,6 +380,13 @@ declare const ui: {
   button(label: string, props?: UIProps): UIElement;
   slider(props: UIProps & { value: number; min?: number; max?: number }): UIElement;
   toggle(props: UIProps & { value: boolean }): UIElement;
+  /** A line to type into, or lines with multiline (Shift+Enter a new one, Enter submits). The text is value: keep it in
+      this.state from "change", and set "" to clear. secret: dots on the screen; the
+      engine keeps the text (value is not looked at, give "") until a submit or until the field goes, and it is not in ui.tree,
+      recordings or saved games. Use e.value when you hear it, and do not keep it in this.state, which saved games hold.
+      While it has the keyboard (clicked, Tab, autofocus in a menu, ui.focus) the game gets no actions; Escape or a click
+      elsewhere takes it back. max_length is in characters, 1000 if not said. */
+  field(props: UIProps & { name: string; value: string; placeholder?: string; max_length?: number; multiline?: boolean; secret?: boolean }): UIElement;
 };
 declare const aether: {
   /** A command of the engine, on the running scene. Fails by throwing. */
@@ -421,10 +429,22 @@ public:
                                     {"box", Json(Json::Array{p.x, p.y, p.width, p.height})}});
                 if (!n.name.empty()) e.set("name", n.name);
                 if (!n.src.empty()) e.set("src", n.src);
-                if (!n.text.empty()) e.set("text", n.text);
+                if (!n.text.empty() && n.kind != ui::Kind::field) e.set("text", n.text);
                 if (!p.text.lines.empty()) e.set("lines", std::uint64_t{p.text.lines.size()});
                 if (n.kind == ui::Kind::slider || n.kind == ui::Kind::toggle) e.set("value", n.value);
                 if (n.disabled) e.set("disabled", true);
+                if (n.kind == ui::Kind::field) {
+                    if (n.secret) e.set("secret", true);
+                    else e.set("value", n.text);
+                    if (!n.placeholder.empty()) e.set("placeholder", n.placeholder);
+                    if (focus_.typing() && focus_.key() == id.value && focus_.name() == ui::called(n)) {
+                        const auto characters = [&](std::size_t bytes) { return std::uint64_t{ui::length_of(std::string_view(n.text).substr(0, bytes))}; };
+                        e.set("typing", true).set("cursor", characters(focus_.caret().cursor));
+                        const ui::Caret at = focus_.caret();
+                        const auto [from, to] = std::minmax(at.cursor, at.anchor);
+                        if (from != to) e.set("selection", Json(Json::Array{characters(from), characters(to)}));
+                    }
+                }
                 if (std::ranges::any_of(targets, [&](const ui::Target& t) { return t.node == p.node; })) {
                     e.set("pressable", std::string(ui::called(n)));  // what ui.press calls it
                     if (focus_.key() == id.value && focus_.name() == ui::called(n)) e.set("focused", true);
@@ -445,6 +465,44 @@ public:
     std::vector<ui::Target> pressables(float width) {
         const std::shared_ptr<const ui::Picture> shown = picture();
         return shown ? ui::targets_of(*shown, width) : std::vector<ui::Target>();
+    }
+
+    bool typing() const { return focus_.typing(); }
+
+    // ui.type and ui.focus: what a player does with a field, in the next tick.
+    Result<Json> type(const std::string* name, Json::Array edits, const std::optional<std::string>& entity, bool focus_only) {
+        EntityId wanted{};
+        if (entity && engine_.sim.world) {
+            const auto found = running().resolve(*entity);
+            if (!found) return fail(found.error());
+            wanted = *found;
+        }
+        Json event = Json::make_object();
+        if (name) {
+            std::vector<ui::Target> fit;
+            std::string there;
+            for (const ui::Target& t : pressables(width_)) {
+                if (t.node->kind != ui::Kind::field) continue;
+                there += std::format("{}\"{}\"", there.empty() ? "" : ", ", ui::called(*t.node));
+                if (ui::called(*t.node) == *name && (!entity || t.key == wanted.value)) fit.push_back(t);
+            }
+            if (fit.empty())
+                return fail(ErrorCode::not_found, std::format("no field is called \"{}\"; {}", *name,
+                                                              there.empty() ? "there is none on screen (sim.step first?)" : "there are " + there), "name");
+            if (fit.size() > 1) return fail(ErrorCode::invalid_value, std::format("two fields are called \"{}\": give `entity`", *name), "name");
+            event.set("type", *name).set("entity", to_string(EntityId{fit.front().key}));
+        } else if (focus_only) {
+            event.set("type", "");
+        } else {
+            if (!focus_.typing()) return fail(ErrorCode::invalid_value, "no field has the keyboard: give `name`, as ui.tree has it", "name");
+            event.set("type", focus_.name()).set("entity", to_string(EntityId{focus_.key()}));
+        }
+        event.set("edits", std::move(edits));
+        const Json* whose = event.find("entity");
+        Json out(Json::Object{{"tick", engine_.sim.tick + 1}});
+        if (whose) out.set("entity", *whose->as_string());
+        if (auto queued = engine_.input->queue_event(std::move(event)); !queued) return fail(std::move(queued.error()));
+        return out;
     }
 
     // ui.press: the event of the next tick, as if the player had done it.
@@ -474,6 +532,7 @@ public:
             return fail(ErrorCode::invalid_value, std::format("\"{}\" is {}: give `entity`, or the elements names of their own", name, both), "name");
         }
         const ui::Node& n = *fit.front().node;
+        if (n.kind == ui::Kind::field) return fail(ErrorCode::invalid_value, std::format("\"{}\" is a field: ui.type types into it", name), "name");
         Json event = Json::make_object();
         if (n.kind == ui::Kind::button) {
             if (value) return fail(ErrorCode::invalid_value, "a button takes no value", "value");
@@ -503,6 +562,11 @@ public:
         out->hover_key = focus_.hover_key();
         out->hover_name = focus_.hover_name();
         out->held = focus_.held();
+        out->typing = focus_.typing();
+        out->caret = focus_.caret();
+        out->composing = focus_.composing();
+        out->copies = focus_.copies();
+        out->copied = focus_.copied();
         out->menu = ui::is_menu(*out);
         for (const auto& [src, pixels] : images_)
             if (pixels) out->images.emplace(src, pixels);
@@ -513,6 +577,7 @@ public:
 
     void reset() override {
         screens_.clear();
+        secrets_.clear();
         picture_.reset();
         focus_ = {};
         menu_open_ = false;
@@ -854,20 +919,84 @@ private:
     std::vector<std::pair<EntityId, Json>> menus(std::uint64_t tick) {
         Json::Array events = engine_.input->take_events();
         const input::Menu& m = engine_.input->controls();
-        const ui::Controls controls{.x = m.x, .y = m.y, .accept = m.accept, .back = m.back, .pointer = m.pointer, .moved = m.moved,
-                                    .pressed = m.pressed, .released = m.released, .px = m.px, .py = m.py, .width = m.width};
+        ui::Controls controls{.x = m.x, .y = m.y, .accept = m.accept, .back = m.back, .pointer = m.pointer, .moved = m.moved,
+                              .pressed = m.pressed, .released = m.released, .px = m.px, .py = m.py, .width = m.width, .tab = m.tab};
+        for (const input::Typed& t : m.typed) controls.edits.push_back({t.text, t.what});
+        controls.composing = m.composing;
         width_ = m.width;
-        if (m.x != 0 || m.y != 0 || m.accept || m.back || m.moved || m.pressed || m.released) {
-            for (const ui::Event& e : settle(controls)) {
+        Json::Array done;
+        const auto say = [&](const std::vector<ui::Event>& happened) {
+            for (const ui::Event& e : happened) {
                 Json one = Json::make_object();
                 if (e.kind == ui::Event::Kind::click) one.set("click", e.name);
-                else if (e.kind == ui::Event::Kind::change) one.set("change", e.name).set("value", e.value);
-                else one.set("back", true);
+                else if (e.kind == ui::Event::Kind::back) one.set("back", true);
+                else {
+                    one.set(e.kind == ui::Event::Kind::change ? "change" : "submit", e.name);
+                    if (e.field) one.set("value", e.text);
+                    else one.set("value", e.value);
+                }
                 if (e.kind != ui::Event::Kind::back) one.set("entity", to_string(EntityId{e.key}));
-                events.push_back(std::move(one));
+                done.push_back(std::move(one));
+            }
+        };
+        if (m.x != 0 || m.y != 0 || m.tab != 0 || m.accept || m.back || m.moved || m.pressed || m.released || !m.typed.empty() ||
+            m.composing != focus_.composing() || focus_.waiting())
+            say(settle(controls));
+        // What ui.type and ui.focus asked for is done here, and what comes of it is what is recorded.
+        for (std::size_t i = 0; i < events.size(); ++i) {
+            const Json* asked = events[i].find("type");
+            if (!asked) {
+                done.push_back(events[i]);
+                continue;
+            }
+            const std::string name = *asked->as_string();
+            const Json* entity = events[i].find("entity");
+            if (name.empty()) {
+                focus_.leave();
+                picture_.reset();
+                continue;
+            }
+            // All that was asked of one field in one tick is one typing: its text is the script's until the next.
+            ui::Controls typing{.width = width_};
+            std::size_t last = i;
+            for (std::size_t k = i; k < events.size(); ++k) {
+                const Json* other = events[k].find("type");
+                if (!other || *other->as_string() != name || *events[k].find("entity")->as_string() != *entity->as_string()) break;
+                for (const Json& one : *events[k].find("edits")->as_array())
+                    typing.edits.push_back({(*one.as_array())[0].as_bool().value_or(false), *(*one.as_array())[1].as_string()});
+                last = k;
+            }
+            const ui::Node* field = nullptr;
+            std::uint64_t key = 0;
+            const std::vector<ui::Target> targets = pressables(width_);
+            for (const ui::Target& t : targets)
+                if (t.node->kind == ui::Kind::field && ui::called(*t.node) == name && to_string(EntityId{t.key}) == *entity->as_string()) field = t.node, key = t.key;
+            i = last;
+            if (!field) {
+                engine_.logger.log(LogLevel::warn, "ui", std::format("there is no field called \"{}\" on a screen to type into; see ui.tree", name));
+                continue;
+            }
+            focus_.type_into(key, *field);
+            picture_.reset();
+            if (!typing.edits.empty()) say(settle(typing));
+        }
+        events = std::move(done);
+        // What goes into a secret field is not recorded: the record has a dot for each character.
+        Json::Array recorded = events;
+        for (Json& e : recorded) {
+            const Json* value = e.find("value");
+            const Json* named = e.find("change") ? e.find("change") : e.find("submit");
+            if (!named || !value || !value->as_string()) continue;
+            const Json* entity = e.find("entity");
+            for (const ui::Target& t : pressables(width_)) {
+                if (!t.node->secret || ui::called(*t.node) != *named->as_string() || (entity && to_string(EntityId{t.key}) != *entity->as_string())) continue;
+                std::string dots;
+                for (std::size_t n = ui::length_of(*value->as_string()); n > 0; --n) dots += "\u2022";
+                e.set("value", std::move(dots));
+                break;
             }
         }
-        engine_.input->keep(events, tick);
+        engine_.input->keep(recorded, tick);
         std::vector<std::pair<EntityId, Json>> out;
         for (const Json& e : events) {
             if (const Json* pause = e.find("pause")) {
@@ -879,8 +1008,10 @@ private:
                     if (screen.root && ui::is_menu({.screens = {screen.root}})) out.emplace_back(id, Json(Json::Object{{"kind", "back"}}));
                 continue;
             }
-            const bool change = e.find("change") != nullptr;
-            const std::string name = *e.find(change ? "change" : "click")->as_string();
+            const bool change = e.find("change") != nullptr, submit = e.find("submit") != nullptr;
+            const std::string name = *e.find(change ? "change" : submit ? "submit" : "click")->as_string();
+            const Json* value = e.find("value");
+            const std::string* typed = value ? value->as_string() : nullptr;
             const Json* entity = e.find("entity");
             EntityId named{};  // none if there is no such entity
             if (entity)
@@ -888,22 +1019,31 @@ private:
             const ui::Node* found = nullptr;
             EntityId owner{};
             for (const ui::Target& t : pressables(width_)) {
-                const bool fits = change ? t.node->kind == ui::Kind::slider || t.node->kind == ui::Kind::toggle : t.node->kind == ui::Kind::button;
+                const ui::Kind kind = t.node->kind;
+                const bool fits = typed || submit ? kind == ui::Kind::field
+                                  : change         ? kind == ui::Kind::slider || kind == ui::Kind::toggle
+                                                   : kind == ui::Kind::button;
                 if (!fits || ui::called(*t.node) != name || (entity && !(named == EntityId{t.key}))) continue;
                 found = t.node;
                 owner = EntityId{t.key};
                 break;
             }
-            if (!found) {
+            if (!found || (submit && !typed)) {
                 engine_.logger.log(LogLevel::warn, "ui", std::format("there is no {} called \"{}\" on a screen to {}; see ui.tree",
-                                                                     change ? "slider or toggle" : "button", name, change ? "change" : "click"));
+                                                                     typed || submit ? "field" : change ? "slider or toggle" : "button", name,
+                                                                     submit ? "submit" : change ? "change" : "click"));
                 continue;
             }
-            Json data(Json::Object{{"kind", change ? "change" : "click"}, {"name", name}});
-            if (change) {
-                const double value = e.find("value")->as_number().value_or(0);
-                if (found->kind == ui::Kind::toggle) data.set("value", value != 0);
-                else data.set("value", std::clamp(value, found->min, found->max));
+            // Events of a replay, or of sim.input, have not been through a field. (keep_secret replaces the screen's tree.)
+            const std::string said = typed ? typed->substr(0, ui::kMostText) : std::string();
+            Json data(Json::Object{{"kind", change ? "change" : submit ? "submit" : "click"}, {"name", name}});
+            if (typed) {
+                data.set("value", said);
+                keep_secret(owner.value, name, submit ? std::string() : said);
+            } else if (change) {
+                const double number = value->as_number().value_or(0);
+                if (found->kind == ui::Kind::toggle) data.set("value", number != 0);
+                else data.set("value", std::clamp(number, found->min, found->max));
             }
             out.emplace_back(owner, std::move(data));
         }
@@ -917,11 +1057,47 @@ private:
             focus_.clear();
             return {};
         }
-        const auto look = [&] { return std::tuple(focus_.key(), focus_.name(), focus_.hover_key(), focus_.hover_name(), focus_.held()); };
+        const auto look = [&] {
+            return std::tuple(focus_.key(), focus_.name(), focus_.hover_key(), focus_.hover_name(), focus_.held(), focus_.typing(), focus_.caret().cursor,
+                              focus_.caret().anchor, focus_.composing(), focus_.copies());
+        };
         const auto before = look();
         std::vector<ui::Event> out = focus_.step(*shown, controls);
+        for (const ui::Event& e : out)
+            if (e.field) keep_secret(e.key, e.name, e.kind == ui::Event::Kind::submit ? std::string() : e.text);
         if (before != look()) picture_.reset();
         return out;
+    }
+
+    // What is typed into a secret field is kept here and nowhere else: not in the script's `value`, saved games, the
+    // record or ui.tree. It is shown as dots, the script hears of it, and it goes with the field or a submit.
+    std::map<std::pair<std::uint64_t, std::string>, std::string> secrets_;
+
+    void fill_secrets(ui::Node& node, std::uint64_t key, std::set<std::string>& seen) {
+        if (node.kind == ui::Kind::field && node.secret) {
+            seen.insert(node.name);
+            const auto held = secrets_.find({key, node.name});
+            node.text = held == secrets_.end() ? std::string() : held->second;
+        }
+        for (ui::Node& child : node.children) fill_secrets(child, key, seen);
+    }
+    void forget_secrets(std::uint64_t key, const std::set<std::string>& but) {
+        std::erase_if(secrets_, [&](const auto& s) { return s.first.first == key && !but.contains(s.first.second); });
+    }
+    // The text of a secret field after what was typed; nothing if that screen has no such field.
+    void keep_secret(std::uint64_t key, const std::string& name, const std::string& text) {
+        const auto found = screens_.find(EntityId{key});
+        if (found == screens_.end() || !found->second.root) return;
+        const auto secret = [&](const auto& self, const ui::Node& n) -> bool {
+            return (n.kind == ui::Kind::field && n.secret && n.name == name) || std::ranges::any_of(n.children, [&](const ui::Node& c) { return self(self, c); });
+        };
+        if (!secret(secret, *found->second.root)) return;
+        secrets_[{key, name}] = text;
+        ui::Node filled = *found->second.root;
+        std::set<std::string> seen;
+        fill_secrets(filled, key, seen);
+        found->second.root = std::make_shared<const ui::Node>(std::move(filled));
+        picture_.reset();
     }
 
     // What each script's ui() shows. A tree that is as it was is not read again, and its version stays.
@@ -942,6 +1118,7 @@ private:
             if (!tree) continue;  // the tick is full
             if (tree->is_null() || tree->as_bool() == false) {  // false: `open && ui.box()`
                 gone += screens_.erase(id);
+                forget_secrets(id.value, {});
                 continue;
             }
             Screen& screen = screens_[id];
@@ -956,7 +1133,12 @@ private:
             screen.error = error;
             if (!error.empty()) note(id, "ui(): " + error);
             else if (const auto said = said_.find(id); said != said_.end() && said->second.message.starts_with("ui(): ")) said_.erase(said);
-            if (parsed) images_for(*parsed);
+            if (parsed) {
+                images_for(*parsed);
+                std::set<std::string> seen;
+                fill_secrets(*parsed, id.value, seen);
+                forget_secrets(id.value, seen);
+            }
             screen.root = parsed ? std::make_shared<const ui::Node>(std::move(*parsed)) : nullptr;
         }
         gone += std::erase_if(screens_, [&](const auto& s) { return !here.contains(s.first); });
@@ -1335,6 +1517,46 @@ Result<Reply> ui_press(Call& call) {
     return reply;
 }
 
+Result<Reply> ui_type(Call& call) {
+    std::optional<std::string> entity;
+    if (const Json* given = call.args.find("entity")) entity = *given->as_string();
+    Json::Array edits;
+    const auto add = [&](bool text, const std::string& what) { edits.push_back(Json(Json::Array{text, what})); };
+    if (const Json* text = call.args.find("text")) add(true, *text->as_string());
+    if (const Json* keys = call.args.find("keys"))
+        for (const Json& key : *keys->as_array()) {
+            std::string_view rest = *key.as_string();
+            for (const std::string_view prefix : {"shift+", "alt+", "cmd+", "ctrl+"})
+                if (rest.starts_with(prefix)) rest.remove_prefix(prefix.size());
+            constexpr std::string_view known[]{"left", "right", "up", "down", "home", "end", "backspace", "delete", "enter", "escape", "tab", "all",
+                                               "copy", "cut", "paste"};
+            if (std::ranges::find(known, rest) == std::end(known))
+                return fail(ErrorCode::invalid_value,
+                            "there is no key \"" + *key.as_string() +
+                                "\": left, right, up, down, home, end, backspace, delete, enter, escape, tab, all, copy, cut, paste, with shift+, alt+, cmd+ or ctrl+",
+                            "keys");
+            add(false, *key.as_string());
+        }
+    if (const Json* submit = call.args.find("submit"); submit && submit->as_bool().value_or(false)) add(false, "enter");
+    const Json* name = call.args.find("name");
+    auto done = call.engine.scripts->type(name ? name->as_string() : nullptr, std::move(edits), entity, false);
+    if (!done) return fail(std::move(done.error()));
+    Reply reply;
+    reply.result = std::move(*done);
+    return reply;
+}
+
+Result<Reply> ui_focus(Call& call) {
+    std::optional<std::string> entity;
+    if (const Json* given = call.args.find("entity")) entity = *given->as_string();
+    const Json* name = call.args.find("name");
+    auto done = call.engine.scripts->type(name ? name->as_string() : nullptr, {}, entity, true);
+    if (!done) return fail(std::move(done.error()));
+    Reply reply;
+    reply.result = std::move(*done);
+    return reply;
+}
+
 Result<Reply> script_status(Call& call) {
     Reply reply;
     reply.result = call.engine.scripts->status(call.engine.sim.world ? *call.engine.sim.world : call.engine.authored);
@@ -1624,6 +1846,7 @@ void register_script_commands(Registry& registry) {
 }
 
 std::shared_ptr<const ui::Picture> ui_picture(Engine::Impl& engine) { return engine.scripts ? engine.scripts->picture() : nullptr; }
+bool ui_typing(Engine::Impl& engine) { return engine.scripts && engine.scripts->typing(); }
 
 void register_ui_commands(Registry& registry) {
     using namespace shape;
@@ -1645,6 +1868,23 @@ void register_ui_commands(Registry& registry) {
                                   {"entity", string("ID or /path of whose screen, if two have the name")}}),
                   .result = object({{"entity", string("")}, {"tick", integer("When the script hears of it")}}),
                   .handler = &ui_press});
+    registry.add({.name = "ui.type", .game = true,
+                  .doc = "Type into a field of what the scripts' ui() shows, as a player would, in the next tick: text, then keys, then enter if submit. "
+                         "The field takes the keyboard. The script hears change and submit, and those are what sim.recording keeps.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"name", string("As ui.tree's `pressable`; the field that has the keyboard if not given")},
+                                  {"text", string("Typed at the cursor, over what is selected", 4096)},
+                                  {"keys", array(string(""), "Such as [\"all\", \"backspace\"] or [\"shift+left\", \"cut\"]", 1, 200)},
+                                  {"submit", boolean("Press enter after it")},
+                                  {"entity", string("ID or /path of whose screen, if two have the name")}}),
+                  .result = object({{"entity", string("")}, {"tick", integer("When it is typed")}}),
+                  .handler = &ui_type});
+    registry.add({.name = "ui.focus", .game = true,
+                  .doc = "Give a field the keyboard, the cursor at its end, in the next tick; without name, take it back. While a field has it the game gets no actions.",
+                  .kind = CommandKind::mutation,
+                  .args = object({{"name", string("As ui.tree's `pressable`")}, {"entity", string("ID or /path of whose screen, if two have the name")}}),
+                  .result = object({{"entity", string("")}, {"tick", integer("")}}),
+                  .handler = &ui_focus});
 }
 
 }  // namespace aether::nexus

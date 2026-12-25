@@ -5,6 +5,7 @@
 #include <SDL3/SDL_main.h>
 
 #include <algorithm>
+#include <memory>
 #include <atomic>
 #include <cmath>
 #include <map>
@@ -91,6 +92,14 @@ struct Window::Impl {
                 o.down = e.key.down;
                 o.repeat = e.key.repeat;
                 add(key);
+                break;
+            case SDL_EVENT_TEXT_INPUT:
+                o.text = e.text.text;
+                add(text);
+                break;
+            case SDL_EVENT_TEXT_EDITING:
+                o.text = e.edit.text;
+                add(composing);
                 break;
             case SDL_EVENT_MOUSE_MOTION:
                 o.x = e.motion.x, o.y = e.motion.y, o.dx = e.motion.xrel, o.dy = e.motion.yrel;
@@ -232,6 +241,15 @@ void Window::hide() {
 void Window::minimise() { SDL_MinimizeWindow(impl_->window.get()); }
 void Window::restore() { SDL_RestoreWindow(impl_->window.get()); }
 void Window::capture_mouse(bool on) { SDL_SetWindowRelativeMouseMode(impl_->window.get(), on); }
+void Window::text_input(bool on) {
+    if (on) SDL_StartTextInput(impl_->window.get());
+    else SDL_StopTextInput(impl_->window.get());
+}
+std::string Window::clipboard() const {
+    const std::unique_ptr<char, decltype(&SDL_free)> text(SDL_GetClipboardText(), &SDL_free);
+    return text ? std::string(text.get()) : std::string();
+}
+void Window::set_clipboard(const std::string& text) { SDL_SetClipboardText(text.c_str()); }
 
 std::vector<Event> Window::poll() {
     std::vector<Event> out;

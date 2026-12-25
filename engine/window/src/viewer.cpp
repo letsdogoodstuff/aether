@@ -278,6 +278,9 @@ struct Viewer::Impl {
     bool playing = false;  // the keys go to the game
     bool holding = false;  // the mouse is captured for it
     bool in_menu = false;  // something on the screen can be pressed: the mouse is for that
+    bool typing = false;   // a field of a screen has the keyboard
+    std::uint64_t copies = 0;  // of what fields copied, as many as the system's clipboard has been given
+    std::uint8_t held_modifiers = 0;  // a bit each: the scancodes from left control on
     bool held_before = false;  // it was captured when the menu came up, and is again when it goes
     std::array<float, 6> pad_axes{};
     render::RenderCamera camera;
@@ -558,9 +561,16 @@ struct Viewer::Impl {
         static constexpr const char* kMouse[]{nullptr, "left", "middle", "right", "back", "forward"};
         switch (e.type) {
             case key:
-                if (e.key == Key::escape && e.down) hold_mouse(false), held_before = false;  // and the game hears of it
+                if (e.key == Key::escape && e.down && !typing) hold_mouse(false), held_before = false;  // and the game hears of it
+                if (typing && e.down) type(d, static_cast<std::uint16_t>(e.key));
                 if (!e.repeat) d.key(input::key_name(static_cast<std::uint16_t>(e.key)), e.down);
                 if (!input && !e.repeat) input = e.time;
+                return true;
+            case text:
+                if (typing) d.type({.text = true, .what = e.text});
+                return true;
+            case composing:
+                if (typing) d.compose(e.text);
                 return true;
             case mouse_button: {
                 const auto at = static_cast<std::size_t>(e.button);
@@ -602,10 +612,54 @@ struct Viewer::Impl {
             case pad_removed:
             case unfocused:
                 hold_mouse(false);
+                held_modifiers = 0;
                 d.release_all();
                 pad_axes = {};
                 return false;
             default: return false;
+        }
+    }
+    // A key pressed or repeated while a field has the keyboard, by its scancode: what edits the text.
+    void type(input::Devices& d, std::uint16_t code) {
+        const bool shift = held_modifiers & 0x22, control = held_modifiers & 0x11, alt = held_modifiers & 0x44, command = held_modifiers & 0x88;
+        const bool far = command || control;
+        if (far && code == 25) return d.type({.text = true, .what = window->clipboard()});  // V
+        const char* name = nullptr;
+        switch (code) {
+            case 40: case 88: name = "enter"; break;
+            case 41: name = "escape"; break;
+            case 42: name = "backspace"; break;
+            case 43: name = "tab"; break;
+            case 74: name = "home"; break;
+            case 76: name = "delete"; break;
+            case 77: name = "end"; break;
+            case 79: name = "right"; break;
+            case 80: name = "left"; break;
+            case 81: name = "down"; break;
+            case 82: name = "up"; break;
+            case 4: name = far ? "all" : nullptr; break;    // A
+            case 6: name = far ? "copy" : nullptr; break;   // C
+            case 27: name = far ? "cut" : nullptr; break;   // X
+            default: break;
+        }
+        if (!name) return;
+        std::string what = shift ? "shift+" : "";
+        if (alt) what += "alt+";
+        if (far && code >= 40) what += "cmd+";
+        d.type({.text = false, .what = what + name});
+    }
+    // Whether a field has the keyboard, and what one has copied.
+    void look_for_typing() {
+        const auto shown_now = live->get().ui;
+        const bool now = playing && shown_now && shown_now->typing;
+        if (now != typing) {
+            typing = now;
+            window->text_input(now);
+            if (!now && desc.input) desc.input->compose({});
+        }
+        if (shown_now && shown_now->copies != copies) {
+            if (playing && shown_now->copies > copies) window->set_clipboard(shown_now->copied);
+            copies = shown_now->copies;
         }
     }
     // Where the pointer is, in the units that screens are laid out in: 1/1080 of the picture's height.
@@ -648,6 +702,7 @@ struct Viewer::Impl {
     void take(const std::vector<Event>& events) {
         look_for_game();
         look_for_menu();
+        look_for_typing();
         for (const Event& e : events) {
             using enum Event::Type;
             switch (e.type) {
@@ -658,6 +713,11 @@ struct Viewer::Impl {
                     set_rate();
                     break;
                 case key:
+                    if (const auto code = static_cast<std::uint16_t>(e.key); code >= 224 && code <= 231) {
+                        const auto bit = static_cast<std::uint8_t>(1u << (code - 224));
+                        held_modifiers = static_cast<std::uint8_t>(e.down ? held_modifiers | bit : held_modifiers & ~bit);
+                    }
+                    if (playing && typing) break;
                     if (playing && e.key != Key::home && e.key != Key::f && e.key != Key::m) break;
                     if (e.down && !e.repeat && e.key == Key::home) follow_scene();
                     if (e.down && !e.repeat && e.key == Key::f) (void)window->set_fullscreen(!window->fullscreen());

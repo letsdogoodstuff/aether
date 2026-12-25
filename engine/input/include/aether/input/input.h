@@ -60,12 +60,20 @@ Json to_json(const Map& map, const Frame& frame);
 std::string_view key_name(std::uint16_t usage);
 
 // What menus are moved with, since it was last asked for.
+// What was typed for a field of a screen: text, or a key by the name ui::Edit has for it.
+struct Typed {
+    bool text = false;
+    std::string what;
+};
+
 struct Menu {
     int x = 0, y = 0;  // one step of the arrows, the pad's cross or the left stick: right and down
     bool accept = false, back = false;                                       // Return or the pad's a; Escape or b
     int tab = 0;                                                             // Tab: 1, with Shift -1
     bool pointer = false, moved = false, pressed = false, released = false;  // of the mouse while it is free
     float px = 0, py = 0, width = 1920;  // in units of 1/1080 of the picture's height
+    std::vector<Typed> typed{};          // in the order of typing
+    std::string composing{};             // what an input method has not committed
 };
 
 // The pointer as a game sees it, in one tick: only while the cursor is free.
@@ -90,6 +98,8 @@ public:
     void pointer(float x, float y, float width);
     void pointer_button(bool down);
     Menu menu();  // and forgets what it has told
+    void type(Typed typed) { const std::lock_guard l(mutex_); if (pointing_.typed.size() < 4096) pointing_.typed.push_back(std::move(typed)); }
+    void compose(std::string text) { const std::lock_guard l(mutex_); pointing_.composing = std::move(text); }
     void wheel(float notches);                           // positive away from the user
     // Whether the game wants a free cursor: the window then does not capture the mouse, and reports pointer() and buttons.
     void set_cursor_free(bool free) { const std::lock_guard l(mutex_); cursor_free_ = free; }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <set>
+
 #include "aether/input/input.h"
 #include "internal.h"
 
@@ -62,6 +64,7 @@ private:
     std::optional<input::Map> map_;
     input::Frame previous_, current_, kept_;
     input::Menu controls_;
+    std::set<std::string, std::less<>> hushed_;  // actions held while a field was typed into, unseen until let go
     Json::Array events_, net_;
     static constexpr std::size_t kMostNetBytes = std::size_t{256} << 20;
     std::size_t net_bytes_ = 0;

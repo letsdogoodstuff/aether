@@ -544,6 +544,124 @@ TEST_CASE("a check that does not end is stopped and said so") {
     }
 }
 
+TEST_CASE("a chat types, submits and keeps its text in state, and the game sees no keys while a field has them") {
+    Project p;
+    p.script("chat.ts", R"js(
+export default script({
+  state: { draft: "", code: "", lines: [] as string[], jumps: 0 },
+  update() { if (this.input.pressed("jump")) this.state.jumps += 1 },
+  ui() {
+    return ui.box({ modal: false, style: { flexDirection: "column" } },
+      ui.box({ style: { flexDirection: "column" } }, this.state.lines.map(l => ui.text(l))),
+      ui.field({ name: "draft", value: this.state.draft, placeholder: "Message", max_length: 20 }),
+      ui.field({ name: "code", value: this.state.code, secret: true }),
+      ui.text(`jumps ${this.state.jumps}`))
+  },
+  on_ui(e) {
+    if (e.kind === "change") { if (e.name === "draft") this.state.draft = e.value; else this.state.code = e.value }
+    if (e.kind === "submit") { this.state.lines.push(this.state.draft); this.state.draft = "" }
+  },
+})
+)js");
+    p.create(R"({"path":"/chat","set":{"Script":{"file":"scripts/chat.ts"}}})");
+    p.step(1);
+    const auto tree = [&] { return write_json(p.call("ui.tree")); };
+    CHECK_MESSAGE(tree().find(R"("placeholder":"Message")") != std::string::npos, tree());
+    CHECK(str(p.call("ui.type", R"({"name":"nothing","text":"a"})"), "error.message").find("there are \"draft\", \"code\"") != std::string::npos);
+    CHECK(str(p.call("ui.type", R"({"text":"a"})"), "error.message").find("give `name`") != std::string::npos);
+    CHECK(str(p.call("ui.press", R"({"name":"draft"})"), "error.message").find("ui.type") != std::string::npos);
+    CHECK(str(p.call("ui.type", R"({"name":"draft","keys":["hyper+x"]})"), "error.message").find("no key") != std::string::npos);
+    // Two calls before one tick are one typing.
+    REQUIRE_OK(p.call("ui.type", R"({"name":"draft","text":"Helo"})"));
+    REQUIRE_OK(p.call("ui.type", R"({"name":"draft","keys":["left"],"text":""})"));
+    p.step(1);
+    REQUIRE_OK(p.call("ui.type", R"({"text":"l"})"));
+    p.step(1);
+    CHECK_MESSAGE(tree().find(R"("value":"Hello","placeholder":"Message","typing":true,"cursor":4)") != std::string::npos, tree());
+    // While it has the keyboard, the game gets no action.
+    REQUIRE_OK(p.call("sim.input", R"({"actions":{"jump":true},"ticks":3})"));
+    p.step(3);
+    CHECK_MESSAGE(tree().find("jumps 0") != std::string::npos, tree());
+    REQUIRE_OK(p.call("ui.type", R"({"submit":true})"));
+    p.step(2);
+    CHECK_MESSAGE(tree().find(R"("text":"Hello")") != std::string::npos, tree());
+    CHECK_MESSAGE(tree().find(R"("value":"")") != std::string::npos, tree());
+    // Escape leaves the field.
+    REQUIRE_OK(p.call("ui.type", R"({"keys":["escape"]})"));
+    p.step(2);
+    CHECK(tree().find(R"("typing":true)") == std::string::npos);
+    REQUIRE_OK(p.call("sim.input", R"({"actions":{"jump":true},"ticks":1})"));
+    p.step(2);
+    CHECK_MESSAGE(tree().find("jumps 1") != std::string::npos, tree());
+    // A secret is in neither the tree nor the record; the script has it.
+    REQUIRE_OK(p.call("ui.type", R"({"name":"code","text":"swordfish","submit":false})"));
+    p.step(2);
+    CHECK(tree().find("swordfish") == std::string::npos);
+    const std::string record = write_json(p.call("sim.recording"));
+    CHECK_MESSAGE(record.find("swordfish") == std::string::npos, record);
+    CHECK_MESSAGE(record.find("\"submit\":\"draft\"") != std::string::npos, record);
+    CHECK_MESSAGE(record.find("\"value\":\"Hello\"") != std::string::npos, record);
+    CHECK_MESSAGE(write_json(p.status()).find("last_error") == std::string::npos, write_json(p.status()));
+}
+
+TEST_CASE("what is typed into a secret field reaches the script and no record, save, status, log or query; a replay runs") {
+    Project p;
+    p.script("join.ts", R"js(
+export default script({
+  state: { heard: "", note: "" },
+  ui() {
+    return ui.box({ modal: false, style: { flexDirection: "column" } },
+      ui.field({ name: "note", value: this.state.note }),
+      ui.field({ name: "code", value: "", secret: true }),
+      ui.text(this.state.heard))
+  },
+  on_ui(e) {
+    if (e.kind === "change" && e.name === "note") this.state.note = e.value
+    // Its length and a sum of its letters: enough to tell that the word arrived.
+    if (e.kind === "submit" && e.name === "code") this.state.heard = `${e.value.length} ${[...e.value].reduce((a, c) => a + c.charCodeAt(0), 0)}`
+  },
+})
+)js");
+    p.create(R"({"path":"/join","set":{"Script":{"file":"scripts/join.ts"}}})");
+    p.step(1);
+    // Typed, and pasted in: the second half comes from the other field by the clipboard.
+    REQUIRE_OK(p.call("ui.type", R"({"name":"note","text":"fish","keys":["all","copy","all","backspace"]})"));
+    p.step(1);
+    REQUIRE_OK(p.call("ui.type", R"({"name":"code","text":"sword","keys":["paste"]})"));
+    p.step(1);
+    const auto clean = [&](const std::string& what, const std::string& text) {
+        CHECK_MESSAGE(text.find("swordfish") == std::string::npos, what << ": " << text);
+        CHECK_MESSAGE(text.find("sword") == std::string::npos, what << ": " << text);
+    };
+    clean("tree", write_json(p.call("ui.tree")));
+    REQUIRE_OK(p.call("game.save", R"({"slot":"secret"})"));
+    // Copying out of it gives nothing: the clipboard still has what it had.
+    REQUIRE_OK(p.call("ui.type", R"({"name":"code","keys":["all","copy","cut"]})"));
+    p.step(1);
+    REQUIRE_OK(p.call("ui.type", R"({"name":"note","keys":["paste"]})"));
+    p.step(1);
+    CHECK_MESSAGE(write_json(p.call("ui.tree")).find(R"("value":"fish")") != std::string::npos, write_json(p.call("ui.tree")));
+    REQUIRE_OK(p.call("ui.type", R"({"name":"code","submit":true})"));
+    p.step(2);
+    const std::string heard = "9 " + std::to_string([] { int sum = 0; for (const char c : std::string_view("swordfish")) sum += c; return sum; }());
+    CHECK_MESSAGE(write_json(p.call("ui.tree")).find(heard) != std::string::npos, write_json(p.call("ui.tree")));
+    clean("tree after", write_json(p.call("ui.tree")));
+    clean("status", write_json(p.status()));
+    clean("log", write_json(p.call("log.query")));
+    const Json recording = p.call("sim.recording");
+    clean("recording", write_json(recording));
+    std::size_t files = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(p.dir.path))
+        if (entry.is_regular_file() && entry.path().extension() != ".ts") ++files, clean(entry.path().string(), contents(entry.path()));
+    MESSAGE(files << " files looked through");
+    // The record plays back: dots arrive where the word was.
+    REQUIRE_OK(p.call("sim.reset"));
+    REQUIRE_OK(p.call("sim.input", write_json(Json(Json::Object{{"runs", at(recording, "result.runs")}}))));
+    p.step(static_cast<int>(at(recording, "result.tick").as_number().value_or(0)));
+    CHECK_MESSAGE(write_json(p.call("ui.tree")).find("9 " + std::to_string(9 * 0x2022)) != std::string::npos, write_json(p.call("ui.tree")));
+    CHECK_MESSAGE(write_json(p.status()).find("last_error") == std::string::npos, write_json(p.status()));
+}
+
 namespace {
 // A host whose calls take long without any computing, as on a computer that stalls.
 struct Sleeping final : script::Host {

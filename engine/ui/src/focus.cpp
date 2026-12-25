@@ -6,7 +6,9 @@
 namespace aether::ui {
 namespace {
 
-bool takes_focus(const Node& n) { return (n.kind == Kind::button || n.kind == Kind::slider || n.kind == Kind::toggle) && !n.disabled && !called(n).empty(); }
+bool takes_focus(const Node& n) {
+    return (n.kind == Kind::button || n.kind == Kind::slider || n.kind == Kind::toggle || n.kind == Kind::field) && !n.disabled && !called(n).empty();
+}
 
 bool hidden(const Node& n) {
     const Json* v = n.style.find("display");
@@ -48,7 +50,17 @@ std::vector<Target> targets_of(const Picture& picture, float width) {
         for (std::size_t i = 0; i < placed.size(); ++i) {
             const Placed& p = placed[i];
             if (!takes_focus(*p.node) || p.width <= 0 || p.height <= 0 || (last_modal && under[i] != last_modal)) continue;
-            out.push_back({picture.keys[s], p.node, p.x, p.y, p.width, p.height, !through[i]});
+            std::string_view font;
+            for (std::size_t at = i;; at = placed[at].parent) {
+                const Json* named = placed[at].node->style.find("font");
+                if (named && named->as_string()) {
+                    font = *named->as_string();
+                    break;
+                }
+                if (at == 0) break;
+            }
+            out.push_back({picture.keys[s], p.node, p.x, p.y, p.width, p.height, !through[i], p.inner_x, p.inner_y, p.inner_width, p.inner_height,
+                           p.font_size, std::string(font)});
         }
         if (last_modal) modal_to = out.size();
     }
@@ -65,17 +77,28 @@ bool is_menu(const Picture& picture) {
     return std::ranges::any_of(picture.screens, [](const auto& root) { return root && (any_modal(*root) || (!root->keeps_game && any_in(*root))); });
 }
 
+void Focus::type_into(std::uint64_t key, const Node& field) {
+    if (typing_ && key_ == key && name_ == called(field)) return;
+    leave();
+    key_ = key, name_ = std::string(called(field)), typing_ = true;
+    caret_ = {field.text.size(), field.text.size()};
+}
+
 std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
     std::vector<Event> out;
+    static const Fonts kOwn;
+    const Fonts& fonts = picture.fonts ? *picture.fonts : kOwn;
+    // While a field has the keyboard, the keys that would move the focus or press are its own.
+    const bool was_typing = typing_;
     const std::vector<Target> targets = targets_of(picture, c.width);
     // Keys and pads want something to be on; a pointer only what it is on.
-    const bool stepped = c.x != 0 || c.y != 0 || c.tab != 0 || c.accept;
+    const bool stepped = !was_typing && (c.x != 0 || c.y != 0 || c.tab != 0 || c.accept);
     const bool was_pointing = pointing_;
-    if (stepped || c.back) pointing_ = false;
+    if (stepped || (c.back && !was_typing)) pointing_ = false;
     else if (c.pointer && (c.moved || c.pressed)) pointing_ = true;
     if (targets.empty()) {
         clear();
-        if (c.back) out.push_back({Event::Kind::back, 0, {}, 0});
+        if (c.back && !was_typing) out.push_back({Event::Kind::back, 0, {}, 0});
         return out;
     }
     const auto find = [&]() -> const Target* {
@@ -83,17 +106,26 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
             if (t.key == key_ && called(*t.node) == name_) return &t;
         return nullptr;
     };
-    const auto take = [&](const Target& t) { key_ = t.key, name_ = std::string(called(*t.node)); };
+    const auto take = [&](const Target& t) {
+        if (t.key != key_ || called(*t.node) != name_) leave();
+        key_ = t.key, name_ = std::string(called(*t.node));
+    };
+    // A menu that keys walk through: a field the focus comes to takes what is typed.
+    const auto walked_to = [&](const Target& t) {
+        if (t.node->kind == Kind::field && is_menu(picture)) type_into(t.key, *t.node);
+    };
     const Target* at = find();
     bool given = false;  // by this step: its first key only shows where the focus is
     if (!at) {
         held_ = false;
+        leave();
         key_ = 0, name_.clear();
         const auto first = std::ranges::find_if(targets, [](const Target& t) { return t.node->autofocus; });
         if (first != targets.end() || !pointing_) {
             at = first != targets.end() ? &*first : &targets.front();
             take(*at);
             given = was_pointing && stepped;
+            if (at->node->autofocus) walked_to(*at);  // a field that was only given the focus waits for Return
         }
     }
     const auto change = [&](const Target& t, double value) {
@@ -110,6 +142,11 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
         if (value != t.node->value) change(t, value);
     };
 
+    // The cursor goes where the pointer is.
+    const auto point_at = [&](const Target& t, bool from_here) {
+        caret_.cursor = place_at(*t.node, fonts, t.font, t.font_size, t.inner_width, t.inner_height, caret_, c.px - t.inner_x, c.py - t.inner_y);
+        if (from_here) caret_.anchor = caret_.cursor;
+    };
     if (c.pointer && (c.moved || c.pressed || c.released)) {
         const Target* over = nullptr;
         for (const Target& t : targets)
@@ -118,9 +155,16 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
         hover_name_ = over ? std::string(called(*over->node)) : std::string();
         if (held_ && at && at->node->kind == Kind::slider) {
             slide(*at);  // goes on wherever the pointer is
-        } else if (over) {
+        } else if (held_ && typing_ && at && at->node->kind == Kind::field) {
+            point_at(*at, false);  // selects
+        } else if (over && (!typing_ || c.pressed)) {  // the pointer passing by does not take the keyboard away
             take(*over);
             at = over;
+        }
+        if (c.pressed && !over) leave();
+        if (c.pressed && over && over->node->kind == Kind::field) {
+            type_into(over->key, *over->node);
+            point_at(*over, true);
         }
         if (c.pressed && over) {
             held_ = true;
@@ -132,6 +176,47 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
         }
     }
 
+    if (was_typing || typing_) {
+        if (c.back) leave();  // a pad's b, or the key that is among the edits
+        composing_ = typing_ ? c.composing : std::string();
+    }
+    if (typing_ && at && at->node->kind == Kind::field) {
+        const Node& field = *at->node;
+        std::string text = field.text;
+        caret_.cursor = std::min(caret_.cursor, text.size()), caret_.anchor = std::min(caret_.anchor, text.size());
+        std::vector<Edit> edits = std::move(pending_);
+        edits.insert(edits.end(), c.edits.begin(), c.edits.end());
+        pending_.clear();
+        bool changed = false;
+        const auto say = [&](Event::Kind kind) { out.push_back({.kind = kind, .key = key_, .name = name_, .field = true, .text = text}); };
+        const std::string before = clipboard_;
+        for (std::size_t i = 0; i < edits.size() && typing_; ++i) {
+            const Edited did = edit(field, text, caret_, edits[i], clipboard_);
+            if (did == Edited::text) changed = true;
+            if (did == Edited::submit) {
+                if (changed) say(Event::Kind::change);
+                changed = false;
+                say(Event::Kind::submit);
+                pending_.assign(edits.begin() + static_cast<std::ptrdiff_t>(i) + 1, edits.end());
+                break;
+            }
+            if (did == Edited::leave) leave();
+            if (did == Edited::next || did == Edited::previous) {
+                if (changed) say(Event::Kind::change);
+                changed = false;
+                const auto n = static_cast<std::ptrdiff_t>(targets.size());
+                const std::ptrdiff_t next = ((at - targets.data()) + (did == Edited::next ? 1 : -1) + n) % n;
+                at = &targets[static_cast<std::size_t>(next)];
+                take(*at), walked_to(*at);
+                break;
+            }
+        }
+        if (changed) say(Event::Kind::change);
+        if (clipboard_ != before) ++copies_;
+        if (!pointing_) hover_key_ = 0, hover_name_.clear();
+        return out;
+    }
+    if (was_typing) return out;  // the Escape that left the field is not also "back"
     if (c.back) out.push_back({Event::Kind::back, key_, {}, 0});
     if (!at || given) return out;
     if (!pointing_) hover_key_ = 0, hover_name_.clear();
@@ -140,6 +225,8 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
         const std::ptrdiff_t next = ((at - targets.data()) + (c.tab > 0 ? 1 : -1) + n) % n;
         at = &targets[static_cast<std::size_t>(next)];
         take(*at), held_ = false;
+        walked_to(*at);
+        return out;
     }
     if (at->node->kind == Kind::slider && c.x != 0 && c.y == 0) {
         const double value = std::clamp(at->node->value + c.x * (at->node->max - at->node->min) / 10, at->node->min, at->node->max);
@@ -155,9 +242,10 @@ std::vector<Event> Focus::step(const Picture& picture, const Controls& c) {
             if (along <= 0.5f) continue;
             if (const float cost = along + 2 * aside; !best || cost < least) best = &t, least = cost;
         }
-        if (best) take(*best), at = best, held_ = false;
+        if (best) take(*best), at = best, held_ = false, walked_to(*best);
     }
-    if (c.accept) press(*at);
+    if (c.accept && at->node->kind == Kind::field) type_into(at->key, *at->node);
+    else if (c.accept) press(*at);
     return out;
 }
 

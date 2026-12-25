@@ -18,11 +18,11 @@ bool is_ui_event(const Json& e) {
     if (!fields) return false;
     int kinds = 0;
     for (const auto& [key, value] : *fields) {
-        if (key == "click" || key == "change") kinds += value.as_string() ? 1 : 2;
+        if (key == "click" || key == "change" || key == "submit") kinds += value.as_string() ? 1 : 2;
         else if (key == "back" || key == "pause") kinds += value.as_bool() ? 1 : 2;
-        else if (!(key == "value" && value.as_number()) && !(key == "entity" && value.as_string())) return false;
+        else if (!(key == "value" && (value.as_number() || value.as_string())) && !(key == "entity" && value.as_string())) return false;
     }
-    return kinds == 1 && (!e.find("change") || e.find("value"));
+    return kinds == 1 && (!(e.find("change") || e.find("submit")) || e.find("value"));
 }
 
 // {"at":[0.5,0.5],"buttons":["left"],"wheel":1,"aspect":1.78}
@@ -123,7 +123,7 @@ Result<Reply> input(Call& call) {
             if (!list || list->size() > 100) return fail(ErrorCode::invalid_value, "a list of at most 100 events", where);
             for (std::size_t i = 0; i < list->size(); ++i) {
                 if (!is_ui_event((*list)[i]))
-                    return fail(ErrorCode::invalid_value, "an event is {click: name}, {change: name, value: number}, {back: true} or {pause: bool}, with `entity` if names repeat", index_path(where, i));
+                    return fail(ErrorCode::invalid_value, "an event is {click: name}, {change: name, value: number or text}, {submit: name, value: text}, {back: true} or {pause: bool}, with `entity` if names repeat", index_path(where, i));
                 run.ui.push_back((*list)[i]);
             }
         }
@@ -235,6 +235,7 @@ void InputSystem::reset() {
     net_.clear();
     kept_.clear();
     kept_pointer_.reset();
+    hushed_.clear();
     pointer_.reset(), pointer_before_.reset();
     free_cursor(false);
     controls_ = {};
@@ -315,6 +316,16 @@ void InputSystem::tick(SimContext& context) {
         }
     }
     queued_.erase(queued_.begin(), queued_.upper_bound(context.tick()));
+    // While a field of a screen has the keyboard the game gets no actions, and none of what was held then until it is let
+    // go. So what is recorded has nothing of what was typed.
+    if (const bool typing = ui_typing(engine_); typing || !hushed_.empty()) {
+        std::set<std::string, std::less<>> still;
+        for (auto it = now.begin(); it != now.end();) {
+            if (typing || hushed_.contains(it->first)) still.emplace(it->first), it = now.erase(it);
+            else ++it;
+        }
+        hushed_ = std::move(still);
+    }
     controls_ = engine_.devices->menu();
     events_.clear();
     if (const auto it = queued_events_.find(context.tick()); it != queued_events_.end()) events_ = std::move(it->second);
@@ -370,7 +381,7 @@ void register_input_commands(Registry& registry) {
                          "Actions not named stay with the devices, or at rest. Then sim.step.",
                   .kind = CommandKind::mutation,
                   .args = object({{"actions", any("{\"move\":[0,1],\"jump\":true}; look is degrees per tick")},
-                                  {"ui", array(any("{click: name} | {change: name, value} | {back: true} | {pause: bool}"), "Done on the screens of ui() in the first of these ticks, without a pointer; see ui.tree for names", 1, 100)},
+                                  {"ui", array(any("{click: name} | {change: name, value} | {submit: name, value} | {back: true} | {pause: bool}"), "Done on the screens of ui() in the first of these ticks, without a pointer; see ui.tree for names", 1, 100)},
                                   {"net", array(any("{type, peer?, name?, data? | bytes?, reason?}"), "What arrived over the network in the first of these ticks, as sim.recording returns it; a run that is given any opens no table", 1, 200)},
                                   {"pointer", any("{at: [x, y] in the picture, 0 to 1 from the top left, buttons?: [\"left\"], wheel?: notches, aspect?}; scripts read it as input.pointer")},
                                   {"ticks", integer("For how many ticks; default 1", 1, static_cast<double>(kMostTicks))},

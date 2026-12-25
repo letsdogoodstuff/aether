@@ -50,6 +50,11 @@ struct Measured {
 
 YGSize measure(YGNodeConstRef node, float width, YGMeasureMode width_mode, float height, YGMeasureMode height_mode) {
     const Measured& m = *static_cast<const Measured*>(YGNodeGetContext(node));
+    if (m.node->kind == Kind::field) {  // as high as a line, or three, whatever is in it
+        const float lines = m.node->multiline ? 3.0f : 1.0f;
+        const float high = lines * wrap(*m.fonts, "x", m.text.font, m.text.size, 1e9f).height;
+        return {width_mode == YGMeasureModeUndefined ? 0.0f : width, height_mode == YGMeasureModeExactly ? height : high};
+    }
     const float most = width_mode == YGMeasureModeUndefined ? std::numeric_limits<float>::infinity() : width;
     const Text t = wrap(*m.fonts, m.node->text, m.text.font, m.text.size, most);
     YGSize out{width_mode == YGMeasureModeExactly ? width : std::min(t.width, most), t.height};
@@ -143,7 +148,7 @@ struct Build {
         measured.push_back(std::make_unique<Measured>(Measured{&fonts, &n, text}));
         nodes.emplace_back(y, measured.back().get());
         // A button, slider or toggle with words and no elements holds them as a text of its own would.
-        if (!n.text.empty() && n.children.empty()) {
+        if ((!n.text.empty() || n.kind == Kind::field) && n.children.empty()) {
             YGNodeSetContext(y, measured.back().get());
             YGNodeSetMeasureFunc(y, &measure);
         }
@@ -182,7 +187,7 @@ std::vector<Placed> layout(const Node& root, const Fonts& fonts, float width, fl
             p.inner_y = p.y + edge(YGEdgeTop);
             p.inner_width = p.width - edge(YGEdgeLeft) - edge(YGEdgeRight);
             p.inner_height = p.height - edge(YGEdgeTop) - edge(YGEdgeBottom);
-            if (!n.text.empty() && n.children.empty()) p.text = wrap(fonts, n.text, info->text.font, info->text.size, p.inner_width);
+            if (n.kind != Kind::field && !n.text.empty() && n.children.empty()) p.text = wrap(fonts, n.text, info->text.font, info->text.size, p.inner_width);
             out.push_back(std::move(p));
         }
         const float left = x + YGNodeLayoutGetLeft(yoga), upper = y + YGNodeLayoutGetTop(yoga);

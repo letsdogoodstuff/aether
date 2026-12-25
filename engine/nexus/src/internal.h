@@ -419,6 +419,7 @@ void register_script_commands(Registry& registry);
 void register_ui_commands(Registry& registry);
 // What the running game's scripts show over its picture; null if nothing.
 std::shared_ptr<const ui::Picture> ui_picture(Engine::Impl& engine);
+bool ui_typing(Engine::Impl& engine);  // a field of a screen has the keyboard
 void register_input_commands(Registry& registry);
 void register_net_commands(Registry& registry);
 void add_net(Engine::Impl& engine);  // the second system

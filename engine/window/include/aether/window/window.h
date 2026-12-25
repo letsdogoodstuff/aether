@@ -46,6 +46,8 @@ struct Event {
         pad_button,       // pad, pad_button, down
         pad_axis,         // pad, pad_axis, x from -1 to 1 (triggers from 0); y is down
         woken,            // by wake()
+        text,             // text: typed, while text_input() is on
+        composing,        // text: what an input method has not committed yet
     };
     Type type{};
     double time = 0;  // when it happened, on the clock of Window::now()
@@ -56,6 +58,7 @@ struct Event {
     std::uint32_t pad = 0;
     bool down = false, repeat = false;
     float x = 0, y = 0, dx = 0, dy = 0;
+    std::string text{};  // UTF-8
 };
 
 struct Size {
@@ -98,6 +101,10 @@ public:
     void minimise();
     void restore();
     void capture_mouse(bool on);  // hides it and keeps it here; only its movement is reported
+    void text_input(bool on);     // text and composing events, and the system's input methods
+    // The system's clipboard, as text.
+    std::string clipboard() const;
+    void set_clipboard(const std::string& text);
 
     // What has happened, oldest first.
     std::vector<Event> poll();

@@ -776,6 +776,10 @@ interface Commands {
   "net.peers": { args: { }; result: { role: string; me: number; peers: any[]; } };
   /** Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: a held mouse only turns (input.look). */
   "game.cursor": { args: { free: boolean; }; result: { free: boolean; } };
+  /** Give a field the keyboard, the cursor at its end, in the next tick; without name, take it back. While a field has it the game gets no actions. */
+  "ui.focus": { args: { name?: string; entity?: string; }; result: { entity: string; tick: number; } };
+  /** Type into a field of what the scripts' ui() shows, as a player would, in the next tick: text, then keys, then enter if submit. The field takes the keyboard. The script hears change and submit, and those are what sim.recording keeps. */
+  "ui.type": { args: { name?: string; text?: string; keys?: string[]; submit?: boolean; entity?: string; }; result: { entity: string; tick: number; } };
   /** Ask the player for a file of their own, a model or an image; game.picked says what became of it. One at a time. */
   "game.pick": { args: { kind: "model" | "image"; }; result: { pick: number; } };
   /** What became of a pick. state: choosing, cancelled, importing, ready or failed (error says why, for the player). Once ready, asset names the file ("user:...") wherever an asset is named, in a saved game and at the next start too; of a model, meshes, materials and animations name its parts, bounds is in the file's unit (unit: "m", or "none" for STL, which has none), and notes says, a sentence each, what was left out or made smaller. */
@@ -982,8 +986,9 @@ type UIState = Pick<UIStyle, "color" | "backgroundColor" | "borderColor" | "bord
 /** A screen with something to press is a menu: the mouse is free for it, and scripts without `always` get no input.
     `modal: false` at the root keeps the game going; `modal: true` on a box holds focus and pointer inside it. */
 interface UIProps { name?: string; style?: UIStyle; disabled?: boolean; autofocus?: boolean; modal?: boolean; hover?: UIState; active?: UIState; focus?: UIState }
-interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" }
-type UIEvent = { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "back" };
+interface UIElement { readonly kind: "box" | "text" | "button" | "image" | "slider" | "toggle" | "list" | "field" }
+/** "change" and "submit" of a field have its text as value. */
+type UIEvent = { kind: "click"; name: string } | { kind: "change"; name: string; value: any } | { kind: "submit"; name: string; value: string } | { kind: "back" };
 type UIChild = UIElement | readonly UIChild[] | false | null | undefined;
 declare const ui: {
   box(props?: UIProps, ...children: UIChild[]): UIElement;
@@ -994,6 +999,13 @@ declare const ui: {
   button(label: string, props?: UIProps): UIElement;
   slider(props: UIProps & { value: number; min?: number; max?: number }): UIElement;
   toggle(props: UIProps & { value: boolean }): UIElement;
+  /** A line to type into, or lines with multiline (Shift+Enter a new one, Enter submits). The text is value: keep it in
+      this.state from "change", and set "" to clear. secret: dots on the screen; the
+      engine keeps the text (value is not looked at, give "") until a submit or until the field goes, and it is not in ui.tree,
+      recordings or saved games. Use e.value when you hear it, and do not keep it in this.state, which saved games hold.
+      While it has the keyboard (clicked, Tab, autofocus in a menu, ui.focus) the game gets no actions; Escape or a click
+      elsewhere takes it back. max_length is in characters, 1000 if not said. */
+  field(props: UIProps & { name: string; value: string; placeholder?: string; max_length?: number; multiline?: boolean; secret?: boolean }): UIElement;
 };
 declare const aether: {
   /** A command of the engine, on the running scene. Fails by throwing. */

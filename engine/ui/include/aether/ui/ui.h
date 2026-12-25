@@ -34,7 +34,7 @@ inline constexpr std::size_t kMostTreeText = 65536;    // bytes of all of them
 inline constexpr std::size_t kMostFontBytes = std::size_t{32} << 20;
 inline constexpr long kMostGlyphs = 65535;
 
-enum class Kind : std::uint8_t { box, text, button, image, slider, toggle, list };
+enum class Kind : std::uint8_t { box, text, button, image, slider, toggle, list, field };
 std::string_view to_string(Kind kind);
 
 struct Node {
@@ -46,6 +46,10 @@ struct Node {
     bool keeps_game = false;  // `modal: false`: what can be pressed here does not make the screen a menu
     std::string fit;          // of an image: contain, cover or stretch; empty: contain
     Json hover{}, active{}, focus{};  // as style, for that state: colours, border and opacity only
+    // Of a field, whose text is `text`: the script's, and changed only by what the player's typing sends back.
+    std::string placeholder{};
+    std::size_t max_length = 1000;  // in characters (code points)
+    bool multiline = false, secret = false;
     std::vector<Node> children;
 };
 
@@ -108,6 +112,40 @@ struct Placed {
     Text text;                                  // of a text node
     float font_size = 0;
 };
+// ---- typing into a field. Places in a text are in bytes, always between two characters.
+
+// The text typed or pasted, or one key: "left", "right", "up", "down", "home", "end", "backspace", "delete", "enter",
+// "escape", "tab", "all", "copy", "cut", "paste", with "shift+" (selects; a new line for enter; back for tab), "alt+" (a
+// word) and "cmd+" or "ctrl+" (to the end of the line) in front.
+struct Edit {
+    bool typed = false;
+    std::string what;
+};
+struct Caret {
+    std::size_t cursor = 0, anchor = 0;  // equal: nothing is selected
+};
+enum class Edited : std::uint8_t { no, text, submit, leave, next, previous };
+// One edit of a field. `clipboard` is what copy, cut and paste use.
+Edited edit(const Node& field, std::string& text, Caret& caret, const Edit& edit, std::string& clipboard);
+// The characters of a text.
+std::size_t length_of(std::string_view text);
+
+// The lines of a field as they are shown, every byte of the text in one of them or the "\n" that ends it.
+struct Span {
+    std::size_t from = 0, to = 0;
+};
+struct Field {
+    std::string shown;          // the text, or dots for a secret one
+    std::vector<Span> lines;    // of `shown`
+    std::size_t cursor = 0, anchor = 0, under_from = 0, under_to = 0;  // in `shown`; under: what an input method is composing
+    float line_height = 0, left = 0, top = 0;                          // left, top: how far it is scrolled to show the cursor
+};
+float width_of(const Fonts& fonts, std::string_view text, std::string_view font, float size);  // on one line, spaces at the end too
+Field shown_field(const Node& field, const Fonts& fonts, std::string_view font, float size, float width, float height, Caret caret,
+                  std::string_view composing = {});
+// The place in the field's own text nearest to a point of its inside box.
+std::size_t place_at(const Node& field, const Fonts& fonts, std::string_view font, float size, float width, float height, Caret caret, float x, float y);
+
 // Every node shown, parents before their children; `display: "none"` leaves a node and what is in it out. The tree's root
 // fills the picture unless its style says otherwise.
 std::vector<Placed> layout(const Node& root, const Fonts& fonts, float width, float height);
@@ -123,6 +161,11 @@ struct Picture {
     std::string hover_name{};
     bool held = false;                   // the pointer is down on it
     bool menu = false;                   // is_menu(): the mouse is for the screen, and the game gets no input
+    bool typing = false;                 // the focused element is a field that has the keyboard
+    Caret caret{};                       // of that field
+    std::string composing{};             // what an input method has not committed yet
+    std::uint64_t copies = 0;            // counts what was copied or cut; the window then gives `copied` to the system
+    std::string copied{};
     // Those of the trees' images that could be read, by the path the tree gives.
     std::map<std::string, std::shared_ptr<const Pixels>, std::less<>> images{};
 };
@@ -140,6 +183,8 @@ struct Target {
     const Node* node = nullptr;
     float x = 0, y = 0, width = 0, height = 0;
     bool clickable = true;  // not under pointerEvents "none"
+    float inner_x = 0, inner_y = 0, inner_width = 0, inner_height = 0, font_size = 0;
+    std::string font{};  // as layout() took it over
     bool holds(float px, float py) const { return px >= x && px < x + width && py >= y && py < y + height; }
 };
 std::vector<Target> targets_of(const Picture& picture, float width);
@@ -152,17 +197,21 @@ struct Controls {
     float px = 0, py = 0;  // in units of 1/1080 of the picture's height
     float width = 1920;    // of the picture, in the same units
     int tab = 0;           // the next (1) or the one before (-1)
+    std::vector<Edit> edits{};  // for a field that has the keyboard; then x, y, accept, back and tab are not looked at
+    std::string composing{};
 };
 
 struct Event {
-    enum class Kind : std::uint8_t { click, change, back };
+    enum class Kind : std::uint8_t { click, change, back, submit };
     Kind kind{};
     std::uint64_t key = 0;  // of the screen
     std::string name;
     double value = 0;       // of change
+    bool field = false;     // of change and submit: `text` is the value
+    std::string text{};
 };
 
-// The focus that keyboard, pad and pointer share. It is not part of the game: what comes of it are Events, and a run
+// The focus that keyboard, pad and pointer share, and the cursor of a field. It is not part of the game: what comes of it are Events, and a run
 // repeats from those. Only buttons, sliders and toggles that are shown, enabled and called something take it; where an
 // element is `modal`, only what is in the last such one.
 class Focus {
@@ -173,7 +222,16 @@ public:
     std::uint64_t hover_key() const { return hover_key_; }
     const std::string& hover_name() const { return hover_name_; }
     bool held() const { return held_; }
-    void clear() { key_ = hover_key_ = 0, name_.clear(), hover_name_.clear(), held_ = false; }
+    void clear() { key_ = hover_key_ = 0, name_.clear(), hover_name_.clear(), held_ = false, leave(); }
+    bool typing() const { return typing_; }
+    bool waiting() const { return !pending_.empty(); }  // typed, and not yet done
+    Caret caret() const { return caret_; }
+    const std::string& composing() const { return composing_; }
+    const std::string& copied() const { return clipboard_; }
+    std::uint64_t copies() const { return copies_; }
+    // Gives a field the keyboard, the cursor at its end.
+    void type_into(std::uint64_t key, const Node& field);
+    void leave() { typing_ = false, composing_.clear(), pending_.clear(); }
 
 private:
     std::uint64_t key_ = 0;
@@ -182,6 +240,11 @@ private:
     std::string hover_name_;
     bool held_ = false;     // the pointer went down on it
     bool pointing_ = false;  // the last input was the pointer's, not a key's or a pad's: nothing takes the focus by itself
+    bool typing_ = false;
+    Caret caret_;
+    std::string composing_, clipboard_;
+    std::uint64_t copies_ = 0;
+    std::vector<Edit> pending_;  // typed after a submit, for when the script has seen it
 };
 
 inline constexpr std::size_t kMostQuads = 20'000;
