@@ -258,8 +258,9 @@ village at night in radiance mode. One of them stores a known fault, see the hea
 - [x] Shadows by day in a new project: 0.07 stops below Unreal's with clouds, 0.13 above under a clear sky, where our path tracer is as bright as ours (`validation.md`, "The new project by day beside
       Unreal"). It said here that Unreal's sky light loses light. It does not: our pictures of it were cut (`default-look.md`, 6.3)
 - [ ] Clouds spread more evenly, together with their shape: the sky's mean light varies by 8 % from place to place in ours and by 2 % in Unreal (`clouds.md`). It moves the shade by 0.16 stops
-- [ ] The narrow shaded side of the starter's box is 0.10 stops brighter than in our path tracer under a clear sky and 0.16 with clouds. It is matte light in all colours, 3 % too much at the top edge and 35 % at the
-      floor, and not the gold post's: the path tracer shows the same with a matte post. The cause is not known. Next, small
+- [ ] Gloss of what GI rays hit goes in its own direction. It is spread evenly today, which makes the shaded side of the starter's box 8 % too bright in red above sunlit ground; without any it is 4 % too dark (`validation.md`, "The box's
+      shaded side"). After metal in the GI, which needs the same
+- [ ] Small: the same side in the main view, 10 pixels wide and seen at 8 degrees, is up to 21 % too bright near the floor beside the white ball, 2 to 13 % seen less flat. Not the size of the cells (a quarter of it), not the probes' filter, not the guided rays
 - [ ] Small cast shadows are too bright on the screen beside Unreal's, 0.34 to 0.46 stops in Mossbell where their light differs by 0.11 to 0.15 (`validation.md`, "Ekadia by day beside Unreal"). Look at `local_exposure` first
 - [ ] Later: Unreal darkens the corners of the picture more than we do, and its sky is greener: 0.53:1:1.70 against 0.57:1:1.85, 14 degrees up
 - [ ] Later: shade in the evening is bluer than Unreal's: 0.75:1:1.27 on the village's plaza against 1.02:1:1.04 (0.86:1:1.15 before the clearer air).

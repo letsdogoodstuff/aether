@@ -334,7 +334,21 @@ The colour of the shade, red to green to blue: 0.54 : 1 : 1.96 in ours and 0.58 
 - *Light from metal.* The gold post throws orange light on the ball and the floor beside it, in ours and in the path tracer; in Unreal hardly.
 
 **Where ours is off.** The floor between ball and gold post is 0.28 stops brighter than in the path tracer (0.25 with clouds): the GI takes metal for a matte surface (`radiance.md`). The box's narrow shaded side is 0.10 brighter
-(0.16 with clouds), and we do not know why. All else in the picture is within 0.06.
+(0.16 with clouds). All else in the picture is within 0.06.
+
+**The box's shaded side** [measured, clear sky, no haze, Radiance at 1920x1080 internal and output, path tracer 640x360]. Red light, ours over the path tracer's:
+
+| scene and view | today | without the gloss of what GI rays hit |
+|---|---|---|
+| box alone, its side seen straight on | 1.08 at every height | 0.96 to 0.97 |
+| box alone, main view (8 degrees, 10 pixels wide) | 1.05 to 1.08 | 0.93 to 0.95 |
+| with ball and post, main view, upper to lower | 1.05 to 1.21 | 0.97 to 1.07 |
+| with ball and post, past the ball (26 degrees) | 1.02 to 1.13, one place 1.18 | not taken |
+
+- *The gloss.* The GI adds a surface's gloss to its matte colour and so sends it out evenly. The sunlit floor's really goes on the way the sun shines, away from the box. About a third of it belongs on the box, so leaving it out is no
+  answer. It is likely the same on other sides turned away from the sun above sunlit ground.
+- *The rise towards the floor* comes with the ball and is mostly a matter of the narrow strip: seen less flat it is half as large. Cells of 6 instead of 25 cm take it from 1.19 to 1.14. The filter between probes and the rays guided by
+  light change it by less than 2 %. What the rest is, we do not know. No light leaks in at the foot: the floor there is within 3 % of the path tracer's.
 
 ## Ekadia by day beside Unreal, place by place
 
