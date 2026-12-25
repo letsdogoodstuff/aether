@@ -243,8 +243,14 @@ our three channels were fitted to the spectrum (Rayleigh 7.182, 13.736, 32.225 a
   chosen for the look.
 - **The ground below** was a second difference: Unreal's sky has one that sends back 0.40, ours had 0.18 (dry grass and soil). Since 2026-12-24 ours has 0.402: the sky is
   0.25 to 0.29 stops brighter. For the light in shadows see the next point.
-- **Shadows against sunlit floor** [M, light in nits, 1920 x 1080, radiance and hardware Lumen, the same places in both pictures]: in both new projects, with clouds, Unreal has 0.159
-  and ours 0.140, 0.18 stops darker; our path tracer says 0.133. The same scene without clouds: Unreal 0.085, ours 0.108, 0.34 stops brighter; our path tracer 0.109.
+- **Twilight** (sun 8 degrees below the horizon, clouds 0.4) [M, light in nits, 512 x 512, radiance and hardware Lumen]: ours glows higher in the west, 0.33 at 20 degrees up and 0.15 at 42, where
+  Unreal has 0.098 and 0.043; straight up ours has 0.047 and Unreal 0.027. Measured skies straight up: 15.88 magnitudes per square arcsecond (V) at Paranal, 2600 m high, and 0.27 less in
+  the Crimea, 600 m high (table 1 and section 5 of Patat, Ugolnikov and Postylyakov, 2006: https://arxiv.org/abs/astro-ph/0604128), so 0.048 and 0.062 cd/m2 [computed, 108000 x 10^(-0.4 V)].
+  Ours is 0.03 to 0.4 stops below that, Unreal 0.8 to 1.2: the darker twilight is not the truer one. For the glow above the horizon a measured source is still missing. Nothing is changed.
+- **Shadows against sunlit floor** [M, light in nits, 1920 x 1080, radiance and hardware Lumen]: Unreal's floor is a chessboard of 1 m tiles, the light ones 1.28 times as bright
+  in the sun as the dark ones, ours is even; so places are compared by tiles, light and dark in equal parts. In both new projects, with clouds, shadow over sunlit floor is 0.145 in Unreal and
+  0.121 in ours, 0.27 stops darker (0.11 against the light tiles, 0.45 against the dark). Our path tracer has the shadow 0.21 stops darker still [640 x 360, 512 samples],
+  so ours is not made brighter. An earlier 0.159 and 0.140 stood here, read without regard to the tiles. The same scene without clouds (read the old way): Unreal 0.085, ours 0.108, 0.34 stops brighter; our path tracer 0.109.
   There our sky is 0.18 to 0.25 stops darker than Unreal's from 1 to 21 degrees up, so what is seen of it does not explain a brighter shadow.
   Pictures straight up have since shown it [M, sun 35 degrees up]: there ours is 0.29 stops darker still, so Unreal's sky is the brighter one everywhere, and it lights
   the ground with 0.43 stops less than it shows ([validation.md](../architecture/validation.md)).

@@ -114,3 +114,39 @@ rough walls, up to 1.73 of 7.11 nits.
 
 Time per picture: Lumen 48.8 ms from above and 45.1 ms at eye level at 100 % resolution (30.8 and 28.8 ms with its default
 upscaling), Aether 21.8 and 19.8 ms.
+
+### What the torches' own holders shade
+
+There is no rule in ours that spares what stands around a lamp: iron ring and arm of a torch throw shadows like everything else. The one exception is a surface
+that glows with `emissive_lights` off and casts no shadow, the flame itself: the light of lamps passes it, in the picture and in the path tracer. Measured 2026-12-24, the eye view, 1920x1080
+native, Radiance mode, engine a4ebd56d with version ten's clouds and vignette, nits without lens effects; in the middle column the holders' `cast_shadows` is off:
+
+| place | Aether | without the holders' shadow | Unreal 5.8 |
+|---|---|---|---|
+| floor beside the pedestal | 0.299 | 0.732 | 0.240 |
+| floor in front of the figure | 0.544 | 1.065 | 0.497 |
+| floor, lower right: a bright patch in Unreal | 0.511 | 0.892 | 0.680 |
+| wall below the lamp | 0.985 | 1.295 | 1.258 |
+
+So the shadow is there, and on the floor about as deep as Unreal's. Its edge differs, and that is the size of the lamp. All lamps but the one in view off, direct light only: with our lamp of 4 cm radius,
+which is close to the iron, the shadow of ring and arm runs out into a gradient; with `source_radius` 0 the same engine draws the dark floor, the bright patch and
+the slits of light on the wall that Unreal's picture has. Unreal was given the same 4 cm (read back in the editor). Our path tracer, with 4 cm too, agrees with ours on the patch
+within 0.05 stops, where Unreal is 0.36 stops brighter: for a lamp of that size the soft picture is the right one.
+
+What the game itself does (Unity: `TorchShadows.cs`, `LightMarkerNode.cs`, `InstancedGroup.cs`, `PC_RPAsset.asset`): placed models cast shadows, torches too; a lamp is a point
+without size; the four nearest lamps get a shadow, at 85 % of its depth and with a narrow filter at the edge, the others none [read, not rendered]. So the game's look is the sharp one. The 4 cm
+of our lamps are the choice of the scene's converter, not the game's; which size Ekadia's torches get is open.
+
+## Water in the scenes for Unreal
+
+Until 2026-12-24 every picture of Twin Cascades and Mossbell Brook that Unreal made for us had water that was too dark, by our mistake: the pool of Twin Cascades 1577 nits
+beside our 4908. No comparison of water from before that day counts.
+
+- **What was wrong.** `Material.base_color` of our water is the colour of deep water: the share of the light that it sends back. The scene writer gave Unreal
+  the same number as the share that is scattered, and not absorbed, each time light meets a particle. Most of what is scattered is absorbed on its way out, so far less comes back: with
+  light going only up and down R = (1 - s) / (1 + s), s = sqrt(1 - w), so a share w of 0.245 sends back 0.070, and 0.29 sends back 0.085 [computed].
+- **What is done now.** The writer leaves the share open, and the script in the editor refuses water without it. Before a scene with water is built, Unreal draws cards of deep
+  water with eight shares beside matt cards of 0.18 and 0.5, under the scene's own sun and the template's sky. From them comes the share, for each colour, that sends back
+  what ours does; what is lost per metre follows from `base_color` and `clear_depth` by the engine's own formula. Then the scene's water is drawn as a card and
+  compared: more than 5 % of its brightest colour away from ours, and the scenes are not rendered.
+- **State:** the steps are rehearsed with a stand-in for the editor, right and wrong water both; not yet run in Unreal.
