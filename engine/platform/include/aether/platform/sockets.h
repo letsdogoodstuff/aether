@@ -4,6 +4,7 @@
 // none. What fails returns -1 or false, and socket_error() is the system's code for it (std::system_category) until the next call.
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <span>
 #include <string_view>
@@ -29,6 +30,13 @@ void set_waiting(int socket, bool waits);
 // Whether the process at the other end runs as this user.
 bool is_same_user(int socket);
 void close_socket(int socket);
+
+// TCP, over the loopback of this machine alone (127.0.0.1, or ::1 with `six`): there is no call that opens to other machines.
+// Neither accepting, connecting, reading nor writing waits. The sockets are used like the others below.
+int listen_loopback(std::uint16_t& port, bool six);  // port 0: any free one, and says which
+int connect_loopback(std::uint16_t port, bool six);  // done when it can be written; then connect_failed() says how
+int accept_tcp(int listener);
+bool connect_failed(int socket);
 
 // Bytes sent or received, 0 at the end of the stream, or -1; then again() tells whether it is only not possible now.
 std::ptrdiff_t send_some(int socket, std::string_view bytes);

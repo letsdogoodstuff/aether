@@ -1,6 +1,7 @@
 // Network play without a network: two engines in one process, joined by the memory carrier.
 #include <format>
 #include <fstream>
+#include <thread>
 
 #include "aether/net/session.h"
 #include "harness.h"
@@ -275,4 +276,33 @@ TEST_CASE("a script hosts, another joins, and bytes go there and back") {
     CHECK(said(player).find("0.1.2.255 9.0.1.2.255.9 grüß") != std::string::npos);
     CHECK(said(host).empty());
     CHECK(write_json(at(player("ui.tree"), "result")).find("at the table: 1") != std::string::npos);
+}
+
+TEST_CASE("two engines over TCP on this machine") {
+    // A port that is free now.
+    std::uint16_t port = net::tcp_carrier()->host({})->port();
+    REQUIRE(port != 0);
+    Seat host(net::tcp_carrier(), kListener), player(net::tcp_carrier(), kListener);
+    for (const Seat* seat : {&host, &player}) write(seat->dir.path / "network.json", std::format(R"({{"enabled": true, "port": {}}})", port));
+    host.step();
+    player.step();
+    REQUIRE_OK(host("net.host", R"({"name":"gm"})"));
+    host.step();
+    const auto until = [](const Seat& seat, const std::string& what) {
+        for (int i = 0; i < 1000; ++i) {
+            seat.step();
+            if (said(seat).find(what) != std::string::npos) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+    REQUIRE_OK(player("net.join", R"({"address":"localhost","name":"ann"})"));
+    REQUIRE(until(player, "joined gm"));
+    REQUIRE(until(host, "join ann"));
+    REQUIRE_OK(player("net.send", R"({"data":"over the wire"})"));
+    CHECK(until(host, "message over the wire"));
+    REQUIRE_OK(host("net.send", R"({"bytes":"AAEC/w=="})"));
+    CHECK(until(player, "message bytes0.1.2.255"));
+    REQUIRE_OK(host("sim.reset"));
+    CHECK(until(player, "lost the host left"));
 }

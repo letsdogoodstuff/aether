@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,6 +43,8 @@ public:
     virtual std::vector<Event> poll(std::size_t most_events, std::size_t most_bytes) = 0;
     // From the host to one player or, with `to` 0, to all; from a player to the host, whatever `to`.
     virtual void send(std::uint32_t to, std::string_view data, bool bytes) = 0;
+    // The port a host listens at; 0 otherwise.
+    virtual std::uint16_t port() const { return 0; }
 };
 
 struct Hosting {
@@ -51,8 +54,17 @@ struct Hosting {
 };
 
 struct Joining {
-    std::string address, name;  // address: host:port
+    std::string address, name;
+    std::uint16_t port = 0;  // where the address names none
 };
+
+struct Address {
+    std::string host;
+    std::uint16_t port = 0;
+};
+
+// "host", "host:port", "::1", "[::1]:port"; nothing for a port that is none.
+std::optional<Address> split_address(std::string_view text, std::uint16_t port);
 
 class Carrier {
 public:
@@ -64,5 +76,15 @@ public:
 
 // Tables within one process, for two engines in one test: nothing leaves it. The port of an address alone counts.
 std::shared_ptr<Carrier> memory_carrier();
+
+struct Timings {
+    int ping_ms = 5000;     // said when nothing else was
+    int silence_ms = 15000; // then the other side is gone
+    int admit_ms = 5000;    // from connecting to being at the table
+};
+
+// Over TCP. So far on this machine alone (127.0.0.1, ::1, localhost): without encryption and a room code nothing else may be
+// reached or let in.
+std::shared_ptr<Carrier> tcp_carrier(const Timings& timings = {});
 
 }  // namespace aether::net

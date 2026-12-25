@@ -1,6 +1,8 @@
 #include "aether/platform/sockets.h"
 
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -42,7 +44,70 @@ int failed(int fd) {
     return -1;
 }
 
+socklen_t loopback(sockaddr_storage& out, std::uint16_t port, bool six) {
+    out = {};
+    if (six) {
+        auto& a = reinterpret_cast<sockaddr_in6&>(out);
+        a.sin6_family = AF_INET6;
+        a.sin6_addr = in6addr_loopback;
+        a.sin6_port = htons(port);
+        return sizeof(a);
+    }
+    auto& a = reinterpret_cast<sockaddr_in&>(out);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(port);
+    return sizeof(a);
+}
+
+void prepare_tcp(int fd) {
+    prepare(fd);
+    const int on = 1;
+    ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+    set_waiting(fd, false);
+}
+
 }  // namespace
+
+int listen_loopback(std::uint16_t& port, bool six) {
+    sockaddr_storage address{};
+    socklen_t size = loopback(address, port, six);
+    const int fd = ::socket(address.ss_family, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    prepare(fd);
+    // So that a table can be opened again at once. It does not let two listen at one port.
+    const int on = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    if (::bind(fd, reinterpret_cast<const sockaddr*>(&address), size) != 0 || ::listen(fd, 128) != 0 ||
+        ::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) != 0) {
+        return failed(fd);
+    }
+    port = ntohs(six ? reinterpret_cast<const sockaddr_in6&>(address).sin6_port : reinterpret_cast<const sockaddr_in&>(address).sin_port);
+    set_waiting(fd, false);
+    return fd;
+}
+
+int connect_loopback(std::uint16_t port, bool six) {
+    sockaddr_storage address{};
+    const socklen_t size = loopback(address, port, six);
+    const int fd = ::socket(address.ss_family, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    prepare_tcp(fd);
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), size) == 0 || errno == EINPROGRESS) return fd;
+    return failed(fd);
+}
+
+int accept_tcp(int listener) {
+    const int fd = ::accept(listener, nullptr, nullptr);
+    if (fd >= 0) prepare_tcp(fd);
+    return fd;
+}
+
+bool connect_failed(int socket) {
+    int error = 0;
+    socklen_t size = sizeof(error);
+    return ::getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &size) != 0 || error != 0;
+}
 
 std::size_t max_socket_path() { return sizeof(sockaddr_un::sun_path) - 1; }
 

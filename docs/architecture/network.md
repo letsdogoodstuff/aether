@@ -6,10 +6,34 @@ up to 4 MiB, text or bytes, arrive whole and in order, or the connection ends.
 ## Parts
 
 - `engine/net`: the table (`aether/net/session.h`) and what carries it. No engine types, so it is tested and fuzzed
-  alone. So far one carrier: `memory_carrier()`, for two engines in one process.
+  alone. `tcp_carrier()` is what an engine has; `memory_carrier()` joins two engines in one process, for tests.
+- `aether/net/link.h`: the protocol of one connection, without the socket.
 - `commands_net.cpp`: `net.host`, `net.join`, `net.leave`, `net.send`, `net.peers`, for scripts and tools.
 - A game asks for the network in its project: `network.json` `{"enabled": true, "port": 47800}`. Without it, `net.host` and
   `net.join` are refused.
+
+## Ports and listening
+
+**Nothing listens unless `net.host` is called**, by a script or a tool, in a project whose `network.json` allows it. A
+table listens at TCP port **47800** unless `network.json` says another, and `net.join` uses the same when the address
+names none. It listens at 127.0.0.1 and ::1 only, and only these (and `localhost`) can be joined: until connections are
+encrypted and a room code is asked for, the engine has no call that opens to, or connects to, another machine.
+
+An exported game can host too, so its program asks the system for a listening socket, which it did not before. The check
+`player_program_takes_no_commands` holds it to that one: it has neither the command server nor its listener.
+
+## The protocol
+
+A frame is 4 bytes of length (least first), one byte of kind and the body. A player says hello (`AENT`, version, name);
+the host answers welcome (the player's number, its name) or refuse. Then text (UTF-8), bytes, bye (why) and ping.
+
+- A frame longer than 1 KiB before the welcome, or 4 MiB after it, ends the connection as soon as its length is read.
+- Anything out of turn or malformed ends the connection.
+- A connection that is not at the table within 5 s is closed. Eight such are kept at most, the newest.
+- A ping when nothing was said for 5 s; 15 s without a byte and the other side is gone.
+- A player may send 1000 frames at once and 200 a second after that; beyond that, and while more than 16 MiB or 4096
+  events wait to be picked up, the host stops reading, and TCP makes the sender wait.
+- One who does not take what is sent, so that more than 16 MiB wait for them, is dropped.
 
 ## In the simulation
 
@@ -28,5 +52,5 @@ up to 4 MiB, text or bytes, arrive whole and in order, or the connection ends.
 
 ## Limits
 
-16 players, 4 MiB per message, 16 MiB waiting for one side (who is slower is dropped), 64 events and 4 MiB per tick,
+16 players, 4 MiB per message, 16 MiB waiting for one side, 64 events and 4 MiB per tick,
 256 MiB of events in one record.

@@ -40,7 +40,7 @@ private:
     void close();
 
     Engine::Impl& engine_;
-    std::shared_ptr<net::Carrier> carrier_;
+    std::shared_ptr<net::Carrier> carrier_ = net::tcp_carrier();  // opens nothing until it is asked to
     std::unique_ptr<net::Session> session_;
     std::string role_;  // "host", "player" or none
     std::uint32_t me_ = 0;

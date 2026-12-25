@@ -103,11 +103,11 @@ Result<void> NetSystem::join(std::string address, std::string name) {
     const auto settings = allowed();
     if (!settings) return fail(settings.error());
     if (at_a_table()) return fail(ErrorCode::invalid_value, "this run is at a table already; net.leave first");
-    if (address.find(':') == std::string::npos) address += ':' + std::to_string(settings->port);
+    if (!net::split_address(address, settings->port)) return fail(ErrorCode::invalid_value, "not host or host:port", "address");
     role_ = "player";
     pending_.push_back(Json(Json::Object{{"type", "open"}}));
     if (engine_.input->replaying()) return {};
-    if (carrier_) session_ = carrier_->join({.address = std::move(address), .name = std::move(name)});
+    if (carrier_) session_ = carrier_->join({.address = std::move(address), .name = std::move(name), .port = settings->port});
     else pending_.push_back(json_of({.type = net::Event::Type::failed, .reason = "this engine has no network"}));
     return {};
 }

@@ -4,6 +4,7 @@
 
 #include <afunix.h>
 #include <aclapi.h>
+#include <ws2tcpip.h>
 #include <shlobj.h>
 
 #include <algorithm>
@@ -70,7 +71,76 @@ std::vector<std::byte> user_of(HANDLE process) {
     return {first, first + ::GetLengthSid(sid)};
 }
 
+int loopback(sockaddr_storage& out, std::uint16_t port, bool six) {
+    out = {};
+    if (six) {
+        auto& a = reinterpret_cast<sockaddr_in6&>(out);
+        a.sin6_family = AF_INET6;
+        a.sin6_addr = in6addr_loopback;
+        a.sin6_port = ::htons(port);
+        return sizeof(a);
+    }
+    auto& a = reinterpret_cast<sockaddr_in&>(out);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+    a.sin_port = ::htons(port);
+    return sizeof(a);
+}
+
+SOCKET make_tcp(int family) {
+    start_sockets();
+    return ::WSASocketW(family, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+}
+
+void prepare_tcp(SOCKET socket) {
+    const BOOL on = TRUE;
+    ::setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof(on));
+    u_long never = 1;
+    ::ioctlsocket(socket, static_cast<long>(FIONBIO), &never);
+}
+
 }  // namespace
+
+int listen_loopback(std::uint16_t& port, bool six) {
+    sockaddr_storage address{};
+    int size = loopback(address, port, six);
+    const SOCKET socket = make_tcp(address.ss_family);
+    if (socket == INVALID_SOCKET) return -1;
+    // Nobody else may take the port while we have it.
+    const BOOL on = TRUE;
+    ::setsockopt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&on), sizeof(on));
+    if (::bind(socket, reinterpret_cast<const sockaddr*>(&address), size) != 0 || ::listen(socket, 128) != 0 ||
+        ::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &size) != 0) {
+        return failed(socket);
+    }
+    port = ::ntohs(six ? reinterpret_cast<const sockaddr_in6&>(address).sin6_port : reinterpret_cast<const sockaddr_in&>(address).sin_port);
+    set_waiting(small_socket(socket), false);
+    return small_socket(socket);
+}
+
+int connect_loopback(std::uint16_t port, bool six) {
+    sockaddr_storage address{};
+    const int size = loopback(address, port, six);
+    const SOCKET socket = make_tcp(address.ss_family);
+    if (socket == INVALID_SOCKET) return -1;
+    prepare_tcp(socket);
+    if (::connect(socket, reinterpret_cast<const sockaddr*>(&address), size) == 0 || ::WSAGetLastError() == WSAEWOULDBLOCK) return small_socket(socket);
+    return failed(socket);
+}
+
+int accept_tcp(int listener) {
+    const SOCKET socket = ::accept(large_socket(listener), nullptr, nullptr);
+    if (socket == INVALID_SOCKET) return -1;
+    ::SetHandleInformation(reinterpret_cast<HANDLE>(socket), HANDLE_FLAG_INHERIT, 0);
+    prepare_tcp(socket);
+    return small_socket(socket);
+}
+
+bool connect_failed(int socket) {
+    int error = 0;
+    int size = sizeof(error);
+    return ::getsockopt(large_socket(socket), SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size) != 0 || error != 0;
+}
 
 bool runs_as_us(unsigned long process) {
     if (process == ::GetCurrentProcessId()) return true;

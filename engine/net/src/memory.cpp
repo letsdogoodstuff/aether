@@ -1,4 +1,3 @@
-#include <charconv>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -57,13 +56,6 @@ struct Table {
     }
 };
 
-std::uint16_t port_of(std::string_view address) {
-    std::uint16_t port = 0;
-    const std::string_view tail = address.substr(address.rfind(':') + 1);
-    std::from_chars(tail.data(), tail.data() + tail.size(), port);
-    return port;
-}
-
 class MemoryHost final : public Session {
 public:
     MemoryHost(std::shared_ptr<Hub> hub, const Hosting& what) : hub_(std::move(hub)) {
@@ -106,7 +98,8 @@ class MemoryPlayer final : public Session {
 public:
     MemoryPlayer(std::shared_ptr<Hub> hub, const Joining& who) : hub_(std::move(hub)) {
         const std::lock_guard lock(hub_->mutex);
-        const auto it = hub_->tables.find(port_of(who.address));
+        const auto address = split_address(who.address, who.port);
+        const auto it = hub_->tables.find(address ? address->port : 0);
         if (it == hub_->tables.end()) {
             seat_.inbox.put({.type = Event::Type::failed, .reason = "there is no table at this address"});
             return;
