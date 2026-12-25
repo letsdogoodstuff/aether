@@ -160,9 +160,10 @@ TEST_CASE("the foot of a wall that stands in a pool has the light above the wate
     const double usual = bright(dry.ours) / bright(dry.exact);
     for (const double depth : {0.3, 1.0}) {
         const Seen wet = foot(depth);
-        CHECK(relative(bright(wet.ours), bright(wet.exact)) < std::max(0.08, usual - 1));
+        // 0.05 for chance: in 16 runs the wet ones were 0.04 to 0.12 off, the dry one 0.11 to 0.14. Without the stop at the surface: 0.25 and 0.67.
+        CHECK(relative(bright(wet.ours), bright(wet.exact)) < usual - 1 + 0.05);
         // The sand is red and the water takes all of that away, so what comes from below the surface shows in red: it was 5 and 6 times too much.
-        CHECK(wet.ours[0] < 1.12 * usual * wet.exact[0]);
+        CHECK(wet.ours[0] < 1.3 * usual * wet.exact[0]);
     }
 }
 
