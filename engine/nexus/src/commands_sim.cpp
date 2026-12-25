@@ -43,6 +43,7 @@ void change_level(Engine::Impl& engine) {
     const auto state = engine.sim.state;
     const auto next_tick = engine.sim.next_tick;
     const std::uint64_t tick = engine.sim.tick, still = engine.sim.still;
+    auto without = std::move(engine.sim.without);
     engine.restarting = engine.changing_level = true;
     forget_run(engine);
     engine.restarting = engine.changing_level = false;
@@ -50,11 +51,12 @@ void change_level(Engine::Impl& engine) {
     engine.sim.next_tick = next_tick;
     engine.sim.tick = tick;
     engine.sim.still = still;
+    engine.sim.without = std::move(without);
     engine.sim.level = std::move(next.world);
     engine.sim.level_path = std::move(next.path);
     engine.sim.carried = std::move(next.carried);
     engine.sim.world = engine.sim.level->fork();
-    want_assets(engine, *engine.sim.world);
+    want_assets(engine);
     engine.level_changed = true;
 }
 

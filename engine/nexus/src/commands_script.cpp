@@ -1808,6 +1808,7 @@ private:
         what.speed = number("speed");
         what.time = number("time");
         if (const Json* loop = args.find("loop")) what.loop = *loop->as_bool();
+        if (what.clip.contains('#')) await_file(engine_, what.clip);
         auto next = engine_.played(running(), *id, what);
         if (!next) return fail(std::move(next.error()));
         Json out(Json::Object{{"clip", next->clip}});

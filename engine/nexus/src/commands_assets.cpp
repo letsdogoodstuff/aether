@@ -46,7 +46,7 @@ std::string text(const Json& args, std::string_view key) {
 // Made by the first command that needs it, so that a project without assets costs nothing.
 Result<AssetDatabase*> database(Engine::Impl& engine) {
     if (engine.assets) return engine.assets->db.get();
-    assets::DatabaseConfig config{.root = engine.options.project, .release_pixels = true};
+    assets::DatabaseConfig config{.root = engine.options.project, .release_pixels = true, .slower = engine.options.slower_assets};
     const auto files = player_files_folder(engine.options);
     if (files) config.files = *files;  // else there are none, and game.pick says why
     config.files_cache = player_cache_folder(engine.options);
@@ -419,7 +419,7 @@ void have_for_game(Call& call) {
         const auto info = handle ? db.info(*handle) : std::nullopt;
         if (!info || info->status != assets::AssetStatus::pending || Clock::now() >= until) return;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (!db.apply_completed().empty()) ++call.engine.assets_version;
+        call.engine.apply_imports();
     }
 }
 
@@ -531,9 +531,23 @@ Result<Reply> asset_instantiate(Call& call) {
 
 Result<AssetDatabase*> project_assets(Engine::Impl& engine) { return database(engine); }
 
+void Engine::Impl::apply_imports() {
+    if (!assets || assets->db->apply_completed().empty()) return;
+    ++assets_version;
+    // The run goes on with what it was going without: from here on it is another one than it would have been.
+    for (std::size_t i = 0, count = sim.without.size(); i < count; ++i) {
+        const Simulation::Without one = sim.without[i];
+        const bool last = std::ranges::none_of(sim.without.begin() + static_cast<std::ptrdiff_t>(i) + 1, sim.without.end(), [&](const auto& w) { return w.file == one.file; });
+        const auto handle = assets->db->find(one.file);
+        if (one.problem.empty() || !last || !handle || !assets->db->model(*handle)) continue;
+        logger.log(LogLevel::warn, "assets", std::format("{} has come after all: the simulation has it from tick {} on", one.file, sim.tick + 1));
+        sim.without.push_back({.at = sim.tick + (ticking ? 0 : 1), .file = one.file, .problem = {}});
+    }
+}
+
 void Engine::Impl::assets_tick(Clock::time_point now) {
     if (!assets) return;
-    if (!assets->db->apply_completed().empty()) ++assets_version;
+    apply_imports();
     picks_tick();
     if (now >= assets->next_poll) {
         assets->next_poll = now + kPollEvery;
@@ -629,32 +643,157 @@ void request_files(Engine::Impl& engine, const std::vector<std::string>& referen
 }
 }  // namespace
 
-void want_assets(Engine::Impl& engine, const World& world) {
-    request_files(engine, assets::asset_references(world.snapshot()));
-    if (!engine.assets || engine.assets->db->pending() == 0) return;
-    engine.sim.loading_until = Clock::now() + std::chrono::seconds(60);
+namespace {
+using Files = std::set<std::string>;
+
+void add_file(Files& files, const std::string& reference) {
+    if (std::string path = source_file(reference); !path.empty()) files.insert(std::move(path));
+}
+
+void files_of_collider(const World& world, EntityId id, Files& files) {
+    const auto* c = world.get<scene::Collider>(id);
+    if (!c || c->shape != scene::ColliderShape::mesh) return;
+    if (!c->mesh.empty()) add_file(files, c->mesh);
+    else if (const auto* renderer = world.get<scene::MeshRenderer>(id)) add_file(files, renderer->mesh);
+}
+
+// What a tick reads for the entity, and for all below it. Any mesh below an Animator may have the joints that its clip moves and its
+// sockets sit on.
+Files files_of(const World& world, EntityId id, bool below) {
+    Files files;
+    bool figure = false;
+    for (EntityId at = world.parent(id); at.value != 0 && !figure; at = world.parent(at)) figure = world.get<scene::Animator>(at) != nullptr;
+    std::vector<std::pair<EntityId, bool>> open{{id, figure}};
+    while (!open.empty()) {
+        auto [at, in_figure] = open.back();
+        open.pop_back();
+        files_of_collider(world, at, files);
+        if (const auto* a = world.get<scene::Animator>(at)) {
+            in_figure = true;
+            add_file(files, a->clip);
+        }
+        if (const auto* renderer = in_figure ? world.get<scene::MeshRenderer>(at) : nullptr) add_file(files, renderer->mesh);
+        if (!below) break;
+        for (const EntityId child : world.children(at)) open.emplace_back(child, in_figure);
+    }
+    return files;
+}
+
+Files files_of(const World& world) {
+    Files files;
+    for (const EntityId id : world.query(std::array{scene::ComponentType::collider})) files_of_collider(world, id, files);
+    for (const EntityId id : world.query(std::array{scene::ComponentType::animator})) files.merge(files_of(world, id, true));
+    return files;
+}
+
+// Whether the file's content is there. If not: whether it may still come, or else why it does not.
+struct Arrival {
+    bool there = false, coming = false;
+    std::string problem{};
+};
+Arrival arrival_of(Engine::Impl& engine, const std::string& file) {
+    const auto db = database(engine);
+    if (!db) return {.problem = db.error().front().message};
+    auto handle = (*db)->find(file);
+    if (!handle) {
+        const auto asked = (*db)->request_import(file);
+        if (!asked) return {.problem = asked.error().front().message};
+        handle = *asked;
+    }
+    if ((*db)->model(*handle)) return {.there = true};
+    const auto info = (*db)->info(*handle);
+    if (info && info->importing) return {.coming = true};
+    return {.problem = info && !info->errors.empty() ? info->errors.front().message : "it has no content"};
+}
+
+// The last that the run was told of a file that it went without, or null.
+const Simulation::Without* told(const Simulation& sim, std::string_view file) {
+    const auto it = std::ranges::find(sim.without.rbegin(), sim.without.rend(), file, &Simulation::Without::file);
+    return it != sim.without.rend() ? &*it : nullptr;
+}
+
+// False: some of the files may still come. Else the run goes on, and without what is missing.
+bool settled(Engine::Impl& engine, const Files& files) {
+    Simulation& sim = engine.sim;
+    std::vector<Simulation::Without> missing;
+    bool coming = false;
+    for (const std::string& file : files) {
+        Arrival a = arrival_of(engine, file);
+        if (a.there) continue;
+        if (const auto* before = told(sim, file); before && !before->problem.empty()) continue;  // one wait for each file
+        coming |= a.coming;
+        if (a.coming) a.problem = std::format("it was not read within {:.3g} s", std::chrono::duration<double>(engine.options.asset_wait).count());
+        missing.push_back({.at = sim.tick + (engine.ticking ? 0 : 1), .file = file, .problem = std::move(a.problem)});
+    }
+    if (coming) {
+        const auto now = Clock::now();
+        if (!sim.loading_until) sim.loading_until = now + engine.options.asset_wait;
+        if (now < *sim.loading_until) return false;
+    }
+    sim.loading_until.reset();
+    for (Simulation::Without& one : missing) {
+        engine.logger.log(LogLevel::warn, "assets", std::format("the simulation goes on without {}: {}", one.file, one.problem));
+        sim.without.push_back(std::move(one));
+    }
+    return true;
+}
+
+void await_files(Engine::Impl& engine, const Files& files) {
+    while (!files.empty() && !settled(engine, files)) {
+#ifdef AETHER_RENDER
+        engine.publish_waiting();  // a window goes on by itself and can say that it waits
+#endif
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        engine.apply_imports();
+    }
+}
+}  // namespace
+
+bool assets_awaited(Engine::Impl& engine) {
+    Simulation& sim = engine.sim;
+    if (sim.world && !sim.files_there) sim.files_there = settled(engine, files_of(*sim.world));
+    return sim.world && !sim.files_there;
+}
+
+void await_assets(Engine::Impl& engine) {
+    if (!engine.sim.world || engine.sim.files_there) return;
+    await_files(engine, files_of(*engine.sim.world));
+    engine.sim.files_there = true;
+}
+
+void want_assets(Engine::Impl& engine) {
+    request_files(engine, assets::asset_references(engine.sim.world->snapshot()));
+    engine.sim.files_there = false;
     // A run that is playing is held by advance(), which goes on serving its window.
     if (engine.sim.state != Simulation::State::playing) await_assets(engine);
 }
 
-void await_assets(Engine::Impl& engine) {
-#ifdef AETHER_RENDER
-    if (engine.sim.loading_until) engine.publish_live();  // a window goes on by itself and can say that it waits
-#endif
-    while (assets_awaited(engine, Clock::now())) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        engine.assets_tick(Clock::now());
-    }
+void await_file(Engine::Impl& engine, std::string_view reference) {
+    Files files;
+    add_file(files, std::string(reference));
+    await_files(engine, files);
 }
 
-bool assets_awaited(Engine::Impl& engine, Clock::time_point now) {
-    if (!engine.sim.loading_until) return false;
-    if (engine.assets && engine.assets->db->pending() != 0) {
-        if (now < *engine.sim.loading_until) return true;
-        engine.logger.log(LogLevel::warn, "assets", "not every asset of the scene is there after 60 s; it goes on without");
-    }
-    engine.sim.loading_until.reset();
-    return false;
+void await_files_of(Engine::Impl& engine, EntityId id, bool below) { await_files(engine, files_of(*engine.sim.world, id, below)); }
+
+// The parts of a tick that write a component again and again name the same files each time, or none: only others are looked for.
+Result<void> Engine::Impl::set_in_run(EntityId id, scene::ComponentValue value) {
+    const ComponentType type = scene::type_of(value);
+    const bool read_by_ticks = type == ComponentType::mesh_renderer || type == ComponentType::animator || type == ComponentType::collider;
+    const std::vector<std::string> names = assets::references_of(value);
+    const auto* solid = std::get_if<scene::Collider>(&value);
+    bool same = names.empty() && !read_by_ticks;
+    if (!same)
+        if (const auto before = sim.world->component(id, type)) {
+            const bool reshaped = solid && solid->shape != std::get<scene::Collider>(*before).shape;
+            same = !reshaped && names == assets::references_of(*before);
+        }
+    if (auto written = sim.world->set(id, std::move(value)); !written) return written;
+    sim.driven.emplace(id, type);
+    if (same) return {};
+    request_files(*this, names);
+    if (read_by_ticks) await_files_of(*this, id, type == ComponentType::animator);
+    return {};
 }
 
 void Engine::Impl::request_referenced(const scene::EntityRecord& record) { request_files(*this, assets::references_of(record)); }

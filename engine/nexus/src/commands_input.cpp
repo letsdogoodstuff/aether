@@ -195,6 +195,16 @@ Result<Reply> recording(Call& call) {
     reply.result.set("runs", std::move(list)).set("tick", engine.sim.tick);
     if (engine.input->record_cut()) reply.warnings.emplace_back("more than 256 MiB arrived over the network: the record stops short of all of it");
     if (more) reply.result.set("more_from", more);
+    if (!engine.sim.without.empty()) {
+        Json files = Json::make_array();
+        for (const Simulation::Without& one : engine.sim.without) {
+            Json entry(Json::Object{{"at", one.at}, {"file", one.file}});
+            if (one.problem.empty()) entry.set("came", true);
+            else entry.set("error", one.problem);
+            files.push(std::move(entry));
+        }
+        reply.result.set("without", std::move(files));
+    }
     return reply;
 }
 
@@ -421,7 +431,10 @@ void register_input_commands(Registry& registry) {
                   .kind = CommandKind::query,
                   .args = object({{"from", integer("Tick; default 1", 1)}}),
                   .result = object({{"runs", array(any("{at, ticks, actions}"), "Ticks at rest are left out")}, {"tick", integer("")},
-                                    {"more_from", integer("There is more: ask again from here")}}),
+                                    {"more_from", integer("There is more: ask again from here")},
+                                    {"without", array(object({{"at", integer("The first tick for which it is so")}, {"file", string("")}, {"error", string("Why the run went on without it")},
+                                                              {"came", boolean("It has come after all")}}),
+                                                      "Files that the simulation reads and did not have, if any: with the same inputs the run is the same only where they are missing too")}}),
                   .handler = &recording});
 }
 

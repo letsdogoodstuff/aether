@@ -55,6 +55,9 @@ struct EngineOptions {
     // or with trust_code, which is remembered. Only the person who starts the engine sets it: no command does.
     bool trust_code = false;
     std::filesystem::path user_folder{};  // where that is remembered; empty: the user's own folder for Aether
+    // The longest that the simulation stands still for the files that a tick reads (figures, clips, meshes of colliders).
+    std::chrono::milliseconds asset_wait{60'000};
+    std::chrono::milliseconds slower_assets{0};  // for tests: every import takes this much longer, as from a slow disk
 };
 
 class Engine {
@@ -119,8 +122,8 @@ public:
     // project's scripts `entries`, or their compile errors; ship_scripts takes that in place of the compiler.
     Result<Json> compile_scripts(const std::vector<std::string>& entries);
     Result<void> ship_scripts(const Json& scripts);
-    // Whether files that the scene names are still being read. A game waits for them before its first tick, or how long
-    // reading takes would decide what the tick finds.
+    // Whether files that the scene names are still being read. A shipped game shows its loading picture until they are there. What a
+    // tick reads is waited for in any case.
     bool assets_loading() const;
     // Whether game.quit has been called in a shipped game: its player then closes the window and ends.
     bool quit_asked() const;

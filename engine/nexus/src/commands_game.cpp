@@ -492,12 +492,7 @@ private:
     static GameSystem& of(void* engine) { return *static_cast<GameSystem*>(engine); }
     scene::World* world() { return engine_.sim.world ? &*engine_.sim.world : nullptr; }
     bool write(EntityId id, scene::ComponentValue value) {
-        scene::World* w = world();
-        if (!w) return false;
-        const scene::ComponentType type = scene::type_of(value);
-        if (!w->set(id, std::move(value))) return false;
-        engine_.sim.driven.emplace(id, type);
-        return true;
+        return world() && engine_.set_in_run(id, std::move(value));
     }
     const scene::FieldSchema* field_of(AetherText component, AetherText field, const scene::ComponentSchema*& schema) {
         schema = scene::find_component(sv(component));

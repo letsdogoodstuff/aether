@@ -124,9 +124,10 @@ std::vector<std::array<float, 4>> tangents_of(const std::vector<Vec3>& p, const 
     return out;
 }
 
-Result<void> known_material(const Engine::Impl& engine, std::string_view reference, const std::string& path) {
+Result<void> known_material(Engine::Impl& engine, std::string_view reference, const std::string& path) {
+    await_file(engine, reference);
     const assets::AssetDatabase* db = engine.asset_database();
-    if (!db || db->pending() != 0) return {};  // it may still be on its way
+    if (!db) return {};
     if (reference.starts_with("asset:")) reference.remove_prefix(6);
     const auto handle = db->find(reference);
     const auto info = handle ? db->info(*handle) : std::nullopt;

@@ -11,6 +11,7 @@
 // imported; a background encode later publishes the same content as bc7 and bc5, raising the version
 // again. Only the encoded form is cached.
 
+#include <chrono>
 #include <map>
 #include <cstdint>
 #include <filesystem>
@@ -124,6 +125,7 @@ struct DatabaseConfig {
     // pictures, unless file_limits says otherwise.
     std::filesystem::path files_cache{};
     ImportLimits file_limits{};
+    std::chrono::milliseconds slower{0};  // for tests: every import takes this much longer, as from a slow disk
 };
 
 // What names a file of DatabaseConfig::files.

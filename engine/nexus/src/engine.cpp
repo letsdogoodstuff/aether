@@ -213,6 +213,17 @@ Result<std::uint64_t> Engine::Impl::commit(std::vector<Delta> deltas, const std:
     return number;
 }
 
+namespace {
+// Whether a tick may now read other files for the entity or for what is below it.
+bool reads_other_files(const Delta& d) {
+    if (!d.before || !d.after || d.before->parent != d.after->parent) return d.after.has_value();
+    return std::ranges::any_of(std::array{ComponentType::mesh_renderer, ComponentType::animator, ComponentType::collider}, [&](ComponentType type) {
+        const ComponentValue *was = component_in(*d.before, type), *now = component_in(*d.after, type);
+        return now && (!was || !(*was == *now));
+    });
+}
+}  // namespace
+
 Result<Reply> mutate(Call& call, const std::string& label, const std::string& kind,
                      const std::function<Result<void>(Editor&, Reply&)>& body, bool forward) {
     Engine::Impl& engine = call.engine;
@@ -236,6 +247,8 @@ Result<Reply> mutate(Call& call, const std::string& label, const std::string& ki
                 const ComponentValue* was = d.before ? component_in(*d.before, type) : nullptr;
                 if (!was || !(*was == value)) engine.sim.driven.emplace(d.id, type);
             }
+            // What is made comes one by one, with all below it.
+            if (reads_other_files(d)) await_files_of(engine, d.id, d.before.has_value());
         }
         return reply;
     }
@@ -355,6 +368,7 @@ void Engine::Impl::forward(const std::vector<Delta>& deltas, Reply& reply) {
             if (auto r = world.apply({&record, 1}, {}); !r) skip(record.id, "entity", r.error().front().message);
         }
     }
+    if (std::ranges::any_of(deltas, reads_other_files)) sim.files_there = false;  // looked for before the next tick
     Json out = Json::make_object();
     out.set("forwarded", true);
     if (skipped_count) {
@@ -368,20 +382,14 @@ namespace {
 
 class Context final : public SimContext {
 public:
-    Context(Simulation& sim, double step) : sim_(sim), step_(step) {}
-    const World& world() const override { return *sim_.world; }
-    Result<void> set(EntityId id, ComponentValue value) override {
-        const ComponentType type = scene::type_of(value);
-        auto result = sim_.world->set(id, std::move(value));
-        if (result) sim_.driven.emplace(id, type);
-        return result;
-    }
-    double dt() const override { return step_; }
-    std::uint64_t tick() const override { return sim_.tick; }
+    explicit Context(Engine::Impl& engine) : engine_(engine) {}
+    const World& world() const override { return *engine_.sim.world; }
+    Result<void> set(EntityId id, ComponentValue value) override { return engine_.set_in_run(id, std::move(value)); }
+    double dt() const override { return 1.0 / engine_.options.tick_hz; }
+    std::uint64_t tick() const override { return engine_.sim.tick; }
 
 private:
-    Simulation& sim_;
-    double step_;
+    Engine::Impl& engine_;
 };
 
 }  // namespace
@@ -389,7 +397,7 @@ private:
 void Engine::Impl::run_tick(std::vector<double>* took) {
     await_assets(*this);
     ++sim.tick;
-    Context context(sim, 1.0 / options.tick_hz);
+    Context context(*this);
     ticking = true;
     const bool frozen = sim.frozen;
     if (frozen) ++sim.still;
@@ -418,7 +426,7 @@ void Engine::Impl::run_tick(std::vector<double>* took) {
 }
 
 void Engine::Impl::between_ticks(const std::function<void(SimContext&)>& work) {
-    Context context(sim, 1.0 / options.tick_hz);
+    Context context(*this);
     ticking = true;
     work(context);
     ticking = false;
@@ -970,7 +978,7 @@ void Engine::advance(Clock::time_point now) {
     for (auto& step : std::exchange(w.waiting, {}))
         if (!step(now)) w.waiting.push_back(std::move(step));
     // The clock begins with the scripts, or how long the compiler takes would decide what they find.
-    const bool loading = assets_awaited(w, now);
+    const bool loading = assets_awaited(w);
     if (w.sim.state == Simulation::State::playing && (loading || !scripts_ready(w))) {
         w.sim.next_tick = now + std::chrono::milliseconds(5);
     } else if (w.sim.state == Simulation::State::playing) {

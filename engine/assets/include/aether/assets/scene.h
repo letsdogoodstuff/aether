@@ -19,6 +19,7 @@ Result<EntityId> instantiate(scene::World& world, const Model& model, std::strin
 
 // The asset references one entity's components hold, empty ones left out.
 std::vector<std::string> references_of(const scene::EntityRecord& record);
+std::vector<std::string> references_of(const scene::ComponentValue& value);
 
 // Every asset reference held by components of the snapshot, sorted, without duplicates.
 std::vector<std::string> asset_references(const scene::Snapshot& snapshot);

@@ -167,7 +167,10 @@ Result<Reply> query(Call& call) {
 
     auto parsed = Query::parse(args, engine.options.max_page);
     if (!parsed) return fail(std::move(parsed.error()));
-    parsed->mesh_bounds = [&engine](std::string_view reference) { return mesh_bounds(engine, reference); };
+    parsed->mesh_bounds = [&](std::string_view reference) {
+        if (call.script) await_file(engine, reference);
+        return mesh_bounds(engine, reference);
+    };
     const Query& q = *parsed;
 
     std::vector<EntityId> candidates;

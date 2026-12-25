@@ -10,6 +10,7 @@
 #include <mutex>
 #include <set>
 #include <system_error>
+#include <thread>
 
 #include "aether/assets/cooked.h"
 #include "aether/assets/import.h"
@@ -673,6 +674,7 @@ struct AssetDatabase::Impl {
             Done done;
             // A result must always arrive, or the source would stay pending.
             try {
+                if (config.slower.count() > 0) std::this_thread::sleep_for(config.slower);
                 done = run_import(request, *jobs);
             } catch (const std::exception& e) {
                 done = Done{};

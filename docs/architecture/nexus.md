@@ -107,10 +107,26 @@ happens at the end of the tick, in the one place where `game.load` and `game.res
 The run then is a fork of that scene: the clock, the input and its record go on, everything else begins as in a new run.
 `sim.keep` is refused there and edits of the authored scene are not forwarded. Saved games hold the scene's path and the
 carried value (up to 64 KB of JSON); a save without them is of the authored scene. Recovery keeps the authored scene
-alone, never a run, in a level or not. The simulation stands
-still until the scene's assets are there (60 s at most), and a playing window keeps its last picture meanwhile. Stepped or
-paused, the call waits instead. `sim.reset` and `game.restart` return to the authored scene. `audio.play {keep: true}` (only without a place) goes on through a change of level
+alone, never a run, in a level or not. `sim.reset` and `game.restart` return to the authored scene. `audio.play {keep: true}` (only without a place) goes on through a change of level
 and is not started a second time while it plays; all other sounds stop.
+
+**No tick runs without the files that it reads**, or how long a disk takes would decide what happens in the game, and a recording, a
+saved game or a test would go another way on another computer. These are the models with a mesh below an `Animator` (its joints,
+which clips move and sockets sit on), the clips, and the meshes of colliders of the shape `mesh`, over which paths are found
+too. It holds wherever a run comes to need them:
+
+- before the first tick: `sim.play`, `sim.step`, `game.restart`, a change of level; and `game.load`, before anything is put back.
+  A playing run is held by `advance()`: a window keeps its last picture and can say that it waits, commands are answered. Stepped or
+  paused, and in `game.load`, the call waits instead; the window goes on by itself.
+- when a script, the game's C++ or an edit from outside gives an entity such a file during the run. A script's call waits within
+  its tick, so that what it asks next already sees the mesh. Waiting takes none of a script's time or steps.
+- when a script asks for what only the file knows: `bounds` in `scene.query`, a material in `mesh.set`, a clip in `animator.play`.
+
+What is only drawn (all other models, textures) holds nothing up: the picture has it when it has come. A file that is missing or
+broken holds nothing up either, and one that is not there after 60 s (`EngineOptions::asset_wait`) no longer: the run goes on without
+it, the log says so, and `sim.recording` lists it under `without` with the first tick and the reason, and once more with
+`came` if it is read after all, because from there on the run is another one. `EngineOptions::slower_assets` makes every
+import take longer, for tests (`nexus_waiting_tests`).
 
 `sim.step` takes `actions` (held for its ticks, as in `sim.input`) and returns `log`, the first 50 lines those ticks
 logged, `log_left_out`, and `broke`, the scripts switched off in them. A script that does not run (no file, a type error, a

@@ -375,7 +375,6 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
         engine.sim.level = std::move(level->second);
         engine.sim.carried = std::move(carried);
         engine.sim.world = engine.sim.level->fork();
-        want_assets(engine, *engine.sim.world);
     }
     engine.sim.world->reserve_ids(next_id);
     std::vector<EntityRecord> upserts;
@@ -387,6 +386,7 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     if (auto applied = engine.sim.world->apply(upserts, removals); !applied) return fail(std::move(applied.error()));
     engine.sim.tick = *tick->as_uint();
     if (const Json* still = saved.find("still")) engine.sim.still = std::min(still->as_uint().value_or(0), engine.sim.tick);
+    want_assets(engine);  // what follows is made of them
     for (const Json& one : *driven->as_array()) {
         const Json::Array* a = one.as_array();
         if (!a || a->size() != 2 || !(*a)[0].as_uint() || !(*a)[1].as_uint() || *(*a)[1].as_uint() >= scene::kComponentTypeCount) return unfit("what is driven");

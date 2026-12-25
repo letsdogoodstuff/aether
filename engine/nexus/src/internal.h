@@ -204,7 +204,16 @@ struct Simulation {
         Json carried;
     };
     std::optional<Level> next_level;  // asked for during the tick; of this, game.load and restart the one asked for last
-    std::optional<Clock::time_point> loading_until;  // the assets of a new scene are waited for, until then at most
+    // What the ticks read from files (assets_awaited): whether it is there, or given up; until when it is waited for at most, while it
+    // is; and what the run went without, or got after that.
+    bool files_there = false;
+    std::optional<Clock::time_point> loading_until;
+    struct Without {
+        std::uint64_t at = 0;  // the first tick for which that is so
+        std::string file;
+        std::string problem;   // empty: it has come
+    };
+    std::vector<Without> without;
     // What the run's changes are against: the level, or the authored world.
     const scene::World& base(const scene::World& authored) const { return level ? *level : authored; }
 };
@@ -351,6 +360,8 @@ struct Engine::Impl {
     // Imports, in the background, the files that `world` names and that no command has asked for. So a loaded or
     // recovered scene, and every way of setting a reference, shows its models without anyone importing them.
     void request_referenced(const scene::EntityRecord& record);  // of a change
+    Result<void> set_in_run(EntityId id, scene::ComponentValue value);  // by a system or the game's code, which drives it from here on
+    void publish_waiting();                                             // to a window: the picture stands
     void check_pixels();  // AssetDatabase::check_pixels, if there is a database
     void note_references();  // of the whole scene, after it has been replaced
     std::uint64_t worlds = 0;  // how often the authored world was replaced by another
@@ -360,6 +371,7 @@ struct Engine::Impl {
     window::Control* window = nullptr;                              // not ours
     std::shared_ptr<struct AssetState> assets;                      // commands_assets.cpp, as the next five
     void assets_tick(Clock::time_point now);
+    void apply_imports();  // what has been read by now is there from here on
     // True: `request` is assets.instantiate of a file that has to be imported first. `run` is then called once the
     // import is over or its time is up, with `gone` if the connection has closed meanwhile.
     bool await_import(std::uint64_t connection, const Json& request, const std::atomic<bool>* cancelled, std::function<void(bool gone)> run);
@@ -476,11 +488,16 @@ void meshes_changed(Engine::Impl& engine);            // commands_physics.cpp: t
 void save_if_asked(Engine::Impl& engine);
 void load_asked(Engine::Impl& engine, const std::string& slot);  // a script's game.load; commands_save.cpp
 void change_level(Engine::Impl& engine);  // to sim.next_level; commands_sim.cpp
-// For a run that changes its scene; commands_assets.cpp. The simulation stands still until what the scene refers to is
-// there, so that how long an import takes decides nothing in the game. assets_awaited: still to wait for.
-void want_assets(Engine::Impl& engine, const scene::World& world);
-bool assets_awaited(Engine::Impl& engine, Clock::time_point now);
-void await_assets(Engine::Impl& engine);  // blocks, for a tick that is asked for now
+// No tick runs without the files that it reads, so that how long an import takes decides nothing in the game: the meshes below an
+// Animator, its clips, and the meshes of colliders, which paths are found over too. What is only drawn is not waited for. A file
+// that is missing, broken or not there after EngineOptions::asset_wait is gone without; the log and sim.recording say so.
+// commands_assets.cpp.
+bool assets_awaited(Engine::Impl& engine);  // whether the run still has to wait
+void await_assets(Engine::Impl& engine);    // blocks, for a tick that is asked for now
+void want_assets(Engine::Impl& engine);     // the run is in another scene: asks for all that it names; waits, unless advance() does
+void await_file(Engine::Impl& engine, std::string_view reference);  // for a script's question about it
+// In a tick: components or the parent of an entity have changed. `below`: with what is below it.
+void await_files_of(Engine::Impl& engine, EntityId id, bool below);
 void quit_run(Engine::Impl& engine);     // what game.quit does; commands_sim.cpp
 // Has the reply wait until the scripts that the request put on entities are checked, and adds what is wrong as warnings.
 void check_changed_scripts(Engine::Impl& engine, Reply& reply);  // commands_script.cpp

@@ -146,30 +146,37 @@ Result<EntityId> instantiate(scene::World& world, const Model& model, std::strin
     return *root;
 }
 
-std::vector<std::string> references_of(const scene::EntityRecord& record) {
+std::vector<std::string> references_of(const scene::ComponentValue& value) {
     std::vector<std::string> out;
     const auto add = [&](const std::string& ref) {
         if (!ref.empty()) out.push_back(ref);
     };
-    for (const scene::ComponentValue& value : record.components) {
-        if (const auto* mesh = std::get_if<scene::MeshRenderer>(&value)) {
-            add(mesh->mesh);
-            add(mesh->material);
-        } else if (const auto* material = std::get_if<scene::Material>(&value)) {
-            add(material->base_color_texture);
-            add(material->normal_texture);
-            add(material->metallic_roughness_texture);
-            add(material->emissive_texture);
-        } else if (const auto* point = std::get_if<scene::PointLight>(&value)) {
-            add(point->pattern);
-        } else if (const auto* spot = std::get_if<scene::SpotLight>(&value)) {
-            add(spot->pattern);
-        } else if (const auto* sky = std::get_if<scene::SkyLight>(&value)) {
-            add(sky->environment);
-        } else if (const auto* animator = std::get_if<scene::Animator>(&value)) {
-            add(animator->clip);
-        }
+    if (const auto* mesh = std::get_if<scene::MeshRenderer>(&value)) {
+        add(mesh->mesh);
+        add(mesh->material);
+    } else if (const auto* material = std::get_if<scene::Material>(&value)) {
+        add(material->base_color_texture);
+        add(material->normal_texture);
+        add(material->metallic_roughness_texture);
+        add(material->emissive_texture);
+    } else if (const auto* point = std::get_if<scene::PointLight>(&value)) {
+        add(point->pattern);
+    } else if (const auto* spot = std::get_if<scene::SpotLight>(&value)) {
+        add(spot->pattern);
+    } else if (const auto* sky = std::get_if<scene::SkyLight>(&value)) {
+        add(sky->environment);
+    } else if (const auto* animator = std::get_if<scene::Animator>(&value)) {
+        add(animator->clip);
+    } else if (const auto* collider = std::get_if<scene::Collider>(&value)) {
+        if (collider->shape == scene::ColliderShape::mesh) add(collider->mesh);
     }
+    return out;
+}
+
+std::vector<std::string> references_of(const scene::EntityRecord& record) {
+    std::vector<std::string> out;
+    for (const scene::ComponentValue& value : record.components)
+        for (std::string& ref : references_of(value)) out.push_back(std::move(ref));
     return out;
 }
 

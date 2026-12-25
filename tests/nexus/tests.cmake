@@ -76,6 +76,9 @@ endif()
 
 nexus_test(nexus_animation_tests nexus/animation_test.cpp animation/figure_gltf.cpp)
 target_link_libraries(nexus_animation_tests PRIVATE aether_stb)
+nexus_test(nexus_waiting_tests nexus/waiting_test.cpp animation/figure_gltf.cpp)
+target_link_libraries(nexus_waiting_tests PRIVATE aether_stb aether_script_tools)
+target_compile_definitions(nexus_waiting_tests PRIVATE AETHER_DOCS="${PROJECT_SOURCE_DIR}/docs")
 nexus_test(nexus_physics_tests nexus/physics_test.cpp)
 nexus_test(nexus_terrain_tests nexus/terrain_test.cpp)
 # One binary, several CTest entries, so that `ctest -j` runs them side by side: the 48 parts of the sweep over the
