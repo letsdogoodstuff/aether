@@ -296,7 +296,7 @@ Result<Json> export_game(const ExportOptions& options) {
     std::vector<std::string> files = scenes, cooked;
     // Models and textures go along cooked, without their sources; everything else as it is.
     for (const std::string& asset : gathered.assets) (assets::is_importable(asset) ? cooked : files).push_back(asset);
-    for (const char* const settings : {"project.json", "input.json", "physics.json", "audio.json"})
+    for (const char* const settings : {"project.json", "input.json", "physics.json", "audio.json", "network.json"})
         if (std::ranges::binary_search(gathered.all, settings) && !gathered.assets.contains(settings)) files.emplace_back(settings);
     // The player shows this picture itself, before the engine reads anything: it goes along as it is.
     if (std::ranges::binary_search(gathered.all, "project.json")) {

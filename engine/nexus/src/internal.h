@@ -287,6 +287,8 @@ struct Engine::Impl {
     void between_ticks(const std::function<void(SimContext&)>& work);  // with a context, as a system has in a tick
 
     class AudioSystem* audio = nullptr;      // likewise, commands_audio.cpp
+    class NetSystem* net = nullptr;          // likewise, commands_net.cpp
+    bool keeping_table = false;              // while the systems are reset for a saved game: the network table stays
 
     std::unique_ptr<RecoveryStore> recovery;
     std::string recovery_problem;  // why there is no store, or what was wrong at start
@@ -418,6 +420,11 @@ void register_ui_commands(Registry& registry);
 // What the running game's scripts show over its picture; null if nothing.
 std::shared_ptr<const ui::Picture> ui_picture(Engine::Impl& engine);
 void register_input_commands(Registry& registry);
+void register_net_commands(Registry& registry);
+void add_net(Engine::Impl& engine);  // the second system
+// commands_save.cpp
+std::string base64_of(std::string_view bytes);
+std::optional<std::string> bytes_of(std::string_view text);
 void add_input(Engine::Impl& engine);  // the first system
 void add_scripts(Engine::Impl& engine);  // before physics, which then moves what scripts told it
 // What is within 2 cm of an entity's collider, or in its sensor, as of the last step; ascending.

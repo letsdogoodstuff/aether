@@ -764,6 +764,16 @@ interface Commands {
   "audio.stop": { args: { voice?: number; entity?: string; kept?: boolean; }; result: { stopped: number; } };
   /** How loud everything is in this run: what a volume slider sets. A run that starts again has audio.json's master_volume. */
   "audio.volume": { args: { volume: number; }; result: { master_volume: number; } };
+  /** Open a table for other players; this run is its host. The game asks for the network in network.json: {"enabled": true, "port": 47800}. What happens then arrives in on_net. */
+  "net.host": { args: { name?: string; players?: number; }; result: Record<string, any> };
+  /** Join a host's table. The game asks for the network in network.json: {"enabled": true, "port": 47800}. What happens then arrives in on_net. */
+  "net.join": { args: { address: string; name?: string; }; result: Record<string, any> };
+  /** Leave the table; the host closes it for all. */
+  "net.leave": { args: { }; result: Record<string, any> };
+  /** Send a message of up to 4 MiB, whole and in order. From a player it goes to the host; from the host to `to`, or to all. */
+  "net.send": { args: { data?: string; bytes?: string; to?: number; }; result: { sent: boolean; } };
+  /** Who is at the table. A player sees the host alone. */
+  "net.peers": { args: { }; result: { role: string; me: number; peers: any[]; } };
   /** Free the mouse cursor, for a game that is played by pointing (input.pointer), or hold it again, which is how a run begins: a held mouse only turns (input.look). */
   "game.cursor": { args: { free: boolean; }; result: { free: boolean; } };
   /** Ask the player for a file of their own, a model or an image; game.picked says what became of it. One at a time. */
@@ -861,6 +871,28 @@ declare const game: {
   readonly carried: any;
 };
 
+/** What happened at the network table. A host: hosting, join, message, leave, failed. A player: joined (peer: one's own
+    number, name: the host's), message, lost, failed. The host is peer 1. */
+interface NetEvent {
+  type: "hosting" | "joined" | "join" | "leave" | "message" | "lost" | "failed";
+  peer?: number;
+  name?: string;
+  /** Of a message: its text, or its bytes. */
+  data?: string | ArrayBuffer;
+  reason?: string;
+}
+
+/** Network play: one host, its players, who talk to the host alone. network.json: {"enabled": true}. A message arrives
+    whole and in order, or the connection ends. */
+declare const net: {
+  host(options?: { name?: string; players?: number }): void;
+  join(address: string, options?: { name?: string }): void;
+  leave(): void;
+  /** To the host, or from the host to one player or all. False when there is nobody by that number. */
+  send(data: string | ArrayBuffer | ArrayBufferView, to?: number): boolean;
+  peers(): { role: "" | "host" | "player"; me: number; peers: { id: number; name: string }[] };
+};
+
 declare const scene: {
   /** A message for every script that has on_message, the sender's too. */
   send(name: string, data?: Data): void;
@@ -909,6 +941,9 @@ interface ScriptDefinition<P, S> {
   /** What entity.send or scene.send sent, after the updates of the tick, in the order of sending. What is sent from here
       is delivered next, in the same tick, at most 8 times over. data is a copy, typed as whatever the sender meant. */
   on_message?(name: string, data: any, from: Entity): void;
+  /** What happened at the network table, before update. Also runs while the game is paused, whatever `always` says:
+      what it changes in the world then, it changes. What it posts to scripts that stand meanwhile is dropped. */
+  on_net?(event: NetEvent): void;
   /** What nav.go sent on its way has arrived, at this point on the ground. */
   on_arrive?(at: Vec3): void;
   /** It cannot get there: the nearest it got, and what is in the way. */

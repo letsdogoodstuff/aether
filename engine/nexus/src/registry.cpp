@@ -38,6 +38,7 @@ const Registry& builtin_registry() {
         register_document_commands(out);
         register_mesh_commands(out);
         register_input_commands(out);
+        register_net_commands(out);
         register_audio_commands(out);
         register_asset_commands(out);
         register_pick_commands(out);

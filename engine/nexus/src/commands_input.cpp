@@ -71,6 +71,19 @@ Json json_of(const input::Pointer& p) {
     return out;
 }
 
+bool is_net_event(const Json& event) {
+    const Json::Object* fields = event.as_object();
+    const Json* type = event.find("type");
+    if (!fields || !type || !type->as_string()) return false;
+    constexpr std::string_view kTypes[]{"open", "hosting", "joined", "join", "leave", "message", "lost", "failed"};
+    if (std::ranges::find(kTypes, *type->as_string()) == std::end(kTypes)) return false;
+    return std::ranges::all_of(*fields, [](const auto& field) {
+        const auto& [key, value] = field;
+        if (key == "peer") return value.as_uint().has_value();
+        return (key == "type" || key == "name" || key == "data" || key == "bytes" || key == "reason") && value.as_string();
+    });
+}
+
 Result<Reply> game_cursor(Call& call) {
     Engine::Impl& engine = call.engine;
     if (!engine.sim.world) return fail({.code = ErrorCode::invalid_value, .message = "simulation is stopped", .hint = "sim.play or sim.step starts a run"});
@@ -87,13 +100,14 @@ Result<Reply> input(Call& call) {
     const Json* runs = call.args.find("runs");
     const Json* ui = call.args.find("ui");
     const Json* pointer = call.args.find("pointer");
-    if ((actions != nullptr || ui != nullptr || pointer != nullptr) == (runs != nullptr))
-        return fail(ErrorCode::invalid_value, "give either actions, pointer and ui, or runs", "actions");
+    const Json* net = call.args.find("net");
+    if ((actions != nullptr || ui != nullptr || pointer != nullptr || net != nullptr) == (runs != nullptr))
+        return fail(ErrorCode::invalid_value, "give either actions, pointer, ui and net, or runs", "actions");
     if (const Json* player = call.args.find("player"); player && player->as_number().value_or(0) != 0)
         return fail(ErrorCode::invalid_value, "there is one player so far: 0", "player");
     const input::Map& map = system.map();
     std::vector<InputSystem::Run> wanted;
-    const auto add = [&](const Json& from, const Json* done, const Json* point, const Json* at, const Json* ticks, const std::string& path) -> Result<void> {
+    const auto add = [&](const Json& from, const Json* done, const Json* heard, const Json* point, const Json* at, const Json* ticks, const std::string& path) -> Result<void> {
         auto frame = input::frame_from_json(map, from);
         if (!frame) {
             if (!path.empty()) frame.error().front().path = path + "." + frame.error().front().path;
@@ -113,6 +127,16 @@ Result<Reply> input(Call& call) {
                 run.ui.push_back((*list)[i]);
             }
         }
+        if (heard) {
+            const std::string where = path.empty() ? "net" : path + ".net";
+            const Json::Array* list = heard->as_array();
+            if (!list || list->size() > 200) return fail(ErrorCode::invalid_value, "a list of at most 200 events", where);
+            for (std::size_t i = 0; i < list->size(); ++i) {
+                if (!is_net_event((*list)[i]))
+                    return fail(ErrorCode::invalid_value, "a network event is {type, peer?, name?, data? or bytes? (base64), reason?}, as sim.recording returns it", index_path(where, i));
+                run.net.push_back((*list)[i]);
+            }
+        }
         if (point) {
             auto read = pointer_from(*point, path.empty() ? "pointer" : path + ".pointer");
             if (!read) return fail(std::move(read.error()));
@@ -123,13 +147,13 @@ Result<Reply> input(Call& call) {
     };
     if (!runs) {
         const Json none = Json::make_object();
-        if (auto r = add(actions ? *actions : none, ui, pointer, call.args.find("at"), call.args.find("ticks"), ""); !r) return fail(std::move(r.error()));
+        if (auto r = add(actions ? *actions : none, ui, net, pointer, call.args.find("at"), call.args.find("ticks"), ""); !r) return fail(std::move(r.error()));
     } else {
         const Json::Array& list = *runs->as_array();
         for (std::size_t i = 0; i < list.size(); ++i) {
             const Json* a = list[i].find("actions");
             if (!a) return fail(ErrorCode::invalid_value, "a run is {at, ticks, actions}", index_path("runs", i));
-            if (auto r = add(*a, list[i].find("ui"), list[i].find("pointer"), list[i].find("at"), list[i].find("ticks"), index_path("runs", i)); !r) return fail(std::move(r.error()));
+            if (auto r = add(*a, list[i].find("ui"), list[i].find("net"), list[i].find("pointer"), list[i].find("at"), list[i].find("ticks"), index_path("runs", i)); !r) return fail(std::move(r.error()));
         }
     }
     if (auto ok = system.queue(wanted); !ok) return fail(std::move(ok.error()));
@@ -155,12 +179,14 @@ Result<Reply> recording(Call& call) {
         Json one = Json::make_object();
         one.set("at", at).set("ticks", run.at + run.ticks - at).set("actions", input::to_json(engine.input->map(), run.frame));
         if (!run.ui.empty()) one.set("ui", Json(run.ui));
+        if (!run.net.empty()) one.set("net", Json(run.net));
         if (run.pointer) one.set("pointer", json_of(*run.pointer));
         list.push(std::move(one));
         ++listed;
     }
     Reply reply;
     reply.result.set("runs", std::move(list)).set("tick", engine.sim.tick);
+    if (engine.input->record_cut()) reply.warnings.emplace_back("more than 256 MiB arrived over the network: the record stops short of all of it");
     if (more) reply.result.set("more_from", more);
     return reply;
 }
@@ -205,6 +231,8 @@ void InputSystem::reset() {
     // A run restarted by a key must not see that key pressed again while it is still down.
     if (!engine_.restarting) previous_.clear(), current_.clear();
     record_.clear();
+    net_bytes_ = 0;
+    net_.clear();
     kept_.clear();
     kept_pointer_.reset();
     pointer_.reset(), pointer_before_.reset();
@@ -212,7 +240,7 @@ void InputSystem::reset() {
     controls_ = {};
     events_.clear();
     // What was asked for before the run began is for the run that begins.
-    if (!early_) queued_.clear(), queued_events_.clear(), queued_pointer_.clear();
+    if (!early_) queued_.clear(), queued_events_.clear(), queued_pointer_.clear(), queued_net_.clear(), replaying_ = false;
     early_ = false;
     if (!engine_.sim.world) map_.reset();  // input.json is read again for the next run
 }
@@ -228,6 +256,12 @@ Result<void> InputSystem::queue(const std::vector<Run>& runs) {
         if (r.pointer)
             for (std::uint64_t t = 0; t < r.ticks; ++t) queued_pointer_[r.at + t] = *r.pointer;
         // Once, in its first tick.
+        if (!r.net.empty()) {
+            replaying_ = true;
+            Json::Array& into = queued_net_[r.at];
+            if (into.size() + r.net.size() > 1000) return fail(ErrorCode::limit_exceeded, "too many events are waiting for one tick", "net");
+            into.insert(into.end(), r.net.begin(), r.net.end());
+        }
         if (r.ui.empty()) continue;
         Json::Array& into = queued_events_[r.at];
         if (into.size() + r.ui.size() > 1000) return fail(ErrorCode::limit_exceeded, "too many events are waiting for one tick", "ui");
@@ -240,14 +274,28 @@ Result<void> InputSystem::queue_event(Json event) {
     return queue({{.at = engine_.sim.tick + 1, .ticks = 1, .frame = {}, .ui = {std::move(event)}}});
 }
 
+InputSystem::Run* InputSystem::run_of(std::uint64_t tick) {
+    if (!record_.empty() && record_.back().at + record_.back().ticks > tick) {
+        if (record_.back().at == tick) return &record_.back();
+        // A run that goes on through this tick ends before it, so that the events are of one tick.
+        --record_.back().ticks;
+    }
+    if (record_.size() >= kMostRuns) return nullptr;
+    record_.push_back({.at = tick, .ticks = 1, .frame = current_, .pointer = pointer_});
+    return &record_.back();
+}
+
 void InputSystem::keep(const Json::Array& events, std::uint64_t tick) {
     if (events.empty()) return;
-    // A run that goes on through this tick ends before it, so that the events are of one tick.
-    input::Frame now = current_;
-    if (!record_.empty() && record_.back().at + record_.back().ticks > tick) {
-        if (--record_.back().ticks == 0) record_.pop_back();
-    }
-    if (record_.size() < kMostRuns) record_.push_back({.at = tick, .ticks = 1, .frame = std::move(now), .ui = events, .pointer = pointer_});
+    if (Run* run = run_of(tick)) run->ui = events;
+}
+
+void InputSystem::keep_net(const Json::Array& events, std::uint64_t tick) {
+    for (const Json& e : events)
+        for (const char* key : {"data", "bytes", "name"})
+            if (const Json* v = e.find(key); v && v->as_string()) net_bytes_ += v->as_string()->size();
+    if (record_cut()) return;
+    if (Run* run = run_of(tick)) run->net = events;
 }
 
 void InputSystem::tick(SimContext& context) {
@@ -271,13 +319,16 @@ void InputSystem::tick(SimContext& context) {
     events_.clear();
     if (const auto it = queued_events_.find(context.tick()); it != queued_events_.end()) events_ = std::move(it->second);
     queued_events_.erase(queued_events_.begin(), queued_events_.upper_bound(context.tick()));
+    net_.clear();
+    if (const auto it = queued_net_.find(context.tick()); it != queued_net_.end()) net_ = std::move(it->second);
+    queued_net_.erase(queued_net_.begin(), queued_net_.upper_bound(context.tick()));
     previous_ = std::move(current_);
     for (const auto& [name, value] : std::exchange(kept_, {}))
         if (now.contains(name)) previous_.emplace(name, value);
     current_ = now;
     if (now.empty() && !pointer_) return;
     if (!record_.empty() && record_.back().at + record_.back().ticks == context.tick() && record_.back().frame == now && record_.back().ui.empty() &&
-        record_.back().pointer == pointer_) {
+        record_.back().net.empty() && record_.back().pointer == pointer_) {
         ++record_.back().ticks;
     } else if (record_.size() < kMostRuns) {
         record_.push_back({.at = context.tick(), .ticks = 1, .frame = std::move(now), .pointer = pointer_});
@@ -320,6 +371,7 @@ void register_input_commands(Registry& registry) {
                   .kind = CommandKind::mutation,
                   .args = object({{"actions", any("{\"move\":[0,1],\"jump\":true}; look is degrees per tick")},
                                   {"ui", array(any("{click: name} | {change: name, value} | {back: true} | {pause: bool}"), "Done on the screens of ui() in the first of these ticks, without a pointer; see ui.tree for names", 1, 100)},
+                                  {"net", array(any("{type, peer?, name?, data? | bytes?, reason?}"), "What arrived over the network in the first of these ticks, as sim.recording returns it; a run that is given any opens no table", 1, 200)},
                                   {"pointer", any("{at: [x, y] in the picture, 0 to 1 from the top left, buttons?: [\"left\"], wheel?: notches, aspect?}; scripts read it as input.pointer")},
                                   {"ticks", integer("For how many ticks; default 1", 1, static_cast<double>(kMostTicks))},
                                   {"at", integer("The first of them, counted from 1; default the next tick")},

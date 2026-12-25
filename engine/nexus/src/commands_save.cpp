@@ -14,6 +14,7 @@
 #include "aether/scene/serialize.h"
 #include "input_system.h"
 #include "internal.h"
+#include "net_system.h"
 
 namespace aether::nexus {
 namespace {
@@ -34,35 +35,6 @@ std::uint64_t digest(std::string_view bytes) {
 std::string hex(std::uint64_t value) { return std::format("{:016x}", value); }
 
 constexpr std::string_view kDigits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-std::string base64_of(std::string_view bytes) {
-    std::string out;
-    out.reserve((bytes.size() + 2) / 3 * 4);
-    for (std::size_t i = 0; i < bytes.size(); i += 3) {
-        const std::size_t n = std::min<std::size_t>(3, bytes.size() - i);
-        std::uint32_t v = 0;
-        for (std::size_t k = 0; k < 3; ++k) v = v << 8 | (k < n ? static_cast<unsigned char>(bytes[i + k]) : 0u);
-        for (std::size_t k = 0; k < 4; ++k) out += k <= n ? kDigits[(v >> (18 - 6 * k)) & 63] : '=';
-    }
-    return out;
-}
-std::optional<std::string> bytes_of(std::string_view text) {
-    if (text.size() % 4 != 0) return std::nullopt;
-    std::string out;
-    out.reserve(text.size() / 4 * 3);
-    for (std::size_t i = 0; i < text.size(); i += 4) {
-        std::uint32_t v = 0;
-        std::size_t pad = 0;
-        for (std::size_t k = 0; k < 4; ++k) {
-            const char c = text[i + k];
-            const std::size_t at = kDigits.find(c);
-            if (c == '=' && i + 4 == text.size() && k >= 2) ++pad;
-            else if (at == std::string_view::npos || pad) return std::nullopt;
-            v = v << 6 | (at == std::string_view::npos ? 0u : static_cast<std::uint32_t>(at));
-        }
-        for (std::size_t k = 0; k + pad < 3; ++k) out += static_cast<char>((v >> (16 - 8 * k)) & 255);
-    }
-    return out;
-}
 
 // Where saved games are: in the project while it is developed. An exported game will answer with the system's folder for
 // its user data, here and nowhere else.
@@ -390,7 +362,9 @@ Result<std::vector<std::string>> put(Engine::Impl& engine, const Json& saved) {
     auto built = world_of(file->scene, std::move(all), next_id);
     if (!built) return fail(std::move(built.error()));
 
+    engine.keeping_table = true;
     fork_running(engine);
+    engine.keeping_table = false;
     if (level) {
         engine.sim.level_path = level->first;
         engine.sim.level = std::move(level->second);
@@ -607,11 +581,46 @@ Result<Reply> sim_hash(Call& call) {
     Json parts = Json::make_object();
     parts.set("scene", fingerprint(*running)).set("scripts", of("scripts")).set("physics", of("physics"));
     parts.set("animation", of("animation")).set("input", of("input")).set("nav", of("navigation")).set("audio", of("audio"));
+    if (call.engine.net->at_a_table()) parts.set("net", hex(digest(write_json(call.engine.net->peers()))));
     if (call.engine.sim.level) parts.set("level", hex(digest(call.engine.sim.level_path + "\n" + write_json(call.engine.sim.carried))));
     Reply reply;
     reply.result.set("tick", call.engine.sim.tick).set("all", hex(digest(write_json(parts)))).set("parts", std::move(parts));
     return reply;
 }
+
+}  // namespace
+
+std::string base64_of(std::string_view bytes) {
+    std::string out;
+    out.reserve((bytes.size() + 2) / 3 * 4);
+    for (std::size_t i = 0; i < bytes.size(); i += 3) {
+        const std::size_t n = std::min<std::size_t>(3, bytes.size() - i);
+        std::uint32_t v = 0;
+        for (std::size_t k = 0; k < 3; ++k) v = v << 8 | (k < n ? static_cast<unsigned char>(bytes[i + k]) : 0u);
+        for (std::size_t k = 0; k < 4; ++k) out += k <= n ? kDigits[(v >> (18 - 6 * k)) & 63] : '=';
+    }
+    return out;
+}
+std::optional<std::string> bytes_of(std::string_view text) {
+    if (text.size() % 4 != 0) return std::nullopt;
+    std::string out;
+    out.reserve(text.size() / 4 * 3);
+    for (std::size_t i = 0; i < text.size(); i += 4) {
+        std::uint32_t v = 0;
+        std::size_t pad = 0;
+        for (std::size_t k = 0; k < 4; ++k) {
+            const char c = text[i + k];
+            const std::size_t at = kDigits.find(c);
+            if (c == '=' && i + 4 == text.size() && k >= 2) ++pad;
+            else if (at == std::string_view::npos || pad) return std::nullopt;
+            v = v << 6 | (at == std::string_view::npos ? 0u : static_cast<std::uint32_t>(at));
+        }
+        for (std::size_t k = 0; k + pad < 3; ++k) out += static_cast<char>((v >> (16 - 8 * k)) & 255);
+    }
+    return out;
+}
+
+namespace {
 
 }  // namespace
 

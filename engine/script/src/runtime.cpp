@@ -122,6 +122,17 @@ constexpr std::string_view kPrelude = R"js(
       load_level: (path, carried) => { native.call("game.load_level", carried === undefined ? { path: String(path) } : { path: String(path), carried }) },
       get carried() { return native.call("game.carried", {}).carried },
     }),
+    net: Object.freeze({
+      host: options => { native.call("net.host", { ...options }) },
+      join: (address, options) => { native.call("net.join", { ...options, address: String(address) }) },
+      leave: () => { native.call("net.leave", {}) },
+      send: (data, to) => {
+        const what = typeof data === "string" ? { data } : { bytes: native.base64(data) };
+        if (to !== undefined) what.to = to;
+        return native.call("net.send", what).sent;
+      },
+      peers: () => native.call("net.peers", {}),
+    }),
     scene: Object.freeze({ send: (name, data) => { native.send(0, name, data ?? null) } }),
     console: Object.freeze({
       log: (...v) => native.log(2, v.map(show).join(" ")),
@@ -337,6 +348,33 @@ constexpr std::string_view kPrelude = R"js(
   };
 })
 )js";
+
+constexpr std::string_view kBase64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+std::string to_base64(std::string_view bytes) {
+    std::string out;
+    out.reserve((bytes.size() + 2) / 3 * 4);
+    for (std::size_t i = 0; i < bytes.size(); i += 3) {
+        const std::size_t n = std::min<std::size_t>(3, bytes.size() - i);
+        std::uint32_t v = 0;
+        for (std::size_t k = 0; k < 3; ++k) v = v << 8 | (k < n ? static_cast<unsigned char>(bytes[i + k]) : 0u);
+        for (std::size_t k = 0; k < 4; ++k) out += k <= n ? kBase64[(v >> (18 - 6 * k)) & 63] : '=';
+    }
+    return out;
+}
+// Of text that the engine wrote, or has checked.
+std::string from_base64(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() / 4 * 3);
+    std::uint32_t v = 0;
+    int bits = 0;
+    for (const char ch : text) {
+        const std::size_t at = kBase64.find(ch);
+        if (at == std::string_view::npos) break;
+        v = v << 6 | static_cast<std::uint32_t>(at);
+        if ((bits += 6) >= 8) out += static_cast<char>(v >> (bits -= 8));
+    }
+    return out;
+}
 
 struct Value {  // owns one JSValue
     JSContext* context = nullptr;
@@ -840,7 +878,7 @@ struct Runtime::Impl {
         return out;
     }
     static JSValue native_call(JSContext* c, JSValueConst, int, JSValueConst* argv) {
-        if (of(c).drawing && text_of(c, argv[0]) != "game.carried") return JS_ThrowPlainError(c, "ui() only reads: commands are for update()");
+        if (of(c).drawing && text_of(c, argv[0]) != "game.carried" && text_of(c, argv[0]) != "net.peers") return JS_ThrowPlainError(c, "ui() only reads: commands are for update()");
         const std::string command = text_of(c, argv[0]);
         of(c).work += 500;  // a command does far more than a loop turn
         std::vector<Numbers> numbers;
@@ -852,6 +890,29 @@ struct Runtime::Impl {
         if (!result) return JS_ThrowPlainError(c, "%s: %s%s%s", command.c_str(), result.error().front().path.c_str(),
                                                result.error().front().path.empty() ? "" : ": ", result.error().front().message.c_str());
         return to_js(c, *result);
+    }
+    // The bytes of an ArrayBuffer or of a view on one, as commands take them.
+    static JSValue native_base64(JSContext* c, JSValueConst, int, JSValueConst* argv) {
+        std::size_t size = 0;
+        const std::uint8_t* data = JS_GetArrayBuffer(c, &size, argv[0]);
+        Value buffer;
+        if (!data) {
+            JS_FreeValue(c, JS_GetException(c));
+            std::size_t offset = 0, length = 0, per = 0;
+            buffer = Value(c, JS_GetTypedArrayBuffer(c, argv[0], &offset, &length, &per));
+            if (JS_IsException(buffer.value)) {
+                JS_FreeValue(c, JS_GetException(c));
+                return JS_ThrowPlainError(c, "net.send takes text, an ArrayBuffer or a typed array");
+            }
+            data = JS_GetArrayBuffer(c, &size, buffer.value);
+            if (!data) return JS_EXCEPTION;
+            data += offset;
+            size = length;
+        }
+        if (size > (std::size_t{4} << 20)) return JS_ThrowPlainError(c, "a message may be 4 MiB");
+        of(c).work += size;
+        const std::string out = to_base64({reinterpret_cast<const char*>(data), size});
+        return JS_NewStringLen(c, out.data(), out.size());
     }
     static JSValue native_send(JSContext* c, JSValueConst, int, JSValueConst* argv) {
         Impl& s = of(c);
@@ -992,6 +1053,7 @@ struct Runtime::Impl {
         add("action", &guarded<&native_action>, 1);
         add("pointer", &guarded<&native_pointer>, 0);
         add("send", &guarded<&native_send>, 3);
+        add("base64", &guarded<&native_base64>, 1);
         Json components = Json::make_array();
         for (const scene::ComponentSchema& c : scene::component_schemas()) {
             Json fields = Json::make_array();
@@ -1306,6 +1368,27 @@ void Runtime::ui_event(EntityId entity, const Json& event) {
     if (!JS_IsFunction(c, handler) || !s.start(entity, i)) return;
     const Value given(c, to_js(c, event));
     (void)s.run(entity, i, "on_ui", s.limits.call_steps, {given});
+}
+
+void Runtime::net_event(EntityId entity, const Json& event) {
+    Impl& s = *impl_;
+    const auto it = s.instances.find(entity);
+    if (it == s.instances.end()) return;
+    Instance& i = it->second;
+    if (!i.stopped.empty() || !i.self.context) return;
+    s.current = s.units.at(i.file).get();
+    JSContext* const c = s.current->context;
+    const Value handler(c, JS_GetPropertyStr(c, i.self, "on_net"));
+    if (!JS_IsFunction(c, handler) || !s.start(entity, i)) return;
+    Json plain = Json::make_object();
+    std::optional<std::string> bytes;
+    for (const auto& [key, value] : *event.as_object()) {
+        if (key == "bytes" && value.as_string()) bytes = from_base64(*value.as_string());
+        else plain.set(key, value);
+    }
+    const Value given(c, to_js(c, plain));
+    if (bytes) JS_SetPropertyStr(c, given, "data", JS_NewArrayBufferCopy(c, reinterpret_cast<const std::uint8_t*>(bytes->data()), bytes->size()));
+    (void)s.run(entity, i, "on_net", s.limits.call_steps, {given});
 }
 
 void Runtime::deliver() {

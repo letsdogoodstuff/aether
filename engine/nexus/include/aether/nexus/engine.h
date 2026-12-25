@@ -24,6 +24,10 @@ namespace aether::input { class Devices; }
 namespace aether::render { class LiveScene; }
 namespace aether::window { class Control; }
 
+namespace aether::net {
+class Carrier;
+}
+
 namespace aether::nexus {
 
 struct EngineOptions {
@@ -96,6 +100,9 @@ public:
     // Plays the simulation's sounds through the default audio device. For a process that somebody sits at: tests and
     // headless runs do without, and audio.capture needs none. With `silent`, miniaudio's null backend: nothing is heard.
     Result<void> open_audio_device(bool silent = false);
+
+    // What carries network play (net.host and the like); without one those report that they failed. Set before a run.
+    void set_network(std::shared_ptr<net::Carrier> carrier);
 
     // For a shipped game and its export. compile_scripts gives {"scripts": {entry: {"files": [{path, code}]}}} for the
     // project's scripts `entries`, or their compile errors; ship_scripts takes that in place of the compiler.

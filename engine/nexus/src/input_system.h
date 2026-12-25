@@ -13,6 +13,7 @@ public:
         input::Frame frame;
         Json::Array ui{};  // what was done on screens, and pause asked from outside; such a run is one tick
         std::optional<input::Pointer> pointer{};
+        Json::Array net{};  // what happened at the network table; such a run is one tick
     };
     struct State {
         float x = 0, y = 0;
@@ -35,6 +36,11 @@ public:
     Json::Array take_events() { return std::exchange(events_, {}); }
     void keep(const Json::Array& events, std::uint64_t tick);
     Result<void> queue_event(Json event);  // for the next tick
+    // Network events that sim.input brought for this tick. A run that has any is a replay: it opens no table.
+    Json::Array take_net() { return std::exchange(net_, {}); }
+    bool replaying() const { return replaying_; }
+    void keep_net(const Json::Array& events, std::uint64_t tick);  // in the record, up to 256 MiB of them
+    bool record_cut() const { return net_bytes_ > kMostNetBytes; }
     const std::vector<Run>& record() const { return record_; }
     // For saved games: what "pressed" and "released" compare. The record starts anew.
     const input::Frame& previous() const { return previous_; }
@@ -56,8 +62,12 @@ private:
     std::optional<input::Map> map_;
     input::Frame previous_, current_, kept_;
     input::Menu controls_;
-    Json::Array events_;
-    std::map<std::uint64_t, Json::Array> queued_events_;  // by tick
+    Json::Array events_, net_;
+    static constexpr std::size_t kMostNetBytes = std::size_t{256} << 20;
+    std::size_t net_bytes_ = 0;
+    bool replaying_ = false;
+    Run* run_of(std::uint64_t tick);  // the record's run of this tick alone; null when the record is full
+    std::map<std::uint64_t, Json::Array> queued_events_, queued_net_;  // by tick
     std::map<std::uint64_t, input::Frame> queued_;  // by tick
     std::map<std::uint64_t, input::Pointer> queued_pointer_;
     std::optional<input::Pointer> pointer_before_, pointer_, kept_pointer_;

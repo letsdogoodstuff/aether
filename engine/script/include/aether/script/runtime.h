@@ -139,6 +139,9 @@ public:
     bool acting_always() const;
     // on_ui of the entity's script: what was done on its screen. Call it between tick() and deliver().
     void ui_event(EntityId entity, const Json& event);
+    // on_net of the entity's script, also while frozen. `bytes` of the event (base64) arrives as `data`, an ArrayBuffer.
+    // Call it between tick() and deliver().
+    void net_event(EntityId entity, const Json& event);
 
     // A message for on_message of `to`, or of every script if `to` is 0. Scripts post theirs with entity.send and scene.send.
     void post(EntityId to, EntityId from, std::string name, Json data = {});

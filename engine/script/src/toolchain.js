@@ -127,7 +127,7 @@ function unsaved(file, checker, warnings) {
 
 // A script may have methods of its own, so the types let any name through; a hook that was meant and misspelt would
 // never be called. One letter off, two swapped, or "on_" and no such event.
-const HOOKS = ["params", "state", "always", "start", "update", "ui", "on_ui", "on_enter", "on_leave", "on_message", "on_arrive", "on_no_path"];
+const HOOKS = ["params", "state", "always", "start", "update", "ui", "on_ui", "on_enter", "on_leave", "on_message", "on_net", "on_arrive", "on_no_path"];
 function misspelt(file, object, report) {
   const names = object.properties.map(p => p.name?.getText(file).replace(/^["']|["']$/g, ""));
   const near = (a, b) => {

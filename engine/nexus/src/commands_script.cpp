@@ -18,6 +18,7 @@
 #include "aether/ui/ui.h"
 #include "input_system.h"
 #include "internal.h"
+#include "net_system.h"
 
 namespace aether::nexus {
 namespace {
@@ -48,6 +49,7 @@ constexpr std::string_view kAllowed[]{"scene.query", "scene.apply", "entity.crea
                                       "nav.go", "nav.stop", "nav.state", "nav.path",
                                       "animator.play", "game.save", "game.load", "game.pause", "game.saves", "game.load_level", "game.carried",
                                       "audio.play", "audio.stop", "audio.volume",
+                                      "net.host", "net.join", "net.leave", "net.send", "net.peers",
                                       "game.cursor", "game.pick", "game.picked", "game.assets", "game.forget", "mesh.set", "mesh.remove", "mesh.list", "document.list", "document.read", "document.remove", "document.write"};
 
 std::vector<const CommandSpec*> allowed_commands() {
@@ -253,6 +255,28 @@ declare const game: {
   readonly carried: any;
 };
 
+/** What happened at the network table. A host: hosting, join, message, leave, failed. A player: joined (peer: one's own
+    number, name: the host's), message, lost, failed. The host is peer 1. */
+interface NetEvent {
+  type: "hosting" | "joined" | "join" | "leave" | "message" | "lost" | "failed";
+  peer?: number;
+  name?: string;
+  /** Of a message: its text, or its bytes. */
+  data?: string | ArrayBuffer;
+  reason?: string;
+}
+
+/** Network play: one host, its players, who talk to the host alone. network.json: {"enabled": true}. A message arrives
+    whole and in order, or the connection ends. */
+declare const net: {
+  host(options?: { name?: string; players?: number }): void;
+  join(address: string, options?: { name?: string }): void;
+  leave(): void;
+  /** To the host, or from the host to one player or all. False when there is nobody by that number. */
+  send(data: string | ArrayBuffer | ArrayBufferView, to?: number): boolean;
+  peers(): { role: "" | "host" | "player"; me: number; peers: { id: number; name: string }[] };
+};
+
 declare const scene: {
   /** A message for every script that has on_message, the sender's too. */
   send(name: string, data?: Data): void;
@@ -301,6 +325,9 @@ interface ScriptDefinition<P, S> {
   /** What entity.send or scene.send sent, after the updates of the tick, in the order of sending. What is sent from here
       is delivered next, in the same tick, at most 8 times over. data is a copy, typed as whatever the sender meant. */
   on_message?(name: string, data: any, from: Entity): void;
+  /** What happened at the network table, before update. Also runs while the game is paused, whatever `always` says:
+      what it changes in the world then, it changes. What it posts to scripts that stand meanwhile is dropped. */
+  on_net?(event: NetEvent): void;
   /** What nav.go sent on its way has arrived, at this point on the ground. */
   on_arrive?(at: Vec3): void;
   /** It cannot get there: the nearest it got, and what is in the way. */
@@ -711,6 +738,10 @@ public:
         // Those whom the last tick had no room for go first.
         std::ranges::rotate(order, std::ranges::lower_bound(order, next_));
         next_ = {};
+        // What arrived over the network, before anyone's update; also to those that stand while the game is paused.
+        for (const Json& event : engine_.net->events())
+            for (const EntityId id : order)
+                if (context_->world().alive(id)) runtime_->net_event(id, event);
         for (const EntityId id : order) {
             if (!context_->world().alive(id)) continue;
             std::vector<script::NavEvent>& ways = ways_[id];

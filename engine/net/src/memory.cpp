@@ -1,0 +1,159 @@
+#include <charconv>
+#include <deque>
+#include <map>
+#include <mutex>
+
+#include "aether/net/session.h"
+
+namespace aether::net {
+namespace {
+
+struct Inbox {
+    std::deque<Event> events;
+    std::size_t bytes = 0;
+
+    void put(Event event) {
+        bytes += event.data.size();
+        events.push_back(std::move(event));
+    }
+    std::vector<Event> take(std::size_t most_events, std::size_t most_bytes) {
+        std::vector<Event> out;
+        std::size_t taken = 0;
+        while (!events.empty() && out.size() < most_events && (out.empty() || taken + events.front().data.size() <= most_bytes)) {
+            taken += events.front().data.size();
+            out.push_back(std::move(events.front()));
+            events.pop_front();
+        }
+        bytes -= taken;
+        return out;
+    }
+};
+
+struct Table;
+
+struct Hub {
+    std::mutex mutex;
+    std::map<std::uint16_t, Table*> tables;
+};
+
+struct Seat {
+    Inbox inbox;
+    Table* table = nullptr;  // null once it is over for this player
+    std::uint32_t id = 0;
+};
+
+struct Table {
+    Inbox inbox;
+    Hosting what;
+    std::map<std::uint32_t, Seat*> seats;
+    std::uint32_t next = kHost + 1;
+
+    // A seat goes: its player hears why unless it left of itself, and the host hears that it went.
+    void remove(Seat& seat, const std::string& reason, bool tell_player) {
+        if (tell_player) seat.inbox.put({.type = Event::Type::lost, .reason = reason});
+        seats.erase(seat.id);
+        seat.table = nullptr;
+        inbox.put({.type = Event::Type::leave, .peer = seat.id, .reason = reason});
+    }
+};
+
+std::uint16_t port_of(std::string_view address) {
+    std::uint16_t port = 0;
+    const std::string_view tail = address.substr(address.rfind(':') + 1);
+    std::from_chars(tail.data(), tail.data() + tail.size(), port);
+    return port;
+}
+
+class MemoryHost final : public Session {
+public:
+    MemoryHost(std::shared_ptr<Hub> hub, const Hosting& what) : hub_(std::move(hub)) {
+        const std::lock_guard lock(hub_->mutex);
+        table_.what = what;
+        if (hub_->tables.try_emplace(what.port, &table_).second) table_.inbox.put({.type = Event::Type::hosting});
+        else table_.inbox.put({.type = Event::Type::failed, .reason = "the port is taken"});
+    }
+    ~MemoryHost() override {
+        const std::lock_guard lock(hub_->mutex);
+        for (auto& [id, seat] : table_.seats) {
+            seat->inbox.put({.type = Event::Type::lost, .reason = "the host left"});
+            seat->table = nullptr;
+        }
+        const auto it = hub_->tables.find(table_.what.port);
+        if (it != hub_->tables.end() && it->second == &table_) hub_->tables.erase(it);
+    }
+    std::vector<Event> poll(std::size_t most_events, std::size_t most_bytes) override {
+        const std::lock_guard lock(hub_->mutex);
+        return table_.inbox.take(most_events, most_bytes);
+    }
+    void send(std::uint32_t to, std::string_view data, bool bytes) override {
+        const std::lock_guard lock(hub_->mutex);
+        std::vector<Seat*> slow;
+        for (auto& [id, seat] : table_.seats) {
+            if (to != 0 && to != id) continue;
+            // Messages come all or none: a player who does not take them in goes.
+            if (seat->inbox.bytes + data.size() > kMostQueued) slow.push_back(seat);
+            else seat->inbox.put({.type = Event::Type::message, .peer = kHost, .data = std::string(data), .bytes = bytes});
+        }
+        for (Seat* seat : slow) table_.remove(*seat, "too slow", true);
+    }
+
+private:
+    std::shared_ptr<Hub> hub_;
+    Table table_;
+};
+
+class MemoryPlayer final : public Session {
+public:
+    MemoryPlayer(std::shared_ptr<Hub> hub, const Joining& who) : hub_(std::move(hub)) {
+        const std::lock_guard lock(hub_->mutex);
+        const auto it = hub_->tables.find(port_of(who.address));
+        if (it == hub_->tables.end()) {
+            seat_.inbox.put({.type = Event::Type::failed, .reason = "there is no table at this address"});
+            return;
+        }
+        Table& table = *it->second;
+        if (table.seats.size() >= table.what.players) {
+            seat_.inbox.put({.type = Event::Type::failed, .reason = "the table is full"});
+            return;
+        }
+        seat_.table = &table;
+        seat_.id = table.next++;
+        table.seats.emplace(seat_.id, &seat_);
+        table.inbox.put({.type = Event::Type::join, .peer = seat_.id, .name = who.name});
+        seat_.inbox.put({.type = Event::Type::joined, .peer = seat_.id, .name = table.what.name});
+    }
+    ~MemoryPlayer() override {
+        const std::lock_guard lock(hub_->mutex);
+        if (seat_.table) seat_.table->remove(seat_, "left", false);
+    }
+    std::vector<Event> poll(std::size_t most_events, std::size_t most_bytes) override {
+        const std::lock_guard lock(hub_->mutex);
+        return seat_.inbox.take(most_events, most_bytes);
+    }
+    void send(std::uint32_t, std::string_view data, bool bytes) override {
+        const std::lock_guard lock(hub_->mutex);
+        Table* const table = seat_.table;
+        if (!table) return;
+        if (table->inbox.bytes + data.size() > kMostQueued) table->remove(seat_, "the host cannot take in as much", true);
+        else table->inbox.put({.type = Event::Type::message, .peer = seat_.id, .data = std::string(data), .bytes = bytes});
+    }
+
+private:
+    std::shared_ptr<Hub> hub_;
+    Seat seat_;
+};
+
+class Memory final : public Carrier {
+public:
+    std::unique_ptr<Session> host(const Hosting& table) override { return std::make_unique<MemoryHost>(hub_, table); }
+    std::unique_ptr<Session> join(const Joining& player) override { return std::make_unique<MemoryPlayer>(hub_, player); }
+
+private:
+    std::shared_ptr<Hub> hub_ = std::make_shared<Hub>();
+};
+
+}  // namespace
+
+std::shared_ptr<Carrier> memory_carrier() { return std::make_shared<Memory>(); }
+
+}  // namespace aether::net
