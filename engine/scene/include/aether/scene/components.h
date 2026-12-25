@@ -89,7 +89,7 @@ struct PointLight {
     Vec3 color{1, 1, 1};
     float lumens = 800.0f;
     float range = 20.0f;
-    float source_radius = 0.05f;
+    float source_radius = 0.01f;
     bool cast_shadows = true;
     friend bool operator==(const PointLight&, const PointLight&) = default;
 };
@@ -98,7 +98,7 @@ struct SpotLight {  // shines along -Z; angles are half-angles from the axis
     Vec3 color{1, 1, 1};
     float lumens = 800.0f;
     float range = 20.0f;
-    float source_radius = 0.05f;
+    float source_radius = 0.01f;
     float inner_angle = 0.35f;
     float outer_angle = 0.52f;
     bool cast_shadows = true;

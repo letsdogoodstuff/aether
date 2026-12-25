@@ -77,14 +77,15 @@ pi over its albedo. Sky pictures 256x256; floor 160x90 (path tracer), 320x180 (A
 | Aether, before version F | 6090 | 6788 | 1.115 |
 | path tracer, 1024 samples, version I | as Aether | 5843 | 0.860 |
 | Aether, version I | 6795 | 5893 | 0.867 |
-| Unreal 5.8, hardware Lumen | 7198 | 5898 | 0.819 |
+| Unreal 5.8, hardware Lumen, its sun made as strong as ours | 6743 | 5525 | 0.819 |
 
 The rows from before version F (captured 2026-12-24, 01:28 and 02:02) are without the haze near the ground, and with `SkyLight.diffuse`
 at 1 where it is 0.75 since. Those of version I (14:11) are as Aether is by default, with the haze, but for the clouds, which are
-off in all rows; Unreal's row has no fog. With
+off in all rows; Unreal's row has no fog. Its sun was 1.067 times as strong as ours in those pictures (121920 lux above the air instead of 114220, a factor from an
+older air of ours), so 7198 and 5898 lux were measured, and the row has them divided by that. With
 `SkyLight.diffuse` at 1 the path tracer has 7501 lux and 1.104 in version I, so the haze changes the sky and not the quotient.
 
-Aether is within 1 % of the path tracer in both. Unreal shows a sky 0.08 stops brighter than ours in version I (0.24 before version F) and lights the
+Aether is within 1 % of the path tracer in both. Unreal shows a sky as bright as ours in version I, within 0.02 stops (0.15 brighter than ours before version F), and lights the
 ground with 0.43 stops less than that sky gives, ours with 0.35 stops less; the cause in Unreal is not known. Without gloss the path tracer has 0.977, and 0.999 with the 2.2 % that the gloss takes from the matte part, so the measure holds.
 
 ## What the path tracer leaves out on smoothed surfaces
@@ -218,7 +219,7 @@ pictures from the same places, six instants; in steps of 255. Time of the GPU, m
 | 2 cm | 3.25 | 2.11 | 0.49 | 0.48 | 18.5, 18.5 |
 | 1 cm | 2.46 | 1.84 | 0.38 | 0.46 | 18.5, 18.3 |
 
-A new lamp of the engine still has 5 cm.
+A new point or spot light of the engine has 1 cm too, since the same day (5 before; Unreal's has 0).
 
 ## Water in the scenes for Unreal
 
@@ -232,4 +233,6 @@ beside our 4908. No comparison of water from before that day counts.
   water with eight shares beside matt cards of 0.18 and 0.5, under the scene's own sun and the template's sky. From them comes the share, for each colour, that sends back
   what ours does; what is lost per metre follows from `base_color` and `clear_depth` by the engine's own formula. Then the scene's water is drawn as a card and
   compared: more than 5 % of its brightest colour away from ours, and the scenes are not rendered.
-- **State:** the steps are rehearsed with a stand-in for the editor, right and wrong water both; not yet run in Unreal.
+- **State:** run in Unreal 5.8.4 on 2026-12-24 [M, 1280 x 720, hardware Lumen beside Radiance mode, flat colour over a matt card in the same picture]. The shares it found are 0.035,
+  0.758 and 0.897. Deep water then sends back 0.0119, 0.2280 and 0.2704 there and 0.0118, 0.2268 and 0.2696 here, 0.4 % apart. Over a bottom of 0.5 in 1 m of water they are 12 %
+  apart, because Unreal shows hardly any of the bottom. With this water the two pictures of Twin Cascades can be compared.

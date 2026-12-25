@@ -324,7 +324,7 @@ Everything before the last pass is in cd/m2. A new scene must look right without
   corners, nothing in the centre. Metering looks at the picture before it, and automatic exposure makes up for what it takes from the
   picture as a whole, 0.17 stops at the default. A set exposure stays as it is.
 - **Sun** 100,000 lux, and with it a computed sky. `color` is that above the air, so a white sun shines warm and shadows are
-  blue; `lux` is what reaches the ground from overhead, and 1.219 times that is above the air. `SkyLight {}` changes nothing:
+  blue; `lux` is what reaches the ground from overhead, and 1.142 times that is above the air. `SkyLight {}` changes nothing:
   `intensity` scales that sky, and `nits` puts a uniform one in its place. `scene.new {"content":"default"}` makes a floor, a
   sun with its sky, and a camera.
 - **The visible sky and its light** (`SkyLight.diffuse`, 0.75) differ on purpose: matte surfaces, what scatters inside water, and GI get this share of

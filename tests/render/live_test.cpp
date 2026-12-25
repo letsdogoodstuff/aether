@@ -127,7 +127,7 @@ TEST_CASE("asset:tiles does not shimmer far away while the camera walks") {
     Stage s;
     s.add({{"DirectionalLight", "{}"}, {"Transform", R"({"rotation":{"deg":[-35,-80,0]}})"}});
     s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[1000,1,1000]})"},
-           {"Material", R"({"base_color":[0.18,0.18,0.18],"roughness":0.8,"base_color_texture":"asset:tiles"})"}});
+           {"Material", R"({"base_color":[0.21,0.21,0.21],"roughness":0.565,"base_color_texture":"asset:tiles"})"}});
     const auto scene = s.extract();
     const auto camera = [](int i) {  // aslant to the joints, 0.5 m/s at 60 pictures per second
         const float along = static_cast<float>(i) * 0.0059f;

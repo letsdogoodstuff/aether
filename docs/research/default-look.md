@@ -34,7 +34,14 @@ Short keys such as [CV] are listed in section 7.
 | Height fog | density 0.0436, falloff 0.2, own colour black (it takes the light of the sky), opacity up to 1, from distance 0 | [R] |
 | Cloud layer | from 5 km up, 10 km high | [R] |
 | Sky atmosphere | per km at the ground: Rayleigh 0.00580, 0.01356, 0.0331; haze scatters 0.003996 and absorbs 0.000444, anisotropy 0.8; ozone absorbs 0.00065, 0.00188, 0.00009. Ground albedo sRGB 170, which is 0.40. Rayleigh scale height 8 km [S] [SKYATM] | [R] |
-| Floor size and material | NF | |
+| Floor | tiles of 1 m, by turns 0.18 with roughness 0.5 and 0.23 with 0.65 (which has which was not read), thin lines of 0.34; 0.21 on average over tiles and lines | [R], 2026-12-24 |
+| New point or spot light | source radius 0, intensity 5000 without a unit, range 10 m, shadows on | [R], 2026-12-24 |
+
+**Ours since 2026-12-24.** The floor of a new scene has our own tiles, 0.21 on average, and roughness 0.565: the single value that reflects sun and sky most like halves of 0.5 and 0.65 do.
+A new point or spot light has a `source_radius` of 1 cm, 5 before. In the vault 1 cm gave the holders of torches the clearest shadows and the calmest picture
+(validation.md). Lamps in imported glTF files get it too. What it does to highlights [M, balls 0.5 m wide, a lamp of 1000 lm about 2 m away, 1280 x 720, radiance]: the brightest spot is
+1.4 to 1.7 times as bright at roughness 0.05 and 0.1, 1.06 to 1.1 times at 0.2, unchanged from 0.4 on. While the camera moves in steps of 0.31 pixels that spot varies by 10 % instead of 5 (at 0.05), the light
+of the whole ball by less than 2 % as before. 0 cm is within 3 % of 1 cm in all of this. The floor for measurements (`plain`) stays 0.18 with roughness 0.8.
 
 ## 2. Post-processing
 
@@ -251,11 +258,27 @@ our three channels were fitted to the spectrum (Rayleigh 7.182, 13.736, 32.225 a
   in the sun as the dark ones, ours is even; so places are compared by tiles, light and dark in equal parts. In both new projects, with clouds, shadow over sunlit floor is 0.145 in Unreal and
   0.121 in ours, 0.27 stops darker (0.11 against the light tiles, 0.45 against the dark). Our path tracer has the shadow 0.21 stops darker still [640 x 360, 512 samples],
   so ours is not made brighter. An earlier 0.159 and 0.140 stood here, read without regard to the tiles. The same scene without clouds (read the old way): Unreal 0.085, ours 0.108, 0.34 stops brighter; our path tracer 0.109.
-  There our sky is 0.18 to 0.25 stops darker than Unreal's from 1 to 21 degrees up, so what is seen of it does not explain a brighter shadow.
-  Pictures straight up have since shown it [M, sun 35 degrees up]: there ours is 0.29 stops darker still, so Unreal's sky is the brighter one everywhere, and it lights
-  the ground with 0.43 stops less than it shows ([validation.md](../architecture/validation.md)).
-  So `SkyLight.diffuse` is 0.75: that share of the visible sky lights matte surfaces, which gives open ground the 5898 lux that it has in Unreal's template, while
+  Of what its own sky shows, Unreal gives level ground 0.43 stops less ([validation.md](../architecture/validation.md)).
+  So `SkyLight.diffuse` is 0.75: that share of the visible sky lights matte surfaces, which gave open ground the 5898 lux that it had in Unreal's template, while
   mirrors, water and gloss show the sky as the eye sees it. It is a choice of looks; 1 is what the visible sky gives, and the path tracer has the same factor in the same places.
+  Unreal's sun was 1.067 times too strong in that picture; with ours its ground has 5525 lux and ours 5893, 0.09 stops more. With clouds the shadows of ours are the darker ones (above), so 0.75 stays.
+- **Our clear sky is bluer than Unreal's by default, and stays so** (decided 2026-12-24) [M, light in nits, 512 x 512 (ours, Radiance) and 256 x 256 (Unreal, hardware Lumen), internal = output, no clouds, no haze near the ground, the sun as strong and
+  as white in both]. Side by side a player would see it: Unreal's default is a duller blue by day; with a low sun it is clearly greyer and its horizon a stronger yellow.
+  The cause is light that was scattered more than once. Unreal keeps it in a small table and fills that from 2 directions by default, from 64 with its own switch for high quality,
+  `r.SkyAtmosphere.MultiScatteringLUT.HighQuality` [S: https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-console-variables-reference]. Ours has always taken 64, and there is no setting for the other.
+  Mean over 2 to 70 degrees up, looking across the sun. The third column is an addition to the comparison by default: Unreal with that switch on and 100 samples.
+
+  | sun | ours against Unreal's default | ours against Unreal with the switch |
+  |---|---|---|
+  | 35 degrees up | 0.12 stops brighter, blue to green +14 % | 0.05 stops darker, -0.4 % |
+  | 4 degrees up | 0.23 stops brighter, +23 % | 0.03 stops darker, -2 % |
+
+  Against the default by height, sun at 35: 0.19 stops at 2 degrees up, 0.13 at 10, 0.07 at 45. The angle to the sun hardly matters. Air, ozone and ground are the same in both; our haze instead of theirs changes under 1 % with the sun at 35, a finer way of the sunlight
+  (200 steps, not 10) about as little [computed; M]. In the gaps between clouds (sun at 38) ours is up to 0.19 stops brighter right above the horizon, 0.06 at 6 to 10 degrees and equal above that; blue to green is 4 to 9 % higher.
+- **Which is nearer to a real sky:** in colour ours. Against photons through the same air, with every wavelength, Unreal's default has 27.5 % too little blue and ours 11 % (sun at 35). Against 12 clear scans at
+  Mauna Loa, June 2017, 3402 m high (AERONET, calibrated within 5 %; sun 8 to 45 degrees up), the measured sky is between 3 % less and 7 % more blue against red than our method gives for that place, and 15 to 26 % more than the
+  same method with 2 directions [computed with a ground of 0.1 and of 0.4]. In brightness neither wins: with a low sun the measured sky is 4 to 12 % darker than our method, the nearer one; with a high sun 14 to 28 % darker, and there 2 directions
+  come closer.
 - **Measured clear skies** (Granada, sun and view at many heights) have 3800 K to infinity and lie close to, but not on, the CIE
   daylight locus [abstract of GRA]. Its fit, y = -0.24770 + 2.72203 x - 2.77935 x^2, is known only from a search extract of the
   paper. Our sky before the published air, with the sun in its true colour, was within 0.0072 of that curve in y, the spectral calculation within 0.0071

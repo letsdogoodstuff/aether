@@ -777,7 +777,8 @@ Result<void> may_replace(const Call& call) {
 }
 
 // What a new project looks at: a floor in the sun, which also makes the sky, and a camera. All else is at its defaults.
-// The floor has tiles to judge sizes by, or is of one grey for measurements; its mean albedo is 0.18 either way.
+// The floor has tiles to judge sizes by, and as a whole the colour and the gloss of the one in Unreal's Basic level (its tiles have 0.18 and
+// 0.23, roughness 0.5 and 0.65: docs/research/default-look.md); or it is of one matt grey, 0.18, for measurements.
 Result<void> furnish(World& world, bool tiles) {
     struct Part { std::string_view name, component, fields, transform; };
     static constexpr std::array<Part, 3> kParts{{
@@ -794,9 +795,8 @@ Result<void> furnish(World& world, bool tiles) {
         if (p.name != "floor") continue;
         // Solid, with its top where it is drawn. Sizes are multiplied by the scale: all 1000 m, 10 cm thick.
         if (auto ok = world.patch(*id, "Collider", *parse_json(R"({"size":[1,0.1,1],"offset":[0,-0.05,0]})")); !ok) return ok;
-        if (auto ok = world.patch(*id, "Material", *parse_json(R"({"base_color":[0.18,0.18,0.18],"roughness":0.8})")); !ok) return ok;
-        if (!tiles) continue;
-        if (auto ok = world.patch(*id, "Material", *parse_json(R"({"base_color_texture":"asset:tiles"})")); !ok) return ok;
+        const std::string_view material = tiles ? R"({"base_color":[0.21,0.21,0.21],"roughness":0.565,"base_color_texture":"asset:tiles"})" : R"({"base_color":[0.18,0.18,0.18],"roughness":0.8})";
+        if (auto ok = world.patch(*id, "Material", *parse_json(material)); !ok) return ok;
     }
     return {};
 }

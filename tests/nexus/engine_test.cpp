@@ -470,7 +470,7 @@ TEST_CASE("a new scene is empty, or has a floor, a sun and a camera as they come
     CHECK((call("scene.validate").find("warnings") == nullptr || call("scene.validate").find("warnings")->as_array()->empty()));
     REQUIRE_OK(call("entity.create", R"({"path":"/sky","set":{"SkyLight":{"nits":100}}})"));
     CHECK(at(call("scene.validate"), "result").find("hints") == nullptr);
-    // Its floor has tiles, or is of one grey for measurements. Nothing else differs.
+    // Its floor has tiles and the colour and gloss of Unreal's, or is of one grey for measurements. Nothing else differs.
     const auto parts = [&](const char* content) {
         REQUIRE_OK(call("scene.new", std::format(R"({{"content":"{}","discard":true}})", content)));
         CHECK(engine.authored().size() == 3);
@@ -483,7 +483,10 @@ TEST_CASE("a new scene is empty, or has a floor, a sun and a camera as they come
     CHECK(std::get<0>(tiled).base_color_texture == "asset:tiles");
     CHECK(std::get<0>(plain).base_color_texture.empty());
     CHECK(std::get<0>(plain).base_color == Vec3{0.18f, 0.18f, 0.18f});
-    std::get<0>(tiled).base_color_texture.clear();
+    CHECK(std::get<0>(tiled).base_color == Vec3{0.21f, 0.21f, 0.21f});
+    CHECK(std::get<0>(tiled).roughness == 0.565f);
+    CHECK(std::get<0>(plain).roughness == 0.8f);
+    std::get<0>(tiled) = std::get<0>(plain);
     CHECK((tiled == plain));
     REQUIRE_OK(call("scene.new", R"({"discard":true})"));
     CHECK(engine.authored().size() == 0);
