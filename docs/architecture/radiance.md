@@ -201,6 +201,8 @@ An independent review and its CPU models found these limits, and a test the last
   lit through a doorway shows 29 % of the light that the path tracer finds in it. With a matte plate in place of the mirror opposite, the
   path tracer itself finds 38 %: so the missing beam is most of the gap, and the step from 38 to 29 % is not explained (320x192, measured,
   `image_test.cpp`). This is a matter of the GI, not of the reflections, which show what it knows.
+  In the open it is small. The starter's gold post in the sun, clear sky, nits in the path tracer / the path tracer with a matte post of the same color / ours with the gold post: sunlit floor in front 3946 / 3676 / 3675,
+  shaded floor between ball and post 432 / 503 / 532 (tracer 640x360, 4096 samples; ours Radiance, 1920x1080 internal and output; measured). So metal is not counted twice: its light goes the wrong way.
 
 ## How the light gets into the cache, and out of it again
 
