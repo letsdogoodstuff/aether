@@ -281,6 +281,29 @@ struct Renderer::Impl {
     // Of meshes that are not shown yet, per picture: what a CPU copies in one or two milliseconds.
     static constexpr std::size_t kAheadBytesPerPicture = 8u << 20;
     std::vector<std::shared_ptr<const Mesh>> ahead;  // of the live picture: what is to be got ready
+    // Room that the shared geometry is made with at least, so that a jump of the camera does not have to grow it: every mesh of
+    // the live scene in full and each of its levels, which is all that they can fill, each of them being held once, and up to
+    // kReservedBytes. Nothing for a scene without levels. This store lies beside the budget of the models and textures
+    // (asset_gpu), not within it.
+    static constexpr std::uint64_t kReservedBytes = 192u << 20;
+    std::uint64_t reserved_vertices = 0, reserved_indices = 0, reserved_for = 0;
+    bool reserve_refused = false;  // the device could not make it; not asked again until everything is made anew
+    LevelRoom level_room;
+    void reserve_geometry(const RenderScene& s, float error_pixels) {
+        std::uint64_t key = error_pixels > 0 ? 1 : 2;
+        for (const auto& mesh : s.meshes) key = key * 0x100000001b3u ^ mesh->id();
+        if (key == reserved_for || reserve_refused) return;
+        reserved_for = key;
+        std::uint64_t vertices = 0, numbers = 0;
+        const bool levelled = error_pixels > 0 && std::ranges::any_of(s.meshes, [](const auto& m) { return !m->data().levels.empty() && m->data().skin.empty(); });
+        const std::array<std::uint64_t, 2> room = levelled ? level_room.of(s) : std::array<std::uint64_t, 2>{};
+        if (!levelled) level_room = {};
+        vertices = room[0], numbers = room[1];
+        const std::uint64_t bytes = vertices * (12 + kAttributeFloats * 4) + numbers * 4;
+        const double part = bytes > kReservedBytes ? static_cast<double>(kReservedBytes) / static_cast<double>(bytes) : 1.0;
+        reserved_vertices = static_cast<std::uint64_t>(static_cast<double>(vertices) * part);
+        reserved_indices = static_cast<std::uint64_t>(static_cast<double>(numbers) * part);
+    }
     bool arriving = false;                           // something of it is not yet shown as asked for
     std::unordered_map<std::uint64_t, Placed> meshes;
     Buffers positions, attributes, indices, colors;
@@ -795,17 +818,32 @@ struct Renderer::Impl {
     Result<void> grow_geometry(CommandList& list, const std::unordered_map<std::uint64_t, const Mesh*>& wanted) {
         std::uint64_t all_vertices = 0, all_indices = 0;
         for (const auto& [id, mesh] : wanted) all_vertices += mesh->data().positions.size(), all_indices += mesh->data().indices.size();
-        vertex_capacity = std::max<std::uint64_t>(all_vertices + all_vertices / 2, 65536);
-        index_capacity = std::max<std::uint64_t>(all_indices + all_indices / 2, 262144);
-        const Buffers old_positions = std::move(positions), old_attributes = std::move(attributes), old_indices = std::move(indices);
+        const std::uint64_t needed_vertices = std::max<std::uint64_t>(all_vertices + all_vertices / 2, 65536);
+        const std::uint64_t needed_indices = std::max<std::uint64_t>(all_indices + all_indices / 2, 262144);
+        Buffers new_positions, new_attributes, new_indices;
         const auto make = [&](Buffers& out, std::string label, std::uint64_t size) -> Result<void> {
             AETHER_TRY(b, device.create_buffer({.size = size, .category = MemoryCategory::geometry, .label = std::move(label)}));
             out = std::move(b);
             return {};
         };
-        AETHER_CHECK(make(positions, "positions", vertex_capacity * 12));
-        AETHER_CHECK(make(attributes, "attributes", vertex_capacity * kAttributeFloats * 4));
-        AETHER_CHECK(make(indices, "indices", index_capacity * 4));
+        const auto make_all = [&](std::uint64_t vertices, std::uint64_t numbers) -> Result<void> {
+            AETHER_CHECK(make(new_positions, "positions", vertices * 12));
+            AETHER_CHECK(make(new_attributes, "attributes", vertices * kAttributeFloats * 4));
+            return make(new_indices, "indices", numbers * 4);
+        };
+        std::uint64_t vertices = std::max(needed_vertices, reserved_vertices), numbers = std::max(needed_indices, reserved_indices);
+        if (Result<void> made = make_all(vertices, numbers); !made) {
+            if (vertices == needed_vertices && numbers == needed_indices) return made;
+            // This computer does not have the room to spare: what is shown needs less, and the store grows as it goes.
+            reserve_refused = true;
+            reserved_vertices = reserved_indices = 0;
+            new_positions = {}, new_attributes = {}, new_indices = {};
+            vertices = needed_vertices, numbers = needed_indices;
+            AETHER_CHECK(make_all(vertices, numbers));
+        }
+        vertex_capacity = vertices, index_capacity = numbers;  // not before all three are there: a refusal leaves the old store as it was
+        const Buffers old_positions = std::move(positions), old_attributes = std::move(attributes), old_indices = std::move(indices);
+        positions = std::move(new_positions), attributes = std::move(new_attributes), indices = std::move(new_indices);
         std::vector<std::uint32_t> words{0};
         vertices_used = indices_used = 0;
         if (!meshes.empty()) list.barrier(Use::copy_write | Use::vertex_input | Use::vertex_read | Use::compute_read, Use::copy_read | Use::copy_write);
@@ -847,7 +885,9 @@ struct Renderer::Impl {
         for (const auto* from : {&s.meshes, &coming})
             for (const auto& mesh : *from)
                 if (wanted.emplace(mesh->id(), mesh.get()).second && !meshes.contains(mesh->id())) new_vertices += mesh->data().positions.size(), new_indices += mesh->data().indices.size();
-        if (vertices_used + new_vertices > vertex_capacity || indices_used + new_indices > index_capacity) AETHER_CHECK(grow_geometry(list, wanted));
+        if (vertices_used + new_vertices > vertex_capacity || indices_used + new_indices > index_capacity ||
+            vertex_capacity + vertex_capacity / 8 < reserved_vertices || index_capacity + index_capacity / 8 < reserved_indices)
+            AETHER_CHECK(grow_geometry(list, wanted));
         if (color_words.empty()) color_words = {0};
         const std::size_t colors_before = color_words.size();
         list.barrier(Use::copy_write | Use::vertex_input | Use::vertex_read | Use::compute_read, Use::copy_write);
@@ -2215,6 +2255,9 @@ struct Renderer::Impl {
     void forget() {
         meshes.clear();
         vertex_capacity = index_capacity = 0;
+        level_room = {};
+        reserved_for = 0;
+        reserve_refused = false;
         if (posed) posed->forget();
         scene = described = nullptr;
         targets = {};
@@ -2385,6 +2428,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     };
     const std::shared_ptr<const RenderScene> chosen = levels.choose(request.scene, {&eye, 1}, request.settings.geometry_error_pixels, true, anew || !beginning.whole ? nullptr : &staging);
     ahead = std::move(staging.ahead);
+    reserve_geometry(*request.scene, request.settings.geometry_error_pixels);
     arriving = staging.waiting;
     const RenderCamera& now = request.camera;
     const RenderCamera before = anew ? now : live.camera;

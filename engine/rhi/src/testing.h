@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string_view>
 
@@ -14,6 +15,8 @@ std::size_t lose(std::string_view label, std::string_view reason);  // as when M
 std::size_t fail_oldest(std::string_view label, std::string_view reason);
 void allow_scalers();  // again, after a device was lost soon after one was made; for devices created from now on
 void set_stall_limit(std::string_view label, double seconds);
+// From now on a buffer of more than this is refused, as on a computer that does not have the room; 0: nothing is refused.
+void limit_buffers(std::string_view label, std::uint64_t bytes);
 // What is submitted from now on does not start before the returned object goes, or after four seconds: then the system lets
 // it run without an error (docs/architecture/rhi.md). So set a stall limit below that first.
 std::shared_ptr<void> hold(std::string_view label);

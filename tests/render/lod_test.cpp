@@ -10,6 +10,7 @@
 
 #include "gpu.h"
 #include "levels.h"
+#include "testing.h"
 
 using namespace test;
 
@@ -172,7 +173,8 @@ TEST_CASE("live, a mesh is shown once the GPU has it; finer levels share a pictu
     }
     CHECK(before == 40);
     MESSAGE("forty balls of ", full, " triangles are all sharp after ", pictures, " pictures");
-    CHECK(pictures <= 6);
+    // Six of these balls fit in kFinerTriangles: seven pictures ask for the forty, and one more shows the last of them.
+    CHECK(pictures <= 8);
 }
 
 TEST_CASE("live, three hundred props that the camera jumps to are sharp within half a second") {
@@ -206,7 +208,13 @@ TEST_CASE("live, three hundred props that the camera jumps to are sharp within h
         for (const render::RenderInstance& i : out->instances) shown += out->meshes[i.mesh]->data().indices.size();
     }
     MESSAGE("sharp ", pictures, " pictures after the jump, ", all / 3, " triangles");
-    CHECK(pictures <= 30);
+    // kFinerMeshes, ten, a picture: thirty ask for the three hundred, one more shows the last, and a few to spare.
+    CHECK(pictures <= 35);
+    // Away again: what only saves work changes a few meshes at a time too, and nothing is missing meanwhile.
+    render::Staging back{.ready = [&](const render::Mesh& m) { return there.contains(m.id()); }};
+    const auto out = levels.choose(scene, far, 1, true, &back);
+    CHECK(back.ahead.size() <= render::Levels::kFinerMeshes);
+    CHECK(out->instances.size() == 300);
 }
 
 TEST_CASE("live, a large new thing arrives whole, and then the picture is the capture's") {
@@ -339,4 +347,55 @@ TEST_CASE("live, another world has everything and its exposure in its first pict
     CHECK(std::fabs(after.second - fresh.second) < 0.1f);
     CHECK(difference(after.first, fresh.first) < 1.0);
     CHECK(difference(after.first, old.first) > 1.0);
+}
+
+TEST_CASE("a device without the room for the whole reserve draws all the same") {
+    Balls b;
+    auto scene = std::make_shared<render::RenderScene>(*b.extract());
+    // Three hundred balls of their own with their levels want some 100 MB a buffer; from far away they need a few.
+    const render::RenderInstance one = *std::ranges::find(scene->instances, b.ids[2], &render::RenderInstance::entity);
+    scene->instances.clear();
+    scene->meshes.clear();
+    for (std::uint32_t i = 0; i < 300; ++i) {
+        render::RenderInstance next = one;
+        next.entity = {one.entity.value + 100 + i};
+        next.mesh = i;
+        scene->meshes.push_back(ball());
+        scene->instances.push_back(next);
+    }
+    const auto picture = [&](render::Renderer& by) {
+        std::vector<std::uint8_t> tight;
+        for (int i = 0; i < 6; ++i) {
+            render::LiveRequest q{.scene = scene, .camera = look({0, 0.5f, 60}, {0, 0.5f, 0}, 40), .width = 480, .height = 270, .ev100 = 14.0f, .cut = i == 0, .read_back = true};
+            const auto r = by.live(q);
+            REQUIRE_MESSAGE(r.has_value(), r.error().front().message);
+            render::LiveResult rest = ok(by.finish_live());
+            const auto& pictures = rest.pictures.empty() ? r->pictures : rest.pictures;
+            for (const auto& p : pictures) {
+                tight.resize(std::size_t{p.width} * p.height * 4);
+                for (std::size_t y = 0; y < p.height; ++y) std::memcpy(&tight[y * p.width * 4], p.rgba.data() + y * p.pitch, std::size_t{p.width} * 4);
+            }
+        }
+        REQUIRE(!tight.empty());
+        return tight;
+    };
+    auto device = ok(rhi::Device::create({.label = "no room"}));
+    const auto own = ok(render::Renderer::create(device, {.shaders = AETHER_SHADER_DIR})), usual = ok(render::Renderer::create(device, {.shaders = AETHER_SHADER_DIR}));
+    const auto with_room = picture(*usual);
+    rhi::testing::limit_buffers("no room", 64u << 20);
+    CHECK(difference(picture(*own), with_room) < 0.5);
+    CHECK(!device.create_buffer({.size = 65u << 20, .label = "over the limit"}).has_value());  // the limit holds
+}
+
+TEST_CASE("the room counted for levels keeps no mesh that the scene has given up") {
+    Balls b;
+    render::RenderScene scene = *b.extract();
+    render::LevelRoom room;
+    static_cast<void>(room.of(scene));
+    for (int i = 0; i < 1000; ++i) {  // as sculpted ground is remade: the same place, a mesh with a new id
+        scene.meshes.back() = ball(16, 16);
+        const auto counted = room.of(scene);
+        CHECK(room.held() <= scene.meshes.size());
+        if (i == 999) CHECK(counted == render::LevelRoom().of(scene));
+    }
 }

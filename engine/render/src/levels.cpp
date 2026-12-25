@@ -74,7 +74,33 @@ float pixels_per_metre(std::span<const LevelView> views, const Mat4& transform, 
     return most * scale;
 }
 
-std::shared_ptr<const Mesh> Levels::mesh_of(const std::shared_ptr<const Mesh>& base, std::uint32_t level, bool wait) {
+std::array<std::uint64_t, 2> LevelRoom::of(const RenderScene& scene) {
+    std::array<std::uint64_t, 2> all{};
+    std::unordered_map<std::uint64_t, std::array<std::uint64_t, 2>> kept;
+    std::vector<bool> used;
+    for (const auto& mesh : scene.meshes) {
+        const auto [at, fresh] = kept.try_emplace(mesh->id());
+        if (!fresh) continue;
+        std::array<std::uint64_t, 2>& room = at->second;
+        if (const auto was = counted_.find(mesh->id()); was != counted_.end()) {
+            room = was->second;
+        } else {
+            const MeshData& d = mesh->data();
+            room = {d.positions.size(), d.indices.size()};
+            for (const MeshLevel& level : d.levels) {  // a level keeps only the vertices that it names
+                used.assign(d.positions.size(), false);
+                for (const std::uint32_t i : level.indices)
+                    if (!used[i]) used[i] = true, ++room[0];
+                room[1] += level.indices.size();
+            }
+        }
+        all[0] += room[0], all[1] += room[1];
+    }
+    counted_ = std::move(kept);
+    return all;
+}
+
+std::shared_ptr<const Mesh> Levels::mesh_of(const std::shared_ptr<const Mesh>& base, std::uint32_t level, bool wait, bool make) {
     if (level == 0) return base;
     Made& made = made_[base->id()];
     if (made.levels.empty()) {
@@ -89,6 +115,7 @@ std::shared_ptr<const Mesh> Levels::mesh_of(const std::shared_ptr<const Mesh>& b
         if (!wait && coming.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
         return slot = coming.get();
     }
+    if (!make) return nullptr;
     // A large one takes milliseconds to make, which a live picture does not have.
     const std::size_t count = base->data().levels[level - 1].indices.size() / 3;
     if (!wait && count > 20'000) {
@@ -139,7 +166,13 @@ std::shared_ptr<const RenderScene> Levels::choose(const std::shared_ptr<const Re
     // The mesh of each instance.
     std::vector<std::shared_ptr<const Mesh>> with(s.instances.size());
     std::vector<std::shared_ptr<const Mesh>> ahead;
-    std::vector<std::pair<float, std::shared_ptr<const Mesh>>> finer;  // what only looks better, by pixels per metre
+    // Instances that keep what they showed until another level of their mesh is there, and which one that is.
+    struct Change {
+        float first = 0;  // finer ones by pixels per metre, the nearest first, then coarser ones, which only save work
+        std::shared_ptr<const Mesh> base;
+        std::uint32_t level = 0;
+    };
+    std::vector<Change> changes;
     made_left_ = kMadePerPicture;
     std::unordered_set<std::uint64_t> at_once, asked;
     std::size_t left = kAtOnce;
@@ -151,20 +184,20 @@ std::shared_ptr<const RenderScene> Levels::choose(const std::shared_ptr<const Re
         const auto found = entities.find(key(i));
         const std::uint32_t level = found != entities.end() ? found->second.level : 0;
         const bool staged = staging != nullptr && may_wait(s, i);
-        std::shared_ptr<const Mesh> wanted = mesh_of(base, level, !staged);
         if (!staged) {
-            with[n] = std::move(wanted);
-            continue;
-        }
-        if (wanted && (present_.contains(wanted->id()) || at_once.contains(wanted->id()) || staging->ready(*wanted))) {
-            with[n] = std::move(wanted);
+            with[n] = mesh_of(base, level, true);
             continue;
         }
         const auto last = last_.find(instance_key(i));
         std::shared_ptr<const Mesh> before = last != last_.end() && i.part < last->second->data().parts.size() ? last->second : nullptr;
-        const std::size_t count = wanted ? triangles(*wanted) : 0;
-        const bool refines = before && (!wanted || count > triangles(*before)) && !base->data().levels.empty();
-        if (!refines) {
+        // Another level of what it shows: not made before the picture that takes it in.
+        const bool changes_level = before && !base->data().levels.empty();
+        std::shared_ptr<const Mesh> wanted = mesh_of(base, level, false, !changes_level);
+        if (wanted && (present_.contains(wanted->id()) || at_once.contains(wanted->id()) || staging->ready(*wanted))) {
+            with[n] = std::move(wanted);
+            continue;
+        }
+        if (!changes_level) {
             const auto waited = late_.find(instance_key(i));
             const int pictures = waited != late_.end() ? waited->second + 1 : 1;
             if (pictures > kLate) {
@@ -172,39 +205,43 @@ std::shared_ptr<const RenderScene> Levels::choose(const std::shared_ptr<const Re
                 continue;
             }
             late.emplace(instance_key(i), pictures);
-        }
-        if (wanted && !refines && count <= left) {
-            left -= count;
-            at_once.insert(wanted->id());
-            with[n] = std::move(wanted);
-            continue;
-        }
-        if (wanted && !refines) {
-            if (asked.insert(wanted->id()).second) ahead.push_back(wanted);
-        } else if (wanted) {
-            finer.emplace_back(found != entities.end() ? found->second.scale : 0.0f, wanted);
+            if (wanted && triangles(*wanted) <= left) {
+                left -= triangles(*wanted);
+                at_once.insert(wanted->id());
+                with[n] = std::move(wanted);
+                continue;
+            }
+            if (wanted && asked.insert(wanted->id()).second) ahead.push_back(wanted);
+        } else {
+            const std::size_t count = level == 0 ? triangles(*base) : base->data().levels[level - 1].indices.size() / 3;
+            const float scale = found != entities.end() ? found->second.scale : 0.0f;
+            changes.push_back({count > triangles(*before) ? scale : -1 / std::max(scale, 1e-6f), base, level});
         }
         with[n] = std::move(before);
         staging->waiting = true;
     }
-    // Finer levels share a picture as far as its work goes, the nearest first, and one comes whatever its size. Not while
-    // the pictures are late, though not forever; once begun they go on.
-    if (!finer.empty() && (staging->on_time || waited_ >= kPatience)) {
-        std::ranges::stable_sort(finer, std::greater{}, [](const auto& one) { return one.first; });
-        std::size_t count = 0, bytes = 0;
+    // Changes of level share a picture as far as its work goes, and one comes whatever its size. Not while the pictures are
+    // late, though not forever; once begun they go on.
+    if (!changes.empty() && (staging->on_time || waited_ >= kPatience)) {
+        std::ranges::stable_sort(changes, std::greater{}, &Change::first);
+        std::size_t meshes = 0, count = 0, bytes = 0;
         const auto add = [&](const Mesh& m) {
+            ++meshes;
             count += triangles(m);
             bytes += m.data().positions.size() * 48 + m.data().indices.size() * 4;
         };
         for (const auto& m : ahead) add(*m);
-        for (const auto& [scale, mesh] : finer) {
-            if (!asked.insert(mesh->id()).second) continue;
-            if (!ahead.empty() && (count + triangles(*mesh) > kFinerTriangles || bytes >= kFinerBytes)) continue;
+        for (const Change& change : changes) {
+            if (meshes >= kFinerMeshes || bytes >= kFinerBytes) break;
+            const std::size_t size = change.level == 0 ? triangles(*change.base) : change.base->data().levels[change.level - 1].indices.size() / 3;
+            if (!ahead.empty() && count + size > kFinerTriangles) continue;
+            const std::shared_ptr<const Mesh> mesh = mesh_of(change.base, change.level, false);
+            if (!mesh || !asked.insert(mesh->id()).second) continue;
             add(*mesh);
             ahead.push_back(mesh);
         }
     }
-    waited_ = finer.empty() ? 0 : std::min(waited_ + 1, kPatience);
+    waited_ = changes.empty() ? 0 : std::min(waited_ + 1, kPatience);
     if (staging != nullptr) staging->ahead = std::move(ahead);
     if (live) late_ = std::move(late);
 

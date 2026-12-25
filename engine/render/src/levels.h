@@ -2,6 +2,7 @@
 // the same one, so a surface never shadows itself with another shape than its own.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <future>
@@ -37,15 +38,28 @@ struct Staging {
     bool waiting = false;                                // out: something is not yet shown as asked for
 };
 
+// How much of the shared geometry the meshes of a scene can fill: each in full and with each of its levels.
+class LevelRoom {
+public:
+    // Vertices and indices of the scene's meshes together. A mesh is counted once, and forgotten when the scene no longer has
+    // it: a game that remakes its ground gets a mesh with a new id each time.
+    std::array<std::uint64_t, 2> of(const RenderScene& scene);
+    std::size_t held() const { return counted_.size(); }
+
+private:
+    std::unordered_map<std::uint64_t, std::array<std::uint64_t, 2>> counted_;  // by the id of a mesh
+};
+
 class Levels {
 public:
     // Triangles of meshes that are new that one staged picture takes at once: about what a CPU sends in 2 to 3 ms.
     static constexpr std::size_t kAtOnce = 65'000;
     // Pictures for which something finer waits for one that was on time, before it comes regardless.
     static constexpr int kPatience = 15;
-    // Finer levels that one picture asks for, together. Rays build so many in about 8 ms of the GPU (M4, interpolated between
-    // measured 6 ms for 125,000 and 17 ms for 500,000), and the renderer sends so much in a picture. A larger one comes alone.
-    static constexpr std::size_t kFinerTriangles = 200'000, kFinerBytes = 8u << 20;
+    // Changes of level that one picture asks for, together, nearest first. Each costs the picture's thread its making, its upload
+    // and its ray structure, about a quarter of a millisecond for a small one (M4), and rays build 100,000 triangles in about
+    // 4 ms of the GPU (interpolated). A mesh that is larger comes alone.
+    static constexpr std::size_t kFinerMeshes = 10, kFinerTriangles = 100'000, kFinerBytes = 8u << 20;
     // Triangles of levels that one staged picture puts together on its own thread; large ones go to another thread.
     static constexpr std::size_t kMadePerPicture = 100'000;
     // Pictures after which what still is not there is taken at once: a mesh that is replaced faster than it arrives
@@ -64,8 +78,9 @@ private:
         std::vector<std::shared_ptr<const Mesh>> levels;  // [k - 1] is level k; null until wanted
         std::vector<std::future<std::shared_ptr<const Mesh>>> coming;
     };
-    // Without `wait`, null if it is not there yet: another thread still makes it, or this picture has made enough.
-    std::shared_ptr<const Mesh> mesh_of(const std::shared_ptr<const Mesh>& base, std::uint32_t level, bool wait);
+    // Without `wait`, null if it is not there yet: another thread still makes it, or this picture has made enough, or `make`
+    // is not asked for.
+    std::shared_ptr<const Mesh> mesh_of(const std::shared_ptr<const Mesh>& base, std::uint32_t level, bool wait, bool make = true);
     std::size_t made_left_ = 0;
 
     std::map<std::uint64_t, Made> made_;  // by the id of the full mesh

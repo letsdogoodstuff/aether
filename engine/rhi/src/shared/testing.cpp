@@ -30,6 +30,10 @@ std::size_t fail_oldest(std::string_view label, std::string_view reason) {
     return failed;
 }
 
+void limit_buffers(std::string_view label, std::uint64_t bytes) {
+    for (const auto& d : detail::devices(label)) d->largest_buffer = bytes;
+}
+
 void allow_scalers() { detail::no_more_scalers = false; }
 
 void set_stall_limit(std::string_view label, double seconds) {

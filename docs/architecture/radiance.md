@@ -410,8 +410,17 @@ not a bound. The renderer shows each instance with the coarsest version whose er
 0 shows every triangle. A version goes coarser only under 0.8 of the limit, so that a camera at the edge does not switch back and
 forth. Skinned figures, see-through, water, flow and terrain pieces stay full.
 
-In a running world what is new, and a finer version, is shown once the GPU has it, picture and rays at once; until then the last
-version stays, or a new thing is not shown. A world that begins has everything in its first picture, and so do captures.
+In a running world what is new, and another version, is shown once the GPU has it, picture and rays at once; until then the last
+version stays, or a new thing is not shown. A picture asks for at most ten other versions, finer ones first and the nearest
+first, so that after a jump of the camera the others sharpen over about half a second (30 pictures for 300 props). A world that
+begins has everything in its first picture, and so do captures. Right after a jump a near thing can show for a few pictures the
+simpler version that it had from afar, and in one of our test shapes that one has thin cracks.
+
+The memory that levels may take. The store that all meshes of the picture share (positions, attributes and indices; it lies beside
+the budget of models and textures) is made so that a jump of the camera does not have to copy it: at the first live picture, and
+again when the scene gets other meshes, at least (to within an eighth) as large as every mesh of the scene in full and with each of
+its levels, up to 192 MB. A scene without levels, and geometry_error_pixels 0, reserve nothing. A device that cannot make buffers
+of that size gets the store as large as what is shown needs, and it grows as it goes, at a few milliseconds each time.
 
 ## Requirements on other modules
 

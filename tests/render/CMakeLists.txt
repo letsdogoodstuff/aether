@@ -7,7 +7,7 @@ target_include_directories(render_tests PRIVATE ../support ${PROJECT_SOURCE_DIR}
 target_compile_definitions(render_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references"
   AETHER_PACKAGES="$<JOIN:$<TARGET_PROPERTY:aether_render_shaders,AETHER_PACKAGES>,|>" AETHER_PLAYER="$<$<TARGET_EXISTS:aether_player>:$<TARGET_FILE:aether_player>>")
-target_link_libraries(render_tests PRIVATE aether_nexus aether_shader_pipelines aether_capture aether_render aether_ui aether_reference aether_rt_scene aether_realtime_gi aether_shader_package aether_assets aether_stb aether_platform aether_doctest aether_test_system aether_warnings ZLIB::ZLIB)
+target_link_libraries(render_tests PRIVATE aether_rhi_testing aether_nexus aether_shader_pipelines aether_capture aether_render aether_ui aether_reference aether_rt_scene aether_realtime_gi aether_shader_package aether_assets aether_stb aether_platform aether_doctest aether_test_system aether_warnings ZLIB::ZLIB)
 if(APPLE)
   target_sources(render_tests PRIVATE ../rhi/metalfx.mm)
   target_link_libraries(render_tests PRIVATE "-framework Foundation" "-framework Metal" "-framework MetalFX")

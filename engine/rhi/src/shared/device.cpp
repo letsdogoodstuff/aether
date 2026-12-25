@@ -590,6 +590,8 @@ Result<double> Device::gpu_time(Submission submission) {
 }
 
 Result<Owned<BufferHandle>> Device::create_buffer(const BufferDesc& desc) {
+    if (state_->largest_buffer != 0 && desc.size > state_->largest_buffer)
+        return state_->failure("create buffer", Error{.code = ErrorCode::limit_exceeded, .message = std::format("no room for buffer '{}' of {} bytes (testing::limit_buffers)", desc.label, desc.size)});
     auto buffer = state_->make_buffer(desc);
     if (!buffer) return state_->failure("create buffer", std::move(buffer.error()));
     return Owned<BufferHandle>(state_, state_->buffers.insert(std::move(*buffer)));

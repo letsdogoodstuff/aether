@@ -207,6 +207,7 @@ public:
     std::string name;
     std::string gpu_type;
     DeviceDesc desc;
+    std::uint64_t largest_buffer = 0;  // testing::limit_buffers
     double list_times = -1;  // AETHER_LIST_TIMES=MS: tells on stderr of every list that held the GPU for at least so long
     bool full_barriers = false;  // AETHER_FULL_BARRIERS=1: everything waits for everything before it, to find where a barrier is missing
     Limits limits;
