@@ -98,3 +98,6 @@ if(WIN32)  # what a program says on a processor that is too old, which this one 
   add_test(NAME old_processor COMMAND old_processor_probe)
   set_tests_properties(old_processor PROPERTIES PASS_REGULAR_EXPRESSION "its processor does not offer AVX2" FAIL_REGULAR_EXPRESSION "it ran" TIMEOUT 10)
 endif()
+
+aether_test(terrain_tests terrain/terrain_test.cpp)
+target_link_libraries(terrain_tests PRIVATE aether_terrain)

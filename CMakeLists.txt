@@ -55,6 +55,7 @@ add_subdirectory(engine/assets)
 add_subdirectory(engine/animation)
 add_subdirectory(engine/audio)
 add_subdirectory(engine/net)
+add_subdirectory(engine/terrain)
 # rhi has a Metal backend; the one for Direct3D 12 is being written.
 option(AETHER_GRAPHICS "Build what draws" ${APPLE})
 if(AETHER_GRAPHICS)
