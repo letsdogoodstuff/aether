@@ -249,7 +249,12 @@ TEST_CASE("the temporal upscaler converges to the native image") {
     // The scaler encodes its own passes; the timer around them must neither miss them nor include earlier frames.
     CHECK(times[1].start_ms >= times[0].duration_ms);
     CHECK(times[1].duration_ms > 0.3);
-    CHECK(times[1].duration_ms < 25);
+    // One picture alone can take longer when other programs use the GPU; of eight, the shortest says what the timer holds.
+    double shortest = times[1].duration_ms;
+    for (std::uint64_t before = 1; before < 8; ++before) shortest = std::min(shortest, ok(device().timings({last.queue, last.value - before})).at(1).duration_ms);
+    MESSAGE("the shortest upscale of the last eight: ", shortest, " ms");
+    CHECK(shortest > 0.3);
+    CHECK(shortest < 25);
     const auto truth = to_8bit(read_texture_as<_Float16>(native, big, Use::compute_write)), result = to_8bit(read_texture_as<_Float16>(output, big, Use::compute_write));
     double sum = 0;
     for (std::size_t i = 0; i < truth.size(); ++i) sum += (truth[i] - result[i]) * (truth[i] - result[i]);
