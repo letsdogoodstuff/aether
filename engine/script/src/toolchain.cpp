@@ -93,17 +93,19 @@ public:
         JSValue global = JS_GetGlobalObject(c);
         JSValue function = JS_GetPropertyStr(c, global, "compile");
         JSValue args[]{JS_NewStringLen(c, job.entry.data(), job.entry.size()), JS_NewStringLen(c, job.types.data(), job.types.size())};
-        deadline_ = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(limits_.seconds));
+        // Of this thread's processor time, which a computer that stalls does not use up.
+        used_from_ = platform::thread_processor_time();
+        look_at_ = after(limits_.seconds);
         timed_out_ = false;
         JSValue result = JS_Call(c, function, JS_UNDEFINED, 2, args);
-        deadline_ = std::chrono::steady_clock::time_point::max();
+        look_at_ = std::chrono::steady_clock::time_point::max();
         bool spent = false;
         Compiled out{.entry = job.entry};
         if (JS_IsException(result)) {
             const std::string why = exception();
             // With no memory left for an error object, what is thrown is null.
             spent = timed_out_ || why.starts_with("null") || why.find("out of memory") != std::string::npos;
-            out = broken(job.entry, timed_out_ ? std::format("checking took more than {} s and was stopped (types that multiply?)", limits_.seconds)
+            out = broken(job.entry, timed_out_ ? std::format("checking took more than {} s of processor time and was stopped (types that multiply?)", limits_.seconds)
                                     : spent ? std::format("checking needed more than {} MB and was stopped (types that multiply?)", limits_.memory >> 20)
                                             : "the TypeScript compiler failed: " + why);
         } else {
@@ -136,10 +138,20 @@ private:
         runtime_ = nullptr;
     }
 
+    static std::chrono::steady_clock::time_point after(double seconds) {
+        return std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(seconds));
+    }
+
     static int interrupt(JSContext*, void* opaque) {
         Compiler& self = *static_cast<Compiler*>(opaque);
         if (self.stopping_) return 1;
-        if (std::chrono::steady_clock::now() < self.deadline_) return 0;
+        if (std::chrono::steady_clock::now() < self.look_at_) return 0;
+        // The thread cannot have used more than the clock has passed, so its time is asked only now.
+        const double left = self.limits_.seconds - std::chrono::duration<double>(platform::thread_processor_time() - self.used_from_).count();
+        if (left > 0) {
+            self.look_at_ = after(std::max(left, 0.001));
+            return 0;
+        }
         self.timed_out_ = true;
         return 1;
     }
@@ -271,7 +283,8 @@ private:
     std::string why_;
     CheckLimits limits_;
     const std::atomic<bool>& stopping_;
-    std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::time_point::max();
+    std::chrono::steady_clock::time_point look_at_ = std::chrono::steady_clock::time_point::max();  // when the time used is next asked for
+    std::chrono::nanoseconds used_from_{};
     bool timed_out_ = false;
 };
 

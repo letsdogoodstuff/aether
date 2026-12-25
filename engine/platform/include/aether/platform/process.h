@@ -19,6 +19,8 @@
 namespace aether::platform {
 
 std::int64_t process_id();
+// The processor time that the calling thread has used. Windows counts it in steps of about 16 ms.
+std::chrono::nanoseconds thread_processor_time();
 // When the system started this process, before any of its code ran.
 std::chrono::system_clock::time_point process_start();
 

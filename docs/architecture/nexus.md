@@ -205,6 +205,20 @@ live is made in pieces, a mesh each. The meshes belong to the run: `sim.reset`, 
 level drop them, and they are not in saved games; a script makes them from its own data (`mesh.list` says which are
 there). Limits: 262,144 vertices and 1,572,864 indices a mesh, 1024 meshes and 4,000,000 vertices a run.
 
+What a piece of 64 x 64 cells costs (measured 2026-12-24 on the M4: 4225 vertices, 8192 triangles with normals, UVs and
+colours; Mossbell Brook in radiance mode at 1920 x 1080 native, live pictures without a window, one piece replaced in each
+of 120 ticks; one run, medians):
+
+| ms | no change | plain arrays | typed arrays |
+|---|---|---|---|
+| the tick with the script's `mesh.set` | 0.04 to 0.06 | 4.87 | 0.30 |
+| the picture that first has it (upload, BLAS, CPU and GPU) | 20.8 to 21.7 | 22.1 | 21.3 |
+| GPU time of that picture | 19.7 to 19.8 | 20.7 | 19.9 |
+| longest tick and picture | 25.8 to 27.0 | 30.8 | 27.4 |
+
+The new triangles are on the GPU in that same picture, and what they add to it is within the noise. Terrain that is
+edited live gives typed arrays.
+
 Audio ([audio.md](audio.md)) is the last system: it hears where the others have put things. Without an `AudioListener`
 the ears keep the camera's direction and stand on its view axis as deep as the `CharacterController` nearest to that axis
 (none in front, or one within 1.5 m: at the camera), going over to another one in half a second.

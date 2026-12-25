@@ -1,3 +1,4 @@
+#include <time.h>
 #include "aether/platform/process.h"
 
 #include <fcntl.h>
@@ -22,6 +23,12 @@
 extern char** environ;
 
 namespace aether::platform {
+
+std::chrono::nanoseconds thread_processor_time() {
+    timespec used{};
+    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used);
+    return std::chrono::seconds(used.tv_sec) + std::chrono::nanoseconds(used.tv_nsec);
+}
 
 namespace fs = std::filesystem;
 

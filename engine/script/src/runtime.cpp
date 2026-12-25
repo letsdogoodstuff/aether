@@ -3,6 +3,7 @@
 #include <quickjs.h>
 
 #include <algorithm>
+#include "aether/platform/process.h"
 #include <cstring>
 #include <chrono>
 #include <cmath>
@@ -628,7 +629,12 @@ struct Runtime::Impl {
     std::vector<Problem> problems;
     std::map<std::string, std::string> sources;  // module name in the context to code, while loading
     std::uint64_t generation = 0;
-    Clock::time_point deadline = Clock::time_point::max();
+    // The backstop is of the processor time of this thread, so that a computer that stalls does not switch a script off.
+    // Asking for that time costs far more than for the clock, so it is asked only once a call has lasted kLookEvery, and
+    // the call is then held to the limit from there: at most that much later.
+    static constexpr auto kLookEvery = std::chrono::milliseconds(20);
+    Clock::time_point look_at = Clock::time_point::max();  // when it is next asked; max: nothing is held to it
+    std::optional<std::chrono::nanoseconds> used_from;
     // In loop turns and calls of the script, of which a step of Limits is 100.
     static constexpr std::uint64_t kStep = 100;
     std::uint64_t work = 0, work_limit = ~std::uint64_t{0}, tick_used = 0;
@@ -659,14 +665,24 @@ struct Runtime::Impl {
         if (counted) work += kStep;
         if (over != Over::none) return 1;
         if (work > work_limit) over = Over::steps;
-        else if (Clock::now() >= deadline) over = Over::clock;
+        else if (late()) over = Over::clock;
         return over == Over::none ? 0 : 1;
+    }
+
+    bool late() {
+        const Clock::time_point now = Clock::now();
+        if (now < look_at) return false;
+        look_at = now + kLookEvery;
+        const std::chrono::nanoseconds used = platform::thread_processor_time();
+        if (!used_from) used_from = used;
+        return std::chrono::duration<double, std::milli>(used - *used_from).count() >= limits.backstop_ms;
     }
 
     void arm(std::uint64_t allowed) {
         over = Over::none;
         work_limit = work + allowed * kStep;
-        deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(limits.backstop_ms));
+        look_at = Clock::now() + kLookEvery;
+        used_from.reset();
     }
 
     // ---- modules
@@ -738,7 +754,8 @@ struct Runtime::Impl {
     template <JSCFunction* F, int Typed = 0>
     static JSValue guarded(JSContext* c, JSValueConst self, int count, JSValueConst* argv) {
         Impl& s = of(c);
-        if (s.over != Over::none || s.work > s.work_limit || Clock::now() >= s.deadline) {
+        const bool late = s.over == Over::none && s.work <= s.work_limit && s.late();
+        if (s.over != Over::none || s.work > s.work_limit || late) {
             if (s.over == Over::none) s.over = s.work > s.work_limit ? Over::steps : Over::clock;
             return interrupted(c);
         }
@@ -888,7 +905,8 @@ struct Runtime::Impl {
     // Runs what the call has queued, under its limits. False with an exception pending.
     bool finish_jobs() {
         for (JSContext* ran = nullptr;;) {
-            if (over != Over::none || work > work_limit || Clock::now() >= deadline) {
+            const bool out_of_time = over == Over::none && work <= work_limit && late();
+            if (over != Over::none || work > work_limit || out_of_time) {
                 if (over == Over::none) over = work > work_limit ? Over::steps : Over::clock;
                 JS_ThrowInternalError(current->context, "interrupted");
                 return false;
@@ -925,7 +943,7 @@ struct Runtime::Impl {
         }
         if (was == Over::steps) out.message = std::format("did more than {} steps of work in one call (an endless loop?)", allowed);
         if (was == Over::clock)
-            out.message = std::format("took more than {} ms of the clock in one call; this run may now differ from that of another computer", limits.backstop_ms);
+            out.message = std::format("took more than {} ms of processor time in one call; this run may now differ from that of another computer", limits.backstop_ms);
         std::string stack;
         if (JS_IsObject(thrown))
             if (Value s(context, JS_GetPropertyStr(context, thrown, "stack")); JS_IsString(s)) stack = text_of(context, s);
@@ -1012,7 +1030,7 @@ struct Runtime::Impl {
         const bool good = !result.failed() && finish_jobs();
         tick_used += work - before;
         if (good)
-            deadline = Clock::time_point::max();  // nothing is being held to it until the next call
+            look_at = Clock::time_point::max();  // nothing is being held to it until the next call
         else
             stop(entity, i, exception(i.file, allowed));
         acting = {};
@@ -1195,7 +1213,7 @@ std::optional<Json> Runtime::draw(EntityId entity) {
     if (!good) s.stop(entity, i, s.exception(i.file, s.limits.call_steps));
     else if (!wrong.empty()) s.stop(entity, i, {.file = i.file, .message = wrong});
     (void)s.invoke(unit.api, "seed", {seed});
-    s.deadline = Clock::time_point::max();
+    s.look_at = Clock::time_point::max();
     return tree;
 }
 
@@ -1206,7 +1224,7 @@ void Runtime::begin_tick(double seconds) {
     s.lines = 0;
     s.posted = 0;
     s.mail.clear();
-    s.deadline = Clock::time_point::max();
+    s.look_at = Clock::time_point::max();
 }
 
 bool Runtime::tick(EntityId entity, const std::vector<Contact>& contacts, double dt, const std::vector<NavEvent>& events) {
@@ -1362,7 +1380,7 @@ Result<Json> Runtime::save() {
         }
         instances.push(std::move(one));
     }
-    s.deadline = Clock::time_point::max();
+    s.look_at = Clock::time_point::max();
     return Json(Json::Object{{"files", std::move(files)}, {"instances", std::move(instances)}});
 }
 
@@ -1408,7 +1426,7 @@ Result<void> Runtime::restore(const Json& saved) {
         if (s.invoke(unit->second->api, "load", {i.self, text, keeps}).failed() || !s.finish_jobs())
             return unfit(s.exception(i.file, s.limits.start_steps).message);
     }
-    s.deadline = Clock::time_point::max();
+    s.look_at = Clock::time_point::max();
     return {};
 }
 

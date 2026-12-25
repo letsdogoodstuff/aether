@@ -20,6 +20,13 @@
 #include "aether/platform/sockets.h"
 
 namespace aether::platform {
+
+std::chrono::nanoseconds thread_processor_time() {
+    FILETIME created{}, ended{}, kernel{}, user{};
+    if (!::GetThreadTimes(::GetCurrentThread(), &created, &ended, &kernel, &user)) return {};
+    const auto ticks = [](const FILETIME& t) { return (std::uint64_t{t.dwHighDateTime} << 32) | t.dwLowDateTime; };
+    return std::chrono::nanoseconds((ticks(kernel) + ticks(user)) * 100);  // of 100 ns each
+}
 namespace {
 
 namespace fs = std::filesystem;

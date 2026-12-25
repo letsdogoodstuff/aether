@@ -3,7 +3,7 @@ include(dependencies.cmake)
 # Running scripts. This is all a game needs.
 add_library(aether_script STATIC src/runtime.cpp)
 target_include_directories(aether_script PUBLIC include)
-target_link_libraries(aether_script PUBLIC aether_scene PRIVATE aether_quickjs aether_warnings)
+target_link_libraries(aether_script PUBLIC aether_scene PRIVATE aether_platform aether_quickjs aether_warnings)
 
 # Checking scripts and turning TypeScript into JavaScript: for the development engine.
 add_library(aether_script_tools STATIC src/toolchain.cpp)

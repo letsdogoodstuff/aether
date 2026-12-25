@@ -14,6 +14,7 @@
 #include "harness.h"
 #include "../audio/wav.h"
 #include "aether/platform/files.h"
+#include "aether/script/runtime.h"
 #include "aether/script/toolchain.h"
 
 using namespace test;
@@ -487,6 +488,42 @@ TEST_CASE("a check that does not end is stopped and said so") {
         REQUIRE_MESSAGE(!compiled.errors.empty(), file);
         CHECK_MESSAGE(compiled.errors[0].message.find(expected) != std::string::npos, compiled.errors[0].message);
     }
+}
+
+namespace {
+// A host whose calls take long without any computing, as on a computer that stalls.
+struct Sleeping final : script::Host {
+    std::optional<script::Action> action(std::string_view) override { return script::Action{}; }
+    Result<Json> call(std::string_view, const Json&) override {
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        return Json::make_object();
+    }
+    std::optional<EntityId> find(std::string_view) override { return std::nullopt; }
+    bool alive(EntityId) override { return true; }
+    std::string describe(EntityId) override { return "/a"; }
+    bool has(EntityId, scene::ComponentType) override { return false; }
+    std::optional<scene::FieldValue> read(EntityId, scene::ComponentType, std::size_t) override { return std::nullopt; }
+    Result<void> write(EntityId, scene::ComponentType, std::size_t, const scene::FieldValue&) override { return {}; }
+    void log(LogLevel, std::string_view) override {}
+};
+}  // namespace
+
+TEST_CASE("a script is switched off for what it computes, not for how long it waits") {
+    Sleeping host;
+    script::Limits limits;
+    limits.call_steps = 1'000'000'000;  // so that only the time can stop the endless one
+    script::Runtime runtime(host, limits);
+    const auto put = [&](const char* file, const std::string& update, EntityId entity) {
+        REQUIRE_FALSE(runtime.load(file, {{file, "export default script({ update() { " + update + " } })"}}));
+        runtime.attach(entity, file, Json::make_object());
+        runtime.begin_tick(1.0);
+        runtime.tick(entity, {}, 1.0 / 60);
+    };
+    // Loop turns after the wait, so that the limits are looked at.
+    put("waits.js", "aether.call('x', {}); let n = 0; for (let i = 0; i < 100000; ++i) n += i", EntityId{1});
+    CHECK_MESSAGE(runtime.stopped(EntityId{1}).empty(), runtime.stopped(EntityId{1}));
+    put("endless.js", "for (;;) {}", EntityId{2});
+    CHECK_MESSAGE(std::string(runtime.stopped(EntityId{2})).find("ms of processor time") != std::string::npos, runtime.stopped(EntityId{2}));
 }
 
 TEST_CASE("searching, splitting and dropping through long texts and lengths is stopped as a loop is") {
@@ -1052,10 +1089,12 @@ TEST_CASE("closing does not wait for the compiler") {
     for (int i = 0; i < 4000; ++i) big += "  const v" + std::to_string(i) + ": number = [1, 2, 3].map(x => x * 2).filter(x => x > 1).length\n";
     p.script("big.ts", big + "} })\n");
     const std::string types = str(p.call("script.types"), "result.text");
+    // What the closing costs, in the processor time of this process and not by the clock, which other programs on the
+    // machine stretch: waiting out a check would cost the compiler's time for it, which is far more.
     const auto closing = [](std::unique_ptr<script::Toolchain>& toolchain) {
-        const auto from = std::chrono::steady_clock::now();
+        const double from = test::cpu_seconds();
         toolchain.reset();
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+        return (test::cpu_seconds() - from) * 1000;
     };
     // Opened and closed at once, with a compile ahead: the compiler has not started.
     for (const int wait_ms : {0, 30, 120}) {
