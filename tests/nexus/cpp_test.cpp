@@ -379,6 +379,116 @@ AETHER_GAME(game) {
     CHECK(player.game("heard") == Json("b1:5;"));
 }
 
+TEST_CASE("a player's flood reaches the C++ at the player's share, also in a game without a script") {
+    const auto carrier = net::memory_carrier();
+    constexpr const char* kCode = R"(
+#include <aether/game.h>
+#include <chrono>
+#include <string>
+AETHER_GAME(game) {
+    static int heard = 0;
+    static int slow = 0, per_tick = 0, ticks_seen = 0, order = 0;
+    static bool work = false;
+    game.on_net([&game](const aether::NetEvent& e) {
+        if (e.type != aether::NetEvent::Type::message) return;
+        ++heard;
+        order = ticks_seen;
+        if (work) game.later(30, [] { return 0; }, [](int) {});
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(slow);
+        while (std::chrono::steady_clock::now() < until) {}
+    });
+    // How many ticks had run when the last message came: on_net is before on_tick, so one less than after the tick.
+    game.on_tick([](float) { ++ticks_seen; });
+    game.fn("order", [](aether::Args) { return ticks_seen - order; });
+    game.fn("heard", [](aether::Args) { return heard; });
+    game.fn("slow", [](aether::Args a) { slow = static_cast<int>(a["ms"].number()); return true; });
+    game.fn("work", [](aether::Args a) { work = a["on"].boolean(); return true; });
+    game.fn("one", [&game](aether::Args) { return game.send_text(0, "hello"); });
+    game.fn("flood", [&game](aether::Args) {
+        for (int i = 0; i < 100; ++i) game.send_text(0, "hello");
+        return true;
+    });
+}
+)";
+    Project host, player;
+    for (Project* p : {&host, &player}) {
+        p->file("network.json", R"({"enabled": true})");
+        p->file("game/game.cpp", kCode);
+        p->engine.set_network(carrier);
+        CHECK(at(p->built(), "errors").as_array()->empty());
+        p->step(1);
+    }
+    REQUIRE_OK(host.call("net.host", R"({"name":"gm"})"));
+    host.step(1);
+    REQUIRE_OK(player.call("net.join", write_json(Json(Json::Object{{"address", "localhost"}, {"name", "ann"}, {"code", str(host.call("net.code"), "result.code")}}))));
+    player.step(1);
+    host.step(2);
+    const auto heard = [&] { return host.game("heard").as_number().value_or(-1); };
+
+    player.game("one");
+    host.step(1);
+    CHECK(heard() == 1);
+    CHECK(host.game("order") == Json(1));
+    player.game("flood");
+    host.step(1);
+    CHECK(heard() > 1);
+    CHECK(heard() <= 13);  // 1000 steps a tick, 100 a short message
+    host.step(20);
+    CHECK(heard() == 101);
+
+    // What the C++ takes is not counted in steps: the clock holds the player back.
+    // Work beside the game: four pieces out, and the player waits until they land.
+    host.game("work", R"({"on":true})");
+    player.game("flood");
+    host.step(10);
+    CHECK(heard() == 105);
+    host.step(30);
+    CHECK(heard() == 109);
+    host.step(1000);
+    CHECK(heard() == 201);
+    host.game("work", R"({"on":false})");
+
+    // Less than the allowance in each tick is not free for ever.
+    host.game("slow", R"({"ms":2})");
+    for (int i = 0; i < 30; ++i) {
+        player.game("one");
+        host.step(1);
+    }
+    CHECK(write_json(at(host.call("sim.recording"), "result.runs")).find(R"("type":"debt")") != std::string::npos);
+
+    // What the C++ takes is not counted in steps: the clock holds the player back.
+    host.step(200);
+    host.game("slow", R"({"ms":6})");
+    const double before = heard();
+    player.game("flood");
+    host.step(20);
+    CHECK(heard() - before > 0);
+    CHECK(heard() - before <= 40);  // by price alone all 100 would be heard
+}
+
+TEST_CASE("on_tick runs once a tick also when the code opens a table or leaves it") {
+    Project p;
+    p.file("network.json", R"({"enabled": true})");
+    p.file("game/game.cpp", R"X(
+#include <aether/game.h>
+AETHER_GAME(game) {
+    static int ticks = 0;
+    game.on_tick([&game](float) {
+        ++ticks;
+        if (ticks == 3) game.call("net.host", R"({"name":"gm"})");
+    });
+    game.on_net([&game](const aether::NetEvent& e) {
+        if (e.type == aether::NetEvent::Type::hosting) game.call("net.leave", "{}");
+    });
+    game.fn("ticks", [](aether::Args) { return ticks; });
+}
+)X");
+    p.engine.set_network(net::memory_carrier());
+    CHECK(at(p.built(), "errors").as_array()->empty());
+    p.step(10);
+    CHECK(p.game("ticks") == Json(10));
+}
+
 TEST_CASE("a save says once that it does not hold what the C++ keeps") {
     Project p;
     p.file("game/state.h", "#pragma once\nstruct State { int n = 0; };\n");

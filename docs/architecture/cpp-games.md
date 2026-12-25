@@ -38,7 +38,8 @@ Entities are handles whose numbers are never given out twice; a handle to one th
 game gets no pointer into the engine: components are copied. `query`, many Transforms at once, any field by name, input,
 pointer, `mesh`, `emit` to a script, and `call(command, json)` for every command a script may call (documents, sim, ...).
 
-Network: `on_net` (also while the game is paused) and `send`; hosting and joining are commands. A replay brings the same.
+Network: `on_net` (before `on_tick`, also while the game is paused) and `send`; hosting and joining are commands. A replay
+brings the same. Players' messages come at the pace docs/architecture/network.md gives them, for C++ as for scripts.
 Workers: `parallel(count, grain, f)` runs pieces at the same time, within the tick; of the engine only what reads answers
 meanwhile. `later(ticks, work, done)` runs `work` beside the game and calls `done` on the game's thread exactly that many
 ticks later (waiting then, if it must), so a run repeats; a change of code finishes what is under way first, a new run

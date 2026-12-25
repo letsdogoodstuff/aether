@@ -71,11 +71,12 @@ public:
         return found == queues_.end() ? 0 : found->second.bytes;
     }
     bool full() const { return events_ >= kMostEvents; }
-    void forget(std::uint32_t player) {
+    // Drops what that player said and has not been picked up. That they came or went stays.
+    void silence(std::uint32_t player) {
         const auto found = queues_.find(player);
         if (found == queues_.end()) return;
-        events_ -= found->second.events.size();
-        queues_.erase(found);
+        events_ -= std::erase_if(found->second.events, [](const Event& e) { return e.type == Event::Type::message; });
+        found->second.bytes = 0;
     }
 
 private:

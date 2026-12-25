@@ -98,7 +98,7 @@ TEST_CASE("a host and two players: who is there, text and bytes, in order, and w
 
     for (int i = 0; i < 100; ++i) REQUIRE_OK(one("net.send", std::format(R"({{"data":"m{}"}})", i)));
     REQUIRE_OK(one("net.send", R"({"bytes":"AAEC/w=="})"));
-    host.step(3);  // 64 events a tick
+    host.step(12);  // ten short messages of one player a tick
     const std::string log = said(host);
     std::size_t from = 0;
     for (int i = 0; i < 100; ++i) {
@@ -371,6 +371,9 @@ TEST_CASE("at a table a call that fails is skipped and the script stays on, and 
     t.host.step(8);
     t.say(t.one, "after");
     t.host.step(2);
+    // A player also waits out what their calls took beyond the counted steps, here the one that fills the memory: how many
+    // ticks that is depends on how busy the computer is, so the test waits for the line and not for a number of ticks.
+    for (int i = 0; i < 1000 && said(t.host).find("steps of work in one call") == std::string::npos; ++i) t.host.step();
     CHECK(at(status_of(t.host), "running").as_bool() == true);
     CHECK(str(t.host("script.status"), "result.scripts.0.error").empty());
     CHECK(str(t.host("script.status"), "result.scripts.0.last_error").find("on what player 2 sent") != std::string::npos);
@@ -405,6 +408,28 @@ TEST_CASE("at a table three calls in a row out of steps rest the call, and the o
     t.host.step(2);
     CHECK(at(status_of(t.host), "running").as_bool() == true);
     CHECK(said(t.host).find("this call rests for 1 s") != std::string::npos);
+}
+
+TEST_CASE("what a player sends and a script throws does not name the file of the error") {
+    constexpr std::string_view thrower = R"(export default script({
+  on_net(event: NetEvent) {
+    if (event.type === "message") throw JSON.parse(event.data as string)
+  },
+}))";
+    const auto carrier = net::memory_carrier();
+    Seat host(carrier, thrower), guest(carrier);
+    host.step();
+    guest.step();
+    REQUIRE_OK(host("net.host", R"({"name":"gm"})"));
+    host.step();
+    REQUIRE_OK(guest.join(host));
+    guest.step();
+    host.step();
+    REQUIRE_OK(guest("net.send", R"({"data":"{\"stack\":\"zzzz?1:7:7\",\"a\":1}"})"));
+    host.step(2);
+    const std::string all = write_json(host("log.query", R"({"limit":1000})")) + write_json(host("script.status"));
+    CHECK(all.find("zzzz") == std::string::npos);
+    CHECK(all.find("scripts/table.ts") != std::string::npos);
 }
 
 TEST_CASE("one player's costly messages wait their turn and leave the others' alone") {
@@ -611,4 +636,69 @@ TEST_CASE("the sample table: two players see one die and one figure, and a guest
     guest.step(ticks);
     CHECK(guest.x("/figure") == 2);
     CHECK(guest.hash() == there);
+}
+
+TEST_CASE("long messages and work that no step counts hold their sender back, and a replay holds them back the same") {
+    // Parsing is inside a built-in function: the script counts next to no steps of its own.
+    // The "slow" message has to take far more processor time than its steps say, and stay under the script's limit of
+    // 250 ms: a call that the clock cuts is cut in this run and maybe not in its replay, and the two then differ. The
+    // record does not say so yet. A debug build takes about ten times as long for the same work.
+#ifdef NDEBUG
+    const std::string repeats = "100";
+#else
+    const std::string repeats = "10";
+#endif
+    std::string busy = R"(export default script({
+  state: { heard: 0, slow: 0 },
+  on_net(event: NetEvent) {
+    if (event.type !== "message" || typeof event.data !== "string") return
+    if (event.data === "slow") {
+      for (let i = 0; i < REPEATS; i++) JSON.parse("[" + "1,".repeat(20000) + "1]")
+      this.state.slow += 1
+    } else {
+      JSON.parse(event.data)
+      this.state.heard += 1
+    }
+    console.log("m")
+  },
+}))";
+    busy.replace(busy.find("REPEATS"), 7, repeats);
+    const auto carrier = net::memory_carrier();
+    Seat host(carrier, busy), one(carrier), two(carrier), three(carrier), four(carrier);
+    for (const Seat* s : {&host, &one, &two, &three, &four}) s->step();
+    REQUIRE_OK(host("net.host"));
+    host.step();
+    for (const Seat* s : {&one, &two, &three, &four}) {
+        s->join(host);
+        s->step();
+    }
+    host.step();
+    const auto heard = [&] {
+        const std::string log = said(host);
+        return std::ranges::count(log, '\n');
+    };
+    const std::string long_one = "[" + std::string(60'000, ' ') + "1]";
+    for (const Seat* s : {&one, &two, &three, &four})
+        for (int i = 0; i < 6; ++i) REQUIRE_OK((*s)("net.send", write_json(Json(Json::Object{{"data", long_one}}))));
+    const auto before = heard();
+    host.step();
+    CHECK(heard() - before <= 2);  // not all 24
+    host.step(60);
+    CHECK(heard() - before == 24);
+
+    // Far more time than steps: the player owes it, the record says so, and a replay does the same without a clock.
+    for (int i = 0; i < 3; ++i) REQUIRE_OK(one("net.send", R"({"data":"slow"})"));
+    host.step(2);
+    CHECK(heard() - before == 25);  // one, and then that player waits
+    CHECK(host.heard().find(R"("type":"debt")") != std::string::npos);
+    host.step(1200);
+    CHECK(heard() - before == 27);
+    const std::string hash = host.hash();
+    const Json record = at(host("sim.recording"), "result");
+    Seat again(net::memory_carrier(), busy);
+    REQUIRE_OK(again("sim.input", write_json(Json(Json::Object{{"runs", *record.find("runs")}}))));
+    again.step(static_cast<int>(num(host("sim.hash"), "result.tick")));
+    // Neither run was cut by the clock: without that the two need not be the same.
+    for (const Seat* s : {&host, &again}) CHECK(write_json((*s->call)("log.query", R"({"limit":1000})")).find("of processor time") == std::string::npos);
+    CHECK(again.hash() == hash);
 }

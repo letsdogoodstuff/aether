@@ -15,6 +15,7 @@
 #include "aether/assets/database.h"
 #include "aether/assets/texture.h"
 #include "aether/platform/files.h"
+#include "aether/platform/process.h"
 #include "aether/scene/schema.h"
 #include "aether/script/runtime.h"
 #include "aether/script/toolchain.h"
@@ -284,7 +285,10 @@ interface NetEvent {
 }
 
 /** Network play: one host, its players, who talk to the host alone. network.json: {"enabled": true}. A message arrives
-    whole and in order, or the connection ends. A name proves nothing about who sent it. */
+    whole and in order, or the connection ends. A name proves nothing about who sent it.
+    For the home network, not for the internet yet.
+    A host hears each player at a measured pace: about ten short messages a tick, fewer when they are long or what the
+    script does with them is slow. What waits is heard later. */
 declare const net: {
   /** max_message_kb: most of one message of a player, default 64; a longer one puts the player out. */
   host(options?: { name?: string; players?: number; max_message_kb?: number }): void;
@@ -908,7 +912,8 @@ public:
     void tick(SimContext& context) override {
         const World& world = context.world();
         const std::vector<EntityId> ids = world.query(std::array{scene::ComponentType::script});
-        if (ids.empty() && !runtime_) {
+        // A table is heard without any script too: the game's C++ takes its share from here.
+        if (ids.empty() && !runtime_ && !engine_.net->at_a_table() && engine_.net->events().empty() && !game_waits(engine_)) {
             // A pause asked from outside is one of the screens' events, which count without any script too.
             context_ = &context;
             (void)menus(context.tick());
@@ -996,6 +1001,10 @@ public:
         next_ = {};
         // What arrived over the network, before anyone's update; also to those that stand while the game is paused.
         hear(order);
+        // At a table the game's C++ has its turn here: after what arrived, as every script's update is.
+        SimContext* const mine = std::exchange(context_, nullptr);
+        game_run(engine_, context.dt());
+        context_ = mine;
         for (const EntityId id : order) {
             if (!context_->world().alive(id)) continue;
             std::vector<script::NavEvent>& ways = ways_[id];
@@ -1382,7 +1391,17 @@ private:
     // on_net of every script for what the table told. What is of one player waits in that player's queue, and the queues
     // take turns: a player whose messages have cost their share of steps is heard again in a later tick.
     void hear(const std::vector<EntityId>& order) {
-        const auto everyone = [&](const Json& event) {
+        // What no step counted is forgotten little by little, never at once: under the allowance in every tick is not free.
+        for (auto& [player, ms] : unseen_) ms = std::max(0.0, ms - kForgottenMs);
+        std::erase_if(unseen_, [](const auto& u) { return u.second == 0; });
+        const auto everyone = [&](const Json& event, std::uint32_t player = 0) {
+            // The game's C++ first. No step counts in it: the clock alone says what a player's message took there.
+            const bool theirs = player > net::kHost;
+            const auto began = theirs ? platform::thread_processor_time() : std::chrono::nanoseconds{};
+            runtime_->caused_by(theirs ? player : 0);
+            const double waited = game_heard(engine_, event, theirs ? player : 0);
+            if (theirs) native_ms_[player] += waited + std::chrono::duration<double, std::milli>(platform::thread_processor_time() - began).count();
+            runtime_->caused_by(0);
             for (const EntityId id : order)
                 if (context_->world().alive(id)) runtime_->net_event(id, event);
         };
@@ -1392,18 +1411,37 @@ private:
             report();
             telling_ = false;
         }
+        owed_.clear();
+        heard_.clear();
         for (const Json& event : engine_.net->events()) {
             const Json* peer = event.find("peer");
             const auto player = peer ? static_cast<std::uint32_t>(peer->as_uint().value_or(0)) : 0;
             const std::string type = *event.find("type")->as_string();
+            if (type == "debt") {  // not for scripts: what a player's calls took beyond their steps
+                const Json* steps = event.find("steps");
+                const Json* after = event.find("after");
+                if (steps && after) owed_[{player, after->as_uint().value_or(0)}] += std::min(steps->as_uint().value_or(0), kMostDebt);
+                continue;
+            }
             if (type == "lost" || type == "failed") from_player_.clear(), spent_.clear();
             // Of who is put out, what still waits is not heard.
             if (const Json* reason = event.find("reason"); type == "leave" && reason && reason->as_string() && reason->as_string()->starts_with("put out"))
-                from_player_.erase(player);
+                silence(player);
             if (player == 0 || type == "joined") everyone(event);
             else from_player_[player].push_back(event);
         }
-        for (auto& [player, steps] : spent_) steps -= std::min(steps, kPlayerSteps);
+        // The host is one sender and has the whole tick; the players share it.
+        const auto budget = [](std::uint32_t player) { return player == net::kHost ? kPlayersSteps : kPlayerSteps; };
+        for (auto& [player, steps] : spent_) steps -= std::min(steps, budget(player));
+        // What a replay was told of this tick; a run finds it out as it goes.
+        const auto owes = [&](std::uint32_t player) {
+            const auto found = owed_.find({player, heard_[player]});
+            if (found == owed_.end()) return std::uint64_t{0};
+            spent_[player] += found->second;
+            return found->second;
+        };
+        for (const auto& [which, steps] : owed_)
+            if (which.second == 0) spent_[which.first] += steps;
         charge();
         std::uint64_t all = 0;
         for (bool more = true; more && all < kPlayersSteps;) {
@@ -1413,22 +1451,54 @@ private:
             for (std::size_t n = from_player_.size(); n > 0 && all < kPlayersSteps; --n) {
                 if (at == from_player_.end()) at = from_player_.begin();
                 auto& [player, queue] = *at++;
-                if (queue.empty() || spent_[player] >= kPlayerSteps) continue;
+                if (queue.empty() || spent_[player] >= budget(player) || (player > net::kHost && game_holds(engine_, player))) continue;
                 const Json event = std::move(queue.front());
                 queue.pop_front();
                 turn_ = player;
-                everyone(event);
-                all += charge();
+                // A player's message costs before it is heard: parsing and the like are work that no step counts.
+                std::uint64_t price = 0;
+                if (player > net::kHost && *event.find("type")->as_string() == "message") {
+                    const Json* data = event.find("data");
+                    if (!data) data = event.find("bytes");
+                    price = kMessageSteps + (data && data->as_string() ? data->as_string()->size() / 16 : 0);
+                    spent_[player] += price;
+                }
+                everyone(event, player);
+                ++heard_[player];
+                all += price + charge(player, price) + owes(player);
                 more = true;
             }
         }
         std::erase_if(from_player_, [](const auto& q) { return q.second.empty(); });
         std::erase_if(spent_, [](const auto& s) { return s.second == 0; });
     }
-    std::uint64_t charge() {
+    // `price`: what `of` has paid already for what was just heard.
+    std::uint64_t charge(std::uint32_t of = 0, std::uint64_t price = 0) {
         std::uint64_t sum = 0;
-        for (const auto& [player, steps] : runtime_->take_player_work()) spent_[player] += steps, sum += steps;
+        std::map<std::uint32_t, std::uint64_t> counted;
+        if (price != 0) counted[of] = price;
+        for (const auto& [player, steps] : runtime_->take_player_work()) spent_[player] += steps, counted[player] += steps, sum += steps;
+        // Steps do not see inside a built-in function, a regular expression or the game's C++. Where the clock says far
+        // more, the player owes it. The clock is of this run, so the debt is told as an event of the network, which the
+        // record keeps: a replay holds the same player back at the same tick and measures nothing.
+        std::map<std::uint32_t, double> took = runtime_->take_player_ms();
+        for (const auto& [player, ms] : std::exchange(native_ms_, {})) took[player] += ms;
+        for (const auto& [player, ms] : took) {
+            if (player <= net::kHost) continue;
+            // Added up over the tick, so that many messages that each stay under the allowance do not get it each.
+            double& more = unseen_[player];
+            more += std::max(0.0, ms - static_cast<double>(counted[player]) * kMsPerStep);
+            if (more <= kUnseenMs) continue;
+            const auto steps = std::min(static_cast<std::uint64_t>(more / kMsPerStep), kMostDebt);
+            if (engine_.net->owe(player, steps, heard_[player], context_->tick())) spent_[player] += steps, sum += steps;
+            more = 0;
+        }
         return sum;
+    }
+    // What waits of a player's words; that they came or went is still heard.
+    void silence(std::uint32_t player) {
+        if (const auto queue = from_player_.find(player); queue != from_player_.end())
+            std::erase_if(queue->second, [](const Json& e) { return *e.find("type")->as_string() == "message"; });
     }
 
     void draw() {
@@ -1678,7 +1748,8 @@ private:
         }
         if (p.entity) note(p.entity, text);
         const auto now = Clock::now();
-        const auto [said, fresh] = told_.try_emplace({p.entity, p.rests ? text + " rests" : text}, now);
+        // By the place and not the words, which a script may make of what was sent.
+        const auto [said, fresh] = told_.try_emplace({p.entity, where + (p.slow ? " slow" : "") + (p.rests ? " rests" : "")}, now);
         if (!fresh && now - said->second < std::chrono::seconds(1)) return;
         said->second = now;
         if (told_.size() > 256) told_.clear();
@@ -1712,7 +1783,7 @@ private:
         if (!errors.empty()) return fail(std::move(errors));
         // Nothing more is heard of who a script puts out, from here on: in a replay as in the run.
         if (command == "net.drop")
-            if (const auto queue = from_player_.find(static_cast<std::uint32_t>(*args.find("player")->as_number())); queue != from_player_.end()) queue->second.clear();
+            silence(static_cast<std::uint32_t>(*args.find("player")->as_number()));
         // The command itself changes the authored scene and writes the journal; a script acts on the running one.
         if (command == "animator.play") return play(args);
         Call call{.engine = engine_, .args = args, .connection = 0, .session = session_};
@@ -1849,8 +1920,13 @@ private:
     // Steps of on_net and what it sends, of one player and of all of them, in a tick.
     static constexpr std::uint64_t kPlayerSteps = 1'000, kPlayersSteps = 5'000;
     static constexpr std::size_t kBehind = 64;
+    static constexpr std::uint64_t kMessageSteps = 100, kMostDebt = 200'000;
+    static constexpr double kMsPerStep = 0.002, kUnseenMs = 4, kForgottenMs = 0.1;
     std::map<std::uint32_t, std::deque<Json>> from_player_;
     std::map<std::uint32_t, std::uint64_t> spent_;
+    std::map<std::uint32_t, std::uint64_t> heard_;  // events of each player in this tick
+    std::map<std::uint32_t, double> native_ms_, unseen_;  // of this tick: what the C++ took for them, and what no step counted
+    std::map<std::pair<std::uint32_t, std::uint64_t>, std::uint64_t> owed_;  // by player and `heard_`: from a replay's record
     std::uint32_t turn_ = 0;
     std::vector<std::pair<EntityId, Json>> notices_;     // of failures, for the next tick
     bool telling_ = false;                               // on_net is being given one

@@ -972,7 +972,10 @@ interface NetEvent {
 }
 
 /** Network play: one host, its players, who talk to the host alone. network.json: {"enabled": true}. A message arrives
-    whole and in order, or the connection ends. A name proves nothing about who sent it. */
+    whole and in order, or the connection ends. A name proves nothing about who sent it.
+    For the home network, not for the internet yet.
+    A host hears each player at a measured pace: about ten short messages a tick, fewer when they are long or what the
+    script does with them is slow. What waits is heard later. */
 declare const net: {
   /** max_message_kb: most of one message of a player, default 64; a longer one puts the player out. */
   host(options?: { name?: string; players?: number; max_message_kb?: number }): void;

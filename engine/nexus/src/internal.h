@@ -442,6 +442,14 @@ Result<Json> call_as_game(Engine::Impl& engine, std::string_view command, const 
 std::optional<script::Action> game_action(Engine::Impl& engine, std::string_view name);
 std::optional<script::Pointer> game_pointer(Engine::Impl& engine);
 void game_emit(Engine::Impl& engine, EntityId to, std::string name, Json data);
+// on_net of the game's C++, for one event as the table's share lets it through (commands_script.cpp); `of`: the player
+// whose share it is, or 0. Returns the milliseconds its pieces of parallel() kept the game waiting.
+double game_heard(Engine::Impl& engine, const Json& event, std::uint32_t of);
+// Whether that player has so much work from later() out that no more of theirs is heard for now.
+bool game_holds(Engine::Impl& engine, std::uint32_t player);
+// later()'s results and on_tick: at a table after on_net, which the script system hands out, so it calls this then.
+void game_run(Engine::Impl& engine, double dt);
+bool game_waits(Engine::Impl& engine);  // it has not had this tick's turn yet
 // What is within 2 cm of an entity's collider, or in its sensor, as of the last step; ascending.
 std::vector<EntityId> touching(Engine::Impl& engine, EntityId entity);
 std::vector<EntityId> passed(Engine::Impl& engine, EntityId entity);

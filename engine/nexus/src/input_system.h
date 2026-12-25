@@ -43,6 +43,7 @@ public:
     Json::Array take_net() { return std::exchange(net_, {}); }
     bool replaying() const { return replaying_; }
     void keep_net(const Json::Array& events, std::uint64_t tick);  // in the record, up to 256 MiB of them
+    void keep_debt(Json event, std::uint64_t tick);              // of the network, found after the tick's events were kept
     bool record_cut() const { return net_bytes_ > kMostNetBytes; }
     const std::vector<Run>& record() const { return record_; }
     // For saved games: what "pressed" and "released" compare. The record starts anew.

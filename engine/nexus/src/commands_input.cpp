@@ -82,11 +82,11 @@ bool is_net_event(const Json& event) {
     const Json::Object* fields = event.as_object();
     const Json* type = event.find("type");
     if (!fields || !type || !type->as_string()) return false;
-    constexpr std::string_view kTypes[]{"open", "hosting", "joined", "join", "leave", "message", "lost", "failed"};
+    constexpr std::string_view kTypes[]{"open", "hosting", "joined", "join", "leave", "message", "lost", "failed", "debt"};
     if (std::ranges::find(kTypes, *type->as_string()) == std::end(kTypes)) return false;
     return std::ranges::all_of(*fields, [](const auto& field) {
         const auto& [key, value] = field;
-        if (key == "peer") return value.as_uint().has_value();
+        if (key == "peer" || key == "steps" || key == "after") return value.as_uint().has_value();
         return (key == "type" || key == "name" || key == "data" || key == "bytes" || key == "reason") && value.as_string();
     });
 }
@@ -311,6 +311,11 @@ void InputSystem::keep_net(const Json::Array& events, std::uint64_t tick) {
             if (const Json* v = e.find(key); v && v->as_string()) net_bytes_ += v->as_string()->size();
     if (record_cut()) return;
     if (Run* run = run_of(tick)) run->net = events;
+}
+
+void InputSystem::keep_debt(Json event, std::uint64_t tick) {
+    if (record_cut()) return;
+    if (Run* run = run_of(tick)) run->net.push_back(std::move(event));
 }
 
 void InputSystem::tick(SimContext& context) {

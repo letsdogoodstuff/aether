@@ -681,6 +681,7 @@ struct Runtime::Impl {
     std::map<EntityId, Instance> instances;              // after the units: freed before them
     std::vector<Problem> problems;
     std::map<std::string, std::string> sources;  // module name in the context to code, while loading
+    std::set<std::string> known;                 // every module path that was ever loaded
     std::uint64_t generation = 0;
     // The backstop is of the processor time of this thread, so that a computer that stalls does not switch a script off.
     // Asking for that time costs far more than for the clock, so it is asked only once a call has lasted kLookEvery, and
@@ -714,6 +715,8 @@ struct Runtime::Impl {
     double table_ms = 0;
     std::uint32_t cause = 0;                             // the player whose message is being handled
     std::map<std::uint32_t, std::uint64_t> player_work;  // in the units of `work`
+    std::map<std::uint32_t, std::chrono::nanoseconds> player_time;  // of the processor, for what the steps do not count
+    static constexpr std::size_t kProblemText = 300;                // at a table, of what a script throws
     static constexpr int kSlowInRow = 3, kThrowsInRow = 60;
     static constexpr double kRestMs = 1000;
     enum class Ran { done, skipped, off };
@@ -1040,6 +1043,13 @@ struct Runtime::Impl {
         refused.clear();
         arm(1000);
         out.message = text_of(context, thrown);
+        // At a table it may hold what a player sent, and it goes into logs.
+        if (table && out.message.size() > kProblemText) {
+            std::size_t end = kProblemText;
+            while (end > 0 && (static_cast<unsigned char>(out.message[end]) & 0xc0) == 0x80) --end;
+            out.message.resize(end);
+            out.message += "...";
+        }
         // With no memory left for an error object, what is thrown is null.
         JSMemoryUsage use{};
         JS_ComputeMemoryUsage(current->runtime, &use);
@@ -1055,12 +1065,14 @@ struct Runtime::Impl {
         if (was == Over::clock)
             out.message = std::format("took more than {} ms of processor time in one call; this run may now differ from that of another computer", limits.backstop_ms);
         std::string stack;
-        if (JS_IsObject(thrown))
+        // Only of a real error, and only a file of the scripts: what is thrown may be a player's own data.
+        if (JS_IsError(thrown))
             if (Value s(context, JS_GetPropertyStr(context, thrown, "stack")); JS_IsString(s)) stack = text_of(context, s);
         // Frames read "at name (path?gen:line:column)"; the prelude's have no '?'.
         if (const std::size_t mark = stack.find('?'); mark != std::string::npos) {
             std::size_t start = stack.find_last_of("( \n", mark);
             start = start == std::string::npos ? 0 : start + 1;
+            if (!known.contains(stack.substr(start, mark - start))) return out;
             out.file = stack.substr(start, mark - start);
             if (const std::size_t colon = stack.find(':', mark); colon != std::string::npos) {
                 out.line = std::atoi(stack.c_str() + colon + 1);
@@ -1146,6 +1158,7 @@ struct Runtime::Impl {
         problem.entity = entity;
         problem.skipped = true;
         problem.player = cause;
+        problem.slow = slow;
         Instance::Failing& f = i.failing[name];
         f.why = problem.message;
         // What a player sends must not count against the script: it costs that player's share.
@@ -1165,6 +1178,7 @@ struct Runtime::Impl {
         acting = entity;
         arm(allowed);
         const std::uint64_t before = work;
+        const auto began = cause != 0 ? platform::thread_processor_time() : std::chrono::nanoseconds{};
         const Value result = invoke(i.self, name, args);
         const bool good = !result.failed() && finish_jobs();
         tick_used += work - before;
@@ -1177,6 +1191,7 @@ struct Runtime::Impl {
             const bool slow = over != Over::none;
             ran = failed(entity, i, name, exception(i.file, allowed), slow);
         }
+        if (cause != 0) player_time[cause] += platform::thread_processor_time() - began;
         acting = {};
         return ran;
     }
@@ -1241,7 +1256,7 @@ std::optional<Problem> Runtime::load(const std::string& file, const std::vector<
     s.full = false;
     const std::string suffix = "?" + std::to_string(++s.generation);
     s.sources.clear();
-    for (const Module& m : modules) s.sources[m.path + suffix] = m.code;
+    for (const Module& m : modules) s.sources[m.path + suffix] = m.code, s.known.insert(m.path);
     const auto entry = s.sources.find(file + suffix);
     if (entry == s.sources.end()) return Problem{.file = file, .message = "there is no code for it"};
 
@@ -1475,8 +1490,10 @@ bool Runtime::tick(EntityId entity, const std::vector<Contact>& contacts, double
 }
 
 void Runtime::post(EntityId to, EntityId from, std::string name, Json data) {
-    impl_->mail.push_back({to, from, std::move(name), std::move(data)});
+    impl_->mail.push_back({to, from, std::move(name), std::move(data), impl_->cause});
 }
+
+void Runtime::caused_by(std::uint32_t player) { impl_->cause = player; }
 
 void Runtime::freeze(bool frozen) { impl_->frozen = frozen; }
 
@@ -1535,6 +1552,12 @@ std::string Runtime::resting(EntityId entity) const {
     for (const auto& [name, f] : it->second.failing)
         if (s.resting(it->second, name.data())) return std::format("{} rests: {}", name, f.why);
     return {};
+}
+
+std::map<std::uint32_t, double> Runtime::take_player_ms() {
+    std::map<std::uint32_t, double> out;
+    for (const auto& [player, time] : std::exchange(impl_->player_time, {})) out[player] = std::chrono::duration<double, std::milli>(time).count();
+    return out;
 }
 
 std::map<std::uint32_t, std::uint64_t> Runtime::take_player_work() {

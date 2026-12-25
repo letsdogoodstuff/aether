@@ -91,6 +91,7 @@ struct Problem {
     bool skipped = false;       // at a network table: the call was passed over, the script stays on
     std::uint32_t player = 0;   // whose message the call was for; 0: none
     bool rests = false;         // and the call is left alone for a second
+    bool slow = false;          // of a skipped call: it ran out of steps or time
 };
 
 // The JavaScript of a script and of the files it imports, by path within the project.
@@ -161,12 +162,17 @@ public:
     std::string resting(EntityId entity) const;
     // Steps of the calls made for each player's messages since the last time this was asked.
     std::map<std::uint32_t, std::uint64_t> take_player_work();
+    // Processor time of the same calls. Another on each computer and each run: whoever acts on it has to record what it did.
+    std::map<std::uint32_t, double> take_player_ms();
     // on_ui of the entity's script: what was done on its screen. Call it between tick() and deliver().
     void ui_event(EntityId entity, const Json& event);
     // on_net of the entity's script, also while frozen. `bytes` of the event (base64) arrives as `data`, an ArrayBuffer.
     // Call it between tick() and deliver().
     void net_event(EntityId entity, const Json& event);
 
+    // What is posted from here on is that of this player's message, as what a script sends while it hears one; 0: nobody's.
+    // For code in C++ that is called for a player's message.
+    void caused_by(std::uint32_t player);
     // A message for on_message of `to`, or of every script if `to` is 0. Scripts post theirs with entity.send and scene.send.
     void post(EntityId to, EntityId from, std::string name, Json data = {});
     // Gives out what was posted, in the order of posting; what receivers send goes into the next round, at most 8. After

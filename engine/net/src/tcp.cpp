@@ -313,11 +313,11 @@ public:
     void drop(std::uint32_t player, std::string_view reason) override {
         {
             const std::lock_guard lock(mutex_);
+            events_.silence(player);  // also of one who has hung up since
             for (Connection& c : connections_) {
                 if (c.id != player || !c.link.admitted() || c.closing) continue;
                 c.link.say(Link::Kind::bye, reason.empty() ? std::string_view("the host put you out") : reason.substr(0, kMostReason));
                 c.end_after_pending();
-                events_.forget(player);
                 put({.type = Event::Type::leave, .peer = player, .reason = "put out: " + std::string(reason)});
             }
         }

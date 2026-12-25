@@ -474,7 +474,8 @@ public:
         if (!done.ok()) warn(done.view());
         return done.ok();
     }
-    // What happened at the network table, before on_tick; also while the game is paused. A replay brings the same.
+    // What happened at the network table, before on_tick, as a script's on_net comes before its update; also while the
+    // game is paused. A replay brings the same. A host hears each player at a measured pace, as its scripts do: what one player sends in a flood waits.
     template <class F>
     void on_net(F f) {
         net_ = detail::Call<void(const NetEvent&)>::of(std::move(f));
@@ -509,6 +510,7 @@ public:
     // Longer work beside the game: work() runs on a worker and done(result) on the game's thread exactly `ticks` ticks
     // of the game later, so that a run repeats. Give work() copies of what it needs: the game goes on meanwhile. A change
     // of code finishes what is under way first (done is called then); a new run drops it. A saved game does not hold it.
+    // While four pieces of work that a player's messages started are still out, that player's further messages wait.
     template <class Work, class Done>
     void later(std::uint32_t ticks, Work work, Done done) {
         using R = std::invoke_result_t<Work&>;

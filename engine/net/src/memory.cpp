@@ -61,10 +61,10 @@ public:
     }
     void drop(std::uint32_t player, std::string_view reason) override {
         const std::lock_guard lock(hub_->mutex);
+        table_.inbox.silence(player);  // also of one who has left since
         const auto found = table_.seats.find(player);
         if (found == table_.seats.end()) return;
         Seat& seat = *found->second;
-        table_.inbox.forget(player);
         seat.inbox.put({.type = Event::Type::lost, .reason = std::string(reason.empty() ? "the host put you out" : reason)});
         table_.seats.erase(found);
         seat.table = nullptr;

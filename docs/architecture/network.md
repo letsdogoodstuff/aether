@@ -77,6 +77,11 @@ address, and so is everybody on 127.0.0.1.
   4 MiB is not read from, and TCP makes them wait; the others are.
 - **Scripts**: the `on_net` calls for one player's messages, and the `on_message` calls for what they sent on, may do 1000
   steps of work in a tick, those of all players 5000. What is over waits for the next tick, in the player's own queue.
+- **C++**: a game's `on_net` is handed the same events from the same queues, so what waits for the scripts waits for it
+  too, with or without a script in the game. No step counts in C++: what `on_net` takes for a player's message is timed
+  (processor time of the game's thread, not of work handed to workers), and what is over the message's price becomes that
+  player's debt. What the game does with a message later, in `on_tick`, counts against nobody. A player with four pieces of `later()`
+  work out, started by their messages or by those pieces' `done`, is not heard until one lands.
 
 ## A script that fails at a table
 
@@ -88,6 +93,8 @@ While a table is open, host or guest, a call of a script that fails (an exceptio
   tried again. The script's other calls run meanwhile.
 - A failure on what a player sent rests nothing and counts towards neither: it costs that player's share of the tick. The
   script hears of it in `on_net` as `{type: "error", peer, reason}` and may `net.drop` them.
+  One call can still hold the game for a quarter of a second before the clock ends it: run no regular expression with
+  nested repeats, such as `(a+)+`, on what a player sent, and put out who keeps causing errors.
 - **`this.state` may be half changed** by a call that failed. Check what was received first, then change.
 - When the table closes, the rule of every other time holds again from the next failure on: the script is switched off.
 

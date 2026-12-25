@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 
+#include "aether/platform/process.h"
 #include "aether/core/jobs.h"
 #include "aether/core/json.h"
 #include "aether/gamecode.h"
@@ -75,15 +76,20 @@ public:
             if (changed()) start();
         }
         take(false);
-        if (module_.net)
-            for (const net::Event& e : engine_.net->received()) {
-                const AetherNetEvent event{static_cast<std::int32_t>(e.type), e.bytes, e.peer, text_of(e.name), text_of(e.reason), text_of(e.data)};
-                module_.net(module_.game, &event);
-            }
-        if (engine_.sim.frozen) return;
+        // At a table on_net comes first, and the script system hands it out: it calls run() then.
+        // Decided here alone: on_tick or on_net may open a table or leave one, and the tick still runs exactly once.
+        waits_ = engine_.net->at_a_table() || !engine_.net->events().empty();
+        if (!waits_) run(context.dt());
+    }
+    bool waits() const { return waits_; }
+    void run_waiting(double dt) {
+        if (std::exchange(waits_, false)) run(dt);
+    }
+    void run(double dt) {
+        if (engine_.sim.frozen || !module_.game) return;
         ++game_ticks_;
         deliver(game_ticks_);
-        if (module_.tick) module_.tick(module_.game, static_cast<float>(context.dt()));
+        if (module_.tick) module_.tick(module_.game, static_cast<float>(dt));
     }
 
     // A saved game holds nothing that the C++ keeps yet: said once, when it matters.
@@ -99,11 +105,26 @@ public:
     void reset() override {
         finish_work(false);
         game_ticks_ = 0;
+        waits_ = false;
         texts_.clear();
         drop_kept();
         module_ = {};
         registered_ = false;
         view_at_.reset();
+    }
+
+    double heard(const Json& recorded, std::uint32_t of) {
+        if (!module_.net) return 0;
+        const net::Event e = event_of(recorded);
+        const AetherNetEvent event{static_cast<std::int32_t>(e.type), e.bytes, e.peer, text_of(e.name), text_of(e.reason), text_of(e.data)};
+        cause_ = of;
+        waited_ms_ = 0;
+        module_.net(module_.game, &event);
+        cause_ = 0;
+        return waited_ms_;
+    }
+    bool holds(std::uint32_t player) const {
+        return std::ranges::count(work_, player, &Work::cause) >= kWorkOfAPlayer;
     }
 
     void ui(EntityId screen, const Json& data) {
@@ -299,7 +320,9 @@ private:
         std::uint64_t due = 0;
         void (*done)(void*, int) = nullptr;
         void* user = nullptr;
+        std::uint32_t cause = 0;  // the player for whose message it was asked for, also by another piece's done()
     };
+    static constexpr std::ptrdiff_t kWorkOfAPlayer = 4;
     JobSystem& jobs() {
         if (!jobs_) jobs_.emplace();
         return *jobs_;
@@ -313,7 +336,9 @@ private:
         });
         for (const Work& w : ready) {
             static_cast<void>(jobs().wait(w.job));
+            cause_ = w.cause;
             w.done(w.user, 1);
+            cause_ = 0;
         }
     }
     void finish_work(bool wanted) {
@@ -776,13 +801,20 @@ private:
             if (!count) return;
             // One inside another runs where it is: the workers are at work already.
             if (self.parallel_.exchange(true)) return run(user, 0, count);
+            // For a player's message: how long the game waited beyond the processor time this thread used for it.
+            const auto began = self.cause_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            const auto used = self.cause_ ? platform::thread_processor_time() : std::chrono::nanoseconds{};
             static_cast<void>(self.jobs().parallel_for(count, std::max<std::size_t>(grain, 1), [&](std::size_t begin, std::size_t end) { run(user, begin, end); }));
+            if (self.cause_) {
+                const std::chrono::duration<double, std::milli> waited = (std::chrono::steady_clock::now() - began) - (platform::thread_processor_time() - used);
+                self.waited_ms_ += std::max(0.0, waited.count());
+            }
             self.parallel_ = false;
         };
         table_.later = [](void* e, std::uint32_t ticks, void (*work)(void*), void (*done)(void*, int), void* user) {
             GameSystem& self = of(e);
             if (self.busy("later")) return done(user, 0);
-            self.work_.push_back({self.jobs().submit([work, user] { work(user); }), self.game_ticks_ + std::max<std::uint32_t>(ticks, 1), done, user});
+            self.work_.push_back({self.jobs().submit([work, user] { work(user); }), self.game_ticks_ + std::max<std::uint32_t>(ticks, 1), done, user, self.cause_});
         };
     }
 
@@ -804,6 +836,9 @@ private:
     bool said_refused_ = false, said_unsaved_ = false;
     std::atomic<bool> parallel_ = false, said_busy_ = false;
     std::uint64_t game_ticks_ = 0;  // of the game: not those of a pause
+    bool waits_ = false;            // for on_net of this tick, before on_tick
+    std::uint32_t cause_ = 0;       // the player whose message, or whose piece of work, the code is called for
+    double waited_ms_ = 0;
     std::vector<Work> work_;
     std::optional<JobSystem> jobs_;  // made when the game first asks for work
 };
@@ -814,6 +849,12 @@ void add_game(Engine::Impl& engine) {
     engine.systems.push_back(std::move(system));
 }
 
+double game_heard(Engine::Impl& engine, const Json& event, std::uint32_t of) { return engine.game ? engine.game->heard(event, of) : 0; }
+bool game_holds(Engine::Impl& engine, std::uint32_t player) { return engine.game && engine.game->holds(player); }
+bool game_waits(Engine::Impl& engine) { return engine.game && engine.game->waits(); }
+void game_run(Engine::Impl& engine, double dt) {
+    if (engine.game) engine.game->run_waiting(dt);
+}
 void game_ui(Engine::Impl& engine, EntityId screen, const Json& event) { engine.game->ui(screen, event); }
 void game_saving(Engine::Impl& engine) { engine.game->saving(); }
 

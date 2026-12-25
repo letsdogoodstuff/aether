@@ -14,6 +14,7 @@
 //                 export asks for it
 // On Windows it has no console: what it prints is only there for who redirects it, as `aether export --check` does.
 
+#include <mutex>
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -281,11 +282,35 @@ int main(int argc, char** argv) {
         return give_up("it cannot make its folder " + data.string() + " (" + error.message() + ")");
     }
     log_file = data / "game.log";
-    std::FILE* const log = std::fopen(log_file.string().c_str(), "w");
+    // Not without end, whatever a game or those it plays with make it say: the one before is kept beside it.
+    struct Log {
+        fs::path file;
+        std::FILE* out = nullptr;
+        std::size_t size = 0;
+        std::mutex mutex;
+        void line(const LogRecord& r) {
+            static constexpr std::size_t kMost = std::size_t{8} << 20;
+            const std::lock_guard lock(mutex);
+            if (size > kMost) {
+                if (out) std::fclose(out);
+                std::error_code error;
+                fs::rename(file, fs::path(file).replace_extension("old.log"), error);
+                out = std::fopen(file.string().c_str(), "w");
+                size = 0;
+            }
+            if (!out) return;
+            const int wrote = std::fprintf(out, "[%s] %s\n", r.category.c_str(), r.message.c_str());
+            if (wrote > 0) size += static_cast<std::size_t>(wrote);
+            std::fflush(out);
+        }
+    };
+    const auto log = std::make_shared<Log>();
+    log->file = log_file;
+    log->out = std::fopen(log_file.string().c_str(), "w");
 
     nexus::Engine engine({.project = resources / "game", .data = fs::canonical(data), .cooked = resources / "cooked", .picks = picks});
     engine.log().set_sink([log, ticks](const LogRecord& r) {
-        if (r.level >= LogLevel::info && log) std::fprintf(log, "[%s] %s\n", r.category.c_str(), r.message.c_str()), std::fflush(log);
+        if (r.level >= LogLevel::info) log->line(r);
         if (r.level >= LogLevel::warn && ticks) std::fprintf(stderr, "problem: [%s] %s\n", r.category.c_str(), r.message.c_str());
     });
     if (auto shipped = engine.ship_scripts(*scripts); !shipped) {
@@ -341,6 +366,6 @@ int main(int argc, char** argv) {
         give_up(failure);
     }
     engine.log().set_sink({});
-    if (log) std::fclose(log);
+    if (log->out) std::fclose(log->out);
     return failure.empty() ? 0 : 1;
 }

@@ -825,3 +825,20 @@ TEST_CASE("a message longer than the table takes puts the player out, who is tol
     CHECK(at_host.has(Event::Type::leave));
     CHECK(at_host.count(Event::Type::message) == 1);
 }
+
+TEST_CASE("putting out somebody who has hung up silences them too, and that they left is still told") {
+    const auto carrier = tcp_carrier(kQuick);
+    const auto host = open(*carrier);
+    Heard at_host{*host};
+    {
+        const auto loud = sit(*carrier, *host, "loud");
+        Heard at_loud{*loud};
+        REQUIRE(at_loud.has(Event::Type::joined));
+        REQUIRE(at_host.has(Event::Type::join));
+        for (int i = 0; i < 200; ++i) loud->send(0, "word", false);
+    }
+    std::this_thread::sleep_for(500ms);
+    host->drop(at_host.first(Event::Type::join)->peer, "enough");
+    REQUIRE(at_host.has(Event::Type::leave));
+    CHECK(at_host.count(Event::Type::message) == 0);
+}

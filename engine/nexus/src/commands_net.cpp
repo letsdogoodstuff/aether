@@ -11,17 +11,8 @@ namespace {
 constexpr std::size_t kEventsPerTick = 64;
 constexpr std::string_view kTypes[]{"hosting", "joined", "join", "leave", "message", "lost", "failed"};
 
-Json json_of(const net::Event& e) {
-    Json out = Json::make_object();
-    out.set("type", std::string(kTypes[static_cast<std::size_t>(e.type)]));
-    if (e.peer) out.set("peer", e.peer);
-    if (!e.name.empty()) out.set("name", e.name);
-    if (e.type == net::Event::Type::message) out.set(e.bytes ? "bytes" : "data", e.bytes ? base64_of(e.data) : e.data);
-    if (!e.reason.empty()) out.set("reason", e.reason);
-    return out;
-}
+}  // namespace
 
-// An event back from the form it is recorded in.
 net::Event event_of(const Json& e) {
     net::Event out;
     const auto text = [&](const char* key) {
@@ -36,6 +27,18 @@ net::Event event_of(const Json& e) {
     out.reason = text("reason");
     out.bytes = e.find("bytes") != nullptr;
     out.data = out.bytes ? bytes_of(text("bytes")).value_or(std::string()) : text("data");
+    return out;
+}
+
+namespace {
+
+Json json_of(const net::Event& e) {
+    Json out = Json::make_object();
+    out.set("type", std::string(kTypes[static_cast<std::size_t>(e.type)]));
+    if (e.peer) out.set("peer", e.peer);
+    if (!e.name.empty()) out.set("name", e.name);
+    if (e.type == net::Event::Type::message) out.set(e.bytes ? "bytes" : "data", e.bytes ? base64_of(e.data) : e.data);
+    if (!e.reason.empty()) out.set("reason", e.reason);
     return out;
 }
 
@@ -129,6 +132,12 @@ Result<NetSystem::Settings> NetSystem::allowed() const {
     return out;
 }
 
+bool NetSystem::owe(std::uint32_t player, std::uint64_t steps, std::uint64_t after, std::uint64_t tick) {
+    if (engine_.input->replaying() || role_ != "host") return false;
+    engine_.input->keep_debt(Json(Json::Object{{"type", "debt"}, {"peer", player}, {"steps", steps}, {"after", after}}), tick);
+    return true;
+}
+
 bool NetSystem::drop(std::uint32_t player, std::string_view reason) {
     if (role_ != "host" || !peers_.contains(player)) return false;
     // The leave event that follows is what the simulation knows of it, and what a replay brings back.
@@ -214,7 +223,6 @@ Json NetSystem::peers() const {
 
 void NetSystem::reset() {
     events_.clear();
-    received_.clear();
     // The table outlasts a change of level and a saved game that is loaded; a run that starts again or ends leaves it.
     if (engine_.changing_level || engine_.keeping_table) return;
     close();
@@ -234,7 +242,6 @@ void NetSystem::tick(SimContext& context) {
             for (const net::Event& e : session_->poll(kEventsPerTick, net::kMostMessage, players_behind(engine_))) now.push_back(json_of(e));
     }
     events_.clear();
-    received_.clear();
     if (now.empty()) return;
     engine_.input->keep_net(now, context.tick());
     for (Json& e : now) {
@@ -245,6 +252,10 @@ void NetSystem::tick(SimContext& context) {
                 role_ = *role->as_string() == "host" ? "host" : "player";
                 if (role_ == "host") me_ = net::kHost;
             }
+            continue;
+        }
+        if (type == "debt") {  // the script system's own
+            events_.push_back(std::move(e));
             continue;
         }
         const Json* peer = e.find("peer");
@@ -261,7 +272,6 @@ void NetSystem::tick(SimContext& context) {
         } else if (type == "lost" || type == "failed") {
             close();
         }
-        received_.push_back(event_of(e));
         events_.push_back(std::move(e));
     }
 }

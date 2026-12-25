@@ -16,6 +16,9 @@
 
 namespace aether::nexus {
 
+// An event back from the form it is recorded in.
+net::Event event_of(const Json& event);
+
 class NetSystem final : public SimSystem {
 public:
     explicit NetSystem(Engine::Impl& engine) : engine_(engine) {}
@@ -30,6 +33,9 @@ public:
     // Of the table this run hosts; else empty. Only for who shows it: never in the record, a log or a save.
     const std::string& code() const { return code_; }
     void leave();
+    // That player's calls took this many steps more than were counted (commands_script.cpp), after `after` of their
+    // events of this tick: written into the record. False in a replay, which reads it there.
+    bool owe(std::uint32_t player, std::uint64_t steps, std::uint64_t after, std::uint64_t tick);
     bool drop(std::uint32_t player, std::string_view reason);  // false: not the host, or nobody by that number
     Result<void> new_code();                                   // of the table this run hosts
     bool send(std::uint32_t to, std::string_view data, bool bytes);
@@ -37,11 +43,8 @@ public:
     bool at_a_table() const { return !role_.empty(); }
     // Whether a table is open as far as the recorded events tell, so that a replay answers the same.
     bool table_open() const { return open_; }
-    // Of this tick, for on_net.
+    // Of this tick, for on_net: the script system hands them out, to scripts and to C++ alike.
     const Json::Array& events() const { return events_; }
-    // The same for code in C++, bytes as they are. Made from what was recorded, so a replay brings the same. Valid until
-    // the next tick.
-    std::span<const net::Event> received() const { return received_; }
     bool send(std::uint32_t to, std::span<const std::byte> data) {
         return send(to, std::string_view(reinterpret_cast<const char*>(data.data()), data.size()), true);
     }
@@ -63,7 +66,6 @@ private:
     std::uint32_t me_ = 0;
     bool open_ = false;
     std::map<std::uint32_t, std::string> peers_;
-    std::vector<net::Event> received_;
     Json::Array pending_, events_;  // what the engine itself has to tell at the next tick; what this tick brought
 };
 
