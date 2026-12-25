@@ -144,6 +144,21 @@ Not there, or not right yet:
   roughness of the material, 0.5 by default, where the eye sees smooth waves.
 - In the path tracer a falling sheet stops its share of the sun, in the game nothing: a wall behind one was 20 % darker there.
 
+**The tint of shallows is a look, not physics.** `through_water` reads from the colour of deep water how far each colour goes, and so takes more red
+than water does: of red, green and blue the water above leaves 4, 83 and 86 % after 10 cm. This leaves 83, 85 and 86 %, and the same after 1 m but
+for red (16 instead of 0 %) and green (20 instead of 16 %):
+
+    murk = 3.912 / clear_depth, share = max(deep / its largest channel, 0.05), taken = murk (1 / share - 1), per metre
+    taken.g = min(taken.g, taken.b), taken.r = min(taken.r, taken.g)      what is dissolved takes the more of a colour the bluer it is
+    taken += (0.2644, 0.0565, 0.0098)                                     pure water at 610, 550 and 460 nm
+    left = exp(-(taken + max(murk - the least of taken, 0)) way)
+
+Sources: [Pope and Fry 1997](https://omlc.org/spectra/water/data/pope97.txt) for pure water,
+[absorption by dissolved matter](https://pmassicotte.github.io/dom-optic/mathematical-formulation-of-absorption-spectra.html). Tried on 2026-12-24 at
+the pool of Twin Cascades and the brook of Mossbell, for the eye and the rays alike (Radiance mode, 1920x1080 internal and output): the edge of the water
+looks like wet sand, and shadows over shallows turn from blue-green to grey-brown. The game's look is turquoise right up to the bank, so the tint stays.
+A setting for it would go through the scene, the renderer, the ray scene and the path tracer (12 source files), so there is none.
+
 ## The Sunken Vault against Lumen and the path tracer
 
 Measured 2026-12-23: Ekadia's vault, seven lamps with traced shadows, 1920x1080 native, still camera, engine commit 62127a5 in
