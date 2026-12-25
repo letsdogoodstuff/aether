@@ -67,26 +67,32 @@ captured to disk, and Unreal is quit. Stored references record engine version, s
 
 ## Light of the sky on level ground against Lumen and the path tracer
 
-Measured 2026-12-24: an empty level floor (albedo 0.18, roughness 0.8), clear sky without clouds, sun 35 degrees up, Radiance mode, no fog. "Seen"
-is the light that five pictures of the sky bring to a level surface; "arrives" is what the floor sends up without the sun's part, times
-pi over its albedo. Sky pictures 256x256; floor 160x90 (path tracer), 320x180 (Aether and Unreal). The floor's own gloss is in it, so the exact quotient is not 1 but 1.105.
+Measured 2026-12-24. Grey cards (albedo 0.18, roughness 0.8) that lie level and get no sun, clear sky without clouds or haze near the ground, sun 35 degrees up, seen from 80 degrees above. The light they send up,
+matte part and gloss together, times pi over the albedo, 1280x720 internal and output (path tracer 640x360, 1024 samples):
+
+| | lux |
+|---|---|
+| path tracer | 7799 |
+| Aether, Radiance mode | 7885 |
+| Unreal 5.8.4, hardware Lumen, at its own exposure | 7790 |
+
+All three are within 0.02 stops. (The first two are from pictures at a `SkyLight.diffuse` of 0.75, whose matte part is divided by that: light is linear in it.) The matte part alone, over roughnesses from 0.2 to 1, is 1.01 times ours in Unreal.
+
+**Against the sky that one sees.** "Seen" is the light that five pictures of the sky (256x256) bring to a level surface, "arrives" what an empty floor of the same grey sends up without the sun's part, times pi over its albedo;
+floor 160x90 (path tracer), 320x180 (Aether). The floor's own gloss is in it, so the exact quotient is not 1 but 1.105.
 
 | | seen, lux | arrives, lux | arrives / seen |
 |---|---|---|---|
 | path tracer, 4096 samples, before version F | 6093 | 6736 | 1.105 |
 | Aether, before version F | 6090 | 6788 | 1.115 |
-| path tracer, 1024 samples, version I | as Aether | 5843 | 0.860 |
-| Aether, version I | 6795 | 5893 | 0.867 |
-| Unreal 5.8, hardware Lumen, its sun made as strong as ours | 6743 | 5525 | 0.819 |
+| path tracer, 1024 samples, version I | 6795 | 7501 | 1.104 |
 
-The rows from before version F (captured 2026-12-24, 01:28 and 02:02) are without the haze near the ground, and with `SkyLight.diffuse`
-at 1 where it is 0.75 since. Those of version I (14:11) are as Aether is by default, with the haze, but for the clouds, which are
-off in all rows; Unreal's row has no fog. Its sun was 1.067 times as strong as ours in those pictures (121920 lux above the air instead of 114220, a factor from an
-older air of ours), so 7198 and 5898 lux were measured, and the row has them divided by that. With
-`SkyLight.diffuse` at 1 the path tracer has 7501 lux and 1.104 in version I, so the haze changes the sky and not the quotient.
+Version F brought haze near the ground and a brighter ground below the horizon. Without gloss the path tracer has 0.977, and 0.999 with the 2.2 % that the gloss takes from the matte part, so the measure holds.
 
-Aether is within 1 % of the path tracer in both. Unreal shows a sky as bright as ours in version I, within 0.02 stops (0.15 brighter than ours before version F), and lights the
-ground with 0.43 stops less than that sky gives, ours with 0.35 stops less; the cause in Unreal is not known. Without gloss the path tracer has 0.977, and 0.999 with the 2.2 % that the gloss takes from the matte part, so the measure holds.
+**Two numbers for Unreal that stood here were wrong.** Its open ground had 5525 lux, "0.43 stops less than that sky gives; the cause in Unreal is not known". The cause was our picture: at a fixed exposure of -8 stops Unreal
+cuts each ray of its bounced light at 2557 nits ([default-look.md](../research/default-look.md), 6.3, `SkyLight.diffuse`). At its own exposure the same floor has 8016 lux. That is the difference of two sunlit pictures,
+3660 nits with sky light and 3201 without, so 0.4 % of the sunlit floor moves it by the 3 % that it has over the cards. Ours has 7886 there, and
+7565 with the haze near the ground, which takes 4 % [M, 320x180, difference to the direct light]. So the path tracer's 7501 above, taken with haze, is no measure for Unreal's picture without.
 
 ## What the path tracer leaves out on smoothed surfaces
 
@@ -269,6 +275,126 @@ pictures from the same places, six instants; in steps of 255. Time of the GPU, m
 
 A new point or spot light of the engine has 1 cm too, since the same day (5 before; Unreal's has 0).
 
+## Raw pictures of Unreal need its own exposure
+
+Unreal cuts light by the exposure it is drawn at: each ray of the bounced light at 10 over the exposure, so at 2557 nits at -8 stops, our setting until 2026-12-24, and at 107,986 at the -13.4 that it chooses for a new
+project by day. A picture taken too bright is therefore not the same light with another factor. What counts is taken at the exposure that the view gets by itself, once more five stops darker as a check, and with the brightest
+light in it beside the limit. The two agree within 0.03 stops (median of blocks, darkest third of the picture) [M, five outdoor views, 2026-12-24]. Every raw number of Unreal's shade by day from before that evening is too low.
+
+## The new project by day beside Unreal
+
+Measured 2026-12-24, raw pictures in nits without lens effects, 1920x1080 internal and output, Radiance mode, `SkyLight.diffuse` 1, against Unreal 5.8.4 with hardware Lumen at its own exposure and a sun as strong as ours; path tracer
+640x360, 1024 samples. Stops against Unreal.
+
+Clear sky, no haze near the ground:
+
+| place | Unreal | path tracer | Aether | path tracer, stops | Aether, stops |
+|---|---|---|---|---|---|
+| floor in the sun | 3586 | 3691 | 3663 | +0.04 | +0.03 |
+| post's shade, tip | 467 | 509 | 497 | +0.12 | +0.09 |
+| post's shade, middle | 435 | 479 | 475 | +0.14 | +0.13 |
+| post's shade, at its foot | 389 | 441 | 443 | +0.18 | +0.19 |
+| floor between box and ball | 305 | 319 | 326 | +0.06 | +0.09 |
+| floor between ball and gold post | 388 | 488 | 592 | +0.33 | +0.61 |
+| white ball, side to the gold post | 2448 | 4003 | 4164 | +0.71 | +0.77 |
+| red box, shaded side | 833 | 855 | 919 | +0.04 | +0.14 |
+
+Default sky, clouds and haze. Ours is the mean of nine places 1.5 km apart, so under other clouds each time; Unreal, at three of them, is the same within 1 %:
+
+| place | Unreal | Aether | stops | lowest, highest |
+|---|---|---|---|---|
+| floor in the sun | 3794 | 3813 | +0.01 | -0.04, +0.07 |
+| post's shade, tip | 657 | 625 | -0.07 | -0.33, +0.20 |
+| post's shade, middle | 607 | 579 | -0.07 | -0.29, +0.15 |
+| post's shade, at its foot | 516 | 527 | +0.03 | -0.17, +0.22 |
+| floor between box and ball | 411 | 382 | -0.11 | -0.29, +0.14 |
+| floor between ball and gold post | 515 | 662 | +0.36 | +0.22, +0.52 |
+| white ball, side to the gold post | 2727 | 4137 | +0.60 | +0.56, +0.67 |
+| red box, shaded side | 911 | 946 | +0.05 | -0.01, +0.15 |
+
+The colour of the shade, red to green to blue: 0.54 : 1 : 1.96 in ours and 0.58 : 1 : 1.74 in Unreal under the clear sky, 0.76 : 1 : 1.59 and 0.76 : 1 : 1.46 with clouds. Ours is a little bluer, as its sky is.
+
+**Where Unreal leaves light out.**
+
+- *Gloss of rough surfaces at flat angles.* Black and metal cards of nine roughnesses, clear sky, no sun, the reflected light in Unreal over that in our path tracer:
+
+  | seen from | card | 0.2 | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 | 0.9 | 1.0 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | 8 degrees | black | 0.74 | 0.68 | 0.51 | 0.52 | 0.58 | 0.62 | 0.62 | 0.61 | 0.60 |
+  | 16 degrees | black | 0.78 | 0.72 | 0.61 | 0.58 | 0.63 | 0.68 | 0.67 | 0.66 | 0.64 |
+  | 35 degrees | black | 0.84 | 0.78 | 0.81 | 0.74 | 0.77 | 0.80 | 0.79 | 0.77 | 0.77 |
+  | 80 degrees | black | 0.93 | 0.90 | 0.93 | 0.93 | 0.94 | 0.99 | 0.93 | 0.89 | 0.88 |
+  | 16 degrees | metal | 0.82 | 0.80 | 0.70 | 0.70 | 0.72 | 0.72 | 0.64 | 0.58 | 0.53 |
+  | 80 degrees | metal | 0.93 | 0.90 | 0.91 | 0.89 | 0.86 | 0.83 | 0.69 | 0.56 | 0.45 |
+
+  Seen flat, Unreal loses a fifth to a half, most near a roughness of 0.4 to 0.5; from above a tenth, but rough metal half. It fits roughly that from 0.4 on it takes the matte light times the surface's reflectance, which is
+  the same in all directions and so lacks the bright sky near the horizon. That is our reading of the numbers; Epic's public texts that we found do not say it. Ours is within 0.85 to 1.09 of the path tracer on all these cards.
+  This explains the post's shade: it is seen at 15 degrees, where a floor of roughness 0.8 has 94 nits of gloss in Unreal and 139 in the path tracer. Without those 46 nits the path tracer would have 433, Unreal has
+  435. Under the default sky the same sum leaves 0.03 stops.
+- *Light from metal.* The gold post throws orange light on the ball and the floor beside it, in ours and in the path tracer; in Unreal hardly.
+
+**Where ours is off.** The floor between ball and gold post is 0.28 stops brighter than in the path tracer (0.25 with clouds): the GI takes metal for a matte surface (`radiance.md`). The box's narrow shaded side is 0.10 brighter
+(0.16 with clouds), and we do not know why. All else in the picture is within 0.06.
+
+## Ekadia by day beside Unreal, place by place
+
+Measured 2026-12-24, raw pictures in nits without lens effects, 1920x1080 internal and output: ours in Radiance mode with the defaults, so `SkyLight.diffuse` 1 and a `SkyLight.cloud_cover` of 0.16, 256 pictures; Unreal
+5.8.4 with hardware Lumen at its own exposure, the sky, haze and clouds of its Basic level and the scene's sun. The last column is in stops against Unreal. The small shadows have rows of their own, because means over large
+areas hide them.
+
+| view, place | | Unreal | red : green : blue | Aether | red : green : blue | stops |
+|---|---|---|---|---|---|---|
+| Mossbell, eye: path | sun | 4068 | 1.84 : 1 : 0.48 | 4255 | 1.83 : 1 : 0.51 | +0.07 |
+| grass | sun | 2809 | 0.49 : 1 : 0.32 | 2940 | 0.50 : 1 : 0.36 | +0.07 |
+| wall of the mill | shade | 1737 | 0.96 : 1 : 0.80 | 1981 | 0.87 : 1 : 0.86 | +0.19 |
+| **path in a figure's shadow** | small shadow | 495 | 1.32 : 1 : 0.81 | 536 | 1.33 : 1 : 0.86 | +0.11 |
+| **grass in a figure's shadow** | small shadow | 338 | 0.45 : 1 : 0.58 | 375 | 0.47 : 1 : 0.62 | +0.15 |
+| Twin Cascades, eye: boulder right of the fall, top | sun | 1456 | 1.09 : 1 : 0.85 | 1549 | 0.96 : 1 : 0.93 | +0.09 |
+| boulder at the left, top | sun | 2923 | 1.36 : 1 : 0.75 | 3054 | 1.28 : 1 : 0.79 | +0.06 |
+| pale rock | sun | 2294 | 1.16 : 1 : 0.79 | 2552 | 1.07 : 1 : 0.84 | +0.15 |
+| sand | sun | 17383 | 1.43 : 1 : 0.44 | 17942 | 1.38 : 1 : 0.47 | +0.05 |
+| cliff at the right | shade | 760 | 0.99 : 1 : 1.02 | 857 | 0.88 : 1 : 1.06 | +0.17 |
+| sand under the left cliff | shade | 1292 | 1.08 : 1 : 0.71 | 1432 | 0.94 : 1 : 0.80 | +0.15 |
+| **boulder right of the fall, front** | shade, at the pool | 1045 | 1.29 : 1 : 0.71 | 928 | 0.54 : 1 : 1.01 | -0.17 |
+| **boulder at the left, side** | shade, at the pool | 760 | 1.53 : 1 : 0.68 | 821 | 0.59 : 1 : 0.92 | +0.11 |
+| Twin Cascades, close: **boulder, front** | shade, at the pool | 1595 | 1.42 : 1 : 0.55 | 1039 | 0.57 : 1 : 0.90 | -0.62 |
+| cliff | shade | 772 | 0.97 : 1 : 1.04 | 854 | 0.86 : 1 : 1.09 | +0.15 |
+| Twin Cascades, above: path | sun | 3184 | 1.73 : 1 : 0.53 | 3366 | 1.70 : 1 : 0.54 | +0.08 |
+| cliff in the middle | shade | 611 | 0.89 : 1 : 1.16 | 627 | 0.77 : 1 : 1.28 | +0.04 |
+
+Away from the pool ours is 0.04 to 0.19 stops brighter everywhere, in the shade as in the sun, and a little bluer. Our path tracer was compared with ours at a `SkyLight.diffuse` of 0.75 in the same views: there the shade of the two is
+within 0.10 stops.
+
+**The boulders at the pool are turquoise in ours and beige in Unreal, and ours is right.** The same view again with the pool changed, front of the boulder right of the fall (close; ours at a `SkyLight.diffuse` of 0.75):
+
+| | nits | red : green : blue |
+|---|---|---|
+| ours | 921 | 0.56 : 1 : 0.86 |
+| ours, water made black | 538 | 1.02 : 1 : 0.97 |
+| ours, no water, so dry sand in the sun | 1908 | 1.47 : 1 : 0.50 |
+| Unreal, with its water | 1595 | 1.42 : 1 : 0.55 |
+
+So all of the turquoise is light from the pool, and Unreal's rock is lit as if the pool were dry sand, though its water is turquoise to the eye. The pool is not too bright: it sends back 0.02 to 0.03 of the red, 0.20 to 0.23 of the green and
+0.22 to 0.26 of the blue in ours, and as seen 0.01 to 0.03, 0.16 to 0.23 and 0.18 to 0.25 in Unreal. The falls and the surface of the water are not to be compared at all: Unreal has a plain stand-in there, without waves and foam.
+
+**A scene keeps what it was saved with.** Mossbell held clouds of 0.5, the engine's default until 01:55 that day, and its shadows were half a stop too bright for that alone. Since then a scene holds only what differs from the defaults
+([scene-core.md](scene-core.md)).
+
+**On the screen**, both with their own automatic exposure and all effects, compared in blocks of 40 pixels (distance in OKLab; Unreal's close view 1280x720, enlarged):
+
+| view | median | 90 % of the blocks | over 0.10 | of these sky |
+|---|---|---|---|---|
+| Mossbell, eye | 0.015 | 0.091 | 9 % | 111 of 114 |
+| Twin Cascades, eye | 0.026 | 0.133 | 15 % | 121 of 199 |
+| Twin Cascades, close | 0.028 | 0.147 | 16 % | none in view |
+
+In Mossbell everything but the sky is at a median of 0.012, and 90 % of it below 0.031. What separates the two most, worst first, without the falls and the pool, which cannot be compared:
+
+1. *The boulders at the pool*, 0.65 stops darker and turquoise, distance 0.12 (close). Ours is right, see above. It stays.
+2. *The clouds*, up to 0.23: other places and another shape. In the backlog, with their even spread.
+3. *Small cast shadows in Mossbell*: a figure's shadow is 0.34 stops brighter on the path and 0.46 on the grass, though its light is only 0.11 and 0.15 brighter, and sunlit ground beside it 0.07 to 0.12 darker. The rest is made between the light
+   and the picture. In the shade of Twin Cascades it does not show (+0.04 to +0.12). The cause is not known; what evens out bright and dark places (`local_exposure`) is the first thing to look at.
+
 ## Leaves that Unreal draws black
 
 In Mossbell some plants are nearly black in Unreal and green in ours: birches, bushes made of leaves, some wildflowers. Many stand in the sun; it is not a matter of shade. In Twin Cascades it is the same, but weaker
@@ -281,7 +407,7 @@ In Mossbell some plants are nearly black in Unreal and green in ours: birches, b
   normals at all, every leaf lit by its real direction.
 
 Mean luminance in nits, only blocks that are wholly leaf with opposite normals, and wholly in the sun or in the shade [M, 2026-12-24; ours Radiance mode and Unreal 5.8.4 with hardware Lumen, 1920 x 1080 internal and output,
-from the second run of session 8; path tracer 1280 x 720, 512 samples]:
+path tracer 1280 x 720, 512 samples]:
 
 | Mossbell | blocks | path tracer, real direction | Aether | Unreal |
 |---|---|---|---|---|
@@ -289,6 +415,9 @@ from the second run of session 8; path tracer 1280 x 720, 512 samples]:
 | eye level, in the shade | 263 | 990 | 592, -0.74 | 2999, +1.60 |
 | from above, in the sun | 139 | 3689 | 4472, +0.28 | 92, -5.3 |
 | from above, in the shade | 15 | 493 | 412, -0.26 | 160, -1.6 |
+
+These pictures are from before the evening of 2026-12-24: ours at a `SkyLight.diffuse` of 0.75, Unreal's with the ray limit. Its numbers in the shade are therefore too low and not to be used, and ours would be brighter now. The cause, the
+fronts of the triangles, was read from Unreal's buffer of normals and does not depend on that.
 
 What is left in ours comes with the normals set by hand; the path tracer with our rule is within 0.4 stops of ours everywhere. Nothing is changed. Before Unreal is started again with plants, the scene writer should turn the
 triangles whose front looks against their normals, or its leaves say nothing about Unreal's light.

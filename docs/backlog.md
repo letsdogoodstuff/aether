@@ -238,15 +238,29 @@ village at night in radiance mode. One of them stores a known fault, see the hea
       `asset:tiles` stays as it is
 - [x] Sky with the sun between 0 and 10 degrees against the photon simulation: red and green are at most 11 % off, blue lacks up to 23 %. That
       stays, as Unreal's sky has less blue still (`default-look.md`, 6.3)
-- [ ] Later: the clouds' shadow of the sun. Unreal's default level has none either (read back from it, `clouds.md`), so it is an extra. Lit pixels,
-      air and hits of rays have to read the same one. First its cost
+- [x] `SkyLight.clouds` was uneven: 0.4 covered 0.16 of the sky, 0.8 to 1 all covered 0.8. `SkyLight.cloud_cover` is the share, and 1 covers all (`clouds.md`, "The setting is
+      the share"). Old files are read and converted, the default of 0.4 to today's 0.16 to the bit
+- [x] A saved scene holds only what differs from the defaults, and so follows those that we change later (`scene-core.md`). Scenes saved before keep what the defaults were
+      then, as Mossbell did the clouds of 0.5: somebody has to take that out by hand
+- [ ] **First: the largest known error against our own path tracer in the scene that everybody sees first.** The shaded floor between the starter's ball and gold post is 0.28 stops too bright (592 against
+      488 nits, clear sky; 0.25 with clouds), and more orange; the sunlit floor in front of the post is darker than there. Everything else in that picture is within 0.10 stops, 0.16 with clouds (`validation.md`). The
+      cause, for about 0.22 stops of it: the GI takes metal for a matte surface (`radiance.md`). In the vault
+      it hardly counts: 0.03 stops too bright beside the gold. A mend: the light of a cell leaves a metal hit by the metal's lobe. A cell need not hold the
+      metal's share, the ray reads that at its hit; what is missing is where the cell's light came from. A mean direction would cost 4 bytes per cell (388 now; 1 MB for 262,144 cells), its upkeep in the
+      lighting pass and one more read at hits on metal; the time is not measured. A lobe of roughness 1 would not do: GGX's D is 1/pi for every half vector there, so it sends as much back as on. It would
+      have to be the metal's own, kept above some 0.4 against sparks (estimate)
+- [x] Shadows of drifting clouds: `DirectionalLight.cloud_shadow_strength` and `cloud_shadow_size`, off by default, because Unreal's default level has none either
 - [ ] Open: a still view with clouds stays 0.08 of 255 (mean difference) from the averaged picture after 140 pictures, 0.03 without clouds (480x270, fast).
       The cause is not known. It is not the weight of the first, blurred guess: with half of it 0.082, against 0.081. Tests of still views run without
       clouds until then; clouds at rest have a test and limits of their own (`cloud_test.cpp`)
 - [ ] Later: clouds are softer at a lower resolution scale (`clouds.md`, "How the pictures are averaged"), as they are drawn at half the size of the
       picture drawn. First what a size that follows the output costs
-- [ ] No work now: shadows by day in a new project are 0.6 stops brighter than Unreal's on the screen (village: equal). What is left after
-      `SkyLight.visual_range` is, as far as measured, light that Unreal's sky light loses; ours has what the sky sends (`default-look.md`, 6.3)
+- [x] Shadows by day in a new project: 0.07 stops below Unreal's with clouds, 0.13 above under a clear sky, where our path tracer is as bright as ours (`validation.md`, "The new project by day beside
+      Unreal"). It said here that Unreal's sky light loses light. It does not: our pictures of it were cut (`default-look.md`, 6.3)
+- [ ] Clouds spread more evenly, together with their shape: the sky's mean light varies by 8 % from place to place in ours and by 2 % in Unreal (`clouds.md`). It moves the shade by 0.16 stops
+- [ ] The narrow shaded side of the starter's box is 0.10 stops brighter than in our path tracer under a clear sky and 0.16 with clouds. It is matte light in all colours, 3 % too much at the top edge and 35 % at the
+      floor, and not the gold post's: the path tracer shows the same with a matte post. The cause is not known. Next, small
+- [ ] Small cast shadows are too bright on the screen beside Unreal's, 0.34 to 0.46 stops in Mossbell where their light differs by 0.11 to 0.15 (`validation.md`, "Ekadia by day beside Unreal"). Look at `local_exposure` first
 - [ ] Later: Unreal darkens the corners of the picture more than we do, and its sky is greener: 0.53:1:1.70 against 0.57:1:1.85, 14 degrees up
 - [ ] Later: shade in the evening is bluer than Unreal's: 0.75:1:1.27 on the village's plaza against 1.02:1:1.04 (0.86:1:1.15 before the clearer air).
       First compare the colour of the sky light alone with the mean colour of the sky at that height of the sun, before looking at the air

@@ -143,7 +143,8 @@ in the engine.
 
 ## In the engine (2026-12-23)
 
-`SkyLight.clouds`, 0 to 1, 0.4 by default, 0 is off. `shaders/cloud_layer.slang` is the layer and the light in it, `clouds.slang` the sharp picture behind
+`SkyLight.cloud_cover`, the share of the sky that they cover, 0 to 1, 0.16 by default, 0 is off (until 2026-12-24 `clouds`, a level: see "The setting is the share"; where this page says cover 0.4, it is that
+level, now 0.16). `shaders/cloud_layer.slang` is the layer and the light in it, `clouds.slang` the sharp picture behind
 the scene, `cloud_sky.slang` the whole sky in 512 x 256, which sky light, reflections, harmonics and the rays' sky read, so all of them see the same
 clouds. `engine/render/src/clouds.h`, `prepare_sky` in `renderer.cpp`. The wind carries them 11 m/s; time is that of the simulation, so a pause and a
 capture hold them still. While they drift, the tables of the sky follow in 64 parts without steps. The GI is not told of a change by drifting clouds.
@@ -168,15 +169,30 @@ with the plain mean of the sky, held to twice what level ground gets after sunse
 
 | | before | now |
 |---|---|---|
-| Mossbell by day, 1920 x 1080, cover 0.4: two shadows on the ground | +0.13, +0.17 | +0.06, +0.10 |
-| the same at the cover of 0.5 that the scene has | +0.72, +0.74 | +0.59, +0.61 |
 | clouds overhead, sun at -8 and -6 degrees, 512 x 512 | +2.11, +2.01 | +1.39, +1.39 |
 | level floor under them, mean of 8 places, 160 x 90 | +0.74, +0.59 | +0.64, +0.51 |
-| new project, shadow beside the box over sunlit floor, 1920 x 1080 | -0.40 | -0.46 |
 
-So the new project's shadow is darker than Unreal's, and a little more so now. At night the clear sky itself is 0.5 to 0.8 stops brighter than Unreal's at -8 degrees,
+By day, with the whole light of the sky (`SkyLight.diffuse` 1) and Unreal at its own exposure: the post's shade in a new project is 0.07 stops darker than Unreal's, mean of nine places, standard deviation 0.16
+([validation.md](../architecture/validation.md), "The new project by day beside Unreal"); a figure's shadow on Mossbell's path is 0.11 stops brighter, and
+one on its grass 0.15. Rows for shadows by day that stood here compared with pictures in
+which Unreal's light was cut, and are gone.
+
+**Ours lie less evenly than Unreal's** [M, the visible sky's mean light at nine places 1.5 km apart, 512 x 512]: it varies by 8 % in ours and by 2 % in Unreal. That is most likely where the 0.16 stops from place to place come from.
+Somebody who walks does not see it, 0.3 % per 100 m (median, at most 0.9); with the wind the shade changes by 2 % a minute (at most 6). To be done with the clouds' shape. At night the clear sky itself is 0.5 to 0.8 stops brighter than Unreal's at -8 degrees,
 and clouds low over the glow are as bright as before. Not known: how much of a scene's difference is only that the clouds stand elsewhere. The light on a
 level floor differs by 0.2 stops (standard deviation, 16 places) at cover 0.4.
+
+**The setting is the share.** `cloud_cover` says how much of the sky the clouds cover as level ground sees it, weighted by the height above the horizon. The shape of the clouds is set by a level, which was the setting
+itself until 2026-12-24 and was not even: it hardly did anything below 0.25 and nothing above 0.85, and 1 left a fifth of the sky open [computed from the layer's shape, 16,000 rays]. A
+thin veil counts for what it hides, not as a whole cloud. In the engine 0.16, 0.35, 0.6, 0.85 and 1 hide 0.162, 0.374, 0.625, 0.861 and 0.998 of the sky [M, 16 places, `cloud_test.cpp`]:
+
+| level, the former `SkyLight.clouds` | 0.1 | 0.2 | 0.25 | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 | 0.9 | 1 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `cloud_cover` | 0.00 | 0.02 | 0.03 | 0.06 | 0.16 | 0.32 | 0.53 | 0.70 | 0.78 | 0.80 | 0.80 |
+
+`engine/scene/src/cloud_cover.cpp` has the table between both. The default is a pair of its own, so its pictures stay the same. Above a share of 0.80 the level goes on to 1.75 and fills the holes that the heaps leave, until
+nothing of the sky is open. A scene file with `clouds` is read by the same table and written with `cloud_cover`. Shadows of the clouds on the ground (`DirectionalLight.cloud_shadow_strength`) cover the same share. The light in the
+shade follows the share: 174 nits of clouds at 0.16 and 366 at 0.32 on Mossbell's path.
 
 **How the pictures are averaged.** One ray per 4 x 4 pixels, half the size of the picture drawn, combined with what is known from before:
 

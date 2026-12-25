@@ -254,14 +254,14 @@ our three channels were fitted to the spectrum (Rayleigh 7.182, 13.736, 32.225 a
   Unreal has 0.098 and 0.043; straight up ours has 0.047 and Unreal 0.027. Measured skies straight up: 15.88 magnitudes per square arcsecond (V) at Paranal, 2600 m high, and 0.27 less in
   the Crimea, 600 m high (table 1 and section 5 of Patat, Ugolnikov and Postylyakov, 2006: https://arxiv.org/abs/astro-ph/0604128), so 0.048 and 0.062 cd/m2 [computed, 108000 x 10^(-0.4 V)].
   Ours is 0.03 to 0.4 stops below that, Unreal 0.8 to 1.2: the darker twilight is not the truer one. For the glow above the horizon a measured source is still missing. Nothing is changed.
-- **Shadows against sunlit floor** [M, light in nits, 1920 x 1080, radiance and hardware Lumen]: Unreal's floor is a chessboard of 1 m tiles, the light ones 1.28 times as bright
-  in the sun as the dark ones, ours is even; so places are compared by tiles, light and dark in equal parts. In both new projects, with clouds, shadow over sunlit floor is 0.145 in Unreal and
-  0.121 in ours, 0.27 stops darker (0.11 against the light tiles, 0.45 against the dark). Our path tracer has the shadow 0.21 stops darker still [640 x 360, 512 samples],
-  so ours is not made brighter. An earlier 0.159 and 0.140 stood here, read without regard to the tiles. The same scene without clouds (read the old way): Unreal 0.085, ours 0.108, 0.34 stops brighter; our path tracer 0.109.
-  Of what its own sky shows, Unreal gives level ground 0.43 stops less ([validation.md](../architecture/validation.md)).
-  So `SkyLight.diffuse` is 0.75: that share of the visible sky lights matte surfaces, which gave open ground the 5898 lux that it had in Unreal's template, while
-  mirrors, water and gloss show the sky as the eye sees it. It is a choice of looks; 1 is what the visible sky gives, and the path tracer has the same factor in the same places.
-  Unreal's sun was 1.067 times too strong in that picture; with ours its ground has 5525 lux and ours 5893, 0.09 stops more. With clouds the shadows of ours are the darker ones (above), so 0.75 stays.
+- **Shadows against sunlit floor** [M, 2026-12-24, light in nits, 1920 x 1080 internal and output, radiance and hardware Lumen, Unreal at the exposure that it chooses by itself]:
+  in the post's shade the grey floor of a new project has 607 nits in Unreal and 579 in ours, 0.07 stops less, mean of nine places under other clouds each time. Under a clear sky it has 435 and
+  475, 0.13 stops more; our path tracer has 479 there, so ours stays. The cause is Unreal's gloss of rough ground ([validation.md](../architecture/validation.md), "The new project by day beside Unreal").
+- **`SkyLight.diffuse` is 1: matte surfaces get all the light that the visible sky gives.** For some hours of 2026-12-24 it was 0.75. That was a mistake, and not a choice of looks. It was set so that open ground
+  got the light that it had in pictures of Unreal's template, and those were taken at a fixed exposure at which Unreal cuts the rays of its bounced light. `r.Lumen.ScreenProbeGather.MaxRayIntensity` "clamps the
+  maximum ray lighting intensity (with PreExposure)" [S: https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-console-variables-reference]. It is 10 in our editor [M; 40 on that page], which is 2,557 nits at our former -8 stops and 107,986 at
+  the -13.4 that Unreal chooses there. Bright sky, clouds and sunlit sand are above the first and below the second. So Unreal's light in the shade by day was too low in every raw picture before that evening, and
+  no such number is to be used; its sunlit floor moves by 0.05 to 0.06 stops. Pictures as shown on the screen had Unreal's own exposure and stay valid. The setting is still there, for a look with deeper shadows.
 - **Our clear sky is bluer than Unreal's by default, and stays so** (decided 2026-12-24) [M, light in nits, 512 x 512 (ours, Radiance) and 256 x 256 (Unreal, hardware Lumen), internal = output, no clouds, no haze near the ground, the sun as strong and
   as white in both]. Side by side a player would see it: Unreal's default is a duller blue by day; with a low sun it is clearly greyer and its horizon a stronger yellow.
   The cause is light that was scattered more than once. Unreal keeps it in a small table and fills that from 2 directions by default, from 64 with its own switch for high quality,
@@ -334,9 +334,9 @@ output in both]. Stops against Unreal, from the pictures as the screen shows the
   village by day and at night, in both modes. All within half a stop of the former rule or Unreal's; the black room is the
   furthest, 0.48 brighter than before. Three slow pans have no step larger than the former rule had, or Unreal's.
 - **Exposure is set by the sunlit ground and the sky.** Shadow is a difference of its own, which exposure cannot remove: on open ground it
-  has 0.098 of the direct sun's light in Unreal and 0.211 in ours (linear, village), 1.11 stops. Unreal's air holds 13 times less haze
-  than ours had, which explains 0.73 of them [computed: its air should give 0.130, ours gave 0.215]. For the other 0.39, its sky light brings about
-  a quarter less than its own sky should; the cause is not known, and that is not copied.
+  has 0.138 of the direct sun's light in Unreal and 0.149 in ours (linear, new project without clouds and haze, the post's shade). With the hazier air of before ours had 0.211 (village) [M]. Unreal's
+  air holds 13 times less haze than that, which makes 0.73 stops [computed: its air should give 0.130, ours gave 0.215]. Until 2026-12-24 it said here that Unreal had 0.098 and that its sky light brings a
+  quarter less than its own sky should. That was wrong: the picture was taken with the ray limit (6.3, `SkyLight.diffuse`).
 
 **How clear the air is** [M, same scenes, sizes and modes as above, exposure as it is now]. Computed skies had a visual range of 54 km;
 since 2026-12-23 the default is 215 km, by our formula what the haze of Unreal's default air gives. Stops are against Unreal, on the screen:
@@ -345,11 +345,12 @@ since 2026-12-23 the default is 215 km, by our formula what the haze of Unreal's
 |---|---|---|---|---|
 | ground in shadow, new project | +0.99 | +0.76 | +0.59 | |
 | ground in shadow, village by day | +0.67 | +0.29 | -0.01 | |
-| shadow over sunlit, village, linear | 0.178 | 0.140 | 0.114 | 0.090 |
-| shadow R:G:B, village, linear | 0.83:1:1.28 | 0.79:1:1.41 | 0.75:1:1.53 | 0.71:1:1.44 |
+| shadow over sunlit, village, linear | 0.178 | 0.140 | 0.114 | (0.090) |
+| shadow R:G:B, village, linear | 0.83:1:1.28 | 0.79:1:1.41 | 0.75:1:1.53 | (0.71:1:1.44) |
 | sky 14 degrees up R:G:B, village, linear | 0.60:1:1.75 | 0.59:1:1.81 | 0.57:1:1.85 | 0.53:1:1.70 |
 | contrast left at 1 and 3 km | 94, 85 % | 97, 93 % | 99, 97 % | |
 
+- The two numbers in brackets are from a picture with the ray limit (6.3, `SkyLight.diffuse`): too dark, and the colour may be off as well. They say nothing about Unreal.
 - Ground in the sun moves by 0.01 stops at most, and the sky's brightness stays within 0.25 of Unreal's.
 - It costs blue: the sky moves away from Unreal's, which is greener. These numbers are from before the published air.
 - **A limit missed in the evening, and accepted by the lead** [M, village, sun 3 degrees up, radiance mode, 1920 x 1080 internal and output, the
@@ -357,7 +358,7 @@ since 2026-12-23 the default is 215 km, by our formula what the haze of Unreal's
   most, at the right edge. Against that 80 get better by more than 0.3, the mean distance falls from 0.22 to 0.20 stops, and sunlit ground
   comes to 0.271 where Unreal has 0.311 (0.195 before). At night no block is worse by more than 0.22.
 - The shade of the evening is bluer than Unreal's, and was so before: R:G:B on the plaza 0.75:1:1.27, 0.86:1:1.15 with 54 km, Unreal 1.02:1:1.04 [M].
-  The cause is not known.
+  Unreal's colour may have suffered from the ray limit as well; it has to be taken again before anybody looks for a cause.
 - Such air is rare near the ground [E]: the measured clear skies above fit 54 km better. It is chosen for the look; `SkyLight.visual_range` sets another.
 - In that air alone distant things hardly fade. Since 2026-12-24 a computed sky has the haze of Unreal's template near the ground [M, Unreal 5.8, Cascades,
   1920 x 1080, bloom off]: the darkest things at 16.6, 22.3, 28.9 and 37.0 m give 0.81, 0.83, 0.82 and 0.77 per km, the three channels within 2 %, and
