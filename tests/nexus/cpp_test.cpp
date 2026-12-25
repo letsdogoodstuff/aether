@@ -8,6 +8,8 @@
 
 #include "aether/gamecode.h"
 #include "aether/net/session.h"
+#include "aether/platform/library.h"
+#include "aether/platform/process.h"
 #include "harness.h"
 
 using namespace test;
@@ -683,6 +685,66 @@ AETHER_GAME(game) {
     REQUIRE_OK(found);
     CHECK_MESSAGE(std::abs(num(found, "result.entities.0.components.Transform.position.0")) < 0.05, write_json(found));
     CHECK_MESSAGE(std::abs(num(found, "result.entities.0.components.Transform.position.2")) < 0.05, write_json(found));
+}
+
+TEST_CASE("the list of allowed projects is for its user alone, also where others could read an earlier one") {
+    test::TempDir user, one, two;
+    const std::filesystem::path list = user.path / "trusted-projects";
+    REQUIRE(gamecode::trust(user.path, one.path).has_value());
+    CHECK(test::is_private(list));
+#ifndef _WIN32
+    std::filesystem::permissions(list, std::filesystem::perms::group_read | std::filesystem::perms::others_read, std::filesystem::perm_options::add);
+    CHECK_FALSE(test::is_private(list));
+#endif
+    REQUIRE(gamecode::trust(user.path, two.path).has_value());
+    CHECK(test::is_private(list));
+    CHECK(gamecode::trusted(user.path, one.path));
+    CHECK(gamecode::trusted(user.path, two.path));
+    CHECK(std::distance(std::filesystem::directory_iterator(user.path), std::filesystem::directory_iterator()) == 1);  // nothing beside it
+}
+
+TEST_CASE("without a compiler the answer says what to install and where it was looked for") {
+    Project p;
+    p.file("game/game.cpp", "#include <aether/game.h>\nAETHER_GAME(game) { game.fn(\"one\", [](aether::Args) { return 1; }); }\n");
+    std::vector<std::pair<const char*, std::optional<std::string>>> before;
+    for (const char* name : {"PATH", "ProgramFiles", "ProgramFiles(x86)"}) {
+        const char* value = std::getenv(name);
+        before.emplace_back(name, value ? std::optional<std::string>(value) : std::nullopt);
+        if (value) test::set_environment(name, p.user.path.string().c_str());
+    }
+    const Json out = p.call("game.build");
+    for (const auto& [name, value] : before)
+        if (value) test::set_environment(name, value->c_str());
+    const std::string said = write_json(out);
+    INFO(said);
+    CHECK(said.contains("there is no C++ compiler: install "));
+    CHECK(said.contains("is not in PATH"));
+    // With one it goes on, in the same engine.
+    CHECK(at(p.built(), "loaded").as_bool() == true);
+    p.step(1);
+    CHECK(p.game("one").as_number() == 1);
+}
+
+TEST_CASE("a game's library asks for nothing of the graphics, and what earlier runs have built goes with the next") {
+    Project p;
+    p.file("game/game.cpp", "#include <aether/game.h>\nAETHER_GAME(game) { game.fn(\"one\", [](aether::Args) { return 1; }); }\n");
+    const std::filesystem::path into = p.dir.path / ".aether" / "game";
+    const std::string gone = platform::library_file("game-2147483645-1"), ours = platform::library_file(std::format("game-{}-9", platform::process_id()));
+    for (const std::string& name : {gone, ours, std::string("game-of-somebody.txt")}) write(into / name, "x");
+    CHECK(at(p.built(), "loaded").as_bool() == true);
+    CHECK_FALSE(std::filesystem::exists(into / gone));
+    CHECK(std::filesystem::exists(into / ours));
+    CHECK(std::filesystem::exists(into / "game-of-somebody.txt"));
+    std::string all;
+    for (const auto& entry : std::filesystem::directory_iterator(into)) {
+        if (entry.path().extension() != std::filesystem::path(ours).extension() || entry.file_size() < 100) continue;
+        std::stringstream bytes;
+        bytes << std::ifstream(entry.path(), std::ios::binary).rdbuf();
+        all += bytes.str();
+    }
+    std::ranges::transform(all, all.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
+    REQUIRE(all.contains("aether_game_load"));
+    for (const char* name : {"d3d12", "dxgi", "d3dcompiler", "dxcompiler", "vulkan", "metal.framework", "quartzcore.framework"}) CHECK_MESSAGE(!all.contains(name), name);
 }
 
 TEST_CASE("the list of allowed projects: lines of folders that are gone drop out, and one for a temporary folder is not written") {

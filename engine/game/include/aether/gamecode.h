@@ -66,7 +66,7 @@ Built load(const std::filesystem::path& library);
 // It takes about a second for one changed file and may run on any thread; `into` holds objects and libraries, and no
 // two builds into it may run at once. Libraries are never unloaded: what was made with an old one stays usable.
 // With `release` given, as for an export: optimised, without this computer's folder names in it, and linked to that file
-// without being loaded.
+// without being loaded. On Windows the names for a debugger are in the .pdb beside it, which players do not get.
 Built build(const std::filesystem::path& project, const std::filesystem::path& into, const std::filesystem::path& release = {});
 
 }  // namespace aether::gamecode

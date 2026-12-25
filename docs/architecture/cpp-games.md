@@ -2,7 +2,7 @@
 
 C++ is the language for a game's code. TypeScript stays for menus, small scripts in scenes, what an AI writes during play,
 and players' scripts. A project with a `game/` folder has its C++ built, loaded and watched by the engine.
-macOS only so far: Windows needs a loader and a compiler driver and is unvalidated.
+macOS. Windows: written, never run (see [Windows](#windows)).
 
 ## Folder and build
 
@@ -84,7 +84,7 @@ record is then off: the sanitizer says more).
 
 `aether export` builds the C++ for release (at least -O2, no folder names of the developer's computer in it) and puts it
 into the application, signed with it: a player needs no compiler and is asked nothing. The export compiles code, so the
-project must be allowed as for a run (`--trust-code`). macOS: `Contents/Frameworks/libgame.dylib`; its symbols stay in
+project must be allowed as for a run (`--trust-code`). macOS: `Contents/Frameworks/game.dylib`, Windows: `game.dll` beside the program; its symbols stay in
 `.aether/export/symbols/`.
 
 **Files that only the code names.** An export takes what scenes and scripts name. For the C++, `game/build.json` lists:
@@ -150,11 +150,23 @@ its addresses into lines with them). `--ticks` runs (checks) are not restarted u
 Code is compiled only from the project's own folder, never from a save or a player's file; `game.build` needs the
 permission `code`.
 
+## Windows
+
+**Written from Microsoft's documentation, never run.** What a game does is the same; this differs:
+
+- To make a game: Visual Studio 2026 or its Build Tools with "Desktop development with C++" and the component "C++
+  Clang Compiler for Windows": the engine itself needs its clang-cl 21, and whether a game builds with an older one is
+  not known. Games are built for the same processors as the engine (AVX2, [overview.md](overview.md)). `clang-cl` is
+  looked for in PATH, in Visual Studio, and in `%ProgramFiles%\LLVM\bin`; if it is nowhere, the answer of the build
+  says so. Players need none of it, only the runtime that the export brings.
+- Windows locks a library that is loaded, and its `.pdb`. So each build has a new name here as on macOS,
+  `.aether/game/game-<process>-<n>.dll`, and the next build removes those of processes that are gone.
+- `sanitize` is refused. A mistake that Microsoft's hardened library finds ends in `abort()`, as on macOS.
+
 ## To come
 
 A recording of a run in which the code was swapped is refused at replay (`code_swapped` in `sim.recording`); replaying
-across a swap would need each version of the code. Windows: the same with `game.dll` and LLVM's clang++, written and not
-tried. For the guard: players of a crashed host joining again by themselves.
+across a swap would need each version of the code. For the guard: players of a crashed host joining again by themselves.
 
 ## Measured
 

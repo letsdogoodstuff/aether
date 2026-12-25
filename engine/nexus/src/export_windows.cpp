@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <system_error>
 
+#include "aether/platform/library.h"
 #include "aether/platform/process.h"
 #include "export_platform.h"
 
@@ -22,7 +23,7 @@ Result<Bundle> bundle(const fs::path& out, const std::string& title, const std::
     if (kDebugRuntime) return fail(ErrorCode::capability_missing, "a debug build cannot export a game on Windows: use a release build");
     if (!fits_every_system(id)) return fail(ErrorCode::invalid_value, "Windows cannot name a folder like this id: it ends in a dot, or is the name of a device", "id");
     const fs::path app = out / title;
-    return Bundle{.app = app, .program = app / (title + ".exe"), .resources = app / "data", .library = app / "game.dll"};
+    return Bundle{.app = app, .program = app / (title + ".exe"), .resources = app / "data", .library = app / platform::library_file("game")};
 }
 
 // The linker put the symbols beside the DLL, in a .pdb: that is kept for the developer and not shipped.

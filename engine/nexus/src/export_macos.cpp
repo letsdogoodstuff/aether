@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "aether/platform/files.h"
+#include "aether/platform/library.h"
 #include "aether/platform/process.h"
 #include "aether/shader/package.h"
 #include "aether/shader/pipelines.h"
@@ -78,7 +79,7 @@ ReadyPipelines ready_pipelines(const fs::path& player, const fs::path& shaders, 
 
 Result<Bundle> bundle(const fs::path& out, const std::string& title, const std::string&) {
     const fs::path app = out / (title + ".app");
-    return Bundle{.app = app, .program = app / "Contents/MacOS" / title, .resources = app / "Contents/Resources", .library = app / "Contents/Frameworks/libgame.dylib"};
+    return Bundle{.app = app, .program = app / "Contents/MacOS" / title, .resources = app / "Contents/Resources", .library = app / "Contents/Frameworks" / platform::library_file("game")};
 }
 
 Result<void> finish_library(const fs::path& library, const fs::path& symbols) {
@@ -86,7 +87,7 @@ Result<void> finish_library(const fs::path& library, const fs::path& symbols) {
     fs::remove_all(symbols, error);
     fs::create_directories(symbols, error);
     const fs::path said = symbols / "said";
-    run({"/usr/bin/xcrun", "dsymutil", library.string(), "-o", (symbols / "libgame.dylib.dSYM").string()}, said);
+    run({"/usr/bin/xcrun", "dsymutil", library.string(), "-o", (symbols / library.filename().concat(".dSYM")).string()}, said);
     // Without the notes on where its objects lay; the names of functions stay, for the report.
     if (!run({"/usr/bin/xcrun", "strip", "-S", library.string()}, said) || !run({"/usr/bin/codesign", "--force", "--sign", "-", library.string()}, said)) {
         const auto why = platform::read_file(said, 1 << 20);

@@ -590,13 +590,13 @@ TEST_CASE("an export stops at a file that only the C++ names, until game/build.j
     const fs::path app = app_of(made), resources = app / kResources;
     CHECK(contents(resources / "game/data/words.txt") == "hello");
     CHECK(fs::exists(resources / "game/sounds/a.wav"));
-    CHECK(contents(resources / "game.json").contains("libgame.dylib"));
-    CHECK(fs::exists(app / "Contents/Frameworks/libgame.dylib"));
+    CHECK(contents(resources / "game.json").contains("game.dylib"));
+    CHECK(fs::exists(app / "Contents/Frameworks/game.dylib"));
     CHECK_FALSE(fs::exists(resources / "game/game"));  // no sources
     // Signed as one thing, and nothing of this computer's folders in the library.
     CHECK(run({"/usr/bin/codesign", "--verify", "--deep", "--strict", app.string()}).second);
-    CHECK_FALSE(contents(app / "Contents/Frameworks/libgame.dylib").contains("/Users/"));
-    CHECK_FALSE(contents(app / "Contents/Frameworks/libgame.dylib").contains(p.root.string()));
+    CHECK_FALSE(contents(app / "Contents/Frameworks/game.dylib").contains("/Users/"));
+    CHECK_FALSE(contents(app / "Contents/Frameworks/game.dylib").contains(p.root.string()));
 
 #ifdef AETHER_GPU_TEST
     // The application runs the C++ without a compiler or a question, crashes once, and starts again where it was.

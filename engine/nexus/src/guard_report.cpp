@@ -36,10 +36,10 @@ std::optional<Json> read_report(const fs::path& data) {
     return std::move(*parsed);
 }
 
-// The game's libraries are built into .aether/game of the data folder.
+// The game's libraries are built into .aether/game of the data folder; an exported game has one, beside its program.
 bool of_game(const platform::guard::Frame& f) {
     const std::string name = fs::path(f.image).filename().string();
-    return name.starts_with("game-") || name == "libgame.dylib" || name == "game.dll";
+    return name.starts_with("game-") || name.starts_with("game.");
 }
 
 // Whether another process is making a report at this moment. What one that died on the way left behind is removed.
