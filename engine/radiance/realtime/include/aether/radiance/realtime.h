@@ -110,6 +110,8 @@ public:
     // Probe numbers run from 0 without gaps, first one per 16x16 pixels, then at most max_adaptive_probes more. Each has a map of
     //   8x8 directions (oct_encode of gi_math.slang).
     GiLookupView lookup() const;
+    // How many probes there can be, for buffers of other passes that keep something for each. Fixed from create() on.
+    std::uint32_t probe_count() const;
 
     // After record(), in the same or a later list: any intermediate buffer of that frame as an image. `target` is rgba16_float
     // and in Use::compute_write; radiance is multiplied by `scale`.

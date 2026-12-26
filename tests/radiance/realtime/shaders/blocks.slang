@@ -5,6 +5,9 @@ import gi_math;
 struct Params { RWStructuredBuffer<float4> result; uint count; uint seed; }
 ParameterBlock<Params> params;
 
+[shader("compute")][numthreads(64, 1, 1)]
+void sizes(uint i : SV_DispatchThreadID) { params.result[i] = float4(kSpacing, kRays, kTileSlots, kAimed); }
+
 float3 random_direction(uint i)
 {
     float2 u = float2(to_unit(hash(i, params.seed)), to_unit(hash(i, params.seed + 77)));

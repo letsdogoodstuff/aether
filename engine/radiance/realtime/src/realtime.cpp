@@ -441,6 +441,8 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     return {};
 }
 
+std::uint32_t RealtimeGi::probe_count() const { return state_->block.grid[0] * state_->block.grid[1] + state_->desc.settings.max_adaptive_probes; }
+
 GiLookupView RealtimeGi::lookup() const {
     struct Lookup {  // GiLookup in gi_lookup.slang
         gpu::Cache cache;

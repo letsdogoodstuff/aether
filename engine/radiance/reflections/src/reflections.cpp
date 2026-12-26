@@ -111,7 +111,7 @@ Result<Reflections> Reflections::create(rhi::Device& device, const RtScene& scen
     const std::uint64_t pixels = std::uint64_t{desc.width} * desc.height;
     s->block.max_rays = static_cast<std::uint32_t>(std::ceil(static_cast<double>(desc.settings.rays_per_pixel) * static_cast<double>(pixels)));
     s->block.max_onward = static_cast<std::uint32_t>(pixels / 8 + 64);  // more go on at once in the first pass, only slower
-    s->probes = ((desc.width + gpu_refl::kProbeSpacing - 1) / gpu_refl::kProbeSpacing) * ((desc.height + gpu_refl::kProbeSpacing - 1) / gpu_refl::kProbeSpacing) + gi.settings().max_adaptive_probes;
+    s->probes = gi.probe_count();
     s->block.tile_count = ((desc.width + 7) / 8) * ((desc.height + 7) / 8);
     for (const auto& [out, size, memory, label] : {std::tuple{&s->rays, std::uint64_t{s->block.max_rays} * 4, rhi::MemoryType::gpu, "reflection rays"},
                                                    {&s->counters, std::uint64_t{gpu_refl::kCounters} * 4, rhi::MemoryType::gpu, "reflection counters"},

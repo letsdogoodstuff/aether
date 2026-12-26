@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "gi_gpu.h"
+#include "gpu_types.h"
 
 using namespace test;
 namespace {
@@ -39,6 +40,12 @@ double exact_irradiance(double z, double (*radiance)(double)) {
 }
 
 }  // namespace
+
+// C++ makes the buffers and the shaders say where in them things lie, each with constants of its own.
+TEST_CASE("the shaders and the buffers go by the same number of probes, rays and places") {
+    namespace gpu = aether::radiance::gpu;
+    CHECK(evaluate("sizes", 64)[0] == float4{gpu::kSpacing, gpu::kRays, gpu::kTileSlots, gpu::kAimed});
+}
 
 TEST_CASE("the octahedral map is exact both ways and covers equal areas") {
     constexpr std::uint32_t count = 1 << 18;

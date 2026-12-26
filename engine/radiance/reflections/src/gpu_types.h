@@ -41,7 +41,7 @@ struct Refl {
 };
 
 constexpr std::uint32_t kStillRelit = 8;  // see refl.slang
-constexpr std::uint32_t kMapTexels = 64, kTaps = 9, kOnwardBytes = 52, kProbeSpacing = 16;  // of refl.slang and the realtime GI
+constexpr std::uint32_t kMapTexels = 64, kTaps = 9, kOnwardBytes = 52;  // of refl.slang and the realtime GI
 constexpr std::uint32_t kCounters = 32, kArgs = 4 * 4, kRayTileArgs = 12 * 4, kRoughTileArgs = 16 * 4, kOnwardArgs = 24 * 4, kSoftTileArgs = 28 * 4;
 
 #define F(member) AETHER_HOST_FIELD(Refl, member)
