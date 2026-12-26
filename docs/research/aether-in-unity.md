@@ -10,7 +10,7 @@ e48ec81. The code in `integrations/unity` was built and shown on 3f31a38, where 
 - **Way A, "Aether draws, Unity runs the game", works** [M]: same process, same `MTLDevice` object, two queues, no stall.
 - **Way B, "Unity draws, Aether adds the light", is not built.** Only the handover in the middle of a frame that it needs was tried, and works [M].
 - A game with shaders of its own needs B, as in A each of them would have to be written again for Aether.
-- **On Windows nothing of this runs**: Aether has no Direct3D 12 backend.
+- **On Windows nothing of this runs.** On that day Aether had no Direct3D 12 backend; section 8 has what changed since.
 
 ## 2. What was measured
 
@@ -117,3 +117,47 @@ vectors [S: classes/class_compositoreffect.html]. So much of the plug-in should 
 Vulkan and Direct3D 12 but **none for Metal**, and `texture_create_from_extension` speaks of a `VkImage` [S: the same page]; and we found no
 documented way to put a wait into the command buffer that Godot is recording, which the order of the queues rests on. For way B we found no documented
 socket for bounce light in the shaders. First test: does `texture_create_from_extension` take a Metal texture?
+
+## 8. What changed by December 25 (read, not run)
+
+Read on 93bbafc, in URP 17.7.0 and in Unity's plug-in header. **Nothing in this section was run: there is no picture and no time of way B**, and its
+cost in section 4 is still an estimate. Way B was not built further. Code for it was begun; it was never linked or run, and it is not in this
+repository.
+
+**On Metal, way B needs no change of a shared header** [C]. This replaces "What Aether must open up" in section 4.
+
+- **The libraries can be called directly.** `RtScene`, `RealtimeGi` and `Reflections` (`engine/radiance/rt_scene`, `realtime`, `reflections`) have
+  public headers of their own and need no renderer: they take five textures (`GiSurfaces`: depth, normal, albedo, roughness with metallic, motion), a
+  `GiView`, and lists of meshes, materials, instances and lights.
+- **A small compute pass takes the place of importing foreign textures.** In Unity's own command buffer it reads the prepass and writes our formats
+  into textures of ours, which `Device::native_texture` gives out. A second one writes the result, divided by the nits that stand for 1, and enlarged
+  by depth and normal if our part is smaller, into two half-float textures made on Unity's device.
+- **Order in the frame**: one plug-in event after the prepass. Convert; signal; commit Unity's buffer; our queue waits (`wait_for_native`), updates
+  the ray scene, records GI and reflections; Unity's next buffer waits for `native_event`. It is the handover that section 2 measured.
+- **On Unity's side one `.asmref`** that names `Unity.RenderPipelines.Universal.Runtime`, and a few lines behind it, for what URP keeps internal:
+  `irradianceTexture` and `ssrTexture` of `UniversalResourceData`, `writesSmoothnessToDepthNormalsAlpha`, and the camera's jitter.
+
+What else such a plug-in has to know [C]:
+
+- The prepass has **no metallic** and no albedo. A constant for each should do [E], as each surface applies its own to our light.
+- **URP leaves both keywords out of a player** unless a renderer of the URP asset has its Surface Cache GI and its Screen Space Reflection feature
+  (`ShaderBuildPreprocessor.cs`). A second renderer with both, which no camera uses, should keep them [E].
+- `_ScreenSpaceReflectionParam.x` scales the reflection, and y and z fade it by smoothness: the plug-in has to set them.
+- URP's SSAO darkens indirect light, so ours would be darkened twice: off.
+- With URP's temporal anti-aliasing the prepass is jittered, and our `GiView::jitter` has to say so. URP allows it only without MSAA, so the wrong
+  fringe that section 4 expects should not arise there [E].
+
+**Windows.** Aether has a Direct3D 12 backend now; it has run on one PC and counts as unvalidated (`docs/architecture/rhi.md`). It has the same three
+hooks (`engine/rhi/src/d3d12/device.cpp`): `native_texture` gives an `ID3D12Resource*`, `native_event` an `ID3D12Fence*`, `wait_for_native` waits on
+the queue [C].
+
+- Direct3D 12 has one device per GPU in a process; whoever asks again gets the same [S:
+  learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice]. So textures and fences should need no sharing, as on Metal [E].
+- Unity calls an event with `kUnityD3D12GraphicsQueueAccess_Allow` on its submission thread, where `GetCommandQueue` may be used;
+  `kUnityD3D12EventConfigFlag_FlushCommandBuffers` submits what was recorded before [C]. So signal, our work and wait in the middle of a frame look
+  possible [E]. Unity's own list is closed to such an event, so the two compute passes need lists of their own, and their shaders HLSL.
+- Between Unity's resource states and our enhanced barriers a texture has to be in the common state [S:
+  microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html].
+- **Open**: our backend picks the GPU by itself, so on a PC with two `DeviceDesc` needs a field for Unity's, a change of a shared header. And it asks
+  for feature level 12_2, shader model 6.8 and enhanced barriers, with the Agility SDK beside the program. Only a program can ask for that SDK, here
+  Unity's player; which version Unity brings was not found.
