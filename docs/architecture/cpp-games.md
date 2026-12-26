@@ -48,8 +48,11 @@ docs/architecture/network.md gives them, for C++ as for scripts. Seats are kept 
     if (e.type == Type::message) play(seat_of(e.peer), e.text());  // e.peer is tonight's number; `who` is the person
 
 Workers: `parallel(count, grain, f)` runs pieces at the same time, within the tick; of the engine only what reads answers
-meanwhile. `later(ticks, work, done)` runs `work` beside the game and calls `done` on the game's thread exactly that many
-ticks later (waiting then, if it must), so a run repeats; a change of code finishes what is under way first, a new run
+meanwhile. `later(ticks, work, done)` runs `work` beside the game. From `work` use `aether::log` and `aether::error` and
+nothing else of the engine: `call`, `find`, `query`, `keep`, `text`, `instantiate` and whatever changes or sends are refused
+there. `get`, `number`, `vec3`, `string`, `alive`, `tick` and `time` are not refused, but read a world that the game is
+changing meanwhile: give `work` copies instead.
+`done` is called on the game's thread exactly that many ticks later (waiting then, if it must), so a run repeats; a change of code finishes what is under way first, a new run
 drops it, and a saved game does not hold it.
 
 `text(path)` reads a file of the project once (catalogs, starting data). `instantiate(asset, parent, name, at)` puts a

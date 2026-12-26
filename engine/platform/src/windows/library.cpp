@@ -23,4 +23,6 @@ Result<void*> load_library(const std::filesystem::path& path) {
 
 void* library_symbol(void* library, const char* name) { return reinterpret_cast<void*>(::GetProcAddress(static_cast<HMODULE>(library), name)); }
 
+bool address_sanitizer() { return ::GetProcAddress(::GetModuleHandleW(nullptr), "__asan_init") != nullptr; }
+
 }  // namespace aether::platform

@@ -55,6 +55,10 @@ const AetherValue* value_of(const Json* v) { return reinterpret_cast<const Aethe
 
 }  // namespace
 
+// This thread is running work of game.later, beside the game.
+thread_local bool t_beside = false;
+constexpr std::string_view kBeside = "is not for work of game.later, which runs beside the game: give it copies of what it needs";
+
 // The game's code is on the stack: for the hang clock, and for what has to wait until it has returned.
 struct Running {
     explicit Running(Engine::Impl& engine) : depth(engine.game_code) { ++depth; }
@@ -513,7 +517,12 @@ private:
         }
     }
     // While pieces of parallel() run, what changes the engine is refused: said once.
+    // The same for work of game.later, which runs while the game does.
     bool busy(const char* what) {
+        if (t_beside) {
+            if (!said_beside_.exchange(true)) engine_.logger.log(LogLevel::error, "game", std::format("{} {}: it did nothing", what, kBeside));
+            return true;
+        }
         if (!parallel_.load()) return false;
         if (!said_busy_.exchange(true))
             engine_.logger.log(LogLevel::error, "game", std::format("{} is not for the pieces of game.parallel, which only read: it did nothing", what));
@@ -883,7 +892,10 @@ private:
         };
         table_.call = [](void* e, AetherText command, AetherText json, const AetherArray* arrays, std::size_t count, void (*answer)(void*, AetherText),
                          void* user) -> int {
-            if (of(e).busy("call")) return 0;
+            if (of(e).busy("call")) {
+                if (t_beside) answer(user, text_of(std::format("{} {}", sv(command), kBeside)));
+                return 0;
+            }
             const platform::guard::OutsideGameCode outside;
             GameSystem& self = of(e);
             // Until this returns the code that asked is on the stack: what it asks for must not swap it away.
@@ -1110,6 +1122,7 @@ private:
         table_.parallel = [](void* e, std::size_t count, std::size_t grain, void (*run)(void*, std::size_t, std::size_t), void* user) {
             GameSystem& self = of(e);
             if (!count) return;
+            if (t_beside) return run(user, 0, count);  // the workers are the game's
             // One inside another runs where it is: the workers are at work already.
             if (self.parallel_.exchange(true)) return run(user, 0, count);
             // For a player's message: how long the game waited beyond the processor time this thread used for it.
@@ -1130,7 +1143,10 @@ private:
             if (self.busy("later")) return done(user, 0);
             self.work_.push_back({self.jobs().submit([work, user] {
                                       platform::guard::ready_thread();
+                                      // Restored: the game's thread runs it itself where it waits for it.
+                                      const bool before = std::exchange(t_beside, true);
                                       work(user);
+                                      t_beside = before;
                                   }), self.game_ticks_ + std::max<std::uint32_t>(ticks, 1), done, user, self.cause_});
         };
     }
@@ -1156,7 +1172,7 @@ private:
     std::optional<bool> allowed_;
     std::map<std::string, std::string> texts_;  // files of the project that the code has read
     bool said_refused_ = false, said_unsaved_ = false;
-    std::atomic<bool> parallel_ = false, said_busy_ = false;
+    std::atomic<bool> parallel_ = false, said_busy_ = false, said_beside_ = false;
     std::uint64_t game_ticks_ = 0;  // of the game: not those of a pause
     bool waits_ = false;            // for on_net of this tick, before on_tick
     std::uint32_t cause_ = 0;       // the player whose message, or whose piece of work, the code is called for

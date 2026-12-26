@@ -14,6 +14,7 @@
 #include "aether/nexus/protocol.h"
 #include "aether/platform/process.h"
 #include "harness.h"
+#include "support.h"
 
 using namespace test;
 namespace fs = std::filesystem;
@@ -789,3 +790,38 @@ TEST_CASE("guard: the closing snapshot is taken on another thread than scripts r
     CHECK(closing == 1);
     engine->log().set_sink({});
 }
+
+#ifdef __APPLE__
+TEST_CASE("a game built with the address sanitizer that used later ends as it should") {
+    TempDir p;
+    write(p.path / "game" / "build.json", R"({"sanitize":"address"})");
+    write(p.path / "game" / "game.cpp", R"cpp(
+#include <aether/game.h>
+AETHER_GAME(game) {
+    game.on_tick([&game, asked = false](float) mutable {
+        if (!asked) game.later(2, [] { return 1; }, [](int) { aether::log("the work is done"); });
+        asked = true;
+    });
+}
+)cpp");
+    // As the page on C++ games says to start it. From a shell: the sanitizer's runtime has to be there as the program starts.
+    const std::string at = p.path.string(), engine = "'" + std::string(AETHER_EXE) + "'", socket = " --socket '" + at + "/s'";
+    write(p.path / "go.sh", "export AETHER_USER_FOLDER='" + at + "/user'\n"
+          "runtime=$(xcrun clang++ -print-resource-dir)/lib/darwin/libclang_rt.asan_osx_dynamic.dylib\n"
+          "[ -f \"$runtime\" ] || exit 0\n"
+          "DYLD_INSERT_LIBRARIES=$runtime " + engine + " run --headless --empty --trust-code --project '" + at + "'" + socket + " > '" + at + "/log' 2>&1 &\n"
+          "started=$!\n"
+          "for i in $(seq 1200); do " + engine + " call game.status" + socket + " > /dev/null 2>&1 && break; sleep 0.1; done\n"
+          + engine + " call sim.play" + socket + " > /dev/null 2>&1\n"
+          "for i in $(seq 600); do grep -q 'the work is done' '" + at + "/log' && break; sleep 0.1; done\n"
+          "kill -TERM $started\n"
+          "wait $started\n"
+          "echo \"ended with $?\" >> '" + at + "/log'\n");
+    REQUIRE(std::system(("/bin/sh '" + at + "/go.sh'").c_str()) == 0);
+    std::ifstream in(p.path / "log");
+    const std::string log{std::istreambuf_iterator<char>(in), {}};
+    if (log.empty()) return test::skip("no address sanitizer runtime with this compiler");
+    CHECK_MESSAGE(log.contains("the work is done"), log);
+    CHECK_MESSAGE(log.contains("ended with 0"), log);
+}
+#endif

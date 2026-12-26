@@ -20,4 +20,6 @@ Result<void*> load_library(const std::filesystem::path& path) {
 
 void* library_symbol(void* library, const char* name) { return ::dlsym(library, name); }
 
+bool address_sanitizer() { return ::dlsym(RTLD_DEFAULT, "__asan_init") != nullptr; }
+
 }  // namespace aether::platform

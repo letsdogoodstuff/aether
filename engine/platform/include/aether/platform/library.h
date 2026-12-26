@@ -19,4 +19,8 @@ Result<void*> load_library(const std::filesystem::path& path);
 // A function that the library exports, or null if it has none of that name.
 void* library_symbol(void* library, const char* name);
 
+// Whether AddressSanitizer's runtime is in this program. Asked of the loader, not of the environment: the runtime takes itself
+// out of DYLD_INSERT_LIBRARIES as it starts.
+bool address_sanitizer();
+
 }  // namespace aether::platform

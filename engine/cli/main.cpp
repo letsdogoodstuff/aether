@@ -21,6 +21,7 @@
 #include "aether/nexus/protocol.h"
 #include "aether/nexus/registry.h"
 #include "aether/nexus/server.h"
+#include "aether/platform/library.h"
 #include "aether/platform/files.h"
 #include "aether/platform/process.h"
 #include "aether/scene/schema.h"
@@ -261,7 +262,10 @@ int run(const Options& options) {
     // A game in C++ is guarded: snapshots, and a record when it crashes. With a window a process above this one starts
     // it again; without one nothing is started by itself, so that whoever drives the run sees what happened.
     const bool has_cpp = gamecode::has_code(engine_options.project) && !options.no_guard && !std::getenv("AETHER_NO_GUARD");
-    if (has_cpp && !platform::guard::guarded() && (options.guard || !options.headless)) {
+    // An address sanitizer says more than the guard can, and wants the faults for itself. No process above either: one that
+    // this program started would be without the sanitizer.
+    const bool sanitized = has_cpp && platform::address_sanitizer();
+    if (has_cpp && !sanitized && !platform::guard::guarded() && (options.guard || !options.headless)) {
         std::vector<std::string> words = g_words;
         words.front() = platform::executable_path().string();
         return cli::watch(words, engine_options.project, !options.headless && options.focus);
@@ -270,9 +274,7 @@ int run(const Options& options) {
     // Started again after a crash: without others' scripts, whoever's fault it was.
     engine_options.authors_shut = std::ranges::any_of(told, [](const std::string& line) { return line == "fresh" || line.starts_with("restore "); });
     if (has_cpp) {
-        // An address sanitizer says more than the guard can, and wants the faults for itself.
-        const char* inserted = std::getenv("DYLD_INSERT_LIBRARIES");
-        if (!inserted || !std::string_view(inserted).contains("asan")) {
+        if (!sanitized) {
             std::error_code ignored;
             fs::create_directories(nexus::guard_folder(engine_options.project), ignored);
             static_cast<void>(nexus::crash_report(engine_options.project));  // of a record that nobody has read

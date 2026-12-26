@@ -591,7 +591,8 @@ public:
 #endif
     }
     // Longer work beside the game: work() runs on a worker and done(result) on the game's thread exactly `ticks` ticks
-    // of the game later, so that a run repeats. Give work() copies of what it needs: the game goes on meanwhile. A change
+    // of the game later, so that a run repeats. Give work() copies of what it needs: the game goes on meanwhile,
+    // and what asks or changes the engine is refused from it (call says why). A change
     // of code finishes what is under way first (done is called then); a new run drops it. A saved game does not hold it.
     // While four pieces of work that a player's messages started are still out, that player's further messages wait.
     template <class Work, class Done>

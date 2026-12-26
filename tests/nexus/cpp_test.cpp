@@ -1247,3 +1247,33 @@ AETHER_GAME(game) {
     p.step(1);
     CHECK(p.game("gold").as_number() == 5);
 }
+
+TEST_CASE("work of game.later may not call into the engine, and is told why") {
+    Project p;
+    p.file("game/game.cpp", R"cpp(
+#include <aether/game.h>
+#include <string>
+AETHER_GAME(game) {
+    game.fn("beside", [&game](aether::Args) {
+        game.later(
+            1,
+            [&game] {
+                const aether::Text answer = game.call("scene.query", "{}");
+                return std::string(answer.ok() ? "it ran" : answer.view());
+            },
+            [](std::string said) { aether::log("work was told: " + said); });
+    });
+}
+)cpp");
+    std::vector<std::string> said;
+    p.create(R"({"path":"/thing","set":{"Transform":{}}})");
+    p.built();
+    p.engine.log().set_sink([&](const LogRecord& r) { said.push_back(r.message); });
+    p.step(1);
+    p.game("beside");
+    p.step(2);
+    const auto told = [&](const char* what) { return std::ranges::count_if(said, [&](const std::string& s) { return s.contains(what); }); };
+    CHECK(told("work was told: scene.query is not for work of game.later") == 1);
+    CHECK(told("call is not for work of game.later, which runs beside the game") == 1);
+    p.engine.log().set_sink({});
+}
