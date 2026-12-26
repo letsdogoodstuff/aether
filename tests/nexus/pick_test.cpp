@@ -1,5 +1,6 @@
 // game.pick: players' files, which are untrusted.
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <format>
@@ -655,10 +656,20 @@ TEST_CASE("a file that was kept before stays when it cannot be read this time") 
 }
 
 TEST_CASE("quitting does not wait for an import to finish") {
-    TempDir project;
+    TempDir project, other;
     Gltf g;
     add_grid(g, grid(500, 0.3f));  // half a million triangles
     const fs::path file = put(project.path / "large.glb", g.glb());
+    // How long the whole import takes here and now: a limit in seconds alone fails on a busy machine, though nothing is wrong.
+    double whole = 0;
+    {
+        Engine engine({.project = other.path});
+        const fs::path same = put(other.path / "large.glb", g.glb());
+        const auto begun = std::chrono::steady_clock::now();
+        const Json got = Player{engine}.choose(same);
+        whole = std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count();
+        REQUIRE_MESSAGE(str(got, "state") == "ready", write_json(got));
+    }
     auto engine = std::make_unique<Engine>(EngineOptions{.project = project.path});
     Player player{*engine};
     const Json started = player.start();
@@ -672,8 +683,8 @@ TEST_CASE("quitting does not wait for an import to finish") {
     const auto before = std::chrono::steady_clock::now();
     engine.reset();
     const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - before).count();
-    MESSAGE("waited ", waited, " s");
-    CHECK(waited < 1.5);
+    MESSAGE("waited ", waited, " s; the whole import takes ", whole, " s");
+    CHECK(waited < std::max(whole / 2, 0.25));
 }
 
 TEST_CASE("a mesh too large to collide with whole gets a coarser detail level, and says so") {

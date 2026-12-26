@@ -3,11 +3,13 @@
 #include <atomic>
 #include <cstdlib>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <thread>
 
 #include "aether/nexus/engine.h"
 #include "aether/nexus/export.h"
+#include "aether/platform/locks.h"
 #include "aether/platform/sockets.h"
 #include "aether/shader/pipelines.h"
 #include "display.h"
@@ -503,6 +505,15 @@ TEST_CASE("an exported game without network.json opens no port, whatever its scr
         platform::close_socket(socket);
         return is;
     };
+    // The port belongs to the machine, and the full check runs the tests of two builds side by side: this case waits for its twin.
+    const fs::path alone = fs::temp_directory_path() / "aether-test-port-47800.lock";
+    platform::LockAttempt mine = platform::lock_file(alone);
+    for (int i = 0; mine.held && i < 3000; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        mine = platform::lock_file(alone);
+    }
+    REQUIRE_MESSAGE(mine.lock >= 0, "another run of this test holds " << alone.string());
+    const std::shared_ptr<void> held(nullptr, [&](void*) { platform::unlock(mine.lock); });
     REQUIRE_MESSAGE(!listening(), "something on this machine already listens at 47800");
     const std::vector<std::size_t> displays = displays_for_windows();
     REQUIRE_FALSE(displays.empty());
@@ -526,7 +537,7 @@ TEST_CASE("an exported game without network.json opens no port, whatever its scr
         over = true;
         watch.join();
         CAPTURE(played.first);
-        CHECK(heard == asked);
+        CHECK_MESSAGE(heard.load() == asked, "heard " << heard.load() << ", asked " << asked << (listening() ? "; a stranger still listens at 47800" : ""));
         CHECK(played.first.contains("does not play over the network") == !asked);
     }
 }

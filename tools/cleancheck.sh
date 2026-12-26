@@ -50,7 +50,8 @@ rm -f "$logs"/cpu_*.txt "$logs"/gpu_*.txt "$logs"/timed_*.txt  # nothing old can
 # Waiting for the lock takes longest, so every step queues at once and waits side by side; each still runs alone.
 kind=${GPU:-all}; [ ${#gpu_presets[@]} -gt 0 ] || kind=none
 if [ "$kind" = all ]; then
-  AETHER_HEAVY_KIND=results "$heavy" bash -c 'logs=$1 timed=$2; shift 2; for p in "$@"; do ctest --preset "$p" -L gpu -E "$timed" -j1 > "$logs/gpu_$p.txt" 2>&1 & done; wait' gpu-tests "$logs" "$timed" "${gpu_presets[@]}" &
+  # A turn for each preset: together they went over the limit of one, and the debug tests that had not come yet were never run.
+  for p in "${gpu_presets[@]}"; do AETHER_HEAVY_KIND=results AETHER_HEAVY_LIMIT=3000 "$heavy" ctest --preset "$p" -L gpu -E "$timed" -j1 > "$logs/gpu_$p.txt" 2>&1 & done
 elif [ "$kind" != none ]; then
   for p in "${gpu_presets[@]}"; do "$heavy" ctest --preset "$p" -L gpu -R "$GPU" -j1 > "$logs/gpu_$p.txt" 2>&1 & done
 fi
