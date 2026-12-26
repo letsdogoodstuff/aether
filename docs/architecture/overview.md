@@ -114,6 +114,10 @@ Beside a box before a corner, bounced and sky light of single blocks of 8 x 8 pi
 all light by 2 % in `fast` and 3 % in `radiance`; two pictures of the same scene differ there by 0.8 % and 1.8 %. Averaged over ten pictures it is 7.6 %
 in `radiance`, and with four times the pixels each way 1.6 %, with a standard error of 0.3 %. Direct light is the same to the bit [M: 320x200 native, 64 pictures, `tests/render/light_visible_test.cpp`].
 
+**Many lamps behind walls.** With shadows by rays and twelve or more lamps that throw them, tiles of 8 x 8 pixels remember which lamps they saw of late, and a pixel asks only for those that its tile or a neighbour knows
+(`shaders/direct_rays.slang`, `engine/render/src/lamp_memory.h`). Something that moves between a tile and a lamp, a lamp that is new or changed, and a surface that the picture before did not show have it ask anew. So light can come late, but none
+is left out for good. How it was checked, what it saves and where its limits are: `validation.md`, Many lamps behind walls.
+
 **Surfaces that let light through** (`alpha_mode: blend`) are drawn after the light of the opaque scene is known, over each
 other from far to near, into a layer that the last pass lays over the picture (`shaders/glass_pass.slang`, `record_glass` in
 `renderer.cpp`). `opacity` scales their own colour and emission; the reflection stays whole down to an opacity of 0.1 and

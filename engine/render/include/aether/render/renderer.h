@@ -202,6 +202,7 @@ struct DeviceLosses {
 struct RendererDesc {
     std::filesystem::path shaders;  // directory with the compiled packages
     bool metalfx = true;            // where the system has it
+    std::uint32_t remember_lamps_from = 12;  // from so many lamps with ray-traced shadows on, tiles remember whom to ask (validation.md, Many lamps behind walls); only tests set another
 };
 
 // Records and runs whole frames, in either mode. Use from one thread, which may block on the GPU.

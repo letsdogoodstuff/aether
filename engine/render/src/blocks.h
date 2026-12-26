@@ -82,11 +82,18 @@ struct DirectInputs {
     gpu::Frame frame{};
     Descriptor lights{}, depth{}, normal{}, albedo{}, surface{}, brdf_table{}, clamped{}, target{};
 };
+struct LampMemory {
+    Descriptor before{}, after{}, wanted{}, told{}, motion{}, showed{}, shows{};
+    gpu::uint2 tiles{};
+    std::uint32_t words = 0, others = 0, turn = 0, forget = 0, boxes = 0, still = 0;
+    gpu::float2 jitter{};
+};
 struct DirectRays {
     radiance::RtSceneView scene{};
     DirectInputs inputs{};
+    LampMemory memory{};  // only the entries that remember lamps read it
     using Self = DirectRays;
-    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(scene), F(inputs)}); }
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(scene), F(inputs), F(memory)}); }
 };
 struct RtSky {
     gpu::Sky sky{};

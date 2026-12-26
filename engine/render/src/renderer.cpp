@@ -1,6 +1,7 @@
 #include "aether/render/renderer.h"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -12,6 +13,7 @@
 #include <ranges>
 #include <set>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -24,6 +26,7 @@
 #include "falls.h"
 #include "levels.h"
 #include "glass_order.h"
+#include "lamp_memory.h"
 #include "lens.h"
 #include "local_air.h"
 #include "metalfx.h"
@@ -52,6 +55,8 @@ constexpr std::uint32_t kAirSide = 32, kAirSlices = 16;     // of air.slang
 constexpr std::uint32_t kGlassAcross = 32, kGlassDown = 18, kGlassSlices = 16, kGlassKinds = 4;  // of glass_light.slang
 constexpr double kWavesRepeat = 1024;  // seconds, as in water.slang
 constexpr std::uint8_t kSolidKinds = 15;                     // of pipelines, see kind_of
+// What tiles are told of the lamps: numbers, bits in use, bits to look for anew, boxes.
+constexpr std::uint32_t kLampTile = 8, kMostMoved = 32, kToldPerBox = 6, kToldBoxes = 2 * LampMemory::kMostLamps + 2 * LampMemory::kWords;
 constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
 constexpr std::uint32_t kFirstOpennessTurns = 16;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
@@ -228,6 +233,7 @@ struct Renderer::Impl {
     std::uint32_t occlusion_turn = 0;
     std::uint32_t openness_calm = 0;   // frames since something moved
     Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, thrown_solid, thrown_alpha, thrown_maps,  // thrown_: where lamps throw pictures
+        look_solid, look_alpha, remembered_solid, remembered_alpha, look_thrown_solid, look_thrown_alpha, remembered_thrown_solid, remembered_thrown_alpha,
         pick, pick_marked, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
     std::optional<Lens> lens;
     std::optional<Clouds> clouds;  // made with the first sky that has some, or haze near the ground: they draw the whole sky
@@ -319,6 +325,17 @@ struct Renderer::Impl {
     Buffers ground_buffer;           // the layers of ground of the materials
     rhi::Owned<rhi::TextureHandle> ground_noise;  // made with the first picture that shows ground
     rhi::Owned<rhi::SamplerHandle> ground_sampler;
+    // What the tiles of the picture know about the lamps (direct_rays.slang): written by turns, what each asks for, and what they are told.
+    LampMemory lamp_memory;
+    std::uint32_t remember_lamps_from = 0;
+    std::array<Buffers, 2> lamps_seen;
+    Buffers lamps_wanted, lamps_told;
+    Target lamps_shown;  // depth and normal of the picture before
+    gpu::float2 lamp_jitter{};
+    gpu::uint2 lamp_size{};
+    std::uint32_t lamp_words = 0, lamp_turn = 0;
+    bool lamps_unknown = true, lamps_renumbered = true;
+    bool lamps_of_live = false;
     std::uint32_t light_count = 0;
     LocalShadows shadows;
     Target sun_maps, local_maps;
@@ -452,10 +469,14 @@ struct Renderer::Impl {
             AETHER_TRY(traced, load("direct_rays_plain"));
             AETHER_CHECK(blocks::check<blocks::DirectRays>(traced));
             AETHER_CHECK(compute_pipeline(direct_solid, traced, "direct_solid"));
+            AETHER_CHECK(compute_pipeline(look_solid, traced, "look_solid"));
+            AETHER_CHECK(compute_pipeline(remembered_solid, traced, "remembered_solid"));
             direct_program = std::move(traced);
             AETHER_TRY(patterned_rays, load("direct_rays"));
             AETHER_CHECK(blocks::check<blocks::DirectRays>(patterned_rays));
             AETHER_CHECK(compute_pipeline(thrown_solid, patterned_rays, "direct_solid"));
+            AETHER_CHECK(compute_pipeline(look_thrown_solid, patterned_rays, "look_solid"));
+            AETHER_CHECK(compute_pipeline(remembered_thrown_solid, patterned_rays, "remembered_solid"));
             thrown_program = std::move(patterned_rays);
             AETHER_TRY(open, load("openness"));
             AETHER_CHECK(blocks::check<blocks::Openness>(open));
@@ -980,6 +1001,7 @@ struct Renderer::Impl {
         AETHER_TRY(c, make_buffer("lights", bytes_of(lights)));
         light_buffer = std::move(c);
         light_count = static_cast<std::uint32_t>(lights.size());
+        lamps_renumbered |= lamp_memory.number(std::span(s.lights).first(lights.size()));
         return {};
     }
 
@@ -1166,6 +1188,79 @@ struct Renderer::Impl {
         bool relight = false;  // radiance: the world is the same, but its light starts over
     };
 
+    void drop_lamps() {
+        lamps_unknown = true;
+        if (lamp_words == 0) return;
+        lamps_seen = {};
+        lamps_wanted = {};
+        lamps_told = {};
+        lamps_shown = {};
+        lamp_size = {};
+        lamp_words = 0;
+    }
+    // Direct light with many lamps. The same picture as without the memory, in less time.
+    Result<void> record_remembered(CommandList& list, const Way& way, const blocks::DirectInputs& inputs, bool throwing) {
+        const gpu::uint2 size = inputs.frame.size;
+        const gpu::uint2 tiles{(size[0] + kLampTile - 1) / kLampTile, (size[1] + kLampTile - 1) / kLampTile};
+        const std::uint32_t count = tiles[0] * tiles[1], words = lamp_memory.words();
+        if (size != lamp_size || words != lamp_words) {
+            const auto make = [&](Buffers& out, std::string label, std::uint64_t numbers) -> Result<void> {
+                AETHER_TRY(b, device.create_buffer({.size = numbers * 4, .label = std::move(label)}));
+                out = std::move(b);
+                return {};
+            };
+            for (Buffers& b : lamps_seen) AETHER_CHECK(make(b, "lamps seen", std::uint64_t{count} * (3 * words + kToldPerBox)));
+            AETHER_CHECK(make(lamps_wanted, "lamps wanted", std::uint64_t{count} * (words + 3)));
+            AETHER_TRY(shown, make_target("surfaces for the lamps", Format::r32_uint, size[0], size[1], TextureUsage::sampled | TextureUsage::storage));
+            lamps_shown = std::move(shown);
+            if (!lamps_told) {
+                AETHER_CHECK(make(lamps_told, "lamps told", kToldBoxes + kMostMoved * kToldPerBox));
+                lamps_renumbered = true;
+            }
+            lamp_size = size;
+            lamp_words = words;
+            lamps_unknown = true;
+        }
+        const bool forget = std::exchange(lamps_unknown, false) || way.cut || way.forget || lamps_of_live != way.live;
+        lamps_of_live = way.live;
+        lamp_turn = forget ? 0 : lamp_turn + 1;
+
+        RayScene::Moved moved = rays->take_moved();
+        if (moved.anywhere) lamp_memory.all_fresh();
+        const std::vector<Bounds> boxes = few_boxes(std::move(moved.boxes), kMostMoved);
+        std::vector<std::uint32_t> news;
+        for (const std::uint32_t w : lamp_memory.used()) news.push_back(w);
+        for (const std::uint32_t w : lamp_memory.take_fresh()) news.push_back(w);
+        for (const Bounds& b : boxes)
+            for (const float v : {b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z}) news.push_back(std::bit_cast<std::uint32_t>(v));
+        list.barrier(Use::compute_read | Use::compute_write, Use::copy_write);
+        if (std::exchange(lamps_renumbered, false)) list.update_buffer(lamps_told, 0, bytes_of(lamp_memory.numbers()));
+        list.update_buffer(lamps_told, std::uint64_t{2} * LampMemory::kMostLamps * 4, bytes_of(news));
+        list.barrier(Use::copy_write, Use::compute_read);
+
+        AETHER_TRY(before, describe(lamps_seen[(lamp_turn + 1) % 2]));
+        AETHER_TRY(after, describe(lamps_seen[lamp_turn % 2]));
+        AETHER_TRY(wanted, describe(lamps_wanted));
+        AETHER_TRY(told, describe(lamps_told));
+        const blocks::LampMemory memory{.before = before, .after = after, .wanted = wanted, .told = told, .motion = targets.motion.read, .showed = lamps_shown.read, .shows = lamps_shown.write, .tiles = tiles, .words = words,
+                                        .others = lamp_memory.others(), .turn = lamp_turn, .forget = forget ? 1u : 0u, .boxes = static_cast<std::uint32_t>(boxes.size()), .still = way.still ? 1u : 0u,
+                                        .jitter = std::exchange(lamp_jitter, inputs.frame.jitter)};
+        AETHER_TRY(solid, rays->rt().view());
+        const bool alpha = (solid.flags & 4) != 0;
+        Pipeline& looks = throwing ? (alpha ? look_thrown_alpha : look_thrown_solid) : alpha ? look_alpha : look_solid;
+        Pipeline& lights = throwing ? (alpha ? remembered_thrown_alpha : remembered_thrown_solid) : alpha ? remembered_alpha : remembered_solid;
+        list.barrier(Use::compute_write, Use::compute_read | Use::compute_write);
+        lamps_shown.to(list, Use::compute_read);
+        AETHER_TRY(looking, rays->rt().view(alpha ? looks.get() : PipelineHandle{}));
+        dispatch(list, looks, blocks::DirectRays{.scene = looking, .inputs = inputs, .memory = memory}, tiles[0], tiles[1]);
+        list.barrier(Use::compute_write, Use::compute_read | Use::compute_write);
+        lamps_shown.to(list, Use::compute_write);
+        AETHER_TRY(lit, rays->rt().view(alpha ? lights.get() : PipelineHandle{}));
+        dispatch(list, lights, blocks::DirectRays{.scene = lit, .inputs = inputs, .memory = memory}, tiles[0], tiles[1]);
+        list.barrier(Use::compute_write, Use::compute_read | Use::compute_write);
+        return {};
+    }
+
     // ---- what rays see
 
     Result<void> need_rays() {
@@ -1178,6 +1273,12 @@ struct Renderer::Impl {
         direct_alpha = std::move(pipeline);
         AETHER_TRY(patterned, device.create_compute_pipeline(thrown_program, {.entry = "direct_alpha", .intersection = rays->rt().intersection(), .label = "direct_alpha"}));
         thrown_alpha = std::move(patterned);
+        for (const auto& [out, program, entry] : {std::tuple{&look_alpha, &direct_program, "look_alpha"}, std::tuple{&remembered_alpha, &direct_program, "remembered_alpha"},
+                                                  std::tuple{&look_thrown_alpha, &thrown_program, "look_alpha"}, std::tuple{&remembered_thrown_alpha, &thrown_program, "remembered_alpha"}}) {
+            AETHER_TRY(made_pipeline, device.create_compute_pipeline(*program, {.entry = entry, .intersection = rays->rt().intersection(), .label = entry}));
+            *out = std::move(made_pipeline);
+        }
+        lamps_unknown = true;
         AETHER_TRY(second, device.create_compute_pipeline(openness_program, {.entry = "wander_alpha", .intersection = rays->rt().intersection(), .label = "wander_alpha"}));
         wander_alpha = std::move(second);
         for (Pipeline* old : {&gather_light, &share_light, &gather_openness, &light_nearest, &lamps_in_water, &mirror}) *old = {};  // they belong to the scene for rays before
@@ -1705,7 +1806,12 @@ struct Renderer::Impl {
             const blocks::DirectInputs inputs{.frame = frame, .lights = lights, .depth = t.depth.read, .normal = t.normal.read, .albedo = t.albedo.read,
                                               .surface = t.surface.read, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.direct.write};
             const bool throwing = std::ranges::any_of(scene->lights, [](const RenderLight& l) { return static_cast<bool>(l.pattern); });
-            if (way.shadows == Shadows::rays) {
+            if (way.shadows == Shadows::rays && lamp_memory.lamps() >= remember_lamps_from) {
+                t.motion.to(list, Use::compute_read);
+                AETHER_CHECK(record_remembered(list, way, inputs, throwing));
+            } else if (way.shadows == Shadows::rays) {
+                drop_lamps();
+                (void)rays->take_moved();  // nobody asks for it
                 AETHER_TRY(solid, rays->rt().view());
                 const bool alpha = (solid.flags & 4) != 0;
                 Pipeline &full = throwing ? thrown_alpha : direct_alpha, &closed = throwing ? thrown_solid : direct_solid;
@@ -2744,6 +2850,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     lit_world.reset();  // whatever comes of it, the caches no longer hold what they held
     const auto start_anew = [this] {  // so that a capture does not depend on those before
         openness_unknown = true;
+        lamps_unknown = true;
         occlusion_known = glass_known = false;
         if (clouds) clouds->forget();
         local_air->forget();
@@ -2983,6 +3090,7 @@ Result<std::unique_ptr<Renderer>> Renderer::create(rhi::Device& device, const Re
     auto impl = std::make_unique<Impl>(device);
     impl->metalfx.allow(desc.metalfx);
     impl->shaders = desc.shaders;
+    impl->remember_lamps_from = desc.remember_lamps_from;
     AETHER_CHECK(impl->create());
     return std::unique_ptr<Renderer>(new Renderer(std::move(impl)));
 }
@@ -3015,6 +3123,7 @@ void Renderer::trim() {
     impl_->sun_maps = {};
     impl_->local_maps = {};
     impl_->sun_layers = impl_->local_layers = 0;
+    impl_->drop_lamps();
 }
 
 }  // namespace aether::render

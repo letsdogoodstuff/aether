@@ -53,6 +53,9 @@ float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered, c
     if (depth > 0)
     {
         color = combine_params.direct.Load(at).rgb + (lit ? indirect_light(pixel, depth) : combine_params.indirect.Load(at).rgb) + combine_params.emissive.Load(at).rgb;
+#ifdef ONLY_DIRECT  // for lamp_memory_test.cpp, which looks at this light alone
+        color = combine_params.direct.Load(at).rgb;
+#endif
         if (combine_params.air.any())
         {
             float2 p = frame.sample_point(pixel);
@@ -81,7 +84,9 @@ float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered, c
     {
         float4 layer = combine_params.layer.Load(at);
         // Water takes some colors more than others, and many bright specks may add up to more than the layer holds.
+#ifndef ONLY_DIRECT  // glass is lit by what GI gathered too
         color = max(color * (1 - layer.a) + min(layer.rgb, 65000), 0);
+#endif
         // The image moves with what one sees more of.
         if (glass && layer.a > 0.5)
         {

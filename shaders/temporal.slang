@@ -24,6 +24,9 @@ struct Params
 }
 ParameterBlock<Params> params;
 
+#ifndef ONLY_NEWEST
+#define ONLY_NEWEST 0  // 1: the picture as it was drawn, for lamp_memory_test.cpp
+#endif
 static const float kLongest = 8, kLongestMirror = 4;  // frames that count while something moves; measured in live_test.cpp
 // Standard deviations that the history may be off. Salvi uses 1, and says that more is calmer and leaves more behind. So it is here: with 1, 1.25,
 // 1.5 and 2 a still view that starts to move changes by 2.2, 1.9, 1.8 and 1.7 of 255 (upscale_test.cpp), and in a fast turn the picture is off
@@ -65,7 +68,7 @@ void temporal(uint3 id : SV_DispatchThreadID)
     int2 pixel = int2(id.xy), last = int2(params.frame.size) - 1;
     if (any(pixel > last)) return;
     float3 color = params.current.Load(int3(pixel, 0)).rgb;
-    if (params.has_history == 0)
+    if (params.has_history == 0 || ONLY_NEWEST != 0)
     {
         params.target.Store(pixel, float4(color, 1));
         return;

@@ -453,7 +453,8 @@ void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::ui
 }
 
 Result<RtFrame> RayScene::update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, const Posed& posed, std::size_t max_lights, bool forget) {
-    if (scene_ != scene) {
+    const bool converted = scene_ != scene;
+    if (converted) {
         convert(*scene, posed, max_lights);
         scene_ = scene;  // keeps the memory that the spans point to
     }
@@ -463,7 +464,40 @@ Result<RtFrame> RayScene::update(rhi::CommandList& list, const std::shared_ptr<c
         return frame;
     }
     waiting_ = frame->stats.waiting_meshes != 0;
+    if (converted || !frame->changes.empty() || frame->all_changed) note_moved(*frame);
     return frame;
+}
+
+void RayScene::note_moved(const RtFrame& frame) {
+    // The ray scene does not tell when an instance begins or stops to throw shadows, nor which of those that moved do.
+    std::vector<std::pair<std::uint64_t, bool>> casts;
+    casts.reserve(instances_.size());
+    for (const RtInstance& n : instances_) casts.emplace_back(n.id, n.cast_shadows && (n.id & kWater) == 0);
+    std::unordered_map<std::uint64_t, bool> changed;  // whether it did or does
+    for (const radiance::RtChange& c : frame.changes)
+        if (c.kind != radiance::RtChangeKind::light && (c.kind != radiance::RtChangeKind::material || c.opacity_before != c.opacity_after)) changed.emplace(c.id, false);
+    if (!changed.empty())
+        for (const auto* list : {&casts, &casts_})
+            for (const auto& [id, cast] : *list)
+                if (cast)
+                    if (const auto at = changed.find(id); at != changed.end()) at->second = true;
+    for (const radiance::RtChange& c : frame.changes) {
+        if (c.kind == radiance::RtChangeKind::light) continue;
+        if (const auto at = changed.find(c.id); at != changed.end() && at->second) moved_.boxes.push_back({c.min, c.max});
+    }
+    const bool same_order = std::ranges::equal(casts, casts_, {}, [](const auto& c) { return c.first; }, [](const auto& c) { return c.first; });
+    if (same_order) {
+        moved_.anywhere |= casts != casts_;
+    } else {
+        const std::unordered_map<std::uint64_t, bool> before(casts_.begin(), casts_.end());
+        moved_.anywhere |= std::ranges::any_of(casts, [&](const auto& c) {
+            const auto at = before.find(c.first);
+            return at != before.end() && at->second != c.second;
+        });
+    }
+    moved_.anywhere |= frame.all_changed || moved_.boxes.size() > 8192;
+    if (moved_.anywhere) moved_.boxes.clear();
+    casts_ = std::move(casts);
 }
 
 }  // namespace aether::render

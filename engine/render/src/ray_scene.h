@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "aether/radiance/rt_scene.h"
@@ -37,6 +38,14 @@ public:
     // light over time is told to start over. `posed` has been prepared for that scene, in this list or before.
     Result<radiance::RtFrame> update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, const Posed& posed, std::size_t max_lights, bool forget);
 
+    // Where something that throws shadows has come, gone, moved, changed its shape or how much light it lets through, before and after, in all
+    // updates since the last call. `anywhere`: more than can be told.
+    struct Moved {
+        std::vector<Bounds> boxes;
+        bool anywhere = false;
+    };
+    Moved take_moved() { return std::exchange(moved_, {}); }
+
     // Some meshes did not fit the build budget of the last update.
     bool waiting() const { return waiting_; }
     bool holds(const std::shared_ptr<const RenderScene>& scene) const { return scene_ == scene && !waiting_; }
@@ -51,6 +60,9 @@ private:
     std::shared_ptr<const RenderScene> scene_;
     std::vector<std::shared_ptr<const Mesh>> ahead_;
     bool waiting_ = false;
+    void note_moved(const radiance::RtFrame& frame);
+    Moved moved_{.boxes = {}, .anywhere = true};
+    std::vector<std::pair<std::uint64_t, bool>> casts_;  // RtInstance::id, and whether it throws a shadow, as of the last update
 
     std::unordered_map<SurfaceMaterial, std::uint64_t, SurfaceMaterialHash> material_ids_;  // the same number while a material looks the same
     std::uint64_t next_material_ = 1;

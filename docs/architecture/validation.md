@@ -290,6 +290,151 @@ three turns, alone on the machine:
 By day in a village (Mossbell, turning) it is 4.40 against 4.28, as the sun's edges are narrow [M, before the change was moved to version fourteen]. The grain has no pattern that repeats: its strongest regular beat is 1.7 times the usual
 power both before and after, while points along a Hilbert curve, which calm as much, give 4.2 and show as a checkerboard of single pixels when enlarged [M]. The mean of the bounced light stays within what two runs of the same program differ by.
 
+## Many lamps behind walls
+
+A dungeon of closed rooms has 23 to 61 lamps, each with a range of 23.6 m, and walls hide most of them from most places. Asked for all of them, every pixel sends a ray to each. So tiles of 8 x 8 pixels remember which lamps they saw in
+the last 16 to 32 pictures, and a pixel asks only for those that its tile or a neighbour knows (`shaders/direct_rays.slang`, `engine/render/src/lamp_memory.h`). A memory never says what is lit, only whom to ask, so light can be late but not wrong.
+It serves shadows by rays, and is taken up from twelve lamps with shadows on (`RendererDesc::remember_lamps_from`, which only tests set). With fewer, and for suns, every pixel asks as before, and nothing of the memory exists on the GPU.
+
+Why twelve: what it saves depends on how many lamps walls hide, and looking for them costs something always. In closed rooms it pays early; where little hides the lamps it does not [M, 2026-12-25, Mac mini M4, Radiance, 1920x1080 internal and output, median
+of three turns, whole picture in ms]:
+
+| | lamps | without | with |
+|---|---|---|---|
+| dungeon of closed rooms, inside | 8 | 15.67 | 13.07 |
+| | 12 | 18.42 | 13.53 |
+| | 16 | 21.91 | 13.67 |
+| the same from above | 8 | 18.51 | 15.26 |
+| | 12 | 22.31 | 15.73 |
+| | 16 | 26.03 | 16.25 |
+| the same, turning on the spot | 8 | 16.31 | 13.65 |
+| | 12 | 18.97 | 14.23 |
+| | 16 | 22.65 | 14.46 |
+| Mossbell Brook by day, little hides its lamps | 6 and a sun | 26.18 | **27.63** |
+| Sunken Vault, fight view, one room | 7 | 21.24 | **21.58** |
+| the same, turning | 7 | 22.07 | **22.57** |
+
+The last three were red against the limit of 0.1 ms while the memory was taken up from five lamps on (memory traffic peaked at 13, 11 and 8.1 GB/s there, over the 8 that a run may have to count; all three turns agree). With the start at
+twelve they have no memory. Without and with the renderer's new value: Mossbell Brook 26.17 and 26.16 ms, the fight view 20.38 and 20.40, a village with four lamps 14.53 and 14.51 [M, traffic at most 5.5 GB/s]. Lamps that nothing hides are the worst case, and it costs there also from twelve on: Mossbell Brook by day with six more lamps in the open, so twelve and a sun, takes 31.00 ms without and **33.20** with [M, traffic at most 6.2 GB/s].
+
+A tile looks for the lamps that it does not know with one ray each per picture, every time from another of its pixels. It asks anew
+- for a lamp that is new, moved, turned, reaches further, or is lit after being dark,
+- for every lamp to which the way crosses a box where something that throws shadows moved, came, went, changed its triangles or how much light it lets through, before and after. A figure is such a box in every picture that moves it. More than
+  32 boxes become 32, by uniting those that lie together,
+- for all lamps where it shows another surface than before: a cut, the first picture, another size, what comes in at the edge of the picture.
+
+Up to four such lamps are asked by every pixel at once. If there are more, 256 rays of the tile are shared among them, at least 8 for each. All at once would win nothing in a fight (table below).
+
+A single pixel asks for every lamp if the picture before showed no surface at its place in the world, or if it has just come in at the edge. For that depth and normal of one picture are kept. Depth is compared with the four samples around the
+place, to half a percent of the distance and 1 cm, so that jitter does not count as uncovering. For what moves by itself one of the four must also face the same way, to 8 degrees; what throws a shadow lies in one of the boxes, and is asked about there.
+Without this, a strip of floor behind a board that moves away, lit through a gap by a lamp from the side, came up to 7 pictures late: the way to that lamp crosses nothing that moved, and the tile's box already held board and floor.
+
+Place counts, not movement: whether a lamp reaches a point does not depend on what lies there. A game had a sheet of paper under its whole board that follows the eye in steps of 5 m and throws no shadow. Every step counted as a new surface, so while
+the camera turned, 75 to 79 % of all pixels asked for every lamp in 124 of 561 pictures. The light was right, but the time was not.
+
+**What it wins**, Radiance, M4, median of three turns, ms, "without" is every lamp asked. The dungeon of closed rooms, 1920x1080 internal and output [M, memory traffic at most 5.7 GB/s]:
+
+| | lamps | whole picture, without | with | direct light, without | with |
+|---|---|---|---|---|---|
+| inside | 39 | 40.16 | 16.94 | 30.92 | 7.68 |
+| turning on the spot | 39 | 43.31 | 18.77 | 32.95 | 9.15 |
+| inside | 65 | 62.36 | 18.75 | 52.84 | 9.40 |
+| from above | 65 | 68.93 | 22.23 | 57.57 | **11.07** |
+
+Two boards of a game with walls, furniture and figures, output 1920x1080, with the 95th percentile of the whole picture in brackets. Turning is 90 degrees a second [M, memory traffic of the CPU at most 5.7 GB/s for the inn; for the halls 8.5 at its highest, 3.4 in the middle, so just over the 8 that a run may have to count, and to be repeated: two runs with 15.0 and 9.4 gave 28.4 and 29.6 ms where 28.5 stands]:
+
+| | internal | whole picture, without | with | direct light, without | with |
+|---|---|---|---|---|---|
+| dwarven halls, 39 lamps, standing | 1920x1080 | 48.1 (51.8) | 25.4 (26.6) | 32.7 | 10.1 |
+| dwarven halls, 39 lamps, standing | 1280x720 | 26.2 (27.0) | 16.1 (16.7) | 15.1 | 5.0 |
+| dwarven halls, 39 lamps, turning | 1920x1080 | 47.3 (49.7) | 28.5 (30.4) | 31.1 | 12.0 |
+| dwarven halls, 39 lamps, turning | 1280x720 | 25.7 (27.3) | 17.5 (18.4) | 14.2 | 5.8 |
+| dwarven halls, 39 lamps, standing, at eye level | 1920x1080 | 62.6 (65.1) | 25.1 (29.8) | 47.2 | 11.9 |
+| dwarven halls, 39 lamps, standing, at eye level | 1280x720 | 30.9 (32.5) | 15.4 (16.8) | 21.4 | 5.6 |
+| inn, 49 lamps, standing | 1920x1080 | 53.4 (54.3) | 26.2 (26.8) | 37.5 | 10.2 |
+| inn, 49 lamps, standing | 1280x720 | 29.3 (29.9) | 16.5 (17.1) | 17.4 | 5.0 |
+| inn, 49 lamps, turning | 1920x1080 | 52.3 (55.2) | 29.3 (31.1) | 35.5 | 12.2 |
+| inn, 49 lamps, turning | 1280x720 | 28.3 (30.0) | 17.9 (19.1) | 16.4 | 5.9 |
+
+Twenty figures that walk in one room touch the way to nearly every lamp. Direct light in the dungeon with 39 lamps, 1920x1080 [M, memory traffic at most 4.1 GB/s]:
+
+| | without | with | if every such lamp were asked at once |
+|---|---|---|---|
+| inside, nobody | 30.49 | 7.61 | 7.53 |
+| inside, 20 stand | 28.71 | 7.07 | 7.00 |
+| inside, 5 walk | 30.59 | 9.86 | 11.56 |
+| inside, 20 walk | 28.26 | 14.64 | 26.42 |
+| from above, 5 walk | 39.17 | 12.54 | 13.82 |
+| from above, 20 walk | 38.74 | 16.82 | 27.27 |
+
+GI and reflections go through the lamps in loops of their own, which the memory leaves alone. In that dungeon they cost, with 39 and with 65 lamps, inside: `gi.cache.bounce` 0.80 and 0.83 ms, `gi.cache.direct` 0.20 and 0.24, `gi.trace` 0.97 and 0.95,
+`refl.soft` 1.15 and 1.15 [M, 1920x1080, M4]. Without any lamp the first three were 0.73, below 0.15 and 0.89 [M, version fourteen].
+
+The aims were 8 ms for direct light with 39 lamps and 10 ms with 65, at 1920x1080. In the dungeon both are reached inside and missed while turning (9.15) and from above (11.07). On the game's boards 8 ms are missed at 1920x1080 and reached at 1280x720.
+While the camera turns, the halls were to stay within 28 ms for the whole picture at 1920x1080 internal and 18 ms at 1280x720: 28.5 and 17.5, so the first is missed by half a millisecond.
+
+Pixels that ask every lamp because nothing is known of their place, 39 lamps, 1920x1080 internal: at most 0.003 % standing; 2.8 % while the camera turns at 90 degrees a second, mostly the strip that comes in at the edge (1.8 % at 1280x720); 1.0 % inside
+and 0.07 % from above while twenty figures walk [M; standing and figures before place counted instead of movement].
+
+**How it was checked** (`tests/render/lamp_memory_test.cpp`). Films of 640x360, each drawn with the memory, by a renderer that asks for every lamp, and by one whose memory never looks for anything new. No pixel may be off by more than 8 of 255 for
+more than two pictures, nor all light together by more than 0.1 %. That holds in fast mode for the whole picture, and in radiance mode for direct light alone, where the same renderer draws the same film twice to the last bit. (That picture
+of direct light leaves out glass, which is lit by what GI gathered too: with a clear board in it two films differed by up to 2 of 255.) The memory that never
+looks has to fail in every film, or the film shows nothing. Late pixels, M4, fast mode, with eight seeds for the places that a tile looks from:
+
+| film | late with the memory | pixels off in any picture, all eight together | most, of 255 | late if it never looks |
+|---|---|---|---|---|
+| a ground follows the eye | 0 | 0 | 0 | 18,023 |
+| a pillar is passed | 0 | 0 | 0 | 18,186 |
+| a board is taken away | 0 | 0 | 6 | 31,833 |
+| a board gets other triangles | 0 | 0 | 6 | 312 |
+| a board throws no shadow any more | 0 | 0 | 6 | 20,403 |
+| a board is seen by the camera alone | 0 | 0 | 6 | 20,403 |
+| a board becomes clear | 0 | 0 | 6 | 31,959 |
+| turning about | 0 | 0 | 1 | 17,655 |
+| a lamp comes over the wall | 0 | 0 | 0 | 208,744 |
+| a lamp is lit | 0 | 0 | 0 | 171,472 |
+| one lamp goes, another comes | 0 | 0 | 0 | 171,472 |
+| a lamp reaches further | 0 | 0 | 0 | 209,551 |
+| a lamp is carried through the hall, behind the wall and back | 0 | 0 | 0 | 106,077 |
+| a board goes from the slit, the lattice and the keyhole | 0 | 0 | 0 | 15,219 |
+| the door, inside | 0 | 0 | 1 | 6,695 |
+| the door, from above | 0 | 0 | 3 | 2,255 |
+| the runner, inside | 0 | 0 | 4 | 3,547 |
+| a cart, from above | 0 | 0 | 2 | 1,276 |
+| a figure bends away | 0 | 0 | 0 | 3,605 |
+| a plate slides and a card swings | 0 | 0 | 0 | 2,710 |
+| a plate slides and a card swings, without shadows | 0 | 17 | 11 | 2,678 |
+
+Three more films ran with the one seed of a normal run, 0 late in each: walking from room to room (52,090 late if it never looks), another room and then another size (187,427), and lamps that become twelve, eleven and twelve again while the film
+runs (31,258). With eleven lamps the renderer takes as many bytes and draws the same pictures as one that never takes the memory up. What the picture costs in which the twelfth lamp comes is not measured.
+
+**What is left in a thick fight.** Twenty figures walk and sway in one room of the dungeon with 39 lamps, 100 pictures of 1920x1080 in fast mode, against every lamp, two seeds. Inside at most 6 pixels of two million are off by more than 8 of 255 in any
+picture, and none for more than two pictures. From above at most 28, and one single pixel for three pictures [M].
+
+**The whole picture in radiance mode** cannot be held against one other: GI does not gather the same twice, not even in two new renderers (presumably because rays that run side by side take their places in its cache in another order each time). So
+eight films with the memory are held against eight without, drawn by turns: the middle one of the 64 pairs across may have a tenth more late pixels than the middle one of the 28 pairs without the memory, and light may differ by 0.1 %, or by twice the
+standard deviation of the films without it. `AETHER_LONG=1 render_tests -sf="*lamp_memory_test*"` does that; a normal run says that it is left out. Result of 2026-12-25, for the films in which three pairs against six had been red, before the last
+three changes. Two of those bring the memory closer to asking every lamp (hidden surfaces, four lamps at once). The third lets fewer pixels ask (place instead of movement), and rests on the exact films alone:
+
+| film | late pixels, middle: without | with | across | light, with against without | |
+|---|---|---|---|---|---|
+| a door opens, from above | 1916 | 2010 | **2721** | -0.02 % | **red**, judged as chance, see below |
+| walking from room to room | 0 | 0.5 | 0 | -0.01 % | passes |
+| another room, then another size | 1495 | 1344 | 1185 | -0.03 % | passes |
+| a figure bends away | 14 | 2 | 10.5 | +0.04 % | passes |
+
+The door is chance, shown by black direct light and by what GI takes in. GI and reflections read depth, normals, albedo, surface and motion, the view and the ray scene (`GiSurfaces` and `GiInputs` in `realtime.h`, bound in `RealtimeGi::record` and
+`Reflections::record`), and neither direct light nor the memory. And with direct light painted black, eight films against eight, bounced light alone shown, it stays the same: +0.08 % at a standard deviation of 0.27 %, 47,114 late pixels across
+against 49,020 within. Of all ways to divide the sixteen films of the door into two groups, 4.6 % give as large a ratio as 2721 to 1916, and 33 % more than the tenth allowed.
+
+In three films the renderer without the memory goes one of two ways by itself, up to 4 % apart in light: a runner seen from inside, a lamp carried behind a wall, a lamp that comes over the wall. There this comparison can tell nothing; it is to be
+made up for when GI gathers alike.
+
+**What is left.** A tile with one corner whose place was not seen before asks every lamp for all its 64 pixels, though the pixels that were seen need not; that, and the strip that comes in at the edge of the picture, is most of what turning still costs.
+
+**Limits.** Where more than four lamps may come into sight of a tile at once and one of them reaches only a few of its pixels, those can be late by a picture. Many things that move at once become few boxes and those large, so more tiles look
+for more lamps. Memory on the GPU at 1920x1080: 8.3 MB for depth and normal and 2.8 MB (up to 32 lamps), 3.8 MB (up to 64) or 4.7 MB (up to 96) for the tiles [calculated]. Not run on DX12: the shader compiles for it, nothing more (unvalidated).
+
 ## Raw pictures of Unreal need its own exposure
 
 Unreal cuts light by the exposure it is drawn at: each ray of the bounced light at 10 over the exposure, so at 2557 nits at -8 stops, our setting until 2026-12-24, and at 107,986 at the -13.4 that it chooses for a new

@@ -2,7 +2,7 @@
 if(APPLE)
   find_package(ZLIB REQUIRED)  # the tests read PNG and EXR files with it; elsewhere it is the one of engine/render
 endif()
-add_executable(render_tests ../support/main.cpp gpu.cpp scenes.cpp look_test.cpp sky_test.cpp cloud_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp figure_test.cpp glass_test.cpp flow_test.cpp mist_test.cpp specks_test.cpp overlay_test.cpp ready_test.cpp reference_view_test.cpp water_light_test.cpp lamp_pattern_test.cpp cloud_shadow_test.cpp lod_test.cpp light_visible_test.cpp)
+add_executable(render_tests ../support/main.cpp gpu.cpp scenes.cpp look_test.cpp sky_test.cpp cloud_test.cpp light_test.cpp geometry_test.cpp image_test.cpp live_test.cpp radiance_test.cpp openness_test.cpp occlusion_test.cpp asset_test.cpp tone_test.cpp lens_test.cpp air_test.cpp reflection_test.cpp upscale_test.cpp shadow_cost_test.cpp lamp_memory_test.cpp figure_test.cpp glass_test.cpp flow_test.cpp mist_test.cpp specks_test.cpp overlay_test.cpp ready_test.cpp reference_view_test.cpp water_light_test.cpp lamp_pattern_test.cpp cloud_shadow_test.cpp lod_test.cpp light_visible_test.cpp)
 target_include_directories(render_tests PRIVATE ../support ${PROJECT_SOURCE_DIR}/engine/render/src ${PROJECT_SOURCE_DIR}/engine/nexus/src ${PROJECT_SOURCE_DIR}/benchmarks/unreal)  # lens_test.cpp tests lens.h alone, reflection_test.cpp needs ray_scene.h, ready_test.cpp export_platform.h, and reference_view_test.cpp reference_request.h
 target_compile_definitions(render_tests PRIVATE AETHER_SHADER_DIR="${AETHER_SHADER_DIR}" AETHER_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}" AETHER_TEST_OUTPUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/output"
   AETHER_TEST_REFERENCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/references"
@@ -21,6 +21,43 @@ add_custom_command(OUTPUT ${plain_display}
   DEPFILE ${plain_display}.d
   COMMENT "Compiling shader plain_display"
   VERBATIM)
+# What lamp_memory_test.cpp compares with: direct light that asks for every lamp in every pixel, and one that never looks for what is new. Both in
+# both forms that the renderer loads.
+set(lamp_shaders)
+foreach(kind "every_lamp EVERY_LAMP=1" "never_looks NEVER_LOOKS=1")
+  separate_arguments(kind)
+  list(GET kind 0 folder)
+  list(GET kind 1 define)
+  foreach(form direct_rays "direct_rays_plain -D NO_LAMP_PATTERNS=1")
+    separate_arguments(form)
+    list(POP_FRONT form name)
+    set(output ${CMAKE_CURRENT_BINARY_DIR}/lamp_memory/${folder}/${name}.shader)
+    add_custom_command(OUTPUT ${output}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/lamp_memory/${folder}
+      COMMAND aether_shaderc ${PROJECT_SOURCE_DIR}/shaders/direct_rays.slang -o ${output} --depfile ${output}.d ${form} -D ${define}
+        -I ${PROJECT_SOURCE_DIR}/shaders/radiance/rt_scene -I ${PROJECT_SOURCE_DIR}/shaders
+      DEPENDS aether_shaderc ${PROJECT_SOURCE_DIR}/shaders/direct_rays.slang
+      DEPFILE ${output}.d
+      COMMENT "Compiling shader ${name} as ${folder} for the tests"
+      VERBATIM)
+    list(APPEND lamp_shaders ${output})
+  endforeach()
+endforeach()
+# And the ways to the screen on which direct light comes alone, each picture as it was drawn.
+foreach(kind "resolve ONLY_DIRECT=1" "temporal ONLY_NEWEST=1")
+  separate_arguments(kind)
+  list(GET kind 0 name)
+  list(GET kind 1 define)
+  set(output ${CMAKE_CURRENT_BINARY_DIR}/lamp_memory/alone/${name}.shader)
+  add_custom_command(OUTPUT ${output}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/lamp_memory/alone
+    COMMAND aether_shaderc ${PROJECT_SOURCE_DIR}/shaders/${name}.slang -o ${output} --depfile ${output}.d -D ${define} -I ${PROJECT_SOURCE_DIR}/shaders
+    DEPENDS aether_shaderc ${PROJECT_SOURCE_DIR}/shaders/${name}.slang
+    DEPFILE ${output}.d
+    COMMENT "Compiling shader ${name} for direct light alone, for the tests"
+    VERBATIM)
+  list(APPEND lamp_shaders ${output})
+endforeach()
 # What reflection_test.cpp compares with.
 set(path_trace ${CMAKE_CURRENT_BINARY_DIR}/path_trace.shader)
 add_custom_command(OUTPUT ${path_trace}
@@ -48,13 +85,13 @@ add_custom_command(OUTPUT ${specks_flight}
   DEPFILE ${specks_flight}.d
   COMMENT "Compiling shader specks_flight"
   VERBATIM)
-add_custom_target(render_test_shaders DEPENDS ${plain_display} ${path_trace} ${openness_crowd} ${specks_flight})
+add_custom_target(render_test_shaders DEPENDS ${plain_display} ${path_trace} ${openness_crowd} ${specks_flight} ${lamp_shaders})
 set_property(TARGET render_test_shaders PROPERTY AETHER_PACKAGES ${plain_display} ${path_trace} ${openness_crowd} ${specks_flight})
 add_dependencies(render_tests render_test_shaders)
 if(TARGET aether_player)
   add_dependencies(render_tests aether_player)
 endif()
-foreach(group sky cloud cloud_shadow light lamp_pattern geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost figure glass flow mist specks overlay ready reference_view lod light_visible)
+foreach(group sky cloud cloud_shadow light lamp_pattern geometry image live radiance openness occlusion asset tone lens air reflection upscale shadow_cost lamp_memory figure glass flow mist specks overlay ready reference_view lod light_visible)
   add_test(NAME render.${group} COMMAND render_tests --source-file=*${group}_test.cpp)
   set_tests_properties(render.${group} PROPERTIES LABELS gpu RESOURCE_LOCK gpu ENVIRONMENT "${gpu_layer}")
 endforeach()
