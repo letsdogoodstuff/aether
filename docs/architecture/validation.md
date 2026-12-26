@@ -275,6 +275,21 @@ pictures from the same places, six instants; in steps of 255. Time of the GPU, m
 
 A new point or spot light of the engine has 1 cm too, since the same day (5 before; Unreal's has 0).
 
+## Soft edges that boil
+
+One shadow ray a lamp and pixel says lit or not, so a soft edge is grain, and what the eye notices is that blocks of pixels change together from picture to picture. Pixels side by side now ask for points far apart on the lamp
+(blue noise, `shaders/blue_noise.slang`) instead of each for a random one. Measured 2026-12-25 on the Mac mini M4, version fourteen with that change alone, Sunken Vault, seven lamps of 1 cm, Radiance mode, 1920x1080 internal and output,
+seven live pictures in a row. Boiling: change of blocks of 4x4 pixels, root mean square of 255, in the most restless fifth of the picture; while the camera turns, against the same film with 16 rays a lamp. Time: GPU, direct light, median of
+three turns, alone on the machine:
+
+| view | boiling, random points | boiling, now | direct light, before | now |
+|---|---|---|---|---|
+| standing, counted as moving | 1.07 | 0.78 | 7.48 ms | 7.53 ms |
+| turning on the spot, 20 degrees a second | 2.28 | 1.76 | 7.21 ms | 7.26 ms |
+
+By day in a village (Mossbell, turning) it is 4.40 against 4.28, as the sun's edges are narrow [M, before the change was moved to version fourteen]. The grain has no pattern that repeats: its strongest regular beat is 1.7 times the usual
+power both before and after, while points along a Hilbert curve, which calm as much, give 4.2 and show as a checkerboard of single pixels when enlarged [M]. The mean of the bounced light stays within what two runs of the same program differ by.
+
 ## Raw pictures of Unreal need its own exposure
 
 Unreal cuts light by the exposure it is drawn at: each ray of the bounced light at 10 over the exposure, so at 2557 nits at -8 stops, our setting until 2026-12-24, and at 107,986 at the -13.4 that it chooses for a new

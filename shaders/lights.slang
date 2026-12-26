@@ -2,9 +2,11 @@
 module lights;
 import common;
 import brdf;
+import blue_noise;
 import lamp_picture;
 
-// Where a visibility test goes: a point on the source, varied per pixel and frame for soft shadows.
+// Where a visibility test goes: a point on the source, varied per pixel and frame for soft shadows. Pixels side by side get points far
+// apart on it, so a few of them together see all of it, and the edge of a shadow does not boil.
 public struct Path { public float3 direction; public float distance; }
 
 public interface IVisibility
@@ -21,7 +23,7 @@ public interface IVisibility
 static const float kAlwaysAsked = 1.0 / 12000;
 
 // For the roulette: its own start per pixel and light, and golden-ratio steps over frames, which are independent of
-// those of sample_2d. So the choice says nothing about the point on the light.
+// those of blue_2d. So the choice says nothing about the point on the light.
 float roulette_number(uint2 pixel, uint number, uint frame)
 {
     uint start = hash(pixel.x + hash(pixel.y + hash(number + 0x40000)));
@@ -221,7 +223,7 @@ bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, bo
 {
     result = 0;
     path = {};
-    float2 u = sample_2d(pixel, number, frame);
+    float2 u = blue_2d(pixel, number, frame);
     if (light.type == kDirectional)
     {
         float3 l = -light.direction.xyz;

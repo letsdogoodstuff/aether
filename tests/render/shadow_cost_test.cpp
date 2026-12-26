@@ -1,4 +1,5 @@
-// Shadow rays of lights that hardly show are traced only now and then (shaders/lights.slang): what that may change.
+// Shadow rays: those of lights that hardly show are traced only now and then (shaders/lights.slang), and what that may change; and how evenly
+// the others are spread over a lamp.
 #include <cmath>
 #include <format>
 
@@ -18,8 +19,8 @@ void lamps_and_blocks(Stage& s, float lumens) {
         }
 }
 // The direct light in nits, seen from above, averaged over the frames.
-render::Image direct(const std::shared_ptr<const render::RenderScene>& scene, float ev100, std::uint32_t frames) {
-    auto r = draw(scene, look({0, 14, 8}, {0, 0, 0}, 40), {Buffer::direct}, [&](auto& q) {
+render::Image direct(const std::shared_ptr<const render::RenderScene>& scene, float ev100, std::uint32_t frames, const render::RenderCamera& camera = look({0, 14, 8}, {0, 0, 0}, 40)) {
+    auto r = draw(scene, camera, {Buffer::direct}, [&](auto& q) {
         q.ev100 = ev100;
         q.frames = frames;
         q.settings.shadows = render::Shadows::rays;
@@ -107,4 +108,37 @@ TEST_CASE("the first sun is asked for its shadow in every picture, however faint
     s.add({{"DirectionalLight", R"({"lux":0.01,"angular_diameter":0})"}, {"Transform", R"({"rotation":{"deg":[-90,0,0]}})"}});
     const auto r = draw(s.extract(), look({4, 0.6f, 0}, {0, 0, 0}, 20), {Buffer::shadow}, [](auto& q) { q.ev100 = 15; q.settings.shadows = render::Shadows::rays; });
     CHECK(static_cast<double>(mean(r.images[0], 128, 128, 4).x) == 0);
+}
+
+TEST_CASE("a few pixels side by side see all of a lamp, so that the soft edge of its shadow does not boil") {
+    if (!device().has(rhi::Capability::ray_query)) return;
+    // Half of the floor lies under a plate with a straight edge, so the picture is one soft edge about 0.5 m wide. The camera does not see the plate: its
+    // edge would lie a little elsewhere in every picture.
+    Stage s;
+    s.add({{"SkyLight", R"({"intensity":0})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:plane"})"}, {"Transform", R"({"scale":[20,1,20]})"}, {"Material", R"({"base_color":[0.5,0.5,0.5],"roughness":0.8})"}});
+    s.add({{"PointLight", R"({"lumens":1500,"range":25,"source_radius":0.5})"}, {"Transform", R"({"position":[0,3,0]})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box","camera_visible":false})"}, {"Transform", R"({"position":[-5,1,0],"scale":[10,0.02,20]})"}});
+    const auto scene = s.extract();
+    const auto camera = look({0, 2.5f, 1.2f}, {0, 0, 0}, 40);
+    const auto one = direct(scene, 3, 1, camera), right = direct(scene, 3, 256, camera);
+    // How far blocks of 4 x 4 pixels are off in a single picture, against what its pixels would give if each were off for itself.
+    constexpr std::uint32_t kBlock = 4;
+    double blocks = 0, alone = 0;
+    std::size_t soft = 0;
+    for (std::uint32_t y = 0; y + kBlock <= one.height; y += kBlock)
+        for (std::uint32_t x = 0; x + kBlock <= one.width; x += kBlock) {
+            double off = 0, squares = 0;
+            for (std::uint32_t j = y; j < y + kBlock; ++j)
+                for (std::uint32_t i = x; i < x + kBlock; ++i) {
+                    const double d = static_cast<double>(pixel(one, i, j).y) - static_cast<double>(pixel(right, i, j).y);
+                    off += d, squares += d * d;
+                }
+            soft += squares > 0 ? 1u : 0u;
+            blocks += off * off, alone += squares;
+        }
+    // By arithmetic the masks of blue_noise.slang give 0.66 for such an edge, and independent numbers 1.
+    MESSAGE(soft, " blocks; off by ", std::sqrt(blocks / alone), " of what independent numbers give");
+    CHECK(soft > 500);
+    CHECK(std::sqrt(blocks / alone) < 0.75);
 }
