@@ -93,6 +93,7 @@ struct Video {
     render::Settings settings;
     bool sky_visibility = false;  // as drawn
     std::optional<float> ev100;
+    bool camera_exposes = false;  // the exposure is the followed camera's, as it is at each picture
 
     std::shared_ptr<const render::RenderScene> scene;
     std::shared_ptr<render::LiveScene> live;  // set: the scene is the latest of these
@@ -175,7 +176,8 @@ Result<void> record(Video& v, render::Renderer& renderer, const std::atomic<bool
         }
         auto overlay = v.ui ? painter.paint(screens, v.width, v.height) : nullptr;
         shown = shown || overlay != nullptr;
-        auto drawn = renderer.live({.scene = v.scene, .camera = v.camera(t, *v.scene), .width = v.width, .height = v.height, .ev100 = v.ev100,
+        const RenderCamera camera = v.camera(t, *v.scene);
+        auto drawn = renderer.live({.scene = v.scene, .camera = camera, .width = v.width, .height = v.height, .ev100 = v.camera_exposes ? camera.ev100 : v.ev100,
                                     .seconds = static_cast<float>(step), .settings = v.settings, .cut = cut, .read_back = true, .overlay = std::move(overlay)});
         if (!drawn) return fail(std::move(drawn.error()));
         shadows = drawn->shadows;
@@ -336,6 +338,8 @@ Result<Reply> capture_video(Call& call) {
     auto exposed = exposure(args, *view);
     if (!exposed) return fail(std::move(exposed.error()));
     v->ev100 = exposed->ev100;
+    const Json* asked = args.find("exposure");  // neither a number nor "auto"
+    v->camera_exposes = v->follow && (!asked || (asked->as_string() && *asked->as_string() == "camera"));
 
     auto moves = movement(args, *view, scene);
     if (!moves) return fail(std::move(moves.error()));

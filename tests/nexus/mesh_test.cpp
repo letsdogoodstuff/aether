@@ -2,6 +2,8 @@
 
 #include <array>
 #include <format>
+#include <future>
+#include <chrono>
 
 #include "harness.h"
 
@@ -110,4 +112,45 @@ TEST_CASE("ground painted by layers: the screen shows each layer's colours, rays
     const Json warned = call("capture", R"({"world":"running","width":64,"height":36,"frames":1,"name":"warned","exr":false})");
     REQUIRE_OK(warned);
     CHECK(write_json(warned).find("a material with layers takes its colours") != std::string::npos);
+}
+
+// In real time only: a running scene is not filmed offline. What is checked is the EV100 that the first and the last
+// picture were drawn with; the film itself is not decoded. The ticks come from here, as a server gives them: handle() alone
+// would leave the game standing while the film is made.
+TEST_CASE("a film of a running game takes its camera's exposure at every picture") {
+    TempDir dir;
+    dir.write("scripts/dark.ts", R"ts(
+export default script({
+  state: { ticks: 0 },
+  update() { if (++this.state.ticks === 90) aether.call("entity.set", { entity: "/cam", set: { Camera: { manual_exposure: true, exposure_ev100: 0 } } }) },
+})
+)ts");
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("entity.create", R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0],"scale":[30,1,30]},"MeshRenderer":{"mesh":"asset:box"}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/sun","set":{"Transform":{"rotation":{"deg":[-45,-90,0]}},"DirectionalLight":{"lux":80000}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/cam","set":{"Transform":{"position":[0,3,6],"rotation":{"deg":[-25,0,0]}},"Camera":{"manual_exposure":true,"exposure_ev100":13},"Script":{"file":"scripts/dark.ts"}}})"));
+    REQUIRE_OK(call("sim.play"));
+    const auto film = [&](const char* more, int seconds) {
+        std::promise<Json> answer;
+        std::future<Json> made = answer.get_future();
+        engine.submit(1, envelope("capture.video", std::format(R"({{"width":160,"height":90,"seconds":{},"fps":30,"ui":false,"wait_for_assets":false,"world":"running"{}}})", seconds, more), "{}"), nullptr,
+                      [&](Json r) { answer.set_value(std::move(r)); });
+        while (made.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) engine.advance(std::chrono::steady_clock::now());
+        const Json done = made.get();
+        REQUIRE_OK(done);
+        return done;
+    };
+    film(R"(,"name":"first_use","exposure":13)", 1);  // so that the next starts at once
+    REQUIRE_OK(call("sim.reset"));
+    REQUIRE_OK(call("sim.play"));
+    const Json followed = film(R"(,"name":"followed")", 3);
+    CHECK_MESSAGE(num(followed, "result.ev100.first") == 13, write_json(followed));
+    CHECK_MESSAGE(num(followed, "result.ev100.last") == 0, write_json(followed));
+    // Asked for by number, it stays.
+    REQUIRE_OK(call("sim.reset"));
+    REQUIRE_OK(call("sim.play"));
+    const Json held = film(R"(,"name":"held","exposure":11)", 3);
+    CHECK(num(held, "result.ev100.first") == 11);
+    CHECK(num(held, "result.ev100.last") == 11);
 }
