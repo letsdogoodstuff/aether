@@ -1,11 +1,13 @@
 #!/bin/bash
 # Keeps heavy commands (full builds, GPU benchmarks, captures) out of each other's way on this machine.
 # Usage: tools/heavy.sh <command> [args...]     tools/heavy.sh --report [minutes]: who waited and who worked, by command
+# tools/heavy.sh --help: this text. It queues nothing.
 # AETHER_HEAVY_FIRST=1 passes the queue: only for tools/cleancheck.sh and for what the lead names, or it helps nobody.
 # AETHER_HEAVY_LAST=1 lets everybody else go ahead, for up to half an hour: for work that the version under way does not need.
 # What may run side by side: one AETHER_HEAVY_KIND=build, which only compiles, and two AETHER_HEAVY_KIND=results, which use the GPU
 # for results that no other load can change. Whatever takes a time, or needs much memory, says nothing and runs alone.
 # A turn ends after 300 s with all it has started, or everybody would wait for what hangs. AETHER_HEAVY_LIMIT=<seconds> asks for more.
+case "${1:-}" in -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit;; esac
 locks="${TMPDIR:-/tmp}/aether-heavy"; log="$locks.log"
 if [ "${1:-}" = --report ]; then
   awk -F'\t' -v since="$(($(date +%s) - ${2:-30} * 60))" '$1 >= since { n[$4]++; w[$4] += $2; h[$4] += $3; busy += $3; if ($2 > most) most = $2 }

@@ -24,7 +24,8 @@ flock(file($first ? $ahead : $door), $first ? LOCK_SH : LOCK_EX) or die "lock: $
 # gap, and it waited for more than ten minutes (2026-12-25).
 sub nobody { my $free = take($_[0], LOCK_EX); leave($_[0]); $free }
 # Whoever has waited this long comes next, before those who pass the queue, or it never ends (38 minutes, 2026-12-25).
-sub aged { !$last && time - $since > 900 }
+# A job that stands back does so for half an hour, and then it counts like the others (one had waited 53 minutes).
+sub aged { time - $since > ($last ? 2700 : 900) }
 sub my_turn { return 1 if $first || aged(); my $free = take($ahead, LOCK_EX); leave($ahead); $free }
 
 if ($kind eq 'results') {
