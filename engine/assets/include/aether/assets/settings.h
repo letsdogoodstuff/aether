@@ -44,6 +44,7 @@ struct ImportLimits {
     std::size_t max_unpacked_bytes = 0;
     double max_processor_seconds = 0;                         // of one import, over all its threads
     const std::atomic<bool>* cancel = nullptr;                // set true and the import ends soon, with an error
+    const std::atomic<bool>* one_level_at_a_time = nullptr;   // while true (a game is playing) no worker is asked to help with levels
     platform::Links links = platform::Links::follow;          // of the source file itself
 };
 

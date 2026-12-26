@@ -8,6 +8,7 @@
 #include "aether/assets/settings.h"
 #include "aether/assets/types.h"
 #include "aether/core/error.h"
+#include "aether/core/jobs.h"
 
 namespace aether::assets {
 
@@ -26,8 +27,9 @@ struct PrimitiveInput {
 };
 
 // Deduplicates vertices, orders for cache and overdraw, and builds the LODs.
-// A stream that only some primitives have is filled with defaults in the others.
+// A stream that only some primitives have is filled with defaults in the others. With `jobs` the levels of a large part
+// are made side by side; the result is the same, byte for byte.
 Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitives, const ImportSettings& settings,
-                            std::vector<Warning>& warnings);
+                            std::vector<Warning>& warnings, JobSystem* jobs = nullptr);
 
 }  // namespace aether::assets

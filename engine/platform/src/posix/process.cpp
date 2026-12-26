@@ -1,3 +1,7 @@
+#ifdef __APPLE__
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 #include <time.h>
 #include "aether/platform/process.h"
 
@@ -23,6 +27,20 @@
 extern char** environ;
 
 namespace aether::platform {
+
+#ifdef __APPLE__
+LowerPriority::LowerPriority() {
+    qos_class_t now = QOS_CLASS_DEFAULT;
+    int relative = 0;
+    pthread_get_qos_class_np(pthread_self(), &now, &relative);
+    before_ = static_cast<int>(now == QOS_CLASS_UNSPECIFIED ? QOS_CLASS_DEFAULT : now);
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+}
+LowerPriority::~LowerPriority() { pthread_set_qos_class_self_np(static_cast<qos_class_t>(before_), 0); }
+#else
+LowerPriority::LowerPriority() = default;
+LowerPriority::~LowerPriority() = default;
+#endif
 
 std::chrono::nanoseconds thread_processor_time() {
     timespec used{};

@@ -21,6 +21,20 @@ namespace aether::platform {
 std::int64_t process_id();
 // The processor time that the calling thread has used. Windows counts it in steps of about 16 ms.
 std::chrono::nanoseconds thread_processor_time();
+
+// While one lives, the thread that made it comes after the program's own threads where the processor is short: for long
+// work that no picture waits for. macOS: the utility class of quality of service. Windows: below normal (unvalidated).
+// Elsewhere it does nothing, since a thread there may not take its old place again.
+class LowerPriority {
+public:
+    LowerPriority();
+    ~LowerPriority();
+    LowerPriority(const LowerPriority&) = delete;
+    LowerPriority& operator=(const LowerPriority&) = delete;
+
+private:
+    [[maybe_unused]] int before_ = 0;
+};
 // When the system started this process, before any of its code ran.
 std::chrono::system_clock::time_point process_start();
 

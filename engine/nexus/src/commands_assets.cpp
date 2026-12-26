@@ -2,6 +2,7 @@
 // run as its jobs, and their results are swapped in at the tick boundary (assets_tick).
 
 #include "aether/assets/import.h"
+#include <atomic>
 #include <algorithm>
 #include <charconv>
 #include <format>
@@ -23,6 +24,7 @@
 namespace aether::nexus {
 
 struct AssetState {
+    std::atomic<bool> playing{false};  // imports then make one level at a time; declared first, the jobs read it
     JobSystem jobs;  // before the database, which waits for its jobs when destroyed
     std::unique_ptr<assets::AssetDatabase> db;
     Clock::time_point next_poll{};
@@ -67,6 +69,8 @@ Result<AssetDatabase*> database(Engine::Impl& engine) {
             if (key.as_string()) config.cooked.emplace(path, *key.as_string());
     }
     auto state = std::make_shared<AssetState>();
+    state->playing = engine.sim.state == Simulation::State::playing;
+    config.limits.one_level_at_a_time = config.file_limits.one_level_at_a_time = &state->playing;
     auto db = AssetDatabase::open(std::move(config), state->jobs, &engine.logger);
     if (!db) return std::unexpected(std::move(db.error()));
     state->db = std::move(*db);
@@ -557,6 +561,7 @@ void Engine::Impl::apply_imports() {
 
 void Engine::Impl::assets_tick(Clock::time_point now) {
     if (!assets) return;
+    assets->playing = sim.state == Simulation::State::playing;
     apply_imports();
     picks_tick();
     if (now >= assets->next_poll) {

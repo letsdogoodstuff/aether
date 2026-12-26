@@ -53,7 +53,13 @@ never touches the file system; accessors, sparse data and views are read with ou
 - **References.** `dir/file.glb`, `dir/file.glb#mesh/<name>`, `#material/`, `#texture/`; the index replaces a name that
   is empty, numeric or repeated, so renaming or reordering such items changes their references.
 - **Geometry.** Per primitive: flat normals if missing, MikkTSpace tangents if missing (none for a mesh without UVs), weld, cache and overdraw order.
-  Each LOD is simplified from full detail with its error in metres, into the same vertices.
+  Each LOD is simplified from full detail with its error in metres, into the same vertices; none needs another, so the
+  levels of a part with 20,000 triangles or more are made two at a time (the importing thread and one of the importer's
+  workers, at a lower priority), with the same result byte for byte. Not while a game is playing: then one at a time, as
+  an even picture matters more than a second (two at once gave a longer picture in 2 of 18 runs with the model placed
+  live, against none without). A 2-million-triangle model on an M4: 6.5 s to 3.45 s when nothing plays, 4.4 s while
+  playing (which is what no longer cooking meshlets gave by itself). Lower priority: macOS; Windows written, not run;
+  Linux unchanged.
   Borders are locked when a mesh has several materials. No meshlets and no ray proxy are cooked: nothing drew with them.
   Settings files that still name `meshlet_*` or `ray_proxy_*` are read as before, with one note in the log. The field
   `ray_triangles` is gone from the answers that describe an asset; rays trace the `triangles`.

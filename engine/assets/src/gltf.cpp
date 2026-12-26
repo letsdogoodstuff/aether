@@ -844,7 +844,7 @@ struct Importer {
         }
         model.meshes.resize(work.size());
         auto built = for_each(work.size(), [&](std::size_t i) {
-            auto mesh = build_mesh(work[i].name, work[i].primitives, settings, work[i].warnings);
+            auto mesh = build_mesh(work[i].name, work[i].primitives, settings, work[i].warnings, jobs);
             if (mesh) model.meshes[i] = std::move(*mesh);
             else work[i].errors = std::move(mesh.error());
         });

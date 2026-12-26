@@ -13,6 +13,7 @@
 #include "aether/assets/scene.h"
 #include "aether/assets/texture.h"
 #include "gltf_builder.h"
+#include "watch.h"
 
 using namespace aether;
 using namespace aether::assets;
@@ -734,4 +735,55 @@ TEST_CASE("levels of detail open no slit between the parts of a mesh") {
         const auto open = std::ranges::count_if(uses, [](const auto& u) { return u.second == 1; });
         CHECK_MESSAGE(open == 0, "level ", k, " of ", levels, ": ", open, " open edges");
     }
+}
+
+TEST_CASE("levels made side by side are the same bytes as made one after another") {
+    Gltf g;
+    test::add_grid(g, test::grid(128), -1, "first");
+    test::add_grid(g, test::grid(160), -1, "second");
+    const std::string bytes = g.glb();
+    const auto alone = write_cooked(import_text(bytes), "k");
+    for (const unsigned workers : {1u, 2u, 3u, 7u}) {
+        JobSystem jobs(workers);
+        for (int again = 0; again < 3; ++again) {
+            const Model m = import_text(bytes, "m.gltf", {}, &jobs);
+            REQUIRE(m.meshes.size() == 2);
+            REQUIRE(m.meshes[0].submeshes[0].lods.size() > 2);
+            CHECK(write_cooked(m, "k") == alone);
+        }
+    }
+}
+
+TEST_CASE("while a game is playing one level is made at a time, otherwise two, and the bytes are the same") {
+    Gltf g;
+    test::add_grid(g, test::grid(160));
+    test::TempDir dir;
+    dir.write("m.gltf", g.glb());
+    const SourceBundle source = ok(read_source(dir.path, "m.gltf"));
+    JobSystem jobs(3);
+    std::atomic<bool> playing{false};
+    ImportLimits limits;
+    limits.one_level_at_a_time = &playing;
+    const auto cooked = [&] { return write_cooked(ok(import_source(source, {}, limits, &jobs)), "k"); };
+    const auto stopped = cooked();
+    playing = true;
+    CHECK(cooked() == stopped);
+
+    // How many levels were being made at once, at the most. Counted, not timed.
+    const auto at_once = [&] {
+        const test::Grid grid = test::grid(160);
+        PrimitiveInput p;
+        for (std::size_t i = 0; i + 2 < grid.positions.size(); i += 3) p.positions.push_back({grid.positions[i], grid.positions[i + 1], grid.positions[i + 2]});
+        p.indices.assign(grid.indices.begin(), grid.indices.end());
+        std::vector<Warning> warnings;
+        Watch watch(limits);
+        const Watched watched(&watch);
+        ok(build_mesh("grid", {&p, 1}, {}, warnings, &jobs));
+        return watch.levels_at_once.load();
+    };
+    for (int again = 0; again < 5; ++again) CHECK(at_once() == 1);
+    playing = false;
+    int most = 0;  // the helper may wake late on a loaded machine, so a few goes
+    for (int again = 0; again < 20 && most < 2; ++again) most = std::max(most, at_once());
+    CHECK(most == 2);
 }

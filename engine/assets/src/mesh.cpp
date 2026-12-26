@@ -1,6 +1,8 @@
 #include "aether/assets/mesh.h"
 #include "watch.h"
 
+#include "aether/platform/process.h"
+
 #include <meshoptimizer.h>
 #include <mikktspace.h>
 
@@ -9,10 +11,15 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <optional>
+#include <thread>
 #include <tuple>
 
 namespace aether::assets {
 namespace {
+
+// Triangles from which a part's levels are made side by side: below it they take milliseconds anyway.
+constexpr std::size_t kSideBySide = 20'000;
 
 Vec3 sub(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 Vec3 cross(const Vec3& a, const Vec3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
@@ -265,7 +272,7 @@ std::size_t MeshData::byte_size() const {
 }
 
 Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitives, const ImportSettings& settings,
-                            std::vector<Warning>& warnings) {
+                            std::vector<Warning>& warnings, JobSystem* jobs) {
     MeshData mesh;
     mesh.name = std::move(name);
     // Tangents serve normal maps, which need UVs: a mesh without any does without them (an STL file's would be a
@@ -372,15 +379,49 @@ Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitiv
         append_indices(mesh, full, p.indices, base);
         sub.lods.push_back(full);
 
-        std::size_t previous = p.indices.size();
+        // Every level is simplified from full detail, so that its error is against the source surface. None needs another:
+        // the levels of a large part are made side by side, and then taken in their order as if made one after another.
+        std::vector<std::size_t> targets;
         double target = static_cast<double>(p.indices.size());
-        for (std::uint32_t level = 1; level < settings.max_lods && previous > 64 * 3 && carry_on(); ++level) {
+        for (std::uint32_t level = 1; level < settings.max_lods; ++level) {
             target *= static_cast<double>(settings.lod_ratio);
-            Simplified s = simplify(p, static_cast<std::size_t>(target) / 3 * 3, settings.lod_max_error, options);
-            // Each level is simplified from full detail, so its error is against the source surface.
+            targets.push_back(static_cast<std::size_t>(target) / 3 * 3);
+        }
+        std::vector<Simplified> made(targets.size());
+        const auto make = [&](std::size_t n) {
+            Watch* const count = Watched::current();
+            if (count) {
+                const int now = count->levels_now.fetch_add(1) + 1;
+                for (int most = count->levels_at_once.load(); most < now && !count->levels_at_once.compare_exchange_weak(most, now);) {}
+            }
+            made[n] = simplify(p, targets[n], settings.lod_max_error, options);
+            if (!made[n].indices.empty()) {
+                meshopt_optimizeVertexCache(made[n].indices.data(), made[n].indices.data(), made[n].indices.size(), p.positions.size());
+            }
+            if (count) count->levels_now.fetch_sub(1);
+        };
+        // Asked for each part, so that a game that starts during an import is respected from the next one on.
+        Watch* const watch = Watched::current();
+        const bool together = jobs != nullptr && !(watch && watch->one_level()) && targets.size() > 1 && p.indices.size() >= 3 * kSideBySide;
+        if (together) {
+            const auto caller = std::this_thread::get_id();
+            // Two at a time, not all four: with four a running game now and then had a picture that took twice as long.
+            auto ran = jobs->parallel_for(targets.size(), 2, [&](std::size_t begin, std::size_t end) {
+                const Watched watched(watch);
+                // What the other threads take on comes after whatever the program itself has to do.
+                std::optional<platform::LowerPriority> low;
+                if (std::this_thread::get_id() != caller) low.emplace();
+                for (std::size_t n = begin; n < end && carry_on(); ++n) make(n);
+            });
+            if (!ran) return std::unexpected(std::move(ran.error()));
+        }
+
+        std::size_t previous = p.indices.size();
+        for (std::size_t n = 0; n < targets.size() && previous > 64 * 3 && carry_on(); ++n) {
+            if (!together) make(n);
+            const Simplified s = std::move(made[n]);
             if (s.indices.empty() || s.indices.size() > previous - previous / 8) break;
             previous = s.indices.size();
-            meshopt_optimizeVertexCache(s.indices.data(), s.indices.data(), s.indices.size(), p.positions.size());
             Lod lod;
             lod.error = std::max(s.error, sub.lods.back().error);
             append_indices(mesh, lod, s.indices, base);

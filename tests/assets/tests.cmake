@@ -6,6 +6,7 @@ function(assets_test name)
 endfunction()
 
 assets_test(assets_import_tests assets/import_test.cpp)
+target_include_directories(assets_import_tests PRIVATE ${PROJECT_SOURCE_DIR}/engine/assets/src)  # to count in watch.h
 assets_test(assets_untrusted_tests assets/untrusted_test.cpp)
 assets_test(assets_database_tests assets/database_test.cpp)
 assets_test(assets_command_tests assets/commands_test.cpp)

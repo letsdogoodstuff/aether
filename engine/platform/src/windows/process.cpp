@@ -21,6 +21,9 @@
 
 namespace aether::platform {
 
+LowerPriority::LowerPriority() : before_(GetThreadPriority(GetCurrentThread())) { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
+LowerPriority::~LowerPriority() { SetThreadPriority(GetCurrentThread(), before_); }
+
 std::chrono::nanoseconds thread_processor_time() {
     FILETIME created{}, ended{}, kernel{}, user{};
     if (!::GetThreadTimes(::GetCurrentThread(), &created, &ended, &kernel, &user)) return {};
