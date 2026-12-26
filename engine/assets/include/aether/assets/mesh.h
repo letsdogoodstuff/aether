@@ -25,7 +25,7 @@ struct PrimitiveInput {
     LargeVector<std::uint32_t> indices;
 };
 
-// Deduplicates vertices, orders for cache and overdraw, and builds LODs, meshlets and the ray proxy.
+// Deduplicates vertices, orders for cache and overdraw, and builds the LODs.
 // A stream that only some primitives have is filled with defaults in the others.
 Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitives, const ImportSettings& settings,
                             std::vector<Warning>& warnings);

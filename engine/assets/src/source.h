@@ -24,6 +24,7 @@ inline constexpr std::string_view kSettingsSuffix = ".import";
 struct SavedSettings {
     ImportSettings settings;            // the defaults, with what the file says and can be used
     std::vector<std::string> problems;  // what in the file was not used, for the person to see
+    bool gone = false;                  // the file names settings of meshlets or the ray proxy, which were removed
 };
 SavedSettings read_import_settings(const std::filesystem::path& root, const std::string& source, const ImportSettings& defaults);
 

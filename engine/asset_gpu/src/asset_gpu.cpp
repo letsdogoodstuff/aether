@@ -143,10 +143,10 @@ RayMesh ray_mesh(const assets::MeshData& mesh) {
     RayMesh out;
     std::vector<std::uint32_t> remap(mesh.positions.size(), ~0u);
     for (const assets::Submesh& submesh : mesh.submeshes) {
-        const assets::Lod& proxy = submesh.ray_proxy.index_count ? submesh.ray_proxy : submesh.lods.front();
-        out.geometries.push_back({static_cast<std::uint32_t>(out.indices.size()), proxy.index_count});
-        for (std::uint32_t i = 0; i < proxy.index_count; ++i) {
-            const std::uint32_t v = mesh.indices[proxy.index_offset + i];
+        const assets::Lod& full = submesh.lods.front();
+        out.geometries.push_back({static_cast<std::uint32_t>(out.indices.size()), full.index_count});
+        for (std::uint32_t i = 0; i < full.index_count; ++i) {
+            const std::uint32_t v = mesh.indices[full.index_offset + i];
             if (remap[v] == ~0u) {
                 remap[v] = static_cast<std::uint32_t>(out.positions.size());
                 out.positions.push_back(mesh.positions[v]);
@@ -182,7 +182,6 @@ assets::MeshData cube() {
     }
     assets::Submesh sub;
     sub.lods = {{.index_offset = 0, .index_count = 36}};
-    sub.ray_proxy = sub.lods[0];
     m.submeshes = {sub};
     m.bounds = sub.bounds = {{-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}};
     return m;
@@ -311,7 +310,6 @@ struct AssetGpu::Impl {
         for (const assets::Submesh& submesh : m.submeshes) {
             Submesh s;
             for (const assets::Lod& lod : submesh.lods) s.lods.push_back({lod.index_offset, lod.index_count});
-            s.ray_proxy = {submesh.ray_proxy.index_offset, submesh.ray_proxy.index_count};
             s.material = submesh.material >= 0 && static_cast<std::uint32_t>(submesh.material) < material_count
                              ? static_cast<std::uint32_t>(submesh.material)
                              : material_count;

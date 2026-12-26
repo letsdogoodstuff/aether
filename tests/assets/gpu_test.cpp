@@ -89,7 +89,7 @@ TEST_CASE("a model is uploaded within the frame allowance and reads back bit for
     CHECK(model.material_count == 2);
     CHECK(model.textures[0].format == rhi::Format::bc7_srgb);
     CHECK(model.meshes[0].submeshes[0].material == 0);
-    CHECK(model.meshes[0].ray->indices.size() / 3 == f.db->model(h)->meshes[0].ray_triangles());
+    CHECK(model.meshes[0].ray->indices.size() / 3 == f.db->model(h)->meshes[0].triangles());
     CHECK(model.meshes[0].ray->positions.size() <= model.meshes[0].vertex_count);
     f.expect_equal(*gpu, h);
 

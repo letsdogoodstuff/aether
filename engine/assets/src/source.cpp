@@ -211,11 +211,6 @@ Json to_json(const ImportSettings& s) {
     out.set("max_lods", s.max_lods);
     out.set("lod_ratio", s.lod_ratio);
     out.set("lod_max_error", s.lod_max_error);
-    out.set("meshlet_max_vertices", s.meshlet_max_vertices);
-    out.set("meshlet_max_triangles", s.meshlet_max_triangles);
-    out.set("meshlet_cone_weight", s.meshlet_cone_weight);
-    out.set("ray_proxy_ratio", s.ray_proxy_ratio);
-    out.set("ray_proxy_max_error", s.ray_proxy_max_error);
     out.set("max_texture_size", s.max_texture_size);
     out.set("emissive_nits_per_unit", s.emissive_nits_per_unit);
     constexpr std::string_view compression[] = {"none", "fast", "slow"};
@@ -235,11 +230,6 @@ Result<void> validate(const ImportSettings& s) {
     range(static_cast<double>(s.max_lods), 1, 16, "max_lods");
     range(static_cast<double>(s.lod_ratio), 0.05, 0.95, "lod_ratio");
     range(static_cast<double>(s.lod_max_error), 0, 1, "lod_max_error");
-    range(static_cast<double>(s.meshlet_max_vertices), 3, 256, "meshlet_max_vertices");
-    range(static_cast<double>(s.meshlet_max_triangles), 1, 512, "meshlet_max_triangles");
-    range(static_cast<double>(s.meshlet_cone_weight), 0, 1, "meshlet_cone_weight");
-    range(static_cast<double>(s.ray_proxy_ratio), 0.01, 1, "ray_proxy_ratio");
-    range(static_cast<double>(s.ray_proxy_max_error), 0, 1, "ray_proxy_max_error");
     range(static_cast<double>(s.max_texture_size), 1, 16384, "max_texture_size");
     range(static_cast<double>(s.emissive_nits_per_unit), 0, 1e6, "emissive_nits_per_unit");
     range(static_cast<double>(s.compression), 0, 2, "compression");
@@ -281,11 +271,6 @@ bool read_setting(ImportSettings& settings, std::string_view name, const Json& v
     else if (name == "max_lods") whole(changed.max_lods);
     else if (name == "lod_ratio") real(changed.lod_ratio);
     else if (name == "lod_max_error") real(changed.lod_max_error);
-    else if (name == "meshlet_max_vertices") whole(changed.meshlet_max_vertices);
-    else if (name == "meshlet_max_triangles") whole(changed.meshlet_max_triangles);
-    else if (name == "meshlet_cone_weight") real(changed.meshlet_cone_weight);
-    else if (name == "ray_proxy_ratio") real(changed.ray_proxy_ratio);
-    else if (name == "ray_proxy_max_error") real(changed.ray_proxy_max_error);
     else if (name == "max_texture_size") whole(changed.max_texture_size);
     else if (name == "emissive_nits_per_unit") real(changed.emissive_nits_per_unit);
     else if (name == "compression") {
@@ -319,6 +304,13 @@ SavedSettings read_import_settings(const std::filesystem::path& root, const std:
             if (!version || *version > kSettingsVersion) {
                 out.problems.push_back(name + " is from a newer version of the engine; what is understood is used");
             }
+            continue;
+        }
+        // Projects from before have these; nothing was ever drawn with what they set.
+        constexpr std::string_view gone[] = {"meshlet_max_vertices", "meshlet_max_triangles", "meshlet_cone_weight",
+                                             "ray_proxy_ratio", "ray_proxy_max_error"};
+        if (std::ranges::find(gone, key) != std::end(gone)) {
+            out.gone = true;
             continue;
         }
         bool bad = false;

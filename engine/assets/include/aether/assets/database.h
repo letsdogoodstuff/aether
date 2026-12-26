@@ -59,7 +59,6 @@ struct AssetInfo {
     std::string content_hash;
     Bounds bounds{};
     std::uint64_t triangles = 0;
-    std::uint64_t ray_triangles = 0;  // unique: each mesh counted once however often it is placed
     std::uint32_t materials = 0, textures = 0;
     std::uint64_t memory_bytes = 0;
     bool importing = false;  // an import of its source is queued or running
@@ -102,7 +101,7 @@ struct DatabaseConfig {
     std::filesystem::path cache_dir;  // created if absent; empty disables the cache
     ImportSettings settings{};        // defaults for sources imported without their own
     ImportLimits limits{};
-    std::uint64_t max_unique_ray_triangles = 1'500'000;  // warn above this per model
+    std::uint64_t max_unique_ray_triangles = 1'500'000;  // warn above this per model: rays trace every one of its triangles
     // Least recently used cooked files are removed above this; 0 is no limit.
     std::uint64_t max_cache_bytes = std::uint64_t{4} << 30;
     // RGBA8 texture bytes that imports may hold while the background encode has not reached them. A

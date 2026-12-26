@@ -52,7 +52,7 @@ struct Item {
     std::uint32_t index = 0;
     std::string key, name, content_hash;
     Bounds bounds{};
-    std::uint64_t triangles = 0, ray_triangles = 0, memory = 0;
+    std::uint64_t triangles = 0, memory = 0;
     std::uint32_t materials = 0, textures = 0;
     std::vector<std::size_t> uses;  // indices into the item list
 };
@@ -188,7 +188,7 @@ std::vector<Item> describe(const Model& model) {
         const MeshData& mesh = model.meshes[i];
         Item item{.type = AssetType::mesh, .index = static_cast<std::uint32_t>(i), .key = mesh_keys[i],
                   .name = mesh.name, .content_hash = {}, .bounds = mesh.bounds, .triangles = mesh.triangles(),
-                  .ray_triangles = mesh.ray_triangles(), .memory = mesh.byte_size(), .uses = {}};
+                  .memory = mesh.byte_size(), .uses = {}};
         Model one;
         one.meshes.push_back(mesh);
         one.meshes[0].name.clear();
@@ -404,7 +404,6 @@ Json to_json(const AssetInfo& a) {
     bounds.set("max", vec(a.bounds.max));
     out.set("bounds", std::move(bounds));
     out.set("triangles", a.triangles);
-    out.set("ray_triangles", a.ray_triangles);
     out.set("materials", a.materials);
     out.set("textures", a.textures);
     out.set("memory_bytes", a.memory_bytes);
@@ -634,6 +633,8 @@ struct AssetDatabase::Impl {
     }
 
     // The model entry's warnings about the settings file, in place of the ones it had.
+    bool told_gone = false;
+
     void show_settings_problems(const Source& source) {
         std::vector<Warning>& warnings = entry_for(source.path).info.warnings;
         std::erase_if(warnings, [](const Warning& w) { return w.code == "import_settings"; });
@@ -647,6 +648,12 @@ struct AssetDatabase::Impl {
         const Stamp settings_stamp = mine ? Stamp{} : stamp_of(config.root / (source.path + std::string(kSettingsSuffix)));
         SavedSettings saved = mine ? SavedSettings{config.settings, {}} : read_import_settings(config.root, source.path, config.settings);
         source.settings = saved.settings;
+        // Said once for the project, not for every file of it.
+        if (saved.gone && !told_gone) {
+            told_gone = true;
+            report(LogLevel::info, "import settings that no longer exist (meshlet_*, ray_proxy_*) are ignored",
+                   Json(Json::Object{{"first", source.path}}));
+        }
         if (saved.problems != source.settings_problems) {
             for (const std::string& problem : saved.problems) {
                 report(LogLevel::warn, "import settings", Json(Json::Object{{"source", source.path}, {"problem", problem}}));
@@ -732,7 +739,7 @@ struct AssetDatabase::Impl {
         model.info.warnings = done.warnings;
         show_settings_problems(source);
         model.info.dependencies = done.dependencies;
-        model.info.triangles = model.info.ray_triangles = model.info.memory_bytes = 0;
+        model.info.triangles = model.info.memory_bytes = 0;
         model.info.materials = static_cast<std::uint32_t>(done.model->materials.size());
         model.info.textures = static_cast<std::uint32_t>(done.model->textures.size());
         model.info.bounds = {};
@@ -747,7 +754,6 @@ struct AssetDatabase::Impl {
             const Item& item = done.items[i];
             model.info.memory_bytes += item.memory;
             model.info.triangles += item.triangles;
-            model.info.ray_triangles += item.ray_triangles;
             if (item.type == AssetType::mesh) {
                 Bounds& b = model.info.bounds;
                 // Mesh space, without node transforms.
@@ -771,7 +777,6 @@ struct AssetDatabase::Impl {
             e.info.content_hash = item.content_hash;
             e.info.bounds = item.bounds;
             e.info.triangles = item.triangles;
-            e.info.ray_triangles = item.ray_triangles;
             e.info.materials = item.materials;
             e.info.textures = item.textures;
             e.info.memory_bytes = item.memory;

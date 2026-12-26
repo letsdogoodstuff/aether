@@ -51,8 +51,8 @@ target_compile_definitions(aether_fastgltf PUBLIC FASTGLTF_USE_64BIT_FLOAT=0
 # Third-party code is optimised even in debug builds: debug imports would otherwise dominate test time.
 set(mo ${meshoptimizer_SOURCE_DIR}/src)
 add_library(aether_meshoptimizer STATIC
-  ${mo}/allocator.cpp ${mo}/clusterizer.cpp ${mo}/indexgenerator.cpp ${mo}/overdrawoptimizer.cpp
-  ${mo}/simplifier.cpp ${mo}/vcacheoptimizer.cpp ${mo}/vfetchoptimizer.cpp ${mo}/meshletutils.cpp)
+  ${mo}/allocator.cpp ${mo}/indexgenerator.cpp ${mo}/overdrawoptimizer.cpp
+  ${mo}/simplifier.cpp ${mo}/vcacheoptimizer.cpp ${mo}/vfetchoptimizer.cpp)
 target_include_directories(aether_meshoptimizer SYSTEM PUBLIC ${mo})
 # Altered copy, for two cases of undefined behaviour that UBSan stops at: a 32-bit value shifted by 32 when
 # the sort seed is a multiple of 32, and NaN converted to int when every position shares a coordinate (0/0

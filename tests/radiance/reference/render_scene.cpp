@@ -154,7 +154,6 @@ int main(int argc, char** argv) {
     const auto bundle = must(assets::read_source(folder, geometry_file));
     assets::ImportSettings import;
     import.max_lods = 1;
-    import.ray_proxy_ratio = 1;
     import.compression = assets::TextureCompression::none;
     const assets::Model model = must(assets::import_source(bundle, import));
 

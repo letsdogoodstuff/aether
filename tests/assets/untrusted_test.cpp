@@ -274,8 +274,7 @@ TEST_CASE("the cooked reader rejects damage, and bad indices behind a good check
     };
     CHECK(rejected([](Model& m) { m.meshes[0].indices[0] = 1'000'000; }));
     CHECK(rejected([](Model& m) { m.meshes[0].normals.pop_back(); }));
-    CHECK(rejected([](Model& m) { m.meshes[0].meshlets[0].triangle_count = 500; }));
-    CHECK(rejected([](Model& m) { m.meshes[0].meshlet_triangles[0] = 255; }));
+    CHECK(rejected([](Model& m) { m.meshes[0].submeshes[0].lods[0].index_count = 0x7fffffff; }));
     CHECK(rejected([](Model& m) { m.meshes[0].submeshes[0].lods[0].index_offset = 0xFFFFFFFF; }));
     CHECK(rejected([](Model& m) { m.meshes[0].submeshes[0].material = 4; }));
     CHECK(rejected([](Model& m) { m.meshes[0].submeshes[0].lods.clear(); }));

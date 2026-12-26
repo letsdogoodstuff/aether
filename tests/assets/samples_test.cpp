@@ -36,16 +36,15 @@ void check_samples(std::initializer_list<Sample> samples) {
     for (const Sample& sample : samples) {
         CAPTURE(sample.path);
         const Model model = ok(import_source(ok(read_source(kRoot, sample.path)), {}, {}, &jobs));
-        std::size_t triangles = 0, proxies = 0;
-        for (const MeshData& mesh : model.meshes) triangles += mesh.triangles(), proxies += mesh.ray_triangles();
-        std::printf("%s: %zu meshes, %zu triangles, %zu ray, %zu materials, %zu textures, %zu lights, %zu warnings\n",
-                    sample.path, model.meshes.size(), triangles, proxies, model.materials.size(), model.textures.size(),
+        std::size_t triangles = 0;
+        for (const MeshData& mesh : model.meshes) triangles += mesh.triangles();
+        std::printf("%s: %zu meshes, %zu triangles, %zu materials, %zu textures, %zu lights, %zu warnings\n",
+                    sample.path, model.meshes.size(), triangles, model.materials.size(), model.textures.size(),
                     model.lights.size(), model.warnings.size());
         for (const Warning& w : model.warnings) std::printf("  warning %s: %s (%s)\n", w.code.c_str(), w.message.c_str(), w.path.c_str());
         if (sample.meshes) CHECK(model.meshes.size() == sample.meshes);
         if (sample.triangles) CHECK(triangles == sample.triangles);
         CHECK(model.textures.size() >= sample.textures_at_least);
-        CHECK(proxies <= triangles);
         CHECK(check_model(model).has_value());
         CHECK(ok(read_cooked(write_cooked(model, "k"))).model == model);
         scene::World world;

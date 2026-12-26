@@ -328,7 +328,7 @@ commit or release file, checked by SHA-256). Licenses as audited above.
 | fastgltf | 1.0.3 | `9a4233aec7d4` | MIT | glTF JSON parsing inside `assets` |
 | simdjson | 5.3.0 | release files | Apache-2.0 OR MIT | required by fastgltf |
 | simdutf | 9.3.3 | release files | Apache-2.0 OR MIT | required by fastgltf (base64 only) |
-| meshoptimizer | 1.3 | `9e1f07b159d3` | MIT | dedup, ordering, LODs, meshlets inside `assets` |
+| meshoptimizer | 1.3 | `9e1f07b159d3` | MIT | dedup, ordering and LODs inside `assets` |
 | MikkTSpace | none | `3e895b49d05e` | zlib-style notice | tangents; built from an altered copy (two UB fixes, large-buffer allocator) |
 | stb_image, stb_image_write | 2.34 | `21866938dc82` | public domain or MIT | PNG and JPEG decode; write in tests only |
 | bc7enc_rdo (bc7enc, rgbcx, bc7decomp) | none | `b9438627eef7` | MIT or public domain | BC7 and BC5 encoding and decoding inside `assets` |

@@ -53,9 +53,10 @@ never touches the file system; accessors, sparse data and views are read with ou
 - **References.** `dir/file.glb`, `dir/file.glb#mesh/<name>`, `#material/`, `#texture/`; the index replaces a name that
   is empty, numeric or repeated, so renaming or reordering such items changes their references.
 - **Geometry.** Per primitive: flat normals if missing, MikkTSpace tangents if missing (none for a mesh without UVs), weld, cache and overdraw order.
-  Each LOD is simplified from full detail with its error in metres, and has meshlets (64 vertices, 124 triangles).
-  Borders are locked when a mesh has several materials. The ray proxy is an index list into the same vertices (target
-  50%, error cap 1% of submesh size), so hits keep UVs.
+  Each LOD is simplified from full detail with its error in metres, into the same vertices.
+  Borders are locked when a mesh has several materials. No meshlets and no ray proxy are cooked: nothing drew with them.
+  Settings files that still name `meshlet_*` or `ray_proxy_*` are read as before, with one note in the log. The field
+  `ray_triangles` is gone from the answers that describe an asset; rays trace the `triangles`.
 - **Hit material** (`radiance.md`). Factors plus at most three textures (base colour and opacity, metallic-roughness,
   emissive), and `MaterialData::hit` constants: texture means times factors with RMS error, and for masks the passing
   fraction. Vertex colour is not in the constants. Means cover the whole texture, not only the area the UVs use.
@@ -162,7 +163,7 @@ that cannot be read at all gives the defaults and that warning, and is never ove
 The database's thread calls `resolve(database, handles)`; `AssetGpu::update(commands, wanted)` takes those
 snapshots on the thread that records the frame and never touches the database. `texture(handle)` finds a texture
 asset that something names directly. All RtScene ids from here have bit 48 (`kRtIdBase`) set. Per mesh: positions, attributes (normal, uv0,
-tangent; 36 bytes), u32 indices with all LODs and proxies. Per model: a 160-byte `GpuMaterial` buffer with texture and
+tangent; 36 bytes), u32 indices with all LODs. Per model: a 160-byte `GpuMaterial` buffer with texture and
 sampler descriptors. A placeholder cube shows until a model is complete; a reload uploads beside the old version,
 keeps unchanged meshes and textures, then swaps, and the device defers the release. Defaults: 1 GiB budget, 32 MiB a
 frame (a larger mip goes alone). Over budget, unwanted models are evicted; if still too big the model is refused and
@@ -170,9 +171,8 @@ counted, never downscaled. Without BC support textures are decoded to RGBA8 on t
 Measured (`assets_gpu_bench`, release, M4; BC on, MB of buffers and texels RGBA8 -> BC, upload including a GPU wait
 per frame, all read back identical): DamagedHelmet 113 -> 29, 4 ms; FlightHelmet 291 -> 77, 13 ms; Lantern 90 -> 23,
 4 ms; `furniture_room` (untextured) 14, 4 ms.
-`append_rt` gives `RtScene` compact CPU copies of the ray proxies and shares the textures, but **the renderer does not
-use it for meshes**: its ray scene takes every triangle of the full detail, as its pictures do. The ray proxy and the
-LODs are cooked and not read by it. Rays see base colour, opacity, metallic-roughness and emissive, not normal or
+`append_rt` gives `RtScene` compact CPU copies of the full detail and shares the textures, but **the renderer does not
+use it for meshes**: it builds its own ray scene from the levels its pictures show (`radiance.md`, Detail levels). Rays see base colour, opacity, metallic-roughness and emissive, not normal or
 occlusion maps (`RtMaterial` has none).
 `AssetMeshSource` (target `aether_asset_mesh_source`) is the renderer's `MeshSource`; the renderer does not call
 `asset_gpu` or it yet.

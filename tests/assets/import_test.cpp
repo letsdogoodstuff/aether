@@ -35,7 +35,7 @@ bool has_warning(const Model& m, std::string_view code) {
 
 }  // namespace
 
-TEST_CASE("a grid gets ordered vertices, LODs with error, meshlets, tangents and a ray proxy") {
+TEST_CASE("a grid gets ordered vertices, LODs with error and tangents") {
     Gltf g;
     test::add_grid(g, test::grid(64));
     const Model m = import_text(g.glb(), "grid.glb");
@@ -52,21 +52,6 @@ TEST_CASE("a grid gets ordered vertices, LODs with error, meshlets, tangents and
         CHECK(s.lods[i].error >= s.lods[i - 1].error);
     }
     CHECK(s.lods.back().error > 0);
-    CHECK(s.ray_proxy.index_count < s.lods[0].index_count);
-    CHECK(s.ray_proxy.error > 0);
-    CHECK(s.ray_proxy.error <= 0.02f);  // 1% of a mesh about 1 m across
-
-    // Every LOD's meshlets cover exactly its triangles.
-    for (const Lod& lod : s.lods) {
-        std::size_t triangles = 0;
-        for (std::uint32_t i = 0; i < lod.meshlet_count; ++i) {
-            const Meshlet& meshlet = mesh.meshlets[lod.meshlet_offset + i];
-            CHECK(meshlet.vertex_count <= 64);
-            CHECK(meshlet.triangle_count <= 124);
-            triangles += meshlet.triangle_count;
-        }
-        CHECK(triangles * 3 == lod.index_count);
-    }
     // U runs along +X and V down, so the tangent is +X and the bitangent w * cross(N, T) is +Y.
     for (const Float4& t : mesh.tangents) {
         CHECK(t[0] > 0.9f);
@@ -695,7 +680,6 @@ TEST_CASE("levels of detail open no cracks: every border edge of a level is one 
     CHECK(full.empty());  // the two copies of a seam are one place
     std::vector<const Lod*> levels;
     for (const Lod& lod : s.lods) levels.push_back(&lod);
-    levels.push_back(&s.ray_proxy);
     for (std::size_t n = 0; n < levels.size(); ++n) {
         std::size_t open = 0;
         for (const auto& edge : borders(*levels[n])) open += !full.contains(edge);
@@ -736,11 +720,11 @@ TEST_CASE("levels of detail open no slit between the parts of a mesh") {
     for (const Vec3& v : mesh.positions) place.push_back(places.try_emplace({v.x, v.y, v.z}, static_cast<std::uint32_t>(places.size())).first->second);
     const std::size_t levels = std::max(mesh.submeshes[0].lods.size(), mesh.submeshes[1].lods.size());
     REQUIRE(levels > 2);
-    // Level k of the mesh is level k of every part, or its coarsest one; one more round for the ray proxies.
-    for (std::size_t k = 0; k <= levels; ++k) {
+    // Level k of the mesh is level k of every part, or its coarsest one.
+    for (std::size_t k = 0; k < levels; ++k) {
         std::map<std::pair<std::uint32_t, std::uint32_t>, int> uses;
         for (const Submesh& s : mesh.submeshes) {
-            const Lod& lod = k == levels ? s.ray_proxy : s.lods[std::min(k, s.lods.size() - 1)];
+            const Lod& lod = s.lods[std::min(k, s.lods.size() - 1)];
             for (std::uint32_t t = 0; t < lod.index_count; t += 3)
                 for (std::uint32_t e = 0; e < 3; ++e) {
                     const std::uint32_t a = place[mesh.indices[lod.index_offset + t + e]], b = place[mesh.indices[lod.index_offset + t + (e + 1) % 3]];

@@ -32,8 +32,6 @@ template <class T, std::size_t N>
 inline constexpr bool kRaw<std::array<T, N>> = kRaw<T>;
 template <>
 inline constexpr bool kRaw<Mat4> = sizeof(Mat4) == 64;
-template <>
-inline constexpr bool kRaw<Meshlet> = sizeof(Meshlet) == 48;
 
 struct Writer {
     platform::LargeString out;
@@ -138,16 +136,16 @@ void io(A& a, Bounds& v) {
 }
 template <class A>
 void io(A& a, Lod& v) {
-    io(a, v.index_offset, v.index_count, v.meshlet_offset, v.meshlet_count, v.error);
+    io(a, v.index_offset, v.index_count, v.error);
 }
 template <class A>
 void io(A& a, Submesh& v) {
-    io(a, v.material, v.bounds, v.lods, v.ray_proxy);
+    io(a, v.material, v.bounds, v.lods);
 }
 template <class A>
 void io(A& a, MeshData& v) {
     io(a, v.name, v.positions, v.normals, v.tangents, v.uv0, v.uv1, v.colors, v.joints, v.weights, v.indices,
-       v.meshlets, v.meshlet_vertices, v.meshlet_triangles, v.submeshes, v.bounds);
+       v.submeshes, v.bounds);
 }
 template <class A>
 void io(A& a, Mip& v) {
@@ -279,26 +277,12 @@ const char* check_mesh(const MeshData& mesh, std::size_t materials) {
     if (std::ranges::any_of(mesh.indices, [&](std::uint32_t i) { return i >= vertices; })) {
         return "a vertex index is out of range";
     }
-    if (std::ranges::any_of(mesh.meshlet_vertices, [&](std::uint32_t i) { return i >= vertices; })) {
-        return "a meshlet vertex is out of range";
-    }
-    for (const Meshlet& m : mesh.meshlets) {
-        if (m.vertex_count > 256 || m.triangle_count > 512 ||
-            !within(m.vertex_offset, m.vertex_count, mesh.meshlet_vertices.size()) ||
-            !within(m.triangle_offset, std::uint64_t{m.triangle_count} * 3, mesh.meshlet_triangles.size())) {
-            return "a meshlet is out of range";
-        }
-        for (std::size_t i = 0; i < std::size_t{m.triangle_count} * 3; ++i) {
-            if (mesh.meshlet_triangles[m.triangle_offset + i] >= m.vertex_count) return "a meshlet index is out of range";
-        }
-    }
     const auto lod_ok = [&](const Lod& lod) {
-        return lod.index_count % 3 == 0 && within(lod.index_offset, lod.index_count, mesh.indices.size()) &&
-               within(lod.meshlet_offset, lod.meshlet_count, mesh.meshlets.size());
+        return lod.index_count % 3 == 0 && within(lod.index_offset, lod.index_count, mesh.indices.size());
     };
     for (const Submesh& s : mesh.submeshes) {
         if (!index_or_none(s.material, materials)) return "a material index is out of range";
-        if (s.lods.empty() || !std::ranges::all_of(s.lods, lod_ok) || !lod_ok(s.ray_proxy)) {
+        if (s.lods.empty() || !std::ranges::all_of(s.lods, lod_ok)) {
             return "a level of detail is out of range";
         }
     }

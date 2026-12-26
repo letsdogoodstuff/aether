@@ -45,29 +45,14 @@ struct Bounds {
 struct Lod {
     std::uint32_t index_offset = 0;
     std::uint32_t index_count = 0;
-    std::uint32_t meshlet_offset = 0;
-    std::uint32_t meshlet_count = 0;
     float error = 0;  // metres, mesh space; 0 for the source surface
     friend bool operator==(const Lod&, const Lod&) = default;
-};
-
-struct Meshlet {
-    std::uint32_t vertex_offset = 0;    // into meshlet_vertices
-    std::uint32_t triangle_offset = 0;  // into meshlet_triangles, three bytes per triangle
-    std::uint32_t vertex_count = 0;
-    std::uint32_t triangle_count = 0;
-    Vec3 center{};
-    float radius = 0;
-    Vec3 cone_axis{};
-    float cone_cutoff = 1;  // meshoptimizer's normal cone test
-    friend bool operator==(const Meshlet&, const Meshlet&) = default;
 };
 
 struct Submesh {
     std::int32_t material = -1;  // Model::materials; -1 is the default material
     Bounds bounds{};
     std::vector<Lod> lods;       // never empty; lods[0] is full detail
-    Lod ray_proxy{};             // no meshlets; indexes the same vertices
     friend bool operator==(const Submesh&, const Submesh&) = default;
 };
 
@@ -80,16 +65,12 @@ struct MeshData {
     LargeVector<Float4> colors;    // linear RGBA
     LargeVector<std::array<std::uint16_t, 4>> joints;
     LargeVector<Float4> weights;
-    LargeVector<std::uint32_t> indices;  // every LOD and proxy of every submesh
-    LargeVector<Meshlet> meshlets;
-    LargeVector<std::uint32_t> meshlet_vertices;
-    LargeVector<std::uint8_t> meshlet_triangles;
+    LargeVector<std::uint32_t> indices;  // every LOD of every submesh
     std::vector<Submesh> submeshes;
     Bounds bounds{};
     friend bool operator==(const MeshData&, const MeshData&) = default;
 
     std::size_t triangles() const;      // full detail
-    std::size_t ray_triangles() const;  // ray proxies
     std::size_t byte_size() const;
 };
 

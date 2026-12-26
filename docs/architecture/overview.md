@@ -97,7 +97,8 @@ Play and owned by simulation. Reset discards the running world.
 | Caches of GI | freed with the first fast frame | resident |
 | Acceleration structures (`engine/radiance/rt_scene`) | created for ray-traced shadows and the openness estimate. Without ray queries: shadow maps, and a sky ambient that ignores walls | the same ones |
 
-Imported models are drawn at full detail only; their LODs and meshlets are not used yet. Each submesh is drawn with its own
+Imported models are drawn, and traced by rays, at the level of detail that suits their size on screen (`radiance.md`,
+Detail levels); made meshes and terrain have no levels. Each submesh is drawn with its own
 material, unless the entity or its `MeshRenderer.material` names one for all of it. Textures are uploaded over several
 frames: a window shows the material's constants until they arrive, a capture waits for them. Rays (shadows of masked
 surfaces, GI) read base colour, alpha, surface and emissive textures, but no normal or occlusion maps.

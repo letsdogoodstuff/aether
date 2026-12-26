@@ -19,11 +19,6 @@ struct ImportSettings {
     std::uint32_t max_lods = 5;              // including full detail
     float lod_ratio = 0.5f;                  // target index count of each LOD relative to the previous
     float lod_max_error = 0.05f;             // relative to the submesh size
-    std::uint32_t meshlet_max_vertices = 64;
-    std::uint32_t meshlet_max_triangles = 124;
-    float meshlet_cone_weight = 0.25f;
-    float ray_proxy_ratio = 0.5f;            // target; 1 disables simplification
-    float ray_proxy_max_error = 0.01f;       // relative to the submesh size
     std::uint32_t max_texture_size = 4096;   // larger mips are dropped
     float emissive_nits_per_unit = 1000.0f;  // glTF emissive is unitless; 1 for files that store nits
     TextureCompression compression = TextureCompression::fast;

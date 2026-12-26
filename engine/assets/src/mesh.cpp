@@ -245,35 +245,6 @@ Bounds bounds_of(std::span<const Vec3> points) {
     return b;
 }
 
-void add_meshlets(MeshData& mesh, Lod& lod, const PrimitiveInput& p, std::span<const std::uint32_t> indices,
-                  std::uint32_t base_vertex, const ImportSettings& s) {
-    const std::size_t bound = meshopt_buildMeshletsBound(indices.size(), s.meshlet_max_vertices, s.meshlet_max_triangles);
-    LargeVector<meshopt_Meshlet> meshlets(bound);
-    LargeVector<std::uint32_t> vertices(indices.size());
-    LargeVector<std::uint8_t> triangles(indices.size());
-    meshlets.resize(meshopt_buildMeshlets(meshlets.data(), vertices.data(), triangles.data(), indices.data(),
-                                          indices.size(), &p.positions[0].x, p.positions.size(), sizeof(Vec3),
-                                          s.meshlet_max_vertices, s.meshlet_max_triangles, s.meshlet_cone_weight));
-    lod.meshlet_offset = static_cast<std::uint32_t>(mesh.meshlets.size());
-    lod.meshlet_count = static_cast<std::uint32_t>(meshlets.size());
-    for (const meshopt_Meshlet& m : meshlets) {
-        meshopt_optimizeMeshlet(&vertices[m.vertex_offset], &triangles[m.triangle_offset], m.triangle_count,
-                                m.vertex_count);
-        const meshopt_Bounds b = meshopt_computeMeshletBounds(&vertices[m.vertex_offset], &triangles[m.triangle_offset],
-                                                              m.triangle_count, &p.positions[0].x, p.positions.size(),
-                                                              sizeof(Vec3));
-        mesh.meshlets.push_back({static_cast<std::uint32_t>(mesh.meshlet_vertices.size()),
-                                 static_cast<std::uint32_t>(mesh.meshlet_triangles.size()), m.vertex_count,
-                                 m.triangle_count, {b.center[0], b.center[1], b.center[2]}, b.radius,
-                                 {b.cone_axis[0], b.cone_axis[1], b.cone_axis[2]}, b.cone_cutoff});
-        for (std::size_t i = 0; i < m.vertex_count; ++i) {
-            mesh.meshlet_vertices.push_back(vertices[m.vertex_offset + i] + base_vertex);
-        }
-        const auto first = triangles.begin() + m.triangle_offset;
-        mesh.meshlet_triangles.insert(mesh.meshlet_triangles.end(), first, first + std::ptrdiff_t{m.triangle_count} * 3);
-    }
-}
-
 void append_indices(MeshData& mesh, Lod& lod, std::span<const std::uint32_t> indices, std::uint32_t base_vertex) {
     lod.index_offset = static_cast<std::uint32_t>(mesh.indices.size());
     lod.index_count = static_cast<std::uint32_t>(indices.size());
@@ -287,15 +258,10 @@ std::size_t MeshData::triangles() const {
     for (const Submesh& s : submeshes) n += s.lods.front().index_count / 3;
     return n;
 }
-std::size_t MeshData::ray_triangles() const {
-    std::size_t n = 0;
-    for (const Submesh& s : submeshes) n += s.ray_proxy.index_count / 3;
-    return n;
-}
 std::size_t MeshData::byte_size() const {
     const auto size = [](const auto& v) { return v.size() * sizeof(v[0]); };
     return size(positions) + size(normals) + size(tangents) + size(uv0) + size(uv1) + size(colors) + size(joints) +
-           size(weights) + size(indices) + size(meshlets) + size(meshlet_vertices) + size(meshlet_triangles);
+           size(weights) + size(indices);
 }
 
 Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitives, const ImportSettings& settings,
@@ -404,7 +370,6 @@ Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitiv
 
         Lod full;
         append_indices(mesh, full, p.indices, base);
-        add_meshlets(mesh, full, p, p.indices, base, settings);
         sub.lods.push_back(full);
 
         std::size_t previous = p.indices.size();
@@ -419,22 +384,10 @@ Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitiv
             Lod lod;
             lod.error = std::max(s.error, sub.lods.back().error);
             append_indices(mesh, lod, s.indices, base);
-            add_meshlets(mesh, lod, p, s.indices, base, settings);
             sub.lods.push_back(lod);
         }
 
-        sub.ray_proxy = {full.index_offset, full.index_count, 0, 0, 0};
         if (!carry_on()) return fail(ErrorCode::limit_exceeded, "the import was ended");
-        if (settings.ray_proxy_ratio < 1 && p.indices.size() > 64 * 3) {
-            const auto want = static_cast<std::size_t>(static_cast<double>(p.indices.size()) *
-                                                       static_cast<double>(settings.ray_proxy_ratio));
-            Simplified s = simplify(p, want / 3 * 3, settings.ray_proxy_max_error, options);
-            if (!s.indices.empty() && s.indices.size() < p.indices.size()) {
-                meshopt_optimizeVertexCache(s.indices.data(), s.indices.data(), s.indices.size(), p.positions.size());
-                append_indices(mesh, sub.ray_proxy, s.indices, base);
-                sub.ray_proxy.error = s.error;
-            }
-        }
         mesh.submeshes.push_back(std::move(sub));
 
         const std::size_t added = p.positions.size();

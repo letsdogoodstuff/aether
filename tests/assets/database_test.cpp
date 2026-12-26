@@ -70,7 +70,6 @@ TEST_CASE("imports appear at apply_completed, behind handles that survive reimpo
     CHECK(info.status == AssetStatus::ready);
     CHECK(info.version == 1);
     CHECK(info.triangles == 128);
-    CHECK(info.ray_triangles > 0);
     CHECK(info.materials == 1);
     CHECK(info.memory_bytes > 1000);
     CHECK(info.bounds.max.x == 1);
@@ -554,6 +553,23 @@ TEST_CASE("settings that differ from the default are kept beside the source, acr
     CHECK(width_of(f, car) == doctest::Approx(width));
     CHECK(f.db->poll_files().empty());
     CHECK(f.db->poll_files().empty());
+}
+
+TEST_CASE("settings of meshlets and the ray proxy, which are gone, are ignored with one note for the project") {
+    Fixture f;
+    f.dir.write("a.glb", model_with(4));
+    f.dir.write("b.glb", model_with(4));
+    f.dir.write("a.glb.import", R"({"version":1,"scale":2,"meshlet_max_vertices":32,"meshlet_max_triangles":64,"meshlet_cone_weight":0.5})");
+    f.dir.write("b.glb.import", R"({"version":1,"ray_proxy_ratio":0.25,"ray_proxy_max_error":"nonsense"})");
+    const AssetHandle a = ok(f.db->import_now("a.glb"));
+    const AssetHandle b = ok(f.db->import_now("b.glb"));
+    CHECK(width_of(f, a) == doctest::Approx(2 * width_of(f, b)));  // the other settings still count
+    CHECK(settings_warnings(f, a) == 0);
+    CHECK(settings_warnings(f, b) == 0);
+    std::size_t notes = 0;
+    for (const LogRecord& r : f.log.query()) notes += r.message.find("no longer exist") != std::string::npos;
+    CHECK(notes == 1);
+    CHECK(f.log.query({.min_level = LogLevel::warn}).empty());
 }
 
 TEST_CASE("a settings file that is newer, strange, broken or elsewhere is kept and reported") {

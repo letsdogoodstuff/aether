@@ -2,7 +2,7 @@
 
 // Imported models as GPU resources: buffers, textures with mips and bindless descriptors, within a memory
 // budget and a per-frame upload limit. One copy serves rasteriser and shaders; ray tracing shares the
-// textures and takes compact CPU spans of the ray proxies.
+// textures and takes compact CPU spans of the full detail.
 //
 // AssetGpu is single-threaded and belongs to whichever thread records the frame; it never touches the
 // AssetDatabase. The database's thread hands it snapshots (resolve()), which hold immutable models.
@@ -35,7 +35,7 @@ struct Config {
 };
 
 // Vertex layout: positions are float3 (stride 12); attributes are 9 floats per vertex: normal, uv0,
-// tangent (w: bitangent sign). Indices are u32 and hold every LOD and ray proxy of every submesh.
+// tangent (w: bitangent sign). Indices are u32 and hold every LOD of every submesh.
 inline constexpr std::uint32_t kPositionStride = 12, kAttributeStride = 36;
 // The state uploaded textures are left in; the device checks what a barrier says came before.
 inline constexpr rhi::Use kTextureUses = rhi::Use::vertex_read | rhi::Use::fragment_read | rhi::Use::compute_read;
@@ -77,11 +77,10 @@ struct Range {
 };
 struct Submesh {
     std::vector<Range> lods;  // [0] is full detail
-    Range ray_proxy;          // into the same buffers, for a rasteriser that wants it
     std::uint32_t material = 0;  // into the material buffer; the last element is the default material
 };
 
-// The ray proxy as a mesh of its own: only the vertices it uses.
+// The full detail as a mesh of its own for rays: only the vertices it uses.
 struct RayMesh {
     std::vector<Vec3> positions, normals;
     std::vector<std::array<float, 2>> uvs;
