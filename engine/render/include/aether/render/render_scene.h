@@ -32,6 +32,7 @@ struct RenderInstance {
     std::uint32_t material = 0;  // into RenderScene::materials
     bool cast_shadows = true;
     bool camera_visible = true;  // false: only light meets it
+    bool light_visible = true;   // false: only the camera meets it
     std::uint32_t figure = kNoFigure;  // into RenderScene::figures, which places the vertices; `transform` is the figure's then
     std::uint32_t piece = 0;     // of a Terrain, counted from 1, 0 elsewhere; an entity has each (part, piece) once
     Mat4 transform{};            // object to world
@@ -49,7 +50,7 @@ struct RenderFigure {
         std::uint32_t mesh = 0;         // into RenderScene::meshes; it has MeshData::skin
         std::uint32_t first_joint = 0;  // what the mesh calls joint 0, in `joints`
         bool visible = true;            // false: no instance shows it
-        bool cast_shadows = true, camera_visible = true;  // as of RenderInstance, also while it is hidden
+        bool cast_shadows = true, camera_visible = true, light_visible = true;  // as of RenderInstance, also while it is hidden
         friend bool operator==(const Part&, const Part&) = default;
     };
     std::vector<Part> parts;     // ascending by entity

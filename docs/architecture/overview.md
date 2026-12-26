@@ -103,6 +103,17 @@ material, unless the entity or its `MeshRenderer.material` names one for all of 
 frames: a window shows the material's constants until they arrive, a capture waits for them. Rays (shadows of masked
 surfaces, GI) read base colour, alpha, surface and emissive textures, but no normal or occlusion maps.
 
+**Seen by the camera or by light alone.** `MeshRenderer.camera_visible` false leaves a mesh out of the picture and keeps it for
+light: the near walls of a room that one looks into. `light_visible` false is the opposite, for rings under figures, outlines,
+ghosts, guides and grids: the mesh is drawn and lit, but it is in no shadow map and not in the scene for rays, so it casts no
+shadow, gives and mirrors no light, hides no sky, and makes caches of light forget nothing when it moves. The sun's shadow maps are
+not stretched to hold it. Ambient occlusion in fast mode works on what is on the screen, so it skips such pixels by a mark in the
+alpha of the albedo target. Limits, for a mesh that is opaque: what stands right behind it is not on the screen, so it occludes nothing beside it.
+And radiance finds bounced light at points on the screen, of which there are fewer beside it, as beside any object, so that it interpolates over a wider distance.
+Beside a box before a corner, bounced and sky light of single blocks of 8 x 8 pixels differs so by up to 10 % of the picture's mean in either mode, and
+all light by 2 % in `fast` and 3 % in `radiance`; two pictures of the same scene differ there by 0.8 % and 1.8 %. Averaged over ten pictures it is 7.6 %
+in `radiance`, and with four times the pixels each way 1.6 %, with a standard error of 0.3 %. Direct light is the same to the bit [M: 320x200 native, 64 pictures, `tests/render/light_visible_test.cpp`].
+
 **Surfaces that let light through** (`alpha_mode: blend`) are drawn after the light of the opaque scene is known, over each
 other from far to near, into a layer that the last pass lays over the picture (`shaders/glass_pass.slang`, `record_glass` in
 `renderer.cpp`). `opacity` scales their own colour and emission; the reflection stays whole down to an opacity of 0.1 and

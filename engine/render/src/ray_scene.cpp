@@ -181,7 +181,7 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
         return add(m);
     };
     for (const RenderInstance& i : s.instances) {
-        if (i.figure != kNoFigure) continue;
+        if (i.figure != kNoFigure || !i.light_visible) continue;
         const SurfaceMaterial& material = s.materials[i.material];
         const std::span<const Foot> feet = falls_.feet(s, i);
         const bool water = material.water() && material.emissive == Vec3{};
@@ -385,7 +385,7 @@ void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::ui
             std::optional<Bounds> bounds;
             boxes_.clear();
             for (const RenderFigure::Part& part : f.parts) {
-                if (part.cast_shadows != casts || part.camera_visible != seen) continue;
+                if (part.cast_shadows != casts || part.camera_visible != seen || !part.light_visible) continue;
                 const Mesh& mesh = *s.meshes[part.mesh];
                 const Posed::Part at = posed.part(part.entity);
                 const auto of = shown.find(part.entity);

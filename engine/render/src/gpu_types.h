@@ -38,7 +38,8 @@ struct Instance {
     std::uint32_t material, base_vertex;
     std::uint32_t posed = 0, posed_count = 0;
     std::uint32_t color = 0;
-    std::array<std::uint32_t, 3> pad{};
+    std::uint32_t flags = 0;  // 1: only the camera sees it
+    std::array<std::uint32_t, 2> pad{};
 };
 static_assert(sizeof(Instance) == 128);
 

@@ -213,6 +213,26 @@ TEST_CASE("the shadow of a figure is where it is now") {
     }
 }
 
+TEST_CASE("a figure that only the camera sees casts no shadow") {
+    const Scene seen = stage(), without = stage();
+    add_figure(*seen, bent(0.5f), bent(0.5f), stands());
+    seen->instances.back().light_visible = false;
+    seen->figures.back().parts.back().light_visible = false;
+    for (const render::Shadows shadows : {render::Shadows::maps, render::Shadows::rays}) {
+        const auto change = [&](render::RenderRequest& q) { q.settings.shadows = shadows; };
+        const auto a = draw(seen, kCamera, {Buffer::direct, Buffer::depth}, change), b = draw(without, kCamera, {Buffer::direct, Buffer::depth}, change);
+        std::size_t there = 0, shaded = 0;
+        for (std::uint32_t y = 0; y < a.images[0].height; ++y)
+            for (std::uint32_t x = 0; x < a.images[0].width; ++x) {
+                const bool its_own = pixel(a.images[1], x, y).x != pixel(b.images[1], x, y).x;
+                there += its_own ? 1 : 0;
+                shaded += !its_own && pixel(a.images[0], x, y).y != pixel(b.images[0], x, y).y ? 1 : 0;
+            }
+        CHECK(there > 500);
+        CHECK(shaded == 0);
+    }
+}
+
 namespace {
 // The post as it came, on the GPU, for Posed alone.
 struct PostOnGpu {

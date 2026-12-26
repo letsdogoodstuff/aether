@@ -86,8 +86,11 @@ LocalShadows local_shadows(const RenderScene& scene, std::uint32_t light_count) 
 std::vector<ShadowView> sun_shadows(const RenderScene& scene, const RenderCamera& camera, float aspect) {
     std::vector<ShadowView> out;
     if (scene.instances.empty()) return out;
-    Bounds all = scene.instances.front().bounds;
+    // Around what light meets. A wide grid that only the camera sees would make all shadows coarser.
+    const auto first = std::ranges::find_if(scene.instances, &RenderInstance::light_visible);
+    Bounds all = (first != scene.instances.end() ? *first : scene.instances.front()).bounds;
     for (const RenderInstance& i : scene.instances) {
+        if (!i.light_visible) continue;
         all.min = {std::min(all.min.x, i.bounds.min.x), std::min(all.min.y, i.bounds.min.y), std::min(all.min.z, i.bounds.min.z)};
         all.max = {std::max(all.max.x, i.bounds.max.x), std::max(all.max.y, i.bounds.max.y), std::max(all.max.z, i.bounds.max.z)};
     }

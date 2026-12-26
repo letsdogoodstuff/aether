@@ -1,7 +1,7 @@
 // How much of the hemisphere above a surface nearby geometry leaves open, weighted by the cosine, from the depth buffer
 // (ground-truth ambient occlusion, Jimenez et al. 2016). Too few steps miss the highest occluder, an error that no average
 // repairs, while noise averages out. So few places are searched per frame, but those well.
-//   pick:   the distance of one pixel of every 3 by 3, another one every frame
+//   pick:   the distance of one pixel of every 3 by 3, another one every frame. Below 0: it hides nothing
 //   search: one direction from each of those. 4 by 4 of them have 16 different ones, which turn every frame
 //   smooth: the mean of 16, as far as they lie in the same plane
 //   gather: for every pixel, the nearest of those means, averaged with what earlier frames gathered
@@ -24,7 +24,7 @@ struct Params
     SamplerState corners;      // for the 4 texels around a point
     WTexture2D<uint> target;   // found, or the new history
     WTexture2D<float> picked;
-    uint2 pad;
+    Texture2D<float4> albedo;  // w: 0 for what only the camera sees: it hides nothing
 }
 ParameterBlock<Params> params;
 
@@ -50,7 +50,20 @@ void pick(uint3 id : SV_DispatchThreadID)
 {
     int2 texel = int2(id.xy);
     if (any(texel >= texels())) return;
-    params.picked.Store(texel, params.frame.distance(params.depth.Load(int3(pixel_of(texel), 0))));
+    int3 at = int3(pixel_of(texel), 0);
+    float along = params.frame.distance(params.depth.Load(at));
+    params.picked.Store(texel, along);
+}
+
+// For a scene with something that only the camera sees.
+[shader("compute")][numthreads(8, 8, 1)]
+void pick_marked(uint3 id : SV_DispatchThreadID)
+{
+    int2 texel = int2(id.xy);
+    if (any(texel >= texels())) return;
+    int3 at = int3(pixel_of(texel), 0);
+    float along = params.frame.distance(params.depth.Load(at));
+    params.picked.Store(texel, params.albedo.Load(at).a < 0.5 ? -along : along);
 }
 
 // The plane through the line of sight and a direction on the screen, in which occluders are looked for.
@@ -103,7 +116,7 @@ void search(uint3 id : SV_DispatchThreadID)
         params.target.Store(texel, pack_found(1, float3(0, 0, 1)));
         return;
     }
-    float along = params.distances.Load(int3(texel, 0));
+    float along = abs(params.distances.Load(int3(texel, 0)));
     float3 p = position_of(pixel, along), n = unpack_normal(params.normal.Load(int3(pixel, 0)).x), v = to_eye(p);
     p += n * (along * 1e-3);
     float reach = params.radius * pixels_per_metre(along);
@@ -127,7 +140,9 @@ void search(uint3 id : SV_DispatchThreadID)
             int2 at = int2(floor(float2(pixel) + 0.5 + step * (side == 0 ? -r : r)));
             if (any(at < 0) || any(at >= int2(params.frame.size))) continue;
             at /= kBlock;
-            float3 d = position_of(pixel_of(at), params.distances.Load(int3(at, 0))) - p;
+            float there = params.distances.Load(int3(at, 0));
+            if (there < 0) continue;
+            float3 d = position_of(pixel_of(at), there) - p;
             slice.add(side, d, n, v);
             // The highest point is mostly between two samples, if those are on the same thing.
             if (length(d - last[side]) < kBridge * params.radius) slice.add(side, (d + last[side]) / 2, n, v);
@@ -143,7 +158,7 @@ void smooth(uint3 id : SV_DispatchThreadID)
     int2 texel = int2(id.xy), last = texels() - 1;
     if (any(texel > last)) return;
     Found own = unpack_found(params.found.Load(int3(texel, 0)));
-    float along = params.distances.Load(int3(texel, 0));
+    float signed_along = params.distances.Load(int3(texel, 0)), along = abs(signed_along);
     float3 p = position_of(pixel_of(texel), along);
     float sum = 0, weight = 0;
     // The square lies to each of the four sides in turn, so that over time it is centred. Where little of it lies in the
@@ -156,8 +171,10 @@ void smooth(uint3 id : SV_DispatchThreadID)
                 if (ring > 0 && x >= 0 && x < 4 && y >= 0 && y < 4) continue;
                 int2 q = first + int2(x, y);
                 if (any(q < 0) || any(q > last)) continue;
+                float there = params.distances.Load(int3(q, 0));
+                if ((there < 0) != (signed_along < 0)) continue;
                 Found one = unpack_found(params.found.Load(int3(q, 0)));
-                float3 d = position_of(pixel_of(q), params.distances.Load(int3(q, 0))) - p;
+                float3 d = position_of(pixel_of(q), abs(there)) - p;
                 float w = saturate(2 - abs(dot(d, own.normal)) / (along * kThickness)) * saturate(dot(own.normal, one.normal) * 4 - 3);
                 sum += one.open * w;
                 weight += w;
@@ -183,7 +200,7 @@ void gather(uint3 id : SV_DispatchThreadID)
     float sum = 0, weight = 0, least = 2, most = -2;
     float2 middle = float2(corner + 1) / float2(texels());
     uint4 founds = params.found.Gather(params.corners, middle);
-    float4 distances = params.distances.Gather(params.corners, middle);
+    float4 distances = abs(params.distances.Gather(params.corners, middle));
     for (int i = 0; i < 4; ++i)
     {
         int2 texel = clamp(corner + int2(i & 1, i >> 1), 0, texels() - 1), at = pixel_of(texel);
@@ -279,7 +296,7 @@ void exact(uint3 id : SV_DispatchThreadID)
             for (uint side = 0; side < 2; ++side)
             {
                 int2 at = pixel + int2(round(step * (side == 0 ? -far : far)));
-                if (any(at < 0) || any(at >= int2(params.frame.size))) continue;
+                if (any(at < 0) || any(at >= int2(params.frame.size)) || params.albedo.Load(int3(at, 0)).a < 0.5) continue;
                 slice.add(side, position_of(at, params.frame.distance(params.depth.Load(int3(at, 0)))) - p, n, v);
             }
         }

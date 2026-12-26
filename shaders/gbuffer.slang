@@ -14,7 +14,7 @@ Varyings transform(uint vertex : SV_VertexID, uint number : SV_InstanceID, uint 
 struct Targets
 {
     uint2 normal : SV_Target0;     // packed normal, instance + 1
-    float4 albedo : SV_Target1;
+    float4 albedo : SV_Target1;    // w: 0 if only the camera sees it
     float4 surface : SV_Target2;   // roughness, metallic, occlusion from a texture, how far the normal turns (pack_turns)
     float4 emissive : SV_Target3;  // times exposure
     float2 motion : SV_Target4;    // to the previous position, in pixels, y down
@@ -25,7 +25,7 @@ Targets shade(Varyings i, Material m, float3 tint)
     Targets o;
     Look l = look(params.geometry, i, m, tint);
     o.normal = uint2(pack_normal(l.normal), i.instance + 1);
-    o.albedo = float4(l.base, 1);
+    o.albedo = float4(l.base, params.geometry.hides(i));
     o.surface = float4(l.rough_metal, l.open, pack_turns(l.turns));
     o.emissive = float4(min(l.emissive * params.geometry.frame.exposure, 65000), 0);
     o.motion = i.motion(params.geometry.frame.size);
@@ -197,7 +197,7 @@ Targets opaque_layered(Layered i)
     const float3 nx = ddx(normal), ny = ddy(normal);
     Targets t;
     t.normal = uint2(pack_normal(normal), i.at.instance + 1);
-    t.albedo = float4(o.albedo * i.color.rgb, 1);
+    t.albedo = float4(o.albedo * i.color.rgb, params.geometry.hides(i.at));
     t.surface = float4(o.rough, 0, 1, pack_turns((dot(nx, nx) + dot(ny, ny)) * params.geometry.footprint * params.geometry.footprint / kPi));
     t.emissive = float4(min(o.emissive * params.geometry.frame.exposure, 65000), 0);
     t.motion = i.at.motion(params.geometry.frame.size);

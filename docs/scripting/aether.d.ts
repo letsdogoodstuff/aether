@@ -57,6 +57,8 @@ interface Components {
     visible: boolean;
     /** false: the camera looks through it, but it still blocks and reflects light, for the near walls and the roof of a room seen from outside */
     camera_visible: boolean;
+    /** false: only the camera sees it. It casts no shadow, whatever cast_shadows says, gives and reflects no light, hides no sky and shows in no mirror, for rings under figures, outlines, ghosts, guides and grids. Light still falls on it */
+    light_visible: boolean;
     /** Whether it casts shadows */
     cast_shadows: boolean;
   };
@@ -424,6 +426,8 @@ interface ComponentsInput {
     visible?: boolean;
     /** false: the camera looks through it, but it still blocks and reflects light, for the near walls and the roof of a room seen from outside */
     camera_visible?: boolean;
+    /** false: only the camera sees it. It casts no shadow, whatever cast_shadows says, gives and reflects no light, hides no sky and shows in no mirror, for rings under figures, outlines, ghosts, guides and grids. Light still falls on it */
+    light_visible?: boolean;
     /** Whether it casts shadows */
     cast_shadows?: boolean;
   };

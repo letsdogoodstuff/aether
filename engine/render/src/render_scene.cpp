@@ -339,7 +339,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                     }
                     bent = &mesh;
                     first_joint = palette->first;
-                    figure.parts.push_back({.entity = id, .mesh = known.number, .first_joint = first_joint, .visible = m->visible, .cast_shadows = m->cast_shadows, .camera_visible = m->camera_visible});
+                    figure.parts.push_back({.entity = id, .mesh = known.number, .first_joint = first_joint, .visible = m->visible, .cast_shadows = m->cast_shadows, .camera_visible = m->camera_visible, .light_visible = m->light_visible});
                 }
             }
             if (!m->visible) {
@@ -376,7 +376,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                         if (material.wants_second_uvs) issue(id, "a texture is made for the mesh's second set of UVs, which is not supported yet; it is drawn with the first");
                         if (!material.exact_for_rays()) issue(id, "the textures are placed differently (KHR_texture_transform); GI, reflections and shadows of this surface place all as the first");
                     }
-                    out.instances.push_back({.entity = id, .mesh = known.number, .part = part, .material = number_of(material), .cast_shadows = m->cast_shadows && !material.water(), .camera_visible = m->camera_visible,
+                    out.instances.push_back({.entity = id, .mesh = known.number, .part = part, .material = number_of(material), .cast_shadows = m->cast_shadows && !material.water(), .camera_visible = m->camera_visible, .light_visible = m->light_visible,
                                              .figure = figure != nullptr ? in.figure : kNoFigure, .transform = stands, .previous_transform = earlier(id, stands), .bounds = bounds});
                 }
             }
@@ -505,7 +505,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         if (const RenderFigure* was = figure_of(earlier_.get(), f.entity)) f.previous_transform = was->transform;
         const RenderFigure* last = figure_of(last_.get(), f.entity);
         const auto same = [&](const RenderFigure::Part& a, const RenderFigure::Part& b) {
-            return a.entity == b.entity && a.first_joint == b.first_joint && a.visible == b.visible && a.cast_shadows == b.cast_shadows && a.camera_visible == b.camera_visible && out.meshes[a.mesh] == last_->meshes[b.mesh];
+            return a.entity == b.entity && a.first_joint == b.first_joint && a.visible == b.visible && a.cast_shadows == b.cast_shadows && a.camera_visible == b.camera_visible && a.light_visible == b.light_visible && out.meshes[a.mesh] == last_->meshes[b.mesh];
         };
         f.pose = last != nullptr && last->joints == f.joints && std::ranges::equal(f.parts, last->parts, same) ? last->pose : new_pose();
     }
@@ -584,8 +584,10 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         };
         out.distant_light_changed = !same_sun() || !(out.sky == old.sky);
         std::map<std::tuple<EntityId, std::uint32_t, std::uint32_t>, const RenderInstance*> were;
-        for (const RenderInstance& i : old.instances) were.emplace(std::tuple(i.entity, i.part, i.piece), &i);
+        for (const RenderInstance& i : old.instances)
+            if (i.light_visible) were.emplace(std::tuple(i.entity, i.part, i.piece), &i);
         for (const RenderInstance& i : out.instances) {
+            if (!i.light_visible) continue;  // no light meets it
             const auto it = were.find({i.entity, i.part, i.piece});
             if (it == were.end()) {
                 out.changes.push_back({ChangedRegion::Kind::added, i.entity, i.bounds});

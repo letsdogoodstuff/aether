@@ -163,6 +163,7 @@ struct Renderer::Impl {
     std::array<Pipeline, kSolidKinds> geometry;  // by kind_of an instance
     std::vector<std::uint8_t> kinds;   // of the scene's instances
     std::array<bool, kSolidKinds + 1> kinds_present{};
+    bool marks_present = false;  // something that only the camera sees
     // Surfaces that let light through, see glass_pass.slang. All of it is made with the first of them.
     std::vector<std::uint32_t> panes;  // which of the scene's instances they are
     Falls falls;                       // of water
@@ -227,7 +228,7 @@ struct Renderer::Impl {
     std::uint32_t occlusion_turn = 0;
     std::uint32_t openness_calm = 0;   // frames since something moved
     Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, thrown_solid, thrown_alpha, thrown_maps,  // thrown_: where lamps throw pictures
-        pick, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
+        pick, pick_marked, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
     std::optional<Lens> lens;
     std::optional<Clouds> clouds;  // made with the first sky that has some, or haze near the ground: they draw the whole sky
     std::optional<Specks> specks;
@@ -467,6 +468,7 @@ struct Renderer::Impl {
         AETHER_TRY(ao, load("occlusion"));
         AETHER_CHECK(blocks::check<blocks::Occlusion>(ao));
         AETHER_CHECK(compute_pipeline(pick, ao, "pick"));
+        AETHER_CHECK(compute_pipeline(pick_marked, ao, "pick_marked"));
         AETHER_CHECK(compute_pipeline(search, ao, "search"));
         AETHER_CHECK(compute_pipeline(smooth, ao, "smooth"));
         AETHER_CHECK(compute_pipeline(gather, ao, "gather"));
@@ -1002,7 +1004,7 @@ struct Renderer::Impl {
             at_rest = at_rest && t == p;
             const Posed::Part bent = i.figure != kNoFigure ? posed->part(i.entity) : Posed::Part{};
             instances.push_back({.world = {row(t, 0), row(t, 1), row(t, 2)}, .previous = {row(p, 0), row(p, 1), row(p, 2)}, .material = i.material,
-                                 .base_vertex = meshes.at(s.meshes[i.mesh]->id()).base_vertex, .posed = bent.first, .posed_count = bent.vertices, .color = meshes.at(s.meshes[i.mesh]->id()).color});
+                                 .base_vertex = meshes.at(s.meshes[i.mesh]->id()).base_vertex, .posed = bent.first, .posed_count = bent.vertices, .color = meshes.at(s.meshes[i.mesh]->id()).color, .flags = i.light_visible ? 0u : 1u});
         }
         AETHER_TRY(a, make_buffer("instances", bytes_of(instances)));
         instance_buffer = std::move(a);
@@ -1012,9 +1014,11 @@ struct Renderer::Impl {
         scene = next;
         kinds.clear();
         kinds_present = {};
+        marks_present = false;
         panes.clear();
         for (const RenderInstance& i : s.instances) {
             kinds_present[kinds.emplace_back(kind_of(i))] = true;
+            marks_present = marks_present || !i.light_visible;
             if (i.camera_visible && blended(s.materials[i.material])) panes.push_back(static_cast<std::uint32_t>(&i - s.instances.data()));
         }
         falls.find(s);
@@ -1407,7 +1411,7 @@ struct Renderer::Impl {
     }
 
     // Surfaces that let most light through cast no shadow.
-    bool casts_shadow(const RenderInstance& i) const { return i.cast_shadows && scene->materials[i.material].opacity >= 0.5f; }
+    bool casts_shadow(const RenderInstance& i) const { return i.cast_shadows && i.light_visible && scene->materials[i.material].opacity >= 0.5f; }
 
     // `gathers`: targets.sum is to hold the average of many frames, not one frame at a time.
     Result<void> prepare_targets(Extent size, Extent shown, bool gathers) {
@@ -1669,7 +1673,8 @@ struct Renderer::Impl {
             const auto pass = list.pass("geometry");
             for (Target* c : {&t.normal, &t.albedo, &t.surface, &t.emissive, &t.motion}) c->to(list, Use::color_target);
             t.depth.to(list, Use::depth_target);
-            list.begin_rendering({.colors = {{.texture = t.normal.texture}, {.texture = t.albedo.texture}, {.texture = t.surface.texture},
+            // The sky counts as what light sees: only meshes with light_visible false are marked by an alpha of 0.
+            list.begin_rendering({.colors = {{.texture = t.normal.texture}, {.texture = t.albedo.texture, .clear = {0, 0, 0, 1}}, {.texture = t.surface.texture},
                                              {.texture = t.emissive.texture}, {.texture = t.motion.texture}}, .depth = {.texture = t.depth.texture}});
             if (visible.instances != 0) {
                 AETHER_TRY(inputs, geometry_inputs(way, frame, visible));
@@ -2114,7 +2119,7 @@ struct Renderer::Impl {
                             hx = (t.width + group - 1) / group, hy = (t.height + group - 1) / group;
         occlusion_known = occlusion_known && !way.cut && !way.exact_occlusion && occlusion_of_live == way.live && occlusion_radius == way.settings.occlusion_radius;
         blocks::Occlusion b{.frame = frame, .radius = way.settings.occlusion_radius, .depth = t.depth.read, .normal = t.normal.read, .motion = t.motion.read, .distances = t.distances.read,
-                            .found = t.found.read, .corners = clamped_descriptor, .picked = t.distances.write};
+                            .found = t.found.read, .corners = clamped_descriptor, .picked = t.distances.write, .albedo = t.albedo.read};
         if (!occlusion_known) occlusion_turn = 0;  // so that a capture can be repeated exactly
         // The first picture has nothing to go on, so it looks more often.
         const int turns = occlusion_known || way.exact_occlusion ? 1 : way.live ? 3 : 8;
@@ -2124,7 +2129,7 @@ struct Renderer::Impl {
             b.still = way.still || i > 0 ? 1 : 0;
             if (!way.exact_occlusion) {
                 t.distances.to(list, Use::compute_write);
-                dispatch(list, pick, b, hx, hy);
+                dispatch(list, marks_present ? pick_marked : pick, b, hx, hy);
                 t.distances.to(list, Use::compute_read);
                 t.raw_found.to(list, Use::compute_write);
                 b.found = t.found.read;

@@ -24,6 +24,8 @@ public struct Geometry
         return map.SampleGrad(sampler, uv, ddx(uv) * footprint, ddy(uv) * footprint);
     }
     public Material material(Varyings i) { return materials[instances[i.instance].material]; }
+    // For the alpha of the albedo: 0 if only the camera sees it, so that it hides nothing from the light (occlusion.slang).
+    public float hides(Varyings i) { return (instances[i.instance].flags & 1) != 0 ? 0 : 1; }
     // The alpha of the base color texture. 1 without one.
     public float alpha(Varyings i, Material m, float vertex = 1)
     {

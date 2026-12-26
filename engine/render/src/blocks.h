@@ -212,12 +212,11 @@ struct Occlusion {
     gpu::Frame frame{};
     float radius = 1;
     std::uint32_t turn = 0, has_history = 0, still = 0;
-    Descriptor depth{}, normal{}, motion{}, distances{}, found{}, history{}, corners{}, target{}, picked{};
-    gpu::uint2 pad{};
+    Descriptor depth{}, normal{}, motion{}, distances{}, found{}, history{}, corners{}, target{}, picked{}, albedo{};
     using Self = Occlusion;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(frame), F(radius), F(turn), F(has_history), F(still), F(depth), F(normal), F(motion), F(distances), F(found), F(history), F(corners),
-                                                  F(target), F(picked), F(pad)});
+                                                  F(target), F(picked), F(albedo)});
     }
 };
 

@@ -51,7 +51,8 @@ public struct Instance
     public uint posed;        // figures: where their vertices are, see vertices.slang
     public uint posed_count;  // 0: this is none
     public uint color;        // where the mesh's vertex colours are in MeshVertices.colors, see vertices.slang; 0: none
-    public uint3 pad;
+    public uint flags;        // 1: only the camera sees it
+    public uint2 pad;
 }
 
 // Each value is a factor of its texture, if there is one.

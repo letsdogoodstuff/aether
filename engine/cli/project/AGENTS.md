@@ -50,8 +50,7 @@ aether call scene.save
 ## Units and axes
 Metres, seconds, kilograms. Y is up. Forward for cameras and spot, rect and sun lights is their -Z; a figure's front is +Z.
 Rotations: `{"deg":[x,y,z]}` or a quaternion `[x,y,z,w]`. `{"deg":[-90,0,0]}` points a light straight down.
-Colours are linear `[r,g,b]` or `{"srgb":"#ffb070"}`.
-Built-in meshes `asset:box`, `sphere`, `plane`, `cylinder`, `cone`,
+Colours are linear `[r,g,b]` or `{"srgb":"#ffb070"}`. Built-in meshes `asset:box`, `sphere`, `plane`, `cylinder`, `cone`,
 `capsule` are 1 m (the capsule 0.5 across), so `Transform.scale` is the size in metres. A child's Transform is relative to its parent.
 
 ## Solid things and walking
@@ -82,6 +81,7 @@ a window as `RectLight` of 3000 cd/m2 by day with automatic exposure (at night, 
 at a fixed exposure, about 20), a flame as `Material.emissive_nits` 5000. Emissive surfaces and bounced light
 light a room in radiance mode only. A room is boxes for floor, walls and roof; give the walls and roof that stand
 between the camera and the room `MeshRenderer.camera_visible` false, so that it looks in and they still block light.
+Rings under figures, outlines, guides and grids get `MeshRenderer.light_visible` false: seen, but no shadow and no reflection.
 ```sh
 aether call scene.apply '{"ops":[{"op":"create","path":"/torch","set":{"Transform":{"position":[1,2,-1]},"PointLight":{"color":{"srgb":"#ff9a45"},"lumens":600,"range":12}}},{"op":"create","path":"/window","set":{"Transform":{"position":[0,1.5,-3],"rotation":{"deg":[0,180,0]}},"RectLight":{"nits":3000,"width":1,"height":1.2}}}]}'
 ```

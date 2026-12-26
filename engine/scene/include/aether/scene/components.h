@@ -46,6 +46,7 @@ struct MeshRenderer {
     std::string material{};
     bool visible = true;           // false: absent, for the light too
     bool camera_visible = true;    // false: the camera looks through it, but it blocks and reflects light. For cut-away rooms
+    bool light_visible = true;     // false: only the camera sees it, and light passes through. For rings, outlines, guides
     bool cast_shadows = true;
     friend bool operator==(const MeshRenderer&, const MeshRenderer&) = default;
 };
