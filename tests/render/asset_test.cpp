@@ -440,6 +440,32 @@ TEST_CASE("vertex colours are drawn like a texture with the same colours, for th
     }
 }
 
+TEST_CASE("a glTF material that is unlit is drawn as its colour, times texture and vertex colours, with holes where alpha says so") {
+    constexpr std::array<std::array<std::uint8_t, 4>, 4> texels{{{230, 120, 40, 255}, {40, 120, 230, 255}, {188, 188, 188, 255}, {40, 200, 60, 0}}};
+    Project p;
+    Gltf g;
+    const auto t = texture(g, quarters(texels));
+    g.add("materials", json(std::format(R"({{"alphaMode":"MASK","pbrMetallicRoughness":{{"baseColorTexture":{{"index":{}}}}},"extensions":{{"KHR_materials_unlit":{{}}}}}})", t)));
+    g.doc.set("extensionsUsed", json(R"(["KHR_materials_unlit"])"));
+    mesh(g, "sign", quartered(g, {{{1, 1, 1, 1}, {1, 0.5f, 1, 1}, {1, 1, 1, 1}, {1, 1, 1, 1}}}, true, 0));
+    p.file("sign.glb", g.glb());
+    p.s.add({{"MeshRenderer", R"({"mesh":"sign.glb#mesh/sign"})"}});
+    p.s.add({{"DirectionalLight", R"({"lux":50000})"}, {"Transform", R"({"rotation":{"deg":[-30,0,0]}})"}});
+    const auto scene = p.s.extract();
+    CHECK(scene->issues.empty());
+    const auto image = draw(scene, kFront, {Buffer::final}, [](auto& q) { q.settings.vignette = 0, q.frames = 4; }).images[0];
+    const auto off = [&](std::uint32_t x, std::uint32_t y, std::array<double, 3> color) {
+        double out = 0;
+        for (std::size_t c = 0; c < 3; ++c) out = std::max(out, std::fabs(image.bytes[(std::size_t{y} * 256 + x) * 4 + c] - color[c]));
+        return out;
+    };
+    const double half = 255 * (1.055 * std::pow(static_cast<double>(linear(120)) / 2, 1 / 2.4) - 0.055);
+    CHECK(off(80, 80, {230, 120, 40}) <= 1);
+    CHECK(off(176, 80, {40, half, 230}) <= 1);
+    CHECK(off(80, 176, {188, 188, 188}) <= 1);
+    CHECK(off(176, 176, {40, 200, 60}) > 20);  // a hole
+}
+
 TEST_CASE("a vertex colour of one half is one half of the albedo, with the entity's own material too") {
     Project p;
     Gltf g;

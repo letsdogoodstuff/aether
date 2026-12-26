@@ -33,6 +33,11 @@ struct Combine
     Texture2D<float4> gathered;
     Texture2D<float4> reflected;
     Texture2D<float2> brdf_table;
+    Texture2D<float4> unlit;  // see unlit.slang
+    // 0: none of it is in view. 1: `sum` gathers many frames, and the light that it covers is left out: whoever reads the sum divides by what is there.
+    // 2: `sum` is of one frame, and has all light but where something opaque of it is. unlit_layer.slang fills those holes, so that whoever makes
+    // the picture larger sees no edge there and needs to know nothing of this.
+    uint covered;
 }
 ParameterBlock<Combine> combine_params;
 
@@ -49,7 +54,7 @@ float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered, c
     Frame frame = combine_params.frame;
     int3 at = int3(pixel, 0);
     float3 color;
-    float depth = combine_params.depth.Load(at);
+    float depth = combine_params.depth.Load(at), hole = combine_params.covered != 0 ? combine_params.emissive.Load(at).a : 0;
     if (depth > 0)
     {
         color = combine_params.direct.Load(at).rgb + (lit ? indirect_light(pixel, depth) : combine_params.indirect.Load(at).rgb) + combine_params.emissive.Load(at).rgb;
@@ -80,6 +85,7 @@ float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered, c
         float4 now = mul(float4(d, 0), frame.clip_from_world_still), before = mul(float4(d, 0), frame.previous_clip_from_world);
         combine_params.motion[pixel] = before.w > 1e-6 && now.w > 1e-6 ? (before.xy / before.w - now.xy / now.w) * float2(0.5, -0.5) * float2(frame.size) : float2(0);
     }
+    if (combine_params.covered != 0) color *= combine_params.covered == 1 ? 1 - hole : hole < 1 ? 1 : 0;
     if (layered)
     {
         float4 layer = combine_params.layer.Load(at);
@@ -94,6 +100,8 @@ float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered, c
             combine_params.motion[pixel] = float2(f16tof32(motion & 0xFFFF), f16tof32(motion >> 16));
         }
     }
+    // What lies over the glass as well. Where there is a hole nothing says how much of that it is, and little is left to cover.
+    if (combine_params.covered == 1 && hole < 1) color *= saturate((1 - combine_params.unlit.Load(at).a) / (1 - hole));
     if (combine_params.half_floats != 0) color = min(color, 65000);
     if (combine_params.half_floats == 2)
     {

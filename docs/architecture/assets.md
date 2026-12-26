@@ -28,12 +28,12 @@ never touches the file system; accessors, sparse data and views are read with ou
   store nits and are imported with 1.
 - **Material extensions.** Imported into `MaterialData`, cooked, shown by `assets.inspect` (`material`) and reloaded:
   `KHR_materials_emissive_strength` (drawn: it is part of `emissive_nits`), and `_ior`, `_specular`, `_clearcoat`,
-  `_transmission` and `_volume`, which are **not drawn yet**: neither raster nor rays read them.
+  `_transmission` and `_volume`, which are **not drawn yet**: neither raster nor rays read them. `KHR_materials_unlit` is
+  drawn as `Material.unlit`: base colour, texture and vertex colours as they are; it gives no light, whatever its emissive says.
 - **Vertex colours.** `COLOR_0` multiplies the base colour, linear, and its alpha the opacity where the alpha mode is
   `mask` or `blend`, for the camera and every ray. A material of the entity's own keeps the mesh's colours. They are held
   in 8 bits per channel if every value is a step of those, else 16; a mesh without costs no memory and
-  nothing extra for the camera. Not drawn on
-  unlit materials. The camera has pipelines of its own for coloured meshes; rays ask every hit whether there are colours.
+  nothing extra for the camera. The camera has pipelines of its own for coloured meshes; rays ask every hit whether there are colours.
 
   What that asking costs where no mesh has any (measured on an M4, 1920x1080 native, headless, 1024 frames a run,
   medians of three runs, main 853881d without and with vertex colours; GPU ms of the whole picture, of `gi.trace`):

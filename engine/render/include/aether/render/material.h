@@ -43,6 +43,7 @@ struct SurfaceMaterial {
     std::array<SurfaceTexture, slots> textures{};
     using UvTransform = std::array<float, 6>;  // two rows: u' = [0] u + [1] v + [2]
     std::array<UvTransform, slots> uv_transforms = same_for_all({1, 0, 0, 0, 1, 0});
+    bool unlit = false;  // the picture has the base colour as it is. For rays it is matt then and gives no light of its own
     bool tiles = false;  // kTiles is on it (shaders/tiles.slang). Its mean is 1, and rays see the base colour alone
     float clear_depth = 0, wave_height = 0;  // metres. As in scene::Material; opacity then only says what rays make of it
     float foam = 0, flow = 0;
@@ -53,6 +54,14 @@ struct SurfaceMaterial {
     bool wants_second_uvs = false;  // a texture was made for them; we have only the first, and draw it with those
 
     static constexpr std::array<UvTransform, slots> same_for_all(const UvTransform& t) { return {t, t, t, t, t}; }
+    // Leaves its colour and opacity, and nothing that light would need.
+    void set_unlit() {
+        unlit = true;
+        emissive = {};
+        roughness = 1, metallic = 0;
+        for (const Slot s : {surface, normal, light, occlusion}) textures[s] = {}, uv_transforms[s] = uv_transforms[base];
+        emissive_texture_mean = 1;
+    }
     bool see_through() const { return opacity < 1 || reads_alpha; }
     bool water() const { return clear_depth > 0; }
     // Rays have one transform for the textures they read: that of the first there is.

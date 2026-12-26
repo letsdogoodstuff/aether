@@ -211,6 +211,12 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         use(SurfaceMaterial::light, own.emissive_texture);
         if (own.alpha_mode == scene::AlphaMode::opaque && own.opacity < 1) issue(id, "opacity has no effect while alpha_mode is opaque; use blend or mask");
         set_alpha(out, own.alpha_mode, own.alpha_cutoff);
+        if (own.unlit) {
+            const Json::Array* layers = own.layers.as_array();
+            if (own.clear_depth > 0 || (layers != nullptr && !layers->empty())) issue(id, "clear_depth and layers have no effect while unlit is on");
+            out.set_unlit();
+            return out;
+        }
         if (own.clear_depth > 0) {
             // Rays cannot know how deep it is where they meet it. This lets most of them through. It casts no shadow, see below.
             SurfaceMaterial water{.base_color = own.base_color, .opacity = 0.3f, .emissive = out.emissive, .roughness = 0.05f, .emissive_lights = own.emissive_lights,

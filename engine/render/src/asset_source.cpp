@@ -58,6 +58,7 @@ SurfaceMaterial surface_of(const Found& f, const assets::MaterialData& m) {
     use(SurfaceMaterial::occlusion, m.occlusion_texture);
     set_alpha(out, m.alpha_mode, m.alpha_cutoff);
     if (const float all = luminance(out.emissive); all > 0 && out.textures[SurfaceMaterial::light]) out.emissive_texture_mean = std::clamp(luminance(m.hit.emissive_nits) / all, 0.0f, 1.0f);
+    if (m.unlit) out.set_unlit();
     return out;
 }
 

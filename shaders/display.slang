@@ -13,7 +13,8 @@ struct Params
     float2 spread_texel;     // the share of `spread` that a texel is; it covers 2 x 2 pixels
     float2 cells_per_pixel;  // from pixels to the coordinates of `surroundings`
     float vignette;          // the share of a lens's natural falloff towards the corners, or 0
-    uint pad0, pad1, pad2;
+    uint covered;            // 0: there is no `unlit`. 1: the light it covers is missing in `source`. 2: it is not
+    uint pad0, pad1;
     Texture2D<float4> source;
     Texture2D<float4> albedo;
     Texture2D<float> depth;
@@ -23,7 +24,7 @@ struct Params
     Texture2D<float4> surroundings;  // see local_exposure.slang
     SamplerState clamped;
     uint2 drawn;  // the size of albedo, depth and emissive; that of source is `size`
-    uint2 pad;
+    Texture2D<float4> unlit;  // see unlit.slang
 }
 ParameterBlock<Params> params;
 
@@ -32,23 +33,36 @@ ParameterBlock<Params> params;
 // panels of one luminance were exposed by 0.33 of their red, 0.34 of their green and 0.34 of their blue (docs/research/default-look.md).
 // engine/render/src/metering.h does the rest; it sorts, so no atomics are needed.
 public static const uint2 kGrid = uint2(160, 90);
-[shader("compute")][numthreads(8, 6, 1)]
-void measure(uint3 id : SV_DispatchThreadID)
+void measure_cell(uint3 id, constexpr bool beside_unlit)
 {
     if (any(id.xy >= kGrid)) return;
     // The places are a pixel apart, or closer where a cell has fewer than four: what lies beside it must not count, or black next to
     // light would pass for something dim, and a low resolution_scale for a darker picture.
     float2 cell = float2(params.size) / float2(kGrid), apart = min(cell / 4, 1);
     float3 c = 0, glow = 0;  // both from the same places, or the edge of a lamp would pass for something lit
+    float hidden = 0;        // by surfaces that show their colour in any light. They say nothing about how much there is
     for (uint i = 0; i < 16; ++i)
     {
         float2 p = (float2(id.xy) + 0.5) * cell + (float2(i & 3, i >> 2) - 1.5) * apart;
-        c += max(params.source.Load(int3(int2(p), 0)).rgb, 0) / 16;
-        glow += max(params.emissive.Load(int3(int2(p * float2(params.drawn) / float2(params.size)), 0)).rgb, 0) / 16;
+        int3 drawn = int3(int2(p * float2(params.drawn) / float2(params.size)), 0);
+        if (beside_unlit)
+        {
+            float over = params.unlit.Load(int3(int2(p), 0)).a;
+            c += max(params.source.Load(int3(int2(p), 0)).rgb, 0) * (params.covered == 2 ? 1 - over : 1) / 16;
+            hidden += over / 16;
+        }
+        else c += max(params.source.Load(int3(int2(p), 0)).rgb, 0) / 16;
+        glow += max(params.emissive.Load(drawn).rgb, 0) / 16;
     }
     float bright = dot(c, 1.0 / 3), emitted = dot(glow, 1.0 / 3);
-    params.target.Store(id.xy, float4(log2(max(bright * params.to_nits, 1e-30)), emitted * 2 > bright ? 1 : 0, 0, 0));
+    float glows = emitted * 2 > bright ? 1 : 0;
+    if (beside_unlit) bright = hidden > 0.875 ? 0 : bright / (1 - hidden);  // 0 does not count
+    params.target.Store(id.xy, float4(log2(max(bright * params.to_nits, 1e-30)), glows, 0, 0));
 }
+[shader("compute")][numthreads(8, 6, 1)]
+void measure(uint3 id : SV_DispatchThreadID) { measure_cell(id, false); }
+[shader("compute")][numthreads(8, 6, 1)]
+void measure_beside_unlit(uint3 id : SV_DispatchThreadID) { measure_cell(id, true); }
 
 // The look of film as ACES defines it for SDR screens, set to what Unreal 5.8 showed of 256 cards: deep shadows, a long shoulder, and
 // bright colours that fade to white. Steps 2 to 4 and the shares of 0.96 and 0.93 are the Academy's, published with ACES 1.3 (its
@@ -93,12 +107,14 @@ float falloff(uint2 pixel)
 }
 float3 to_srgb(float3 c) { return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 1e-6), 1 / 2.4) - 0.055); }
 
-[shader("compute")][numthreads(8, 8, 1)]
-void tone_map(uint3 id : SV_DispatchThreadID)
+void to_screen(uint3 id, constexpr bool with_unlit)
 {
     if (any(id.xy >= params.size)) return;
     float3 c = max(params.source.Load(int3(id.xy, 0)).rgb, 0);
     float exposure = params.gain;
+    float4 unlit = with_unlit ? params.unlit.Load(int3(id.xy, 0)) : 0;
+    float seen = unlit.a > 0.9995 ? 0 : 1 - unlit.a;  // the share of the pixel that `source` has the light of
+    if (with_unlit && params.covered == 1) c /= max(seen, 1.0 / 256);
     if (params.local > 0)
     {
         float2 fit = params.surroundings.SampleLevel(params.clamped, (float2(id.xy) + 0.5) * params.cells_per_pixel, 0).rg;
@@ -106,13 +122,26 @@ void tone_map(uint3 id : SV_DispatchThreadID)
     }
     if (params.bloom > 0)
     {
-        float3 spread = params.spread.SampleLevel(params.clamped, (float2(id.xy) + 0.5) / 2 * params.spread_texel, 0).rgb;
-        c = lerp(min(c, 65000), spread, params.bloom);
+        float4 spread = params.spread.SampleLevel(params.clamped, (float2(id.xy) + 0.5) / 2 * params.spread_texel, 0);
+        if (with_unlit) spread.rgb /= max(spread.a, 1.0 / 64);
+        c = lerp(min(c, 65000), spread.rgb, params.bloom);
     }
-    if (params.vignette > 0) exposure *= lerp(1, falloff(id.xy), params.vignette);
+    float lens = 1;
+    if (params.vignette > 0)
+    {
+        lens = lerp(1, falloff(id.xy), params.vignette);
+        exposure *= lens;
+    }
     c *= exposure;
     c = saturate(params.curve == 1 ? filmic(c) : c);
+    if (with_unlit) c = saturate(c * seen + unlit.rgb * lens);
     // Less than one 8-bit step of noise, the same in every image, hides banding.
     float2 noise = sample_2d(id.xy, 77, 0);
-    params.target.Store(id.xy, float4(to_srgb(c) + (noise.x + noise.y - 1) / 255, 1));
+    // An unlit colour gets less, so that one of 8 bits stays what it is.
+    if (with_unlit) params.target.Store(id.xy, float4(to_srgb(c) + ((noise.x - 0.5) * lerp(0.85, 1, seen) + (noise.y - 0.5) * seen) / 255, 1));
+    else params.target.Store(id.xy, float4(to_srgb(c) + (noise.x + noise.y - 1) / 255, 1));
 }
+[shader("compute")][numthreads(8, 8, 1)]
+void tone_map(uint3 id : SV_DispatchThreadID) { to_screen(id, false); }
+[shader("compute")][numthreads(8, 8, 1)]
+void tone_map_with_unlit(uint3 id : SV_DispatchThreadID) { to_screen(id, true); }

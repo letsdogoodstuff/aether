@@ -92,6 +92,8 @@ interface Components {
     alpha_cutoff: number;
     /** Draw and light back faces */
     double_sided: boolean;
+    /** The picture shows base_color, times vertex colours and base_color_texture, as exactly that colour, day and night: no light, fog, exposure or tone curve changes it, only the camera's vignette. 1 is the screen's white at any exposure and nothing is brighter; a glow is for the mesh to draw, as with the alpha of its vertices. It does not bloom, and the exposure takes no notice of it. For maps, markers, signs and drawn backgrounds. alpha_mode, opacity and the alpha of vertices work as ever. Other surfaces meet it as matt, of its base_color: it casts shadows and reflects light, but gives none; MeshRenderer.light_visible false ends that too. Roughness, metallic, emissive, the normal texture, clear_depth and layers have no effect */
+    unlit: boolean;
     /** Above 0 the surface is like water: it mirrors, and what lies below shows through, tinted by how much water is in between. The value is how far one sees into it, until 2 % of the contrast is left: 0.5 in a murky pond, 5 in a lake, 30 in a clear sea. base_color is then the colour that deep water takes on; roughness, metallic, opacity and textures have no effect. Lay a flat mesh of its own over the ground below (m) [0 to 10000] */
     clear_depth: number;
     /** With clear_depth: height of the waves, about 25 times as long as they are high: 0.01 in a basin, 0.05 on a pond, 0.3 on a lake. They move while the simulation runs (m) [0 to 100] */
@@ -461,6 +463,8 @@ interface ComponentsInput {
     alpha_cutoff?: number;
     /** Draw and light back faces */
     double_sided?: boolean;
+    /** The picture shows base_color, times vertex colours and base_color_texture, as exactly that colour, day and night: no light, fog, exposure or tone curve changes it, only the camera's vignette. 1 is the screen's white at any exposure and nothing is brighter; a glow is for the mesh to draw, as with the alpha of its vertices. It does not bloom, and the exposure takes no notice of it. For maps, markers, signs and drawn backgrounds. alpha_mode, opacity and the alpha of vertices work as ever. Other surfaces meet it as matt, of its base_color: it casts shadows and reflects light, but gives none; MeshRenderer.light_visible false ends that too. Roughness, metallic, emissive, the normal texture, clear_depth and layers have no effect */
+    unlit?: boolean;
     /** Above 0 the surface is like water: it mirrors, and what lies below shows through, tinted by how much water is in between. The value is how far one sees into it, until 2 % of the contrast is left: 0.5 in a murky pond, 5 in a lake, 30 in a clear sea. base_color is then the colour that deep water takes on; roughness, metallic, opacity and textures have no effect. Lay a flat mesh of its own over the ground below (m) [0 to 10000] */
     clear_depth?: number;
     /** With clear_depth: height of the waves, about 25 times as long as they are high: 0.01 in a basin, 0.05 on a pond, 0.3 on a lake. They move while the simulation runs (m) [0 to 100] */

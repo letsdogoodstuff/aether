@@ -71,6 +71,7 @@ struct Material {
     AlphaMode alpha_mode = AlphaMode::opaque;
     float alpha_cutoff = 0.5f;
     bool double_sided = false;
+    bool unlit = false;        // the picture shows base_color, times vertex colors and texture, as it is, whatever the light and the exposure
     float clear_depth = 0.0f;  // metres. Above 0 the surface is the top of something clear, such as water
     float wave_height = 0.0f;  // metres, on such a surface
     float foam = 0.0f;         // 0 to 1, on such a surface only, where it is shallow

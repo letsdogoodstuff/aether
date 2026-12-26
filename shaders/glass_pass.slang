@@ -136,7 +136,8 @@ float3 all_around_on(GlassInputs p, Surface s, float3 faces, float2 uv, float al
 float3 below(GlassInputs p, uint2 pixel)
 {
     int3 at = int3(pixel, 0);
-    return p.direct.Load(at).rgb + p.indirect.Load(at).rgb + p.emissive.Load(at).rgb;
+    float4 emissive = p.emissive.Load(at);  // w: how much of it an unlit surface hides, see unlit.slang
+    return (p.direct.Load(at).rgb + p.indirect.Load(at).rgb + emissive.rgb) * (1 - emissive.a);
 }
 
 // Where water falls, as far as `foot` tells.

@@ -532,11 +532,10 @@ struct Importer {
                 }
             }
             if (m.unlit) {
-                // An unlit surface shows its colour and reflects nothing.
-                m.emissive_color = m.base_color;
-                m.emissive_nits = settings.emissive_nits_per_unit;
-                m.emissive_texture = m.base_color_texture;
-                m.base_color = {0, 0, 0};
+                // An unlit surface shows its colour, and glows in no other way. Rays take it as matt.
+                m.emissive_color = {0, 0, 0};
+                m.emissive_nits = 0;
+                m.emissive_texture = {};
                 m.metallic = 0;
                 m.roughness = 1;
             }
@@ -744,8 +743,6 @@ struct Importer {
         if (find(p, "TEXCOORD_2")) warn("unsupported_uv_set", "only TEXCOORD_0 and TEXCOORD_1 are imported", path);
         if (find(p, "JOINTS_1")) warn("unsupported_skin_weights", "only four joints per vertex are imported", path);
         if (find(p, "COLOR_1")) warn("unsupported_vertex_color", "only COLOR_0 is imported", path);
-        if (find(p, "COLOR_0") && p.materialIndex && *p.materialIndex < asset.materials.size() && asset.materials[*p.materialIndex].unlit)
-            warn("not_drawn", "imported but not drawn: COLOR_0 of an unlit material", path);
 
         PrimitiveInput in;
         if (p.materialIndex) {

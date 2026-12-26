@@ -484,7 +484,7 @@ too, so the same handover is worth trying there first.
 
 **2D games** (wanted by the user for later, 2026-12-23). There today: an orthographic camera, fast mode only, since radiance mode
 refuses one; textured planes with alpha cut-out. Missing: sprites and sprite sheets with animation, drawing order by layer,
-surfaces without lighting (`unlit` is imported from glTF but not drawn so), tile maps, pixel-exact scaling, physics in a
+tile maps, pixel-exact scaling, physics in a
 plane (Jolt can lock an axis), text and game UI. Text and UI come first, since the user's 3D game needs them as well.
 
 **Animation, next steps** (after skinned figures, 2026-12-23).

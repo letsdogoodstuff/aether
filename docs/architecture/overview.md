@@ -118,6 +118,21 @@ in `radiance`, and with four times the pixels each way 1.6 %, with a standard er
 (`shaders/direct_rays.slang`, `engine/render/src/lamp_memory.h`). Something that moves between a tile and a lamp, a lamp that is new or changed, and a surface that the picture before did not show have it ask anew. So light can come late, but none
 is left out for good. How it was checked, what it saves and where its limits are: `validation.md`, Many lamps behind walls.
 
+**Unlit surfaces** (`shaders/unlit.slang`, `engine/render/src/unlit.h`). `Material.unlit` promises a colour on the
+screen: base_color times vertex colours and texture, whatever the light, the exposure and the tone curve; only the vignette is on it.
+No factor on light could keep that promise, since the curve ends below white and local exposure differs from place to place. So these surfaces have a
+layer of their own, colour and coverage, which is drawn once all light is known and laid over the finished picture in the last pass. The
+alpha of the emissive target says how much light they cover, and bloom, local exposure and metering weigh each place by what is left,
+so a white sheet neither glows nor darkens what is beside it. Automatic exposure leaves out what they cover. In a live picture the light beside a solid one goes on under it for two
+pixels, so that no dark rim appears when the picture is made larger. The layer gathers earlier
+pictures by itself, with the same jitter, motion and rules as the light does, so edges are as smooth, also upscaled. Glass and specks before an
+unlit surface hide so much of the layer as they cover or are bright. Passes and memory (one target of the size drawn, four of the
+size shown, 28 bytes a pixel at native size, 58 MB at 1920x1080) are there only while one is in view, the memory for 300 pictures more.
+A picture without any has the same passes and the same bits as before; the 16 pipelines are made with the first unlit surface that comes into view.
+Rays meet an unlit surface as matt, of its base colour. glTF's `KHR_materials_unlit` is drawn so.
+Limits: `Buffer::hdr` is black where they cover it, and the other inspection buffers show only their depth and motion; in fast mode they occlude nothing on the screen;
+one that lets something through has no motion of its own, so while it moves over a still picture it may smear for up to 8 pictures.
+
 **Surfaces that let light through** (`alpha_mode: blend`) are drawn after the light of the opaque scene is known, over each
 other from far to near, into a layer that the last pass lays over the picture (`shaders/glass_pass.slang`, `record_glass` in
 `renderer.cpp`). `opacity` scales their own colour and emission; the reflection stays whole down to an opacity of 0.1 and

@@ -314,12 +314,13 @@ struct Combine {
     gpu::Air air{};
     Descriptor state{}, panorama{}, clamped{}, depth{}, direct{}, indirect{}, emissive{}, motion{}, sum{}, air_light{}, clouds{};
     std::uint32_t average = 1, half_floats = 0;
-    Descriptor layer{}, nearest{}, normal{}, albedo{}, surface{}, gathered{}, reflected{}, brdf_table{};
+    Descriptor layer{}, nearest{}, normal{}, albedo{}, surface{}, gathered{}, reflected{}, brdf_table{}, unlit{};
+    std::uint32_t covered = 0, end_padding = 0;
     using Self = Combine;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(air), F(state), F(panorama), F(clamped), F(depth), F(direct), F(indirect), F(emissive),
                                                   F(motion), F(sum), F(air_light), F(clouds), F(average), F(half_floats), F(layer), F(nearest),
-                                                  F(normal), F(albedo), F(surface), F(gathered), F(reflected), F(brdf_table)});
+                                                  F(normal), F(albedo), F(surface), F(gathered), F(reflected), F(brdf_table), F(unlit), F(covered)});
     }
 };
 
@@ -370,12 +371,36 @@ struct Display {
     float bloom = 0, local = 0, middle = 0;
     gpu::float2 spread_texel{}, cells_per_pixel{};
     float vignette = 0;
-    std::uint32_t pad0 = 0, pad1 = 0, pad2 = 0;
+    std::uint32_t covered = 0, pad0 = 0, pad1 = 0;
     Descriptor source{}, albedo{}, depth{}, emissive{}, target{}, spread{}, surroundings{}, clamped{};
-    gpu::uint2 drawn{}, pad{};  // the size of albedo, depth and emissive
+    gpu::uint2 drawn{};  // the size of albedo, depth and emissive
+    Descriptor unlit{};
     using Self = Display;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(size), F(to_nits), F(gain), F(curve), F(bloom), F(local), F(middle), F(spread_texel), F(cells_per_pixel), F(vignette), F(pad0), F(pad1), F(pad2), F(source), F(albedo), F(depth), F(emissive), F(target), F(spread), F(surroundings), F(clamped), F(drawn), F(pad)});
+        return rhi::check_block(b, sizeof(Self), {F(size), F(to_nits), F(gain), F(curve), F(bloom), F(local), F(middle), F(spread_texel), F(cells_per_pixel), F(vignette), F(covered), F(pad0), F(pad1), F(source), F(albedo), F(depth), F(emissive), F(target), F(spread), F(surroundings), F(clamped), F(drawn), F(unlit)});
+    }
+};
+
+struct Unlit {  // unlit.slang
+    Geometry geometry{};
+    Descriptor glass{}, nearest{};
+    std::uint32_t has_glass = 0, pad = 0;
+    std::uint64_t end_padding = 0;
+    using Self = Unlit;
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(geometry), F(glass), F(nearest), F(has_glass), F(pad)}); }
+};
+struct UnlitLayer {
+    gpu::uint2 drawn{}, shown{};
+    gpu::float2 jitter{};
+    std::uint32_t has_history = 0, still = 0;
+    float least = 0;
+    std::uint32_t has_layer = 0, fills = 0, pad = 0;
+    Descriptor current{}, depth{}, motion{}, history{}, counts{}, clamped{}, emissive{}, layer{}, picture{}, target{}, new_counts{};
+    gpu::uint2 end{};
+    using Self = UnlitLayer;
+    static Result<void> check(const rhi::ShaderBinding& b) {
+        return rhi::check_block(b, sizeof(Self), {F(drawn), F(shown), F(jitter), F(has_history), F(still), F(least), F(has_layer), F(fills), F(pad), F(current), F(depth), F(motion),
+                                                  F(history), F(counts), F(clamped), F(emissive), F(layer), F(picture), F(target), F(new_counts), F(end)});
     }
 };
 
@@ -383,11 +408,11 @@ struct Bloom {
     gpu::uint2 size{};
     gpu::float2 texel{};
     float own = 0;
-    std::uint32_t pad0 = 0, pad1 = 0, pad2 = 0;
-    Descriptor source{}, clamped{}, target{};
+    std::uint32_t holes = 0, pad1 = 0, pad2 = 0;
+    Descriptor source{}, clamped{}, target{}, unlit{};
     using Self = Bloom;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(size), F(texel), F(own), F(pad0), F(pad1), F(pad2), F(source), F(clamped), F(target)});
+        return rhi::check_block(b, sizeof(Self), {F(size), F(texel), F(own), F(holes), F(pad1), F(pad2), F(source), F(clamped), F(target), F(unlit)});
     }
 };
 
@@ -397,10 +422,11 @@ struct LocalExposure {
     std::int32_t radius = 1;
     std::uint32_t down = 0, fit = 0;
     float share = 0, spread = 1;
+    std::uint32_t last = 0, pad = 0;
     Descriptor source{}, wide{}, target{}, clamped{};
     using Self = LocalExposure;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(size), F(from), F(cell), F(radius), F(down), F(fit), F(share), F(spread), F(source), F(wide), F(target), F(clamped)});
+        return rhi::check_block(b, sizeof(Self), {F(size), F(from), F(cell), F(radius), F(down), F(fit), F(share), F(spread), F(last), F(pad), F(source), F(wide), F(target), F(clamped)});
     }
 };
 

@@ -153,6 +153,29 @@ TEST_CASE("materials, textures and the hit material") {
     CHECK(hole.opacity == 0);
 }
 
+TEST_CASE("an unlit material keeps its colour and texture, gives no light and is matt for rays; colours of vertices bring no warning") {
+    Gltf g;
+    Json image = Json::make_object();
+    image.set("uri", "data:image/png;base64," + test::base64(test::png(2, 2, std::vector<std::uint8_t>(16, 128))));
+    g.add("images", image);
+    g.add("textures", json(R"({"source":0})"));
+    g.add("materials", json(R"({"name":"sign","pbrMetallicRoughness":{"baseColorFactor":[0.25,0.5,1,1],"baseColorTexture":{"index":0},"roughnessFactor":0.1},
+      "emissiveFactor":[1,1,1],"extensions":{"KHR_materials_unlit":{}}})"));
+    g.doc.set("extensionsUsed", json(R"(["KHR_materials_unlit"])"));
+    test::add_grid(g, test::grid(2), 0);
+    const Model m = import_text(g.embedded());
+    REQUIRE(m.materials.size() == 1);
+    const MaterialData& sign = m.materials[0];
+    CHECK(sign.unlit);
+    CHECK(sign.base_color == Vec3{0.25f, 0.5f, 1});
+    CHECK(sign.base_color_texture.texture == 0);
+    CHECK(sign.emissive_nits == 0);
+    CHECK(sign.emissive_texture.texture < 0);
+    CHECK(sign.metallic == 0);
+    CHECK(sign.roughness == 1);
+    CHECK_FALSE(has_warning(m, "not_drawn"));
+}
+
 TEST_CASE("material extensions arrive with their textures, each sampled and transformed its own way") {
     Gltf g;
     Json image = Json::make_object();

@@ -334,6 +334,14 @@ std::vector<ComponentSchema> build_schemas() {
          field<&Material::alpha_cutoff>("alpha_cutoff", number, "", {0.0f, 1e6f},
                                         "In mask mode, alpha below this is not drawn"),
          field<&Material::double_sided>("double_sided", boolean, "", {}, "Draw and light back faces"),
+         field<&Material::unlit>("unlit", boolean, "", {},
+                                 "The picture shows base_color, times vertex colours and base_color_texture, as exactly that colour, day and "
+                                 "night: no light, fog, exposure or tone curve changes it, only the camera's vignette. 1 is the screen's white at any "
+                                 "exposure and nothing is brighter; a glow is for the mesh to draw, as with the alpha of its vertices. It does not bloom, and the "
+                                 "exposure takes no notice of it. For maps, markers, signs and drawn backgrounds. alpha_mode, opacity and the "
+                                 "alpha of vertices work as ever. Other surfaces meet it as matt, of its base_color: it casts shadows and "
+                                 "reflects light, but gives none; MeshRenderer.light_visible false ends that too. Roughness, metallic, "
+                                 "emissive, the normal texture, clear_depth and layers have no effect"),
          field<&Material::clear_depth>("clear_depth", number, "m", {0.0f, 1e4f},
                                        "Above 0 the surface is like water: it mirrors, and what lies below shows through, "
                                        "tinted by how much water is in between. The value is how far one sees into it, until "

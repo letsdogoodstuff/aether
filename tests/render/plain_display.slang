@@ -10,7 +10,7 @@ struct Params  // as in display.slang
     float bloom, local, middle;
     float2 spread_texel, cells_per_pixel;
     float vignette;
-    uint pad0, pad1, pad2;
+    uint covered, pad0, pad1;
     Texture2D<float4> source;
     Texture2D<float4> albedo;
     Texture2D<float> depth;
@@ -19,7 +19,8 @@ struct Params  // as in display.slang
     Texture2D<float4> spread;
     Texture2D<float4> surroundings;
     SamplerState clamped;
-    uint2 drawn, pad;
+    uint2 drawn;
+    Texture2D<float4> unlit;
 }
 ParameterBlock<Params> params;
 

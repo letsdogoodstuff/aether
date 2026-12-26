@@ -37,6 +37,7 @@
 #include "reflected.h"
 #include "shadow_views.h"
 #include "specks.h"
+#include "unlit.h"
 #include "vec.h"
 #include "view.h"
 
@@ -57,6 +58,7 @@ constexpr double kWavesRepeat = 1024;  // seconds, as in water.slang
 constexpr std::uint8_t kSolidKinds = 15;                     // of pipelines, see kind_of
 // What tiles are told of the lamps: numbers, bits in use, bits to look for anew, boxes.
 constexpr std::uint32_t kLampTile = 8, kMostMoved = 32, kToldPerBox = 6, kToldBoxes = 2 * LampMemory::kMostLamps + 2 * LampMemory::kWords;
+constexpr std::uint8_t kUnlitKind = kSolidKinds + 1;         // drawn by Unlit alone
 constexpr std::uint32_t kOpennessCells = 32768, kOpennessTile = 8;  // of openness.slang and openness_view.slang
 constexpr std::uint32_t kFirstOpennessTurns = 16;  // when nothing is known yet
 constexpr std::uint32_t kRtSkyWidth = 256, kRtSkyHeight = 128;
@@ -167,7 +169,7 @@ struct Renderer::Impl {
     Pipeline brdf_table, transmittance, scattering, panorama, overhead, clear_light, integrate, reflections, aerial;
     std::array<Pipeline, kSolidKinds> geometry;  // by kind_of an instance
     std::vector<std::uint8_t> kinds;   // of the scene's instances
-    std::array<bool, kSolidKinds + 1> kinds_present{};
+    std::array<bool, kUnlitKind + 1> kinds_present{};
     bool marks_present = false;  // something that only the camera sees
     // Surfaces that let light through, see glass_pass.slang. All of it is made with the first of them.
     std::vector<std::uint32_t> panes;  // which of the scene's instances they are
@@ -236,12 +238,13 @@ struct Renderer::Impl {
     std::uint32_t openness_calm = 0;   // frames since something moved
     Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, thrown_solid, thrown_alpha, thrown_maps,  // thrown_: where lamps throw pictures
         look_solid, look_alpha, remembered_solid, remembered_alpha, look_thrown_solid, look_thrown_alpha, remembered_thrown_solid, remembered_thrown_alpha,
-        exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
+        exact, ambient, combine, measure, measure_beside_unlit, tone_map, tone_map_with_unlit, inspect, temporal, upscale, present;
     std::optional<Lens> lens;
     std::optional<Clouds> clouds;  // made with the first sky that has some, or haze near the ground: they draw the whole sky
     std::optional<Specks> specks;
     std::optional<OverlayPass> overlay;
     std::optional<LocalAir> local_air;
+    std::optional<Unlit> unlit;
     Owned<SamplerHandle> clamped, compare;
     Descriptor clamped_descriptor{}, compare_descriptor{};
 
@@ -517,6 +520,7 @@ struct Renderer::Impl {
         specks.emplace(device, shaders);
         overlay.emplace(device, shaders);
         local_air.emplace(device, shaders);
+        unlit.emplace(device, shaders);
 
         AETHER_TRY(inspector, load("inspect"));
         AETHER_CHECK(blocks::check<blocks::Inspect>(inspector));
@@ -1039,9 +1043,10 @@ struct Renderer::Impl {
         for (const RenderInstance& i : s.instances) {
             kinds_present[kinds.emplace_back(kind_of(i))] = true;
             marks_present = marks_present || !i.light_visible;
-            if (i.camera_visible && blended(s.materials[i.material])) panes.push_back(static_cast<std::uint32_t>(&i - s.instances.data()));
+            if (i.camera_visible && kinds.back() != kUnlitKind && blended(s.materials[i.material])) panes.push_back(static_cast<std::uint32_t>(&i - s.instances.data()));
         }
         falls.find(s);
+        unlit->find(s);
         shadows = std::move(planned);
         local_ready = false;
         sun_ready.clear();
@@ -1322,6 +1327,15 @@ struct Renderer::Impl {
             AETHER_CHECK(compute_pipeline(*out, program, step + suffix));
         return {};
     }
+    // What only pictures with something unlit need, and so is made with the first of them.
+    Result<void> need_unlit() {
+        AETHER_CHECK(unlit->need());
+        AETHER_CHECK(lens->need_holes());
+        if (tone_map_with_unlit) return {};
+        AETHER_TRY(display, load("display"));
+        AETHER_CHECK(compute_pipeline(measure_beside_unlit, display, "measure_beside_unlit"));
+        return compute_pipeline(tone_map_with_unlit, display, "tone_map_with_unlit");
+    }
     // Every pipeline that some picture can need. One that is made only when it is needed has to be here too: the test "no picture
     // needs a pipeline that is not in the list" looks for those that are not.
     Result<void> need_all() {
@@ -1336,6 +1350,7 @@ struct Renderer::Impl {
             for (const bool radiant : {false, true})
                 if (traces || (how == Shadows::maps && !radiant)) AETHER_CHECK(need_glass({.shadows = how, .radiant = radiant, .sees_sky = traces && !radiant}));
         AETHER_CHECK(local_air->need());
+        AETHER_CHECK(need_unlit());
         AETHER_CHECK(specks->need(true));
         AETHER_CHECK(overlay->need());
         return OverlayPass(device, shaders, Format::bgra8_unorm).need();  // LoadingScreen's
@@ -1593,6 +1608,7 @@ struct Renderer::Impl {
         std::vector<Pane> panes;  // that let light through, from the farthest to the nearest
         float panes_from = 0, panes_to = 0;  // along the viewing direction, in metres: of them, and of the matt specks
         bool water = false;       // is among them
+        Unlit::InView unlit;
         std::uint32_t instances = 0, draw_count = 0;
         std::uint64_t triangles = 0;
     };
@@ -1600,9 +1616,10 @@ struct Renderer::Impl {
     static bool blended(const SurfaceMaterial& m) { return m.see_through() && m.alpha_cutoff < 0; }
     // Which pipeline draws what is opaque of it: 0 both sides, 1 front faces, 2 front faces of a mirrored mesh; plus 3 if it has
     // holes; plus 6 if its mesh has vertex colours; 12 to 14 instead: a material with layers of ground, which has no
-    // holes. kSolidKinds: all of it lets light through.
+    // holes. kSolidKinds: all of it lets light through. kUnlitKind: see unlit.h.
     std::uint8_t kind_of(const RenderInstance& i) const {
         const SurfaceMaterial& m = scene->materials[i.material];
+        if (Unlit::draws(*scene, i)) return kUnlitKind;
         if (blended(m) && m.opacity < 1) return kSolidKinds;
         if (!m.layers.empty()) return static_cast<std::uint8_t>(12 + (m.double_sided ? 0 : mirrored(i.transform) ? 2 : 1));
         const bool tinted = !scene->meshes[i.mesh]->data().colors.empty();
@@ -1667,6 +1684,9 @@ struct Renderer::Impl {
             out.triangles += std::uint64_t{p.index_count / 3} * times;
             if (kinds[seen[at]] == kSolidKinds) ++out.instances;  // else it was counted
         }
+        out.unlit = unlit->in_view(*scene, frustum, eye, numbers, [this](std::uint64_t mesh) { return meshes.at(mesh).first_index; });
+        for (const auto* draws : {&out.unlit.solid, &out.unlit.panes})
+            for (const Unlit::Draw& d : *draws) out.instances += d.count, ++out.draw_count, out.triangles += std::uint64_t{d.index_count / 3} * d.count;
         AETHER_CHECK(local_air->prepare(*scene, frustum, column(camera.transform, 3), camera.far_plane));
         AETHER_CHECK(specks->prepare(*scene, frustum, eye));
         for (const Bounds& b : specks->matt()) lit_by_grid(b);
@@ -1877,6 +1897,8 @@ struct Renderer::Impl {
                                                     .flags = (way.sees_sky ? 1u : 0u) | (occluded ? 2u : 0u) | (way.exact_occlusion ? 4u : 0u), .clear = panorama_target.read}, gx, gy);
             t.indirect.to(list, Use::compute_read);
         }
+        const bool covered = visible.unlit.any();
+        if (covered) AETHER_CHECK(record_unlit(list, way, frame, visible));
         gpu::Air air = way.air;
         air.fog[2] += frame.eye[1] / 1000;
         if (air.fog[0] > 0 || air.fog_color[3] > 0) {
@@ -1902,6 +1924,7 @@ struct Renderer::Impl {
             air.local = local_air->view();
         }
         if (glass) AETHER_CHECK(record_glass(list, way, frame, visible, air, traced ? traced->number : 0));
+        if (!visible.unlit.panes.empty()) AETHER_CHECK(record_unlit_panes(list, way, frame, visible));
         // Specks go onto the picture itself, or if that gathers many frames, which cannot be blended into, onto a layer before it.
         const bool onto = flying && !t.gathers && !way.specks_later, layered = flying && t.gathers;
         if (flying) AETHER_CHECK(light_specks(list, way, frame));
@@ -1916,7 +1939,8 @@ struct Renderer::Impl {
                                                     .clouds = sky.cover > 0 ? clouds->picture() : panorama_target.read, .average = average ? 1u : 0u, .half_floats = targets.gathers ? 0u : scaled() ? 1u : 2u,
                                                     .layer = glass || layered ? t.layer.read : t.emissive.read, .nearest = glass ? t.nearest.read : t.normal.read,
                                                     .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read, .gathered = lit_in_combine ? gi_result : t.emissive.read,
-                                                    .reflected = lit_in_combine ? reflected.result() : t.emissive.read, .brdf_table = brdf_target.read};
+                                                    .reflected = lit_in_combine ? reflected.result() : t.emissive.read, .brdf_table = brdf_target.read,
+                                                    .unlit = covered ? unlit->drawn() : t.emissive.read, .covered = covers(covered)};
             if (lit_in_combine && t.indirect.use != Use::compute_read) t.indirect.to(list, Use::compute_read);  // bound, though not read
             if (onto) {
                 AETHER_CHECK(combine_under_specks(list, block, glass));
@@ -1927,7 +1951,49 @@ struct Renderer::Impl {
             }
             t.motion.to(list, Use::compute_read);
         }
+        if (!visible.unlit.solid.empty() && (glass || flying || !t.gathers)) {
+            const auto pass = list.pass("before unlit");
+            if (!t.gathers) t.sum.to(list, Use::compute_write);
+            unlit->in_front(list, {.emissive = t.emissive.read, .layer = glass || layered ? t.layer.read : t.emissive.read, .picture = t.sum.write,
+                                   .clamped = clamped_descriptor, .has_layer = glass || layered, .fills = !t.gathers});
+        }
         return {};
+    }
+    // For shaders that read or make the picture of the light: see `covered` in resolve.slang.
+    std::uint32_t covers(bool unlit_in_view) const { return !unlit_in_view ? 0 : targets.gathers ? 1 : 2; }
+    // What shows its colour in any light, see unlit.slang. All light is known by now, and nothing of that knows of it; what comes after finds it
+    // in the depth, and nothing in t.emissive to be seen there.
+    Result<void> record_unlit(CommandList& list, const Way& way, const gpu::Frame& frame, const Visible& visible) {
+        Targets& t = targets;
+        AETHER_CHECK(need_unlit());
+        AETHER_CHECK(unlit->need(t.width, t.height, t.shown.width, t.shown.height));
+        AETHER_TRY(inputs, geometry_inputs(way, frame, visible));
+        const auto pass = list.pass("unlit");
+        t.depth.to(list, Use::depth_target);
+        for (Target* c : {&t.emissive, &t.motion}) c->to(list, Use::color_target);
+        unlit->draw(list, inputs, indices, visible.unlit.solid, {.depth = t.depth.texture, .emissive = t.emissive.texture, .motion = t.motion.texture, .some = t.albedo.read, .some_numbers = t.normal.read});
+        for (Target* c : {&t.depth, &t.emissive, &t.motion}) c->to(list, Use::compute_read);
+        return {};
+    }
+    Result<void> record_unlit_panes(CommandList& list, const Way& way, const gpu::Frame& frame, const Visible& visible) {
+        Targets& t = targets;
+        const bool glass = !visible.panes.empty();
+        AETHER_TRY(inputs, geometry_inputs(way, frame, visible));
+        const auto pass = list.pass("unlit, lets light through");
+        Target &layer = glass ? t.layer : t.albedo, &nearest = glass ? t.nearest : t.normal;
+        t.depth.to(list, Use::depth_read);
+        for (Target* r : {&layer, &nearest}) r->to(list, Use::fragment_read);
+        unlit->draw_panes(list, inputs, indices, visible.unlit.panes, {.depth = t.depth.texture, .layer = layer.read, .nearest = nearest.read, .any = glass});
+        for (Target* r : {&t.depth, &layer, &nearest}) r->to(list, Use::compute_read);
+        return {};
+    }
+    // Its layer as it is shown, from earlier pictures and this one. Nothing if none is in view.
+    std::optional<Descriptor> settle_unlit(CommandList& list, const Visible& visible, const gpu::Frame& frame, bool anew, bool still, float least) {
+        if (!visible.unlit.any()) return std::nullopt;
+        const auto pass = list.pass("unlit over time");
+        for (Target* r : {&targets.depth, &targets.motion}) r->to(list, Use::compute_read);
+        unlit->settle(list, {.depth = targets.depth.read, .motion = targets.motion.read, .clamped = clamped_descriptor, .jitter = frame.jitter, .anew = anew, .still = still, .least = least});
+        return unlit->shown();
     }
 
     static gpu::Frame still_frame(gpu::Frame frame) {  // without its jitter
@@ -1945,6 +2011,7 @@ struct Renderer::Impl {
         std::vector<Target*> read{&t.depth, &t.direct, &t.indirect, &t.emissive, &panorama_target};
         if (glass) read.insert(read.end(), {&t.layer, &t.nearest});
         for (Target* r : read) r->to(list, Use::fragment_read);
+        if (block.covered != 0) unlit->to(list, Use::fragment_read);
         air_target.to(list, Use::fragment_read | Use::vertex_read);
         list.barrier(Use::compute_write, Use::fragment_read);  // the sky's state and the clouds
         t.motion.to(list, Use::fragment_write);
@@ -1961,6 +2028,7 @@ struct Renderer::Impl {
         list.end_rendering();
         for (Target* r : read) r->to(list, Use::compute_read);
         for (Target* r : {&air_target, &t.sum, &t.reactive}) r->to(list, Use::compute_read);
+        if (block.covered != 0) unlit->to(list, Use::compute_read);
         reacts = true;
         return {};
     }
@@ -2331,14 +2399,14 @@ struct Renderer::Impl {
         next.to(list, Use::compute_read);
     }
 
-    // `size`: of the picture.
-    void record_measure(CommandList& list, Target& picture, Extent size, float exposure) {
+    // `size`: of the picture, and of the layer of unlit surfaces that covers some of it.
+    void record_measure(CommandList& list, Target& picture, Extent size, float exposure, std::optional<Descriptor> over) {
         const auto pass = list.pass("exposure");
         picture.to(list, Use::compute_read);
         targets.grid.to(list, Use::compute_write);
-        dispatch(list, measure, blocks::Display{.size = {size.width, size.height}, .to_nits = 1 / exposure, .source = picture.read,
+        dispatch(list, over ? measure_beside_unlit : measure, blocks::Display{.size = {size.width, size.height}, .to_nits = 1 / exposure, .covered = covers(over.has_value()), .source = picture.read,
                                               .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.grid.write, .spread = picture.read, .surroundings = picture.read, .clamped = clamped_descriptor,
-                                              .drawn = {targets.width, targets.height}},
+                                              .drawn = {targets.width, targets.height}, .unlit = over.value_or(picture.read)},
                  kGridWidth / 8, kGridHeight / 6);
     }
 
@@ -2354,15 +2422,15 @@ struct Renderer::Impl {
         return {};
     }
 
-    // From the finished light in `picture` to targets.display. `middle`: stops from middle grey that a grey card is meant to have.
-    void record_display(CommandList& list, const Settings& settings, Target& picture, float exposure, float middle) {
+    // From the finished light in `picture` to targets.display, and `over` it the layer of unlit surfaces. `middle`: stops from middle grey that a grey card is meant to have.
+    void record_display(CommandList& list, const Settings& settings, Target& picture, float exposure, float middle, std::optional<Descriptor> over) {
         picture.to(list, Use::compute_read);
         const float bloom = lens->bloom_share(settings.bloom);
         const Lens::Layer& glow = lens->bloom();
         const float local = std::clamp(settings.local_exposure, 0.0f, 1.0f);
         if (bloom > 0 || local > 0) {
             const auto pass = list.pass("half size");  // for both
-            lens->begin(list, picture.read);
+            lens->begin(list, picture.read, over, targets.gathers);
         }
         if (local > 0) {
             const auto pass = list.pass("local exposure");
@@ -2374,11 +2442,11 @@ struct Renderer::Impl {
         }
         const auto pass = list.pass("tone map");
         targets.display.to(list, Use::compute_write);
-        dispatch(list, tone_map, blocks::Display{.size = {targets.shown.width, targets.shown.height}, .to_nits = 1 / exposure, .gain = 1, .curve = settings.tone_curve == ToneCurve::filmic ? 1u : 0u,
-                                                 .bloom = bloom, .local = local, .middle = middle, .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])}, .cells_per_pixel = lens->cells_per_pixel(), .vignette = std::clamp(settings.vignette, 0.0f, 1.0f), .source = picture.read, .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.display.write,
+        dispatch(list, over ? tone_map_with_unlit : tone_map, blocks::Display{.size = {targets.shown.width, targets.shown.height}, .to_nits = 1 / exposure, .gain = 1, .curve = settings.tone_curve == ToneCurve::filmic ? 1u : 0u,
+                                                 .bloom = bloom, .local = local, .middle = middle, .spread_texel = {1 / static_cast<float>(glow.size[0]), 1 / static_cast<float>(glow.size[1])}, .cells_per_pixel = lens->cells_per_pixel(), .vignette = std::clamp(settings.vignette, 0.0f, 1.0f), .covered = covers(over.has_value()), .source = picture.read, .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.display.write,
                                                  .spread = bloom > 0 ? glow.read : picture.read,
                                                  .surroundings = local > 0 ? lens->surroundings().read : picture.read, .clamped = clamped_descriptor,
-                                                 .drawn = {targets.width, targets.height}}, (targets.shown.width + 7) / 8, (targets.shown.height + 7) / 8);
+                                                 .drawn = {targets.width, targets.height}, .unlit = over.value_or(picture.read)}, (targets.shown.width + 7) / 8, (targets.shown.height + 7) / 8);
     }
 
     // Copies a texture out and leaves it readable. The result is tightly packed.
@@ -2507,7 +2575,7 @@ struct Renderer::Impl {
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "exposure"));
             const gpu::Frame frame = frame_of(camera, 0, exposure_scale(ev100), true);
             AETHER_CHECK(record_frame(list, way, frame, visible));
-            record_measure(list, targets.sum, {targets.width, targets.height}, exposure_scale(ev100));
+            record_measure(list, targets.sum, {targets.width, targets.height}, exposure_scale(ev100), visible.unlit.any() ? std::optional(unlit->drawn()) : std::nullopt);
             AETHER_TRY(grid, record_readback(list, targets.grid, kGridWidth, kGridHeight));
             AETHER_TRY(submission, device.submit(std::move(list)));
             AETHER_CHECK(device.wait(submission));
@@ -2731,7 +2799,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     AETHER_TRY(list, device.begin_commands(QueueType::graphics, "live"));
     // Else ours is shown: at rest, and while the two change places.
     const bool alone = live.scaler && live.warms == 0 && !(still && live.still + 1 >= kRestsAfter) && live.fades <= 1;
-    way.specks_later = alone;
+    way.specks_later = alone && !visible.unlit.any();  // what lies over the picture could not lie before those
     AETHER_CHECK(record_frame(list, way, frame, visible, false));
     const std::uint32_t gx = (request.width + 7) / 8, gy = (request.height + 7) / 8;
     Target &history = live.history[live.latest], &next = live.history[1 - live.latest];
@@ -2769,9 +2837,11 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
                                                   .clamped = clamped_descriptor, .target = next.write, .reactive = reacts ? targets.reactive.read : targets.surface.read, .has_reactive = reacts ? 1u : 0u}, gx, gy);
         next.to(list, Use::compute_read);
     }
-    if (alone && specks->any()) AETHER_CHECK(record_specks_over(list, frame, *picture, shown));
-    record_measure(list, *picture, shown, exposure);
-    record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : brighter + metering::meant(*live.ev100 + brighter, *live.night)));
+    if (way.specks_later && specks->any()) AETHER_CHECK(record_specks_over(list, frame, *picture, shown));
+    const std::optional<Descriptor> over = settle_unlit(list, visible, frame, anew, still, least);
+    if (!over) unlit->rest();
+    record_measure(list, *picture, shown, exposure, over);
+    record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : brighter + metering::meant(*live.ev100 + brighter, *live.night)), over);
     AETHER_CHECK(record_overlay(list, request.overlay));
     if (back) {
         const auto pass = list.pass("window");
@@ -3035,8 +3105,9 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
             const auto pass = list.pass("upscale");
             record_upscale(list, frame, larger[1 - index % 2], picture, index > 0, true, 1, 0);
         }
-        record_measure(list, picture, shown, frame.exposure);
-        record_display(list, request.settings, picture, frame.exposure, compensation + (request.ev100 && !request.metered ? 0 : brighter + metering::meant(ev100 + compensation + brighter, night)));
+        const std::optional<Descriptor> over = settle_unlit(list, visible, frame, index == 0, true, 0);
+        record_measure(list, picture, shown, frame.exposure, over);
+        record_display(list, request.settings, picture, frame.exposure, compensation + (request.ev100 && !request.metered ? 0 : brighter + metering::meant(ev100 + compensation + brighter, night)), over);
         AETHER_CHECK(record_overlay(list, request.overlay));
         if (index + 1 == request.frames) {
             AETHER_TRY(g, record_readback(list, targets.grid, kGridWidth, kGridHeight));
@@ -3090,6 +3161,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
     }
     // Only what every frame needs stays.
     targets.inspected.clear();
+    unlit->release();
     return out;
 }
 
