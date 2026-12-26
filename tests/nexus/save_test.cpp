@@ -977,8 +977,11 @@ TEST_CASE("a snapshot has a ground that the game made, each piece written once u
     const fs::path folder = dir.path / ".aether/guard";
     const auto files = [&](std::string_view first) {
         std::map<std::string, fs::file_time_type> out;
-        for (const auto& entry : fs::directory_iterator(folder))
-            if (entry.path().filename().string().starts_with(first)) out.emplace(entry.path().filename().string(), entry.last_write_time());
+        std::error_code gone;  // the writer's thread clears old ones away while this looks
+        for (const auto& entry : fs::directory_iterator(folder)) {
+            const auto written = fs::last_write_time(entry.path(), gone);
+            if (!gone && entry.path().filename().string().starts_with(first)) out.emplace(entry.path().filename().string(), written);
+        }
         return out;
     };
     std::uint64_t changed_at = 0;

@@ -1,5 +1,6 @@
 // The engine's side of the guard: snapshots of the run between two ticks, the way back to one, and the line that tells
 // the player. platform/guard catches the crash; guard_report.cpp says what it was.
+#include <thread>
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -55,6 +56,13 @@ void die_writing(const fs::path& file, const std::string& text) {
 #endif
 }
 
+// For the tests of what goes on while one is being written: its writer waits this long before it starts.
+void written_slowly() {
+#ifndef AETHER_SHIPPED
+    if (const char* ms = std::getenv("AETHER_TEST_SLOW_SNAPSHOT")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(ms)));
+#endif
+}
+
 // Every file of the folder that is a snapshot by its name, whole or not, and its number.
 std::vector<std::pair<std::uint64_t, fs::path>> snapshot_files(const fs::path& folder) {
     std::vector<std::pair<std::uint64_t, fs::path>> out;
@@ -73,29 +81,53 @@ void tell_since(Guard& guard, std::uint64_t since) {
 
 // What the writing of the last one said.
 void written(Engine::Impl& engine) {
-    if (!engine.guard.writing.valid()) return;
-    const std::string problem = engine.guard.writing.get();
-    if (!problem.empty() && !std::exchange(engine.guard.said_unwritten, true))
-        engine.logger.log(LogLevel::error, "guard", "snapshots are not written: " + problem);
+    Guard& guard = engine.guard;
+    if (!guard.writing.valid()) return;
+    const Guard::Written done = guard.writing.get();
+    if (done.picture) {
+        // As for one that could not be taken: once more at the next tick.
+        guard.again = guard.writing_failed = !guard.writing_failed;
+        engine.logger.log(LogLevel::warn, "guard", "no snapshot: " + done.problem + (guard.again ? "; it is tried once more" : ""));
+        return;
+    }
+    guard.writing_failed = false;
+    if (!done.problem.empty() && !std::exchange(guard.said_unwritten, true))
+        engine.logger.log(LogLevel::error, "guard", "snapshots are not written: " + done.problem);
 }
 
-void take(Engine::Impl& engine, char why) {
+void take(Engine::Impl& engine, char why, bool retried = false) {
     Guard& guard = engine.guard;
     if (!engine.sim.world) return;
     written(engine);
     const auto began = Clock::now();
     auto saved = picture_of_run(engine, why != 'q');
-    if (saved && std::getenv("AETHER_TEST_FAIL_SNAPSHOT") && !std::exchange(guard.failed_for_a_test, true))
+    const char* failing = std::getenv("AETHER_TEST_FAIL_SNAPSHOT");
+    const bool fails_later = failing && std::string_view(failing) == "writing";
+    if (saved && failing && !fails_later && !std::exchange(guard.failed_for_a_test, true))
         saved = fail(ErrorCode::internal, "AETHER_TEST_FAIL_SNAPSHOT asked for this one to fail");
     if (!saved) {
         // Once more: at the next tick, or at once where there is none to come.
         guard.again = !guard.again;
         engine.logger.log(LogLevel::warn, "guard", "no snapshot: " + saved.error().front().message + (guard.again ? "; it is tried once more" : ""));
-        if (why == 'q' && guard.again) take(engine, why);
+        if (why == 'q' && guard.again && !retried) take(engine, why, true);
         return;
     }
     guard.again = false;
-    if (engine.game) saved->set("kept", game_snapshot(engine));
+    PictureLater picture = std::move(*saved);
+    if (fails_later && !std::exchange(guard.failed_for_a_test, true))
+        picture = [] { return Result<Json>(fail(ErrorCode::internal, "AETHER_TEST_FAIL_SNAPSHOT asked for this one to fail")); };
+    // The closing one is written out here: nothing is waiting for a tick, and it may still be tried again.
+    if (why == 'q') {
+        auto now = picture();
+        if (!now) {
+            engine.logger.log(LogLevel::warn, "guard", "no snapshot: " + now.error().front().message + (retried ? "" : "; it is tried once more"));
+            if (!retried) take(engine, why, true);
+            return;
+        }
+        picture = [done = std::make_shared<Json>(std::move(*now))] { return Result<Json>(std::move(*done)); };
+    }
+    std::optional<Json> kept_by_game;
+    if (engine.game) kept_by_game = game_snapshot(engine);
     MadeShapes shapes = made_shapes(engine);
     if (std::getenv("AETHER_TEST_TIME_SNAPSHOT"))
         engine.logger.log(LogLevel::info, "guard", std::format("snapshot taken on the tick's thread in {:.2f} ms", std::chrono::duration<double, std::milli>(Clock::now() - began).count()));
@@ -105,26 +137,33 @@ void take(Engine::Impl& engine, char why) {
     if (!guard.number)
         for (const auto& [n, path] : snapshot_files(folder)) guard.number = std::max(guard.number, n);
     if (!guard.since) tell_since(guard, guard.number + 1);
-    saved->set("since", guard.since);
-    if (engine.net && engine.net->at_a_table()) saved->set("table", engine.net->snapshot_state());
+    std::optional<Json> table;
+    if (engine.net && engine.net->at_a_table()) table = engine.net->snapshot_state();
     const fs::path file = folder / std::format("snap-{:08}-{}-{}.save", ++guard.number, unix_now(), why);
-    guard.writing = std::async(std::launch::async, [saved = std::move(*saved), shapes = std::move(shapes), pieces = guard.pieces, file, folder, held = guard.held,
-                                                    data = guard_data(engine), told = engine.options.on_snapshot]() mutable -> std::string {
+    guard.writing = std::async(std::launch::async, [picture = std::move(picture), kept_by_game = std::move(kept_by_game), since = guard.since,
+                                                    table = std::move(table), shapes = std::move(shapes), pieces = guard.pieces, file, folder, held = guard.held,
+                                                    data = guard_data(engine), told = engine.options.on_snapshot]() mutable -> Guard::Written {
         const auto tidy = [&] {
             std::vector<fs::path> left;
             for (const auto& [n, path] : snapshot_files(folder)) left.push_back(path);
             pieces->clean(folder, left);
         };
         tidy();  // of a snapshot that could not be written
+        written_slowly();
+        auto saved = picture();
+        if (!saved) return {saved.error().front().message, true};
+        if (kept_by_game) saved->set("kept", std::move(*kept_by_game));
+        saved->set("since", since);
+        if (table) saved->set("table", std::move(*table));
         // First, or a crash in between would leave a snapshot that names what is not there.
         auto named = pieces->write(file, shapes);
-        if (!named) return named.error().front().message;
-        if (!named->as_array()->empty()) saved.set("shapes", std::move(*named));
-        const std::string text = as_save_text(saved);
+        if (!named) return {named.error().front().message};
+        if (!named->as_array()->empty()) saved->set("shapes", std::move(*named));
+        const std::string text = as_save_text(*saved);
         constexpr std::size_t kMost = std::size_t{256} << 20;  // what reading takes
-        if (text.size() > kMost) return std::format("the run is {} MiB, and a snapshot is at most 256", text.size() >> 20);
+        if (text.size() > kMost) return {std::format("the run is {} MiB, and a snapshot is at most 256", text.size() >> 20)};
         die_writing(fs::path(file).concat(".tmp"), text);
-        if (auto done = platform::write_file_atomic(file, text); !done) return done.error().front().message;
+        if (auto done = platform::write_file_atomic(file, text); !done) return {done.error().front().message};
         // The last two that are whole stay, and whatever the guard may still go back to. All else goes, whole or not.
         const std::vector<Snapshot> all = snapshots(data);
         std::set<fs::path> kept;
@@ -135,7 +174,7 @@ void take(Engine::Impl& engine, char why) {
             if (!kept.contains(path.filename()) && !held.contains(path.filename().string())) fs::remove(path, error);
         tidy();
         if (told) told();
-        return std::string();
+        return {};
     });
 }
 
@@ -230,10 +269,14 @@ void guard_tick(Engine::Impl& engine) {
         }
     }
     if (!engine.options.snapshots || engine.sim.state != Simulation::State::playing || engine.input->replaying()) return;
+    if (guard.writing.valid() && guard.writing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) written(engine);
     const auto now = Clock::now();
     const auto since = now - guard.last;
     const bool due = guard.again || since >= std::chrono::duration<double>(engine.options.snapshot_every) || (guard.checkpoint && since >= kCheckpointsApart);
     if (!due) return;
+    // Never two at once, and no tick waits for one: while the last is still being written, the one that is due is taken at the
+    // first tick after it is done.
+    if (guard.writing.valid()) return;
     const char why = guard.checkpoint ? 'c' : 't';
     guard.checkpoint = false;
     guard.last = now;

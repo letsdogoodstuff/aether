@@ -1019,33 +1019,51 @@ struct Reader {
 }  // namespace
 
 State World::save() const {
-    Impl& s = *impl_;
-    State out;
-    // A body that went since the last step is still in Jolt's list of contacts. The next step throws those away.
-    class Living final : public JPH::StateRecorderFilter {
-    public:
-        explicit Living(const JPH::PhysicsSystem& s) : bodies(s.GetBodyLockInterface()) {}
-        bool ShouldSaveContact(const JPH::BodyID& a, const JPH::BodyID& b) const override { return bodies.TryGetBody(a) != nullptr && bodies.TryGetBody(b) != nullptr; }
-        const JPH::BodyLockInterface& bodies;
-    } living(s.system);
-    JPH::StateRecorderImpl record;
-    s.system.SaveState(record, JPH::EStateRecorderState::All, &living);
+    StateCopy copy = copy_state();
+    return {.bodies = copy.bodies(), .exact = std::move(copy.exact)};
+}
+
+namespace {
+
+// What of a body goes into a saved game, as it was when it was copied.
+struct SavedBody {
+    std::uint64_t entity = 0;
+    std::optional<std::uint64_t> body;
+    bool rest = false, touched = false, jump = false, moving = false;
+    Pose seen;
+    scene::Transform local;
+    std::uint64_t parent = 0;
+    struct Placed {  // of a Part, what is written of it
+        Vec3 position;
+        JPH::Quat rotation;
+        Vec3 scale;
+    };
+    std::vector<Placed> shaped;
+    Vec3 wish{}, actual{}, velocity{}, angular{};
+};
+struct SavedBodies {
+    std::vector<SavedBody> entries;
+    std::uint64_t next = 0;
+    std::vector<std::pair<std::uint32_t, std::uint8_t>> freed;
+    std::vector<std::pair<Pair, Contact>> touching;
+    std::vector<ContactEvent> events;
+    std::vector<std::string> layers;
+    bool all_touched = false;
+};
+
+Json written(const SavedBodies& s) {
     Json entries = Json::make_array();
-    for (const auto& [id, e] : s.entries) {
-        if (e.character) e.character->SaveState(record);
-        Json one(Json::Object{{"id", id.value}, {"body", e.id.IsInvalid() ? Json() : Json(static_cast<std::uint64_t>(e.id.GetIndexAndSequenceNumber()))}});
+    for (const SavedBody& e : s.entries) {
+        Json one(Json::Object{{"id", e.entity}, {"body", e.body ? Json(*e.body) : Json()}});
         if (!e.rest) {
             const scene::Transform& l = e.local;
             one.set("seen", Json(Json::Array{of(e.seen.position), of(e.seen.rotation), of(e.seen.scale)}));
-            one.set("local", Json(Json::Array{of(l.position), of(l.rotation), of(l.scale)})).set("parent", e.parent.value);
+            one.set("local", Json(Json::Array{of(l.position), of(l.rotation), of(l.scale)})).set("parent", e.parent);
             Json parts = Json::make_array();
-            for (const Part& p : e.shaped) parts.push(Json(Json::Array{of(p.position), of(p.rotation), of(p.scale)}));
+            for (const SavedBody::Placed& p : e.shaped) parts.push(Json(Json::Array{of(p.position), of(p.rotation), of(p.scale)}));
             one.set("shape", std::move(parts));
             one.set("wish", of(e.wish)).set("actual", of(e.actual)).set("jump", e.jump).set("touched", e.touched);
-            if (!e.id.IsInvalid() && Impl::moves(e)) {
-                one.set("velocity", of(e.character ? ours(e.character->GetLinearVelocity()) : ours(s.bodies().GetLinearVelocity(e.id))));
-                one.set("angular", of(ours(s.bodies().GetAngularVelocity(e.id))));
-            }
+            if (e.moving) one.set("velocity", of(e.velocity)).set("angular", of(e.angular));
         } else if (e.touched) {
             one.set("touched", true);
         }
@@ -1056,10 +1074,53 @@ State World::save() const {
     for (const auto& [pair, c] : s.touching)
         touching.push(Json(Json::Array{pair.first.value, pair.second.value, c.a.value, c.b.value, of(c.point), of(c.normal), c.sensor}));
     for (const ContactEvent& e : s.events) events.push(Json(Json::Array{e.a.value, e.b.value, e.begin, e.sensor}));
-    for (const std::string& name : s.layers_named) layers.push(name);
-    out.bodies = Json(Json::Object{{"entries", std::move(entries)}, {"next", std::uint64_t{s.next_index}}, {"freed", std::move(freed)},
+    for (const std::string& name : s.layers) layers.push(name);
+    Json out(Json::Object{{"entries", std::move(entries)}, {"next", s.next}, {"freed", std::move(freed)},
                                    {"touching", std::move(touching)}, {"events", std::move(events)}, {"layers", std::move(layers)}});
-    if (s.all_touched) out.bodies.set("all_touched", true);  // by a look since the last step
+    if (s.all_touched) out.set("all_touched", true);  // by a look since the last step
+    return out;
+}
+
+}  // namespace
+
+StateCopy World::copy_state() const {
+    Impl& s = *impl_;
+    StateCopy out;
+    // A body that went since the last step is still in Jolt's list of contacts. The next step throws those away.
+    class Living final : public JPH::StateRecorderFilter {
+    public:
+        explicit Living(const JPH::PhysicsSystem& s) : bodies(s.GetBodyLockInterface()) {}
+        bool ShouldSaveContact(const JPH::BodyID& a, const JPH::BodyID& b) const override { return bodies.TryGetBody(a) != nullptr && bodies.TryGetBody(b) != nullptr; }
+        const JPH::BodyLockInterface& bodies;
+    } living(s.system);
+    JPH::StateRecorderImpl record;
+    s.system.SaveState(record, JPH::EStateRecorderState::All, &living);
+    auto copy = std::make_shared<SavedBodies>();
+    copy->entries.reserve(s.entries.size());
+    for (const auto& [id, e] : s.entries) {
+        if (e.character) e.character->SaveState(record);
+        SavedBody one{.entity = id.value, .rest = e.rest, .touched = e.touched};
+        if (!e.id.IsInvalid()) one.body = e.id.GetIndexAndSequenceNumber();
+        if (!e.rest) {
+            one.jump = e.jump;
+            one.seen = e.seen, one.local = e.local, one.parent = e.parent.value, one.wish = e.wish, one.actual = e.actual;
+            one.shaped.reserve(e.shaped.size());
+            for (const Part& p : e.shaped) one.shaped.push_back({p.position, p.rotation, p.scale});
+            if (!e.id.IsInvalid() && Impl::moves(e)) {
+                one.moving = true;
+                one.velocity = e.character ? ours(e.character->GetLinearVelocity()) : ours(s.bodies().GetLinearVelocity(e.id));
+                one.angular = ours(s.bodies().GetAngularVelocity(e.id));
+            }
+        }
+        copy->entries.push_back(std::move(one));
+    }
+    copy->next = s.next_index;
+    copy->freed = s.freed;
+    copy->touching.assign(s.touching.begin(), s.touching.end());
+    copy->events = s.events;
+    copy->layers = s.layers_named;
+    copy->all_touched = s.all_touched;
+    out.bodies = [copy] { return written(*copy); };
     out.exact = record.GetData();
     return out;
 }

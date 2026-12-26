@@ -825,3 +825,110 @@ AETHER_GAME(game) {
     CHECK_MESSAGE(log.contains("ended with 0"), log);
 }
 #endif
+
+TEST_CASE("guard: a snapshot is a copy of its tick, and no tick waits for its writer") {
+    const auto run = [](const char* slow, bool change) {
+        TempDir dir;
+        write(dir.path / "scripts" / "a.ts", "export default script({ state: { n: 0 }, update() { this.state.n += Math.random() } })\n");
+        set_environment("AETHER_TEST_SLOW_SNAPSHOT", slow);
+        std::string file;
+        double longest = 0;
+        std::size_t meanwhile = 0;
+        {
+            aether::nexus::Engine engine(aether::nexus::EngineOptions{.project = dir.path, .snapshots = true, .snapshot_every = 0.05});
+            const auto call = [&](const char* command, const std::string& args) {
+                const Json reply = engine.handle(0, Json(Json::Object{{"id", 0}, {"cmd", command}, {"args", J(args)}}));
+                REQUIRE_MESSAGE(ok(reply), write_json(reply));
+            };
+            call("entity.create", R"({"path":"/a","set":{"Transform":{},"Script":{"file":"scripts/a.ts"}}})");
+            for (int i = 0; i < 40; ++i)
+                call("entity.create", R"({"path":"/c)" + std::to_string(i) + R"(","set":{"Transform":{"position":[)" + std::to_string(2 * i) + R"(,3,0]},"Collider":{},"RigidBody":{}}})");
+            call("sim.play", "{}");
+            const fs::path folder = dir.path / ".aether" / "guard";
+            const auto files = [&] {
+                std::vector<fs::path> out;
+                std::error_code none;
+                for (fs::directory_iterator it(folder, none), end; !none && it != end; it.increment(none))
+                    if (it->path().extension() == ".save") out.push_back(it->path());
+                std::ranges::sort(out);
+                return out;
+            };
+            const auto tick = [&] {
+                const auto before = std::chrono::steady_clock::now();
+                engine.advance(before);
+                longest = std::max(longest, std::chrono::duration<double>(std::chrono::steady_clock::now() - before).count());
+            };
+            // The first is due at once. What follows runs while its writer waits: the bodies fall, the script counts, things go.
+            // Until the first tick has run, which waits for the script to be compiled: the snapshot is of that tick. A body
+            // that falls tells.
+            const auto fell = [&] {
+                const Json reply = engine.handle(0, Json(Json::Object{{"id", 0}, {"cmd", "sim.motion"}, {"args", J(R"({"entity":"/c0"})")}}));
+                const Json* result = reply.find("result");
+                const Json* velocity = result ? result->find("velocity") : nullptr;
+                return velocity && velocity->as_array() && (*velocity->as_array())[1].as_number().value_or(0) < 0;
+            };
+            for (int i = 0; i < 4000 && !fell(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(6));
+                tick();
+            }
+            REQUIRE(fell());
+            longest = 0;  // the first ticks make the bodies and the first copy: what is asked here is about those after
+            if (change) {
+                call("entity.destroy", R"({"entity":"/c7"})");
+                call("entity.set", R"({"entity":"/c8","set":{"Transform":{"position":[0,90,0]}}})");
+                for (int i = 0; i < 10; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    tick();
+                }
+                meanwhile = files().size();
+            }
+            for (int i = 0; i < 1500 && files().empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            REQUIRE_FALSE(files().empty());
+            std::ifstream in(files().front(), std::ios::binary);
+            file.assign(std::istreambuf_iterator<char>(in), {});
+        }
+        set_environment("AETHER_TEST_SLOW_SNAPSHOT", nullptr);
+        return std::tuple(file, longest, meanwhile);
+    };
+    const auto [plain, quick, none] = run(nullptr, false);
+    const auto [copied, longest, meanwhile] = run("600", true);
+    CHECK(plain.size() > 4000);
+    CHECK(copied == plain);
+    CHECK(meanwhile == 0);  // ten ticks, each of them one at which the next was due, and not a second writer
+    CHECK(longest < 0.3);
+}
+
+TEST_CASE("guard: a snapshot that fails on the thread that writes it is tried once more") {
+    TempDir dir;
+    set_environment("AETHER_TEST_FAIL_SNAPSHOT", "writing");
+    std::vector<std::string> said;
+    {
+        aether::nexus::Engine engine(aether::nexus::EngineOptions{.project = dir.path, .snapshots = true, .snapshot_every = 3600});
+        engine.log().set_sink([&](const aether::LogRecord& r) { said.push_back(r.message); });
+        const auto call = [&](const char* command, const char* args) {
+            const Json reply = engine.handle(0, Json(Json::Object{{"id", 0}, {"cmd", command}, {"args", J(args)}}));
+            REQUIRE_MESSAGE(ok(reply), write_json(reply));
+        };
+        call("entity.create", R"({"path":"/a","set":{"Transform":{}}})");
+        call("sim.play", "{}");
+        const auto written = [&] {
+            std::error_code none;
+            int n = 0;
+            for (fs::directory_iterator it(dir.path / ".aether" / "guard", none), end; !none && it != end; it.increment(none)) n += it->path().extension() == ".save";
+            return n;
+        };
+        // Until it is there, and a few ticks more in which no second one may follow.
+        for (int i = 0, after = 0; i < 500 && after < 10; ++i, after += written() > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            engine.advance(std::chrono::steady_clock::now());
+        }
+        CHECK(std::ranges::count_if(said, [](const std::string& s) { return s.contains("it is tried once more"); }) == 1);
+        CHECK(std::ranges::count_if(said, [](const std::string& s) { return s.contains("no snapshot"); }) == 1);
+        // Taken at the tick after, long before the next one is due.
+        std::string everything;
+        for (const std::string& line : said) everything += line + "\n";
+        INFO(everything);
+        CHECK(written() == 1);
+    }
+    set_environment("AETHER_TEST_FAIL_SNAPSHOT", nullptr);
+}

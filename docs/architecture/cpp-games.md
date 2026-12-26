@@ -126,6 +126,12 @@ what is made anew (meshes built by code). `keep` in `AETHER_GAME` itself or in `
 when that runs. A later build reads them by the rules above; `load` returns false for bytes it does not know, and that
 object starts fresh with one line.
 
+The game's thread only copies what the snapshot is made of (the two worlds, the physics record, what scripts and `keep`
+hold); the thread that writes it turns the copy into the file, while the game goes on and changes what was copied. There
+is never a second one at work: a snapshot that falls due while the last is still being written is taken at the first tick
+after that, and no tick waits (only the closing one does, and `game.recover`). `game.save` is as before: it answers when
+the file is there.
+
 The triangles that colliders take from meshes the code has made (`game.mesh`) lie beside the snapshots, as
 `piece-<hash of the content>.mesh`, 12 bytes a vertex and 12 a triangle. Each is written once, not again until it changes, and
 goes with the last snapshot that names it. So when `on_restore` runs, the bodies are where they were, on that ground or in the
@@ -213,3 +219,7 @@ A snapshot on the game's thread, in a copy of a game of 570 entities (25 in one 
 not in them): median 2.8 ms, most 8.1 ms; 174 kB.
 With eight pieces of made ground at rest (42,432 triangles, 120 things): 1.7 ms, and 11.8 ms with 500 falling crates, which
 may show as a stutter (not looked at); the pieces are 774 KB, written once (2026-12-25, medians, alone in the queue).
+Since then only copying is left on the game's thread. The same made ground, headless, alone in the queue (2026-12-25,
+medians of 21): 0.27 ms with 110 crates and 0.80 ms with 500, against 8.0 and 23.2 ms just before the change in the same
+runs' setup. The first snapshot of a run and the closing one are longer (the closing one is written out on the game's
+thread). Until the file is written the copy holds about 1.8 MB at 500 crates, 2.5 MB at most.

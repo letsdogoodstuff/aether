@@ -51,7 +51,12 @@ struct Guard {
     std::string last_run;        // the newest when the engine started
     std::uint64_t since = 0;     // the number of this run's first snapshot, or of the run it goes on from
     bool said_playing = false;
-    std::future<std::string> writing;  // why it was not written, if it was not
+    struct Written {
+        std::string problem;    // why it was not written, if it was not
+        bool picture = false;   // it was the run that could not be written out, not the file: that is tried once more
+    };
+    std::future<Written> writing;
+    bool writing_failed = false;  // the picture of the last one, so that the next is not tried out of turn too
     bool said_unwritten = false;
     std::shared_ptr<ShapeFiles> pieces = std::make_shared<ShapeFiles>();  // of whoever writes
     std::string last_input, table;
@@ -509,7 +514,10 @@ void game_saving(Engine::Impl& engine);  // says what a saved game will not hold
 void add_game(Engine::Impl& engine);     // the project's C++, before the scripts; commands_game.cpp
 Json game_snapshot(Engine::Impl& engine);                            // what the C++ keeps, for a snapshot
 void game_restore(Engine::Impl& engine, const Json& kept);          // put back as the game asks for it
-Result<Json> picture_of_run(Engine::Impl& engine, bool goes_on);     // what game.save holds, for a snapshot: quickly if the game goes on
+// What game.save holds, for a snapshot: quickly if the game goes on. Only copies are made here; calling what comes back, once,
+// writes them out as Json and touches nothing of the engine, so it may be on another thread.
+using PictureLater = std::function<Result<Json>()>;
+Result<PictureLater> picture_of_run(Engine::Impl& engine, bool goes_on);
 std::string as_save_text(const Json& saved);
 Result<Json> read_save(const std::filesystem::path& path);
 // `pieces`: the folder of the snapshot, where the triangles of made meshes are.
@@ -623,7 +631,7 @@ Result<void> load_scripts(Engine::Impl& engine, const Json& saved);     // likew
 // The actions of `held` that are a menu's and not the game's, and keeping them from it in a game loaded over this one.
 std::set<std::string, std::less<>> menu_inputs(Engine::Impl& engine, const input::Frame& held);
 void withhold_inputs(Engine::Impl& engine, const std::set<std::string, std::less<>>& names);
-Json save_physics(Engine::Impl& engine, std::string& exact, Result<void>* holds);  // commands_physics.cpp; `holds`: whether load_physics() will take it
+std::function<Json()> save_physics(Engine::Impl& engine, std::string& exact, Result<void>* holds);  // commands_physics.cpp; `holds`: whether load_physics() will take it
 Result<void> load_physics(Engine::Impl& engine, const Json& bodies, std::string_view exact, const Json& cooking);
 // What a mesh collider of this model is made of: every triangle up to 200,000; above that the finest detail level under it
 // whose error at `scale` is under 1 cm, else the finest that a collider may have. `fits` false: there is none.

@@ -210,8 +210,8 @@ struct File {
 // out before, by an earlier run too, and is far higher after an engine that was killed.
 // With every field: an entity comes back as it was under an engine with other defaults too, and the hash tells when those have changed the scene.
 std::string fingerprint(std::string_view scene) { return hex(digest(scene.substr(std::min(scene.find('\n'), scene.size())))); }
-Result<File> scene_file(const World& world) {
-    auto text = scene::save_scene(world, scene::kSceneLimits, scene::Fields::all);
+Result<File> scene_file(const scene::Snapshot& world, std::uint64_t next_id) {
+    auto text = scene::save_scene(world, next_id, scene::kSceneLimits, scene::Fields::all);
     if (!text) return fail(std::move(text.error()));
     auto parsed = parse_json(*text, scene::kSceneLimits);
     if (!parsed) return fail(std::move(parsed.error()));
@@ -220,18 +220,64 @@ Result<File> scene_file(const World& world) {
         for (const Json& r : *all->as_array()) out.records.emplace(id_of(r), r);
     return out;
 }
+Result<File> scene_file(const World& world) { return scene_file(world.snapshot(), world.next_id()); }
 
 // ---- the picture
 
+// The picture is made in two steps. take_picture copies what only the game's thread may read; finish_picture turns the copies into
+// what is written, on any thread. A snapshot does the second on the thread that writes it: it is by far the longer one.
+struct Taken {
+    scene::Snapshot authored, running;
+    std::uint64_t authored_next = 0, running_next = 0;
+    Json game_version, scripts, driven, animation, input, navigation, audio, terrain, cooking, authors, carried;
+    std::uint64_t tick = 0, still = 0;
+    std::function<Json()> bodies;      // writes the bodies out from their copy
+    std::string exact;                 // Jolt's record
+    std::optional<std::string> level;  // the scene the run is in, if not the authored one
+};
+
 // `holds`: whether it can be put back; it is still good to compare with.
-Result<Json> picture(Engine::Impl& engine, Result<void>* holds = nullptr, bool snapshot = false) {
+Result<Taken> take_picture(Engine::Impl& engine, Result<void>* holds, bool snapshot) {
     if (!engine.sim.world) return fail(ErrorCode::invalid_value, "the simulation is stopped; there is nothing to save");
-    auto authored = scene_file(engine.sim.base(engine.authored));
+    Taken out;
+    const World& base = engine.sim.base(engine.authored);
+    out.authored = base.snapshot();
+    out.authored_next = base.next_id();
+    out.running = engine.sim.world->snapshot();
+    out.running_next = std::max(engine.sim.world->next_id(), engine.authored.next_id());
+
+    out.driven = Json::make_array();
+    forget_dead(engine.sim);  // a command may have destroyed one since the last tick
+    for (const auto& [id, type] : engine.sim.driven) out.driven.push(Json(Json::Array{id.value, static_cast<std::uint64_t>(type)}));
+
+    auto scripts = save_scripts(engine);
+    if (!scripts) return fail(std::move(scripts.error()));
+    out.scripts = std::move(*scripts);
+    out.bodies = save_physics(engine, out.exact, holds);
+    out.game_version = Json(game_version(engine));
+    out.tick = engine.sim.tick;
+    out.still = engine.sim.still;
+    out.animation = animation_of(engine);
+    out.input = Json(Json::Object{{"previous", frame_of(engine.input->previous())}, {"current", frame_of(engine.input->current())},
+                                  {"pointer_before", pointer_of(engine.input->pointer_before())}, {"pointer", pointer_of(engine.input->pointer())},
+                                  {"cursor_free", engine.input->cursor_free()}});
+    out.navigation = save_navigation(engine);
+    out.audio = save_audio(engine);
+    out.terrain = save_terrain(engine);
+    out.cooking = save_cooking(engine);
+    out.authors = save_authors(engine, snapshot);
+    if (engine.sim.level) out.level = engine.sim.level_path, out.carried = engine.sim.carried;
+    return out;
+}
+
+Result<Json> finish_picture(Taken taken) {
+    // next_id is only in the first line, which the fingerprint leaves out and nothing else reads.
+    auto authored = scene_file(taken.authored, taken.authored_next);
     if (!authored) return fail(std::move(authored.error()));
-    auto running = scene_file(*engine.sim.world);
+    auto running = scene_file(taken.running, taken.running_next);
     if (!running) return fail(std::move(running.error()));
 
-    Json changed = Json::make_array(), destroyed = Json::make_array(), driven = Json::make_array();
+    Json changed = Json::make_array(), destroyed = Json::make_array();
     for (const auto& [id, record] : running->records) {
         const auto before = authored->records.find(id);
         if (before != authored->records.end() && before->second == record) continue;
@@ -239,38 +285,35 @@ Result<Json> picture(Engine::Impl& engine, Result<void>* holds = nullptr, bool s
     }
     for (const auto& [id, record] : authored->records)
         if (!running->records.contains(id)) destroyed.push(Json(Json::Object{{"id", id}, {"was", was_of(record)}}));
-    forget_dead(engine.sim);  // a command may have destroyed one since the last tick
-    for (const auto& [id, type] : engine.sim.driven) driven.push(Json(Json::Array{id.value, static_cast<std::uint64_t>(type)}));
-
-    auto scripts = save_scripts(engine);
-    if (!scripts) return fail(std::move(scripts.error()));
-    std::string exact;
-    Json bodies = save_physics(engine, exact, holds);
     Json out(Json::Object{
-        {"game_version", game_version(engine)},
+        {"game_version", std::move(taken.game_version)},
         {"scene_hash", fingerprint(authored->text)},
-        {"tick", engine.sim.tick},
-        {"still", engine.sim.still},  // ticks of them in which the game was paused
-        {"next_id", std::max(engine.sim.world->next_id(), engine.authored.next_id())},
+        {"tick", taken.tick},
+        {"still", taken.still},  // ticks of them in which the game was paused
+        {"next_id", taken.running_next},
         {"changed", std::move(changed)},
         {"destroyed", std::move(destroyed)},
-        {"driven", std::move(driven)},
-        {"scripts", std::move(*scripts)},
-        {"physics", Json(Json::Object{{"build", std::string(kExactBuild)}, {"bodies", std::move(bodies)}, {"exact", base64_of(exact)}})},
-        {"animation", animation_of(engine)},
-        {"input", Json(Json::Object{{"previous", frame_of(engine.input->previous())}, {"current", frame_of(engine.input->current())},
-                                    {"pointer_before", pointer_of(engine.input->pointer_before())}, {"pointer", pointer_of(engine.input->pointer())},
-                                    {"cursor_free", engine.input->cursor_free()}})},
-        {"navigation", save_navigation(engine)},
-        {"audio", save_audio(engine)},
+        {"driven", std::move(taken.driven)},
+        {"scripts", std::move(taken.scripts)},
+        {"physics", Json(Json::Object{{"build", std::string(kExactBuild)}, {"bodies", taken.bodies()}, {"exact", base64_of(taken.exact)}})},
+        {"animation", std::move(taken.animation)},
+        {"input", std::move(taken.input)},
+        {"navigation", std::move(taken.navigation)},
+        {"audio", std::move(taken.audio)},
         {"not_saved", Json::make_array()},  // what was at work and could not be: nothing, as things are
     });
-    if (Json terrain = save_terrain(engine); !terrain.is_null()) out.set("terrain", std::move(terrain));
-    if (Json cooking = save_cooking(engine); !cooking.is_null()) out.set("cooking", std::move(cooking));
-    if (Json authors = save_authors(engine, snapshot); !authors.is_null()) out.set("authors", std::move(authors));
+    if (!taken.terrain.is_null()) out.set("terrain", std::move(taken.terrain));
+    if (!taken.cooking.is_null()) out.set("cooking", std::move(taken.cooking));
+    if (!taken.authors.is_null()) out.set("authors", std::move(taken.authors));
     // A save without these is of the authored scene.
-    if (engine.sim.level) out.set("level", engine.sim.level_path).set("carried", engine.sim.carried);
+    if (taken.level) out.set("level", std::move(*taken.level)).set("carried", std::move(taken.carried));
     return out;
+}
+
+Result<Json> picture(Engine::Impl& engine, Result<void>* holds = nullptr) {
+    auto taken = take_picture(engine, holds, false);
+    if (!taken) return fail(std::move(taken.error()));
+    return finish_picture(std::move(*taken));
 }
 
 // A scene of the project, for a run to be in.
@@ -547,11 +590,12 @@ Result<std::vector<std::string>> load(Engine::Impl& engine, const std::string& s
 
 }  // namespace
 
-Result<Json> picture_of_run(Engine::Impl& engine, bool goes_on) {
+Result<PictureLater> picture_of_run(Engine::Impl& engine, bool goes_on) {
     Result<void> holds;
-    auto saved = picture(engine, &holds, goes_on);
-    if (saved && !holds) return fail(std::move(holds.error()));  // no way back would lead to it, and it would push out one that does
-    return saved;
+    auto taken = take_picture(engine, &holds, goes_on);
+    if (!taken) return fail(std::move(taken.error()));
+    if (!holds) return fail(std::move(holds.error()));  // no way back would lead to it, and it would push out one that does
+    return PictureLater([taken = std::make_shared<Taken>(std::move(*taken))] { return finish_picture(std::move(*taken)); });
 }
 std::string as_save_text(const Json& saved) { return save_text_of(saved); }
 Result<Json> read_save(const fs::path& path) { return read_save_file(path); }

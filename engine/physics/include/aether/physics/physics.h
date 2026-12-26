@@ -99,9 +99,19 @@ struct State {
     std::string exact;  // Jolt's own record and each character's, as bytes; only the same build may read them
 };
 
+// The same, taken quickly. The copy holds nothing of the World: `bodies` writes it out, once or again, on any thread, also
+// after the World has gone on or gone. copy_state() itself is for the thread that steps the World, between steps, as save()
+// is. Per body it copies a few hundred bytes and Jolt's record of it; writing them out is what takes long, about 16 us a
+// body on an M4.
+struct StateCopy {
+    std::function<Json()> bodies;
+    std::string exact;
+};
+
 class World {
 public:
     State save() const;
+    StateCopy copy_state() const;
     // Whether load() will take what save() gave: not if something is so far out, or so fast, that the record does not hold it.
     Result<void> holds(const State& saved) const;
     // Into a World that has not been used, with the scene as it was when save() was called. With `exact` the next steps are

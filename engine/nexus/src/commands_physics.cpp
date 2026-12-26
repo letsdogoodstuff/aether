@@ -407,15 +407,16 @@ void meshes_changed(Engine::Impl& engine) {
 
 MadeShapes made_shapes(Engine::Impl& engine) { return engine.physics->made_shapes(); }
 
-Json save_physics(Engine::Impl& engine, std::string& exact, Result<void>* holds) {
-    if (!engine.physics->made()) return Json();
+std::function<Json()> save_physics(Engine::Impl& engine, std::string& exact, Result<void>* holds) {
+    if (!engine.physics->made()) return [] { return Json(); };
     // What was changed since the last step, by a command or while the game was paused, reaches the bodies first: the save has the scene
     // as it is now, and what lay on a ground that is another now would not wake.
     const physics::World& world = engine.physics->asked();
-    physics::State state = world.save();
-    if (holds) *holds = world.holds(state);
+    physics::StateCopy copy = world.copy_state();
+    physics::State state{.bodies = {}, .exact = std::move(copy.exact)};
+    if (holds) *holds = world.holds(state);  // it is the record that may not take what there is
     exact = std::move(state.exact);
-    return std::move(state.bodies);
+    return std::move(copy.bodies);
 }
 
 Json save_cooking(Engine::Impl& engine) { return engine.physics->save_cooking(); }

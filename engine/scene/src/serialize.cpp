@@ -138,9 +138,12 @@ Json record_to_json(const EntityRecord& record, Fields which) {
 }
 
 Result<std::string> save_scene(const World& world, const JsonLimits& limits, Fields which) {
-    const Snapshot snapshot = world.snapshot();
+    return save_scene(world.snapshot(), world.next_id(), limits, which);
+}
+
+Result<std::string> save_scene(const Snapshot& snapshot, std::uint64_t next_id, const JsonLimits& limits, Fields which) {
     std::string out = std::format("{{\"format\":\"{}\",\"version\":{},\"next_id\":\"{}\",\"entities\":[", kFormat,
-                                  kSceneFormatVersion, to_string(EntityId{world.next_id()}));
+                                  kSceneFormatVersion, to_string(EntityId{next_id}));
     // One entity at a time, which keeps one entity per line and avoids a second copy of the scene.
     const char* separator = "\n";
     for (const auto& record : snapshot.records()) {
