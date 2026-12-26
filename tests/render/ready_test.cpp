@@ -30,6 +30,7 @@ std::shared_ptr<const render::RenderScene> everything(Stage& s) {
     s.add({{"Particles", R"({"rate":900,"emissive_nits":3000})"}, {"Transform", R"({"position":[0,0.5,3]})"}});
     s.add({{"Particles", R"({"rate":900,"emissive_nits":0,"color":[0.5,0.5,0.5]})"}, {"Transform", R"({"position":[-1,0.5,3]})"}});
     s.add({{"FogVolume", R"({"visual_range":20})"}, {"Transform", R"({"position":[2,1,1],"scale":[4,2,4]})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:cylinder","light_visible":false})"}, {"Transform", R"({"position":[0,0.02,2],"scale":[1,0.04,1]})"}});
     return s.running(120);
 }
 

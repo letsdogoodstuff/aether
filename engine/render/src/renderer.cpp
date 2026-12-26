@@ -230,11 +230,13 @@ struct Renderer::Impl {
     bool occlusion_of_live = false;
     float occlusion_radius = 0;        // with which it was made
     std::size_t occlusion_latest = 0;
+    struct OcclusionSteps { Pipeline pick, search, smooth, gather; };
+    std::array<OcclusionSteps, 2> occlusion_steps;  // [1]: for a scene with something that only the camera sees, made with the first of those
     std::uint32_t occlusion_turn = 0;
     std::uint32_t openness_calm = 0;   // frames since something moved
     Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, thrown_solid, thrown_alpha, thrown_maps,  // thrown_: where lamps throw pictures
         look_solid, look_alpha, remembered_solid, remembered_alpha, look_thrown_solid, look_thrown_alpha, remembered_thrown_solid, remembered_thrown_alpha,
-        pick, pick_marked, search, smooth, gather, exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
+        exact, ambient, combine, measure, tone_map, inspect, temporal, upscale, present;
     std::optional<Lens> lens;
     std::optional<Clouds> clouds;  // made with the first sky that has some, or haze near the ground: they draw the whole sky
     std::optional<Specks> specks;
@@ -488,12 +490,8 @@ struct Renderer::Impl {
 
         AETHER_TRY(ao, load("occlusion"));
         AETHER_CHECK(blocks::check<blocks::Occlusion>(ao));
-        AETHER_CHECK(compute_pipeline(pick, ao, "pick"));
-        AETHER_CHECK(compute_pipeline(pick_marked, ao, "pick_marked"));
-        AETHER_CHECK(compute_pipeline(search, ao, "search"));
-        AETHER_CHECK(compute_pipeline(smooth, ao, "smooth"));
-        AETHER_CHECK(compute_pipeline(gather, ao, "gather"));
         AETHER_CHECK(compute_pipeline(exact, ao, "exact"));
+        AETHER_CHECK(need_occlusion(false));
 
         AETHER_TRY(sky_program, load("ambient"));
         AETHER_CHECK(blocks::check<blocks::Ambient>(sky_program));
@@ -1315,6 +1313,15 @@ struct Renderer::Impl {
         clouds.emplace(std::move(made));
         return {};
     }
+    Result<void> need_occlusion(bool marked) {
+        OcclusionSteps& steps = occlusion_steps[marked];
+        if (steps.gather) return {};
+        AETHER_TRY(program, load("occlusion"));
+        const std::string suffix = marked ? "_marked" : "";
+        for (const auto& [out, step] : {std::pair{&steps.pick, "pick"}, std::pair{&steps.search, "search"}, std::pair{&steps.smooth, "smooth"}, std::pair{&steps.gather, "gather"}})
+            AETHER_CHECK(compute_pipeline(*out, program, step + suffix));
+        return {};
+    }
     // Every pipeline that some picture can need. One that is made only when it is needed has to be here too: the test "no picture
     // needs a pipeline that is not in the list" looks for those that are not.
     Result<void> need_all() {
@@ -1324,6 +1331,7 @@ struct Renderer::Impl {
             AETHER_CHECK(need_radiance(64, 64, {.mode = Mode::radiance}));
         }
         AETHER_CHECK(need_clouds());
+        AETHER_CHECK(need_occlusion(true));
         for (const Shadows how : {Shadows::maps, Shadows::rays})
             for (const bool radiant : {false, true})
                 if (traces || (how == Shadows::maps && !radiant)) AETHER_CHECK(need_glass({.shadows = how, .radiant = radiant, .sees_sky = traces && !radiant}));
@@ -1853,6 +1861,7 @@ struct Renderer::Impl {
             t.indirect.to(list, Use::compute_read);
         }
         const bool occluded = !way.radiant && settings.ambient_occlusion && sky.kind != 0;
+        if (occluded) AETHER_CHECK(need_occlusion(marks_present));
         if (occluded) record_occlusion(list, way, frame);
         else occlusion_known = false;
         if (way.sees_sky) AETHER_CHECK(record_openness(list, frame));
@@ -2220,6 +2229,7 @@ struct Renderer::Impl {
     void record_occlusion(CommandList& list, const Way& way, const gpu::Frame& frame) {
         Targets& t = targets;
         const auto pass = list.pass("ambient occlusion");
+        const OcclusionSteps& steps = occlusion_steps[marks_present];
         t.motion.to(list, Use::compute_read);
         const std::uint32_t gx = (t.width + 7) / 8, gy = (t.height + 7) / 8, group = 8 * kOcclusionBlock,
                             hx = (t.width + group - 1) / group, hy = (t.height + group - 1) / group;
@@ -2235,18 +2245,18 @@ struct Renderer::Impl {
             b.still = way.still || i > 0 ? 1 : 0;
             if (!way.exact_occlusion) {
                 t.distances.to(list, Use::compute_write);
-                dispatch(list, marks_present ? pick_marked : pick, b, hx, hy);
+                dispatch(list, steps.pick, b, hx, hy);
                 t.distances.to(list, Use::compute_read);
                 t.raw_found.to(list, Use::compute_write);
                 b.found = t.found.read;
                 if (t.found.use == Use::none) t.found.to(list, Use::compute_read);  // bound, though not read
                 b.target = t.raw_found.write;
-                dispatch(list, search, b, hx, hy);
+                dispatch(list, steps.search, b, hx, hy);
                 t.raw_found.to(list, Use::compute_read);
                 t.found.to(list, Use::compute_write);
                 b.found = t.raw_found.read;
                 b.target = t.found.write;
-                dispatch(list, smooth, b, hx, hy);
+                dispatch(list, steps.smooth, b, hx, hy);
                 t.found.to(list, Use::compute_read);
                 b.found = t.found.read;
             } else {
@@ -2258,7 +2268,7 @@ struct Renderer::Impl {
             next.to(list, Use::compute_write);
             b.history = before.read;
             b.target = next.write;
-            dispatch(list, way.exact_occlusion ? exact : gather, b, gx, gy);
+            dispatch(list, way.exact_occlusion ? exact : steps.gather, b, gx, gy);
             next.to(list, Use::compute_read);
             occlusion_latest = 1 - occlusion_latest;
             occlusion_known = true;

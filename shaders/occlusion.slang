@@ -45,26 +45,18 @@ int2 place()
 int2 pixel_of(int2 texel) { return min(texel * kBlock + place(), int2(params.frame.size) - 1); }
 float3 position_of(int2 pixel, float along) { return params.frame.position(params.frame.sample_point(uint2(pixel)), along); }
 
-[shader("compute")][numthreads(8, 8, 1)]
-void pick(uint3 id : SV_DispatchThreadID)
+// `marked`: for a scene with something that only the camera sees. Its distances are negative.
+void picked(uint3 id, constexpr bool marked)
 {
     int2 texel = int2(id.xy);
     if (any(texel >= texels())) return;
     int3 at = int3(pixel_of(texel), 0);
     float along = params.frame.distance(params.depth.Load(at));
+    if (marked && params.albedo.Load(at).a < 0.5) along = -along;
     params.picked.Store(texel, along);
 }
-
-// For a scene with something that only the camera sees.
-[shader("compute")][numthreads(8, 8, 1)]
-void pick_marked(uint3 id : SV_DispatchThreadID)
-{
-    int2 texel = int2(id.xy);
-    if (any(texel >= texels())) return;
-    int3 at = int3(pixel_of(texel), 0);
-    float along = params.frame.distance(params.depth.Load(at));
-    params.picked.Store(texel, params.albedo.Load(at).a < 0.5 ? -along : along);
-}
+[shader("compute")][numthreads(8, 8, 1)] void pick(uint3 id : SV_DispatchThreadID) { picked(id, false); }
+[shader("compute")][numthreads(8, 8, 1)] void pick_marked(uint3 id : SV_DispatchThreadID) { picked(id, true); }
 
 // The plane through the line of sight and a direction on the screen, in which occluders are looked for.
 struct Slice
@@ -105,8 +97,7 @@ struct Slice
 float3 to_eye(float3 p) { return normalize(params.frame.orthographic() ? -params.frame.forward.xyz : params.frame.eye.xyz - p); }
 float pixels_per_metre(float along) { return params.frame.size.y * 0.5 / (length(params.frame.up.xyz) * (params.frame.orthographic() ? 1 : along)); }
 
-[shader("compute")][numthreads(8, 8, 1)]
-void search(uint3 id : SV_DispatchThreadID)
+void searched(uint3 id, constexpr bool marked)
 {
     int2 texel = int2(id.xy);
     if (any(texel >= texels())) return;
@@ -116,7 +107,8 @@ void search(uint3 id : SV_DispatchThreadID)
         params.target.Store(texel, pack_found(1, float3(0, 0, 1)));
         return;
     }
-    float along = abs(params.distances.Load(int3(texel, 0)));
+    float along = params.distances.Load(int3(texel, 0));
+    if (marked) along = abs(along);
     float3 p = position_of(pixel, along), n = unpack_normal(params.normal.Load(int3(pixel, 0)).x), v = to_eye(p);
     p += n * (along * 1e-3);
     float reach = params.radius * pixels_per_metre(along);
@@ -141,7 +133,7 @@ void search(uint3 id : SV_DispatchThreadID)
             if (any(at < 0) || any(at >= int2(params.frame.size))) continue;
             at /= kBlock;
             float there = params.distances.Load(int3(at, 0));
-            if (there < 0) continue;
+            if (marked && there < 0) continue;
             float3 d = position_of(pixel_of(at), there) - p;
             slice.add(side, d, n, v);
             // The highest point is mostly between two samples, if those are on the same thing.
@@ -151,14 +143,15 @@ void search(uint3 id : SV_DispatchThreadID)
     }
     params.target.Store(texel, pack_found(slice.open(), n));
 }
+[shader("compute")][numthreads(8, 8, 1)] void search(uint3 id : SV_DispatchThreadID) { searched(id, false); }
+[shader("compute")][numthreads(8, 8, 1)] void search_marked(uint3 id : SV_DispatchThreadID) { searched(id, true); }
 
-[shader("compute")][numthreads(8, 8, 1)]
-void smooth(uint3 id : SV_DispatchThreadID)
+void smoothed(uint3 id, constexpr bool marked)
 {
     int2 texel = int2(id.xy), last = texels() - 1;
     if (any(texel > last)) return;
     Found own = unpack_found(params.found.Load(int3(texel, 0)));
-    float signed_along = params.distances.Load(int3(texel, 0)), along = abs(signed_along);
+    float signed_along = params.distances.Load(int3(texel, 0)), along = marked ? abs(signed_along) : signed_along;
     float3 p = position_of(pixel_of(texel), along);
     float sum = 0, weight = 0;
     // The square lies to each of the four sides in turn, so that over time it is centred. Where little of it lies in the
@@ -172,18 +165,19 @@ void smooth(uint3 id : SV_DispatchThreadID)
                 int2 q = first + int2(x, y);
                 if (any(q < 0) || any(q > last)) continue;
                 float there = params.distances.Load(int3(q, 0));
-                if ((there < 0) != (signed_along < 0)) continue;
+                if (marked && (there < 0) != (signed_along < 0)) continue;
                 Found one = unpack_found(params.found.Load(int3(q, 0)));
-                float3 d = position_of(pixel_of(q), abs(there)) - p;
+                float3 d = position_of(pixel_of(q), marked ? abs(there) : there) - p;
                 float w = saturate(2 - abs(dot(d, own.normal)) / (along * kThickness)) * saturate(dot(own.normal, one.normal) * 4 - 3);
                 sum += one.open * w;
                 weight += w;
             }
     params.target.Store(texel, pack_found(weight > 0 ? sum / weight : own.open, own.normal));
 }
+[shader("compute")][numthreads(8, 8, 1)] void smooth(uint3 id : SV_DispatchThreadID) { smoothed(id, false); }
+[shader("compute")][numthreads(8, 8, 1)] void smooth_marked(uint3 id : SV_DispatchThreadID) { smoothed(id, true); }
 
-[shader("compute")][numthreads(8, 8, 1)]
-void gather(uint3 id : SV_DispatchThreadID)
+void gathered(uint3 id, constexpr bool marked)
 {
     int2 pixel = int2(id.xy), last = int2(params.frame.size) - 1;
     if (any(pixel > last)) return;
@@ -200,7 +194,8 @@ void gather(uint3 id : SV_DispatchThreadID)
     float sum = 0, weight = 0, least = 2, most = -2;
     float2 middle = float2(corner + 1) / float2(texels());
     uint4 founds = params.found.Gather(params.corners, middle);
-    float4 distances = abs(params.distances.Gather(params.corners, middle));
+    float4 distances = params.distances.Gather(params.corners, middle);
+    if (marked) distances = abs(distances);
     for (int i = 0; i < 4; ++i)
     {
         int2 texel = clamp(corner + int2(i & 1, i >> 1), 0, texels() - 1), at = pixel_of(texel);
@@ -265,6 +260,8 @@ void gather(uint3 id : SV_DispatchThreadID)
     }
     params.target.Store(pixel, pack_open(now, count, along, moved));
 }
+[shader("compute")][numthreads(8, 8, 1)] void gather(uint3 id : SV_DispatchThreadID) { gathered(id, false); }
+[shader("compute")][numthreads(8, 8, 1)] void gather_marked(uint3 id : SV_DispatchThreadID) { gathered(id, true); }
 
 // For measurements: 2 directions with 96 steps each way through every pixel's depth, not filtered. Averaged over the
 // frames of a capture it converges.
