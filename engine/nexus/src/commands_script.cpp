@@ -1836,9 +1836,11 @@ private:
     // Takes in what has changed on disk. While the clock runs, checking goes on beside it; while it is stepped, a step
     // has the new version.
     void follow_files() {
-        const bool running = engine_.sim.state == Simulation::State::playing;
+        // While a film is made it is as when stepped, and nothing that changes on disk is taken up: the same film twice is of the same code.
+        const bool filming = engine_.filming.on;
+        const bool running = engine_.sim.state == Simulation::State::playing && !filming;
         const auto now = Clock::now();
-        const bool look = !running || now - looked_ >= std::chrono::milliseconds(200);
+        const bool look = !filming && (!running || now - looked_ >= std::chrono::milliseconds(200));
         if (look) looked_ = now;
         for (auto& [path, file] : files_) {
             if (look && !file.pending.valid() && std::ranges::any_of(file.watched, [&](const Stamp& s) { return stamp(s.first) != s; })) {

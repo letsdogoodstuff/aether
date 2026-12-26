@@ -304,7 +304,7 @@ void Engine::Impl::publish_waiting() {
 }
 
 void Engine::Impl::publish_live() {
-    devices->set_active(sim.state == Simulation::State::playing);
+    devices->set_active(sim.state == Simulation::State::playing && !filming.on);  // a film takes no keys
     if (!live_outdated()) return;
     RenderState& r = render_state(*this);
     // The last scene stays; whoever shows it is told that another is on its way.

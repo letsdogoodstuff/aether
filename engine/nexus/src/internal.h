@@ -357,6 +357,13 @@ struct Engine::Impl {
     class GameSystem* game = nullptr;        // likewise, commands_game.cpp
     class AuthorSystem* authors = nullptr;   // likewise, commands_author.cpp
     bool keeping_table = false;              // while the systems are reset for a saved game: the network table stays
+    // While capture.video films the run tick by tick: only it moves the game, no clock, and no file that has changed is taken up.
+    struct Filming {
+        bool on = false;
+        bool own = false;  // the film's own command is running, which is not refused
+        std::size_t picture = 0, pictures = 0;
+    };
+    Filming filming;
     Guard guard;
     std::vector<std::uint64_t> code_swaps;   // ticks of this run at which the C++ was swapped: its record cannot be replayed
 
@@ -607,6 +614,9 @@ MadeShapes made_shapes(Engine::Impl& engine);         // likewise: of the made m
 void save_if_asked(Engine::Impl& engine);
 void load_asked(Engine::Impl& engine, const std::string& slot);  // a script's game.load; commands_save.cpp
 void change_level(Engine::Impl& engine);  // to sim.next_level; commands_sim.cpp
+bool has_permission(const std::vector<std::string>& scopes, std::string_view permission);  // engine.cpp
+bool scripts_ready(Engine::Impl& engine);  // whether the running world's scripts are compiled; commands_script.cpp
+bool sounds_playing(const Engine::Impl& engine);  // commands_audio.cpp
 // No tick runs without the files that it reads, so that how long an import takes decides nothing in the game: the meshes below an
 // Animator, its clips, and the meshes of colliders, which paths are found over too. What is only drawn is not waited for. A file
 // that is missing, broken or not there after EngineOptions::asset_wait is gone without; the log and sim.recording say so.

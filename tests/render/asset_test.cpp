@@ -5,12 +5,14 @@
 #include <cmath>
 #include <cstdlib>
 #include <format>
+#include <limits>
 
 #include "../assets/gltf_builder.h"
 #include "aether/assets/database.h"
 #include "aether/assets/scene.h"
 #include "aether/render/asset_source.h"
 #include "aether/render/framing.h"
+#include "finite.h"
 #include "gpu.h"
 
 using namespace test;
@@ -245,6 +247,44 @@ TEST_CASE("materials and textures are there again after the renderer was trimmed
             renderer().trim();  // as the service does when nobody has asked for a while
         }
     }
+}
+
+TEST_CASE("the count of what is not finite finds a NaN and an infinity, in halves and in floats") {
+    constexpr float kNan = std::numeric_limits<float>::quiet_NaN(), kInf = std::numeric_limits<float>::infinity();
+    std::array<float, 16> floats{};  // two rows of two pixels
+    floats[1] = kNan;
+    floats[14] = -kInf;
+    floats[4] = std::numeric_limits<float>::max();
+    CHECK(render::count_not_finite(std::as_bytes(std::span(floats)), 2, 2, 32, 32) == 2);
+    std::array<std::uint16_t, 24> halves{};  // two rows of two pixels, with room behind each that is not looked at
+    halves[2] = 0x7e00;                      // NaN
+    halves[13] = 0xfc00;                     // -infinity
+    halves[4] = 0x7bff;                      // the largest number
+    halves[8] = 0x7c00;                      // in the room behind
+    CHECK(render::count_not_finite(std::as_bytes(std::span(halves)), 2, 2, 24, 16) == 2);
+}
+
+TEST_CASE("live pictures count what is not finite only if asked, and then in no pass of its own") {
+    Project p;
+    p.s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", "{}"}, {"Material", R"({"emissive_nits":1e9})"}});
+    const auto scene = p.s.extract();
+    struct Drawn { std::vector<std::string> passes; std::optional<std::uint64_t> not_finite; };
+    const auto draw_one = [&](bool count) {
+        const auto r = ok(renderer().live({.scene = scene, .camera = kFront, .width = 64, .height = 64, .ev100 = 0.0f, .cut = true, .read_back = true, .count_not_finite = count}));
+        const auto rest = ok(renderer().finish_live());
+        Drawn out;
+        for (const rhi::PassTiming& t : ok(device().timings(r.done))) out.passes.push_back(t.name);
+        REQUIRE(rest.pictures.size() == 1);
+        out.not_finite = rest.pictures[0].not_finite;
+        return out;
+    };
+    (void)draw_one(false);  // first use
+    const Drawn off = draw_one(false), on = draw_one(true);
+    CHECK_FALSE(off.not_finite.has_value());
+    REQUIRE(on.not_finite.has_value());
+    CHECK(*on.not_finite == 0);  // even this light: what is kept of a picture is cut off below what its numbers hold
+    CHECK_FALSE(off.passes.empty());
+    CHECK(off.passes == on.passes);
 }
 
 TEST_CASE("a live picture shows textures that arrive late as if they had always been there") {

@@ -155,6 +155,7 @@ public:
     Result<void> load(const Json& saved, std::vector<std::string>& warnings);
     std::string_view name() const override { return "audio"; }
 
+    bool playing() const { return sounds_ && !sounds_->voices().empty(); }
     // audio.play with `keep`: these go on through game.load_level.
     void keep(std::uint64_t voice) { kept_.insert(voice); }
     const audio::Voice* kept(std::string_view clip) const {
@@ -213,7 +214,7 @@ public:
     void follow() {
         if (!output_) return;
         output_->collect();
-        const bool pause = engine_.sim.state != Simulation::State::playing;
+        const bool pause = engine_.sim.state != Simulation::State::playing || engine_.filming.on;  // a film makes no noise
         if (pause == paused_) return;
         paused_ = pause;
         if (pause) {
@@ -738,6 +739,7 @@ Result<Reply> capture_audio(Call& call) {
 
 }  // namespace
 
+bool sounds_playing(const Engine::Impl& engine) { return engine.audio && engine.audio->playing(); }
 Json save_audio(Engine::Impl& engine) { return engine.audio->save(); }
 Result<void> load_audio(Engine::Impl& engine, const Json& saved, std::vector<std::string>& warnings) { return engine.audio->load(saved, warnings); }
 

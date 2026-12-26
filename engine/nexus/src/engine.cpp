@@ -44,6 +44,13 @@ bool path_allowed(const std::vector<std::string>& scopes, std::string_view path)
     return false;
 }
 
+std::string random_instance() {
+    std::random_device device;
+    return std::format("{:08x}{:08x}", device(), device());
+}
+
+}  // namespace
+
 bool has_permission(const std::vector<std::string>& scopes, std::string_view permission) {
     if (permission.empty()) return true;
     return std::ranges::any_of(scopes, [&](const std::string& s) {
@@ -51,13 +58,6 @@ bool has_permission(const std::vector<std::string>& scopes, std::string_view per
                (s.starts_with(permission) && s.size() > permission.size() && s[permission.size()] == ':');
     });
 }
-
-std::string random_instance() {
-    std::random_device device;
-    return std::format("{:08x}{:08x}", device(), device());
-}
-
-}  // namespace
 
 Result<void> Call::checkpoint() const {
     if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
@@ -792,7 +792,7 @@ Json Engine::Impl::handle(std::uint64_t connection_id, const Json& request, cons
 
 Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& request,
                                  const std::atomic<bool>* cancelled) {
-    if (input && input->changed_on_disk()) refresh_types(*this);
+    if (!filming.on && input && input->changed_on_disk()) refresh_types(*this);
     Json id;
     const auto failure = [&](const Errors& errors) {
         Json body = to_json(errors);
@@ -841,6 +841,13 @@ Json Engine::Impl::handle_request(std::uint64_t connection_id, const Json& reque
     if (!spec) {
         return failure({Error{.code = ErrorCode::unknown_command, .message = "unknown command",
                               .got = summarize(Json(cmd)), .hint = "Use describe to list commands"}});
+    }
+
+    // What could change the run would make another film of it.
+    if (filming.on && !filming.own && spec->kind != CommandKind::query && cmd != "cancel" && cmd != "session.open") {
+        return failure({Error{.code = ErrorCode::conflict,
+                              .message = std::format("capture.video is filming the game, picture {} of {}: only it moves the run until it is done", filming.picture, filming.pictures),
+                              .hint = "Wait, or stop it: cancel with the film's request id from the connection that asked, or close that connection"}});
     }
 
     Connection& caller = connection(connection_id);
@@ -1003,8 +1010,6 @@ void Engine::disconnect(std::uint64_t connection) {
     impl_->connections.erase(connection);
 }
 
-bool scripts_ready(Engine::Impl& engine);
-
 bool Engine::quit_asked() const { return impl_->quit_asked; }
 
 void Engine::advance(Clock::time_point now) {
@@ -1016,7 +1021,9 @@ void Engine::advance(Clock::time_point now) {
         if (!step(now)) w.waiting.push_back(std::move(step));
     // The clock begins with the scripts, or how long the compiler takes would decide what they find.
     const bool undrawn = picture_awaited(w), loading = assets_awaited(w) || (undrawn && !w.net->at_a_table());
-    if (w.sim.state == Simulation::State::playing && (loading || !scripts_ready(w))) {
+    if (w.filming.on) {
+        w.sim.next_tick = now + std::chrono::milliseconds(5);  // the film gives the ticks, and none are owed afterwards
+    } else if (w.sim.state == Simulation::State::playing && (loading || !scripts_ready(w))) {
         w.sim.next_tick = now + std::chrono::milliseconds(5);
     } else if (w.sim.state == Simulation::State::playing) {
         const auto step = std::chrono::duration_cast<Clock::duration>(
@@ -1051,6 +1058,7 @@ std::optional<Clock::time_point> Engine::next_wakeup() const {
         if (!out || t < *out) out = t;
     };
     if (impl_->sim.state == Simulation::State::playing) consider(impl_->sim.next_tick);
+    if (impl_->filming.on) consider(Clock::now() + std::chrono::milliseconds(1));  // the next picture, as soon as it can be taken
     if (audio_outdated(*impl_)) consider(Clock::now());
     if (const auto busy = impl_->assets_wakeup()) consider(*busy);
     if (!impl_->waiting.empty()) consider(Clock::now() + std::chrono::milliseconds(20));

@@ -91,7 +91,7 @@ public:
             return;
         }
         ready();
-        if (!pending_.valid() && ++since_look_ >= 15) {
+        if (!pending_.valid() && !engine_.filming.on && ++since_look_ >= 15) {
             since_look_ = 0;
             if (changed()) start();
         }
@@ -391,6 +391,7 @@ private:
     void take(bool wait) {
         if (!pending_.valid() || (!wait && pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) return;
         if (asking_) return;  // the next tick takes it
+        if (engine_.filming.on && !wait && current_.load) return;  // after the film
         gamecode::Built built = pending_.get();
         tried_ = true;
         last_ = built;

@@ -165,6 +165,9 @@ struct LiveRequest {
     Settings settings{};
     bool cut = false;        // unrelated to the picture before
     bool read_back = false;  // return it in LiveResult::pictures, some calls later
+    // With read_back: also count the pixels of the linear picture that are not finite, into LivePicture::not_finite. Costs a
+    // second copy and a look at every pixel; off, nothing. It adds no pass.
+    bool count_not_finite = false;
     // Instead of a swapchain: a texture of this size in Format::bgra8_unorm with attachment usage, left in Use::fragment_read.
     std::optional<rhi::TextureHandle> target{};
     // As RenderRequest::overlay. One made for another size is left out: a window that is being resized.
@@ -174,6 +177,7 @@ struct LivePicture {
     std::uint64_t number = 0;  // counts from 0 since the last cut
     std::uint32_t width = 0, height = 0, pitch = 0;
     std::span<const std::byte> rgba;  // sRGB, 8 bits
+    std::optional<std::uint64_t> not_finite{};  // pixels; empty: not counted (count_not_finite)
     std::shared_ptr<const void> owner;
 };
 struct LiveResult {

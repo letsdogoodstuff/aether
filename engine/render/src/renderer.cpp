@@ -24,6 +24,7 @@
 #include "aether/asset_gpu/asset_gpu.h"
 #include "clouds.h"
 #include "falls.h"
+#include "finite.h"
 #include "levels.h"
 #include "glass_order.h"
 #include "lamp_memory.h"
@@ -2617,7 +2618,7 @@ struct Renderer::Impl {
 
     // ---- live pictures
 
-    struct Pending { Submission done; std::uint64_t number = 0; Readback grid; std::shared_ptr<Readback> picture; float night = 0, brighter = 0; };
+    struct Pending { Submission done; std::uint64_t number = 0; Readback grid; std::shared_ptr<Readback> picture, linear; float night = 0, brighter = 0; };
     struct Live {
         std::uint64_t number = 0;  // of the next picture
         std::uint32_t still = 0;
@@ -2639,7 +2640,7 @@ struct Renderer::Impl {
         std::unordered_map<EntityId, Mat4> shown;  // where everything was in it
         std::size_t meshes_named = 0;              // by its scene, before levels of detail were chosen
         std::deque<Pending> running;
-        std::vector<std::shared_ptr<Readback>> pool;
+        std::vector<std::shared_ptr<Readback>> pool, linear_pool;
     } live;
 
     Result<void> collect(LiveResult& out);
@@ -2662,6 +2663,10 @@ Result<void> Renderer::Impl::collect(LiveResult& out) {
     if (p.picture) {
         AETHER_TRY(mapped, device.map(p.picture->buffer));
         out.pictures.push_back({.number = p.number, .width = p.picture->row / 4, .height = p.picture->height, .pitch = p.picture->pitch, .rgba = mapped, .owner = p.picture});
+        if (p.linear) {
+            AETHER_TRY(linear, device.map(p.linear->buffer));
+            out.pictures.back().not_finite = count_not_finite(linear, out.pictures.back().width, p.linear->height, p.linear->pitch, p.linear->row);
+        }
     }
     return {};
 }
@@ -2876,6 +2881,20 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
             targets.display.to(list, Use::copy_read);
             list.copy_texture_to_buffer(targets.display.texture, 0, 0, (*unused)->buffer, 0);
             pending.picture = *unused;
+        }
+        if (request.count_not_finite) {
+            const std::uint32_t pitch = copy_row_pitch(picture->format, shown.width);
+            const auto spare = std::ranges::find_if(live.linear_pool, [&](const auto& r) { return r.use_count() == 1 && r->pitch == pitch && r->height == shown.height; });
+            if (spare == live.linear_pool.end()) {
+                std::erase_if(live.linear_pool, [](const auto& r) { return r.use_count() == 1; });  // of another size
+                AETHER_TRY(made, record_readback(list, *picture, shown.width, shown.height));
+                live.linear_pool.push_back(std::make_shared<Readback>(std::move(made)));
+                pending.linear = live.linear_pool.back();
+            } else {
+                picture->to(list, Use::copy_read);
+                list.copy_texture_to_buffer(picture->texture, 0, 0, (*spare)->buffer, 0);
+                pending.linear = *spare;
+            }
         }
     }
     auto submitted = device.submit(std::move(list));

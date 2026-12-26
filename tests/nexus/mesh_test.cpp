@@ -121,7 +121,7 @@ TEST_CASE("ground painted by layers: the screen shows each layer's colours, rays
     CHECK(write_json(warned).find("a material with layers takes its colours") != std::string::npos);
 }
 
-// In real time only: a running scene is not filmed offline. What is checked is the EV100 that the first and the last
+// In real time. What is checked is the EV100 that the first and the last
 // picture were drawn with; the film itself is not decoded. The ticks come from here, as a server gives them: handle() alone
 // would leave the game standing while the film is made.
 TEST_CASE("a film of a running game takes its camera's exposure at every picture") {
@@ -191,10 +191,13 @@ export default script({ update() { aether.call("entity.set", { entity: "/cam", s
     const Json asked = call("capture.video", R"({"camera":"/cam","width":64,"height":64,"seconds":0.2,"fps":10,"world":"authored"})");
     REQUIRE_OK(asked);
     CHECK(x(asked) == 0);
-    // Offline there is only the authored one, and leaving world out says so rather than filming it.
-    const Json offline = call("capture.video", R"({"camera":"/cam","width":64,"height":64,"seconds":0.1,"fps":10,"realtime":false,"frames":1})");
-    CHECK_FALSE(ok(offline));
-    CHECK(write_json(offline).find("authored") != std::string::npos);
+    // Offline, without world, the run is stepped. It draws one picture for each moment, so frames is for the authored scene.
+    const Json averaged = call("capture.video", R"({"camera":"/cam","width":64,"height":64,"seconds":0.1,"fps":10,"realtime":false,"frames":1})");
+    CHECK_FALSE(ok(averaged));
+    CHECK(write_json(averaged).find("authored") != std::string::npos);
+    const Json stepped = call("capture.video", R"({"camera":"/cam","width":64,"height":64,"seconds":0.2,"fps":10,"realtime":false})");
+    REQUIRE_OK(stepped);
+    CHECK_MESSAGE(str(stepped, "result.world") == "running", write_json(stepped));
     const Json by_name = call("capture.video", R"({"camera":"/cam","width":64,"height":64,"seconds":0.1,"fps":10,"realtime":false,"frames":1,"world":"authored"})");
     REQUIRE_OK(by_name);
     CHECK(str(by_name, "result.world") == "authored");
