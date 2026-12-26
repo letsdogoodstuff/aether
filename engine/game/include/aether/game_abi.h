@@ -5,7 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define AETHER_GAME_ABI 4
+#define AETHER_GAME_ABI 5
+
+#define AETHER_MAX_LIGHTS 256 /* that are shown at once; the renderer's own number (commands_render.cpp compares the two) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +15,7 @@ extern "C" {
 
 typedef struct { const char* data; size_t size; } AetherText;
 typedef struct { float position[3]; float rotation[4]; float scale[3]; } AetherTransform;
+typedef struct { float velocity[3], angular[3]; int32_t on_ground; } AetherMotion;
 typedef struct { float x, y; int32_t held, was_held; } AetherAction;
 typedef struct {
     float x, y, aspect, wheel, height;
@@ -117,6 +120,11 @@ typedef struct {
     void (*author_status)(void* engine, AetherText author, AetherAuthorStatus* out);
     int (*author_release)(void* engine, AetherText path, void (*answer)(void* user, AetherText), void* user);
     int (*author_budget)(void* engine, uint32_t each, uint32_t all);
+    /* How the entity's body moves now: m/s and rad/s in world space. 0: it has none. */
+    int (*motion)(void* engine, uint64_t entity, AetherMotion* out);
+    /* A model of the project to be read beside the game. Returns at once; 1: it is there or on its way, 0 and the reason if
+       it cannot be. */
+    int (*prefetch)(void* engine, AetherText path, void (*answer)(void* user, AetherText), void* user);
 } AetherHost;
 
 typedef struct {
@@ -152,7 +160,10 @@ typedef struct {
     void (*release)(void* game);
 } AetherModule;
 
-/* The one symbol of a game's library. 0: it refuses (a different AETHER_GAME_ABI, or it failed). */
+/* The two symbols of a game's library, aether_game_abi and aether_game_load. The first says the AETHER_GAME_ABI that it was
+   built with: another one, or a library without it (4 and before), is refused, and nothing else of it is called. */
+typedef uint32_t (*AetherGameAbi)(void);
+/* 0: it refuses, or it failed. */
 typedef int (*AetherGameLoad)(const AetherHost* host, AetherModule* out);
 
 #ifdef __cplusplus

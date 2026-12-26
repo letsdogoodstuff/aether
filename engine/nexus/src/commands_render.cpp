@@ -4,8 +4,10 @@
 #include <numbers>
 
 #include "aether/animation/player.h"
+#include "aether/game_abi.h"
 #include "aether/platform/files.h"
 #include "aether/render/image.h"
+#include "aether/render/renderer.h"
 #include "render_state.h"
 #ifdef AETHER_WINDOW
 #include "aether/window/control.h"
@@ -56,6 +58,8 @@ Vec3 vector(const Json& v) {
     const auto c = [&](std::size_t i) { return static_cast<float>((*v.as_array())[i].as_number().value_or(0)); };
     return {c(0), c(1), c(2)};
 }
+
+static_assert(AETHER_MAX_LIGHTS == render::kMaxLights, "games in C++ are told another number of lights than the renderer takes: aether/game_abi.h");
 
 // ---- settings
 

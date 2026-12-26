@@ -167,7 +167,8 @@ void diagnostics_of(const std::string& log, const fs::path& project, std::vector
 // What an object was made from: the words of the command, and each file it read with its time. Equality, not "newer":
 // a file that is put back with an older time is a change too.
 std::string stamp_of(const std::vector<std::string>& words, const fs::path& deps) {
-    std::string out;
+    // The number too: an engine put in the place of another may have a header of the same time.
+    std::string out = std::format("interface {}\n", AETHER_GAME_ABI);
     for (const std::string& w : words) out += w + '\n';
     for (const fs::path& dep : dependencies(deps)) out += std::format("{}\t{}\n", dep.string(), time_of(dep).time_since_epoch().count());
     return out;

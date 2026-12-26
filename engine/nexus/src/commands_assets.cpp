@@ -27,6 +27,7 @@ struct AssetState {
     std::atomic<bool> playing{false};  // imports then make one level at a time; declared first, the jobs read it
     JobSystem jobs;  // before the database, which waits for its jobs when destroyed
     std::unique_ptr<assets::AssetDatabase> db;
+    std::set<std::string, std::less<>> shipped{};  // the models and pictures that came with a shipped game
     Clock::time_point next_poll{};
 };
 
@@ -71,6 +72,7 @@ Result<AssetDatabase*> database(Engine::Impl& engine) {
     auto state = std::make_shared<AssetState>();
     state->playing = engine.sim.state == Simulation::State::playing;
     config.limits.one_level_at_a_time = config.file_limits.one_level_at_a_time = &state->playing;
+    for (const auto& [path, key] : config.cooked) state->shipped.insert(path);
     auto db = AssetDatabase::open(std::move(config), state->jobs, &engine.logger);
     if (!db) return std::unexpected(std::move(db.error()));
     state->db = std::move(*db);
@@ -408,24 +410,7 @@ Result<Reply> asset_duplicates(Call& call) {
 // While the game runs: the model has to be there within this call, or a replay would not place it in the same tick. A
 // picked file is there once game.picked says ready; a file of the project that nothing has used yet is imported now.
 void have_for_game(Call& call) {
-    std::string given = text(call.args, "asset");
-    if (given.starts_with("asset:")) given.erase(0, 6);
-    if (given.empty() || given.starts_with("a_") || given.contains('#')) return;
-    const auto opened = database(call.engine);
-    if (!opened) return;
-    AssetDatabase& db = **opened;
-    if (!db.find(given)) {
-        const bool picked = player_image_file(call.engine.options, given).has_value() || given.starts_with(assets::kFilePrefix);
-        const auto path = project_path(call.engine, given);
-        std::error_code ec;
-        if (picked) {
-            if (!db.request_import(given)) return;
-        } else {
-            if (!path || !assets::is_importable(*path) || !std::filesystem::is_regular_file(call.engine.options.project / *path, ec) || !db.request_import(*path)) return;
-            given = *path;
-        }
-    }
-    await_file(call.engine, given);
+    if (const auto file = want_file(call.engine, text(call.args, "asset"))) await_file(call.engine, *file);
 }
 
 Result<Reply> asset_instantiate(Call& call) {
@@ -535,6 +520,36 @@ Result<Reply> asset_instantiate(Call& call) {
 }  // namespace
 
 Result<AssetDatabase*> project_assets(Engine::Impl& engine) { return database(engine); }
+
+Result<std::string> want_file(Engine::Impl& engine, std::string given) {
+    if (given.starts_with("asset:")) given.erase(0, 6);
+    if (given.empty() || given.starts_with("a_") || given.contains('#')) return fail(ErrorCode::invalid_value, "give the file of a model, as models/oak.glb", "asset");
+    const auto opened = database(engine);
+    if (!opened) return std::unexpected(opened.error());
+    AssetDatabase& db = **opened;
+    if (db.find(given)) return given;
+    if (!player_image_file(engine.options, given) && !given.starts_with(assets::kFilePrefix)) {
+        auto path = project_path(engine, given);
+        if (!path) return path;
+        given = std::move(*path);
+        if (db.find(given)) return given;
+        if (!assets::is_importable(given)) return fail(ErrorCode::invalid_value, "this is not the file of a model", "asset");
+        // A shipped game has its models without their sources.
+        std::error_code ec;
+        if (engine.options.cooked.empty() ? !std::filesystem::is_regular_file(engine.options.project / given, ec) : !engine.assets->shipped.contains(given))
+            return fail(ErrorCode::not_found, "there is no such file in the project", "asset");
+    }
+    if (auto asked = db.request_import(given); !asked) return std::unexpected(std::move(asked.error()));
+    return given;
+}
+
+std::string import_problem(const Engine::Impl& engine, std::string_view file) {
+    const AssetDatabase* db = engine.asset_database();
+    const auto handle = db ? db->find(file) : std::nullopt;
+    const auto info = handle ? db->info(*handle) : std::nullopt;
+    if (info && (info->importing || db->model(*handle))) return {};
+    return info && !info->errors.empty() ? info->errors.front().message : "it has no content";
+}
 
 void Engine::Impl::apply_imports() {
     if (!assets) return;

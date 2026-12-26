@@ -444,9 +444,210 @@ TEST_CASE("a library built for another version of the border is not loaded, and 
 #include <aether/game.h>
 AETHER_GAME(game) { game.fn("ok", [](aether::Args) { return 1; }); }
 )");
-    CHECK(at(p.built(), "errors").as_array()->empty());
+    const auto refused = [&](const std::string& its) {
+        const std::string said = str(p.built(), "errors.0.text");
+        INFO(said);
+        CHECK(said.contains("built for another engine"));
+        CHECK(said.contains("version " + its + " of the interface"));
+        CHECK(said.contains("this engine version " + std::to_string(AETHER_GAME_ABI)));
+    };
+    refused("3");
     CHECK_FALSE(ok(p.call("game.call", R"({"name":"ok"})")));
     CHECK(write_json(p.call("log.query", R"({"limit":1000})")).find("built for another engine") != std::string::npos);
+
+    // A library of 4 and before does not say its number, and would do whatever it does if it were called.
+    constexpr const char* kFour = R"(
+#include <aether/game_abi.h>
+#include <filesystem>
+#include <fstream>
+#ifdef _WIN32
+#define SHOWN __declspec(dllexport)
+#else
+#define SHOWN __attribute__((visibility("default")))
+#endif
+extern "C" SHOWN int aether_game_load(const AetherHost*, AetherModule*) {
+    std::ofstream(std::filesystem::path(__FILE__).parent_path() / "called");
+    return 1;
+}
+)";
+    p.file("game/game.cpp", kFour);
+    refused("4 or older");
+    p.step(1);
+    CHECK_FALSE(std::filesystem::exists(p.dir.path / "game/called"));
+    CHECK_FALSE(ok(p.call("game.call", R"({"name":"ok"})")));
+
+    // One of today is taken, and goes on when such a one comes after it.
+    p.file("game/game.cpp", "#include <aether/game.h>\nAETHER_GAME(game) { game.fn(\"ok\", [](aether::Args) { return 1; }); }\n");
+    CHECK(at(p.built(), "errors").as_array()->empty());
+    CHECK(p.game("ok").as_number() == 1);
+    p.file("game/game.cpp", kFour);
+    refused("4 or older");
+    CHECK(p.game("ok").as_number() == 1);
+}
+
+TEST_CASE("what was compiled for another version of the border is compiled anew, whatever the files' times say") {
+    Project p;
+    p.file("game/game.cpp", "#include <aether/game.h>\nAETHER_GAME(game) { game.fn(\"ok\", [](aether::Args) { return 1; }); }\n");
+    CHECK(num(p.built(), "compiled") == 1);
+    CHECK(num(p.built(), "compiled") == 0);
+    // As the engine before left it.
+    int found = 0;
+    for (const auto& file : std::filesystem::recursive_directory_iterator(p.dir.path / ".aether/game")) {
+        if (file.path().extension() != ".words") continue;
+        std::ifstream in(file.path(), std::ios::binary);
+        std::string text{std::istreambuf_iterator<char>(in), {}};
+        const std::string now = "interface " + std::to_string(AETHER_GAME_ABI);
+        if (!text.starts_with(now)) continue;
+        write(file.path(), "interface 4" + text.substr(now.size()));
+        ++found;
+    }
+    CHECK(found == 1);
+    CHECK(num(p.built(), "compiled") == 1);
+    CHECK(p.game("ok").as_number() == 1);
+}
+
+TEST_CASE("the C++ reads how a body moves without JSON, and how many lights are shown") {
+    Project p;
+    p.file("game/game.cpp", R"cpp(
+#include <aether/game.h>
+#include <array>
+AETHER_GAME(game) {
+    static std::array<aether::Entity, aether::kMaxLights> lamps;
+    game.fn("lights", [](aether::Args) { return lamps.size(); });
+    game.fn("motion", [&game](aether::Args args, aether::Out out) {
+        const aether::Motion m = game.motion(game.find(args["of"].string()));
+        aether::Out o = out.object();
+        o.boolean("present", bool(m)).boolean("on_ground", m.on_ground);
+        o.number("x", m.velocity.x).number("y", m.velocity.y).number("z", m.velocity.z);
+        o.number("ax", m.angular.x).number("ay", m.angular.y).number("az", m.angular.z);
+    });
+    // One that this very call has made is there too.
+    game.fn("fresh", [&game](aether::Args) {
+        game.call("entity.create", R"({"path":"/late","set":{"Transform":{"position":[9,50,0]},"RigidBody":{},"Collider":{"size":[1,1,1]}}})");
+        return bool(game.motion(game.find("/late")));
+    });
+    game.fn("pieces", [&game](aether::Args) {
+        const aether::Entity die = game.find("/die");
+        bool there = true;
+        game.parallel(1, 1, [&](std::size_t, std::size_t) { there = bool(game.motion(die)); });
+        return there;
+    });
+}
+)cpp");
+    p.create(R"({"path":"/floor","set":{"Transform":{"position":[0,-0.5,0]},"Collider":{"size":[40,1,40]}}})");
+    p.create(R"({"path":"/die","set":{"Transform":{"position":[0,50,0]},"RigidBody":{},"Collider":{"size":[1,1,1]}}})");
+    p.create(R"({"path":"/walker","set":{"Transform":{"position":[4,0.05,0]},"CharacterController":{}}})");
+    p.create(R"({"path":"/lamp","set":{"Transform":{}}})");
+    const Json built = p.built();
+    CHECK_MESSAGE(at(built, "errors").as_array()->empty(), write_json(built));
+    p.step(1);
+    REQUIRE_OK(p.call("sim.velocity", R"({"entity":"/die","velocity":[1,2,-3],"angular":[0.5,-1,4]})"));
+    const auto same = [&](const char* path) {
+        const Json said = p.call("sim.motion", std::string(R"({"entity":")") + path + "\"}");
+        REQUIRE_OK(said);
+        const Json m = p.game("motion", std::string(R"({"of":")") + path + "\"}");
+        INFO(write_json(m), write_json(said));
+        CHECK(at(m, "present").as_bool() == true);
+        CHECK(at(m, "on_ground").as_bool() == at(said, "result.on_ground").as_bool());
+        const char* names[] = {"x", "y", "z", "ax", "ay", "az"};
+        for (int i = 0; i < 6; ++i)
+            CHECK(num(m, names[i]) == doctest::Approx(num(said, std::string("result.") + (i < 3 ? "velocity." : "angular.") + std::to_string(i % 3))));
+        return m;
+    };
+    const Json die = same("/die");
+    CHECK(num(die, "x") == doctest::Approx(1));
+    CHECK(num(die, "y") == doctest::Approx(2));
+    CHECK(num(die, "z") == doctest::Approx(-3));
+    CHECK(num(die, "ax") == doctest::Approx(0.5));
+    CHECK(num(die, "az") == doctest::Approx(4));
+    p.step(20);
+    CHECK(num(same("/die"), "y") < 2);  // it falls
+    CHECK(at(same("/walker"), "on_ground").as_bool() == true);
+    // No body, and no such entity.
+    CHECK(at(p.game("motion", R"({"of":"/lamp"})"), "present").as_bool() == false);
+    CHECK(at(p.game("motion", R"({"of":"/nobody"})"), "present").as_bool() == false);
+    CHECK(p.game("fresh").as_bool() == true);
+    CHECK(p.game("pieces").as_bool() == false);
+    CHECK(write_json(p.call("log.query", R"({"category":"game"})")).contains("motion is not for the pieces of game.parallel"));
+    CHECK(p.game("lights").as_number() == AETHER_MAX_LIGHTS);
+}
+
+TEST_CASE("models that will be needed are read side by side, and a missing one stops none of the others") {
+    const std::string model = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"name":"body"}],)"
+                              R"("meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],)"
+                              R"("bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}]})";
+    TempDir dir, user;
+    for (int i = 0; i < 6; ++i) write(dir.path / ("models/m" + std::to_string(i) + ".gltf"), model);
+    write(dir.path / "models/broken.gltf", "{ this is no model");
+    write(dir.path / "models/notes.txt", "x");
+    write(dir.path / "game/game.cpp", R"cpp(
+#include <aether/game.h>
+#include <string>
+AETHER_GAME(game) {
+    static constexpr std::string_view kModels[] = {"models/m0.gltf", "models/gone.gltf", "models/m1.gltf", "models/m2.gltf", "models/notes.txt",
+                                                   "models/m3.gltf", "../outside.gltf", "models/m4.gltf", "models/m5.gltf", "models/broken.gltf"};
+    game.fn("prefetch", [&game](aether::Args, aether::Out out) {
+        aether::Text why[10];
+        aether::Out o = out.object();
+        o.number("coming", static_cast<double>(game.prefetch(kModels, why)));
+        aether::Out list = o.array("why");
+        for (const aether::Text& w : why) list.string(w.ok() ? std::string_view("") : w.view());
+    });
+    game.fn("aloud", [&game](aether::Args) { return game.prefetch(kModels); });
+    game.fn("place", [&game](aether::Args) {
+        int placed = 0;
+        for (int i = 0; i < 6; ++i) placed += game.instantiate("models/m" + std::to_string(i) + ".gltf").id != 0;
+        return placed;
+    });
+    game.fn("broken", [&game](aether::Args) { return game.instantiate("models/broken.gltf").id != 0; });
+    game.fn("beside", [&game](aether::Args) {
+        game.later(1, [&game] { return std::string(game.prefetch(kModels) == 0 ? "refused" : "taken"); }, [](const std::string& said) { aether::log("beside: " + said); });
+        return true;
+    });
+}
+)cpp");
+    // Each file takes a second and a half to read.
+    constexpr double kEach = 1.5;
+    Engine engine{{.project = dir.path, .trust_code = true, .user_folder = user.path, .slower_assets = std::chrono::milliseconds(static_cast<int>(kEach * 1000))}};
+    const Caller call{engine};
+    const auto game = [&](const char* name) {
+        const Json out = call("game.call", std::string(R"({"name":")") + name + "\"}");
+        REQUIRE_OK(out);
+        return at(out, "result.value");
+    };
+    const auto log = [&] { return write_json(call("log.query", R"({"category":"game","limit":1000})")); };
+    REQUIRE_OK(call("entity.create", R"({"path":"/table"})"));
+    const Json built = call("game.build");
+    CHECK_MESSAGE(at(built, "result.errors").as_array()->empty(), write_json(built));
+    REQUIRE_OK(call("sim.step"));
+
+    const auto began = std::chrono::steady_clock::now();
+    const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); };
+    const Json first = game("prefetch");
+    CHECK_MESSAGE(seconds() < kEach, seconds());  // it waits for none
+    INFO(write_json(first));
+    CHECK(num(first, "coming") == 7);  // what is wrong in a file is not known before it has been read
+    for (int i = 0; i < 10; ++i) CHECK(str(first, "why." + std::to_string(i)).empty() == (i != 1 && i != 4 && i != 6));
+    CHECK(str(first, "why.1") == "prefetch models/gone.gltf: there is no such file in the project");
+    CHECK(str(first, "why.4").contains("not the file of a model"));
+    CHECK_FALSE(log().contains("models/gone.gltf"));  // the game was told
+    // One after the other they would take nine seconds.
+    CHECK(game("place").as_number() == 6);
+    CHECK_MESSAGE(seconds() < kEach * 6 * 0.75, seconds());
+    CHECK(game("broken").as_bool() == false);
+
+    // Again: nothing is read a second time, and now it is known what is wrong with the last one.
+    const std::string before = write_json(at(call("assets.search"), "result"));
+    const Json second = game("prefetch");
+    CHECK(num(second, "coming") == 6);
+    CHECK_FALSE(str(second, "why.9").empty());
+    CHECK(write_json(at(call("assets.search"), "result")) == before);
+    // Without a place for the reasons the log has them.
+    CHECK(game("aloud").as_number() == 6);
+    CHECK(log().contains("prefetch models/gone.gltf: there is no such file in the project"));
+    CHECK(game("beside").as_bool() == true);
+    REQUIRE_OK(call("sim.step", R"({"ticks":2})"));
+    CHECK(log().contains("beside: refused"));
 }
 
 TEST_CASE("a player's flood reaches the C++ at the player's share, also in a game without a script") {

@@ -37,6 +37,10 @@ asked at most once a tick, and the script converts all of it each time it reads.
 Entities are handles whose numbers are never given out twice; a handle to one that is gone answers that it is gone. The
 game gets no pointer into the engine: components are copied. `query`, many Transforms at once, any field by name, input,
 pointer, `mesh`, `emit` to a script, and `call(command, json)` for every command a script may call (documents, sim, ...).
+`motion(entity)` is how a body moves now, `velocity`, `angular` and `on_ground` in one answer without JSON; it is false for
+what has no body. The bodies are brought up to date with what the tick has written before it answers, so read all first and
+then write. `aether::kMaxLights` is how many lights are shown at once (256): the suns, then the others in the order in which
+they were made; the ones beyond are not shown, and captures say how many.
 
 Network: `on_net` (before `on_tick`, also while the game is paused) and `send`; hosting and joining are commands. A player
 is known by `NetEvent::who`, comes again as `back` when their old connection was still held, and the table's id to keep
@@ -58,7 +62,11 @@ drops it, and a saved game does not hold it.
 `text(path)` reads a file of the project once (catalogs, starting data). `instantiate(asset, parent, name, at)` puts a
 model with its parts, skeleton and materials into the running world, a player's picked file (`user:...`) or a file of the
 project (imported on first use, which holds that tick); scripts call `assets.instantiate`. What it makes is saved like
-any entity. `pointer().height` is the picture's height in pixels.
+any entity. Before a change of scene give `prefetch(paths, why)` all the models it needs: they are asked for at once and read
+side by side, no tick waits, and `instantiate` finds them there or waits only for what is left of its own. A path that cannot
+be (no such file) is an error of its own in `why`, or in the log, and the others go on; a file that turns out damaged is
+reported by `instantiate`. Call it as early as the scene is known, or directly before the first `instantiate`.
+`pointer().height` is the picture's height in pixels.
 
 Scripts by players and AIs: `game.author(who, name)` runs their JavaScript locked in, `on_author` hears what it sends
 (`docs/scripting/authors.md`).
@@ -71,6 +79,9 @@ unloaded, so the object stays as it is through a change of code, however it is m
 When a header that the asking file includes has changed (or size or alignment): with `AETHER_FIELDS(T, a, b)` the fields
 of the same name, size and type are carried over (flat types only); else `save(aether::Bytes&) const` and
 `load(std::span<const std::uint8_t>)`; else it starts fresh. `game.status` says which.
+The border between engine and game has a number (`AETHER_GAME_ABI`, 5 since version fifteen). Objects that were compiled for
+another number are compiled anew by the next build, by themselves. A library with another number, as an exported game's that is
+put beside a newer program, is refused with both numbers in the log and `game.status`; nothing of it is called.
 Lost in a change of code: statics, and anything that runs old code still (virtual functions and stored lambdas of kept
 objects call the code they were made with). A new run (restart, level, load) keeps nothing: **saved games do not hold
 kept objects yet** (the log says so once, at the first save).

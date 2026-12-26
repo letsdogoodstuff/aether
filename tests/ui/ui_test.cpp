@@ -419,6 +419,32 @@ TEST_CASE("only the pointer reaches a stranger's screen, and nothing does while 
     CHECK(drawn() < before + 15);
 }
 
+TEST_CASE("a width that is given is the width; only without one a button and a field have their own least") {
+    const auto wide = [](const char* kind, const std::string& style, int room = 1920) {
+        const std::string one = std::string(R"({"kind":")") + kind + R"(","name":"a",)" + (std::string_view(kind) == "field" ? R"("value":"",)" : R"("text":"d6",)") +
+                                R"("style":{)" + style + "}}";
+        auto node = parse(*parse_json(std::string(R"({"kind":"box","style":{"flexDirection":"column","alignItems":"flex-start","width":)") + std::to_string(room) + R"(},"children":[)" + one + "]}"));
+        REQUIRE(node.has_value());
+        Picture picture;
+        picture.screens.push_back(std::make_shared<const Node>(std::move(*node)));
+        picture.keys = {3};
+        const auto all = targets_of(picture, 1920);
+        REQUIRE(all.size() == 1);
+        return all[0].width;
+    };
+    CHECK(wide("button", R"("width":68)") == doctest::Approx(68));
+    CHECK(wide("button", R"("width":"5%")") == doctest::Approx(96));
+    CHECK(wide("button", R"("width":300)") == doctest::Approx(300));
+    CHECK(wide("field", R"("width":268)") == doctest::Approx(268));
+    CHECK(wide("field", R"("width":420)") == doctest::Approx(420));
+    CHECK(wide("button", R"("width":68,"minWidth":90)") == doctest::Approx(90));
+    // As before where none is given.
+    CHECK(wide("button", "") == doctest::Approx(240));
+    CHECK(wide("button", R"("height":40)") == doctest::Approx(240));
+    CHECK(wide("field", "", 100) == doctest::Approx(320));  // else it takes the room there is
+    CHECK(wide("button", R"("minWidth":100)") == doctest::Approx(100));
+}
+
 TEST_CASE("one button alone is a menu in the middle; Tab goes round; a pointer's menu waits for a key to show the focus") {
     const auto shown = [](std::string_view tree) {
         auto out = std::make_shared<Picture>();

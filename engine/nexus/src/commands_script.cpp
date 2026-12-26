@@ -466,6 +466,7 @@ declare const ui: {
   text(text: string | number, props?: UIProps): UIElement;
   /** A PNG or JPEG of the project, "textures/logo.png"; without a size in the style it has its own. */
   image(src: string, props?: UIProps & { fit?: "contain" | "cover" | "stretch" }): UIElement;
+  /** At least 240 wide unless the style has a width or minWidth, with 16 of padding unless it has one. */
   button(label: string, props?: UIProps): UIElement;
   slider(props: UIProps & { value: number; min?: number; max?: number }): UIElement;
   toggle(props: UIProps & { value: boolean }): UIElement;
@@ -474,7 +475,8 @@ declare const ui: {
       engine keeps the text (value is not looked at, give "") until a submit or until the field goes, and it is not in ui.tree,
       recordings or saved games. Use e.value when you hear it, and do not keep it in this.state, which saved games hold.
       While it has the keyboard (clicked, Tab, autofocus in a menu, ui.focus) the game gets no actions; Escape or a click
-      elsewhere takes it back. max_length is in characters, 1000 if not said. */
+      elsewhere takes it back. max_length is in characters, 1000 if not said. At least 320 wide unless the style has a
+      width or minWidth, with 8 of padding unless it has one. */
   field(props: UIProps & { name: string; value: string; placeholder?: string; max_length?: number; multiline?: boolean; secret?: boolean }): UIElement;
 };
 declare const aether: {

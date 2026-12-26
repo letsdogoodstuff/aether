@@ -153,6 +153,17 @@ struct Transform {
 };
 static_assert(sizeof(Transform) == sizeof(AetherTransform));
 
+// How a body moves now, as call("sim.motion") says it.
+struct Motion {
+    Vec3 velocity, angular;  // m/s and rad/s in world space; a character has no angular
+    bool on_ground = false;  // of a character
+    bool present = false;    // false: the entity has no body
+    explicit operator bool() const { return present; }
+};
+
+// So many lights are shown at once: the suns, then the others in the order in which they were made. What is beyond is not.
+inline constexpr std::uint32_t kMaxLights = AETHER_MAX_LIGHTS;
+
 // An entity of the running scene. Its number is never given to another: one that is gone answers "gone".
 struct Entity {
     std::uint64_t id = 0;
@@ -521,6 +532,13 @@ public:
                                             reinterpret_cast<const AetherTransform*>(in.data()), nullptr);
     }
 
+    // Of an entity with a body, up to date with what this tick has changed. Not in pieces of parallel().
+    Motion motion(Entity entity) {
+        AetherMotion m{};
+        if (!detail::host->motion(detail::host->engine, entity.id, &m)) return {};
+        return {{m.velocity[0], m.velocity[1], m.velocity[2]}, {m.angular[0], m.angular[1], m.angular[2]}, m.on_ground != 0, true};
+    }
+
     Action action(std::string_view name) {
         AetherAction a{};
         detail::host->action(detail::host->engine, detail::text(name), &a);
@@ -642,6 +660,22 @@ public:
                                                     reinterpret_cast<const AetherTransform*>(at), &Text::take, &why)};
         if (!made.id) warn(why.view());
         return made;
+    }
+
+    // Models that will be needed, "models/oak.glb": all are asked for at once and read side by side, and nothing waits. instantiate
+    // then finds them there, or waits for what is left of its own; without this it reads one after the other. Returns how many are
+    // there or on their way. One that cannot be, such as a file that is missing, does not stop the others: why[i] is then not ok()
+    // and says why, or without `why` the log does. What is wrong inside a file shows when it is read: instantiate says so.
+    std::size_t prefetch(std::span<const std::string_view> models, std::span<Text> why = {}) {
+        std::size_t coming = 0;
+        for (std::size_t i = 0; i < models.size(); ++i) {
+            Text said;
+            said.ok_ = detail::host->prefetch(detail::host->engine, detail::text(models[i]), &Text::take, &said) != 0;
+            if (said.ok()) ++coming;
+            else if (i >= why.size()) warn(said.view());
+            if (i < why.size()) why[i] = std::move(said);
+        }
+        return coming;
     }
 
     // Scripts by others: see Author. `who`: of a player NetEvent::who, of an AI any word of the game's. `name` is what the
@@ -799,6 +833,7 @@ inline Text Author::file(std::string_view name, std::string_view javascript) {
 // The body is where the game registers itself. Once in a game.
 #define AETHER_GAME(game)                                                                  \
     static void aether_register(::aether::Game& game);                                     \
+    AETHER_EXPORT std::uint32_t aether_game_abi() { return AETHER_GAME_ABI; }              \
     AETHER_EXPORT int aether_game_load(const AetherHost* host, AetherModule* out) {        \
         if (host->abi != AETHER_GAME_ABI) return 0;                                        \
         ::aether::detail::host = host;                                                     \

@@ -243,7 +243,7 @@ struct Parser {
             if (children && !children->as_array()->empty()) return wrong("a field holds no elements");
             out.text = *typed;
             set_unless(out, "padding", "padding", Json(8.0));
-            set_unless(out, "minWidth", "minWidth", Json(320.0));
+            if (!out.style.find("width")) set_unless(out, "minWidth", "minWidth", Json(320.0));
         } else {
             if (typed) return wrong("value: not a value it takes");
             if (of_fields) return wrong(std::string(of_fields) + ": only a field has that");
@@ -262,7 +262,7 @@ struct Parser {
         if (out.stick_end && !scrolls(out)) return wrong("stick: only an element with overflow \"scroll\" has that");
         if (out.kind == Kind::button) {
             set_unless(out, "padding", "padding", Json(16.0));
-            set_unless(out, "minWidth", "minWidth", Json(240.0));
+            if (!out.style.find("width")) set_unless(out, "minWidth", "minWidth", Json(240.0));
         }
         if (out.modal) {
             set_unless(out, "flexDirection", "flexDirection", Json(std::string("column")));

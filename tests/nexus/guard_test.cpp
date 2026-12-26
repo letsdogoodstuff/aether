@@ -54,6 +54,7 @@ volatile int* nowhere = nullptr;
 void write_to_a_bad_address() {
     *nowhere = 1;
 }
+namespace table { namespace { __attribute__((noinline)) void crash_probe(int value) { *nowhere = value; } } }
 AETHER_GAME(game) {
     auto& board = game.keep<Board>("board");
     auto& counter = game.keep<Counter>("counter");
@@ -82,6 +83,7 @@ AETHER_GAME(game) {
         game.checkpoint();
     });
     game.fn("boom", [&](aether::Args) { write_to_a_bad_address(); });
+    game.fn("probe", [&](aether::Args a) { table::crash_probe(a.kind()); });
     // A fault that no record is made of, as a handler that could not run leaves it: the process ends by the signal,
     // and on Windows with the fault as its exit code.
     game.fn("vanish", [&](aether::Args) {
@@ -220,6 +222,37 @@ TEST_CASE("guard: without a window a crash is a result, and only game.recover go
     CHECK(run.moves() == 2);
     CHECK(run.call("game.status").find("result")->find("crash") == nullptr);
     run.stop();
+}
+
+TEST_CASE("guard: the line about a crash names the function, also one in a namespace without a name, or else the place") {
+    const auto line = [](const char* function, const char* file) {
+        return aether::nexus::crash_line(Json(Json::Object{{"in", "game"}, {"what", "abort"}, {"where", Json(Json::Object{{"function", function}, {"file", file}, {"line", 7}})}}));
+    };
+    constexpr const char* kFile = "game/table/game.cpp";
+    CHECK(line("roll(int, float)", kFile) == "The game crashed in roll (game/table/game.cpp:7) (abort)");
+    CHECK(line("(anonymous namespace)::crash_probe()", kFile) == "The game crashed in crash_probe (game/table/game.cpp:7) (abort)");
+    CHECK(line("table::(anonymous namespace)::Dice::(anonymous namespace)::roll(int)", kFile) == "The game crashed in table::Dice::roll (game/table/game.cpp:7) (abort)");
+    CHECK(line("void (anonymous namespace)::each<(anonymous namespace)::Die>((anonymous namespace)::Die&)", kFile) == "The game crashed in void each<Die> (game/table/game.cpp:7) (abort)");
+    CHECK(line("`anonymous namespace'::crash_probe(...)", kFile) == "The game crashed in crash_probe (game/table/game.cpp:7) (abort)");
+    CHECK(line("table::`anonymous-namespace'::crash_probe", kFile) == "The game crashed in table::crash_probe (game/table/game.cpp:7) (abort)");
+    CHECK(line("(anonymous namespace)::crash_probe()", "") == "The game crashed in crash_probe (abort)");
+    // A lambda, and what has no name left.
+    CHECK(line("aether_register(aether::Game&)::$_1::operator()(float) const", kFile) == "The game crashed at game/table/game.cpp:7 (abort)");
+    CHECK(line("(anonymous namespace)::start()::$_0::operator()() const", kFile) == "The game crashed at game/table/game.cpp:7 (abort)");
+    CHECK(line("", kFile) == "The game crashed at game/table/game.cpp:7 (abort)");
+    CHECK(line("(anonymous namespace)::", kFile) == "The game crashed at game/table/game.cpp:7 (abort)");
+    CHECK(line("", "") == "The game crashed (abort)");
+
+    // As the system names it.
+    Run run;
+    run.start({"--empty", "--play"});
+    CHECK(run.moves() == 0);  // it is there
+    CHECK_FALSE(run.ask("game.call", R"({"name":"probe"})").has_value());
+    CHECK(run.engine->wait() == 86);
+    const auto report = aether::nexus::crash_report(run.dir.path);
+    REQUIRE(report.has_value());
+    INFO(write_json(*report));
+    CHECK(aether::nexus::crash_line(*report) == "The game crashed in table::crash_probe (game/game.cpp:7) (bad memory access)");
 }
 
 TEST_CASE("guard: the newest snapshot, the one before, and then it goes on") {

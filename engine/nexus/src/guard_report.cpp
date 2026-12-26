@@ -27,6 +27,14 @@ bool whole(const fs::path& file) {
     return std::string_view(*text).substr(0, end).ends_with(std::format("{:016x} {}", hash, body.size()));
 }
 
+// A function's name as a person reads it: without what it takes, and without the words that compilers put before what is in a
+// namespace without a name.
+std::string short_name(std::string name) {
+    for (const std::string_view hidden : {"(anonymous namespace)::", "`anonymous namespace'::", "`anonymous-namespace'::"})
+        for (std::size_t at = name.find(hidden); at != std::string::npos; at = name.find(hidden, at)) name.erase(at, hidden.size());
+    return name.substr(0, name.find('('));
+}
+
 fs::path report_file(const fs::path& data) { return guard_folder(data) / "report.json"; }
 
 std::optional<Json> read_report(const fs::path& data) {
@@ -118,7 +126,7 @@ std::optional<Json> crash_report(const fs::path& data) {
             }
             for (const std::string& line : crash->inputs) inputs.push(line);
             Json place;
-            if (where && !where->function.empty()) {
+            if (where && !(where->function.empty() && where->file.empty())) {
                 const auto [function, file] = said(*where);
                 place = Json(Json::Object{{"function", function}, {"file", file}, {"line", std::int64_t{where->line}}});
             }
@@ -155,12 +163,13 @@ std::string crash_line(const Json& report) {
     std::string out = game ? "The game crashed" : "The engine crashed";
     const Json* where = report.find("where");
     if (game && where && where->find("function")) {
-        const std::string function = text(where->find("function")), file = text(where->find("file"));
+        const std::string function = text(where->find("function")), file = text(where->find("file")), name = short_name(function);
         const Json* line = where->find("line");
         const std::string place = file.empty() ? std::string() : std::format("{}:{}", file, line ? line->as_uint().value_or(0) : 0);
         // A lambda's name says nothing to anybody: the place does.
-        if ((function.contains("$_") || function.contains("<lambda") || function.starts_with("operator()")) && !place.empty()) out += " at " + place;
-        else out += " in " + function.substr(0, function.find('(')) + (place.empty() ? std::string() : " (" + place + ")");
+        const bool lambda = function.contains("$_") || function.contains("<lambda") || function.starts_with("operator()");
+        if (!name.empty() && (!lambda || place.empty())) out += " in " + name + (place.empty() ? std::string() : " (" + place + ")");
+        else if (!place.empty()) out += " at " + place;
     }
     return out + " (" + text(report.find("what")) + ")";
 }

@@ -608,6 +608,10 @@ bool picture_awaited(Engine::Impl& engine);
 Json loading_status(const Engine::Impl& engine);  // what of these two is waited for; null: nothing
 void want_assets(Engine::Impl& engine);     // the run is in another scene: asks for all that it names; waits, unless advance() does
 void await_file(Engine::Impl& engine, std::string_view reference);  // for a script's question about it
+// A model that the game's code names, a player's picked file or one of the project: asked for if nothing has yet, without waiting.
+// Its name in the database, or why it cannot be.
+Result<std::string> want_file(Engine::Impl& engine, std::string given);
+std::string import_problem(const Engine::Impl& engine, std::string_view file);  // why it has no content and none is on its way; else empty
 // In a tick: components or the parent of an entity have changed. `below`: with what is below it.
 void await_files_of(Engine::Impl& engine, EntityId id, bool below);
 void quit_run(Engine::Impl& engine);     // what game.quit does; commands_sim.cpp

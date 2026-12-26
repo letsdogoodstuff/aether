@@ -14,6 +14,7 @@
 #include "aether/core/json.h"
 #include "aether/gamecode.h"
 #include "aether/nexus/guard.h"
+#include "aether/physics/physics.h"
 #include "aether/platform/files.h"
 #include "aether/platform/guard.h"
 #include "internal.h"
@@ -431,7 +432,7 @@ private:
             registering_ = false;
         }
         if (!started) {
-            engine_.logger.log(LogLevel::error, "game", "the game's code did not start: it was built for another engine, or its registration failed");
+            engine_.logger.log(LogLevel::error, "game", "the game's code did not start: its registration failed");
             // Work it asked for is thrown away, before what that may write into.
             const std::vector<Work> its(work_.begin() + static_cast<std::ptrdiff_t>(work_before), work_.end());
             work_.resize(work_before);
@@ -948,6 +949,14 @@ private:
             answer(user, text_of(said));
             return 1;
         };
+        table_.motion = [](void* e, std::uint64_t id, AetherMotion* out) -> int {
+            GameSystem& self = of(e);
+            if (self.busy("motion") || !self.world()) return 0;
+            const auto m = physics_world(self.engine_).motion(EntityId{id});
+            if (!m) return 0;
+            *out = {{m->velocity.x, m->velocity.y, m->velocity.z}, {m->angular.x, m->angular.y, m->angular.z}, m->on_ground};
+            return 1;
+        };
         table_.action = [](void* e, AetherText name, AetherAction* out) -> int {
             if (of(e).busy("action")) return 0;
             const auto a = game_action(of(e).engine_, sv(name));
@@ -1069,6 +1078,18 @@ private:
             const Json* made = done->find("entity");
             const auto id = made && made->as_string() ? parse_entity_id(*made->as_string()) : std::nullopt;
             return id ? id->value : 0;
+        };
+        table_.prefetch = [](void* e, AetherText given, void (*answer)(void*, AetherText), void* user) -> int {
+            GameSystem& self = of(e);
+            const auto refuse = [&](const std::string& why) {
+                answer(user, text_of(why));
+                return 0;
+            };
+            if (self.busy("prefetch")) return refuse(t_beside ? std::format("prefetch {}", kBeside) : "prefetch is not for the pieces of game.parallel");
+            const auto file = want_file(self.engine_, std::string(sv(given)));
+            const std::string why = file ? import_problem(self.engine_, *file) : file.error().front().message;
+            self.asked(sv(given), !why.empty());
+            return why.empty() ? 1 : refuse(std::format("prefetch {}: {}", sv(given), why));
         };
         table_.author_load = [](void* e, AetherText author, AetherText name, std::uint64_t entity, AetherText source, void (*answer)(void*, AetherText), void* user) -> int {
             Json::Object what{{"do", "load"}, {"author", std::string(sv(author))}, {"entity", entity}, {"source", std::string(sv(source))}};

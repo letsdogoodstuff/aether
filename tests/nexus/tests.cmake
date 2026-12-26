@@ -137,9 +137,9 @@ if(TARGET aether_player AND NOT (WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Debug"))  
   # The same file twice: what the export writes (no GPU), and how the application plays (opens its window).
   foreach(kind nexus_export_tests nexus_export_run_tests)
     nexus_test(${kind} nexus/export_test.cpp)
-    add_dependencies(${kind} aether aether_player)
+    add_dependencies(${kind} aether aether_player nexus_game_tests)
     target_link_libraries(${kind} PRIVATE aether_shader_pipelines)
-    target_compile_definitions(${kind} PRIVATE AETHER_EXE="$<TARGET_FILE:aether>" AETHER_PLAYER="$<TARGET_FILE:aether_player>"
+    target_compile_definitions(${kind} PRIVATE AETHER_EXE="$<TARGET_FILE:aether>" AETHER_PLAYER="$<TARGET_FILE:aether_player>" AETHER_GAME_TESTS="$<TARGET_FILE:nexus_game_tests>"
       AETHER_SOURCE="${PROJECT_SOURCE_DIR}" AETHER_BUILD="${PROJECT_BINARY_DIR}")
   endforeach()
   target_compile_definitions(nexus_export_run_tests PRIVATE AETHER_GPU_TEST)

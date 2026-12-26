@@ -456,7 +456,10 @@ navigation; one without (an idle script, or only a jump) does not.
   is (not the dragged one), and `input.pointer.ray` is there meanwhile, so a figure can be shown on the table and put down
   at `end`. If the element goes or the window loses the input, `end` has `cancelled`. `ui.drag` does it without a window.
   `hovers: true` gets `hover` start and end.
-- **Looks.** A button without any style is at least 240 wide with 16 of padding, a `modal` box is a dimmed column in the
+- **Looks.** A button is at least 240 wide and a field 320, unless its style says `width` or `minWidth`. A `width` is taken as
+  it is, also a smaller one; up to version fourteen such a button came out 240 wide and such a field 320, and `minWidth: 0`
+  had to be written beside it. (`docs/scripting/menu.ts` and `samples/table` give wider ones and look as before; a new project
+  has no menu.) A button has 16 of padding and a field 8, unless the style has one. A `modal` box is a dimmed column in the
   middle, and a root that is only a button lies in the middle. Focus draws a ring, the pointer lightens the ground and a
   press darkens it; `focus`, `hover` and `active` of an element say otherwise (colours, border, opacity).
 - **Pictures.** `ui.image` shows a PNG or JPEG of the project (32 MB and 4096 pixels a side at most, 64 at once), read

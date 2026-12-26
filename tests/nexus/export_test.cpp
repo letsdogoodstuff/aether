@@ -622,6 +622,38 @@ TEST_CASE("an export stops at a file that only the C++ names, until game/build.j
 #endif
 }
 
+TEST_CASE("an exported game has the models that only its C++ names, asked for ahead or not") {
+    Project p;
+    TempDir user;
+    write(p.root / "game/game.cpp", R"cpp(#include <aether/game.h>
+AETHER_GAME(game) {
+    game.fn("ahead", [&game](aether::Args) {
+        const std::string_view models[] = {"models/gone.gltf", "models/oak.gltf"};
+        aether::Text why[2];
+        return game.prefetch(models, why) == 1 && !why[0].ok() && why[1].ok();
+    });
+    game.fn("oak", [&game](aether::Args) { return game.instantiate("models/oak.gltf").id != 0; });
+    game.fn("elm", [&game](aether::Args) { return game.instantiate("models/elm.gltf").id != 0; });
+    game.fn("gone", [&game](aether::Args) { return game.instantiate("models/gone.gltf").id != 0; });
+}
+)cpp");
+    write(p.root / "game/build.json", R"({"files": ["models"], "not_packed": ["models/gone.gltf"]})");
+    for (const char* tree : {"oak", "elm"})
+        write(p.root / "models" / (std::string(tree) + ".gltf"),
+              R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"name":"body"}],)"
+              R"("meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],)"
+              R"("bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}]})");
+    const auto made = nexus::export_game({.project = p.root, .out = p.out, .ready_pipelines = false, .player = AETHER_PLAYER, .trust_code = true, .user_folder = user.path});
+    REQUIRE_MESSAGE(made, why(made));
+    CHECK_FALSE(fs::exists(app_of(made) / kResources / "game/models/oak.gltf"));  // only its cooked form
+    fs::rename(p.root, p.dir.path / "elsewhere");  // the game has to do without the project
+    // The engine as the player links it is in a program of its own (game_test.cpp).
+    const auto played = run({"/usr/bin/env", "AETHER_EXPORTED=" + (app_of(made) / kResources).string(), AETHER_GAME_TESTS, "--no-skip",
+                             "--test-case=the C++ of an exported game places*"});
+    CHECK_MESSAGE(played.second, played.first);
+    CHECK_MESSAGE(played.first.contains("1 passed"), played.first);
+}
+
 #ifdef AETHER_GPU_TEST
 TEST_CASE("an exported game: a restart that its C++ asks for through game.call waits until the code has returned") {
     Project p;

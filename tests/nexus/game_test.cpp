@@ -1,12 +1,14 @@
-// The engine as a shipped game links it: which commands it has.
+// The engine as a shipped game links it: which commands it has, and that it plays what an export has written.
+#include <cstdlib>
 #include <fstream>
 #include <regex>
 #include <sstream>
 
 #include "aether/nexus/registry.h"
+#include "harness.h"
 #include "support.h"
 
-using namespace aether;
+using namespace test;
 
 TEST_CASE("a game registers the commands marked for games and no others") {
     std::vector<std::string> names;
@@ -40,4 +42,29 @@ TEST_CASE("every command that a script's types offer is in a game") {
     for (std::sregex_iterator it(commands.begin(), commands.end(), name), end; it != end; ++it, ++found)
         if (AETHER_DRAWS || (*it)[1] != "render.settings") CHECK_MESSAGE(nexus::builtin_registry().find((*it)[1].str()), (*it)[1].str());
     CHECK(found > 20);
+}
+
+// Started by export_test.cpp, which has made the game.
+TEST_CASE("the C++ of an exported game places the models that only it names" * doctest::skip()) {
+    const char* exported = std::getenv("AETHER_EXPORTED");
+    REQUIRE(exported);
+    const std::filesystem::path resources = exported;
+    std::ifstream in(resources / "game.json");
+    std::stringstream settings;
+    settings << in.rdbuf();
+    TempDir data;
+    // As engine/player/main.cpp does it.
+    nexus::Engine engine{{.project = resources / "game", .data = data.path, .cooked = resources / "cooked", .game_library = resources / str(J(settings.str()), "library")}};
+    const Caller call{engine};
+    REQUIRE_OK(call("entity.create", R"({"path":"/table"})"));
+    REQUIRE_OK(call("sim.step"));
+    const auto says = [&](const char* function) {
+        const Json out = call("game.call", std::string(R"({"name":")") + function + "\"}");
+        REQUIRE_OK(out);
+        return at(out, "result.value").as_bool() == true;
+    };
+    CHECK(says("elm"));
+    CHECK(says("ahead"));
+    CHECK(says("oak"));
+    CHECK_FALSE(says("gone"));
 }
