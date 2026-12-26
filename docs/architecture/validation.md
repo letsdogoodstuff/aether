@@ -341,16 +341,16 @@ the camera turned, 75 to 79 % of all pixels asked for every lamp in 124 of 561 p
 | inside | 65 | 62.36 | 18.75 | 52.84 | 9.40 |
 | from above | 65 | 68.93 | 22.23 | 57.57 | **11.07** |
 
-Two boards of a game with walls, furniture and figures, output 1920x1080, with the 95th percentile of the whole picture in brackets. Turning is 90 degrees a second [M, memory traffic of the CPU at most 5.7 GB/s for the inn; for the halls 8.5 at its highest, 3.4 in the middle, so just over the 8 that a run may have to count, and to be repeated: two runs with 15.0 and 9.4 gave 28.4 and 29.6 ms where 28.5 stands]:
+Two boards of a game with walls, furniture and figures, output 1920x1080, with the 95th percentile of the whole picture in brackets. Turning is 90 degrees a second [M, memory traffic of the CPU at most 5.7 GB/s for the inn. The halls are the middle of five runs, none of which counts by the rule: traffic was about 3 GB/s in the middle, but 8.5 to 15.0 at its highest]:
 
 | | internal | whole picture, without | with | direct light, without | with |
 |---|---|---|---|---|---|
-| dwarven halls, 39 lamps, standing | 1920x1080 | 48.1 (51.8) | 25.4 (26.6) | 32.7 | 10.1 |
+| dwarven halls, 39 lamps, standing | 1920x1080 | 48.1 (51.8) | 25.4 (26.6) | 32.7 | 10.0 |
 | dwarven halls, 39 lamps, standing | 1280x720 | 26.2 (27.0) | 16.1 (16.7) | 15.1 | 5.0 |
-| dwarven halls, 39 lamps, turning | 1920x1080 | 47.3 (49.7) | 28.5 (30.4) | 31.1 | 12.0 |
-| dwarven halls, 39 lamps, turning | 1280x720 | 25.7 (27.3) | 17.5 (18.4) | 14.2 | 5.8 |
-| dwarven halls, 39 lamps, standing, at eye level | 1920x1080 | 62.6 (65.1) | 25.1 (29.8) | 47.2 | 11.9 |
-| dwarven halls, 39 lamps, standing, at eye level | 1280x720 | 30.9 (32.5) | 15.4 (16.8) | 21.4 | 5.6 |
+| dwarven halls, 39 lamps, turning | 1920x1080 | 47.4 (50.0) | 28.6 (32.8) | 31.1 | 12.2 |
+| dwarven halls, 39 lamps, turning | 1280x720 | 25.8 (27.2) | 17.5 (18.4) | 14.4 | 5.8 |
+| dwarven halls, 39 lamps, standing, at eye level | 1920x1080 | 58.9 (60.0) | 24.9 (25.5) | 45.7 | 11.6 |
+| dwarven halls, 39 lamps, standing, at eye level | 1280x720 | 30.9 (31.4) | 15.3 (15.7) | 21.4 | 5.6 |
 | inn, 49 lamps, standing | 1920x1080 | 53.4 (54.3) | 26.2 (26.8) | 37.5 | 10.2 |
 | inn, 49 lamps, standing | 1280x720 | 29.3 (29.9) | 16.5 (17.1) | 17.4 | 5.0 |
 | inn, 49 lamps, turning | 1920x1080 | 52.3 (55.2) | 29.3 (31.1) | 35.5 | 12.2 |
@@ -371,7 +371,8 @@ GI and reflections go through the lamps in loops of their own, which the memory 
 `refl.soft` 1.15 and 1.15 [M, 1920x1080, M4]. Without any lamp the first three were 0.73, below 0.15 and 0.89 [M, version fourteen].
 
 The aims were 8 ms for direct light with 39 lamps and 10 ms with 65, at 1920x1080. In the dungeon both are reached inside and missed while turning (9.15) and from above (11.07). On the game's boards 8 ms are missed at 1920x1080 and reached at 1280x720.
-While the camera turns, the halls were to stay within 28 ms for the whole picture at 1920x1080 internal and 18 ms at 1280x720: 28.5 and 17.5, so the first is missed by half a millisecond.
+While the camera turns, the halls were to stay within 28 ms for the whole picture at 1920x1080 internal and 18 ms at 1280x720. The first is missed by a little, with 28.4 to 29.6 in the five runs, the second is held, with 17.3 to 18.0.
+The 95th percentile was 30.4 to 33.6 and 18.3 to 21.0.
 
 Pixels that ask every lamp because nothing is known of their place, 39 lamps, 1920x1080 internal: at most 0.003 % standing; 2.8 % while the camera turns at 90 degrees a second, mostly the strip that comes in at the edge (1.8 % at 1280x720); 1.0 % inside
 and 0.07 % from above while twenty figures walk [M; standing and figures before place counted instead of movement].
@@ -406,7 +407,9 @@ looks has to fail in every film, or the film shows nothing. Late pixels, M4, fas
 | a plate slides and a card swings, without shadows | 0 | 17 | 11 | 2,678 |
 
 Three more films ran with the one seed of a normal run, 0 late in each: walking from room to room (52,090 late if it never looks), another room and then another size (187,427), and lamps that become twelve, eleven and twelve again while the film
-runs (31,258). With eleven lamps the renderer takes as many bytes and draws the same pictures as one that never takes the memory up. What the picture costs in which the twelfth lamp comes is not measured.
+runs (31,258). With eleven lamps the renderer takes as many bytes and draws the same pictures as one that never takes the memory up. The picture in which the twelfth lamp comes asks for all of them, looks
+for them too, so it alone is slower: 15.2 to 15.8 ms before it, 18.4 to 19.2 in it, 13.7 to 14.0 in the next, six times out of six; without the memory twelve lamps take 16.4 [M, dungeon of closed rooms, inside, Radiance, 1920x1080 internal and output, traffic at
+most 4.1 GB/s]. The picture in which a lamp goes again costs no more than those after it. Single slow pictures elsewhere, up to 20 ms, come with and without the memory.
 
 **What is left in a thick fight.** Twenty figures walk and sway in one room of the dungeon with 39 lamps, 100 pictures of 1920x1080 in fast mode, against every lamp, two seeds. Inside at most 6 pixels of two million are off by more than 8 of 255 in any
 picture, and none for more than two pictures. From above at most 28, and one single pixel for three pictures [M].
