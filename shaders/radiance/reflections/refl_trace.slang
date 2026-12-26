@@ -134,6 +134,7 @@ struct Path
     float3 origin;
     Departure next;
     float3 through, sum;      // the share of its light that reaches the pixel, the light so far. The first ray's weight is not in it
+    float3 found;             // of that light what is not limited, see hold()
     float width, opening;     // how wide the bundle of rays is that it stands for, and by how much more per metre
     float distance;           // to the image it shows
     bool mirrors;             // whether all surfaces so far were mirrors
@@ -193,6 +194,7 @@ bool follow(inout Path a, uint k, uint seed, inout First first)
         highlight *= scale;
     }
     if (known && all(direct + bounce <= 0) && gi_updates(refl.gi, s) < 4) known = false;
+    if (k == 0) a.found = a.through * m.emissive;
     a.sum += a.through * (m.emissive + diffuse * (direct + bounce) + clear * highlight);
     // Black for light that is not known yet would stay in the averages for many frames. Such a ray does not count instead.
     if (!known && !glows && luminance(a.through * (sampled ? diffuse : diffuse + clear * share)) > 0.02) { a.unknown = true; return false; }
@@ -222,13 +224,18 @@ bool follow(inout Path a, uint k, uint seed, inout First first)
     a.through *= share * (clear / chance * lobe(from, a.next.direction) / (a.next.lobe_density * from.albedo));
     return true;
 }
-// What came after the first surface is limited: where a rough one sees a small highlight on something, few rays find it, and each
-// would show as a bright blot. `usual` is the luminance that the place reflects otherwise, 0: not known.
+// Light that few rays find is limited, or each find would show as a bright blot: the highlight that a lamp makes on what a rough surface sees, and all that comes
+// after it. `usual` is the luminance that the place reflects otherwise, 0: not known. Never what the first surface glows with itself: how often rays find a
+// lamp is known, so its light counts in full, also where its glass mirrors a little and the ray goes on.
 static const float kLimit = 30;
+void hold(inout Path a, float usual)
+{
+    float limit = kLimit * usual, y = luminance(a.sum - a.found);
+    if (usual > 0 && y > limit) a.sum = a.found + (a.sum - a.found) * (limit / y);
+}
 void finish(uint2 pixel, Path a, float usual)
 {
-    float limit = kLimit * usual, y = luminance(a.sum);
-    if (usual > 0 && y > limit) a.sum *= limit / y;
+    hold(a, usual);
     refl.traced_out[pixel] = float4(min(a.sum, 60000), clamp(a.distance, 1e-3, kFar) * (a.unknown ? -1 : 1));
 }
 float usual_light(uint2 pixel)
@@ -294,6 +301,9 @@ void trace(uint i : SV_DispatchThreadID)
     refl.traced_motion_out[pixel] = motion;
     if (more)
     {
+        // A highlight on the first surface is limited here, and what comes later on its own.
+        hold(a, p.roughness > kSharp ? usual : 0);
+        a.found = a.sum;
         uint slot;
         InterlockedAdd(refl.counters[kCountOnward], 1, slot);
         if (slot < refl.max_onward)
@@ -324,7 +334,7 @@ void go_on(uint i : SV_DispatchThreadID)
     a.origin = float3(o.origin_x, o.origin_y, o.origin_z);
     a.next = { unpack_normal(o.direction), o.lobe_density, f16tof32(o.to_emissive_opening & 0xFFFF), o.aimed_at };
     a.through = float3(f16tof32(o.through_rg & 0xFFFF), f16tof32(o.through_rg >> 16), f16tof32(o.through_b_sum_r & 0xFFFF));
-    a.sum = float3(f16tof32(o.through_b_sum_r >> 16), f16tof32(o.sum_gb & 0xFFFF), f16tof32(o.sum_gb >> 16));
+    a.sum = a.found = float3(f16tof32(o.through_b_sum_r >> 16), f16tof32(o.sum_gb & 0xFFFF), f16tof32(o.sum_gb >> 16));
     a.width = o.width;
     a.opening = f16tof32(o.to_emissive_opening >> 16);
     a.distance = abs(o.distance);

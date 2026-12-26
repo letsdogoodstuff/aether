@@ -95,6 +95,27 @@ TEST_CASE("what is only seen is mirrored by smooth surfaces and fades with rough
     }
 }
 
+TEST_CASE("a lamp whose glass mirrors a little itself has all its light in glossy surfaces, on both sides of roughness 0.1") {
+    // Beside the direction of the mirror, so that only the tail of the lobe shows it, against a dark sky: far brighter than all else there.
+    for (const float glass : {1.0f, 0.4f}) {
+        for (const float roughness : {0.099f, 0.101f, 0.2f}) {
+            SceneData d;
+            d.add(quad({0, 0, 0}, {0.8f, 0, 0}, {0, 0.8f, 0}), metal(roughness));
+            d.uniform_sky(0.05f);
+            RtMaterial glow = matte(0, 9000);
+            if (glass < 1) glow.roughness = glass, glow.specular = 1;
+            d.add(sphere(0.21f, 32), glow, move({15 * std::sin(0.0873f), 0, 15 * std::cos(0.0873f)}));
+            Stage s(std::move(d), {0, 0, 4}, {0, 0, 0});
+            s.frames(80);
+            const Truth truly = truth(s, 2048);
+            double r = 0;
+            for (int i = 0; i < 16; ++i) s.frames(4), r += ratio(reflected(s), truly) / 16;
+            MESSAGE("glass of roughness ", glass, " in metal of ", roughness, ": ", r, " of the path tracer's light");
+            CHECK(close(r, 1, 0.05));
+        }
+    }
+}
+
 TEST_CASE("the last of many lights shines in reflections like the first") {
     std::array<double, 2> light{};
     for (const bool last : {false, true}) {
