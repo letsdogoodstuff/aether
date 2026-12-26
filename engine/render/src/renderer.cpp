@@ -816,6 +816,8 @@ struct Renderer::Impl {
         }
     }
 
+    static constexpr std::uint32_t kLayeredColors = 0x80000000u;  // in Placed::color: four words a vertex, with the weights of layers (vertices.slang)
+
     // Larger buffers, with room to grow, for the meshes of this scene and those on their way. What the GPU has of them it
     // copies itself; the others go.
     Result<void> grow_geometry(CommandList& list, const std::unordered_map<std::uint64_t, const Mesh*>& wanted) {
@@ -862,10 +864,11 @@ struct Renderer::Impl {
             vertices_used += p.mesh->data().positions.size();
             indices_used += p.mesh->data().indices.size();
             if (p.color_words != 0) {
-                const auto from = color_words.begin() + p.color / 2;
+                const std::uint32_t layered = p.color & kLayeredColors;  // no part of the place, and it stays
+                const auto from = color_words.begin() + (p.color & ~kLayeredColors) / 2;
                 const std::uint32_t at = static_cast<std::uint32_t>(words.size()) * 2 + p.color % 2;
                 words.insert(words.end(), from, from + p.color_words);
-                p.color = at;
+                p.color = at | layered;
             }
         }
         color_words = std::move(words);
@@ -904,7 +907,7 @@ struct Renderer::Impl {
                 p.base_vertex = static_cast<std::uint32_t>(vertices_used);
                 if (!d.layer_weights.empty()) {
                     const std::size_t before = color_words.size();
-                    p.color = static_cast<std::uint32_t>(before * 2 + 1) | 0x80000000u;
+                    p.color = static_cast<std::uint32_t>(before * 2 + 1) | kLayeredColors;
                     const auto wide = [](float v) { return static_cast<std::uint32_t>(std::clamp(v, 0.0f, 1.0f) * 65535 + 0.5f); };
                     for (std::size_t i = 0; i < d.positions.size(); ++i) {
                         const std::array<float, 4> c = d.colors.empty() ? std::array<float, 4>{1, 1, 1, 1} : d.colors[i];

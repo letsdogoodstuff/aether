@@ -75,6 +75,7 @@ TEST_CASE("ground painted by layers: the screen shows each layer's colours, rays
     Engine engine({.project = dir.path});
     const Caller call{engine};
     REQUIRE_OK(call("entity.create", R"({"path":"/ground","set":{"Transform":{},"MeshRenderer":{"mesh":"runtime:ground"},"Material":{"layers":[{"kind":"grass"},{"kind":"rock","patches":0},{"kind":"sand"}]}}})"));
+    REQUIRE_OK(call("entity.create", R"({"path":"/many","set":{"Transform":{},"MeshRenderer":{"mesh":"runtime:many"}}})"));
     REQUIRE_OK(call("entity.create", R"({"path":"/sun","set":{"Transform":{"rotation":{"deg":[-60,30,0]}},"DirectionalLight":{"lux":80000}}})"));
     REQUIRE_OK(call("sim.step"));
 
@@ -95,6 +96,12 @@ TEST_CASE("ground painted by layers: the screen shows each layer's colours, rays
     REQUIRE_OK(ground("0,1,0"));
     const auto rock = albedo();
     CHECK(rock[0] == doctest::Approx((0.25 + 0.18) / 2).epsilon(0.08));
+    // The store of all meshes has to grow for one more, and what is in it moves. The other lies out of sight.
+    std::string many = "0,-50,0,1,-50,0,0,-50,-1";
+    for (int i = 0; i < 70000; ++i) many += ",0,-50,0";
+    REQUIRE_OK(call("mesh.set", R"({"name":"many","indices":[0,1,2],"positions":[)" + many + "]}"));
+    const auto moved = albedo();
+    for (std::size_t i = 0; i < 3; ++i) CHECK(moved[i] == doctest::Approx(rock[i]).epsilon(0.001));
     REQUIRE_OK(ground("0,0,2"));  // of any sum
     const auto sand = albedo();
     CHECK(sand[0] == doctest::Approx((0.42 + 0.36) / 2).epsilon(0.05));
