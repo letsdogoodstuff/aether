@@ -12,8 +12,9 @@ namespace aether::render {
 using namespace rhi;
 
 namespace {
-// Kinds of draws. Opaque ones: both sides, front faces, front faces of a mirrored mesh. Panes: back faces, then front faces, of a mesh and of a mirrored one.
-constexpr std::uint32_t kPanes = 3;
+// Kinds of draws. Opaque ones: both sides, front faces, front faces of a mirrored mesh. Backdrops: both sides, for who would put one there not
+// to see it. Panes: back faces, then front faces, of a mesh and of a mirrored one.
+constexpr std::uint32_t kBackdrop = 3, kPanes = 4;
 constexpr std::uint32_t kPatience = 300;  // pictures without any, until the memory goes: about five seconds
 
 bool mirrored(const Mat4& t) { return dot(cross(column(t, 0), column(t, 1)), column(t, 2)) < 0; }
@@ -21,13 +22,15 @@ std::uint32_t sides(const RenderScene& s, const RenderInstance& i) { return s.ma
 }  // namespace
 
 void Unlit::find(const RenderScene& scene) {
-    solid_.clear(), panes_.clear();
+    solid_.clear(), panes_.clear(), backdrops_.clear();
     for (std::uint32_t n = 0; n < scene.instances.size(); ++n) {
         const RenderInstance& i = scene.instances[n];
         if (!i.camera_visible || !draws(scene, i)) continue;
         const SurfaceMaterial& m = scene.materials[i.material];
-        (m.see_through() && m.alpha_cutoff < 0 ? panes_ : solid_).push_back(n);
+        (i.backdrop ? backdrops_ : m.see_through() && m.alpha_cutoff < 0 ? panes_ : solid_).push_back(n);
     }
+    const auto size = [&](std::uint32_t n) { return length(scene.instances[n].bounds.max - scene.instances[n].bounds.min); };
+    std::ranges::stable_sort(backdrops_, std::greater{}, size);
 }
 
 Unlit::InView Unlit::in_view(const RenderScene& scene, const Frustum& frustum, Vec3 eye, std::vector<std::uint32_t>& numbers, const std::function<std::uint32_t(std::uint64_t mesh)>& first_index) const {
@@ -44,6 +47,7 @@ Unlit::InView Unlit::in_view(const RenderScene& scene, const Frustum& frustum, V
     for (const std::uint32_t kind : {0u, 1u, 2u})
         for (const std::uint32_t n : solid_)
             if (sides(scene, scene.instances[n]) == kind && frustum.touches(scene.instances[n].bounds)) add(out.solid, n, kind);
+    for (const std::uint32_t n : backdrops_) add(out.solid, n, kBackdrop);
     std::vector<std::uint32_t> seen;
     std::vector<Bounds> around;
     for (const std::uint32_t n : panes_)
@@ -63,17 +67,19 @@ Result<void> Unlit::need() {
     if (!program) return fail(std::move(program.error()));
     if (auto same = blocks::check<blocks::Unlit>(*program); !same) return same;
     for (std::uint32_t kind = 0; kind < pipelines_.size(); ++kind) {
-        const bool pane = kind >= kPanes;
-        GraphicsPipelineDesc desc{.vertex = "transform", .fragment = pane ? "pane" : "near", .depth = Format::d32_float, .depth_write = !pane,
-                                  .label = pane ? "unlit, lets light through" : "unlit"};
+        const bool pane = kind >= kPanes, far = kind == kBackdrop;
+        GraphicsPipelineDesc desc{.vertex = far ? "transform_far" : "transform", .fragment = pane ? "pane" : "near", .depth = Format::d32_float, .depth_write = !pane && !far,
+                                  .label = pane ? "unlit, lets light through" : far ? "backdrop" : "unlit"};
         if (pane) {
             desc.colors = {{Format::rgba16_float, BlendMode::premultiplied}};
             desc.cull = (kind - kPanes) % 2 == 0 ? CullMode::front : CullMode::back;
             desc.front_counter_clockwise = kind - kPanes < 2;
         } else {
-            desc.colors = {{Format::rgba16_float}, {Format::rgba16_float}, {Format::rg16_float}};
-            desc.cull = kind == 0 ? CullMode::none : CullMode::back;
+            const BlendMode over = far ? BlendMode::premultiplied : BlendMode::opaque;
+            desc.colors = {{Format::rgba16_float, over}, {Format::rgba16_float, over}, {Format::rg16_float}};
+            desc.cull = kind == 0 || far ? CullMode::none : CullMode::back;
             desc.front_counter_clockwise = kind != 2;
+            if (far) desc.depth_compare = CompareOp::greater_equal;  // their depth is that of nothing, so only there; and what comes later lies before
         }
         auto made = device_->create_graphics_pipeline(*program, desc);
         if (!made) return fail(std::move(made.error()));
@@ -122,14 +128,16 @@ Result<void> Unlit::need(std::uint32_t width, std::uint32_t height, std::uint32_
         gathered_[i] = std::move(*gathered);
         counts_[i] = std::move(*counts);
     }
-    layer_ = std::move(*layer);
+    auto behind = make("sky behind backdrops", Format::rgba16_float, {160, 90}, false);
+    if (!behind) return fail(std::move(behind.error()));
+    layer_ = std::move(*layer), behind_ = std::move(*behind);
     size_ = size;
     shown_ = shown;
     return {};
 }
 
 void Unlit::release() {
-    layer_ = {};
+    layer_ = {}, behind_ = {};
     gathered_ = {}, counts_ = {};
     known_ = false;
 }
@@ -159,6 +167,7 @@ void Unlit::bind_and_draw(CommandList& list, const blocks::Unlit& block, BufferH
 }
 
 void Unlit::draw(CommandList& list, const blocks::Geometry& geometry, BufferHandle indices, const std::vector<Draw>& draws, const Onto& onto) {
+    backdrops_drawn_ = std::ranges::any_of(draws, [](const Draw& d) { return d.kind == kBackdrop; });
     to(list, layer_, Use::color_target);
     // Without opaque ones this clears the layer for the panes.
     list.begin_rendering({.colors = {{.texture = layer_.texture}, {.texture = onto.emissive, .load = LoadOp::load}, {.texture = onto.motion, .load = LoadOp::load}},

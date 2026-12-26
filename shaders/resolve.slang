@@ -49,6 +49,21 @@ float3 indirect_light(uint2 pixel, float depth)
     return bounced_light(s, combine_params.gathered.Load(at).rgb * rm.z, combine_params.reflected.Load(at).rgb * open_share(s, rm.z), combine_params.frame.exposure);
 }
 
+// The light of the sky at a pixel, which looks along d, as if nothing stood before it. `disk`: with that of the sun.
+float3 sky_at(uint2 pixel, float3 d, constexpr bool disk)
+{
+    Frame frame = combine_params.frame;
+    float3 color = clear_sky(combine_params.sky, combine_params.panorama, combine_params.clamped, combine_params.state[0].rgb, d);
+    if (disk && dot(d, combine_params.sky.sun.xyz) > combine_params.sky.sun.w && d.y > combine_params.sky.disk.w) color += combine_params.sky.disk.rgb;
+    color = min(color * frame.exposure, 65000);
+    if (combine_params.sky.cover > 0)
+    {
+        float4 cloud = combine_params.clouds.SampleLevel(combine_params.clamped, frame.sample_point(pixel) / float2((frame.size + 1) / 2 * 2), 0);
+        color = color * cloud.a + cloud.rgb;
+    }
+    return sky_through_fog(combine_params.air, combine_params.air_light, combine_params.clamped, color, frame.sample_point(pixel) / frame.size, d.y);
+}
+
 float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered, constexpr bool lit)
 {
     Frame frame = combine_params.frame;
@@ -72,18 +87,10 @@ float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered, c
     else
     {
         float3 d = normalize(frame.view_direction(frame.sample_point(pixel)));
-        color = clear_sky(combine_params.sky, combine_params.panorama, combine_params.clamped, combine_params.state[0].rgb, d);
-        if (dot(d, combine_params.sky.sun.xyz) > combine_params.sky.sun.w && d.y > combine_params.sky.disk.w) color += combine_params.sky.disk.rgb;
-        color = min(color * frame.exposure, 65000);
-        if (combine_params.sky.cover > 0)
-        {
-            float4 cloud = combine_params.clouds.SampleLevel(combine_params.clamped, frame.sample_point(pixel) / float2((frame.size + 1) / 2 * 2), 0);
-            color = color * cloud.a + cloud.rgb;
-        }
-        color = sky_through_fog(combine_params.air, combine_params.air_light, combine_params.clamped, color, frame.sample_point(pixel) / frame.size, d.y);
+        color = sky_at(pixel, d, true);
         // The sky moves with the camera's rotation only.
         float4 now = mul(float4(d, 0), frame.clip_from_world_still), before = mul(float4(d, 0), frame.previous_clip_from_world);
-        combine_params.motion[pixel] = before.w > 1e-6 && now.w > 1e-6 ? (before.xy / before.w - now.xy / now.w) * float2(0.5, -0.5) * float2(frame.size) : float2(0);
+        if (hole == 0) combine_params.motion[pixel] = before.w > 1e-6 && now.w > 1e-6 ? (before.xy / before.w - now.xy / now.w) * float2(0.5, -0.5) * float2(frame.size) : float2(0);
     }
     if (combine_params.covered != 0) color *= combine_params.covered == 1 ? 1 - hole : hole < 1 ? 1 : 0;
     if (layered)
@@ -123,6 +130,28 @@ void store(uint2 pixel, constexpr bool glass, constexpr bool layered, constexpr 
 
 [shader("compute")][numthreads(8, 8, 1)]
 void combine(uint3 id : SV_DispatchThreadID) { store(id.xy, false, false, false); }
+
+// For what goes by the sky that a backdrop hides, as automatic exposure does: for each cell of the grid of `measure` in display.slang the mean
+// light of the sky where a backdrop covers it, to `sum`, and w: how much of the cell that is. Without the sun's disk, which such a
+// coarse grid meets or misses.
+[shader("compute")][numthreads(8, 6, 1)]
+void behind_backdrops(uint3 id : SV_DispatchThreadID)
+{
+    const uint2 grid = uint2(160, 90);
+    if (any(id.xy >= grid)) return;
+    Frame frame = combine_params.frame;
+    float2 cell = float2(frame.size) / float2(grid), apart = min(cell / 4, 1);
+    float3 light = 0;
+    uint count = 0;
+    for (uint i = 0; i < 16; ++i)
+    {
+        uint2 pixel = uint2((float2(id.xy) + 0.5) * cell + (float2(i & 3, i >> 2) - 1.5) * apart);
+        if (combine_params.depth.Load(int3(pixel, 0)) > 0 || combine_params.emissive.Load(int3(pixel, 0)).a == 0) continue;
+        light += max(sky_at(pixel, normalize(frame.view_direction(frame.sample_point(pixel))), false), 0);
+        ++count;
+    }
+    combine_params.sum[id.xy] = float4(light / max(count, 1), count / 16.0);
+}
 // Radiance mode: the light of the GI and the reflections comes here straight from them.
 [shader("compute")][numthreads(8, 8, 1)]
 void combine_lit(uint3 id : SV_DispatchThreadID) { store(id.xy, false, false, true); }

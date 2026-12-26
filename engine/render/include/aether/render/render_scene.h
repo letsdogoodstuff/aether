@@ -33,6 +33,7 @@ struct RenderInstance {
     bool cast_shadows = true;
     bool camera_visible = true;  // false: only light meets it
     bool light_visible = true;   // false: only the camera meets it
+    bool backdrop = false;       // infinitely far away around the camera; then the material is unlit, no light meets it, and `bounds` say only how large it is
     std::uint32_t figure = kNoFigure;  // into RenderScene::figures, which places the vertices; `transform` is the figure's then
     std::uint32_t piece = 0;     // of a Terrain, counted from 1, 0 elsewhere; an entity has each (part, piece) once
     Mat4 transform{};            // object to world

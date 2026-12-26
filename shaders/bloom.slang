@@ -11,11 +11,14 @@ struct Params
     float2 texel;  // of what is read, as a share of it
     float own;     // widen: the share of the target's own light
     uint holes;    // only for the entries with holes. What unlit surfaces cover does not count: 1: it is missing, and `unlit` says where. 2: it is not missing. 3: the alpha of `source` says how much there is
-    uint pad1, pad2;
+    uint has_hidden;  // halve_with_holes: where a backdrop makes the hole, the sky that it hides counts, from `hidden`
+    uint pad;
     Texture2D<float4> source;
     SamplerState clamped;
     RWTexture2D<float4> target;
     Texture2D<float4> unlit;  // of the size of `source`
+    Texture2D<float4> hidden;  // see behind_backdrops in resolve.slang
+    uint2 end;
 }
 ParameterBlock<Params> params;
 
@@ -42,7 +45,13 @@ void halve_with_holes(uint3 id : SV_DispatchThreadID)
 {
     if (any(id.xy >= params.size)) return;
     float2 at = (float2(id.xy) * 2 + 1) * params.texel;
-    params.target[id.xy] = (read_with_holes(at, float2(-0.75, -0.75)) + read_with_holes(at, float2(0.75, -0.75)) + read_with_holes(at, float2(-0.75, 0.75)) + read_with_holes(at, float2(0.75, 0.75))) / 4;
+    float4 c = (read_with_holes(at, float2(-0.75, -0.75)) + read_with_holes(at, float2(0.75, -0.75)) + read_with_holes(at, float2(-0.75, 0.75)) + read_with_holes(at, float2(0.75, 0.75))) / 4;
+    if (params.has_hidden != 0)
+    {
+        float4 sky = params.hidden.SampleLevel(params.clamped, at, 0);
+        if (sky.a > 0) c += float4(sky.rgb / sky.a, 1) * ((1 - c.a) * saturate(sky.a * 4));
+    }
+    params.target[id.xy] = c;
 }
 
 // Adds the wider levels, from the one half its size.

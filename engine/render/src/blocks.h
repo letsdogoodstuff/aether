@@ -371,13 +371,13 @@ struct Display {
     float bloom = 0, local = 0, middle = 0;
     gpu::float2 spread_texel{}, cells_per_pixel{};
     float vignette = 0;
-    std::uint32_t covered = 0, pad0 = 0, pad1 = 0;
+    std::uint32_t covered = 0, backdrops = 0, pad = 0;
     Descriptor source{}, albedo{}, depth{}, emissive{}, target{}, spread{}, surroundings{}, clamped{};
     gpu::uint2 drawn{};  // the size of albedo, depth and emissive
     Descriptor unlit{};
     using Self = Display;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(size), F(to_nits), F(gain), F(curve), F(bloom), F(local), F(middle), F(spread_texel), F(cells_per_pixel), F(vignette), F(covered), F(pad0), F(pad1), F(source), F(albedo), F(depth), F(emissive), F(target), F(spread), F(surroundings), F(clamped), F(drawn), F(unlit)});
+        return rhi::check_block(b, sizeof(Self), {F(size), F(to_nits), F(gain), F(curve), F(bloom), F(local), F(middle), F(spread_texel), F(cells_per_pixel), F(vignette), F(covered), F(backdrops), F(pad), F(source), F(albedo), F(depth), F(emissive), F(target), F(spread), F(surroundings), F(clamped), F(drawn), F(unlit)});
     }
 };
 
@@ -408,11 +408,12 @@ struct Bloom {
     gpu::uint2 size{};
     gpu::float2 texel{};
     float own = 0;
-    std::uint32_t holes = 0, pad1 = 0, pad2 = 0;
-    Descriptor source{}, clamped{}, target{}, unlit{};
+    std::uint32_t holes = 0, has_hidden = 0, pad = 0;
+    Descriptor source{}, clamped{}, target{}, unlit{}, hidden{};
+    gpu::uint2 end{};
     using Self = Bloom;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(size), F(texel), F(own), F(holes), F(pad1), F(pad2), F(source), F(clamped), F(target), F(unlit)});
+        return rhi::check_block(b, sizeof(Self), {F(size), F(texel), F(own), F(holes), F(has_hidden), F(pad), F(source), F(clamped), F(target), F(unlit), F(hidden), F(end)});
     }
 };
 

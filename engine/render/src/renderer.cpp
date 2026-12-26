@@ -238,7 +238,7 @@ struct Renderer::Impl {
     std::uint32_t openness_calm = 0;   // frames since something moved
     Pipeline shadow_map, cut_shadow_map, direct_solid, direct_alpha, direct_maps, thrown_solid, thrown_alpha, thrown_maps,  // thrown_: where lamps throw pictures
         look_solid, look_alpha, remembered_solid, remembered_alpha, look_thrown_solid, look_thrown_alpha, remembered_thrown_solid, remembered_thrown_alpha,
-        exact, ambient, combine, measure, measure_beside_unlit, tone_map, tone_map_with_unlit, inspect, temporal, upscale, present;
+        exact, ambient, combine, behind_backdrops, measure, measure_beside_unlit, tone_map, tone_map_with_unlit, inspect, temporal, upscale, present;
     std::optional<Lens> lens;
     std::optional<Clouds> clouds;  // made with the first sky that has some, or haze near the ground: they draw the whole sky
     std::optional<Specks> specks;
@@ -1332,6 +1332,8 @@ struct Renderer::Impl {
         AETHER_CHECK(unlit->need());
         AETHER_CHECK(lens->need_holes());
         if (tone_map_with_unlit) return {};
+        AETHER_TRY(resolve, load("resolve"));
+        AETHER_CHECK(compute_pipeline(behind_backdrops, resolve, "behind_backdrops"));
         AETHER_TRY(display, load("display"));
         AETHER_CHECK(compute_pipeline(measure_beside_unlit, display, "measure_beside_unlit"));
         return compute_pipeline(tone_map_with_unlit, display, "tone_map_with_unlit");
@@ -1942,6 +1944,11 @@ struct Renderer::Impl {
                                                     .reflected = lit_in_combine ? reflected.result() : t.emissive.read, .brdf_table = brdf_target.read,
                                                     .unlit = covered ? unlit->drawn() : t.emissive.read, .covered = covers(covered)};
             if (lit_in_combine && t.indirect.use != Use::compute_read) t.indirect.to(list, Use::compute_read);  // bound, though not read
+            if (covered && unlit->backdrops()) {
+                blocks::Combine sky_alone = block;
+                sky_alone.sum = unlit->behind_to_write(list);
+                dispatch(list, behind_backdrops, sky_alone, kGridWidth / 8, kGridHeight / 6);
+            }
             if (onto) {
                 AETHER_CHECK(combine_under_specks(list, block, glass));
             } else {
@@ -2404,8 +2411,9 @@ struct Renderer::Impl {
         const auto pass = list.pass("exposure");
         picture.to(list, Use::compute_read);
         targets.grid.to(list, Use::compute_write);
-        dispatch(list, over ? measure_beside_unlit : measure, blocks::Display{.size = {size.width, size.height}, .to_nits = 1 / exposure, .covered = covers(over.has_value()), .source = picture.read,
-                                              .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.grid.write, .spread = picture.read, .surroundings = picture.read, .clamped = clamped_descriptor,
+        const bool backdrops = over && unlit->backdrops();
+        dispatch(list, over ? measure_beside_unlit : measure, blocks::Display{.size = {size.width, size.height}, .to_nits = 1 / exposure, .covered = covers(over.has_value()), .backdrops = backdrops ? 1u : 0u, .source = picture.read,
+                                              .albedo = targets.albedo.read, .depth = targets.depth.read, .emissive = targets.emissive.read, .target = targets.grid.write, .spread = picture.read, .surroundings = backdrops ? unlit->behind(list) : picture.read, .clamped = clamped_descriptor,
                                               .drawn = {targets.width, targets.height}, .unlit = over.value_or(picture.read)},
                  kGridWidth / 8, kGridHeight / 6);
     }
@@ -2430,7 +2438,7 @@ struct Renderer::Impl {
         const float local = std::clamp(settings.local_exposure, 0.0f, 1.0f);
         if (bloom > 0 || local > 0) {
             const auto pass = list.pass("half size");  // for both
-            lens->begin(list, picture.read, over, targets.gathers);
+            lens->begin(list, picture.read, over, targets.gathers, over && unlit->backdrops() ? std::optional(unlit->behind(list)) : std::nullopt);
         }
         if (local > 0) {
             const auto pass = list.pass("local exposure");

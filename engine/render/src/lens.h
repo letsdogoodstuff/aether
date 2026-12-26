@@ -31,7 +31,8 @@ public:
 
     // First: halves `picture`, which is ready for compute_read, for what follows. `unlit`: a texture as large, ready as well, whose alpha says
     // how much of the light there is not to count, or is not there (`missing`); then bloom() holds in its alpha how much of its light counts. Empty: all does.
-    void begin(rhi::CommandList& list, rhi::Descriptor picture, std::optional<rhi::Descriptor> unlit = std::nullopt, bool missing = false);
+    // `hidden`: the light of the sky behind backdrops, which counts in their place, see behind_backdrops in resolve.slang.
+    void begin(rhi::CommandList& list, rhi::Descriptor picture, std::optional<rhi::Descriptor> unlit = std::nullopt, bool missing = false, std::optional<rhi::Descriptor> hidden = std::nullopt);
     // Last, as it works in place: spreads its light.
     void spread(rhi::CommandList& list);
     // Then: that light at half the size, rounded up, as bright in all as the picture, ready for compute_read.
@@ -51,7 +52,7 @@ private:
     Lens(rhi::Device& device, std::filesystem::path shaders) : device_(&device), shaders_(std::move(shaders)) {}
     Result<void> load(bool for_holes);
     void to(rhi::CommandList& list, Layer& layer, rhi::Use next);
-    void step(rhi::CommandList& list, rhi::PipelineHandle pipeline, Layer& target, rhi::Descriptor source, gpu::uint2 from, float own, std::uint32_t holes = 0, std::optional<rhi::Descriptor> unlit = std::nullopt);
+    void step(rhi::CommandList& list, rhi::PipelineHandle pipeline, Layer& target, rhi::Descriptor source, gpu::uint2 from, float own, std::uint32_t holes = 0, std::optional<rhi::Descriptor> unlit = std::nullopt, std::optional<rhi::Descriptor> hidden = std::nullopt);
     Result<Layer> make(std::string label, rhi::Format format, std::uint32_t width, std::uint32_t height);
 
     rhi::Device* device_;

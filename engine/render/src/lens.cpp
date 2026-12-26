@@ -103,18 +103,18 @@ void Lens::to(CommandList& list, Layer& layer, Use next) {
     layer.use = next;
 }
 
-void Lens::step(CommandList& list, PipelineHandle pipeline, Layer& target, Descriptor source, gpu::uint2 from, float own, std::uint32_t holes, std::optional<Descriptor> unlit) {
+void Lens::step(CommandList& list, PipelineHandle pipeline, Layer& target, Descriptor source, gpu::uint2 from, float own, std::uint32_t holes, std::optional<Descriptor> unlit, std::optional<Descriptor> hidden) {
     to(list, target, Use::compute_write);
     list.bind_pipeline(pipeline);
-    list.bind_block(0, blocks::Bloom{.size = target.size, .texel = {1 / static_cast<float>(from[0]), 1 / static_cast<float>(from[1])}, .own = own, .holes = holes, .source = source,
-                                     .clamped = clamped_descriptor_, .target = target.write, .unlit = unlit.value_or(source)});
+    list.bind_block(0, blocks::Bloom{.size = target.size, .texel = {1 / static_cast<float>(from[0]), 1 / static_cast<float>(from[1])}, .own = own, .holes = holes, .has_hidden = hidden ? 1u : 0u, .source = source,
+                                     .clamped = clamped_descriptor_, .target = target.write, .unlit = unlit.value_or(source), .hidden = hidden.value_or(source)});
     list.dispatch((target.size[0] + 7) / 8, (target.size[1] + 7) / 8);
     to(list, target, Use::compute_read);
 }
 
-void Lens::begin(CommandList& list, Descriptor picture, std::optional<Descriptor> unlit, bool missing) {
+void Lens::begin(CommandList& list, Descriptor picture, std::optional<Descriptor> unlit, bool missing, std::optional<Descriptor> hidden) {
     holes_ = unlit.has_value();
-    step(list, halve_[holes_], levels_[0], picture, size_, 0, !holes_ ? 0 : missing ? 1 : 2, unlit);
+    step(list, halve_[holes_], levels_[0], picture, size_, 0, !holes_ ? 0 : missing ? 1 : 2, unlit, hidden);
 }
 
 void Lens::spread(CommandList& list) {

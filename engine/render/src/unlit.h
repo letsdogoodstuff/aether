@@ -1,7 +1,7 @@
 #pragma once
 
-// Surfaces that show their colour whatever the light (Material.unlit): a layer of their own that the last step lays over the
-// finished picture. See shaders/unlit.slang and unlit_layer.slang.
+// Surfaces that show their colour whatever the light (Material.unlit), and backdrops: a layer of their own that the last step
+// lays over the finished picture. See shaders/unlit.slang and unlit_layer.slang.
 
 #include <array>
 #include <filesystem>
@@ -21,12 +21,12 @@ public:
     Unlit(rhi::Device& device, std::filesystem::path shaders) : device_(&device), shaders_(std::move(shaders)) {}
 
     // What of a scene it draws; nobody else does.
-    static bool draws(const RenderScene& scene, const RenderInstance& i) { return scene.materials[i.material].unlit; }
+    static bool draws(const RenderScene& scene, const RenderInstance& i) { return i.backdrop || scene.materials[i.material].unlit; }
     void find(const RenderScene& scene);
 
     struct Draw { std::uint32_t first_index = 0, index_count = 0, first_instance = 0, count = 0, kind = 0; };
     struct InView {
-        std::vector<Draw> solid, panes;  // opaque ones; what lets light through, from far to near
+        std::vector<Draw> solid, panes;  // opaque ones, then the backdrops from the largest to the smallest; what lets light through, from far to near
         bool any() const { return !solid.empty() || !panes.empty(); }
     };
     // Appends the numbers of the instances in view. `first_index`: where the indices of a mesh begin.
@@ -54,6 +54,10 @@ public:
     rhi::Descriptor drawn() const { return layer_.read; }
     rhi::Descriptor shown() const { return gathered_[latest_].read; }
     void to(rhi::CommandList& list, rhi::Use use) { to(list, layer_, use); }
+    // Whether there was a backdrop among what was drawn last, and for that the light of the sky behind it on the grid of automatic exposure.
+    bool backdrops() const { return backdrops_drawn_; }
+    rhi::Descriptor behind_to_write(rhi::CommandList& list) { return to(list, behind_, rhi::Use::compute_write), behind_.write; }
+    rhi::Descriptor behind(rhi::CommandList& list) { return to(list, behind_, rhi::Use::compute_read), behind_.read; }
 
     // Once per picture without any in view: then the memory goes after a while.
     void rest();
@@ -72,15 +76,16 @@ private:
 
     rhi::Device* device_;
     std::filesystem::path shaders_;
-    std::array<rhi::Owned<rhi::PipelineHandle>, 7> pipelines_;  // by Draw::kind
+    std::array<rhi::Owned<rhi::PipelineHandle>, 8> pipelines_;  // by Draw::kind
     rhi::Owned<rhi::PipelineHandle> in_front_, settle_;
-    std::vector<std::uint32_t> solid_, panes_;  // of the scene's instances
-    Target layer_;
+    std::vector<std::uint32_t> solid_, panes_, backdrops_;  // of the scene's instances
+    Target layer_, behind_;
     std::array<Target, 2> gathered_, counts_;
     std::array<std::uint32_t, 2> size_{}, shown_{};
     std::size_t latest_ = 0;
     bool known_ = false;  // gathered_[latest_] is of the picture before
     std::uint32_t rested_ = 0;
+    bool backdrops_drawn_ = false;
 };
 
 }  // namespace aether::render

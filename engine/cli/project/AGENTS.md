@@ -81,7 +81,7 @@ at a fixed exposure, about 20), a flame as `Material.emissive_nits` 5000. Emissi
 light a room in radiance mode only. A room is boxes for floor, walls and roof; give the walls and roof that stand
 between the camera and the room `MeshRenderer.camera_visible` false, so that it looks in and they still block light.
 Rings under figures, outlines, guides and grids get `MeshRenderer.light_visible` false: seen, but no shadow and no reflection.
-`Material.unlit` shows its colour as it is, day and night.
+`Material.unlit` shows its colour as it is, day and night. `MeshRenderer.backdrop` true: behind everything, around the camera.
 ```sh
 aether call scene.apply '{"ops":[{"op":"create","path":"/torch","set":{"Transform":{"position":[1,2,-1]},"PointLight":{"color":{"srgb":"#ff9a45"},"lumens":600,"range":12}}},{"op":"create","path":"/window","set":{"Transform":{"position":[0,1.5,-3],"rotation":{"deg":[0,180,0]}},"RectLight":{"nits":3000,"width":1,"height":1.2}}}]}'
 ```

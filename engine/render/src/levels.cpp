@@ -15,7 +15,7 @@ namespace {
 // Levels change what a mesh looks like, so what is see-through, and water that the renderer reads the shape of, stays.
 bool may_change(const RenderScene& s, const RenderInstance& i) {
     const SurfaceMaterial& m = s.materials[i.material];
-    return i.figure == kNoFigure && i.piece == 0 && !(m.see_through() && m.alpha_cutoff < 0) && m.flow == 0 && !m.water();
+    return i.figure == kNoFigure && i.piece == 0 && !i.backdrop && !(m.see_through() && m.alpha_cutoff < 0) && m.flow == 0 && !m.water();
 }
 
 std::size_t triangles(const Mesh& m) { return m.data().indices.size() / 3; }

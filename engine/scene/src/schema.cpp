@@ -309,6 +309,12 @@ std::vector<ComponentSchema> build_schemas() {
                                              "false: only the camera sees it. It casts no shadow, whatever cast_shadows says, "
                                              "gives and reflects no light, hides no sky and shows in no mirror, for rings under "
                                              "figures, outlines, ghosts, guides and grids. Light still falls on it"),
+         field<&MeshRenderer::backdrop>("backdrop", boolean, "", {},
+                                        "Drawn only where nothing else is, in place of the sky, as if infinitely far away: the mesh lies around "
+                                        "the camera wherever that goes, so of its place only rotation and scale count, and the scale is not seen. For painted "
+                                        "mountains and horizons. It is always drawn as Material.unlit, from both sides, and never cut off. The sky goes on "
+                                        "lighting the scene and showing in mirrors, and exposure goes by the sky that is hidden; no light meets the backdrop. Its triangles are drawn "
+                                        "in the order of the mesh, so put the farthest first; of several backdrops the largest is drawn first"),
          shadows_field<MeshRenderer>()});
 
     add(ComponentType::material, "Material", "Metallic-roughness surface parameters",

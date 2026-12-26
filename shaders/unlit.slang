@@ -1,7 +1,8 @@
-// Surfaces that show their colour as it is (Material.unlit). No light, no air, no exposure and no tone curve comes to them, so they are not part of the picture of the light: they have a layer of their own,
+// Surfaces that show their colour as it is (Material.unlit), and what stands behind everything (MeshRenderer.backdrop). No light, no
+// air, no exposure and no tone curve comes to them, so they are not part of the picture of the light: they have a layer of their own,
 // which the last step lays over the finished picture. rgb: the colour, linear, as the screen is to show it, times w, what it covers.
-//   near: draws what is opaque. The picture of the light then has a hole there
-//   pane: draws over that, and over glass, what lets something through
+//   near, far: draw what is opaque, near into the depth, far where there is none. The picture of the light then has a hole there
+//   pane:      draws over that, and over glass, what lets something through
 // unlit_layer.slang goes on with it. See record_unlit in engine/render/src/renderer.cpp.
 import common;
 import geometry;
@@ -18,6 +19,29 @@ ParameterBlock<Params> params;
 
 [shader("vertex")]
 Tinted transform(uint vertex : SV_VertexID, uint number : SV_InstanceID, uint first : SV_StartInstanceLocation) { return place_tinted(params.geometry, vertex, first + number); }
+
+// A backdrop lies around the eye, wherever that is, and infinitely far away.
+float4 far_away(float4 rows[3], float3 p, float4x4 view)
+{
+    Frame frame = params.geometry.frame;
+    float3 way = float3(dot(rows[0].xyz, p), dot(rows[1].xyz, p), dot(rows[2].xyz, p));
+    float4 clip = frame.orthographic() ? mul(float4(frame.eye.xyz + way, 1), view) : mul(float4(way, 0), view);
+    clip.z = 0;
+    return clip;
+}
+[shader("vertex")]
+Tinted transform_far(uint vertex : SV_VertexID, uint number : SV_InstanceID, uint first : SV_StartInstanceLocation)
+{
+    Tinted o = place_tinted(params.geometry, vertex, first + number);
+    Frame frame = params.geometry.frame;
+    Instance n = params.geometry.instances[o.at.instance];
+    float3 p = params.geometry.vertices.position(n, vertex);
+    o.at.position = far_away(n.world, p, frame.clip_from_world);
+    o.at.clip = far_away(n.world, p, frame.clip_from_world_still);
+    // An orthographic camera looks along parallel lines, so what is infinitely far moves only as it turns; that is left out.
+    o.at.previous = frame.orthographic() ? o.at.clip : far_away(n.previous, params.geometry.vertices.previous(n, vertex, p), frame.previous_clip_from_world);
+    return o;
+}
 
 float4 color_of(Tinted i)
 {

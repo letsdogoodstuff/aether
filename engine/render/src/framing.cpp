@@ -38,7 +38,7 @@ std::optional<Bounds> subject(const RenderScene& scene) {
     const auto extent = [](const Bounds& b) { return length(b.max - b.min); };
     std::vector<Bounds> all;
     for (const RenderInstance& i : scene.instances)
-        if (i.camera_visible) all.push_back(i.bounds);
+        if (i.camera_visible && !i.backdrop) all.push_back(i.bounds);
     if (all.empty()) return std::nullopt;
     std::ranges::sort(all, {}, extent);
     Bounds out = all.front();

@@ -14,7 +14,8 @@ struct Params
     float2 cells_per_pixel;  // from pixels to the coordinates of `surroundings`
     float vignette;          // the share of a lens's natural falloff towards the corners, or 0
     uint covered;            // 0: there is no `unlit`. 1: the light it covers is missing in `source`. 2: it is not
-    uint pad0, pad1;
+    uint backdrops;          // measure_beside_unlit: `surroundings` is the light of the sky behind them, see behind_backdrops in resolve.slang
+    uint pad;
     Texture2D<float4> source;
     Texture2D<float4> albedo;
     Texture2D<float> depth;
@@ -41,6 +42,7 @@ void measure_cell(uint3 id, constexpr bool beside_unlit)
     float2 cell = float2(params.size) / float2(kGrid), apart = min(cell / 4, 1);
     float3 c = 0, glow = 0;  // both from the same places, or the edge of a lamp would pass for something lit
     float hidden = 0;        // by surfaces that show their colour in any light. They say nothing about how much there is
+    float replaced = 0;      // by backdrops: a painted picture before the sky changes nothing for what stands in front, so the sky counts that it hides
     for (uint i = 0; i < 16; ++i)
     {
         float2 p = (float2(id.xy) + 0.5) * cell + (float2(i & 3, i >> 2) - 1.5) * apart;
@@ -49,11 +51,13 @@ void measure_cell(uint3 id, constexpr bool beside_unlit)
         {
             float over = params.unlit.Load(int3(int2(p), 0)).a;
             c += max(params.source.Load(int3(int2(p), 0)).rgb, 0) * (params.covered == 2 ? 1 - over : 1) / 16;
-            hidden += over / 16;
+            if (params.backdrops != 0 && params.depth.Load(drawn) == 0 && params.emissive.Load(drawn).a > 0) replaced += over / 16;
+            else hidden += over / 16;
         }
         else c += max(params.source.Load(int3(int2(p), 0)).rgb, 0) / 16;
         glow += max(params.emissive.Load(drawn).rgb, 0) / 16;
     }
+    if (beside_unlit && replaced > 0) c += params.surroundings.Load(int3(id.xy, 0)).rgb * replaced;
     float bright = dot(c, 1.0 / 3), emitted = dot(glow, 1.0 / 3);
     float glows = emitted * 2 > bright ? 1 : 0;
     if (beside_unlit) bright = hidden > 0.875 ? 0 : bright / (1 - hidden);  // 0 does not count

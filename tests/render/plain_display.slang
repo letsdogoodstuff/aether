@@ -10,7 +10,7 @@ struct Params  // as in display.slang
     float bloom, local, middle;
     float2 spread_texel, cells_per_pixel;
     float vignette;
-    uint covered, pad0, pad1;
+    uint covered, backdrops, pad;
     Texture2D<float4> source;
     Texture2D<float4> albedo;
     Texture2D<float> depth;

@@ -192,7 +192,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
     std::unordered_map<std::string, SurfaceTexture> textures;                // by reference
     std::unordered_map<SurfaceMaterial, std::uint32_t, SurfaceMaterialHash> material_numbers;
     std::map<std::uint64_t, std::shared_ptr<const assets::Model>> texture_models;
-    const auto own_material = [&](EntityId id, const scene::Material& own) {
+    const auto own_material = [&](EntityId id, const scene::Material& own, bool backdrop) {
         SurfaceMaterial out{.base_color = own.base_color, .opacity = own.opacity, .emissive = scaled_color(own.emissive_color, own.emissive_nits), .roughness = own.roughness,
                             .metallic = own.metallic, .emissive_lights = own.emissive_lights, .double_sided = own.double_sided};
         const auto use = [&](SurfaceMaterial::Slot slot, const std::string& reference) {
@@ -211,9 +211,9 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
         use(SurfaceMaterial::light, own.emissive_texture);
         if (own.alpha_mode == scene::AlphaMode::opaque && own.opacity < 1) issue(id, "opacity has no effect while alpha_mode is opaque; use blend or mask");
         set_alpha(out, own.alpha_mode, own.alpha_cutoff);
-        if (own.unlit) {
+        if (own.unlit || backdrop) {
             const Json::Array* layers = own.layers.as_array();
-            if (own.clear_depth > 0 || (layers != nullptr && !layers->empty())) issue(id, "clear_depth and layers have no effect while unlit is on");
+            if (own.clear_depth > 0 || (layers != nullptr && !layers->empty())) issue(id, backdrop ? "a backdrop is drawn as unlit, so clear_depth and layers have no effect" : "clear_depth and layers have no effect while unlit is on");
             out.set_unlit();
             return out;
         }
@@ -345,7 +345,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                     }
                     bent = &mesh;
                     first_joint = palette->first;
-                    figure.parts.push_back({.entity = id, .mesh = known.number, .first_joint = first_joint, .visible = m->visible, .cast_shadows = m->cast_shadows, .camera_visible = m->camera_visible, .light_visible = m->light_visible});
+                    figure.parts.push_back({.entity = id, .mesh = known.number, .first_joint = first_joint, .visible = m->visible, .cast_shadows = m->cast_shadows, .camera_visible = m->camera_visible, .light_visible = m->light_visible && !m->backdrop});
                 }
             }
             if (!m->visible) {
@@ -362,7 +362,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                     whole = found->second;
                     if (!whole) issue(id, "material '" + m->material.substr(0, 100) + "' is not available");
                 }
-                if (const auto* own = world.get<scene::Material>(id); own && !whole) whole = own_material(id, *own);
+                if (const auto* own = world.get<scene::Material>(id); own && !whole) whole = own_material(id, *own, m->backdrop);
                 const Mesh& mesh = *out.meshes[known.number];
                 const RenderFigure* figure = bent != nullptr ? &out.figures[in.figure] : nullptr;
                 const Mat4& stands = figure != nullptr ? figure->transform : transform;
@@ -374,6 +374,11 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                 const Bounds bounds = transform_bounds(stands, own);
                 for (std::uint32_t part = 0; part < mesh.data().parts.size(); ++part) {
                     SurfaceMaterial material = whole ? *whole : part < known.materials.size() ? known.materials[part] : SurfaceMaterial{};
+                    if (m->backdrop && !material.unlit) {  // of an asset, or none at all
+                        material.set_unlit();
+                        material.clear_depth = material.wave_height = material.foam = material.flow = 0;
+                        material.layers.clear();
+                    }
                     if (mesh.vertex_alpha()) read_vertex_alpha(material);
                     if (material.opacity <= 0) continue;  // masked away, or fully transparent
                     if (material.flow != 0 && !v_changes(mesh.data(), mesh.data().parts[part]))
@@ -382,7 +387,7 @@ std::shared_ptr<const RenderScene> Extractor::extract(const scene::World& world,
                         if (material.wants_second_uvs) issue(id, "a texture is made for the mesh's second set of UVs, which is not supported yet; it is drawn with the first");
                         if (!material.exact_for_rays()) issue(id, "the textures are placed differently (KHR_texture_transform); GI, reflections and shadows of this surface place all as the first");
                     }
-                    out.instances.push_back({.entity = id, .mesh = known.number, .part = part, .material = number_of(material), .cast_shadows = m->cast_shadows && !material.water(), .camera_visible = m->camera_visible, .light_visible = m->light_visible,
+                    out.instances.push_back({.entity = id, .mesh = known.number, .part = part, .material = number_of(material), .cast_shadows = m->cast_shadows && !material.water(), .camera_visible = m->camera_visible, .light_visible = m->light_visible && !m->backdrop, .backdrop = m->backdrop,
                                              .figure = figure != nullptr ? in.figure : kNoFigure, .transform = stands, .previous_transform = earlier(id, stands), .bounds = bounds});
                 }
             }

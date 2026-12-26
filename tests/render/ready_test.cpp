@@ -33,6 +33,7 @@ std::shared_ptr<const render::RenderScene> everything(Stage& s) {
     s.add({{"MeshRenderer", R"({"mesh":"asset:cylinder","light_visible":false})"}, {"Transform", R"({"position":[0,0.02,2],"scale":[1,0.04,1]})"}});
     s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[3,1,4],"scale":[1,1,0.1]})"}, {"Material", R"({"base_color":[0.9,0.5,0.1],"unlit":true})"}});
     s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[3,2,4],"scale":[1,1,0.1]})"}, {"Material", R"({"base_color":[0.1,0.5,0.9],"unlit":true,"alpha_mode":"blend","opacity":0.5})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:sphere","backdrop":true})"}, {"Material", R"({"base_color":[0.3,0.4,0.6],"alpha_mode":"blend","opacity":0.5})"}});
     return s.running(120);
 }
 

@@ -47,6 +47,7 @@ struct MeshRenderer {
     bool visible = true;           // false: absent, for the light too
     bool camera_visible = true;    // false: the camera looks through it, but it blocks and reflects light. For cut-away rooms
     bool light_visible = true;     // false: only the camera sees it, and light passes through. For rings, outlines, guides
+    bool backdrop = false;         // seen in place of the sky, around the camera and infinitely far; the sky still lights the scene
     bool cast_shadows = true;
     friend bool operator==(const MeshRenderer&, const MeshRenderer&) = default;
 };

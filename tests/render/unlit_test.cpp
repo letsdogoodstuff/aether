@@ -1,4 +1,4 @@
-// Material.unlit: the picture shows the colour that was asked for, whatever the light.
+// Material.unlit: the picture shows the colour that was asked for, whatever the light. MeshRenderer.backdrop: what stands in place of the sky.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -394,6 +394,320 @@ TEST_CASE("the memory for what is unlit is there while it is in view, and a whil
     CHECK(static_cast<double>(bytes[1] - bytes[0]) < 1.5 * each);
     CHECK(bytes[2] == bytes[1]);
     CHECK(bytes[3] == bytes[0]);
+}
+
+// ---- Backdrops
+
+namespace {
+// Around the origin, eight upright panels, one for each 45 degrees, from below the horizon to 60 degrees above it: panel 0 begins at -Z and goes on towards +X.
+constexpr std::array<Color, 8> kPanels{{{0.9, 0.1, 0.1}, {0.1, 0.7, 0.1}, {0.1, 0.2, 0.9}, {0.9, 0.8, 0.1}, {0.1, 0.8, 0.8}, {0.8, 0.1, 0.8}, {0.9, 0.9, 0.9}, {0.05, 0.05, 0.05}}};
+render::MeshData panorama() {
+    render::MeshData out;
+    for (std::size_t i = 0; i < 8; ++i) {
+        const auto first = static_cast<std::uint32_t>(out.positions.size());
+        for (int k = 0; k <= 4; ++k) {
+            const float a = (static_cast<float>(i) + static_cast<float>(k) / 4) * std::numbers::pi_v<float> / 4;
+            for (const float y : {-0.3f, 1.7f}) {
+                out.positions.push_back({std::sin(a), y, -std::cos(a)});
+                out.colors.push_back({static_cast<float>(kPanels[i][0]), static_cast<float>(kPanels[i][1]), static_cast<float>(kPanels[i][2]), 1});
+            }
+        }
+        for (std::uint32_t k = 0; k < 4; ++k) {
+            const std::uint32_t n = first + 2 * k;
+            out.indices.insert(out.indices.end(), {n, n + 1, n + 2, n + 2, n + 1, n + 3});
+        }
+    }
+    return out;
+}
+constexpr std::string_view kWhite = R"({"base_color":[1,1,1],"unlit":true})";
+Vec3 toward(double yaw, double pitch) {  // degrees, as the panels count them
+    const double a = yaw * std::numbers::pi / 180, b = pitch * std::numbers::pi / 180;
+    return {static_cast<float>(std::sin(a) * std::cos(b)), static_cast<float>(std::sin(b)), static_cast<float>(-std::cos(a) * std::cos(b))};
+}
+render::RenderCamera facing(Vec3 from, double yaw, double pitch) {
+    const Vec3 d = toward(yaw, pitch);
+    return look(from, {from.x + d.x, from.y + d.y, from.z + d.z}, 40);
+}
+}  // namespace
+
+TEST_CASE("a backdrop stays around the camera, wherever that goes and turns, and nothing cuts it off") {
+    Meshes meshes;
+    meshes.add("panorama", panorama());
+    const auto scene = [&](std::string_view transform, std::string_view material) {
+        Stage s;
+        s.extractor = render::Extractor(&meshes);
+        yard(s);
+        s.add({{"MeshRenderer", R"({"mesh":"panorama","backdrop":true})"}, {"Transform", transform}, {"Material", material}});
+        return s.extract();
+    };
+    const auto around = scene("{}", "{\"base_color\":[1,1,1]}");  // which is unlit without saying so
+    CHECK(around->issues.empty());
+    double worst = 0;
+    for (const auto mode : {render::Mode::fast, render::Mode::radiance})
+        for (int k = 0; k < 12; ++k) {
+            const double yaw = 30 * k + 11, far = std::array{0.0, 5.0, 700.0}[static_cast<std::size_t>(k % 3)];
+            render::RenderCamera camera = facing({static_cast<float>(far), 2.5f, static_cast<float>(-far)}, yaw, 20);
+            camera.far_plane = 30;
+            const auto image = shoot(around, camera, {Buffer::final}, [&](auto& q) { q.settings.mode = mode, q.frames = 4; }).images[0];
+            worst = std::max(worst, farthest(image, kWidth / 2, kHeight / 2, 3, shown(kPanels[static_cast<std::size_t>(yaw / 45)])));
+        }
+    MESSAGE("farthest from the panel that is there: ", worst, " of 255");
+    CHECK(worst <= 1);
+    const render::RenderCamera camera = facing({0, 2, 4}, 100, 5);
+    const auto picture = [&](const auto& s) { return shoot(s, camera, {Buffer::final}).images[0]; };
+    const auto one = picture(around);
+    CHECK(one.bytes == picture(scene(R"({"position":[30,-20,7],"scale":[50,50,50]})", kWhite)).bytes);
+    CHECK(farthest(picture(scene(R"({"rotation":{"deg":[0,-90,0]}})", kWhite)), kWidth / 2, kHeight / 2, 3, shown(kPanels[0])) <= 1);  // turned to the right by two panels
+    CHECK(farthest(one, kWidth / 2, kHeight / 2, 3, shown(kPanels[2])) <= 1);
+    // Of two the smaller lies before the larger, whichever came first.
+    for (const bool larger_first : {false, true}) {
+        Stage two;
+        two.extractor = render::Extractor(&meshes);
+        for (const bool larger : {larger_first, !larger_first})
+            two.add({{"MeshRenderer", R"({"mesh":"panorama","backdrop":true})"}, {"Transform", larger ? R"({"scale":[9,9,9]})" : R"({"scale":[2,2,2]})"}, {"Material", larger ? R"({"base_color":[0,0,0]})" : kWhite}});
+        CHECK(farthest(picture(two.extract()), kWidth / 2, kHeight / 2, 3, shown(kPanels[2])) <= 1);
+    }
+    save(one, "unlit_backdrop");
+}
+
+TEST_CASE("automatic exposure goes by the sky that a backdrop hides: the same without one, before a black one and before a white one") {
+    Meshes meshes;
+    meshes.add("panorama", panorama());
+    constexpr std::string_view kBlack = R"({"base_color":[0,0,0]})", kHalf = R"({"base_color":[1,1,1],"alpha_mode":"blend","opacity":0.5})", kDay = R"({"rotation":{"deg":[-42,28,0]}})", kDusk = R"({"rotation":{"deg":[-3,150,0]}})";
+    const auto scene = [&](std::string_view light, std::string_view mesh, std::string_view material) {
+        Stage s;
+        s.extractor = render::Extractor(&meshes);
+        const auto put = [&](std::string_view transform, std::string_view look) { s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", transform}, {"Material", look}}); };
+        put(R"({"position":[0,-0.5,0],"scale":[8,1,8]})", R"({"base_color":[0.12,0.16,0.08],"roughness":0.9})");
+        put(R"({"position":[0,0.75,-2],"scale":[4,1.5,0.2]})", R"({"base_color":[0.3,0.25,0.2],"roughness":0.9})");
+        if (light.empty()) s.add({{"PointLight", R"({"lumens":800,"range":12})"}, {"Transform", R"({"position":[1,2,1]})"}});
+        else s.add({{"DirectionalLight", R"({"lux":60000})"}, {"Transform", light}});
+        if (!mesh.empty()) s.add({{"MeshRenderer", std::format(R"({{"mesh":"{}","backdrop":true}})", mesh)}, {"Material", material}});
+        return s.extract();
+    };
+    const auto live = [&](const auto& shown, const render::RenderCamera& camera, float scale) {
+        float ev = 0;
+        for (int i = 0; i < 24; ++i) {
+            render::LiveRequest q{.scene = shown, .camera = camera, .width = kWidth, .height = kHeight, .cut = i == 0};
+            q.settings.resolution_scale = scale;
+            ev = ok(renderer().live(q)).ev100;
+        }
+        ok(renderer().finish_live());
+        return ev;
+    };
+    // At the level of the ground, with the sky above it; and from above, as one looks at a board, with what lies below the horizon all around.
+    const std::array cameras{look({1.6f, 1.7f, 6.6f}, {-0.1f, 1.9f, -0.4f}, 45), look({7, 8, 10}, {0, 0, 0}, 45)};
+    for (const std::string_view light : {kDay, kDusk, std::string_view{}})
+        for (std::size_t c = 0; c < cameras.size(); ++c) {
+            const std::string name = std::string(light == kDay ? "day" : light == kDusk ? "dusk" : "no sky") + (c == 0 ? ", from the ground" : ", from above");
+            CAPTURE(name);
+            const auto ev = [&](std::string_view mesh, std::string_view material, render::Mode mode = render::Mode::fast) {
+                return shoot(scene(light, mesh, material), cameras[c], {Buffer::final}, [&](auto& q) { q.ev100.reset(), q.settings.mode = mode; }).ev100;
+            };
+            const float without = ev("", ""), black = ev("asset:sphere", kBlack), white = ev("asset:sphere", kWhite), part = ev("panorama", kWhite), half = ev("asset:sphere", kHalf);
+            MESSAGE(name, ": EV ", without, " without, ", black, " before a black one, ", white, " white, ", part, " one that covers a part, ", half, " one that lets half through");
+            for (const float with : {black, white, part, half}) CHECK(std::fabs(with - without) <= 0.02f);
+            // What stands in front looks the same as well: bloom and local exposure count that sky too.
+            const auto picture = [&](std::string_view mesh, std::string_view material) { return shoot(scene(light, mesh, material), cameras[c], {Buffer::final, Buffer::depth}, [&](auto& q) { q.ev100.reset(); }); };
+            const auto alone = picture("", ""), before_black = picture("asset:sphere", kBlack), before_white = picture("asset:sphere", kWhite);
+            double off_black = 0, off_white = 0;
+            for (std::uint32_t y = 4; y + 4 < kHeight; ++y)
+                for (std::uint32_t x = 4; x + 4 < kWidth; ++x) {
+                    bool inside = true;
+                    for (std::uint32_t v = y - 3; v <= y + 3; ++v)
+                        for (std::uint32_t u = x - 3; u <= x + 3; ++u) inside &= alone.images[1].values[std::size_t{v} * kWidth + u] > 0 && alone.images[1].values[std::size_t{v} * kWidth + u] < 1000;
+                    if (!inside) continue;
+                    off_black = std::max(off_black, farthest(before_black.images[0], x, y, 0, average(alone.images[0], x, y, 0)));
+                    off_white = std::max(off_white, farthest(before_white.images[0], x, y, 0, average(alone.images[0], x, y, 0)));
+                }
+            MESSAGE(name, ": the picture of what stands before a backdrop is off by at most ", off_black, " of 255 before a black one, ", off_white, " before a white one");
+            CHECK(off_black <= 2);
+            CHECK(off_white == off_black);
+            if (c == 1 && !light.empty()) {
+                const float r = ev("", "", render::Mode::radiance), r_with = ev("asset:sphere", kBlack, render::Mode::radiance);
+                CHECK(std::fabs(r_with - r) <= 0.02f);
+                for (const float scale : {1.0f, 0.5f}) {
+                    const float l = live(scene(light, "", ""), cameras[c], scale), l_black = live(scene(light, "asset:sphere", kBlack), cameras[c], scale), l_white = live(scene(light, "asset:sphere", kWhite), cameras[c], scale);
+                    MESSAGE(name, ", live at scale ", scale, ": EV ", l, " without, ", l_black, " black, ", l_white, " white");
+                    CHECK(std::fabs(l_black - l) <= 0.02f);
+                    CHECK(std::fabs(l_white - l) <= 0.02f);
+                }
+            }
+        }
+}
+
+TEST_CASE("a backdrop changes no light: the board before it is the same, also in a mirror, in either mode") {
+    Meshes meshes;
+    meshes.add("panorama", panorama());
+    const auto scene = [&](std::string_view renderer) {
+        Stage s;
+        s.extractor = render::Extractor(&meshes);
+        yard(s);
+        s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[-0.6,0.8,0.5],"scale":[0.8,0.8,0.05],"rotation":{"deg":[20,0,0]}})"}, {"Material", R"({"base_color":[0.95,0.95,0.95],"metallic":1,"roughness":0.05})"}});
+        if (!renderer.empty()) s.add({{"MeshRenderer", renderer}, {"Transform", R"({"scale":[20,20,20]})"}, {"Material", kWhite}});
+        return s.extract();
+    };
+    const auto none = scene(""), behind = scene(R"({"mesh":"panorama","backdrop":true})"), ordinary = scene(R"({"mesh":"panorama"})");
+    for (const auto mode : {render::Mode::fast, render::Mode::radiance}) {
+        CAPTURE(static_cast<int>(mode));
+        const auto picture = [&](const auto& s) { return shoot(s, kYard, {Buffer::hdr, Buffer::depth, Buffer::final}, [&](auto& q) { q.settings.mode = mode, q.frames = 64; }); };
+        const auto without = picture(none), with = picture(behind), other = picture(ordinary);
+        // Means of blocks of 8 x 8 pixels that show things in the scene and nothing else.
+        const auto apart = [&](const render::RenderResult& r) {
+            double worst = 0;
+            int n = 0;
+            for (std::uint32_t y = 0; y + 8 <= kHeight; y += 8)
+                for (std::uint32_t x = 0; x + 8 <= kWidth; x += 8) {
+                    bool sky = false;
+                    double a = 0, b = 0;
+                    for (std::uint32_t v = y; v < y + 8; ++v)
+                        for (std::uint32_t u = x; u < x + 8; ++u) {
+                            sky |= without.images[1].values[std::size_t{v} * kWidth + u] == 0;
+                            a += static_cast<double>(pixel(without.images[0], u, v).y), b += static_cast<double>(pixel(r.images[0], u, v).y);
+                        }
+                    if (sky) continue;
+                    ++n;
+                    worst = std::max(worst, std::fabs(b - a) / a);
+                }
+            CHECK(n > 400);
+            return worst;
+        };
+        const double same = apart(with), changed = apart(other);
+        MESSAGE("mode ", static_cast<int>(mode), ": worst block with a backdrop off by ", same, ", with the same mesh as an ordinary one ", changed);
+        CHECK(same < 0.03);
+        CHECK(changed > 0.1);
+        CHECK(farthest(with.images[2], kWidth - 4, 3, 2, average(without.images[2], kWidth - 4, 3, 2)) > 20);  // it is there
+        save(with.images[2], std::format("unlit_backdrop_board_{}", static_cast<int>(mode)));
+    }
+}
+
+TEST_CASE("a backdrop moves in the picture as the sky does, and is sharp while the camera turns") {
+    Meshes meshes;
+    meshes.add("panorama", panorama());
+    const auto scene = [&](bool backdrop) {
+        Stage s;
+        s.extractor = render::Extractor(&meshes);
+        yard(s);
+        if (backdrop) s.add({{"MeshRenderer", R"({"mesh":"panorama","backdrop":true})"}, {"Material", kWhite}});
+        return s.extract();
+    };
+    const auto none = scene(false), with = scene(true);
+    render::RenderCamera camera = facing({0, 2, 4}, 0, 8);
+    camera.previous_transform = facing({0.4f, 1.9f, 4.3f}, -2.5, 7).transform;
+    const auto a = shoot(none, camera, {Buffer::motion, Buffer::depth}, [](auto& q) { q.frames = 2; }), b = shoot(with, camera, {Buffer::motion}, [](auto& q) { q.frames = 2; });
+    double off = 0, most = 0;
+    int n = 0;
+    for (std::uint32_t y = 0; y < kHeight; ++y)
+        for (std::uint32_t x = 0; x < kWidth; ++x) {
+            if (a.images[1].values[std::size_t{y} * kWidth + x] != 0) continue;
+            const Vec3 p = pixel(a.images[0], x, y), q = pixel(b.images[0], x, y);
+            off = std::max(off, static_cast<double>(std::hypot(p.x - q.x, p.y - q.y)));
+            most = std::max(most, static_cast<double>(std::hypot(p.x, p.y)));
+            ++n;
+        }
+    MESSAGE("motion of the backdrop is off by at most ", off, " pixels of ", most, ", in ", n, " pixels");
+    CHECK(n > 10000);
+    CHECK(most > 5);
+    CHECK(off < 0.05);
+
+    for (const auto mode : {render::Mode::fast, render::Mode::radiance})
+        for (const float scale : {1.0f, 0.5f}) {
+            const auto camera_at = [](int i) { return facing({0.05f * static_cast<float>(i), 2, 4}, 9.0 * i, 14); };  // once around in 40 pictures
+            constexpr int kPictures = 41;
+            const auto live = filmed(kPictures, kWidth, kHeight, [&](int i, render::LiveRequest& q) { q.scene = with, q.camera = camera_at(i), q.settings.mode = mode, q.settings.resolution_scale = scale; });
+            const auto ideal = shoot(with, camera_at(kPictures - 1), {Buffer::final}, [&](auto& q) { q.frames = 64, q.settings.mode = mode; }).images[0];
+            // The upper half shows panels alone. Away from where two meet every pixel has its panel's colour.
+            int wrong = 0;
+            for (std::uint32_t y = 0; y < kHeight / 2; ++y)
+                for (std::uint32_t x = 3; x + 3 < kWidth; ++x) {
+                    const Color c = average(ideal, x, y, 0);
+                    if (farthest(ideal, x, y < 3 ? 3 : y, 3, c) <= 2 && farthest(live, x, y, 0, c) > 3) ++wrong;
+                }
+            MESSAGE("mode ", static_cast<int>(mode), ", scale ", scale, ": ", wrong, " pixels away from borders have another colour while the camera turns by 9 degrees a picture");
+            CHECK(wrong == 0);
+        }
+}
+
+TEST_CASE("a backdrop of several ridges in one mesh: the later ones of the mesh lie before the earlier, with soft upper edges") {
+    constexpr std::array<Color, 3> kRidges{{{0.55, 0.65, 0.8}, {0.3, 0.42, 0.55}, {0.08, 0.16, 0.14}}};  // from far to near
+    constexpr std::array<float, 3> kHigh{0.5f, 0.32f, 0.15f}, kFar{3, 2, 1};
+    const auto ridges = [&](bool far_first) {
+        render::MeshData out;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::size_t i = far_first ? k : 2 - k;
+            const auto first = static_cast<std::uint32_t>(out.positions.size());
+            for (int j = 0; j <= 24; ++j) {
+                const float a = (static_cast<float>(j) * 5 - 60) * std::numbers::pi_v<float> / 180;
+                for (const auto& [y, alpha] : {std::pair{-0.2f, 1.0f}, std::pair{kHigh[i], 1.0f}, std::pair{kHigh[i] + 0.04f, 0.0f}}) {
+                    out.positions.push_back({kFar[i] * std::sin(a), kFar[i] * y, -kFar[i] * std::cos(a)});
+                    out.colors.push_back({static_cast<float>(kRidges[i][0]), static_cast<float>(kRidges[i][1]), static_cast<float>(kRidges[i][2]), alpha});
+                }
+            }
+            for (std::uint32_t j = 0; j < 24; ++j)
+                for (std::uint32_t row = 0; row < 2; ++row) {
+                    const std::uint32_t n = first + 3 * j + row;
+                    out.indices.insert(out.indices.end(), {n, n + 1, n + 3, n + 3, n + 1, n + 4});
+                }
+        }
+        return out;
+    };
+    const auto picture = [&](bool far_first, bool there = true) {
+        Meshes meshes;
+        meshes.add("ridges", ridges(far_first));
+        Stage s;
+        s.extractor = render::Extractor(&meshes);
+        sun(s);
+        if (there) s.add({{"MeshRenderer", R"({"mesh":"ridges","backdrop":true})"}, {"Material", R"({"base_color":[1,1,1],"alpha_mode":"blend"})"}});
+        const auto scene = s.extract();
+        CHECK(scene->issues.empty());
+        return shoot(scene, look({0, 1, 0}, {0, 1.2f, -1}, 50), {Buffer::final}, [](auto& q) { q.frames = 64; }).images[0];
+    };
+    const auto image = picture(true), sky = picture(true, false), turned = picture(false);
+    // The row in the middle column that sees a height at 1 m: the camera looks up by atan 0.2.
+    const auto row = [](double high) { return static_cast<std::uint32_t>(kHeight / 2 - std::tan(std::atan(high) - std::atan(0.2)) * kHeight / 2 / std::tan(25 * std::numbers::pi / 180)); };
+    CHECK(farthest(image, kWidth / 2, row(0.05), 2, shown(kRidges[2])) <= 1);
+    CHECK(farthest(image, kWidth / 2, row(0.25), 2, shown(kRidges[1])) <= 1);
+    CHECK(farthest(image, kWidth / 2, row(0.43), 2, shown(kRidges[0])) <= 1);
+    CHECK(farthest(image, kWidth / 2, row(0.6), 2, average(sky, kWidth / 2, row(0.6), 2)) <= 3);
+    CHECK(farthest(turned, kWidth / 2, row(0.05), 2, shown(kRidges[0])) <= 1);  // so the order counts
+    // In the soft edge of the nearest: a mixture of it and the one behind, and never anything darker or brighter than both.
+    int between = 0;
+    for (std::uint32_t y = row(0.22); y < row(0.12); ++y) {
+        const double v = byte(image, kWidth / 2, y, 1), low = srgb(kRidges[2][1]), high = srgb(kRidges[1][1]);
+        CHECK(v >= low - 1.5);
+        CHECK(v <= high + 1.5);
+        between += v > low + 5 && v < high - 5 ? 1 : 0;
+    }
+    CHECK(between >= 5);
+    save(image, "unlit_ridges");
+}
+
+TEST_CASE("nothing dark lies around a thin post before a bright backdrop, at rest and in motion, also upscaled") {
+    Meshes meshes;
+    render::MeshData plain = panorama();
+    plain.colors.clear();
+    meshes.add("plain", std::move(plain));
+    Stage s;
+    s.extractor = render::Extractor(&meshes);
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,2,0],"scale":[0.05,4,0.05],"rotation":{"deg":[0,0,4]}})"}, {"Material", R"({"base_color":[0,0,0],"roughness":1,"emissive_nits":12000})"}});  // as bright on all sides
+    s.add({{"MeshRenderer", R"({"mesh":"plain","backdrop":true})"}, {"Material", R"({"base_color":[0.54,0.54,0.54]})"}});
+    const auto scene = s.extract();
+    const auto camera_at = [](float z) { return look({4, 2, z}, {0, 2.4f, z * 0.6f}, 38); };
+    const Color behind = shown({0.54, 0.54, 0.54});
+    for (const float scale : {1.0f, 0.5f})
+        for (const bool moves : {false, true}) {
+            const auto image = filmed(48, kWidth, kHeight, [&](int i, render::LiveRequest& q) { q.scene = scene, q.ev100 = 14, q.camera = camera_at(moves ? 0.01f * static_cast<float>(i) - 0.45f : 0.2f), q.settings.resolution_scale = scale; });
+            double darkest = 255, brightest = 0;
+            for (std::uint32_t y = 40; y < 160; ++y)
+                for (std::uint32_t x = 60; x < 260; ++x) {
+                    const double v = byte(image, x, y, 1);
+                    darkest = std::min(darkest, v), brightest = std::max(brightest, v);
+                }
+            MESSAGE("scale ", scale, std::string(moves ? ", in motion" : ", at rest"), ": backdrop ", behind[1], ", post ", brightest, ", darkest pixel ", darkest);
+            CHECK(brightest > behind[1] + 15);  // the post is there, and brighter
+            CHECK(darkest >= behind[1] - 2);
+            save(image, std::format("unlit_post_{}_{}", moves ? "moving" : "rest", static_cast<int>(scale * 100)));
+        }
 }
 
 TEST_CASE("clear_depth and layers with unlit are reported") {
