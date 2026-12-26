@@ -519,6 +519,7 @@ void game_restore(Engine::Impl& engine, const Json& kept);          // put back 
 using PictureLater = std::function<Result<Json>()>;
 Result<PictureLater> picture_of_run(Engine::Impl& engine, bool goes_on);
 std::string as_save_text(const Json& saved);
+bool shows_run(const Engine::Impl& engine, const Txn* txn, const Json& args);  // commands_render.cpp; which world a picture is of
 Result<Json> read_save(const std::filesystem::path& path);
 // `pieces`: the folder of the snapshot, where the triangles of made meshes are.
 Result<std::vector<std::string>> put_run(Engine::Impl& engine, const Json& saved, const std::filesystem::path& pieces = {});

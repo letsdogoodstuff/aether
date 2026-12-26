@@ -326,13 +326,13 @@ void Engine::Impl::publish_live() {
 
 // ---- waiting for assets
 
-namespace {
-constexpr double kLongestWait = 30;
-
-// While there is a run it is what a picture shows, unless the authored world is asked for.
+// While there is a run it is what a picture or a film shows, unless the authored world is asked for.
 bool shows_run(const Engine::Impl& engine, const Txn* txn, const Json& args) {
     return !txn && engine.sim.world && text_of(args, "world") != "authored";
 }
+
+namespace {
+constexpr double kLongestWait = 30;
 
 const World* world_of(const Engine::Impl& engine, const Txn* txn, const Json& args) {
     if (txn) return &txn->overlay;

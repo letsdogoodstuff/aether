@@ -154,3 +154,41 @@ export default script({
     CHECK(num(held, "result.ev100.first") == 11);
     CHECK(num(held, "result.ev100.last") == 11);
 }
+
+TEST_CASE("a film without world is of the run while there is one, and of the authored scene otherwise") {
+    TempDir dir;
+    dir.write("scripts/go.ts", R"ts(
+export default script({ update() { aether.call("entity.set", { entity: "/cam", set: { Transform: { position: [4, 3, 6] } } }) } })
+)ts");
+    Engine engine({.project = dir.path});
+    const auto call = [&](const char* command, const std::string& args) {
+        std::promise<Json> answer;
+        std::future<Json> made = answer.get_future();
+        engine.submit(1, envelope(command, args, "{}"), nullptr, [&](Json r) { answer.set_value(std::move(r)); });
+        while (made.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) engine.advance(std::chrono::steady_clock::now());
+        return made.get();
+    };
+    REQUIRE_OK(call("entity.create", R"({"path":"/cam","set":{"Transform":{"position":[0,3,6]},"Camera":{},"Script":{"file":"scripts/go.ts"}}})"));
+    const std::string film = R"({"camera":"/cam","width":64,"height":64,"seconds":0.2,"fps":10,"wait_for_assets":false})";
+    const auto x = [&](const Json& made) { return num(made, "result.view.position.0"); };
+    const Json before = call("capture.video", film);
+    REQUIRE_OK(before);
+    CHECK(str(before, "result.world") == "authored");
+    CHECK(x(before) == 0);
+    // Stepped, and so paused: still a run.
+    REQUIRE_OK(call("sim.step", R"({"ticks":3})"));
+    const Json during = call("capture.video", film);
+    REQUIRE_OK(during);
+    CHECK_MESSAGE(str(during, "result.world") == "running", write_json(during));
+    CHECK(x(during) == 4);
+    const Json asked = call("capture.video", R"({"camera":"/cam","width":64,"height":64,"seconds":0.2,"fps":10,"world":"authored"})");
+    REQUIRE_OK(asked);
+    CHECK(x(asked) == 0);
+    // Offline there is only the authored one, and leaving world out says so rather than filming it.
+    const Json offline = call("capture.video", R"({"camera":"/cam","width":64,"height":64,"seconds":0.1,"fps":10,"realtime":false,"frames":1})");
+    CHECK_FALSE(ok(offline));
+    CHECK(write_json(offline).find("authored") != std::string::npos);
+    const Json by_name = call("capture.video", R"({"camera":"/cam","width":64,"height":64,"seconds":0.1,"fps":10,"realtime":false,"frames":1,"world":"authored"})");
+    REQUIRE_OK(by_name);
+    CHECK(str(by_name, "result.world") == "authored");
+}

@@ -292,13 +292,17 @@ Result<Reply> capture_video(Call& call) {
     RenderState& r = render_state(engine);
     auto v = std::make_shared<Video>();
     v->log = &engine.logger;
-    const bool running = text_of(args, "world") == "running";
+    const bool asked_running = text_of(args, "world") == "running";
     const auto flag = [&](std::string_view key, bool otherwise) { return args.find(key) ? *args.find(key)->as_bool() : otherwise; };
     v->realtime = flag("realtime", true);
     v->png = text_of(args, "format") == "png";
-    if (running && !engine.sim.world)
-        return fail({.code = ErrorCode::not_found, .message = "simulation is stopped, so there is no running world", .path = "world", .hint = "Use sim.play first"});
-    if (running && !v->realtime) return fail(ErrorCode::invalid_value, "the simulation runs in real time, so its video must too", "realtime");
+    if (asked_running && !engine.sim.world)
+        return fail({.code = ErrorCode::not_found, .message = "simulation is stopped, so there is no running world", .path = "world", .hint = "Use sim.play or sim.step first"});
+    if (asked_running && call.txn) return fail(ErrorCode::invalid_value, "a transaction shows its own scene, not the running world", "world");
+    const bool running = shows_run(engine, call.txn, args);  // as capture
+    if (running && !v->realtime)
+        return fail({.code = ErrorCode::invalid_value, .message = "the simulation runs in real time, so its video must too", .path = "realtime",
+                     .hint = "world \"authored\" films the scene as edited offline; while there is a run, a video without world is of the run"});
     if (v->realtime && v->png) return fail({.code = ErrorCode::invalid_value, .message = "PNG files cannot be written in real time", .path = "format", .hint = "Use realtime=false, or format mp4"});
     // A simulation goes on while one waits, so its video starts at once unless asked otherwise.
     if (waits_for_assets(call, running ? *engine.sim.world : engine.authored, !running)) return after_assets(call, &capture_video);
@@ -403,9 +407,9 @@ void register_video_commands(Registry& registry) {
                          {"format", one_of({"mp4", "png"}, "png: a folder of numbered images, only with realtime=false. Default mp4 (H.264)")},
                          {"exposure", any("\"camera\" (default for a camera entity: automatic unless it has manual_exposure), \"auto\" (default for a view, adapts like an eye), or an EV100 number")},
                          {"settings", settings_shape("As render.settings, for this video only")},
-                         {"world", one_of({"authored", "running"}, "running: the simulation, as it goes on. Default authored")},
+                         {"world", one_of({"authored", "running"}, "running: the simulation, as it goes on, filmed in real time only. authored: the scene as saved and edited. Default, as capture: running while there is a run, also a stepped or paused one; the result says which was filmed")},
                          {"name", string("File name without ending; an existing file is replaced. Default: time and number", 100)},
-                         {"ui", boolean("With world=running: draw what ui() of the scripts shows over the picture. Default true")}}),
+                         {"ui", boolean("Of the running world: draw what ui() of the scripts shows over the picture. Default true")}}),
          .result = object({{"path", string("The video, or the folder of images")}, {"record", string("File with this result")}, {"how", string("Whether in real time")}, {"realtime", boolean("")}, {"ui", boolean("The pictures have the screens of ui() over them")},
                            {"mode", string("")}, {"indirect_light", string("")}, {"internal_size", array(integer(""), "Pixels rendered")}, {"upscaler", string("none, own, or metalfx: Apple's while something moves, and our own accumulation at rest")}, {"output_size", array(integer(""), "")},
                            {"fps", number("As asked for")}, {"measured", map("In real time: fps reached, missed pictures, times per frame, GPU and encoder")}, {"offline", map("")}, {"pictures", integer("")},
