@@ -103,7 +103,7 @@ interface Components {
     /** Only acts on water, that is with clear_depth above 0; on any other surface it does nothing. How densely foam covers the water at the shore and around what stands in it, as far as it is less deep than five times wave_height. 0 is none, 0.3 a soft rim, 1 is white [0 to 1] */
     foam: number;
     /** Ground of up to 8 kinds in one material, painted pixel by pixel with ragged borders, fine grain, rock bands and bumps: [{kind: grass|earth|rock|sand|snow}] is enough and looks right. Each may also set base_color and second_color (linear [r,g,b]; broad soft patches run between them), roughness, scale (metres across a patch), grain, strata, bump, patches (0 to 1), emissive_color, emissive_nits. How much of which a place is comes from the mesh's vertices: mesh.set layer_weights, one number per layer and vertex; without them it is all of the first layer. The pattern lies in the mesh's own coordinates, so it moves with the mesh, and pieces of one ground must share them: pieces placed by their transforms show seams. Vertex colours multiply. base_color, textures, metallic and opacity of the material are not used with layers. patches lays lighter and darker, warmer and cooler areas a few metres across over a layer, and small tufts where it has no bands, so that it looks less uniform and keeps its colour on average; grass and rock bring 0.8, the other kinds and a layer with only a base_color 0 */
-    layers: { clip: string; time: number; name: string }[];
+    layers: { clip?: string; from?: string; weight?: number; speed?: number; loop?: boolean; time?: number; blend_in?: number; blend_out?: number; restart?: number; additive?: boolean; reference?: { clip: string; time?: number } }[];
     /** With layers: how ragged their borders are, 0 straight along the weights [0 to 1] */
     border: number;
     /** Only acts on water, that is with clear_depth above 0. How fast it flows. Level water runs towards rising V of the mesh's texture coordinates, which so lead a river round its bends, and takes waves and foam along. Where the mesh is steeper than 45 degrees water falls, however V runs, as a sheet of white streaks. There this is the speed at the upper edge only: below it gravity makes it faster, by itself. foam then says how white it is at its foot; any water that it falls into foams and ripples there. U has to run from 0 to 1 across a sheet that falls. 0 is still, 0.3 a slow river, 1.5 a brook. Where V is the same all over a mesh, level water stays still, and the scene's issues say so (m/s) [-100 to 100] */
@@ -326,6 +326,8 @@ interface Components {
     restart: number;
     /** [{clip, time, name}]: the script of this entity hears on_message(name) each time the clip it names passes that second */
     events: { clip: string; time: number; name: string }[];
+    /** Up to 4 slots over the clip, in order: [{clip, from, weight, speed, loop, time, blend_in, blend_out, restart, additive, reference: {clip, time}}]. from: a joint; it and all below are moved. {} is an empty slot. animator.play with layer writes it */
+    layers: { clip?: string; from?: string; weight?: number; speed?: number; loop?: boolean; time?: number; blend_in?: number; blend_out?: number; restart?: number; additive?: boolean; reference?: { clip: string; time?: number } }[];
   };
   /** Goes with a joint of the nearest Animator above, which sets this entity's Transform. Put what a figure holds or wears below it */
   Socket: {
@@ -374,9 +376,9 @@ interface Components {
     /** Another number: other noise on rough strokes and other mottling [0 to 1e+06] */
     seed: number;
     /** [{name, color: [r,g,b], color2?, roughness?, emissive?, kind?, scale?, grain?, strata?, bump?, patches?}], at most 16. kind (grass, earth, rock, sand or snow) paints it pixel by pixel as Material.layers does, and brings colours of its own; so do scale, grain, strata, bump and patches */
-    materials: { clip: string; time: number; name: string }[];
+    materials: { clip?: string; from?: string; weight?: number; speed?: number; loop?: boolean; time?: number; blend_in?: number; blend_out?: number; restart?: number; additive?: boolean; reference?: { clip: string; time?: number } }[];
     /** [{op: add|subtract|smooth|paint|flatten|erase, shape: {kind: ground|box|sphere|path|hill|prism|trench, ...}, material?, blend?, rough?, seed?, strength?, tag?}], applied in order */
-    strokes: { clip: string; time: number; name: string }[];
+    strokes: { clip?: string; from?: string; weight?: number; speed?: number; loop?: boolean; time?: number; blend_in?: number; blend_out?: number; restart?: number; additive?: boolean; reference?: { clip: string; time?: number } }[];
     /** false: it is only seen */
     collide: boolean;
     /** Collision layer */
@@ -476,7 +478,7 @@ interface ComponentsInput {
     /** Only acts on water, that is with clear_depth above 0; on any other surface it does nothing. How densely foam covers the water at the shore and around what stands in it, as far as it is less deep than five times wave_height. 0 is none, 0.3 a soft rim, 1 is white [0 to 1] */
     foam?: number;
     /** Ground of up to 8 kinds in one material, painted pixel by pixel with ragged borders, fine grain, rock bands and bumps: [{kind: grass|earth|rock|sand|snow}] is enough and looks right. Each may also set base_color and second_color (linear [r,g,b]; broad soft patches run between them), roughness, scale (metres across a patch), grain, strata, bump, patches (0 to 1), emissive_color, emissive_nits. How much of which a place is comes from the mesh's vertices: mesh.set layer_weights, one number per layer and vertex; without them it is all of the first layer. The pattern lies in the mesh's own coordinates, so it moves with the mesh, and pieces of one ground must share them: pieces placed by their transforms show seams. Vertex colours multiply. base_color, textures, metallic and opacity of the material are not used with layers. patches lays lighter and darker, warmer and cooler areas a few metres across over a layer, and small tufts where it has no bands, so that it looks less uniform and keeps its colour on average; grass and rock bring 0.8, the other kinds and a layer with only a base_color 0 */
-    layers?: { clip: string; time: number; name: string }[];
+    layers?: { clip?: string; from?: string; weight?: number; speed?: number; loop?: boolean; time?: number; blend_in?: number; blend_out?: number; restart?: number; additive?: boolean; reference?: { clip: string; time?: number } }[];
     /** With layers: how ragged their borders are, 0 straight along the weights [0 to 1] */
     border?: number;
     /** Only acts on water, that is with clear_depth above 0. How fast it flows. Level water runs towards rising V of the mesh's texture coordinates, which so lead a river round its bends, and takes waves and foam along. Where the mesh is steeper than 45 degrees water falls, however V runs, as a sheet of white streaks. There this is the speed at the upper edge only: below it gravity makes it faster, by itself. foam then says how white it is at its foot; any water that it falls into foams and ripples there. U has to run from 0 to 1 across a sheet that falls. 0 is still, 0.3 a slow river, 1.5 a brook. Where V is the same all over a mesh, level water stays still, and the scene's issues say so (m/s) [-100 to 100] */
@@ -699,6 +701,8 @@ interface ComponentsInput {
     restart?: number;
     /** [{clip, time, name}]: the script of this entity hears on_message(name) each time the clip it names passes that second */
     events?: { clip: string; time: number; name: string }[];
+    /** Up to 4 slots over the clip, in order: [{clip, from, weight, speed, loop, time, blend_in, blend_out, restart, additive, reference: {clip, time}}]. from: a joint; it and all below are moved. {} is an empty slot. animator.play with layer writes it */
+    layers?: { clip?: string; from?: string; weight?: number; speed?: number; loop?: boolean; time?: number; blend_in?: number; blend_out?: number; restart?: number; additive?: boolean; reference?: { clip: string; time?: number } }[];
   };
   /** Goes with a joint of the nearest Animator above, which sets this entity's Transform. Put what a figure holds or wears below it */
   Socket?: {
@@ -747,9 +751,9 @@ interface ComponentsInput {
     /** Another number: other noise on rough strokes and other mottling [0 to 1e+06] */
     seed?: number;
     /** [{name, color: [r,g,b], color2?, roughness?, emissive?, kind?, scale?, grain?, strata?, bump?, patches?}], at most 16. kind (grass, earth, rock, sand or snow) paints it pixel by pixel as Material.layers does, and brings colours of its own; so do scale, grain, strata, bump and patches */
-    materials?: { clip: string; time: number; name: string }[];
+    materials?: { clip?: string; from?: string; weight?: number; speed?: number; loop?: boolean; time?: number; blend_in?: number; blend_out?: number; restart?: number; additive?: boolean; reference?: { clip: string; time?: number } }[];
     /** [{op: add|subtract|smooth|paint|flatten|erase, shape: {kind: ground|box|sphere|path|hill|prism|trench, ...}, material?, blend?, rough?, seed?, strength?, tag?}], applied in order */
-    strokes?: { clip: string; time: number; name: string }[];
+    strokes?: { clip?: string; from?: string; weight?: number; speed?: number; loop?: boolean; time?: number; blend_in?: number; blend_out?: number; restart?: number; additive?: boolean; reference?: { clip: string; time?: number } }[];
     /** false: it is only seen */
     collide?: boolean;
     /** Collision layer */
@@ -802,8 +806,8 @@ interface Commands {
   "sim.velocity": { args: { entity: string; velocity?: Vec3; angular?: Vec3; }; result: { velocity: Vec3; angular: Vec3; on_ground: boolean; } };
   /** Put an entity somewhere in the running world, a character too; what is not given stays. A body comes to rest there. */
   "sim.place": { args: { entity: string; position?: Vec3; rotation?: Vec3; }; result: Record<string, any> };
-  /** Which clips an Animator is in, in the running world, and how far. The last is what its component names; those before it are being left. animator.play plays something; assets.inspect of a model lists its clips. */
-  "sim.animation": { args: { entity: string; }; result: { playing: ({ clip: string; seconds: number; length: number; ended: boolean; loop: boolean; speed: number; weight: number; })[]; } };
+  /** Which clips an Animator is in, in the running world, and how far. The last of playing is what its component names; those before it are being left. layers has the same for the slots of Animator.layers: a slot that never had a clip is not there, one whose clip ran once and ended says ended with weight 0, and weight is what it has of the pose just now. animator.play plays something; assets.inspect of a model lists its clips. */
+  "sim.animation": { args: { entity: string; }; result: { playing: ({ clip: string; seconds: number; length: number; ended: boolean; loop: boolean; speed: number; weight: number; })[]; layers: ({ layer: number; clip: string; seconds: number; length: number; ended: boolean; loop: boolean; speed: number; weight: number; from: string; additive: boolean; })[]; } };
   /** Whether the way from one place to another is free in the running world, and if not, what blocks it: a sphere is swept, so that a slit narrower than it lets nothing through. An end given as an entity is its position, and its bodies (and what hangs under it) are not met. Sensors are passed through. */
   "sim.sees": { args: { from: any; to: any; radius?: number; eye_height?: number; ignore?: any; layers?: string; }; result: { sees: boolean; entity?: string; entity_path?: string; point?: Vec3; normal?: Vec3; distance?: number; } };
   /** The run goes back to its first tick, playing or paused as it was: the running world as authored now, the same random numbers. From a script it happens when the tick is over. The record of inputs (sim.recording) begins anew. It begins the game anew, in the first scene: to try a level again, game.load_level with the same path and value. */
@@ -820,8 +824,8 @@ interface Commands {
   "nav.state": { args: { entity?: string; }; result: { agents: ({ entity: string; path: string; state: string; target: Vec3; follow: { entity: string; path: string; }; remaining_m: number; reason: string; nearest: Vec3; blocked_by: ({ entity: string; path: string; })[]; })[]; total: number; } };
   /** The way on foot between two places, in the running world or else the authored one, or why there is none. */
   "nav.path": { args: { from: any; to: any; radius?: number; height?: number; step_height?: number; max_slope?: number; }; result: { found: boolean; length: number; points: Vec3[]; nearest: Vec3; reason: string; blocked_by: ({ entity: string; path: string; })[]; tiles: number; size: { radius: number; height: number; step_height: number; max_slope: number; }; } };
-  /** Play a clip from its start on an entity with an Animator, also the one that it is in already. It sets Animator.clip and what else is given, and counts Animator.restart. A running simulation goes over to it from what it shows, unless a script sets that Animator there. */
-  "animator.play": { args: { entity: string; clip: string; blend?: number; loop?: boolean; speed?: number; time?: number; }; result: { clip: string; } };
+  /** Play a clip from its start on an entity with an Animator, also the one that it is in already. It sets Animator.clip and what else is given, and counts Animator.restart. A running simulation goes over to it from what it shows, unless a script sets that Animator there. With layer it writes that slot of Animator.layers instead, which moves a part of the body over the clip: from a joint downwards, or added to it. There an empty clip stops it. */
+  "animator.play": { args: { entity: string; clip: string; layer?: number; from?: string; weight?: number; additive?: boolean; reference?: Record<string, any>; blend_out?: number; blend?: number; loop?: boolean; speed?: number; time?: number; }; result: { clip: string; } };
   /** Save the running game to <project>/saves/<slot>.save. From a script it happens when the tick is over. */
   "game.save": { args: { slot: string; }; result: { path: string; tick: number; bytes: number; not_saved: string[]; } };
   /** Put a saved game in place of the running world, starting the run if it is stopped; start() does not run again. On failure what ran goes on. From a script it happens when the tick is over, and a failure is in the log. */
@@ -968,12 +972,14 @@ declare class Entity {
   /** Relative to the parent. */
   readonly transform: Components["Transform"];
   /** For an entity with an Animator: plays the clip from its start, going over from what is shown. */
-  readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number }): void };
+  readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number; layer?: number; from?: string; weight?: number;
+    additive?: boolean; reference?: { clip: string; time?: number }; blend_out?: number }): void };
   /** A sound at this entity, from the next tick; no AudioSource needed. With variants, one of clip and them is taken by
       the script's random numbers. Returns the voice, for audio.stop. */
   play(clip: string, options?: { volume?: number; pitch?: number; loop?: boolean; while_paused?: boolean; variants?: string[]; min_distance?: number; max_distance?: number }): number;
   /** The clips it is in, the last being the one its Animator names. */
-  animation(): Commands["sim.animation"]["result"]["playing"];
+  /** Without a layer: the Animator's own clips. */
+  animation(layer?: number): Commands["sim.animation"]["result"]["playing"];
   /** A message for on_message of this entity's script, delivered in this tick after all updates. False if it is gone. */
   send(name: string, data?: Data): boolean;
 }

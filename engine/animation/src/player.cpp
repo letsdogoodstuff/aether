@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cmath>
 #include <format>
+#include <optional>
 #include <unordered_set>
 
 namespace aether::animation {
@@ -23,10 +24,48 @@ std::uint64_t next_number() {
 }
 
 bool same(const Layer& a, const Layer& b) { return a.clip == b.clip && a.seconds == b.seconds && a.loop == b.loop && a.weight == b.weight; }
+bool same_over(const Overlay& a, const Overlay& b) {
+    return a.group == b.group && a.clip == b.clip && a.seconds == b.seconds && a.loop == b.loop && a.weight == b.weight && a.from == b.from &&
+           a.reference == b.reference && a.reference_seconds == b.reference_seconds;
+}
+
+Playing playing_of(const scene::AnimatorLayer& l) {
+    return {.clip = l.clip, .seconds = static_cast<double>(l.time), .speed = l.speed, .loop = l.loop, .blend_time = l.blend_in, .since = 0,
+            .share = l.weight, .blend_out = l.blend_out, .from = l.from, .reference = l.reference, .reference_time = l.reference_time, .additive = l.additive};
+}
+
+// What a new Animator is in.
+Slots slots_of(const scene::Animator& a) {
+    Slots out;
+    for (std::size_t i = 0; scene::has_layers(a) && i < out.size(); ++i)
+        if (const scene::AnimatorLayer l = scene::animator_layer(a, i); !l.clip.empty()) {
+            out[i] = {playing_of(l)};
+            out[i].back().blend_time = 0;
+        }
+    return out;
+}
+
+// What lies below a clip that is fully there is not seen again.
+void drop_covered(std::vector<Playing>& stack) {
+    for (std::size_t i = stack.size(); i-- > 1;)
+        if (stack[i].weight() >= 1) {
+            stack.erase(stack.begin(), stack.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+}
 
 }  // namespace
 
+float Playing::left(double length) const {
+    if (loop || speed == 0 || !(length > 0)) return 1;
+    const double at = std::clamp(seconds, 0.0, length);
+    const double seconds_left = (speed > 0 ? length - at : at) / std::fabs(static_cast<double>(speed));
+    if (seconds_left <= 1e-9) return 0;
+    return blend_out > 0 ? static_cast<float>(std::min(seconds_left / static_cast<double>(blend_out), 1.0)) : 1.0f;
+}
+
 struct Player::Cache {
+    std::vector<Overlay> overlays;
     std::vector<Layer> layers;
     Poser poser;
     Pose pose;
@@ -48,14 +87,14 @@ const Figure* Player::find(EntityId animator) const {
 std::vector<Player::Kept> Player::kept() const {
     std::vector<Kept> out;
     out.reserve(states_.size());
-    for (const auto& [id, state] : states_) out.push_back({id, state.seen, state.layers});
+    for (const auto& [id, state] : states_) out.push_back({id, state.seen, state.layers, state.slots});
     std::ranges::sort(out, {}, &Kept::entity);
     return out;
 }
 
 void Player::restore(std::vector<Kept> kept) {
     forget();
-    for (Kept& k : kept) states_[k.entity] = {std::move(k.seen), std::move(k.layers)};
+    for (Kept& k : kept) states_[k.entity] = {std::move(k.seen), std::move(k.layers), std::move(k.slots)};
 }
 
 void Player::forget() {
@@ -80,16 +119,28 @@ void Player::clamp(Playing& p, EntityId animator) {
     }
 }
 
+double Player::length_of(const std::string& clip, EntityId animator) const {
+    if (const auto it = caches_.find(animator); it != caches_.end())
+        for (const auto& cache : it->second)
+            if (const auto& found = library_.clip(clip, cache->pose.rig); found.clip) return static_cast<double>(found.clip->seconds());
+    return 0;
+}
+
+bool Player::follow(Playing& top, EntityId animator, float time, float was_time, float speed, bool loop) const {
+    const bool jumps = time != was_time;
+    if (jumps) top.seconds = static_cast<double>(time);
+    // It ends with this round, not with the one long past.
+    if (top.loop && !loop)
+        if (const double length = length_of(top.clip, animator); length > 0) top.seconds -= std::floor(top.seconds / length) * length;
+    top.loop = loop;
+    top.speed = speed;
+    return jumps;
+}
+
 void Player::fire(const scene::Animator& a, const Playing& p, EntityId animator, double before, bool fresh) {
     const Json::Array* events = a.events.as_array();
     if (!events || events->empty() || p.clip.empty()) return;
-    double length = 0;
-    if (const auto it = caches_.find(animator); it != caches_.end())
-        for (const auto& cache : it->second)
-            if (const auto& found = library_.clip(p.clip, cache->pose.rig); found.clip) {
-                length = static_cast<double>(found.clip->seconds());
-                break;
-            }
+    const double length = length_of(p.clip, animator);
     if (!(length > 0)) return;  // perhaps not imported yet
     const bool back = p.seconds < before || (p.seconds == before && p.speed < 0);
     const double low = std::min(before, p.seconds), high = std::max(before, p.seconds);
@@ -132,9 +183,13 @@ void Player::advance(const scene::World& world, double dt) {
         const auto [it, fresh] = states_.try_emplace(id);
         State& s = it->second;
         bool starts = fresh;  // what is named begins here: new, another clip, or another time
+        std::array<bool, scene::kAnimatorLayers> slot_starts{};
+        slot_starts.fill(fresh);
+        const bool changed = fresh || !(s.seen == now);
         if (fresh) {
             s.layers = {playing_of(now)};
-        } else if (!(s.seen == now)) {
+            s.slots = slots_of(now);
+        } else if (changed) {
             Playing& top = s.layers.back();
             if (now.clip != s.seen.clip || now.restart != s.seen.restart) {
                 Playing next = playing_of(now);
@@ -142,40 +197,52 @@ void Player::advance(const scene::World& world, double dt) {
                 s.layers.push_back(std::move(next));
                 if (s.layers.size() > kMaxLayers) s.layers.erase(s.layers.begin());
                 starts = true;
-            } else {
-                if (now.time != s.seen.time) {
-                    top.seconds = static_cast<double>(now.time);
-                    starts = true;
+            } else if (follow(top, id, now.time, s.seen.time, now.speed, now.loop)) {
+                starts = true;
+            }
+            const std::size_t written = now.layers.as_array() ? now.layers.as_array()->size() : 0;
+            for (std::size_t k = 0; (scene::has_layers(now) || scene::has_layers(s.seen)) && k < s.slots.size(); ++k) {
+                const scene::AnimatorLayer is = scene::animator_layer(now, k), was = scene::animator_layer(s.seen, k);
+                std::vector<Playing>& stack = s.slots[k];
+                if (is.clip.empty()) {
+                    // It stops: a clip that covers nothing comes over it. The blend_out of what is written now, if it is.
+                    if (stack.empty() || stack.back().clip.empty()) continue;
+                    const bool said = k < written && (*now.layers.as_array())[k].find("blend_out") != nullptr;
+                    stack.push_back({.clip = {}, .blend_time = said ? is.blend_out : stack.back().blend_out});
+                } else if (stack.empty() || stack.back().clip.empty() || is.clip != was.clip || is.restart != was.restart) {
+                    stack.push_back(playing_of(is));
+                    slot_starts[k] = true;
+                } else {
+                    Playing& on = stack.back();
+                    slot_starts[k] = follow(on, id, is.time, was.time, is.speed, is.loop);
+                    on.share = is.weight;
+                    on.blend_out = is.blend_out;
+                    on.from = is.from;
+                    on.additive = is.additive;
+                    on.reference = is.reference;
+                    on.reference_time = is.reference_time;
                 }
-                if (top.loop && !now.loop) {
-                    // It ends with this round, not with the one long past.
-                    const auto cached = caches_.find(id);
-                    if (cached != caches_.end())
-                        for (const auto& cache : cached->second)
-                            if (const auto& found = library_.clip(top.clip, cache->pose.rig); found.clip && found.clip->seconds() > 0) {
-                                const auto length = static_cast<double>(found.clip->seconds());
-                                top.seconds -= std::floor(top.seconds / length) * length;
-                                break;
-                            }
-                }
-                top.loop = now.loop;
-                top.speed = now.speed;
+                if (stack.size() > kMaxLayers) stack.erase(stack.begin());
             }
         }
-        s.seen = now;
-        for (Playing& p : s.layers) {
-            const double before = p.seconds;
-            p.seconds += static_cast<double>(p.speed) * dt;
-            if (&p == &s.layers.back()) fire(now, p, id, before, starts);
-            p.since += dt;
-            clamp(p, id);
-        }
-        // What lies below a clip that is fully there is not seen again.
-        for (std::size_t i = s.layers.size(); i-- > 1;)
-            if (s.layers[i].weight() >= 1) {
-                s.layers.erase(s.layers.begin(), s.layers.begin() + static_cast<std::ptrdiff_t>(i));
-                break;
+        if (changed) s.seen = now;
+        const auto run = [&](std::vector<Playing>& stack, bool from_start) {
+            for (Playing& p : stack) {
+                const double before = p.seconds;
+                p.seconds += static_cast<double>(p.speed) * dt;
+                if (&p == &stack.back()) fire(now, p, id, before, from_start);
+                p.since += dt;
+                clamp(p, id);
             }
+            drop_covered(stack);
+        };
+        run(s.layers, starts);
+        for (std::size_t k = 0; k < s.slots.size(); ++k) {
+            std::vector<Playing>& stack = s.slots[k];
+            if (stack.empty()) continue;
+            run(stack, slot_starts[k]);
+            if (stack.size() == 1 && stack.front().clip.empty() && stack.front().weight() >= 1) stack.clear();
+        }
     }
 }
 
@@ -183,6 +250,12 @@ std::vector<Playing> Player::playing(const scene::World& world, EntityId animato
     if (const auto it = states_.find(animator); it != states_.end()) return it->second.layers;
     const auto* a = world.get<scene::Animator>(animator);
     return a != nullptr ? std::vector{playing_of(*a)} : std::vector<Playing>{};
+}
+
+Slots Player::slots(const scene::World& world, EntityId animator) const {
+    if (const auto it = states_.find(animator); it != states_.end()) return it->second.slots;
+    const auto* a = world.get<scene::Animator>(animator);
+    return a != nullptr ? slots_of(*a) : Slots{};
 }
 
 void Player::look(const scene::World& world) {
@@ -213,13 +286,22 @@ void Player::look(const scene::World& world) {
             const std::vector<EntityId> below = world.children(e);
             open.insert(open.end(), below.rbegin(), below.rend());
         }
-        const std::vector<Playing> layers = playing(world, id);
+        // Not copies: this is done for every figure at every tick.
+        const auto known = states_.find(id);
+        std::optional<State> unseen;
+        if (known == states_.end()) unseen.emplace(State{.seen = {}, .layers = playing(world, id), .slots = slots(world, id)});
+        const std::vector<Playing>& layers = unseen ? unseen->layers : known->second.layers;
+        const Slots& over = unseen ? unseen->slots : known->second.slots;
         if (rigs.empty() && !layers.back().clip.empty())
             if (auto rig = library_.rig(layers.back().clip)) rigs.push_back(std::move(rig));
 
         std::vector<std::unique_ptr<Cache>>& caches = caches_[id];
         Figure figure{.entity = id};
-        std::string problem;
+        std::string problem, over_problem;
+        const auto fault = [&](std::size_t slot, std::string_view key, const std::string& why) {
+            const std::string one = std::format("Animator.layers[{}].{}: {}", slot, key, why);
+            if (over_problem.find(one) == std::string::npos) over_problem += (over_problem.empty() ? "" : "; ") + one;
+        };
         bool plays = layers.back().clip.empty();
         for (std::size_t r = 0; r < rigs.size(); ++r) {
             auto cached = std::ranges::find(caches, rigs[r], [](const auto& c) { return c->pose.rig; });
@@ -243,15 +325,56 @@ void Player::look(const scene::World& world) {
                 }
                 wanted.push_back(std::move(l));
             }
-            if (cache.pose.number == 0 || !std::ranges::equal(cache.layers, wanted, same)) {
-                cache.poser.pose(*rigs[r], wanted, cache.pose.joints);
+            std::vector<Overlay> overlays;
+            for (std::size_t k = 0; k < over.size(); ++k) {
+                float uncovered = 1;  // by the clips of the slot that came later
+                for (std::size_t i = over[k].size(); i-- > 0 && uncovered > 0;) {
+                    const Playing& p = over[k][i];
+                    const float cover = uncovered * p.weight();
+                    uncovered -= cover;
+                    if (p.clip.empty()) continue;
+                    const bool top = i + 1 == over[k].size();
+                    const Library::ClipFound clip = library_.clip(p.clip, rigs[r]);
+                    if (!clip.clip) {
+                        if (top && !clip.problem.empty()) fault(k, "clip", clip.problem);
+                        continue;
+                    }
+                    Overlay o{.group = static_cast<std::uint8_t>(k), .clip = clip.clip, .seconds = p.seconds, .loop = p.loop,
+                              .weight = cover * p.share * p.left(static_cast<double>(clip.clip->seconds()))};
+                    if (!p.from.empty()) {
+                        const auto joint = rigs[r]->find(p.from);
+                        if (!joint) {
+                            // Not on all of the body instead: that would be another picture than was asked for.
+                            std::string list;
+                            for (std::size_t j = 0; j < std::min<std::size_t>(rigs[r]->size(), 60); ++j) list += (j == 0 ? "" : ", ") + std::string(rigs[r]->name(j));
+                            if (r == 0 && top) fault(k, "from", std::format("the figure has no joint '{}'. It has {}", p.from, list));
+                            continue;
+                        }
+                        o.from = *joint;
+                    }
+                    if (p.additive) {
+                        const Library::ClipFound reference = library_.clip(p.reference, rigs[r]);
+                        if (!reference.clip) {
+                            if (top && !reference.problem.empty()) fault(k, "reference", reference.problem);
+                            continue;
+                        }
+                        o.reference = reference.clip;
+                        o.reference_seconds = static_cast<double>(p.reference_time);
+                    }
+                    if (o.weight > 0) overlays.push_back(std::move(o));
+                }
+            }
+            if (cache.pose.number == 0 || !std::ranges::equal(cache.layers, wanted, same) || !std::ranges::equal(cache.overlays, overlays, same_over)) {
+                cache.poser.pose(*rigs[r], wanted, cache.pose.joints, overlays);
                 cache.pose.number = next_number();
                 cache.layers = std::move(wanted);
+                cache.overlays = std::move(overlays);
             }
             figure.poses.push_back(cache.pose);
         }
         caches.resize(rigs.size());
-        if (!plays && !problem.empty()) problems_.push_back({id, "Animator.clip: " + problem});
+        if (!plays && !problem.empty()) over_problem = "Animator.clip: " + problem + (over_problem.empty() ? "" : "; " + over_problem);
+        if (!over_problem.empty()) problems_.push_back({id, std::move(over_problem)});
 
         for (const auto& [e, s] : found) {
             placed.insert(e);

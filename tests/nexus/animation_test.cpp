@@ -220,3 +220,168 @@ TEST_CASE("a model that both levels use is not read again, and plays in the seco
     REQUIRE_OK(call("sim.step", R"({"ticks":30})"));
     CHECK(num(call("sim.animation", R"({"entity":"/one"})"), "result.playing.0.seconds") > 0.4);
 }
+
+namespace {
+
+// The walker (figure_gltf.h) at /w, walking; the blade on its arm is a Socket, whose Transform says where the arm is.
+void with_walker(const std::filesystem::path& project) {
+    std::ofstream(project / "walker.glb", std::ios::binary) << test::walker_glb();
+    Engine engine({.project = project});
+    const Caller call{engine};
+    REQUIRE_OK(call("assets.import", R"({"path":"walker.glb"})"));
+    settle(call);
+    REQUIRE_OK(call("assets.instantiate", R"({"asset":"walker.glb","name":"w"})"));
+    REQUIRE_OK(call("entity.patch", R"({"entity":"/w","patch":{"Animator":{"clip":"walker.glb#animation/Walk"}}})"));
+    REQUIRE_OK(call("scene.save", R"({"path":"walker.scene"})"));
+}
+std::string arm(const Caller& call) { return aether::write_json(at(place(call, "/w/arm", "running"), "components.Transform.position")); }
+double arm_y(const Caller& call) { return num(place(call, "/w/arm", "running"), "components.Transform.position.1"); }
+
+}  // namespace
+
+TEST_CASE("animator.play with a layer strikes over a walk, and sim.animation says how each stands") {
+    TempDir dir;
+    with_walker(dir.path);
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("scene.load", R"({"path":"walker.scene"})"));
+    settle(call);
+    const auto play = [&](std::string_view rest) { return call("animator.play", std::format(R"({{"entity":"/w",{}}})", rest)); };
+    const auto state = [&] { return call("sim.animation", R"({"entity":"/w"})"); };
+    const auto says = [](const Json& r, std::string_view what) { return aether::write_json(r).contains(what); };
+
+    Json wrong = play(R"("clip":"Attack","layer":4)");
+    CHECK_FALSE(ok(wrong));
+    CHECK(says(wrong, "there is no layer 4"));
+    CHECK(says(play(R"("clip":"Attack","from":"spine")"), "of a layer"));
+    CHECK(says(play(R"("clip":"Breathe","layer":1,"additive":true)"), "reference"));
+    wrong = play(R"("clip":"Attack","layer":0,"from":"neck")");
+    CHECK(says(wrong, "no joint 'neck'"));
+    CHECK(says(wrong, "spine"));
+    CHECK_FALSE(ok(call("entity.patch", R"({"entity":"/w","patch":{"Animator":{"layers":[{},{},{},{},{}]}}})")));
+    CHECK_FALSE(ok(call("entity.patch", R"({"entity":"/w","patch":{"Animator":{"layers":[{"wieght":1}]}}})")));
+
+    REQUIRE_OK(call("sim.step", R"({"ticks":30})"));
+    CHECK(at(state(), "result.layers").as_array()->empty());  // never started
+    const Json played = play(R"("clip":"Attack","layer":0,"from":"spine","loop":false,"blend":0.1,"blend_out":0.1)");
+    REQUIRE_OK(played);
+    CHECK(str(played, "result.clip") == "walker.glb#animation/Attack");
+    REQUIRE_OK(call("sim.step", R"({"ticks":30})"));
+    Json now = state();
+    CHECK(str(now, "result.playing.0.clip").ends_with("Walk"));
+    CHECK(num(now, "result.layers.0.layer") == 0);
+    CHECK(str(now, "result.layers.0.from") == "spine");
+    CHECK(num(now, "result.layers.0.weight") == doctest::Approx(1));
+    CHECK(num(now, "result.layers.0.seconds") == doctest::Approx(0.5));
+    CHECK(arm_y(call) == doctest::Approx(2.5).epsilon(0.001));
+    REQUIRE_OK(call("sim.step", R"({"ticks":60})"));
+    now = state();
+    CHECK(at(now, "result.layers.0.ended").as_bool() == true);  // finished
+    CHECK(num(now, "result.layers.0.weight") == 0);
+    CHECK(arm_y(call) == doctest::Approx(2.0).epsilon(0.001));
+    REQUIRE_OK(play(R"("clip":"Attack","layer":0,"weight":0,"loop":true)"));
+    REQUIRE_OK(call("sim.step", R"({"ticks":30})"));
+    now = state();
+    const Json last = at(now, std::format("result.layers.{}", at(now, "result.layers").as_array()->size() - 1));
+    CHECK(num(last, "weight") == 0);  // playing, and weighing nothing
+    CHECK(at(last, "ended").as_bool() == false);
+    REQUIRE_OK(play(R"("clip":"","layer":0)"));
+    REQUIRE_OK(call("sim.step", R"({"ticks":30})"));
+    CHECK(at(state(), "result.layers").as_array()->empty());  // stopped
+}
+
+TEST_CASE("a run with layers repeats, and goes on alike after a save in the middle of a fade") {
+    TempDir dir;
+    with_walker(dir.path);
+    // A layer fading in over another that fades out, and an additive one. A script writes them, as a game does: what commands
+    // write is the scene's, and a saved game has what the run wrote.
+    std::filesystem::create_directories(dir.path / "scripts");
+    std::ofstream(dir.path / "scripts/plays.ts") << R"(export default script({
+  state: { ticks: 0 },
+  update() {
+    const at = ++this.state.ticks, to = this.entity.animator
+    if (at === 5) to.play("Attack", { layer: 0, from: "spine", loop: false, blend: 0.5, blend_out: 0.4 })
+    if (at === 8) to.play("Breathe", { layer: 2, additive: true, blend: 0.3, reference: { clip: "Breathe", time: 0.5 } })
+    if (at === 20) to.play("Walk", { layer: 0, loop: true, blend: 0.6 })
+    if (at === 40) to.play("", { layer: 0, blend_out: 0.5 })
+  },
+}))";
+    const auto steps = [](const Caller& call, int ticks, std::vector<std::string>& seen) {
+        for (int i = 0; i < ticks; ++i) {
+            REQUIRE_OK(call("sim.step"));
+            seen.push_back(arm(call));
+        }
+    };
+    const auto start = [](Engine& engine) {
+        const Caller call{engine};
+        REQUIRE_OK(call("scene.load", R"({"path":"walker.scene"})"));
+        REQUIRE_OK(call("entity.patch", R"({"entity":"/w","patch":{"Script":{"file":"scripts/plays.ts"}}})"));
+        settle(call);
+    };
+    std::vector<std::string> whole, again;
+    for (std::vector<std::string>* run : {&whole, &again}) {
+        Engine engine({.project = dir.path});
+        start(engine);
+        steps(Caller{engine}, 70, *run);
+    }
+    CHECK(whole == again);
+    CHECK(std::ranges::adjacent_find(whole, std::not_equal_to{}) != whole.end());  // something moved
+    {
+        // Again in the engine that has run it.
+        Engine engine({.project = dir.path});
+        start(engine);
+        const Caller call{engine};
+        std::vector<std::string> first, second;
+        steps(call, 50, first);
+        REQUIRE_OK(call("sim.reset"));
+        steps(call, 50, second);
+        CHECK(first == second);
+    }
+    for (const int saved_at : {12, 25, 45}) {
+        CAPTURE(saved_at);
+        std::vector<std::string> parts;
+        {
+            Engine engine({.project = dir.path});
+            start(engine);
+            const Caller call{engine};
+            steps(call, saved_at, parts);
+            REQUIRE_OK(call("game.save", R"({"slot":"mid"})"));
+        }
+        Engine engine({.project = dir.path});
+        start(engine);
+        const Caller call{engine};
+        REQUIRE_OK(call("game.load", R"({"slot":"mid"})"));
+        steps(call, 70 - saved_at, parts);
+        REQUIRE(parts.size() == whole.size());
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            CAPTURE(i);
+            REQUIRE(parts[i] == whole[i]);
+        }
+    }
+}
+
+TEST_CASE("a script strikes into a layer while the figure walks") {
+    TempDir dir;
+    with_walker(dir.path);
+    std::filesystem::create_directories(dir.path / "scripts");
+    std::ofstream(dir.path / "scripts/strikes.ts") << R"(export default script({
+  state: { ticks: 0 },
+  update() {
+    this.state.ticks++
+    if (this.state.ticks === 5) this.entity.animator.play("Attack", { layer: 0, from: "spine", loop: false, blend: 0 })
+    if (this.state.ticks === 30) console.log("weight", this.entity.animation(0)[0].weight, this.entity.animation().length)
+    if (this.state.ticks === 40) this.entity.animator.play("", { layer: 0, blend_out: 0 })
+  },
+}))";
+    Engine engine({.project = dir.path});
+    const Caller call{engine};
+    REQUIRE_OK(call("scene.load", R"({"path":"walker.scene"})"));
+    REQUIRE_OK(call("entity.patch", R"({"entity":"/w","patch":{"Script":{"file":"scripts/strikes.ts"}}})"));
+    settle(call);
+    REQUIRE_OK(call("sim.step", R"({"ticks":34})"));
+    CHECK(arm_y(call) == doctest::Approx(2.5).epsilon(0.001));
+    CHECK(aether::write_json(call("log.query", R"({"category":"script"})")).contains("weight 1 1"));
+    REQUIRE_OK(call("sim.step", R"({"ticks":20})"));
+    CHECK(at(call("sim.animation", R"({"entity":"/w"})"), "result.layers").as_array()->empty());
+    CHECK(arm_y(call) == doctest::Approx(2.0).epsilon(0.001));
+}

@@ -167,6 +167,11 @@ std::vector<std::string> references_of(const scene::ComponentValue& value) {
         add(sky->environment);
     } else if (const auto* animator = std::get_if<scene::Animator>(&value)) {
         add(animator->clip);
+        for (std::size_t i = 0; scene::has_layers(*animator) && i < scene::kAnimatorLayers; ++i) {
+            const scene::AnimatorLayer layer = scene::animator_layer(*animator, i);
+            add(layer.clip);
+            add(layer.reference);
+        }
     } else if (const auto* collider = std::get_if<scene::Collider>(&value)) {
         if (collider->shape == scene::ColliderShape::mesh) add(collider->mesh);
     }

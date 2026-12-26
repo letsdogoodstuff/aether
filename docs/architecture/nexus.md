@@ -183,6 +183,17 @@ at most), backwards, and when a clip begins at that second. Only the clip that `
 blended out. Playback time is all the state there is, so a saved game needs nothing for it. Meshes with a skin write nothing back into
 the world: `Extractor` asks the `Player` for their joints.
 
+`Animator.layers` moves a part of the body over the clip: up to four slots, applied in ascending order, each
+`{clip, from, weight, speed, loop, time, blend_in, blend_out, restart, additive, reference: {clip, time}}`, `{}` when empty.
+`from` names a joint: it and all below it (a hard edge); without one, all. A slot's clip fades in over `blend_in`, changes over
+to another within it, and with `loop` false fades out over its last `blend_out` seconds; an empty `clip` fades it out. With
+`additive` the slot adds what its clip does beyond the pose of the `reference` clip at `reference.time` (ozz additive layers),
+which is named and never guessed. `animator.play` writes a slot when `layer` (0 to 3) is given. `sim.animation` lists them under
+`layers`: one that never had a clip is not there, one that has ended says `ended` with weight 0. Events fire for a slot's current
+clip too. A joint that `from` names and the figure lacks moves nothing, and is logged. How far the slots are is saved with a game.
+Nothing of an Animator goes to other players by itself: a game with several sends what they are to see (the clip, the layers and
+when each was started) with `net.send`, and each machine writes it to its own figures.
+
 A game script is TypeScript, named by the `Script` component (`file`, `params`); `docs/scripting/door.ts` is the example and
 `docs/scripting/aether.d.ts`, generated from the schemas of the components and commands (`script.types`), is what it is checked
 against. `script.check` reports type and parameter errors with file, line and column without running anything. The TypeScript

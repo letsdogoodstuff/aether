@@ -283,8 +283,12 @@ struct Poser::Impl {
     std::vector<ozz::vector<ozz::math::SoaTransform>> locals;
     ozz::vector<ozz::math::SoaTransform> blended;
     ozz::vector<ozz::math::Float4x4> models;
+    // Only figures with overlays have these.
+    std::vector<ozz::vector<ozz::math::SoaTransform>> over;
+    std::vector<ozz::vector<ozz::math::SimdFloat4>> masks;
+    ozz::vector<ozz::math::SoaTransform> under, reference;
 
-    static constexpr std::size_t kReadings = 4;
+    static constexpr std::size_t kReadings = 16;  // the clip and those being left, and the overlays with theirs
     ozz::animation::SamplingJob::Context& context(const std::shared_ptr<const Clip>& clip, int joints) {
         auto it = std::ranges::find(readings, clip, &Reading::clip);
         if (it == readings.end()) {
@@ -303,7 +307,44 @@ Poser::Poser(Poser&&) noexcept = default;
 Poser& Poser::operator=(Poser&&) noexcept = default;
 Poser::~Poser() = default;
 
-void Poser::pose(const Rig& rig, std::span<const Layer> layers, std::vector<Mat4>& joints) {
+namespace {
+
+// The clip's pose at a time, into `out`.
+bool sample(const std::shared_ptr<const Clip>& clip, ozz::animation::SamplingJob::Context& context, double seconds, bool loop,
+            ozz::vector<ozz::math::SoaTransform>& out) {
+    const Clip::Impl& c = clip->impl();
+    const auto length = static_cast<double>(c.seconds);
+    double at = 0;
+    if (length > 0) {
+        at = loop ? std::fmod(seconds, length) : std::clamp(seconds, 0.0, length);
+        if (at < 0) at += length;
+    }
+    ozz::animation::SamplingJob job;
+    job.animation = c.animation.get();
+    job.context = &context;
+    job.ratio = static_cast<float>(at / static_cast<double>(c.animation->duration()));
+    job.output = ozz::make_span(out);
+    return job.Run();
+}
+
+// What `pose` does beyond `from`, as ozz's additive layers apply it.
+void difference(ozz::vector<ozz::math::SoaTransform>& pose, const ozz::vector<ozz::math::SoaTransform>& from) {
+    using namespace ozz::math;
+    const SimdFloat4 zero = simd_float4::zero(), one = simd_float4::one();
+    const auto ratio = [&](SimdFloat4 a, SimdFloat4 b) { return Select(CmpNe(b, zero), a / b, one); };
+    for (std::size_t i = 0; i < pose.size(); ++i) {
+        SoaTransform& p = pose[i];
+        const SoaTransform& r = from[i];
+        p.translation = p.translation - r.translation;
+        // ozz declares its operators outside of its namespaces, where ours hide them.
+        p.rotation = ::operator*(Conjugate(r.rotation), p.rotation);
+        p.scale = {ratio(p.scale.x, r.scale.x), ratio(p.scale.y, r.scale.y), ratio(p.scale.z, r.scale.z)};
+    }
+}
+
+}  // namespace
+
+void Poser::pose(const Rig& rig, std::span<const Layer> layers, std::vector<Mat4>& joints, std::span<const Overlay> overlays) {
     Impl& p = *impl_;
     const ozz::animation::Skeleton& skeleton = *rig.impl().skeleton;
     const auto soa = static_cast<std::size_t>(skeleton.num_soa_joints());
@@ -322,21 +363,9 @@ void Poser::pose(const Rig& rig, std::span<const Layer> layers, std::vector<Mat4
             blend.push_back({.weight = weight, .transform = skeleton.joint_rest_poses(), .joint_weights = {}});
             continue;
         }
-        const Clip::Impl& clip = l.clip->impl();
-        const auto length = static_cast<double>(clip.seconds);
-        double at = 0;
-        if (length > 0) {
-            at = l.loop ? std::fmod(l.seconds, length) : std::clamp(l.seconds, 0.0, length);
-            if (at < 0) at += length;
-        }
         auto& local = p.locals[i];
         local.resize(soa);
-        ozz::animation::SamplingJob job;
-        job.animation = clip.animation.get();
-        job.context = &p.context(l.clip, skeleton.num_joints());
-        job.ratio = static_cast<float>(at / static_cast<double>(clip.animation->duration()));
-        job.output = ozz::make_span(local);
-        if (!job.Run()) continue;
+        if (!sample(l.clip, p.context(l.clip, skeleton.num_joints()), l.seconds, l.loop, local)) continue;
         blend.push_back({.weight = weight, .transform = ozz::make_span(local), .joint_weights = {}});
     }
     if (left > 0) blend.push_back({.weight = left, .transform = skeleton.joint_rest_poses(), .joint_weights = {}});
@@ -347,6 +376,60 @@ void Poser::pose(const Rig& rig, std::span<const Layer> layers, std::vector<Mat4
         ozz::animation::BlendingJob job;
         job.threshold = 1e-6f;
         job.layers = ozz::make_span(blend);
+        job.rest_pose = skeleton.joint_rest_poses();
+        job.output = ozz::make_span(p.blended);
+        if (job.Run()) local = ozz::make_span(p.blended);
+    }
+    // One group after another, each on what those before it made.
+    const auto count = static_cast<std::size_t>(skeleton.num_joints());
+    std::vector<bool> inside(overlays.empty() ? 0 : count);
+    std::vector<float> below, mask(overlays.empty() ? 0 : soa * 4), keep;
+    for (std::size_t first = 0, end = 0; first < overlays.size(); first = end) {
+        while (end < overlays.size() && overlays[end].group == overlays[first].group) ++end;
+        const std::size_t n = end - first;
+        p.over.resize(std::max(p.over.size(), n));
+        p.masks.resize(std::max(p.masks.size(), n));
+        keep.assign(soa * 4, 1.0f);
+        std::vector<ozz::animation::BlendingJob::Layer> covering, added;
+        const auto simd = [soa](const std::vector<float>& in, ozz::vector<ozz::math::SimdFloat4>& out) {
+            out.resize(soa);
+            for (std::size_t i = 0; i < soa; ++i) out[i] = ozz::math::simd_float4::Load(in[i * 4], in[i * 4 + 1], in[i * 4 + 2], in[i * 4 + 3]);
+        };
+        for (std::size_t k = 0; k < n; ++k) {
+            const Overlay& o = overlays[first + k];
+            auto& sampled = p.over[k];
+            sampled.resize(soa);
+            if (!o.clip || !(o.weight > 0) || !sample(o.clip, p.context(o.clip, skeleton.num_joints()), o.seconds, o.loop, sampled)) continue;
+            // Parents come before their children.
+            std::ranges::fill(mask, 0.0f);
+            for (std::size_t j = 0; j < count; ++j) {
+                const auto parent = skeleton.joint_parents()[j];
+                inside[j] = o.from == Overlay::kAll || j == o.from || (parent >= 0 && inside[static_cast<std::size_t>(parent)]);
+                mask[j] = inside[j] ? 1.0f : 0.0f;
+            }
+            simd(mask, p.masks[k]);
+            const float weight = std::min(o.weight, 1.0f);
+            const ozz::animation::BlendingJob::Layer layer{.weight = weight, .transform = ozz::make_span(sampled), .joint_weights = ozz::make_span(p.masks[k])};
+            if (o.reference) {
+                p.reference.resize(soa);
+                if (!sample(o.reference, p.context(o.reference, skeleton.num_joints()), o.reference_seconds, false, p.reference)) continue;
+                difference(sampled, p.reference);
+                added.push_back(layer);
+            } else {
+                for (std::size_t j = 0; j < count; ++j) keep[j] = std::max(keep[j] - weight * mask[j], 0.0f);
+                covering.push_back(layer);
+            }
+        }
+        if (covering.empty() && added.empty()) continue;
+        p.under.assign(local.begin(), local.end());
+        ozz::vector<ozz::math::SimdFloat4> rest_of;
+        simd(keep, rest_of);
+        covering.insert(covering.begin(), {.weight = 1, .transform = ozz::make_span(p.under), .joint_weights = ozz::make_span(rest_of)});
+        p.blended.resize(soa);
+        ozz::animation::BlendingJob job;
+        job.threshold = 1e-6f;
+        job.layers = ozz::make_span(covering);
+        job.additive_layers = ozz::make_span(added);
         job.rest_pose = skeleton.joint_rest_poses();
         job.output = ozz::make_span(p.blended);
         if (job.Run()) local = ozz::make_span(p.blended);

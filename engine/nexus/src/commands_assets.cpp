@@ -701,6 +701,11 @@ Files files_of(const World& world, EntityId id, bool below) {
         if (const auto* a = world.get<scene::Animator>(at)) {
             in_figure = true;
             add_file(files, a->clip);
+            for (std::size_t i = 0; scene::has_layers(*a) && i < scene::kAnimatorLayers; ++i) {
+                const scene::AnimatorLayer layer = scene::animator_layer(*a, i);
+                add_file(files, layer.clip);
+                add_file(files, layer.reference);
+            }
         }
         if (const auto* renderer = in_figure ? world.get<scene::MeshRenderer>(at) : nullptr) add_file(files, renderer->mesh);
         if (!below) break;

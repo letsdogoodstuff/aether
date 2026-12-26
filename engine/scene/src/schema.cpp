@@ -203,7 +203,56 @@ void check_terrain(const ComponentValue& value, std::string_view path, Errors& e
     }
 }
 
+// What is wrong with a slot of Animator.layers; empty: nothing.
+std::string layer_fault(const Json& v) {
+    const Json::Object* o = v.as_object();
+    if (!o) return "a layer is an object; an empty one is {}";
+    const auto text = [](const Json& j, std::size_t most) { return j.as_string() && j.as_string()->size() <= most; };
+    const auto within = [](const Json& j, double low, double high) { return j.as_number() && *j.as_number() >= low && *j.as_number() <= high; };
+    for (const auto& [key, j] : *o) {
+        if (key == "clip") {
+            if (!text(j, kMaxStringBytes)) return "clip is a reference such as models/knight.glb#animation/Attack";
+        } else if (key == "from") {
+            if (!text(j, 256)) return "from is the name of a joint";
+        } else if (key == "weight") {
+            if (!within(j, 0, 1)) return "weight is 0 to 1";
+        } else if (key == "speed") {
+            if (!within(j, -100, 100)) return "speed is -100 to 100";
+        } else if (key == "time") {
+            if (!within(j, 0, 1e5)) return "time is 0 to 100000 s";
+        } else if (key == "blend_in" || key == "blend_out") {
+            if (!within(j, 0, 60)) return key + " is 0 to 60 s";
+        } else if (key == "restart") {
+            if (!within(j, 0, 1e6)) return "restart is 0 to 1000000";
+        } else if (key == "loop" || key == "additive") {
+            if (!j.as_bool()) return key + " is true or false";
+        } else if (key == "reference") {
+            const Json *clip = j.find("clip"), *time = j.find("time");
+            if (!j.as_object() || !clip || !text(*clip, kMaxStringBytes) || clip->as_string()->empty() || j.as_object()->size() != (time ? 2u : 1u) ||
+                (time && !within(*time, 0, 1e5)))
+                return "reference is {clip, time}: the pose that an additive clip is measured from";
+        } else {
+            return "a layer has no '" + key + "'; it has clip, from, weight, speed, loop, time, blend_in, blend_out, restart, additive and reference";
+        }
+    }
+    const Json *clip = v.find("clip"), *additive = v.find("additive");
+    if (additive && *additive->as_bool() && clip && !clip->as_string()->empty() && !v.find("reference"))
+        return "an additive layer names its reference pose: reference {clip, time}";
+    return {};
+}
+
 void check_animator(const ComponentValue& value, std::string_view path, Errors& errors) {
+    if (const Json& layers = std::get<Animator>(value).layers; !layers.is_null()) {
+        const std::string at = join_path(path, "layers");
+        const Json::Array* a = layers.as_array();
+        if (!a || a->size() > kAnimatorLayers) {
+            errors.push_back({.code = ErrorCode::invalid_value, .message = std::format("layers is a list of at most {} slots", kAnimatorLayers), .path = at});
+        } else {
+            for (std::size_t i = 0; i < a->size(); ++i)
+                if (const std::string fault = layer_fault((*a)[i]); !fault.empty())
+                    errors.push_back({.code = ErrorCode::invalid_value, .message = fault, .path = index_path(at, i)});
+        }
+    }
     const Json& events = std::get<Animator>(value).events;
     if (events.is_null()) return;
     const auto event = [](const Json& v) {
@@ -533,7 +582,9 @@ std::vector<ComponentSchema> build_schemas() {
          field<&Animator::time>("time", number, "s", {0.0f, 1e5f}, "Where in the clip it starts, and what is shown without a simulation. Setting it anew jumps there"),
          field<&Animator::blend_time>("blend_time", number, "s", {0.0f, 60.0f}, "How long going over from the clip before takes"),
          field<&Animator::restart>("restart", number, "", {0.0f, 1e6f}, "Another number than before plays the clip again from time, within blend_time. The number itself means nothing. animator.play counts it"),
-         field<&Animator::events>("events", FieldType::list, "", {}, "[{clip, time, name}]: the script of this entity hears on_message(name) each time the clip it names passes that second")},
+         field<&Animator::events>("events", FieldType::list, "", {}, "[{clip, time, name}]: the script of this entity hears on_message(name) each time the clip it names passes that second"),
+         field<&Animator::layers>("layers", FieldType::list, "", {}, "Up to 4 slots over the clip, in order: [{clip, from, weight, speed, loop, time, blend_in, blend_out, restart, additive, "
+                                  "reference: {clip, time}}]. from: a joint; it and all below are moved. {} is an empty slot. animator.play with layer writes it")},
         check_animator);
 
     add(ComponentType::socket, "Socket", "Goes with a joint of the nearest Animator above, which sets this entity's Transform. Put what a figure holds or wears below it",
@@ -953,6 +1004,37 @@ Json describe_component(ComponentType type) {
 Json describe_components() {
     Json out = Json::make_array();
     for (const ComponentSchema& schema : schemas()) out.push(describe_component(schema.type));
+    return out;
+}
+
+AnimatorLayer animator_layer(const Animator& a, std::size_t index) {
+    AnimatorLayer out;
+    const Json::Array* all = a.layers.as_array();
+    if (!all || index >= all->size()) return out;
+    const Json& v = (*all)[index];
+    const auto text = [](const Json* j, std::string& to) {
+        if (j && j->as_string()) to = *j->as_string();
+    };
+    const auto number = [](const Json* j, float& to) {
+        if (j && j->as_number()) to = static_cast<float>(*j->as_number());
+    };
+    const auto flag = [](const Json* j, bool& to) {
+        if (j && j->as_bool()) to = *j->as_bool();
+    };
+    text(v.find("clip"), out.clip);
+    text(v.find("from"), out.from);
+    number(v.find("weight"), out.weight);
+    number(v.find("speed"), out.speed);
+    flag(v.find("loop"), out.loop);
+    number(v.find("time"), out.time);
+    number(v.find("blend_in"), out.blend_in);
+    number(v.find("blend_out"), out.blend_out);
+    number(v.find("restart"), out.restart);
+    flag(v.find("additive"), out.additive);
+    if (const Json* r = v.find("reference")) {
+        text(r->find("clip"), out.reference);
+        number(r->find("time"), out.reference_time);
+    }
     return out;
 }
 

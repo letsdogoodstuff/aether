@@ -135,7 +135,7 @@ aether call sim.reset
 `sim.input` sets actions for coming ticks and `sim.step` runs them (`{"move":[0,1]}` walks forward). A new action: add `"actions":{"wave":{"keys":["G"],"pad":["b"]}}` to `input.json`.
 
 ## Animation and sound
-An animated model's script hears `on_message("strike")` when its clip passes the second named in `Animator.events`:
+An animated model's script hears `on_message("strike")` when its clip passes the second named in `Animator.events`. To strike while walking, give `animator.play` a `layer` (0 to 3) and `from` (a joint, such as spine): that clip moves it and all below, over the other; `sim.animation` lists the `layers`.
 ```sh
 aether call entity.patch '{"entity":"/thing","patch":{"Animator":{"events":[{"clip":"Attack","time":0.4,"name":"strike"}]}}}'
 aether call animator.play '{"entity":"/thing","clip":"Attack"}'

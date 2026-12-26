@@ -1,6 +1,8 @@
 // Figures from the file to what the renderer gets.
 
 #include <cmath>
+#include <cstring>
+#include <format>
 
 #include "../assets/gltf_builder.h"
 #include "aether/animation/player.h"
@@ -251,4 +253,148 @@ TEST_CASE("a scene from before figures, with an entity for every joint, loads an
     REQUIRE(moving->figures.size() == 1);
     near(vertex(*moving, 0, top(*moving), moving->figures[0].joints), {3 + (0.1f - 2) * h, (0.1f + 2) * h, 0});
     near(transform_point(instance(*moving, sword).transform, {0, 0, 0}), {3, 2, 0});  // it has no Socket
+}
+
+namespace {
+
+// The walker, walking, with a player of its own to move it on.
+struct Walking : Project {
+    EntityId id{};
+    scene::Animator a{.clip = "walker.glb#animation/Walk", .events = Json::make_array()};
+    Walking() {
+        dir.write("walker.glb", test::walker_glb());
+        ok(db->import_now("walker.glb"));
+        library.refresh(++version);
+        id = ok(assets::instantiate(world, *db->model(*db->find("walker.glb")), "walker.glb", "w"));
+    }
+    void layers(std::string_view text) { a.layers = ok(parse_json(text)); }
+    void step(double dt) {
+        animate(id, a);
+        player.advance(world, dt);
+        player.look(world);
+    }
+    Vec3 joint(std::string_view name) const {
+        const animation::Figure* f = player.find(id);
+        REQUIRE(f != nullptr);
+        REQUIRE(f->poses.size() == 1);
+        const auto j = f->poses[0].rig->find(name);
+        REQUIRE(j);
+        const Mat4& m = f->poses[0].joints[*j];
+        return {m.m[12], m.m[13], m.m[14]};
+    }
+};
+
+constexpr const char* kStrike = R"([{"clip":"walker.glb#animation/Attack","from":"spine","loop":false}])";
+
+}  // namespace
+
+TEST_CASE("a layer moves the joint it names and what is below it, and leaves the rest to the clip") {
+    Walking w;
+    w.layers(kStrike);
+    w.step(0.5);
+    near(w.joint("leg"), {0.7f, 0.5f, 0});   // walks
+    near(w.joint("spine"), {0, 1.5f, 0});    // strikes
+    near(w.joint("arm"), {0.3f, 2.5f, 0});
+    // Half as much of it, and then from the arm on only.
+    w.layers(R"([{"clip":"walker.glb#animation/Attack","from":"spine","loop":false,"weight":0.5}])");
+    w.step(0);
+    near(w.joint("spine"), {0, 1.5f, 0.05f});
+    w.layers(R"([{"clip":"walker.glb#animation/Attack","from":"arm","loop":false}])");
+    w.step(0);
+    near(w.joint("spine"), {0, 1.5f, 0.1f});
+    near(w.joint("arm"), {0.3f, 2.5f, 0.1f});
+    CHECK(w.player.problems().empty());
+    // A later slot covers an earlier one.
+    w.layers(R"([{"clip":"walker.glb#animation/Attack"},{},{"clip":"walker.glb#animation/Walk","from":"leg","blend_in":0}])");
+    w.step(0);
+    near(w.joint("arm"), {0.3f, 2.5f, 0});
+    CHECK(w.joint("leg").x < 2);
+    // A joint that is not there moves nothing, and is said.
+    w.layers(R"([{"clip":"walker.glb#animation/Attack","from":"neck"}])");
+    w.step(0);
+    near(w.joint("arm"), {0.3f, 2.0f, 0.1f});
+    REQUIRE(w.player.problems().size() == 1);
+    CHECK(w.player.problems()[0].message.contains("no joint 'neck'"));
+}
+
+TEST_CASE("an additive layer adds what its clip does beyond the pose it names") {
+    Walking w;
+    const auto with = [&](std::string_view reference_time, std::string_view weight) {
+        w.layers(std::format(R"([{{"clip":"walker.glb#animation/Breathe","additive":true,"weight":{},"reference":{{"clip":"walker.glb#animation/Breathe","time":{}}}}}])",
+                             weight, reference_time));
+    };
+    with("0", "1");
+    w.step(0.5);
+    near(w.joint("spine"), {0, 1.6f, 0.1f});   // walking's lean stays; 0.1 more than at Breathe's start
+    near(w.joint("leg"), {0.7f, 0.5f, 0});     // Breathe does not move it, beyond its own reference or any other
+    near(w.joint("arm"), {0.3f, 2.1f, 0.1f});
+    with("0", "0.5");
+    w.step(0);
+    near(w.joint("spine"), {0, 1.55f, 0.1f});
+    with("1", "1");
+    w.step(0);
+    near(w.joint("spine"), {0, 1.4f, 0.1f});
+}
+
+TEST_CASE("a layer fades in, fades out at its end, plays again, and stops") {
+    Walking w;
+    w.step(0);
+    w.layers(kStrike);
+    const auto arm = [&](double dt) {
+        w.step(dt);
+        return w.joint("arm").y;
+    };
+    const auto at = [](float y) { return doctest::Approx(y).epsilon(0.001); };
+    CHECK(arm(0.1) == at(2.05f));   // half in, 0.1 into the strike
+    CHECK(arm(0.4) == at(2.5f));    // all of it
+    CHECK(arm(0.4) == at(2.45f));   // 0.1 before the end: half out
+    CHECK(arm(0.2) == at(2.0f));    // over: nothing of it
+    near(w.joint("spine"), {0, 1.5f, 0.1f});
+    CHECK(w.player.slots(w.world, w.id)[0].size() == 1);  // still there, to be asked about
+
+    w.a.layers = ok(parse_json(R"([{"clip":"walker.glb#animation/Attack","from":"spine","loop":false,"restart":1}])"));
+    CHECK(arm(0.1) == at(2.05f));   // again, faded in anew
+    CHECK(arm(0.4) == at(2.5f));
+    w.a.layers = ok(parse_json(R"([{"clip":"walker.glb#animation/Attack","from":"spine","loop":false,"restart":2}])"));
+    CHECK(arm(0.1) == at(2.35f));   // half the new one at 0.1, half the old one at 0.6
+    CHECK(arm(0.4) == at(2.5f));
+
+    w.a.layers = ok(parse_json(R"([{"clip":""}])"));
+    CHECK(arm(0.1) == at(2.3f));    // half of the strike at 0.6 is left, with the blend_out it had
+    CHECK(arm(0.1) == at(2.0f));
+    CHECK(w.player.slots(w.world, w.id)[0].empty());
+}
+
+TEST_CASE("events of a layer's clip are heard once each time playback passes them") {
+    Walking w;
+    w.a.events = ok(parse_json(R"([{"clip":"Attack","time":0.6,"name":"hit"},{"clip":"Walk","time":0.3,"name":"step"}])"));
+    w.step(0);
+    w.layers(kStrike);
+    std::string heard;
+    const auto run = [&](int ticks) {
+        heard.clear();
+        for (int i = 0; i < ticks; ++i) {
+            w.step(0.1);
+            for (const auto& f : w.player.fired()) heard += f.name + " ";
+        }
+        return heard;
+    };
+    CHECK(run(20) == "step hit step ");  // the walk loops; the strike was once
+    w.a.layers = ok(parse_json(R"([{"clip":"walker.glb#animation/Attack","restart":1}])"));
+    CHECK(run(20) == "step hit step hit ");  // looping now, a hit every round
+    w.a.layers = ok(parse_json(R"([{"clip":"walker.glb#animation/Walk","blend_in":2}])"));
+    CHECK(run(10) == "step step ");  // the clip being left is silent: the two are Walk's and the layer's
+}
+
+TEST_CASE("slots that hold nothing, or cover nothing, leave the pose to the last bit") {
+    Walking plain, layered;
+    layered.layers(R"([{},{"clip":""},{"clip":"walker.glb#animation/Attack","weight":0},{"clip":"walker.glb#animation/Attack","from":"neck"}])");
+    for (int i = 0; i < 90; ++i) {
+        plain.step(1.0 / 60);
+        layered.step(1.0 / 60);
+        const auto& a = plain.player.find(plain.id)->poses.at(0).joints;
+        const auto& b = layered.player.find(layered.id)->poses.at(0).joints;
+        REQUIRE(a.size() == b.size());
+        REQUIRE(std::memcmp(a.data(), b.data(), a.size() * sizeof(Mat4)) == 0);
+    }
 }

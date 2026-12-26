@@ -111,7 +111,19 @@ Json animation_of(Engine::Impl& engine) {
         Json layers = Json::make_array();
         for (const animation::Playing& p : k.layers) layers.push(Json(Json::Array{p.clip, p.seconds, p.speed, p.loop, p.blend_time, p.since}));
         const Json seen = scene::record_to_json({k.entity, {}, {k.seen}});
-        out.push(Json(Json::Object{{"seen", seen}, {"layers", std::move(layers)}}));
+        Json one(Json::Object{{"seen", seen}, {"layers", std::move(layers)}});
+        // Only figures with something in a slot write more than before.
+        if (std::ranges::any_of(k.slots, [](const auto& s) { return !s.empty(); })) {
+            Json slots = Json::make_array();
+            for (const std::vector<animation::Playing>& stack : k.slots) {
+                Json list = Json::make_array();
+                for (const animation::Playing& p : stack)
+                    list.push(Json(Json::Array{p.clip, p.seconds, p.speed, p.loop, p.blend_time, p.since, p.share, p.blend_out, p.from, p.additive, p.reference, p.reference_time}));
+                slots.push(std::move(list));
+            }
+            one.set("slots", std::move(slots));
+        }
+        out.push(std::move(one));
     }
     return out;
 }
@@ -142,7 +154,24 @@ Result<void> load_animation(Engine::Impl& engine, const Json& saved, const Json&
         const auto entity = id->as_string() ? seen->resolve(*id->as_string()) : Result<EntityId>(fail(ErrorCode::not_found, ""));
         const Json* layers = one.find("layers");
         if (!entity || !seen->get<scene::Animator>(*entity) || !layers || !layers->as_array()) return unfit();
-        animation::Player::Kept k{.entity = *entity, .seen = *seen->get<scene::Animator>(*entity), .layers = {}};
+        animation::Player::Kept k{.entity = *entity, .seen = *seen->get<scene::Animator>(*entity), .layers = {}, .slots = {}};
+        if (const Json* slots = one.find("slots")) {
+            if (!slots->as_array() || slots->as_array()->size() != k.slots.size()) return unfit();
+            for (std::size_t i = 0; i < k.slots.size(); ++i) {
+                const Json::Array* stack = (*slots->as_array())[i].as_array();
+                if (!stack || stack->size() > 16) return unfit();
+                for (const Json& entry : *stack) {
+                    const Json::Array* a = entry.as_array();
+                    if (!a || a->size() != 12 || !(*a)[0].as_string() || !sound((*a)[1]) || !sound((*a)[2]) || !(*a)[3].as_bool() || !sound((*a)[4]) ||
+                        !sound((*a)[5]) || !sound((*a)[6]) || !sound((*a)[7]) || !(*a)[8].as_string() || !(*a)[9].as_bool() || !(*a)[10].as_string() || !sound((*a)[11]))
+                        return unfit();
+                    const auto f = [&](std::size_t n) { return static_cast<float>(*(*a)[n].as_number()); };
+                    k.slots[i].push_back({.clip = *(*a)[0].as_string(), .seconds = *(*a)[1].as_number(), .speed = f(2), .loop = *(*a)[3].as_bool(), .blend_time = f(4),
+                                          .since = *(*a)[5].as_number(), .share = f(6), .blend_out = f(7), .from = *(*a)[8].as_string(), .reference = *(*a)[10].as_string(),
+                                          .reference_time = f(11), .additive = *(*a)[9].as_bool()});
+                }
+            }
+        }
         for (const Json& layer : *layers->as_array()) {
             const Json::Array* a = layer.as_array();
             if (!a || a->size() != 6 || !(*a)[0].as_string() || !sound((*a)[1]) || !sound((*a)[2]) || !(*a)[3].as_bool() || !sound((*a)[4]) ||

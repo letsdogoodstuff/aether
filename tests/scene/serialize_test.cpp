@@ -96,7 +96,7 @@ TEST_CASE("a scene holds only the fields that differ from the default, and comes
         for (const FieldSchema& f : schema.fields) {
             CAPTURE(f.name);
             ComponentValue value = standard;
-            f.set(value, another(f));
+            f.set(value, f.name == "layers" ? FieldValue(Json(Json::Array{Json(Json::Object{{"clip", "a"}})})) : another(f));  // a slot of the Animator
             REQUIRE(value != standard);
             const Json written = component_to_json(value, Fields::not_default), whole = component_to_json(value);
             REQUIRE(written.as_object()->size() == 1);

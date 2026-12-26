@@ -93,7 +93,10 @@ std::string field_type(const scene::FieldSchema& f, bool input) {
         case FieldType::color: return input ? "Color" : "Vec3";
         case FieldType::rotation: return input ? "Rotation" : "Quat";
         case FieldType::json: return "Record<string, number | boolean | string | Vec3>";
-        case FieldType::list: return "{ clip: string; time: number; name: string }[]";  // Animator.events, the only one
+        case FieldType::list:  // the two of the Animator
+            return f.name == "events" ? "{ clip: string; time: number; name: string }[]"
+                                      : "{ clip?: string; from?: string; weight?: number; speed?: number; loop?: boolean; time?: number; blend_in?: number; blend_out?: number; "
+                                        "restart?: number; additive?: boolean; reference?: { clip: string; time?: number } }[]";
     }
     return "unknown";
 }
@@ -247,12 +250,14 @@ declare class Entity {
   /** Relative to the parent. */
   readonly transform: Components["Transform"];
   /** For an entity with an Animator: plays the clip from its start, going over from what is shown. */
-  readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number }): void };
+  readonly animator: { play(clip: string, options?: { blend?: number; loop?: boolean; speed?: number; time?: number; layer?: number; from?: string; weight?: number;
+    additive?: boolean; reference?: { clip: string; time?: number }; blend_out?: number }): void };
   /** A sound at this entity, from the next tick; no AudioSource needed. With variants, one of clip and them is taken by
       the script's random numbers. Returns the voice, for audio.stop. */
   play(clip: string, options?: { volume?: number; pitch?: number; loop?: boolean; while_paused?: boolean; variants?: string[]; min_distance?: number; max_distance?: number }): number;
   /** The clips it is in, the last being the one its Animator names. */
-  animation(): Commands["sim.animation"]["result"]["playing"];
+  /** Without a layer: the Animator's own clips. */
+  animation(layer?: number): Commands["sim.animation"]["result"]["playing"];
   /** A message for on_message of this entity's script, delivered in this tick after all updates. False if it is gone. */
   send(name: string, data?: Data): boolean;
 }
@@ -1927,19 +1932,14 @@ private:
     Result<Json> play(const Json& args) {
         const auto id = running().resolve(*args.find("entity")->as_string());
         if (!id || !running().alive(*id)) return fail(ErrorCode::not_found, "there is no such entity in the running world", "entity");
-        Engine::Impl::Play what{.clip = *args.find("clip")->as_string()};
-        const auto number = [&](std::string_view key) -> std::optional<float> {
-            const Json* given = args.find(key);
-            return given ? std::optional(static_cast<float>(*given->as_number())) : std::nullopt;
-        };
-        what.blend = number("blend");
-        what.speed = number("speed");
-        what.time = number("time");
-        if (const Json* loop = args.find("loop")) what.loop = *loop->as_bool();
+        auto read = Engine::Impl::play_of(args);
+        if (!read) return fail(std::move(read.error()));
+        const Engine::Impl::Play& what = *read;
         if (what.clip.contains('#')) await_file(engine_, what.clip);
+        if (what.reference && what.reference->first.contains('#')) await_file(engine_, what.reference->first);
         auto next = engine_.played(running(), *id, what);
         if (!next) return fail(std::move(next.error()));
-        Json out(Json::Object{{"clip", next->clip}});
+        Json out(Json::Object{{"clip", what.layer ? scene::animator_layer(*next, *what.layer).clip : next->clip}});
         if (auto set = context_->set(*id, std::move(*next)); !set) return fail(std::move(set.error()));
         return out;
     }

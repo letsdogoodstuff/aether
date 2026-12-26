@@ -77,6 +77,19 @@ struct Layer {
     float weight = 1;
 };
 
+// A clip that moves a part of the body over the pose that the layers make.
+struct Overlay {
+    std::uint8_t group = 0;            // those of one group mix with each other; groups are applied in ascending order
+    std::shared_ptr<const Clip> clip;  // of the same rig
+    double seconds = 0;
+    bool loop = true;
+    float weight = 1;                  // of the group's together at most 1 on a joint
+    std::uint32_t from = kAll;         // a joint: it and all below it
+    static constexpr std::uint32_t kAll = ~0u;
+    std::shared_ptr<const Clip> reference;  // set: additive, and what the clip does beyond the pose there is added
+    double reference_seconds = 0;
+};
+
 // Computes poses. Keep one per figure: going forward in the same clips is then cheaper, with the same result. Not thread-safe.
 class Poser {
 public:
@@ -85,8 +98,8 @@ public:
     Poser& operator=(Poser&&) noexcept;
     ~Poser();
 
-    // Resizes `joints` to the rig's and fills it.
-    void pose(const Rig& rig, std::span<const Layer> layers, std::vector<Mat4>& joints);
+    // Resizes `joints` to the rig's and fills it. Overlays come in ascending order of their group.
+    void pose(const Rig& rig, std::span<const Layer> layers, std::vector<Mat4>& joints, std::span<const Overlay> overlays = {});
 
 private:
     struct Impl;

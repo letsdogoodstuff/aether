@@ -65,7 +65,7 @@ endif()
 aether_test(animation_tests animation/animation_test.cpp)
 target_link_libraries(animation_tests PRIVATE aether_animation aether_assets)
 if(TARGET aether_render)
-  target_sources(animation_tests PRIVATE animation/figure_test.cpp animation/figure_gltf.cpp)
+  target_sources(animation_tests PRIVATE animation/figure_test.cpp animation/figure_gltf.cpp animation/same_pose_test.cpp)
   target_link_libraries(animation_tests PRIVATE aether_render aether_stb)
 endif()
 

@@ -222,6 +222,25 @@ struct CharacterController {
     friend bool operator==(const CharacterController&, const CharacterController&) = default;
 };
 
+inline constexpr std::size_t kAnimatorLayers = 4;
+
+// One slot of Animator.layers: a clip that moves a part of the body over what the Animator's own clip shows. What is not written
+// in the list has the value given here.
+struct AnimatorLayer {
+    std::string clip{};        // as Animator.clip; empty: the slot shows nothing
+    std::string from{};        // a joint: it and all below it are moved; empty: all
+    float weight = 1.0f;       // how far it covers what lies below, or is added to it
+    float speed = 1.0f;
+    bool loop = true;          // false: it fades out over its last blend_out seconds and then shows nothing
+    float time = 0.0f;
+    float blend_in = 0.2f;     // seconds from what is shown to this clip
+    float blend_out = 0.2f;    // seconds until it is gone, when it stops or ends
+    float restart = 0.0f;      // as Animator.restart
+    bool additive = false;     // what the clip does beyond the reference pose is added to what lies below
+    std::string reference{};   // the clip of the reference pose, and the time in it; required if additive
+    float reference_time = 0.0f;
+};
+
 // Plays the clips of an imported model on everything below its entity: meshes with a skin, and entities with a Socket. The engine
 // never writes it, so edits reach a running simulation. Changing `clip` while it runs goes over from what is shown just then.
 struct Animator {
@@ -236,8 +255,16 @@ struct Animator {
     float restart = 0.0f;
     // [{"clip": "Attack", "time": 0.45, "name": "hit"}]: on_message(name) of this entity's script, once each time playback passes `time`.
     Json events = Json::make_array();
+    // Up to kAnimatorLayers slots, applied in this order over `clip`: [{"clip", "from", "weight", "speed", "loop", "time",
+    // "blend_in", "blend_out", "restart", "additive", "reference": {"clip", "time"}}]. A slot without a clip is {}.
+    Json layers = Json::make_array();
     friend bool operator==(const Animator&, const Animator&) = default;
 };
+
+// Whether the list has anything in it.
+inline bool has_layers(const Animator& a) { return a.layers.as_array() != nullptr && !a.layers.as_array()->empty(); }
+// Slot `index` of Animator.layers.
+AnimatorLayer animator_layer(const Animator& a, std::size_t index);
 
 // Goes with a joint of the nearest Animator above, which sets its Transform. What it carries hangs below it.
 struct Socket {

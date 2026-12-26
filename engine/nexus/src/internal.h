@@ -461,7 +461,11 @@ struct Engine::Impl {
         bool ended = false;              // it does not loop and has come to its end
         bool loop = true;
         float speed = 1, weight = 1;
+        int layer = -1;    // the slot of Animator.layers; -1: of the clip itself
+        std::string from;  // of a slot
+        bool additive = false;
     };
+    // The Animator's clips, and after them those of its slots, in the slots' order and each oldest first.
     std::vector<ClipState> clip_states(EntityId animator) const;
     // The component of `animator` in `world` changed so that a clip plays from its start, also the one that it is in already. A
     // name without '#' is looked for in the file of the clip before and in that of the meshes. What is not given stays.
@@ -469,8 +473,15 @@ struct Engine::Impl {
         std::string clip;
         std::optional<float> blend, speed, time;
         std::optional<bool> loop;
+        // Into a slot of Animator.layers instead, with what only a slot has. An empty clip stops it.
+        std::optional<std::size_t> layer;
+        std::optional<std::string> from;
+        std::optional<float> weight, blend_out;
+        std::optional<bool> additive;
+        std::optional<std::pair<std::string, float>> reference;  // clip and time
     };
     Result<scene::Animator> played(const World& world, EntityId animator, const Play& what) const;
+    static Result<Play> play_of(const Json& args);  // of the arguments of animator.play, whose types the shape has checked
     std::shared_ptr<struct RenderState> rendering;                  // commands_render.cpp; last, so that it stops first
 };
 
