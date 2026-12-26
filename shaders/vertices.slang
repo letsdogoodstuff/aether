@@ -44,7 +44,8 @@ public struct MeshVertices
     // them, a byte each, and Instance::color has its highest bit set. All 0: none said.
     public void weights(Instance n, uint vertex, out float4 first, out float4 second)
     {
-        first = 0, second = 0;
+        first = 0;
+        second = 0;
         if (n.color >> 31 == 0) return;
         uint at = ((n.color & 0x7FFFFFFF) >> 1) + vertex * 4 + 2;
         uint a = colors[at], b = colors[at + 1];
