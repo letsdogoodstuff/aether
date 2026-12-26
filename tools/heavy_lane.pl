@@ -9,7 +9,7 @@
 # goes through only when nobody is at the door.
 use strict; use warnings; use Fcntl ':flock';
 
-my ($locks, $kind, $passes, @command) = @ARGV; my ($first, $last) = ($passes eq 'first', $passes eq 'last');
+my ($locks, $kind, $passes, @command) = @ARGV; my ($first, $last) = ($passes eq 'first', $passes eq 'last'); my $since = time;
 my %files;
 sub file { my $name = shift; $files{$name} //= do { open(my $f, '>>', "$locks$name.lock") or die "$locks$name.lock: $!\n"; $f } }
 sub take { my ($name, $how) = @_; flock(file($name), $how | LOCK_NB) }
@@ -20,23 +20,36 @@ my $side = $kind eq 'build' ? '-build' : '';
 my ($door, $ahead) = ("$side-door", "$side-ahead");
 if ($last) { my $until = time + 1800; nap(1) until take($door, LOCK_EX) || time > $until }
 flock(file($first ? $ahead : $door), $first ? LOCK_SH : LOCK_EX) or die "lock: $!\n";
-sub my_turn { return 1 if $first; my $free = take($ahead, LOCK_EX); leave($ahead); $free }
+# One that wants the GPU alone and passes the queue is let in by whoever else passes it: their pictures overlapped without a
+# gap, and it waited for more than ten minutes (2026-12-25).
+sub nobody { my $free = take($_[0], LOCK_EX); leave($_[0]); $free }
+# Whoever has waited this long comes next, before those who pass the queue, or it never ends (38 minutes, 2026-12-25).
+sub aged { !$last && time - $since > 900 }
+sub my_turn { return 1 if $first || aged(); my $free = take($ahead, LOCK_EX); leave($ahead); $free }
 
 if ($kind eq 'results') {
     my $place = '';
+    my $kept = 0;
     until ($place) {
-        if (my_turn()) {
+        if (!$kept && aged()) { flock(file('-next'), LOCK_SH) or die "lock: $!\n"; $kept = 1 }
+        if (my_turn() && ($kept || nobody('-next'))) {
             if (take('-place1', LOCK_EX)) { $place = '-place1' }
             # The second only with memory to spare: 40 % free, as the system counts it.
             elsif (take('-place2', LOCK_EX)) { `/usr/sbin/sysctl -n kern.memorystatus_level` >= 40 ? $place = '-place2' : leave('-place2') }
         }
         nap(0.25) unless $place;
     }
-    nap(0.25) until my_turn() && take('', LOCK_SH);
+    leave('-next');
+    nap(0.25) until my_turn() && nobody('-alone-ahead') && take('', LOCK_SH);
 } elsif ($kind eq 'build') {
     nap(0.25) until my_turn() && take('-build', LOCK_EX);
 } else {
-    nap(0.25) until my_turn() && take('', LOCK_EX);
+    my $kept = 0;
+    until (my_turn() && take('', LOCK_EX)) {
+        if (!$kept && ($first || aged())) { flock(file('-alone-ahead'), LOCK_SH) or die "lock: $!\n"; $kept = 1 }
+        nap(0.25);
+    }
+    leave('-alone-ahead');
     # The one build under way may end, but no other begins before this: one after the other kept the GPU idle for minutes (2026-12-24).
     flock(file('-build-ahead'), LOCK_SH) or die "lock: $!\n";
     nap(0.25) until take('-build', LOCK_EX);  # always after the GPU's, so that nobody waits for each other
