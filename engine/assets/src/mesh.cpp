@@ -9,6 +9,7 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <tuple>
 
 namespace aether::assets {
 namespace {
@@ -35,6 +36,39 @@ void each_stream(A& a, B& b, F&& fn) {
     fn(a.colors, b.colors, Float4{1, 1, 1, 1});
     fn(a.joints, b.joints, std::array<std::uint16_t, 4>{});
     fn(a.weights, b.weights, Float4{1, 0, 0, 0});
+}
+
+// Exporters write a seam twice, and often not quite alike: an angle of 0 and one of a full turn give positions some
+// 1e-17 apart. The simplifier knows two vertices for one place only when their positions are bit for bit the same, and
+// would pull such a seam open in the coarser levels. So positions within a millionth of the primitive's size become one.
+void join_positions(PrimitiveInput& p) {
+    Vec3 low = p.positions.front(), high = low;
+    for (const Vec3& v : p.positions) {
+        low = {std::min(low.x, v.x), std::min(low.y, v.y), std::min(low.z, v.z)};
+        high = {std::max(high.x, v.x), std::max(high.y, v.y), std::max(high.z, v.z)};
+    }
+    const float near = 1e-6f * std::max({high.x - low.x, high.y - low.y, high.z - low.z});
+    // Sorted along a slanted line, on which the rows and columns of a grid do not fall together: positions that are near
+    // each other are then few places apart. How far back one is looked for is bounded, whatever the file holds.
+    struct Placed { double along; Vec3 at; std::uint32_t vertex; };
+    LargeVector<Placed> order;
+    order.reserve(p.positions.size());
+    for (std::uint32_t i = 0; i < p.positions.size(); ++i) {
+        const Vec3& v = p.positions[i];
+        order.push_back({static_cast<double>(v.x) + 0.7548776662 * static_cast<double>(v.y) + 0.5698402909 * static_cast<double>(v.z), v, i});
+    }
+    std::ranges::sort(order, {}, [](const Placed& a) { return std::tuple{a.along, a.at.x, a.at.y, a.at.z}; });
+    constexpr std::size_t kBack = 64;
+    for (std::size_t i = 1; i < order.size(); ++i) {
+        Vec3& v = p.positions[order[i].vertex];
+        for (std::size_t j = i; j-- > 0 && i - j <= kBack && order[i].along - order[j].along <= 2.4 * static_cast<double>(near);) {
+            const Vec3& u = p.positions[order[j].vertex];
+            if (std::abs(u.x - v.x) <= near && std::abs(u.y - v.y) <= near && std::abs(u.z - v.z) <= near) {
+                v = u;
+                break;
+            }
+        }
+    }
 }
 
 void unweld(PrimitiveInput& p) {
@@ -318,6 +352,7 @@ Result<MeshData> build_mesh(std::string name, std::span<PrimitiveInput> primitiv
             continue;
         }
 
+        join_positions(p);
         const bool need_normals = p.normals.empty();
         const bool need_tangents = p.tangents.empty() && !p.uv0.empty();
         if (need_normals || need_tangents) unweld(p);

@@ -3,6 +3,8 @@
 #include <atomic>
 #include <cmath>
 #include <format>
+#include <map>
+#include <set>
 
 #include "aether/assets/cooked.h"
 #include "aether/assets/import.h"
@@ -645,4 +647,107 @@ TEST_CASE("a cooked file is held to what the importer would have made") {
     model.textures.push_back({});
     model.textures[0].key = "../../x";
     CHECK_FALSE(read_cooked(write_cooked(model, "k")).has_value());
+}
+
+TEST_CASE("levels of detail open no cracks: every border edge of a level is one of the full mesh") {
+    // A closed ring of 96 by 48 quads whose two seams are written twice, as exporters do: the second copy a rounding
+    // step off the first, with a normal and a colour of its own. Half way round, one line of corners is split by colour only.
+    constexpr std::uint32_t around = 96, across = 48;
+    PrimitiveInput p;
+    for (std::uint32_t i = 0; i <= around; ++i)
+        for (std::uint32_t j = 0; j <= across; ++j) {
+            const float u = static_cast<float>(i % around) * 6.2831853f / around, v = static_cast<float>(j % across) * 6.2831853f / across;
+            const float bumps = 1 + 0.15f * std::sin(7 * u) * std::sin(5 * v), r = 0.3f * bumps;
+            const float off = (i == around || j == across) ? 3e-7f : 0.0f;
+            p.positions.push_back({(1 + r * std::cos(v)) * std::cos(u) + off, r * std::sin(v) + off, (1 + r * std::cos(v)) * std::sin(u)});
+            p.normals.push_back({std::cos(v) * std::cos(u), std::sin(v), std::cos(v) * std::sin(u)});
+            p.colors.push_back({1, i == around || j == across ? 0.5f : 1.0f, 1, 1});
+        }
+    for (std::uint32_t i = 0; i < around; ++i)
+        for (std::uint32_t j = 0; j < across; ++j) {
+            const std::uint32_t a = i * (across + 1) + j, b = a + across + 1;
+            p.indices.insert(p.indices.end(), {a, a + 1, b, b, a + 1, b + 1});
+        }
+    std::vector<PrimitiveInput> parts{std::move(p)};
+    std::vector<Warning> warnings;
+    const MeshData mesh = ok(build_mesh("ring", parts, ImportSettings{}, warnings));
+    REQUIRE(mesh.submeshes.size() == 1);
+    const Submesh& s = mesh.submeshes[0];
+    REQUIRE(s.lods.size() > 2);
+
+    // Edges used by one triangle only, between positions rather than vertices.
+    std::map<std::array<float, 3>, std::uint32_t> places;
+    std::vector<std::uint32_t> place;
+    for (const Vec3& v : mesh.positions) place.push_back(places.try_emplace({v.x, v.y, v.z}, static_cast<std::uint32_t>(places.size())).first->second);
+    const auto borders = [&](const Lod& lod) {
+        std::map<std::pair<std::uint32_t, std::uint32_t>, int> uses;
+        for (std::uint32_t t = 0; t < lod.index_count; t += 3)
+            for (std::uint32_t k = 0; k < 3; ++k) {
+                const std::uint32_t a = place[mesh.indices[lod.index_offset + t + k]], b = place[mesh.indices[lod.index_offset + t + (k + 1) % 3]];
+                if (a != b) ++uses[{std::min(a, b), std::max(a, b)}];
+            }
+        std::set<std::pair<std::uint32_t, std::uint32_t>> out;
+        for (const auto& [edge, n] : uses)
+            if (n == 1) out.insert(edge);
+        return out;
+    };
+    const auto full = borders(s.lods.front());
+    CHECK(full.empty());  // the two copies of a seam are one place
+    std::vector<const Lod*> levels;
+    for (const Lod& lod : s.lods) levels.push_back(&lod);
+    levels.push_back(&s.ray_proxy);
+    for (std::size_t n = 0; n < levels.size(); ++n) {
+        std::size_t open = 0;
+        for (const auto& edge : borders(*levels[n])) open += !full.contains(edge);
+        CHECK_MESSAGE(open == 0, "level ", n, " of ", levels.size(), ", ", levels[n]->index_count / 3, " triangles: ", open, " open edges");
+    }
+}
+
+TEST_CASE("levels of detail open no slit between the parts of a mesh") {
+    // The same closed ring in two materials, cut along a wavy line. Each part is simplified by itself.
+    constexpr std::uint32_t around = 96, across = 48;
+    std::vector<PrimitiveInput> parts(2);
+    std::array<std::map<std::uint32_t, std::uint32_t>, 2> used;
+    const auto corner = [&](std::size_t part, std::uint32_t i, std::uint32_t j) {
+        i %= around, j %= across;
+        const auto [at, added] = used[part].try_emplace(i * across + j, static_cast<std::uint32_t>(parts[part].positions.size()));
+        if (added) {
+            const float u = static_cast<float>(i) * 6.2831853f / around, v = static_cast<float>(j) * 6.2831853f / across;
+            const float r = 0.3f * (1 + 0.15f * std::sin(7 * u) * std::sin(5 * v));
+            parts[part].positions.push_back({(1 + r * std::cos(v)) * std::cos(u), r * std::sin(v), (1 + r * std::cos(v)) * std::sin(u)});
+            parts[part].normals.push_back({std::cos(v) * std::cos(u), std::sin(v), std::cos(v) * std::sin(u)});
+        }
+        return at->second;
+    };
+    for (std::uint32_t i = 0; i < around; ++i)
+        for (std::uint32_t j = 0; j < across; ++j) {
+            const std::size_t part = static_cast<float>(j) < 20 + 9 * std::sin(static_cast<float>(i) * 6.2831853f * 3 / around) ? 0 : 1;
+            const std::uint32_t a = corner(part, i, j), b = corner(part, i + 1, j), c = corner(part, i, j + 1), d = corner(part, i + 1, j + 1);
+            parts[part].indices.insert(parts[part].indices.end(), {a, c, b, b, c, d});
+        }
+    parts[0].material = 0;
+    parts[1].material = 1;
+    std::vector<Warning> warnings;
+    const MeshData mesh = ok(build_mesh("ring", parts, ImportSettings{}, warnings));
+    REQUIRE(mesh.submeshes.size() == 2);
+
+    std::map<std::array<float, 3>, std::uint32_t> places;
+    std::vector<std::uint32_t> place;
+    for (const Vec3& v : mesh.positions) place.push_back(places.try_emplace({v.x, v.y, v.z}, static_cast<std::uint32_t>(places.size())).first->second);
+    const std::size_t levels = std::max(mesh.submeshes[0].lods.size(), mesh.submeshes[1].lods.size());
+    REQUIRE(levels > 2);
+    // Level k of the mesh is level k of every part, or its coarsest one; one more round for the ray proxies.
+    for (std::size_t k = 0; k <= levels; ++k) {
+        std::map<std::pair<std::uint32_t, std::uint32_t>, int> uses;
+        for (const Submesh& s : mesh.submeshes) {
+            const Lod& lod = k == levels ? s.ray_proxy : s.lods[std::min(k, s.lods.size() - 1)];
+            for (std::uint32_t t = 0; t < lod.index_count; t += 3)
+                for (std::uint32_t e = 0; e < 3; ++e) {
+                    const std::uint32_t a = place[mesh.indices[lod.index_offset + t + e]], b = place[mesh.indices[lod.index_offset + t + (e + 1) % 3]];
+                    ++uses[{std::min(a, b), std::max(a, b)}];
+                }
+        }
+        const auto open = std::ranges::count_if(uses, [](const auto& u) { return u.second == 1; });
+        CHECK_MESSAGE(open == 0, "level ", k, " of ", levels, ": ", open, " open edges");
+    }
 }

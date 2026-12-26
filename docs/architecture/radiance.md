@@ -414,7 +414,15 @@ In a running world what is new, and another version, is shown once the GPU has i
 version stays, or a new thing is not shown. A picture asks for at most ten other versions, finer ones first and the nearest
 first, so that after a jump of the camera the others sharpen over about half a second (30 pictures for 300 props). A world that
 begins has everything in its first picture, and so do captures. Right after a jump a near thing can show for a few pictures the
-simpler version that it had from afar, and in one of our test shapes that one has thin cracks.
+simpler version that it had from afar.
+
+A level opens no cracks of its own. Before the levels are made, positions of a part that lie within a millionth of its size
+become one: exporters write a seam twice, and often a rounding step apart, and the simplifier knows two vertices for one place
+only when their positions are the same. In a mesh of several parts (materials), each of which is simplified by itself, every open edge
+of every part stays where it is, so the parts cannot draw apart; this also holds the model's own open rim, and costs triangles.
+A mesh of one part has its open rim simplified like the rest, so two such models laid edge to edge, two tiles of ground for
+instance, can show a slit between them of about the coarser one's error, which the selection keeps under
+geometry_error_pixels. Terrain made in the engine has no levels.
 
 The memory that levels may take. The store that all meshes of the picture share (positions, attributes and indices; it lies beside
 the budget of models and textures) is made so that a jump of the camera does not have to copy it: at the first live picture, and
