@@ -1129,7 +1129,9 @@ func _lamp_rows() -> PackedFloat32Array:
 		var falls := 2.0
 		var edge := 1.0
 		if lamp is DirectionalLight3D:
-			radius = deg_to_rad(maxf(lamp.light_angular_distance,.2665))
+			# Zero is intentional. A point source casts a hard edge and needs no
+			# stochastic disk samples or penumbra reconstruction.
+			radius = deg_to_rad(lamp.light_angular_distance)
 		elif lamp is OmniLight3D:
 			kind = 1
 			reach = lamp.omni_range
@@ -1140,23 +1142,21 @@ func _lamp_rows() -> PackedFloat32Array:
 			angle = lamp.spot_angle
 			falls = lamp.spot_attenuation
 			edge = 1.0/maxf(.001,lamp.spot_angle_attenuation)
-		if kind and radius<=0:
-			radius = .03
 		var at := lamp.global_transform
 		var c := lamp.light_color.srgb_to_linear()*lamp.light_energy
 		# Honoring author-disabled shadows lets light escape a closed fixture. Keep
 		# aether_no_shadow for games that disable shadows only on the ray path.
-		var casts := lamp.shadow_enabled and not lamp.has_meta("aether_no_shadow")
+		var opacity := lamp.shadow_opacity if lamp.shadow_enabled and not lamp.has_meta("aether_no_shadow") else 0.
 		if kind and lamp.distance_fade_enabled:
 			var distance := camera.global_position.distance_to(at.origin)
 			if distance >= lamp.distance_fade_begin+lamp.distance_fade_length:
 				continue
 			if distance>lamp.distance_fade_begin:
 				c *= 1.-smoothstep(lamp.distance_fade_begin,lamp.distance_fade_begin+lamp.distance_fade_length,distance)
-			if distance>=lamp.distance_fade_shadow+lamp.distance_fade_length:
-				casts = false
+			if distance>=lamp.distance_fade_shadow:
+				opacity *= 1.-smoothstep(lamp.distance_fade_shadow,lamp.distance_fade_shadow+lamp.distance_fade_length,distance) if lamp.distance_fade_length>0. else 0.
 		out.append_array([at.basis.x.x,at.basis.x.y,at.basis.x.z,at.basis.y.x,at.basis.y.y,at.basis.y.z,at.basis.z.x,at.basis.z.y,at.basis.z.z,
-			at.origin.x,at.origin.y,at.origin.z,id&0xFFFFFF,kind,1.0 if casts else 0.0,c.r,c.g,c.b,reach,angle,radius,falls,
+			at.origin.x,at.origin.y,at.origin.z,id&0xFFFFFF,kind,opacity,c.r,c.g,c.b,reach,angle,radius,falls,
 			lamp.light_specular*(2.0 if kind else 1.0),edge,lamp.light_indirect_energy])
 	return out
 

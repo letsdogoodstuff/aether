@@ -531,7 +531,7 @@ private:
             // both light buffers unchanged. -2 cannot be a unit axis. See painted_lamp in lamp_picture.slang.
             l.half_width = l.half_height = 1;
             l.right = {-2, f[21], f[22]};  // marker, distance exponent, highlight strength
-            l.up = {f[23], f[24], 0};      // spot edge power, diffuse bounce
+            l.up = {f[23], f[24], 1 - std::clamp(f[14], 0.f, 1.f)};  // cone power, bounce, share surviving a shadow
             l.radius = f[20];
             l.cos_outer = std::cos(f[19] * kPi / 180); l.cos_inner = std::max(std::cos(f[19] * 0.8f * kPi / 180), l.cos_outer + 1e-4f);
             s.lights.push_back(l);

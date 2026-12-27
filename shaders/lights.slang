@@ -309,5 +309,6 @@ public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s
         if (chance < 1 && roulette_number(pixel, number, frame) >= chance) return 0;
     }
     visible = visibility.visible(light, number, s, path, pixel);
+    if (painted(light)) visible = lerp(visible, 1.0, light.up.z);
     return result * (visible / chance);
 }

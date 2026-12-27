@@ -66,6 +66,17 @@ void fragment() { ALBEDO=vec3(.2); EMISSION=vec3(.015,.024,.45); }"""
 	var on := sample(open,target).get_luminance()
 	print("fixture incident light ",on," -> ",off)
 	check(on>off+.16 and on>.2,"unshadowed lamp inside solid fixture lights ground")
+	lamp.shadow_opacity = .75
+	var partial := sample(await photo("partial"),target).get_luminance()
+	print("fixture partial ",partial)
+	check(partial>off+.04 and partial<on-.04,"partially opaque shadow")
+	lamp.shadow_opacity = 1.
+	lamp.distance_fade_enabled = true
+	lamp.distance_fade_begin = 28.
+	lamp.distance_fade_length = 4.
+	lamp.distance_fade_shadow = maxf(.01,camera.global_position.distance_to(lamp.global_position)-2.)
+	var middle := sample(await photo("mid_fade"),target).get_luminance()
+	check(middle>partial and middle<on-.02,"continuous shadow fade before light fade")
 	lamp.shadow_enabled = false
 	lamp.distance_fade_enabled = true
 	lamp.distance_fade_begin = 1.

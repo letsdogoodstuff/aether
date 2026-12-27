@@ -71,7 +71,12 @@ float3 lit_directly(RtSurface s, RtHitMaterial m, float3 view, float3 f0, float4
         if (light.casts_shadows != 0)
         {
             InterlockedAdd(refl.counters[kCountShadow], 1);
-            if (rt_any(refl.scene, { origin, 0, l.direction, l.distance })) continue;
+            if (rt_any(refl.scene, { origin, 0, l.direction, l.distance }))
+            {
+                float share = blocked_share(light);
+                if (share <= 0) continue;
+                l.light *= share;
+            }
         }
         float3 arriving = l.light * (cosine / weight);
         sum += arriving / kPi;

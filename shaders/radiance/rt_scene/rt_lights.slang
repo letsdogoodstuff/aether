@@ -32,6 +32,13 @@ public float diffuse_bounce(RtLight light)
     return painted_lamp(light.type, light.two_sided, light.right.xyz) ? light.up.y : 1;
 }
 
+// A host light can have deliberately translucent shadows, including a
+// smooth fade with camera distance. Carry that share to secondary hits.
+public float blocked_share(RtLight light)
+{
+    return painted_lamp(light.type, light.two_sided, light.right.xyz) ? light.up.z : 0;
+}
+
 // The factors that do not depend on the point chosen on the source: the end of the range and the cone of a spot light.
 float light_shape(RtLight light, float3 to)
 {

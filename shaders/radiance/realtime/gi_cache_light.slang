@@ -108,9 +108,10 @@ bool shaken(CellPoint c, uint updated)
     return false;
 }
 
-bool visible(CellPoint c, RtLight light, RtLightSample s)
+float visible(CellPoint c, RtLight light, RtLightSample s)
 {
-    return light.casts_shadows == 0 || !rt_any(gi.scene, { c.origin, 0, s.direction, s.distance * 0.999 });
+    if (light.casts_shadows == 0 || !rt_any(gi.scene, { c.origin, 0, s.direction, s.distance * 0.999 })) return 1;
+    return blocked_share(light);
 }
 
 // Whether the surface on which a point was lit has moved away. Then what hides the point is no wall between two sides of the cell: it may
@@ -220,7 +221,7 @@ void direct(uint i : SV_DispatchThreadID)
         if (weight <= 0) continue;
         if (light.type == kRtDirectional)
         {
-            if (visible(c, light, s)) sum += e;
+            sum += e * visible(c, light, s);
             continue;
         }
         total += weight;
@@ -229,7 +230,7 @@ void direct(uint i : SV_DispatchThreadID)
         if (pick < keep) { chosen = k; chosen_sample = s; chosen_light = e / weight; pick /= keep; }
         else pick = (pick - keep) / (1 - keep);
     }
-    if (chosen != kRtNone && visible(c, gi.scene.lights[chosen], chosen_sample)) sum += chosen_light * total;
+    if (chosen != kRtNone) sum += chosen_light * (total * visible(c, gi.scene.lights[chosen], chosen_sample));
 
     float3 glow = 0;
     if (gi.scene.emissive_count > 0)

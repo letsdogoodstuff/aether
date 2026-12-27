@@ -75,6 +75,31 @@ func test():
 		stats(a,root.get_texture().get_image(),label+" pan")
 		camera.position.z = 0.
 		view.jump()
+	# Respect both explicit zeroes in Godot. A hard edge should sit on
+	# the analytical projection of the top left edge of the blocker.
+	sun.light_angular_distance = 0.
+	var bulb := OmniLight3D.new()
+	scene.add_child(bulb)
+	bulb.position = Vector3(7,4,0)
+	bulb.light_size = 0.
+	view.set_quality(false,1.)
+	var hard := await photo("hard")
+	var rows := view._lamp_rows()
+	check(rows.size()==50 and rows[20]==0 and rows[45]==0,"zero radii survive upload")
+	var edge := camera.unproject_position(Vector3(-2.55,0,0))
+	var width := 0.
+	for y in range(int(edge.y)-50,int(edge.y)+50):
+		for x in range(int(edge.x)-20,int(edge.x)+20):
+			var c := hard.get_pixel(x,y).get_luminance()
+			if c>.3 and c<.72:width += .01
+	print("Hard transition ",width," px")
+	check(width<2.2,"hard edge")
+	sun.shadow_opacity = .5
+	var dim := await photo("translucent")
+	var dark := sample(hard,Vector3(-1.6,0,0)).get_luminance()
+	var lit := sample(hard,Vector3(-3.72,0,0)).get_luminance()
+	var middle := sample(dim,Vector3(-1.6,0,0)).get_luminance()
+	check(middle>dark+.13 and middle<lit-.06,"translucent directional shadow")
 	view.end()
 	view.queue_free()
 	scene.queue_free()
