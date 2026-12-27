@@ -185,6 +185,7 @@ var camera: Camera3D          # the game's own
 var environment: Environment  # what lights the scene: its sky. Set by the game whenever it is another object
 var radiance := true          # bounced light and reflections; false: direct light and the sky alone
 var animated_materials := false  # true for painted wind, flowing water or live shader edits
+var temporal_mipmap_bias := -.5 # equivalent to the automatic offset on a Godot TAA viewport
 var emission_spill := 1.0:   # ray-hit brightness only, including reflection of the emitter
 	set(value):
 		var scale_by := clampf(value,0.,16.)
@@ -476,6 +477,19 @@ func _release() -> void:
 	painted = [[],[]]
 
 
+# Aether combines jittered images itself. Godot's implicit TAA mip bias is
+# therefore absent in both paint cameras. Scale compensation alone leaves
+# lettering soft even at native resolution. Never bias the host or overlays.
+func _paint_mipmaps() -> void:
+	var bias := get_viewport().texture_mipmap_bias + temporal_mipmap_bias
+	bias += log(float(drawn.x)/_size.x)/log(2.0)
+	bias = clampf(bias,-16.,16.)
+	if not is_equal_approx(_room.texture_mipmap_bias,bias) or not is_equal_approx(_dark.texture_mipmap_bias,bias):
+		_room.texture_mipmap_bias = bias
+		_dark.texture_mipmap_bias = bias
+		jump()
+
+
 func _resize() -> bool:
 	var size := Vector2i(get_viewport().get_visible_rect().size)
 	var window := get_viewport() as Window
@@ -484,7 +498,10 @@ func _resize() -> bool:
 	elif get_viewport() is SubViewport:
 		size = (get_viewport() as SubViewport).size
 	var key := Vector2i(size.x,size.y)
-	if key==_size or size.x<16 or size.y<16:
+	if size.x<16 or size.y<16:
+		return true
+	if key==_size:
+		_paint_mipmaps()
 		return true
 	for texture: Texture2DRD in _lit + _depths:
 		texture.texture_rd_rid = RID()
@@ -500,11 +517,7 @@ func _resize() -> bool:
 	drawn = _light.drawn()
 	_room.size = drawn
 	_dark.size = drawn
-	# Sample textures at the output footprint. At 2/3 scale the derivatives
-	# would otherwise discard 0.585 mip levels before reconstruction.
-	var bias := get_viewport().texture_mipmap_bias + log(float(drawn.x)/size.x)/log(2.0)
-	_room.texture_mipmap_bias = bias
-	_dark.texture_mipmap_bias = bias
+	_paint_mipmaps()
 	var kinds := [RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT,RenderingDevice.DATA_FORMAT_R32_SFLOAT,RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM,
 		RenderingDevice.DATA_FORMAT_R16G16_SFLOAT,RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT]
 	for set_index in 2:

@@ -55,6 +55,19 @@ func test():
 		quit(2)
 		return
 	var first := await photo("first")
+	var user_bias := root.texture_mipmap_bias
+	var at_scale := log(float(view.drawn.x)/root.size.x)/log(2.)
+	check(is_equal_approx(view._room.texture_mipmap_bias,user_bias+at_scale-.5),"temporal texture sampling")
+	root.texture_mipmap_bias = user_bias+.25
+	for i in 3:await RenderingServer.frame_post_draw
+	check(is_equal_approx(view._dark.texture_mipmap_bias,user_bias+at_scale-.25) and
+		is_equal_approx(view._room.texture_mipmap_bias,view._dark.texture_mipmap_bias),"live matching emission bias")
+	view.temporal_mipmap_bias = 0.
+	for i in 3:await RenderingServer.frame_post_draw
+	check(is_equal_approx(view._room.texture_mipmap_bias,user_bias+.25+at_scale),"custom bias")
+	check(is_equal_approx(root.texture_mipmap_bias,user_bias+.25),"host bias unchanged")
+	root.texture_mipmap_bias = user_bias
+	view.temporal_mipmap_bias = -.5
 	var z := Vector3(0,0,-.7)
 	var step := Vector3.RIGHT*.575
 	var lit := sample(first,z).get_luminance()
