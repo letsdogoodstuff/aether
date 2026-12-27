@@ -699,6 +699,21 @@ func _trace(node: GeometryInstance3D, known: Dictionary) -> void:
 		known.slots = PackedInt32Array(known.rows)
 		if node is MeshInstance3D and node.get_skin_reference():
 			_rigs[node.get_instance_id()] = known
+		elif known.rows.size()>1 and _light.has_method("group_surfaces"):
+			# Rigid submeshes share a transform. A group has one shadow flag
+			# and one intersection mode, so keep unlike surfaces separate.
+			var groups := {}
+			for row: int in known.rows:
+				var at := row*INSTANCE
+				var cutout := _surfaces[int(_places[at+13])*SURFACE+10]>=0
+				var key := int(_places[at+15])+2*int(cutout)
+				if not groups.has(key): groups[key] = [PackedInt32Array(),PackedInt32Array()]
+				groups[key][0].append(row)
+				groups[key][1].append(_row_mesh[row])
+			for group: Array in groups.values():
+				if group[0].size()>1:
+					_light.group_surfaces(group[0],group[1])
+					known.grouped = true
 		if node is MultiMeshInstance3D:
 			_batches[node.get_instance_id()] = known
 			known.batch_count = -1
@@ -749,6 +764,8 @@ func _gone(id: int) -> void:
 
 
 func _drop(known: Dictionary) -> void:
+	if known.erase("grouped"):
+		_light.group_surfaces(known.slots,PackedInt32Array())
 	if _rigs.erase(known.id):
 		_light.pose(known.slots,PackedFloat32Array())
 	if _batches.erase(known.id):

@@ -78,6 +78,13 @@ class AetherLight : public godot::RefCounted {
     std::uint64_t painted_value = 0;
     std::deque<rhi::Submission> running;
     std::unordered_map<int, std::shared_ptr<const Mesh>> meshes;
+    struct Piece {
+        std::shared_ptr<const Mesh> mesh;
+        std::uint32_t part;
+        std::uint64_t entity;
+    };
+    std::unordered_map<std::int64_t, Piece> pieces;
+    std::map<std::vector<int>, std::weak_ptr<const Mesh>> joined;
     struct Rig {
         godot::PackedInt32Array rows;  // one row per surface, shared by this one figure
         std::vector<Mat4> joints;
@@ -165,6 +172,7 @@ protected:
         godot::ClassDB::bind_method(D_METHOD("pose", "rows", "transforms"), &AetherLight::pose);
         godot::ClassDB::bind_method(D_METHOD("batch", "row", "buffer", "count", "stride", "tint"), &AetherLight::batch);
         godot::ClassDB::bind_method(D_METHOD("remove_mesh", "id"), &AetherLight::remove_mesh);
+        godot::ClassDB::bind_method(D_METHOD("group_surfaces", "rows", "ids"), &AetherLight::group_surfaces);
         godot::ClassDB::bind_method(D_METHOD("place", "instances", "surfaces", "spill"), &AetherLight::place);
         godot::ClassDB::bind_method(D_METHOD("sky", "half_floats"), &AetherLight::sky);
         godot::ClassDB::bind_method(D_METHOD("light", "set", "view", "lamps"), &AetherLight::light);
@@ -312,6 +320,59 @@ public:
         return next_id++;
     }
     void remove_mesh(int id) { meshes.erase(id); }
+    // Godot uploads one triangle soup per material. For a rigid object with
+    // several surfaces, put these in one acceleration structure. The nested
+    // material lookup remains per part. One copy serves every identical set.
+    void group_surfaces(const godot::PackedInt32Array& rows, const godot::PackedInt32Array& ids) {
+        if (ids.is_empty()) {
+            for (std::int64_t i = 0; i < rows.size(); ++i) pieces.erase(rows[i]);
+            std::erase_if(joined, [](const auto& entry) { return entry.second.expired(); });
+            return;
+        }
+        if (rows.size() != ids.size() || ids.size() < 2 || rows[0] < 0) return;
+        const std::vector<int> key(ids.ptr(), ids.ptr() + ids.size());
+        auto& stored = joined[key];
+        auto mesh = stored.lock();
+        if (!mesh) {
+            std::size_t vertices = 0, indices = 0;
+            bool colors = false, uvs = false;
+            for (const int id : key) {
+                const auto source = meshes.find(id);
+                if (source == meshes.end()) return;
+                const MeshData& d = source->second->data();
+                if (!d.skin.empty()) return;
+                vertices += d.positions.size(); indices += d.indices.size();
+                colors |= !d.colors.empty(); uvs |= !d.uvs.empty();
+            }
+            if (vertices > UINT32_MAX || indices > UINT32_MAX) return;
+            MeshData all;
+            all.positions.reserve(vertices); all.normals.reserve(vertices); all.indices.reserve(indices);
+            if (colors) all.colors.reserve(vertices);
+            if (uvs) all.uvs.reserve(vertices);
+            for (const int id : key) {
+                const MeshData& d = meshes.at(id)->data();
+                const auto base = static_cast<std::uint32_t>(all.positions.size());
+                all.parts.push_back({static_cast<std::uint32_t>(all.indices.size()), static_cast<std::uint32_t>(d.indices.size())});
+                for (auto i : d.indices) all.indices.push_back(i + base);
+                all.positions.insert(all.positions.end(), d.positions.begin(), d.positions.end());
+                all.normals.insert(all.normals.end(), d.normals.begin(), d.normals.end());
+                if (colors) {
+                    all.colors.insert(all.colors.end(), d.colors.begin(), d.colors.end());
+                    all.colors.resize(all.positions.size(), {1, 1, 1, 1});
+                }
+                if (uvs) {
+                    all.uvs.insert(all.uvs.end(), d.uvs.begin(), d.uvs.end());
+                    all.uvs.resize(all.positions.size());
+                }
+            }
+            auto made = Mesh::create("Godot surfaces", std::move(all));
+            if (!made) return;  // The individual surfaces remain usable.
+            mesh = std::move(*made);
+            stored = mesh;
+        }
+        for (std::int64_t i = 0; i < rows.size(); ++i)
+            pieces[rows[i]] = {mesh, static_cast<std::uint32_t>(i), static_cast<std::uint64_t>(rows[0]) + 1};
+    }
     // One palette per MeshInstance3D, even when several people wear the same mesh.
     // An empty palette retires the registration before the view recycles a row.
     bool pose(const godot::PackedInt32Array& rows, const godot::PackedFloat32Array& transforms) {
@@ -363,7 +424,7 @@ public:
             }
             built->materials.push_back(std::move(material));
         }
-        std::unordered_map<int, std::uint32_t> used;
+        std::unordered_map<const Mesh*, std::uint32_t> used;
         std::vector<std::size_t> placed;
         if (!rigs.empty()) placed.resize(static_cast<std::size_t>(instances.size() / kInstance), SIZE_MAX);
         for (std::int64_t i = 0; i + kInstance <= instances.size(); i += kInstance) {
@@ -371,11 +432,16 @@ public:
             const auto mesh = meshes.find(static_cast<int>(f[12]));
             const auto surface = static_cast<std::uint32_t>(f[13]);
             if (mesh == meshes.end() || surface >= built->materials.size()) continue;
-            const auto [at, fresh] = used.try_emplace(mesh->first, static_cast<std::uint32_t>(built->meshes.size()));
-            if (fresh) built->meshes.push_back(mesh->second);
+            const auto piece = pieces.find(i / kInstance);
+            const bool grouped = piece != pieces.end();
+            const auto& upload = grouped ? piece->second.mesh : mesh->second;
+            const std::uint32_t part = grouped ? piece->second.part : 0;
+            const std::uint64_t entity = grouped ? piece->second.entity : static_cast<std::uint64_t>(f[14]);
+            const auto [at, fresh] = used.try_emplace(upload.get(), static_cast<std::uint32_t>(built->meshes.size()));
+            if (fresh) built->meshes.push_back(upload);
             const Mat4 to = matrix(f, false);
             const auto put = [&](const Mat4& transform, std::uint32_t material, std::uint64_t instance) {
-                built->instances.push_back({.entity = {static_cast<std::uint64_t>(f[14]) | (instance << 24)}, .mesh = at->second, .part = 0,
+                built->instances.push_back({.entity = {entity | (instance << 24)}, .mesh = at->second, .part = part,
                                             .material = material, .cast_shadows = f[15] != 0, .transform = transform, .previous_transform = transform,
                                             .bounds = transform_bounds(transform, mesh->second->bounds())});
             };
