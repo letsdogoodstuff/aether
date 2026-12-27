@@ -30,7 +30,7 @@ public Arriving arriving(Light light, float3 p, float2 u, float width = 0)
     if (d2 >= range * range) return o;
     float d = sqrt(d2);
     o.direction = to / max(d, 1e-6);
-    o.light = light.color.rgb * range_window(d, range);
+    o.light = light.color.rgb * response(light, d2, d);
     if (light.type == kRect)
     {
         if (light.two_sided == 0 && dot(light.direction.xyz, to) >= 0) { o.light = 0; return o; }
@@ -39,11 +39,7 @@ public Arriving arriving(Light light, float3 p, float2 u, float width = 0)
         return o;
     }
     float radius = light.direction.w;
-    if (light.type == kSpot)
-    {
-        float t = saturate((dot(-o.direction, light.direction.xyz) - light.right.w) * light.up.w);
-        o.light *= t * t * (3 - 2 * t);
-    }
+    if (light.type == kSpot) o.light *= spotlight(light, o.direction);
     o.light /= max(d2, max(radius * radius, 1e-6)) + width * width / 3;  // inside the source the falloff stops, as in lights.slang
     if (light.two_sided != 0) o.light *= thrown(light, -to);
     float3 t, b;

@@ -67,7 +67,7 @@ std::int64_t number_of(id object) { return static_cast<std::int64_t>(reinterpret
 
 class AetherLight : public godot::RefCounted {
     GDCLASS(AetherLight, godot::RefCounted)
-    static constexpr int kInstance = 16, kLamp = 22, kSurface = 11, kView = 16;
+    static constexpr int kInstance = 16, kLamp = 25, kSurface = 11, kView = 16;
     Logger logger;
     std::optional<rhi::Device> device;
     std::unique_ptr<Renderer> renderer;
@@ -168,6 +168,7 @@ protected:
         godot::ClassDB::bind_method(D_METHOD("place", "instances", "surfaces", "spill"), &AetherLight::place);
         godot::ClassDB::bind_method(D_METHOD("sky", "half_floats"), &AetherLight::sky);
         godot::ClassDB::bind_method(D_METHOD("light", "set", "view", "lamps"), &AetherLight::light);
+        godot::ClassDB::bind_method(D_METHOD("lamp_stride"), &AetherLight::lamp_stride);
         godot::ClassDB::bind_method(D_METHOD("times"), &AetherLight::times_taken);
         godot::ClassDB::bind_method(D_METHOD("passes"), &AetherLight::passes);
         godot::ClassDB::bind_method(D_METHOD("signals"), &AetherLight::signals);
@@ -177,6 +178,7 @@ protected:
 
 public:
     ~AetherLight() override { stop(); }
+    int lamp_stride() const { return kLamp; }
     godot::String problem() const { return trouble; }
     godot::Vector2i drawn() const { const Extent e = drawn_size(settings, {width, height}); return {static_cast<int>(e.width), static_cast<int>(e.height)}; }
     std::int64_t texture(int set, int i) const { return set >= 0 && set < kSets && i >= 0 && i <= kPainted ? number_of(sets[static_cast<std::size_t>(set)][static_cast<std::size_t>(i)].native) : 0; }
@@ -444,7 +446,7 @@ public:
     // view: camera (12), vertical angle in degrees (below 0: orthographic, minus its height), near, far, seconds, and then: jitter (2), whether nothing moved, 1 for a cut and 2 for another world.
     bool light(int set, const godot::PackedFloat32Array& view, const godot::PackedFloat32Array& lamps) {
         @autoreleasepool {
-            if (!device || view.size() < kView + 4 || set < 0 || set >= kSets) return false;
+            if (!device || view.size() < kView + 4 || set < 0 || set >= kSets || lamps.size() % kLamp != 0) return false;
             const float* v = view.ptr();
             if (v[19] > 1) world = new_world(), changed = true;
             std::vector<float> now;
@@ -522,12 +524,14 @@ private:
             l.entity = {static_cast<std::uint64_t>(f[12])};
             l.type = f[13] == 0 ? LightType::directional : f[13] == 1 ? LightType::point : LightType::spot;
             l.cast_shadows = f[14] != 0;
-            l.right = {at.m[0], at.m[1], at.m[2]}; l.up = {at.m[4], at.m[5], at.m[6]};
             l.direction = {-at.m[8], -at.m[9], -at.m[10]}; l.position = {at.m[12], at.m[13], at.m[14]};
             l.color = vec(f + 15); l.intensity = kPi * kNits;  // a white surface facing a light of energy 1 has radiance 1 in Godot
             l.range = f[18];
-            // Light falls with the square of the distance. Godot lets a scene choose another power, 1 unless it does: then both agree at half the range.
-            if (l.type != LightType::directional && l.range > 0) l.intensity *= std::pow(std::max(l.range / 2, 0.1f), 2 - std::clamp(f[21], 0.0f, 2.0f));
+            // Private layout for an analytic lamp without a projector. The unused rectangle axes go to
+            // both light buffers unchanged. -2 cannot be a unit axis. See painted_lamp in lamp_picture.slang.
+            l.half_width = l.half_height = 1;
+            l.right = {-2, f[21], f[22]};  // marker, distance exponent, highlight strength
+            l.up = {f[23], f[24], 0};      // spot edge power, diffuse bounce
             l.radius = f[20];
             l.cos_outer = std::cos(f[19] * kPi / 180); l.cos_inner = std::max(std::cos(f[19] * 0.8f * kPi / 180), l.cos_outer + 1e-4f);
             s.lights.push_back(l);

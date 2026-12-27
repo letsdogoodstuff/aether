@@ -1,6 +1,30 @@
 // The picture that a point or spot lamp throws, for the lamps of the raster passes and of the rays alike.
 module lamp_picture;
 
+// Non-rectangular lights without an image have two spare axes. Both sets of
+// light records carry the painted host's response in this private layout.
+// An ordinary lamp has zero extent here, and a projector has unit axes.
+public bool painted_lamp(uint type, uint patterned, float3 axis)
+{
+    return type < 3 && patterned == 0 && axis.x == -2;
+}
+
+// Ratio to inverse square. Using a ratio also preserves the correct PDF for
+// a finite source in rt_sample_light and its reverse path in rt_hit_light.
+public float painted_window(float d2, float range, float radius, float decay)
+{
+    float ratio = d2 / max(range * range, 1e-10);
+    float edge = saturate(1 - ratio * ratio);
+    float far2 = max(d2, max(radius * radius, 1e-6));
+    return edge * edge * pow(far2, 1.0 - 0.5 * decay);
+}
+
+public float painted_cone(float cosine, float outer, float power)
+{
+    float rim = saturate((1 - cosine) / max(1 - outer, 1e-6));
+    return 1 - pow(max(rim, 1e-4), power);
+}
+
 // What the picture of a lamp lets through along `from`, from the lamp to what it lights. A spot's picture fills the square
 // round its cone; that of a point lamp lies round it as a map of the world, its middle towards `forward`, its top up.
 public float3 lamp_picture(Texture2D<float4> picture, SamplerState how, bool spot, float3 from, float3 right, float3 up, float3 forward, float cos_outer, float radius)

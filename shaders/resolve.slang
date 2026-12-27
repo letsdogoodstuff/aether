@@ -5,6 +5,7 @@ import sky;
 import air;
 import brdf;
 import bounced_light;
+import lamp_picture;
 
 struct Combine
 {
@@ -90,7 +91,8 @@ float3 soften_sun(uint2 pixel, float depth, float4 direct)
     Surface s = surface_at(frame, pixel, depth, combine_params.normal.Load(at).x, combine_params.albedo.Load(at).rgb,
                            rm.xyz, combine_params.brdf_table, combine_params.clamped);
     float radius = sun.direction.w;
-    float3 response = sun.color.rgb * (frame.exposure * cosine) * (s.diffuse / kPi + specular(s, l, radius * radius / 4, unpack_turns(rm.w)));
+    float highlight = painted_lamp(sun.type, sun.two_sided, sun.right.xyz) ? sun.right.z : 1;
+    float3 response = sun.color.rgb * (frame.exposure * cosine) * (s.diffuse / kPi + highlight * specular(s, l, radius * radius / 4, unpack_turns(rm.w)));
     return max(direct.rgb + (visibility / weight - direct.a) * response, 0);
 }
 

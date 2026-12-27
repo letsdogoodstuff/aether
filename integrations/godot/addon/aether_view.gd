@@ -269,7 +269,7 @@ static func available() -> bool:
 		and RenderingServer.get_rendering_device()!=null and RenderingServer.get_current_rendering_method()=="forward_plus" \
 		and RenderingServer.get_current_rendering_driver_name().to_lower()=="metal" \
 		and ClassDB.class_has_method("AetherLight","pose") and ClassDB.class_has_method("AetherLight","batch") \
-		and ClassDB.class_has_method("AetherLight","remove_picture") \
+		and ClassDB.class_has_method("AetherLight","remove_picture") and ClassDB.class_has_method("AetherLight","lamp_stride") \
 		and ClassDB.class_has_method("AetherLight","image_status") and ClassDB.class_has_method("AetherLight","sample_offset")
 
 
@@ -289,6 +289,10 @@ func begin(view_camera: Camera3D) -> bool:
 		problem = "Aether requires macOS, Metal, Godot 4.8 Forward+ and the matching library"
 		return false
 	_light = ClassDB.instantiate("AetherLight")
+	if _light.lamp_stride()!=25:
+		problem = "The native library and script use different light layouts"
+		_light = null
+		return false
 	_smooth = [get_viewport().use_taa,get_viewport().msaa_3d,get_viewport().screen_space_aa]
 	_make_room()
 	on = true
@@ -1123,6 +1127,7 @@ func _lamp_rows() -> PackedFloat32Array:
 		var angle := 0.0
 		var radius := lamp.light_size
 		var falls := 2.0
+		var edge := 1.0
 		if lamp is DirectionalLight3D:
 			radius = deg_to_rad(maxf(lamp.light_angular_distance,.2665))
 		elif lamp is OmniLight3D:
@@ -1134,6 +1139,7 @@ func _lamp_rows() -> PackedFloat32Array:
 			reach = lamp.spot_range
 			angle = lamp.spot_angle
 			falls = lamp.spot_attenuation
+			edge = 1.0/maxf(.001,lamp.spot_angle_attenuation)
 		if kind and radius<=0:
 			radius = .03
 		var at := lamp.global_transform
@@ -1150,7 +1156,8 @@ func _lamp_rows() -> PackedFloat32Array:
 			if distance>=lamp.distance_fade_shadow+lamp.distance_fade_length:
 				casts = false
 		out.append_array([at.basis.x.x,at.basis.x.y,at.basis.x.z,at.basis.y.x,at.basis.y.y,at.basis.y.z,at.basis.z.x,at.basis.z.y,at.basis.z.z,
-			at.origin.x,at.origin.y,at.origin.z,id&0xFFFFFF,kind,1.0 if casts else 0.0,c.r,c.g,c.b,reach,angle,radius,falls])
+			at.origin.x,at.origin.y,at.origin.z,id&0xFFFFFF,kind,1.0 if casts else 0.0,c.r,c.g,c.b,reach,angle,radius,falls,
+			lamp.light_specular*(2.0 if kind else 1.0),edge,lamp.light_indirect_energy])
 	return out
 
 

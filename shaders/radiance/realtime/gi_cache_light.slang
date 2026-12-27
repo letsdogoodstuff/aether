@@ -215,7 +215,7 @@ void direct(uint i : SV_DispatchThreadID)
     {
         RtLight light = gi.scene.lights[k];
         RtLightSample s = rt_sample_light(light, c.origin, u);
-        float3 e = s.light * (saturate(dot(c.normal, s.direction)) / kPi);  // irradiance / pi if nothing is in the way
+        float3 e = s.light * (diffuse_bounce(light) * saturate(dot(c.normal, s.direction)) / kPi);
         float weight = luminance(e);
         if (weight <= 0) continue;
         if (light.type == kRtDirectional)

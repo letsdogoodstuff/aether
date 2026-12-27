@@ -27,10 +27,23 @@ void basis(float3 n, out float3 t, out float3 b)
 
 // ---- Analytic lights
 
+public float diffuse_bounce(RtLight light)
+{
+    return painted_lamp(light.type, light.two_sided, light.right.xyz) ? light.up.y : 1;
+}
+
 // The factors that do not depend on the point chosen on the source: the end of the range and the cone of a spot light.
 float light_shape(RtLight light, float3 to)
 {
     float shape = 1, d2 = dot(to, to), range = light.position.w;
+    if (painted_lamp(light.type, light.two_sided, light.right.xyz))
+    {
+        if (d2 >= range * range) return 0;
+        shape = painted_window(d2, range, light.direction.w, light.right.y);
+        if (light.type == kRtSpot)
+            shape *= painted_cone(dot(-to, light.direction.xyz) * rsqrt(max(d2, 1e-12)), light.right.w, light.up.x);
+        return shape;
+    }
     if (range > 0)
     {
         if (d2 >= range * range) return 0;

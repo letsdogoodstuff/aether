@@ -33,6 +33,20 @@ float roulette_number(uint2 pixel, uint number, uint frame)
 // Full intensity over most of the range, then a smooth end. Inside, inverse-square falloff is exact.
 public float range_window(float d, float range) { return 1 - smoothstep(0.75, 1.0, d / range); }
 
+public bool painted(Light light) { return painted_lamp(light.type, light.two_sided, light.right.xyz); }
+public float response(Light light, float d2, float d)
+{
+    if (painted(light)) return painted_window(d2, light.position.w, light.direction.w, light.right.y);
+    return range_window(d, light.position.w);
+}
+public float spotlight(Light light, float3 to)
+{
+    float cosine = dot(-to, light.direction.xyz);
+    if (painted(light)) return painted_cone(cosine, light.right.w, light.up.x);
+    float t = saturate((cosine - light.right.w) * light.up.w);
+    return t * t * (3 - 2 * t);
+}
+
 float3 on_disk(float3 axis, float radius, float2 u)
 {
     float3 t, b;
@@ -192,7 +206,7 @@ public float3 open_light(Light light, float3 position, float3 normal)
     float3 to = light.position.xyz - position;
     float d2 = dot(to, to), range = light.position.w;
     if (d2 >= range * range) return 0;
-    float d = sqrt(d2), window = range_window(d, range);
+    float d = sqrt(d2), window = response(light, d2, d);
     if (light.type == kRect)
     {
         if (light.two_sided == 0 && dot(light.direction.xyz, to) >= 0) return 0;
@@ -200,11 +214,7 @@ public float3 open_light(Light light, float3 position, float3 normal)
     }
     float3 l = to / max(d, 1e-6);
     float cone = 1, radius = light.direction.w;
-    if (light.type == kSpot)
-    {
-        float t = saturate((dot(-l, light.direction.xyz) - light.right.w) * light.up.w);
-        cone = t * t * (3 - 2 * t);
-    }
+    if (light.type == kSpot) cone = spotlight(light, l);
     float3 open = light.color.rgb * (cone * window * max(dot(normal, l), 0) / (max(d2, max(radius * radius, 1e-6)) * kPi));
     if (light.two_sided != 0) open *= thrown(light, -to);
     return open;
@@ -230,7 +240,8 @@ bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, bo
         float n_dot_l = dot(s.normal, l);
         if (n_dot_l <= 0) return false;
         float radius = light.direction.w;
-        result = light.color.rgb * n_dot_l * (s.diffuse / kPi + specular(s, l, radius * radius / 4, s.turns));
+        float highlight = painted(light) ? light.right.z : 1;
+        result = light.color.rgb * n_dot_l * (s.diffuse / kPi + highlight * specular(s, l, radius * radius / 4, s.turns));
         if (light.two_sided != 0) result *= shaded(light, s.position);
         if (!way) return true;
         path.direction = normalize(l + above_horizon(l, on_disk(l, tan(min(radius, 1.5)), u), s.normal));
@@ -241,7 +252,7 @@ bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, bo
         float3 to = light.position.xyz - s.position;
         float d2 = dot(to, to), range = light.position.w;
         if (d2 >= range * range) return false;
-        float d = sqrt(d2), window = range_window(d, range);
+        float d = sqrt(d2), window = response(light, d2, d);
         if (light.type == kRect)
         {
             // Seen from behind there is nothing.
@@ -264,13 +275,13 @@ bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, bo
             float cone = 1;
             if (light.type == kSpot)
             {
-                float t = saturate((dot(-l, light.direction.xyz) - light.right.w) * light.up.w);
-                cone = t * t * (3 - 2 * t);
+                cone = spotlight(light, l);
                 if (cone <= 0) return false;
             }
             // Inside the source the falloff stops.
             float reach2 = max(d2, max(radius * radius, 1e-6));
-            result = light.color.rgb * (cone * window * n_dot_l / reach2) * (s.diffuse / kPi + specular(s, l, radius * radius / reach2 / 4, s.turns));
+            float highlight = painted(light) ? light.right.z : 1;
+            result = light.color.rgb * (cone * window * n_dot_l / reach2) * (s.diffuse / kPi + highlight * specular(s, l, radius * radius / reach2 / 4, s.turns));
             if (light.two_sided != 0) result *= thrown(light, -to);
             if (!way) return true;
             float3 at = to + above_horizon(to, on_disk(l, radius, u), s.normal);
@@ -289,7 +300,7 @@ public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s
     visible = 1;
     float3 result;
     Path path;
-    if (!unshadowed(light, number, s, pixel, frame, result, path)) return 0;
+    if (!unshadowed(light, number, s, pixel, frame, light.casts_shadows != 0, result, path)) return 0;
     if (light.casts_shadows == 0) return result;
     float chance = 1;
     if (!always && visibility.costly())
