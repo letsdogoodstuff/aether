@@ -11,7 +11,13 @@ fi
 mkdir -p "$repo/build"
 testdir=$(mktemp -d "$repo/build/lighting-test.XXXXXXXX")
 echo "Evidence in $testdir/.lab"
-"$here/../stage.sh" "$testdir/addons/aether"
+if [ -n "${AETHER_KIT_DIR:-}" ]; then
+    test -f "$AETHER_KIT_DIR/shaders/.gdignore"
+    mkdir -p "$testdir/addons/aether"
+    cp -R "$AETHER_KIT_DIR/." "$testdir/addons/aether/"
+else
+    "$here/../stage.sh" "$testdir/addons/aether"
+fi
 cp "$here/"*.gd "$testdir/"
 cd "$testdir"
 mkdir .lab

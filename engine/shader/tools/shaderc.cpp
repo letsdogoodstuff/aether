@@ -3,11 +3,36 @@
 #include <algorithm>
 #include <cstdio>
 #include <print>
+#include <string>
 #include <string_view>
 
 #include "aether/platform/files.h"
 #include "aether/shader/compiler.h"
 #include "aether/shader/package.h"
+
+// A shipped MSL package contains text, unlike a prebuilt metallib. Keep the
+// diagnostic file and line but not the absolute source directory. Compile
+// errors and the local depfile still use the original paths.
+static void localize_directives(std::string& code) {
+    std::string output;
+    output.reserve(code.size());
+    std::string_view rest(code);
+    while (!rest.empty()) {
+        const auto end = rest.find('\n');
+        const auto line = rest.substr(0, end);
+        if (line.starts_with("#line ")) {
+            const auto quote = line.find('"');
+            const auto slash = line.find_last_of("/\\");
+            if (quote < slash && slash != std::string_view::npos) {
+                output.append(line.substr(0, quote + 1)).append(line.substr(slash + 1));
+            } else output.append(line);
+        } else output.append(line);
+        if (end == std::string_view::npos) break;
+        output.push_back('\n');
+        rest.remove_prefix(end + 1);
+    }
+    code = std::move(output);
+}
 
 int main(int argc, char** argv) {
     using namespace aether;
@@ -41,13 +66,14 @@ int main(int argc, char** argv) {
     }
 
     shader::Compiler compiler;
-    const shader::CompileOutput result = compiler.compile(request);
+    shader::CompileOutput result = compiler.compile(request);
     for (const auto& d : result.diagnostics) std::println(stderr, "{}:{}:{}: {}: {} {}", d.file, d.line, d.column, to_string(d.severity), d.message, d.code);
     if (!result.program) return 1;
     if (std::ranges::any_of(result.diagnostics, shader::is_passed_on_warning)) {
         std::println(stderr, "{}: these warnings are errors in a build", request.source.string());
         return 1;
     }
+    if (result.program->format == rhi::ShaderFormat::msl) localize_directives(result.program->code);
     auto written = platform::write_file_atomic(output, shader::write_package(*result.program));
     if (written && !depfile.empty()) {
         // Make syntax cannot name files that must stay absent, so a new file that shadows an import needs a clean build.

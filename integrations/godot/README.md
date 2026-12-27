@@ -4,6 +4,8 @@ The add-on pairs a Godot camera with Aether's Metal renderer. Godot draws the sc
 
 ## Install a built kit
 
+The arm64 library built with the settings below requires macOS 26 or later. The application and the add-on must both run natively.
+
 Copy the complete `addons/aether` folder to the root of the project. It contains the extension descriptor, `aether_view.gd`, the matching `bin/aether_godot.dylib`, and the compiled `shaders/*.shader` files. Keep the empty `shaders/.gdignore`. Do not mix native and script versions. Quit a running editor before replacing a library it has loaded.
 
 Open the project once before running it. For a fresh headless install, let the editor finish discovering extensions before the import exits. On Godot 4.8, an immediate first `--import` in a nearly empty project can crash during shutdown, including with the original library.
@@ -53,6 +55,12 @@ Use one view in the camera's viewport. Choose `set_quality(false, 2.0/3.0)` for 
 - **Soft sun.** On a painted view with a ray-traced sun, the renderer reconstructs visibility over neighboring pixels on the same receiving plane. Their normal, depth and orientation to the sun have to agree. The reconstruction leaves surface color, emission, lamps and reflected light separate. The sun is sorted before local lights. The first sun supplies the visibility channel. The filter compares a tight and a wide neighborhood, favoring the tight estimate at a coherent contact edge. It runs on soft sources only. The small range lights of a street also benefit from conservative receiver bounds per 8 × 8 tile in the direct ray pass.
 - **Emissive materials.** A separate black-environment pass draws just the emitters with their original shaders. Its depth is matched to the visible surface. Emission enters the lighting pipeline before temporal reconstruction, including values below white. Supply `emits(material)` to classify a shared shader by material if few of its instances emit.
 
+### Mixed buildings and signs
+
+For a rigid `MeshInstance3D` with an `ArrayMesh` and only a few luminous surfaces, try `node.set_meta("aether_static_emission", true)` before starting the view. An example is a batched shop wall with windows and lit lettering. The emission pass then draws a [subset of the surfaces](https://docs.godotengine.org/en/latest/classes/class_renderingserver.html#class-renderingserver-method-mesh-create-from-surfaces). Ordinary drawing and rays still use the intact mesh. Non-emissive occluders are accounted for by the depth of the ordinary pass. This is off by default.
+
+The subset costs an initial surface read and an additional GPU copy of just those surfaces per eligible instance. Use this on large, distinct static batches. Measure the cost before applying it to a forest of repeated instances. Visibility, transforms and shared material uniforms follow the original. Call `refresh(node)` after editing the geometry, emission classification, draw distance or overrides. Leave it off for per-instance uniforms, procedural deformations, runtime vertex edits and special visibility rules. Skins, blend shapes, visibility parents and material overlays stay on the regular path. `parts.gd` compares both paths, moves the object and checks cleanup on replacement and stop.
+
 ## Materials and markers
 
 Set the node's `aether` metadata to `paint`, `behind`, `over`, `native` or `off` to override the default. A transparent marker usually belongs to `over`. Use `view.overlays` for a next-pass marker and `refresh(node)` after changing materials or metadata. Keeping custom shaders on the native path can incur Godot light and shadow costs.
@@ -71,14 +79,25 @@ The [Forward+ attenuation and cone response](https://github.com/godotengine/godo
 
 ## Build, stage and test
 
-From the Aether repository, use its normal Metal prerequisites and a built godot-cpp checkout. The tested bindings are `godot-4.5-stable` with an arm64 release static library. The runtime is Godot 4.8.
+From the Aether repository, use its normal Metal prerequisites and a godot-cpp checkout. The tested bindings are `godot-4.5-stable` with an arm64 release static library. The runtime is Godot 4.8. To build the small set of binding classes used by this extension and remove machine-specific paths from diagnostics, set `CPP` to the absolute path of the checkout. Match the macOS deployment target to Aether's build.
 
 ```sh
-cmake --preset release -DAETHER_GODOT=/path/to/godot-cpp \
-    -DAETHER_GODOT_LIBRARY=/path/to/godot-cpp/build/bin/libgodot-cpp.macos.template_release.arm64.a
+CPP=/path/to/godot-cpp
+cmake -S "$CPP" -B "$CPP/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 \
+    -DGODOTCPP_TARGET=template_release -DGODOTCPP_BUILD_PROFILE="$PWD/integrations/godot/profile.json" \
+    -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$CPP=godot-cpp"
+tools/heavy.sh cmake --build "$CPP/build" --parallel 5
+cmake --preset release -DAETHER_GODOT="$CPP" \
+    -DAETHER_GODOT_LIBRARY="$CPP/build/bin/libgodot-cpp.macos.template_release.arm64.a"
 tools/heavy.sh cmake --build --preset release --target aether_godot --parallel 5
 integrations/godot/stage.sh build/kit/addons/aether
 integrations/godot/tests/run.sh
+python3 integrations/godot/pack.py build/Aether-Godot.zip
+unzip -q build/Aether-Godot.zip -d build/unpacked
+AETHER_KIT_DIR="$PWD/build/unpacked/addons/aether" integrations/godot/tests/run.sh
 ```
+
+The optional packaging command reads the local CMake build and its dependency sources. It adds this guide, license notices, a checkout ID and checksums. Use a fresh ZIP filename after building and testing. To verify the unpacked files, run `shasum -a 256 -c SHA256SUMS` in the extracted folder. Copy the entire `addons/aether` directory including the notices to the next project. Project-specific lighting choices stay in the game.
 
 Staging expects a new directory and leaves an existing installation alone. Set `AETHER_BUILD` for an alternate build tree. The test creates a new game below `build/` and prints the path of its logs and real 960 × 600 viewport PNGs. Results are independent of game assets. Set `GODOT_BIN` to override the executable. It requires a second display and runs one silent, unfocused window at a time with vsync disabled. The tests compare projected shadow patches and mirror colors, exercise live edits, check a custom light behind an occluder, reopen a view and check an enclosed lamp.
