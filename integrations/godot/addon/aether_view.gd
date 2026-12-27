@@ -7,10 +7,11 @@ extends Node
 # "over" drawn by Godot on top, "native" drawn with Godot's own light yet present for rays, "off" not at all.
 const LIT := 1 << 19        # the visual layer of what Aether lights
 const LAMPS := 1 << 18      # and of the lamps that it does that with: Godot draws no shadow maps for them
-const OVER := 1 << 17       # used while GridMaps occupy layer 1
+const OVER := 1 << 17       # native drawings on channels used by GridMaps or masked decals
 const EMIT := 1 << 16       # emitter-only camera, no ambient light
 const SURFACE := 11        # matches AetherLight::place
 const EVERYTHING := 0xFFFFF
+const HOST := EVERYTHING & ~(LIT | LAMPS | OVER | EMIT)
 const INSTANCE := 16
 const COPY := """#version 450
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -239,6 +240,10 @@ var _comments := RegEx.create_from_string("(?s)/\\*.*?\\*/|//[^\\n]*")
 var _custom_light := RegEx.create_from_string("\\bvoid\\s+light\\s*\\(")
 var _alpha := RegEx.create_from_string("\\bALPHA\\s*=(?!=)")
 var _lamps := {}
+var _decals := {}
+var _receivers := 0
+var _projected_light := 0
+var _moving_projection := false
 var _queue: Array[int] = []
 var _meshes := {}            # mesh id and surface -> number in Aether
 var _pictures := {}
@@ -338,6 +343,13 @@ func end() -> void:
 	for id: int in _grids:
 		_disconnect_exit(instance_from_id(id),id)
 		_clear_grid(_grids[id])
+	for id: int in _decals:
+		_disconnect_exit(instance_from_id(id),id)
+		_restore_decal(id)
+	_decals.clear()
+	_receivers = 0
+	_projected_light = 0
+	_moving_projection = false
 	for id: int in _lamps:
 		var lamp := instance_from_id(id) as Light3D
 		if lamp:
@@ -451,6 +463,9 @@ func _make_room() -> void:
 	_paper.render_priority = -128  # first of all: other things lie on it
 	_quad = MeshInstance3D.new()
 	_quad.name = "Aether's picture"
+	# The full-screen paper writes scene depth. Keep decals off this final
+	# unshaded draw or Godot can paint them a second time in camera space.
+	_quad.layers = OVER
 	_quad.mesh = sheet
 	_quad.material_override = _paper
 	_quad.extra_cull_margin = 16384
@@ -566,6 +581,11 @@ func _drain(most: int) -> void:
 		if node and node.is_inside_tree() and not node.is_queued_for_deletion() and node.get_world_3d()==_room.world_3d:
 			if node is GridMap:
 				_grid(node,node.get_meshes())
+			elif node is Decal:
+				var id := node.get_instance_id()
+				if not _decals.has(id):
+					node.tree_exiting.connect(_gone.bind(id),CONNECT_ONE_SHOT)
+					_decals[id] = {"node":node,"mask":node.cull_mask,"applied":-1,"visible":-1,"emit":false,"layers":-1}
 			elif node is Light3D:
 				if not _lamps.has(node.get_instance_id()):
 					_lamps[node.get_instance_id()] = node.layers
@@ -573,6 +593,7 @@ func _drain(most: int) -> void:
 				node.layers = LAMPS
 			elif node is GeometryInstance3D:
 				_learn(node)
+	_projections()
 	var start := Time.get_ticks_usec()
 	while not _solid.is_empty() and Time.get_ticks_usec()-start < most:
 		var node := instance_from_id(_solid.pop_back()) as GeometryInstance3D
@@ -811,9 +832,13 @@ func _gone(id: int) -> void:
 	if _grids.has(id):
 		_clear_grid(_grids[id])
 		_grids.erase(id)
-		_grid_layers()
+		_route_layers()
 	if _lamps.has(id) and node:
 		node.layers = _lamps[id]
+	if _decals.has(id):
+		_restore_decal(id)
+		_decals.erase(id)
+		_moving_projection = true
 	_native.erase(id)
 	_emitters.erase(id)
 	_csg.erase(id)
@@ -1026,18 +1051,87 @@ func _place(row: int, at: Transform3D, shown: bool) -> void:
 	_dirty = true
 
 
-# GridMap draws its cells on layer 1 without exposing a layer mask. In that case show the
-# game's overlays on another layer and keep the grid itself (including collisions) intact.
+# A Decal has two independent masks. Its own visibility determines whether
+# the cluster even contains the projector. Its cull mask selects receivers.
+# The projector's base RID is not exposed by Decal in Godot 4.8. Temporarily
+# exclude internal layers from a selective cull mask, restoring on detach.
+func _restore_decal(id: int) -> void:
+	var item: Dictionary = _decals[id]
+	var projector: Decal = item.node
+	if is_instance_valid(projector):
+		RenderingServer.instance_set_layer_mask(projector.get_instance(),projector.layers)
+		if projector.cull_mask==item.applied and item.applied!=item.mask:
+			projector.cull_mask = item.mask
+
+
+func _projections() -> void:
+	if _decals.is_empty() and not (_receivers or _projected_light):
+		return
+	var receivers := 0
+	var glowing := 0
+	for id: int in _decals:
+		var item: Dictionary = _decals[id]
+		var decal: Decal = item.node
+		var visible := decal.layers & camera.cull_mask
+		var edited: bool = item.applied!=decal.cull_mask
+		if edited:
+			item.mask = decal.cull_mask
+		var mask: int = (item.mask & HOST) if visible else 0
+		if mask!=HOST:
+			receivers |= mask
+		# Godot evaluates a luminous decal on its receiver. Send that
+		# receiver to the black room even if its material does not emit.
+		var shown := decal.is_visible_in_tree()
+		var emits := decal.texture_emission!=null and shown
+		if emits:
+			glowing |= mask
+		# A decal can move on a perfectly static receiver. There is then no
+		# motion vector or acceleration-structure change to end still averaging.
+		var at := decal.global_transform
+		if item.get("at")!=at or item.get("shown")!=shown or item.get("tint")!=decal.modulate or item.get("mix")!=decal.albedo_mix \
+				or item.get("size")!=decal.size or item.get("energy")!=decal.emission_energy:
+			item.at = at
+			item.shown = shown
+			item.tint = decal.modulate
+			item.mix = decal.albedo_mix
+			item.size = decal.size
+			item.energy = decal.emission_energy
+			_moving_projection = true
+		if not edited and item.layers==decal.layers and item.emit==emits and item.visible==visible:
+			continue
+		_moving_projection = true
+		item.layers = decal.layers
+		item.emit = emits
+		item.visible = visible
+		var layer := LIT | OVER | (EMIT if emits else 0)
+		RenderingServer.instance_set_layer_mask(decal.get_instance(),layer if visible else 0)
+		item.applied = HOST | LIT | EMIT if mask==HOST else mask
+		if item.applied!=decal.cull_mask:
+			decal.cull_mask = item.applied
+	if receivers!=_receivers or glowing!=_projected_light:
+		_receivers = receivers
+		_projected_light = glowing
+		_route_layers()
+
+
+# Most decals affect all layers. Only a selective decal needs the host bits
+# on painted meshes. Exclude these bits from the presentation camera so it
+# never draws a second copy. GridMap also owns layer 1 for its original cells.
 func _route(node: GeometryInstance3D, known: Dictionary) -> void:
 	var mask: int = known.layers
-	if not _grids.is_empty() and mask & 1:
-		mask = (mask & ~1) | OVER
-	node.layers = LIT if known.way in ["paint","behind"] else mask if known.way in ["over","native"] else 0
-	if _emitters.has(known.id) and not known.has("emission_instance"):
+	var painted: bool = known.way in ["paint","behind"]
+	var receive := mask & _receivers
+	if receive or (not _grids.is_empty() and mask & 1):
+		mask |= OVER
+	node.layers = (LIT | receive) if painted else mask if known.way in ["over","native"] else 0
+	var projected: bool = painted and (known.layers & _projected_light)!=0
+	if known.has("emission_instance"):
+		RenderingServer.instance_set_layer_mask(known.emission_instance,0 if projected else EMIT | receive)
+	if projected or (_emitters.has(known.id) and not known.has("emission_instance")):
 		node.layers |= EMIT
 
 
-func _grid_layers() -> void:
+func _route_layers() -> void:
 	for id: int in _nodes:
 		var node := instance_from_id(id) as GeometryInstance3D
 		if node:
@@ -1058,7 +1152,7 @@ func _grid(node: GridMap, cells: Array) -> void:
 		_grids[id] = {"copies":[]}
 		node.tree_exiting.connect(_gone.bind(id),CONNECT_ONE_SHOT)
 		if _grids.size()==1:
-			_grid_layers()
+			_route_layers()
 	var grid: Dictionary = _grids[id]
 	_clear_grid(grid)
 	grid.key = hash(cells)
@@ -1196,7 +1290,7 @@ func _lamp_rows() -> PackedFloat32Array:
 		if not lamp:
 			continue
 		# Beams in Godot's own fog need the sun and its shadow map there.
-		var layer: int = (_lamps[id] if _grids.is_empty() else OVER) if air and lamp is DirectionalLight3D else LAMPS
+		var layer: int = (_lamps[id] if _grids.is_empty() and not _receivers else OVER) if air and lamp is DirectionalLight3D else LAMPS
 		if lamp.layers!=layer:
 			lamp.layers = layer
 		if not lamp.is_visible_in_tree() or lamp.light_energy<=0:
@@ -1369,7 +1463,7 @@ func _process(delta: float) -> void:
 func _show(view: Dictionary) -> void:
 	var viewport := get_viewport().get_viewport_rid()
 	# A custom light() runs on Godot's regular light path, depth-tested against Aether.
-	var mask := EVERYTHING & ~LIT & ~EMIT
+	var mask := EVERYTHING & ~LIT & ~EMIT & ~_receivers
 	if _native.is_empty():
 		mask &= ~LAMPS
 	if not _grids.is_empty():
@@ -1402,8 +1496,9 @@ func _paint(delta: float, jitter: Vector2) -> void:
 		_eye.global_transform = at.translated_local(Vector3(jitter.x*pixel.x,-jitter.y*pixel.y,0))
 	else:
 		_eye.set_frustum(half*2*camera.near,Vector2(jitter.x*pixel.x,-jitter.y*pixel.y)*camera.near,camera.near,camera.far)
-	_dark.render_target_update_mode = SubViewport.UPDATE_DISABLED if _emitters.is_empty() else SubViewport.UPDATE_ALWAYS
-	if not _emitters.is_empty():
+	var lit := _projected_light!=0 or not _emitters.is_empty()
+	_dark.render_target_update_mode = SubViewport.UPDATE_ALWAYS if lit else SubViewport.UPDATE_DISABLED
+	if lit:
 		_dark_eye.global_transform = _eye.global_transform
 		if ortho:
 			_dark_eye.set_orthogonal(_eye.size,_eye.near,_eye.far)
@@ -1413,7 +1508,8 @@ func _paint(delta: float, jitter: Vector2) -> void:
 		_ambient.x,_ambient.y,_ambient.z,0])
 	var b := at.basis.orthonormalized()
 	var view := PackedFloat32Array([b.x.x,b.x.y,b.x.z,b.y.x,b.y.y,b.y.z,b.z.x,b.z.y,b.z.z,at.origin.x,at.origin.y,at.origin.z,
-		-half*2 if ortho else rad_to_deg(atan(half))*2,camera.near,camera.far,delta,jitter.x,jitter.y,0.0 if animated_materials else 1.0,2.0 if _new_world else 1.0 if _cut or _jumped else 0.0])
+		-half*2 if ortho else rad_to_deg(atan(half))*2,camera.near,camera.far,delta,jitter.x,jitter.y,0.0 if animated_materials or _moving_projection else 1.0,2.0 if _new_world else 1.0 if _cut or _jumped else 0.0])
+	_moving_projection = false
 	_new_world = false
 	_jumped = false
 	_now = {"view":view,"lamps":_lamp_rows(),"at":at,"ortho":ortho,"fov":camera.fov,"size":camera.size,"near":camera.near,"far":camera.far,"wide":wide}
