@@ -184,7 +184,8 @@ var on := false
 var problem := ""
 var camera: Camera3D          # the game's own
 var environment: Environment  # what lights the scene: its sky. Set by the game whenever it is another object
-var radiance := true          # bounced light and reflections; false: direct light and the sky alone
+var radiance := true          # bounced light and reflections; false: direct and sky, optional local fill
+var using_radiance := false   # actual path for the current camera, updated at the frame boundary
 var animated_materials := false  # true for painted wind, flowing water or live shader edits
 var temporal_mipmap_bias := -.5 # equivalent to the automatic offset on a Godot TAA viewport
 var emission_spill := 1.0:   # ray-hit brightness only, including reflection of the emitter
@@ -401,6 +402,7 @@ func end() -> void:
 	_taps.clear()
 	_light.stop()
 	_light = null
+	using_radiance = false
 	_size = Vector2i.ZERO
 	_frames = 0
 	next = 0
@@ -515,7 +517,10 @@ func _resize() -> bool:
 	var key := Vector2i(size.x,size.y)
 	if size.x<16 or size.y<16:
 		return true
-	if key==_size:
+	# Radiance uses perspective rays. A map or tactical camera can still
+	# trace direct shadows. Keep the requested quality for the return trip.
+	var bounce := radiance and camera.projection!=Camera3D.PROJECTION_ORTHOGONAL
+	if key==_size and using_radiance==bounce:
 		_paint_mipmaps()
 		return true
 	for texture: Texture2DRD in _lit + _depths:
@@ -525,10 +530,11 @@ func _resize() -> bool:
 	arrived = false
 	var rd := RenderingServer.get_rendering_device()
 	var queue := rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_COMMAND_QUEUE,RID(),0)
-	if not _light.start(shaders,queue,size.x,size.y,radiance,scale):
+	if not _light.start(shaders,queue,size.x,size.y,bounce,scale):
 		problem = _light.problem()
 		return false
 	_size = key
+	using_radiance = bounce
 	drawn = _light.drawn()
 	_room.size = drawn
 	_dark.size = drawn
@@ -1309,6 +1315,11 @@ func _lamp_rows() -> PackedFloat32Array:
 			kind = 1
 			reach = lamp.omni_range
 			falls = lamp.omni_attenuation
+			# A point lamp uses no spot cone. Negative marks an explicit fill.
+			if not using_radiance and not lamp.shadow_enabled and lamp.light_indirect_energy>0. and lamp.has_meta(&"aether_fast_fill"):
+				var gain: Variant = lamp.get_meta(&"aether_fast_fill")
+				if (gain is float or gain is int) and is_finite(gain) and gain>0.:
+					edge = -minf(gain,1.)
 		else:
 			kind = 2
 			reach = lamp.spot_range

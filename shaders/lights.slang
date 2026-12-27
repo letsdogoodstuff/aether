@@ -300,8 +300,25 @@ public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s
     visible = 1;
     float3 result;
     Path path;
-    if (!unshadowed(light, number, s, pixel, frame, light.casts_shadows != 0, result, path)) return 0;
-    if (light.casts_shadows == 0) return result;
+    bool lit = unshadowed(light, number, s, pixel, frame, light.casts_shadows != 0, result, path);
+    if (light.casts_shadows == 0)
+    {
+        if (!lit) result = 0;
+        // A host can approximate a little diffuse return in direct-only mode.
+        // Only its unshadowed point lights opt in. A negative cone exponent
+        // carries the gain. Keep the authored color, decay and finite reach.
+        if (light.type == kPoint && light.up.x < 0 && painted(light))
+        {
+            float3 offset = light.position.xyz - s.position;
+            float d2 = dot(offset, offset), r2 = max(1e-6, light.position.w * light.position.w);
+            float q = d2 / r2, rim = saturate(1 - q * q);
+            float soft2 = max(d2 + 0.25 * r2, max(1e-6, light.direction.w * light.direction.w));
+            float fill = -light.up.x * light.up.y * rim * rim * pow(soft2, -0.5 * light.right.y);
+            result += light.color.rgb * (s.diffuse * (fill / kPi));
+        }
+        return result;
+    }
+    if (!lit) return 0;
     float chance = 1;
     if (!always && visibility.costly())
     {

@@ -32,6 +32,52 @@ func scale_study() -> Dictionary:
 		curves[a+3] = await profile("rim"+str(a))
 	return curves
 
+func fill_study():
+	# A lamp beneath the plane cannot contribute to its direct diffuse lobe.
+	# Isolate the optional response in the absence of both sky and highlights.
+	cone.hide()
+	globe.show()
+	globe.position.y = -.51
+	globe.light_specular = 0.
+	globe.light_color = Color(1.,.53,.28)
+	globe.light_indirect_energy = 1.
+	check(view._lamp_rows().size()==25 and view._lamp_rows()[23]>=0.,"no fill by default")
+	var baseline := await profile("below")
+	globe.set_meta(&"aether_fast_fill",.3)
+	var fill := await profile("fill")
+	var tint := sample(await photo("tint"),Vector3.ZERO)
+	check(fill[0]>baseline[0]+.03 and fill[2]>fill[4] and fill[4]>fill[-1],"diffuse return inside light range")
+	check(absf(fill[-1]-baseline[-1])<.01,"finite reach")
+	check(tint.r>tint.g and tint.g>tint.b,"follows lamp color")
+	globe.light_indirect_energy = 0.
+	var none := await profile("indirect_zero")
+	check(absf(none[0]-baseline[0])<.01,"no indirect energy")
+	globe.light_indirect_energy = 1.
+	globe.shadow_enabled = true
+	var shadowed := await profile("shadowed_fill")
+	check(absf(shadowed[0]-baseline[0])<.01,"no fill on shadow casters")
+	globe.shadow_enabled = false
+	view.set_quality(true,1.)
+	await frames(10)
+	check(view.on and view.radiance and not view.using_radiance and view.problem.is_empty(),"orthographic direct fallback")
+	var top_down := await profile("ortho")
+	check(absf(top_down[0]-fill[0])<.02,"orthographic direct picture")
+	for i in 2:
+		camera.set_perspective(47.5,.05,80.)
+		await frames(16)
+		var row := view._lamp_rows()
+		check(view.on and view.using_radiance and row.size()==25 and row[23]>=0,"no approximate fill during ray-traced bounce")
+		check(view.problem.is_empty() and view._quad.visible,"perspective picture")
+		camera.set_orthogonal(4.4,.05,80.)
+		await frames(16)
+		check(view.on and not view.using_radiance and view.radiance and view._quad.visible,"top view again")
+	view.set_quality(false,2./3.)
+	var again := await profile("fill_return")
+	check(absf(again[0]-fill[0])<.02,"preserved on quality change")
+	globe.remove_meta(&"aether_fast_fill")
+	var off := await profile("fill_off")
+	check(absf(off[0]-baseline[0])<.01,"reversible")
+
 func test():
 	out = "res://.lab/falloff"
 	if root.current_screen!=1 or not root.unfocusable or root.has_focus() or not View.available():
@@ -87,6 +133,7 @@ func test():
 	check(actual.specular[0]>actual[1][0]+.061,"per-light specular gain")
 	check(absf(actual.specular[3]-actual[1][3])<.043,"local highlight")
 	check(actual[3][2]>actual[4][2]+.047,"spot edge variation")
+	await fill_study()
 	view.end()
 	view.queue_free()
 	scene.queue_free()
