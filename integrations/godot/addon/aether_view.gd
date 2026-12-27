@@ -1087,15 +1087,18 @@ func _projections() -> void:
 			receivers |= mask
 		# Godot evaluates a luminous decal on its receiver. Send that
 		# receiver to the black room even if its material does not emit.
-		var shown := decal.is_visible_in_tree()
+		# Invisible projectors may keep moving on a hidden animated actor.
+		# Only movement that can reach a receiver should break a still image.
+		var shown := mask!=0 and decal.is_visible_in_tree()
 		var emits := decal.texture_emission!=null and shown
 		if emits:
 			glowing |= mask
 		# A decal can move on a perfectly static receiver. There is then no
 		# motion vector or acceleration-structure change to end still averaging.
 		var at := decal.global_transform
-		if item.get("at")!=at or item.get("shown")!=shown or item.get("tint")!=decal.modulate or item.get("mix")!=decal.albedo_mix \
-				or item.get("size")!=decal.size or item.get("energy")!=decal.emission_energy:
+		if item.get("shown",false)!=shown or (shown and (
+				item.get("at")!=at or item.get("tint")!=decal.modulate or item.get("mix")!=decal.albedo_mix
+				or item.get("size")!=decal.size or item.get("energy")!=decal.emission_energy)):
 			item.at = at
 			item.shown = shown
 			item.tint = decal.modulate
@@ -1105,7 +1108,8 @@ func _projections() -> void:
 			_moving_projection = true
 		if not edited and item.layers==decal.layers and item.emit==emits and item.visible==visible:
 			continue
-		_moving_projection = true
+		if shown:
+			_moving_projection = true
 		item.layers = decal.layers
 		item.emit = emits
 		item.visible = visible

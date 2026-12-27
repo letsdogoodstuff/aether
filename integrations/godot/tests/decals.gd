@@ -18,6 +18,16 @@ func dark(image: Image, p: Vector3) -> bool:
 func inspect(image: Image, a: Vector3, b: Vector3, c: Vector3, d: Vector3):
 	print("Samples ",sample(image,a)," ",sample(image,b)," ",sample(image,c)," ",sample(image,d))
 
+func animate_mark(marking: Decal, quiet: bool, label: String):
+	var origin := marking.position
+	for i in 21:
+		marking.position = origin + Vector3(.016*i,0.,0.)
+		await frames(1)
+	var rest: int = view.image_status()["still_frames"]
+	print(label," still frames ",rest)
+	check((rest>10 if quiet else rest<2),label)
+	marking.position = origin
+
 func test():
 	out = "res://.lab/decals"
 	if root.current_screen!=1 or not root.unfocusable or root.has_focus() or not View.available():
@@ -70,6 +80,8 @@ func test():
 	select.cull_mask = 0
 	shadow_mark.hide()
 	var clear := await photo("clear")
+	await animate_mark(shadow_mark,true,"invisible projector allows accumulation")
+	await animate_mark(select,true,"empty receiver mask allows accumulation")
 	check(not dark(clear,b) and not dark(clear,d) and not dark(clear,c),"visibility and empty mask")
 	select.cull_mask = 1048575 & ~1
 	await frames(3)
@@ -82,10 +94,14 @@ func test():
 	var extra := await photo("extra")
 	check(dark(extra,b) and dark(extra,c) and not dark(extra,d),"runtime addition")
 	check(view.image_status()["still_frames"]>10,"stationary projection converges")
+	await animate_mark(added,false,"visible projector ends accumulation")
 	camera.cull_mask &= ~8
 	var hidden := await photo("off_camera")
 	check(dark(hidden,b) and not dark(hidden,c),"camera excludes projection")
+	await animate_mark(added,true,"excluded projector allows accumulation")
 	camera.cull_mask |= 8
+	var recovered := await photo("recovered")
+	check(dark(recovered,c),"projector returns at its current position")
 	var lamp := mark(d,Vector3(1.3,.7,1.3),Color("090909"))
 	lamp.cull_mask = 2
 	var image := Image.create(32,32,false,Image.FORMAT_RGBA8)
