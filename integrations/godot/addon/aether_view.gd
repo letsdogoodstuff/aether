@@ -9,6 +9,7 @@ const LIT := 1 << 19        # the visual layer of what Aether lights
 const LAMPS := 1 << 18      # and of the lamps that it does that with: Godot draws no shadow maps for them
 const OVER := 1 << 17       # used while GridMaps occupy layer 1
 const EMIT := 1 << 16       # emitter-only camera, no ambient light
+const SURFACE := 11        # matches AetherLight::place
 const EVERYTHING := 0xFFFFF
 const INSTANCE := 16
 const COPY := """#version 450
@@ -184,6 +185,12 @@ var camera: Camera3D          # the game's own
 var environment: Environment  # what lights the scene: its sky. Set by the game whenever it is another object
 var radiance := true          # bounced light and reflections; false: direct light and the sky alone
 var animated_materials := false  # true for painted wind, flowing water or live shader edits
+var emission_spill := 1.0:   # ray-hit brightness only, including reflection of the emitter
+	set(value):
+		var scale_by := clampf(value,0.,16.)
+		if is_finite(scale_by) and scale_by!=emission_spill:
+			emission_spill = scale_by
+			_dirty = true
 var scale := 1.0              # how much of the picture's width and height is drawn
 var shaders := ""             # the folder with Aether's compiled shaders
 var emits := Callable()       # optional: can this ShaderMaterial ever emit? Used to limit the dark pass.
@@ -234,8 +241,13 @@ var _lamps := {}
 var _queue: Array[int] = []
 var _meshes := {}            # mesh id and surface -> number in Aether
 var _pictures := {}
+var _picture_keys := {}
+var _picture_rows := {}
 var _surfaces := PackedFloat32Array()
 var _surface_ids := {}
+var _surface_keys := {}
+var _surface_rows := {}
+var _free_surfaces: Array[int] = []
 var _places := PackedFloat32Array()
 var _dirty := false
 var _sky_key := 0
@@ -257,6 +269,7 @@ static func available() -> bool:
 		and RenderingServer.get_rendering_device()!=null and RenderingServer.get_current_rendering_method()=="forward_plus" \
 		and RenderingServer.get_current_rendering_driver_name().to_lower()=="metal" \
 		and ClassDB.class_has_method("AetherLight","pose") and ClassDB.class_has_method("AetherLight","batch") \
+		and ClassDB.class_has_method("AetherLight","remove_picture") \
 		and ClassDB.class_has_method("AetherLight","image_status") and ClassDB.class_has_method("AetherLight","sample_offset")
 
 
@@ -339,7 +352,12 @@ func end() -> void:
 	_queue.clear()
 	_meshes.clear()
 	_pictures.clear()
+	_picture_keys.clear()
+	_picture_rows.clear()
 	_surface_ids.clear()
+	_surface_rows.clear()
+	_surface_keys.clear()
+	_free_surfaces.clear()
 	_surfaces.clear()
 	_places.clear()
 	_pool.clear()
@@ -741,6 +759,7 @@ func _drop(known: Dictionary) -> void:
 			_meshes.erase(key)
 			_uses.erase(key)
 		_places[row*INSTANCE+12] = 0
+		_release_surface(int(_places[row*INSTANCE+13]))
 		_row_mesh.erase(row)
 		_row_key.erase(row)
 		_pool.append(row)
@@ -754,13 +773,14 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 		return -1
 	if _clear(material):
 		return -1  # rays go through
-	var picture := 0
 	var color := Color.WHITE
 	var metallic := 0.0
 	var roughness := .8
 	var glow := Color.BLACK
 	var texture: Texture2D
-	var cutoff := 0.0
+	var glow_texture: Texture2D
+	var offset := Color.BLACK
+	var cutoff := -1.0
 	var turn := Vector4(1,1,0,0)  # of the texture: scale and offset
 	if material is BaseMaterial3D:
 		color = material.albedo_color.srgb_to_linear()
@@ -773,12 +793,18 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 		elif material.transparency==BaseMaterial3D.TRANSPARENCY_ALPHA_HASH:
 			cutoff = .5
 		if material.emission_enabled:
-			glow = material.emission.srgb_to_linear()*material.emission_energy_multiplier
+			glow = material.emission.srgb_to_linear()
+			glow_texture = material.emission_texture
+			if glow_texture and material.emission_operator==BaseMaterial3D.EMISSION_OP_ADD:
+				offset = glow
+				glow += Color.WHITE
+			glow *= material.emission_energy_multiplier
 	color = given.get("color",color)
 	metallic = given.get("metallic",metallic)
 	roughness = given.get("roughness",roughness)
 	glow = given.get("glow",glow)
 	texture = given.get("texture",texture)
+	glow_texture = given.get("glow_texture",glow_texture)
 	cutoff = given.get("cutoff",cutoff)
 	turn = given.get("turn",turn)
 	var colors: PackedColorArray = given.get("colors",PackedColorArray())
@@ -786,10 +812,8 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 	var own: int = given.get("vertex_colors",0)  # 1: linear, 2: sRGB
 	if material is BaseMaterial3D and material.vertex_color_use_as_albedo:
 		own = 2 if material.vertex_color_is_srgb else 1
-	var key := "%d %d %d %d %d %.3f %s %d" % [mesh.get_instance_id(),surface,texture.get_instance_id() if texture else 0,hash(colors) if colors else 0,hash(some) if some else 0,cutoff,turn,own]
+	var key := "%d %d %d %d %s %d" % [mesh.get_instance_id(),surface,hash(colors) if colors else 0,hash(some) if some else 0,turn,own]
 	if not _meshes.has(key):
-		if texture:
-			picture = _picture(texture)
 		var arrays := mesh.surface_get_arrays(surface)
 		if arrays.is_empty() or not arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array:
 			return -1
@@ -807,17 +831,29 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 		var bones = arrays[Mesh.ARRAY_BONES]
 		var weights = arrays[Mesh.ARRAY_WEIGHTS]
 		_meshes[key] = _light.add_mesh(arrays[Mesh.ARRAY_VERTEX],normals if normals!=null else PackedVector3Array(),indices if indices!=null else PackedInt32Array(),
-			uvs if uvs!=null else PackedVector2Array(),picture,colors,cutoff,
+			uvs if uvs!=null else PackedVector2Array(),colors,
 			PackedInt32Array(bones) if bones!=null else PackedInt32Array(),weights if weights!=null else PackedFloat32Array())
 	if _meshes[key]==0:
 		return -1
 	_uses[key] = _uses.get(key,0)+1
-	var values := PackedFloat32Array([color.r,color.g,color.b,metallic,clampf(roughness,.02,1),glow.r,glow.g,glow.b])
+	var values := PackedFloat32Array([color.r,color.g,color.b,metallic,clampf(roughness,.02,1),glow.r,glow.g,glow.b,
+		_picture(texture,cutoff),_picture(glow_texture,-1.,offset),cutoff])
 	var name_of: Variant = material if given.get("dynamic",false) and material else hash(values)
 	if not _surface_ids.has(name_of):
 		@warning_ignore("integer_division")
-		_surface_ids[name_of] = _surfaces.size()/8
-		_surfaces.append_array(values)
+		var slot: int = _surfaces.size()/SURFACE
+		if _free_surfaces.is_empty():
+			_surfaces.append_array(values)
+		else:
+			slot = _free_surfaces.pop_back()
+			for i in SURFACE:
+				_surfaces[slot*SURFACE+i] = values[i]
+		_surface_ids[name_of] = slot
+		_surface_keys[slot] = name_of
+		_surface_rows[slot] = 0
+		for id in [int(values[8]),int(values[9])]:
+			if id: _picture_rows[id] = _picture_rows.get(id,0)+1
+	_surface_rows[_surface_ids[name_of]] += 1
 	var row: int
 	if _pool.is_empty():
 		@warning_ignore("integer_division")
@@ -834,12 +870,35 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 	return row
 
 
+# Streamed levels may reuse the same material and texture thousands of times.
+# Last references release the native CPU data. In-flight frames own their copies.
+func _release_surface(slot: int) -> void:
+	_surface_rows[slot] -= 1
+	if _surface_rows[slot]>0:
+		return
+	_surface_rows.erase(slot)
+	_surface_ids.erase(_surface_keys[slot])
+	_surface_keys.erase(slot)
+	_free_surfaces.append(slot)
+	for i in [8,9]:
+		var id := int(_surfaces[slot*SURFACE+i])
+		if id==0: continue
+		_picture_rows[id] -= 1
+		if _picture_rows[id]==0:
+			_light.remove_picture(id)
+			_pictures.erase(_picture_keys[id])
+			_picture_keys.erase(id)
+			_picture_rows.erase(id)
+	for i in SURFACE:
+		_surfaces[slot*SURFACE+i] = 0.
+
+
 # Surfaces marked dynamic by look() can follow changes to the game's lighting
 # without copying meshes or rebuilding acceleration structures.
 func update_surface(material: Material, values: Dictionary) -> void:
 	if not _surface_ids.has(material):
 		return
-	var n: int = _surface_ids[material]*8
+	var n: int = _surface_ids[material]*SURFACE
 	var color: Color = values.get("color",Color(_surfaces[n],_surfaces[n+1],_surfaces[n+2]))
 	var glow: Color = values.get("glow",Color(_surfaces[n+5],_surfaces[n+6],_surfaces[n+7]))
 	var data := PackedFloat32Array([color.r,color.g,color.b,values.get("metallic",_surfaces[n+3]),
@@ -856,19 +915,25 @@ func _clear(material: Material) -> bool:
 	return material is ShaderMaterial and material.shader and "#define TRANSLUCENT" in material.shader.code
 
 
-func _picture(texture: Texture2D) -> int:
-	var id := texture.get_instance_id()
-	if not _pictures.has(id):
+func _picture(texture: Texture2D, cutoff: float, offset:=Color.BLACK) -> int:
+	if not texture:
+		return 0
+	var key := "%d %.5f %s" % [texture.get_instance_id(),cutoff,offset]
+	if not _pictures.has(key):
 		var image := texture.get_image()
 		if not image or image.is_empty():
 			return 0
 		image = image.duplicate()
-		if image.is_compressed():
-			image.decompress()
+		if image.is_compressed() and image.decompress()!=OK:
+			return 0
 		image.clear_mipmaps()
 		image.convert(Image.FORMAT_RGBA8)
-		_pictures[id] = _light.add_picture(image.get_data(),image.get_width(),image.get_height())
-	return _pictures[id]
+		var id: int = _light.add_picture(image.get_data(),image.get_width(),image.get_height(),cutoff,offset)
+		if not id:
+			return 0
+		_pictures[key] = id
+		_picture_keys[id] = key
+	return _pictures[key]
 
 
 func _place(row: int, at: Transform3D, shown: bool) -> void:
@@ -1009,7 +1074,7 @@ func _send_geometry() -> void:
 			_dirty = true
 	if _dirty:
 		_dirty = false
-		_light.place(_places,_surfaces)
+		_light.place(_places,_surfaces,emission_spill)
 
 
 # Everything is looked at each picture for where it is, and by and by for how it looks.

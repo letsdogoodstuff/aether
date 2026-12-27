@@ -58,7 +58,9 @@ Set the node's `aether` metadata to `paint`, `behind`, `over`, `native` or `off`
 
 For custom materials, supply `view.look` as a callable taking the geometry node, surface index and material. Return a dictionary with the needed overrides. `color` and `glow` are linear colors. `texture` uses `turn` as UV scale and offset. `vertex_colors` accepts 1 for linear or 2 for sRGB. Other fields are `roughness`, `metallic`, `cutoff`, `colors`, `indices`, `casts` and `skip`. Return `dynamic = true` for a material that changes with the time of day and use `update_surface(material, values)` for color, glow, roughness and metallic changes. A shared dynamic material has one set of values.
 
-The primary metal response, leaf transmission and water ripples remain approximations. Ray textures are sampled at mesh vertices. True transparency and overlays stay in Godot and may only receive sky light. An artist-authored shader can contribute a different color to rays than to the screen.
+Rays use interpolated UVs, filtered color and emission textures and alpha cutouts. A texture can be shared across instances. The last reference retires the native image and its material slot. Color images are read into RGBA8 with sRGB mips up to 4096 pixels on the longest side. For a custom material use `glow_texture` for an emissive image multiplied by the linear `glow` color. Set `view.emission_spill` to scale the light from emissive ray hits, including their reflections, without bleaching the visible artwork. Its default is 1. BaseMaterial3D supports [additive and multiplicative emission maps](https://docs.godotengine.org/en/latest/classes/class_basematerial3d.html#enum-basematerial3d-emissionoperator). Both channels share UV1. Refresh geometry after changing texture or cutoff.
+
+The primary metal response, leaf transmission and water ripples remain approximations. True transparency and overlays stay in Godot and may only receive sky light. Ray materials do not execute shader logic or read GPU-only canvas contents live. Alpha hash uses a 0.5 cutoff. The renderer can show the untextured material briefly while the first mip chain uploads.
 
 ## Build, stage and test
 
