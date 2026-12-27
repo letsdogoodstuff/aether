@@ -97,3 +97,7 @@ if(BUILD_TESTING)
     add_subdirectory(benchmarks/unreal EXCLUDE_FROM_ALL)
   endif()
 endif()
+
+if(AETHER_GODOT)
+  add_subdirectory(integrations/godot)
+endif()

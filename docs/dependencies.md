@@ -365,6 +365,14 @@ Each licence was read at its source on 2026-12-24. The notices that have to go w
 | Tables of sunlight and of ozone's absorption, 360 to 830 nm | Eric Bruneton, [precomputed_atmospheric_scattering](https://github.com/ebruneton/precomputed_atmospheric_scattering) (2017) | BSD-3-Clause | development only: `tests/render/sky_reference.py` |
 | Fit of the ACES curve, one line | Krzysztof Narkowicz, [ACES Filmic Tone Mapping Curve](https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve/) (2016) | CC0 or MIT | development only: `tests/radiance/realtime/lab/lab.cpp`, `tests/radiance/reflections/compare.py`, `benchmarks/compare/metrics.py` |
 
+## Add-on for Godot
+
+Only in `integrations/godot`, built when `AETHER_GODOT` names the folder. No module of the engine uses it.
+
+| Library | Version | Source | Licence | Purpose |
+|---|---|---|---|---|
+| godot-cpp | godot-4.5-stable | https://github.com/godotengine/godot-cpp | MIT | C++ side of Godot's extension interface; linked into `aether_godot.dylib` |
+
 ## Tools of the Windows build
 
 On the machine that builds for Windows (x86-64). None of them is part of what a game ships with, except Microsoft's runtime

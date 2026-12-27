@@ -1,0 +1,6 @@
+[configuration]
+entry_symbol = "aether_godot_init"
+compatibility_minimum = "4.5"
+[libraries]
+macos.debug = "res://addons/aether/bin/aether_godot.dylib"
+macos.release = "res://addons/aether/bin/aether_godot.dylib"

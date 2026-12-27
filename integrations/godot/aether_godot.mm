@@ -1,0 +1,338 @@
+// Aether's light inside Godot. Godot keeps the game and draws every surface with its own shaders, but without light: color, depth, normal,
+// roughness and motion. Aether lights them on the same GPU, with rays through its own copy of the scene, and Godot shows the result and draws on.
+#import <Metal/Metal.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <deque>
+#include <filesystem>
+#include <numbers>
+#include <optional>
+#include <unordered_map>
+#include <vector>
+
+#include "aether/render/renderer.h"
+#include "aether/rhi/device.h"
+
+#include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/godot.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+
+namespace {
+using namespace aether;
+using namespace aether::render;
+constexpr int kSets = 2, kPainted = 4;  // surfaces of two pictures: one that Godot shows while it draws the next
+constexpr float kPi = std::numbers::pi_v<float>;
+constexpr float kNits = 1000;  // for a radiance of 1 in Godot; the exposure takes it away again
+
+Vec3 vec(const float* v) { return {v[0], v[1], v[2]}; }
+Vec3 times(Vec3 v, float by) { return {v.x * by, v.y * by, v.z * by}; }
+Vec3 unit(Vec3 v) { const float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); return l > 0 ? times(v, 1 / l) : v; }
+float linear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+// Godot's Transform3D as twelve numbers: x, y, z axis and origin. Its space is ours: right-handed, y up, -z forward.
+Mat4 matrix(const float* f, bool rigid) {
+    Mat4 m{};
+    for (int c = 0; c < 4; ++c) {
+        const Vec3 a = rigid && c < 3 ? unit(vec(f + c * 3)) : vec(f + c * 3);
+        m.m[c * 4] = a.x; m.m[c * 4 + 1] = a.y; m.m[c * 4 + 2] = a.z; m.m[c * 4 + 3] = c == 3 ? 1.0f : 0.0f;
+    }
+    return m;
+}
+std::int64_t number_of(id object) { return static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>((__bridge void*)object)); }
+}  // namespace
+
+class AetherLight : public godot::RefCounted {
+    GDCLASS(AetherLight, godot::RefCounted)
+    static constexpr int kInstance = 16, kLamp = 22, kSurface = 8, kView = 16;
+    Logger logger;
+    std::optional<rhi::Device> device;
+    std::unique_ptr<Renderer> renderer;
+    struct Shared { rhi::Owned<rhi::TextureHandle> texture; id<MTLTexture> native = nil; };
+    std::array<std::array<Shared, kPainted + 1>, kSets> sets;  // color, depth, normal, motion; the lit picture
+    id host = nil;                       // Godot's queue
+    id<MTLSharedEvent> painted_event = nil;
+    std::uint64_t painted_value = 0;
+    std::deque<rhi::Submission> running;
+    std::unordered_map<int, std::shared_ptr<const Mesh>> meshes;
+    struct Picture { std::vector<std::array<float, 3>> texels; int width = 0, height = 0; };
+    std::unordered_map<int, Picture> pictures;
+    int next_id = 1;
+    std::shared_ptr<RenderScene> built = std::make_shared<RenderScene>();
+    std::shared_ptr<const RenderScene> last;
+    std::vector<float> last_lamps;
+    bool changed = true;
+    std::uint64_t world = new_world(), number = 0;
+    std::uint32_t width = 0, height = 0;
+    Settings settings{};
+    std::array<float, 2> jitter_before{};
+    std::vector<double> gpu_ms;
+    godot::String trouble;
+
+    bool say(const Errors& errors, const char* what) { trouble = godot::String(what) + ": " + errors.front().message.c_str(); return false; }
+    void retire() {
+        const rhi::Submission done = running.front(); running.pop_front();
+        if (const auto ok = device->wait(done); !ok) say(ok.error(), "wait");
+        if (const auto ms = device->gpu_time(done)) gpu_ms.push_back(*ms);
+    }
+    // Godot's queue goes on with what it gets from now on when `event` has the value, or gives it the value when all it has got is done.
+    void tell_host(id<MTLSharedEvent> event, std::uint64_t value, bool waits) {
+        if (@available(macOS 26.0, *)) {
+            if ([host conformsToProtocol:@protocol(MTL4CommandQueue)]) {
+                if (waits) [(id<MTL4CommandQueue>)host waitForEvent:event value:value];
+                else [(id<MTL4CommandQueue>)host signalEvent:event value:value];
+                return;
+            }
+        }
+        id<MTLCommandBuffer> buffer = [(id<MTLCommandQueue>)host commandBuffer];
+        if (waits) [buffer encodeWaitForEvent:event value:value];
+        else [buffer encodeSignalEvent:event value:value];
+        [buffer commit];
+    }
+    bool make_textures() {
+        const Extent drawn = drawn_size(settings, {width, height});
+        for (auto& set : sets)
+            for (int i = 0; i <= kPainted; ++i) {
+                using enum rhi::Format;
+                const bool lit = i == kPainted;
+                auto t = device->create_texture({.format = std::array{rgba16_float, r32_float, rgba8_unorm, rg16_float, rgba16_float}[static_cast<std::size_t>(i)],
+                                                 .width = lit ? width : drawn.width, .height = lit ? height : drawn.height,
+                                                 .usage = rhi::TextureUsage::sampled | (lit ? rhi::TextureUsage::attachment : rhi::TextureUsage::storage),
+                                                 .category = rhi::MemoryCategory::render_target, .label = lit ? "lit, for godot" : "painted by godot"});
+                if (!t) return say(t.error(), "texture");
+                Shared& s = set[static_cast<std::size_t>(i)];
+                s.texture = std::move(*t);
+                s.native = (__bridge id<MTLTexture>)*device->native_texture(s.texture);
+            }
+        return true;
+    }
+
+protected:
+    static void _bind_methods() {
+        using godot::D_METHOD;
+        godot::ClassDB::bind_method(D_METHOD("start", "shaders", "queue", "width", "height", "radiance", "scale"), &AetherLight::start);
+        godot::ClassDB::bind_method(D_METHOD("stop"), &AetherLight::stop);
+        godot::ClassDB::bind_method(D_METHOD("problem"), &AetherLight::problem);
+        godot::ClassDB::bind_method(D_METHOD("drawn"), &AetherLight::drawn);
+        godot::ClassDB::bind_method(D_METHOD("texture", "set", "index"), &AetherLight::texture);
+        godot::ClassDB::bind_method(D_METHOD("add_picture", "rgba", "width", "height"), &AetherLight::add_picture);
+        godot::ClassDB::bind_method(D_METHOD("add_mesh", "positions", "normals", "indices", "uvs", "picture", "colors"), &AetherLight::add_mesh);
+        godot::ClassDB::bind_method(D_METHOD("remove_mesh", "id"), &AetherLight::remove_mesh);
+        godot::ClassDB::bind_method(D_METHOD("place", "instances", "surfaces"), &AetherLight::place);
+        godot::ClassDB::bind_method(D_METHOD("sky", "half_floats"), &AetherLight::sky);
+        godot::ClassDB::bind_method(D_METHOD("light", "set", "view", "lamps"), &AetherLight::light);
+        godot::ClassDB::bind_method(D_METHOD("times"), &AetherLight::times_taken);
+        godot::ClassDB::bind_method(D_METHOD("passes"), &AetherLight::passes);
+        godot::ClassDB::bind_method(D_METHOD("signals"), &AetherLight::signals);
+    }
+
+public:
+    ~AetherLight() override { stop(); }
+    godot::String problem() const { return trouble; }
+    godot::Vector2i drawn() const { const Extent e = drawn_size(settings, {width, height}); return {static_cast<int>(e.width), static_cast<int>(e.height)}; }
+    std::int64_t texture(int set, int i) const { return set >= 0 && set < kSets && i >= 0 && i <= kPainted ? number_of(sets[static_cast<std::size_t>(set)][static_cast<std::size_t>(i)].native) : 0; }
+
+    // `queue`: RenderingDevice.get_driver_resource(DRIVER_RESOURCE_COMMAND_QUEUE). Another size or mode is another start; meshes stay.
+    bool start(const godot::String& shaders, std::int64_t queue, int w, int h, bool radiance, double scale) {
+        @autoreleasepool {
+            trouble = "";
+            host = (__bridge id)reinterpret_cast<void*>(static_cast<std::uintptr_t>(queue));
+            if (host == nil || w < 1 || h < 1) { trouble = "Godot is not drawing with Metal"; return false; }
+            width = static_cast<std::uint32_t>(w); height = static_cast<std::uint32_t>(h);
+            settings = Settings{.mode = radiance ? Mode::radiance : Mode::fast, .resolution_scale = static_cast<float>(scale)};
+            if (!device) {
+                logger.set_sink([](const LogRecord& r) { if (r.level >= LogLevel::warn) godot::UtilityFunctions::printerr("Aether: ", r.message.c_str()); });
+                auto d = rhi::Device::create({.logger = &logger, .label = "aether in godot"});
+                if (!d) return say(d.error(), "device");
+                device.emplace(std::move(*d));
+                auto r = Renderer::create(*device, {.shaders = std::filesystem::path(shaders.utf8().get_data())});
+                if (!r) return say(r.error(), "renderer");
+                renderer = std::move(*r);
+                painted_event = [MTLCreateSystemDefaultDevice() newSharedEvent];
+            } else {
+                while (!running.empty()) retire();
+                (void)device->wait_idle();
+            }
+            world = new_world(); changed = true;
+            return make_textures();
+        }
+    }
+    void stop() {
+        @autoreleasepool {
+            if (!device) return;
+            // Whatever waits for a picture that Godot will not finish would wait for ever.
+            if (painted_event.signaledValue < painted_value) painted_event.signaledValue = painted_value;
+            if (renderer) (void)renderer->finish_live();
+            (void)device->wait_idle();
+            running.clear(); last.reset(); built = std::make_shared<RenderScene>(); meshes.clear(); pictures.clear();
+            renderer.reset();
+            for (auto& set : sets) for (Shared& s : set) { s.native = nil; s.texture.reset(); }
+            device.reset(); host = nil; painted_event = nil; painted_value = 0;
+        }
+    }
+    int add_picture(const godot::PackedByteArray& rgba, int w, int h) {
+        if (w < 1 || h < 1 || rgba.size() < std::int64_t{4} * w * h) return 0;
+        Picture p{.width = w, .height = h};
+        std::array<float, 256> table;
+        for (std::size_t i = 0; i < 256; ++i) table[i] = linear(static_cast<float>(i) / 255);
+        p.texels.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+        const std::uint8_t* b = rgba.ptr();
+        for (auto& t : p.texels) { t = {table[b[0]], table[b[1]], table[b[2]]}; b += 4; }
+        pictures[next_id] = std::move(p);
+        return next_id++;
+    }
+    // Rays need no more of a texture than its color at each corner. `colors`: linear; both are multiplied.
+    int add_mesh(const godot::PackedVector3Array& positions, const godot::PackedVector3Array& normals, const godot::PackedInt32Array& indices, const godot::PackedVector2Array& uvs, int picture,
+                 const godot::PackedColorArray& colors) {
+        MeshData data;
+        const auto count = static_cast<std::size_t>(positions.size());
+        if (count == 0 || normals.size() != positions.size()) return 0;
+        const auto found = pictures.find(picture);
+        const Picture* p = found != pictures.end() && uvs.size() == positions.size() ? &found->second : nullptr;
+        const bool tinted = colors.size() == positions.size();
+        const auto wrap = [](float v, int n) { return std::clamp(static_cast<int>((v - std::floor(v)) * static_cast<float>(n)), 0, n - 1); };
+        data.positions.reserve(count); data.normals.reserve(count);
+        for (std::int64_t i = 0; i < positions.size(); ++i) {
+            data.positions.push_back({positions[i].x, positions[i].y, positions[i].z});
+            const Vec3 n = unit({normals[i].x, normals[i].y, normals[i].z});
+            data.normals.push_back(n.x == 0 && n.y == 0 && n.z == 0 ? Vec3{0, 1, 0} : n);
+            if (!p && !tinted) continue;
+            std::array<float, 4> c{1, 1, 1, 1};
+            if (p) { const auto& t = p->texels[static_cast<std::size_t>(wrap(uvs[i].y, p->height)) * static_cast<std::size_t>(p->width) + static_cast<std::size_t>(wrap(uvs[i].x, p->width))]; c = {t[0], t[1], t[2], 1}; }
+            if (tinted) { c[0] *= colors[i].r; c[1] *= colors[i].g; c[2] *= colors[i].b; }
+            for (float& v : c) v = std::clamp(v, 0.0f, 1.0f);
+            data.colors.push_back(c);
+        }
+        if (indices.is_empty()) for (std::uint32_t i = 0; i + 2 < count; i += 3) for (const std::uint32_t k : {0u, 2u, 1u}) data.indices.push_back(i + k);
+        for (std::int64_t i = 0; i + 2 < indices.size(); i += 3)  // Godot's front faces are clockwise, ours are not
+            for (const int k : {0, 2, 1}) data.indices.push_back(static_cast<std::uint32_t>(indices[i + k]));
+        if (data.indices.empty()) return 0;
+        data.parts.push_back({0, static_cast<std::uint32_t>(data.indices.size())});
+        auto mesh = Mesh::create("from godot", std::move(data));
+        if (!mesh) { say(mesh.error(), "mesh"); return 0; }
+        meshes[next_id] = std::move(*mesh);
+        return next_id++;
+    }
+    void remove_mesh(int id) { meshes.erase(id); }
+    // Per instance: transform (12), mesh, surface, what tells it from others, whether it casts shadows. Per surface: color (3), metallic, roughness, light given off (3).
+    void place(const godot::PackedFloat32Array& instances, const godot::PackedFloat32Array& surfaces) {
+        built->instances.clear(); built->materials.clear(); built->meshes.clear();
+        for (const float* f = surfaces.ptr(); f + kSurface <= surfaces.ptr() + surfaces.size(); f += kSurface)
+            built->materials.push_back({.base_color = vec(f), .emissive = times(vec(f + 5), kNits), .roughness = f[4], .metallic = f[3]});
+        std::unordered_map<int, std::uint32_t> used;
+        for (const float* f = instances.ptr(); f + kInstance <= instances.ptr() + instances.size(); f += kInstance) {
+            const auto mesh = meshes.find(static_cast<int>(f[12]));
+            const auto surface = static_cast<std::uint32_t>(f[13]);
+            if (mesh == meshes.end() || surface >= built->materials.size()) continue;
+            const auto [at, fresh] = used.try_emplace(mesh->first, static_cast<std::uint32_t>(built->meshes.size()));
+            if (fresh) built->meshes.push_back(mesh->second);
+            const Mat4 to = matrix(f, false);
+            built->instances.push_back({.entity = {static_cast<std::uint64_t>(f[14])}, .mesh = at->second, .part = 0, .material = surface, .cast_shadows = f[15] != 0, .transform = to, .previous_transform = to,
+                                        .bounds = transform_bounds(to, mesh->second->bounds())});
+        }
+        std::ranges::sort(built->instances, {}, [](const RenderInstance& i) { return std::tuple(i.mesh, i.part, i.entity); });
+        changed = true;
+    }
+    // SkyPicture::texels in Godot's units, or nothing for a black sky.
+    void sky(const godot::PackedByteArray& half_floats) {
+        built->sky = {};
+        if (half_floats.size() == std::int64_t{8} * SkyPicture::kWidth * SkyPicture::kHeight) {
+            auto p = std::make_shared<SkyPicture>();
+            p->texels.resize(static_cast<std::size_t>(half_floats.size() / 2));
+            std::memcpy(p->texels.data(), half_floats.ptr(), static_cast<std::size_t>(half_floats.size()));
+            static std::uint32_t pictures_made = 0;
+            p->number = ++pictures_made % 1000000 + 1;
+            built->sky = {.kind = RenderSky::Kind::picture, .nits = kNits, .picture = std::move(p)};
+        }
+        changed = true;
+    }
+    // Lights the surfaces that Godot painted into this set with the frame it has just handed in, and has Godot's queue wait for that.
+    // view: camera (12), vertical angle in degrees (below 0: orthographic, minus its height), near, far, seconds, and then: jitter (2), whether nothing moved, 1 for a cut and 2 for another world.
+    bool light(int set, const godot::PackedFloat32Array& view, const godot::PackedFloat32Array& lamps) {
+        @autoreleasepool {
+            if (!device || view.size() < kView + 4 || set < 0 || set >= kSets) return false;
+            const float* v = view.ptr();
+            if (v[19] > 1) world = new_world(), changed = true;
+            std::vector<float> now(lamps.ptr(), lamps.ptr() + lamps.size());
+            if (changed || now != last_lamps || !last) {
+                auto s = std::make_shared<RenderScene>(*built);
+                s->world = world; s->revision = s->tick = ++number;
+                light_up(*s, lamps);
+                last = std::move(s); last_lamps = std::move(now); changed = false;
+            }
+            tell_host(painted_event, ++painted_value, false);
+            device->wait_for_native(rhi::QueueType::graphics, (__bridge void*)painted_event, painted_value);
+            while (!running.empty() && (running.size() >= 3 || device->finished(running.front()))) retire();
+            RenderCamera camera{.transform = matrix(v, true), .fov_y = v[12] * kPi / 180, .near_plane = v[13], .far_plane = v[14], .active = true};
+            camera.previous_transform = camera.transform;
+            if (v[12] < 0) camera.orthographic = true, camera.ortho_height = -v[12], camera.fov_y = 1;
+            auto& t = sets[static_cast<std::size_t>(set)];
+            const std::array<float, 2> jitter{v[16], v[17]};
+            const bool cut = v[19] != 0;
+            auto drawn = renderer->live({.scene = last, .camera = camera, .width = width, .height = height, .ev100 = std::log2(kNits / 1.2f), .seconds = std::clamp(v[15], 0.0f, 0.1f),
+                                         .settings = settings, .cut = cut, .target = t[kPainted].texture.get(), .linear = true,
+                                         .painted = PaintedSurfaces{.color = t[0].texture.get(), .depth = t[1].texture.get(), .normal = t[2].texture.get(), .motion = t[3].texture.get(),
+                                                                    .jitter = jitter, .jitter_before = cut ? jitter : jitter_before, .glow = kNits, .still = v[18] != 0}});
+            jitter_before = jitter;
+            if (!drawn) return say(drawn.error(), "light");
+            running.push_back(drawn->done);
+            tell_host((__bridge id<MTLSharedEvent>)device->native_event(rhi::QueueType::graphics), drawn->done.value, true);
+            return true;
+        }
+    }
+    // For whoever looks for a standstill: how far Godot's surfaces are and should be, the same for the light, and what kind of queue Godot has.
+    godot::String signals() const {
+        if (!device) return "off";
+        const id<MTLSharedEvent> e = (__bridge id<MTLSharedEvent>)device->native_event(rhi::QueueType::graphics);
+        return godot::String(std::format("painted {} of {}, lit {} of {}, {}", painted_event.signaledValue, painted_value, e.signaledValue, running.empty() ? 0 : running.back().value,
+                                         [NSStringFromClass([host class]) UTF8String]).c_str());
+    }
+    // Milliseconds of each pass of the newest picture that is finished.
+    godot::Dictionary passes() {
+        godot::Dictionary out;
+        if (!device || running.empty()) return out;
+        while (running.size() > 1) retire();
+        const rhi::Submission done = running.front();
+        retire();
+        if (const auto all = device->timings(done)) for (const auto& p : *all) out[godot::String(p.name.c_str())] = p.duration_ms;
+        return out;
+    }
+    godot::PackedFloat64Array times_taken() {
+        godot::PackedFloat64Array out;
+        for (const double t : gpu_ms) out.push_back(t);
+        gpu_ms.clear();
+        return out;
+    }
+
+private:
+    static void light_up(RenderScene& s, const godot::PackedFloat32Array& lamps) {
+        s.lights.clear();
+        for (const float* f = lamps.ptr(); f + kLamp <= lamps.ptr() + lamps.size(); f += kLamp) {
+            const Mat4 at = matrix(f, true);
+            RenderLight l;
+            l.entity = {static_cast<std::uint64_t>(f[12])};
+            l.type = f[13] == 0 ? LightType::directional : f[13] == 1 ? LightType::point : LightType::spot;
+            l.cast_shadows = f[14] != 0;
+            l.right = {at.m[0], at.m[1], at.m[2]}; l.up = {at.m[4], at.m[5], at.m[6]};
+            l.direction = {-at.m[8], -at.m[9], -at.m[10]}; l.position = {at.m[12], at.m[13], at.m[14]};
+            l.color = vec(f + 15); l.intensity = kPi * kNits;  // a white surface facing a light of energy 1 has radiance 1 in Godot
+            l.range = f[18];
+            // Light falls with the square of the distance. Godot lets a scene choose another power, 1 unless it does: then both agree at half the range.
+            if (l.type != LightType::directional && l.range > 0) l.intensity *= std::pow(std::max(l.range / 2, 0.1f), 2 - std::clamp(f[21], 0.0f, 2.0f)); l.radius = f[20];
+            l.cos_outer = std::cos(f[19] * kPi / 180); l.cos_inner = std::max(std::cos(f[19] * 0.8f * kPi / 180), l.cos_outer + 1e-4f);
+            s.lights.push_back(l);
+        }
+        std::ranges::stable_sort(s.lights, {}, [](const RenderLight& l) { return l.type == LightType::directional ? 0 : 1; });
+    }
+};
+
+extern "C" GDExtensionBool GDE_EXPORT aether_godot_init(GDExtensionInterfaceGetProcAddress address, GDExtensionClassLibraryPtr library, GDExtensionInitialization* init) {
+    godot::GDExtensionBinding::InitObject object(address, library, init);
+    object.register_initializer([](godot::ModuleInitializationLevel level) { if (level == godot::MODULE_INITIALIZATION_LEVEL_SCENE) GDREGISTER_CLASS(AetherLight); });
+    object.register_terminator([](godot::ModuleInitializationLevel) {});
+    object.set_minimum_library_initialization_level(godot::MODULE_INITIALIZATION_LEVEL_SCENE);
+    return object.init();
+}

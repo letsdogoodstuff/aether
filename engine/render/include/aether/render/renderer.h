@@ -153,6 +153,15 @@ struct RenderResult {
     std::vector<std::string> warnings;
 };
 
+// The visible surfaces, drawn by a host such as a game engine whose plug-in we are, instead of from the scene's meshes. Those are then only met by
+// rays. Four textures of drawn_size() in Use::fragment_read; see painted.slang for what they hold.
+struct PaintedSurfaces {
+    rhi::TextureHandle color{}, depth{}, normal{}, motion{};  // rgba16_float, r32_float, rgba8_unorm, rg16_float
+    std::array<float, 2> jitter{}, jitter_before{};  // where in a pixel its sample lies, from the centre, in drawn pixels, y down
+    float glow = 1;      // nits of a color of 1
+    bool still = false;  // nothing has moved since the picture before, the camera included
+};
+
 // One picture of a view that may move, as a window or a video shows it.
 struct LiveRequest {
     std::shared_ptr<const RenderScene> scene;
@@ -170,6 +179,9 @@ struct LiveRequest {
     bool count_not_finite = false;
     // Instead of a swapchain: a texture of this size in Format::bgra8_unorm with attachment usage, left in Use::fragment_read.
     std::optional<rhi::TextureHandle> target{};
+    // Then `target` is in rgba16_float and gets light itself, times the exposure, before bloom and the tone curve: the host does those.
+    bool linear = false;
+    std::optional<PaintedSurfaces> painted{};
     // As RenderRequest::overlay. One made for another size is left out: a window that is being resized.
     std::shared_ptr<const ui::Overlay> overlay{};
 };

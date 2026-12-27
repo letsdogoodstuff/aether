@@ -87,7 +87,7 @@ float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered, c
     else
     {
         float3 d = normalize(frame.view_direction(frame.sample_point(pixel)));
-        color = sky_at(pixel, d, true);
+        color = combine_params.sky.low.w != 0 ? combine_params.emissive.Load(at).rgb : sky_at(pixel, d, true);  // a host drew its own
         // The sky moves with the camera's rotation only.
         float4 now = mul(float4(d, 0), frame.clip_from_world_still), before = mul(float4(d, 0), frame.previous_clip_from_world);
         if (hole == 0) combine_params.motion[pixel] = before.w > 1e-6 && now.w > 1e-6 ? (before.xy / before.w - now.xy / now.w) * float2(0.5, -0.5) * float2(frame.size) : float2(0);

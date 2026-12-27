@@ -8,7 +8,7 @@ set(shader_dir ${PROJECT_SOURCE_DIR}/shaders)
 set(radiance_dir ${shader_dir}/radiance)
 # As aether_add_shaders, with the directories that the shaders of radiance mode import from.
 set(packages)
-foreach(source brdf_table skin sky_tables sky_light sky_blend aerial gbuffer direct_rays direct_maps shadow_map occlusion openness ambient resolve display bloom local_exposure inspect temporal upscale present overlay clouds cloud_sky cloud_noise
+foreach(source brdf_table skin sky_tables sky_light sky_blend aerial gbuffer painted direct_rays direct_maps shadow_map occlusion openness ambient resolve display bloom local_exposure inspect temporal upscale present overlay clouds cloud_sky cloud_noise
         glass_rays glass_maps rt_sky bounced glass_gather local_air_grid specks_draw specks_light unlit unlit_layer)
   list(APPEND packages ${shader_dir}/${source}.slang)
 endforeach()

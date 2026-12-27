@@ -20,7 +20,7 @@ public struct Sky
     public float haze;    // see atmosphere.slang
     public float cover;   // the level of an atmosphere's clouds, see cloud_layer.slang: 0 none
     public float4 low;    // the haze that an atmosphere has near the ground, see air.slang. x: extinction per km at height 0, y: height over which it falls to 1/e
-                          // z: how much of the light of the visible sky falls on what scatters it, see SkyLight.diffuse; mirrors and gloss show all of it
+                          // z: how much of the light of the visible sky falls on what scatters it, see SkyLight.diffuse; mirrors and gloss show all of it. w: not 0 if it is a host's picture, see RenderSky.picture
 
     // Whether something lies before the clear sky: then all but the background read a picture of the whole, see sky_radiance.
     public bool composed() { return cover > 0 || low.x > 0; }

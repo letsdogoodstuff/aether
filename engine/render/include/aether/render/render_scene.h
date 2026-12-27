@@ -102,17 +102,26 @@ inline std::array<float, 4> cloud_drift(const RenderLight& l, double seconds) {
     return {static_cast<float>(std::fmod(widths * 0.928, 1.0)), static_cast<float>(std::fmod(widths * 0.371, 1.0)), 1 / (10 * l.shade_size), l.shade_strength};
 }
 
+// A sky that a host made. Another one is another object.
+struct SkyPicture {
+    static constexpr std::uint32_t kWidth = 512, kHeight = 256;
+    // Half floats, RGBA, times RenderSky::color and nits. Rows from straight up to straight down; the middle of a row is -z, and to its right is +x.
+    std::vector<std::uint16_t> texels;
+    std::uint32_t number = 1;  // unlike that of any other in the process
+};
+
 struct RenderSky {
-    enum class Kind : std::uint8_t { none, uniform, atmosphere };
+    enum class Kind : std::uint8_t { none, uniform, atmosphere, picture };
     Kind kind = Kind::none;
     Vec3 color{1, 1, 1};
-    float nits = 0;      // uniform only, before the colour; an atmosphere follows from the sunlight, times the colour
+    float nits = 0;      // uniform and picture, before the colour; an atmosphere follows from the sunlight, times the colour
     // Atmosphere only: its sun, RenderScene::sun(), in lux on a facing surface.
     Vec3 above_air{};  // before the air takes its part; lights the sky
     Vec3 disk{};       // at the ground, from the whole disk. The light itself has what is above the horizon
     float haze = 0;    // its extinction per km at the ground, at 550 nm
     float clouds = 0;  // their level, see cloud_cover.h: 0 none
     float diffuse = 1; // factor on what falls on surfaces that scatter it, see SkyLight
+    std::shared_ptr<const SkyPicture> picture{};  // picture only: light alone, the background too
     friend bool operator==(const RenderSky&, const RenderSky&) = default;
 };
 

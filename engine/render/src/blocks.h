@@ -349,6 +349,15 @@ struct Upscale {
     }
 };
 
+struct Painted {
+    gpu::Frame frame{};
+    Descriptor color{}, depth{}, normal{}, motion{};
+    gpu::float2 jitter_before{};
+    float glow = 1;
+    std::uint32_t pad = 0;
+    using Self = Painted;
+    static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(frame), F(color), F(depth), F(normal), F(motion), F(jitter_before), F(glow), F(pad)}); }
+};
 struct Present {
     Descriptor picture{};
     gpu::uint2 size{};

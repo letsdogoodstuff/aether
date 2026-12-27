@@ -211,6 +211,7 @@ struct Renderer::Impl {
     std::uint32_t gi_width = 0, gi_height = 0;
     Descriptor gi_result{};
     Reflected reflected;  // refers to `rays` and `gi`: goes when they do
+    Pipeline painted, present_light;
     Pipeline bounced, bounced_and_reflected, rt_sky;
     Target rt_sky_target;
     std::optional<std::uint64_t> rt_sky_ready;  // the sky_version that rays see
@@ -539,6 +540,14 @@ struct Renderer::Impl {
         AETHER_CHECK(blocks::check<blocks::Present>(window));
         AETHER_TRY(cover, device.create_graphics_pipeline(window, {.vertex = "cover", .fragment = "copy", .colors = {{Format::bgra8_unorm}}, .cull = CullMode::none, .label = "window"}));
         present = std::move(cover);
+        AETHER_TRY(cover_light, device.create_graphics_pipeline(window, {.vertex = "cover", .fragment = "copy", .colors = {{Format::rgba16_float}}, .cull = CullMode::none, .label = "light for a host"}));
+        present_light = std::move(cover_light);
+        AETHER_TRY(given, load("painted"));
+        AETHER_CHECK(blocks::check<blocks::Painted>(given));
+        AETHER_TRY(takes, device.create_graphics_pipeline(given, {.vertex = "cover", .fragment = "painted",
+            .colors = {{Format::rg32_uint}, {Format::rgba8_srgb}, {Format::rgba8_unorm}, {Format::rgba16_float}, {Format::rg16_float}},
+            .depth = Format::d32_float, .depth_compare = rhi::CompareOp::greater_equal, .cull = CullMode::none, .label = "surfaces of a host"}));
+        painted = std::move(takes);
 
         const auto table = [&](Target& out, std::string label, Format format, std::uint32_t w, std::uint32_t h, std::uint32_t layers = 1) -> Result<void> {
             AETHER_TRY(t, make_target(std::move(label), format, w, h, TextureUsage::sampled | TextureUsage::storage, layers, MemoryCategory::texture));
@@ -611,6 +620,16 @@ struct Renderer::Impl {
         const bool computed = s.sky.kind == RenderSky::Kind::atmosphere;
         out.sun = four(to_sun, 2);
         if (s.sky.kind == RenderSky::Kind::none) return out;
+        if (s.sky.kind == RenderSky::Kind::picture) {
+            // As the picture of a whole computed sky, which has a haze that is too thin to see. All that lies behind it is left out.
+            if (!s.sky.picture || s.sky.picture->texels.size() != std::size_t{4} * SkyPicture::kWidth * SkyPicture::kHeight) return out;
+            out.kind = 2;
+            out.light = {1, 1, 1, 0};
+            out.scale = four(s.sky.color * s.sky.nits);
+            out.stored = 1;
+            out.low = {1e-20f, 1, s.sky.diffuse, static_cast<float>(s.sky.picture->number)};
+            return out;
+        }
         if (sun != nullptr) {
             const float radius = std::max(sun->radius, 1e-4f);
             out.sun[3] = sun->radius > 0 ? std::cos(radius) : 2;
@@ -671,6 +690,7 @@ struct Renderer::Impl {
     static bool composed(const gpu::Sky& sky) { return sky.cover > 0 || sky.low[0] > 0; }
     // `follow`: this is the next picture of a live view. eye: where it is among the clouds. To whole metres, so that views from almost
     // the same place share their tables, and a capture does not depend on which of them was first.
+    std::shared_ptr<const SkyPicture> sky_picture;  // of the scene that is being drawn
     Result<void> prepare_sky(CommandList& list, const gpu::Sky& sky, Clouds::Place eye, bool follow) {
         const Clouds::Place place{std::floor(eye[0] * 1000) / 1000, std::floor(eye[1] * 1000) / 1000};
         const bool known = sky_ready && same(*sky_ready, sky), drifted = sky.cover > 0 && far(place, sky_place, follow ? kDrift : 0);
@@ -681,6 +701,20 @@ struct Renderer::Impl {
         if (follow && sky_ready && follows(*sky_ready, sky)) {
             AETHER_CHECK(follow_sky(list, sky, place, drifts));
             sky_ready = sky;
+            return {};
+        }
+        if (sky_picture && sky.low[3] > 0) {
+            static_assert(SkyPicture::kWidth == Clouds::kSkyWidth && SkyPicture::kHeight == Clouds::kSkyHeight);
+            sky_way.makes = sky_way.goes = false;
+            AETHER_CHECK(need_whole(whole_target));
+            whole_target.to(list, Use::copy_write);
+            list.upload_texture(whole_target.texture, 0, 0, std::as_bytes(std::span(sky_picture->texels)));
+            whole_target.to(list, Use::compute_read);
+            if (panorama_target.use == Use::none) panorama_target.to(list, Use::compute_write), panorama_target.to(list, Use::compute_read);  // bound, though not read
+            AETHER_CHECK(make_tables(list, shown_sky(), sky, place, kCloudyParts, kCloudyParts.panorama + kCloudyParts.clouds, kCloudyParts.all()));
+            sky_ready = sky;
+            sky_place = place;
+            ++sky_steps;
             return {};
         }
         const bool new_sun = !sky_ready || !sky_way.ended() || sky_ready->sun != sky.sun;
@@ -1190,6 +1224,7 @@ struct Renderer::Impl {
         bool cut = false;     // radiance: what was on the screen has nothing to do with this frame
         bool forget = false;  // radiance: nor has the light in the world
         bool relight = false;  // radiance: the world is the same, but its light starts over
+        const PaintedSurfaces* painted = nullptr;  // instead of the scene's meshes, for the eye
     };
 
     void drop_lamps() {
@@ -1591,9 +1626,9 @@ struct Renderer::Impl {
     // The part of the pixels shown that get a new sample with each picture.
     float share() const { return static_cast<float>(targets.width) * static_cast<float>(targets.height) / (static_cast<float>(targets.shown.width) * static_cast<float>(targets.shown.height)); }
     // The picture has the shape of the output, however the drawn size was rounded.
-    gpu::Frame frame_of(const RenderCamera& camera, std::uint32_t index, float exposure, bool still) const {
+    gpu::Frame frame_of(const RenderCamera& camera, std::uint32_t index, float exposure, bool still, const std::array<float, 2>* given = nullptr) const {
         const Extent s = targets.shown;
-        const gpu::float2 jitter = still && scaled() ? rest_jitter(index) : frame_jitter(index);  // in drawn pixels
+        const gpu::float2 jitter = given != nullptr ? gpu::float2{(*given)[0], (*given)[1]} : still && scaled() ? rest_jitter(index) : frame_jitter(index);  // in drawn pixels
         gpu::Frame frame = make_frame(camera, s.width, s.height, {jitter[0] * static_cast<float>(s.width) / static_cast<float>(targets.width), jitter[1] * static_cast<float>(s.height) / static_cast<float>(targets.height)},
                                       exposure, index, light_count);
         frame.size = {targets.width, targets.height};
@@ -1808,7 +1843,16 @@ struct Renderer::Impl {
             // The sky counts as what light sees: only meshes with light_visible false are marked by an alpha of 0.
             list.begin_rendering({.colors = {{.texture = t.normal.texture}, {.texture = t.albedo.texture, .clear = {0, 0, 0, 1}}, {.texture = t.surface.texture},
                                              {.texture = t.emissive.texture}, {.texture = t.motion.texture}}, .depth = {.texture = t.depth.texture}});
-            if (visible.instances != 0) {
+            if (way.painted) {
+                const PaintedSurfaces& p = *way.painted;
+                AETHER_TRY(color, device.texture_descriptor(p.color));
+                AETHER_TRY(depth, device.texture_descriptor(p.depth));
+                AETHER_TRY(normal, device.texture_descriptor(p.normal));
+                AETHER_TRY(motion, device.texture_descriptor(p.motion));
+                list.bind_pipeline(painted);
+                list.bind_block(0, blocks::Painted{.frame = frame, .color = color, .depth = depth, .normal = normal, .motion = motion, .jitter_before = p.jitter_before, .glow = p.glow});
+                list.draw({.vertex_count = 3});
+            } else if (visible.instances != 0) {
                 AETHER_TRY(inputs, geometry_inputs(way, frame, visible));
                 blocks::GBuffer block{.geometry = inputs};
                 if (grounded) {
@@ -2517,6 +2561,7 @@ struct Renderer::Impl {
                 clouds->prepare(list);
             }
             if (clouds && sky.cover <= 0) clouds->forget(true);
+            sky_picture = next->sky.kind == RenderSky::Kind::picture ? next->sky.picture : nullptr;
             AETHER_CHECK(prepare_sky(list, sky, way.place, is_live && !way.cut && !way.forget));
             AETHER_CHECK(prepare_geometry(list, *next));
             if (rays) {  // what the GPU has whole, so that its structure is made
@@ -2689,6 +2734,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
             .place = Clouds::place_of(column(request.camera.transform, 3), request.scene->seconds)};
     AETHER_TRY(radiant, radiance_for(request.settings, *request.scene, request.camera));
     way.radiant = radiant;
+    way.painted = request.painted ? &*request.painted : nullptr;
     out.sky_visibility = way.sees_sky = sees_sky(way, *request.scene);
     while (live.running.size() >= 2 || (!live.running.empty() && device.finished(live.running.front().done))) AETHER_CHECK(collect(out));
 
@@ -2753,10 +2799,15 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     AETHER_CHECK(prepare(chosen, now, drawn.width, drawn.height, way, true));
     const bool new_look = std::exchange(look_changed, false);  // textures arrive after the scene that names them
     const bool still = !anew && same_view && live.scene == chosen && live.settings == request.settings && !new_look &&
-                       sky_version == sky_before;  // it may still follow a sun that has come to rest
+                       sky_version == sky_before &&  // it may still follow a sun that has come to rest
+                       (!request.painted || request.painted->still);
     way.still = still;
     const Rest& rest = way.radiant ? kRestOfGi : way.sees_sky ? kRestOfOpenness : kRestOfTheOthers;
-    AETHER_TRY(visible, visible_in(now, request.width, request.height));
+    Visible visible;
+    if (!request.painted) {
+        AETHER_TRY(seen, visible_in(now, request.width, request.height));
+        visible = std::move(seen);
+    }
 
     const float compensation = request.settings.exposure_compensation, night = night_of(*request.scene, now), seconds = std::max(request.seconds, 0.0f), brighter = through_lens(request.settings);
     live.night = std::clamp(night, live.night.value_or(night) - seconds, live.night.value_or(night) + seconds);
@@ -2799,7 +2850,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     out.ev100 = *live.ev100 - compensation;
     const float exposure = exposure_scale(out.ev100);
 
-    gpu::Frame frame = frame_of(now, static_cast<std::uint32_t>(live.number % 4096) + 1, exposure, still);
+    gpu::Frame frame = frame_of(now, static_cast<std::uint32_t>(live.number % 4096) + 1, exposure, still, request.painted ? &request.painted->jitter : nullptr);
     frame.previous_clip_from_world = clip_from_world(before, before.transform, request.width, request.height);
 
     std::optional<TextureHandle> back;
@@ -2854,9 +2905,21 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     const std::optional<Descriptor> over = settle_unlit(list, visible, frame, anew, still, least);
     if (!over) unlit->rest();
     record_measure(list, *picture, shown, exposure, over);
-    record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : brighter + metering::meant(*live.ev100 + brighter, *live.night)), over);
-    AETHER_CHECK(record_overlay(list, request.overlay));
-    if (back) {
+    if (request.linear && back) {
+        const auto pass = list.pass("window");
+        picture->to(list, Use::fragment_read);
+        list.barrier(*back, Use::none, Use::color_target);
+        list.begin_rendering({.colors = {{.texture = *back}}});
+        list.bind_pipeline(present_light);
+        list.bind_block(0, blocks::Present{.picture = picture->read, .size = {request.width, request.height}});
+        list.draw({.vertex_count = 3});
+        list.end_rendering();
+        list.barrier(*back, Use::color_target, Use::fragment_read);
+    } else {
+        record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : brighter + metering::meant(*live.ev100 + brighter, *live.night)), over);
+        AETHER_CHECK(record_overlay(list, request.overlay));
+    }
+    if (back && !request.linear) {
         const auto pass = list.pass("window");
         targets.display.to(list, Use::fragment_read);
         list.barrier(*back, Use::none, Use::color_target);
