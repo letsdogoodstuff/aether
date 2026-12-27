@@ -82,7 +82,7 @@ class Tap extends CompositorEffect:
 		needs_motion_vectors = true
 	func _render_callback(_type: int, data: RenderData) -> void:
 		var view = owner_view.get_ref()
-		if not view or not view.on:
+		if not view or not view.on or view.lens.is_empty():  # no camera yet: begun after this picture's _process
 			return
 		var rd := RenderingServer.get_rendering_device()
 		var buffers := data.get_render_scene_buffers() as RenderSceneBuffersRD
@@ -167,6 +167,7 @@ var _index := 0
 var _frames := 0
 var _cut := true
 var _new_world := false
+var _jumped := false
 var _solid := []
 var _now := {}               # the view being painted
 var _size := Vector2i.ZERO
@@ -857,8 +858,9 @@ func _paint(delta: float, jitter: Vector2) -> void:
 	lens = PackedFloat32Array([half*aspect,half,camera.near,camera.far,jitter.x,jitter.y,1.0 if ortho else 0.0,0])
 	var b := at.basis.orthonormalized()
 	var view := PackedFloat32Array([b.x.x,b.x.y,b.x.z,b.y.x,b.y.y,b.y.z,b.z.x,b.z.y,b.z.z,at.origin.x,at.origin.y,at.origin.z,
-		-half*2 if ortho else rad_to_deg(atan(half))*2,camera.near,camera.far,delta,jitter.x,jitter.y,0.0,2.0 if _new_world else 1.0 if _cut else 0.0])
+		-half*2 if ortho else rad_to_deg(atan(half))*2,camera.near,camera.far,delta,jitter.x,jitter.y,0.0,2.0 if _new_world else 1.0 if _cut or _jumped else 0.0])
 	_new_world = false
+	_jumped = false
 	_now = {"view":view,"lamps":_lamp_rows(),"at":at,"ortho":ortho,"fov":camera.fov,"size":camera.size,"near":camera.near,"far":camera.far,"wide":wide}
 
 
@@ -880,6 +882,11 @@ func gpu_times() -> PackedFloat64Array:
 func restart() -> void:
 	_cut = true
 	_new_world = true
+
+
+# The camera stands somewhere else in the same place: the picture starts afresh, the light in the scene stays known.
+func jump() -> void:
+	_jumped = true
 
 
 # The same for a material whose shader the game itself changes now and then: always the last one comes back.
