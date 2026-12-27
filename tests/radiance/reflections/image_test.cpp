@@ -67,6 +67,52 @@ TEST_CASE("mirrors and glossy metals show the room as the path tracer does") {
     }
 }
 
+TEST_CASE("polished ground shares isolated reflection samples and a mirror stays sharp") {
+    // A narrow luminous strip seen at an angle. At this distance the image
+    // on the polished plate is wider than a pixel even below kSharp.
+    for (float roughness : {0.0f, 0.092f}) {
+        struct Reading {
+            double light = 0, residual = 0, peak = 0;
+        };
+        std::array<Reading, 2> readings{};
+        for (bool filter : {false, true}) {
+            SceneData d;
+            d.add(quad({0, 0, 0}, {30, 0, 0}, {0, 0, -30}), metal(roughness));
+            d.add(quad({0, 2.6f, -2.5f}, {0.75f, 0, 0}, {0, 0, 0.19f}), matte(0, 100));
+            Stage s(std::move(d), {0, 1.4f, 1.3f}, {0, 0, 0}, {.filter = filter}, 480, 288);
+            s.frames(24);
+            Reading& r = readings[filter];
+            const std::size_t w = s.width;
+            for (int frame = 0; frame < 6; ++frame) {
+                s.frames(1);
+                const auto image = s.result();
+                const auto value = [&](std::size_t i) { return static_cast<double>(image[i][0]); };
+                for (std::size_t y = 1; y + 1 < s.height; ++y) {
+                    for (std::size_t x = 1; x + 1 < s.width; ++x) {
+                        const std::size_t i = y * w + x;
+                        const double sample = value(i);
+                        const double high = sample - 0.25 * (value(i - 1) + value(i + 1) + value(i - w) + value(i + w));
+                        r.residual += high * high;
+                        r.light += sample;
+                        r.peak = std::max(r.peak, sample);
+                    }
+                }
+            }
+        }
+        const auto& [raw, filtered] = readings;
+        REQUIRE(raw.light > 0);
+        REQUIRE(raw.residual > 0);
+        MESSAGE("roughness ", roughness, ", filtered / raw: total ", filtered.light / raw.light, ", residual power ", filtered.residual / raw.residual);
+        CHECK(filtered.peak > 0.95 * raw.peak);
+        CHECK(close(filtered.light / raw.light, 1, 0.04));
+        if (roughness == 0) {
+            CHECK(close(filtered.residual / raw.residual, 1, 0.01));
+        } else {
+            CHECK(filtered.residual < 0.6 * raw.residual);
+        }
+    }
+}
+
 TEST_CASE("the cheaper setting saves rays and still shows the room") {
     // 0.15: one pixel in 4 traces instead of one in 2. 0.4: as many rays, but fewer neighbours to share them with.
     for (const auto& [roughness, share] : {std::pair{0.15f, 0.5}, {0.4f, 1.0}}) {

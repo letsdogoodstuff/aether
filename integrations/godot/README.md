@@ -73,6 +73,12 @@ Rays use interpolated UVs, filtered color and emission textures and alpha cutout
 
 The primary metal response, leaf transmission and water ripples remain approximations. True transparency and overlays stay in Godot and may only receive sky light. Ray materials do not execute shader logic or read GPU-only canvas contents live. Alpha hash uses a 0.5 cutoff. The renderer can show the untextured material briefly while the first mip chain uploads.
 
+### Polished reflections
+
+With radiance on, a bright light reflected in wet paving or polished metal can break up into isolated dots. The reflection filter estimates the width of that reflection in pixels. For a narrow highlight it samples a fixed 3×3 area. Between roughness 0.10 and 0.35 it keeps four immediate neighbors and takes four samples farther out. Depth, slope, roughness and history limit how much each neighbor contributes. This pass runs on reflected light before compositing. It leaves the directly viewed artwork alone. A mirror at roughness 0.055 or below keeps its first sharp reflection. Rough surfaces seen in the mirror still use their own filter.
+
+The `polished ground` case in `reflections.image` compares the reflected energy, peak and fine detail of a light strip with the filter on and off. It tests a mirror and a plate at roughness 0.092. Thin highlights may still sparkle as the camera moves, especially at reduced internal resolution.
+
 ### Local light response
 
 The [Forward+ attenuation and cone response](https://github.com/godotengine/godot/blob/4.8-stable/servers/rendering/renderer_rd/shaders/scene_forward_lights_inc.glsl) and [light parameter conversion](https://github.com/godotengine/godot/blob/4.8-stable/servers/rendering/renderer_rd/storage_rd/light_storage.cpp) are the reference for Godot's regular energy units. The add-on uses the same falloff in direct lighting, GI and reflections. The emitter radius still limits the peak inside a source. Direct specular affects the highlight on the receiving surface. Indirect energy scales diffuse bounce in the irradiance cache. Reflections keep their own physically sampled light. Different BRDFs, sampling, custom shaders, physical light units, masks, projectors and shadow bias can give a different result in Godot.
