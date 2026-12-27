@@ -142,7 +142,7 @@ var environment: Environment  # what lights the scene: its sky. Set by the game 
 var radiance := true          # bounced light and reflections; false: direct light and the sky alone
 var scale := 1.0              # how much of the picture's width and height is drawn
 var shaders := ""             # the folder with Aether's compiled shaders
-var look := Callable()        # look.call(node, surface, material) -> {} or {"colors","indices","color","roughness","metallic","glow","casts","skip"}
+var look := Callable()        # look.call(node, surface, material) -> {} or {"colors","indices","color","texture","turn","cutoff","vertex_colors","roughness","metallic","glow","casts","skip"}
 var overlays: Array[Material] = []  # passes on top of painted materials that are markers, see twin()
 
 # For Tap, on the thread that draws.
@@ -542,11 +542,18 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 	var roughness := .8
 	var glow := Color.BLACK
 	var texture: Texture2D
+	var cutoff := 0.0
+	var turn := Vector4(1,1,0,0)  # of the texture: scale and offset
 	if material is BaseMaterial3D:
 		color = material.albedo_color.srgb_to_linear()
 		texture = material.albedo_texture
 		metallic = material.metallic
 		roughness = material.roughness
+		turn = Vector4(material.uv1_scale.x,material.uv1_scale.y,material.uv1_offset.x,material.uv1_offset.y)
+		if material.transparency==BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR:
+			cutoff = material.alpha_scissor_threshold
+		elif material.transparency==BaseMaterial3D.TRANSPARENCY_ALPHA_HASH:
+			cutoff = .5
 		if material.emission_enabled:
 			glow = material.emission.srgb_to_linear()*material.emission_energy_multiplier
 	color = given.get("color",color)
@@ -554,24 +561,32 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 	roughness = given.get("roughness",roughness)
 	glow = given.get("glow",glow)
 	texture = given.get("texture",texture)
+	cutoff = given.get("cutoff",cutoff)
+	turn = given.get("turn",turn)
 	var colors: PackedColorArray = given.get("colors",PackedColorArray())
 	var some: PackedInt32Array = given.get("indices",PackedInt32Array())
-	var key := "%d %d %d %d %d" % [mesh.get_instance_id(),surface,texture.get_instance_id() if texture else 0,hash(colors) if colors else 0,hash(some) if some else 0]
+	var key := "%d %d %d %d %d %.3f %s" % [mesh.get_instance_id(),surface,texture.get_instance_id() if texture else 0,hash(colors) if colors else 0,hash(some) if some else 0,cutoff,turn]
 	if not _meshes.has(key):
 		if texture:
 			picture = _picture(texture)
 		var arrays := mesh.surface_get_arrays(surface)
 		if arrays.is_empty() or arrays[Mesh.ARRAY_NORMAL]==null:
 			return -1
-		if colors.is_empty() and material is BaseMaterial3D and material.vertex_color_use_as_albedo and arrays[Mesh.ARRAY_COLOR]!=null:
+		var own: int = given.get("vertex_colors",0)  # 1: linear, 2: sRGB
+		if material is BaseMaterial3D and material.vertex_color_use_as_albedo:
+			own = 2 if material.vertex_color_is_srgb else 1
+		if colors.is_empty() and own and arrays[Mesh.ARRAY_COLOR]!=null:
 			colors = arrays[Mesh.ARRAY_COLOR]
-			if material.vertex_color_is_srgb:
+			if own==2:
 				for i in colors.size():
 					colors[i] = colors[i].srgb_to_linear()
 		var indices = some if some else arrays[Mesh.ARRAY_INDEX]
 		var uvs = arrays[Mesh.ARRAY_TEX_UV]
+		if uvs!=null and turn!=Vector4(1,1,0,0):
+			for i in uvs.size():
+				uvs[i] = uvs[i]*Vector2(turn.x,turn.y)+Vector2(turn.z,turn.w)
 		_meshes[key] = _light.add_mesh(arrays[Mesh.ARRAY_VERTEX],arrays[Mesh.ARRAY_NORMAL],indices if indices!=null else PackedInt32Array(),
-			uvs if uvs!=null else PackedVector2Array(),picture,colors)
+			uvs if uvs!=null else PackedVector2Array(),picture,colors,cutoff)
 	if _meshes[key]==0:
 		return -1
 	_uses[key] = _uses.get(key,0)+1
