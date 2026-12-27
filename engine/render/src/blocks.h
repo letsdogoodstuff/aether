@@ -308,19 +308,20 @@ struct CloudNoise {
     static Result<void> check(const rhi::ShaderBinding& b) { return rhi::check_block(b, sizeof(Self), {F(volume), F(map), F(size)}); }
 };
 
-struct Combine {
+struct alignas(16) Combine {
     gpu::Frame frame{};
     gpu::Sky sky{};
     gpu::Air air{};
     Descriptor state{}, panorama{}, clamped{}, depth{}, direct{}, indirect{}, emissive{}, motion{}, sum{}, air_light{}, clouds{};
     std::uint32_t average = 1, half_floats = 0;
     Descriptor layer{}, nearest{}, normal{}, albedo{}, surface{}, gathered{}, reflected{}, brdf_table{}, unlit{};
-    std::uint32_t covered = 0, end_padding = 0;
+    std::uint32_t covered = 0, soft_sun = 0;
+    Descriptor lights{};
     using Self = Combine;
     static Result<void> check(const rhi::ShaderBinding& b) {
         return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(air), F(state), F(panorama), F(clamped), F(depth), F(direct), F(indirect), F(emissive),
                                                   F(motion), F(sum), F(air_light), F(clouds), F(average), F(half_floats), F(layer), F(nearest),
-                                                  F(normal), F(albedo), F(surface), F(gathered), F(reflected), F(brdf_table), F(unlit), F(covered)});
+                                                  F(normal), F(albedo), F(surface), F(gathered), F(reflected), F(brdf_table), F(unlit), F(covered), F(soft_sun), F(lights)});
     }
 };
 

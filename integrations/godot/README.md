@@ -1,37 +1,75 @@
-# Aether as an add-on for Godot
+# Aether lighting for Godot
 
-Godot keeps drawing the game with its own materials, but without light. Aether lights what Godot has painted, with rays against
-the same meshes, and hands the picture back. Markers, labels and the user interface stay Godot's. Nothing in Godot is changed.
+The add-on pairs a Godot camera with Aether's Metal renderer. Godot draws the scene with the game's materials. Aether traces the real geometry, lights that image and presents it one frame later. Godot still draws overlays, transparent effects, labels and the UI. Use an Apple silicon Mac with Metal, Godot 4.8 and Forward+. The extension runs in the stock application.
 
-Works on macOS with Metal and Godot 4.8 (Forward+). Windows is not built and not tested.
+## Install a built kit
 
-## Build
+Copy the complete `addons/aether` folder to the root of the project. It contains the extension descriptor, `aether_view.gd`, the matching `bin/aether_godot.dylib`, and the compiled `shaders/*.shader` files. Keep the empty `shaders/.gdignore`. Do not mix native and script versions. Quit a running editor before replacing a library it has loaded.
 
-    git clone --branch godot-4.5-stable https://github.com/godotengine/godot-cpp   # and build it
-    cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DAETHER_GODOT=<godot-cpp> -DAETHER_GODOT_LIBRARY=<its static library>
-    ninja -C build/release -j6 aether_godot aether_render_shaders
+Open the project once before running it. For a fresh headless install, let the editor finish discovering extensions before the import exits. On Godot 4.8, an immediate first `--import` in a nearly empty project can crash during shutdown, including with the original library.
 
-A game needs in `res://addons/aether/`: `addon/aether.gdextension`, `addon/aether_view.gd`, `bin/aether_godot.dylib`
-(from `build/release/godot`) and `shaders/` (from `build/release/shaders`, with an empty `.gdignore`).
+```sh
+GODOT=/Applications/Godot.app/Contents/MacOS/Godot
+"$GODOT" --headless --path /path/to/game --editor --quit-after 45
+"$GODOT" --headless --path /path/to/game --import
+```
 
-## Use
+The shader packages must be available as real files. These instructions cover an imported project on disk. A packed game needs the packages deployed separately and `view.shaders` set to their absolute directory. If the native kit is optional, install the descriptor with its dylib so Godot does not attempt to load a missing library.
 
-    var view := preload("res://addons/aether/aether_view.gd").new()
+## Use in a game
+
+```gdscript
+const AetherView = preload("res://addons/aether/aether_view.gd")
+var view := AetherView.new()
+
+func _ready():
+    if not AetherView.available():
+        return
+    add_child(view)
     view.environment = $WorldEnvironment.environment
     view.shaders = ProjectSettings.globalize_path("res://addons/aether/shaders")
-    add_child(view)
-    if not view.begin(camera): print(view.problem)
-    ...
-    view.end()      # everything is as before
+    view.set_quality(true, 2.0 / 3.0)
+    if not view.begin($Camera3D):
+        push_warning(view.problem)
+```
 
-`radiance` turns bounced light and reflections on, `scale` is the share of the picture's width and height that is drawn before
-enlarging. A node's meta `aether` says how it is treated when the guess is wrong: `paint` (a lit surface), `behind` (backdrop),
-`over` (a marker on top), `off`. `look` lets a game say what color rays find on its own shaders.
+Use one view in the camera's viewport. Choose `set_quality(false, 2.0/3.0)` for direct and sky light, `set_quality(true, 2.0/3.0)` for bounced light and reflections with reconstruction or `set_quality(true, 1.0)` for native resolution. Call it while active to switch. The next draw reallocates the shared images, retaining scene geometry.
 
-## Known limits
+- Use `jump()` on a cut and `restart()` when replacing the level. Bind the new camera and environment if they changed.
+- Set `animated_materials` while a shader animates otherwise stationary surfaces, such as water ripples. A still camera and scene can otherwise accumulate fine detail across frames. `image_status()` reports the consecutive still frames and the configured upscaler.
+- Save and suspend the game's SDFGI, SSAO, SSIL and SSR while Aether renders. Use viewport scale 1 to avoid a second reconstruction. Keep the game's own settings for restoration. The view saves its camera attachment, visual layers and viewport antialiasing. Call `end()` before freeing it or going back to Godot lighting.
+- Use `view.on`, `view.problem` and `view.drawn` to show current status. `gpu_times()` returns and clears up to 4,096 recent Aether submission times. Use whole-frame timings when comparing with another renderer.
+- Reserve layers 20 for painted surfaces, 19 for lights, 18 for overlays when a GridMap is active and 17 for emissive geometry. Keep gameplay on other layers.
 
-- Light given off counts only above a color of 1. Below that it is taken for the surface's color.
-- Metals are lit as if they were not metal, though rays see their metal. Ripples of water do not bend reflections yet.
-- Light does not pass through leaves: dense needles look darker than in Godot.
-- See-through things are Godot's and get its sky light, but no lamps.
-- Shaders that paint light themselves, such as cartoon shading in `light()`, lose that part.
+## Scene support
+
+- **Skeletons.** The view reads the [registered skin](https://docs.godotengine.org/en/latest/classes/class_meshinstance3d.html#class-meshinstance3d-method-get-skin-reference) from the rendering server just before drawing. Independent poses share a mesh. Metal skins the ray geometry and updates bounds so shadows and reflected silhouettes follow the bones. Four weights per vertex are native. For eight weights, repeated bones are merged and the strongest four are normalized. Morph targets and shader-only vertex motion do not deform ray geometry.
+- **MultiMesh.** Three-dimensional instance transforms, visible counts and instance color multipliers work with shared mesh data. The buffer stride includes custom data. Aether does not interpret arbitrary shader logic in that data. Changes to CPU-visible buffers are polled. Account for buffer reads in very large or GPU-generated forests.
+- **GridMap and CSG.** [Grid cells](https://docs.godotengine.org/en/latest/classes/class_gridmap.html#class-gridmap-method-get-meshes) are grouped by mesh in temporary internal batches. The source map and collisions stay in place. Cells are checked every eight frames. Call `refresh(grid)` after an edit for the next update. [CSG](https://docs.godotengine.org/en/latest/classes/class_csgshape3d.html) contributes the evaluated root mesh after Godot finishes its Boolean operations. Operands do not become separate solid objects.
+- **Custom lighting.** A shader with a visible `void light()` declaration runs in Godot's regular light pass. Its geometry participates in Aether rays and depth testing. The entire node takes this path, including other surfaces on the same node. Ray hits use the material approximation. They cannot execute a Godot shader function. Use `set_meta("aether", "native")` for functions hidden in includes or macros.
+- **Lights.** The bridge follows light energy, author-enabled shadows and distance fade. The optional `aether_no_shadow` metadata on a lamp disables its ray shadows. When an unshadowed bulb is enclosed in a fixture its light can still reach the room. Sunlight and lamps still have different falloff and sampling from Godot.
+- **Atmosphere.** The environment's [sky contribution](https://docs.godotengine.org/en/latest/classes/class_environment.html#class-environment-property-ambient-light-sky-contribution) and explicit ambient color are kept separate. Godot applies its fog and final display transform.
+- **Soft sun.** On a painted view with a ray-traced sun, the renderer reconstructs visibility over neighboring pixels on the same receiving plane. Their normal, depth and orientation to the sun have to agree. The reconstruction leaves surface color, emission, lamps and reflected light separate. The sun is sorted before local lights. The first sun supplies the visibility channel.
+- **Emissive materials.** A separate black-environment pass draws just the emitters with their original shaders. Its depth is matched to the visible surface. Emission enters the lighting pipeline before temporal reconstruction, including values below white. Supply `emits(material)` to classify a shared shader by material if few of its instances emit.
+
+## Materials and markers
+
+Set the node's `aether` metadata to `paint`, `behind`, `over`, `native` or `off` to override the default. A transparent marker usually belongs to `over`. Use `view.overlays` for a next-pass marker and `refresh(node)` after changing materials or metadata. Keeping custom shaders on the native path can incur Godot light and shadow costs.
+
+For custom materials, supply `view.look` as a callable taking the geometry node, surface index and material. Return a dictionary with the needed overrides. `color` and `glow` are linear colors. `texture` uses `turn` as UV scale and offset. `vertex_colors` accepts 1 for linear or 2 for sRGB. Other fields are `roughness`, `metallic`, `cutoff`, `colors`, `indices`, `casts` and `skip`. Return `dynamic = true` for a material that changes with the time of day and use `update_surface(material, values)` for color, glow, roughness and metallic changes. A shared dynamic material has one set of values.
+
+The primary metal response, leaf transmission and water ripples remain approximations. Ray textures are sampled at mesh vertices. True transparency and overlays stay in Godot and may only receive sky light. An artist-authored shader can contribute a different color to rays than to the screen.
+
+## Build, stage and test
+
+From the Aether repository, use its normal Metal prerequisites and a built godot-cpp checkout. The tested bindings are `godot-4.5-stable` with an arm64 release static library. The runtime is Godot 4.8.
+
+```sh
+cmake --preset release -DAETHER_GODOT=/path/to/godot-cpp \
+    -DAETHER_GODOT_LIBRARY=/path/to/godot-cpp/build/bin/libgodot-cpp.macos.template_release.arm64.a
+tools/heavy.sh cmake --build --preset release --target aether_godot --parallel 5
+integrations/godot/stage.sh build/kit/addons/aether
+integrations/godot/tests/run.sh
+```
+
+Staging expects a new directory and leaves an existing installation alone. Set `AETHER_BUILD` for an alternate build tree. The test creates a new game below `build/` and prints the path of its logs and real 960 × 600 viewport PNGs. Results are independent of game assets. Set `GODOT_BIN` to override the executable. It requires a second display and runs one silent, unfocused window at a time with vsync disabled. The tests compare projected shadow patches and mirror colors, exercise live edits, check a custom light behind an occluder, reopen a view and check an enclosed lamp.

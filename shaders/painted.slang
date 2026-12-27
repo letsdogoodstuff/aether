@@ -5,7 +5,7 @@ import brdf;
 struct Params
 {
     Frame frame;
-    Texture2D<float4> color;   // linear albedo without what metals take from it, with what the surface gives off added. Where nothing is: the background
+    Texture2D<float4> color;   // linear albedo or the background. A second plane below the first may supply separate light.
     Texture2D<float> depth;    // as ours: 1 at the near plane, 0 at the far plane and where nothing is
     Texture2D<float4> normal;  // in the camera's space, y up, z towards it, halved and shifted to 0 to 1; w: roughness, see below
     Texture2D<float2> motion;  // to the previous position, in parts of the picture, y down, jitter included
@@ -54,9 +54,16 @@ Targets painted(float4 position : SV_Position)
     Targets o;
     o.depth = depth;
     o.normal = uint2(pack_normal(dot(n, n) > 1e-6 ? normalize(n) : float3(0, 1, 0)), 1);
-    // No surface returns more light than falls on it: what is above that, it gives off.
+    // A host can send two stacked planes, of equal size and sampled at the same
+    // jitter. Resolve light from signs and bulbs along with the rest of the scene.
+    // A single-plane host still supplies its emission as the excess over white.
+    uint width, height;
+    params.color.GetDimensions(width, height);
+    float3 glow = max(color - 1, 0);
+    if (height == 2 * frame.size.y)
+        glow += max(params.color.Load(at + int3(0, frame.size.y, 0)).rgb, 0);
     o.albedo = float4(min(color, 1), 1);
-    o.emissive = float4(min(max(color - 1, 0) * params.glow * frame.exposure, 65000), 0);
+    o.emissive = float4(min(glow * params.glow * frame.exposure, 65000), 0);
     o.surface = float4(saturate(rough), 0, 1, 0);
     o.motion = params.motion.Load(at) * float2(frame.size) + params.jitter_before - frame.jitter;
     return o;

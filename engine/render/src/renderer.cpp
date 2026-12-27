@@ -1987,7 +1987,10 @@ struct Renderer::Impl {
                                                     .layer = glass || layered ? t.layer.read : t.emissive.read, .nearest = glass ? t.nearest.read : t.normal.read,
                                                     .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read, .gathered = lit_in_combine ? gi_result : t.emissive.read,
                                                     .reflected = lit_in_combine ? reflected.result() : t.emissive.read, .brdf_table = brdf_target.read,
-                                                    .unlit = covered ? unlit->drawn() : t.emissive.read, .covered = covers(covered)};
+                                                    .unlit = covered ? unlit->drawn() : t.emissive.read, .covered = covers(covered),
+                                                    .soft_sun = way.painted && way.shadows == Shadows::rays && !scene->lights.empty() &&
+                                                        scene->lights.front().type == LightType::directional && scene->lights.front().cast_shadows &&
+                                                        scene->lights.front().radius > 0 ? 1u : 0u, .lights = lights};
             if (lit_in_combine && t.indirect.use != Use::compute_read) t.indirect.to(list, Use::compute_read);  // bound, though not read
             if (covered && unlit->backdrops()) {
                 blocks::Combine sky_alone = block;

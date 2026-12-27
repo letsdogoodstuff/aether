@@ -8,6 +8,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <numbers>
 #include <optional>
 #include <unordered_map>
@@ -15,6 +16,7 @@
 
 #include "aether/render/renderer.h"
 #include "aether/rhi/device.h"
+#include "../../engine/render/src/view.h"  // share the renderer's sampling sequences
 
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -33,6 +35,25 @@ Vec3 vec(const float* v) { return {v[0], v[1], v[2]}; }
 Vec3 times(Vec3 v, float by) { return {v.x * by, v.y * by, v.z * by}; }
 Vec3 unit(Vec3 v) { const float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); return l > 0 ? times(v, 1 / l) : v; }
 float linear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+// Aether's GPU skinning consumes four influences. Merge repeated indices (also used when
+// subdividing a cut-out), then keep the strongest four on Godot's optional eight-weight meshes.
+SkinVertex influences(const std::int32_t* indices, const float* weights, std::size_t count) {
+    std::array<std::uint16_t, 8> bone{};
+    std::array<float, 8> amount{};
+    std::size_t used = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (indices[i] < 0 || indices[i] > 65535 || !std::isfinite(weights[i]) || weights[i] <= 0) continue;
+        std::size_t at = 0;
+        while (at < used && bone[at] != indices[i]) ++at;
+        if (at == used) bone[used++] = static_cast<std::uint16_t>(indices[i]);
+        amount[at] += weights[i];
+    }
+    for (std::size_t i = 4; i < used; ++i) {
+        const auto least = static_cast<std::size_t>(std::min_element(amount.begin(), amount.begin() + 4) - amount.begin());
+        if (amount[i] > amount[least]) { amount[least] = amount[i]; bone[least] = bone[i]; }
+    }
+    return skin_vertex({bone[0], bone[1], bone[2], bone[3]}, {amount[0], amount[1], amount[2], amount[3]});
+}
 // Godot's Transform3D as twelve numbers: x, y, z axis and origin. Its space is ours: right-handed, y up, -z forward.
 Mat4 matrix(const float* f, bool rigid) {
     Mat4 m{};
@@ -58,6 +79,19 @@ class AetherLight : public godot::RefCounted {
     std::uint64_t painted_value = 0;
     std::deque<rhi::Submission> running;
     std::unordered_map<int, std::shared_ptr<const Mesh>> meshes;
+    struct Rig {
+        godot::PackedInt32Array rows;  // one row per surface, shared by this one figure
+        std::vector<Mat4> joints;
+        std::uint64_t pose = 0;
+    };
+    std::map<std::int32_t, Rig> rigs;
+    std::uint64_t next_pose = 0;
+    struct Batch {
+        godot::PackedFloat32Array buffer;
+        std::size_t count, stride;
+        bool tint;
+    };
+    std::unordered_map<std::int64_t, Batch> batches;
     struct Picture {
         std::vector<std::array<float, 3>> texels;
         std::vector<float> cover;  // empty: opaque everywhere
@@ -77,14 +111,20 @@ class AetherLight : public godot::RefCounted {
     std::uint32_t width = 0, height = 0;
     Settings settings{};
     std::array<float, 2> jitter_before{};
-    std::vector<double> gpu_ms;
+    std::deque<double> gpu_ms;
+    std::uint32_t still_frames = 0;
+    Upscaler upscaler = Upscaler::none;
     godot::String trouble;
 
     bool say(const Errors& errors, const char* what) { trouble = godot::String(what) + ": " + errors.front().message.c_str(); return false; }
     void retire() {
         const rhi::Submission done = running.front(); running.pop_front();
         if (const auto ok = device->wait(done); !ok) say(ok.error(), "wait");
-        if (const auto ms = device->gpu_time(done)) gpu_ms.push_back(*ms);
+        if (const auto ms = device->gpu_time(done)) {
+            // A game need never collect diagnostics. Keep the last 4096 samples at most.
+            if (gpu_ms.size() == 4096) gpu_ms.pop_front();
+            gpu_ms.push_back(*ms);
+        }
     }
     // Godot's queue goes on with what it gets from now on when `event` has the value, or gives it the value when all it has got is done.
     void tell_host(id<MTLSharedEvent> event, std::uint64_t value, bool waits) {
@@ -106,8 +146,11 @@ class AetherLight : public godot::RefCounted {
             for (int i = 0; i <= kPainted; ++i) {
                 using enum rhi::Format;
                 const bool lit = i == kPainted;
+                // One Metal hand-off for two matched HDR planes. The lower plane holds
+                // emission and constant ambient so both are resolved before AA/upscaling.
+                const auto rows = lit ? height : (i == 0 ? 2u : 1u) * drawn.height;
                 auto t = device->create_texture({.format = std::array{rgba16_float, r32_float, rgba8_unorm, rg16_float, rgba16_float}[static_cast<std::size_t>(i)],
-                                                 .width = lit ? width : drawn.width, .height = lit ? height : drawn.height,
+                                                 .width = lit ? width : drawn.width, .height = rows,
                                                  .usage = rhi::TextureUsage::sampled | (lit ? rhi::TextureUsage::attachment : rhi::TextureUsage::storage),
                                                  .category = rhi::MemoryCategory::render_target, .label = lit ? "lit, for godot" : "painted by godot"});
                 if (!t) return say(t.error(), "texture");
@@ -127,7 +170,10 @@ protected:
         godot::ClassDB::bind_method(D_METHOD("drawn"), &AetherLight::drawn);
         godot::ClassDB::bind_method(D_METHOD("texture", "set", "index"), &AetherLight::texture);
         godot::ClassDB::bind_method(D_METHOD("add_picture", "rgba", "width", "height"), &AetherLight::add_picture);
-        godot::ClassDB::bind_method(D_METHOD("add_mesh", "positions", "normals", "indices", "uvs", "picture", "colors", "cutoff"), &AetherLight::add_mesh);
+        godot::ClassDB::bind_method(D_METHOD("add_mesh", "positions", "normals", "indices", "uvs", "picture", "colors", "cutoff", "bones", "weights"), &AetherLight::add_mesh,
+                                    DEFVAL(godot::PackedInt32Array()), DEFVAL(godot::PackedFloat32Array()));
+        godot::ClassDB::bind_method(D_METHOD("pose", "rows", "transforms"), &AetherLight::pose);
+        godot::ClassDB::bind_method(D_METHOD("batch", "row", "buffer", "count", "stride", "tint"), &AetherLight::batch);
         godot::ClassDB::bind_method(D_METHOD("remove_mesh", "id"), &AetherLight::remove_mesh);
         godot::ClassDB::bind_method(D_METHOD("place", "instances", "surfaces"), &AetherLight::place);
         godot::ClassDB::bind_method(D_METHOD("sky", "half_floats"), &AetherLight::sky);
@@ -135,6 +181,8 @@ protected:
         godot::ClassDB::bind_method(D_METHOD("times"), &AetherLight::times_taken);
         godot::ClassDB::bind_method(D_METHOD("passes"), &AetherLight::passes);
         godot::ClassDB::bind_method(D_METHOD("signals"), &AetherLight::signals);
+        godot::ClassDB::bind_method(D_METHOD("image_status"), &AetherLight::image_status);
+        godot::ClassDB::bind_method(D_METHOD("sample_offset", "index"), &AetherLight::sample_offset);
     }
 
 public:
@@ -164,6 +212,8 @@ public:
                 while (!running.empty()) retire();
                 (void)device->wait_idle();
             }
+            gpu_ms.clear();
+            still_frames = 0; upscaler = Upscaler::none;
             world = new_world(); changed = true;
             return make_textures();
         }
@@ -175,7 +225,8 @@ public:
             if (painted_event.signaledValue < painted_value) painted_event.signaledValue = painted_value;
             if (renderer) (void)renderer->finish_live();
             (void)device->wait_idle();
-            running.clear(); last.reset(); built = std::make_shared<RenderScene>(); meshes.clear(); pictures.clear();
+            running.clear(); last.reset(); built = std::make_shared<RenderScene>(); meshes.clear(); pictures.clear(); rigs.clear(); batches.clear();
+            gpu_ms.clear(); last_lamps.clear();
             renderer.reset();
             for (auto& set : sets) for (Shared& s : set) { s.native = nil; s.texture.reset(); }
             device.reset(); host = nil; painted_event = nil; painted_value = 0;
@@ -199,17 +250,23 @@ public:
     }
     // Rays need no more of a texture than its color at each corner. `colors`: linear; both are multiplied.
     int add_mesh(const godot::PackedVector3Array& positions, const godot::PackedVector3Array& normals, const godot::PackedInt32Array& indices, const godot::PackedVector2Array& uvs, int picture,
-                 const godot::PackedColorArray& colors, double cutoff) {
+                 const godot::PackedColorArray& colors, double cutoff, const godot::PackedInt32Array& bones, const godot::PackedFloat32Array& weights) {
         MeshData data;
         const auto count = static_cast<std::size_t>(positions.size());
-        if (count == 0 || normals.size() != positions.size()) return 0;
+        if (count == 0 || (!normals.is_empty() && normals.size() != positions.size())) return 0;
+        if (!bones.is_empty() && weights.size() == bones.size() && (bones.size() == 4 * positions.size() || bones.size() == 8 * positions.size())) {
+            const auto stride = static_cast<std::size_t>(bones.size()) / count;
+            data.skin.reserve(count);
+            for (std::size_t i = 0; i < count; ++i)
+                data.skin.push_back(influences(bones.ptr() + i * stride, weights.ptr() + i * stride, stride));
+        }
         const auto found = pictures.find(picture);
         const Picture* p = found != pictures.end() && uvs.size() == positions.size() ? &found->second : nullptr;
         const bool tinted = colors.size() == positions.size();
         data.positions.reserve(count); data.normals.reserve(count);
         for (std::int64_t i = 0; i < positions.size(); ++i) {
             data.positions.push_back({positions[i].x, positions[i].y, positions[i].z});
-            const Vec3 n = unit({normals[i].x, normals[i].y, normals[i].z});
+            const Vec3 n = normals.is_empty() ? Vec3{} : unit({normals[i].x, normals[i].y, normals[i].z});
             data.normals.push_back(n.x == 0 && n.y == 0 && n.z == 0 ? Vec3{0, 1, 0} : n);
             if (!p && !tinted) continue;
             std::array<float, 4> c{1, 1, 1, 1};
@@ -220,7 +277,26 @@ public:
         }
         if (indices.is_empty()) for (std::uint32_t i = 0; i + 2 < count; i += 3) for (const std::uint32_t k : {0u, 2u, 1u}) data.indices.push_back(i + k);
         for (std::int64_t i = 0; i + 2 < indices.size(); i += 3)  // Godot's front faces are clockwise, ours are not
-            for (const int k : {0, 2, 1}) data.indices.push_back(static_cast<std::uint32_t>(indices[i + k]));
+            for (const int k : {0, 2, 1}) {
+                const auto index = static_cast<std::uint32_t>(indices[i + k]);
+                if (index >= count) { trouble = "Mesh index outside vertex buffer"; return 0; }
+                data.indices.push_back(index);
+            }
+        if (normals.is_empty()) {
+            // Procedural ArrayMeshes can be positions only. Form area-weighted vertex
+            // normals before alpha cutout so that subdivided vertices inherit them.
+            data.normals.assign(count, {});
+            for (std::size_t i = 0; i + 2 < data.indices.size(); i += 3) {
+                const auto a = data.indices[i], b = data.indices[i + 1], c = data.indices[i + 2];
+                const Vec3 p0 = data.positions[a], p1 = data.positions[b], p2 = data.positions[c];
+                const Vec3 u{p1.x - p0.x, p1.y - p0.y, p1.z - p0.z}, v{p2.x - p0.x, p2.y - p0.y, p2.z - p0.z};
+                const Vec3 n{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
+                for (auto corner : {a, b, c}) {
+                    auto& add = data.normals[corner]; add.x += n.x; add.y += n.y; add.z += n.z;
+                }
+            }
+            for (auto& n : data.normals) n = n == Vec3{} ? Vec3{0, 1, 0} : unit(n);
+        }
         if (p && !p->cover.empty() && cutoff > 0) cut_out(data, uvs, *p, static_cast<float>(cutoff));
         if (data.indices.empty()) return 0;
         data.parts.push_back({0, static_cast<std::uint32_t>(data.indices.size())});
@@ -230,21 +306,97 @@ public:
         return next_id++;
     }
     void remove_mesh(int id) { meshes.erase(id); }
+    // One palette per MeshInstance3D, even when several people wear the same mesh.
+    // An empty palette retires the registration before the view recycles a row.
+    bool pose(const godot::PackedInt32Array& rows, const godot::PackedFloat32Array& transforms) {
+        if (rows.is_empty() || rows[0] < 0 || transforms.size() % 12 != 0) return false;
+        if (transforms.is_empty()) return rigs.erase(rows[0]) != 0;
+        auto& rig = rigs[rows[0]];
+        bool moved = rig.rows != rows || rig.joints.size() != static_cast<std::size_t>(transforms.size() / 12);
+        rig.joints.resize(static_cast<std::size_t>(transforms.size() / 12));
+        for (std::size_t i = 0; i < rig.joints.size(); ++i) {
+            const Mat4 joint = matrix(transforms.ptr() + 12 * i, false);
+            moved |= joint != rig.joints[i];
+            rig.joints[i] = joint;
+        }
+        if (moved) { rig.rows = rows; rig.pose = ++next_pose; }
+        return moved;
+    }
+    // One buffer shared by every surface of a MultiMesh. A negative count releases a row.
+    void batch(std::int64_t row, const godot::PackedFloat32Array& buffer, int count, int stride, bool tint) {
+        if (count < 0 || (stride != 12 && stride != 16 && stride != 20)) { batches.erase(row); return; }
+        batches[row] = {buffer, static_cast<std::size_t>(std::min<std::int64_t>(count, buffer.size() / stride)),
+                        static_cast<std::size_t>(stride), tint && stride >= 16};
+    }
     // Per instance: transform (12), mesh, surface, what tells it from others, whether it casts shadows. Per surface: color (3), metallic, roughness, light given off (3).
     void place(const godot::PackedFloat32Array& instances, const godot::PackedFloat32Array& surfaces) {
-        built->instances.clear(); built->materials.clear(); built->meshes.clear();
-        for (const float* f = surfaces.ptr(); f + kSurface <= surfaces.ptr() + surfaces.size(); f += kSurface)
+        built->instances.clear(); built->materials.clear(); built->meshes.clear(); built->figures.clear();
+        for (std::int64_t i = 0; i + kSurface <= surfaces.size(); i += kSurface) {
+            const float* f = surfaces.ptr() + i;
             built->materials.push_back({.base_color = vec(f), .emissive = times(vec(f + 5), kNits), .roughness = f[4], .metallic = f[3]});
+        }
         std::unordered_map<int, std::uint32_t> used;
-        for (const float* f = instances.ptr(); f + kInstance <= instances.ptr() + instances.size(); f += kInstance) {
+        std::vector<std::size_t> placed;
+        if (!rigs.empty()) placed.resize(static_cast<std::size_t>(instances.size() / kInstance), SIZE_MAX);
+        for (std::int64_t i = 0; i + kInstance <= instances.size(); i += kInstance) {
+            const float* f = instances.ptr() + i;
             const auto mesh = meshes.find(static_cast<int>(f[12]));
             const auto surface = static_cast<std::uint32_t>(f[13]);
             if (mesh == meshes.end() || surface >= built->materials.size()) continue;
             const auto [at, fresh] = used.try_emplace(mesh->first, static_cast<std::uint32_t>(built->meshes.size()));
             if (fresh) built->meshes.push_back(mesh->second);
             const Mat4 to = matrix(f, false);
-            built->instances.push_back({.entity = {static_cast<std::uint64_t>(f[14])}, .mesh = at->second, .part = 0, .material = surface, .cast_shadows = f[15] != 0, .transform = to, .previous_transform = to,
-                                        .bounds = transform_bounds(to, mesh->second->bounds())});
+            const auto put = [&](const Mat4& transform, std::uint32_t material, std::uint64_t instance) {
+                built->instances.push_back({.entity = {static_cast<std::uint64_t>(f[14]) | (instance << 24)}, .mesh = at->second, .part = 0,
+                                            .material = material, .cast_shadows = f[15] != 0, .transform = transform, .previous_transform = transform,
+                                            .bounds = transform_bounds(transform, mesh->second->bounds())});
+            };
+            if (const auto found = batches.find(i / kInstance); found != batches.end()) {
+                const Batch& b = found->second;
+                for (std::size_t n = 0; n < b.count; ++n) {
+                    // Godot MultiMesh stores three rows, unlike the columns in place().
+                    const float* v = b.buffer.ptr() + n * b.stride;
+                    Mat4 local;
+                    for (std::size_t r = 0; r < 3; ++r) for (std::size_t c = 0; c < 4; ++c) local.m[c * 4 + r] = v[r * 4 + c];
+                    const float det = v[0] * (v[5] * v[10] - v[6] * v[9]) - v[1] * (v[4] * v[10] - v[6] * v[8]) + v[2] * (v[4] * v[9] - v[5] * v[8]);
+                    if (!std::isfinite(det) || std::abs(det) < 1e-12f) continue;  // collapsed or uninitialised
+                    auto material = surface;
+                    if (b.tint) {
+                        auto tinted = built->materials[surface];
+                        tinted.base_color = {tinted.base_color.x * v[12], tinted.base_color.y * v[13], tinted.base_color.z * v[14]};
+                        material = static_cast<std::uint32_t>(built->materials.size());
+                        built->materials.push_back(std::move(tinted));
+                    }
+                    put(to * local, material, n + 1);
+                }
+            } else {
+                if (!placed.empty()) placed[static_cast<std::size_t>(i / kInstance)] = built->instances.size();
+                put(to, surface, 0);
+            }
+        }
+        // The native renderer already skins on Metal and refits the acceleration structure.
+        // Group the surfaces into one figure. Both parts and figures must be ordered by entity
+        // so the renderer can look up the previous pose for motion and temporal reuse.
+        for (const auto& [key, rig] : rigs) {
+            RenderFigure figure{.entity = {static_cast<std::uint64_t>(key) + 1}, .pose = rig.pose};
+            for (std::int64_t k = 0; k < rig.rows.size(); ++k) {
+                const auto row = static_cast<std::size_t>(rig.rows[k]);
+                if (row >= placed.size() || placed[row] == SIZE_MAX) continue;
+                auto& instance = built->instances[placed[row]];
+                const auto& joints = built->meshes[instance.mesh]->joint_bounds();
+                if (joints.empty() || joints.back().joint >= rig.joints.size()) continue;
+                instance.figure = static_cast<std::uint32_t>(built->figures.size());
+                figure.transform = figure.previous_transform = instance.transform;
+                figure.parts.push_back({.entity = instance.entity, .mesh = instance.mesh, .cast_shadows = instance.cast_shadows});
+                auto bounds = transform_bounds(rig.joints[joints.front().joint], joints.front().bounds);
+                for (const auto& j : joints) bounds = merge(bounds, transform_bounds(rig.joints[j.joint], j.bounds));
+                instance.bounds = transform_bounds(instance.transform, bounds);
+            }
+            if (!figure.parts.empty()) {
+                std::ranges::sort(figure.parts, {}, &RenderFigure::Part::entity);
+                figure.joints = figure.previous_joints = rig.joints;
+                built->figures.push_back(std::move(figure));
+            }
         }
         std::ranges::sort(built->instances, {}, [](const RenderInstance& i) { return std::tuple(i.mesh, i.part, i.entity); });
         changed = true;
@@ -269,7 +421,8 @@ public:
             if (!device || view.size() < kView + 4 || set < 0 || set >= kSets) return false;
             const float* v = view.ptr();
             if (v[19] > 1) world = new_world(), changed = true;
-            std::vector<float> now(lamps.ptr(), lamps.ptr() + lamps.size());
+            std::vector<float> now;
+            if (!lamps.is_empty()) now.assign(lamps.ptr(), lamps.ptr() + lamps.size());
             if (changed || now != last_lamps || !last) {
                 auto s = std::make_shared<RenderScene>(*built);
                 s->world = world; s->revision = s->tick = ++number;
@@ -291,6 +444,8 @@ public:
                                                                     .jitter = jitter, .jitter_before = cut ? jitter : jitter_before, .glow = kNits, .still = v[18] != 0}});
             jitter_before = jitter;
             if (!drawn) return say(drawn.error(), "light");
+            still_frames = drawn->still;
+            upscaler = drawn->upscaler;
             running.push_back(drawn->done);
             tell_host((__bridge id<MTLSharedEvent>)device->native_event(rhi::QueueType::graphics), drawn->done.value, true);
             return true;
@@ -302,6 +457,17 @@ public:
         const id<MTLSharedEvent> e = (__bridge id<MTLSharedEvent>)device->native_event(rhi::QueueType::graphics);
         return godot::String(std::format("painted {} of {}, lit {} of {}, {}", painted_event.signaledValue, painted_value, e.signaledValue, running.empty() ? 0 : running.back().value,
                                          [NSStringFromClass([host class]) UTF8String]).c_str());
+    }
+    godot::Vector2 sample_offset(std::uint32_t index) const {
+        const auto j = still_frames && settings.resolution_scale < 1 ? rest_jitter(index) : frame_jitter(index);
+        return {j[0], j[1]};
+    }
+    // Last submitted frame. No readback or wait on the GPU.
+    godot::Dictionary image_status() const {
+        godot::Dictionary out;
+        out["still_frames"] = still_frames;
+        out["upscaler"] = godot::String(std::string(aether::render::to_string(upscaler)).c_str());
+        return out;
     }
     // Milliseconds of each pass of the newest picture that is finished.
     godot::Dictionary passes() {
@@ -340,6 +506,16 @@ private:
                 data.positions.push_back({mid(pa.x, pb.x), mid(pa.y, pb.y), mid(pa.z, pb.z)});
                 const Vec3 n = unit({mid(na.x, nb.x), mid(na.y, nb.y), mid(na.z, nb.z)});
                 data.normals.push_back(n.x == 0 && n.y == 0 && n.z == 0 ? na : n);
+                if (!data.skin.empty()) {
+                    std::array<std::int32_t, 8> bones;
+                    std::array<float, 8> weights;
+                    for (std::size_t i = 0; i < 8; ++i) {
+                        const auto& v = data.skin[i < 4 ? a : b];
+                        bones[i] = v.joints[i % 4];
+                        weights[i] = static_cast<float>(v.weights[i % 4]);
+                    }
+                    data.skin.push_back(influences(bones.data(), weights.data(), 8));
+                }
                 uv.push_back({mid(uv[a][0], uv[b][0]), mid(uv[a][1], uv[b][1])});
                 if (colored) { const auto ca = data.colors[a], cb = data.colors[b]; data.colors.push_back({mid(ca[0], cb[0]), mid(ca[1], cb[1]), mid(ca[2], cb[2]), 1}); }
             }
@@ -376,7 +552,8 @@ private:
     }
     static void light_up(RenderScene& s, const godot::PackedFloat32Array& lamps) {
         s.lights.clear();
-        for (const float* f = lamps.ptr(); f + kLamp <= lamps.ptr() + lamps.size(); f += kLamp) {
+        for (std::int64_t i = 0; i + kLamp <= lamps.size(); i += kLamp) {
+            const float* f = lamps.ptr() + i;
             const Mat4 at = matrix(f, true);
             RenderLight l;
             l.entity = {static_cast<std::uint64_t>(f[12])};
@@ -387,7 +564,8 @@ private:
             l.color = vec(f + 15); l.intensity = kPi * kNits;  // a white surface facing a light of energy 1 has radiance 1 in Godot
             l.range = f[18];
             // Light falls with the square of the distance. Godot lets a scene choose another power, 1 unless it does: then both agree at half the range.
-            if (l.type != LightType::directional && l.range > 0) l.intensity *= std::pow(std::max(l.range / 2, 0.1f), 2 - std::clamp(f[21], 0.0f, 2.0f)); l.radius = f[20];
+            if (l.type != LightType::directional && l.range > 0) l.intensity *= std::pow(std::max(l.range / 2, 0.1f), 2 - std::clamp(f[21], 0.0f, 2.0f));
+            l.radius = f[20];
             l.cos_outer = std::cos(f[19] * kPi / 180); l.cos_inner = std::max(std::cos(f[19] * 0.8f * kPi / 180), l.cos_outer + 1e-4f);
             s.lights.push_back(l);
         }

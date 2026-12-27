@@ -4,9 +4,11 @@ extends Node
 # markers, flames, rain, labels, menus. The game keeps its camera, its nodes and its lamps. What is shown is one picture old.
 #
 # A node may say how it is treated with set_meta("aether", ...): "paint" lit by Aether, "behind" painted, but as the background,
-# "over" drawn by Godot on top, "off" not at all.
+# "over" drawn by Godot on top, "native" drawn with Godot's own light yet present for rays, "off" not at all.
 const LIT := 1 << 19        # the visual layer of what Aether lights
 const LAMPS := 1 << 18      # and of the lamps that it does that with: Godot draws no shadow maps for them
+const OVER := 1 << 17       # used while GridMaps occupy layer 1
+const EMIT := 1 << 16       # emitter-only camera, no ambient light
 const EVERYTHING := 0xFFFFF
 const INSTANCE := 16
 const COPY := """#version 450
@@ -16,11 +18,11 @@ layout(set = 0, binding = 1) uniform sampler2D depth;
 layout(set = 0, binding = 2) uniform sampler2D normal;
 layout(set = 0, binding = 3) uniform sampler2D motion;
 layout(set = 0, binding = 4) uniform sampler2D solid;
-layout(set = 0, binding = 5, rgba16f) uniform restrict writeonly image2D to_color;
-layout(set = 0, binding = 6, r32f) uniform restrict writeonly image2D to_depth;
+layout(set = 0, binding = 5, rgba16f) uniform restrict image2D to_color;
+layout(set = 0, binding = 6, r32f) uniform restrict image2D to_depth;
 layout(set = 0, binding = 7, rgba8) uniform restrict writeonly image2D to_normal;
 layout(set = 0, binding = 8, rg16f) uniform restrict writeonly image2D to_motion;
-layout(push_constant) uniform Push { vec4 lens; vec4 jitter; } push;  // tangents of half the angles, near, far; z: 1 for an orthographic camera
+layout(push_constant) uniform Push { vec4 lens; vec4 jitter; vec4 ambient; } push;
 float along(float d) { return push.jitter.z != 0.0 ? push.lens.w - d * (push.lens.w - push.lens.z) : push.lens.z * push.lens.w / (push.lens.z + d * (push.lens.w - push.lens.z)); }
 vec3 place(ivec2 p, vec2 size) {
 	vec2 at = (vec2(p) + 0.5 + push.jitter.xy) / size * 2.0 - 1.0;
@@ -28,7 +30,7 @@ vec3 place(ivec2 p, vec2 size) {
 	return vec3(vec2(at.x, -at.y) * push.lens.xy * (push.jitter.z != 0.0 ? 1.0 : z), -z);
 }
 void main() {
-	ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = imageSize(to_color);
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = imageSize(to_depth);
 	if (any(greaterThanEqual(p, size))) return;
 	float d = texelFetch(depth, p, 0).r;
 	vec4 n = texelFetch(normal, p, 0);
@@ -40,16 +42,44 @@ void main() {
 		n = vec4(normalize(cross(x, y)) * 0.5 + 0.5, 0.06 * 127.0 / 255.0);
 	}
 	if (d > 0.0 && length(place(p, vec2(size))) > 0.9 * push.lens.w) d = 0.0;  // a backdrop
-	imageStore(to_color, p, texelFetch(color, p, 0));
+	vec4 paint = texelFetch(color, p, 0);
+	// Only use glow from the same fragment. The emitter-only pass can see
+	// lamps behind walls and under a transparent surface that writes depth.
+	ivec2 bottom = p + ivec2(0, size.y);
+	vec3 glow = vec3(0.0);
+	if (push.jitter.w > 0.0 && d > 0.0 && abs(imageLoad(to_depth, p).r - d) <= max(d * 0.00002, 1e-9)) {
+		glow = clamp(imageLoad(to_color, bottom).rgb, vec3(0.0), max(paint.rgb, vec3(0.0)));
+		paint.rgb -= glow;
+	}
+	vec3 fill = d > 0.0 ? clamp(paint.rgb, vec3(0.0), vec3(1.0)) * push.ambient.rgb : vec3(0.0);
+	imageStore(to_color, bottom, vec4(glow + fill, 1.0));
+	imageStore(to_color, p, paint);
 	imageStore(to_depth, p, vec4(d));
 	imageStore(to_normal, p, n);
 	imageStore(to_motion, p, texelFetch(motion, p, 0));
+}"""
+const EMISSION := """#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D depth;
+layout(set = 0, binding = 1) uniform sampler2D color;
+layout(set = 0, binding = 2, rgba16f) uniform restrict writeonly image2D to_color;
+layout(set = 0, binding = 3, r32f) uniform restrict writeonly image2D to_depth;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 size = imageSize(to_depth);
+	if (any(greaterThanEqual(p, size))) return;
+	imageStore(to_color, p + ivec2(0, size.y), texelFetch(color, p, 0));
+	imageStore(to_depth, p, texelFetch(depth, p, 0));
 }"""
 const KEEP := """#version 450
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D depth;
 layout(set = 0, binding = 1, r32f) uniform restrict writeonly image2D solid;
-void main() { imageStore(solid, ivec2(gl_GlobalInvocationID.xy), texelFetch(depth, ivec2(gl_GlobalInvocationID.xy), 0)); }"""
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(p, imageSize(solid)))) return;
+	imageStore(solid, p, texelFetch(depth, p, 0));
+}"""
 const SHOW := """shader_type spatial;
 render_mode unshaded, shadows_disabled, cull_disabled, depth_draw_always;
 uniform sampler2D lit : filter_nearest, repeat_disable;
@@ -57,6 +87,9 @@ uniform sampler2D depth : filter_nearest, repeat_disable;
 void vertex() { POSITION = vec4(VERTEX.xy, 1.0, 1.0); }
 void fragment() {
 	float d = textureLod(depth, SCREEN_UV, 0.0).r;
+	// Draw first in the transparent pass. Forward+ may compile the opaque SDFGI
+	// voxelization variant without a depth target, which is invalid for DEPTH on Metal.
+	ALPHA = 1.0;
 	ALBEDO = textureLod(lit, SCREEN_UV, 0.0).rgb;
 	DEPTH = max(d, 1e-12);
 	// Godot's fog goes by where the surface is. The sky has its own.
@@ -68,18 +101,20 @@ void fragment() {
 # Copies what Godot has drawn into textures that Aether owns. `keep`: only the depth of what is solid, before anything see-through.
 class Tap extends CompositorEffect:
 	var keep := false
+	var emit := false
 	var owner_view
 	var pipe := RID()
 	var shader := RID()
 	var sampler := RID()
-	func _init(first: bool, view) -> void:
+	func _init(first: bool, view, dark := false) -> void:
 		keep = first
+		emit = dark
 		owner_view = weakref(view)
 		effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT if first else EFFECT_CALLBACK_TYPE_POST_TRANSPARENT
 		access_resolved_color = true
 		access_resolved_depth = true
-		needs_normal_roughness = true
-		needs_motion_vectors = true
+		needs_normal_roughness = not emit
+		needs_motion_vectors = not emit
 	func _render_callback(_type: int, data: RenderData) -> void:
 		var view = owner_view.get_ref()
 		if not view or not view.on or view.lens.is_empty():  # no camera yet: begun after this picture's _process
@@ -87,17 +122,20 @@ class Tap extends CompositorEffect:
 		var rd := RenderingServer.get_rendering_device()
 		var buffers := data.get_render_scene_buffers() as RenderSceneBuffersRD
 		var size := buffers.get_internal_size()
-		if size != view.drawn or not buffers.has_texture("forward_clustered","normal_roughness"):
+		if size != view.drawn or (not emit and not buffers.has_texture("forward_clustered","normal_roughness")):
 			return
 		if not pipe.is_valid():
 			var source := RDShaderSource.new()
-			source.source_compute = KEEP if keep else COPY
+			source.source_compute = EMISSION if emit else KEEP if keep else COPY
 			shader = rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(source))
 			pipe = rd.compute_pipeline_create(shader)
 			sampler = rd.sampler_create(RDSamplerState.new())
 		var from: Array[RID] = [buffers.get_depth_texture()]
 		var to: Array = [view.solid]
-		if not keep:
+		if emit:
+			from.append(buffers.get_color_texture())
+			to = [view.painted[view.next][0],view.painted[view.next][1]]
+		elif not keep:
 			from = [buffers.get_color_texture(),buffers.get_depth_texture(),buffers.get_texture("forward_clustered","normal_roughness"),buffers.get_velocity_texture(),view.solid]
 			to = view.painted[view.next]
 		var uniforms: Array[RDUniform] = []
@@ -117,15 +155,20 @@ class Tap extends CompositorEffect:
 		var list := rd.compute_list_begin()
 		rd.compute_list_bind_compute_pipeline(list,pipe)
 		rd.compute_list_bind_uniform_set(list,UniformSetCacheRD.get_cache(shader,0,uniforms),0)
-		if not keep:
+		if not keep and not emit:
 			var push := PackedFloat32Array(view.lens)
+			push[7] = 1.0 if view.got_glow else 0.0
+			view.got_glow = false
 			rd.compute_list_set_push_constant(list,push.to_byte_array(),push.size()*4)
 		@warning_ignore("integer_division")
 		rd.compute_list_dispatch(list,(size.x+7)/8,(size.y+7)/8,1)
 		rd.compute_list_end()
-		if not keep:
+		if emit:
+			view.got_glow = true
+		elif not keep:
 			view.arrived = true
 	func free_all() -> void:
+		enabled = false
 		var rd := RenderingServer.get_rendering_device()
 		for id in [pipe,shader,sampler]:
 			if id.is_valid():
@@ -140,8 +183,10 @@ var problem := ""
 var camera: Camera3D          # the game's own
 var environment: Environment  # what lights the scene: its sky. Set by the game whenever it is another object
 var radiance := true          # bounced light and reflections; false: direct light and the sky alone
+var animated_materials := false  # true for painted wind, flowing water or live shader edits
 var scale := 1.0              # how much of the picture's width and height is drawn
 var shaders := ""             # the folder with Aether's compiled shaders
+var emits := Callable()       # optional: can this ShaderMaterial ever emit? Used to limit the dark pass.
 var look := Callable()        # look.call(node, surface, material) -> {} or {"colors","indices","color","texture","turn","cutoff","vertex_colors","roughness","metallic","glow","casts","skip"}
 var overlays: Array[Material] = []  # passes on top of painted materials that are markers, see twin()
 
@@ -149,6 +194,7 @@ var overlays: Array[Material] = []  # passes on top of painted materials that ar
 var drawn := Vector2i.ZERO
 var solid := RID()
 var painted := [[],[]]
+var got_glow := false
 var next := 0
 var lens := PackedFloat32Array()
 var arrived := false
@@ -156,11 +202,15 @@ var arrived := false
 var _light: Object
 var _room: SubViewport
 var _eye: Camera3D           # paints
+var _dark: SubViewport
+var _dark_eye: Camera3D
+var _emitters := {}
 var _show_eye := RID()       # shows, as the game's camera was a picture ago
 var _taps: Array[Tap] = []
 var _quad: MeshInstance3D
 var _paper := ShaderMaterial.new()
 var _lit: Array[Texture2DRD] = []
+var _ambient := Vector3.ZERO
 var _depths: Array[Texture2DRD] = []
 var _wraps: Array[RID] = []
 var _index := 0
@@ -172,6 +222,14 @@ var _solid := []
 var _now := {}               # the view being painted
 var _size := Vector2i.ZERO
 var _nodes := {}             # instance id -> what is known of a node
+var _rigs := {}
+var _batches := {}
+var _grids := {}
+var _csg := {}
+var _native := {}
+var _comments := RegEx.create_from_string("(?s)/\\*.*?\\*/|//[^\\n]*")
+var _custom_light := RegEx.create_from_string("\\bvoid\\s+light\\s*\\(")
+var _alpha := RegEx.create_from_string("\\bALPHA\\s*=(?!=)")
 var _lamps := {}
 var _queue: Array[int] = []
 var _meshes := {}            # mesh id and surface -> number in Aether
@@ -183,6 +241,7 @@ var _dirty := false
 var _sky_key := 0
 var _sky_wait := 0
 var _sky_room: Environment
+var _fallback := Environment.new()
 var _seen := {}
 var _before := {}
 var _pool: Array[int] = []
@@ -194,16 +253,27 @@ var _turn := 0
 
 
 static func available() -> bool:
-	return ClassDB.class_exists("AetherLight") and RenderingServer.get_rendering_device()!=null and "Metal" in RenderingServer.get_video_adapter_api_version() + str(RenderingServer.get_current_rendering_driver_name())
+	return OS.get_name()=="macOS" and Engine.get_version_info().hex>=0x040800 and ClassDB.class_exists("AetherLight") \
+		and RenderingServer.get_rendering_device()!=null and RenderingServer.get_current_rendering_method()=="forward_plus" \
+		and RenderingServer.get_current_rendering_driver_name().to_lower()=="metal" \
+		and ClassDB.class_has_method("AetherLight","pose") and ClassDB.class_has_method("AetherLight","batch") \
+		and ClassDB.class_has_method("AetherLight","image_status") and ClassDB.class_has_method("AetherLight","sample_offset")
 
 
 func begin(view_camera: Camera3D) -> bool:
+	problem = ""
+	if not is_inside_tree() or not is_instance_valid(view_camera) or not view_camera.is_inside_tree() or view_camera.get_viewport()!=get_viewport():
+		problem = "The Aether view needs a live camera in its viewport"
+		return false
 	camera = view_camera
 	process_priority = 1000
 	if on:
 		return true
 	if not ClassDB.class_exists("AetherLight"):
 		problem = "Aether's add-on is not here"
+		return false
+	if not available():
+		problem = "Aether requires macOS, Metal, Godot 4.8 Forward+ and the matching library"
 		return false
 	_light = ClassDB.instantiate("AetherLight")
 	_smooth = [get_viewport().use_taa,get_viewport().msaa_3d,get_viewport().screen_space_aa]
@@ -215,8 +285,11 @@ func begin(view_camera: Camera3D) -> bool:
 	var clock := Time.get_ticks_msec()
 	var tree := get_tree()
 	tree.node_added.connect(_added)
+	RenderingServer.frame_pre_draw.connect(_send_geometry)
 	for node in tree.root.find_children("*","VisualInstance3D",true,false):
 		_added(node)
+	for grid in tree.root.find_children("*","GridMap",true,false):
+		_added(grid)
 	_drain(100000000)
 	print_verbose("Aether knows the scene after ",Time.get_ticks_msec()-clock," ms: ",_nodes.size()," nodes, ",_meshes.size()," meshes, ",_lamps.size()," lamps")
 	return true
@@ -228,6 +301,8 @@ func end() -> void:
 	on = false
 	if get_tree().node_added.is_connected(_added):
 		get_tree().node_added.disconnect(_added)
+	if RenderingServer.frame_pre_draw.is_connected(_send_geometry):
+		RenderingServer.frame_pre_draw.disconnect(_send_geometry)
 	var view := get_viewport()
 	view.use_taa = _smooth[0]
 	view.msaa_3d = _smooth[1]
@@ -238,16 +313,28 @@ func end() -> void:
 		var node := instance_from_id(id) as VisualInstance3D
 		if node:
 			node.layers = _nodes[id].layers
+			_disconnect_exit(node,id)
 			for twin: Node in _nodes[id].twins:
 				twin.queue_free()
+	for id: int in _grids:
+		_disconnect_exit(instance_from_id(id),id)
+		_clear_grid(_grids[id])
 	for id: int in _lamps:
 		var lamp := instance_from_id(id) as Light3D
 		if lamp:
 			lamp.layers = _lamps[id]
+			_disconnect_exit(lamp,id)
 	for shader_material: ShaderMaterial in _before:
 		shader_material.shader = _before[shader_material]
 	_before.clear()
+	_seen.clear()
 	_nodes.clear()
+	_grids.clear()
+	_csg.clear()
+	_batches.clear()
+	_rigs.clear()
+	_native.clear()
+	_emitters.clear()
 	_lamps.clear()
 	_queue.clear()
 	_meshes.clear()
@@ -256,14 +343,21 @@ func end() -> void:
 	_surfaces.clear()
 	_places.clear()
 	_pool.clear()
+	_row_mesh.clear()
 	_row_key.clear()
 	_uses.clear()
 	_solid.clear()
 	_sky_key = 0
+	_sky_wait = 0
+	_ambient = Vector3.ZERO
+	_now.clear()
 	_quad.queue_free()
 	_room.queue_free()
 	for texture: Texture2DRD in _lit + _depths:
 		texture.texture_rd_rid = RID()
+	_lit.clear()
+	_depths.clear()
+	_paper = ShaderMaterial.new()
 	RenderingServer.free_rid(_show_eye)
 	_release()
 	for tap in _taps:
@@ -272,6 +366,12 @@ func end() -> void:
 	_light.stop()
 	_light = null
 	_size = Vector2i.ZERO
+	_frames = 0
+	next = 0
+	drawn = Vector2i.ZERO
+	arrived = false
+	_dirty = false
+	lens.clear()
 
 
 func _exit_tree() -> void:
@@ -297,6 +397,27 @@ func _make_room() -> void:
 	_sky_room = Environment.new()
 	_eye.environment = _sky_room
 	_room.add_child(_eye)
+	# A nested viewport renders first. Draw only emissive geometry against black
+	# with the original materials, skinning and UVs. No author shader is rewritten.
+	_dark = SubViewport.new()
+	_dark.name = "Aether emission"
+	_dark.world_3d = _room.world_3d
+	_dark.positional_shadow_atlas_size = 0
+	_dark.gui_disable_input = true
+	_dark.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_room.add_child(_dark)
+	_dark_eye = Camera3D.new()
+	_dark_eye.cull_mask = EMIT
+	_dark_eye.environment = Environment.new()
+	_dark_eye.environment.background_mode = Environment.BG_COLOR
+	_dark_eye.environment.background_color = Color.BLACK
+	_dark_eye.environment.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
+	_dark_eye.environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	_dark_eye.compositor = Compositor.new()
+	var glow := Tap.new(false,self,true)
+	_taps.append(glow)
+	_dark_eye.compositor.compositor_effects = [glow]
+	_dark.add_child(_dark_eye)
 	_show_eye = RenderingServer.camera_create()
 	RenderingServer.camera_set_cull_mask(_show_eye,EVERYTHING & ~LIT & ~LAMPS)
 	var sheet := QuadMesh.new()
@@ -328,6 +449,7 @@ func _release() -> void:
 			rd.free_rid(id)
 	_wraps.clear()
 	solid = RID()
+	got_glow = false
 	painted = [[],[]]
 
 
@@ -354,6 +476,12 @@ func _resize() -> bool:
 	_size = key
 	drawn = _light.drawn()
 	_room.size = drawn
+	_dark.size = drawn
+	# Sample textures at the output footprint. At 2/3 scale the derivatives
+	# would otherwise discard 0.585 mip levels before reconstruction.
+	var bias := get_viewport().texture_mipmap_bias + log(float(drawn.x)/size.x)/log(2.0)
+	_room.texture_mipmap_bias = bias
+	_dark.texture_mipmap_bias = bias
 	var kinds := [RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT,RenderingDevice.DATA_FORMAT_R32_SFLOAT,RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM,
 		RenderingDevice.DATA_FORMAT_R16G16_SFLOAT,RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT]
 	for set_index in 2:
@@ -361,6 +489,8 @@ func _resize() -> bool:
 			var lit := i==4
 			var usage := RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | (RenderingDevice.TEXTURE_USAGE_COLOR_ATTACHMENT_BIT if lit else RenderingDevice.TEXTURE_USAGE_STORAGE_BIT) | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
 			var extent := size if lit else drawn
+			if i==0:
+				extent.y *= 2  # emission occupies the lower plane of the shared color texture
 			var id := rd.texture_create_from_extension(RenderingDevice.TEXTURE_TYPE_2D,kinds[i],RenderingDevice.TEXTURE_SAMPLES_1,usage,_light.texture(set_index,i),extent.x,extent.y,1,1)
 			_wraps.append(id)
 			if lit:
@@ -383,23 +513,24 @@ func _resize() -> bool:
 # ---- what is in the scene
 
 func _added(node: Node) -> void:
-	if node is VisualInstance3D and not _room.is_ancestor_of(node):
+	if (node is VisualInstance3D or node is GridMap) and not _room.is_ancestor_of(node):
 		_queue.append(node.get_instance_id())
 
 
 # Looks at a node again after its mesh, its materials or its meta "aether" changed.
 func refresh(node: Node) -> void:
-	for child: Node in [node] + node.find_children("*","VisualInstance3D",true,false):
-		if child is VisualInstance3D:
-			_queue.append(child.get_instance_id())
+	for child: Node in [node] + node.find_children("*","VisualInstance3D",true,false) + node.find_children("*","GridMap",true,false):
+		_added(child)
 
 
 # Who sees a node is settled at once. What rays need of it takes longer, and follows a few at a time.
 func _drain(most: int) -> void:
 	while not _queue.is_empty():
-		var node := instance_from_id(_queue.pop_back()) as VisualInstance3D
-		if node and node.is_inside_tree() and node.get_world_3d()==_room.world_3d:
-			if node is Light3D:
+		var node := instance_from_id(_queue.pop_back()) as Node3D
+		if node and node.is_inside_tree() and not node.is_queued_for_deletion() and node.get_world_3d()==_room.world_3d:
+			if node is GridMap:
+				_grid(node,node.get_meshes())
+			elif node is Light3D:
 				if not _lamps.has(node.get_instance_id()):
 					_lamps[node.get_instance_id()] = node.layers
 					node.tree_exiting.connect(_gone.bind(node.get_instance_id()),CONNECT_ONE_SHOT)
@@ -421,12 +552,21 @@ func _shader_way(material: Material) -> String:
 	var shader: Shader = _before.get(material,material.shader)
 	var id := shader.get_instance_id()
 	if not _seen.has(id):
-		var code := shader.code
+		var code := _comments.sub(shader.code,"",true)
 		var modes := ""
 		for part in code.split("render_mode ").slice(1):
 			modes += part.get_slice(";",0)+","
-		_seen[id] = "over" if "unshaded" in modes or "depth_draw_never" in modes or "ALPHA =" in code and not "TRANSLUCENT" in code else "paint"
+		_seen[id] = "over" if "unshaded" in modes or "depth_draw_never" in modes or (_alpha.search(code) and not "TRANSLUCENT" in code and not "ALPHA_SCISSOR_THRESHOLD" in code) else "paint"
+		if "unshaded" not in modes and _custom_light.search(code):
+			_seen[id] = "native"
+		var forget := _forget_shader.bind(id)
+		if not shader.changed.is_connected(forget):
+			shader.changed.connect(forget,CONNECT_ONE_SHOT)
 	return _seen[id]
+
+
+func _forget_shader(id: int) -> void:
+	_seen.erase(id)
 
 
 func _material(node: GeometryInstance3D, mesh: Mesh, surface: int) -> Material:
@@ -437,36 +577,73 @@ func _material(node: GeometryInstance3D, mesh: Mesh, surface: int) -> Material:
 	return mesh.surface_get_material(surface)
 
 
+func _emits(material: Material) -> bool:
+	if material is BaseMaterial3D:
+		return material.emission_enabled
+	if material is ShaderMaterial and material.shader:
+		if emits.is_valid():
+			return emits.call(material)
+		return material.get_meta("aether_emission","EMISSION" in material.shader.code)
+	return false
+
+
+func _mesh_of(node: GeometryInstance3D) -> Mesh:
+	if node is MeshInstance3D:
+		return node.mesh
+	if node is MultiMeshInstance3D and node.multimesh:
+		return node.multimesh.mesh
+	if node is CSGShape3D and node.is_root_shape():
+		# Godot's evaluated Boolean mesh is local to the root. Do not include its operands.
+		var pair: Array = node.get_meshes()
+		return pair[1] if pair.size() == 2 else null
+	return null
+
+
 func _learn(node: GeometryInstance3D) -> void:
 	var id := node.get_instance_id()
-	var mesh: Mesh
-	if node is MeshInstance3D:
-		mesh = node.mesh
-	elif node is MultiMeshInstance3D and node.multimesh:
-		mesh = node.multimesh.mesh
+	var mesh := _mesh_of(node)
+	if node is CSGShape3D:
+		_csg[id] = true
 	var way: String = node.get_meta("aether","")
 	if way.is_empty():
 		way = "over"
 		if mesh:
 			for i in mesh.get_surface_count():
-				if _shader_way(_material(node,mesh,i))=="paint":
+				var route := _shader_way(_material(node,mesh,i))
+				if route=="native":
+					way = "native"
+					break
+				if route=="paint":
 					way = "paint"
 	var known: Dictionary = _nodes.get(id,{})
 	if known.is_empty():
-		known = {"layers":node.layers,"twins":[],"rows":[],"mesh":0,"at":Transform3D(),"shown":false,"looks":0}
+		known = {"id":id,"layers":node.layers,"twins":[],"rows":[],"mesh":0,"at":Transform3D(),"shown":false,"looks":0}
 		_nodes[id] = known
 		node.tree_exiting.connect(_gone.bind(id),CONNECT_ONE_SHOT)
-	node.layers = LIT if way in ["paint","behind"] else known.layers if way=="over" else 0
 	_drop(known)
+	known.way = way
+	_emitters.erase(id)
+	if way=="paint" and mesh:
+		for i in mesh.get_surface_count():
+			if _emits(_material(node,mesh,i)):
+				_emitters[id] = true
+				break
+	if way=="native":
+		_native[id] = true
+	else:
+		_native.erase(id)
+	_route(node,known)
 	for twin: Node in known.twins:
 		twin.queue_free()
 	known.twins.clear()
 	known.mesh = mesh.get_instance_id() if mesh else 0
 	known.looks = _looks(node,mesh)
-	known.traced = way=="paint" and node is MeshInstance3D and mesh!=null
+	known.traced = way in ["paint","native"] and mesh!=null
 	if not known.traced:
 		return
 	_solid.append(id)
+	if not node is MeshInstance3D or way=="native":
+		return
 	for i in mesh.get_surface_count():
 		var material := _material(node,mesh,i)
 		if material and material.next_pass in overlays:
@@ -482,9 +659,12 @@ func _learn(node: GeometryInstance3D) -> void:
 func _trace(node: GeometryInstance3D, known: Dictionary) -> void:
 	if not known.traced or known.rows:
 		return
-	var mesh: Mesh = node.mesh
+	var mesh := _mesh_of(node)
 	if not mesh:
 		return
+	if node is MultiMeshInstance3D and node.multimesh.transform_format!=MultiMesh.TRANSFORM_3D:
+		return
+	known.tint = []
 	for i in mesh.get_surface_count():
 		var material := _material(node,mesh,i)
 		if node.cast_shadow==GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and not node.get_meta("aether_rays",true):
@@ -492,6 +672,15 @@ func _trace(node: GeometryInstance3D, known: Dictionary) -> void:
 		var row := _row(node,mesh,i,material)
 		if row>=0:
 			known.rows.append(row)
+			known.tint.append(not material is BaseMaterial3D or material.vertex_color_use_as_albedo)
+	if known.rows:
+		known.slots = PackedInt32Array(known.rows)
+		if node is MeshInstance3D and node.get_skin_reference():
+			_rigs[node.get_instance_id()] = known
+		if node is MultiMeshInstance3D:
+			_batches[node.get_instance_id()] = known
+			known.batch_count = -1
+			_update_batch(node,known)
 	known.at = node.global_transform
 	known.shown = node.is_visible_in_tree()
 	for row: int in known.rows:
@@ -502,6 +691,9 @@ func _looks(node: GeometryInstance3D, mesh: Mesh) -> int:
 	if not mesh:
 		return 0
 	var ids := [mesh.get_instance_id()]
+	if node is MeshInstance3D:
+		var skin: SkinReference = node.get_skin_reference()
+		ids.append(skin.get_instance_id() if skin else 0)
 	for i in mesh.get_surface_count():
 		var material := _material(node,mesh,i)
 		ids.append(material.get_instance_id() if material else 0)
@@ -510,14 +702,37 @@ func _looks(node: GeometryInstance3D, mesh: Mesh) -> int:
 	return hash(ids)
 
 
+func _disconnect_exit(node: Node, id: int) -> void:
+	if node and node.tree_exiting.is_connected(_gone.bind(id)):
+		node.tree_exiting.disconnect(_gone.bind(id))
+
+
 func _gone(id: int) -> void:
+	var node := instance_from_id(id)
 	if _nodes.has(id):
+		if node:
+			node.layers = _nodes[id].layers
 		_drop(_nodes[id])
 		_nodes.erase(id)
+	if _grids.has(id):
+		_clear_grid(_grids[id])
+		_grids.erase(id)
+		_grid_layers()
+	if _lamps.has(id) and node:
+		node.layers = _lamps[id]
+	_native.erase(id)
+	_emitters.erase(id)
+	_csg.erase(id)
 	_lamps.erase(id)
 
 
 func _drop(known: Dictionary) -> void:
+	if _rigs.erase(known.id):
+		_light.pose(known.slots,PackedFloat32Array())
+	if _batches.erase(known.id):
+		for row: int in known.rows:
+			_light.batch(row,PackedFloat32Array(),-1,12,false)
+		known.erase("buffer")
 	for row: int in known.rows:
 		var key: String = _row_key[row]
 		_uses[key] -= 1
@@ -526,6 +741,8 @@ func _drop(known: Dictionary) -> void:
 			_meshes.erase(key)
 			_uses.erase(key)
 		_places[row*INSTANCE+12] = 0
+		_row_mesh.erase(row)
+		_row_key.erase(row)
 		_pool.append(row)
 		_dirty = true
 	known.rows.clear()
@@ -566,16 +783,17 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 	turn = given.get("turn",turn)
 	var colors: PackedColorArray = given.get("colors",PackedColorArray())
 	var some: PackedInt32Array = given.get("indices",PackedInt32Array())
-	var key := "%d %d %d %d %d %.3f %s" % [mesh.get_instance_id(),surface,texture.get_instance_id() if texture else 0,hash(colors) if colors else 0,hash(some) if some else 0,cutoff,turn]
+	var own: int = given.get("vertex_colors",0)  # 1: linear, 2: sRGB
+	if material is BaseMaterial3D and material.vertex_color_use_as_albedo:
+		own = 2 if material.vertex_color_is_srgb else 1
+	var key := "%d %d %d %d %d %.3f %s %d" % [mesh.get_instance_id(),surface,texture.get_instance_id() if texture else 0,hash(colors) if colors else 0,hash(some) if some else 0,cutoff,turn,own]
 	if not _meshes.has(key):
 		if texture:
 			picture = _picture(texture)
 		var arrays := mesh.surface_get_arrays(surface)
-		if arrays.is_empty() or arrays[Mesh.ARRAY_NORMAL]==null:
+		if arrays.is_empty() or not arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array:
 			return -1
-		var own: int = given.get("vertex_colors",0)  # 1: linear, 2: sRGB
-		if material is BaseMaterial3D and material.vertex_color_use_as_albedo:
-			own = 2 if material.vertex_color_is_srgb else 1
+		var normals = arrays[Mesh.ARRAY_NORMAL]
 		if colors.is_empty() and own and arrays[Mesh.ARRAY_COLOR]!=null:
 			colors = arrays[Mesh.ARRAY_COLOR]
 			if own==2:
@@ -586,13 +804,16 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 		if uvs!=null and turn!=Vector4(1,1,0,0):
 			for i in uvs.size():
 				uvs[i] = uvs[i]*Vector2(turn.x,turn.y)+Vector2(turn.z,turn.w)
-		_meshes[key] = _light.add_mesh(arrays[Mesh.ARRAY_VERTEX],arrays[Mesh.ARRAY_NORMAL],indices if indices!=null else PackedInt32Array(),
-			uvs if uvs!=null else PackedVector2Array(),picture,colors,cutoff)
+		var bones = arrays[Mesh.ARRAY_BONES]
+		var weights = arrays[Mesh.ARRAY_WEIGHTS]
+		_meshes[key] = _light.add_mesh(arrays[Mesh.ARRAY_VERTEX],normals if normals!=null else PackedVector3Array(),indices if indices!=null else PackedInt32Array(),
+			uvs if uvs!=null else PackedVector2Array(),picture,colors,cutoff,
+			PackedInt32Array(bones) if bones!=null else PackedInt32Array(),weights if weights!=null else PackedFloat32Array())
 	if _meshes[key]==0:
 		return -1
 	_uses[key] = _uses.get(key,0)+1
 	var values := PackedFloat32Array([color.r,color.g,color.b,metallic,clampf(roughness,.02,1),glow.r,glow.g,glow.b])
-	var name_of := hash(values)
+	var name_of: Variant = material if given.get("dynamic",false) and material else hash(values)
 	if not _surface_ids.has(name_of):
 		@warning_ignore("integer_division")
 		_surface_ids[name_of] = _surfaces.size()/8
@@ -607,10 +828,26 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 	_places[row*INSTANCE+12] = _meshes[key]
 	_places[row*INSTANCE+13] = _surface_ids[name_of]
 	_places[row*INSTANCE+14] = row+1
-	_places[row*INSTANCE+15] = 1.0 if given.get("casts",true) else 0.0
+	_places[row*INSTANCE+15] = 1.0 if given.get("casts",node.cast_shadow!=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF) else 0.0
 	_row_mesh[row] = _meshes[key]
 	_row_key[row] = key
 	return row
+
+
+# Surfaces marked dynamic by look() can follow changes to the game's lighting
+# without copying meshes or rebuilding acceleration structures.
+func update_surface(material: Material, values: Dictionary) -> void:
+	if not _surface_ids.has(material):
+		return
+	var n: int = _surface_ids[material]*8
+	var color: Color = values.get("color",Color(_surfaces[n],_surfaces[n+1],_surfaces[n+2]))
+	var glow: Color = values.get("glow",Color(_surfaces[n+5],_surfaces[n+6],_surfaces[n+7]))
+	var data := PackedFloat32Array([color.r,color.g,color.b,values.get("metallic",_surfaces[n+3]),
+		clampf(values.get("roughness",_surfaces[n+4]),.02,1),glow.r,glow.g,glow.b])
+	for k in 8:
+		if _surfaces[n+k]!=data[k]:
+			_surfaces[n+k] = data[k]
+			_dirty = true
 
 
 func _clear(material: Material) -> bool:
@@ -645,6 +882,136 @@ func _place(row: int, at: Transform3D, shown: bool) -> void:
 	_dirty = true
 
 
+# GridMap draws its cells on layer 1 without exposing a layer mask. In that case show the
+# game's overlays on another layer and keep the grid itself (including collisions) intact.
+func _route(node: GeometryInstance3D, known: Dictionary) -> void:
+	var mask: int = known.layers
+	if not _grids.is_empty() and mask & 1:
+		mask = (mask & ~1) | OVER
+	node.layers = LIT if known.way in ["paint","behind"] else mask if known.way in ["over","native"] else 0
+	if _emitters.has(known.id):
+		node.layers |= EMIT
+
+
+func _grid_layers() -> void:
+	for id: int in _nodes:
+		var node := instance_from_id(id) as GeometryInstance3D
+		if node:
+			_route(node,_nodes[id])
+
+
+func _clear_grid(grid: Dictionary) -> void:
+	for copy in grid.copies:
+		if is_instance_valid(copy):
+			copy.hide()
+			copy.queue_free()
+	grid.copies.clear()
+
+
+func _grid(node: GridMap, cells: Array) -> void:
+	var id := node.get_instance_id()
+	if not _grids.has(id):
+		_grids[id] = {"copies":[]}
+		node.tree_exiting.connect(_gone.bind(id),CONNECT_ONE_SHOT)
+		if _grids.size()==1:
+			_grid_layers()
+	var grid: Dictionary = _grids[id]
+	_clear_grid(grid)
+	grid.key = hash(cells)
+	var groups := {}
+	for index in range(0,cells.size(),2):
+		var mesh: Mesh = cells[index+1]
+		if mesh:
+			if not groups.has(mesh):
+				groups[mesh] = []
+			groups[mesh].append(cells[index])
+	for mesh: Mesh in groups:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = mesh
+		mm.instance_count = groups[mesh].size()
+		for i in mm.instance_count:
+			mm.set_instance_transform(i,groups[mesh][i])
+		var copy := MultiMeshInstance3D.new()
+		copy.multimesh = mm
+		copy.set_meta("aether_grid",true)
+		if node.has_meta("aether"):
+			copy.set_meta("aether",node.get_meta("aether"))
+		node.add_child(copy,false,Node.INTERNAL_MODE_BACK)
+		grid.copies.append(copy)
+
+
+func _update_batch(node: MultiMeshInstance3D, known: Dictionary) -> void:
+	var mm := node.multimesh
+	if not mm or mm.transform_format!=MultiMesh.TRANSFORM_3D or not mm.mesh or mm.mesh.get_instance_id()!=known.mesh:
+		_queue.append(known.id)
+		return
+	var count := mm.visible_instance_count if mm.visible_instance_count>=0 else mm.instance_count
+	var buffer := mm.buffer if count>0 else PackedFloat32Array()
+	var stride := 12 + (4 if mm.use_colors else 0) + (4 if mm.use_custom_data else 0)
+	if count==known.batch_count and known.buffer==buffer and known.stride==stride and known.tinted==mm.use_colors:
+		return
+	known.buffer = buffer
+	known.batch_count = count
+	known.stride = stride
+	known.tinted = mm.use_colors
+	for i in known.rows.size():
+		_light.batch(known.rows[i],buffer,count,stride,mm.use_colors and known.tint[i])
+	_dirty = true
+
+
+func _track_geometry() -> void:
+	# CSG meshes are regenerated after the Boolean operations settle. A GridMap doesn't
+	# signal individual cell edits, so check periodically or immediately via refresh().
+	for id: int in _csg:
+		var node := instance_from_id(id) as CSGShape3D
+		if node:
+			var mesh := _mesh_of(node)
+			if (mesh.get_instance_id() if mesh else 0)!=_nodes[id].mesh:
+				_queue.append(id)
+	for id: int in _grids:
+		var grid := instance_from_id(id) as GridMap
+		if grid and (_frames%8)==0:
+			var cells := grid.get_meshes()
+			if _grids[id].key!=hash(cells):
+				_grid(grid,cells)
+	for id: int in _batches:
+		var node := instance_from_id(id) as MultiMeshInstance3D
+		if node and not node.has_meta("aether_grid"):
+			_update_batch(node,_batches[id])
+
+
+# Match the final palette of THIS raster frame, after the AnimationPlayer, deferred
+# Skeleton3D updates, skin remapping and skeleton modifiers. No vertex/GPU readback.
+func _send_geometry() -> void:
+	if not on:
+		return
+	for id: int in _rigs:
+		var known: Dictionary = _rigs[id]
+		var node := instance_from_id(id) as MeshInstance3D
+		if not node or not known.shown:
+			continue
+		var ref := node.get_skin_reference()
+		var joints := PackedFloat32Array()
+		if ref:
+			var rid := ref.get_skeleton()
+			var count := RenderingServer.skeleton_get_bone_count(rid)
+			joints.resize(count*12)
+			for i in count:
+				var t := RenderingServer.skeleton_bone_get_transform(rid,i)
+				for c in 4:
+					var v := t.basis[c] if c<3 else t.origin
+					var n := i*12+c*3
+					joints[n]=v.x
+					joints[n+1]=v.y
+					joints[n+2]=v.z
+		if _light.pose(known.slots,joints):
+			_dirty = true
+	if _dirty:
+		_dirty = false
+		_light.place(_places,_surfaces)
+
+
 # Everything is looked at each picture for where it is, and by and by for how it looks.
 func _follow() -> void:
 	_turn += 1
@@ -658,7 +1025,7 @@ func _follow() -> void:
 		if not node:
 			continue
 		if (number+_turn)%16==0:
-			var mesh: Mesh = node.mesh if node is MeshInstance3D else node.multimesh.mesh if node is MultiMeshInstance3D and node.multimesh else null
+			var mesh := _mesh_of(node)
 			if _looks(node,mesh)!=known.looks:
 				_queue.append(id)
 				continue
@@ -681,7 +1048,7 @@ func _lamp_rows() -> PackedFloat32Array:
 		if not lamp:
 			continue
 		# Beams in Godot's own fog need the sun and its shadow map there.
-		var layer: int = _lamps[id] if air and lamp is DirectionalLight3D else LAMPS
+		var layer: int = (_lamps[id] if _grids.is_empty() else OVER) if air and lamp is DirectionalLight3D else LAMPS
 		if lamp.layers!=layer:
 			lamp.layers = layer
 		if not lamp.is_visible_in_tree() or lamp.light_energy<=0:
@@ -706,17 +1073,40 @@ func _lamp_rows() -> PackedFloat32Array:
 			radius = .03
 		var at := lamp.global_transform
 		var c := lamp.light_color.srgb_to_linear()*lamp.light_energy
+		# Honoring author-disabled shadows lets light escape a closed fixture. Keep
+		# aether_no_shadow for games that disable shadows only on the ray path.
+		var casts := lamp.shadow_enabled and not lamp.has_meta("aether_no_shadow")
+		if kind and lamp.distance_fade_enabled:
+			var distance := camera.global_position.distance_to(at.origin)
+			if distance >= lamp.distance_fade_begin+lamp.distance_fade_length:
+				continue
+			if distance>lamp.distance_fade_begin:
+				c *= 1.-smoothstep(lamp.distance_fade_begin,lamp.distance_fade_begin+lamp.distance_fade_length,distance)
+			if distance>=lamp.distance_fade_shadow+lamp.distance_fade_length:
+				casts = false
 		out.append_array([at.basis.x.x,at.basis.x.y,at.basis.x.z,at.basis.y.x,at.basis.y.y,at.basis.y.z,at.basis.z.x,at.basis.z.y,at.basis.z.z,
-			at.origin.x,at.origin.y,at.origin.z,id&0xFFFFFF,kind,1.0 if lamp.has_meta("aether_no_shadow")==false else 0.0,c.r,c.g,c.b,reach,angle,radius,falls])
+			at.origin.x,at.origin.y,at.origin.z,id&0xFFFFFF,kind,1.0 if casts else 0.0,c.r,c.g,c.b,reach,angle,radius,falls])
 	return out
 
 
-func _sky() -> void:
+func _source() -> Environment:
 	var source := environment
 	if not source and is_instance_valid(camera):
-		source = camera.environment if camera.environment else camera.get_world_3d().environment
+		var world := camera.get_world_3d()
+		source = camera.environment if camera.environment else world.environment
+		if not source:
+			source = world.fallback_environment
 	if not source:
-		return
+		# Without a WorldEnvironment the paint camera still needs white ambient
+		# light. Otherwise all albedo is multiplied by the project clear color.
+		_fallback.background_mode = Environment.BG_COLOR
+		_fallback.background_color = RenderingServer.get_default_clear_color()
+		source = _fallback
+	return source
+
+
+func _sky() -> void:
+	var source := _source()
 	var parts := [source.get_instance_id(),source.background_mode,source.background_color,source.background_energy_multiplier,source.ambient_light_source,
 		source.ambient_light_color,source.ambient_light_energy,source.ambient_light_sky_contribution,source.sky_rotation]
 	if source.sky and source.sky.sky_material:
@@ -741,14 +1131,24 @@ func _sky() -> void:
 
 
 func _bake_sky() -> void:
-	var source := environment if environment else camera.environment if camera.environment else camera.get_world_3d().environment
+	var source := _source()
 	var image: Image
-	if source.background_mode==Environment.BG_SKY and source.sky:
-		image = RenderingServer.sky_bake_panorama(source.sky.get_rid(),source.background_energy_multiplier*source.ambient_light_energy,false,Vector2i(512,256))
+	var mode := source.ambient_light_source
+	var from_sky := mode==Environment.AMBIENT_SOURCE_SKY or (mode==Environment.AMBIENT_SOURCE_BG and source.background_mode==Environment.BG_SKY)
+	var ambient := source.ambient_light_color.srgb_to_linear()*source.ambient_light_energy
+	if mode==Environment.AMBIENT_SOURCE_DISABLED:
+		ambient = Color.BLACK
+	elif mode==Environment.AMBIENT_SOURCE_BG and not from_sky:
+		ambient = source.background_color.srgb_to_linear()*source.background_energy_multiplier
+	_ambient = Vector3.ZERO
+	if from_sky and source.sky:
+		var mix_in := source.ambient_light_sky_contribution
+		image = RenderingServer.sky_bake_panorama(source.sky.get_rid(),source.background_energy_multiplier*mix_in,false,Vector2i(512,256))
+		if image and not image.is_empty():
+			_ambient = Vector3(ambient.r,ambient.g,ambient.b)*(1.-mix_in)
 	if not image or image.is_empty():
 		image = Image.create_empty(512,256,false,Image.FORMAT_RGBAF)
-		var c := source.ambient_light_color if source.ambient_light_source==Environment.AMBIENT_SOURCE_COLOR else source.background_color
-		image.fill(c.srgb_to_linear()*source.ambient_light_energy)
+		image.fill(ambient)
 	image.convert(Image.FORMAT_RGBAF)
 	if OS.has_environment("AETHER_LOOK"):
 		image.save_exr(OS.get_environment("AETHER_LOOK")+"/sky.exr")
@@ -765,17 +1165,6 @@ func _bake_sky() -> void:
 
 
 # ---- each picture
-
-func _radical(i: int, base: int) -> float:
-	var out := 0.0
-	var f := 1.0
-	while i:
-		f /= base
-		out += f*(i%base)
-		@warning_ignore("integer_division")
-		i /= base
-	return out
-
 
 # The game may choose its own smoothing while Aether is on: it comes back with Godot's light.
 func _keep_sharp() -> void:
@@ -797,6 +1186,7 @@ func _process(delta: float) -> void:
 		end()
 		return
 	# Reading a mesh back has Godot wait for its queue: before that queue waits for our light.
+	_track_geometry()
 	_drain(3000)
 	# Light what was painted in the picture before, and show that now.
 	if arrived:
@@ -811,6 +1201,8 @@ func _process(delta: float) -> void:
 		else:
 			problem = _light.problem()
 			push_warning("Aether: "+problem)
+			end()
+			return
 	_follow()
 	if _frames%8==0 or _sky_key==0:
 		_sky()
@@ -818,16 +1210,20 @@ func _process(delta: float) -> void:
 		_sky_wait -= 1
 		if _sky_wait==0:
 			_bake_sky()
-	if _dirty:
-		_dirty = false
-		_light.place(_places,_surfaces)
 	_frames += 1
 	var index := _frames%4096+1
-	_paint(delta,Vector2(_radical(index,2)-.5,_radical(index,3)-.5))
+	_paint(delta,_light.sample_offset(index))
 
 
 func _show(view: Dictionary) -> void:
 	var viewport := get_viewport().get_viewport_rid()
+	# A custom light() runs on Godot's regular light path, depth-tested against Aether.
+	var mask := EVERYTHING & ~LIT & ~EMIT
+	if _native.is_empty():
+		mask &= ~LAMPS
+	if not _grids.is_empty():
+		mask &= ~1
+	RenderingServer.camera_set_cull_mask(_show_eye,mask)
 	if view.ortho:
 		RenderingServer.camera_set_orthogonal(_show_eye,view.size,view.near,view.far)
 	else:
@@ -855,10 +1251,18 @@ func _paint(delta: float, jitter: Vector2) -> void:
 		_eye.global_transform = at.translated_local(Vector3(jitter.x*pixel.x,-jitter.y*pixel.y,0))
 	else:
 		_eye.set_frustum(half*2*camera.near,Vector2(jitter.x*pixel.x,-jitter.y*pixel.y)*camera.near,camera.near,camera.far)
-	lens = PackedFloat32Array([half*aspect,half,camera.near,camera.far,jitter.x,jitter.y,1.0 if ortho else 0.0,0])
+	_dark.render_target_update_mode = SubViewport.UPDATE_DISABLED if _emitters.is_empty() else SubViewport.UPDATE_ALWAYS
+	if not _emitters.is_empty():
+		_dark_eye.global_transform = _eye.global_transform
+		if ortho:
+			_dark_eye.set_orthogonal(_eye.size,_eye.near,_eye.far)
+		else:
+			_dark_eye.set_frustum(_eye.size,_eye.frustum_offset,_eye.near,_eye.far)
+	lens = PackedFloat32Array([half*aspect,half,camera.near,camera.far,jitter.x,jitter.y,1.0 if ortho else 0.0,0,
+		_ambient.x,_ambient.y,_ambient.z,0])
 	var b := at.basis.orthonormalized()
 	var view := PackedFloat32Array([b.x.x,b.x.y,b.x.z,b.y.x,b.y.y,b.y.z,b.z.x,b.z.y,b.z.z,at.origin.x,at.origin.y,at.origin.z,
-		-half*2 if ortho else rad_to_deg(atan(half))*2,camera.near,camera.far,delta,jitter.x,jitter.y,0.0,2.0 if _new_world else 1.0 if _cut or _jumped else 0.0])
+		-half*2 if ortho else rad_to_deg(atan(half))*2,camera.near,camera.far,delta,jitter.x,jitter.y,0.0 if animated_materials else 1.0,2.0 if _new_world else 1.0 if _cut or _jumped else 0.0])
 	_new_world = false
 	_jumped = false
 	_now = {"view":view,"lamps":_lamp_rows(),"at":at,"ortho":ortho,"fov":camera.fov,"size":camera.size,"near":camera.near,"far":camera.far,"wide":wide}
@@ -878,10 +1282,25 @@ func gpu_times() -> PackedFloat64Array:
 	return _light.times() if _light else PackedFloat64Array()
 
 
+func image_status() -> Dictionary:
+	return _light.image_status() if _light else {}
+
+
+# Keep the geometry and its GPU buffers when changing quality. Recreate the shared
+# images at the next frame boundary, before submitting another pair to Metal.
+func set_quality(bounce: bool, fraction: float) -> void:
+	if radiance==bounce and is_equal_approx(scale,fraction):
+		return
+	radiance = bounce
+	scale = fraction
+	_size = Vector2i.ZERO
+
+
 # Another place, with light of its own: nothing of the one before is left.
 func restart() -> void:
 	_cut = true
 	_new_world = true
+	_sky_key = 0
 
 
 # The camera stands somewhere else in the same place: the picture starts afresh, the light in the scene stays known.

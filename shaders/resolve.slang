@@ -38,8 +38,61 @@ struct Combine
     // 2: `sum` is of one frame, and has all light but where something opaque of it is. unlit_layer.slang fills those holes, so that whoever makes
     // the picture larger sees no edge there and needs to know nothing of this.
     uint covered;
+    uint soft_sun;  // painted hosts with a shadow-casting sun first in the light buffer
+    StructuredBuffer<Light> lights;
 }
 ParameterBlock<Combine> combine_params;
+
+// The alpha of direct light is the first sun's visibility, a single binary
+// ray sample. Reconstruct only this scalar. Filtering RGB instead would blur
+// lettering, normal maps, reflections, lamp pools and the pavement texture.
+float3 soften_sun(uint2 pixel, float depth, float4 direct)
+{
+    Frame frame = combine_params.frame;
+    int2 p = int2(pixel), last = int2(frame.size) - 1;
+    // Avoid the larger kernel over continuous stretches of sun or shade.
+    float differences = 0;
+    for (int axis = 0; axis < 4; ++axis)
+    {
+        int2 step = axis == 0 ? int2(1,0) : axis == 1 ? int2(0,1) : axis == 2 ? int2(2,2) : int2(-2,2);
+        differences += abs(combine_params.direct.Load(int3(clamp(p + step, 0, last), 0)).a - direct.a)
+                     + abs(combine_params.direct.Load(int3(clamp(p - step, 0, last), 0)).a - direct.a);
+    }
+    if (differences == 0) return direct.rgb;
+    Light sun = combine_params.lights[0];
+    if (sun.type != kDirectional || sun.casts_shadows == 0) return direct.rgb;
+    int3 at = int3(p, 0);
+    float3 n = unpack_normal(combine_params.normal.Load(at).x);
+    float3 l = -sun.direction.xyz;
+    float cosine = dot(n, l);
+    if (cosine <= 0) return direct.rgb;
+    float distance = frame.distance(depth);
+    float3 position = frame.position(frame.sample_point(pixel), distance);
+    float inverse_tolerance = 1.0 / max(0.002, distance * 0.002);
+    float weight = 0, visibility = 0;
+    for (int y = -2; y <= 2; ++y)
+        for (int x = -2; x <= 2; ++x)
+        {
+            int3 q = int3(clamp(p + int2(x, y), 0, last), 0);
+            float d = combine_params.depth.Load(q);
+            if (d <= 0) continue;
+            float3 normal = unpack_normal(combine_params.normal.Load(q).x);
+            if (dot(normal, l) <= 0) continue;
+            // Restrict neighbours to the receiver's plane, including a floor seen at a grazing angle.
+            float3 neighbour = frame.position(frame.sample_point(uint2(q.xy)), frame.distance(d));
+            float w = (3 - abs(x)) * (3 - abs(y)) * saturate(6 * (dot(normal, n) - 0.8))
+                    * saturate(1.0 - abs(dot(neighbour - position, n)) * inverse_tolerance);
+            visibility += w * combine_params.direct.Load(q).a;
+            weight += w;
+        }
+    if (weight < 1) return direct.rgb;
+    float4 rm = combine_params.surface.Load(at);
+    Surface s = surface_at(frame, pixel, depth, combine_params.normal.Load(at).x, combine_params.albedo.Load(at).rgb,
+                           rm.xyz, combine_params.brdf_table, combine_params.clamped);
+    float radius = sun.direction.w;
+    float3 response = sun.color.rgb * (frame.exposure * cosine) * (s.diffuse / kPi + specular(s, l, radius * radius / 4, unpack_turns(rm.w)));
+    return max(direct.rgb + (visibility / weight - direct.a) * response, 0);
+}
 
 float3 indirect_light(uint2 pixel, float depth)
 {
@@ -72,7 +125,9 @@ float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered, c
     float depth = combine_params.depth.Load(at), hole = combine_params.covered != 0 ? combine_params.emissive.Load(at).a : 0;
     if (depth > 0)
     {
-        color = combine_params.direct.Load(at).rgb + (lit ? indirect_light(pixel, depth) : combine_params.indirect.Load(at).rgb) + combine_params.emissive.Load(at).rgb;
+        float4 direct = combine_params.direct.Load(at);
+        color = (combine_params.soft_sun != 0 ? soften_sun(pixel, depth, direct) : direct.rgb)
+              + (lit ? indirect_light(pixel, depth) : combine_params.indirect.Load(at).rgb) + combine_params.emissive.Load(at).rgb;
 #ifdef ONLY_DIRECT  // for lamp_memory_test.cpp, which looks at this light alone
         color = combine_params.direct.Load(at).rgb;
 #endif
