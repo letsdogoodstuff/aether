@@ -44,7 +44,7 @@ struct Combine
 }
 ParameterBlock<Combine> combine_params;
 
-// The alpha of direct light is the first sun's visibility, a single binary
+// The alpha of direct light is the first sun's visibility, a single
 // ray sample. Reconstruct only this scalar. Filtering RGB instead would blur
 // lettering, normal maps, reflections, lamp pools and the pavement texture.
 float3 soften_sun(uint2 pixel, float depth, float4 direct)
@@ -70,9 +70,10 @@ float3 soften_sun(uint2 pixel, float depth, float4 direct)
     float distance = frame.distance(depth);
     float3 position = frame.position(frame.sample_point(pixel), distance);
     float inverse_tolerance = 1.0 / max(0.002, distance * 0.002);
-    float weight = 0, visibility = 0;
-    for (int y = -2; y <= 2; ++y)
-        for (int x = -2; x <= 2; ++x)
+    float2 weight = 0, visibility = 0;
+    float2 center = 0, moment = 0;
+    for (int y = -3; y <= 3; ++y)
+        for (int x = -3; x <= 3; ++x)
         {
             int3 q = int3(clamp(p + int2(x, y), 0, last), 0);
             float d = combine_params.depth.Load(q);
@@ -81,19 +82,29 @@ float3 soften_sun(uint2 pixel, float depth, float4 direct)
             if (dot(normal, l) <= 0) continue;
             // Restrict neighbours to the receiver's plane, including a floor seen at a grazing angle.
             float3 neighbour = frame.position(frame.sample_point(uint2(q.xy)), frame.distance(d));
-            float w = (3 - abs(x)) * (3 - abs(y)) * saturate(6 * (dot(normal, n) - 0.8))
-                    * saturate(1.0 - abs(dot(neighbour - position, n)) * inverse_tolerance);
-            visibility += w * combine_params.direct.Load(q).a;
+            float plane = saturate(6 * (dot(normal, n) - 0.8)) * saturate(1.0 - abs(dot(neighbour - position, n)) * inverse_tolerance);
+            float2 w = plane * max(float2(2.5, 4.5) - abs(x), 0) * max(float2(2.5, 4.5) - abs(y), 0);
+            float v = combine_params.direct.Load(q).a;
+            visibility += w * v;
             weight += w;
+            center += w.y * float2(x, y);
+            moment += w.y * v * float2(x, y);
         }
-    if (weight < 1) return direct.rgb;
+    if (weight.x < 1) return direct.rgb;
+    // A coherent transition has a first moment. There the tighter estimate
+    // keeps contact edges. Where the samples alternate without a trend, a
+    // broader estimate suppresses grain without touching the receiver's paint.
+    float2 amount = visibility / weight;
+    float2 slope = (moment - center * amount.y) / weight.y;
+    float edge = smoothstep(.075, .31, dot(slope, slope));
+    float share = lerp(amount.y, amount.x, edge);
     float4 rm = combine_params.surface.Load(at);
     Surface s = surface_at(frame, pixel, depth, combine_params.normal.Load(at).x, combine_params.albedo.Load(at).rgb,
                            rm.xyz, combine_params.brdf_table, combine_params.clamped);
     float radius = sun.direction.w;
     float highlight = painted_lamp(sun.type, sun.two_sided, sun.right.xyz) ? sun.right.z : 1;
     float3 response = sun.color.rgb * (frame.exposure * cosine) * (s.diffuse / kPi + highlight * specular(s, l, radius * radius / 4, unpack_turns(rm.w)));
-    return max(direct.rgb + (visibility / weight - direct.a) * response, 0);
+    return max(direct.rgb + (share - direct.a) * response, 0);
 }
 
 float3 indirect_light(uint2 pixel, float depth)
