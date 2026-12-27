@@ -327,6 +327,7 @@ func end() -> void:
 	if is_instance_valid(camera):
 		RenderingServer.viewport_attach_camera(view.get_viewport_rid(),camera.get_camera_rid())
 	for id: int in _nodes:
+		_release_emission(_nodes[id])
 		var node := instance_from_id(id) as VisualInstance3D
 		if node:
 			node.layers = _nodes[id].layers
@@ -646,10 +647,14 @@ func _learn(node: GeometryInstance3D) -> void:
 	known.way = way
 	_emitters.erase(id)
 	if way=="paint" and mesh:
+		var glow := PackedInt32Array()
 		for i in mesh.get_surface_count():
 			if _emits(_material(node,mesh,i)):
-				_emitters[id] = true
-				break
+				glow.append(i)
+		if glow:
+			_emitters[id] = true
+			if glow.size()<mesh.get_surface_count() and node.get_meta("aether_static_emission",false):
+				_separate_emission(node,mesh,known,glow)
 	if way=="native":
 		_native[id] = true
 	else:
@@ -676,6 +681,45 @@ func _learn(node: GeometryInstance3D) -> void:
 			twin.set_meta("aether","over")
 			node.add_child(twin,false,Node.INTERNAL_MODE_BACK)
 			known.twins.append(twin)
+
+
+# Optional for rigid, mixed-material batches such as a street elevation.
+# Keep the original surfaces together for rays and the regular color pass.
+# Use only the luminous ones in the black room. The regular depth rejects
+# any emitter behind a non-emissive occluder. No second ray instance.
+func _separate_emission(node: GeometryInstance3D, mesh: Mesh, known: Dictionary, glow: PackedInt32Array) -> void:
+	if not node is MeshInstance3D or not mesh is ArrayMesh or node.get_skin_reference() or mesh.get_blend_shape_count():
+		return
+	if node.material_overlay or not node.visibility_parent.is_empty() or node.cast_shadow==GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY:
+		return
+	var surfaces: Array[Dictionary] = []
+	for i in glow:
+		var data := RenderingServer.mesh_get_surface(mesh.get_rid(),i)
+		if data.is_empty(): return
+		surfaces.append(data)
+	var copy := RenderingServer.mesh_create_from_surfaces(surfaces)
+	if not copy.is_valid(): return
+	for j in glow.size():
+		RenderingServer.mesh_surface_set_material(copy,j,_material(node,mesh,glow[j]).get_rid())
+	var light := RenderingServer.instance_create2(copy,node.get_world_3d().scenario)
+	RenderingServer.instance_set_layer_mask(light,EMIT)
+	RenderingServer.instance_geometry_set_cast_shadows_setting(light,RenderingServer.SHADOW_CASTING_SETTING_OFF)
+	RenderingServer.instance_set_custom_aabb(light,mesh.get_aabb() if node.custom_aabb==AABB() else node.custom_aabb)
+	RenderingServer.instance_set_extra_visibility_margin(light,node.extra_cull_margin)
+	RenderingServer.instance_geometry_set_visibility_range(light,node.visibility_range_begin,node.visibility_range_end,
+		node.visibility_range_begin_margin,node.visibility_range_end_margin,int(node.visibility_range_fade_mode) as RenderingServer.VisibilityRangeFadeMode)
+	RenderingServer.instance_set_transform(light,node.global_transform)
+	RenderingServer.instance_set_visible(light,node.is_visible_in_tree())
+	known.emission_instance = light
+	known.emission_mesh = copy
+
+
+func _release_emission(known: Dictionary) -> void:
+	if known.has("emission_instance"):
+		RenderingServer.free_rid(known.emission_instance)
+		RenderingServer.free_rid(known.emission_mesh)
+		known.erase("emission_instance")
+		known.erase("emission_mesh")
 
 
 func _trace(node: GeometryInstance3D, known: Dictionary) -> void:
@@ -764,6 +808,7 @@ func _gone(id: int) -> void:
 
 
 func _drop(known: Dictionary) -> void:
+	_release_emission(known)
 	if known.erase("grouped"):
 		_light.group_surfaces(known.slots,PackedInt32Array())
 	if _rigs.erase(known.id):
@@ -975,7 +1020,7 @@ func _route(node: GeometryInstance3D, known: Dictionary) -> void:
 	if not _grids.is_empty() and mask & 1:
 		mask = (mask & ~1) | OVER
 	node.layers = LIT if known.way in ["paint","behind"] else mask if known.way in ["over","native"] else 0
-	if _emitters.has(known.id):
+	if _emitters.has(known.id) and not known.has("emission_instance"):
 		node.layers |= EMIT
 
 
@@ -1105,7 +1150,8 @@ func _follow() -> void:
 	for id: int in _nodes:
 		var known: Dictionary = _nodes[id]
 		number += 1
-		if known.rows.is_empty() and (number+_turn)%16:
+		var separate := known.has("emission_instance")
+		if known.rows.is_empty() and not separate and (number+_turn)%16:
 			continue
 		var node := instance_from_id(id) as GeometryInstance3D
 		if not node:
@@ -1115,13 +1161,16 @@ func _follow() -> void:
 			if _looks(node,mesh)!=known.looks:
 				_queue.append(id)
 				continue
-		if known.rows.is_empty():
+		if known.rows.is_empty() and not separate:
 			continue
 		var at := node.global_transform
 		var shown := node.is_visible_in_tree()
 		if at!=known.at or shown!=known.shown:
 			known.at = at
 			known.shown = shown
+			if separate:
+				RenderingServer.instance_set_transform(known.emission_instance,at)
+				RenderingServer.instance_set_visible(known.emission_instance,shown)
 			for row: int in known.rows:
 				_place(row,at,shown)
 
