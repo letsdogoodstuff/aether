@@ -49,21 +49,100 @@ struct AlphaVisibility : IVisibility
     bool costly() { return true; }
 }
 
+static const uint kTile = 8, kPeriod = 16, kMostWords = 8;
+
+// A street or a building can have many short-range bulbs that do not cast
+// shadows. Those aren't candidates for lamp memory. Find the ones that can
+// possibly reach each tile *before* asking every pixel. The box encloses the
+// actual reconstructed receivers, also in an orthographic view. Keep
+// directionals, and keep original light order and sample numbers exactly.
+groupshared float4 receivers[64];
+groupshared float3 line_low[kTile], line_high[kTile];
+groupshared uint reaches[64];
+groupshared uint in_reach[kMostWords];
+
+void light_tile<V : IVisibility>(DirectInputs p, V visibility, uint2 pixel, uint thread)
+{
+    bool inside = all(pixel < p.frame.size);
+    bool tiled = false;
+    if (p.frame.light_count >= 12 && p.frame.light_count <= 32 * kMostWords) tiled = painted(p.lights[0]);
+    if (!tiled)
+    {
+        if (inside) light_pixel(p, visibility, pixel);
+        return;
+    }
+    float depth = inside ? p.depth.Load(int3(pixel, 0)) : 0;
+    receivers[thread] = float4(p.frame.position(p.frame.sample_point(pixel), p.frame.distance(depth)), depth);
+    GroupMemoryBarrierWithGroupSync();
+    // Use reductions instead of atomics so lanes with no geometry still
+    // participate, and the result is deterministic on both Metal backends.
+    if (thread < kTile)
+    {
+        float3 lo = 1e30, hi = -1e30;
+        [unroll] for (uint x = 0; x < kTile; ++x)
+        {
+            float4 q = receivers[thread * kTile + x];
+            if (q.w > 0) { lo = min(lo, q.xyz); hi = max(hi, q.xyz); }
+        }
+        line_low[thread] = lo;
+        line_high[thread] = hi;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint mask = 0;
+    if (thread * 4 < p.frame.light_count)
+    {
+        float3 lo = line_low[0], hi = line_high[0];
+        [unroll] for (uint y = 1; y < kTile; ++y) { lo = min(lo, line_low[y]); hi = max(hi, line_high[y]); }
+        for (uint i = thread * 4; i < min(thread * 4 + 4, p.frame.light_count); ++i)
+        {
+            float4 ball = p.lights[i].position;
+            float3 delta = max(max(lo - ball.xyz, ball.xyz - hi), 0);
+            if (p.lights[i].type == kDirectional || dot(delta, delta) <= ball.w * ball.w)
+                mask |= 1u << (i % 32);
+        }
+    }
+    reaches[thread] = mask;
+    GroupMemoryBarrierWithGroupSync();
+    if (thread * 32 < p.frame.light_count)
+    {
+        uint bits = 0;
+        [unroll] for (uint j = 0; j < 8; ++j) bits |= reaches[thread * 8 + j];
+        in_reach[thread] = bits;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!inside) return;
+    float3 sum = 0;
+    float sun = -1;
+    if (depth > 0)
+    {
+        Surface s = load_surface(p, pixel, depth);
+        for (uint w = 0; w * 32 < p.frame.light_count; ++w)
+            for (uint bits = in_reach[w]; bits != 0; bits &= bits - 1)
+            {
+                uint i = 32 * w + firstbitlow(bits);
+                Light light = p.lights[i];
+                float visible;
+                bool first_sun = light.type == kDirectional && sun < 0;
+                sum += reflect_light(light, i, s, visibility, pixel, p.frame.index, p.frame.exposure, first_sun, visible);
+                if (first_sun) sun = visible;
+            }
+    }
+    p.target.Store(pixel, float4(min(sum * p.frame.exposure, 65000), sun < 0 ? 1 : sun));
+}
+
 // Without anything transparent in the scene, which is faster.
 [shader("compute")][numthreads(8, 8, 1)]
-void direct_solid(uint3 id : SV_DispatchThreadID)
+void direct_solid(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
 {
-    if (any(id.xy >= params.inputs.frame.size)) return;
     SolidVisibility v;
-    light_pixel(params.inputs, v, id.xy);
+    light_tile(params.inputs, v, id.xy, thread);
 }
 // Needs RtScene::intersection().
 [shader("compute")][numthreads(8, 8, 1)]
-void direct_alpha(uint3 id : SV_DispatchThreadID)
+void direct_alpha(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
 {
-    if (any(id.xy >= params.inputs.frame.size)) return;
     AlphaVisibility v;
-    light_pixel(params.inputs, v, id.xy);
+    light_tile(params.inputs, v, id.xy, thread);
 }
 
 // The tests build these with 1, to compare with: a memory that has every lamp asked for, and one that never looks for what is new.
@@ -74,7 +153,6 @@ void direct_alpha(uint3 id : SV_DispatchThreadID)
 #define NEVER_LOOKS 0
 #endif
 
-static const uint kTile = 8, kPeriod = 16, kMostWords = 8;
 static const uint kNumbers = 0, kOthers = 256, kUsed = 512, kFresh = 520, kBoxes = 528;  // in Memory::told: the light of each bit; the others; bits in use; bits to look for anew; boxes, 6 numbers each
 static const uint kBox = 6;
 static const uint kTold = 3;  // numbers in Memory::wanted behind the lamps of a tile
