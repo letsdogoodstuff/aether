@@ -318,7 +318,7 @@ func begin(view_camera: Camera3D) -> bool:
 		_added(node)
 	for grid in tree.root.find_children("*","GridMap",true,false):
 		_added(grid)
-	_drain(100000000)
+	prepare_geometry()
 	print_verbose("Aether knows the scene after ",Time.get_ticks_msec()-clock," ms: ",_nodes.size()," nodes, ",_meshes.size()," meshes, ",_lamps.size()," lamps")
 	return true
 
@@ -586,7 +586,21 @@ func refresh(node: Node) -> void:
 		_added(child)
 
 
+## Finish the currently queued ray geometry on the main thread at a loading
+## boundary. Reading a newly streamed mesh can wait for the rendering queue.
+## Doing the batch together avoids paying that wait on hundreds of frames.
+## Pose uploads, static joins and Metal submission still use frame_pre_draw.
+## A late addition from a callback leaves another batch pending.
+func prepare_geometry() -> bool:
+	if not on or not is_instance_valid(camera) or not camera.is_inside_tree():
+		return false
+	if not _queue.is_empty() or not _solid.is_empty():
+		_drain(0)
+	return _queue.is_empty() and _solid.is_empty()
+
+
 # Who sees a node is settled at once. What rays need of it takes longer, and follows a few at a time.
+# A zero budget is reserved for an explicit synchronous load.
 func _drain(most: int) -> void:
 	while not _queue.is_empty():
 		var node := instance_from_id(_queue.pop_back()) as Node3D
@@ -607,7 +621,7 @@ func _drain(most: int) -> void:
 				_learn(node)
 	_projections()
 	var start := Time.get_ticks_usec()
-	while not _solid.is_empty() and Time.get_ticks_usec()-start < most:
+	while not _solid.is_empty() and (most==0 or Time.get_ticks_usec()-start < most):
 		var node := instance_from_id(_solid.pop_back()) as GeometryInstance3D
 		if node and node.is_inside_tree() and _nodes.has(node.get_instance_id()):
 			_trace(node,_nodes[node.get_instance_id()])
