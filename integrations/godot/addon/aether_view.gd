@@ -747,8 +747,11 @@ func _separate_emission(node: GeometryInstance3D, mesh: Mesh, known: Dictionary,
 	RenderingServer.instance_geometry_set_cast_shadows_setting(light,RenderingServer.SHADOW_CASTING_SETTING_OFF)
 	RenderingServer.instance_set_custom_aabb(light,mesh.get_aabb() if node.custom_aabb==AABB() else node.custom_aabb)
 	RenderingServer.instance_set_extra_visibility_margin(light,node.extra_cull_margin)
-	RenderingServer.instance_geometry_set_visibility_range(light,node.visibility_range_begin,node.visibility_range_end,
-		node.visibility_range_begin_margin,node.visibility_range_end_margin,int(node.visibility_range_fade_mode) as RenderingServer.VisibilityRangeFadeMode)
+	# Hard cutoffs are driven by _follow alongside the ray rows. A second
+	# independent hysteresis here can leave the glow behind after a switch.
+	if node.visibility_range_fade_mode!=GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED:
+		RenderingServer.instance_geometry_set_visibility_range(light,node.visibility_range_begin,node.visibility_range_end,
+			node.visibility_range_begin_margin,node.visibility_range_end_margin,int(node.visibility_range_fade_mode) as RenderingServer.VisibilityRangeFadeMode)
 	RenderingServer.instance_set_transform(light,node.global_transform)
 	RenderingServer.instance_set_visible(light,node.is_visible_in_tree())
 	known.emission_instance = light
@@ -804,7 +807,9 @@ func _trace(node: GeometryInstance3D, known: Dictionary) -> void:
 			known.batch_count = -1
 			_update_batch(node,known)
 	known.at = node.global_transform
-	known.shown = node.is_visible_in_tree()
+	known.shown = _in_view_range(node,known.at,camera.get_camera_transform().origin,known.shown)
+	if known.has("emission_instance"):
+		RenderingServer.instance_set_visible(known.emission_instance,known.shown)
 	for row: int in known.rows:
 		_place(row,known.at,known.shown)
 
@@ -1263,8 +1268,28 @@ func _send_geometry() -> void:
 		_light.place_painted(_places,_surfaces,emission_spill)
 
 
+# Tree visibility does not include the distance check made by the renderer.
+# Test the transformed bounds center, not the pivot. Offscreen occluders must
+# still cast into view. A fading surface remains solid until the fade ends.
+func _in_view_range(node: GeometryInstance3D, at: Transform3D, eye: Vector3, was_shown: bool) -> bool:
+	if not node.is_visible_in_tree():
+		return false
+	var near := node.visibility_range_begin
+	var far := node.visibility_range_end
+	if near<=0. and far<=0.:
+		return true
+	var bounds := node.custom_aabb
+	if bounds==AABB():
+		bounds = node.get_aabb()
+	var distance := eye.distance_to(at*bounds.get_center())
+	var side := 1. if was_shown or node.visibility_range_fade_mode!=GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED else -1.
+	return (far<=0. or distance<=far+side*node.visibility_range_end_margin) and \
+		(near<=0. or distance>=near-side*node.visibility_range_begin_margin)
+
+
 # Everything is looked at each picture for where it is, and by and by for how it looks.
 func _follow() -> void:
+	var eye := camera.get_camera_transform().origin
 	_turn += 1
 	var number := 0
 	for id: int in _nodes:
@@ -1284,7 +1309,7 @@ func _follow() -> void:
 		if known.rows.is_empty() and not separate:
 			continue
 		var at := node.global_transform
-		var shown := node.is_visible_in_tree()
+		var shown := _in_view_range(node,at,eye,known.shown)
 		if at!=known.at or shown!=known.shown:
 			known.at = at
 			known.shown = shown
