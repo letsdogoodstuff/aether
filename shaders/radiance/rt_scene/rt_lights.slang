@@ -261,7 +261,8 @@ public RtEmissiveSample rt_sample_emissive(RtScene scene, float3 p, float4 u)
     RtMaterial m = scene.materials[g.material];
     if (cosine <= 1e-7 || e.origin.w <= 0) return o;
     float3 radiance = e.radiance.rgb;
-    if ((m.flags & 4) != 0)
+    // The same filtered colour as a ray that reached the triangle by chance.
+    if ((m.flags & (4 | 32)) != 0)
     {
         RtHit hit = { o.sample.distance, e.instance, e.geometry, e.primitive, b };
         radiance = rt_material(scene, rt_surface(scene, hit, o.sample.direction)).emissive;

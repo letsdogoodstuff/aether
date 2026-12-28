@@ -9,7 +9,7 @@ const LIT := 1 << 19        # the visual layer of what Aether lights
 const LAMPS := 1 << 18      # and of the lamps that it does that with: Godot draws no shadow maps for them
 const OVER := 1 << 17       # native drawings on channels used by GridMaps or masked decals
 const EMIT := 1 << 16       # emitter-only camera, no ambient light
-const SURFACE := 11        # matches AetherLight::place
+const SURFACE := 12        # matches AetherLight::place_painted
 const EVERYTHING := 0xFFFFF
 const HOST := EVERYTHING & ~(LIT | LAMPS | OVER | EMIT)
 const INSTANCE := 16
@@ -197,7 +197,7 @@ var emission_spill := 1.0:   # ray-hit brightness only, including reflection of 
 var scale := 1.0              # how much of the picture's width and height is drawn
 var shaders := ""             # the folder with Aether's compiled shaders
 var emits := Callable()       # optional: can this ShaderMaterial ever emit? Used to limit the dark pass.
-var look := Callable()        # look.call(node, surface, material) -> {} or {"colors","indices","color","texture","turn","cutoff","vertex_colors","roughness","metallic","glow","casts","skip"}
+var look := Callable()        # look.call(node, surface, material) -> {} or {"colors","indices","color","texture","turn","cutoff","vertex_colors","roughness","metallic","glow","glow_vertex_colors","glow_lights","casts","skip"}
 var overlays: Array[Material] = []  # passes on top of painted materials that are markers, see twin()
 
 # For Tap, on the thread that draws.
@@ -275,6 +275,7 @@ static func available() -> bool:
 	return OS.get_name()=="macOS" and Engine.get_version_info().hex>=0x040800 and ClassDB.class_exists("AetherLight") \
 		and RenderingServer.get_rendering_device()!=null and RenderingServer.get_current_rendering_method()=="forward_plus" \
 		and RenderingServer.get_current_rendering_driver_name().to_lower()=="metal" \
+		and ClassDB.class_has_method("AetherLight","place_painted") \
 		and ClassDB.class_has_method("AetherLight","pose") and ClassDB.class_has_method("AetherLight","batch") \
 		and ClassDB.class_has_method("AetherLight","remove_picture") and ClassDB.class_has_method("AetherLight","lamp_stride") \
 		and ClassDB.class_has_method("AetherLight","image_status") and ClassDB.class_has_method("AetherLight","sample_offset")
@@ -946,8 +947,10 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 	if _meshes[key]==0:
 		return -1
 	_uses[key] = _uses.get(key,0)+1
+	# These choices stay on the surface when update_surface switches the light.
+	var flags := (1 if given.get("glow_vertex_colors",false) else 0) | (0 if given.get("glow_lights",true) else 2)
 	var values := PackedFloat32Array([color.r,color.g,color.b,metallic,clampf(roughness,.02,1),glow.r,glow.g,glow.b,
-		_picture(texture,cutoff),_picture(glow_texture,-1.,offset),cutoff])
+		_picture(texture,cutoff),_picture(glow_texture,-1.,offset),cutoff,flags])
 	var name_of: Variant = material if given.get("dynamic",false) and material else hash(values)
 	if not _surface_ids.has(name_of):
 		@warning_ignore("integer_division")
@@ -1257,7 +1260,7 @@ func _send_geometry() -> void:
 			_dirty = true
 	if _dirty:
 		_dirty = false
-		_light.place(_places,_surfaces,emission_spill)
+		_light.place_painted(_places,_surfaces,emission_spill)
 
 
 # Everything is looked at each picture for where it is, and by and by for how it looks.

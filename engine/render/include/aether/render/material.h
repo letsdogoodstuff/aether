@@ -30,6 +30,7 @@ struct SurfaceMaterial {
     float roughness = 0.5f;
     float metallic = 0;
     bool emissive_lights = true;  // false: it is seen, also in reflections, but lights nothing
+    bool ray_emission_tint = false;  // custom paint: multiply ray-hit emission by linear vertex RGB too
     bool double_sided = false;  // else back faces are not drawn. They cast shadows either way
     bool reads_alpha = false;   // the alpha of the base colour texture counts
     float alpha_cutoff = -1;    // 0 or more: drawn where opacity reaches it, and nowhere else

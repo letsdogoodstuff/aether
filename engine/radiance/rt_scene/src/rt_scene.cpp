@@ -31,7 +31,7 @@ constexpr std::uint64_t kSlotRest = 64;           // updates before a freed slot
 constexpr std::size_t kMaxChanges = 4096;         // beyond this, everything counts as changed
 constexpr std::uint32_t kMaxSlots = 1u << 24;     // TlasInstance::id
 constexpr std::uint32_t kInUse = 1;
-constexpr std::uint32_t kHasBaseColor = 1, kHasSurface = 2, kHasEmissive = 4, kOpaque = 8, kOnlySeen = 16;
+constexpr std::uint32_t kHasBaseColor = 1, kHasSurface = 2, kHasEmissive = 4, kOpaque = 8, kOnlySeen = 16, kTintEmission = 32;
 constexpr std::uint32_t kVertexColors = 16;  // of RtSceneView::flags
 
 Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -592,7 +592,7 @@ Result<void> RtScene::State::sync_materials(rhi::CommandList& c, const RtSceneIn
         g.clear_depth = m.clear_depth;
         g.uv_u = {m.uv_transform[0], m.uv_transform[1], m.uv_transform[2], 0};
         g.uv_v = {m.uv_transform[3], m.uv_transform[4], m.uv_transform[5], 0};
-        g.flags = (e.opaque ? kOpaque : 0) | (m.emissive_lights ? 0 : kOnlySeen);
+        g.flags = (e.opaque ? kOpaque : 0) | (m.emissive_lights ? 0 : kOnlySeen) | (m.emission_tint ? kTintEmission : 0);
         const auto attach = [&](std::uint64_t id, rhi::Descriptor& descriptor, float& texels, std::uint32_t flag) {
             if (id == 0) return;
             const TextureEntry& t = textures.at(id);

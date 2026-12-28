@@ -45,7 +45,7 @@ check_log .lab/discovery.log
 "$godot" --headless --path . --import >.lab/import.log 2>&1
 check_log .lab/import.log
 grep -q '^res://addons/aether/aether.gdextension$' .godot/extension_list.cfg
-for test in geometry lights shadows textures falloff reach parts decals; do
+for test in geometry lights shadows textures paint falloff reach parts decals; do
     if ! "$repo/tools/heavy.sh" "$godot" --path . --screen 1 --single-window --resolution 960x600 \
         --disable-vsync --audio-driver Dummy --script "res://$test.gd" >".lab/$test.log" 2>&1; then
         cat ".lab/$test.log"

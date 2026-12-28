@@ -67,7 +67,7 @@ std::int64_t number_of(id object) { return static_cast<std::int64_t>(reinterpret
 
 class AetherLight : public godot::RefCounted {
     GDCLASS(AetherLight, godot::RefCounted)
-    static constexpr int kInstance = 16, kLamp = 25, kSurface = 11, kView = 16;
+    static constexpr int kInstance = 16, kLamp = 25, kSurface = 12, kView = 16;
     Logger logger;
     std::optional<rhi::Device> device;
     std::unique_ptr<Renderer> renderer;
@@ -174,6 +174,7 @@ protected:
         godot::ClassDB::bind_method(D_METHOD("remove_mesh", "id"), &AetherLight::remove_mesh);
         godot::ClassDB::bind_method(D_METHOD("group_surfaces", "rows", "ids"), &AetherLight::group_surfaces);
         godot::ClassDB::bind_method(D_METHOD("place", "instances", "surfaces", "spill"), &AetherLight::place);
+        godot::ClassDB::bind_method(D_METHOD("place_painted", "instances", "surfaces", "spill"), &AetherLight::place_painted);
         godot::ClassDB::bind_method(D_METHOD("sky", "half_floats"), &AetherLight::sky);
         godot::ClassDB::bind_method(D_METHOD("light", "set", "view", "lamps"), &AetherLight::light);
         godot::ClassDB::bind_method(D_METHOD("lamp_stride"), &AetherLight::lamp_stride);
@@ -395,15 +396,25 @@ public:
         batches[row] = {buffer, static_cast<std::size_t>(std::min<std::int64_t>(count, buffer.size() / stride)),
                         static_cast<std::size_t>(stride), tint && stride >= 16};
     }
-    // Per instance: transform, mesh, surface, ID, shadow flag. Per surface:
-    // linear paint, metallic, roughness, linear glow, two image IDs and cutoff.
+    // Preserve the original entry point for a view that still sends 11 floats per surface.
     void place(const godot::PackedFloat32Array& instances, const godot::PackedFloat32Array& surfaces, double spill) {
+        place_impl(instances, surfaces, spill, 11);
+    }
+    void place_painted(const godot::PackedFloat32Array& instances, const godot::PackedFloat32Array& surfaces, double spill) {
+        place_impl(instances, surfaces, spill, kSurface);
+    }
+    // Per instance: transform, mesh, surface, ID, shadow flag. Per surface:
+    // linear paint, metallic, roughness, linear glow, two image IDs, cutoff and emission flags.
+    void place_impl(const godot::PackedFloat32Array& instances, const godot::PackedFloat32Array& surfaces, double spill, int stride) {
         built->instances.clear(); built->materials.clear(); built->meshes.clear(); built->figures.clear();
         built->textures.clear();
         for (const auto& [id, pixels] : pictures) built->textures.push_back({static_cast<std::uint64_t>(id), pixels});
-        for (std::int64_t i = 0; i + kSurface <= surfaces.size(); i += kSurface) {
+        for (std::int64_t i = 0; i + stride <= surfaces.size(); i += stride) {
             const float* f = surfaces.ptr() + i;
             SurfaceMaterial material{.base_color = vec(f), .emissive = times(vec(f + 5), kNits * static_cast<float>(spill)), .roughness = f[4], .metallic = f[3]};
+            const int flags = stride == kSurface && f[11] >= 0 && f[11] <= 3 ? static_cast<int>(f[11]) : 0;
+            material.ray_emission_tint = (flags & 1) != 0;
+            material.emissive_lights = (flags & 2) == 0;
             const auto bind = [&](SurfaceMaterial::Slot slot, float id) {
                 const auto it = pictures.find(static_cast<int>(id));
                 if (it == pictures.end()) return;
@@ -458,6 +469,7 @@ public:
                     if (b.tint) {
                         auto tinted = built->materials[surface];
                         tinted.base_color = {tinted.base_color.x * v[12], tinted.base_color.y * v[13], tinted.base_color.z * v[14]};
+                        if (tinted.ray_emission_tint) tinted.emissive = {tinted.emissive.x * v[12], tinted.emissive.y * v[13], tinted.emissive.z * v[14]};
                         material = static_cast<std::uint32_t>(built->materials.size());
                         built->materials.push_back(std::move(tinted));
                     }

@@ -40,7 +40,7 @@ public struct RtMaterial
     public float4 uv_v;        // w: the same for the surface texture
     public DescriptorHandle<Texture2D<float4>> base_color_texture, surface_texture, emissive_texture;
     public DescriptorHandle<SamplerState> sampler;
-    public uint flags;         // 1, 2, 4: has a base color, surface, emissive texture. 8: opaque. 16: emission is seen but lights nothing
+    public uint flags;         // 1, 2, 4: has a base color, surface, emissive texture. 8: opaque. 16: emission is seen but lights nothing. 32: emission uses vertex colour
     public float emissive_texels;  // as uv_u.w
     public float clear_depth;  // metres, 0: no water, see RtMaterial in rt_scene.h
     public uint pad;
@@ -271,6 +271,7 @@ public struct RtHitMaterial
     public float roughness;
     public float metallic;
     public float specular;
+    public float3 emission_filter;  // keep even when off, so a switch can be evaluated in both states
     public bool only_seen;   // the emission: by the eye and in reflections, but it is no light for diffuse surfaces
 }
 
@@ -288,7 +289,12 @@ public struct RtCone
 public RtHitMaterial rt_material(RtScene scene, RtSurface s, float width = 0, float facing = 1)
 {
     RtMaterial m = scene.materials[s.material];
-    RtHitMaterial o = { m.base_color.rgb, m.base_color.a, m.emissive.rgb, m.roughness, m.metallic, m.specular, (m.flags & 16) != 0 };
+    RtHitMaterial o = { m.base_color.rgb, m.base_color.a, m.emissive.rgb, m.roughness, m.metallic, m.specular, 1, (m.flags & 16) != 0 };
+    if ((m.flags & 32) != 0)
+    {
+        o.emission_filter = s.color.rgb;
+        o.emissive *= s.color.rgb;
+    }
     o.base_color *= s.color.rgb;
     if ((m.flags & 8) == 0) o.opacity *= s.color.a;
     if ((m.flags & 7) == 0) return o;
@@ -314,7 +320,9 @@ public RtHitMaterial rt_material(RtScene scene, RtSurface s, float width = 0, fl
     if ((m.flags & 4) != 0)
     {
         Texture2D<float4> t = nonuniform(m.emissive_texture);
-        o.emissive *= t.SampleLevel(sampler, uv, max(level + m.emissive_texels, 0)).rgb;
+        float3 texel = t.SampleLevel(sampler, uv, max(level + m.emissive_texels, 0)).rgb;
+        o.emissive *= texel;
+        o.emission_filter *= texel;
     }
     return o;
 }

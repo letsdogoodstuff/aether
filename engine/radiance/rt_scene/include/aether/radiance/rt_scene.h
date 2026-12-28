@@ -104,6 +104,7 @@ struct RtMaterial {
     std::uint64_t emissive_texture = 0;    // RGB
     float emissive_texture_mean = 1;       // mean luminance of that texture, 0 to 1; only steers sampling
     std::array<float, 6> uv_transform{1, 0, 0, 0, 1, 0};  // two rows: u' = [0] u + [1] v + [2]
+    bool emission_tint = false;  // multiply emissive by interpolated vertex RGB, independent of opacity
     friend bool operator==(const RtMaterial&, const RtMaterial&) = default;
 };
 

@@ -319,8 +319,9 @@ public Hit3 trace_light(Gi gi, float3 origin, float3 direction, float spread, ui
     if (m.only_seen) m.emissive = 0;
     else if (!linked && ask && s.material < gi.glow_count)
     {
-        float3 full = gi.scene.materials[s.material].emissive.rgb;
-        glow = any(full > 0) ? pack_glow(s.material, m.emissive, full, 0.5) : s.material + 1 | 0xFFFF0000;
+        // A dark or single-colour light can have just switched. Recover the
+        // old RGB from the actual mask even where the new channel is zero.
+        glow = pack_glow(s.material, m.emission_filter * met.share, float3(1), 0.5);
     }
     if (any(m.emissive > 0) && density > 0)
     {
