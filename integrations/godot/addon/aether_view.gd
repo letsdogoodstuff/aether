@@ -249,7 +249,9 @@ var _receivers := 0
 var _projected_light := 0
 var _moving_projection := false
 var _queue: Array[int] = []
-var _meshes := {}            # mesh id and surface -> number in Aether
+var _meshes := {}            # mesh id, revision and surface -> number in Aether
+var _mesh_users := {}        # resource id -> owners and geometry revision
+var _edited_meshes := {}     # coalesced Mesh.changed notifications
 var _pictures := {}
 var _picture_keys := {}
 var _picture_rows := {}
@@ -338,6 +340,7 @@ func end() -> void:
 	if is_instance_valid(camera):
 		RenderingServer.viewport_attach_camera(view.get_viewport_rid(),camera.get_camera_rid())
 	for id: int in _nodes:
+		_watch_mesh(_nodes[id],null)
 		_release_emission(_nodes[id])
 		var node := instance_from_id(id) as VisualInstance3D
 		if node:
@@ -376,6 +379,8 @@ func end() -> void:
 	_lamps.clear()
 	_queue.clear()
 	_meshes.clear()
+	_mesh_users.clear()
+	_edited_meshes.clear()
 	_pictures.clear()
 	_picture_keys.clear()
 	_picture_rows.clear()
@@ -594,14 +599,53 @@ func refresh(node: Node) -> void:
 func prepare_geometry() -> bool:
 	if not on or not is_instance_valid(camera) or not camera.is_inside_tree():
 		return false
-	if not _queue.is_empty() or not _solid.is_empty():
+	if _edited_meshes or not _queue.is_empty() or not _solid.is_empty():
 		_drain(0)
-	return _queue.is_empty() and _solid.is_empty()
+	return _edited_meshes.is_empty() and _queue.is_empty() and _solid.is_empty()
+
+
+# Keep one signal connection per mesh, without retaining either the mesh or
+# its owners. A replacement can release the previous resource before we run.
+func _watch_mesh(known: Dictionary, mesh: Mesh) -> void:
+	var next := mesh.get_instance_id() if mesh else 0
+	var old: int = known.mesh
+	if old==next:
+		return
+	if old:
+		var owners: Dictionary = _mesh_users[old].owners
+		owners.erase(known.id)
+		if owners.is_empty():
+			var previous := instance_from_id(old) as Mesh
+			if previous:
+				previous.changed.disconnect(_mesh_changed.bind(old))
+			_mesh_users.erase(old)
+			_edited_meshes.erase(old)
+	known.mesh = next
+	if mesh:
+		if not _mesh_users.has(next):
+			_mesh_users[next] = {"owners":{},"revision":0}
+			mesh.changed.connect(_mesh_changed.bind(next))
+		_mesh_users[next].owners[known.id] = true
+
+
+func _mesh_changed(id: int) -> void:
+	_edited_meshes[id] = true
 
 
 # Who sees a node is settled at once. What rays need of it takes longer, and follows a few at a time.
 # A zero budget is reserved for an explicit synchronous load.
 func _drain(most: int) -> void:
+	if _edited_meshes:
+		# A queued deletion may keep the old upload alive until end of frame.
+		# Give the edited geometry a fresh shared key even in that case.
+		var changed := {}
+		for id: int in _edited_meshes:
+			var item: Dictionary = _mesh_users[id]
+			item.revision += 1
+			changed.merge(item.owners)
+		_edited_meshes.clear()
+		for id in _queue: changed.erase(id)
+		for id: int in changed: _queue.append(id)
 	while not _queue.is_empty():
 		var node := instance_from_id(_queue.pop_back()) as Node3D
 		if node and node.is_inside_tree() and not node.is_queued_for_deletion() and node.get_world_3d()==_room.world_3d:
@@ -723,7 +767,7 @@ func _learn(node: GeometryInstance3D) -> void:
 	for twin: Node in known.twins:
 		twin.queue_free()
 	known.twins.clear()
-	known.mesh = mesh.get_instance_id() if mesh else 0
+	_watch_mesh(known,mesh)
 	known.looks = _looks(node,mesh)
 	known.traced = way in ["paint","native"] and mesh!=null
 	if not known.traced:
@@ -790,6 +834,10 @@ func _trace(node: GeometryInstance3D, known: Dictionary) -> void:
 		return
 	var mesh := _mesh_of(node)
 	if not mesh:
+		return
+	if known.mesh!=mesh.get_instance_id():
+		# Replaced after discovery but before the incremental upload.
+		_queue.append(known.id)
 		return
 	if node is MultiMeshInstance3D and node.multimesh.transform_format!=MultiMesh.TRANSFORM_3D:
 		return
@@ -878,7 +926,7 @@ func _join_static() -> void:
 func _looks(node: GeometryInstance3D, mesh: Mesh) -> int:
 	if not mesh:
 		return 0
-	var ids := [mesh.get_instance_id()]
+	var ids := [mesh.get_instance_id(),node.cast_shadow]
 	if node is MeshInstance3D:
 		var skin: SkinReference = node.get_skin_reference()
 		ids.append(skin.get_instance_id() if skin else 0)
@@ -900,6 +948,7 @@ func _gone(id: int) -> void:
 	if _nodes.has(id):
 		if node:
 			node.layers = _nodes[id].layers
+		_watch_mesh(_nodes[id],null)
 		_drop(_nodes[id])
 		_nodes.erase(id)
 	if _grids.has(id):
@@ -988,7 +1037,8 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 	var own: int = given.get("vertex_colors",0)  # 1: linear, 2: sRGB
 	if material is BaseMaterial3D and material.vertex_color_use_as_albedo:
 		own = 2 if material.vertex_color_is_srgb else 1
-	var key := "%d %d %d %d %s %d" % [mesh.get_instance_id(),surface,hash(colors) if colors else 0,hash(some) if some else 0,turn,own]
+	var resource := mesh.get_instance_id()
+	var key := "%d %d %d %d %d %s %d" % [resource,_mesh_users[resource].revision,surface,hash(colors) if colors else 0,hash(some) if some else 0,turn,own]
 	if not _meshes.has(key):
 		var arrays := mesh.surface_get_arrays(surface)
 		if arrays.is_empty() or not arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array:
