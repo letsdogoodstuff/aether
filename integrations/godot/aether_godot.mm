@@ -17,6 +17,7 @@
 #include "aether/assets/texture.h"
 #include "aether/render/renderer.h"
 #include "aether/rhi/device.h"
+#include "ray_axes.h"
 #include "../../engine/render/src/view.h"  // share the renderer's sampling sequences
 
 #include <godot_cpp/classes/ref_counted.hpp>
@@ -82,9 +83,14 @@ class AetherLight : public godot::RefCounted {
         std::shared_ptr<const Mesh> mesh;
         std::uint32_t part;
         std::uint64_t entity;
+        Mat4 axes;
     };
     std::unordered_map<std::int64_t, Piece> pieces;
-    std::map<std::vector<int>, std::weak_ptr<const Mesh>> joined;
+    struct Joined {
+        std::weak_ptr<const Mesh> mesh;
+        Mat4 axes;
+    };
+    std::map<std::vector<int>, Joined> joined;
     struct Rig {
         godot::PackedInt32Array rows;  // one row per surface, shared by this one figure
         std::vector<Mat4> joints;
@@ -226,7 +232,7 @@ public:
             if (painted_event.signaledValue < painted_value) painted_event.signaledValue = painted_value;
             if (renderer) (void)renderer->finish_live();
             (void)device->wait_idle();
-            running.clear(); last.reset(); built = std::make_shared<RenderScene>(); meshes.clear(); pictures.clear(); rigs.clear(); batches.clear();
+            running.clear(); last.reset(); built = std::make_shared<RenderScene>(); meshes.clear(); pieces.clear(); joined.clear(); pictures.clear(); rigs.clear(); batches.clear();
             gpu_ms.clear(); last_lamps.clear();
             renderer.reset();
             for (auto& set : sets) for (Shared& s : set) { s.native = nil; s.texture.reset(); }
@@ -327,13 +333,13 @@ public:
     void group_surfaces(const godot::PackedInt32Array& rows, const godot::PackedInt32Array& ids) {
         if (ids.is_empty()) {
             for (std::int64_t i = 0; i < rows.size(); ++i) pieces.erase(rows[i]);
-            std::erase_if(joined, [](const auto& entry) { return entry.second.expired(); });
+            std::erase_if(joined, [](const auto& entry) { return entry.second.mesh.expired(); });
             return;
         }
         if (rows.size() != ids.size() || ids.size() < 2 || rows[0] < 0) return;
         const std::vector<int> key(ids.ptr(), ids.ptr() + ids.size());
         auto& stored = joined[key];
-        auto mesh = stored.lock();
+        auto mesh = stored.mesh.lock();
         if (!mesh) {
             std::size_t vertices = 0, indices = 0;
             bool colors = false, uvs = false;
@@ -366,13 +372,14 @@ public:
                     all.uvs.resize(all.positions.size());
                 }
             }
+            stored.axes = godot_adapter::align_for_rays(all);
             auto made = Mesh::create("Godot surfaces", std::move(all));
             if (!made) return;  // The individual surfaces remain usable.
             mesh = std::move(*made);
-            stored = mesh;
+            stored.mesh = mesh;
         }
         for (std::int64_t i = 0; i < rows.size(); ++i)
-            pieces[rows[i]] = {mesh, static_cast<std::uint32_t>(i), static_cast<std::uint64_t>(rows[0]) + 1};
+            pieces[rows[i]] = {mesh, static_cast<std::uint32_t>(i), static_cast<std::uint64_t>(rows[0]) + 1, stored.axes};
     }
     // One palette per MeshInstance3D, even when several people wear the same mesh.
     // An empty palette retires the registration before the view recycles a row.
@@ -452,8 +459,9 @@ public:
             if (fresh) built->meshes.push_back(upload);
             const Mat4 to = matrix(f, false);
             const auto put = [&](const Mat4& transform, std::uint32_t material, std::uint64_t instance) {
+                const Mat4 rays = grouped && piece->second.axes != Mat4{} ? transform * piece->second.axes : transform;
                 built->instances.push_back({.entity = {entity | (instance << 24)}, .mesh = at->second, .part = part,
-                                            .material = material, .cast_shadows = f[15] != 0, .transform = transform, .previous_transform = transform,
+                                            .material = material, .cast_shadows = f[15] != 0, .transform = rays, .previous_transform = rays,
                                             .bounds = transform_bounds(transform, mesh->second->bounds())});
             };
             if (const auto found = batches.find(i / kInstance); found != batches.end()) {
@@ -572,6 +580,7 @@ public:
     godot::Dictionary image_status() const {
         godot::Dictionary out;
         out["still_frames"] = still_frames;
+        out["aligned_parts"] = static_cast<std::int64_t>(std::ranges::count_if(pieces, [](const auto& p) { return p.second.axes != Mat4{}; }));
         out["upscaler"] = godot::String(std::string(aether::render::to_string(upscaler)).c_str());
         return out;
     }
