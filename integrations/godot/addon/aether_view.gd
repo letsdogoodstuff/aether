@@ -234,6 +234,9 @@ var _size := Vector2i.ZERO
 var _nodes := {}             # instance id -> what is known of a node
 var _rigs := {}
 var _batches := {}
+# Opt-in, rigid world-space meshes. Rendering and scene ownership stay separate.
+var _static_sets := {}
+var _regroup := {}
 var _grids := {}
 var _csg := {}
 var _native := {}
@@ -365,6 +368,8 @@ func end() -> void:
 	_grids.clear()
 	_csg.clear()
 	_batches.clear()
+	_static_sets.clear()
+	_regroup.clear()
 	_rigs.clear()
 	_native.clear()
 	_emitters.clear()
@@ -787,21 +792,14 @@ func _trace(node: GeometryInstance3D, known: Dictionary) -> void:
 		known.slots = PackedInt32Array(known.rows)
 		if node is MeshInstance3D and node.get_skin_reference():
 			_rigs[node.get_instance_id()] = known
-		elif known.rows.size()>1 and _light.has_method("group_surfaces"):
-			# Rigid submeshes share a transform. A group has one shadow flag
-			# and one intersection mode, so keep unlike surfaces separate.
-			var groups := {}
-			for row: int in known.rows:
-				var at := row*INSTANCE
-				var cutout := _surfaces[int(_places[at+13])*SURFACE+10]>=0
-				var key := int(_places[at+15])+2*int(cutout)
-				if not groups.has(key): groups[key] = [PackedInt32Array(),PackedInt32Array()]
-				groups[key][0].append(row)
-				groups[key][1].append(_row_mesh[row])
-			for group: Array in groups.values():
-				if group[0].size()>1:
-					_light.group_surfaces(group[0],group[1])
-					known.grouped = true
+		elif _light.has_method("group_surfaces"):
+			var label = node.get_meta("aether_static_group","") if node is MeshInstance3D else ""
+			if (label is String or label is StringName) and not String(label).is_empty():
+				known.region = StringName(label)
+				_static_sets.get_or_add(known.region,{})[known.id] = true
+				_regroup[known.region] = true
+			elif known.rows.size()>1 and _join_rows(known.rows):
+				known.grouped = true
 		if node is MultiMeshInstance3D:
 			_batches[node.get_instance_id()] = known
 			known.batch_count = -1
@@ -812,6 +810,55 @@ func _trace(node: GeometryInstance3D, known: Dictionary) -> void:
 		RenderingServer.instance_set_visible(known.emission_instance,known.shown)
 	for row: int in known.rows:
 		_place(row,known.at,known.shown)
+
+
+# A bottom-level acceleration structure can contain several materials, but
+# has one transform, shadow flag and intersection mode.
+func _join_rows(rows: Array) -> bool:
+	var groups := {}
+	for row: int in rows:
+		var at := row*INSTANCE
+		var cutout := _surfaces[int(_places[at+13])*SURFACE+10]>=0
+		var key := int(_places[at+15])+2*int(cutout)
+		if not groups.has(key): groups[key] = [PackedInt32Array(),PackedInt32Array()]
+		groups[key][0].append(row)
+		groups[key][1].append(_row_mesh[row])
+	var joined := false
+	for group: Array in groups.values():
+		if group[0].size()>1:
+			_light.group_surfaces(group[0],group[1])
+			joined = true
+	return joined
+
+
+func _detach(known: Dictionary) -> void:
+	if known.erase("grouped"):
+		_light.group_surfaces(known.slots,PackedInt32Array())
+	if known.has("region"):
+		var label: StringName = known.region
+		known.erase("region")
+		_static_sets[label].erase(known.id)
+		if _static_sets[label].is_empty():
+			_static_sets.erase(label)
+			_regroup.erase(label)
+		else:
+			_regroup[label] = true
+
+
+# Delay grouping until all updates are in. A hidden, removed or replaced
+# member must leave the shared acceleration structure in that same frame.
+func _join_static() -> void:
+	for label: StringName in _regroup:
+		var sets := {}
+		for id: int in _static_sets[label]:
+			var known: Dictionary = _nodes[id]
+			if known.erase("grouped"):
+				_light.group_surfaces(known.slots,PackedInt32Array())
+			if known.shown:
+				sets.get_or_add(known.at,[]).append_array(known.rows)
+				known.grouped = true
+		for rows: Array in sets.values(): _join_rows(rows)
+	_regroup.clear()
 
 
 func _looks(node: GeometryInstance3D, mesh: Mesh) -> int:
@@ -859,8 +906,7 @@ func _gone(id: int) -> void:
 
 func _drop(known: Dictionary) -> void:
 	_release_emission(known)
-	if known.erase("grouped"):
-		_light.group_surfaces(known.slots,PackedInt32Array())
+	_detach(known)
 	if _rigs.erase(known.id):
 		_light.pose(known.slots,PackedFloat32Array())
 	if _batches.erase(known.id):
@@ -1264,6 +1310,7 @@ func _send_geometry() -> void:
 		if _light.pose(known.slots,joints):
 			_dirty = true
 	if _dirty:
+		if _regroup: _join_static()
 		_dirty = false
 		_light.place_painted(_places,_surfaces,emission_spill)
 
@@ -1311,6 +1358,14 @@ func _follow() -> void:
 		var at := node.global_transform
 		var shown := _in_view_range(node,at,eye,known.shown)
 		if at!=known.at or shown!=known.shown:
+			if known.has("region"):
+				if at!=known.at:
+					# Once it moves, let this object move on its own. Do not
+					# rebuild a whole static structure for each animation tick.
+					_detach(known)
+					if known.rows.size()>1 and _join_rows(known.rows): known.grouped = true
+				else:
+					_regroup[known.region] = true
 			known.at = at
 			known.shown = shown
 			if separate:
