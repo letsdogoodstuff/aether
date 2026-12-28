@@ -7,6 +7,20 @@ public float square(float v) { return v * v; }
 public float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 float sign_of(float v) { return v < 0 ? -1.0 : 1.0; }
 
+// The motion buffer gives a position in the old picture but no depth. Normally
+// we project a stationary surface. A rider and the surface can also translate
+// together. Test that second projection only where the first misses by several
+// pixels, and require agreement with the measured motion within one pixel.
+// Multiplying a direction (w=0) removes translation but keeps any turn of the
+// head. The usual depth, normal and material tests still apply at the old tap.
+public float history_depth(float3 world_fixed, float2 measured, float3 from_eye, float4x4 previous_clip, uint2 size)
+{
+    if (all(abs(world_fixed.xy - measured) <= 2)) return world_fixed.z;
+    float4 c = mul(float4(from_eye, 0), previous_clip);
+    float2 carried = (float2(c.x, -c.y) / max(c.w, 1e-6) * 0.5 + 0.5) * float2(size);
+    return c.w > 1e-6 && all(abs(carried - measured) < 1) ? c.w : world_fixed.z;
+}
+
 // ---- Do two points lie on the same surface? The widths and how they were chosen: docs/architecture/radiance.md, "Same surface".
 
 // 1 at no distance, 0.56 at half the width, 0 from the width on, without a kink at either end (Tukey's biweight; Beaton and Tukey 1974).

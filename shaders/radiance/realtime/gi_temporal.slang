@@ -39,7 +39,8 @@ void accumulate(uint2 pixel : SV_DispatchThreadID)
     {
         float2 motion = gi.motion[pixel], at = float2(pixel) + motion, corner = floor(at), f = at - corner;
         // Where this point was, and how far from the previous eye. Its own motion is only known on the screen.
-        float expected = gi.view.previous_pixel(position).z;
+        float expected = history_depth(gi.view.previous_pixel(position), at + 0.5 + gi.view.jitter, position - gi.view.eye.xyz,
+                                       gi.view.previous_clip_from_world, gi.view.size);
         for (uint i = 0; i < 4; ++i)
         {
             int2 step = int2(i & 1, i >> 1), q = int2(corner) + step;

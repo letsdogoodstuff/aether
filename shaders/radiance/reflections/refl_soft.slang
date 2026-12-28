@@ -61,7 +61,8 @@ Seen see(uint2 pixel, uint2 quad, Pixel p)
     o.old = 0;
     if (refl.reset == 0 && (refl.flags & kUseTemporal) != 0)
     {
-        float expected = refl.previous.pixel(p.position, refl.size).z;
+        float2 before = float2(pixel) + 0.5 + refl.jitter + refl.motion[pixel];
+        float expected = surface_depth(refl, p, refl.previous.pixel(p.position, refl.size), before);
         o.old = remembered(float2(quad) + refl.motion[pixel] * 0.5, p, expected, 0.03 * expected / max(0.1, p.n_dot_v));
     }
     return o;

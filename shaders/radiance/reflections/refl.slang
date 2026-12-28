@@ -186,6 +186,14 @@ public Pixel read_pixel(Refl r, uint2 at)
     return p;
 }
 
+// Compute the history depth consistently at all levels of roughness,
+// including the single sample chosen for each soft 2x2 tile.
+public float surface_depth(Refl r, Pixel p, float3 stationary, float2 before)
+{
+    if ((r.flags & kCameraRests) != 0) return p.along;
+    return history_depth(stationary, before, p.position - r.view.eye.xyz, r.previous.clip_from_world, r.size);
+}
+
 // The share of a pixel's reflection that rays provide; probes give the rest.
 public float ray_share(Refl r, float roughness)
 {

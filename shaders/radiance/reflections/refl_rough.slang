@@ -26,7 +26,8 @@ void rough(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
     if (refl.reset == 0 && (refl.flags & kUseTemporal) != 0)
     {
         float2 at = float2(pixel) + refl.motion[pixel], corner = floor(at), f = at - corner;
-        float expected = refl.previous.pixel(p.position, refl.size).z, apart = 0.03 * expected / max(0.1, p.n_dot_v);
+        float expected = surface_depth(refl, p, refl.previous.pixel(p.position, refl.size), at + 0.5 + refl.jitter);
+        float apart = 0.03 * expected / max(0.1, p.n_dot_v);
         for (uint i = 0; i < 4; ++i)
         {
             int2 step = int2(i & 1, i >> 1), q = int2(corner) + step;

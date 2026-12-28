@@ -238,6 +238,7 @@ void gather(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
         bool rests = (refl.flags & kCameraRests) != 0;
         float3 moved = rests ? float3(centre, p.along) : refl.previous.pixel(p.position, refl.size);
         float2 motion = refl.motion[pixel], own = centre + motion - moved.xy;  // the surface's own motion
+        float expected = surface_depth(refl, p, moved, centre + motion);
         // Where neither the camera nor the surface nor what it shows moved, image and surface are where they were.
         bool still = all(abs(moved.xy - centre) < 0.01) && all(abs(motion) < 0.01) && all(now.motion == 0);
         if (!still && (refl.flags & kUseVirtualMotion) != 0 && now.confidence > 0)
@@ -248,21 +249,21 @@ void gather(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
             if (at.z > 0)
             {
                 travelled = at.xy + own * (1 - shrink) + now.motion * shrink - centre;
-                past = recall(float2(pixel) + travelled, p, moved.z);
+                past = recall(float2(pixel) + travelled, p, expected);
                 image = past.weight > 0.3;
             }
         }
         if (!image)
         {
             travelled = max(abs(motion), abs(travelled));  // the image went elsewhere
-            past = recall(float2(pixel) + motion, p, moved.z);
+            past = recall(float2(pixel) + motion, p, expected);
             image = still;
         }
         // On an edge the jittered pixel shows one surface and then the other. The one it shows now has its history next to it.
         if (past.weight <= 0.01)
         {
             static const int2 kAround[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
-            for (uint i = 0; i < 4 && past.weight <= 0.01; ++i) past = recall(float2(pixel) + motion + float2(kAround[(i + refl.frame) & 3]), p, moved.z);
+            for (uint i = 0; i < 4 && past.weight <= 0.01; ++i) past = recall(float2(pixel) + motion + float2(kAround[(i + refl.frame) & 3]), p, expected);
         }
     }
     float4 old = past.light, trend = past.trend;

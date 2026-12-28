@@ -262,6 +262,8 @@ var _surface_rows := {}
 var _free_surfaces: Array[int] = []
 var _places := PackedFloat32Array()
 var _dirty := false
+var _anchor_id := 0
+var _origin := Vector3.ZERO
 var _sky_key := 0
 var _sky_wait := 0
 var _sky_room: Environment
@@ -326,6 +328,8 @@ func begin(view_camera: Camera3D) -> bool:
 
 
 func end() -> void:
+	_anchor_id = 0
+	_origin = Vector3.ZERO
 	if not _light:
 		return
 	on = false
@@ -1376,7 +1380,49 @@ func _send_geometry() -> void:
 	if _dirty:
 		if _regroup: _join_static()
 		_dirty = false
-		_light.place_painted(_places,_surfaces,emission_spill)
+		_light.place_painted(_ray_places(),_surfaces,emission_spill)
+
+
+# Express GI, reflections and lamps in the translating frame of a train,
+# ship or lift. Its interior keeps the same irradiance cells while the
+# scenery passes by. The raster cameras, range tests, overlays and scene
+# nodes stay in Godot world space. Rotation remains in world axes.
+func set_motion_frame(anchor: Node3D) -> void:
+	var id := anchor.get_instance_id() if is_instance_valid(anchor) else 0
+	if id == _anchor_id:
+		return
+	_anchor_id = id
+	_dirty = true
+	restart()
+
+
+func _sample_origin() -> void:
+	if not _anchor_id and _origin == Vector3.ZERO:
+		return
+	var next_origin := Vector3.ZERO
+	if _anchor_id:
+		var anchor := instance_from_id(_anchor_id) as Node3D
+		if anchor and anchor.is_inside_tree() and anchor.get_world_3d() == camera.get_world_3d():
+			next_origin = anchor.global_position
+		else:
+			set_motion_frame(null)
+	if next_origin != _origin:
+		_origin = next_origin
+		_dirty = true
+
+
+func _ray_places() -> PackedFloat32Array:
+	if _origin == Vector3.ZERO:
+		return _places
+	# Never modify the registration table. Static members may not send
+	# their transform again for the life of the view.
+	var local := _places.duplicate()
+	for i in range(0,local.size(),INSTANCE):
+		if local[i+12] == 0: continue
+		local[i+9] -= _origin.x
+		local[i+10] -= _origin.y
+		local[i+11] -= _origin.z
+	return local
 
 
 # Tree visibility does not include the distance check made by the renderer.
@@ -1490,6 +1536,7 @@ func _lamp_rows() -> PackedFloat32Array:
 				c *= 1.-smoothstep(lamp.distance_fade_begin,lamp.distance_fade_begin+lamp.distance_fade_length,distance)
 			if distance>=lamp.distance_fade_shadow:
 				opacity *= 1.-smoothstep(lamp.distance_fade_shadow,lamp.distance_fade_shadow+lamp.distance_fade_length,distance) if lamp.distance_fade_length>0. else 0.
+		if kind: at.origin -= _origin
 		out.append_array([at.basis.x.x,at.basis.x.y,at.basis.x.z,at.basis.y.x,at.basis.y.y,at.basis.y.z,at.basis.z.x,at.basis.z.y,at.basis.z.z,
 			at.origin.x,at.origin.y,at.origin.z,id&0xFFFFFF,kind,opacity,c.r,c.g,c.b,reach,angle,radius,falls,
 			lamp.light_specular*(2.0 if kind else 1.0),edge,lamp.light_indirect_energy])
@@ -1610,6 +1657,7 @@ func _process(delta: float) -> void:
 			push_warning("Aether: "+problem)
 			end()
 			return
+	_sample_origin()
 	_follow()
 	if _frames%8==0 or _sky_key==0:
 		_sky()
@@ -1669,7 +1717,8 @@ func _paint(delta: float, jitter: Vector2) -> void:
 	lens = PackedFloat32Array([half*aspect,half,camera.near,camera.far,jitter.x,jitter.y,1.0 if ortho else 0.0,0,
 		_ambient.x,_ambient.y,_ambient.z,0])
 	var b := at.basis.orthonormalized()
-	var view := PackedFloat32Array([b.x.x,b.x.y,b.x.z,b.y.x,b.y.y,b.y.z,b.z.x,b.z.y,b.z.z,at.origin.x,at.origin.y,at.origin.z,
+	var eye := at.origin - _origin
+	var view := PackedFloat32Array([b.x.x,b.x.y,b.x.z,b.y.x,b.y.y,b.y.z,b.z.x,b.z.y,b.z.z,eye.x,eye.y,eye.z,
 		-half*2 if ortho else rad_to_deg(atan(half))*2,camera.near,camera.far,delta,jitter.x,jitter.y,0.0 if animated_materials or _moving_projection else 1.0,2.0 if _new_world else 1.0 if _cut or _jumped else 0.0])
 	_moving_projection = false
 	_new_world = false
