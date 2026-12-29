@@ -1519,6 +1519,10 @@ func _lamp_rows() -> PackedFloat32Array:
 			lamp.layers = layer
 		if not lamp.is_visible_in_tree() or lamp.light_energy<=0:
 			continue
+		# A local lamp can stand in for a luminous surface whose spill is
+		# missing in direct lighting. Never count both in a radiance view.
+		if using_radiance and not lamp is DirectionalLight3D and lamp.get_meta(&"aether_direct_only",false):
+			continue
 		var kind := 0
 		var reach := 0.0
 		var angle := 0.0

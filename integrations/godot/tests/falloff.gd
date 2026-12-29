@@ -78,6 +78,52 @@ func fill_study():
 	var off := await profile("fill_off")
 	check(absf(off[0]-baseline[0])<.01,"reversible")
 
+# One local lamp represents a luminous surface only in the direct pass.
+# Load it while the view is running, as a game does on entering a room.
+func direct_study():
+	globe.hide()
+	cone.hide()
+	var lamp := OmniLight3D.new()
+	lamp.layers = 0
+	lamp.light_bake_mode = Light3D.BAKE_DISABLED
+	lamp.light_specular = 0.
+	lamp.position.y = .51
+	lamp.light_energy = .49
+	lamp.omni_range = 3.
+	lamp.set_meta(&"aether_direct_only",true)
+	scene.add_child(lamp)
+	var lit := await profile("direct_only")
+	check(lit[0] > .1 and view._lamp_rows().size()==25,"direct proxy")
+	camera.set_perspective(47.5,.05,80.)
+	view.set_quality(true,2./3.)
+	var dark := sample(await photo("radiance_without_proxy"),Vector3.ZERO)
+	check(view.using_radiance and view._lamp_rows().is_empty() and dark.get_luminance()<.02,"no double light in radiance")
+	lamp.set_meta(&"aether_direct_only",false)
+	var normal := sample(await photo("radiance_with_lamp"),Vector3.ZERO)
+	check(view._lamp_rows().size()==25 and normal.get_luminance()>.1,"runtime opt-out")
+	lamp.set_meta(&"aether_direct_only",true)
+	view.set_quality(true,1.)
+	await frames(12)
+	check(view._lamp_rows().is_empty(),"native radiance")
+	cone.set_meta(&"aether_direct_only",true)
+	cone.show()
+	await frames(4)
+	check(view._lamp_rows().is_empty(),"a spot can stand in for a narrow emitter")
+	camera.set_orthogonal(4.4,.05,80.)
+	await frames(6)
+	check(view._lamp_rows().size()==50,"both proxies available without radiance")
+	cone.hide()
+	var again := await profile("direct_only_return")
+	check(not view.using_radiance and absf(again[0]-lit[0])<.02,"orthographic fallback uses proxy")
+	lamp.hide()
+	await frames(4)
+	check(view._lamp_rows().is_empty(),"hidden proxy stays dark")
+	lamp.show()
+	view.end()
+	var native := await profile("standard_without_proxy")
+	check(lamp.layers==0 and native[0]<.02,"native renderer restored the zero layer mask")
+
+
 func test():
 	out = "res://.lab/falloff"
 	if root.current_screen!=1 or not root.unfocusable or root.has_focus() or not View.available():
@@ -134,7 +180,7 @@ func test():
 	check(absf(actual.specular[3]-actual[1][3])<.043,"local highlight")
 	check(actual[3][2]>actual[4][2]+.047,"spot edge variation")
 	await fill_study()
-	view.end()
+	await direct_study()
 	view.queue_free()
 	scene.queue_free()
 	await frames(4)
