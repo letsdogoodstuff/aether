@@ -45,7 +45,7 @@ check_log .lab/discovery.log
 "$godot" --headless --path . --import >.lab/import.log 2>&1
 check_log .lab/import.log
 grep -q '^res://addons/aether/aether.gdextension$' .godot/extension_list.cfg
-for test in ${AETHER_GODOT_TESTS:-geometry lights shadows textures paint falloff reach parts decals ranges axes sets prepare mesh_edits carried panels projection stylized}; do
+for test in ${AETHER_GODOT_TESTS:-geometry palette lights shadows textures paint falloff reach parts decals ranges axes sets prepare mesh_edits carried panels projection stylized}; do
     case "$test" in *[!a-z_]*|"") echo "Invalid test name" >&2; exit 2;; esac
     test -f "$test.gd"
     size=960x600
