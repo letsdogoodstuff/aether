@@ -5,6 +5,8 @@
 #include <optional>
 #include <set>
 
+#include "aether/assets/types.h"
+
 namespace aether::render {
 using namespace radiance;
 namespace {
@@ -115,6 +117,27 @@ const RayScene::Ground& RayScene::ground(const Mesh& mesh, std::size_t part, con
     return out;
 }
 
+Vec3 ray_base_color(const RenderScene& scene, const SurfaceMaterial& material, bool resident) {
+    const Vec3 factor = material.base_color;
+    const auto& base = material.textures[SurfaceMaterial::base];
+    if (resident || !base || std::max({factor.x, factor.y, factor.z}) <= 1) return factor;
+
+    // Only read a complete average that is already in memory. Do not request
+    // pixels, unpack block compression or change ordinary material defaults.
+    const auto at = std::ranges::lower_bound(scene.textures, base.model, {}, &TextureModel::handle);
+    if (at == scene.textures.end() || at->handle != base.model || !at->content || base.index >= at->content->textures.size()) return factor;
+    const auto& texture = at->content->textures[base.index];
+    if (texture.format != assets::TextureFormat::rgba8 || texture.mips.empty()) return factor;
+    const auto& mip = texture.mips.back();
+    if (mip.width != 1 || mip.height != 1 || mip.bytes.size() != 4) return factor;
+    const auto linear = [&](std::uint8_t byte) {
+        const float c = static_cast<float>(byte) / 255;
+        if (!texture.srgb) return c;
+        return c <= .04045f ? c / 12.92f : std::pow((c + .055f) / 1.055f, 2.4f);
+    };
+    return {factor.x * linear(mip.bytes[0]), factor.y * linear(mip.bytes[1]), factor.z * linear(mip.bytes[2])};
+}
+
 // Both sides use metres, counter-clockwise front faces, perceptual roughness, nits, and RenderLight's units. A dielectric
 // reflects 4% head-on, which is `specular` 1 there. Rays see neither normal nor occlusion textures.
 void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max_lights) {
@@ -130,8 +153,9 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
         if (fresh) {
             const auto known = material_ids_.find(m);
             slot->second = known != material_ids_.end() ? known->second : next_material_++;
-            RtMaterial out{.id = slot->second, .base_color = m.base_color, .opacity = m.opacity, .emissive = m.emissive, .emissive_lights = m.emissive_lights, .roughness = m.roughness, .metallic = m.metallic,
-                           .alpha_cutoff = m.alpha_cutoff, .reads_alpha = m.reads_alpha, .base_color_texture = texture(m.textures[SurfaceMaterial::base]), .surface_texture = texture(m.textures[SurfaceMaterial::surface]),
+            const auto base = texture(m.textures[SurfaceMaterial::base]);
+            RtMaterial out{.id = slot->second, .base_color = ray_base_color(s, m, base != 0), .opacity = m.opacity, .emissive = m.emissive, .emissive_lights = m.emissive_lights, .roughness = m.roughness, .metallic = m.metallic,
+                           .alpha_cutoff = m.alpha_cutoff, .reads_alpha = m.reads_alpha, .base_color_texture = base, .surface_texture = texture(m.textures[SurfaceMaterial::surface]),
                            .emissive_texture = texture(m.textures[SurfaceMaterial::light]), .emissive_texture_mean = m.emissive_texture_mean, .uv_transform = m.uv_transform_for_rays(), .emission_tint = m.ray_emission_tint};
             // This material goes to the ray scene only. The host and the raster
             // pass keep the original emission, even if this surface casts no light.

@@ -6,14 +6,17 @@
 #include <cstdlib>
 #include <format>
 #include <limits>
+#include <memory>
 
 #include "../assets/gltf_builder.h"
 #include "aether/assets/database.h"
 #include "aether/assets/scene.h"
+#include "aether/assets/types.h"
 #include "aether/render/asset_source.h"
 #include "aether/render/framing.h"
 #include "finite.h"
 #include "gpu.h"
+#include "ray_scene.h"
 
 using namespace test;
 
@@ -78,6 +81,46 @@ const render::RenderCamera kFront = look({0, 0, 5}, {0, 0, 0}, 30);  // sees 2.6
 bool near(Vec3 a, Vec3 b, float by) { return std::fabs(a.x - b.x) <= by && std::fabs(a.y - b.y) <= by && std::fabs(a.z - b.z) <= by; }
 
 }  // namespace
+
+TEST_CASE("pending ray albedo uses the last mip only for an amplified texture") {
+    // No upload timing dependency. The first map represents 0.4 paint at
+    // strength 0.6 over a scan of mean 0.25. Its stored multiplier is 1.12.
+    auto model = std::make_shared<assets::Model>();
+    model->textures.resize(6);
+    model->textures[0].mips = {{2, 1, {45, 45, 45, 255, 137, 137, 137, 255}}, {1, 1, {91, 91, 91, 255}}};
+    model->textures[1].srgb = true;
+    model->textures[1].mips = {{1, 1, {128, 64, 8, 17}}};
+    model->textures[2].mips = {{2, 1, {255, 0, 0, 255, 0, 0, 0, 255}}};
+    model->textures[3].mips = {{1, 1, {}}};  // metadata only
+    model->textures[4].format = assets::TextureFormat::bc7;
+    model->textures[4].mips = {{1, 1, assets::LargeVector<std::uint8_t>(16, 0)}};
+    auto other = std::make_shared<assets::Model>();
+    other->textures.resize(1);
+    other->textures[0].mips = {{1, 1, {0, 0, 0, 255}}};
+
+    render::RenderScene scene;
+    render::SurfaceMaterial m;
+    m.base_color = {1.12f, 1.12f, 1.12f};
+    auto& base = m.textures[render::SurfaceMaterial::base];
+    base = {11, 0};
+    CHECK(render::ray_base_color(scene, m, false) == m.base_color);
+    scene.textures = {{3, other}, {7, nullptr}, {11, model}};
+    CHECK(near(render::ray_base_color(scene, m, false), {.4f, .4f, .4f}, .001f));
+    CHECK(render::ray_base_color(scene, m, true) == m.base_color);  // the descriptor now supplies the sample
+    m.base_color = {.8f, .5f, 51.f};
+    base = {11, 1};
+    CHECK(near(render::ray_base_color(scene, m, false), {.8f * linear(128), .5f * linear(64), 51 * linear(8)}, 1e-6f));
+    CHECK(render::ray_base_color(scene, m, true) == m.base_color);
+    base = {3, 0};
+    CHECK(render::ray_base_color(scene, m, false) == Vec3{});
+    for (const auto ref : std::array<render::SurfaceTexture, 9>{{{}, {7, 0}, {9, 0}, {17, 0}, {11, 2}, {11, 3}, {11, 4}, {11, 5}, {11, 6}}}) {
+        base = ref;
+        CHECK(render::ray_base_color(scene, m, false) == m.base_color);
+    }
+    base = {11, 1};
+    m.base_color = {1, .5f, .75f};
+    CHECK(render::ray_base_color(scene, m, false) == m.base_color);
+}
 
 TEST_CASE("a model keeps its submeshes' materials and textures") {
     Project p;

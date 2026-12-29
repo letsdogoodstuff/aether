@@ -17,6 +17,10 @@
 
 namespace aether::render {
 
+// A normalized scan can have a multiplier far brighter than its paint.
+// While it streams, use its last mip instead of multiplying by white.
+Vec3 ray_base_color(const RenderScene& scene, const SurfaceMaterial& material, bool resident);
+
 class RayScene {
 public:
     static Result<RayScene> create(rhi::Device& device);
