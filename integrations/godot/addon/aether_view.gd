@@ -1548,7 +1548,8 @@ func _track_geometry() -> void:
 				_grid(grid,cells)
 	for id: int in _batches:
 		var node := instance_from_id(id) as MultiMeshInstance3D
-		if node and not node.has_meta("aether_grid"):
+		# Godot keeps no copy of a buffer that was set whole. Reading it waits for the graphics card.
+		if node and not node.has_meta("aether_grid") and not node.get_meta("aether_still",false):
 			_update_batch(node,_batches[id])
 
 
