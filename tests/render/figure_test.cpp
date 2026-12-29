@@ -5,9 +5,11 @@
 #include <cstddef>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <numbers>
 
 #include "../rhi/metalfx.h"
+#include "aether/assets/texture.h"
 #include "gpu.h"
 #include "posed.h"
 #include "ray_scene.h"
@@ -239,6 +241,74 @@ TEST_CASE("a painted floor needs no second copy of rigid geometry, and shadow ma
     floor.view.painted.reset();
     ok(r->live(floor.view));
     ok(r->finish_live());
+}
+
+TEST_CASE("painted texture revisions release both the old model and its mip chain") {
+    auto gpu = ok(rhi::Device::create({}));
+    if (!gpu.has(rhi::Capability::ray_query)) return;
+    auto r = ok(render::Renderer::create(gpu, {.shaders = AETHER_SHADER_DIR}));
+    PaintedFloor floor(gpu);
+    floor.view.read_back = false;
+    const auto base = stage();
+    const auto picture = [](std::uint8_t red) {
+        auto model = std::make_shared<assets::Model>();
+        auto& t = model->textures.emplace_back();
+        t.srgb = true;
+        t.mips = {{2, 1, {red, 60, 90, 255, 24, 40, 80, 255}}};
+        assets::build_mips(t, false);
+        return model;
+    };
+    struct Lifetime {
+        std::weak_ptr<const assets::Model> model;
+        std::weak_ptr<const assets::MipChain::Levels> mips;
+        void released() const {
+            CHECK(model.expired());
+            CHECK(mips.expired());
+        }
+    };
+    const auto submit = [&](std::vector<render::TextureModel> pictures) {
+        auto scene = std::make_shared<render::RenderScene>(*base);
+        Lifetime first;
+        if (!pictures.empty() && pictures.front().content) {
+            const auto& p = pictures.front();
+            first = {p.content, p.content->textures.front().mips.share()};
+            scene->materials[scene->instances.front().material].textures[render::SurfaceMaterial::base] = {p.handle, 0};
+        }
+        scene->textures = std::move(pictures);
+        floor.view.scene = std::move(scene);
+        ok(r->live(floor.view));
+        floor.view.cut = false;
+        return first;
+    };
+
+    // The second handle keeps identical GPU texels resident. Each revision brings its own CPU pixels.
+    const auto shared = picture(120);
+    auto previous = submit({{1, picture(120)}, {99, shared}});
+    struct Revision {
+        std::uint64_t id;
+        std::uint8_t red;
+    };
+    for (const auto& [id, red] : {Revision{2, 120}, Revision{3, 120}, Revision{4, 64}, Revision{4, 64}, Revision{4, 90}, Revision{1, 120}}) {
+        const auto next = submit({{id, picture(red)}, {99, shared}});
+        previous.released();
+        previous = next;
+    }
+    submit({{1, nullptr}});
+    previous.released();
+    const auto last = submit({{1, picture(40)}});
+    submit({});
+    last.released();
+
+    // Leaving the host retires its last picture. Ordinary assets still follow the cache budget.
+    const auto host = submit({{7, picture(80)}});
+    floor.view.painted.reset();
+    const auto ordinary = submit({{8, picture(80)}});
+    host.released();
+    submit({});
+    ok(r->finish_live());
+    CHECK_FALSE(ordinary.model.expired());
+    r->trim();
+    ordinary.released();
 }
 
 TEST_CASE("a painted floor keeps each lamp across tile masks and shadow memory") {

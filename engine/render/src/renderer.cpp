@@ -200,6 +200,7 @@ struct Renderer::Impl {
 
     // Textures of imported models. Made with the first of them.
     std::unique_ptr<asset_gpu::AssetGpu> assets;
+    std::vector<std::uint64_t> host_pictures;  // last painted view's handles, including uploads still in progress
     using Bound = std::map<std::pair<std::uint64_t, std::uint32_t>, asset_gpu::Texture>;  // as RayScene::Textures
     Bound bound;                      // those that are on the GPU, of the materials in the scene
     bool rays_know_textures = true;
@@ -1119,7 +1120,7 @@ struct Renderer::Impl {
     }
 
     // Uploads some of the textures that the scene names. Call once per command list.
-    Result<void> prepare_textures(CommandList& list, const RenderScene& s) {
+    Result<void> prepare_textures(CommandList& list, const RenderScene& s, bool from_host) {
         if (s.textures.empty() && !assets) return {};
         if (!assets) {
             AETHER_TRY(made, asset_gpu::AssetGpu::create(device, {.geometry = false}));
@@ -1127,9 +1128,22 @@ struct Renderer::Impl {
         }
         const auto pass = list.pass("texture upload");
         std::vector<asset_gpu::Wanted> wanted;
+        wanted.reserve(s.textures.size());
         for (const TextureModel& t : s.textures)
             if (t.content) wanted.push_back({.model = assets::AssetHandle{t.handle}, .content = t.content});
+        // A host sends its complete picture set. Retire vanished handles explicitly: identical revisions
+        // share GPU bytes, so budget pressure alone might never free their CPU mip chains. Both lists
+        // are in handle order. Leave the normal asset cache alone when a scene just stops using a model.
+        const std::size_t named = wanted.size();
+        std::size_t at = 0;
+        for (const auto id : host_pictures) {
+            while (at < named && wanted[at].model.value < id) ++at;
+            if (at == named || wanted[at].model.value != id) wanted.push_back({.model = assets::AssetHandle{id}, .content = {}});
+        }
         AETHER_CHECK(assets->update(list, wanted));
+        host_pictures.clear();
+        if (from_host)
+            for (std::size_t i = 0; i < named; ++i) host_pictures.push_back(wanted[i].model.value);
         Bound now;
         const auto bind = [&](const SurfaceTexture& t) {
             if (!t) return;
@@ -1163,12 +1177,12 @@ struct Renderer::Impl {
         return count > 5 ? std::format("{} and {} more", names, count - 5) : names;
     }
     // All of them, for a capture, or as many as `until` allows. One that cannot be read ends its own waiting.
-    Result<void> load_textures(const RenderScene& s, std::optional<std::chrono::steady_clock::time_point> until) {
-        if (s.textures.empty()) return {};
+    Result<void> load_textures(const RenderScene& s, bool from_host, std::optional<std::chrono::steady_clock::time_point> until) {
+        if (s.textures.empty() && host_pictures.empty()) return {};
         std::uint64_t before = ~std::uint64_t{0};
         for (;;) {
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "textures"));
-            AETHER_CHECK(prepare_textures(list, s));
+            AETHER_CHECK(prepare_textures(list, s, from_host));
             AETHER_TRY(submission, device.submit(std::move(list)));
             const std::uint64_t left = assets->stats().pending_bytes;
             if (assets->stats().reading != 0) {
@@ -2607,9 +2621,10 @@ struct Renderer::Impl {
             // A capture needs all textures and all geometry at once, and so does the first picture of a world: surfaces are mostly white without
             // their textures, and lamps shine through walls that come some pictures later. Exposure would be measured on that.
             const bool whole = !is_live || way.forget;
-            if (whole) AETHER_CHECK(load_textures(*next, is_live ? std::optional(std::chrono::steady_clock::now() + kLongestWait) : std::nullopt));
+            const bool from_host = way.painted != nullptr;
+            if (whole) AETHER_CHECK(load_textures(*next, from_host, is_live ? std::optional(std::chrono::steady_clock::now() + kLongestWait) : std::nullopt));
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "prepare"));
-            if (is_live) AETHER_CHECK(prepare_textures(list, *next));
+            if (is_live) AETHER_CHECK(prepare_textures(list, *next, from_host));
             tell_rays_of_textures();
             // Without a computed sky, those that are there will do.
             AETHER_CHECK(prepare_tables(list, sky.kind == 2 ? sky.haze : tables_ready.value_or(0)));
@@ -2679,6 +2694,7 @@ struct Renderer::Impl {
         rays.reset();
         clouds.reset();
         assets.reset();
+        host_pictures.clear();
         bound.clear();
         rt_sky_target = {};
         rt_sky_ready.reset();
@@ -3410,6 +3426,7 @@ void Renderer::trim() {
     impl_->live = {};
     impl_->scene = impl_->described = nullptr;
     impl_->assets.reset();
+    impl_->host_pictures.clear();
     impl_->bound.clear();
     impl_->instance_buffer = {};
     impl_->material_buffer = {};
