@@ -212,9 +212,15 @@ void direct(uint i : SV_DispatchThreadID)
     RtLightSample chosen_sample = {};
     float3 chosen_light = 0;
     uint chosen = kRtNone;
-    for (uint k = 0; k < min(gi.scene.light_count, 64u); ++k)
+    // A local lamp keeps lighting its room even when lights elsewhere
+    // are inserted ahead of it. Cull by range at this cell, not by slot.
+    // The reservoir still traces at most one local shadow ray.
+    for (uint k = 0; k < gi.scene.light_count; ++k)
     {
         RtLight light = gi.scene.lights[k];
+        float3 to = light.position.xyz - c.origin;
+        float range = light.position.w;
+        if (light.type != kRtDirectional && range > 0 && dot(to, to) >= range * range) continue;
         RtLightSample s = rt_sample_light(light, c.origin, u);
         float3 e = s.light * (diffuse_bounce(light) * saturate(dot(c.normal, s.direction)) / kPi);
         float weight = luminance(e);

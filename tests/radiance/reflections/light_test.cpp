@@ -141,7 +141,7 @@ TEST_CASE("a lamp whose glass mirrors a little itself has all its light in gloss
 TEST_CASE("the last of many lights shines in reflections like the first") {
     std::array<double, 2> light{};
     for (const bool last : {false, true}) {
-        SceneData d = lamp_room(0, 300, 0.05f);  // the cells of the GI know 64 lights only, so what walls send to each other must not matter
+        SceneData d = lamp_room(0, 300, 0.05f);  // dark walls isolate the analytic highlight
         const RtLight lamp = d.lights[0];
         d.lights.clear();
         if (!last) d.light(lamp);

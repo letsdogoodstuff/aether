@@ -506,6 +506,32 @@ TEST_CASE("a figure that stands still leaves the light as still, also if its pla
     CHECK(noise[1] < 1.1 * noise[0]);
 }
 
+TEST_CASE("the last lamp still lights a room indirectly after a long list of distant lights arrives") {
+    SceneData d;
+    d.add(box({-2, 0, -2}, {2, 3, 2}, true), matte(0.62f));
+    d.light({.type = RtLightType::point, .position = {0, 1.85f, 0}, .intensity = 400, .range = 5});
+    Stage s(std::move(d), {0, 1.6f, 1.9f}, {0, 1.5f, -1}, {}, 192, 112);
+    s.frames(100);
+    const double alone = s.light().mean;
+    REQUIRE(alone > 1);
+    // The lamp that matters moves from the first to the last slot.
+    // Neither its id nor anything that can light this room has changed.
+    for (int i = 0; i < 96; ++i)
+        s.data.light({.type = RtLightType::point, .position = {20 + static_cast<float>(i), 1, 0}, .intensity = 400, .range = 2});
+    std::rotate(s.data.lights.begin(), s.data.lights.begin() + 1, s.data.lights.end());
+    double worst = 0;
+    for (int i = 0; i < 16; ++i) {
+        s.frames(5);
+        worst = std::max(worst, std::abs(s.light().mean / alone - 1));
+    }
+    MESSAGE("one lamp: ", alone, ", last of 97: ", s.light().mean, ", worst relative change ", worst);
+    CHECK(worst < 0.05);
+    // Its removal must also reach the cache.
+    s.data.lights.pop_back();
+    s.frames(64);
+    CHECK(s.light().mean < 0.05 * alone);
+}
+
 TEST_CASE("a lamp that flickers and then goes out for good is followed as fast as one that was at rest, and so is a lamp while the sun turns") {
     // The view is of what the lamps do not reach. `sun`: the lamp is at rest until it goes out, but the sun outside, which gives no light here, never is.
     for (const bool sun : {false, true}) {
