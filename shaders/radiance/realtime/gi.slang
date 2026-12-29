@@ -13,6 +13,7 @@ public uint2 probe_tile(uint2 pixel, uint spacing) { return spacing == kWideSpac
 public static const uint kMap = 8;             // a probe's directions: kMap x kMap texels of equal solid angle
 public static const uint kRays = kMap * kMap;  // per probe
 public static const uint kTileSlots = 16;      // adaptive probes per tile
+public static const uint kTileWords = kTileSlots + 1 + 2;  // list and two counters for placement only
 public static const float kTexelReach = 0.45;  // the sine of the angle from a texel's centre to its farthest corner, rounded up
 public static const float kNoRay = -1;         // hit distance of a texel without a ray
 public static const float kFar = 60000;        // hit distance of the sky
@@ -109,7 +110,7 @@ public struct Gi
 
     public RWStructuredBuffer<Probe> probes;            // the grid, then the adaptive ones
     public RWStructuredBuffer<Probe> previous_probes;
-    public RWStructuredBuffer<uint> tiles;              // per tile: count, then kTileSlots probe numbers
+    public RWStructuredBuffer<uint> tiles;              // count and kTileSlots probe numbers per tile, then placement counters
     public RWStructuredBuffer<uint> probe_counters;     // see kProbe*
     public RWStructuredBuffer<uint> rays;               // per probe kRays: map texel, | 64 for a quarter texel, | quarter << 7
     public RWStructuredBuffer<Hit3> hits;

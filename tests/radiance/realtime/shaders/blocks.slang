@@ -6,7 +6,10 @@ struct Params { RWStructuredBuffer<float4> result; uint count; uint seed; }
 ParameterBlock<Params> params;
 
 [shader("compute")][numthreads(64, 1, 1)]
-void sizes(uint i : SV_DispatchThreadID) { params.result[i] = float4(kSpacing, kRays, kTileSlots, kAimed); }
+void sizes(uint i : SV_DispatchThreadID)
+{
+    params.result[i] = i == 0 ? float4(kSpacing, kRays, kTileSlots, kAimed) : float4(kWideSpacing, kTileWords, 0, 0);
+}
 
 float3 random_direction(uint i)
 {

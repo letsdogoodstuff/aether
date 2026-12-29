@@ -80,6 +80,9 @@ void begin()
     gi.cache.counters[kCountFull] = 0;
 }
 
+// The lists stay dense for the frequent lookups. Their two scratch counters live together at the end of the buffer.
+uint counters_of(uint tile) { return gi.grid_count() * (kTileSlots + 1) + tile * 2; }
+
 [shader("compute")][numthreads(8, 8, 1)]
 void place(uint2 tile : SV_DispatchThreadID)
 {
@@ -87,10 +90,12 @@ void place(uint2 tile : SV_DispatchThreadID)
     uint at = tile.y * gi.grid.x + tile.x;
     put(at, make(min(tile * gi.spacing + gi.offset, gi.view.size - 1)));
     gi.tiles[at * (kTileSlots + 1)] = 0;
+    gi.tiles[counters_of(at)] = 0;      // probes published by refine_8
+    gi.tiles[counters_of(at) + 1] = 0;  // slots claimed by refine_4
 }
 
-// The best similarity among the probes that would be interpolated for this pixel.
-float coverage(uint2 pixel, float3 position, float3 normal, float along)
+// Only read probes from a completed dispatch. A concurrent append can advance the list count before its entry is ready.
+float coverage(uint2 pixel, float3 position, float3 normal, float along, uint list, uint count)
 {
     int2 corner = int2(floor((float2(pixel) - float2(gi.offset)) * gi.inverse_spacing));
     float best = 0;
@@ -101,9 +106,6 @@ float coverage(uint2 pixel, float3 position, float3 normal, float along)
         Probe p = gi.probes[t.y * gi.grid.x + t.x];
         if (p.valid()) best = max(best, stands_for(p, position, normal, along));
     }
-    uint2 tile = probe_tile(pixel, gi.spacing);
-    uint list = (tile.y * gi.grid.x + tile.x) * (kTileSlots + 1);
-    uint count = min(gi.tiles[list], kTileSlots);
     for (uint i = 0; i < count; ++i)
     {
         Probe p = gi.probes[gi.tiles[list + 1 + i]];
@@ -112,12 +114,27 @@ float coverage(uint2 pixel, float3 position, float3 normal, float along)
     return best;
 }
 
-void refine(uint2 id, uint step)
+void refine<let fine : bool>(uint2 id)
 {
+    uint step = fine ? 4 : 8;
     uint2 pixel = id * step + gi.offset % step;
     if (any(pixel >= gi.view.size)) return;
     Probe p = make(pixel);
-    if (!p.valid() || coverage(pixel, p.position.xyz, unpack_normal(p.normal), p.position.w) > 0.3) return;
+    if (!p.valid()) return;
+    uint2 tile = probe_tile(pixel, gi.spacing);
+    uint at = tile.y * gi.grid.x + tile.x, list = at * (kTileSlots + 1), counters = counters_of(at);
+    uint coarse = 0;
+    if (fine) coarse = gi.tiles[counters];  // immutable after the barrier between refine_8 and refine_4
+    if (coverage(pixel, p.position.xyz, unpack_normal(p.normal), p.position.w, list, coarse) > 0.3) return;
+
+    // At most 3x3 coarse samples fit a tile. Fine candidates can overflow it. Claim room before spending the global
+    // budget, but only publish an entry after getting a probe: global exhaustion must not leave holes in this list.
+    if (fine)
+    {
+        uint claimed;
+        InterlockedAdd(gi.tiles[counters + 1], 1, claimed);
+        if (coarse + claimed >= kTileSlots) return;
+    }
     uint before;
     InterlockedAdd(gi.probe_counters[step == 8 ? kProbeWanted : kProbeWanted4], 1, before);
     // If there were too many last time, spread the shortage over the image instead of leaving its end without.
@@ -126,8 +143,6 @@ void refine(uint2 id, uint step)
     float chance = room / max(1.0, float(step == 8 ? first : second));
     if (chance < 1 && to_unit(hash(pixel.x, pixel.y, gi.frame)) >= chance) return;
 
-    uint2 tile = probe_tile(pixel, gi.spacing);
-    uint list = (tile.y * gi.grid.x + tile.x) * (kTileSlots + 1);
     uint number;
     InterlockedAdd(gi.probe_counters[kProbeAdaptive], 1, number);
     if (number >= gi.max_adaptive) return;
@@ -136,11 +151,12 @@ void refine(uint2 id, uint step)
     uint slot;
     InterlockedAdd(gi.tiles[list], 1, slot);
     if (slot < kTileSlots) gi.tiles[list + 1 + slot] = number;
+    if (!fine) InterlockedAdd(gi.tiles[counters], 1);
 }
 [shader("compute")][numthreads(8, 8, 1)]
-void refine_8(uint2 id : SV_DispatchThreadID) { refine(id, 8); }
+void refine_8(uint2 id : SV_DispatchThreadID) { refine<false>(id); }
 [shader("compute")][numthreads(8, 8, 1)]
-void refine_4(uint2 id : SV_DispatchThreadID) { refine(id, 4); }
+void refine_4(uint2 id : SV_DispatchThreadID) { refine<true>(id); }
 
 [shader("compute")][numthreads(1, 1, 1)]
 void finish()
