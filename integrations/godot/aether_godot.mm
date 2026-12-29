@@ -21,6 +21,14 @@
 #include "../../engine/render/src/view.h"  // share the renderer's sampling sequences
 
 #include <godot_cpp/classes/ref_counted.hpp>
+#if __has_include(<godot_cpp/classes/geometry_instance3d.hpp>) && !defined(REAL_T_IS_DOUBLE)
+// The registration table stores float32 transforms. A double-precision
+// Godot build must compare against the original transforms in the script.
+#define AETHER_GODOT_FOLLOW
+#include <godot_cpp/classes/geometry_instance3d.hpp>
+#include <godot_cpp/core/object.hpp>
+#include <godot_cpp/variant/packed_int64_array.hpp>
+#endif
 #if __has_include(<godot_cpp/classes/rendering_server.hpp>)
 // A minimal godot-cpp built with the older profile still supports pose().
 #define AETHER_GODOT_SKELETON
@@ -200,6 +208,9 @@ protected:
         godot::ClassDB::bind_method(D_METHOD("pose", "rows", "transforms"), &AetherLight::pose);
 #ifdef AETHER_GODOT_SKELETON
         godot::ClassDB::bind_method(D_METHOD("pose_skeleton", "rows", "skeleton", "sample"), &AetherLight::pose_skeleton, DEFVAL(0));
+#endif
+#ifdef AETHER_GODOT_FOLLOW
+        godot::ClassDB::bind_method(D_METHOD("follow_candidates", "entries", "places", "turn"), &AetherLight::follow_candidates);
 #endif
         godot::ClassDB::bind_method(D_METHOD("batch", "row", "buffer", "count", "stride", "tint"), &AetherLight::batch);
         godot::ClassDB::bind_method(D_METHOD("remove_mesh", "id"), &AetherLight::remove_mesh);
@@ -501,6 +512,53 @@ public:
         });
         if (sample) samples[id] = {rows[0], rigs.at(rows[0]).pose};
         return moved;
+    }
+#endif
+#ifdef AETHER_GODOT_FOLLOW
+private:
+    static bool unchanged(std::int64_t instance, const float* p) {
+        auto* node = godot::Object::cast_to<godot::GeometryInstance3D>(
+            godot::ObjectDB::get_instance(static_cast<std::uint64_t>(instance)));
+        if (!node) return false;
+        const bool visible = node->is_visible_in_tree();
+        if (visible != (p[12] != 0) || (!visible && !node->is_inside_tree())) return false;
+        // A distance cutoff can change just by moving the camera. Keep
+        // the script's full bounds, fade and margin test for these nodes.
+        if (visible && !(node->get_visibility_range_begin() <= 0 && node->get_visibility_range_end() <= 0))
+            return false;
+        const auto at = node->get_global_transform();
+        auto same = [&](const godot::Vector3& v, int offset) {
+            return v.x == p[offset] && v.y == p[offset + 1] && v.z == p[offset + 2];
+        };
+        return same(at.origin, 9) && same(at.basis.get_column(0), 0) &&
+               same(at.basis.get_column(1), 3) && same(at.basis.get_column(2), 6);
+    }
+public:
+    // Main thread only. Keep no engine pointers or snapshots. Compare with
+    // _place's last committed world transform, even when this row is hidden.
+    // Never consume a change here: the regular material check can defer it.
+    godot::PackedInt32Array follow_candidates(const godot::PackedInt64Array& entries,
+                                             const godot::PackedFloat32Array& places, std::int64_t turn) const {
+        godot::PackedInt32Array selected;
+        const auto count = entries.size() / 2;
+        if (!count) return selected;
+        const auto* pairs = entries.ptr();
+        const auto rows = places.size() / kInstance;
+        const auto* table = rows ? places.ptr() : nullptr;
+        selected.resize(count);
+        auto* output = selected.ptrw();
+        std::int64_t used = 0;
+        for (std::int64_t i = 0; i < count; ++i) {
+            // Preserve the original one-based phase, including rowless nodes.
+            if ((i + 1 + (turn & 15)) % 16 != 0) {
+                const auto row = pairs[2 * i + 1];
+                if (row == -1) continue;  // no rows and no separate emitter
+                if (row >= 0 && row < rows && unchanged(pairs[2 * i], table + row * kInstance)) continue;
+            }
+            output[used++] = static_cast<std::int32_t>(i);
+        }
+        selected.resize(used);
+        return selected;
     }
 #endif
     // One buffer shared by every surface of a MultiMesh. A negative count releases a row.

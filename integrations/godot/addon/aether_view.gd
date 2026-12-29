@@ -214,6 +214,9 @@ var _spent := {}
 var native_palettes := true  # disable to compare with the packed pose() reference
 var _can_sample_skin := false
 var _skin_sample := 0
+var native_follow := true    # disable to compare against the unfiltered walk
+var _can_filter := false
+var _follow_entries := PackedInt64Array()  # ordered (object id, first ray row) pairs
 var animated_materials := false  # true for painted wind, flowing water or live shader edits
 var temporal_mipmap_bias := -.5 # equivalent to the automatic offset on a Godot TAA viewport
 var emission_spill := 1.0:   # ray-hit brightness only, including reflection of the emitter
@@ -335,6 +338,7 @@ func begin(view_camera: Camera3D) -> bool:
 		return false
 	_light = ClassDB.instantiate("AetherLight")
 	_can_sample_skin = _light.has_method(&"pose_skeleton")
+	_can_filter = _light.has_method(&"follow_candidates")
 	if _light.lamp_stride()!=25:
 		problem = "The native library and script use different light layouts"
 		_light = null
@@ -404,6 +408,8 @@ func end() -> void:
 	_before.clear()
 	_seen.clear()
 	_nodes.clear()
+	_follow_entries.clear()
+	_can_filter = false
 	_grids.clear()
 	_csg.clear()
 	_batches.clear()
@@ -916,6 +922,7 @@ func _trace(node: GeometryInstance3D, known: Dictionary) -> void:
 			known.rows.append(row)
 			known.tint.append(not material is BaseMaterial3D or material.vertex_color_use_as_albedo)
 	if known.rows:
+		_follow_entries.clear()
 		known.slots = PackedInt32Array(known.rows)
 		if node is MeshInstance3D and node.get_skin_reference():
 			_rigs[node.get_instance_id()] = known
@@ -1034,6 +1041,7 @@ func _gone(id: int) -> void:
 
 
 func _drop(known: Dictionary) -> void:
+	_follow_entries.clear()  # every learn/replacement and exit goes through here
 	_release_emission(known)
 	_detach(known)
 	if _rigs.erase(known.id):
@@ -1532,14 +1540,34 @@ func _in_view_range(node: GeometryInstance3D, at: Transform3D, eye: Vector3, was
 		(near<=0. or distance>=near-side*node.visibility_range_begin_margin)
 
 
+# Rebuild only when ownership, row assignments or split emitters change.
+# All rows of a node have one world transform and visibility. A split
+# emitter without any ray rows (-2) still needs the full per-frame check.
+func _follow_candidates() -> PackedInt32Array:
+	if _follow_entries.is_empty():
+		_follow_entries.resize(2*_nodes.size())
+		var i := 0
+		for id: int in _nodes:
+			var known: Dictionary = _nodes[id]
+			_follow_entries[i] = id
+			_follow_entries[i+1] = known.rows[0] if known.rows else -2 if known.has("emission_instance") else -1
+			i += 2
+	return _light.follow_candidates(_follow_entries,_places,_turn)
+
+
 # Everything is looked at each picture for where it is, and by and by for how it looks.
 func _follow() -> void:
 	var eye := camera.get_camera_transform().origin
 	_turn += 1
 	var number := 0
-	for id: int in _nodes:
+	var filtered := native_follow and _can_filter
+	var items: Variant = _nodes
+	if filtered:
+		items = _follow_candidates()
+	for key: int in items:
+		var id: int = _follow_entries[key*2] if filtered else key
 		var known: Dictionary = _nodes[id]
-		number += 1
+		number = key+1 if filtered else number+1
 		var separate := known.has("emission_instance")
 		if known.rows.is_empty() and not separate and (number+_turn)%16:
 			continue
