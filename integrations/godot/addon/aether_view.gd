@@ -224,6 +224,7 @@ var _can_filter := false
 var _average_base_flag := 0
 var _follow_entries := PackedInt64Array()  # ordered (object id, first ray row) pairs
 var animated_materials := false  # true for painted wind, flowing water or live shader edits
+var full_shadows := false      # every lamp casts whole shadows, whatever its own switch, opacity and fade say; aether_no_shadow still counts
 var temporal_mipmap_bias := -.5 # equivalent to the automatic offset on a Godot TAA viewport
 var emission_spill := 1.0:   # ray-hit brightness only, including reflection of the emitter
 	set(value):
@@ -1762,14 +1763,18 @@ func _lamp_rows() -> PackedFloat32Array:
 		var c := lamp.light_color.srgb_to_linear()*lamp.light_energy
 		# Honoring author-disabled shadows lets light escape a closed fixture. Keep
 		# aether_no_shadow for games that disable shadows only on the ray path.
-		var opacity := lamp.shadow_opacity if lamp.shadow_enabled and not lamp.has_meta("aether_no_shadow") else 0.
+		var opacity := lamp.shadow_opacity if lamp.shadow_enabled else 0.
+		if full_shadows:
+			opacity = 1.
+		if lamp.has_meta("aether_no_shadow"):
+			opacity = 0.
 		if kind and lamp.distance_fade_enabled:
 			var distance := camera.global_position.distance_to(at.origin)
 			if distance >= lamp.distance_fade_begin+lamp.distance_fade_length:
 				continue
 			if distance>lamp.distance_fade_begin:
 				c *= 1.-smoothstep(lamp.distance_fade_begin,lamp.distance_fade_begin+lamp.distance_fade_length,distance)
-			if distance>=lamp.distance_fade_shadow:
+			if distance>=lamp.distance_fade_shadow and not full_shadows:
 				opacity *= 1.-smoothstep(lamp.distance_fade_shadow,lamp.distance_fade_shadow+lamp.distance_fade_length,distance) if lamp.distance_fade_length>0. else 0.
 		if kind: at.origin -= _origin
 		out.append_array([at.basis.x.x,at.basis.x.y,at.basis.x.z,at.basis.y.x,at.basis.y.y,at.basis.y.z,at.basis.z.x,at.basis.z.y,at.basis.z.z,

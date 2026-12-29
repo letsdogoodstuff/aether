@@ -100,6 +100,16 @@ func test():
 	var lit := sample(hard,Vector3(-3.72,0,0)).get_luminance()
 	var middle := sample(dim,Vector3(-1.6,0,0)).get_luminance()
 	check(middle>dark+.13 and middle<lit-.06,"translucent directional shadow")
+	# A game may switch shadows off only to save Godot's shadow maps.
+	bulb.hide()
+	sun.shadow_enabled = false
+	var open := sample(await photo("off"),Vector3(-1.6,0,0)).get_luminance()
+	view.full_shadows = true
+	var whole := sample(await photo("full"),Vector3(-1.6,0,0)).get_luminance()
+	print("Shadow switched off ",open," full for rays ",whole)
+	check(whole<open-.2,"full shadows whatever the lamp says")
+	sun.set_meta("aether_no_shadow",true)
+	check(sample(await photo("none"),Vector3(-1.6,0,0)).get_luminance()>open-.03,"except where a lamp has none")
 	view.end()
 	view.queue_free()
 	scene.queue_free()
