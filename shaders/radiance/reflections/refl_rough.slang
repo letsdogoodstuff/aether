@@ -52,16 +52,16 @@ void rough(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
                 old += refl.history[q] * w;
                 t = refl.trend[q];
             }
-            if (plain) t.y = second_moment(t.x, t.y);
+            t.y = second_moment(t.x, t.y);
             trend += t * w;
             weight += w;
         }
     }
     if (weight > 0.01) { old /= weight; trend /= weight; }
     else old = trend = 0;
-    if (plain) trend.y = deviation_of(trend.x, trend.y);
+    trend.y = deviation_of(trend.x, trend.y);
 
-    float response = plain && now.found ? light_response(refl, pixel) : 0;
+    float response = now.found ? light_response(refl, pixel) : 0;
     if (plain && now.found) now.light = exposed(refl, pixel, now.light, old.w, response, p.n_dot_v);
     float brightness = luminance(now.light), distance = min(1 / max(now.nearness, 1e-6), kFar);
     float count = old.w;
@@ -71,27 +71,18 @@ void rough(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
         float before = luminance(old.rgb);
         trend.z = distance;
         if (old.w < 0.5) trend = float4(brightness, sqrt(now.variance), distance, 0);
-        if (plain)
-        {
-            // Between two frames the same piece of wood can move in or
-            // out of a soft tile. Follow the same estimates on both sides.
-            // Here the trend holds only the luminance of the faster one.
-            ProbeWeights w = probe_weights(refl, response, old, trend.x, trend.y);
-            count = w.count;
-            before = lerp(before, trend.x, w.catch_up);
-            float miss = brightness - trend.x;
-            trend.x = lerp(trend.x, brightness, w.early);
-            trend.y = sqrt(max(0, lerp(trend.y * trend.y, miss * miss, w.early)));
-            trend.w = 0;
-            float target = lerp(before, trend.x, w.slow);
-            light = with_brightness(lerp(old.rgb, now.light, w.colour), target);
-        }
-        else
-        {
-            if (old.w >= 0.5) old.w = follow(refl, trend, brightness, before, old.w, 1, true);
-            count = min(old.w + 1, refl.max_history);
-            light = lerp(old.rgb, now.light, 1 / count);
-        }
+        // Probe-only metals can see the same bright probe as their
+        // neighbours. A lamp edit elsewhere should not give this sample
+        // more weight. On mixed tiles the trend stores the fast luminance.
+        ProbeWeights w = probe_weights(refl, response, old, trend.x, trend.y);
+        count = w.count;
+        before = lerp(before, trend.x, w.catch_up);
+        float miss = brightness - trend.x;
+        trend.x = lerp(trend.x, brightness, w.early);
+        trend.y = sqrt(max(0, lerp(trend.y * trend.y, miss * miss, w.early)));
+        trend.w = 0;
+        float target = lerp(before, trend.x, w.slow);
+        light = with_brightness(lerp(old.rgb, now.light, w.colour), target);
     }
     refl.history_out[pixel] = float4(round_to_half(light, to_unit(hash(pixel.x, pixel.y, refl.frame))), count);
     refl.trend_out[pixel] = min(trend, 60000);

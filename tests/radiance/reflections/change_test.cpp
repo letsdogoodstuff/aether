@@ -235,15 +235,17 @@ TEST_CASE("a glossy reflection of a small lamp keeps its light as the viewer wal
     CHECK(peak_error < 0.5);
 }
 
+namespace {
+
 // Several quads see the same probe. A ray which happens to hit the
 // small panel should not be mistaken for a lamp switching on. The other
 // light changes every frame, like traffic outside a shop. Its finite
 // range cannot reach any part of the room.
-TEST_CASE("a small panel reflected in varnish stays steady while a distant light changes") {
+void check_panel(RtMaterial finish, double max_jump = 0.08) {
     constexpr std::uint32_t w = 192, h = 112, side = 16;
     SceneData d;
     d.add(box({-2, 0, -2}, {2, 2.6f, 2}, true), matte(0.04f, 1));
-    d.add(quad({0, 0.02f, 0}, {1.9f, 0, 0}, {0, 0, -1.9f}), {.base_color = {0.2f, 0.2f, 0.2f}, .roughness = 0.38f});
+    d.add(quad({0, 0.02f, 0}, {1.9f, 0, 0}, {0, 0, -1.9f}), finish);
     d.add(quad({0, 1.16f, -1.84f}, {0.12f, 0, 0}, {0, 0.2f, 0}), matte(0, 900));
     d.light({.type = RtLightType::point, .position = {12, 2, 0}, .intensity = 500, .range = 1});
     d.light({.type = RtLightType::point, .position = {0.6f, 1.9f, -0.5f}, .intensity = 0, .radius = 0.05f});
@@ -284,7 +286,7 @@ TEST_CASE("a small panel reflected in varnish stays steady while a distant light
         REQUIRE(mean > 1);
         CHECK(close(mean / settled, 1, 0.07));
         CHECK(jump / energy < 0.008);
-        CHECK(peak / mean < 0.20);
+        CHECK(peak / mean < max_jump);
     }
 
     // Now a lamp in the room really does switch, with traffic still passing.
@@ -323,4 +325,20 @@ TEST_CASE("a small panel reflected in varnish stays steady while a distant light
     MESSAGE("panel adds ", amount, " nits, fraction after 40 frames off ", (out - floor) / amount, ", on ", (back - floor) / amount);
     CHECK(std::abs(out - floor) < 0.1 * amount);
     CHECK(std::abs(back - settled) < 0.1 * amount);
+}
+
+}  // namespace
+
+TEST_CASE("a small panel reflected in varnish stays steady while a distant light changes") {
+    check_panel({.base_color = {0.2f, 0.2f, 0.2f}, .roughness = 0.38f});
+}
+
+TEST_CASE("a small panel reflected in brushed metal stays steady while a distant light changes") {
+    check_panel({.base_color = {0.2f, 0.2f, 0.2f}, .roughness = 0.44f, .metallic = 0.68f});
+}
+
+TEST_CASE("a little traced light does not make a distant switch visible on metal") {
+    // With detail 0.46 this finish mixes traced rays with screen probes.
+    // The ray pass has more variation even with the distant light off.
+    check_panel({.base_color = {0.2f, 0.2f, 0.2f}, .roughness = 0.32f, .metallic = 0.68f}, 0.12);
 }

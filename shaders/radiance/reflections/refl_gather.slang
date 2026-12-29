@@ -359,10 +359,11 @@ void gather(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
     {
         float before = luminance(old.rgb);
         trend.z = 1 / lerp(1 / max(trend.z, 0.01), 1 / max(now.distance, 0.01), 0.3 * now.confidence);
-        // On a glossy dielectric a switch elsewhere cannot justify
-        // discarding our estimate of the noise. Mirrors, metals and
-        // actual local changes keep the quick response.
-        bool local_switch = sharp || refl.surface[pixel].y > 0.05 || (refl.flags & kLocalChange) == 0 || light_response(refl, pixel) > 0;
+        // A glossy surface can share bright probes even when it also
+        // traces rays. Trust a local switch, a mirror, or a metal entirely
+        // lit by rays. A lamp edit anywhere else can wait for evidence.
+        bool traced_metal = refl.surface[pixel].y > 0.05 && ray_share(refl, p.roughness) >= 1;
+        bool local_switch = sharp || traced_metal || (refl.flags & kLocalChange) == 0 || light_response(refl, pixel) > 0;
         old.w = follow(refl, trend, brightness, before, old.w, now.confidence, local_switch);
     }
     float longest = sharp ? min(refl.max_history, 16) : refl.max_history;

@@ -216,6 +216,29 @@ between runs. The tests constrain the relative jumps, mean energy and response t
 A slower prototype took 27 and 30 frames for the last two checks. The limit is now 20
 in both directions on wood. The separate lamp test still allows at most 8 frames.
 
+### A switched light reflected on brushed metal
+
+The same problem could still reach metal when all the reflected light came from
+screen probes. These pixels get three times the samples, but several samples can
+refer to the same bright probe. The extra directions did not protect them from
+a reset when a distant lamp changed. Use the same two averages as the other
+probe-only pixels. The fast estimate fits in the luminance trend. Keep the surface's
+own colour, and reserve the irradiance estimate for non-metal edges. Mirrors and
+metals with a traced ray keep the image reprojection path.
+
+The same 18 patches in the room above now also cover a surface at 0.44 roughness
+and 0.68 metallic. On the M4 the largest jump with the remote lamp switching was
+1.451 nits before and 0.062 after. The mean was 5.758 and 5.753 nits respectively.
+Eight frames after a local switch, the measured response rose from 88.2% to
+102.9% of the added light. When the lamp went out, the remainder fell from 15.8% to
+2.7%. The regression limits the largest jump on both finishes to 8% of the mean.
+
+A second metal at 0.32 roughness mixes probes with traced rays. Keep the same
+reprojection and change detection, but use the local lighting evidence before
+treating an edit as a switch. Metals lit entirely by rays, and mirrors, still follow
+a switch immediately. The largest jump on the mixed surface came down from
+1.19 to 0.39 nits. Its 12% limit allows for the extra variation of traced rays.
+
 ## Reflections: a mirror that finds no light yet (2026-12-24)
 
 Rays whose hit no lit cell knows do not count. A mirror has no others, and stayed black where a ball touches the floor: 1,754 to 2,566 of
