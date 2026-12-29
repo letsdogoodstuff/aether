@@ -86,9 +86,30 @@ const SHOW := """shader_type spatial;
 render_mode unshaded, shadows_disabled, cull_disabled, depth_draw_always;
 uniform sampler2D lit : filter_nearest, repeat_disable;
 uniform sampler2D depth : filter_nearest, repeat_disable;
+// Each painted texel sampled the surface at its jittered position.
+// Native Godot geometry tests at the output pixel centre. Reverse Z
+// is affine on a projected plane, including in perspective. Use the
+// shallower of the two one-sided slopes, or zero at a silhouette.
+uniform vec2 sample_shift;
+float planar_slope(float lo, float d, float hi) {
+	float a = d-lo, b = hi-d;
+	return a*b>0.0 ? sign(a)*min(abs(a),abs(b)) : 0.0;
+}
+float centre_depth(vec2 uv) {
+	ivec2 size = textureSize(depth,0);
+	vec2 at = uv*vec2(size);
+	ivec2 p = clamp(ivec2(at),ivec2(0),size-1);
+	float d = texelFetch(depth,p,0).r;
+	if (d<=0.0) return d;
+	ivec2 xm = max(p-ivec2(1,0),ivec2(0)), xp = min(p+ivec2(1,0),size-1);
+	ivec2 ym = max(p-ivec2(0,1),ivec2(0)), yp = min(p+ivec2(0,1),size-1);
+	vec2 slope = vec2(planar_slope(texelFetch(depth,xm,0).r,d,texelFetch(depth,xp,0).r),
+	                  planar_slope(texelFetch(depth,ym,0).r,d,texelFetch(depth,yp,0).r));
+	return clamp(d+dot(slope,at-(vec2(p)+0.5+sample_shift)),0.0,1.0);
+}
 void vertex() { POSITION = vec4(VERTEX.xy, 1.0, 1.0); }
 void fragment() {
-	float d = textureLod(depth, SCREEN_UV, 0.0).r;
+	float d = centre_depth(SCREEN_UV);
 	// Draw first in the transparent pass. Forward+ may compile the opaque SDFGI
 	// voxelization variant without a depth target, which is invalid for DEPTH on Metal.
 	ALPHA = 1.0;
@@ -1648,6 +1669,7 @@ func _process(delta: float) -> void:
 		if _light.light(next,_now.view,_now.lamps):
 			_paper.set_shader_parameter("lit",_lit[next])
 			_paper.set_shader_parameter("depth",_depths[next])
+			_paper.set_shader_parameter("sample_shift",_now.shift)
 			_quad.show()
 			_show(_now)
 			next = 1-next
@@ -1723,7 +1745,7 @@ func _paint(delta: float, jitter: Vector2) -> void:
 	_moving_projection = false
 	_new_world = false
 	_jumped = false
-	_now = {"view":view,"lamps":_lamp_rows(),"at":at,"ortho":ortho,"fov":camera.fov,"size":camera.size,"near":camera.near,"far":camera.far,"wide":wide}
+	_now = {"view":view,"shift":jitter,"lamps":_lamp_rows(),"at":at,"ortho":ortho,"fov":camera.fov,"size":camera.size,"near":camera.near,"far":camera.far,"wide":wide}
 
 
 # For whoever looks for a fault: what was painted last, and the light on it, as raw files.
