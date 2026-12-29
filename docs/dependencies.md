@@ -40,6 +40,7 @@ Placement: **Player** = shipped in the Player runtime. **Dev** = development, to
 | 24 | mimalloc | v3.7.2 (2026-12-01) | MIT | 2026-12-01 | Yes | Yes | Yes | CMake | Player optional |
 | 25 | MikkTSpace | No release or tag | Custom zlib-style notice, no SPDX. **Flagged** | 2020-03-25 | Unconfirmed | Unconfirmed | Unconfirmed | C files, no build file | Dev (cook) |
 | 26 | MCP C++ SDK | **None official found** | n/a | n/a | n/a | n/a | n/a | n/a | Dev (MCP server) |
+| 27 | godot-cpp | Used: godot-4.5-stable (commit e83fd090) | MIT | n/a | Yes | n/a | n/a | CMake | Only in the Godot add-on `integrations/godot`: the C++ bindings of Godot's extension interface, linked statically. Not in the engine or the Player. Added 2026-12-26 |
 
 ## Concerns (action needed)
 

@@ -61,6 +61,12 @@ aether describe                 # every command and component
 aether export --out build       # the game as an app of its own
 ```
 
+## Use the light in Godot
+
+Aether's light also runs as an add-on inside [Godot](https://godotengine.org) 4.8, without changing Godot: the game keeps its scenes, materials and menus, and one switch changes between
+Godot's light and Aether's. It works on macOS with Apple silicon and Godot's Forward+ renderer; Windows is not built yet. How to build, install and use it, and what it cannot do:
+[integrations/godot/README.md](integrations/godot/README.md).
+
 ## Find your way around
 
 | Folder | What is in it |
