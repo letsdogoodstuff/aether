@@ -254,11 +254,12 @@ struct Ambient {
 
 struct Bounced {
     gpu::Frame frame{};
+    std::array<std::uint32_t, 4> style{};
     gpu::Sky sky{};
     Descriptor state{}, panorama{}, map{}, depth{}, normal{}, albedo{}, surface{}, gathered{}, brdf_table{}, clamped{}, target{}, reflected{};
     using Self = Bounced;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(state), F(panorama), F(map), F(depth), F(normal), F(albedo), F(surface),
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(style), F(sky), F(state), F(panorama), F(map), F(depth), F(normal), F(albedo), F(surface),
                                                   F(gathered), F(brdf_table), F(clamped), F(target), F(reflected)});
     }
 };
@@ -310,6 +311,8 @@ struct CloudNoise {
 
 struct alignas(16) Combine {
     gpu::Frame frame{};
+    std::array<std::uint32_t, 4> style{};
+    gpu::float4 shade{}, response{}, haze{};
     gpu::Sky sky{};
     gpu::Air air{};
     Descriptor state{}, panorama{}, clamped{}, depth{}, direct{}, indirect{}, emissive{}, motion{}, sum{}, air_light{}, clouds{};
@@ -319,7 +322,7 @@ struct alignas(16) Combine {
     Descriptor lights{};
     using Self = Combine;
     static Result<void> check(const rhi::ShaderBinding& b) {
-        return rhi::check_block(b, sizeof(Self), {F(frame), F(sky), F(air), F(state), F(panorama), F(clamped), F(depth), F(direct), F(indirect), F(emissive),
+        return rhi::check_block(b, sizeof(Self), {F(frame), F(style), F(shade), F(response), F(haze), F(sky), F(air), F(state), F(panorama), F(clamped), F(depth), F(direct), F(indirect), F(emissive),
                                                   F(motion), F(sum), F(air_light), F(clouds), F(average), F(half_floats), F(layer), F(nearest),
                                                   F(normal), F(albedo), F(surface), F(gathered), F(reflected), F(brdf_table), F(unlit), F(covered), F(soft_sun), F(lights)});
     }

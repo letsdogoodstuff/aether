@@ -49,6 +49,24 @@ std::string_view to_string(ToneCurve curve);
 enum class Mode : std::uint8_t { fast, radiance };
 std::string_view to_string(Mode mode);
 
+// An optional lighting response, independent of resolution and of fast vs radiance.
+// Colours multiply linear RGB. This leaves the original material and emissive
+// appearance intact. Shadows, actual irradiance and highlights stay separate.
+struct StylizedLighting {
+    bool enabled = false;
+    std::array<float, 3> shadow_color = {0.64f, 0.78f, 1.11f};
+    float shadow_strength = 0.65f;  // [0,1] weight of shade tint and diffuse steps
+    std::uint32_t bands = 3;        // [2,8] levels across a lit surface
+    float bounce_saturation = 1.18f; // [0,2] chroma of returning light
+    float bounce_strength = 1;      // [0,2] amount returned, including sky ambient in fast
+    float highlight_softness = 0.68f; // [0,1] compress the shoulder of direct highlights
+    std::array<float, 3> haze_color = {0.65f, 0.78f, 1};
+    float haze = 0.18f;             // [0,1] strength of distance colouring
+    float reflection_detail = 0;    // 0: local irradiance, (0,1]: trace increasingly rough surfaces
+    float spill = 1;                // [0,3] emissive geometry as seen by secondary rays
+    friend bool operator==(const StylizedLighting&, const StylizedLighting&) = default;
+};
+
 struct Settings {
     Mode mode = Mode::fast;
     // How much of the output's width and of its height is drawn, 0.5 to 1. Earlier pictures add what is missing; at rest that is all of it.
@@ -73,6 +91,7 @@ struct Settings {
     float local_exposure_blur = 0.6f;    // the share of a plain blur in what counts as an area, 0 to 1: with it small shadows keep more of their depth, and borders of areas get faint halos
     float local_exposure_blur_width = 0.05f;  // its standard deviation, as a share of the picture's width. 0: no blur
     float vignette = 0.85f;           // how much of a lens's falloff towards the corners there is, two fifths of the light at the default. 0: off
+    StylizedLighting stylized{};
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 

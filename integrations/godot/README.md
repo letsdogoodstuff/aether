@@ -46,6 +46,43 @@ Use one view in the camera's viewport. Choose `set_quality(false, 2.0/3.0)` for 
 - Use `view.on`, `view.problem` and `view.drawn` to show current status. `gpu_times()` returns and clears up to 4,096 recent Aether submission times. Use whole-frame timings when comparing with another renderer.
 - Reserve layers 20 for painted surfaces, 19 for lights, 18 for native overlays and decal visibility and 17 for emissive geometry. Keep gameplay on other layers.
 
+## Stylized lighting
+
+The optional style shapes direct and returning light separately in the renderer, before glow, tone mapping and the host UI. It uses the same world, skinning, shadows, motion and camera as Realistic. No additional fullscreen pass or game assets are required. Realistic is the default. A game can keep quality and style as two separate settings.
+
+```gdscript
+view.set_quality(true, 2.0 / 3.0)
+var ok := view.set_style("Stylized", {
+    "bands": 3, "shadow_color": Color(0.76, 0.84, 1.08),
+    "shadow_strength": 0.56, "bounce_saturation": 1.12, "spill": 1.18
+})
+# Change just one override, retaining the others.
+var ink := view.style_parameters()
+ink.haze = 0.23
+view.set_style("Stylized", ink)
+view.set_style("Realistic")
+```
+
+Each call replaces all overrides. Unknown settings, invalid values or an unsupported native kit return false, retaining the previous style. `View.style_defaults(full_resolution)` and `View.valid_style(name, overrides)` work before a view is running. Read back `view.get_style()` and `view.style_parameters()` for the requested style and resolved parameters. Overrides survive resizing and `restart()`. Store overrides in the host's preferences. Omit `reflection_detail` to keep automatic selection after quality changes.
+
+| Setting | Values | Effect |
+| --- | --- | --- |
+| `shadow_color`, `shadow_strength` | linear Color channels 0–2, strength 0–1 | Tint for shaded surfaces and the weight of soft-edged bands |
+| `bands` | integer 2–8 | Levels in diffuse response, with feathered transitions |
+| `bounce_saturation`, `bounce_strength` | 0–2 each | Chroma and amount of indirect light, including sky ambient on Fast |
+| `highlight_softness` | 0–1 | Roll off strong direct highlights |
+| `haze_color`, `haze` | linear Color channels 0–2, strength 0–1 | Distance tint applied only to solid geometry |
+| `reflection_detail` | 0–1 | Radiance only. 0 uses local irradiance for broad highlights, with no dedicated reflection rays. Positive values trace polished surfaces and move progressively rougher surfaces from probes to rays. 1 uses the full roughness range of Realistic. |
+| `spill` | 0–3 | Secondary-ray emission multiplier, on top of the host's emission_spill. Does not change the primary lamp or surfaces excluded from lighting. |
+
+With radiance on, the style budgets less work for cached lighting and higher bounces. Reduced internal scales default to local highlights, native resolution to 0.46 detail. Set 1 explicitly in a scene that relies on glossy reflections. Fast retains direct light, shadow rays and ambient light only. A change of lighting path can rebuild caches. Change it at a cut if the first few settling frames matter.
+
+### Optional character material
+
+`aether_figure.gdshader` is a standalone opaque spatial material with an optional texture (`pattern`), `pigment`, `vertex_mode` (0 unused, 1 linear, 2 sRGB), and `surface` (roughness, metallic). Assign a region per material, 0 fabric, 1 skin, 2 eyes, 3 hair, 4 leather, 5 metal. Pass the world-space direction toward the key light in `toward_sun`. Controls include `amount`, `daylight`, `rim` and `face_fill`. It needs no custom light function. The small graphic lift for eyes and contours uses the emission pass. When using a custom ray look, pass the base colour and pattern with `glow_lights=false` to keep that lift local. Keep `emits` true for this material. Games with their own figure materials can leave it unused.
+
+Run `AETHER_GODOT_TESTS=stylized integrations/godot/tests/run.sh` for a standalone round trip through the three quality settings, reflection changes, emissive feedback and world resets. The normal suite includes this test.
+
 ## Scene support
 
 - **Skeletons.** The view reads the [registered skin](https://docs.godotengine.org/en/latest/classes/class_meshinstance3d.html#class-meshinstance3d-method-get-skin-reference) from the rendering server just before drawing. Independent poses share a mesh. Metal skins the ray geometry and updates bounds so shadows and reflected silhouettes follow the bones. Four weights per vertex are native. For eight weights, repeated bones are merged and the strongest four are normalized. Morph targets and shader-only vertex motion do not deform ray geometry.

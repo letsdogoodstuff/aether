@@ -36,7 +36,7 @@ public:
 
     // Once per frame in which rays are traced; cheap if nothing changed. Submit the list. With `forget`, whoever keeps
     // light over time is told to start over. `posed` has been prepared for that scene, in this list or before.
-    Result<radiance::RtFrame> update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, const Posed& posed, std::size_t max_lights, bool forget);
+    Result<radiance::RtFrame> update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, const Posed& posed, std::size_t max_lights, bool forget, float spill = 1);
 
     // Where something that throws shadows has come, gone, moved, changed its shape or how much light it lets through, before and after, in all
     // updates since the last call. `anywhere`: more than can be told.
@@ -60,6 +60,7 @@ private:
     std::shared_ptr<const RenderScene> scene_;
     std::vector<std::shared_ptr<const Mesh>> ahead_;
     bool waiting_ = false;
+    float spill_ = 1;
     void note_moved(const radiance::RtFrame& frame);
     Moved moved_{.boxes = {}, .anywhere = true};
     std::vector<std::pair<std::uint64_t, bool>> casts_;  // RtInstance::id, and whether it throws a shadow, as of the last update

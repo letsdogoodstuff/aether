@@ -25,6 +25,9 @@ struct ReflectionSettings {
     // glossy pixels share the rays of at most 4 neighbours. Measured by turns at 1280x720 on an M4: in glossy_room 0.60 ms less of
     // 4.17 (middle half of 15 rounds: 0.54 to 0.69), in stage3, where few surfaces are that smooth, no difference.
     bool fewer_rays = false;
+    // Keep full ray density on polish. For values below 1 use the shared
+    // probes on successively smoother surfaces instead of under-sampling.
+    float detail = 1;
 
     // Stages that can be left out, to judge what each contributes.
     bool shadow_rays = true;     // where the cache's cells would blur shadows seen in smooth surfaces

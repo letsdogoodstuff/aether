@@ -17,7 +17,7 @@ done
 mkdir -p "$(dirname "$dest")"
 mkdir "$dest"
 mkdir "$dest/bin" "$dest/shaders"
-cp "$here/addon/aether.gdextension" "$here/addon/aether_view.gd" "$dest/"
+cp "$here/addon/aether.gdextension" "$here/addon/aether_view.gd" "$here/addon/aether_figure.gdshader" "$dest/"
 cp "$build/godot/aether_godot.dylib" "$dest/bin/"
 cp "$build/shaders/"*.shader "$dest/shaders/"
 : > "$dest/shaders/.gdignore"

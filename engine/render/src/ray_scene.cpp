@@ -133,6 +133,12 @@ void RayScene::convert(const RenderScene& s, const Posed& posed, std::size_t max
             RtMaterial out{.id = slot->second, .base_color = m.base_color, .opacity = m.opacity, .emissive = m.emissive, .emissive_lights = m.emissive_lights, .roughness = m.roughness, .metallic = m.metallic,
                            .alpha_cutoff = m.alpha_cutoff, .reads_alpha = m.reads_alpha, .base_color_texture = texture(m.textures[SurfaceMaterial::base]), .surface_texture = texture(m.textures[SurfaceMaterial::surface]),
                            .emissive_texture = texture(m.textures[SurfaceMaterial::light]), .emissive_texture_mean = m.emissive_texture_mean, .uv_transform = m.uv_transform_for_rays(), .emission_tint = m.ray_emission_tint};
+            // This material goes to the ray scene only. The host and the raster
+            // pass keep the original emission, even if this surface casts no light.
+            if (spill_ != 1 && out.emissive_lights) {
+                const auto e = out.emissive;
+                out.emissive = {e.x * spill_, e.y * spill_, e.z * spill_};
+            }
             // Level water, see `level_water` below. It reflects 2 % head-on.
             if (m.water() && m.opacity > 0.5f) out.clear_depth = m.clear_depth, out.specular = 0.5f;
             // There, a surface of full opacity without a cutoff does not look at its texture's alpha.
@@ -452,8 +458,9 @@ void RayScene::convert_figures(const RenderScene& s, const Posed& posed, std::ui
     for (std::size_t i = 0; i < order.size(); ++i) meshes_[meshes_.size() - order.size() + i].posed.shape = order[i]->shape.number();
 }
 
-Result<RtFrame> RayScene::update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, const Posed& posed, std::size_t max_lights, bool forget) {
-    const bool converted = scene_ != scene;
+Result<RtFrame> RayScene::update(rhi::CommandList& list, const std::shared_ptr<const RenderScene>& scene, const Posed& posed, std::size_t max_lights, bool forget, float spill) {
+    const bool converted = scene_ != scene || spill_ != spill;
+    spill_ = spill;
     if (converted) {
         convert(*scene, posed, max_lights);
         scene_ = scene;  // keeps the memory that the spans point to

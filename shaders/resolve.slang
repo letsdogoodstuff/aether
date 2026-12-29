@@ -10,6 +10,10 @@ import lamp_picture;
 struct Combine
 {
     Frame frame;
+    uint4 style;           // bands (0: realistic), local reflection, reserved, reserved
+    float4 shade;          // shade tint (linear), weight
+    float4 response;       // indirect saturation and gain, highlight softness, reserved
+    float4 haze;           // distance tint, weight
     Sky sky;
     Air air;
     StructuredBuffer<float4> state;
@@ -112,7 +116,46 @@ float3 indirect_light(uint2 pixel, float depth)
     int3 at = int3(pixel, 0);
     float3 rm = combine_params.surface.Load(at).xyz;
     Surface s = surface_at(combine_params.frame, pixel, depth, combine_params.normal.Load(at).x, combine_params.albedo.Load(at).rgb, rm, combine_params.brdf_table, combine_params.clamped);
-    return bounced_light(s, combine_params.gathered.Load(at).rgb * rm.z, combine_params.reflected.Load(at).rgb * open_share(s, rm.z), combine_params.frame.exposure);
+    float3 around = combine_params.gathered.Load(at).rgb * rm.z;
+    float3 glossy = combine_params.style.y != 0 ? around : combine_params.reflected.Load(at).rgb * open_share(s, rm.z);
+    return bounced_light(s, around, glossy, combine_params.frame.exposure);
+}
+
+// Shape the incident light before adding self emission. Quantising the
+// displayed RGB would also step the ink, reflected signage and skin paint.
+// Soft shoulders between bands allow small motion without a one-frame jump.
+float3 illustrated_light(int3 at, float depth, float3 direct, float3 indirect)
+{
+    float4 tint = combine_params.shade;
+    float4 response = combine_params.response;
+    float3 paint = combine_params.albedo.Load(at).rgb;
+    float base = max(luminance(paint), 0.035);
+    float sun = max(luminance(direct), 0.0);
+    float fill = max(luminance(indirect), 0.0);
+    float share = sun / max(sun + fill + base * 0.09, 1e-4);
+
+    // A warm key can turn towards the cool side of the palette in shade.
+    // Colour returning light separately. Zero indirect light remains zero.
+    float3 bounce = max(lerp(fill.xxx, indirect, response.x), 0) * response.y;
+    float shade = 1 - smoothstep(0.04, 0.70, share);
+    bounce *= lerp(float3(1), tint.rgb, tint.w * shade);
+    float3 key = direct;
+    float power = sun / base;
+    float intervals = float(combine_params.style.x - 1);
+    float position = saturate(power * 0.94) * intervals;
+    float band = (floor(position) + smoothstep(0.23, 0.77, frac(position))) / intervals;
+    float step_gain = clamp((band + 0.095) / (saturate(power * 0.94) + 0.095), 0.64, 1.34);
+    key *= lerp(1.0, step_gain, tint.w * (0.62 + 0.38 * share));
+    // Roll off hot highlights without flattening the actual lamps.
+    float excess = max(sun - 1.45 * base - 0.06, 0);
+    key *= rcp(1 + response.z * excess / (0.34 + base));
+    float3 color = key + bounce;
+    // Use light from the scene for perspective. In a dark interior this
+    // tends to zero instead of introducing a luminous fog in unlit corners.
+    float range = combine_params.frame.distance(depth);
+    float veil = smoothstep(7.0, 80.0, range) * combine_params.haze.w;
+    float room = min(0.56, (fill + sun) * 0.42 / base);
+    return lerp(color, room * combine_params.haze.rgb, veil);
 }
 
 // The light of the sky at a pixel, which looks along d, as if nothing stood before it. `disk`: with that of the sun.
@@ -139,8 +182,10 @@ float3 put_together(uint2 pixel, constexpr bool glass, constexpr bool layered, c
     if (depth > 0)
     {
         float4 direct = combine_params.direct.Load(at);
-        color = (combine_params.soft_sun != 0 ? soften_sun(pixel, depth, direct) : direct.rgb)
-              + (lit ? indirect_light(pixel, depth) : combine_params.indirect.Load(at).rgb) + combine_params.emissive.Load(at).rgb;
+        float3 key = combine_params.soft_sun != 0 ? soften_sun(pixel, depth, direct) : direct.rgb;
+        float3 bounce = lit ? indirect_light(pixel, depth) : combine_params.indirect.Load(at).rgb;
+        color = (combine_params.style.x != 0 ? illustrated_light(at, depth, key, bounce) : key + bounce)
+              + combine_params.emissive.Load(at).rgb;
 #ifdef ONLY_DIRECT  // for lamp_memory_test.cpp, which looks at this light alone
         color = combine_params.direct.Load(at).rgb;
 #endif

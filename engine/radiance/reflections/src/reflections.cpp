@@ -210,6 +210,9 @@ Result<void> Reflections::record(rhi::CommandList& c, const RtFrame& changed, co
     g.flags = (set.shadow_rays ? 1u : 0u) | (set.fewer_rays ? 2u : 0u) | (set.resolve ? 4u : 0u) | (set.temporal ? 8u : 0u) | (set.filter ? 16u : 0u) | (set.probes ? 32u : 0u) |
               (set.virtual_motion ? 64u : 0u) | (set.cache_jitter ? 128u : 0u) | (set.emissive_rays ? 256u : 0u) |
               (rests ? 512u : 0u) | (s.unsettled > 0 ? 1024u : 0u);
+    // Quantise once on the CPU. An unchanged flags word is the full range.
+    if (set.detail < 1)
+        g.flags |= static_cast<std::uint32_t>((1 - std::clamp(set.detail, 0.0f, 1.0f)) * 255 + 0.5f) << 16;
 
     const auto texture = [&](const std::string& name) { return s.textures.at(name).get(); };
     if (!s.started) {

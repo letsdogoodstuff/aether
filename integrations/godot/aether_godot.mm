@@ -168,6 +168,7 @@ protected:
     static void _bind_methods() {
         using godot::D_METHOD;
         godot::ClassDB::bind_method(D_METHOD("start", "shaders", "queue", "width", "height", "radiance", "scale"), &AetherLight::start);
+        godot::ClassDB::bind_method(D_METHOD("set_stylized", "values"), &AetherLight::set_stylized);
         godot::ClassDB::bind_method(D_METHOD("stop"), &AetherLight::stop);
         godot::ClassDB::bind_method(D_METHOD("problem"), &AetherLight::problem);
         godot::ClassDB::bind_method(D_METHOD("drawn"), &AetherLight::drawn);
@@ -197,6 +198,26 @@ public:
     godot::String problem() const { return trouble; }
     godot::Vector2i drawn() const { const Extent e = drawn_size(settings, {width, height}); return {static_cast<int>(e.width), static_cast<int>(e.height)}; }
     std::int64_t texture(int set, int i) const { return set >= 0 && set < kSets && i >= 0 && i <= kPainted ? number_of(sets[static_cast<std::size_t>(set)][static_cast<std::size_t>(i)].native) : 0; }
+
+    // An empty block restores the physical response. This can be changed
+    // without uploading the world or dropping the host's shared textures.
+    bool set_stylized(const godot::PackedFloat32Array& values) {
+        if (values.is_empty()) {
+            settings.stylized = {};
+            return true;
+        }
+        if (values.size() != 14) return false;
+        const float* p = values.ptr();
+        constexpr float limits[]{2, 2, 2, 1, 8, 2, 2, 1, 2, 2, 2, 1, 1, 3};
+        for (int i = 0; i < 14; ++i)
+            if (!(p[i] >= 0 && p[i] <= limits[i])) return false;
+        if (p[4] < 2 || std::floor(p[4]) != p[4]) return false;
+        settings.stylized = {.enabled = true, .shadow_color = {p[0], p[1], p[2]}, .shadow_strength = p[3],
+                             .bands = static_cast<std::uint32_t>(p[4]), .bounce_saturation = p[5], .bounce_strength = p[6],
+                             .highlight_softness = p[7], .haze_color = {p[8], p[9], p[10]}, .haze = p[11],
+                             .reflection_detail = p[12], .spill = p[13]};
+        return true;
+    }
 
     // `queue`: RenderingDevice.get_driver_resource(DRIVER_RESOURCE_COMMAND_QUEUE). Another size or mode is another start; meshes stay.
     bool start(const godot::String& shaders, std::int64_t queue, int w, int h, bool radiance, double scale) {

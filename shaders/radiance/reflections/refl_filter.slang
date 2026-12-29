@@ -19,7 +19,7 @@ void filter(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
     // Leave an actual mirror alone. Below kSharp the samples at the first hit
     // are otherwise independent, so share only a small, fixed neighborhood.
     static const float kMirror = 0.055;
-    bool polished = sharp ? !scattered : p.roughness < kRaysOnly;
+    bool polished = sharp ? !scattered : p.roughness < rays_only(refl);
     if ((polished && p.roughness <= kMirror) || (refl.flags & kUseFilter) == 0) { refl.result_out[pixel] = float4(own.rgb, 1); return; }
     float4 trend = refl.trend[pixel];
     // The deviation of the average: of single frames, less the more frames are in it.
@@ -54,7 +54,7 @@ void filter(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
             }
             if (any(q < 0) || any(q >= int2(refl.size))) continue;
             Near n = Near(refl.packed[q]);
-            if (n.along <= 0 || (n.roughness >= kProbesOnly && is_soft(refl, q))) continue;
+            if (n.along <= 0 || (n.roughness >= probes_only(refl) && is_soft(refl, q))) continue;
             if (polished && n.roughness <= kMirror) continue;
             if (sharp && scattered && (refl.traced_ray[q].y >> 16 & kRayRough) == 0) continue;
             float3 position = refl.view.eye.xyz + refl.view.across(float2(q) + 0.5 + refl.jitter, refl.size) * n.along;

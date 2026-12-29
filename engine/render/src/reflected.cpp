@@ -6,7 +6,7 @@ namespace aether::render {
 
 Result<void> Reflected::prepare(rhi::Device& device, const radiance::RtScene& scene, const radiance::RealtimeGi& gi, std::uint32_t width, std::uint32_t height,
                                 const Settings& settings, std::function<Result<rhi::ShaderProgram>(std::string_view)> load) {
-    if (!settings.reflections) {
+    if (!settings.reflections || (settings.stylized.enabled && settings.stylized.reflection_detail == 0)) {
         reset();
         return {};
     }
@@ -27,6 +27,7 @@ Result<void> Reflected::prepare(rhi::Device& device, const radiance::RtScene& sc
 
 Result<void> Reflected::record(rhi::CommandList& list, const radiance::RtFrame& frame, const radiance::GiInputs& inputs, const Settings& settings) {
     made_->settings().fewer_rays = settings.fewer_rays;
+    made_->settings().detail = settings.stylized.enabled ? settings.stylized.reflection_detail : 1.0f;
     return made_->record(list, frame, {.surfaces = inputs.surfaces, .view = inputs.view, .cut = inputs.cut});
 }
 

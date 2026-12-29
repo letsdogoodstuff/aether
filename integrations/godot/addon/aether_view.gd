@@ -201,6 +201,8 @@ class Tap extends CompositorEffect:
 		sampler = RID()
 
 
+var _style := "Realistic"
+var _tuning := {}
 var on := false
 var problem := ""
 var camera: Camera3D          # the game's own
@@ -568,6 +570,9 @@ func _resize() -> bool:
 	var queue := rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_COMMAND_QUEUE,RID(),0)
 	if not _light.start(shaders,queue,size.x,size.y,bounce,scale):
 		problem = _light.problem()
+		return false
+	if not _submit_style():
+		problem = "The native library cannot use this lighting style. Install the matching Aether kit."
 		return false
 	_size = key
 	using_radiance = bounce
@@ -1770,6 +1775,80 @@ func gpu_times() -> PackedFloat64Array:
 
 func image_status() -> Dictionary:
 	return _light.image_status() if _light else {}
+
+
+# Style is independent of image scale and ray quality. Colours are linear
+# multipliers, never display-space RGB. An omitted reflection_detail means
+# local highlights at reduced resolution, selective reflections at native.
+static func style_defaults(full_resolution: bool = false) -> Dictionary:
+	return {
+		"shadow_color":Color(.64,.78,1.11), "shadow_strength":.65,
+		"bands":3, "bounce_saturation":1.18, "bounce_strength":1.,
+		"highlight_softness":.68, "haze_color":Color(.65,.78,1.),
+		"haze":.18, "reflection_detail":.46 if full_resolution else 0.,
+		"spill":1.
+	}
+
+
+func get_style() -> String:
+	return _style
+
+
+func style_parameters() -> Dictionary:
+	var config := style_defaults(scale>=.999)
+	config.merge(_tuning,true)
+	return config
+
+
+static func valid_style(name_of_style: String, options: Dictionary = {}) -> bool:
+	if name_of_style!="Realistic" and name_of_style!="Stylized":
+		return false
+	var limits := {"shadow_strength":1., "bounce_saturation":2., "bounce_strength":2.,
+		"highlight_softness":1., "haze":1., "reflection_detail":1., "spill":3., "bands":8.}
+	for key in options:
+		var value: Variant = options[key]
+		if key=="shadow_color" or key=="haze_color":
+			if not value is Color:
+				return false
+			for channel in 3:
+				if not (value[channel]>=0. and value[channel]<=2.):
+					return false
+		elif not limits.has(key) or not (value is float or value is int) or not (value>=0 and value<=limits[key]):
+			return false
+		elif key=="bands" and (value<2 or int(value)!=value):
+			return false
+	return true
+
+
+# Replace all overrides together. A bad edit leaves the previous look intact,
+# even if the view has not started yet. Use style_parameters for editing.
+func set_style(name_of_style: String, options: Dictionary = {}) -> bool:
+	if not valid_style(name_of_style,options):
+		return false
+	if name_of_style==_style and options==_tuning:
+		return true
+	var previous := _style
+	var previous_values := _tuning
+	_style = name_of_style
+	_tuning = options.duplicate()
+	if _light and not _submit_style():
+		_style = previous
+		_tuning = previous_values
+		return false
+	return true
+
+
+func _submit_style() -> bool:
+	if not _light.has_method("set_stylized"):
+		return _style=="Realistic"
+	if _style=="Realistic":
+		return _light.set_stylized(PackedFloat32Array())
+	var s := style_parameters()
+	var shade: Color = s.shadow_color
+	var mist: Color = s.haze_color
+	return _light.set_stylized(PackedFloat32Array([shade.r,shade.g,shade.b,s.shadow_strength,
+		s.bands,s.bounce_saturation,s.bounce_strength,s.highlight_softness,
+		mist.r,mist.g,mist.b,s.haze,s.reflection_detail,s.spill]))
 
 
 # Keep the geometry and its GPU buffers when changing quality. Recreate the shared

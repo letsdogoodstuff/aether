@@ -195,9 +195,17 @@ public float surface_depth(Refl r, Pixel p, float3 stationary, float2 before)
 }
 
 // The share of a pixel's reflection that rays provide; probes give the rest.
+// Match classification, sampling and rejection of history at the same
+// threshold. Mirrors retain their ray even at minimum nonzero detail.
+public float reduced_detail(Refl r) { return float((r.flags >> 16) & 255u) / 255.0; }
+public float rays_only(Refl r) { return lerp(kRaysOnly, kSharp, reduced_detail(r)); }
+public float probes_only(Refl r) { return lerp(kProbesOnly, 0.21, reduced_detail(r)); }
 public float ray_share(Refl r, float roughness)
 {
-    return (r.flags & kUseProbes) == 0 ? 1 : 1 - smoothstep(kRaysOnly, kProbesOnly, roughness);
+    // Tile classification and all three consumers must agree even at a
+    // movable cutoff. Some read Near, others the original surface texture.
+    if (reduced_detail(r) > 0) roughness = floor(saturate(roughness) * 255 + 0.5) / 255;
+    return (r.flags & kUseProbes) == 0 ? 1 : 1 - smoothstep(rays_only(r), probes_only(r), roughness);
 }
 public uint2 tile_corner(uint tile) { return uint2(tile & 0xFFFF, tile >> 16) * 8; }
 

@@ -8,6 +8,7 @@ import sky;
 struct Params
 {
     Frame frame;
+    uint4 style;
     Sky sky;
     StructuredBuffer<float4> state;
     Texture2D<float4> panorama;
@@ -38,6 +39,7 @@ void put(uint2 pixel, constexpr bool traced)
     float3 around = params.gathered.Load(int3(pixel, 0)).rgb * rm.z;
     float3 reflected;
     if (traced) reflected = params.reflected.Load(int3(pixel, 0)).rgb * open_share(s, rm.z);
+    else if (params.style.y != 0) reflected = around;  // the room, including under glass
     else
     {
         // A rough surface reflects about the mean of what is around it, which is known; a smooth one reflects the sky, even indoors.

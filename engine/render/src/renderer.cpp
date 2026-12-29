@@ -209,6 +209,7 @@ struct Renderer::Impl {
     ShaderProgram direct_program, thrown_program;
     std::optional<radiance::RealtimeGi> gi;  // after `rays`, which it refers to. Only in radiance mode
     std::uint32_t gi_width = 0, gi_height = 0;
+    bool compact_gi = false;
     Descriptor gi_result{};
     Reflected reflected;  // refers to `rays` and `gi`: goes when they do
     Pipeline painted, present_light;
@@ -1338,10 +1339,22 @@ struct Renderer::Impl {
             AETHER_CHECK(compute_pipeline(rt_sky, for_rays, "rt_sky"));
         }
         const auto from_package = [this](std::string_view name) { return load(name); };
-        if (!gi || gi_width != width || gi_height != height) {
+        const bool compact = settings.stylized.enabled;
+        if (!gi || gi_width != width || gi_height != height || compact != compact_gi) {
             reflected.reset();
             gi.reset();
-            AETHER_TRY(made, radiance::RealtimeGi::create(device, rays->rt(), {.width = width, .height = height, .load = from_package}));
+            // Broad pools of colour still need probes on both sides of a
+            // silhouette. Keep the full grid and temporal reconstruction,
+            // concentrating savings in the cache and higher bounces.
+            radiance::GiSettings budget{};
+            if (compact) {
+                budget.cache_cells = 1u << 17;
+                budget.lit_cells = 8192;
+                budget.bounce_rays = 2;
+                budget.max_adaptive_probes = 512;
+            }
+            AETHER_TRY(made, radiance::RealtimeGi::create(device, rays->rt(), {.width = width, .height = height, .settings = budget, .load = from_package}));
+            compact_gi = compact;
             gi.emplace(std::move(made));
             gi_width = width;
             gi_height = height;
@@ -1817,7 +1830,8 @@ struct Renderer::Impl {
         std::optional<radiance::RtFrame> traced;
         if (way.radiant) {
             const auto pass = list.pass("acceleration structures");
-            AETHER_TRY(update, rays->update(list, scene, *posed, kMaxLights, way.forget || way.relight));
+            AETHER_TRY(update, rays->update(list, scene, *posed, kMaxLights, way.forget || way.relight,
+                                                  settings.stylized.enabled ? settings.stylized.spill : 1));
             traced = update;
             // The grid of light around glass forgets sooner after a lamp was switched, moved or turned. What is not told here it finds out by itself,
             // but later. The sky is left out: with clouds in it, it counts as new in every picture.
@@ -1901,6 +1915,9 @@ struct Renderer::Impl {
             t.direct.to(list, Use::compute_read);
         }
         AETHER_TRY(state, describe(sky_state));
+        const auto& ink = settings.stylized;
+        const std::array<std::uint32_t, 4> style{ink.enabled ? ink.bands : 0u,
+            ink.enabled && way.radiant && !reflected.on() ? 1u : 0u, 0, 0};
         bool lit_in_combine = false;
         if (way.radiant) {
             t.motion.to(list, Use::compute_read);
@@ -1916,12 +1933,12 @@ struct Renderer::Impl {
             if (!now) return std::unexpected(now.error());
             gi_result = *now;
             // It is written as an image only where one is read: below water, and by whoever looks at it. Else `combine` adds it.
-            lit_in_combine = reflected.on() && visible.panes.empty() && !specks->any() && !way.shows_indirect;
+            lit_in_combine = (reflected.on() || ink.enabled) && visible.panes.empty() && !specks->any() && !way.shows_indirect;
         }
         if (way.radiant && !lit_in_combine) {
             const auto pass = list.pass("bounced light");
             t.indirect.to(list, Use::compute_write);
-            dispatch(list, reflected.on() ? bounced_and_reflected : bounced, blocks::Bounced{.frame = frame, .sky = sky, .state = state, .panorama = seen_sky(sky), .map = map_target.read,
+            dispatch(list, reflected.on() ? bounced_and_reflected : bounced, blocks::Bounced{.frame = frame, .style = style, .sky = sky, .state = state, .panorama = seen_sky(sky), .map = map_target.read,
                                                     .depth = t.depth.read, .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read,
                                                     .gathered = gi_result, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.indirect.write,
                                                     .reflected = reflected.on() ? reflected.result() : gi_result}, gx, gy);
@@ -1980,13 +1997,17 @@ struct Renderer::Impl {
         reacts = false;
         {
             const auto pass = list.pass("combine");
-            blocks::Combine block{.frame = frame, .sky = sky, .air = air, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor,
+            blocks::Combine block{.frame = frame, .style = style,
+                                                    .shade = {ink.shadow_color[0], ink.shadow_color[1], ink.shadow_color[2], ink.shadow_strength},
+                                                    .response = {ink.bounce_saturation, ink.bounce_strength, ink.highlight_softness, 0},
+                                                    .haze = {ink.haze_color[0], ink.haze_color[1], ink.haze_color[2], ink.haze},
+                                                    .sky = sky, .air = air, .state = state, .panorama = panorama_target.read, .clamped = clamped_descriptor,
                                                     .depth = t.depth.read, .direct = t.direct.read, .indirect = t.indirect.read, .emissive = t.emissive.read,
                                                     .motion = t.motion.write, .sum = t.sum.write, .air_light = air_target.read,
                                                     .clouds = sky.cover > 0 ? clouds->picture() : panorama_target.read, .average = average ? 1u : 0u, .half_floats = targets.gathers ? 0u : scaled() ? 1u : 2u,
                                                     .layer = glass || layered ? t.layer.read : t.emissive.read, .nearest = glass ? t.nearest.read : t.normal.read,
                                                     .normal = t.normal.read, .albedo = t.albedo.read, .surface = t.surface.read, .gathered = lit_in_combine ? gi_result : t.emissive.read,
-                                                    .reflected = lit_in_combine ? reflected.result() : t.emissive.read, .brdf_table = brdf_target.read,
+                                                    .reflected = lit_in_combine && reflected.on() ? reflected.result() : t.emissive.read, .brdf_table = brdf_target.read,
                                                     .unlit = covered ? unlit->drawn() : t.emissive.read, .covered = covers(covered),
                                                     .soft_sun = way.painted && way.shadows == Shadows::rays && !scene->lights.empty() &&
                                                         scene->lights.front().type == LightType::directional && scene->lights.front().cast_shadows &&
@@ -2646,6 +2667,15 @@ struct Renderer::Impl {
     }
 
     Result<Shadows> shadows_for(const Settings& settings) const {
+        const auto& ink = settings.stylized;
+        if (ink.enabled) {
+            const auto in = [](float value, float top) { return value >= 0 && value <= top; };
+            const auto color = [&](const auto& rgb) { return std::ranges::all_of(rgb, [&](float x) { return in(x, 2); }); };
+            if (ink.bands < 2 || ink.bands > 8 || !color(ink.shadow_color) || !color(ink.haze_color) ||
+                !in(ink.shadow_strength, 1) || !in(ink.bounce_strength, 2) || !in(ink.bounce_saturation, 2) ||
+                !in(ink.highlight_softness, 1) || !in(ink.haze, 1) || !in(ink.reflection_detail, 1) || !in(ink.spill, 3))
+                return fail(ErrorCode::invalid_value, "stylized lighting setting outside its range", "stylized");
+        }
         if (settings.shadows == Shadows::rays && !direct_solid)
             return fail(ErrorCode::capability_missing, "this GPU has no ray queries, which shadows=rays needs", "shadows");
         return settings.shadows != Shadows::automatic ? settings.shadows : direct_solid ? Shadows::rays : Shadows::maps;
@@ -2749,7 +2779,14 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     // Light that was switched off fades from what the world remembers. Its last thousandths are too little to see, until a fixed exposure opens
     // by stops in the same picture: then a day that is over stays white for seconds. What was gathered for other eyes is of no use to these.
     const bool other_eyes = request.ev100 && live.ev100 && *live.ev100 - *request.ev100 >= kCoarse;
-    const bool anew = request.cut || other_world || other_eyes || other_size || live.scene == nullptr || !live.history[0].texture;
+    // Changing the reflection plan or the GI capacity can retire textures
+    // still named by a queued frame. Finish those frames before rebuilding.
+    const auto& style = request.settings.stylized;
+    const bool new_spill = live.scene && style.enabled && style.spill != live.settings.stylized.spill;
+    const bool restyled = live.scene && (style.enabled != live.settings.stylized.enabled ||
+                            (style.enabled && (style.reflection_detail != live.settings.stylized.reflection_detail ||
+                             request.settings.reflections != live.settings.reflections)));
+    const bool anew = request.cut || restyled || other_world || other_eyes || other_size || live.scene == nullptr || !live.history[0].texture;
     if (anew) {
         while (!live.running.empty()) AETHER_CHECK(collect(out));
         const std::uint64_t number = request.cut || other_size ? 0 : live.number;  // a video of a scene that is replaced goes on
@@ -2797,7 +2834,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     way.live = true;
     way.moved = Since::last_picture;
     way.forget = other_world;
-    way.relight = other_eyes;
+    way.relight = other_eyes || restyled || new_spill;
     if (other_world) beginning = {.whole = false, .known = false, .spreads = way.radiant || way.sees_sky ? kSpreads : 0};
     if (other_world) openness_unknown = true;
     const std::uint64_t sky_before = sky_version;
