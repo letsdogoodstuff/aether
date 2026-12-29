@@ -282,6 +282,21 @@ TEST_CASE("a painted floor skips the meter on a fixed linear target and resumes 
     const auto rest = ok(r->finish_live());
     REQUIRE(rest.pictures.size() == 1);
     CHECK(rest.pictures.front().not_finite == 0);
+
+    // A simultaneous sRGB readback must show the current frame, even if the last display was much darker.
+    q.cut = true;
+    q.ev100 = 14;
+    const auto dim = floor.draw_floor(*r);
+    q.ev100 = 5;
+    q.linear = true;
+    q.target = target.get();
+    const auto both = floor.draw_floor(*r);
+    q.linear = false;
+    q.target.reset();
+    const auto ordinary = floor.draw_floor(*r);
+    const std::size_t middle = q.width * q.height / 2 + q.width / 2;
+    CHECK(ordinary[middle] > dim[middle] + 30);
+    CHECK(std::ranges::equal(both, ordinary));
 }
 
 TEST_CASE("a painted floor receives the same shadow from a figure and its CPU-bent mesh") {
