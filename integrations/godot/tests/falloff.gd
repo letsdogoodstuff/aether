@@ -187,8 +187,11 @@ func test():
 	view.physical_lamps = true
 	var natural := await profile("physical")
 	for j in STEPS.size():
-		check(absf(natural[j]-actual[2][j])<.02,"physical lamp at %s m"%STEPS[j])
-	check(view._lamp_rows()[20]>=.029,"no physical lamp without size")
+		var full: float = actual[2][j]
+		if full>.02 and full<.5:
+			check(natural[j]>full+.01,"a physical lamp of 3 m is half as bright again at %s m"%STEPS[j])
+	var row := view._lamp_rows()
+	check(is_equal_approx(row[21],2.) and is_equal_approx(row[15],globe.light_color.srgb_to_linear().r*globe.light_energy*1.5),"as bright as in Godot at half its range")
 	view.physical_lamps = false
 	globe.light_specular = .32
 	globe.hide()

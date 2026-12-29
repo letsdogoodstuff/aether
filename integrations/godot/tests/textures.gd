@@ -73,6 +73,18 @@ func test():
 	var blue_again := sample(again,right)
 	check(red_again.r>red_again.b+.14 and blue_again.b>blue_again.r+.14,"radiance reflection returns without re-registration")
 	check(view.image_status().ray_pictures==1,"restored emission texture")
+	# The separate picture of what glows is only drawn while some of it can be seen.
+	var home := stand.position
+	check(view._dark.render_target_update_mode==SubViewport.UPDATE_ALWAYS,"glow picture for an emitter in view")
+	stand.position = camera.position+camera.basis.z*6.
+	await frames(4)
+	check(view._dark.render_target_update_mode==SubViewport.UPDATE_DISABLED,"none for an emitter behind the camera")
+	stand.position = home
+	await frames(1)
+	check(view._dark.render_target_update_mode==SubViewport.UPDATE_ALWAYS,"again as soon as it is back")
+	view.jump()
+	var back := await photo("back")
+	check(absf(sample(back,home+Vector3.LEFT*.8).r-source_red.r)<.03 and absf(sample(back,left).r-red_again.r)<.05,"the same picture after its return")
 	view.emission_spill = .1
 	var b := await photo("dim")
 	check(sample(b,left).r<red.r-.06 and sample(b,right).b<blue.b-.06,"live spill changes ray hits")

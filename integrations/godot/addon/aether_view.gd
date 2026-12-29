@@ -224,7 +224,7 @@ var _can_filter := false
 var _average_base_flag := 0
 var _follow_entries := PackedInt64Array()  # ordered (object id, first ray row) pairs
 var animated_materials := false  # true for painted wind, flowing water or live shader edits
-var physical_lamps := false    # light fades with the square of the distance, as in nature and in Unreal, whatever a lamp's attenuation says; no lamp is without size
+var physical_lamps := false    # light fades with the square of the distance, as in nature and in Unreal, and is as bright as Godot's halfway to the end of a lamp's range
 var full_shadows := false      # every lamp casts whole shadows, whatever its own switch, opacity and fade say; aether_no_shadow still counts
 var temporal_mipmap_bias := -.5 # equivalent to the automatic offset on a Godot TAA viewport
 var emission_spill := 1.0:   # ray-hit brightness only, including reflection of the emitter
@@ -1760,11 +1760,11 @@ func _lamp_rows() -> PackedFloat32Array:
 			angle = lamp.spot_angle
 			falls = lamp.spot_attenuation
 			edge = 1.0/maxf(.001,lamp.spot_angle_attenuation)
-		if physical_lamps:
-			falls = 2.0
-			radius = maxf(radius,.03 if kind else deg_to_rad(.2665))
 		var at := lamp.global_transform
 		var c := lamp.light_color.srgb_to_linear()*lamp.light_energy
+		if physical_lamps and kind:
+			c *= pow(maxf(reach*.5,.1),2.0-clampf(falls,0.0,2.0))
+			falls = 2.0
 		# Honoring author-disabled shadows lets light escape a closed fixture. Keep
 		# aether_no_shadow for games that disable shadows only on the ray path.
 		var opacity := lamp.shadow_opacity if lamp.shadow_enabled else 0.
@@ -1954,6 +1954,30 @@ func _show(view: Dictionary) -> void:
 	RenderingServer.viewport_attach_camera(viewport,_show_eye)
 
 
+# The picture of what glows costs more than a millisecond at 720p on an M4 even when it stays black.
+func _glow_in_view() -> bool:
+	var frustum: Array[Plane] = []
+	for id: int in _emitters:
+		var node := instance_from_id(id) as GeometryInstance3D
+		if not node or not node.is_visible_in_tree():
+			continue
+		# A skeleton can carry a mesh out of its own box.
+		if node is MeshInstance3D and node.skin:
+			return true
+		if frustum.is_empty():
+			frustum = camera.get_frustum()
+		var box := node.custom_aabb if node.custom_aabb.has_volume() else node.get_aabb()
+		box = node.global_transform*box.grow(node.extra_cull_margin)
+		var outside := false
+		for plane in frustum:
+			if plane.distance_to(box.get_support(-plane.normal))>.05:
+				outside = true
+				break
+		if not outside:
+			return true
+	return false
+
+
 func _paint(delta: float, jitter: Vector2) -> void:
 	var at := camera.get_camera_transform()
 	var ortho := camera.projection==Camera3D.PROJECTION_ORTHOGONAL
@@ -1972,7 +1996,7 @@ func _paint(delta: float, jitter: Vector2) -> void:
 		_eye.global_transform = at.translated_local(Vector3(jitter.x*pixel.x,-jitter.y*pixel.y,0))
 	else:
 		_eye.set_frustum(half*2*camera.near,Vector2(jitter.x*pixel.x,-jitter.y*pixel.y)*camera.near,camera.near,camera.far)
-	var lit := _projected_light!=0 or not _emitters.is_empty()
+	var lit := _projected_light!=0 or _glow_in_view()
 	_dark.render_target_update_mode = SubViewport.UPDATE_ALWAYS if lit else SubViewport.UPDATE_DISABLED
 	if lit:
 		_dark_eye.global_transform = _eye.global_transform
