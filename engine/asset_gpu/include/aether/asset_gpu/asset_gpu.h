@@ -164,6 +164,8 @@ public:
                    std::vector<radiance::RtMaterial>& materials) const;
 
     const Stats& stats() const;
+    // Lookup keys retained for unique textures, including the placeholder and uploads in progress.
+    std::size_t texture_cache_entries() const;
 
 private:
     struct Impl;

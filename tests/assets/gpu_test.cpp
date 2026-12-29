@@ -1,6 +1,7 @@
 // engine/asset_gpu on the real device.
 
 #include <cmath>
+#include <memory>
 #include <set>
 
 #include "aether/asset_gpu/mesh_source.h"
@@ -356,6 +357,53 @@ TEST_CASE("without geometry only the textures are uploaded and offered") {
     CHECK(textures.size() == 1 + unique_textures(*f.db->model(h)));
     CHECK(model.textures[0].handle == model.textures[2].handle);
     CHECK(gpu->stats().resident_bytes == gpu->placeholder().bytes + model.bytes / 3 * 2);  // three of one size, two on the GPU
+}
+
+TEST_CASE("texture cache retires keys on replacement and cancelled uploads") {
+    auto device = ok(rhi::Device::create({}));
+    auto gpu = ok(asset_gpu::AssetGpu::create(device, {.upload_bytes_per_frame = 64 << 10, .geometry = false}));
+    const auto initial = gpu->texture_cache_entries();
+    REQUIRE(initial == 1);  // placeholder
+    const auto image = [](std::uint8_t shade, std::uint32_t side = 1) {
+        auto model = std::make_shared<Model>();
+        auto& texture = model->textures.emplace_back();
+        texture.mips = {{side, side, LargeVector<std::uint8_t>(4 * side * side, shade)}};
+        build_mips(texture, false);
+        return model;
+    };
+    const auto update = [&](std::shared_ptr<const Model> first, std::shared_ptr<const Model> second) {
+        const asset_gpu::Wanted wanted[] = {{.model = {1}, .content = std::move(first)}, {.model = {2}, .content = std::move(second)}};
+        auto list = ok(device.begin_commands());
+        ok(gpu->update(list, wanted));
+        test::Readback{device}.finish(std::move(list));
+    };
+
+    const auto fixed = image(12);
+    update(fixed, image(12));
+    REQUIRE_FALSE(gpu->model({1}).placeholder);
+    const auto handle = gpu->model({1}).textures.at(0).handle;
+    CHECK(gpu->model({2}).textures.at(0).handle == handle);
+    CHECK(gpu->texture_cache_entries() == initial + 1);
+    for (std::uint8_t shade = 13; shade < 25; ++shade) {
+        update(fixed, image(shade));
+        CHECK(gpu->texture_cache_entries() == initial + 2);
+    }
+    // Reuse the original from a fresh CPU copy, then let the first owner go.
+    const auto copy = image(12);
+    update(fixed, copy);
+    CHECK(gpu->stats().uploaded_bytes == 0);
+    update({}, copy);
+    CHECK(gpu->model({2}).textures.at(0).handle == handle);
+    CHECK(gpu->texture_cache_entries() == initial + 1);
+
+    // The 128² top mip consumes the whole allowance. Retire the unfinished
+    // replacement and its still-displayed predecessor in the same frame.
+    update({}, image(90, 128));
+    REQUIRE(gpu->stats().pending_bytes > 0);
+    CHECK(gpu->texture_cache_entries() == initial + 2);
+    update({}, {});
+    CHECK(gpu->stats().pending_bytes == 0);
+    CHECK(gpu->texture_cache_entries() == initial);
 }
 
 TEST_CASE("problems are those of the models asked for") {

@@ -35,8 +35,18 @@ struct MeshResource {
     std::uint64_t bytes = 0;
 };
 
+struct TextureResource;
+using TextureIndex = std::map<std::pair<std::string, assets::TextureFormat>, std::weak_ptr<TextureResource>>;
+
 struct TextureResource {
-    std::string content_hash;
+    // Once published, remove just this key when the last model lets go.
+    // The map iterator survives unrelated insertions and retirements.
+    TextureIndex* index = nullptr;
+    TextureIndex::iterator slot{};
+    ~TextureResource() {
+        if (index) index->erase(slot);
+    }
+
     assets::TextureFormat format{};
     rhi::Owned<rhi::TextureHandle> texture;
     Texture view;
@@ -219,13 +229,14 @@ struct AssetGpu::Impl {
     bool bc = false;
     std::map<std::tuple<assets::Wrap, assets::Wrap, bool>, rhi::Owned<rhi::SamplerHandle>> samplers;
     std::map<std::tuple<assets::Wrap, assets::Wrap, bool>, rhi::Descriptor> sampler_descriptors;
+    // Must outlive every TextureResource. Only versions in entries and
+    // stand_in retain them across calls. Pending uploads use weak pointers.
+    TextureIndex shared;
     std::map<AssetHandle, Entry> entries;
     std::unique_ptr<Version> stand_in;
     std::deque<Step> stand_in_steps;
     std::uint64_t frame = 0;
     std::uint64_t next_rt_version = 1;
-    // Textures on the GPU by content, held by the models that use them; and what is still to be copied into them.
-    std::map<std::pair<std::string, assets::TextureFormat>, std::weak_ptr<TextureResource>> shared;
     std::deque<Step> texture_steps;
     std::uint64_t next_texture = 1;
     // Texture assets named by the last update: model and index.
@@ -339,7 +350,6 @@ struct AssetGpu::Impl {
                                                        .mips = static_cast<std::uint32_t>(t.mips.size()), .label = t.name}));
         AETHER_GPU_TRY(descriptor, device.texture_descriptor(texture.get()));
         AETHER_GPU_TRY(sample, sampler(t.wrap_u, t.wrap_v, t.nearest));
-        out->content_hash = t.content_hash;
         out->format = t.format;
         out->bytes = texture_bytes(t);
         out->mean_luminance = mean_luminance(t);
@@ -354,7 +364,8 @@ struct AssetGpu::Impl {
             texture_steps.push_back({.bytes = std::as_bytes(std::span(levels[mip].bytes)), .texture = out, .to_texture = true,
                                      .mip = mip, .level = &levels[mip], .decode = decode});
         }
-        shared[{t.content_hash, t.format}] = out;
+        out->slot = shared.insert_or_assign({t.content_hash, t.format}, out).first;
+        out->index = &shared;
         return out;
     }
 
@@ -774,5 +785,7 @@ void AssetGpu::append_rt(std::vector<radiance::RtMesh>& meshes, std::vector<radi
 }
 
 const Stats& AssetGpu::stats() const { return impl_->stats; }
+
+std::size_t AssetGpu::texture_cache_entries() const { return impl_->shared.size(); }
 
 }  // namespace aether::asset_gpu
