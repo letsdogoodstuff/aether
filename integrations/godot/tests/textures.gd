@@ -57,6 +57,22 @@ func test():
 	check(source_red.r>source_red.b+.5 and source_blue.b>source_blue.r+.5,"reflection matches visible print")
 	print("Ray hit colors ",red," ",blue)
 	check(red.r>red.b+.14 and blue.b>blue.r+.14,"sample the two colors inside a quad")
+	# The frosted blue and red panel remains visible in Fast. Only
+	# radiance reads its emission image a second time in the floor.
+	var before := view.image_status()
+	check(before.ray_pictures==1 and before.registered_pictures==1,"one emission image available to rays")
+	view.set_quality(false,1.)
+	var direct := await photo("direct")
+	var direct_red := sample(direct,stand.position+Vector3.LEFT*.8)
+	var direct_blue := sample(direct,stand.position+Vector3.RIGHT*.8)
+	check(direct_red.r>direct_red.b+.5 and direct_blue.b>direct_blue.r+.5,"visible print survives Fast")
+	check(view.image_status().ray_pictures==0 and view.image_status().registered_pictures==1,"Fast omits the duplicate opaque upload")
+	view.set_quality(true,1.)
+	var again := await photo("restored")
+	var red_again := sample(again,left)
+	var blue_again := sample(again,right)
+	check(red_again.r>red_again.b+.14 and blue_again.b>blue_again.r+.14,"radiance reflection returns without re-registration")
+	check(view.image_status().ray_pictures==1,"restored emission texture")
 	view.emission_spill = .1
 	var b := await photo("dim")
 	check(sample(b,left).r<red.r-.06 and sample(b,right).b<blue.b-.06,"live spill changes ray hits")
@@ -203,6 +219,7 @@ func test():
 	print("Cutout luminance ",lit," ",dark)
 	check(lit>dark+.23,"rays pass through alpha slot")
 	check(view._pictures.size()==1,"two instances, one upload")
+	check(view.image_status().ray_pictures==1,"Fast includes the shared cutout mask")
 	# An eyelash card in a skinned figure uses the same sampled alpha as
 	# the StandardMaterial3D slot. Keep the second instance as a control.
 	var lace := ShaderMaterial.new()

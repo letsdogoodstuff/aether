@@ -12,6 +12,7 @@
 #include <numbers>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "aether/assets/texture.h"
@@ -756,6 +757,7 @@ public:
                 auto s = std::make_shared<RenderScene>(*built);
                 s->world = world; s->revision = s->tick = ++number;
                 light_up(*s, lamps);
+                if (settings.mode == Mode::fast) direct_pictures(*s);
                 last = std::move(s); last_lamps = std::move(now); changed = false;
             }
             tell_host(painted_event, ++painted_value, false);
@@ -796,6 +798,8 @@ public:
     godot::Dictionary image_status() const {
         godot::Dictionary out;
         out["still_frames"] = still_frames;
+        out["registered_pictures"] = static_cast<std::int64_t>(pictures.size());
+        out["ray_pictures"] = static_cast<std::int64_t>(last ? last->textures.size() : 0);
         out["aligned_parts"] = static_cast<std::int64_t>(std::ranges::count_if(pieces, [](const auto& p) { return p.second.axes != Mat4{}; }));
         out["upscaler"] = godot::String(std::string(aether::render::to_string(upscaler)).c_str());
         return out;
@@ -818,6 +822,23 @@ public:
     }
 
 private:
+    // Godot supplies visible colour and emission in the painted surfaces.
+    // Direct-only rays need coverage, but never shade a secondary hit.
+    // Filter only the submission copy. start() marks the next scene changed
+    // and a return to radiance can use the original pictures without any
+    // host readback or a refresh of the geometry.
+    static void direct_pictures(RenderScene& s) {
+        if (s.textures.empty()) return;
+        std::unordered_set<std::uint64_t> used;
+        for (const auto& m : s.materials) {
+            if (!m.see_through() && m.alpha_cutoff < 0) continue;
+            if (const auto& base = m.textures[SurfaceMaterial::base]) used.insert(base.model);
+        }
+        for (const auto& lamp : s.lights)
+            if (lamp.pattern) used.insert(lamp.pattern.model);
+        std::erase_if(s.textures, [&](const TextureModel& picture) { return !used.contains(picture.handle); });
+    }
+
     static void light_up(RenderScene& s, const godot::PackedFloat32Array& lamps) {
         s.lights.clear();
         for (std::int64_t i = 0; i + kLamp <= lamps.size(); i += kLamp) {
