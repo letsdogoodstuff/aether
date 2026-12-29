@@ -11,6 +11,71 @@ func difference(a: Image, b: Image) -> float:
 			n += 1
 	return total/n
 
+var held: Array[bool] = []
+
+func _hold_test() -> void:
+	var goal := view.hold_window(3)
+	held.append(goal)
+	check(view.hold_window(3)==goal,"idempotent pending hold")
+
+func _resize_test() -> void:
+	await process_frame
+	var screen := root.get_viewport_rid()
+	var normal := RenderingServer.viewport_get_update_mode(screen)
+	check(normal!=RenderingServer.VIEWPORT_UPDATE_DISABLED,"window active before resize")
+	var last := root.get_texture().get_image().get_data()
+	RenderingServer.frame_pre_draw.connect(_hold_test)
+	for i in 4:
+		view.set_quality(not view.radiance,view.scale)
+		await RenderingServer.frame_post_draw
+		check(not view.has_picture(),"no previous picture after resize "+str(i))
+		if i < 3:
+			check(last==root.get_texture().get_image().get_data(),"retain last lit image "+str(i))
+		await process_frame
+		check(RenderingServer.viewport_get_update_mode(screen)==normal,"restore the window "+str(i))
+	RenderingServer.frame_pre_draw.disconnect(_hold_test)
+	check(held==[true,true,true,false],"bound consecutive holds")
+	await frames(4)
+	check(view.has_picture() and not view.hold_window(),"can present after a burst")
+	# Exercise cancellation within the same frame without drawing an old
+	# camera into the new view. Explicit hard cuts must take precedence.
+	view._hide_picture()
+	check(view.hold_window(),"new budget after presenting")
+	view.discard_picture()
+	check(not view.hold_window(),"forbid a hold across a hard cut")
+	check(RenderingServer.viewport_get_update_mode(screen)==normal,"hard cut releases held window")
+	await frames(4)
+	check(view.has_picture(),"draw again after a hard cut")
+	view._hide_picture()
+	check(view.hold_window(),"hold before stopping")
+	view.end()
+	check(RenderingServer.viewport_get_update_mode(screen)==normal,"end releases held window")
+
+func _sky_start_test() -> void:
+	await frames(2)
+	env.background_mode = Environment.BG_SKY
+	env.sky = Sky.new()
+	var paint := ProceduralSkyMaterial.new()
+	paint.sky_top_color = Color(.42,.62,.96)
+	paint.sky_horizon_color = Color(.7,.82,1.)
+	env.sky.sky_material = paint
+	view.set_quality(false,2./3.)
+	if not view.begin(camera):
+		check(false,"restart with real sky "+view.problem)
+		return
+	var first := -1
+	for i in 8:
+		await RenderingServer.frame_post_draw
+		if not view.has_picture():
+			continue
+		first = i
+		check(view._sky_wait==0,"present only after initial sky")
+		var photo := root.get_texture().get_image()
+		check(photo.get_pixel(photo.get_width()-60,8).get_luminance()>.12,"sky visible on first picture")
+		break
+	check(first>=0,"first sky arrives without stalling")
+	view.end()
+
 func test():
 	out = "res://.lab/stylized"
 	if root.current_screen!=1 or not root.unfocusable or root.has_focus() or not View.available():
@@ -142,9 +207,10 @@ func test():
 		check(view.has_picture(),"fresh frame after hard cut on "+quality)
 		await frames(5)
 	check(not root.has_focus() and root.current_screen==1,"display")
-	view.end()
+	await _resize_test()
 	view.discard_picture()
 	check(not view.has_picture(),"nothing shown after end")
+	await _sky_start_test()
 	view.queue_free()
 	scene.queue_free()
 	await frames(5)

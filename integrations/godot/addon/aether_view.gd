@@ -11,6 +11,7 @@ const OVER := 1 << 17       # native drawings on channels used by GridMaps or ma
 const EMIT := 1 << 16       # emitter-only camera, no ambient light
 const SURFACE := 12        # matches AetherLight::place_painted
 const EVERYTHING := 0xFFFFF
+const SKY_WARMUP := 3      # Give Godot time to paint a new sky before baking it.
 const HOST := EVERYTHING & ~(LIT | LAMPS | OVER | EMIT)
 const INSTANCE := 16
 const DETAIL_TEXTURES := true
@@ -265,6 +266,11 @@ var _cut := true
 var _new_world := false
 var _jumped := false
 var _discard_input := false
+
+var _held_window := RID()
+var _window_mode := RenderingServer.VIEWPORT_UPDATE_DISABLED
+var _pending_holds := 0
+var _hard_cut := false
 var _solid := []
 var _now := {}               # the view being painted
 var _size := Vector2i.ZERO
@@ -375,6 +381,9 @@ func begin(view_camera: Camera3D) -> bool:
 
 
 func end() -> void:
+	_resume_window()
+	_pending_holds = 0
+	_hard_cut = false
 	_anchor_id = 0
 	_origin = Vector3.ZERO
 	if not _light:
@@ -1807,7 +1816,7 @@ func _sky() -> void:
 	_sky_room.ambient_light_energy = 1
 	_sky_room.ambient_light_sky_contribution = 0
 	_sky_room.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
-	_sky_wait = 3  # Godot draws the new sky first
+	_sky_wait = SKY_WARMUP
 
 
 func _bake_sky() -> void:
@@ -1872,7 +1881,12 @@ func _process(delta: float) -> void:
 	_drain(3000)
 	if measure_host: mark = _interval("edits", mark)
 	# Light what was painted in the picture before, and show that now.
-	if _discard_input:
+	# The first taps of a newly created sky can contain black instead
+	# of the background. Paint them, but wait for the first sky bake
+	# before lighting a frame or seeding the temporal history. Bound
+	# this to startup so an animated sky never delays a subsequent cut.
+	var warming := _frames < SKY_WARMUP and _sky_wait>0 and _sky_room.background_mode==Environment.BG_SKY and _sky_room.sky!=null
+	if _discard_input or warming:
 		# A tap can still finish between the cut and this update. Do not
 		# submit it. Only _paint below will use the replacement scene.
 		arrived = false
@@ -1885,6 +1899,8 @@ func _process(delta: float) -> void:
 			_paper.set_shader_parameter("depth",_depths[next])
 			_paper.set_shader_parameter("sample_shift",_now.shift)
 			_quad.show()
+			_pending_holds = 0
+			_hard_cut = false
 			_show(_now)
 			next = 1-next
 			_cut = false
@@ -2093,6 +2109,40 @@ func has_picture() -> bool:
 	return on and is_instance_valid(_quad) and _quad.visible
 
 
+# Optional, for a transition where it is still safe to show the last
+# presented frame. Call in frame_pre_draw while !has_picture(). Pause only
+# the destination Window. The always-updating paint viewports still see the
+# whole scene, including a model that must never use native lighting.
+# False means no hold was taken. The caller may need to hide that model.
+func hold_window(limit: int = 4) -> bool:
+	if not on or _hard_cut or has_picture() or not is_inside_tree():
+		return false
+	if _held_window.is_valid():
+		return true
+	var window := get_viewport() as Window
+	if not window or _pending_holds >= limit:
+		return false
+	var screen := window.get_viewport_rid()
+	var mode := RenderingServer.viewport_get_update_mode(screen)
+	if mode == RenderingServer.VIEWPORT_UPDATE_DISABLED:
+		return true  # Owned by the host. Never enable it on our own.
+	_pending_holds += 1
+	_held_window = screen
+	_window_mode = mode
+	RenderingServer.viewport_set_update_mode(screen,RenderingServer.VIEWPORT_UPDATE_DISABLED)
+	if not RenderingServer.frame_post_draw.is_connected(_resume_window):
+		RenderingServer.frame_post_draw.connect(_resume_window,CONNECT_ONE_SHOT)
+	return true
+
+
+func _resume_window() -> void:
+	if not _held_window.is_valid():
+		return
+	if RenderingServer.viewport_get_update_mode(_held_window) == RenderingServer.VIEWPORT_UPDATE_DISABLED:
+		RenderingServer.viewport_set_update_mode(_held_window,_window_mode)
+	_held_window = RID()
+
+
 func _hide_picture() -> void:
 	arrived = false
 	_discard_input = true
@@ -2105,6 +2155,8 @@ func _hide_picture() -> void:
 # normal restart keeps presenting the last image while the next is prepared.
 func discard_picture() -> void:
 	if on:
+		_resume_window()
+		_hard_cut = true
 		_hide_picture()
 		restart()
 
