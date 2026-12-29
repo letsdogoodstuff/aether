@@ -239,6 +239,57 @@ TEST_CASE("a painted floor needs no second copy of rigid geometry, and shadow ma
     ok(r->finish_live());
 }
 
+TEST_CASE("a painted floor keeps each lamp across tile masks and shadow memory") {
+    if (!device().has(rhi::Capability::ray_query)) return;
+    PaintedFloor floor(device());
+    Stage s;
+    s.add({{"SkyLight", R"({"intensity":0})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,1,0]})"}});
+    const auto scene = s.extract();
+    using enum render::LightType;
+    // Host lamp layout: falloff and highlight, then the cone exponent (negative for diffuse return).
+    const render::RenderLight sun{.type = directional, .direction = {0, -1, 0}, .right = {-2, 2, 1}, .intensity = 8, .half_width = 1, .half_height = 1};
+    const render::RenderLight fill{.type = point, .cast_shadows = false, .position = {-1, -1, -1}, .right = {-2, 2, 0}, .up = {-1, 1, 0},
+                                   .intensity = 250, .range = 1.8f, .half_width = 1, .half_height = 1};
+    const render::RenderLight wash{.type = spot, .cast_shadows = false, .position = {0.9f, 2, 1}, .direction = {0.6f, -0.8f, 0},
+                                   .right = {-2, 1.32f, 0}, .up = {0.9f, 1, 0}, .intensity = 600, .range = 4,
+                                   .cos_outer = 0.96f, .half_width = 1, .half_height = 1};
+    const render::RenderLight bulb{.type = point, .cast_shadows = false, .position = {-1, 1, 1}, .right = {-2, 2, 1},
+                                   .intensity = 80, .range = 2, .radius = 0.15f, .half_width = 1, .half_height = 1};
+    const render::RenderLight lamp{.type = point, .position = {0, 3, 0}, .right = {-2, 2, 1}, .intensity = 800, .range = 8,
+                                   .half_width = 1, .half_height = 1};
+    const auto draw = [&](std::vector<render::RenderLight> lights) {
+        auto copy = std::make_shared<render::RenderScene>(*scene);
+        for (std::size_t i = 0; i < lights.size(); ++i) lights[i].entity = {100 + i};
+        copy->lights = std::move(lights);
+        floor.view.scene = copy;
+        return floor.draw_floor(renderer());
+    };
+    // Five lamps take the ordinary untiled path. Add lights out of range or pointing away,
+    // on either side of the threshold for lamp memory. Leave holes at word boundaries.
+    const auto reference = draw({sun, fill, wash, bulb, lamp});
+    CHECK(std::ranges::max(reference) > std::ranges::min(reference) + 30);
+    for (const std::size_t shadows : {0u, 40u}) {
+        CAPTURE(shadows);
+        std::vector<render::RenderLight> lights(256, wash);
+        for (std::size_t i = 0; i < lights.size(); ++i) {
+            lights[i].direction = {0, 1, 0};
+            if (i % 2 == 0) lights[i].position.x = 100;
+            lights[i].cast_shadows = i >= lights.size() - shadows;
+        }
+        lights[0] = sun;
+        lights[31] = fill;
+        lights[32] = wash;
+        lights[95] = bulb;
+        lights[255] = lamp;
+        const auto result = draw(std::move(lights));
+        REQUIRE(result.size() == reference.size());
+        int difference = 0;
+        for (std::size_t i = 0; i < result.size(); ++i) difference = std::max(difference, std::abs(reference[i] - result[i]));
+        CHECK(difference <= 1);
+    }
+}
+
 TEST_CASE("a painted floor skips the meter on a fixed linear target and resumes automatic exposure at the same size") {
     auto gpu = ok(rhi::Device::create({}));
     if (!gpu.has(rhi::Capability::ray_query)) return;
