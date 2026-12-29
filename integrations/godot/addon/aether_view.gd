@@ -742,10 +742,31 @@ func _material(node: GeometryInstance3D, mesh: Mesh, surface: int) -> Material:
 	return mesh.surface_get_material(surface)
 
 
+# The optional figure shader is usable without a host callback. A game can
+# still override any field in look(). Keep its graphic lift out of ray GI.
+static func _figure(material: Material) -> bool:
+	return material is ShaderMaterial and material.shader!=null and material.shader.resource_path=="res://addons/aether/aether_figure.gdshader"
+
+
+static func figure_look(material: ShaderMaterial) -> Dictionary:
+	var pigment: Variant = material.get_shader_parameter("pigment")
+	var finish: Variant = material.get_shader_parameter("surface")
+	var mode: Variant = material.get_shader_parameter("vertex_mode")
+	var area: Variant = material.get_shader_parameter("region")
+	var blend: Variant = material.get_shader_parameter("amount")
+	if not pigment is Color: pigment = Color.WHITE
+	if not finish is Vector2: finish = Vector2(.8,0.)
+	var soft := .58 if area==3 else (.63 if area==4 else .85)
+	var rough := lerpf(finish.x,lerpf(soft,.28,finish.y),blend if blend!=null else 1.)
+	return {"color":pigment.srgb_to_linear(),"texture":material.get_shader_parameter("pattern"),
+		"vertex_colors":mode if mode!=null else 0,"roughness":rough,"metallic":finish.y,"glow_lights":false}
+
+
 func _emits(material: Material) -> bool:
 	if material is BaseMaterial3D:
 		return material.emission_enabled
 	if material is ShaderMaterial and material.shader:
+		if _figure(material):return true
 		if emits.is_valid():
 			return emits.call(material)
 		return material.get_meta("aether_emission","EMISSION" in material.shader.code)
@@ -1032,6 +1053,7 @@ func _drop(known: Dictionary) -> void:
 
 func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material) -> int:
 	var given: Dictionary = look.call(node,surface,material) if look.is_valid() else {}
+	if _figure(material):given = figure_look(material).merged(given,true)
 	if given.get("skip",false) or (mesh is ArrayMesh and mesh.surface_get_primitive_type(surface)!=Mesh.PRIMITIVE_TRIANGLES):
 		return -1
 	if _clear(material):

@@ -46,6 +46,18 @@ func test():
 	polish.roughness = .11
 	bead.material = polish
 	body(bead,Vector3(-.91,.93,0.),scene)
+	var figure := ShaderMaterial.new()
+	figure.shader = preload("res://addons/aether/aether_figure.gdshader")
+	var unset := View.figure_look(figure)
+	check(unset.color==Color.WHITE and not unset.glow_lights and unset.vertex_colors==0,"default character proxy")
+	figure.set_shader_parameter("pigment",Color("92afdd"))
+	figure.set_shader_parameter("region",3)
+	figure.set_shader_parameter("vertex_mode",1)
+	var proxy := View.figure_look(figure)
+	check(view._emits(figure) and is_equal_approx(proxy.roughness,.58) and proxy.vertex_colors==1,"figure rays and visible ink")
+	var trim := SphereMesh.new()
+	trim.material = figure
+	body(trim,Vector3(-2.05,.51,.8),scene)
 	var wall := BoxMesh.new()
 	wall.size = Vector3(1.1,2.,1.)
 	wall.material = material(Color("e89045"))

@@ -57,4 +57,9 @@ void fragment() {
 	// Multiplication leaves lashes and the pupil dark. This isn't a GI source.
 	float lift = face_fill * (region == 2 ? 1.58 : (face ? 1. : .06));
 	EMISSION = amount * (base * lift * mix(.49,1.,daylight) + vec3(.043,.058,.085)*strength);
+	// Keep small white catchlights legible without raising the eyelid ink.
+	if (region == 2) {
+		float point = smoothstep(.9,.99,min(base.r,min(base.g,base.b)));
+		EMISSION += amount * vec3(.13,.14,.18) * point;
+	}
 }
