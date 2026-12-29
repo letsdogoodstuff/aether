@@ -28,6 +28,8 @@ python3 integrations/godot/install.py build/Aether-Godot.zip /path/to/game
 
 The command checks the archive and compares every file, including the native extension and the shader set. It reports old shader packages and exits with an error on a mismatch. To install, close the running game and editor, append `--install` and rerun. It verifies a fresh folder, keeps existing resource IDs and moves any prior installation under the project's `.godot/aether-backup-*` directory. Save custom files elsewhere first. Godot can regenerate or clear that cache. Reimport after replacement. `addons/aether/AETHER_VERSION.txt` records the source commit. A checksum detects damage and partial updates. Only use kits from a source you trust.
 
+When running the installer from an Aether Git checkout, add `--source` to verify that the recorded commit is on the current branch, the tracked rendering and binding inputs match that commit, and the package includes the checkout's exact add-on scripts and descriptor. This works without a build directory. It tolerates later changes to tests or other integrations. Keep using a trusted archive built from a clean checkout. The check cannot verify that the producer rebuilt the binary.
+
 For optional main-thread timings, enable `view.measure_host`, then call `view.host_times()` after `RenderingServer.frame_post_draw`. Values in ms cover edits, submission (including back-pressure), scene following, paint setup, joints and scene data. These are separate from `gpu_times()`. Neither diagnostic is an end-to-end frame rate.
 
 ## Use in a game

@@ -6,6 +6,8 @@ it does not authenticate the author. Checking is read-only.
 from argparse import ArgumentParser
 from hashlib import sha256
 import os
+import re
+import subprocess
 from pathlib import Path, PurePosixPath
 import shutil
 from tempfile import TemporaryDirectory, mkdtemp
@@ -46,6 +48,31 @@ def read_kit(archive):
         if missing or files["AETHER_VERSION.txt"] != z.read("VERSION.txt"):
             raise ValueError(f"Incomplete or mixed kit. Missing {sorted(missing)}")
         return files
+
+
+def check_source(files, root=Path(__file__).resolve().parents[2]):
+    """Check the pin and the developer's source tree, without requiring a build."""
+    rev = re.search(rb"^Checkout at packaging: ([a-f0-9]{40})$",
+                    files["AETHER_VERSION.txt"], re.MULTILINE)
+    if not rev:
+        raise ValueError("The package has no full Aether commit")
+    commit = rev.group(1).decode()
+    git = ["git", "-C", str(root)]
+    if subprocess.run(git + ["merge-base", "--is-ancestor", commit, "HEAD"]).returncode:
+        raise ValueError(f"Package revision {commit} is not in this Aether branch")
+    # A host can move past the kit for unrelated documentation, integrations
+    # or tests. A changed renderer, bindings or shader requires a fresh kit.
+    inputs = ["CMakeLists.txt", "cmake", "engine", "shaders", "integrations/godot/addon",
+              "integrations/godot/*.mm", "integrations/godot/*.h",
+              "integrations/godot/profile.json", "integrations/godot/CMakeLists.txt"]
+    diff = subprocess.check_output(git + ["diff", "--name-only", commit, "--", *inputs],
+                                   text=True).strip()
+    if diff:
+        raise ValueError("Build inputs differ from the kit:\n" + diff)
+    for path in (root / "integrations/godot/addon").iterdir():
+        if path.suffix in (".gd", ".gdextension", ".gdshader") and files.get(path.name) != path.read_bytes():
+            raise ValueError(f"Kit differs from Aether source in {path.name}")
+    print("Source checked against Aether " + commit[:12])
 
 
 def compare(dest, files):
@@ -104,10 +131,17 @@ def main():
     parser.add_argument("archive", type=Path)
     parser.add_argument("project", type=Path, help="Folder containing project.godot")
     parser.add_argument("--install", action="store_true", help="Replace the add-on, with a backup")
+    parser.add_argument("--source", action="store_true",
+                        help="Also compare with the Aether checkout containing this installer")
     args = parser.parse_args()
     if not (args.project / "project.godot").is_file():
         parser.error("Choose the Godot project root")
-    files = read_kit(args.archive)
+    try:
+        files = read_kit(args.archive)
+        if args.source:
+            check_source(files)
+    except (KeyError, ValueError) as error:
+        parser.error(str(error))
     if args.install:
         install(args.project, files)
     differences = compare(args.project / PREFIX, files)
