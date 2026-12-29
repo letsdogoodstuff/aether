@@ -113,6 +113,27 @@ func test():
 	var emitted := sample(evening,d)
 	print("Light ",emitted)
 	check(emitted.r>.72 and emitted.r>emitted.b+.35,"emission on non-emissive material")
+	if OS.get_environment("AETHER_REQUIRE_NATIVE_DECALS")=="1":
+		check(view._watched_mask==camera.cull_mask,"native decal scan is available")
+	# Rolling one contact mark must not clear a distant emissive receiver.
+	await animate_mark(added,false,"motion only with an emissive neighbour")
+	check((right.layers & view.EMIT)!=0,"retains projection outside changed subset")
+	var hot := lamp.texture_emission
+	lamp.texture_emission = null
+	await frames(4)
+	check((right.layers & view.EMIT)==0,"retire projected light without removing node")
+	lamp.texture_emission = hot
+	await frames(4)
+	check((right.layers & view.EMIT)!=0,"restore projected light")
+	view.native_decals = false
+	await animate_mark(added,false,"full projection scan")
+	check(view._watched_mask<0,"forget old projection snapshots")
+	view.native_decals = true
+	await frames(18)
+	added.modulate = Color(.72,.8,1.,.5)
+	await frames(2)
+	check(view.image_status()["still_frames"]<3,"tint without a transform change")
+	added.modulate = Color.WHITE
 	lamp.queue_free()
 	await frames(5)
 	check(not (left.layers & view.EMIT) and not (right.layers & view.EMIT),"emission retired")

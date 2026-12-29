@@ -32,6 +32,10 @@
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
+#if __has_include(<godot_cpp/classes/decal.hpp>) && __has_include(<godot_cpp/classes/texture2d.hpp>)
+#define AETHER_GODOT_DECAL
+#include "decal_watch.h"
+#endif
 
 namespace {
 using namespace aether;
@@ -76,6 +80,9 @@ std::int64_t number_of(id object) { return static_cast<std::int64_t>(reinterpret
 class AetherLight : public godot::RefCounted {
     GDCLASS(AetherLight, godot::RefCounted)
     static constexpr int kInstance = 16, kLamp = 25, kSurface = 12, kView = 16;
+#ifdef AETHER_GODOT_DECAL
+    DecalWatch decal_watch;
+#endif
     Logger logger;
     std::optional<rhi::Device> device;
     std::unique_ptr<Renderer> renderer;
@@ -207,10 +214,18 @@ protected:
         godot::ClassDB::bind_method(D_METHOD("signals"), &AetherLight::signals);
         godot::ClassDB::bind_method(D_METHOD("image_status"), &AetherLight::image_status);
         godot::ClassDB::bind_method(D_METHOD("sample_offset", "index"), &AetherLight::sample_offset);
+#ifdef AETHER_GODOT_DECAL
+        godot::ClassDB::bind_method(D_METHOD("watch_decals", "keys"), &AetherLight::watch_decals);
+        godot::ClassDB::bind_method(D_METHOD("moved_decals"), &AetherLight::moved_decals);
+#endif
     }
 
 public:
     ~AetherLight() override { stop(); }
+#ifdef AETHER_GODOT_DECAL
+    bool watch_decals(const godot::PackedInt64Array& keys) { return decal_watch.remember(keys); }
+    godot::PackedInt64Array moved_decals() { return decal_watch.moved(); }
+#endif
     int lamp_stride() const { return kLamp; }
     godot::String problem() const { return trouble; }
     godot::Vector2i drawn() const { const Extent e = drawn_size(settings, {width, height}); return {static_cast<int>(e.width), static_cast<int>(e.height)}; }

@@ -273,6 +273,8 @@ var _custom_light := RegEx.create_from_string("\\bvoid\\s+light\\s*\\(")
 var _alpha := RegEx.create_from_string("\\bALPHA\\s*=(?!=)")
 var _lamps := {}
 var _decals := {}
+var native_decals := true  # disable to compare with the full projection scan
+var _watched_mask := -1
 var _receivers := 0
 var _projected_light := 0
 var _moving_projection := false
@@ -388,6 +390,7 @@ func end() -> void:
 		_disconnect_exit(instance_from_id(id),id)
 		_restore_decal(id)
 	_decals.clear()
+	_watched_mask = -1
 	_receivers = 0
 	_projected_light = 0
 	_moving_projection = false
@@ -693,6 +696,7 @@ func _drain(most: int) -> void:
 				var id := node.get_instance_id()
 				if not _decals.has(id):
 					node.tree_exiting.connect(_gone.bind(id),CONNECT_ONE_SHOT)
+					_watched_mask = -1
 					_decals[id] = {"node":node,"mask":node.cull_mask,"applied":-1,"visible":-1,"emit":false,"layers":-1}
 			elif node is Light3D:
 				if not _lamps.has(node.get_instance_id()):
@@ -701,7 +705,9 @@ func _drain(most: int) -> void:
 				node.layers = LAMPS
 			elif node is GeometryInstance3D:
 				_learn(node)
+	var project_start := Time.get_ticks_usec() if measure_host else 0
 	_projections()
+	if measure_host: _interval("projections", project_start)
 	var start := Time.get_ticks_usec()
 	while not _solid.is_empty() and (most==0 or Time.get_ticks_usec()-start < most):
 		var node := instance_from_id(_solid.pop_back()) as GeometryInstance3D
@@ -1019,6 +1025,7 @@ func _gone(id: int) -> void:
 	if _decals.has(id):
 		_restore_decal(id)
 		_decals.erase(id)
+		_watched_mask = -1
 		_moving_projection = true
 	_native.erase(id)
 	_emitters.erase(id)
@@ -1251,9 +1258,18 @@ func _restore_decal(id: int) -> void:
 func _projections() -> void:
 	if _decals.is_empty() and not (_receivers or _projected_light):
 		return
+	var watch := native_decals and _light.has_method("watch_decals")
+	var local_edits := false
+	var marks: Variant = _decals
+	if watch and _watched_mask==camera.cull_mask:
+		var edits: PackedInt64Array = _light.moved_decals()
+		if edits.is_empty(): return
+		if edits[0]!=0:
+			local_edits = true
+			marks = edits
 	var receivers := 0
 	var glowing := 0
-	for id: int in _decals:
+	for id: int in marks:
 		var item: Dictionary = _decals[id]
 		var decal: Decal = item.node
 		var visible := decal.layers & camera.cull_mask
@@ -1296,6 +1312,10 @@ func _projections() -> void:
 		item.applied = HOST | LIT | EMIT if mask==HOST else mask
 		if item.applied!=decal.cull_mask:
 			decal.cull_mask = item.applied
+	# Membership, layer, visibility or a change in emission participation
+	# always takes the full pass. Motion never changes the receiver union.
+	if local_edits: return
+	_watched_mask = camera.cull_mask if watch and _light.watch_decals(PackedInt64Array(_decals.keys())) else -1
 	if receivers!=_receivers or glowing!=_projected_light:
 		_receivers = receivers
 		_projected_light = glowing
@@ -1714,6 +1734,7 @@ func _process(delta: float) -> void:
 	# Reading a mesh back has Godot wait for its queue: before that queue waits for our light.
 	var mark := Time.get_ticks_usec() if measure_host else 0
 	_track_geometry()
+	if measure_host: _interval("batches", mark)
 	_drain(3000)
 	if measure_host: mark = _interval("edits", mark)
 	# Light what was painted in the picture before, and show that now.
