@@ -42,7 +42,8 @@ def main(dest):
         install.check_inputs(ROOT, commit)
         stamp = kit_build.stage(ROOT, BUILD, addon)
         (folder / kit_build.STAMP).write_bytes(stamp)
-        (folder / "README.md").write_bytes((HERE / "README.md").read_bytes())
+        for guide in ("README.md", "PACKAGING.md"):
+            (folder / guide).write_bytes((HERE / guide).read_bytes())
         (addon / "LICENSE.txt").write_bytes((ROOT / "LICENSE").read_bytes())
         (addon / "THIRD_PARTY.txt").write_text(notices())
         (folder / "VERSION.txt").write_text(

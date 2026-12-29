@@ -193,6 +193,7 @@ class BuildRecordTest(TestCase):
 
         archive = self.root.parent / "portable.zip"
         (self.here / "README.md").write_text("guide")
+        (self.here / "PACKAGING.md").write_text("verification")
         (self.root / "LICENSE").write_text("fixture")
         git(self.root, "init", "-q")
         git(self.root, "add", "integrations", "shaders", "LICENSE")
@@ -200,6 +201,8 @@ class BuildRecordTest(TestCase):
         with patch.multiple(pack, ROOT=self.root, BUILD=self.out, HERE=self.here), \
                 patch.object(pack, "notices", return_value="fixture"), redirect_stdout(StringIO()):
             pack.main(archive)
+            with ZipFile(archive) as bundle:
+                self.assertEqual(bundle.read("PACKAGING.md"), b"verification")
             other = self.root.parent / "second checkout"
             git(self.root, "clone", "-q", "--local", str(self.root), str(other))
             self.assertFalse((other / "build").exists())
