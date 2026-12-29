@@ -165,3 +165,50 @@ TEST_CASE("a narrow ceiling strip stays steady while walking along polished slat
     CHECK(close(measured[0] / reference[0], 1, 0.12));
     CHECK(close(measured[1] / reference[1], 1, 0.12));
 }
+
+TEST_CASE("a glossy reflection of a small lamp keeps its light as the viewer walks") {
+    // Move sideways by 2 cm per frame. Even with the correct energy at rest, clipping the
+    // reprojected image of the lamp to the rays of a single frame can cost a fifth of its light.
+    constexpr std::uint32_t w = 192, h = 112;
+    SceneData d;
+    d.add(box({-1.6f, 0, -1.6f}, {1.6f, 2.6f, 2}, true), matte(0));
+    d.add(quad({0, 0.02f, 0}, {1.5f, 0, 0}, {0, 0, -1.5f}), metal(0.15f));
+    d.add(quad({0.1f, 1.1f, -1.58f}, {0.06f, 0, 0}, {0, 0.06f, 0}), matte(0, 5000));
+    Stage s(std::move(d), {-0.42f, 1.5f, 1.8f}, {-0.42f, 0.1f, -0.2f}, {.probes = false}, w, h);
+    s.frames(64);
+    double mean = 0, before = 0, change = 0, position_error = 0, peak_error = 0;
+    for (int i = 1; i <= 42; ++i) {
+        const float x = -0.42f + 0.02f * static_cast<float>(i);
+        s.eye = lab::look({x, 1.5f, 1.8f}, {x, 0.1f, -0.2f}, Stage::kFovY, static_cast<float>(w) / h);
+        s.frames(1);
+        const auto pixels = reflected(s);
+        double total = 0;
+        for (const double v : pixels) total += v;
+        if (i > 6) {
+            REQUIRE(before > 0);
+            change += std::abs(total / before - 1) / 36;
+        }
+        before = total;
+        if (i < 12 || i % 6 != 0) continue;
+        const Truth ref = truth(s, 512);
+        mean += ratio(pixels, ref) / 6;
+        const auto centre = [&](const std::vector<double>& image) {
+            double light = 0, moment = 0;
+            for (std::size_t j = 0; j < image.size(); ++j) {
+                if (!ref.valid[j]) continue;
+                light += image[j];
+                moment += static_cast<double>(j % w) * image[j];
+            }
+            REQUIRE(light > 0);
+            return moment / light;
+        };
+        const double error = std::abs(centre(pixels) - centre(ref.light));
+        position_error += error / 6;
+        peak_error = std::max(peak_error, error);
+    }
+    MESSAGE("moving lamp / reference ", mean, ", mean fractional change ", change, ", centre error in pixels ", position_error, ", worst ", peak_error);
+    CHECK(close(mean, 1, 0.12));
+    CHECK(change < 0.022);
+    CHECK(position_error < 0.16);
+    CHECK(peak_error < 0.5);
+}

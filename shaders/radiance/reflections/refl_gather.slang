@@ -157,27 +157,39 @@ Now glossy_now(uint2 pixel, Pixel p)
         }
     }
     Gathered probes = {};
-    if (share < 1 || !rays.found()) probes = gather_probes(refl, pixel, p);
+    bool found = rays.found();
+    if (share < 1 || !found) probes = gather_probes(refl, pixel, p);
     // Each side is a mean of its own. If one found nothing, the other has to do.
-    float a = rays.found() ? share : 0, b = probes.found ? (rays.found() ? 1 - share : 0.25) : 0;  // a thin edge may get no ray for a while
+    float a = found ? share : 0, b = probes.found ? (found ? 1 - share : 0.25) : 0;  // a thin edge may get no ray for a while
     o.confidence = a + b;
     if (o.confidence <= 0) return o;
     a /= o.confidence;
     b /= o.confidence;
     float near = 1 / max(rays.near_weight, 1e-6);
-    o.light = a * rays.mean() + b * probes.light;
+    float3 glossy = rays.mean();
+    o.light = a * glossy + b * probes.light;
     o.spread = sqrt(a * a * rays.variance() + b * b * probes.variance);
     // One ray has zero sample variance even if it is the only sample
     // left on a thin bevel. Don't clamp the whole reprojected average
     // to it. Estimate support by the effective number of lobe samples,
     // leaving mirror rays and dense gathers alone.
-    if (interval > 1 && rays.weight > 1e-6)
+    if (interval > 1)
     {
-        float concentration = rays.weight2 / (rays.weight * rays.weight);
-        float uncertain = a * smoothstep(0.125, 0.625, concentration);
-        o.spread = max(o.spread, uncertain * (rays.radiance / rays.weight));
-        o.confidence *= 1 - 0.70 * uncertain;
+        float concentration = rays.weight2 / max(rays.weight * rays.weight, 1e-12);
+        float uncertain = a * smoothstep(0.125, 0.5, concentration);
+        o.spread = max(o.spread, uncertain * (rays.radiance / max(rays.weight, 1e-6)));
+        // Confidence counts eligible samples, including rays that missed.
+        // Using their final lobe weights here would favor dark samples
+        // over the rare rays aimed at a small emitter.
+        float coverage = rays.expected / max(p.albedo * (1 + refl.resolve_samples), 1e-6);
+        o.confidence *= 1 - 0.7 * a * (1 - smoothstep(0.25, 1, coverage));
     }
+    // Adjacent pixels can share a single probe sample. Include two
+    // standard deviations between the two means, even when neither
+    // estimate has much variance on its own.
+    if (a > 0 && b > 0)
+        o.spread = max(o.spread, 2 * sqrt(a * b) * abs(glossy - probes.light));
+    if (!found) o.spread = max(o.spread, o.light);  // a probe alone is a temporary estimate
     o.distance = min(1 / max(a * rays.nearness * near + b * probes.nearness, 1e-6), kFar);
     o.motion = rays.motion * near;
     return o;
@@ -322,7 +334,13 @@ void gather(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
         // the one between frames is largest just after something left, and would let its image stay.
         float between = sharp ? 1 : trend.y / max(spread, 1e-6);
         float3 room = now.spread * (max(1, min(between, 10)) * lerp(1, 2.5, trust)) + now.light * 0.02;
-        float3 pulled = clamp(old.rgb, now.light - room, now.light + room);
+        // A single frame can miss a small light completely. Even a previously
+        // noisy reflection would have zero room when today's samples agree
+        // on black. Keep its measured deviation on the bright side of the
+        // interval, and only where the reflected image itself reprojected.
+        float3 upper = room;
+        if (!sharp && image) upper = max(upper, trend.y * (0.5 + trust));
+        float3 pulled = clamp(old.rgb, now.light - room, now.light + upper);
         float change = luminance(abs(pulled - old.rgb)) / max(luminance(max(pulled, old.rgb)), 1e-6);
         old.rgb = pulled;
         old.w *= saturate(1 - change);
