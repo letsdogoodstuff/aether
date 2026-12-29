@@ -222,6 +222,16 @@ public float3 open_light(Light light, float3 position, float3 normal)
 
 public struct Reflected { public float3 light; public float sun_visibility; }
 
+// A host may turn a lamp's highlight all the way off, e.g. a diffuse wall
+// wash. Do no GGX or subpixel-lobe work for it. Keep every nonzero lobe.
+float3 analytic_response(Light light, Surface s, float3 l, float widen)
+{
+    float highlight = painted(light) ? light.right.z : 1;
+    float3 outwards = s.diffuse / kPi;
+    if (highlight != 0) outwards += highlight * specular(s, l, widen, s.turns);
+    return outwards;
+}
+
 // What one light would add to the radiance leaving the surface, in nits, if nothing were in its way, and the way to it. False if it is out
 // of reach or behind the surface.
 public bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, out float3 result, out Path path)
@@ -233,18 +243,19 @@ bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, bo
 {
     result = 0;
     path = {};
-    float2 u = blue_2d(pixel, number, frame);
     if (light.type == kDirectional)
     {
         float3 l = -light.direction.xyz;
         float n_dot_l = dot(s.normal, l);
         if (n_dot_l <= 0) return false;
         float radius = light.direction.w;
-        float highlight = painted(light) ? light.right.z : 1;
-        result = light.color.rgb * n_dot_l * (s.diffuse / kPi + highlight * specular(s, l, radius * radius / 4, s.turns));
+        result = light.color.rgb * n_dot_l * analytic_response(light, s, l, radius * radius / 4);
         if (light.two_sided != 0) result *= shaded(light, s.position);
         if (!way) return true;
-        path.direction = normalize(l + above_horizon(l, on_disk(l, tan(min(radius, 1.5)), u), s.normal));
+        // Sample the disk only for an actual soft shadow. A hard light still
+        // traces its visibility ray, exactly towards the centre.
+        if (radius == 0) path.direction = normalize(l);
+        else path.direction = normalize(l + above_horizon(l, on_disk(l, tan(min(radius, 1.5)), blue_2d(pixel, number, frame)), s.normal));
         path.distance = 1e6;
     }
     else
@@ -252,13 +263,15 @@ bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, bo
         float3 to = light.position.xyz - s.position;
         float d2 = dot(to, to), range = light.position.w;
         if (d2 >= range * range) return false;
-        float d = sqrt(d2), window = response(light, d2, d);
+        float d = sqrt(d2);
         if (light.type == kRect)
         {
             // Seen from behind there is nothing.
             if (light.two_sided == 0 && dot(light.direction.xyz, to) >= 0) return false;
             float form = rect_form_factor(s.position, s.normal, light.position.xyz, light.right.xyz, light.up.xyz);
             if (form <= 0) return false;
+            float2 u = blue_2d(pixel, number, frame);
+            float window = response(light, d2, d);
             float area = 4 * length(cross(light.right.xyz, light.up.xyz));
             result = light.color.rgb * window * (s.diffuse * form + rect_specular(light, s, area, u, sample_2d(pixel, number + 0x10000, frame)));
             if (!way) return true;
@@ -278,13 +291,19 @@ bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, bo
                 cone = spotlight(light, l);
                 if (cone <= 0) return false;
             }
-            // Inside the source the falloff stops.
+            // Delay the host's power-law falloff until after the hemisphere and cone tests.
+            float window = response(light, d2, d);
             float reach2 = max(d2, max(radius * radius, 1e-6));
-            float highlight = painted(light) ? light.right.z : 1;
-            result = light.color.rgb * (cone * window * n_dot_l / reach2) * (s.diffuse / kPi + highlight * specular(s, l, radius * radius / reach2 / 4, s.turns));
+            result = light.color.rgb * (cone * window * n_dot_l / reach2) * analytic_response(light, s, l, radius * radius / reach2 / 4);
             if (light.two_sided != 0) result *= thrown(light, -to);
             if (!way) return true;
-            float3 at = to + above_horizon(to, on_disk(l, radius, u), s.normal);
+            if (radius == 0)
+            {
+                path.direction = l;
+                path.distance = d;
+                return true;
+            }
+            float3 at = to + above_horizon(to, on_disk(l, radius, blue_2d(pixel, number, frame)), s.normal);
             path.distance = length(at);
             path.direction = at / max(path.distance, 1e-6);
         }
@@ -311,6 +330,7 @@ public float3 reflect_light<V : IVisibility>(Light light, uint number, Surface s
         {
             float3 offset = light.position.xyz - s.position;
             float d2 = dot(offset, offset), r2 = max(1e-6, light.position.w * light.position.w);
+            if (d2 >= r2 || light.up.y == 0) return result;
             float q = d2 / r2, rim = saturate(1 - q * q);
             float soft2 = max(d2 + 0.25 * r2, max(1e-6, light.direction.w * light.direction.w));
             float fill = -light.up.x * light.up.y * rim * rim * pow(soft2, -0.5 * light.right.y);
