@@ -51,6 +51,28 @@ struct AlphaVisibility : IVisibility
 
 static const uint kTile = 8, kPeriod = 16, kMostWords = 8;
 
+// Cheap necessary conditions for any receiver in the box to see the lamp.
+// For a spot, even the largest projection on its axis must reach the outer
+// cosine times the *shortest* distance. Keep a margin for normalisation and
+// painted_cone's finite minimum aperture. Wide spots keep their whole ball.
+bool can_reach(Light light, float3 lo, float3 hi)
+{
+    if (light.type == kDirectional) return true;
+    float3 low = lo - light.position.xyz, high = hi - light.position.xyz;
+    float3 delta = max(max(low, -high), 0);
+    float distance2 = dot(delta, delta);
+    // The diffuse return of a host lamp has a minimum squared range of 1e-6.
+    float range2 = max(light.position.w * light.position.w, 1e-6);
+    if (distance2 > range2 * 1.00001) return false;
+    if (light.type == kSpot && light.right.w > 0 && painted(light))
+    {
+        float3 extent = max(low * light.direction.xyz, high * light.direction.xyz);
+        float furthest = extent.x + extent.y + extent.z;
+        if (furthest + 1e-4 * sqrt(range2) < min(light.right.w, 1 - 1e-6) * sqrt(distance2)) return false;
+    }
+    return true;
+}
+
 // A street or a building can have many short-range bulbs that do not cast
 // shadows. Those aren't candidates for lamp memory. Find the ones that can
 // possibly reach each tile *before* asking every pixel. The box encloses the
@@ -95,10 +117,7 @@ void light_tile<V : IVisibility>(DirectInputs p, V visibility, uint2 pixel, uint
         [unroll] for (uint y = 1; y < kTile; ++y) { lo = min(lo, line_low[y]); hi = max(hi, line_high[y]); }
         for (uint i = thread * 4; i < min(thread * 4 + 4, p.frame.light_count); ++i)
         {
-            float4 ball = p.lights[i].position;
-            float3 delta = max(max(lo - ball.xyz, ball.xyz - hi), 0);
-            if (p.lights[i].type == kDirectional || dot(delta, delta) <= ball.w * ball.w)
-                mask |= 1u << (i % 32);
+            if (can_reach(p.lights[i], lo, hi)) mask |= 1u << (i % 32);
         }
     }
     reaches[thread] = mask;
@@ -421,6 +440,37 @@ void light_remembered<V : IVisibility>(V visibility, uint2 pixel, uint2 tile, ui
     DirectInputs p = params.inputs;
     Memory m = params.memory;
     uint words = m.words, w = 0;
+    // look_around already bounded the actual receivers. Intersect both
+    // lists with this box: unshadowed bulbs never enter the memory, and a
+    // neighbour (or a disocclusion) can request distant shadowed lamps.
+    // Keep original bit positions, hence sample numbers and summation order.
+    bool tiled = EVERY_LAMP == 0 && p.frame.light_count >= 12 && painted(p.lights[0]);
+    if (tiled)
+    {
+        uint other = 0, shadow = 0;
+        uint start = thread * 4;
+        if (start < max(m.others, words * 32))
+        {
+            uint box = (tile.y * m.tiles.x + tile.x) * (3 * words + kBox) + 3 * words;
+            float3 lo = float3(asfloat(m.after[box]), asfloat(m.after[box + 1]), asfloat(m.after[box + 2]));
+            float3 hi = float3(asfloat(m.after[box + 3]), asfloat(m.after[box + 4]), asfloat(m.after[box + 5]));
+            for (uint k = start; k < min(start + 4, m.others); ++k)
+                if (can_reach(p.lights[m.told[kOthers + k]], lo, hi)) other |= 1u << (k % 32);
+            if (start < words * 32)
+            {
+                uint used = m.told[kUsed + start / 32];
+                for (uint k = start; k < start + 4; ++k)
+                {
+                    uint one = 1u << (k % 32);
+                    if ((used & one) == 0) continue;  // holes have no light number
+                    if (can_reach(p.lights[m.told[kNumbers + k]], lo, hi)) shadow |= one;
+                }
+            }
+        }
+        reaches[thread] = other;
+        g_state[thread] = shadow;
+    }
+    else if (thread * 32 < m.others) in_reach[thread] = ~0u >> (32 - min(32u, m.others - thread * 32));
     if (thread < words)
     {
         uint wanted = EVERY_LAMP != 0 || m.wanted[(tile.y * m.tiles.x + tile.x) * (words + kTold) + words] != 0 ? ~0u : 0u;
@@ -430,10 +480,28 @@ void light_remembered<V : IVisibility>(V visibility, uint2 pixel, uint2 tile, ui
                 uint2 other = uint2(clamp(int2(tile) + int2(x, y), int2(0), int2(m.tiles) - 1));
                 wanted |= m.wanted[(other.y * m.tiles.x + other.x) * (words + kTold) + thread];
             }
-        g_now[thread] = wanted & m.told[kUsed + thread];
+        g_past[thread] = m.told[kUsed + thread];
+        g_now[thread] = wanted & g_past[thread];
     }
     for (w = 0; w < kMostWords; ++w) g_bits[thread * kMostWords + w] = 0;
     GroupMemoryBarrierWithGroupSync();
+    if (tiled)
+    {
+        if (thread * 32 < m.others)
+        {
+            uint other = 0;
+            [unroll] for (uint j = 0; j < 8; ++j) other |= reaches[thread * 8 + j];
+            in_reach[thread] = other;
+        }
+        if (thread < words)
+        {
+            uint shadow = 0;
+            [unroll] for (uint j = 0; j < 8; ++j) shadow |= g_state[thread * 8 + j];
+            g_past[thread] = shadow;
+            g_now[thread] &= shadow;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
 
     bool inside = all(pixel < p.frame.size);
     float depth = inside ? p.depth.Load(int3(pixel, 0)) : 0;
@@ -443,19 +511,20 @@ void light_remembered<V : IVisibility>(V visibility, uint2 pixel, uint2 tile, ui
     {
         Surface s = load_surface(p, pixel, depth);
         bool all_lamps = (m.wanted[(tile.y * m.tiles.x + tile.x) * (words + kTold) + words + 1 + thread / 32] >> (thread % 32) & 1) != 0;
-        for (uint k = 0; k < m.others; ++k)
-        {
-            uint i = m.told[kOthers + k];
-            Light light = p.lights[i];
-            float visible;
-            bool first_sun = light.type == kDirectional && sun < 0;  // its visibility is kept, so it is asked every time
-            sum += reflect_light(light, i, s, visibility, pixel, p.frame.index, p.frame.exposure, first_sun, visible);
-            if (first_sun) sun = visible;
-        }
+        for (w = 0; w * 32 < m.others; ++w)
+            for (uint bits = in_reach[w]; bits != 0; bits &= bits - 1)
+            {
+                uint i = m.told[kOthers + w * 32 + firstbitlow(bits)];
+                Light light = p.lights[i];
+                float visible;
+                bool first_sun = light.type == kDirectional && sun < 0;  // its visibility is kept, so it is asked every time
+                sum += reflect_light(light, i, s, visibility, pixel, p.frame.index, p.frame.exposure, first_sun, visible);
+                if (first_sun) sun = visible;
+            }
         for (w = 0; w < words; ++w)
         {
             uint seen = 0;
-            for (uint bits = all_lamps ? m.told[kUsed + w] : g_now[w]; bits != 0; bits &= bits - 1)
+            for (uint bits = all_lamps ? g_past[w] : g_now[w]; bits != 0; bits &= bits - 1)
             {
                 uint bit = firstbitlow(bits), i = m.told[kNumbers + w * 32 + bit];
                 float visible;
