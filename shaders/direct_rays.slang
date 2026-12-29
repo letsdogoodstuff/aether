@@ -180,7 +180,7 @@ static const uint kTold = 3;  // numbers in Memory::wanted behind the lamps of a
 static const uint kOutright = 4, kRays = 8;
 uint rays_for_each(uint lamps) { return max(kRays, kOutright * 64 / max(lamps, 1) / kRays * kRays); }
 
-groupshared float4 g_at[64];  // what the pixels show; w: 0 for nothing
+groupshared float4 g_at[64];  // what the pixels show; w: depth, 0 for nothing
 groupshared float3 g_low, g_high;
 groupshared uint g_shown, g_new, g_count;
 groupshared uint g_now[kMostWords], g_past[kMostWords], g_seen[kMostWords], g_anew[kMostWords], g_list[kMostWords * 32];
@@ -257,11 +257,17 @@ bool was_hidden(Frame f, Memory m, uint2 pixel, float3 at)
 void look<V : IVisibility>(V visibility, uint2 tile, uint bit, uint2 at, uint thread)
 {
     DirectInputs p = params.inputs;
-    if (g_at[at.y * kTile + at.x].w == 0) return;
+    float4 here = g_at[at.y * kTile + at.x];
+    if (here.w == 0) return;
     uint2 pixel = tile * kTile + at;
     uint i = params.memory.told[kNumbers + bit];
+    // Most of the lamps a tile does not know are simply too far away.
+    // Reject that particular sample before reading its G-buffer and BRDF.
+    // Keep the candidate count and the sampling schedule of every lamp.
+    Light source = p.lights[i];
+    if (!can_reach(source, here.xyz, here.xyz)) return;
     float visible;
-    float3 light = reflect_light(p.lights[i], i, load_surface(p, pixel, p.depth.Load(int3(pixel, 0))), visibility, pixel, p.frame.index, p.frame.exposure, true, visible);
+    float3 light = reflect_light(source, i, load_surface(p, pixel, here.w), visibility, pixel, p.frame.index, p.frame.exposure, true, visible);
     if (any(light > 0)) g_bits[thread * kMostWords + bit / 32] |= 1u << (bit % 32);
 }
 
@@ -272,7 +278,7 @@ void look_around<V : IVisibility>(V visibility, uint2 tile, uint thread)
     uint words = m.words, row = 3 * words + kBox, at = (tile.y * m.tiles.x + tile.x) * row, w = 0;
     uint2 pixel = tile * kTile + uint2(thread % kTile, thread / kTile);
     float depth = all(pixel < p.frame.size) ? p.depth.Load(int3(pixel, 0)) : 0;
-    g_at[thread] = depth > 0 ? float4(p.frame.position(p.frame.sample_point(pixel), p.frame.distance(depth)), 1) : float4(0);
+    g_at[thread] = depth > 0 ? float4(p.frame.position(p.frame.sample_point(pixel), p.frame.distance(depth)), depth) : float4(0);
     g_hidden[thread] = depth > 0 && m.still == 0 && m.forget == 0 && NEVER_LOOKS == 0 && was_hidden(p.frame, m, pixel, g_at[thread].xyz) ? 1 : 0;
     for (w = 0; w < kMostWords; ++w) g_bits[thread * kMostWords + w] = 0;
     g_state[thread] = 0;
