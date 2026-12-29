@@ -239,6 +239,51 @@ TEST_CASE("a painted floor needs no second copy of rigid geometry, and shadow ma
     ok(r->finish_live());
 }
 
+TEST_CASE("a painted floor skips the meter on a fixed linear target and resumes automatic exposure at the same size") {
+    auto gpu = ok(rhi::Device::create({}));
+    if (!gpu.has(rhi::Capability::ray_query)) return;
+    auto r = ok(render::Renderer::create(gpu, {.shaders = AETHER_SHADER_DIR}));
+    PaintedFloor floor(gpu);
+    Stage s;
+    s.add({{"PointLight", R"({"lumens":20000,"range":10})"}, {"Transform", R"({"position":[0,4,0]})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[1,1,0]})"}});
+    auto& q = floor.view;
+    q.scene = s.extract();
+    const auto target = ok(gpu.create_texture({.format = rhi::Format::rgba16_float, .width = q.width, .height = q.height,
+                                               .usage = rhi::TextureUsage::sampled | rhi::TextureUsage::attachment}));
+    q.linear = true;
+    q.target = target.get();
+    q.read_back = false;
+    q.ev100 = 14;
+    const auto frame = [&](bool metered) {
+        const auto out = ok(r->live(q));
+        ok(gpu.wait(out.done));
+        const auto passes = ok(gpu.timings(out.done));
+        CHECK(std::ranges::any_of(passes, [](const auto& t) { return t.name == "window"; }));
+        CHECK(std::ranges::any_of(passes, [](const auto& t) { return t.name == "exposure"; }) == metered);
+        return out.ev100;
+    };
+    CHECK(frame(false) == 14);
+    const auto used = gpu.memory()[rhi::MemoryCategory::render_target].bytes;
+    q.cut = false;
+    ok(r->live(q));  // a frame without a brightness readback may still be in flight
+    q.ev100.reset();
+    const float automatic = frame(true);
+    CHECK(automatic < 12);  // a dimly lit floor, not the fixed daylight exposure
+    CHECK(gpu.memory()[rhi::MemoryCategory::render_target].bytes > used);
+    q.ev100 = 14;
+    CHECK(frame(false) == 14);
+    q.ev100.reset();
+    CHECK(std::fabs(frame(true) - automatic) < 0.1f);
+    q.linear = false;
+    q.target.reset();
+    q.read_back = q.count_not_finite = true;
+    ok(r->live(q));
+    const auto rest = ok(r->finish_live());
+    REQUIRE(rest.pictures.size() == 1);
+    CHECK(rest.pictures.front().not_finite == 0);
+}
+
 TEST_CASE("a painted floor receives the same shadow from a figure and its CPU-bent mesh") {
     if (!device().has(rhi::Capability::ray_query)) return;
     PaintedFloor floor(device());
