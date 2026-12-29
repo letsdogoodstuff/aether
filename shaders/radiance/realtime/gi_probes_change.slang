@@ -39,7 +39,7 @@ void agree(uint number : SV_DispatchThreadID)
     Probe p = gi.probes[number];
     if (!p.valid()) { gi.agreed[number] = 0; return; }
     bool grid = number < gi.grid_count();
-    int2 tile = grid ? int2(number % gi.grid.x, number / gi.grid.x) : int2(uint2(p.pixel & 0xFFFF, p.pixel >> 16) / kSpacing);
+    int2 tile = grid ? int2(number % gi.grid.x, number / gi.grid.x) : int2(probe_tile(uint2(p.pixel & 0xFFFF, p.pixel >> 16), gi.spacing));
     float3 n = unpack_normal(p.normal);
     float now = 0, gap = 0;
     for (int i = grid ? 0 : -1; i < 25; ++i)

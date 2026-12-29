@@ -13,7 +13,8 @@ public struct GiLookup
     RWStructuredBuffer<Probe> probes;
     RWStructuredBuffer<uint> tiles;
     RWStructuredBuffer<uint2> filtered;
-    uint2 unused;
+    uint spacing;
+    float inverse_spacing;
     uint2 grid, offset;
 }
 
@@ -137,10 +138,10 @@ public static const uint kNoProbe = ~0u;
 // point's distance along the viewing direction. kNoProbe beside the sky, where none is near.
 public uint gi_probe_near(GiLookup gi, uint2 pixel, float3 position, float3 normal, float along, float u)
 {
-    float2 at = (float2(pixel) - float2(gi.offset)) / kSpacing, corner = floor(at), f = at - corner;
+    float2 at = (float2(pixel) - float2(gi.offset)) * gi.inverse_spacing, corner = floor(at), f = at - corner;
     float total = 0;
     uint chosen = kNoProbe;
-    uint2 tile = pixel / kSpacing;
+    uint2 tile = probe_tile(pixel, gi.spacing);
     uint list = (tile.y * gi.grid.x + tile.x) * (kTileSlots + 1), count = min(gi.tiles[list], kTileSlots);
     // On even surfaces the first try fits: choose by distance on the screen and accept by similarity. That gives the same odds as
     // weighing all of them.
@@ -172,7 +173,7 @@ public uint gi_probe_near(GiLookup gi, uint2 pixel, float3 position, float3 norm
         if (!p.valid()) continue;
         if (i >= 4)
         {
-            float2 away = abs(float2(p.pixel & 0xFFFF, p.pixel >> 16) - float2(pixel)) / kSpacing;
+            float2 away = abs(float2(p.pixel & 0xFFFF, p.pixel >> 16) - float2(pixel)) * gi.inverse_spacing;
             w = saturate(1 - away.x) * saturate(1 - away.y);
         }
         // Where none stands on this surface, the nearest one is better than nothing.

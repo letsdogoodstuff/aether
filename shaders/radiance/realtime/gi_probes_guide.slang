@@ -28,7 +28,7 @@ void guide(uint group : SV_GroupID, uint t : SV_GroupIndex)
 
     if (t < 16)
     {
-        int2 pixel = int2(probe.pixel & 0xFFFF, probe.pixel >> 16) + (int2(t % 4, t / 4) * 2 - 3) * 4;
+        int2 pixel = int2(probe.pixel & 0xFFFF, probe.pixel >> 16) + (int2(t % 4, t / 4) * 2 - 3) * int(gi.spacing / 4);
         float4 v = 0;
         if (all(pixel >= 0) && all(pixel < int2(gi.view.size)))
         {
@@ -50,7 +50,7 @@ void guide(uint group : SV_GroupID, uint t : SV_GroupIndex)
         float3 before = gi.view.previous_pixel(probe.position.xyz);
         if (gi.reset == 0 && (gi.flags & 1) != 0 && before.z > 0)
         {
-            int2 tile = int2(floor((before.xy - 0.5 - float2(gi.previous_offset)) / kSpacing)) + int2(t & 1, t >> 1);
+            int2 tile = int2(floor((before.xy - 0.5 - float2(gi.previous_offset)) * gi.inverse_spacing)) + int2(t & 1, t >> 1);
             if (all(tile >= 0) && all(tile < int2(gi.grid)))
             {
                 uint at = tile.y * gi.grid.x + tile.x;

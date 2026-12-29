@@ -35,7 +35,7 @@ struct GiView {
 
 // Fixed work per frame. Costs follow from these numbers, never from the scene's content.
 struct GiSettings {
-    std::uint32_t max_adaptive_probes = 900;  // on top of one probe per 16x16 pixels; each traces 64 rays, and 2 straight to emitters
+    std::uint32_t max_adaptive_probes = 900;  // on top of one probe per tile; each traces 64 rays, and 2 straight to emitters
     std::uint32_t cache_cells = 1u << 18;     // capacity, a power of two up to 2^20; 388 bytes each
     std::uint32_t lit_cells = 16384;          // per frame; each traces 2 short rays, shadow rays to directional lights, one local light and one emissive triangle, and `bounce_rays`
     std::uint32_t bounce_rays = 4;
@@ -49,6 +49,8 @@ struct GiSettings {
     // Stages that can be left out, to judge what each contributes.
     bool aim_at_emitters = true;              // probes send rays straight to emissive triangles
     bool guide_by_light = true, filter = true, jitter = true, temporal = true;
+    // Square tiles in drawn pixels. 24 saves probe work at the cost of spatial detail. Fixed at create(), like the capacities.
+    std::uint32_t probe_spacing = 16;         // 16 or 24
 };
 
 enum class GiImage : std::uint32_t {
@@ -107,7 +109,7 @@ public:
     //   nobody asks for any more are forgotten after `keep_frames`.
     // A miss returns no light and false. The next record() lights the cell, unless more new cells than `lit_cells` wait.
     // Pipelines that use it need the scene's intersection(): it traces short rays to see walls inside cells.
-    // Probe numbers run from 0 without gaps, first one per 16x16 pixels, then at most max_adaptive_probes more. Each has a map of
+    // Probe numbers run from 0 without gaps, first one per probe_spacing square, then at most max_adaptive_probes more. Each has a map of
     //   8x8 directions (oct_encode of gi_math.slang).
     GiLookupView lookup() const;
     // How many probes there can be, for buffers of other passes that keep something for each. Fixed from create() on.
@@ -121,7 +123,7 @@ public:
     Result<GiStats> read_stats() const;
 
     const GiSettings& settings() const;
-    GiSettings& settings();  // stage switches, max_history and bounce_rays may change between frames; capacities may not
+    GiSettings& settings();  // stage switches, max_history and bounce_rays may change between frames. Recreate for capacities or spacing
 
 private:
     struct State;
