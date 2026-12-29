@@ -134,18 +134,28 @@ float3 illustrated_light(int3 at, float depth, float3 direct, float3 indirect)
     float fill = max(luminance(indirect), 0.0);
     float share = sun / max(sun + fill + base * 0.09, 1e-4);
 
-    // A warm key can turn towards the cool side of the palette in shade.
-    // Colour returning light separately. Zero indirect light remains zero.
-    float3 bounce = max(lerp(fill.xxx, indirect, response.x), 0) * response.y;
-    float shade = 1 - smoothstep(0.04, 0.70, share);
-    bounce *= lerp(float3(1), tint.rgb, tint.w * shade);
-    float3 key = direct;
+    // Tint returning *light*, preserving the pigment under neutral light.
+    // The grey floor keeps the ratio safe for black metals and ink marks.
+    float3 neutral = (paint + 0.075) * (fill / (luminance(paint) + 0.075));
+    float3 bounce = max(lerp(neutral, indirect, response.x), 0) * response.y;
+    float shade = 1 - smoothstep(0.04, 0.77, share);
+    // Treat the dimmest lit planes as a broad pool, with a gentle toe.
+    // No light in either channel still produces true black.
+    float toe = 1 - smoothstep(0.04, 0.48, fill / base);
+    bounce *= lerp(float3(1), tint.rgb, tint.w * shade) * (1 + 0.36 * tint.w * toe);
+    // A restrained complement on the key keeps warm pools distinct from
+    // the skylight and follows the artist's shadow palette.
+    float3 warm = clamp(1 - tint.rgb, -0.22, 0.22);
+    float3 key = direct * (1 + warm * (0.81 * tint.w));
     float power = sun / base;
     float intervals = float(combine_params.style.x - 1);
     float position = saturate(power * 0.94) * intervals;
     float band = (floor(position) + smoothstep(0.23, 0.77, frac(position))) / intervals;
-    float step_gain = clamp((band + 0.095) / (saturate(power * 0.94) + 0.095), 0.64, 1.34);
-    key *= lerp(1.0, step_gain, tint.w * (0.62 + 0.38 * share));
+    // Preserve dim practical lamps in the first interval instead of
+    // cutting away the low end of the light they cast on the pavement.
+    float step_gain = clamp((band + 0.125) / (saturate(power * 0.94) + 0.125), 0.82, 1.42);
+    float soft_key = 1 - smoothstep(.08, .64, power);
+    key *= lerp(1.0, step_gain + 0.51 * soft_key, tint.w * (0.74 + 0.26 * share));
     // Roll off hot highlights without flattening the actual lamps.
     float excess = max(sun - 1.45 * base - 0.06, 0);
     key *= rcp(1 + response.z * excess / (0.34 + base));
@@ -153,7 +163,7 @@ float3 illustrated_light(int3 at, float depth, float3 direct, float3 indirect)
     // Use light from the scene for perspective. In a dark interior this
     // tends to zero instead of introducing a luminous fog in unlit corners.
     float range = combine_params.frame.distance(depth);
-    float veil = smoothstep(7.0, 80.0, range) * combine_params.haze.w;
+    float veil = smoothstep(5.0, 65.0, range) * combine_params.haze.w;
     float room = min(0.56, (fill + sun) * 0.42 / base);
     return lerp(color, room * combine_params.haze.rgb, veil);
 }
