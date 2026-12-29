@@ -44,6 +44,7 @@ def main(dest):
             "Aether for Godot 4.8 / Forward+ / Metal / macOS 26+ arm64\n"
             "Checkout at packaging: " + commit + "\n"
         )
+        (addon / "AETHER_VERSION.txt").write_bytes((folder / "VERSION.txt").read_bytes())
         entries = sorted(p for p in folder.rglob("*") if p.is_file())
         for path in entries:
             if path.suffix in (".dylib", ".shader") and os.fsencode(ROOT) in path.read_bytes():

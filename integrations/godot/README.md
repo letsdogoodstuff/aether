@@ -18,6 +18,18 @@ GODOT=/Applications/Godot.app/Contents/MacOS/Godot
 
 The shader packages must be available as real files. These instructions cover an imported project on disk. A packed game needs the packages deployed separately and `view.shaders` set to their absolute directory. If the native kit is optional, install the descriptor with its dylib so Godot does not attempt to load a missing library.
 
+### Check and update a project
+
+Build and package from the same Aether checkout. For a trusted ZIP from this version's `pack.py`, compare a project against it with:
+
+```sh
+python3 integrations/godot/install.py build/Aether-Godot.zip /path/to/game
+```
+
+The command checks the archive and compares every file, including the native extension and the shader set. It reports old shader packages and exits with an error on a mismatch. To install, close the running game and editor, append `--install` and rerun. It verifies a fresh folder, keeps existing resource IDs and moves any prior installation under the project's `.godot/aether-backup-*` directory. Save custom files elsewhere first. Godot can regenerate or clear that cache. Reimport after replacement. `addons/aether/AETHER_VERSION.txt` records the source commit. A checksum detects damage and partial updates. Only use kits from a source you trust.
+
+For optional main-thread timings, enable `view.measure_host`, then call `view.host_times()` after `RenderingServer.frame_post_draw`. Values in ms cover edits, submission (including back-pressure), scene following, paint setup, joints and scene data. These are separate from `gpu_times()`. Neither diagnostic is an end-to-end frame rate.
+
 ## Use in a game
 
 ```gdscript
