@@ -224,6 +224,7 @@ var _can_filter := false
 var _average_base_flag := 0
 var _follow_entries := PackedInt64Array()  # ordered (object id, first ray row) pairs
 var animated_materials := false  # true for painted wind, flowing water or live shader edits
+var physical_lamps := false    # light fades with the square of the distance, as in nature and in Unreal, whatever a lamp's attenuation says; no lamp is without size
 var full_shadows := false      # every lamp casts whole shadows, whatever its own switch, opacity and fade say; aether_no_shadow still counts
 var temporal_mipmap_bias := -.5 # equivalent to the automatic offset on a Godot TAA viewport
 var emission_spill := 1.0:   # ray-hit brightness only, including reflection of the emitter
@@ -1759,6 +1760,9 @@ func _lamp_rows() -> PackedFloat32Array:
 			angle = lamp.spot_angle
 			falls = lamp.spot_attenuation
 			edge = 1.0/maxf(.001,lamp.spot_angle_attenuation)
+		if physical_lamps:
+			falls = 2.0
+			radius = maxf(radius,.03 if kind else deg_to_rad(.2665))
 		var at := lamp.global_transform
 		var c := lamp.light_color.srgb_to_linear()*lamp.light_energy
 		# Honoring author-disabled shadows lets light escape a closed fixture. Keep

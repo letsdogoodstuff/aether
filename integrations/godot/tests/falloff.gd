@@ -179,6 +179,20 @@ func test():
 	check(actual.specular[0]>actual[1][0]+.061,"per-light specular gain")
 	check(absf(actual.specular[3]-actual[1][3])<.043,"local highlight")
 	check(actual[3][2]>actual[4][2]+.047,"spot edge variation")
+	# The square of the distance, whatever attenuation the lamp has in Godot.
+	cone.hide()
+	globe.show()
+	globe.light_specular = 0.
+	globe.omni_attenuation = 1.
+	view.physical_lamps = true
+	var natural := await profile("physical")
+	for j in STEPS.size():
+		check(absf(natural[j]-actual[2][j])<.02,"physical lamp at %s m"%STEPS[j])
+	check(view._lamp_rows()[20]>=.029,"no physical lamp without size")
+	view.physical_lamps = false
+	globe.light_specular = .32
+	globe.hide()
+	cone.show()
 	await fill_study()
 	await direct_study()
 	view.queue_free()
